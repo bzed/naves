@@ -9,16 +9,17 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
-use std::path::{Path, PathBuf};
+mod pbo_pack;
 
-use dayzmake_core::pbo::{PBO, PackOptions};
-use dayzmake_core::warning::Warnings;
+use std::path::PathBuf;
+
 use naves_export::catalog_read::CatalogReadError;
 use naves_export::testing::FakeEnv;
 use naves_export::tree_catalog::{
     TreeCatalog, TreeModel, plant_archive, plant_archives_of, tree_catalog, unpack_plants,
 };
 use naves_formats::odol::synthetic::model_bytes;
+use pbo_pack::pack;
 
 /// A synthetic model whose bounding box is `min` to `max` (the header holds it after the LOD table).
 fn model(min: [f32; 3], max: [f32; 3]) -> Vec<u8> {
@@ -35,25 +36,6 @@ fn model(min: [f32; 3], max: [f32; 3]) -> Vec<u8> {
             .copy_from_slice(&v.to_le_bytes());
     }
     bytes
-}
-
-/// Packs `files` (path inside the archive, bytes) with `prefix` to `server/<pbo>`.
-fn pack(server: &Path, pbo: &str, prefix: &str, files: &[(&str, Vec<u8>)]) {
-    let tree = tempfile::tempdir().unwrap();
-    std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
-    for (name, bytes) in files {
-        let path = tree.path().join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, bytes).unwrap();
-    }
-    let mut warnings = Warnings::new();
-    let packed =
-        PBO::from_directory(tree.path(), &PackOptions::pack(), None, &mut warnings).unwrap();
-    let mut bytes = Vec::new();
-    packed.write(&mut bytes).unwrap();
-    let path = server.join(pbo);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, bytes).unwrap();
 }
 
 struct Fixture {

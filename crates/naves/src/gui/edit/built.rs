@@ -12,7 +12,6 @@
 use std::ops::RangeInclusive;
 
 use eframe::egui::{self, RichText};
-use naves_core::catalog::PieceCatalog;
 use naves_core::edits::objects::{
     BridgeReplacement, NewBridge, NewObjectEdit, ObjectAction, ObjectEdit,
 };
@@ -22,6 +21,7 @@ use naves_core::objects::{GeneratedObject, ObjectId, PlacedObject};
 use naves_core::power::POWER_PRESET;
 use naves_core::power::models::{HV_TOWER, pole_model};
 use naves_core::vegetation::TREE_PRESET;
+use naves_export::build::has_own_origin;
 use naves_export::generate::{BRIDGE_MATCH_M, BuiltSpan};
 
 use super::EditSession;
@@ -373,8 +373,8 @@ fn end_marks(at: WorldPoint, yaw_deg: f64, length_m: Option<f64>) -> Vec<Overlay
 
 /// The distance between the ports of `model`, in the model's own metres: how far its catalogue outline reaches along
 /// its length. `None` for a model the catalogue has no size for.
-fn model_length(catalog: Option<&PieceCatalog>, model: &str) -> Option<f64> {
-    let outline = catalog?.footprint(model)?;
+fn model_length(footprint: Option<Vec<(f64, f64)>>) -> Option<f64> {
+    let outline = footprint?;
     let low = outline
         .iter()
         .map(|&(x, _)| x)
@@ -387,6 +387,9 @@ fn model_length(catalog: Option<&PieceCatalog>, model: &str) -> Option<f64> {
     (length.is_finite() && length > 0.0).then_some(length)
 }
 
+/// The outline of a model by the preset of its object and its path, see `NavesApp::footprint`.
+type Footprints<'a> = &'a dyn Fn(Option<&str>, &str) -> Option<Vec<(f64, f64)>>;
+
 /// The dashed outline of every generated object an edit took away, where the edit pinned it: what was taken away stays
 /// visible after the build stops generating that object, because the edit keeps its place and its model. Everything the
 /// build places stands at scale 1, which is all the edit's pin needs.
@@ -394,7 +397,7 @@ fn removed_shapes(
     session: &EditSession,
     edits: &ObjectEdits,
     selected: Option<&ObjectId>,
-    catalog: Option<&PieceCatalog>,
+    footprint: Footprints<'_>,
     trees: bool,
 ) -> Vec<OverlayShape> {
     let mut shapes = Vec::new();
@@ -415,8 +418,7 @@ fn removed_shapes(
         let at = WorldPoint { x, y };
         let is_selected = selected == Some(&edit.object);
         let points = place::outline_of(
-            catalog,
-            &edit.generated_model,
+            footprint(Some(&edit.object.preset), &edit.generated_model),
             at,
             edit.generated_yaw_deg,
             1.0,
@@ -648,9 +650,13 @@ impl NavesApp {
             };
             let yaw_deg = object.yaw.to_degrees();
             let unit = object.scale;
-            let points =
-                place::outline_of(self.catalog.as_deref(), &object.model, at, yaw_deg, unit)
-                    .unwrap_or_default();
+            let points = place::outline_of(
+                self.footprint(Some(&id.preset), &object.model),
+                at,
+                yaw_deg,
+                unit,
+            )
+            .unwrap_or_default();
             shapes.push(OverlayShape::Outline {
                 points,
                 at,
@@ -660,14 +666,21 @@ impl NavesApp {
             if selected {
                 shapes.push(OverlayShape::Handle(at));
             }
-            let length = model_length(self.catalog.as_deref(), &object.model).map(|l| l * unit);
+            // the ticks mark the ports of a piece that lies around the point, which the box of another model does not
+            // give
+            let outline = self
+                .catalog
+                .as_deref()
+                .filter(|c| has_own_origin(Some(c), Some(&id.preset), &object.model))
+                .and_then(|c| c.footprint(&object.model));
+            let length = model_length(outline).map(|l| l * unit);
             shapes.extend(end_marks(at, yaw_deg, length));
         }
         shapes.extend(removed_shapes(
             session,
             edits,
             selected_built.as_ref(),
-            self.catalog.as_deref(),
+            &|preset, model| self.footprint(preset, model),
             self.tree_view().is_some(),
         ));
         // the selected tree: the marks are drawn from the build, so it needs its own outline

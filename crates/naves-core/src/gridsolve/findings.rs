@@ -21,7 +21,7 @@ use crate::validate::{Rule, Violation};
 use super::{SlackRule, UsedSlack};
 
 /// The side of one square of the report, in metres: slacks of one rule inside a square are one finding.
-const SQUARE_M: f64 = 50.0;
+pub const SQUARE_M: f64 = 50.0;
 
 /// One finding of the grid height solve: the largest used slack of one rule in one 50 m square.
 #[derive(Debug, Clone, PartialEq)]
@@ -42,28 +42,70 @@ pub struct GridFinding {
 /// The findings of `used`, the slacks the solution took: one per [`Rule`] and 50 m square, holding the largest
 /// slack of that square, sorted by rule id and then by the square.
 pub(crate) fn of_slacks(net: &PlacedNetwork, used: &[UsedSlack]) -> Vec<GridFinding> {
-    let mut merged: BTreeMap<(Rule, i64, i64), GridFinding> = BTreeMap::new();
+    let mut found = Vec::new();
     for used in used {
-        let Some(square) = square_of(used.slack.at) else {
-            continue;
-        };
         let slack = used.slack.rule;
-        let rule = rule_of(slack);
-        let road = used
-            .slack
-            .road
-            .and_then(|road| net.roads.get(road))
-            .map(|road| road.slot.stretch.clone());
-        let finding = GridFinding {
+        let placed = used.slack.road.and_then(|road| net.roads.get(road));
+        // the bed of an abandoned line keeps the limits of a road: it is no railway for the rail rules
+        let rail = used.slack.road.is_some_and(|index| {
+            !net.path_roads.contains(&index)
+                && net
+                    .roads
+                    .get(index)
+                    .is_some_and(|road| road.family.is_rail())
+        });
+        let rule = rule_of(slack, rail);
+        let road = placed.map(|road| road.slot.stretch.clone());
+        found.push(GridFinding {
             rule,
             at: used.slack.at,
             amount: used.amount,
             road,
             slack,
+        });
+    }
+    merged(found)
+}
+
+/// The findings of the water ties that snapped to no joint: where the solved terrain at the tie's place lies more than
+/// [`crate::rail::LEVEL_STEP_TOLERANCE_M`] under the bank top the road was to be held at, the road stands in the water
+/// there, as the joint solve reports it. They are merged with `findings`: one per rule and 50 m square, the largest.
+pub(crate) fn with_dropped_ties(
+    findings: Vec<GridFinding>,
+    dropped: &[super::rules::DroppedTie],
+    solved: &crate::heightmap::Heightmap,
+) -> Vec<GridFinding> {
+    let found: Vec<GridFinding> = dropped
+        .iter()
+        .filter_map(|tie| {
+            let height = solved.sample_game(tie.at.0, tie.at.1);
+            let under = tie.bank_top - height;
+            (under.is_finite() && under > crate::rail::LEVEL_STEP_TOLERANCE_M).then(|| {
+                GridFinding {
+                    rule: Rule::RoadInWater,
+                    at: tie.at,
+                    amount: under,
+                    road: Some(tie.stretch.clone()),
+                    slack: SlackRule::WaterTie,
+                }
+            })
+        })
+        .chain(findings)
+        .collect();
+    merged(found)
+}
+
+/// `found` merged into one finding per [`Rule`] and 50 m square, holding the largest of that square, sorted by rule id
+/// and then by the square.
+fn merged(found: Vec<GridFinding>) -> Vec<GridFinding> {
+    let mut squares: BTreeMap<(Rule, i64, i64), GridFinding> = BTreeMap::new();
+    for finding in found {
+        let Some(square) = square_of(finding.at) else {
+            continue;
         };
-        match merged.entry((rule, square.0, square.1)) {
+        match squares.entry((finding.rule, square.0, square.1)) {
             Entry::Occupied(mut kept) => {
-                // the first slack of a square wins a tie, so the report does not depend on the order of the solution
+                // the first finding of a square wins a tie, so the report does not depend on the order of the solution
                 if finding.amount > kept.get().amount {
                     kept.insert(finding);
                 }
@@ -73,7 +115,7 @@ pub(crate) fn of_slacks(net: &PlacedNetwork, used: &[UsedSlack]) -> Vec<GridFind
             }
         }
     }
-    let mut squares: Vec<((Rule, i64, i64), GridFinding)> = merged.into_iter().collect();
+    let mut squares: Vec<((Rule, i64, i64), GridFinding)> = squares.into_iter().collect();
     squares.sort_by(|((rule_a, x_a, y_a), _), ((rule_b, x_b, y_b), _)| {
         rule_a
             .id()
@@ -82,6 +124,26 @@ pub(crate) fn of_slacks(net: &PlacedNetwork, used: &[UsedSlack]) -> Vec<GridFind
             .then(y_a.cmp(y_b))
     });
     squares.into_iter().map(|(_, finding)| finding).collect()
+}
+
+/// The `rail_in_water` violations of the beds of railways that lie under the water: where the track is, how high, and how high
+/// the surface stands there. The track does not give way, so the finding is the water's.
+#[must_use]
+pub fn rail_water_violations(places: &[super::RailInWater]) -> Vec<Violation> {
+    places
+        .iter()
+        .map(|place| Violation {
+            rule: Rule::RailInWater,
+            at: place.at,
+            message: format!(
+                "The railway's bed is at {:.2} m here, {:.2} m under the water surface ({:.2} m): the track keeps its \
+                 height and the water is not held away from it",
+                place.height,
+                place.surface - place.height,
+                place.surface
+            ),
+        })
+        .collect()
 }
 
 /// The violations `findings` make, one each, in the order they are given.
@@ -97,15 +159,22 @@ pub fn violations(findings: &[GridFinding]) -> Vec<Violation> {
         .collect()
 }
 
-/// The rule the report knows a slack by.
-fn rule_of(slack: SlackRule) -> Rule {
+/// The rule the report knows a slack by: the grade and the break of the grade of a railway (`rail`) are the rules
+/// `rail_grade` and `rail_grade_change`.
+fn rule_of(slack: SlackRule, rail: bool) -> Rule {
     match slack {
+        SlackRule::Grade if rail => Rule::RailGrade,
+        SlackRule::GradeBreak if rail => Rule::RailGradeChange,
         SlackRule::Grade | SlackRule::GradeBreak => Rule::RoadGrade,
         SlackRule::Lean | SlackRule::FlatAcross => Rule::RoadNotDrivable,
         SlackRule::Bank => Rule::BankTooSteep,
         SlackRule::Clearance => Rule::BridgeClearance,
+        SlackRule::RailClearance => Rule::RailClearance,
+        SlackRule::WaterClearance => Rule::WaterClearance,
         SlackRule::DeckEnd => Rule::BridgeEndStep,
-        SlackRule::Water => Rule::RoadInWater,
+        SlackRule::Water | SlackRule::WaterTie => Rule::RoadInWater,
+        SlackRule::BranchTie => Rule::RailLevelCrossingStep,
+        SlackRule::BankTie => Rule::RoadRailConflict,
     }
 }
 
@@ -137,23 +206,47 @@ fn message(finding: &GridFinding) -> String {
              slope allows",
             finding.amount
         ),
+        SlackRule::RailClearance => format!(
+            "The grid height solve could not keep the clearance over or under the railway here: {:.2} m are missing",
+            finding.amount
+        ),
         SlackRule::Clearance => format!(
             "The grid height solve could not keep the clearance here: {:.2} m are missing under the deck",
+            finding.amount
+        ),
+        SlackRule::WaterClearance => format!(
+            "The grid height solve could not keep the clearance over the water here: {:.2} m are missing under the \
+             deck",
             finding.amount
         ),
         SlackRule::DeckEnd => format!(
             "The grid height solve could not meet the deck at its end here: the terrain is {:.2} m off it",
             finding.amount
         ),
+        SlackRule::BranchTie => format!(
+            "The grid height solve could not hold the branch of the turnout here at the turnout's height: it is {:.2} m off",
+            finding.amount
+        ),
         SlackRule::Water => format!(
             "The grid height solve could not keep the road above the water here: it lies {:.2} m below the surface",
             finding.amount
+        ),
+        SlackRule::WaterTie => format!(
+            "The grid height solve could not hold the road at the bank top of the water here: it lies {:.2} m below \
+             it",
+            finding.amount
+        ),
+        SlackRule::BankTie => format!(
+            "The grid height solve could not bring the two lines here together: they are {:.2} m apart in height more \
+             than the slope between them takes, {}",
+            finding.amount,
+            crate::corridor::BANK_TIE_CONFLICT
         ),
     }
 }
 
 /// The 50 m square the map point `at` falls into, `None` where it is no position (a row written at a NaN).
-fn square_of(at: (f64, f64)) -> Option<(i64, i64)> {
+pub(super) fn square_of(at: (f64, f64)) -> Option<(i64, i64)> {
     Some((axis_of(at.0)?, axis_of(at.1)?))
 }
 

@@ -250,7 +250,8 @@ height above the ground **[my call]**, so that flying close over a road and acro
 **Which objects**: everything the build places (road pieces, junctions, bridges, later houses, trees, props) and
 everything in `edits/objects.toml`. The list comes from the same code that writes the world, with the same
 transform (anti-goal 1): a function `object_transform(object, heightmap) -> Mat4` in `naves-export`, used by the WRP
-writer and by the view.
+writer and by the view. It also needs the model's bounding centre and `has_own_origin`: a world file positions the
+bounding centre, not the author's zero (`docs/formats/binarize-world.md`, "Where a world file puts a model").
 
 **Road pieces lie on the ground the way the engine lays them.** The build writes road pieces without pitch ("the
 engine drapes them", `naves-core/src/objects.rs` `piece_transform`), which `docs/formats/road-objects.md` part 2 calls

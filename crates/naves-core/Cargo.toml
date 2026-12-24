@@ -31,6 +31,7 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 sha2 = "0.11.1"
 getrandom = "0.4"
 subtle = "2.6"
+rstar = "0.14.0"
 rand_pcg = "0.10.3"
 rand_core = "0.10"
 
@@ -42,4 +43,5 @@ test-util = []
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 naves-core = { path = ".", features = ["test-util"] }
 proptest = "1.12.0"
+sha2 = "0.11.1"
 tiff = { version = "0.11.3", default-features = false, features = ["deflate"] }

@@ -7,13 +7,13 @@
 //! and lays out only the rows in view (found by a binary search over the running offsets). The model also serves the
 //! keys (Up and Down walk the item rows) and the index (one entry per group header).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use eframe::egui;
 
-use super::levels::Level;
-use super::palette::{Palette, PaletteItem, by_group, kinds_of};
+use super::palette::{PaletteItem, by_group, kinds_of};
 use super::theme::{self, tokens};
 
 /// The id the list takes the keyboard with (Tab reaches it); the keys Up, Down and Enter and typed text act while
@@ -45,14 +45,14 @@ const ENTRY_MIN_PX: f32 = 11.0;
 const INDEX_MIN_GROUPS: usize = 3;
 
 /// One row of the list.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ListRow<'a> {
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListRow {
     /// The title *Last used*.
-    Title(&'a str),
+    Title(&'static str),
     /// The header of a group.
     Header {
         /// The group's name.
-        group: &'a str,
+        group: String,
         /// How many items the group shows.
         count: usize,
         /// Whether its items are hidden.
@@ -61,19 +61,19 @@ pub enum ListRow<'a> {
     /// The kind chips of a group, `lines` lines of them.
     Chips {
         /// The group's name.
-        group: &'a str,
+        group: String,
         /// How many lines the chips wrap to.
         lines: usize,
     },
     /// A row of *Last used*: a shortcut that the keys do not walk.
-    Recent(&'a PaletteItem),
+    Recent(Arc<PaletteItem>),
     /// An item of a group.
-    Item(&'a PaletteItem),
+    Item(Arc<PaletteItem>),
     /// The space between groups.
     Gap,
 }
 
-impl ListRow<'_> {
+impl ListRow {
     /// The row's height in pixels.
     #[must_use]
     pub fn height(&self) -> f32 {
@@ -94,43 +94,42 @@ impl ListRow<'_> {
 }
 
 /// What the rows are made of.
-pub struct RowInput<'a, 'f> {
+pub struct RowInput<'a> {
     /// The items found, in list order.
-    pub found: Vec<&'a PaletteItem>,
+    pub found: &'a [Arc<PaletteItem>],
     /// The *Last used* items; none while a search is showing.
-    pub recent: Vec<&'a PaletteItem>,
-    /// The state of the list: which kinds are chosen.
-    pub palette: &'f Palette,
+    pub recent: Vec<Arc<PaletteItem>>,
+    /// The kinds chosen in each group.
+    pub filters: &'a BTreeMap<String, BTreeSet<&'static str>>,
     /// The groups that are folded.
-    pub folded: &'f BTreeSet<String>,
+    pub folded: &'a BTreeSet<String>,
     /// How many lines a group's chips wrap to.
-    pub chip_lines: &'f dyn Fn(&[&'static str]) -> usize,
+    pub chip_lines: &'a dyn Fn(&[&'static str]) -> usize,
 }
 
 /// The rows of the list, top to bottom: *Last used*, then each group with its header, its chips (when it has two
 /// kinds or more) and its items. A folded group has its header only.
 #[must_use]
-pub fn rows<'a>(input: &RowInput<'a, '_>, _level: Level) -> Vec<ListRow<'a>> {
+pub fn rows(input: &RowInput<'_>) -> Vec<ListRow> {
     let mut rows = Vec::new();
     if !input.recent.is_empty() {
         rows.push(ListRow::Title("Last used"));
-        rows.extend(input.recent.iter().map(|i| ListRow::Recent(i)));
+        rows.extend(input.recent.iter().cloned().map(ListRow::Recent));
         rows.push(ListRow::Gap);
     }
-    for (n, (group, items)) in by_group(input.found.clone()).into_iter().enumerate() {
+    for (n, (group, items)) in by_group(input.found).into_iter().enumerate() {
         if n > 0 {
             rows.push(ListRow::Gap);
         }
-        let tags = kinds_of(&items);
-        let chosen = input.palette.filters.get(group);
-        let shown: Vec<&PaletteItem> = items
-            .iter()
-            .copied()
+        let tags = kinds_of(items.iter().map(|i| &***i));
+        let chosen = input.filters.get(group);
+        let shown: Vec<&Arc<PaletteItem>> = items
+            .into_iter()
             .filter(|i| chosen.is_none_or(|c| i.tags.iter().any(|t| c.contains(t))))
             .collect();
         let folded = input.folded.contains(group);
         rows.push(ListRow::Header {
-            group,
+            group: group.to_string(),
             count: shown.len(),
             folded,
         });
@@ -139,11 +138,11 @@ pub fn rows<'a>(input: &RowInput<'a, '_>, _level: Level) -> Vec<ListRow<'a>> {
         }
         if tags.len() >= 2 {
             rows.push(ListRow::Chips {
-                group,
+                group: group.to_string(),
                 lines: (input.chip_lines)(&tags).max(1),
             });
         }
-        rows.extend(shown.into_iter().map(ListRow::Item));
+        rows.extend(shown.into_iter().cloned().map(ListRow::Item));
     }
     rows.push(ListRow::Gap);
     rows
@@ -151,7 +150,7 @@ pub fn rows<'a>(input: &RowInput<'a, '_>, _level: Level) -> Vec<ListRow<'a>> {
 
 /// The top of each row and, last, the height of them all.
 #[must_use]
-pub fn offsets(rows: &[ListRow<'_>]) -> Vec<f32> {
+pub fn offsets(rows: &[ListRow]) -> Vec<f32> {
     let mut at = 0.0;
     let mut out = Vec::with_capacity(rows.len() + 1);
     for row in rows {
@@ -163,20 +162,20 @@ pub fn offsets(rows: &[ListRow<'_>]) -> Vec<f32> {
 }
 
 /// The rows that show in the `height` pixels from `top`: those that overlap them, the partly shown ones at the edges
-/// included, nothing else.
+/// included, nothing else. `offsets` are those of [`offsets`].
 #[must_use]
-pub fn visible_range(rows: &[ListRow<'_>], top: f32, height: f32) -> Range<usize> {
+pub fn visible_range(offsets: &[f32], top: f32, height: f32) -> Range<usize> {
     if height <= 0.0 {
         return 0..0;
     }
-    let offsets = offsets(rows);
     let bottom = top + height;
+    let rows = offsets.len().saturating_sub(1);
     // the first row that ends below the top, and the first that starts at or below the bottom
     let first = offsets
         .get(1..)
         .map_or(0, |ends| ends.partition_point(|&end| end <= top));
     let last = offsets
-        .get(..rows.len())
+        .get(..rows)
         .map_or(0, |starts| starts.partition_point(|&start| start < bottom));
     first.min(last)..last
 }
@@ -194,18 +193,22 @@ pub struct IndexEntry {
 
 /// One entry per group header, in list order. None for fewer than three groups.
 #[must_use]
-pub fn index_entries(rows: &[ListRow<'_>], offsets: &[f32]) -> Vec<IndexEntry> {
+pub fn index_entries(rows: &[ListRow], offsets: &[f32]) -> Vec<IndexEntry> {
     let entries: Vec<IndexEntry> = rows
         .iter()
         .zip(offsets)
         .filter_map(|(row, &offset)| match row {
             ListRow::Header { group, .. } => Some(IndexEntry {
+                // the letter of the folder: the categories in front are the same for many groups
                 label: group
+                    .rsplit(": ")
+                    .next()
+                    .unwrap_or(group)
                     .chars()
                     .next()
                     .filter(|c| c.is_alphanumeric())
                     .map_or('#', |c| c.to_uppercase().next().unwrap_or(c)),
-                group: (*group).to_string(),
+                group: group.clone(),
                 offset,
             }),
             _ => None,
@@ -221,7 +224,7 @@ pub fn index_entries(rows: &[ListRow<'_>], offsets: &[f32]) -> Vec<IndexEntry> {
 /// The row of the item `step` places on from the highlighted one, among the item rows; the first when nothing is
 /// highlighted. `None` when the list has no item rows.
 #[must_use]
-pub fn step_highlight(rows: &[ListRow<'_>], highlight: Option<&str>, step: i8) -> Option<usize> {
+pub fn step_highlight(rows: &[ListRow], highlight: Option<&str>, step: i8) -> Option<usize> {
     let items: Vec<usize> = rows
         .iter()
         .enumerate()
@@ -356,12 +359,13 @@ pub fn focus_bar(ui: &egui::Ui, view: egui::Rect) {
 mod tests {
     use super::*;
 
-    fn gaps(n: usize) -> Vec<ListRow<'static>> {
+    fn gaps(n: usize) -> Vec<ListRow> {
         vec![ListRow::Gap; n]
     }
 
     #[test]
     fn visible_range_is_exact() {
+        use super::super::levels::Level;
         let a = PaletteItem {
             id: "a".into(),
             name: "a".into(),
@@ -374,8 +378,9 @@ mod tests {
             size_m: None,
             detail: Some("x".into()),
             tags: Vec::new(),
+            meta: None,
         };
-        let a: &'static PaletteItem = Box::leak(Box::new(a));
+        let a = Arc::new(a);
         // heights 24 (title), 36 (item with detail), 8, 8, 24: starts at 0, 24, 60, 68, 76; ends at 100
         let rows = [
             ListRow::Title("t"),
@@ -384,24 +389,25 @@ mod tests {
             ListRow::Gap,
             ListRow::Title("u"),
         ];
-        assert_eq!(offsets(&rows), vec![0.0, 24.0, 60.0, 68.0, 76.0, 100.0]);
+        let at = offsets(&rows);
+        assert_eq!(at, vec![0.0, 24.0, 60.0, 68.0, 76.0, 100.0]);
         // a view that starts inside the title and ends inside the item: both, partly
-        assert_eq!(visible_range(&rows, 10.0, 30.0), 0..2);
+        assert_eq!(visible_range(&at, 10.0, 30.0), 0..2);
         // exactly the item: the rows that only touch its edges are not in view
-        assert_eq!(visible_range(&rows, 24.0, 36.0), 1..2);
+        assert_eq!(visible_range(&at, 24.0, 36.0), 1..2);
         // from inside the item to inside the second gap
-        assert_eq!(visible_range(&rows, 59.0, 10.0), 1..4);
+        assert_eq!(visible_range(&at, 59.0, 10.0), 1..4);
         // below everything, above everything, nothing high
-        assert_eq!(visible_range(&rows, 100.0, 50.0), 5..5);
-        assert!(visible_range(&rows, -50.0, 20.0).is_empty());
-        assert!(visible_range(&rows, 10.0, 0.0).is_empty());
-        assert_eq!(visible_range(&gaps(100), 80.0, 16.0), 10..12);
+        assert_eq!(visible_range(&at, 100.0, 50.0), 5..5);
+        assert!(visible_range(&at, -50.0, 20.0).is_empty());
+        assert!(visible_range(&at, 10.0, 0.0).is_empty());
+        assert_eq!(visible_range(&offsets(&gaps(100)), 80.0, 16.0), 10..12);
     }
 
     #[test]
     fn the_index_needs_three_groups() {
-        let header = |group| ListRow::Header {
-            group,
+        let header = |group: &str| ListRow::Header {
+            group: group.to_string(),
             count: 1,
             folded: false,
         };

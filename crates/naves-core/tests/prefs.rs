@@ -772,3 +772,22 @@ fn a_project_opens_with_the_roads_and_paths_and_an_empty_choice_is_kept() {
         "every layer switched off stays off"
     );
 }
+
+#[test]
+fn model_prefs_round_trip_and_a_bad_language_falls_back() {
+    let dir = dir();
+    let path = dir.path().join("settings.toml");
+    let mut prefs = Preferences::default();
+    assert_eq!(prefs.models.language, "english");
+    prefs.models.language = "german".into();
+    prefs.models.mods_path = Some("/srv/mods".into());
+    prefs.save(&path).unwrap();
+    assert_eq!(Preferences::load(&path).unwrap(), prefs);
+
+    for bad in ["", "Ger man", "../x"] {
+        let text = format!("[models]\nlanguage = \"{bad}\"\nmods_path = \"\"\n");
+        let prefs = Preferences::parse(&text).unwrap();
+        assert_eq!(prefs.models.language, "english", "{bad:?}");
+        assert_eq!(prefs.models.mods_path, None);
+    }
+}

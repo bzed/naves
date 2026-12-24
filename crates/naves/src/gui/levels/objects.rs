@@ -75,7 +75,8 @@ pub const PLACE_TOOLS: &[ToolDef] = &[ToolDef {
     on_event: Some(place::place_event),
 }];
 
-/// The items of the level: every model of the game's catalogue.
+/// The items of the level: the road pieces. The other models of the game are the browser's, not items of a level
+/// (see `gui::models`).
 #[must_use]
 pub fn items(app: &NavesApp) -> Vec<PaletteItem> {
     app.models()

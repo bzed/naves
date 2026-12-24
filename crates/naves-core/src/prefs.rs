@@ -79,12 +79,82 @@ pub struct Preferences {
     /// Where the external tools are.
     #[serde(skip_serializing_if = "ToolPaths::is_default")]
     pub tools: ToolPaths,
+    /// Where mods are and the language of the in-game names.
+    #[serde(skip_serializing_if = "ModelPrefs::is_default")]
+    pub models: ModelPrefs,
     /// What agents (MCP clients) may do with the running editor.
     #[serde(skip_serializing_if = "AgentPrefs::is_default")]
     pub agent: AgentPrefs,
     /// Tables and keys of a newer version.
     #[serde(flatten)]
     pub other: BTreeMap<String, toml::Value>,
+}
+
+/// The language of the in-game names when the settings say nothing.
+pub const DEFAULT_LANGUAGE: &str = "english";
+/// The longest language name, in characters.
+const MAX_LANGUAGE_LEN: usize = 32;
+
+/// The model lists of the editor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelPrefs {
+    /// The folder that holds the mods that are not from the Workshop.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "some_path"
+    )]
+    pub mods_path: Option<PathBuf>,
+    /// The language of the in-game names, a column of the game's stringtables such as `english` or `german`.
+    #[serde(deserialize_with = "language_name")]
+    pub language: String,
+    /// Keys of a newer version.
+    #[serde(flatten)]
+    pub other: BTreeMap<String, toml::Value>,
+}
+
+impl Default for ModelPrefs {
+    fn default() -> Self {
+        Self {
+            mods_path: None,
+            language: DEFAULT_LANGUAGE.to_string(),
+            other: BTreeMap::new(),
+        }
+    }
+}
+
+impl ModelPrefs {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// An empty path is no path.
+fn some_path<'de, D>(deserializer: D) -> Result<Option<PathBuf>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<PathBuf>::deserialize(deserializer)?.filter(|p| !p.as_os_str().is_empty()))
+}
+
+/// Whether `name` can be stored as the language of the in-game names and read back.
+#[must_use]
+pub fn is_language_name(name: &str) -> bool {
+    (1..=MAX_LANGUAGE_LEN).contains(&name.len())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+}
+
+/// A language name that no stringtable can have is replaced by the default.
+fn language_name<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let name = String::deserialize(deserializer)?;
+    Ok(if is_language_name(&name) {
+        name
+    } else {
+        DEFAULT_LANGUAGE.to_string()
+    })
 }
 
 /// Most ACP agents that can be listed.

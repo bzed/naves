@@ -19,6 +19,7 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)], bridge: bool) -> Feature {
         way_id: id,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family: Family::Asf3,
             drivable: true,
             bridge,
@@ -32,6 +33,7 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)], bridge: bool) -> Feature {
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -70,9 +72,11 @@ fn corner_at(d: f64) -> Vec<Feature> {
 /// part with a lead.
 fn stream() -> WaterLine {
     WaterLine {
+        way: 0,
         points: vec![(515.0, 450.0), (515.0, 550.0)],
         kind: WaterKind::Stream,
         width_m: Some(2.6),
+        intermittent: false,
     }
 }
 
@@ -93,11 +97,13 @@ fn smoothing_runs_before_the_bridges_are_fitted() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: false,
             smooth: false,
             lots: false,
             vegetation: false,
             power: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -109,11 +115,13 @@ fn smoothing_runs_before_the_bridges_are_fitted() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: false,
             smooth: true,
             lots: false,
             vegetation: false,
             power: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -154,11 +162,13 @@ fn a_corner_in_the_approach_of_a_bridge_is_held_and_needs_its_lead() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: false,
             smooth: true,
             lots: false,
             vegetation: false,
             power: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -184,11 +194,13 @@ fn the_switch_off_leaves_the_graph_as_it_was_and_says_so() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: false,
             smooth: false,
             lots: false,
             vegetation: false,
             power: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -208,11 +220,13 @@ fn the_switch_off_leaves_the_graph_as_it_was_and_says_so() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: false,
             smooth: true,
             lots: false,
             vegetation: false,
             power: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],

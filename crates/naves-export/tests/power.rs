@@ -7,31 +7,34 @@
 #![cfg(unix)]
 #![expect(clippy::unwrap_used, reason = "a test fails loudly")]
 
-mod common;
+mod kept;
+mod osm_map;
+mod pbo_pack;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use common::{CENTRE, FLAT_M, MAP_M, dem, dem_of, lat_of, lon_of, pbf};
 use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::warning::Warnings;
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::edits::{
     By, Earthwork, ElementId, HeightMode, NewBridge, NewModel, NewObjectEdit, ObjectAction,
-    ObjectEdits,
+    ObjectEdits, WayAction, WayEdit, WayEdits,
 };
 use naves_core::heightmap::MapGeo;
-use naves_core::objects::{ObjectId, PlacedObject};
+use naves_core::objects::{ObjectId, PlacedObject, piece_transform};
 use naves_core::power::models::{HV_TOWER, pole_model};
+use naves_core::power::wires::{WIRE, WIRE_MAIN};
 use naves_core::project::Project;
 use naves_core::validate::Rule;
 use naves_core::vegetation::tags::{SHIPPED_TAGS, read_tags};
 use naves_export::build::build_with;
 use naves_export::catalog_read::check_power_models;
 use naves_export::generate::{Generated, Stages, generate_with};
-use naves_export::testing::FakeEnv;
+use naves_export::testing::{FakeEnv, SYNTHETIC_CENTRE};
 use naves_formats::odol::synthetic::model_bytes;
 use naves_formats::wrp8::{EditableWorld, WorldObject};
+use osm_map::{CENTRE, FLAT_M, MAP_M, dem, dem_of, lat_of, lon_of, pbf};
 
 const ARCHIVE: &str = "addons/structures_industrial_bliss.pbo";
 const ADDON: &str = "DZ_Structures_Bliss_Industrial";
@@ -151,6 +154,14 @@ fn model_of([x, y, z]: [f64; 3]) -> Vec<u8> {
             .unwrap()
             .copy_from_slice(&v.to_le_bytes());
     }
+    // the centre follows the two boxes; off the author's zero, as the poles of the game have it
+    let centre = at + 48;
+    for (i, v) in SYNTHETIC_CENTRE.iter().enumerate() {
+        bytes
+            .get_mut(centre + 4 * i..centre + 4 * i + 4)
+            .unwrap()
+            .copy_from_slice(&v.to_le_bytes());
+    }
     bytes
 }
 
@@ -167,7 +178,11 @@ fn sizes() -> Vec<(&'static str, [f64; 3])> {
 
 /// The pole archive at `rel` below the fake server with a model for each of `models`.
 fn write_poles(server: &Path, rel: &str, models: &[(&str, [f64; 3])]) {
-    write_archive(server, rel, PREFIX, models);
+    // the archive of the game holds the wire pieces too
+    let mut all = models.to_vec();
+    all.push((WIRE, [0.05, 0.4, 25.0]));
+    all.push((WIRE_MAIN, [0.05, 0.4, 25.0]));
+    write_archive(server, rel, PREFIX, &all);
 }
 
 /// The tower in its archive.
@@ -323,6 +338,7 @@ fn switched_off_the_world_is_unchanged() {
     let without = Map::bare(Opts { line: false, ..ALL });
     // a tower the user places by hand is an object like any other while the stage is off
     for map in [&with, &without] {
+        write_tower(&map.env.server, HV_TOWER.half_box_m);
         let mut edits = ObjectEdits::default();
         edits
             .add_model(NewModel {
@@ -535,6 +551,105 @@ const LARGE: Opts = Opts {
     towers: true,
     ..ALL
 };
+
+/// The rock of these tests, in an archive of the fake client, and its bounding centre.
+const ROCK: &str = "dz\\rocks\\rock_big.p3d";
+const ROCK_CENTRE: [f32; 3] = [1.0, 4.0, -2.0];
+
+fn write_rock(map: &Map) {
+    pbo_pack::pack(
+        &map.env.steam.join("steamapps/common/DayZ"),
+        "Addons/rocks.pbo",
+        "DZ\\rocks",
+        &[(
+            "rock_big.p3d",
+            naves_formats::odol::synthetic::boxed_model_bytes([-1.0; 3], [1.0; 3], ROCK_CENTRE),
+        )],
+    );
+}
+
+#[test]
+fn generated_poles_and_towers_keep_their_positions() {
+    for opts in [ALL, LARGE] {
+        let map = Map::new(opts);
+        map.build(on());
+        let generated = map.generate(on());
+        let seen = kept::assert_kept(&map.proj, &generated, |o| pole_model(&o.model).is_some());
+        assert!(!seen.is_empty(), "{:?}", generated.objects);
+    }
+}
+
+#[test]
+fn a_hand_placed_pole_and_a_model_in_place_of_a_pole_stand_on_their_zero() {
+    let map = Map::new(ALL);
+    write_rock(&map);
+    let built = map.generate(on());
+    edit(
+        &map,
+        &built,
+        401,
+        ObjectAction::Replaced {
+            model: ROCK.to_string(),
+        },
+    );
+    let mut edits = ObjectEdits::load(&map.proj).unwrap();
+    edits
+        .add_model(NewModel {
+            model: WOOD5.to_string(),
+            at: geo(&map, 600.0, 600.0),
+            yaw_deg: 30.0,
+            scale: 1.0,
+            height: HeightMode::Ground,
+            earthwork: None,
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&map.proj).unwrap();
+    map.build(on());
+    let generated = map.generate(on());
+    let world = kept::staged(&map.proj);
+    for (model, centre) in [(ROCK, ROCK_CENTRE), (WOOD5, SYNTHETIC_CENTRE)] {
+        let (i, object) = generated
+            .objects
+            .iter()
+            .enumerate()
+            .find(|(_, o)| o.model == model && (model == ROCK || o.id.is_none()))
+            .unwrap();
+        let ground = generated.heightmap.sample(object.x, object.y).height;
+        assert!((generated.heights[i] - ground).abs() < 1e-3, "{model}");
+        let expected = kept::to_centre(piece_transform(object, ground), centre);
+        assert!(
+            kept::same(world[i].1, expected),
+            "{model}: {:?}, expected {expected:?}",
+            world[i].1
+        );
+    }
+}
+
+#[test]
+fn a_pole_replaced_in_a_world_without_roads_needs_no_road_network() {
+    let map = Map::new(Opts { road: false, ..ALL });
+    write_rock(&map);
+    let built = map.generate(on());
+    edit(
+        &map,
+        &built,
+        401,
+        ObjectAction::Replaced {
+            model: ROCK.to_string(),
+        },
+    );
+    map.env
+        .replace_proton(
+            r#"if [ "$4" = "exit" ]; then mkdir -p "$STEAM_COMPAT_DATA_PATH/pfx/dosdevices"; exit 0; fi
+sandbox="$(dirname "$STEAM_COMPAT_DATA_PATH")"
+for d in naves/worlds/*/; do w="$(basename "$d")"; printf 'OPRW\040\000\000\000' > "$sandbox/out/$w.wrp"; done
+echo "Road 0 dirs: 0" > "$sandbox/binarize.log"
+exit 0"#,
+        )
+        .unwrap();
+    map.build(on());
+}
 
 #[test]
 fn towers_and_wires_reach_the_world() {
@@ -1160,4 +1275,192 @@ fn the_offset_of_a_replaced_bridge_raises_its_deck() {
     edits.save(&map.proj).unwrap();
     let raised = map.generate(on());
     assert_eq!(raised.wires.len(), 0, "{:?}", raised.power_report);
+}
+
+/// A project with a straight single track at 500 m east and, 3 m beside it, a road held by `naves:keep=yes`, so that the
+/// corridor step moves the track about 6 m west; a `minor_line` is drawn along where the track is built.
+fn moved_track_map() -> Map {
+    // the archive and the project, with no OpenStreetMap data yet
+    let map = Map::new(Opts { osm: false, ..ALL });
+    let proj = &map.proj;
+    let mut nodes = Vec::new();
+    let mut put = |id: i64, x: f64, y: f64| nodes.push((id, lat_of(y), lon_of(x)));
+    put(100, 500.0, 200.0);
+    put(110, 500.0, 800.0);
+    put(1010, 503.0, 200.0);
+    put(1011, 503.0, 800.0);
+    for (k, id) in (0..6_u32).zip(700..) {
+        put(id, LINE_X_M, 350.0 + 60.0 * f64::from(k));
+    }
+    let ways = vec![
+        (100, vec![100, 110], vec![("railway", "rail")]),
+        (101, vec![1010, 1011], vec![("highway", "track")]),
+        (70, (700..706).collect(), vec![("power", "minor_line")]),
+    ];
+    std::fs::write(proj.join("osm/map.osm.pbf"), pbf(&nodes, &ways)).unwrap();
+    let mut p = Project::load(proj).unwrap();
+    p.sources.osm = vec!["osm/map.osm.pbf".into()];
+    p.save(proj).unwrap();
+    naves_export::osm_import::import(proj, &p, false).unwrap();
+    let mut edits = WayEdits::default();
+    edits.ways.push(WayEdit {
+        id: ElementId::Osm(101),
+        action: WayAction::Modify,
+        tags: [
+            ("highway", "track"),
+            ("tracktype", "grade1"),
+            ("naves:keep", "yes"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect(),
+        nodes: [1010, 1011].into_iter().map(ElementId::Osm).collect(),
+        base: None,
+        by: By::User,
+    });
+    edits.save(proj).unwrap();
+    map
+}
+
+/// Where the line of [`moved_track_map`] is drawn, in map metres east.
+const LINE_X_M: f64 = 494.0;
+
+#[test]
+fn a_power_pole_keeps_off_a_railway_the_build_moved() {
+    let map = moved_track_map();
+    let out = map.generate(Stages {
+        power: true,
+        rail: true,
+        corridor: true,
+        ..Stages::default()
+    });
+    let project = Project::load(&map.proj).unwrap();
+    let frame = MapGeo::new(&project).unwrap();
+    let drawn: Vec<(f64, f64)> = [350.0, 650.0]
+        .iter()
+        .map(|&y| frame.to_map(lat_of(y), lon_of(LINE_X_M)).unwrap())
+        .collect();
+    let track: Vec<(f64, f64)> = out
+        .objects
+        .iter()
+        .filter(|o| o.id.as_ref().is_some_and(|id| id.preset == "rail"))
+        .map(|o| (o.x, o.y))
+        .filter(|at| (drawn[0].1..=drawn[1].1).contains(&at.1))
+        .collect();
+    assert!(!track.is_empty(), "the map has a track");
+    // the track was built about where the line is drawn
+    for at in &track {
+        let off = naves_core::railclear::distance_to(*at, &drawn).unwrap();
+        assert!(off < 2.0, "the track at {at:?} is {off:.1} m from the line");
+    }
+    let poles = poles(&out);
+    assert!(!poles.is_empty(), "the map has poles");
+    // the pieces' places in order along the track: the line of the track as built
+    let mut line = track.clone();
+    line.sort_by(|a, b| a.1.total_cmp(&b.1));
+    // a single bed is 5 m wide and a pole keeps 3 m from its edge
+    let room = naves_core::rail::RAIL_BED_SINGLE_M / 2.0 + 3.0;
+    for (pole, _) in &poles {
+        if !(line[0].1..=line[line.len() - 1].1).contains(&pole.y) {
+            continue;
+        }
+        let off = naves_core::railclear::distance_to((pole.x, pole.y), &line).unwrap();
+        assert!(
+            off >= room,
+            "a pole at ({:.1}, {:.1}) stands {off:.1} m from the track",
+            pole.x,
+            pole.y
+        );
+    }
+}
+
+/// A project with a stream from west to east at 500 m north and, 1 m from its line, a road held by `naves:keep=yes`, so
+/// that the corridor step moves the stream about 5.7 m south; a `minor_line` is drawn along where the stream is built.
+fn moved_stream_map() -> Map {
+    let map = Map::new(Opts { osm: false, ..ALL });
+    let proj = &map.proj;
+    let mut nodes = Vec::new();
+    let mut put = |id: i64, x: f64, y: f64| nodes.push((id, lat_of(y), lon_of(x)));
+    put(100, 100.0, STREAM_Y_M);
+    put(110, 900.0, STREAM_Y_M);
+    put(1010, 300.0, STREAM_Y_M + 4.0);
+    put(1011, 700.0, STREAM_Y_M + 4.0);
+    for (k, id) in (0..5_u32).zip(700..) {
+        put(id, 380.0 + 60.0 * f64::from(k), STREAM_Y_M - STREAM_MOVE_M);
+    }
+    let ways = vec![
+        (100, vec![100, 110], vec![("waterway", "stream")]),
+        (101, vec![1010, 1011], vec![("highway", "secondary")]),
+        (70, (700..705).collect(), vec![("power", "minor_line")]),
+    ];
+    std::fs::write(proj.join("osm/map.osm.pbf"), pbf(&nodes, &ways)).unwrap();
+    let mut p = Project::load(proj).unwrap();
+    p.sources.osm = vec!["osm/map.osm.pbf".into()];
+    p.save(proj).unwrap();
+    naves_export::osm_import::import(proj, &p, false).unwrap();
+    let mut edits = WayEdits::default();
+    edits.ways.push(WayEdit {
+        id: ElementId::Osm(101),
+        action: WayAction::Modify,
+        tags: [("highway", "secondary"), ("naves:keep", "yes")]
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect(),
+        nodes: [1010, 1011].into_iter().map(ElementId::Osm).collect(),
+        base: None,
+        by: By::User,
+    });
+    edits.save(proj).unwrap();
+    map
+}
+
+/// Where the stream of [`moved_stream_map`] is drawn, in map metres north.
+const STREAM_Y_M: f64 = 500.0;
+/// How far south the step moves it, in metres.
+const STREAM_MOVE_M: f64 = 5.7;
+
+#[test]
+fn a_power_pole_keeps_off_a_stream_the_build_moved() {
+    let map = moved_stream_map();
+    let out = map.generate(Stages {
+        power: true,
+        water: true,
+        corridor: true,
+        ..Stages::default()
+    });
+    let moved = out
+        .corridor
+        .as_ref()
+        .unwrap()
+        .moved
+        .iter()
+        .find(|m| m.id.starts_with("100#"))
+        .map(|m| m.sideways_m)
+        .unwrap_or_default();
+    // the stream was built about where the line is drawn
+    assert!(
+        (moved - STREAM_MOVE_M).abs() < 1.0,
+        "the stream moved {moved} m"
+    );
+    let frame = MapGeo::new(&Project::load(&map.proj).unwrap()).unwrap();
+    let drawn: Vec<(f64, f64)> = [380.0, 620.0]
+        .iter()
+        .map(|&x| {
+            frame
+                .to_map(lat_of(STREAM_Y_M - STREAM_MOVE_M), lon_of(x))
+                .unwrap()
+        })
+        .collect();
+    let poles = poles(&out);
+    assert!(!poles.is_empty(), "the map has poles");
+    for (pole, _) in &poles {
+        // the channel of a stream is more than 4 m wide at the top of its banks
+        let off = naves_core::railclear::distance_to((pole.x, pole.y), &drawn).unwrap();
+        assert!(
+            off >= 2.0,
+            "a pole at ({:.1}, {:.1}) stands {off:.1} m from the middle of the stream",
+            pole.x,
+            pole.y
+        );
+    }
 }

@@ -23,8 +23,10 @@ mod layout;
 pub(crate) mod levels;
 mod map_view;
 mod missing_inputs;
+pub(crate) mod models;
+mod mods;
 mod osm_import;
-mod palette;
+pub(crate) mod palette;
 mod palette_list;
 mod picture;
 mod prefs_agents;
@@ -43,7 +45,7 @@ mod theme;
 mod trees;
 mod view_presets;
 mod viewport;
-mod worker;
+pub(crate) mod worker;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -187,6 +189,10 @@ pub struct NavesApp {
     /// The game's road pieces, junctions and bridges, once they are read.
     catalog: Option<Arc<naves_core::catalog::PieceCatalog>>,
     catalog_job: Option<CatalogJob>,
+    /// The general model catalogue and the list of the model browser.
+    browser: models::Browser,
+    /// The mods of the project on this machine.
+    mods: mods::Mods,
     /// The tool paths the catalogue was asked for, to read it again when they change.
     catalog_tools: naves_core::prefs::ToolPaths,
     /// The edit session: the ways with the hand-made edits.
@@ -312,7 +318,9 @@ pub struct NavesApp {
     /// "Get missing data": the run that fetches every input the project lacks, and what it said.
     missing: missing_inputs::MissingInputsState,
     log: Vec<Line>,
-    locate_tools: ToolLocator,
+    locate_tools: std::rc::Rc<ToolLocator>,
+    /// The models of the game need the game folder alone, so they are not located with the tools.
+    locate_game: worker::LocateGame,
     /// A fetch of imagery, running in the background.
     fetch: Option<FetchJob>,
     /// The network that fetches use.
@@ -342,18 +350,52 @@ impl Drop for NavesApp {
 }
 
 impl NavesApp {
-    /// Opens the project in `dir`; `locate_tools` is called when a build starts.
+    /// Opens the project in `dir`; `locate_tools` is called when a build starts. The models of the game are read
+    /// from the game folder of these tools. For the tests, whose fake tools are all there; the window uses
+    /// [`NavesApp::open_locating`].
     ///
     /// # Errors
     ///
     /// The project file cannot be loaded.
+    #[cfg(test)]
+    pub fn open(
+        dir: &Path,
+        locate_tools: ToolLocator,
+    ) -> Result<Self, naves_core::project::ProjectError> {
+        let locate_tools = std::rc::Rc::new(locate_tools);
+        let tools = std::rc::Rc::clone(&locate_tools);
+        let locate_game = Box::new(move || match tools() {
+            Ok(tools) => Ok(naves_export::tools::GameDirs {
+                dayz: tools.binarize.dayz,
+                cache_dir: tools.cache_dir,
+            }),
+            Err(error) => Err(worker::ModelsError::other(error)),
+        });
+        Self::new(dir, locate_tools, locate_game)
+    }
+
+    /// Opens the project in `dir`; `locate_tools` is called when a build starts. The game folder is located on its
+    /// own, so that a missing tool does not hide the models.
+    ///
+    /// # Errors
+    ///
+    /// The project file cannot be loaded.
+    pub fn open_locating(
+        dir: &Path,
+        locate_tools: ToolLocator,
+        locate_game: worker::LocateGame,
+    ) -> Result<Self, naves_core::project::ProjectError> {
+        Self::new(dir, std::rc::Rc::new(locate_tools), locate_game)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one struct literal that names every field of the app"
     )]
-    pub fn open(
+    fn new(
         dir: &Path,
-        locate_tools: ToolLocator,
+        locate_tools: std::rc::Rc<ToolLocator>,
+        locate_game: worker::LocateGame,
     ) -> Result<Self, naves_core::project::ProjectError> {
         let form = SettingsForm::load(dir)?;
         let inputs = heightmap_inputs(&form.project);
@@ -392,6 +434,8 @@ impl NavesApp {
             roads_progress: progress::RoadProgress::default(),
             catalog: None,
             catalog_job: None,
+            browser: models::Browser::default(),
+            mods: mods::Mods::default(),
             catalog_tools: naves_core::prefs::ToolPaths::default(),
             edit: edit::EditState::None,
             drawing: edit::tools::Drawing::default(),
@@ -471,6 +515,7 @@ impl NavesApp {
             missing: missing_inputs::MissingInputsState::default(),
             log: Vec::new(),
             locate_tools,
+            locate_game,
             fetch: None,
             http: imagery::real_http(),
             user_catalog: imagery::user_catalog(),
@@ -964,11 +1009,12 @@ impl NavesApp {
         }
     }
 
-    /// Reads the game's road pieces in the background.
+    /// Reads the game's road pieces and all its models in the background.
     fn reload_catalog(&mut self) {
         self.catalog_tools = self.prefs.tools.clone();
         self.catalog = None;
         self.catalog_job = Some(CatalogJob::start((self.locate_tools)()));
+        self.reload_models();
     }
 
     fn poll_catalog(&mut self) {
@@ -978,14 +1024,13 @@ impl NavesApp {
         self.catalog_job = None;
         // A catalogue that cannot be read leaves the models out; the Roads panel already says which tool is missing.
         self.catalog = result.ok().map(Arc::new);
+        self.browser.relist(self.catalog.as_deref());
     }
 
-    /// The items of the game's catalogue: pieces, junctions and bridges. None until it is read.
+    /// The items of the game's road catalogue: pieces, junctions and bridges. None until it is read. The other
+    /// models are not items of a level: see [`models`].
     fn models(&self) -> Vec<palette::PaletteItem> {
-        self.catalog
-            .as_deref()
-            .map(levels::roads::catalog_items)
-            .unwrap_or_default()
+        self.browser.road_items().to_vec()
     }
 
     /// Takes in what the roads job reported: the stage it is at, then the roads or why there are none.
@@ -1031,6 +1076,7 @@ impl NavesApp {
                 }
                 let mut session = edit::EditSession::new(source);
                 session.watch(self.form.dir());
+                self.mods.forget_problems();
                 edit::EditState::Ready(Box::new(session))
             }
             Err(error) => {
@@ -1151,6 +1197,8 @@ impl NavesApp {
         self.poll_get_missing();
         self.poll_roads();
         self.poll_catalog();
+        self.poll_mods();
+        self.poll_models();
         self.poll_source();
         self.poll_preview();
         if let Some(result) = self.job.as_ref().and_then(HeightmapJob::poll) {
@@ -1212,6 +1260,7 @@ impl NavesApp {
                             planning,
                             lots,
                             edits,
+                            mods,
                         } = output;
                         self.build_problems
                             .extend(warnings.iter().cloned().map(problems::Problem::note));
@@ -1221,6 +1270,7 @@ impl NavesApp {
                         self.log.extend(smoothing.into_iter().map(Line::Info));
                         self.log.extend(lots.into_iter().map(Line::Info));
                         self.log.extend(edits.into_iter().map(Line::Info));
+                        self.log.extend(mods.into_iter().map(Line::Info));
                         self.log.push(Line::Result(format!(
                             "Mod: {}\nMission: {}",
                             mod_dir.display(),
@@ -1267,6 +1317,8 @@ impl NavesApp {
             || self.preview_job.is_some()
             || self.roads_job.is_some()
             || self.source_job.is_some()
+            || self.browser.is_loading()
+            || self.mods.is_listing()
     }
 
     /// Draws the whole window into `ui`.
@@ -1424,6 +1476,7 @@ impl NavesApp {
         rows.extend(self.road_problems.iter().cloned());
         rows.extend(self.edit_problems.iter().cloned());
         rows.extend(self.agent_problems.rows());
+        rows.extend(self.mod_problems());
         // a level that could not be generated is seen from every level, not only in its own panel: the problem
         // belongs to no level, so the list shows it wherever you are
         if let HeightmapState::Failed(error) = &self.heightmap {
@@ -1733,23 +1786,19 @@ impl NavesApp {
             return;
         }
         let all = self.items();
-        let scope = self.selector_scope(level);
-        let listed = palette::in_scope(&all, level, scope)
-            .into_iter()
-            .filter(|i| i.group != edit::earthwork::GROUP)
-            .count();
         let fits = |i: &&palette::PaletteItem| i.fits.contains(&level);
         let shapes = all
             .iter()
             .filter(fits)
             .filter(|i| i.group == edit::earthwork::GROUP)
             .count();
-        if all
-            .iter()
-            .filter(fits)
-            .any(|i| i.group != edit::earthwork::GROUP)
+        if self.lists_models(level)
+            || all
+                .iter()
+                .filter(fits)
+                .any(|i| i.group != edit::earthwork::GROUP)
         {
-            let count = match listed {
+            let count = match self.found(level).listed {
                 1 => "1 item".to_owned(),
                 n => format!("{n} items"),
             };
@@ -1860,8 +1909,8 @@ impl NavesApp {
         });
     }
 
-    /// The project's own settings, in four sections: where the map lies, its size, the satellite imagery and the
-    /// source files.
+    /// The project's own settings, in five sections: where the map lies, its size, the satellite imagery, the
+    /// source files and the mods.
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(error) = &self.form.error {
             // above the sections, so that it is seen whichever field it is about
@@ -1875,6 +1924,7 @@ impl NavesApp {
         }
         self.imagery_settings_section(ui);
         self.sources_section(ui);
+        self.mods_section(ui);
     }
 
     /// Level 0's satellite imagery: the brightness, then the files and what can be fetched.
@@ -2459,11 +2509,9 @@ impl NavesApp {
     /// The section under the stack: what is selected, or the model picked in the list; nothing while there is
     /// neither.
     fn selected_section(&mut self, ui: &mut egui::Ui) {
-        let items = self.items();
-        let picked = self.item.as_deref().is_some_and(|id| {
-            items
-                .iter()
-                .any(|i| i.id == id && i.kind == palette::ItemKind::Model)
+        let picked = self.item.clone().is_some_and(|id| {
+            self.item_by_id(&id)
+                .is_some_and(|i| i.kind == palette::ItemKind::Model)
         });
         let title = if self.selection.is_some() {
             "Selected"
@@ -2536,12 +2584,15 @@ impl NavesApp {
                 .cloned()
         });
         if let Some(model) = model {
-            let is_road_part = self
-                .catalog
-                .as_deref()
-                .is_some_and(|catalog| catalog.is_road_part(&model.model));
-            let name = levels::roads::model_name(&model.model);
-            if let Some(change) = edit::place::model_properties(ui, &model, &name, is_road_part) {
+            let catalog = self.catalog.as_deref();
+            let is_road_part = catalog.is_some_and(|catalog| catalog.is_road_part(&model.model));
+            // without the road catalogue it is not known which models it has an outline for
+            let can_fit =
+                catalog.is_none_or(|catalog| catalog.placed_footprint(&model.model).is_some());
+            let name = self.listed_name(&model.model);
+            if let Some(change) =
+                edit::place::model_properties(ui, &model, &name, is_road_part, can_fit)
+            {
                 // a failure is a problem and in the log already
                 self.change_model(model.id, &change).ok();
             }
@@ -2574,14 +2625,13 @@ impl NavesApp {
             return;
         }
         let Some(selection) = &self.selection else {
-            let items = self.items();
-            let model = self.item.as_deref().and_then(|id| {
-                items
-                    .iter()
-                    .find(|i| i.id == id && i.kind == palette::ItemKind::Model)
-            });
+            let model = self
+                .item
+                .clone()
+                .and_then(|id| self.item_by_id(&id))
+                .filter(|i| i.kind == palette::ItemKind::Model);
             if let Some(model) = model {
-                edit::properties::model_card(ui, model);
+                edit::properties::model_card(ui, &model);
             }
             return;
         };
@@ -2827,10 +2877,12 @@ fn gpu_info(cc: &eframe::CreationContext<'_>) -> Option<GpuInfo> {
 }
 
 fn open_app(dir: &Path) -> anyhow::Result<NavesApp> {
-    let mut app = NavesApp::open(
+    let mut app = NavesApp::open_locating(
         dir,
         Box::new(|| crate::user_prefs::locate_tools().map_err(|e| e.to_string())),
-    )?;
+        Box::new(|| crate::user_prefs::locate_game().map_err(worker::ModelsError::from)),
+    )?
+    .with_mod_libraries(mods::find_libraries());
     if let Some(path) = crate::user_prefs::path() {
         app = app.with_preferences(path);
     }

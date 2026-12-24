@@ -1422,26 +1422,55 @@ fn cover_below_the_size_line(real_m: f32, percent: u8, highest: bool) -> (f64, f
     (cover, trees as f64 / runs.len() as f64 / 9.0)
 }
 
-#[test]
-fn smaller_trees_towards_the_size_line_stand_closer_and_keep_the_cover() {
-    for percent in [35_u8, 60, 75] {
-        let (far, per_ha) = cover_below_the_size_line(700.0, percent, true);
-        println!("{percent} %: far below {far:.3} with {per_ha:.0} plants per ha");
-        for highest in [true, false] {
-            for h in [1500.0_f32, 1650.0, 1750.0, 1850.0] {
-                let (cover, per_ha) = cover_below_the_size_line(h, percent, highest);
-                println!(
-                    "{percent} % at {h} m, highest trees {highest}: {cover:.3} with {per_ha:.0} plants per ha"
-                );
-                // where only small trees stand they reach the cover less exactly
-                let within = if highest && h > 1700.0 { 0.10 } else { 0.05 };
-                assert!(
-                    (cover - far).abs() <= within,
-                    "{percent} % at {h} m: {cover} instead of {far}"
-                );
-            }
-        }
+/// Smaller trees towards the size line stand closer and keep the cover of `percent`: at four heights, with the size line
+/// from the highest trees of the data or from the bands (see [`cover_below_the_size_line`]).
+fn the_cover_is_kept(percent: u8, highest: bool) {
+    let (far, per_ha) = cover_below_the_size_line(700.0, percent, true);
+    println!("{percent} %: far below {far:.3} with {per_ha:.0} plants per ha");
+    for h in [1500.0_f32, 1650.0, 1750.0, 1850.0] {
+        let (cover, per_ha) = cover_below_the_size_line(h, percent, highest);
+        println!(
+            "{percent} % at {h} m, highest trees {highest}: {cover:.3} with {per_ha:.0} plants per ha"
+        );
+        // where only small trees stand they reach the cover less exactly
+        let within = if highest && h > 1700.0 { 0.10 } else { 0.05 };
+        assert!(
+            (cover - far).abs() <= within,
+            "{percent} % at {h} m: {cover} instead of {far}"
+        );
     }
+}
+
+// one test per cover and size line, so that they run side by side: together they took 11 minutes of a coverage run
+
+#[test]
+fn smaller_trees_keep_a_cover_of_35_percent_towards_the_highest_trees() {
+    the_cover_is_kept(35, true);
+}
+
+#[test]
+fn smaller_trees_keep_a_cover_of_35_percent_towards_the_line_of_the_bands() {
+    the_cover_is_kept(35, false);
+}
+
+#[test]
+fn smaller_trees_keep_a_cover_of_60_percent_towards_the_highest_trees() {
+    the_cover_is_kept(60, true);
+}
+
+#[test]
+fn smaller_trees_keep_a_cover_of_60_percent_towards_the_line_of_the_bands() {
+    the_cover_is_kept(60, false);
+}
+
+#[test]
+fn smaller_trees_keep_a_cover_of_75_percent_towards_the_highest_trees() {
+    the_cover_is_kept(75, true);
+}
+
+#[test]
+fn smaller_trees_keep_a_cover_of_75_percent_towards_the_line_of_the_bands() {
+    the_cover_is_kept(75, false);
 }
 
 /// A wood on a slope from 1200 to 1650 m real: more than 300 m below the tree line of 2000 m everywhere.

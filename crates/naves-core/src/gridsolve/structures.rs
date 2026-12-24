@@ -11,7 +11,7 @@
 //!   stays below the underside it hangs down to plus [`BRIDGE_AIR_M`] and, within the end guard of a free end, below
 //!   the deck's surface (the same vertices and the same heights the build's own check measures, see
 //!   [`crate::conform::spans_above_underside`]), and over a road it crosses the deck keeps
-//!   [`BRIDGE_CLEARANCE_M`] above the ground the road below lies on.
+//!   [`crate::profile::BRIDGE_CLEARANCE_M`] above the ground the road below lies on.
 //! - A **junction** and a **ring** hold the ground of their patch on a plane of three free unknowns: the plane may
 //!   tilt along the ground it found, and the ground of the patch is moved onto it.
 //! - A **lot**'s surface is not free: it is the surface [`crate::lot`] fitted, and the ground of a road over a lot
@@ -29,9 +29,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::bridgeground::BridgeSpan;
 use crate::conform::{BRIDGE_AIR_M, Grid, band, free_ends, guard_length};
 use crate::junctions::Junctions;
-use crate::profile::BRIDGE_CLEARANCE_M;
 
-use super::constants::{EQUAL_TOLERANCE_M, SLACK_COST, W_GROUND};
+use super::constants::{EQUAL_TOLERANCE_M, RAIL_SLACK_COST, SLACK_COST, W_GROUND};
 use super::corridor::Corridor;
 use super::rules::{Builder, Expr};
 use super::{GridInput, GridSolveError, SlackRule};
@@ -49,6 +48,14 @@ pub struct GridCrossing {
     pub at: (f64, f64),
     /// How thick the deck is at the crossing, in metres: what hangs below its surface there.
     pub thickness: f64,
+    /// The room the deck keeps over the line below, in metres: [`crate::profile::BRIDGE_CLEARANCE_M`], or
+    /// [`crate::rail::RAIL_CLEARANCE_M`] for a road bridge over a rail.
+    pub wanted: f64,
+    /// Whether one of the two lines is a rail: a shortage is `rail_clearance`, not `bridge_clearance`.
+    pub rail: bool,
+    /// The height of the water below the deck there, in metres, where the deck crosses water and not a road: the
+    /// clearance is over this fixed level, and a shortage is `water_clearance`.
+    pub level: Option<f64>,
 }
 
 impl Builder<'_> {
@@ -66,6 +73,7 @@ impl Builder<'_> {
         &mut self,
         input: &GridInput<'_>,
         corridor: &Corridor,
+        rails: &BTreeSet<usize>,
     ) -> Result<Vec<(String, usize)>, GridSolveError> {
         // the rows below are added through `&mut self`, so the footprint the road rules found is taken once
         let footprint = self.footprint().clone();
@@ -73,7 +81,7 @@ impl Builder<'_> {
         self.add_junctions(input.junctions, &footprint)?;
         self.add_rings(input.junctions, &footprint)?;
         self.add_lots(input.junctions, corridor)?;
-        self.add_water(input, &footprint)?;
+        self.add_water(input, &footprint, rails)?;
         Ok(decks)
     }
 
@@ -193,7 +201,7 @@ impl Builder<'_> {
         });
     }
 
-    /// The row of `crossing`: the deck keeps [`BRIDGE_CLEARANCE_M`] over the ground the road it crosses lies on.
+    /// The row of `crossing`: the deck keeps [`crate::profile::BRIDGE_CLEARANCE_M`] over the ground the road it crosses lies on.
     fn add_crossing(
         &mut self,
         deck: usize,
@@ -209,12 +217,33 @@ impl Builder<'_> {
                 crossing.at.0, crossing.at.1, crossing.thickness
             )));
         }
-        // the road below lies on the terrain there
+        // the road below lies on the terrain there, water stands at its level
+        let below = match crossing.level {
+            Some(level) if !level.is_finite() => {
+                return Err(invalid(format!(
+                    "the water under bridge {stretch} is at {level}, which is no height"
+                )));
+            }
+            Some(level) => Expr::constant(level),
+            None => self.sample(crossing.at.0, crossing.at.1),
+        };
         let clear = Expr::unknown(deck)
             .sub(&Expr::constant(crossing.thickness))
-            .sub(&self.sample(crossing.at.0, crossing.at.1));
-        let slack = self.new_slack(SlackRule::Clearance, crossing.at, None, SLACK_COST);
-        self.bound_lower(&clear, BRIDGE_CLEARANCE_M, slack, 1.0);
+            .sub(&below);
+        let rule = if crossing.level.is_some() {
+            SlackRule::WaterClearance
+        } else if crossing.rail {
+            SlackRule::RailClearance
+        } else {
+            SlackRule::Clearance
+        };
+        let cost = if crossing.rail {
+            RAIL_SLACK_COST
+        } else {
+            SLACK_COST
+        };
+        let slack = self.new_slack(rule, crossing.at, None, cost);
+        self.bound_lower(&clear, crossing.wanted, slack, 1.0);
         Ok(())
     }
 
@@ -331,8 +360,19 @@ impl Builder<'_> {
         &mut self,
         input: &GridInput<'_>,
         footprint: &BTreeSet<usize>,
+        rails: &BTreeSet<usize>,
     ) -> Result<(), GridSolveError> {
         for &vertex in footprint {
+            // a railway's height is a constant: the water gives it no row, and a track under the surface is the water's
+            // finding after the solve (water plan Task 5, review finding I4)
+            if rails.contains(&vertex) {
+                continue;
+            }
+            // ground that keeps its height is nobody's to raise to the water: a bed the water dug is held below the
+            // surface on purpose, and hand-shaped ground is the user's (water plan Task 5, ruling I4)
+            if input.held.get(vertex).copied().unwrap_or(false) {
+                continue;
+            }
             let Some(p) = self.position(vertex) else {
                 continue;
             };

@@ -1199,6 +1199,7 @@ fn a_panel_steps_shape_is_as_long_as_the_step_not_as_the_strips_old_joints() {
 
 fn stretch_of(id: &str, start: i64, end: i64, bridge: bool) -> Stretch {
     Stretch {
+        service: false,
         id: id.to_string(),
         family: naves_core::catalog::Family::Grav,
         drivable: true,
@@ -1219,6 +1220,8 @@ fn stretch_of(id: &str, start: i64, end: i64, bridge: bool) -> Stretch {
         plan: false,
         earthwork: true,
         link: false,
+        unclassified: false,
+        path: false,
         ways: Vec::new(),
     }
 }
@@ -1279,4 +1282,128 @@ fn the_chain_of_a_bridge_follows_the_ends_of_the_stretches_not_the_node_ids_in_t
     let spans = bridge_spans(&net, &strips, &catalog, &graph);
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].own_strips, vec![0, 1]);
+}
+
+// --- a deck far above the ground, a clearance no deck can have (Task 16 B3c) -----------------------------------------
+
+use naves_core::bridgeground::decks_far_from_ground;
+use naves_core::bridgekind::FILL_MAX_M;
+use naves_core::profile::Clearance;
+use naves_core::validate::{Rule, deck_far_violations, implausible_clearance_violations};
+
+/// A 0.6 m panel step of a bridge `id` from `first` to `second`.
+fn panel_step(id: &str, first: (f64, f64, f64), second: (f64, f64, f64)) -> BridgeSpan {
+    BridgeSpan {
+        stretch: id.to_string(),
+        ..level(first, second, 0.6, 4.0)
+    }
+}
+
+#[test]
+fn a_normal_bridge_is_not_far_from_the_ground() {
+    // a panel grid of two steps a metre over flat ground at 100 m, and a viaduct of two models whose middle stands 60 m
+    // over a valley but whose ends sit on the ground: neither is reported (the joint of two parts is no end of the deck)
+    let base = terrain(|x, _| {
+        if (60.0..140.0).contains(&x) {
+            40.0
+        } else {
+            100.0
+        }
+    });
+    let spans = vec![
+        panel_step("panels", (20.0, 20.0, 101.0), (32.0, 20.0, 101.0)),
+        panel_step("panels", (32.0, 20.0, 101.0), (44.0, 20.0, 101.0)),
+        BridgeSpan {
+            stretch: "viaduct".to_string(),
+            ..level((50.0, 100.0, 100.5), (100.0, 100.0, 100.5), 2.0, 5.0)
+        },
+        BridgeSpan {
+            stretch: "viaduct".to_string(),
+            ..level((100.0, 100.0, 100.5), (150.0, 100.0, 100.5), 2.0, 5.0)
+        },
+    ];
+    let found = decks_far_from_ground(&spans, &base, &|id| (id == "panels").then_some(0.0));
+    assert_eq!(found, Vec::new());
+    assert_eq!(deck_far_violations(&found), Vec::new());
+}
+
+#[test]
+fn a_deck_end_far_above_the_ground_is_reported() {
+    // flat ground at 100 m: a panel grid whose end is 8 m up (a panel rests on its ends: 0.6 m + FILL_MAX_M allowed) and a
+    // model whose end is 45 m up (30 m of earthwork allowance on flat ground); the other end of each sits on the ground
+    let base = flat(100.0);
+    let spans = vec![
+        panel_step("panels", (20.0, 20.0, 100.5), (32.0, 20.0, 108.0)),
+        BridgeSpan {
+            stretch: "model".to_string(),
+            ..level((20.0, 100.0, 101.0), (60.0, 100.0, 145.0), 2.0, 5.0)
+        },
+    ];
+    let found = decks_far_from_ground(&spans, &base, &|id| (id == "panels").then_some(0.0));
+    let summary: Vec<(String, (f64, f64), f64, f64)> = found
+        .iter()
+        .map(|d| (d.stretch.clone(), d.at, d.above_m, d.limit_m))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("model".to_string(), (60.0, 100.0), 45.0, 30.0),
+            ("panels".to_string(), (32.0, 20.0), 8.0, 0.6 + FILL_MAX_M),
+        ]
+    );
+    let violations = deck_far_violations(&found);
+    assert!(
+        violations
+            .iter()
+            .all(|v| v.rule == Rule::BridgeDeckFarFromGround),
+        "{violations:?}"
+    );
+    assert!(
+        violations[0].message.contains("model") && violations[0].message.contains("45.0 m"),
+        "{}",
+        violations[0].message
+    );
+}
+
+#[test]
+fn a_clearance_no_deck_can_have_is_reported() {
+    // 4.5 m are wanted: 20 m is a high bridge, 255 m (Berchtesgaden 2048, a deck made of bridges far apart) is none
+    let clearance = |reached: f64| Clearance {
+        at: (10.0, 20.0),
+        reached,
+        wanted: 4.5,
+        rail: false,
+    };
+    assert_eq!(
+        implausible_clearance_violations(&[clearance(4.5), clearance(20.0), clearance(34.5)]),
+        Vec::new()
+    );
+    let found = implausible_clearance_violations(&[clearance(255.0)]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rule, Rule::BridgeClearanceImplausible);
+    assert_eq!(found[0].at, (10.0, 20.0));
+    assert!(
+        found[0].message.contains("255.0 m") && found[0].message.contains("34.5 m"),
+        "{}",
+        found[0].message
+    );
+}
+
+#[test]
+fn a_panel_grid_over_a_road_may_stand_its_clearance_higher() {
+    // flat ground at 100 m and a panel grid whose end is 5.7 m up (Berchtesgaden 2048, bridge 39605281): over a road it keeps
+    // 4.5 m of clearance, so it may stand 4.5 + 0.6 + FILL_MAX_M; over nothing the same end is reported
+    let base = flat(100.0);
+    let spans = vec![panel_step(
+        "panels",
+        (20.0, 20.0, 100.5),
+        (32.0, 20.0, 105.7),
+    )];
+    let over_road = decks_far_from_ground(&spans, &base, &|_| Some(4.5));
+    assert_eq!(over_road, Vec::new());
+    let over_nothing = decks_far_from_ground(&spans, &base, &|_| Some(0.0));
+    let limits: Vec<f64> = over_nothing.iter().map(|d| d.limit_m).collect();
+    assert_eq!(limits, vec![0.6 + FILL_MAX_M]);
+    // a model is judged by the road's earthwork allowance whatever passes under it
+    assert_eq!(decks_far_from_ground(&spans, &base, &|_| None), Vec::new());
 }

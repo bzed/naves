@@ -32,6 +32,8 @@ mod edit;
 mod ground_edit;
 mod layers;
 mod levels;
+mod models;
+mod mods;
 mod objects;
 mod osm_import;
 mod palette;
@@ -165,6 +167,7 @@ fn step_until_settled(harness: &mut Harness<'_, NavesApp>) {
             && app.source_job.is_none()
             && app.preview_job.is_none()
             && app.catalog_job.is_none()
+            && !app.browser.is_loading()
     });
     harness.run_steps(3);
 }

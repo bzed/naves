@@ -85,6 +85,9 @@ roll_deg: f64 }`), `crates/naves/src/mcp/mod.rs` (`objects_place`/`objects_chang
   `pub fn object_transform(object: &PlacedObject, orientation: Orientation, ground: &Heightmap) -> [f32; 12]` (the 8WVR
   layout of `piece_transform`: rotation columns × scale, then x, height, y); `Draped` for road pieces, junctions, panels
   per Task 1; `pub fn object_matrix(t: &[f32; 12]) -> [[f32; 4]; 4]` for the renderer (same numbers, view axes).
+- The signature needs the model's bounding centre and `has_own_origin` as well: a world file positions the bounding
+  centre, and only what the build generates with a height of its own is written by it (`docs/formats/binarize-world.md`,
+  "Where a world file puts a model").
 
 - [ ] **Step 1: failing tests**: `yaw_only_equals_the_old_piece_transform` (bit-identical to today's output for road
   pieces), `the_wrp_writer_and_the_view_agree` (anti-goal test: objects with pitch, roll, scale, offset; WRP bytes
