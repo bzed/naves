@@ -13,6 +13,8 @@
     reason = "test helper code; failing loudly is the point, and the protobuf helpers are one-off"
 )]
 
+mod pbo_pack;
+
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -1627,6 +1629,16 @@ fn the_report_counts_object_edits() {
         .unwrap();
     edits.save(&proj).unwrap();
 
+    // the rock is in an archive of the game
+    pbo_pack::pack(
+        &env.steam.join("steamapps/common/DayZ"),
+        "Addons/rocks.pbo",
+        "DZ\\rocks",
+        &[(
+            "rock_big.p3d",
+            naves_formats::odol::synthetic::boxed_model_bytes([-1.0; 3], [1.0; 3], [0.0; 3]),
+        )],
+    );
     let out = build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
     let report: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(proj.join("build/report.json")).unwrap())

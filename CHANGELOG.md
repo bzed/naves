@@ -292,6 +292,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Every model that can be placed builds: a model of any archive of the game (a house, a plant, a prop) is copied from
+  the DayZ game install for `binarize` and removed again. Before, such a build failed with "Cannot open object", and
+  a world with only placed models failed for a road network it cannot have.
+- A placed or replacing model stands where the map shows it: its origin, not its bounding centre, is at the chosen
+  point and on the ground (plus the height offset). Before, it sat lower by the height of its centre and was shifted
+  sideways, and the map drew the outline of a model around the point. Road pieces, junctions, bridges, panels, pipes,
+  poles and wires are placed as before.
 - A second `object_edit` over MCP of an object that was already moved keeps the place the build first made the object
   at, as the editor does. Before, it recorded the moved place, so that after a move of more than 25 m the edit no
   longer found its object and was reported as `orphaned_edit`. A second move without `yaw_deg` also keeps the turn

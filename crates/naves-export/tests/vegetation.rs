@@ -13,6 +13,7 @@
 )]
 
 mod common;
+mod pbo_pack;
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -346,6 +347,16 @@ fn write_plants_archive(server: &Path) {
     write_archive(server, "addons/plants.pbo", "DZ\\plants", "dz\\plants\\");
 }
 
+/// The archive of the fake client with the rock that `edits/objects.toml` places in these tests.
+fn write_rock_archive(env: &FakeEnv) {
+    pbo_pack::pack(
+        &env.steam.join("steamapps/common/DayZ"),
+        "Addons/rocks.pbo",
+        "DZ\\rocks",
+        &[("rock_big.p3d", plant_model_of(3.0))],
+    );
+}
+
 /// The Nasdara archive of the fake server.
 fn write_nasdara_archive(server: &Path) {
     write_archive(
@@ -367,6 +378,7 @@ fn setup_with(opts: Opts) -> (tempfile::TempDir, FakeEnv, PathBuf, Project) {
     let dir = tempfile::tempdir().unwrap();
     let env = FakeEnv::new(&dir.path().join("fake")).unwrap();
     write_plants_archive(&env.server);
+    write_rock_archive(&env);
     if opts.nasdara {
         write_nasdara_archive(&env.server);
     }
@@ -891,6 +903,7 @@ fn with_vegetation_off_no_plant_archive_is_read_and_the_files_have_no_plants() {
     let proj = dir.path().join("proj");
     std::fs::create_dir_all(&proj).unwrap();
     project(&proj);
+    write_rock_archive(&env);
     assert!(!env.server.join("addons/plants.pbo").exists());
     build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
     let text = std::fs::read_to_string(proj.join("build/report.json")).unwrap();

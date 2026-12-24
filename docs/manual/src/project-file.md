@@ -593,6 +593,14 @@ A **placed model** stands where its `at` is, turned by its `yaw_deg` and scaled 
 at that point; `height = { offset = m }` lifts it by real metres, so with a height scale of 0.5 an offset of 2 m lifts it
 1 map metre. The placed models come after the objects the build generates in the world file, in the order of their ids.
 
+What stands at `at` is the model's origin, the point its author built it around (for a house the floor level at its
+door or middle). The world file holds the model's bounding centre, which `naves build` computes from the model. Road
+pieces, junctions, bridges, panels, pipes, poles and wires keep their own rules.
+
+Any model of the game can be placed. `naves build` takes the models that `binarize` needs from the DayZ game install
+(`DAYZ`; the road, pole and plant archives from the DayZ Server as before), only the `.p3d` files it uses, and
+removes them again after `binarize`. A model that no archive holds stops the build with its name.
+
 A **bridge replacement** takes a whole span — a bridge OpenStreetMap drew, or one the build put over a dip: the span
 whose middle is nearest to `at` within 25 m, and of two such spans the one that shares a way with `ways`. Every object
 the span was built from is removed, and the model stands at the middle of the span, turned with it unless `yaw_deg`

@@ -24,7 +24,7 @@ use dayzmake_core::index::catalogue::{
 use dayzmake_core::index::config::{
     build_source, merge_sources, vanilla_config_pbos_with_warnings,
 };
-use dayzmake_core::index::files::{FileIndexOptions, FileLookup, files, pbo_files_with};
+use dayzmake_core::index::files::{FileEntry, FileIndexOptions, FileLookup, files, pbo_files_with};
 use dayzmake_core::index::find::{Query, find};
 use dayzmake_core::index::mods::{ModSpec, resolve_mod};
 use dayzmake_core::index::steam::Branch;
@@ -99,6 +99,10 @@ pub struct ModelInfo {
     pub category: Category,
     /// The visible box of an object of a world file, in model space; see [`ModelCatalog::map_entry`].
     pub bounds: Bounds,
+    /// The bounding centre, the point of the model that a world file positions, in the coordinates of its author:
+    /// add it to a point of `bounds` to measure it from the author's zero. Zero for an MLOD model, whose `bounds`
+    /// are in the coordinates of its author.
+    pub centre: [f32; 3],
     /// The classes that use the model, the placeable ones first.
     pub classes: Vec<String>,
     /// The in-game name; [`None`] when no class has one that resolves, then the file name stands in.
@@ -130,6 +134,46 @@ struct Source {
     pbos: Vec<(PathBuf, String)>,
     /// Leave out the mod folders below `root`.
     skip_mod_folders: bool,
+}
+
+/// How the folder of `source` is walked: the game without the mod folders inside it.
+fn walk_of(source: &Source) -> FileIndexOptions {
+    if source.skip_mod_folders {
+        FileIndexOptions::default().without_mod_folders()
+    } else {
+        FileIndexOptions::default()
+    }
+}
+
+/// The files of every PBO of `source`.
+fn file_list(source: &Source, notes: &mut Notes) -> Result<Vec<FileEntry>, CatalogReadError> {
+    let root = source.root.as_path();
+    files(root, &source.key, &walk_of(source), notes)
+        .map_err(core("cannot list the files in", root))
+}
+
+/// The [`GameFiles`] of `sources`, whose files are `lists`, in the same order.
+fn game_files(sources: &[Source], lists: Vec<Vec<FileEntry>>) -> GameFiles {
+    let roots = sources
+        .iter()
+        .map(|source| (source.key.clone(), source.root.clone()))
+        .collect();
+    GameFiles::new(FileLookup::new(lists), roots)
+}
+
+/// The files of the game in `game` and of `mods`, without the shapes and the configs, and what went wrong while
+/// listing them.
+pub(crate) fn files_of(
+    game: &Path,
+    mods: &[ResolvedMod],
+) -> Result<(GameFiles, Vec<String>), CatalogReadError> {
+    let mut notes = Notes::default();
+    let sources = sources(game, mods, &mut notes)?;
+    let lists = sources
+        .iter()
+        .map(|source| file_list(source, &mut notes))
+        .collect::<Result<_, _>>()?;
+    Ok((game_files(&sources, lists), notes.into_lines()))
 }
 
 /// The game and the mods as sources. A mod listed twice is read once.
@@ -210,18 +254,14 @@ impl ModelCatalog {
         let mut table = Stringtable::new();
         for source in &sources {
             let root = source.root.as_path();
-            let mut walk = FileIndexOptions::default();
+            let walk = walk_of(source);
             let mut read = ShapeOptions::default();
             if source.skip_mod_folders {
-                walk = walk.without_mod_folders();
                 read = read.without_mod_folders();
             }
             let inputs = pbo_files_with(root, &walk, &mut notes)
                 .map_err(core("cannot list the archives in", root))?;
-            lists.push(
-                files(root, &source.key, &walk, &mut notes)
-                    .map_err(core("cannot list the files in", root))?,
-            );
+            lists.push(file_list(source, &mut notes)?);
             shapes.push(
                 cached_with_notes(
                     &cache,
@@ -249,11 +289,7 @@ impl ModelCatalog {
             table.merge(stringtable::read_source(&source.pbos, &mut notes));
         }
         let config = merge_sources(configs, BUILD, &mut notes);
-        let roots = sources
-            .iter()
-            .map(|source| (source.key.clone(), source.root.clone()))
-            .collect();
-        let files = GameFiles::new(FileLookup::new(lists), roots);
+        let files = game_files(&sources, lists);
         let catalogue = Catalogue::new(files.lookup(), shapes, &config, &table, language);
 
         let mut catalog = ModelCatalog {
@@ -317,7 +353,12 @@ impl ModelCatalog {
             else {
                 continue;
             };
-            models.push(info(key, (*source).clone(), bounds, entries));
+            let centre = self
+                .catalogue
+                .shape(key)
+                .and_then(|shape| shape.center)
+                .unwrap_or_default();
+            models.push(info(key, (*source).clone(), bounds, centre, entries));
         }
         self.models = models;
     }
@@ -425,7 +466,13 @@ impl ModelCatalog {
 }
 
 /// The [`ModelInfo`] of the model `key` with the entries of its classes.
-fn info(key: &str, source: ModelSource, bounds: Bounds, entries: &[&CatalogueEntry]) -> ModelInfo {
+fn info(
+    key: &str,
+    source: ModelSource,
+    bounds: Bounds,
+    centre: [f32; 3],
+    entries: &[&CatalogueEntry],
+) -> ModelInfo {
     let category = match &source {
         ModelSource::Game => categories::of(key),
         ModelSource::Mod { name, .. } => Category::Mod(name.clone()),
@@ -459,6 +506,7 @@ fn info(key: &str, source: ModelSource, bounds: Bounds, entries: &[&CatalogueEnt
         source,
         category,
         bounds,
+        centre,
         classes,
         display_name: text(|entry| &entry.display_name),
         description: text(|entry| &entry.description),

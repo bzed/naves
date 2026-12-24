@@ -593,6 +593,51 @@ fn a_general_model_is_outlined_as_the_build_turns_it() {
 }
 
 #[test]
+fn the_footprint_stands_around_the_author_zero() {
+    let root = tempfile::tempdir().unwrap();
+    // the box of the model is centred on its bounding centre, which is at (5, 3, -6) from the author's zero
+    let app = open_with(root.path(), |game| {
+        pack(
+            game,
+            "Addons/centred.pbo",
+            "DZ\\structures\\residential",
+            &[(
+                "off.p3d",
+                naves_formats::odol::synthetic::boxed_model_bytes(
+                    [-3.0, -1.0, -4.0],
+                    [3.0, 1.0, 4.0],
+                    [5.0, 3.0, -6.0],
+                ),
+            )],
+        );
+    });
+    let path = "dz\\structures\\residential\\off.p3d";
+    let origin = WorldPoint { x: 100.0, y: 200.0 };
+    for (yaw, unit) in [(0.0_f64, 1.0_f64), (90.0, 1.0), (30.0, 2.0)] {
+        let outline = outline_of(app.footprint(path), origin, yaw, unit).expect("an outline");
+        let (sin, cos) = yaw.to_radians().sin_cos();
+        // x from 2 to 8 and z from -10 to -2 of the author's coordinates
+        for (x, z) in [(2.0, -10.0), (8.0, -10.0), (8.0, -2.0), (2.0, -2.0)] {
+            let east = origin.x + unit * (x * cos + z * sin);
+            let north = origin.y + unit * (z * cos - x * sin);
+            assert!(
+                outline
+                    .iter()
+                    .any(|p| (p.x - east).hypot(p.y - north) < 1e-3),
+                "yaw {yaw}: ({east}, {north}) is a corner of {outline:?}"
+            );
+        }
+    }
+    // the size in the list does not change
+    let model = app
+        .browser
+        .catalog()
+        .and_then(|c| c.model(path))
+        .expect("the model");
+    assert_eq!(model.bounds.size(), [6.0, 2.0, 8.0]);
+}
+
+#[test]
 fn a_picked_model_of_the_catalog_is_placed_from_the_list() {
     let root = tempfile::tempdir().unwrap();
     let dir = with_roads(root.path());

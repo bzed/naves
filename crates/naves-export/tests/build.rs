@@ -14,9 +14,13 @@
     reason = "test helper code; failing loudly is the point, and the pixel positions are small and positive"
 )]
 
+mod pbo_pack;
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
+use dayzmake_core::p3d::{Face, LOD, P3D, Point, Tagg, Vertex};
+use naves_core::edits::{By, HeightMode, NewModel, ObjectEdits};
 use naves_core::features::FeatureKind;
 use naves_core::project::Project;
 use naves_core::reroute::REROUTE_ENABLED;
@@ -24,6 +28,9 @@ use naves_core::smooth::SMOOTH_ENABLED;
 use naves_core::surface::SurfaceClass;
 use naves_core::weather::{RealWeather, WeatherSettings};
 use naves_export::build::{BuildError, build};
+use naves_export::game_files::GameFiles;
+use naves_export::model_catalog::ResolvedMod;
+use naves_export::staged_models::{ModelError, StagedModels, bounding_centre};
 use naves_export::testing::FakeEnv;
 
 /// A project below `dir` whose area lies inside the Königssee fixture.
@@ -1983,4 +1990,397 @@ fn the_report_names_the_height_solve() {
         serde_json::json!("joints"),
         "{joints}"
     );
+}
+
+// ---- placed models of any archive ----
+
+const HOUSE: &str = "dz\\structures\\residential\\houses\\house.p3d";
+
+/// An MLOD box from `min` to `max` (its bounding centre is the middle), with `autocenter=0` when asked.
+fn mlod_box(min: [f32; 3], max: [f32; 3], autocenter_off: bool) -> Vec<u8> {
+    let mut lod = LOD::new(1.0);
+    for corner in 0..8_u32 {
+        let mut point = Point::new();
+        let pick = |axis: usize| {
+            if corner & (1 << axis) == 0 {
+                min[axis]
+            } else {
+                max[axis]
+            }
+        };
+        point.coords = (pick(0), pick(1), pick(2));
+        lod.points.push(point);
+    }
+    lod.face_normals = vec![(0.0, 1.0, 0.0)];
+    let mut face = Face::new();
+    for index in [0, 1, 2] {
+        let mut vertex = Vertex::new();
+        vertex.point_index = index;
+        face.vertices.push(vertex);
+    }
+    lod.faces = vec![face];
+    if autocenter_off {
+        let mut data = vec![0u8; 128];
+        data[..10].copy_from_slice(b"autocenter");
+        data[64] = b'0';
+        lod.taggs.push(Tagg::new(1, "#Property#", data));
+    }
+    let mut p3d = P3D::new(0x101);
+    p3d.lods = vec![lod];
+    let mut bytes = Vec::new();
+    p3d.write(&mut bytes).unwrap();
+    bytes
+}
+
+/// The box of the house: its bounding centre is (5, 3, -6).
+fn house() -> Vec<u8> {
+    mlod_box([4.0, 1.0, -9.0], [6.0, 5.0, -3.0], false)
+}
+
+/// Packs `files` into an archive of the fake client install.
+fn client_archive(env: &FakeEnv, name: &str, prefix: &str, files: &[(&str, Vec<u8>)]) {
+    let client = env.steam.join("steamapps/common/DayZ");
+    pbo_pack::pack(&client, &format!("Addons/{name}.pbo"), prefix, files);
+}
+
+fn house_archive(env: &FakeEnv) {
+    client_archive(
+        env,
+        "structures_residential",
+        "DZ\\structures\\residential",
+        &[("Houses/House.p3d", house()), ("Houses/Other.p3d", house())],
+    );
+}
+
+/// A model to place at a point in map metres.
+struct Place<'a> {
+    model: &'a str,
+    at: (f64, f64),
+    yaw_deg: f64,
+    scale: f64,
+    height: HeightMode,
+}
+
+impl<'a> Place<'a> {
+    fn at(model: &'a str, at: (f64, f64)) -> Self {
+        Self {
+            model,
+            at,
+            yaw_deg: 0.0,
+            scale: 1.0,
+            height: HeightMode::Ground,
+        }
+    }
+}
+
+fn place(proj: &Path, p: &Project, models: &[Place]) {
+    let frame = MapGeo::new(p).unwrap();
+    let mut edits = ObjectEdits::default();
+    for model in models {
+        edits
+            .add_model(NewModel {
+                model: model.model.to_string(),
+                at: frame.to_geo(model.at.0, model.at.1).unwrap(),
+                yaw_deg: model.yaw_deg,
+                scale: model.scale,
+                height: model.height,
+                earthwork: None,
+                by: By::default(),
+            })
+            .unwrap();
+    }
+    edits.save(proj).unwrap();
+}
+
+/// A proton that records the models below `P:` in `<fake root>/models-on-p.txt` while it "binarizes" and exits
+/// with `code`.
+fn recording_proton(env: &FakeEnv, code: u8) -> PathBuf {
+    let list = env.root.join("models-on-p.txt");
+    env.replace_proton(&format!(
+        r#"if [ "$4" = "exit" ]; then mkdir -p "$STEAM_COMPAT_DATA_PATH/pfx/dosdevices"; exit 0; fi
+sandbox="$(dirname "$STEAM_COMPAT_DATA_PATH")"
+find . -name '*.p3d' | LC_ALL=C sort > "{}"
+for d in naves/worlds/*/; do w="$(basename "$d")"; printf 'OPRW\040\000\000\000' > "$sandbox/out/$w.wrp"; done
+echo "Road 0 dirs: 0" > "$sandbox/binarize.log"
+exit {code}"#,
+        list.display()
+    ))
+    .unwrap();
+    list
+}
+
+/// Every `.p3d` below the staging `P:` drive of `proj`.
+fn models_on_p(proj: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![proj.join("build/staging/P")];
+    while let Some(folder) = folders.pop() {
+        // a build that stops early has no drive
+        for entry in std::fs::read_dir(folder).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|e| e == "p3d") {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// The transforms of the staged world, by model, in the order of the file.
+fn staged_transforms(proj: &Path, model: &str) -> Vec<[f32; 12]> {
+    let bytes = std::fs::read(proj.join("build/staging/P/naves/worlds/test/test.wrp")).unwrap();
+    EditableWorld::read(&mut bytes.as_slice())
+        .unwrap()
+        .objects
+        .iter()
+        .filter(|o| o.model == model)
+        .map(|o| o.transform)
+        .collect()
+}
+
+#[test]
+fn a_placed_model_of_another_archive_is_on_the_p_drive() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, INSIDE);
+    house_archive(&env);
+    place(&proj, &p, &[Place::at(HOUSE, (375.0, 375.0))]);
+    let list = recording_proton(&env, 0);
+    build(&proj, &env.tools(), &quiet).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(list).unwrap(),
+        "./dz/structures/residential/houses/house.p3d\n"
+    );
+}
+
+#[test]
+fn only_the_used_models_are_written() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, INSIDE);
+    house_archive(&env);
+    // twice the same model: one file, and the other model of the archive stays where it is
+    place(
+        &proj,
+        &p,
+        &[
+            Place::at(HOUSE, (300.0, 300.0)),
+            Place::at(HOUSE, (400.0, 400.0)),
+        ],
+    );
+    let list = recording_proton(&env, 0);
+    build(&proj, &env.tools(), &quiet).unwrap();
+    let written = std::fs::read_to_string(list).unwrap();
+    assert_eq!(written.lines().count(), 1, "{written}");
+    assert!(!written.contains("other"), "{written}");
+}
+
+#[test]
+fn the_models_are_removed_after_binarize() {
+    for code in [0, 1] {
+        let (_dir, env, proj) = setup();
+        let p = project(&proj, INSIDE);
+        house_archive(&env);
+        place(&proj, &p, &[Place::at(HOUSE, (375.0, 375.0))]);
+        let list = recording_proton(&env, code);
+        let built = build(&proj, &env.tools(), &quiet);
+        assert_eq!(built.is_err(), code == 1, "{built:?}");
+        assert!(
+            std::fs::read_to_string(list).unwrap().contains("house.p3d"),
+            "it was there while binarize ran"
+        );
+        assert_eq!(models_on_p(&proj), Vec::<PathBuf>::new());
+        assert!(
+            proj.join("build/staging/P/naves/worlds/test/test.wrp")
+                .is_file(),
+            "the world's own files stay"
+        );
+    }
+}
+
+#[test]
+fn a_model_that_no_archive_holds_fails_with_its_name() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, INSIDE);
+    house_archive(&env);
+    let missing = "dz\\structures\\residential\\houses\\lost.p3d";
+    place(&proj, &p, &[Place::at(missing, (375.0, 375.0))]);
+    let list = recording_proton(&env, 0);
+    let error = build(&proj, &env.tools(), &quiet).unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains(missing) && text.contains("mod"), "{text}");
+    assert!(!list.exists(), "binarize did not run");
+    assert_eq!(models_on_p(&proj), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_mod_model_below_its_own_prefix_is_written_and_removed() {
+    let (dir, env, _proj) = setup();
+    house_archive(&env);
+    let tent = dir.path().join("mods/tent");
+    pbo_pack::pack(
+        &tent,
+        "addons/content.pbo",
+        "TentMod",
+        &[("Models/Tent.p3d", house())],
+    );
+    let mods = [ResolvedMod {
+        workshop_id: Some(7),
+        name: "Tent".to_string(),
+        dir: tent,
+    }];
+    let drive = dir.path().join("P");
+    // the world's own files, which stay
+    let own = drive.join("naves/worlds/test/config.cpp");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, "world").unwrap();
+    let client = env.steam.join("steamapps/common/DayZ");
+    let (staged, _) = StagedModels::write(&drive, ["tentmod\\models\\tent.p3d"], || {
+        GameFiles::open(&client, &mods)
+    })
+    .unwrap();
+    assert!(drive.join("tentmod/models/tent.p3d").is_file());
+    staged.remove().unwrap();
+    assert!(!drive.join("tentmod").exists(), "the folders go too");
+    assert_eq!(std::fs::read_to_string(own).unwrap(), "world");
+}
+
+#[test]
+fn an_unsafe_model_path_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let drive = dir.path().join("P");
+    for path in [
+        "dz\\..\\..\\evil.p3d",
+        "\\dz\\evil.p3d",
+        "c:\\evil.p3d",
+        "dz\\\\evil.p3d",
+        "",
+    ] {
+        let found = StagedModels::write(&drive, [path], || panic!("no archive is opened"));
+        assert!(
+            matches!(found, Err(ModelError::UnsafePath { .. })),
+            "{path}"
+        );
+    }
+    assert!(!drive.exists());
+}
+
+#[test]
+fn a_world_with_only_a_house_needs_no_road_network() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, INSIDE);
+    house_archive(&env);
+    place(&proj, &p, &[Place::at(HOUSE, (375.0, 375.0))]);
+    // the fake of the game logs "Road 2 dirs: 0" when the road models are not on P:
+    build(&proj, &env.tools(), &quiet).unwrap();
+    let config =
+        std::fs::read_to_string(proj.join("build/staging/P/naves/worlds/test/config.cpp")).unwrap();
+    assert!(!config.contains("DZ_Structures_Roads"), "{config}");
+}
+
+#[test]
+fn a_build_without_such_a_model_reads_no_file_index() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, INSIDE);
+    let piece = naves_core::catalog::testing::synthetic_models()
+        .into_keys()
+        .find(|path| path.contains("\\roads\\parts\\asf"))
+        .unwrap();
+    place(&proj, &p, &[Place::at(&piece, (375.0, 375.0))]);
+    let mut tools = env.tools();
+    // reading the file index of a folder that is not there would fail
+    tools.binarize.dayz = env.root.join("no-client");
+    build(&proj, &tools, &quiet).unwrap();
+}
+
+#[test]
+fn a_placed_house_stands_with_its_zero_on_the_ground() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, INSIDE);
+    house_archive(&env);
+    client_archive(
+        &env,
+        "structures_marks",
+        "DZ\\structures\\marks",
+        &[(
+            "zero.p3d",
+            mlod_box([4.0, 1.0, -9.0], [6.0, 5.0, -3.0], true),
+        )],
+    );
+    // a model whose zero is its centre stands next to it, at the same point: its y is the ground there
+    let mark = "dz\\structures\\marks\\zero.p3d";
+    let at = (375.0, 375.0);
+    let mut house = Place::at(HOUSE, at);
+    (house.yaw_deg, house.scale) = (30.0, 2.0);
+    let mut raised = Place::at(HOUSE, at);
+    raised.height = HeightMode::Offset(2.0);
+    place(&proj, &p, &[Place::at(mark, at), house, raised]);
+    build(&proj, &env.tools(), &quiet).unwrap();
+
+    let ground = staged_transforms(&proj, mark)[0];
+    let [x, y, z] = [ground[9], ground[10], ground[11]];
+    assert!((x - 375.0).abs() < 0.01 && (z - 375.0).abs() < 0.01);
+    let found = staged_transforms(&proj, HOUSE);
+    let (sin, cos) = 30.0_f32.to_radians().sin_cos();
+    // the author's zero is `centre` below the position: (5, 3, -6), turned and scaled by 2
+    let expected = [
+        x + 2.0 * (5.0 * cos - 6.0 * sin),
+        y + 2.0 * 3.0,
+        z + 2.0 * (-6.0 * cos - 5.0 * sin),
+    ];
+    for (got, want) in found[0][9..].iter().zip(expected) {
+        assert!(
+            (got - want).abs() < 0.01,
+            "{:?} != {expected:?}",
+            &found[0][9..]
+        );
+    }
+    // the offset of 2 m, times the height multiplier of the project, on top
+    let up = 2.0 * p.scale.height as f32;
+    assert!(
+        (found[1][10] - (y + up + 3.0)).abs() < 0.01,
+        "{:?}",
+        found[1]
+    );
+}
+
+#[test]
+fn a_road_part_placed_by_hand_keeps_its_position() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, INSIDE);
+    let piece = naves_core::catalog::testing::synthetic_models()
+        .into_keys()
+        .find(|path| path.contains("\\roads\\parts\\asf"))
+        .unwrap();
+    place(&proj, &p, &[Place::at(&piece, (375.0, 375.0))]);
+    build(&proj, &env.tools(), &quiet).unwrap();
+    let found = staged_transforms(&proj, &piece)[0];
+    assert!(
+        (found[9] - 375.0).abs() < 0.01 && (found[11] - 375.0).abs() < 0.01,
+        "{found:?}"
+    );
+}
+
+#[test]
+fn the_bounding_centre_is_the_middle_of_all_lods_or_zero() {
+    let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
+    assert!(close(bounding_centre(&house()).unwrap(), [5.0, 3.0, -6.0]));
+    let off = mlod_box([4.0, 1.0, -9.0], [6.0, 5.0, -3.0], true);
+    assert!(close(bounding_centre(&off).unwrap(), [0.0; 3]));
+    // a memory point far off counts too, as binarize counts it
+    let mut with_memory = P3D::read(&mut house().as_slice()).unwrap();
+    let mut memory = LOD::new(1.0e15);
+    let mut point = Point::new();
+    point.coords = (30.0, 20.0, 10.0);
+    memory.points.push(point);
+    with_memory.lods.push(memory);
+    let mut bytes = Vec::new();
+    with_memory.write(&mut bytes).unwrap();
+    assert!(close(bounding_centre(&bytes).unwrap(), [17.0, 10.5, 0.5]));
+    let binarized =
+        naves_formats::odol::synthetic::boxed_model_bytes([-1.0; 3], [1.0; 3], [5.0, 3.0, -6.0]);
+    assert!(close(
+        bounding_centre(&binarized).unwrap(),
+        [5.0, 3.0, -6.0]
+    ));
+    assert!(bounding_centre(b"not a model").is_err());
 }

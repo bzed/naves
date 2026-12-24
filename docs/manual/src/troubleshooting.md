@@ -233,6 +233,11 @@ the run. If it still cannot open one, the game's files are
 not what Náves expects (a game update, a damaged PBO); the message names the models and the binarize log
 (`build/logs/binarize.log`). The one `Cannot open object` line with an empty name that every build logs is harmless.
 
+**`the model ... is in no archive of the game or of the chosen mods`**
+A placed or replacing model is not in any `.pbo` of the DayZ game install. The mod it comes from may be missing, or
+the path in `edits/objects.toml` is wrong. Set `DAYZ` (or the path under Settings, External tools) to the game
+install, or delete the entry.
+
 **`binarize found no road directions in a world with roads`**
 Every `Road N dirs` line of the binarize log is 0, so the world file has no road network. Look at the log for why.
 

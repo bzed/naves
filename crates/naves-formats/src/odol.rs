@@ -260,14 +260,51 @@ pub mod synthetic {
             lods.insert(0, (ROADWAY_RESOLUTION, lod(&[], roadway, &[])));
         }
 
+        file_of(&lods, [0.0; 3])
+    }
+
+    /// The bytes of an ODOL file of version 56 with one visual LOD, the box from `min` to `max` in model space, and
+    /// the bounding `centre`, which a model positions in a world.
+    #[must_use]
+    pub fn boxed_model_bytes(min: [f32; 3], max: [f32; 3], centre: [f32; 3]) -> Vec<u8> {
+        let vertices: Vec<[f32; 3]> = (0..8_u32)
+            .map(|corner| {
+                std::array::from_fn(|axis| {
+                    let (low, high) = (min.get(axis), max.get(axis));
+                    let pick = if corner & (1 << axis) == 0 { low } else { high };
+                    pick.copied().unwrap_or_default()
+                })
+            })
+            .collect();
+        let faces: Vec<Vec<u16>> = [
+            [0, 1, 3, 2],
+            [4, 6, 7, 5],
+            [0, 4, 5, 1],
+            [2, 3, 7, 6],
+            [0, 2, 6, 4],
+            [1, 5, 7, 3],
+        ]
+        .iter()
+        .map(|quad| quad.to_vec())
+        .collect();
+        file_of(&[(1.0, lod(&[], &vertices, &faces))], centre)
+    }
+
+    /// The file of `lods` (resolution and bytes) with the bounding `centre`.
+    fn file_of(lods: &[(f32, Vec<u8>)], centre: [f32; 3]) -> Vec<u8> {
         let mut file = Vec::new();
         file.extend_from_slice(b"ODOL");
         put_u32(&mut file, 56);
         put_u32(&mut file, lods.len());
-        for (resolution, _) in &lods {
+        for (resolution, _) in lods {
             file.extend_from_slice(&resolution.to_le_bytes());
         }
-        file.extend_from_slice(&[0; 48 + 24 + 96 + 5 + 28 + 14 + 1 + 1 + 1 + 4 + 34]);
+        // the fixed fields, the bounding box and the visual box; then the centre
+        file.extend_from_slice(&[0; 48 + 48]);
+        for axis in centre {
+            file.extend_from_slice(&axis.to_le_bytes());
+        }
+        file.extend_from_slice(&[0; 168 - 48 - 48 - 12 + 5 + 28 + 14 + 1 + 1 + 1 + 4 + 34]);
         put_str(&mut file, "road");
         put_str(&mut file, "");
         file.extend_from_slice(&[0; 6 + 1]);
@@ -275,7 +312,7 @@ pub mod synthetic {
         let table = file.len() + 4 * 2 * lods.len() + lods.len();
         let mut at = table;
         let mut ends = Vec::new();
-        for (_, lod) in &lods {
+        for (_, lod) in lods {
             put_u32(&mut file, at);
             at += lod.len();
             ends.push(at);
@@ -284,7 +321,7 @@ pub mod synthetic {
             put_u32(&mut file, end);
         }
         file.extend_from_slice(&vec![1; lods.len()]);
-        for (_, lod) in &lods {
+        for (_, lod) in lods {
             file.extend_from_slice(lod);
         }
         file

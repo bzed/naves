@@ -4,12 +4,16 @@
 //! The files of the game and the chosen mods, by the path the game opens them with.
 //!
 //! The catalog ([`crate::model_catalog`]) makes a [`GameFiles`]; whatever needs a texture or a material of
-//! the same sources reads it here, so that it sees the same files as the catalog.
+//! the same sources reads it here, so that it sees the same files as the catalog. What needs only the files,
+//! such as the build, makes one with [`GameFiles::open`].
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use dayzmake_core::index::files::{FileEntry, FileLookup, ReadEntriesOptions, read_entries};
+
+use crate::catalog_read::CatalogReadError;
+use crate::model_catalog::{ResolvedMod, files_of};
 
 /// Why a file of the game or a mod cannot be read.
 #[derive(Debug, thiserror::Error)]
@@ -36,6 +40,19 @@ pub struct GameFiles {
 }
 
 impl GameFiles {
+    /// The files of the game in `game` (without the mod folders inside it) and of `mods`, in load order, and what
+    /// went wrong while listing them. Only the headers of the PBOs are read; no model and no config.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the game or a mod cannot be read.
+    pub fn open(
+        game: &Path,
+        mods: &[ResolvedMod],
+    ) -> Result<(GameFiles, Vec<String>), CatalogReadError> {
+        files_of(game, mods)
+    }
+
     pub(crate) fn new(lookup: FileLookup, roots: BTreeMap<String, PathBuf>) -> Self {
         Self { lookup, roots }
     }

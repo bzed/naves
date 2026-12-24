@@ -26,6 +26,7 @@ pub mod osm_report;
 pub mod rvmat;
 pub mod scripts;
 pub mod sites;
+pub mod staged_models;
 #[cfg(all(feature = "test-util", unix))]
 pub mod testing;
 pub mod tools;

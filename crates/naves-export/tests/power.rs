@@ -23,6 +23,7 @@ use naves_core::edits::{
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{ObjectId, PlacedObject};
 use naves_core::power::models::{HV_TOWER, pole_model};
+use naves_core::power::wires::{WIRE, WIRE_MAIN};
 use naves_core::project::Project;
 use naves_core::validate::Rule;
 use naves_core::vegetation::tags::{SHIPPED_TAGS, read_tags};
@@ -167,7 +168,11 @@ fn sizes() -> Vec<(&'static str, [f64; 3])> {
 
 /// The pole archive at `rel` below the fake server with a model for each of `models`.
 fn write_poles(server: &Path, rel: &str, models: &[(&str, [f64; 3])]) {
-    write_archive(server, rel, PREFIX, models);
+    // the archive of the game holds the wire pieces too
+    let mut all = models.to_vec();
+    all.push((WIRE, [0.05, 0.4, 25.0]));
+    all.push((WIRE_MAIN, [0.05, 0.4, 25.0]));
+    write_archive(server, rel, PREFIX, &all);
 }
 
 /// The tower in its archive.
@@ -323,6 +328,7 @@ fn switched_off_the_world_is_unchanged() {
     let without = Map::bare(Opts { line: false, ..ALL });
     // a tower the user places by hand is an object like any other while the stage is off
     for map in [&with, &without] {
+        write_tower(&map.env.server, HV_TOWER.half_box_m);
         let mut edits = ObjectEdits::default();
         edits
             .add_model(NewModel {

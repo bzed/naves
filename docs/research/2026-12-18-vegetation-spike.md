@@ -90,6 +90,11 @@ looks nothing like the official maps. **The source of Livonia's forest fill is u
 (Livonia's places had about 430 objects per hectare against our 83 per hectare of forest at 250 000 trees and 330 at
 1 000 000; the map was not checked at 1 000 000) or separate world/map data. Not investigated.
 
+**Correction (2026-12-24).** The paragraph below concluded that a tree written at ground height stands on the foot
+of its trunk. That is wrong: the position in a world file is the bounding centre of the model, so such a tree is sunk
+by `scale * centre.y` (9.7 m for `t_PiceaAbies_2f`), which ground cover hid in the eye-level shots. See
+`docs/formats/binarize-world.md`, "Where a world file puts a model".
+
 **How a tree stands: on its origin, the foot of the trunk.** With the height set to the ground height the trunks meet
 the ground in the eye-level shots, on slopes too; none is sunk or floats by half its height (a model's bounding box
 is about 29 m for `t_PiceaAbies_3f`, so a bounding-box-centre origin would have shown as 14 m). So **no large height
@@ -189,12 +194,10 @@ Measured on the models' bounding boxes (half extents; height = twice the y half 
   trunk with 1.5 m crown), `w` a low model (`t_BetulaPendula_2w` is 5.8 m high: not a full tree, left alone),
   `_Trail_B/G/R/Y` marker trees along trails, `_xmas` Christmas tree. `fb` of a bush (`b_PiceaAbies_1fb`) is a
   1.2 to 1.5 m spruce seedling.
-- **Origin** is the foot of the trunk (see the game run above), so the height offset for trees is zero. **This holds
-  only when the plant models are on binarize's P: drive.** The binarized bounding box is centred (+-14.6 m), yet trees
-  placed at ground height stood on their trunk foot: `binarize.exe` read the models and wrote the right position
-  into the world. In the spike the patch unpacked `plants.pbo` into the P: drive for that; today only
-  `catalog_read::unpack_roads` (road archive) and `unpack_used` (Sakhal bridges) unpack models for binarize, and
-  nothing unpacks a plant archive. The build must unpack every plant archive a world uses (`plants`, and
+- **Origin** (corrected 2026-12-24): the origin of the author is the foot of the trunk, but a world file positions the
+  bounding centre (`docs/formats/binarize-world.md`), so a plant written at ground height is sunk by
+  `scale * centre.y`. `binarize.exe` does not move the position. The plant models still have to be on binarize's
+  P: drive; the spike's patch unpacked `plants.pbo` for that, and the build does it since (`unpack_plants`). The build must unpack every plant archive a world uses (`plants`, and
   `plants_bliss`, `plants_sakhal`, `plants_takistan` by the models the world names), as it does for roads, and fail
   with the archive's name if one is missing. **What happens without the models on the P: drive was not tested**
   (the spike never built without them), so it is not known whether binarize fails, warns or writes a wrong offset.
@@ -213,8 +216,8 @@ Measured on the models' bounding boxes (half extents; height = twice the y half 
 
 ## What is left
 
-0. The build unpacks the plant archives the world uses onto binarize's P: drive; the zero tree offset depends on it
-   (see *Origin* above). Test a build without them to learn what binarize does.
+0. The build unpacks the plant archives the world uses onto binarize's P: drive. It does not yet add the centre to
+   the height of a plant (see *Origin* above). Test a build without them to learn what binarize does.
 1. The foot of a trunk on a steep rock slope (no ground cover), and the same views with a tree-free world, if the
    cost of the trees alone is needed.
 2. Where Livonia's forest fill on the map comes from (a density threshold of the map's object drawing, or separate

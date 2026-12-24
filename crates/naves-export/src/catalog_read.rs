@@ -567,7 +567,7 @@ pub fn check_power_models(server: &Path, used: &BTreeSet<String>) -> Result<(), 
 }
 
 /// A path inside an archive that is safe to name: relative, no `..`, no drive.
-fn safe_entry(name: &str) -> bool {
+pub(crate) fn safe_entry(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(['\\', '/'])
         && !name.contains(':')
