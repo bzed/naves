@@ -80,13 +80,6 @@ pub const SAMPLE_M: f64 = 2.0;
 /// that is no line cannot buy unbounded work (the map of an 8 km terrain is far below it).
 pub const MAX_SAMPLES: usize = 40_000;
 
-/// The lattice the pieces of a reach meet on, in metres: the longest line piece of the water catalog, `river_24_24` and
-/// `stream_14_24`, whose shorter siblings (6 m and 12 m) cut a piece of that length into whole pieces.
-///
-/// The level solve does not shape a profile to it (fix round 1, ruling 4); it is the measure the fitting of the pieces
-/// puts the drops of the profile at (water plan Task 6), which reads it from here so that the two stages agree.
-pub const JOINT_M: f64 = 24.0;
-
 /// The steepest a river's water surface may run, in degrees: Chernarus tilts its `river_24` pieces up to 8.3°, so the
 /// water pieces of a river follow their profile up to 8° (section 9.1 of `docs/formats/rail-water-objects.md`, water
 /// plan Task 6, ruling 6). A profile that falls faster is a drop at a joint of the pieces, not a surface of its own.

@@ -169,9 +169,6 @@ pub const CORRIDOR_ENABLED: bool = true;
 /// A minor road that the corridor step cut out beside a railway or a channel (spec 5.5, the maintainer's decision): a
 /// path, a track or a service road that still lay with its surface in a railway's bed or in a channel over a run of
 /// [`crate::netclean::SIDEPATH_MIN_RUN_M`].
-///
-/// The fields are all of a report entry; nothing is dropped until the dropping exists (plan Task 15), so the list is
-/// empty in the build that has the step first.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Dropped {
     /// The id of the stretch that was cut out, which it keeps (its line is the rest of it).
@@ -192,7 +189,7 @@ pub struct Dropped {
 pub const MAX_BED_M: f64 = 200.0;
 
 /// A droppable stretch that the corridor step did **not** cut out of a railway's bed or a channel although it lies in it
-/// (spec 5.5): cutting it out would have split the road network, or it is the only access there. The run it lies on is
+/// (spec 5.5): cutting it out would have split the road network. The run it lies on is
 /// reported as a `corridor_exception` with [`KeptInBed::why`] as its cause ([`exceptions`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeptInBed {
@@ -240,7 +237,6 @@ impl Exception {
             Cause::BetweenTwo => "it lies between two lines with no room on either side",
             Cause::AtLimit => "it has been moved as far as its limit allows",
             Cause::WouldSplitNetwork => "cutting it out would split the road network",
-            Cause::OnlyAccess => "it is the only access there",
             Cause::RailFitBreaks => "the railway's fit cannot follow the line it would be moved to",
             Cause::Platform => "a platform of a station needs the room",
             Cause::Water => "the room could only be made in a water area",
@@ -264,7 +260,7 @@ impl Exception {
             Cause::KeptByTag => "to let the step move it, clear `naves:keep=yes` for that way in the editor or in the \
                                  project's `edits/ways.toml` (it is no OpenStreetMap tag), or move the road in the editor"
                 .to_owned(),
-            Cause::WouldSplitNetwork | Cause::OnlyAccess => {
+            Cause::WouldSplitNetwork => {
                 "cutting it out would split the road network: move the road in the editor, or give it a second access \
                  first"
                     .to_owned()
@@ -314,7 +310,7 @@ fn kind_word(kind: Kind) -> &'static str {
 /// The runs of `left` that still lack room, each with the cause the step can name, and the ones it cannot (spec 5.5).
 ///
 /// The causes come from what the step knows: `kept` (a droppable line that stays because cutting it out would split the
-/// network, or because it is the only access), `refused` (a move the step did not use: the index of the run in `left`,
+/// network), `refused` (a move the step did not use: the index of the run in `left`,
 /// its cause and the id of what it would have moved — a railway fit that breaks the track, a platform, a crossing whose
 /// members the step held), and the [`Hold`]s of the two members themselves, at the place of the run.
 ///
@@ -631,9 +627,6 @@ pub const RAIL_MAX_MOVE_M: f64 = crate::railclear::MAX_PUSH_M;
 /// The furthest a stream or a creek is moved off its reach, in metres (spec 4.1).
 pub const STREAM_MAX_MOVE_M: f64 = 10.0;
 
-/// The furthest a creek is moved off its reach, in metres (spec 4.1): the same as a stream's.
-pub const CREEK_MAX_MOVE_M: f64 = STREAM_MAX_MOVE_M;
-
 /// The furthest a river is moved off its reach, in metres (spec 4.1): less than a road, because a river gives way an eighth
 /// as far (spec 4.4).
 pub const RIVER_MAX_MOVE_M: f64 = 6.0;
@@ -711,15 +704,6 @@ pub enum Cause {
     AtLimit,
     /// Moving it would cut a connection other than the one the corridor is making room for.
     WouldSplitNetwork,
-    /// The only access of something: a road that a village, a lot or a farm has no other way in from.
-    ///
-    /// **Not produced yet** (the maintainer's ruling, plan Task 15 fix round 1): the corridor step has no data about the
-    /// building entries of a road — [`crate::corridor::drop_in_beds`] sees the graph, the members and their runs, nothing
-    /// that names a building or a lot's door — so it cannot tell an only access from any other line. A droppable road
-    /// that would leave something without access is cut out like any other until a stage that has that data (the lots
-    /// are known to the lot stage, not here) passes it in. The variant stays so that the wordings, the messages and the
-    /// report do not change when it is produced.
-    OnlyAccess,
     /// No line the railway fit can take: the move breaks the tightest arc or the grade change of the set.
     RailFitBreaks,
     /// The platform of a station ([`Extra`]): the room it needs cannot be made on its side.

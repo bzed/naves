@@ -29,8 +29,8 @@ use naves_core::validate::{Rule, Violation};
 use naves_core::water::beds::{BedKind, DEEP_CUT_M, Moved, Water, carve};
 use naves_core::water::crossings::ReachSpan;
 use naves_core::water::levels::{
-    BACKWATER_REPORT_M, JOINT_M, LAKE_LOWER_MAX_M, Levels, RIVER_MAX_PITCH_DEG,
-    STREAM_MAX_PITCH_DEG, water_levels,
+    BACKWATER_REPORT_M, LAKE_LOWER_MAX_M, Levels, RIVER_MAX_PITCH_DEG, STREAM_MAX_PITCH_DEG,
+    water_levels,
 };
 use naves_core::water::network::{
     FlowNetwork, Lake, MovedReach, NodeRef, Reach, flow_network, lines_as_built, moved_reaches,
@@ -2751,7 +2751,6 @@ fn the_switch_is_off() {
 fn the_pitches_of_the_pieces_are_the_specs() {
     assert!((RIVER_MAX_PITCH_DEG - 8.0).abs() < 1e-12);
     assert!((STREAM_MAX_PITCH_DEG - 35.0).abs() < 1e-12);
-    assert!((JOINT_M - 24.0).abs() < 1e-12);
 }
 
 /// The reach `reach` of a network, failing the test when it has none.
