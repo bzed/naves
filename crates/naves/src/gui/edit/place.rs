@@ -11,7 +11,6 @@
 use std::borrow::Cow;
 
 use eframe::egui::{self, RichText};
-use naves_core::catalog::PieceCatalog;
 use naves_core::edits::objects::MODEL_SCALE;
 use naves_core::edits::{By, Earthwork, HeightMode, NewModel, PlacedModel};
 
@@ -76,14 +75,13 @@ pub struct Drag {
 /// its length along the local x axis) turned by `yaw_deg` the way the build turns it, times `unit` — the model's own
 /// scale, because a game metre is a map metre. `None` when the catalogue does not know the model's size.
 #[must_use]
-pub(super) fn outline_of(
-    catalog: Option<&PieceCatalog>,
-    model: &str,
+pub(in crate::gui) fn outline_of(
+    footprint: Option<Vec<(f64, f64)>>,
     origin: WorldPoint,
     yaw_deg: f64,
     unit: f64,
 ) -> Option<Vec<WorldPoint>> {
-    let outline = catalog?.footprint(model)?;
+    let outline = footprint?;
     let (sin, cos) = yaw_deg.to_radians().sin_cos();
     Some(
         outline
@@ -544,7 +542,7 @@ impl NavesApp {
         if (at.x - origin.x).hypot(at.y - origin.y) <= self.hit_tolerance_m() {
             return true;
         }
-        outline_of(self.catalog.as_deref(), model, origin, yaw_deg, unit)
+        outline_of(self.footprint(model), origin, yaw_deg, unit)
             .is_some_and(|points| points.len() >= 3 && super::shapes::inside(at, &points))
     }
 
@@ -693,14 +691,8 @@ impl NavesApp {
             let unit = model.scale;
             let is_selected = selected == Some(model.id);
             shapes.push(OverlayShape::Footprint {
-                points: outline_of(
-                    self.catalog.as_deref(),
-                    &model.model,
-                    origin,
-                    model.yaw_deg,
-                    unit,
-                )
-                .unwrap_or_default(),
+                points: outline_of(self.footprint(&model.model), origin, model.yaw_deg, unit)
+                    .unwrap_or_default(),
                 at: origin,
                 yaw_rad: model.yaw_deg.to_radians(),
                 ghost: false,
@@ -715,8 +707,7 @@ impl NavesApp {
         {
             shapes.push(OverlayShape::Footprint {
                 points: outline_of(
-                    self.catalog.as_deref(),
-                    model,
+                    self.footprint(model),
                     pointer,
                     self.place_yaw,
                     // the ghost would be placed at scale 1

@@ -4,6 +4,7 @@
 //! Background jobs of the GUI: loading the heightmap for the map view and running a build.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread::JoinHandle;
 
@@ -17,7 +18,10 @@ use naves_core::surface::{SurfaceGrid, project_surfaces_or_without_osm};
 use naves_export::build::BuildOutput;
 use naves_export::catalog_read::road_catalog;
 use naves_export::generate::{Generated, Source, Stages, generate_from, read_source};
+use naves_export::model_catalog::ModelCatalog;
 use naves_export::tools::Tools;
+
+use super::models;
 
 /// What a build reports back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -438,6 +442,52 @@ impl CatalogJob {
 
     /// The result, once it is there.
     pub fn poll(&self) -> Option<Result<PieceCatalog, String>> {
+        poll_result(&self.rx)
+    }
+}
+
+/// How the general catalogue is read: from the client install, a seam for the tests.
+pub type LoadModels = Arc<dyn Fn(&Tools) -> Result<ModelCatalog, String> + Send + Sync>;
+
+/// Reads the models of the client install, without mods, with the English texts; the indexes are cached in
+/// Náves' cache folder.
+#[must_use]
+pub fn load_models() -> LoadModels {
+    Arc::new(|tools| {
+        ModelCatalog::open(
+            &tools.binarize.dayz,
+            &[],
+            "english",
+            &tools.cache_dir.join("catalog"),
+        )
+        .map_err(|e| e.to_string())
+    })
+}
+
+/// The reading of the general model catalogue and the making of its items on their own thread. Dropping the job
+/// does not wait for the thread.
+pub struct ModelJob {
+    rx: Receiver<Result<models::Read, String>>,
+}
+
+impl ModelJob {
+    /// Reads the catalogue with `tools` through `load`.
+    pub fn start(tools: Result<Tools, String>, load: LoadModels) -> Self {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let result = tools
+                .and_then(|tools| load(&tools))
+                .map(|catalog| models::Read {
+                    items: models::items_of(&catalog),
+                    catalog,
+                });
+            tx.send(result).ok(); // the window may be gone already
+        });
+        Self { rx }
+    }
+
+    /// The result, once it is there.
+    pub fn poll(&self) -> Option<Result<models::Read, String>> {
         poll_result(&self.rx)
     }
 }

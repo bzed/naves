@@ -273,7 +273,8 @@ list the built piece under the click below *Built here*. A click on nothing pick
 Every level shows one list of items in the left panel, with the level's own settings or numbers under it. Every
 level uses the same list:
 
-- **Search** (**Ctrl+F**) narrows the list by name or group, over the items of the chosen scope.
+- **Search** (**Ctrl+F**) narrows the list by name or group, over the items of the chosen scope. The game's models
+  are searched in more places: see [Every model of the game](#every-model-of-the-game).
 - Under the search a two-part switch picks the **scope**: the name of the level (for example *Buildings*) shows the
   items that fit the level; *Everything* shows all items, the ones that fit the level first. The choice is
   remembered for each level and kept between sessions; it is not in Settings.
@@ -300,6 +301,31 @@ level uses the same list:
 
 Picking an item of another level does not change the level you are working on: you keep the level and use the
 item's tool. **Esc** ends it and goes back to Select.
+
+### Every model of the game
+
+The Objects level, and *Everything* on any level, list every model of the game, more than ten thousand of them. They
+are read from the DayZ game install (the client, not the server; see [External tools](settings.md)) on a background
+thread when the project opens and again after the tool paths change. The first reading takes some seconds; after that
+the indexes are cached in Náves' cache folder and it takes about a second. While it runs, the list says *Reading the
+models of the game…*; when it fails, it says why. When parts of the game could not be read, a line with their number
+shows, and resting the pointer on it lists them.
+
+- Under the scope switch a row of **chips** filters the models by category: *All*, *Roads* (the road pieces,
+  junctions, bridges and other road models), *Buildings*, *Plants*, *Props*, *Military*, *Water*, *Rail* (each only
+  when it has models). The category comes from the folder of the model; a folder that is none of these is in *Props*.
+  A model from a mod has the category of its mod (*Mod: name*). One chip is chosen at a time; the choice is kept
+  while the window is open. The chips filter models only: the small items of a level, such as the road classes, stay
+  at the top.
+- The groups are named after the category and the folder, for example *Buildings: Residential*.
+- A row has the in-game name (or, without one, the file name), the class name below it (or the file name) and at the
+  right the size as length × width. A mod's model also shows the mod's name in a small box.
+- The **search** looks in the class names, the in-game name, the folder names, the file name, the description and
+  the tags of each model. Words may come in any order and all must match; case does not count. A hit in the class or
+  file name comes first, then the in-game name, the folders and the description. The chosen chip applies while
+  searching. Road pieces, junctions and bridges are also found through their class names.
+- Road pieces, junctions and bridges keep their readable names and plan shapes, and are listed once, with their class
+  when the game has one.
 
 ### The Roads list
 
@@ -415,9 +441,10 @@ selectable: take them back with **Ctrl+Z** or paint over them.
 
 ## Placing models
 
-Level 7, **Objects**, puts any model of the game's catalogue on the map: road pieces, junctions, bridges and panels. The
-list is the one of the Roads level's models, grouped the same way; it needs the DayZ Server install (see
-[External tools](settings.md)) and the panel says what is missing without it.
+Level 7, **Objects**, puts any model of the game on the map: houses, plants, props, road pieces, junctions, bridges
+and more. The list is [every model of the game](#every-model-of-the-game), with the road pieces of the Roads list in
+their groups. The models need the DayZ game install, the road pieces the DayZ Server install (see
+[External tools](settings.md)), and the panel says what is missing.
 
 - Pick a model in the list: the tool becomes **Place** and a dotted outline follows the pointer, turned the way the
   model would stand. **Click** puts it down where the pointer is, on the ground, at scale 1. The status line says what
@@ -430,7 +457,8 @@ list is the one of the Roads level's models, grouped the same way; it needs the 
 - **G** (**Move**): with a model selected, drag it where it should stand.
 - **Ctrl+G** puts a copy 5 m east of the selected model and selects the copy. **X** or **Delete** takes the selected
   model away together with the earthwork the build made for it.
-- A model is drawn as its footprint from the catalogue — the plan outline the list shows — turned the way the build
+- A model is drawn as its footprint from the catalogue — the plan outline the list shows, or for a model that is not a
+  road part the visible box of the model, which need not be centred on its origin — turned the way the build
   turns it, with a short bar from its centre towards its front. The selected one is in the accent colour, heavier, with
   a small square at its origin. A model the catalogue has no size for is a small square at its origin. A model keeps the
   size the game gives it, times its own scale: the project's horizontal scale says how big the map is, not how big the
@@ -445,8 +473,9 @@ Under the stack, the properties of a selected model have its name, the model pat
 on for a road piece until you turn it off: the build levels a pad under its footprint. Other models stand on the ground
 as it is.
 
-Models fit the Objects level and the Roads level. Picking one on the Roads level puts **Place** on the rail and keeps
-the level's own keys (**T** stays *Join*); the model then turns with **Alt+wheel** or in its properties.
+Road pieces, junctions, bridges and panels fit the Objects level and the Roads level; other models fit Objects.
+Picking one on the Roads level puts **Place** on the rail and keeps the level's own keys (**T** stays *Join*); the
+model then turns with **Alt+wheel** or in its properties.
 
 ## Changing what the build made
 

@@ -13,6 +13,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The model browser of the editor lists every model of the game, not only the road pieces: the Objects level and
+  *Everything* show houses, plants, props and the rest, read from the DayZ game install, with chips for the
+  categories (Roads, Buildings, Plants, Props, Military, Water, Rail), rows with in-game name, class and size, and a
+  search over class names, in-game names, folders and descriptions. Any of them can be placed on the map.
 - Power lines from OpenStreetMap (the stage is not switched on yet, so a build of this version places nothing):
   `power=minor_line` gets the game's wooden poles and wires, `power=line` (high voltage) the game's steel tower with
   six wires and an earth wire that sag 1.5 % of the span; both are kept off roads, rails, water and buildings, with

@@ -167,6 +167,7 @@ pub fn items(levels: &[Level]) -> Vec<PaletteItem> {
             size_m: Some(s.size_m),
             detail: None,
             tags: vec![],
+            meta: None,
         })
         .collect()
 }

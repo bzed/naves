@@ -217,6 +217,7 @@ pub fn items(app: &NavesApp) -> Vec<PaletteItem> {
                 size_m: Some(width_m),
                 detail: None,
                 tags: vec![],
+                meta: None,
             }
         })
         .collect();
@@ -259,6 +260,7 @@ pub(in crate::gui) fn model_item(
         size_m: Some(length_m),
         detail: None,
         tags: vec![],
+        meta: None,
     })
 }
 

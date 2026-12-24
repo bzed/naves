@@ -1,0 +1,508 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The model browser on the general catalogue, against synthetic installs: real PBOs with synthetic MLOD models.
+
+use std::sync::{Arc, Mutex, mpsc};
+
+use dayzmake_core::pbo::{PBO, PackOptions};
+use dayzmake_core::warning::Warnings;
+
+use dayzmake_core::p3d::{Face, LOD, P3D, Point, Vertex};
+use egui::Key;
+use egui_kittest::kittest::Queryable;
+use naves_core::objects::{PlacedObject, piece_transform};
+use naves_export::model_catalog::{ModelCatalog, ResolvedMod};
+
+use super::*;
+use crate::gui::edit::place::outline_of;
+use crate::gui::viewport::WorldPoint;
+use crate::gui::worker::LoadModels;
+
+const HOUSE: &str = "dz\\structures\\residential\\house.p3d";
+
+/// Packs `files` (name inside the archive, bytes) with `prefix` to `root/<pbo>`.
+fn pack(root: &Path, pbo: &str, prefix: &str, files: &[(&str, Vec<u8>)]) {
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
+    for (name, bytes) in files {
+        std::fs::write(tree.path().join(name), bytes).unwrap();
+    }
+    let mut warnings = Warnings::new();
+    let packed =
+        PBO::from_directory(tree.path(), &PackOptions::pack(), None, &mut warnings).unwrap();
+    let mut bytes = Vec::new();
+    packed.write(&mut bytes).unwrap();
+    let path = root.join(pbo);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// An MLOD model whose visible box runs from `min` to `max`.
+fn model(min: [f32; 3], max: [f32; 3]) -> Vec<u8> {
+    let point = |at: [f32; 3]| {
+        let mut point = Point::new();
+        point.coords = (at[0], at[1], at[2]);
+        point
+    };
+    let mut lod = LOD::new(1.0);
+    lod.points = vec![point(min), point(max), point([max[0], min[1], min[2]])];
+    lod.face_normals = vec![(0.0, 1.0, 0.0)];
+    let mut face = Face::new();
+    for index in 0..3 {
+        let mut vertex = Vertex::new();
+        vertex.point_index = index;
+        face.vertices.push(vertex);
+    }
+    lod.faces = vec![face];
+    let mut p3d = P3D::new(0x101);
+    p3d.lods.push(lod);
+    p3d.lods.push(LOD::new(1.0e13));
+    let mut bytes = Vec::new();
+    p3d.write(&mut bytes).unwrap();
+    bytes
+}
+
+fn config(name: &str, classes: &str) -> Vec<u8> {
+    format!(
+        "class CfgPatches {{ class {name} {{ requiredAddons[] = {{}}; }}; }};\n\
+         class CfgVehicles {{ {classes} }};\n"
+    )
+    .into_bytes()
+}
+
+fn class(name: &str, model: &str, more: &str) -> String {
+    format!("class {name} {{ scope = 2; model = \"\\{model}\"; {more} }};\n")
+}
+
+/// A house with a name (12 m long, 9 m wide) and an oak without a class, in the game in `game`.
+fn write_game(game: &Path) {
+    pack(
+        game,
+        "Addons/house.pbo",
+        "DZ\\structures\\residential",
+        &[
+            ("house.p3d", model([0.0; 3], [9.0, 5.0, 12.0])),
+            (
+                "config.cpp",
+                config(
+                    "house",
+                    &class("Land_House", HOUSE, "displayName = \"Red house\";"),
+                ),
+            ),
+        ],
+    );
+    pack(
+        game,
+        "Addons/plants.pbo",
+        "DZ\\plants\\tree",
+        &[("t_oak.p3d", model([0.0; 3], [2.0, 8.0, 3.0]))],
+    );
+}
+
+/// The app on the Objects level with `write` applied to the game install, after the catalogue is read.
+fn open_with(root: &Path, write: impl FnOnce(&Path)) -> NavesApp {
+    let dir = project(root);
+    let env = FakeEnv::new(&root.join("fake")).unwrap();
+    let tools = env.tools();
+    // the empty archives of the fake install would be warnings of every test
+    let game = &tools.binarize.dayz;
+    std::fs::remove_dir_all(game).unwrap();
+    std::fs::create_dir_all(game).unwrap();
+    write(game);
+    let mut app = NavesApp::open(&dir, Box::new(move || Ok(tools.clone()))).unwrap();
+    wait_for_the_models(&mut app);
+    app
+}
+
+fn wait_for_the_models(app: &mut NavesApp) {
+    let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
+    while app.catalog_job.is_some() || app.browser.is_loading() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the models"
+        );
+        app.poll_background();
+        std::thread::yield_now();
+    }
+}
+
+/// The Objects level with the groups of the road pieces folded, so that the general models are in view.
+fn on_objects(app: NavesApp) -> Harness<'static, NavesApp> {
+    let mut h = state_harness(app);
+    step_until_settled(&mut h);
+    h.key_press(Key::Num7);
+    h.run_steps(3);
+    let groups: std::collections::BTreeSet<String> = h
+        .state()
+        .browser
+        .road_items()
+        .iter()
+        .map(|i| i.group.clone())
+        .collect();
+    h.state_mut().prefs.map.folded.insert("7".into(), groups);
+    h.run_steps(3);
+    h
+}
+
+fn search(h: &mut Harness<'_, NavesApp>, text: &str) {
+    h.state_mut().palette.search = text.to_string();
+    h.run_steps(3);
+}
+
+#[test]
+fn model_rows_show_name_class_and_size() {
+    let root = tempfile::tempdir().unwrap();
+    let h = on_objects(open_with(root.path(), write_game));
+    assert!(h.query_by_label("Red house").is_some(), "the in-game name");
+    assert!(
+        h.query_by_label("Land_House").is_some(),
+        "the class below it"
+    );
+    assert!(h.query_by_label("12×9 m").is_some(), "length by width");
+    assert!(
+        h.query_by_label("t_oak").is_some(),
+        "no name: the file name"
+    );
+    assert!(
+        h.query_by_label("t_oak.p3d").is_some(),
+        "no class: the file"
+    );
+    assert!(
+        h.query_by_label("3.0×2.0 m").is_some(),
+        "small: one decimal"
+    );
+    assert!(h.query_by_label("Buildings: Residential").is_some());
+    assert!(h.query_by_label("Plants: Tree").is_some());
+}
+
+#[test]
+fn a_long_name_ends_before_the_size() {
+    let root = tempfile::tempdir().unwrap();
+    let h = on_objects(open_with(root.path(), |game| {
+        pack(
+            game,
+            "Addons/house.pbo",
+            "DZ\\structures\\residential",
+            &[
+                ("house.p3d", model([0.0; 3], [90.0, 5.0, 120.0])),
+                (
+                    "config.cpp",
+                    config(
+                        "house",
+                        &class(
+                            "Land_House",
+                            HOUSE,
+                            "displayName = \"An exceptionally long name of a very large house\";",
+                        ),
+                    ),
+                ),
+            ],
+        );
+    }));
+    let name = h.get_by_label("An exceptionally long name of a very large house");
+    let size = h.get_by_label("120×90 m");
+    assert!(
+        name.rect().right() <= size.rect().left(),
+        "{:?} {:?}",
+        name.rect(),
+        size.rect()
+    );
+}
+
+#[test]
+fn a_footprint_larger_than_the_row_is_shown_whole() {
+    use crate::gui::palette::footprint_fit;
+    let square = |half: f32| vec![(-half, -half), (half, -half), (half, half), (-half, half)];
+    // 2 px per metre: 4 m fits, 51 m is shrunk until it is 22 px high
+    assert!((footprint_fit(&square(2.0)) - 1.0).abs() < 1e-6);
+    let fit = footprint_fit(&square(25.5));
+    assert!((25.5 * 2.0 * 2.0 * fit - 22.0).abs() < 1e-3, "{fit}");
+    assert!((footprint_fit(&[]) - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_mod_model_carries_its_chip() {
+    const MOD: &str = "A Very Long Mod Name For Testing";
+    let root = tempfile::tempdir().unwrap();
+    let app = open_with(root.path(), write_game);
+    let dir = root.path().join("tentmod");
+    pack(
+        &dir,
+        "Addons/content.pbo",
+        "TentMod",
+        &[("tent.p3d", model([0.0; 3], [3.0, 2.0, 4.0]))],
+    );
+    let chosen = vec![ResolvedMod {
+        workshop_id: Some(1),
+        name: MOD.to_string(),
+        dir,
+    }];
+    let loader: LoadModels = Arc::new(move |tools| {
+        ModelCatalog::open(
+            &tools.binarize.dayz,
+            &chosen,
+            "english",
+            &tools.cache_dir.join("catalog"),
+        )
+        .map_err(|e| e.to_string())
+    });
+    let mut app = app.with_model_loader(loader);
+    wait_for_the_models(&mut app);
+    let mut h = on_objects(app);
+    h.get_by_label("Mod: A Very Long M…").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("tent").is_some());
+    assert!(h.query_by_label("Red house").is_none());
+    assert!(h.query_by_label("A Very Long M…").is_some(), "shortened");
+    h.get_by_label("A Very Long M…").hover();
+    h.run_steps(4);
+    assert!(
+        h.query_all_by_label_contains(MOD).next().is_some(),
+        "the full name on hover"
+    );
+}
+
+#[test]
+fn category_chips_filter_the_list() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = on_objects(open_with(root.path(), write_game));
+    for chip in ["All", "Buildings", "Plants", "Roads"] {
+        assert!(h.query_by_label(chip).is_some(), "{chip}");
+    }
+    assert!(h.query_by_label("Military").is_none(), "no such models");
+    h.get_by_label("Plants").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("t_oak").is_some());
+    assert!(h.query_by_label("Red house").is_none());
+    // the chip holds while a search is showing
+    search(&mut h, "red");
+    assert!(h.query_by_label("Red house").is_none());
+    assert!(h.query_by_label("Nothing matches.").is_some());
+    search(&mut h, "");
+    h.get_by_label("All").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Red house").is_some());
+}
+
+#[test]
+fn typing_searches_the_general_catalog() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = on_objects(open_with(root.path(), write_game));
+    for query in ["house red", "Land_House", "residential"] {
+        search(&mut h, query);
+        assert!(h.query_by_label("Red house").is_some(), "{query}");
+        assert!(h.query_by_label("t_oak").is_none(), "{query}");
+    }
+}
+
+#[test]
+fn a_frame_with_nothing_changed_builds_and_searches_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = on_objects(open_with(root.path(), write_game));
+    search(&mut h, "house");
+    let before = h.state().browser.counts();
+    assert!(before.searches > 0 && before.lists > 0, "{before:?}");
+    h.run_steps(20);
+    assert_eq!(h.state().browser.counts(), before);
+    search(&mut h, "oak");
+    let after = h.state().browser.counts();
+    assert_eq!(after.searches, before.searches + 1, "one search per query");
+    assert_eq!(after.listings, before.listings, "the items are made once");
+}
+
+#[test]
+fn the_catalog_loads_off_the_ui_thread() {
+    let root = tempfile::tempdir().unwrap();
+    let app = open_with(root.path(), write_game);
+    let (release, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let loader: LoadModels = Arc::new(move |tools| {
+        gate.lock().unwrap().recv().unwrap();
+        ModelCatalog::open(
+            &tools.binarize.dayz,
+            &[],
+            "english",
+            &tools.cache_dir.join("catalog"),
+        )
+        .map_err(|e| e.to_string())
+    });
+    let mut h = state_harness(app.with_model_loader(loader));
+    step_until(&mut h, |h| {
+        h.state().catalog_job.is_none() && h.state().job.is_none()
+    });
+    h.key_press(Key::Num7);
+    h.run_steps(3);
+    assert!(h.state().browser.is_loading());
+    assert!(
+        h.query_by_label("Reading the models of the game…")
+            .is_some(),
+        "a frame is drawn while the reading waits"
+    );
+    assert!(h.query_by_label("Red house").is_none());
+    // the road pieces work meanwhile
+    search(&mut h, "bridge");
+    assert!(h.query_by_label("Nothing matches.").is_none());
+    search(&mut h, "");
+    release.send(()).unwrap();
+    step_until(&mut h, |h| !h.state().browser.is_loading());
+    h.run_steps(3);
+    search(&mut h, "house");
+    assert!(h.query_by_label("Red house").is_some());
+    assert!(
+        h.query_by_label("Reading the models of the game…")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_game_that_cannot_be_read_says_why() {
+    let root = tempfile::tempdir().unwrap();
+    let app = open_with(root.path(), write_game);
+    let loader: LoadModels = Arc::new(|_| Err("cannot read the game in /nowhere".to_string()));
+    let mut app = app.with_model_loader(loader);
+    wait_for_the_models(&mut app);
+    let h = on_objects(app);
+    assert!(
+        h.query_by_label_contains("cannot read the game in /nowhere")
+            .is_some()
+    );
+    assert!(h.query_by_label_contains("DayZ folder").is_some());
+}
+
+#[test]
+fn what_could_not_be_read_is_counted() {
+    let root = tempfile::tempdir().unwrap();
+    let h = on_objects(open_with(root.path(), |game| {
+        write_game(game);
+        std::fs::write(game.join("Addons/broken.pbo"), b"not an archive").unwrap();
+    }));
+    assert!(
+        h.query_by_label_contains("while reading the models")
+            .is_some()
+    );
+}
+
+#[test]
+fn a_road_piece_is_listed_once_with_its_class() {
+    let root = tempfile::tempdir().unwrap();
+    let env = FakeEnv::new(&root.path().join("other")).unwrap();
+    let catalog =
+        naves_export::catalog_read::road_catalog(&env.tools(), &env.tools().cache_dir).unwrap();
+    let piece = catalog.bridges().first().unwrap().model.clone();
+    let lower = piece.to_ascii_lowercase();
+    let (folder, file) = lower.rsplit_once('\\').unwrap();
+    let mut app = open_with(root.path(), |game| {
+        pack(
+            game,
+            "Addons/bridge.pbo",
+            folder,
+            &[
+                (file, model([0.0; 3], [8.0, 1.0, 30.0])),
+                (
+                    "config.cpp",
+                    config("bridge", &class("Land_TheBridge", &lower, "")),
+                ),
+            ],
+        );
+    });
+    let items = app.items();
+    let id = format!("model.{piece}");
+    let road = items.iter().find(|i| i.id == id).expect("the road item");
+    assert_eq!(road.detail.as_deref(), Some("Land_TheBridge"));
+    assert!(crate::gui::palette::search_rank(road, "thebridge").is_some());
+    let mut h = on_objects(app);
+    search(&mut h, "land_thebridge");
+    assert_eq!(h.query_all_by_label("Land_TheBridge").count(), 1);
+}
+
+#[test]
+fn a_general_model_is_outlined_as_the_build_turns_it() {
+    let root = tempfile::tempdir().unwrap();
+    let app = open_with(root.path(), |game| {
+        pack(
+            game,
+            "Addons/odd.pbo",
+            "DZ\\structures\\residential",
+            &[("odd.p3d", model([1.0, 0.0, 2.0], [3.0, 1.0, 8.0]))],
+        );
+    });
+    let path = "dz\\structures\\residential\\odd.p3d";
+    let origin = WorldPoint { x: 100.0, y: 200.0 };
+    for (yaw, unit) in [(0.0_f64, 1.0_f64), (90.0, 1.0), (30.0, 2.0)] {
+        let outline = outline_of(app.footprint(path), origin, yaw, unit).expect("an outline");
+        let transform = piece_transform(
+            &PlacedObject {
+                id: None,
+                model: path.to_string(),
+                x: origin.x,
+                y: origin.y,
+                yaw: yaw.to_radians(),
+                scale: unit,
+            },
+            0.0,
+        );
+        let t = transform.map(f64::from);
+        for (x, z) in [(1.0, 2.0), (3.0, 2.0), (3.0, 8.0), (1.0, 8.0)] {
+            let east = t[9] + x * t[0] + z * t[6];
+            let north = t[11] + x * t[2] + z * t[8];
+            assert!(
+                outline
+                    .iter()
+                    .any(|p| (p.x - east).hypot(p.y - north) < 1e-3),
+                "yaw {yaw}: ({east}, {north}) is a corner of {outline:?}"
+            );
+        }
+    }
+    // the box is off the origin: at yaw 0 north of it, at 90 to the east
+    // (a hundredfold, so that the box is larger than the hit tolerance of the origin)
+    let mut h = state_harness(app);
+    step_until_settled(&mut h);
+    let app = h.state();
+    let hit = |yaw, x, y| app.piece_hit(path, origin, yaw, 100.0, WorldPoint { x, y });
+    assert!(hit(0.0, 300.0, 800.0));
+    assert!(!hit(0.0, 300.0, -400.0));
+    assert!(hit(90.0, 700.0, 0.0));
+}
+
+#[test]
+fn a_picked_model_of_the_catalog_is_placed_from_the_list() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = on_objects(open_with(root.path(), write_game));
+    h.get_by_label("Red house").click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state().item.as_deref(),
+        Some("model.dz\\structures\\residential\\house.p3d")
+    );
+    assert_eq!(h.state().tool, crate::gui::shortcuts::ToolId::ADD);
+    assert!(h.query_by_label("Picked model").is_some());
+    assert!(h.query_by_label("Last used").is_some());
+}
+
+#[test]
+fn folds_of_model_groups_survive_while_the_models_are_read() {
+    let root = tempfile::tempdir().unwrap();
+    let app = open_with(root.path(), write_game);
+    let path = naves_core::prefs::default_path(&root.path().join("config/naves"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let (release, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let loader: LoadModels = Arc::new(move |_| {
+        gate.lock().unwrap().recv().unwrap();
+        Err("stopped".to_string())
+    });
+    let mut app = app.with_preferences(path).with_model_loader(loader);
+    app.prefs
+        .map
+        .folded
+        .insert("7".into(), ["Buildings: Residential".to_string()].into());
+    let mut h = state_harness(app);
+    step_until(&mut h, |h| {
+        h.state().catalog_job.is_none() && h.state().job.is_none()
+    });
+    h.key_press(Key::Num7);
+    h.run_steps(3);
+    assert!(h.state().prefs.map.folded["7"].contains("Buildings: Residential"));
+    release.send(()).unwrap();
+}

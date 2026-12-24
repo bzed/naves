@@ -23,6 +23,7 @@ mod layout;
 pub(crate) mod levels;
 mod map_view;
 mod missing_inputs;
+mod models;
 mod osm_import;
 mod palette;
 mod palette_list;
@@ -187,6 +188,8 @@ pub struct NavesApp {
     /// The game's road pieces, junctions and bridges, once they are read.
     catalog: Option<Arc<naves_core::catalog::PieceCatalog>>,
     catalog_job: Option<CatalogJob>,
+    /// The general model catalogue and the list of the model browser.
+    browser: models::Browser,
     /// The tool paths the catalogue was asked for, to read it again when they change.
     catalog_tools: naves_core::prefs::ToolPaths,
     /// The edit session: the ways with the hand-made edits.
@@ -392,6 +395,7 @@ impl NavesApp {
             roads_progress: progress::RoadProgress::default(),
             catalog: None,
             catalog_job: None,
+            browser: models::Browser::default(),
             catalog_tools: naves_core::prefs::ToolPaths::default(),
             edit: edit::EditState::None,
             drawing: edit::tools::Drawing::default(),
@@ -964,11 +968,12 @@ impl NavesApp {
         }
     }
 
-    /// Reads the game's road pieces in the background.
+    /// Reads the game's road pieces and all its models in the background.
     fn reload_catalog(&mut self) {
         self.catalog_tools = self.prefs.tools.clone();
         self.catalog = None;
         self.catalog_job = Some(CatalogJob::start((self.locate_tools)()));
+        self.reload_models();
     }
 
     fn poll_catalog(&mut self) {
@@ -978,14 +983,13 @@ impl NavesApp {
         self.catalog_job = None;
         // A catalogue that cannot be read leaves the models out; the Roads panel already says which tool is missing.
         self.catalog = result.ok().map(Arc::new);
+        self.browser.relist(self.catalog.as_deref());
     }
 
-    /// The items of the game's catalogue: pieces, junctions and bridges. None until it is read.
+    /// The items of the game's road catalogue: pieces, junctions and bridges. None until it is read. The other
+    /// models are not items of a level: see [`models`].
     fn models(&self) -> Vec<palette::PaletteItem> {
-        self.catalog
-            .as_deref()
-            .map(levels::roads::catalog_items)
-            .unwrap_or_default()
+        self.browser.road_items().to_vec()
     }
 
     /// Takes in what the roads job reported: the stage it is at, then the roads or why there are none.
@@ -1151,6 +1155,7 @@ impl NavesApp {
         self.poll_get_missing();
         self.poll_roads();
         self.poll_catalog();
+        self.poll_models();
         self.poll_source();
         self.poll_preview();
         if let Some(result) = self.job.as_ref().and_then(HeightmapJob::poll) {
@@ -1733,23 +1738,19 @@ impl NavesApp {
             return;
         }
         let all = self.items();
-        let scope = self.selector_scope(level);
-        let listed = palette::in_scope(&all, level, scope)
-            .into_iter()
-            .filter(|i| i.group != edit::earthwork::GROUP)
-            .count();
         let fits = |i: &&palette::PaletteItem| i.fits.contains(&level);
         let shapes = all
             .iter()
             .filter(fits)
             .filter(|i| i.group == edit::earthwork::GROUP)
             .count();
-        if all
-            .iter()
-            .filter(fits)
-            .any(|i| i.group != edit::earthwork::GROUP)
+        if self.lists_models(level)
+            || all
+                .iter()
+                .filter(fits)
+                .any(|i| i.group != edit::earthwork::GROUP)
         {
-            let count = match listed {
+            let count = match self.found(level).listed {
                 1 => "1 item".to_owned(),
                 n => format!("{n} items"),
             };
@@ -2459,11 +2460,9 @@ impl NavesApp {
     /// The section under the stack: what is selected, or the model picked in the list; nothing while there is
     /// neither.
     fn selected_section(&mut self, ui: &mut egui::Ui) {
-        let items = self.items();
-        let picked = self.item.as_deref().is_some_and(|id| {
-            items
-                .iter()
-                .any(|i| i.id == id && i.kind == palette::ItemKind::Model)
+        let picked = self.item.clone().is_some_and(|id| {
+            self.item_by_id(&id)
+                .is_some_and(|i| i.kind == palette::ItemKind::Model)
         });
         let title = if self.selection.is_some() {
             "Selected"
@@ -2574,14 +2573,13 @@ impl NavesApp {
             return;
         }
         let Some(selection) = &self.selection else {
-            let items = self.items();
-            let model = self.item.as_deref().and_then(|id| {
-                items
-                    .iter()
-                    .find(|i| i.id == id && i.kind == palette::ItemKind::Model)
-            });
+            let model = self
+                .item
+                .clone()
+                .and_then(|id| self.item_by_id(&id))
+                .filter(|i| i.kind == palette::ItemKind::Model);
             if let Some(model) = model {
-                edit::properties::model_card(ui, model);
+                edit::properties::model_card(ui, &model);
             }
             return;
         };

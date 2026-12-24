@@ -269,6 +269,7 @@ fn item(id: &str, name: &str, group: &str) -> PaletteItem {
         size_m: None,
         detail: None,
         tags: vec![],
+        meta: None,
     }
 }
 
