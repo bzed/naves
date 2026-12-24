@@ -92,3 +92,22 @@ One run each; runners differ in speed, `check` alone took 34 to 62 min before.
   It stays under the 40 min limit of the plan, but a dependency cache is the next step if it is still too slow.
 - **First run on `main`** (51433135400, `08d57194`): all jobs passed. Coverage took 76 min, 95.92 % (86328 of 89991
   lines), and was uploaded to Codecov. `test` took 31 min, `windows` 32 min, `lint` 5 min.
+
+## 9. Follow-ups, 2026-12-24
+
+- **Smaller vegetation tests** (pull request #82): most tests of `naves-core/tests/vegetation.rs` plant one or two tiles
+  instead of the whole map, 197 s instead of 286 s on the developer's machine. The next two coverage runs on `main`
+  took 34 min (51470262063) and 45 min (51473891356) instead of 76 min, at the same 95.92 %. Most of that is not from
+  this change: the tests of `naves-export`, which did not change, were also three to four times as fast as in run
+  51405418337, so the runners were faster.
+- **Dependency cache** (pull request #83): `lint`, `test` and `windows` restore the built dependencies with
+  `Swatinem/rust-cache`; only `main` saves (about 1.5 GB of the 10 GB). One run each:
+
+| Job | Empty cache (51464379181) | Filled cache (51469967350) |
+|---|---|---|
+| `lint` | 6 min | 1 min |
+| `test` | 31 min | 23 min |
+| `windows` | 28 min | 21 min |
+
+- **Windows keeps its tests.** The maintainer allows a job that only compiles there if it holds up pull requests again.
+- **Still open:** the vegetation tests of `naves-export` (about 70 builds of the test map), after `railways` is merged.
