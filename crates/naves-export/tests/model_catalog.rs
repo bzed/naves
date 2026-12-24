@@ -1,0 +1,625 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The general catalog of models, against synthetic installs: real PBOs with synthetic MLOD models,
+//! text configs and stringtables. One ignored test reads the DayZ install.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test code; failing loudly is the point"
+)]
+
+use std::path::{Path, PathBuf};
+
+use dayzmake_core::measure::Bounds;
+use dayzmake_core::p3d::{Face, LOD, P3D, Point, Tagg, Vertex};
+use dayzmake_core::pbo::{PBO, PackOptions};
+use dayzmake_core::warning::Warnings;
+use naves_export::game_files::GameFilesError;
+use naves_export::model_catalog::{Category, ModelCatalog, ModelSource, ResolvedMod};
+
+const HOUSE: &str = "dz\\structures\\residential\\house.p3d";
+
+/// A point of an MLOD model.
+fn point(at: [f32; 3]) -> Point {
+    let mut point = Point::new();
+    point.coords = (at[0], at[1], at[2]);
+    point
+}
+
+/// An MLOD model: a visual LOD with a triangle whose box is `min` to `max` (none when `visual` is false),
+/// and a Geometry LOD with the property `class` when `class` is given.
+fn model_with(min: [f32; 3], max: [f32; 3], class: Option<&str>, visual: bool) -> Vec<u8> {
+    let mut p3d = P3D::new(0x101);
+    if visual {
+        let mut lod = LOD::new(1.0);
+        lod.points = vec![point(min), point(max), point([max[0], min[1], min[2]])];
+        lod.face_normals = vec![(0.0, 1.0, 0.0)];
+        let mut face = Face::new();
+        for index in 0..3 {
+            let mut vertex = Vertex::new();
+            vertex.point_index = index;
+            face.vertices.push(vertex);
+        }
+        lod.faces = vec![face];
+        p3d.lods.push(lod);
+    }
+    let mut geometry = LOD::new(1.0e13);
+    if let Some(class) = class {
+        let mut data = vec![0u8; 128];
+        data[..5].copy_from_slice(b"class");
+        data[64..64 + class.len()].copy_from_slice(class.as_bytes());
+        geometry.taggs.push(Tagg::new(1, "#Property#", data));
+    }
+    p3d.lods.push(geometry);
+    let mut bytes = Vec::new();
+    p3d.write(&mut bytes).unwrap();
+    bytes
+}
+
+fn model(min: [f32; 3], max: [f32; 3]) -> Vec<u8> {
+    model_with(min, max, None, true)
+}
+
+fn unit() -> Vec<u8> {
+    model([0.0; 3], [1.0; 3])
+}
+
+/// Packs `files` (path inside the archive, bytes) with `prefix` to `root/<pbo>`.
+fn pack(root: &Path, pbo: &str, prefix: &str, files: &[(&str, Vec<u8>)]) {
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
+    for (name, bytes) in files {
+        let path = tree.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    let mut warnings = Warnings::new();
+    let packed =
+        PBO::from_directory(tree.path(), &PackOptions::pack(), None, &mut warnings).unwrap();
+    let mut bytes = Vec::new();
+    packed.write(&mut bytes).unwrap();
+    let path = root.join(pbo);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// A `config.cpp` with a `CfgVehicles` of `classes`.
+fn config(name: &str, classes: &str) -> Vec<u8> {
+    format!(
+        "class CfgPatches {{ class {name} {{ requiredAddons[] = {{}}; }}; }};\n\
+         class CfgVehicles {{ {classes} }};\n"
+    )
+    .into_bytes()
+}
+
+fn class(name: &str, model: &str, more: &str) -> String {
+    format!("class {name} {{ scope = 2; model = \"\\{model}\"; {more} }};\n")
+}
+
+/// A game and a folder for mods and the cache, all below one temporary folder.
+struct Install {
+    dir: tempfile::TempDir,
+    game: PathBuf,
+    cache: PathBuf,
+}
+
+impl Install {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("game");
+        std::fs::create_dir_all(&game).unwrap();
+        let cache = dir.path().join("cache");
+        Self { dir, game, cache }
+    }
+
+    /// The mod folder `name` with one PBO.
+    fn add_mod(
+        &self,
+        name: &str,
+        workshop_id: Option<u64>,
+        prefix: &str,
+        files: &[(&str, Vec<u8>)],
+    ) -> ResolvedMod {
+        let dir = self.dir.path().join("mods").join(name);
+        pack(&dir, "addons/content.pbo", prefix, files);
+        ResolvedMod {
+            workshop_id,
+            name: name.to_string(),
+            dir,
+        }
+    }
+
+    fn open(&self, mods: &[ResolvedMod]) -> ModelCatalog {
+        ModelCatalog::open(&self.game, mods, "english", &self.cache).unwrap()
+    }
+}
+
+fn paths(catalog: &ModelCatalog) -> Vec<&str> {
+    catalog.models().iter().map(|m| m.path.as_str()).collect()
+}
+
+fn size(bounds: Bounds) -> [f32; 3] {
+    bounds.size()
+}
+
+#[test]
+fn models_of_game_and_mod_are_listed_with_their_source() {
+    let install = Install::new();
+    pack(
+        &install.game,
+        "addons/house.pbo",
+        "DZ\\structures\\residential",
+        &[("House.p3d", model([0.0; 3], [2.0, 3.0, 4.0]))],
+    );
+    let tent = install.add_mod("TentMod", Some(123), "TentMod", &[("tent.p3d", unit())]);
+    let catalog = install.open(&[tent]);
+
+    assert_eq!(paths(&catalog), [HOUSE, "tentmod\\tent.p3d"]);
+    let house = catalog
+        .model("DZ/Structures/Residential/House.p3d")
+        .unwrap();
+    assert_eq!(house.source, ModelSource::Game);
+    for (got, want) in size(house.bounds).into_iter().zip([2.0, 3.0, 4.0]) {
+        assert!((got - want).abs() < 1e-3, "{got}");
+    }
+    let tent = catalog.model("tentmod\\tent.p3d").unwrap();
+    assert_eq!(
+        tent.source,
+        ModelSource::Mod {
+            workshop_id: Some(123),
+            name: "TentMod".to_string()
+        }
+    );
+    assert!(catalog.model("tentmod\\none.p3d").is_none());
+    assert!(catalog.warnings().is_empty(), "{:?}", catalog.warnings());
+}
+
+#[test]
+fn the_classes_of_a_model_are_grouped() {
+    let install = Install::new();
+    let classes = [
+        "class Hidden_House { scope = 0; model = \"\\dz\\structures\\residential\\house.p3d\"; displayName = \"Hidden\"; };",
+        &class("A_House", HOUSE, "displayName = \"Red house\";"),
+        &class("B_House", HOUSE, "descriptionShort = \"A home.\";"),
+    ]
+    .join("\n");
+    pack(
+        &install.game,
+        "addons/house.pbo",
+        "DZ\\structures\\residential",
+        &[
+            ("house.p3d", unit()),
+            ("config.cpp", config("house", &classes)),
+        ],
+    );
+    let catalog = install.open(&[]);
+
+    assert_eq!(paths(&catalog), [HOUSE]);
+    let house = &catalog.models()[0];
+    assert_eq!(house.classes, ["A_House", "B_House", "Hidden_House"]);
+    assert_eq!(house.display_name.as_deref(), Some("Red house"));
+    assert_eq!(house.description.as_deref(), Some("A home."));
+}
+
+#[test]
+fn categories_follow_the_folder_table() {
+    let install = Install::new();
+    let table = [
+        ("DZ\\structures\\roads\\parts", Category::Roads),
+        ("DZ\\structures_sakhal\\roads", Category::Roads),
+        ("DZ\\structures\\residential", Category::Buildings),
+        ("DZ\\structures_bliss\\industrial", Category::Buildings),
+        ("DZ\\structures_takistan\\specific", Category::Buildings),
+        ("DZ\\structures\\ruins", Category::Buildings),
+        ("DZ\\structures\\military", Category::Military),
+        ("DZ\\structures_bliss\\rail", Category::Rail),
+        ("DZ\\structures\\walls", Category::Props),
+        ("DZ\\structures\\signs", Category::Props),
+        ("DZ\\plants\\tree", Category::Plants),
+        ("DZ\\plants_bliss\\building", Category::Plants),
+        ("DZ\\water_bliss\\ponds", Category::Water),
+        ("DZ\\rocks", Category::Props),
+        ("DZ\\gear\\tools", Category::Props),
+        ("somewhere\\else", Category::Props),
+    ];
+    for (i, (prefix, _)) in table.iter().enumerate() {
+        pack(
+            &install.game,
+            &format!("addons/p{i}.pbo"),
+            prefix,
+            &[("m.p3d", unit())],
+        );
+    }
+    let barrel = install.add_mod(
+        "Barrels",
+        None,
+        "DZ\\structures\\roads",
+        &[("barrel.p3d", unit())],
+    );
+    let catalog = install.open(&[barrel]);
+
+    for (prefix, want) in &table {
+        let path = format!("{prefix}\\m.p3d");
+        assert_eq!(&catalog.model(&path).unwrap().category, want, "{path}");
+    }
+    assert_eq!(
+        catalog
+            .model("dz\\structures\\roads\\barrel.p3d")
+            .unwrap()
+            .category,
+        Category::Mod("Barrels".to_string())
+    );
+}
+
+#[test]
+fn a_mod_model_overrides_the_vanilla_path() {
+    let install = Install::new();
+    pack(
+        &install.game,
+        "addons/house.pbo",
+        "DZ\\structures\\residential",
+        &[("house.p3d", unit())],
+    );
+    let bigger = install.add_mod(
+        "Bigger",
+        Some(7),
+        "DZ\\structures\\residential",
+        &[("house.p3d", model([0.0; 3], [5.0; 3]))],
+    );
+    let catalog = install.open(&[bigger]);
+
+    assert_eq!(paths(&catalog), [HOUSE]);
+    let house = &catalog.models()[0];
+    assert!(matches!(house.source, ModelSource::Mod { .. }));
+    assert!((size(house.bounds)[0] - 5.0).abs() < 1e-3);
+}
+
+#[test]
+fn a_broken_pbo_in_a_mod_is_a_warning() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    let tent = install.add_mod("Tent", None, "Tent", &[("tent.p3d", unit())]);
+    std::fs::write(tent.dir.join("addons/broken.pbo"), b"\0garbage").unwrap();
+    let catalog = install.open(&[tent]);
+
+    assert_eq!(paths(&catalog), ["dz\\a\\a.p3d", "tent\\tent.p3d"]);
+    assert!(
+        catalog.warnings().iter().any(|w| w.contains("broken.pbo")),
+        "{:?}",
+        catalog.warnings()
+    );
+}
+
+/// The names of the files in `dir`, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn the_caches_are_in_the_given_folder() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    let tent = install.add_mod("Tent", Some(42), "Tent", &[("tent.p3d", unit())]);
+    let first = install.open(std::slice::from_ref(&tent));
+
+    assert_eq!(
+        names(&install.cache),
+        [
+            "config-42.json",
+            "config-vanilla.json",
+            "shapes-42.json",
+            "shapes-vanilla.json"
+        ]
+    );
+    // a second open reads them and gives the same
+    let second = install.open(&[tent]);
+    assert_eq!(first.models(), second.models());
+}
+
+#[test]
+fn a_mod_name_with_a_separator_is_no_path() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    let mut tent = install.add_mod("Tent", None, "Tent", &[("tent.p3d", unit())]);
+    tent.name = "../../escape/me".to_string();
+    let catalog = install.open(&[tent]);
+
+    assert_eq!(catalog.models().len(), 2);
+    assert_eq!(names(&install.cache).len(), 4);
+    for name in names(&install.cache) {
+        assert!(!name.contains("escape"), "{name}");
+    }
+    assert!(!install.dir.path().join("escape").exists());
+}
+
+/// A game with one model with the property `class` and the box x 1 to 3, z 2 to 5, and `classes`.
+fn turned_install(classes: &str) -> Install {
+    let install = Install::new();
+    pack(
+        &install.game,
+        "addons/house.pbo",
+        "DZ\\structures\\residential",
+        &[
+            (
+                "house.p3d",
+                model_with([1.0, 0.0, 2.0], [3.0, 1.0, 5.0], Some("house"), true),
+            ),
+            ("config.cpp", config("house", classes)),
+        ],
+    );
+    install
+}
+
+#[test]
+fn the_land_class_gives_the_box() {
+    let classes = [
+        class("A_Other", HOUSE, ""),
+        class("Land_House", HOUSE, "reversed = 1;"),
+    ]
+    .join("\n");
+    let catalog = turned_install(&classes).open(&[]);
+
+    let entry = catalog.map_entry(HOUSE).unwrap();
+    assert_eq!(entry.class.as_deref(), Some("CfgVehicles/Land_House"));
+    let bounds = catalog.models()[0].bounds;
+    assert_eq!(bounds, entry.whole.measurement.visual.unwrap());
+    assert!((bounds.min[0] + 3.0).abs() < 1e-3, "{bounds:?}");
+    assert!((bounds.max[0] + 1.0).abs() < 1e-3, "{bounds:?}");
+    assert!((bounds.min[2] + 5.0).abs() < 1e-3, "{bounds:?}");
+}
+
+#[test]
+fn another_reversed_class_does_not_turn_the_box() {
+    let classes = class("Other_Thing", HOUSE, "reversed = 1;");
+    let catalog = turned_install(&classes).open(&[]);
+
+    let entry = catalog.map_entry(HOUSE).unwrap();
+    assert_eq!(entry.class, None);
+    let bounds = catalog.models()[0].bounds;
+    assert!((bounds.min[0] - 1.0).abs() < 1e-3, "{bounds:?}");
+    assert!((bounds.min[2] - 2.0).abs() < 1e-3, "{bounds:?}");
+    assert_eq!(catalog.models()[0].classes, ["Other_Thing"]);
+}
+
+#[test]
+fn a_model_without_a_visual_mesh_is_left_out() {
+    let install = Install::new();
+    pack(
+        &install.game,
+        "addons/a.pbo",
+        "DZ\\a",
+        &[
+            ("a.p3d", unit()),
+            ("helper.p3d", model_with([0.0; 3], [1.0; 3], None, false)),
+        ],
+    );
+    let catalog = install.open(&[]);
+
+    assert_eq!(paths(&catalog), ["dz\\a\\a.p3d"]);
+}
+
+#[test]
+fn an_unresolved_string_key_falls_back_to_the_file_name() {
+    let install = Install::new();
+    let classes = [class(
+        "A_House",
+        HOUSE,
+        "displayName = \"$STR_nowhere\"; descriptionShort = \"$STR_house\";",
+    )]
+    .join("\n");
+    pack(
+        &install.game,
+        "addons/house.pbo",
+        "DZ\\structures\\residential",
+        &[
+            ("house.p3d", unit()),
+            ("config.cpp", config("house", &classes)),
+            (
+                "stringtable.csv",
+                b"\"Language\",\"original\",\"english\",\n\"STR_house\",\"x\",\"A small house\",\n"
+                    .to_vec(),
+            ),
+        ],
+    );
+    let catalog = install.open(&[]);
+
+    let house = &catalog.models()[0];
+    assert_eq!(house.display_name, None);
+    assert_eq!(house.description.as_deref(), Some("A small house"));
+}
+
+#[test]
+fn workshop_items_inside_the_game_folder_are_not_vanilla() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    pack(
+        &install.game,
+        "@Linked/addons/m.pbo",
+        "linked",
+        &[("linked.p3d", unit())],
+    );
+    pack(
+        &install.game,
+        "steamapps/workshop/content/221100/5/addons/w.pbo",
+        "workshop",
+        &[("item.p3d", unit())],
+    );
+    let catalog = install.open(&[]);
+
+    assert_eq!(paths(&catalog), ["dz\\a\\a.p3d"]);
+    assert!(catalog.files().get("linked\\linked.p3d").is_none());
+    assert!(catalog.files().get("workshop\\item.p3d").is_none());
+}
+
+fn files_install() -> (Install, ResolvedMod) {
+    let install = Install::new();
+    pack(
+        &install.game,
+        "addons/a.pbo",
+        "DZ\\a",
+        &[
+            ("Data/One.txt", b"one".to_vec()),
+            ("two.txt", b"two".to_vec()),
+        ],
+    );
+    let extra = install.add_mod("Extra", None, "extra", &[("three.txt", b"three".to_vec())]);
+    (install, extra)
+}
+
+#[test]
+fn game_files_lookup_ignores_case_and_separators() {
+    let (install, extra) = files_install();
+    let catalog = install.open(&[extra]);
+
+    for path in ["dz\\a\\data\\one.txt", "DZ/A/DATA/ONE.TXT"] {
+        assert_eq!(
+            catalog.files().get(path).unwrap().path,
+            "DZ\\a\\Data\\One.txt",
+            "{path}"
+        );
+    }
+    assert!(catalog.files().get("dz\\a\\none.txt").is_none());
+}
+
+#[test]
+fn game_files_read_many_keeps_the_input_order() {
+    let (install, extra) = files_install();
+    let catalog = install.open(&[extra]);
+    let wanted = [
+        "extra\\three.txt",
+        "dz/a/two.txt",
+        "DZ\\a\\data\\one.txt",
+        "dz\\a\\two.txt",
+    ];
+
+    let read = catalog.files().read_many(&wanted);
+
+    let got: Vec<(&str, &[u8])> = read
+        .iter()
+        .map(|(path, data)| (path.as_str(), data.as_deref().unwrap()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (wanted[0], b"three".as_slice()),
+            (wanted[1], b"two".as_slice()),
+            (wanted[2], b"one".as_slice()),
+            (wanted[3], b"two".as_slice()),
+        ]
+    );
+}
+
+#[test]
+fn game_files_a_missing_path_is_an_error_of_that_path_only() {
+    let (install, extra) = files_install();
+    let catalog = install.open(&[extra]);
+
+    let read = catalog
+        .files()
+        .read_many(&["dz\\a\\none.txt", "dz\\a\\two.txt"]);
+
+    assert!(matches!(&read[0].1, Err(GameFilesError::NotFound(path)) if path == "dz\\a\\none.txt"));
+    assert_eq!(read[1].1.as_deref().unwrap(), b"two");
+}
+
+#[test]
+fn a_mod_listed_twice_is_read_once() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    let tent = install.add_mod("Tent", Some(3), "Tent", &[("tent.p3d", unit())]);
+    let catalog = install.open(&[tent.clone(), tent]);
+
+    assert_eq!(catalog.models().len(), 2);
+    assert_eq!(catalog.warnings(), ["the mod Tent is chosen twice"]);
+}
+
+#[test]
+fn a_game_or_a_mod_that_is_not_there_is_an_error() {
+    let install = Install::new();
+    let open = |game: &Path, mods: &[ResolvedMod]| {
+        ModelCatalog::open(game, mods, "english", &install.cache)
+            .map(|_| ())
+            .unwrap_err()
+            .to_string()
+    };
+    let why = open(&install.game, &[]);
+    assert!(why.contains("game"), "{why}");
+
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    let gone = ResolvedMod {
+        workshop_id: None,
+        name: "Gone".to_string(),
+        dir: install.dir.path().join("gone"),
+    };
+    let why = open(&install.game, &[gone]);
+    assert!(why.contains("gone"), "{why}");
+}
+
+#[test]
+fn the_catalog_can_be_made_on_a_worker_thread() {
+    fn send_sync<T: Send + Sync>() {}
+    send_sync::<ModelCatalog>();
+}
+
+#[test]
+#[ignore = "needs DayZ"]
+#[expect(
+    clippy::print_stdout,
+    reason = "a measurement on the real install, run by hand"
+)]
+fn the_catalog_of_the_installed_game() {
+    let game = naves_export::tools::Tools::locate().unwrap().binarize.dayz;
+    let cache = tempfile::tempdir().unwrap();
+    let mut catalog = None;
+    for run in ["cold", "warm"] {
+        let start = std::time::Instant::now();
+        catalog = Some(ModelCatalog::open(&game, &[], "english", cache.path()).unwrap());
+        println!("{run} open: {:.1} s", start.elapsed().as_secs_f64());
+    }
+    let catalog = catalog.unwrap();
+    let mut per_category = std::collections::BTreeMap::new();
+    let mut props = std::collections::BTreeMap::new();
+    for model in catalog.models() {
+        *per_category.entry(model.category.clone()).or_insert(0_u32) += 1;
+        if model.category == Category::Props {
+            let folder: Vec<&str> = model.path.split('\\').take(3).collect();
+            let folder = folder[..folder.len().min(if folder[1].starts_with("structures") {
+                3
+            } else {
+                2
+            })]
+                .join("\\");
+            *props.entry(folder).or_insert(0_u32) += 1;
+        }
+    }
+    println!("{} models: {per_category:?}", catalog.models().len());
+    println!("in Props: {props:#?}");
+    println!("warnings: {:#?}", catalog.warnings());
+    assert_ne!(catalog.models(), []);
+}
+
+#[test]
+fn the_land_class_of_another_model_does_not_give_the_box() {
+    let classes = class("Land_House", HOUSE, "");
+    let install = turned_install(&classes);
+    let other = install.add_mod(
+        "Other",
+        None,
+        "Other",
+        &[(
+            "house.p3d",
+            model_with([0.0; 3], [7.0; 3], Some("house"), true),
+        )],
+    );
+    let catalog = install.open(&[other]);
+
+    let house = catalog.model("other\\house.p3d").unwrap();
+    assert!((size(house.bounds)[0] - 7.0).abs() < 1e-3, "{house:?}");
+}
