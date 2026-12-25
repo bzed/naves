@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Náves' own plant models (plant models design 5): where they are in the game, their size and how they follow the
-//! slope.
+//! slope, and the files of their addon, which the program carries (`models/`).
+
+use std::path::Path;
+
+use crate::geotiff_write::write_atomic;
 
 /// How a plant follows the slope: this share of it, up to `max_deg`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -18,7 +22,8 @@ pub struct SlopeRule {
 pub struct LibraryModel {
     /// The model as the game names it: lower case, backslashes.
     pub path: &'static str,
-    /// The lower corner of the bounding box (the y axis points up).
+    /// The lower corner of the bounding box as the built model gives it (the y axis points up). Like the boxes of the
+    /// game's models it is around the model's bounding centre, not around the point on the ground.
     pub bbox_min: [f32; 3],
     /// The upper corner of the bounding box.
     pub bbox_max: [f32; 3],
@@ -26,13 +31,66 @@ pub struct LibraryModel {
     pub slope: SlopeRule,
 }
 
+/// The addon of the library: its `CfgPatches` class in `config.cpp`.
+pub const LIBRARY_ADDON: &str = "Naves_Plants";
+
+/// The archive of the library in the mod's `addons` folder.
+pub const LIBRARY_PBO: &str = "naves_plants.pbo";
+
+/// The path of the library's files in the game.
+pub const LIBRARY_PREFIX: &str = "naves\\plants";
+
+/// A file below `models/`, under the name it has below [`LIBRARY_PREFIX`].
+macro_rules! file {
+    ($name:expr, $from:expr) => {
+        (
+            $name,
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../models/", $from)).as_slice(),
+        )
+    };
+}
+
+/// A file of the built mountain pine.
+macro_rules! mugo {
+    ($name:literal) => {
+        file!(
+            concat!("pinus_mugo/", $name),
+            concat!("pinus_mugo/built/", $name)
+        )
+    };
+}
+
+/// The files of the addon, path below [`LIBRARY_PREFIX`] with `/`, sorted by path.
+pub const LIBRARY_FILES: &[(&str, &[u8])] = &[
+    file!("config.cpp", "config.cpp"),
+    mugo!("b_pinusmugo_flat.p3d"),
+    mugo!("b_pinusmugo_full.p3d"),
+    mugo!("branches.rvmat"),
+    mugo!("far.rvmat"),
+    mugo!("foliage.rvmat"),
+    mugo!("leaves.rvmat"),
+    mugo!("pinusmugo_bark_co.paa"),
+    mugo!("pinusmugo_bark_no.paa"),
+    mugo!("pinusmugo_branch_ca.paa"),
+    mugo!("pinusmugo_branch_mca.paa"),
+    mugo!("pinusmugo_branch_no.paa"),
+    mugo!("pinusmugo_branch_wind_co.paa"),
+    mugo!("pinusmugo_ca.paa"),
+    mugo!("pinusmugo_flat_far_ca.paa"),
+    mugo!("pinusmugo_full_far_ca.paa"),
+    mugo!("pinusmugo_mca.paa"),
+    mugo!("pinusmugo_no.paa"),
+    mugo!("pinusmugo_wind_co.paa"),
+    mugo!("trunk.rvmat"),
+    mugo!("wood.rvmat"),
+];
+
 /// The models of the library.
-// The boxes are the design sizes; Task 1 of the library plan replaces them with those of the built models.
 pub const LIBRARY: [LibraryModel; 2] = [
     LibraryModel {
         path: "naves\\plants\\pinus_mugo\\b_pinusmugo_flat.p3d",
-        bbox_min: [-1.5, -0.3, -1.5],
-        bbox_max: [1.5, 1.0, 1.5],
+        bbox_min: [-1.5, -0.65, -1.5],
+        bbox_max: [1.5, 0.65, 1.5],
         slope: SlopeRule {
             share: 1.0,
             max_deg: 35.0,
@@ -40,8 +98,8 @@ pub const LIBRARY: [LibraryModel; 2] = [
     },
     LibraryModel {
         path: "naves\\plants\\pinus_mugo\\b_pinusmugo_full.p3d",
-        bbox_min: [-1.75, -0.3, -1.75],
-        bbox_max: [1.75, 2.5, 1.75],
+        bbox_min: [-1.75, -1.4, -1.75],
+        bbox_max: [1.75, 1.4, 1.75],
         slope: SlopeRule {
             share: 0.5,
             max_deg: 15.0,
@@ -60,4 +118,15 @@ pub fn library_model(path: &str) -> Option<&'static LibraryModel> {
                 .all(|(own, b)| own.eq_ignore_ascii_case(&if b == b'/' { b'\\' } else { b }))
     };
     LIBRARY.iter().find(|m| named(m.path))
+}
+
+/// Writes every file of [`LIBRARY_FILES`] below `dest`, and makes the folders it needs.
+///
+/// # Errors
+/// A folder or a file cannot be written. Each file is whole or as it was before.
+pub fn write_library(dest: &Path) -> std::io::Result<()> {
+    for (name, bytes) in LIBRARY_FILES {
+        write_atomic(&dest.join(name), bytes).map_err(std::io::Error::other)?;
+    }
+    Ok(())
 }
