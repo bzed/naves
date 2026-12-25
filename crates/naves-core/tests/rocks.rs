@@ -1117,3 +1117,40 @@ fn natural_grass_counts_by_height_and_a_drawn_meadow_does_not() {
     let w = World::new(ABOVE, SurfaceClass::Meadow);
     assert_eq!(w.with(|i| ground_at(i, at)), None, "without OpenStreetMap");
 }
+
+/// A grassland with another tag that says it is farmed or built on is no natural grass.
+#[test]
+fn a_farmed_or_settled_grassland_is_not_natural() {
+    let mut w = World::new(ABOVE, SurfaceClass::Meadow);
+    let mut found = |key: &str, value: &str| {
+        let mut both = area(("natural", "grassland"), (47.0, 12.0), (48.0, 14.0));
+        both.tags.insert(key.to_owned(), value.to_owned());
+        let land = OsmLand {
+            ground: vec![both],
+            ..OsmLand::default()
+        };
+        w.grass = Some(NaturalGrass::new(&w.project, &land, CELLS, CELL).expect("a mask"));
+        w.with(|i| ground_at(i, (500.0, 500.0)))
+    };
+    for (key, value) in [
+        ("landuse", "meadow"),
+        ("landuse", "village_green"),
+        ("landuse", "farmland"),
+        ("landuse", "pasture"),
+        ("landuse", "orchard"),
+        ("landuse", "vineyard"),
+        ("landuse", "residential"),
+        ("landuse", "farmyard"),
+        ("landuse", "military"),
+        ("landuse", "recreation_ground"),
+        ("leisure", "golf_course"),
+        ("grassland", "meadow"),
+        ("grassland", "pasture"),
+    ] {
+        assert_eq!(found(key, value), None, "{key}={value}");
+    }
+    for (key, value) in [("landuse", "grass"), ("grassland", "alpine")] {
+        let ground = found(key, value);
+        assert_eq!(ground, Some(RockGround::HighGrass), "{key}={value}");
+    }
+}

@@ -257,7 +257,7 @@ Two kinds, because one needs room and the other fits anywhere:
 | Fields, meadows, lots, settlements, water, other open ground | 0 | 0 |
 
 - **Grass above the belt** goes by height. `natural=grassland` in OpenStreetMap, which the ground classes paint as a meadow, counts as grass there (and as the belt within it).
-  Farmed ground (`landuse=meadow` or `farmland`, village greens, lots, settlements) gets none at any height. Below the tree line a grassland is as a meadow: none.
+  Farmed ground (`landuse=meadow` or `farmland`, village greens, pastures, orchards, lots, settlements) gets none at any height, also where the same area is tagged as grassland. Below the tree line a grassland is as a meadow: none.
 - **Only the ground they can stand on counts:** the number of a tile takes points that are too steep for the kind as 0.
 - **With the height:** in the forest the number rises linearly from the lowest forest of the map to the tree line. The heights are the effective ones of the
   vegetation design (9.5), so the change wanders with the tree line instead of following a contour. A map without a tree line keeps the low number.

@@ -4,6 +4,7 @@
 //! How many rocks a place gets (design 5.8): the table by ground, the rise with the height in the forest, the
 //! patches and the doubling below rock faces.
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use super::RockInput;
@@ -81,9 +82,7 @@ impl NaturalGrass {
             .iter()
             .filter_map(|area| {
                 let class = osm_ground_class(&area.tags, project.climate)?;
-                let get = |key: &str| area.tags.get(key).map_or("", String::as_str);
-                let natural = get("natural") == "grassland"
-                    && !matches!(get("landuse"), "meadow" | "village_green" | "farmland");
+                let natural = is_natural_grass(&area.tags, project.climate);
                 let polygon = LandPolygon {
                     class,
                     priority: 0,
@@ -111,6 +110,25 @@ impl NaturalGrass {
             .and_then(|areas| areas.at(cell(at.0), cell(at.1)))
             .unwrap_or(false)
     }
+}
+
+/// Whether an area with these tags is grassland that nobody farms, mows or builds on: a pasture is not, and neither is
+/// one with another tag that has a ground class of its own (a meadow, an orchard, a settlement, a golf course).
+/// `landuse=grass` says no more than the grassland does.
+fn is_natural_grass(tags: &BTreeMap<String, String>, climate: Climate) -> bool {
+    let is = |key: &str, values: &[&str]| tags.get(key).is_some_and(|v| values.contains(&&**v));
+    if !is("natural", &["grassland"])
+        || is("landuse", &["pasture"])
+        || is("grassland", &["meadow", "pasture"])
+    {
+        return false;
+    }
+    let mut others = tags.clone();
+    others.remove("natural");
+    if is("landuse", &["grass"]) {
+        others.remove("landuse");
+    }
+    osm_ground_class(&others, climate).is_none()
 }
 
 /// Stones and big rocks per hectare of map at density 1. The forest rows are the ends of the rise with the height.
