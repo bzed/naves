@@ -268,7 +268,7 @@ keep a mask of what the user shaped; today it does not.
 
 Each part is useful and can be merged by itself.
 
-1. **Proof in the game, before anything else**: a hand-written map with about ten models. Do doors open, is the rotation right, does a pad look right, does the navigation mesh go through a door? The
+1. **Proof in the game, before anything else**: a hand-written map with about ten models. Do doors open, is the rotation right, does a pad look right? The
    object format says nothing of classes, so this is the largest unknown. A "no" changes the plan. The unpacking and `requiredAddons` of 6.2 are needed here already.
 2. **Catalogue** with tag file and contact sheet. Does not wait for the railways.
 3. **Small streets** (6.6, rule 1). After the railways merge.

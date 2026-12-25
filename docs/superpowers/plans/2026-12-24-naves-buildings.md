@@ -117,9 +117,9 @@ pub fn write_mission(server_mpmissions: &Path, out_dir: &Path, world: &str, spaw
 Nothing here is merged except the note. The project is a copy of `examples/berchtesgaden` in a `mktemp -d /var/tmp/naves-proof.XXXXXX`.
 
 - [ ] **Step 1:** Write `edits/objects.toml` with `[[model]]` entries on a flat meadow near the spawn: two houses, a row house, a church, a barn, a garage, a police station, a shop, a hut and a school, at yaws 0, 30, 90, 180, 270; and one house on a slope of about 10 %. Put
-  a flat terrain shape under half of them. Build, run `naves navmesh`.
-- [ ] **Step 2:** Server and headless client as in `AGENTS.md`, "Testing a built map". For every building answer, with a picture: does it stand at its yaw; does no ground show inside; does a door open and close (the player in front of it, `NavesCam` teleport); does an infected walk through the door (navmesh).
-- [ ] **Step 3:** Note `docs/research/<date>-buildings-proof.md`: a table building × question and one verdict each for doors, rotation, pad, navmesh. Commit `docs: proof of ten buildings in the game`.
+  a flat terrain shape under half of them. Build.
+- [ ] **Step 2:** Server and headless client as in `AGENTS.md`, "Testing a built map". Photograph every building and answer: does it look right, at its yaw with the door where expected; does its height fit the ground; does no ground show inside; does a door open. Infected and navmesh are not tested (maintainer, 2026-12-25: they work when the buildings are right).
+- [ ] **Step 3:** Note `docs/research/<date>-buildings-proof.md`: a table building × question and one verdict each for doors, rotation, pad. Commit `docs: proof of ten buildings in the game`.
 - [ ] **Step 4: Decide.** Doors or rotation "no": stop, tell the maintainer.
 
 ---
@@ -642,7 +642,7 @@ pub fn landmark(wish: &Rect, m: &Shape, side: Option<&SideId>, reach_m: f64 /* 4
 ### Task 22: Game check and the switch
 
 - [ ] **Step 1:** Full build with buildings and small streets on, navmesh, server, headless client. Sites: a town street with row houses, the church, the main road through the town, a village street on a slope, a farm, a steep site, a mountain hut, a school. Per site: along the street, a front door, inside, the back.
-- [ ] **Step 2:** Drive through the town with a truck, main road and two small streets: no wall touched. Walk into ten houses. Infected come through doors.
+- [ ] **Step 2:** Drive through the town with a truck, main road and two small streets: no wall touched. Walk into ten houses.
 - [ ] **Step 3:** Frame rate and server frame time in the middle of the town against Zielona Góra or Topolin on Livonia, on a quiet machine. Under two thirds of it: tell the maintainer before switching on.
 - [ ] **Step 4:** Results note with the figures of Task 21. The maintainer decides, together with what else waits. If yes: both constants `true`, goldens renewed in the same commit, `CHANGELOG.md`, manual without "switched off"; commit `feat: buildings on the map`.
 
