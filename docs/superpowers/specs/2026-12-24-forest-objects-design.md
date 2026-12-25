@@ -239,7 +239,7 @@ The same holds for big rocks (5.8), also for one that the user put in the place 
 
 Two kinds, because one needs room and the other fits anywhere:
 
-- **Big rocks** (`rock_apart1`, `rock_apart2`, `rock_monolith3`, `rock_monolith4`; 8 to 14 m) are placed after the forest objects and **before the trees**, which keep 1 m from their outline.
+- **Big rocks** (`rock_apart1`, `rock_apart2`, `rock_monolith3`, `rock_monolith4`; on bright maps `rock_wallh4`, `rock_wallh6`; 6 to 20 m) are placed after the forest objects and **before the trees**, which keep 1 m from their outline.
 - **Stones** (1 to 4 m) are placed **after the trees**, in the gaps between the trunks. So they change no tree.
 
 **How many**, per hectare of map, at density 1:
@@ -271,22 +271,23 @@ Two kinds, because one needs room and the other fits anywhere:
 
   | Big rocks | Models | Size at scale 1 | Zero below ground (m) |
   |---|---|---|---|
-  | grey | `rock_apart1`, `rock_apart2`, `rock_monolith1`, `rock_monolith2` | 8 to 14 m | 1.8, 0, 1.5, 1.5 |
+  | grey | `rock_apart1`, `rock_apart2`, `rock_monolith3`, `rock_monolith4` | 8 to 14 m | 1.8, 0, 1.5, 1.5 |
   | bright | `rocks_bliss\rock_wallh4`, `rocks_bliss\rock_wallh6` | 13.4 x 13.3 x 8.3 m, 19.7 x 15.5 x 8.9 m | 0 |
   | snow | the snow models of the set, as before | | |
 
   The wall rocks are parts of cliff walls, but they are closed from every side (checked on the meshes: no back face is seen). Their zero is
   at about half height, where they are widest, so with the zero on the ground they stand as boulders, about 4.5 m high. Livonia buries them about
   3 m deeper (median) as parts of cliffs; here they stand on open ground.
-- **How they lie:** turned at random, scale 0.7 to 1.3, leaning with the ground up to 25°. The author's zero lies on the ground; for the grey big rocks it lies lower: 1.8 m for `rock_apart1`, 0 m for
-  `rock_apart2`, 1.5 m for the monoliths (deeper than that, as on Chernarus' slopes, little of them would show on open ground), and
+- **How they lie:** turned at random, scale 0.7 to 1.3 (`rock_wallh6`: 0.7 to 0.9, that is 13.8 to 17.7 m), leaning with the ground up to 25°. The author's zero lies on the ground; for the grey big rocks and the snow rocks it lies lower: 1.8 m for `rock_apart1`, 0 m for
+  `rock_apart2`, 1.5 m for the monoliths (the snow versions, grey and brown, alike) (deeper than that, as on Chernarus' slopes, little of them would show on open ground), and
   up to 10 % of the height lower at random, always so deep that no corner hangs in the air. Up to 45° slope for stones, 35° for big rocks.
   `stone8` (all looks) only up to 22°: its mesh does not fill its box, and on steeper ground one end stands more than 0.15 m clear (at scale 1; worked out from the mesh). Another stone lies there.
   A place is not used where a bottom edge would stand more than 0.05 m above the ground, or where the ground in the middle rises above the model's ground plane by more than half of what the rock shows on flat
-  ground (a step, such as a road bank). On slopes over about 38° this rule also changes the mix of models: rocks lean by at most 25°, so they lie deeper there, and models that are low for their width are refused first.
+  ground (a step, such as a road bank). Nor where, at the rim, the ground lies further below the model's ground plane than half the depth of the model below its zero (but 0.6 m is
+  always allowed): the mesh narrows there and its underside would show, as over a ledge. The rim is the middles of the sides of the box and points 70 % of the way to its corners. On slopes over about 38° this rule also changes the mix of models: rocks lean by at most 25°, so they lie deeper there, and models that are low for their width are refused first.
 - **Plants:** stones keep 0.3 m plus their half width from a trunk, and the foot of every bush stays 0.3 m outside their leaned outline. No plant gives way.
 - **Kept free:** nothing on a road, path, rail bed, water, lot, building, runway or piste, nor on a forest object. Stones keep 1 m from a road's edge, big rocks 4 m. No big rock stands in the view of a stand, in front of a shack's ladder,
-  or under a power line. Stones may lie on moved ground, big rocks not.
+  or under a power line. Stones may lie on moved ground, big rocks not (their edges are looked at about every metre).
 - **Objects and edits:** ids have the preset `rock` and are named by tile and slot. Edits work as for trees (by place), and like trees the editor shows them only when zoomed in.
 - **Settings:** a table `[rocks]` in `naves.toml` with `density` (0 to 4, default 1) and `colour = "grey"` or `"bright"`. The seed is `[vegetation] seed`.
 - **Report:** `report.json` gets a section `rocks` with the counts per kind and ground.

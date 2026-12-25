@@ -773,6 +773,111 @@ fn a_bright_map_under_snow_keeps_the_snow_models() {
     assert!(snow.stones(&[]).iter().all(|r| r.model.look == Look::Snow));
 }
 
+/// The points on the visible rim of a rock at the height of its zero: the middles of the sides of its box, and
+/// points towards the corners at 70 %, as the mesh does not fill the corners.
+fn rim(model: &RockModel) -> [[f64; 3]; 8] {
+    let ([x0, _, z0], [x1, _, z1]) = (model.shape.min, model.shape.max);
+    let (mx, mz) = (f64::midpoint(x0, x1), f64::midpoint(z0, z1));
+    let c = |x: f64, z: f64| [mx + (x - mx) * 0.7, 0.0, mz + (z - mz) * 0.7];
+    [
+        [x0, 0.0, mz],
+        [x1, 0.0, mz],
+        [mx, 0.0, z0],
+        [mx, 0.0, z1],
+        c(x0, z0),
+        c(x1, z0),
+        c(x0, z1),
+        c(x1, z1),
+    ]
+}
+
+/// How far the ground lies below the ground plane of the rock, at the worst point of its rim.
+fn drop_m(r: &Rock, hm: &Heightmap) -> f64 {
+    rim(r.model)
+        .into_iter()
+        .map(|p| {
+            let p = world(&r.seat, r.at, r.yaw, r.scale, p);
+            p[1] - hm.sample_game(p[0], p[2])
+        })
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+#[test]
+fn no_rock_hangs_its_rim_over_a_ledge() {
+    let mut w = World::new(ABOVE, SurfaceClass::Rock);
+    w.set_terrain(|x, _| ABOVE - if (x % 80.0) >= 40.0 { 4.0 } else { 0.0 });
+    w.project.rocks.density = 4.0;
+    for colour in [RockColour::Grey, RockColour::Bright] {
+        w.project.rocks.colour = colour;
+        let rocks: Vec<Rock> = w.big().into_iter().chain(w.stones(&[])).collect();
+        assert!(rocks.iter().any(|r| r.id.to_string().contains("big")));
+        for r in &rocks {
+            let depth = -r.model.shape.min[1] * r.scale;
+            let most = f64::max(0.5 * depth, 0.6);
+            let drop = drop_m(r, &w.heightmap);
+            assert!(
+                drop <= most + 0.01,
+                "{drop} under {} at {:?}",
+                r.model.path,
+                r.at
+            );
+        }
+    }
+}
+
+#[test]
+fn wall_rocks_stand_on_a_plain_35_degree_slope() {
+    let mut w = World::new(ABOVE, SurfaceClass::Rock);
+    let rise = 34.9_f64.to_radians().tan();
+    w.set_terrain(|x, _| ABOVE + (x - 512.0) * rise);
+    w.project.rocks.density = 4.0;
+    w.project.rocks.colour = RockColour::Bright;
+    let big = w.big();
+    for name in ["rock_wallh4", "rock_wallh6"] {
+        let found = big.iter().filter(|r| r.model.path.contains(name)).count();
+        assert!(found > 20, "{name}: {found} of {}", big.len());
+    }
+}
+
+#[test]
+fn each_model_has_a_greatest_scale() {
+    let mut w = World::new(ABOVE, SurfaceClass::Rock);
+    w.project.rocks.density = 4.0;
+    w.project.rocks.colour = RockColour::Bright;
+    let big = w.big();
+    let greatest = |name: &str| {
+        big.iter()
+            .filter(|r| r.model.path.contains(name))
+            .map(|r| r.scale)
+            .fold(0.0, f64::max)
+    };
+    let six = greatest("rock_wallh6");
+    assert!(six > 0.89 && six <= 0.9, "{six}");
+    let four = greatest("rock_wallh4");
+    assert!(four > 1.25 && four <= 1.3, "{four}");
+}
+
+#[test]
+fn no_edge_of_a_big_rock_crosses_moved_ground() {
+    let mut w = World::new(ABOVE, SurfaceClass::Rock);
+    w.project.rocks.density = 4.0;
+    // strips 2 m wide where the ground was 5 m higher before the earthworks
+    w.earth_base = terrain(|x, _| ABOVE + if (x % 48.0) < 2.0 { 5.0 } else { 0.0 });
+    let big = w.big();
+    assert!(!big.is_empty(), "no big placed");
+    let earth = Earthwork::new(&w.earth_base, &w.heightmap);
+    for r in &big {
+        let outline = leaned_outline_of(r);
+        for (from, to) in outline.iter().zip(outline.iter().cycle().skip(1)) {
+            for k in 0..=64 {
+                let t = f64::from(k) / 64.0;
+                let p = (from.0 + t * (to.0 - from.0), from.1 + t * (to.1 - from.1));
+                assert!(earth.moved_m(p) <= 1.0, "{} at {:?}", r.model.path, r.at);
+            }
+        }
+    }
+}
+
 #[test]
 fn the_table_of_models() {
     assert_eq!(STONE_MODELS.len(), 20);

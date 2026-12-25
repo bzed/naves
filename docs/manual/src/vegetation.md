@@ -312,7 +312,7 @@ a free place is the finding [`forest_object_left_out`](troubleshooting.md#forest
 
 > **Not switched on yet** (`ROCKS_ENABLED` is `false` in the code). They need the vegetation stage.
 
-Big rocks (8 to 14 m) and stones (1 to 4 m) are placed in the forest, in the dwarf-pine belt, above it, on rock and
+Big rocks (about 6 to 18 m) and stones (1 to 4 m) are placed in the forest, in the dwarf-pine belt, above it, on rock and
 scree and on steep open grass. There are more of them higher up and below rock faces. Above the tree line, grass
 goes by height, also where OpenStreetMap maps it as `natural=grassland`. Fields, farmed meadows (`landuse=meadow`),
 pastures, orchards, lots, settlements and water get none, also where the same area has `natural=grassland`, and a grassland below the tree line gets none either. Ground that is too steep
@@ -323,7 +323,7 @@ The big rocks are placed after the forest objects and before the trees. Trees ke
 0.5 m; plants there are only taken away, and every other plant is the same as without the rocks. The stones come after
 the trees and lie between the trunks and bushes, so they change no plant. No rock lies on a road, path, rail bed, water, lot,
 building, runway, piste or forest object; stones keep 1 m from a road and big rocks 4 m. Each rock lies on the finished
-terrain, leaned with the slope by at most 25 degrees. No rock lies across a step such as a road bank, and one stone
+terrain, leaned with the slope by at most 25 degrees. No rock lies across a step such as a road bank or with its underside over a ledge, and one stone
 model (`stone8`) is not used on ground steeper than 22 degrees, where it would stand on one end. The build adds the addons of their models to the world and checks
 the installed models against the boxes it was made for; another size stops the build.
 

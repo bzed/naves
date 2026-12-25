@@ -103,6 +103,11 @@ pub struct RockModel {
     pub look: Look,
     /// The steepest ground it is put on, degrees: its mesh stands clear of a steeper one.
     pub steepest_deg: f32,
+    /// The greatest scale it is placed at.
+    pub greatest_scale: f64,
+    /// Of the bright set, for a map of limestone: the grey bare stones, the wall rocks, and the brown rocks under
+    /// snow.
+    pub bright: bool,
 }
 
 /// One rock of the map.
@@ -135,7 +140,21 @@ const fn model(
         zero_sink_m,
         look,
         steepest_deg: 45.0,
+        greatest_scale: 1.3,
+        bright: false,
     }
+}
+
+/// `model` of the bright set.
+const fn bright(mut model: RockModel) -> RockModel {
+    model.bright = true;
+    model
+}
+
+/// `model` at a scale of at most `scale`.
+const fn at_most(mut model: RockModel, scale: f64) -> RockModel {
+    model.greatest_scale = scale;
+    model
 }
 
 /// `model` on ground of at most `degrees`.
@@ -223,21 +242,21 @@ pub static STONE_MODELS: [RockModel; 20] = [
         0.0,
         Look::Bare,
     ),
-    model(
+    bright(model(
         "dz\\rocks_bliss\\stone6.p3d",
         [-0.516, -0.236, -0.734],
         [0.514, 0.496, 0.734],
         0.0,
         Look::Bare,
-    ),
-    model(
+    )),
+    bright(model(
         "dz\\rocks_bliss\\stone7.p3d",
         [-0.552, -0.182, -0.506],
         [0.505, 0.420, 0.470],
         0.0,
         Look::Bare,
-    ),
-    up_to(
+    )),
+    bright(up_to(
         model(
             "dz\\rocks_bliss\\stone8.p3d",
             [-0.794, -0.311, -1.019],
@@ -246,21 +265,21 @@ pub static STONE_MODELS: [RockModel; 20] = [
             Look::Bare,
         ),
         STONE8_DEG,
-    ),
-    model(
+    )),
+    bright(model(
         "dz\\rocks_bliss\\stone9.p3d",
         [-1.821, -0.303, -0.746],
         [1.315, 0.680, 0.534],
         0.0,
         Look::Bare,
-    ),
-    model(
+    )),
+    bright(model(
         "dz\\rocks_bliss\\stone10.p3d",
         [-0.962, -0.459, -0.809],
         [0.962, 1.486, 0.809],
         0.0,
         Look::Bare,
-    ),
+    )),
     model(
         "dz\\rocks\\snow_rocks\\snow_stone1.p3d",
         [-1.151, -0.719, -1.032],
@@ -300,7 +319,8 @@ pub static STONE_MODELS: [RockModel; 20] = [
 
 /// The big rocks, 8 to 20 m: grey, bright grey, and under snow a grey and a brown set (a bright map takes the brown
 /// one there, as the bright models have no snow version). `rock_wallh4` and `rock_wallh6` are closed piles of
-/// boulders made for cliff walls; their zero is at their widest section, so it lies on the ground.
+/// boulders made for cliff walls; their zero is at their widest section (`rock_wallh6`: 0.75 m above it), so it lies
+/// on the ground. `rock_wallh6` is 19.7 m long and is placed smaller.
 pub static BIG_ROCK_MODELS: [RockModel; 14] = [
     model(
         "dz\\rocks\\rock_apart1.p3d",
@@ -330,19 +350,22 @@ pub static BIG_ROCK_MODELS: [RockModel; 14] = [
         1.5,
         Look::Grey,
     ),
-    model(
+    bright(model(
         "dz\\rocks_bliss\\rock_wallh4.p3d",
         [-6.432, -3.681, -5.736],
         [6.962, 4.573, 7.544],
         0.0,
         Look::Bright,
-    ),
-    model(
-        "dz\\rocks_bliss\\rock_wallh6.p3d",
-        [-9.849, -4.469, -7.730],
-        [9.849, 4.469, 7.730],
-        0.0,
-        Look::Bright,
+    )),
+    at_most(
+        bright(model(
+            "dz\\rocks_bliss\\rock_wallh6.p3d",
+            [-9.849, -4.469, -7.730],
+            [9.849, 4.469, 7.730],
+            0.0,
+            Look::Bright,
+        )),
+        0.9,
     ),
     model(
         "dz\\rocks\\snow_rocks\\snow_rock_apart1.p3d",
@@ -372,32 +395,32 @@ pub static BIG_ROCK_MODELS: [RockModel; 14] = [
         1.5,
         Look::Snow,
     ),
-    model(
+    bright(model(
         "dz\\rocks\\snow_rocks\\snow_rock_bright_apart1.p3d",
         [-7.028, -1.524, -6.004],
         [5.760, 6.639, 7.735],
         1.8,
         Look::Snow,
-    ),
-    model(
+    )),
+    bright(model(
         "dz\\rocks\\snow_rocks\\snow_rock_bright_apart2.p3d",
         [-4.757, -2.645, -4.215],
         [4.722, 2.228, 3.946],
         0.0,
         Look::Snow,
-    ),
-    model(
+    )),
+    bright(model(
         "dz\\rocks\\snow_rocks\\snow_rock_bright_monolith3.p3d",
         [-6.382, -1.360, -4.988],
         [3.508, 4.028, 6.027],
         1.5,
         Look::Snow,
-    ),
-    model(
+    )),
+    bright(model(
         "dz\\rocks\\snow_rocks\\snow_rock_bright_monolith4.p3d",
         [-4.363, -1.117, -4.988],
         [3.508, 4.028, 5.595],
         1.5,
         Look::Snow,
-    ),
+    )),
 ];

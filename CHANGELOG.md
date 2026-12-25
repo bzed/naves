@@ -18,7 +18,7 @@ All notable changes to this project are documented here. The format follows
   the build places none. They also need the vegetation.
 - `naves.toml` has a table `[rocks]`: `density` (0 to 4, default 1) and `colour` (`"grey"` or `"bright"`, as limestone).
   Rocks are not switched on yet: the build places none. Bright maps get two of the game's wall rocks as big rocks and
-  grey bare stones.
+  grey bare stones. A rock does not lie where its underside would show over a ledge.
 - The build places rocks (switched off in this version): big rocks before the trees, which keep 1 m from them, and
   stones between the trunks, with edits in the editor (shown with the trees), `object_edit` over MCP, a `rocks`
   section in `build/report.json`, their addons and a check of the installed models. The Berchtesgaden example asks for

@@ -31,8 +31,8 @@ const TILE_M: f64 = 32.0;
 const SAMPLES: u32 = 4;
 /// How often a rock is tried before it is dropped.
 const TRIES: u32 = 8;
-/// The sizes of the rocks.
-const SCALE: (f64, f64) = (0.7, 1.3);
+/// The smallest size of a rock; each model has its greatest.
+const LEAST_SCALE: f64 = 0.7;
 /// The most a rock leans with the ground.
 pub(super) const LEAN_DEG: f64 = 25.0;
 /// The share of its height that a rock may lie lower, at random.
@@ -54,6 +54,13 @@ const HANG_M: f64 = 0.05;
 /// The most the ground in the middle of a rock may rise above its ground plane, as a share of what the rock shows
 /// on flat ground.
 const RISE_SHARE: f64 = 0.5;
+/// The most the ground at the rim of a rock may lie below its ground plane, as a share of the depth of the model
+/// below the author's zero: further down the mesh narrows, and its underside would show.
+const DROP_SHARE: f64 = 0.5;
+/// What it may always lie below, so that small rocks still lie on steep slopes.
+const DROP_M: f64 = 0.6;
+/// The rim towards the corners of the box, as a share of the way: the mesh does not fill the corners.
+const RIM_CORNER: f64 = 0.7;
 /// The parts an edge is looked at in.
 const EDGE_STEPS: u32 = 16;
 
@@ -191,8 +198,9 @@ struct Plants {
     bushes: Feet,
 }
 
-/// Whether the ground under a seated rock is even enough for it: no bottom edge stands clear of it, and in the
-/// middle it does not rise far above the ground plane of the author. The corners alone do not tell at a step.
+/// Whether the ground under a seated rock is even enough for it: no bottom edge stands clear of it, at the rim it
+/// does not fall far below the ground plane of the author, and in the middle it does not rise far above it. The
+/// corners alone do not tell at a step.
 fn lies_well(
     model: &RockModel,
     at: Point,
@@ -224,7 +232,14 @@ fn lies_well(
     });
     let sink_m = model.zero_sink_m * scale;
     let most_m = sink_m + RISE_SHARE * (top * scale - sink_m);
+    let most_drop_m = DROP_M.max(-bottom * scale * DROP_SHARE);
+    let rim = |v: f64| 0.5 + (v - 0.5) * RIM_CORNER;
+    let rim_down = [(0.0, 0.5), (1.0, 0.5), (0.5, 0.0), (0.5, 1.0)]
+        .into_iter()
+        .chain([(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(x, z)| (rim(x), rim(z))))
+        .all(|(x, z)| above(across(x), 0.0, ahead(z)) <= most_drop_m);
     edges_down
+        && rim_down
         && [
             (0.5, 0.5),
             (0.25, 0.25),
@@ -313,10 +328,10 @@ fn models(
                 Look::Bare
             };
             // the bare stones 1 to 5 are dark: a bright map has the grey ones only
-            let grey_only = bright && look == Look::Bare;
+            let bright_only = bright && look == Look::Bare;
             STONE_MODELS
                 .iter()
-                .filter(|m| m.look == look && (!grey_only || m.path.contains("rocks_bliss")))
+                .filter(|m| m.look == look && (!bright_only || m.bright))
                 .collect()
         }
         Kind::Big => {
@@ -330,10 +345,7 @@ fn models(
             BIG_ROCK_MODELS
                 .iter()
                 // of the two sets under snow, the one of the map's colour
-                .filter(|m| {
-                    m.look == look
-                        && (look != Look::Snow || m.path.contains("rock_bright_") == bright)
-                })
+                .filter(|m| m.look == look && (look != Look::Snow || m.bright == bright))
                 .collect()
         }
     }
@@ -385,6 +397,26 @@ pub(super) fn leaned_outline(
         .map(|(x, z)| (at.0 + x * cos + z * sin, at.1 + z * cos - x * sin))
 }
 
+/// Points about every metre along the edges of `outline`, its corners among them.
+fn edge_points(outline: &[Point; 4]) -> impl Iterator<Item = Point> + '_ {
+    outline
+        .iter()
+        .zip(outline.iter().cycle().skip(1))
+        .flat_map(|(&from, &to)| {
+            let length = (to.0 - from.0).hypot(to.1 - from.1);
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "clamped; an outline is some metres long"
+            )]
+            let steps = length.ceil().clamp(1.0, 1000.0) as u32;
+            (0..steps).map(move |k| {
+                let t = f64::from(k) / f64::from(steps);
+                (from.0 + t * (to.0 - from.0), from.1 + t * (to.1 - from.1))
+            })
+        })
+}
+
 /// One try for a rock of `tile`, when the place it draws is free.
 fn attempt(
     input: &RockInput<'_>,
@@ -401,7 +433,7 @@ fn attempt(
     );
     let pick = rng.next_u64();
     let yaw = unit(rng) * TAU;
-    let scale = SCALE.0 + unit(rng) * (SCALE.1 - SCALE.0);
+    let size = unit(rng);
     let deeper = unit(rng) * DEEPER;
 
     let (ground, rise) = land.classify(at)?;
@@ -417,6 +449,7 @@ fn attempt(
     choice.retain(|m| slope <= m.steepest_deg);
     let len = u64::try_from(choice.len()).ok().filter(|&n| n > 0)?;
     let model = *choice.get(usize::try_from(pick % len).ok()?)?;
+    let scale = LEAST_SCALE + size * (model.greatest_scale - LEAST_SCALE);
     let [_, bottom, _] = model.shape.min;
     let [_, top, _] = model.shape.max;
     let sink_m = model.zero_sink_m * scale;
@@ -452,7 +485,7 @@ fn attempt(
         }
         Kind::Big => {
             let moved = |p: Point| input.ground.earth.moved_m(p) > MOVED_M;
-            if moved(at) || moved(middle) || outline.iter().any(|&c| moved(c)) {
+            if moved(at) || moved(middle) || edge_points(&outline).any(moved) {
                 return None;
             }
         }
