@@ -15,8 +15,8 @@ pub use gpu::{
     SUN_ELEVATION_DEG, Scene, render_offscreen,
 };
 pub use objects::{
-    Hit, Instance, Marks, ObjectKey, ObjectSet, Objects, OverGround, Picked, StandInKind, Tile,
-    Tiling, pick, visible_tiles,
+    Hit, Instance, Marks, ObjectKey, ObjectSet, Objects, Picked, StandInKind, Tile, Tiling, pick,
+    visible_tiles,
 };
 pub use objects_gpu::ObjectLook;
 pub use terrain::{Terrain, TileDraw, TileMesh};

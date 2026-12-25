@@ -8,7 +8,7 @@ use std::sync::Arc;
 use image::RgbaImage;
 use naves_render::{
     AMBIENT, Camera, DVec3, Instance, ObjectKey, ObjectLook, ObjectSet, Objects, OffscreenRenderer,
-    OverGround, SUN_ELEVATION_DEG, Scene, StandInKind,
+    SUN_ELEVATION_DEG, Scene, StandInKind,
 };
 
 use super::{flat_scene, gpu, near};
@@ -56,7 +56,6 @@ fn block(
         bbox_max: [half[0], tall, half[1]],
         kind,
         lift: [0.0; 4],
-        over_ground: None,
     }
 }
 
@@ -440,7 +439,8 @@ fn a_faded_set_lets_the_ground_through_but_not_its_own_inside() {
     let mut scene = scene_with(vec![behind, front]);
     scene.objects[0].opacity = 0.5;
     let both = r.render(&scene, &camera, SIZE).unwrap();
-    let wall = DVec3::new(32.0, 26.0, 14.5);
+    // the way there goes on to the top of the box behind
+    let wall = DVec3::new(32.0, 26.0, 17.4);
     let p = pixel(&alone, &camera, wall);
     let solid = lit(look().building, [0.0, -1.0, 0.0]);
     let ground = lit([40.0 / 255.0, 90.0 / 255.0, 40.0 / 255.0], [0.0, 0.0, 1.0]);
@@ -767,7 +767,7 @@ fn a_low_box_on_a_road_is_drawn_over_it() {
             0.0,
         );
         road.lift = [-28.0, -28.0, 28.0, 28.0].map(|y| y * slope);
-        let mut plate = block(
+        let plate = block(
             2,
             StandInKind::Prop,
             [32.0, 32.0, GROUND],
@@ -775,10 +775,6 @@ fn a_low_box_on_a_road_is_drawn_over_it() {
             [1.0, 1.0],
             0.05,
         );
-        plate.over_ground = Some(OverGround {
-            top_m: 0.05,
-            slope: [0.0, slope],
-        });
         let wall = block(
             3,
             StandInKind::Building,
@@ -810,7 +806,7 @@ fn a_low_box_on_a_road_is_drawn_over_it() {
             let p = pixel(&img, &camera, DVec3::new(32.0, 32.0, 10.05));
             assert!(is(p, prop), "slope {slope} from {}: {p:?}", camera.eye);
         }
-        // the way to the one behind the wall meets the wall higher up than what is raised shows through
+        // the wall hides the one behind it
         let camera = from(2.0, 18.0);
         let img = r.render(&scene, &camera, SIZE).unwrap();
         let behind = DVec3::new(32.0, 45.0, 10.05 + 13.0 * f64::from(slope));
@@ -824,19 +820,14 @@ fn a_low_box_on_a_road_is_drawn_over_it() {
 
 /// A box at (32, `y`) that is `wide` metres to each side and stands `low` to `top` metres over the flat ground.
 fn over_flat(id: u64, kind: StandInKind, y: f32, wide: f32, (low, top): (f32, f32)) -> Instance {
-    let mut b = block(
+    block(
         id,
         kind,
         [32.0, y, GROUND + low],
         0.0,
         [wide, wide],
         top - low,
-    );
-    b.over_ground = Some(OverGround {
-        top_m: top,
-        slope: [0.0; 2],
-    });
-    b
+    )
 }
 
 #[test]
@@ -950,4 +941,254 @@ fn the_ground_hides_the_buried_side_of_a_box_and_a_dip_no_box() {
     let img = r.render(&scene, &camera, SIZE).unwrap();
     let plank = pixel(&img, &camera, DVec3::new(32.0, 32.0, 10.05));
     assert!(is(plank, lit(look().prop, [0.0, 0.0, 1.0])), "{plank:?}");
+}
+
+/// The camera at `eye` looks to the north at `at`, through a lens of `fov` degrees.
+fn to_the_north(eye: [f64; 2], at: [f64; 2], fov: f64) -> Camera {
+    Camera {
+        eye: DVec3::new(32.0, eye[0], eye[1]),
+        pitch: ((at[1] - eye[1]) / (at[0] - eye[0])).atan(),
+        fov_y: fov.to_radians(),
+        ..Camera::default()
+    }
+}
+
+/// The sets of `scene` with `boxes`, on its terrain, with plain faces.
+fn put(scene: &mut Scene, boxes: Vec<Instance>) {
+    scene.objects = vec![ObjectSet {
+        objects: Arc::new(Objects::new(boxes, &scene.terrain)),
+        opacity: 1.0,
+    }];
+    scene.look.scale = 0.1;
+}
+
+const UP: [f32; 3] = [0.0, 0.0, 1.0];
+const SOUTH: [f32; 3] = [0.0, -1.0, 0.0];
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn at_walking_height_the_foot_of_a_thing_hides_what_is_behind_it() {
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let at = |kind, y: f32, half: [f32; 2], low: f32, tall: f32| {
+        block(1, kind, [32.0, y, GROUND + low], 0.0, half, tall)
+    };
+    let pallet = at(StandInKind::Prop, 20.0, [0.6, 0.6], 0.0, 0.15);
+    let on_it = at(StandInKind::Plant, 20.2, [0.3, 0.3], 0.15, 0.4);
+    let on_the_ground = at(StandInKind::Plant, 20.2, [0.3, 0.3], 0.0, 0.6);
+    let wall = at(StandInKind::Building, 22.0, [3.0, 1.0], 0.0, 3.0);
+    let mut scene = scene_with(Vec::new());
+    for up in [1.5, 1.6, 1.8] {
+        let camera = to_the_north([12.0, 10.0 + up], [20.0, 10.3], 12.0);
+        let mut see = |boxes: Vec<Instance>, seen: &[(f64, f64, f64, [f32; 3])]| {
+            for backwards in [false, true] {
+                let mut boxes = boxes.clone();
+                if backwards {
+                    boxes.reverse();
+                }
+                put(&mut scene, boxes);
+                let img = r.render(&scene, &camera, SIZE).unwrap();
+                for &(x, y, z, want) in seen {
+                    let p = pixel(&img, &camera, DVec3::new(32.0 + x, y, 10.0 + z));
+                    assert!(is(p, want), "from {up} m, ({x}, {y}, {z}): {p:?}");
+                }
+            }
+        };
+        let load = lit(look().plant, SOUTH);
+        see(
+            vec![pallet.clone(), on_it.clone(), wall.clone()],
+            &[
+                (0.0, 19.9, 0.18, load),
+                (0.0, 19.9, 0.3, load),
+                (0.0, 19.9, 0.45, load),
+                (0.0, 19.7, 0.15, lit(look().prop, UP)),
+                (0.0, 19.4, 0.1, lit(look().prop, SOUTH)),
+            ],
+        );
+        let house = lit(look().building, SOUTH);
+        see(
+            vec![on_the_ground.clone(), wall.clone()],
+            &[
+                (0.0, 19.9, 0.03, load),
+                (0.0, 19.9, 0.2, load),
+                (0.0, 19.9, 0.4, load),
+                (0.6, 21.0, 0.05, house),
+                (0.6, 21.0, 0.3, house),
+            ],
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_crate_before_a_house_on_higher_ground_is_drawn_over_it() {
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let mut scene = scene_with(Vec::new());
+    // a house on ground 0.2 m higher from its front on, and a crate 1 m before it
+    on_terrain(&mut scene, 257, 0.25, |_, row| {
+        if row > 164 { GROUND + 0.2 } else { GROUND }
+    });
+    let front = [32.0, 45.0, GROUND + 0.2];
+    let mut house = block(1, StandInKind::Building, front, 0.0, [4.0, 4.0], 6.0);
+    house.bbox_min[1] = -1.0;
+    let load = [32.0, 39.7, GROUND];
+    let load = block(2, StandInKind::Plant, load, 0.0, [0.3, 0.3], 0.4);
+    put(&mut scene, vec![load, house]);
+    let camera = to_the_north([9.4, 13.0], [39.4, 10.2], 4.0);
+    let img = r.render(&scene, &camera, SIZE).unwrap();
+    for z in [10.05, 10.2, 10.35] {
+        let p = pixel(&img, &camera, DVec3::new(32.0, 39.4, z));
+        assert!(is(p, lit(look().plant, SOUTH)), "{z}: {p:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn what_stands_on_a_deck_over_a_bank_is_drawn_over_it() {
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let mut scene = scene_with(Vec::new());
+    // a bank of 30 % under the middle of the deck, and level ground at its ends
+    on_terrain(&mut scene, 257, 0.25, |_, row| {
+        let y = f32::from(u16::try_from(row).unwrap()) / 4.0;
+        GROUND + 0.6 + 0.3 * (y - 32.0).clamp(-2.0, 2.0)
+    });
+    let mut deck = [32.0, 32.0, 13.6];
+    let mut bridge = block(1, StandInKind::Bridge, deck, 0.0, [6.0, 10.0], 0.0);
+    bridge.bbox_min[1] = -0.5;
+    deck[1] = 39.0;
+    let car = block(2, StandInKind::Plant, deck, 0.0, [1.0, 1.0], 1.5);
+    deck[0] = 34.0;
+    let plank = block(3, StandInKind::Prop, deck, 0.0, [0.5, 0.5], 0.05);
+    put(&mut scene, vec![car, plank, bridge]);
+    let camera = to_the_north([12.0, 16.0], [38.0, 14.0], 16.0);
+    let img = r.render(&scene, &camera, SIZE).unwrap();
+    for z in [13.7, 13.9, 14.9] {
+        let p = pixel(&img, &camera, DVec3::new(32.0, 38.0, z));
+        assert!(is(p, lit(look().plant, SOUTH)), "{z}: {p:?}");
+    }
+    let p = pixel(&img, &camera, DVec3::new(34.0, 39.0, 13.65));
+    assert!(is(p, lit(look().prop, UP)), "the plank: {p:?}");
+    let p = pixel(&img, &camera, DVec3::new(32.0, 34.0, 13.6));
+    assert!(is(p, lit(look().bridge, UP)), "the deck: {p:?}");
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn ground_that_is_higher_than_the_foot_of_a_house_hides_it() {
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let mut scene = scene_with(Vec::new());
+    // the house stands in a hollow 30 cm deep
+    on_terrain(&mut scene, 257, 0.25, |_, row| {
+        if row < 156 { GROUND + 0.3 } else { GROUND }
+    });
+    let hollow = [32.0, 44.0, GROUND];
+    let house = block(1, StandInKind::Building, hollow, 0.0, [4.0, 4.0], 6.0);
+    put(&mut scene, vec![house]);
+    let camera = to_the_north([10.0, 12.3], [40.0, 10.2], 4.0);
+    let img = r.render(&scene, &camera, SIZE).unwrap();
+    for z in [10.05, 10.15] {
+        let p = pixel(&img, &camera, DVec3::new(32.0, 40.0, z));
+        assert!(is_ground(p), "{z}: {p:?}");
+    }
+    let p = pixel(&img, &camera, DVec3::new(32.0, 40.0, 10.5));
+    assert!(is(p, lit(look().building, SOUTH)), "{p:?}");
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_road_hides_nothing_in_whatever_set_and_however_faded_it_is() {
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let spot = [32.0, 32.0, GROUND];
+    // 10 cm over the ground, and a plank of 5 cm under it
+    let over = [32.0, 32.0, GROUND + 0.1];
+    let road = block(1, StandInKind::Road, over, 0.0, [20.0, 28.0], 0.0);
+    let plank = block(2, StandInKind::Prop, spot, 0.0, [1.0, 1.0], 0.05);
+    let mut scene = scene_with(Vec::new());
+    scene.look.scale = 0.1;
+    let camera = to_the_north([2.0, 18.0], [32.0, 10.0], 20.0);
+    let ground = lit([40.0 / 255.0, 90.0 / 255.0, 40.0 / 255.0], UP);
+    let over = |top: [f32; 3], opacity: f32, under: [f32; 3]| {
+        [0, 1, 2].map(|i| top[i] * opacity + under[i] * (1.0 - opacity))
+    };
+    let set = |b: &Instance, scene: &Scene, opacity: f32| ObjectSet {
+        objects: Arc::new(Objects::new(vec![b.clone()], &scene.terrain)),
+        opacity,
+    };
+    for road_opacity in [1.0, 0.5] {
+        for plank_opacity in [1.0, 0.5] {
+            for road_first in [true, false] {
+                let mut sets = vec![
+                    set(&road, &scene, road_opacity),
+                    set(&plank, &scene, plank_opacity),
+                ];
+                if !road_first {
+                    sets.reverse();
+                }
+                scene.objects = sets;
+                let img = r.render(&scene, &camera, SIZE).unwrap();
+                let what = format!("{road_opacity}, {plank_opacity}, road first: {road_first}");
+                let paved = over(lit(look().road, UP), road_opacity, ground);
+                let p = pixel(&img, &camera, DVec3::new(32.0, 40.0, 10.1));
+                assert!(is(p, paved), "the road: {what}: {p:?}");
+                let want = over(lit(look().prop, UP), plank_opacity, paved);
+                let p = pixel(&img, &camera, DVec3::new(32.0, 32.0, 10.05));
+                assert!(is(p, want), "the plank: {what}: {p:?} for {want:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn of_road_parts_over_each_other_the_last_is_drawn_and_picked() {
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let part = |id: u64, y: f32, z: f32| {
+        let at = [32.0, y, GROUND + z];
+        block(id, StandInKind::Road, at, 0.0, [6.0, 6.0], 0.02)
+    };
+    // the first lies higher and farther away, and its side looks at the camera where the two overlap
+    let (low, high) = (part(1, 28.0, 0.0), part(2, 36.0, 0.2));
+    let camera = to_the_north([4.0, 20.0], [32.0, 10.0], 30.0);
+    let plain = lit(look().road, UP);
+    for (first, last) in [(&low, &high), (&high, &low)] {
+        for in_one_set in [true, false] {
+            let mut scene = scene_with(vec![first.clone(), last.clone()]);
+            scene.look.scale = 0.1;
+            if !in_one_set {
+                scene.objects = [first, last]
+                    .map(|b| ObjectSet {
+                        objects: Arc::new(Objects::new(vec![b.clone()], &scene.terrain)),
+                        opacity: 1.0,
+                    })
+                    .into();
+            }
+            let sets: Vec<&Objects> = scene.objects.iter().map(|s| &*s.objects).collect();
+            // over the middle of where they overlap
+            let at = DVec3::new(32.0, 32.0, 10.02);
+            let ray = naves_render::Ray {
+                origin: camera.eye,
+                dir: (at - camera.eye).normalize(),
+            };
+            let picked = naves_render::pick(&ray, &scene.terrain, &sets).unwrap();
+            let hit = naves_render::Hit::Object(last.key.clone());
+            assert_eq!(picked.hit, hit, "one set: {in_one_set}");
+            for (selected, marked) in [(first, false), (last, true)] {
+                scene.marks.selected = vec![selected.key.clone()];
+                let img = r.render(&scene, &camera, SIZE).unwrap();
+                let p = pixel(&img, &camera, at);
+                assert_eq!(is(p, plain), !marked, "one set: {in_one_set}: {p:?}");
+            }
+        }
+    }
 }

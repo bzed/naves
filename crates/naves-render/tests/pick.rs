@@ -8,8 +8,8 @@ use std::sync::Arc;
 use naves_core::heightmap::Heightmap;
 use naves_core::objects::ObjectId;
 use naves_render::{
-    Camera, DVec3, Ground, Hit, Instance, ObjectKey, Objects, OverGround, Picked, Ray, StandInKind,
-    Terrain, pick, visible_tiles,
+    Camera, DVec3, Ground, Hit, Instance, ObjectKey, Objects, Picked, Ray, StandInKind, Terrain,
+    pick, visible_tiles,
 };
 
 fn terrain(size: u32, cell_m: f32, f: impl Fn(f32, f32) -> f32) -> Terrain {
@@ -44,7 +44,6 @@ fn block(id: u64, at: [f32; 3], half: f32, tall: f32) -> Instance {
         bbox_max: [half, tall, half],
         kind: StandInKind::Building,
         lift: [0.0; 4],
-        over_ground: None,
     }
 }
 
@@ -406,43 +405,81 @@ fn a_road_part_is_picked_where_it_is_drawn_over_the_ground() {
 }
 
 #[test]
-fn of_road_parts_over_each_other_the_highest_is_picked() {
-    // the ground is 1 m over both, so that they are found by the ground point
-    let t = flat();
+fn of_road_parts_over_each_other_the_last_is_picked() {
+    // they lie on the ground in the game, whatever their boxes say: the one drawn last is seen
     let part = |id: u64, x: f32, z: f32, half: f32| {
         let mut part = block(id, [x, 100.0, z], half, 0.0);
         part.kind = StandInKind::Road;
         part
     };
+    // the ground at 10 m: over the parts, so that they are found by the ground point, between them and under them
+    let t = flat();
     let down = ray([125.0, 100.0, 40.0], [125.0, 100.0, 10.0]);
-    // in one tile, and with the middle of one in the next (a tile is 128 m)
-    for x in [120.0, 135.0] {
-        let low = part(1, 124.0, 8.9, 5.0);
-        let high = part(2, x, 9.0, 12.0);
-        for parts in [[low.clone(), high.clone()], [high.clone(), low.clone()]] {
-            assert_eq!(
-                picked(&down, &t, parts.to_vec()).unwrap().hit,
-                placed(2),
-                "{x}"
-            );
+    for z in [8.9, 9.95, 10.1] {
+        let low = part(1, 124.0, z, 5.0);
+        let high = part(2, 120.0, z + 0.1, 12.0);
+        for (parts, last) in [
+            ([low.clone(), high.clone()], 2),
+            ([high.clone(), low.clone()], 1),
+        ] {
+            let got = picked(&down, &t, parts.to_vec()).unwrap();
+            assert_eq!(got.hit, placed(last), "{z}");
+            // also of two sets
+            let sets = parts.map(|part| Objects::new(vec![part], &t));
+            let got = pick(&down, &t, &[&sets[0], &sets[1]]).unwrap();
+            assert_eq!(got.hit, placed(last), "{z}");
         }
-        // also of two sets
-        let (low, high) = (Objects::new(vec![low], &t), Objects::new(vec![high], &t));
-        assert_eq!(pick(&down, &t, &[&low, &high]).unwrap().hit, placed(2));
-        assert_eq!(pick(&down, &t, &[&high, &low]).unwrap().hit, placed(2));
+        // with its middle in the next tile (a tile is 128 m) it is drawn after those of this one
+        let next = part(3, 135.0, z - 0.1, 12.0);
+        let got = picked(&down, &t, vec![next, low.clone()]).unwrap();
+        assert_eq!(got.hit, placed(3), "{z}");
     }
-    // a part that slopes is higher at one end
-    let mut sloping = part(3, 124.0, 9.0, 5.0);
-    sloping.lift = [-0.5, 0.5, 0.5, -0.5];
-    let level = part(4, 124.0, 9.0, 5.0);
-    for (x, id) in [(121.0, 4), (127.0, 3)] {
-        let down = ray([x, 100.0, 40.0], [x, 100.0, 10.0]);
-        let parts = vec![level.clone(), sloping.clone()];
-        assert_eq!(picked(&down, &t, parts).unwrap().hit, placed(id), "{x}");
-    }
-    // at the same height the first of the list
-    let parts = vec![part(7, 124.0, 9.0, 5.0), part(6, 124.0, 9.0, 5.0)];
-    assert_eq!(picked(&down, &t, parts).unwrap().hit, placed(7));
+    // one that is drawn comes before one that the ground covers
+    let seen = part(4, 124.0, 9.9, 5.0);
+    let covered = part(5, 124.0, 8.0, 5.0);
+    let got = picked(&down, &t, vec![seen, covered]).unwrap();
+    assert_eq!(got.hit, placed(4));
+}
+
+#[test]
+fn a_road_part_does_not_cover_what_is_behind_it_and_not_under_it() {
+    // the part spans a hollow 0.8 m deep: in the game it lies in there, and the thing behind it is seen over it
+    let t = terrain(257, 2.0, |x, _| {
+        if (190.0..=210.0).contains(&x) {
+            9.2
+        } else {
+            10.0
+        }
+    });
+    let mut road = block(1, [200.0, 200.0, 10.0], 12.0, 0.0);
+    road.kind = StandInKind::Road;
+    let crate_ = over_flat(2, 206.0, 0.5, (-0.8, -0.2));
+    let r = ray([170.0, 200.0, 16.0], [205.5, 200.0, 9.6]);
+    let on_the_road = (r.origin.z - 10.0) / -r.dir.z;
+    let got = picked(&r, &t, vec![road.clone(), crate_]).unwrap();
+    assert_eq!(got.hit, placed(2));
+    assert!(got.t > on_the_road, "behind the box of the part: {got:?}");
+    // beside it the part is picked, at its box
+    let r = ray([170.0, 203.0, 16.0], [205.5, 203.0, 9.6]);
+    let got = picked(&r, &t, vec![road]).unwrap();
+    assert!((got.at.z - 10.0).abs() < 1e-6, "{got:?}");
+    assert_eq!((got.hit, got.kind), (placed(1), Some(StandInKind::Road)));
+}
+
+#[test]
+fn a_road_part_is_picked_against_the_sky() {
+    let t = flat();
+    let mut road = block(1, [510.0, 100.0, 10.0], 12.0, 0.0);
+    road.kind = StandInKind::Road;
+    // the end of the part reaches out of the map, which ends at 512 m
+    let down = ray([500.0, 100.0, 40.0], [520.0, 100.0, 10.0]);
+    let got = picked(&down, &t, vec![road.clone()]).unwrap();
+    assert_eq!((got.hit, got.ground), (placed(1), None));
+    // and what stands behind it is seen
+    let post = block(2, [518.0, 100.0, 0.0], 0.5, 9.9);
+    let through = ray([500.0, 100.0, 40.0], [518.0, 100.0, 9.9]);
+    let got = picked(&through, &t, vec![post, road]).unwrap();
+    assert_eq!((got.hit, got.ground), (placed(2), None));
 }
 
 #[test]
@@ -509,10 +546,6 @@ fn road_and_low_box(t: &Terrain, slope: f32) -> Vec<Instance> {
     road.lift = [-40.0, 40.0, 40.0, -40.0].map(|x| x * slope);
     let mut plate = block(2, [200.0, 200.0, z(200.0)], 0.5, 0.05);
     plate.kind = StandInKind::Prop;
-    plate.over_ground = Some(OverGround {
-        top_m: 0.05,
-        slope: [slope, 0.0],
-    });
     vec![road, plate]
 }
 
@@ -547,34 +580,19 @@ fn a_low_box_behind_a_building_is_not_picked() {
 }
 
 #[test]
-fn a_box_well_under_the_ground_does_not_count_as_low() {
+fn a_box_just_under_the_ground_is_not_picked_through_it() {
     let t = flat();
-    let mut sunk = block(1, [200.0, 200.0, 9.8], 0.5, 0.05);
-    sunk.over_ground = Some(OverGround {
-        top_m: -0.15,
-        slope: [0.0; 2],
-    });
-    let down = ray([200.0, 200.0, 30.0], [200.0, 200.0, 10.0]);
+    let sunk = over_flat(1, 200.0, 0.5, (-0.1, -0.02));
     assert_eq!(
-        picked(&down, &t, vec![sunk.clone()]).unwrap().hit,
-        Hit::Terrain
+        seen_from_the_west(&t, &[sunk], [200.0, 200.0, 9.98]),
+        [(); 3].map(|()| Some(Hit::Terrain))
     );
-    // nor one whose numbers are none
-    sunk.over_ground = Some(OverGround {
-        top_m: 0.0,
-        slope: [f32::NAN, 0.0],
-    });
-    assert_eq!(picked(&down, &t, vec![sunk]).unwrap().hit, Hit::Terrain);
 }
 
 /// A box of `half` metres to each side at (`x`, 200), from `low` to `top` metres over the flat ground at 10 m.
 fn over_flat(id: u64, x: f32, half: f32, (low, top): (f32, f32)) -> Instance {
     let mut b = block(id, [x, 200.0, 10.0 + low], half, top - low);
     b.kind = StandInKind::Prop;
-    b.over_ground = Some(OverGround {
-        top_m: top,
-        slope: [0.0; 2],
-    });
     b
 }
 
@@ -649,4 +667,92 @@ fn the_buried_side_of_a_box_is_not_picked_through_the_ground() {
             );
         }
     }
+}
+
+/// What is picked of `boxes`, whichever is first in the list, at `at` seen from `eye`.
+fn in_any_order(t: &Terrain, boxes: &[Instance], eye: [f64; 3], at: [f64; 3]) -> [Option<Hit>; 2] {
+    let r = ray(eye, at);
+    let backwards = boxes.iter().rev().cloned().collect();
+    [boxes.to_vec(), backwards].map(|boxes| picked(&r, t, boxes).map(|p| p.hit))
+}
+
+#[test]
+fn at_walking_height_the_foot_of_a_thing_is_picked_before_what_is_behind_it() {
+    let t = flat();
+    let pallet = over_flat(2, 200.0, 0.6, (0.0, 0.15));
+    let crate_on_it = over_flat(3, 200.2, 0.3, (0.15, 0.55));
+    let on_the_ground = over_flat(4, 200.2, 0.3, (0.0, 0.6));
+    let wall = over_flat(5, 202.0, 1.0, (0.0, 3.0));
+    for up in [1.5, 1.6, 1.8] {
+        let eye = [192.0, 200.0, 10.0 + up];
+        // the crate on the pallet, from 1 cm over it, and the pallet before and under it
+        let boxes = [pallet.clone(), crate_on_it.clone(), wall.clone()];
+        let at = |x: f64, z: f64| in_any_order(&t, &boxes, eye, [x, 200.0, 10.0 + z]);
+        for z in [0.16, 0.3, 0.45] {
+            assert_eq!(at(199.9, z), [3; 2].map(|id| Some(placed(id))), "{up}, {z}");
+        }
+        assert_eq!(at(199.7, 0.15), [2; 2].map(|id| Some(placed(id))), "{up}");
+        assert_eq!(at(199.4, 0.1), [2; 2].map(|id| Some(placed(id))), "{up}");
+        // the crate before the wall
+        let boxes = [on_the_ground.clone(), wall.clone()];
+        let at = |x: f64, y: f64, z: f64| in_any_order(&t, &boxes, eye, [x, y, 10.0 + z]);
+        for z in [0.02, 0.2, 0.4] {
+            let foot = at(199.9, 200.0, z);
+            assert_eq!(foot, [4; 2].map(|id| Some(placed(id))), "{up}, {z}");
+            let beside = at(201.0, 200.8, z);
+            assert_eq!(beside, [5; 2].map(|id| Some(placed(id))), "{up}, {z}");
+        }
+    }
+}
+
+#[test]
+fn a_crate_before_a_house_on_higher_ground_is_picked() {
+    // 0.2 m higher from the front of the house on
+    let t = terrain(1025, 0.5, |x, _| if x > 201.0 { 10.2 } else { 10.0 });
+    let mut house = block(1, [205.0, 200.0, 10.2], 4.0, 6.0);
+    house.bbox_min[1] = -1.0;
+    let crate_ = block(2, [199.7, 200.0, 10.0], 0.3, 0.4);
+    let boxes = [house, crate_];
+    let eye = [170.0, 200.0, 13.0];
+    for z in [0.05, 0.2, 0.35] {
+        let got = in_any_order(&t, &boxes, eye, [199.4, 200.0, 10.0 + z]);
+        assert_eq!(got, [2; 2].map(|id| Some(placed(id))), "{z}");
+    }
+}
+
+#[test]
+fn what_stands_on_a_deck_over_a_bank_is_picked() {
+    // a bank of 30 % under the middle of the deck, and level ground at both ends
+    let t = terrain(1025, 0.5, |x, _| 10.6 + 0.3 * (x - 200.0).clamp(-2.0, 2.0));
+    let mut deck = block(1, [200.0, 200.0, 13.6], 10.0, 0.0);
+    deck.bbox_min[1] = -0.5;
+    deck.kind = StandInKind::Bridge;
+    let car = block(2, [207.0, 200.0, 13.6], 1.0, 1.5);
+    let plank = block(3, [207.0, 203.0, 13.6], 0.5, 0.05);
+    let boxes = [deck, car, plank];
+    for eye in [[180.0, 200.0, 20.0], [180.0, 200.0, 15.4]] {
+        let at = |at: [f64; 3]| in_any_order(&t, &boxes, eye, at);
+        for z in [0.02, 0.3, 1.4] {
+            let car = at([206.0, 200.0, 13.6 + z]);
+            assert_eq!(car, [2; 2].map(|id| Some(placed(id))), "{z}");
+        }
+        let plank = at([207.0, 203.0, 13.65]);
+        assert_eq!(plank, [3; 2].map(|id| Some(placed(id))));
+        let deck = at([203.0, 200.0, 13.6]);
+        assert_eq!(deck, [1; 2].map(|id| Some(placed(id))));
+    }
+}
+
+#[test]
+fn ground_that_is_higher_than_the_foot_of_a_house_hides_it() {
+    // the house stands in a hollow 30 cm deep
+    let t = terrain(1025, 0.5, |x, _| if x < 199.0 { 10.3 } else { 10.0 });
+    let house = block(1, [204.0, 200.0, 10.0], 4.0, 6.0);
+    let at = |z: f64| {
+        let r = ray([170.0, 200.0, 12.3], [200.0, 200.0, 10.0 + z]);
+        picked(&r, &t, vec![house.clone()]).unwrap().hit
+    };
+    assert_eq!(at(0.05), Hit::Terrain);
+    assert_eq!(at(0.15), Hit::Terrain);
+    assert_eq!(at(0.4), placed(1));
 }

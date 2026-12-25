@@ -235,31 +235,6 @@ fn a_placed_model_is_pitched_and_rolled() {
 }
 
 #[test]
-fn a_box_says_how_it_stands_on_the_ground() {
-    let mut s = in_3d();
-    let (x, y) = (700.0, 640.0);
-    let key = place(&mut s.h, HOUSE, (x, y), |new| {
-        new.scale = 0.1;
-        new.height = HeightMode::Offset(-0.1);
-    });
-    let b = boxes(&s.h).remove(&key).unwrap();
-    let over = b.over_ground.expect("a house is rigid");
-    let middle = (x + 0.45, y + 0.6);
-    let under = ground_at(&s.h, middle.0, middle.1);
-    // half a metre high and sunk by 0.1 m, which are 0.2 m on the map
-    let top = ground_at(&s.h, x, y) + 0.3 - under;
-    assert!((f64::from(over.top_m) - top).abs() < 0.01, "{over:?} {top}");
-    for (slope, (dx, dy)) in over.slope.into_iter().zip([(1.0, 0.0), (0.0, 1.0)]) {
-        let rise = ground_at(&s.h, middle.0 + dx, middle.1 + dy) - under;
-        assert!((f64::from(slope) - rise).abs() < 0.01, "{over:?} {rise}");
-    }
-    // a road part lies on the ground by its corners
-    let roads = boxes(&s.h);
-    let part = roads.values().find(|b| b.kind == StandInKind::Road);
-    assert_eq!(part.unwrap().over_ground, None);
-}
-
-#[test]
 fn every_built_object_has_a_box_where_it_was_built() {
     let s = in_3d();
     let generated = generated(&s.h);

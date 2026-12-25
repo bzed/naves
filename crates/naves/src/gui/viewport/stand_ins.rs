@@ -32,8 +32,7 @@ use naves_export::transform::{
     Orientation, object_matrix, object_transform, orientation_of, placed_height,
 };
 use naves_render::{
-    DVec3, Hit, Instance, Marks, ObjectKey, ObjectLook, ObjectSet, Objects, OverGround,
-    StandInKind, Tiling,
+    DVec3, Hit, Instance, Marks, ObjectKey, ObjectLook, ObjectSet, Objects, StandInKind, Tiling,
 };
 
 use super::VisibleLayer;
@@ -363,34 +362,15 @@ fn instance(
         bbox_max: shape.max,
         kind: shape.kind,
         lift: [0.0; 4],
-        over_ground: None,
     };
-    let Some(corners) = instance.corners() else {
-        return instance;
-    };
-    if shape.kind == StandInKind::Road {
+    if shape.kind == StandInKind::Road
+        && let Some([a, b, c, d, ..]) = instance.corners()
+    {
         // the engine lays a road part on the ground
-        let [a, b, c, d, ..] = corners;
         instance.lift = [a, b, c, d]
             .map(|corner| narrow(ground.sample_game(corner.x, corner.y) - f64::from(height)));
-    } else {
-        instance.over_ground = Some(over_ground(&corners, ground));
     }
     instance
-}
-
-/// How the box with these `corners` stands on the `ground` under its middle.
-fn over_ground(corners: &[DVec3; 8], ground: &Heightmap) -> OverGround {
-    let middle = corners.iter().sum::<DVec3>() / 8.0;
-    let highest = corners
-        .iter()
-        .map(|corner| corner.z)
-        .fold(middle.z, f64::max);
-    let slope = ground.sample(middle.x, middle.y);
-    OverGround {
-        top_m: narrow(highest - ground.sample_game(middle.x, middle.y)),
-        slope: [slope.dz_dx, slope.dz_dy],
-    }
 }
 
 /// The boxes of what `generated` has besides the plants, without the `deleted` ones and without the placed models,

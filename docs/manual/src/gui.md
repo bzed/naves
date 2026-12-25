@@ -259,10 +259,10 @@ turned, leaned and scaled as the game will show it, at the height it gets there.
 Road pieces and junctions lie on the ground by their four corners. In the game they follow the ground everywhere; the
 view draws them over the ground between the corners where that is up to 43 cm higher. Far away, where the ground is drawn
 coarser (beyond about 0.9 km with cells of 4 m), that is 1.6 to 12.8 m instead. Where the ground bulges more, in less than
-1 % of the area of the roads, it covers a part of the box: that is a flaw of the picture, not of the road. What stands on
-the ground is brought forward with the roads, most at its foot, so that you see a plank on a road and can click it; what
-stands on another object stays in front of it. Seen very flat over uneven ground, a road or the foot of an object can still
-show through a low rise of the ground before it.
+1 % of the area of the roads, it covers a part of the box: that is a flaw of the picture, not of the road. Seen very flat
+over uneven ground, a road can also show through a low rise of the ground before it. A road covers the ground only: what
+stands on it is drawn over it, so that you see a plank on a road and can click it. Where road pieces overlap, one of them is
+drawn on top, and a click takes that one; while the layer is faded, the overlaps are darker than the rest of the road.
 
 The box of a bridge ends at its deck, so that you see the deck and what stands on it, and **Place** puts a model on the deck.
 What a bridge has above the deck, such as the truss of the metal bridge or a railing, is not shown until the view draws real models.

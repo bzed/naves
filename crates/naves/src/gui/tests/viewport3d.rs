@@ -957,7 +957,6 @@ pub(super) fn box_round(middle: naves_render::DVec3) -> naves_render::Instance {
         bbox_max: [2.0; 3],
         kind: naves_render::StandInKind::Prop,
         lift: [0.0; 4],
-        over_ground: None,
     }
 }
 

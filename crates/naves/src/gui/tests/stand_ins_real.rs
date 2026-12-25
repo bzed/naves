@@ -130,7 +130,6 @@ fn scattered(count: u32, extent: f64, ground: impl Fn(f64, f64) -> f64) -> Vec<I
                 bbox_max: [4.0, 6.0, 5.0],
                 kind: kinds[i as usize % kinds.len()],
                 lift: [0.0; 4],
-                over_ground: None,
             }
         })
         .collect()
@@ -385,10 +384,6 @@ fn boxes_of_a_real_project() {
         ];
         let shares = lifts.map(|lift| format!("{lift}: {:.2}", share(lift)));
         println!("1 in {step}: 99 % need {least:.2} m; hidden in % by lift {shares:?}");
-        // where the part lies over a dip of the ground: how high, by the share of the area that is higher
-        let dips = [1, 2, 5, 10, 25]
-            .map(|share| format!("{share} %: {:.2}", -over[over.len() * share / 100]));
-        println!("1 in {step}: over the ground in m {dips:?}");
     }
     let ground = |x: f64, y: f64| scene.terrain.height(x, y);
     let point = |x: f64, y: f64| DVec3::new(x, y, ground(x, y));
@@ -591,6 +586,88 @@ fn the_hanging_model_in_a_real_project() {
     }
 }
 
+/// The path of the model of the game whose path ends with `name`.
+fn a_model(app: &NavesApp, name: &str) -> String {
+    let read = app.browser.shared().expect("the models");
+    let mut models = read.catalog.models().iter();
+    let found = models.find(|m| m.path.ends_with(name));
+    found.unwrap_or_else(|| panic!("{name}")).path.clone()
+}
+
+/// Puts `model` at `spot`, `up` metres over the ground, and gives the corners of its box.
+fn put(
+    h: &mut Harness<'_, NavesApp>,
+    model: &str,
+    spot: (f64, f64),
+    yaw: f64,
+    up: f64,
+) -> [DVec3; 8] {
+    let key = place(h, model, spot, |new| {
+        new.yaw_deg = yaw;
+        new.height = HeightMode::Offset(up);
+    });
+    let scene = h.state().views.active().scene().unwrap();
+    let scene = scene.read().unwrap();
+    let mut boxes = scene.objects.iter().flat_map(|s| s.objects.instances());
+    let corners = boxes.find(|b| b.key == key).unwrap().corners().unwrap();
+    println!("{model}: {corners:?}");
+    corners
+}
+
+/// A crate and one on a pallet, 1 m before the wall of a house, as someone sees them who stands 8 m before it.
+#[test]
+#[ignore = "needs DayZ"]
+fn a_crate_before_a_house_in_a_real_project() {
+    let mut h = open_in_3d();
+    let out = env_path("NAVES_3D_OUT");
+    wait(&mut h, "the boxes", |a| has_boxes(a, StandInKind::Road));
+    let house = a_house(h.state());
+    let pallet = a_model(h.state(), "\\misc_pallet.p3d");
+    let load = a_model(h.state(), "\\misc_woodencrate.p3d");
+    // the most level of the places round the middle of the map that no object is near
+    let spot = {
+        let scene = h.state().views.active().scene().unwrap();
+        let scene = scene.read().unwrap();
+        let boxes = scene.objects.iter().flat_map(|s| s.objects.instances());
+        let boxes: Vec<[f32; 4]> = boxes.map(|b| b.matrix[3]).collect();
+        let middle = scene.terrain.extent_m() / 2.0;
+        let rise = |x: f64, y: f64| {
+            let heights = (0..64_u32).map(|i| {
+                let (dx, dy) = (f64::from(i % 8) * 4.0, f64::from(i / 8) * 4.0);
+                scene.terrain.height(x - 14.0 + dx, y - 14.0 + dy)
+            });
+            let (low, high) = heights.fold((f64::MAX, f64::MIN), |(low, high), h| {
+                (low.min(h), high.max(h))
+            });
+            high - low
+        };
+        let near =
+            |b: &[f32; 4], x: f64, y: f64| (f64::from(b[0]) - x).hypot(f64::from(b[1]) - y) < 40.0;
+        (0..400_u32)
+            .map(|i| (f64::from(i % 20) - 9.5, f64::from(i / 20) - 9.5))
+            .map(|(x, y)| (middle + x * 100.0, middle + y * 100.0))
+            .filter(|&(x, y)| !boxes.iter().any(|b| near(b, x, y)))
+            .min_by(|a, b| rise(a.0, a.1).total_cmp(&rise(b.0, b.1)))
+            .expect("a place without objects")
+    };
+    let corners = put(&mut h, &house, spot, 0.0, 0.0);
+    // the south wall: model z is north
+    let wall = (corners[0] + corners[1]) / 2.0;
+    let before = |x: f64| (wall.x + x, wall.y - 1.0);
+    put(&mut h, &load, before(1.2), 0.0, 0.0);
+    let below = put(&mut h, &pallet, before(-1.2), 0.0, 0.0);
+    put(&mut h, &load, before(-1.2), 0.0, below[4].z - below[0].z);
+    let scene = h.state().views.active().scene().unwrap();
+    let scene = scene.read().unwrap();
+    let ground = |x: f64, y: f64| scene.terrain.height(x, y);
+    let (x, y) = (wall.x - 1.0, wall.y - 8.0);
+    let eye = DVec3::new(x, y, ground(x, y) + 1.7);
+    let at = DVec3::new(wall.x, wall.y - 1.0, ground(wall.x, wall.y - 1.0) + 0.5);
+    let renderer = OffscreenRenderer::new().unwrap();
+    let mut shots = Shots { renderer, out };
+    shots.save(&scene, &look_at(eye, at), "walk");
+}
+
 /// A crate on a pallet, in the middle of a road part of the build.
 #[test]
 #[ignore = "needs DayZ"]
@@ -598,14 +675,8 @@ fn a_crate_on_a_pallet_on_a_road_in_a_real_project() {
     let mut h = open_in_3d();
     let out = env_path("NAVES_3D_OUT");
     wait(&mut h, "the boxes", |a| has_boxes(a, StandInKind::Road));
-    let find = |app: &NavesApp, name: &str| {
-        let read = app.browser.shared().expect("the models");
-        let mut models = read.catalog.models().iter();
-        let found = models.find(|m| m.path.ends_with(name));
-        found.unwrap_or_else(|| panic!("{name}")).path.clone()
-    };
-    let pallet = find(h.state(), "\\misc_pallet.p3d");
-    let load = find(h.state(), "\\misc_woodencrate.p3d");
+    let pallet = a_model(h.state(), "\\misc_pallet.p3d");
+    let load = a_model(h.state(), "\\misc_woodencrate.p3d");
     // the middle of a road part with little slope
     let (spot, yaw) = {
         let app = h.state();
@@ -623,22 +694,8 @@ fn a_crate_on_a_pallet_on_a_road_in_a_real_project() {
         let part = generated.objects.iter().find(level).expect("a level road");
         ((part.x, part.y), part.yaw.to_degrees())
     };
-    let mut top = 0.0;
-    for model in [pallet, load] {
-        let ObjectKey::Placed(id) = place(&mut h, &model, spot, |new| {
-            new.yaw_deg = yaw;
-            new.height = HeightMode::Offset(top);
-        }) else {
-            panic!("{model}")
-        };
-        let scene = h.state().views.active().scene().unwrap();
-        let scene = scene.read().unwrap();
-        let mut boxes = scene.objects.iter().flat_map(|s| s.objects.instances());
-        let placed = boxes.find(|b| b.key == ObjectKey::Placed(id)).unwrap();
-        let corners = placed.corners().unwrap();
-        println!("{model}: {corners:?}, {:?}", placed.over_ground);
-        top += corners[4].z - corners[0].z;
-    }
+    let below = put(&mut h, &pallet, spot, yaw, 0.0);
+    put(&mut h, &load, spot, yaw, below[4].z - below[0].z);
     let ground = h.state().views.active().terrain_height(WorldPoint {
         x: spot.0,
         y: spot.1,

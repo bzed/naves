@@ -18,21 +18,12 @@ use crate::Terrain;
 use crate::camera::{Camera, Ground, Ray};
 use crate::terrain::{MAX_PICK_M, hit_triangle, outside};
 
-/// A box hit no further than this behind the terrain hit still wins: a road lies on the ground.
-pub(crate) const ON_GROUND_M: f64 = 0.05;
 /// A road part is flat between its corners, and the ground bulges over it: the part counts as this much higher when it is
-/// compared with what else is on the way, in the depth test and in the pick. 1 % of the area of the road parts of a real
-/// project lies deeper than this (24 633 parts on cells of 4 m, measured 2026-12-25: 0.42 m).
+/// compared with the ground, in the depth test and in the pick. 1 % of the area of the road parts of a real project lies
+/// deeper than this (24 633 parts on cells of 4 m, measured 2026-12-25: 0.42 m).
 pub(crate) const ROAD_LIFT_M: f64 = 0.43;
-/// Nothing counts as nearer than this share of its distance.
+/// A road part never counts as nearer than this share of its distance.
 pub(crate) const ROAD_NEAREST: f64 = 0.5;
-/// What stands on the ground and is no road part counts as higher too, or a road would hide everything lower than its lift.
-/// At the ground it is this many times the lift of a road part: more than once, because a part lies over the ground where
-/// that has a dip (on 3 % of the area of a real project by more than the half lift that this leaves).
-pub(crate) const STANDING_LIFT: f64 = 1.5;
-/// By how much less than that per metre above the ground. Under 1, so that what is higher also counts as higher: the order
-/// of things that stand on each other never changes. From three times the lift on nothing is raised.
-pub(crate) const STANDING_FALL: f64 = 0.5;
 /// Hits closer together than this are one place (the two sides of a box without thickness).
 const SAME_M: f64 = 1e-6;
 /// The faces of a box as corner indexes (see [`ModelBox::corners`]), counter-clockwise seen from outside.
@@ -90,35 +81,9 @@ pub struct Instance {
     /// (max x, min z), (max x, max z), (min x, max z) of model space: a road part lies on the ground. 0 for what is
     /// rigid. The top and bottom faces are two triangles each, split between the first and third edge.
     pub lift: [f32; 4],
-    /// How a rigid box stands on the ground: its lowest metre is lifted with the road parts in the depth test, or a road
-    /// would hide it. [`None`] for a road part and for what does not stand there.
-    pub over_ground: Option<OverGround>,
-}
-
-/// How a box stands on the ground.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct OverGround {
-    /// Metres from the ground under the middle of the box up to its highest corner.
-    pub top_m: f32,
-    /// Metres the ground rises there per metre to the east and to the north.
-    pub slope: [f32; 2],
 }
 
 impl Instance {
-    /// How the box stands on the ground, when it is no road part and has numbers that can be used.
-    pub(crate) fn on_ground(&self) -> Option<OverGround> {
-        self.over_ground.filter(|over| {
-            self.kind != StandInKind::Road
-                && over.slope.iter().all(|v| v.is_finite())
-                && over.top_m.is_finite()
-        })
-    }
-
-    /// Whether some of the box may count as nearer than it is in the pick.
-    fn is_raised(&self) -> bool {
-        self.kind == StandInKind::Road || self.on_ground().is_some()
-    }
-
     /// The eight corners of the box on the map, lifted: the four at the bottom (model y lowest) in the order of
     /// `lift`, then the four above them in the same order. [`None`] for an instance that cannot be used: a value that
     /// is not finite, or a matrix without an inverse.
@@ -255,48 +220,27 @@ impl ModelBox {
         front.filter(|&(t, _)| back >= t - SAME_M)
     }
 
-    /// How far the ray from `origin` along `dir` counts to go to this box, which it meets as [`ModelBox::hit`] says: the
-    /// way to where it is as high over the ground as the point it meets counts as. For a road part that is
-    /// [`ROAD_LIFT_M`] over the plane of the face, for the others what [`standing_lift`] says over the plane of the ground
-    /// under the box. The shader does the same.
-    fn order(&self, instance: &Instance, origin: DVec3, dir: DVec3, hit: (f64, [DVec3; 3])) -> f64 {
-        let (t, [p0, p1, p2]) = hit;
-        // how high the eye is over the plane through the point, and by how much that plane is raised
-        let (above, lift) = if let Some(over) = instance.on_ground() {
-            let [east, north] = over.slope.map(f64::from);
-            let (lo, hi) = self.bounds();
-            let under = ((lo + hi) / 2.0).with_z(hi.z - f64::from(over.top_m));
-            let height =
-                |at: DVec3| at.z - under.z - east * (at.x - under.x) - north * (at.y - under.y);
-            let high = height(origin + dir * t);
-            (height(origin) - high, standing_lift(high))
-        } else if instance.kind == StandInKind::Road {
-            let normal = (self.linear * (p1 - p0)).cross(self.linear * (p2 - p0));
-            let normal = normal.normalize_or_zero();
-            // the side the ray comes from, whichever way the matrix turns the triangle
-            let normal = if normal.dot(dir) > 0.0 {
-                -normal
-            } else {
-                normal
-            };
-            (-normal.dot(dir) * t, ROAD_LIFT_M * normal.z.max(0.0))
+    /// How far the ray along `dir` counts to go to this road part when it is compared with the ground; the ray meets the
+    /// part as [`ModelBox::hit`] says. It is the way to the plane [`ROAD_LIFT_M`] over the one of the face. The shader does
+    /// the same.
+    fn raised(&self, dir: DVec3, (t, [p0, p1, p2]): (f64, [DVec3; 3])) -> f64 {
+        let normal = (self.linear * (p1 - p0)).cross(self.linear * (p2 - p0));
+        let normal = normal.normalize_or_zero();
+        // the side the ray comes from, whichever way the matrix turns the triangle
+        let normal = if normal.dot(dir) > 0.0 {
+            -normal
         } else {
-            return t;
+            normal
         };
-        if above <= 0.0 || lift <= 0.0 {
+        // how high the eye is over the plane of the face
+        let above = -normal.dot(dir) * t;
+        if above <= 0.0 {
             return t;
         }
         // nothing moves before the near plane of the view: a face less than 1 m away stays where it is
-        t * (1.0 - lift / above)
+        t * (1.0 - ROAD_LIFT_M * normal.z.max(0.0) / above)
             .max(ROAD_NEAREST)
             .max((1.0 / above).min(1.0))
-    }
-
-    /// The height of the top of the box over the map point `at`.
-    fn top(&self, at: DVec3) -> Option<f64> {
-        let highest = self.bounds().1.z + 1.0;
-        let above = DVec3::new(at.x, at.y, highest);
-        self.hit(above, DVec3::NEG_Z).map(|(t, _)| highest - t)
     }
 
     /// Whether the map point `at` is inside the footprint of the box: its sides in model x and z.
@@ -305,15 +249,6 @@ impl ModelBox {
         let (lo, hi) = (self.lo, self.hi);
         (lo.x..=hi.x).contains(&at.x) && (lo.z..=hi.z).contains(&at.z)
     }
-}
-
-/// By how many metres a point `high` metres over the ground counts as higher, on what is no road part. What is in the ground
-/// does not.
-fn standing_lift(high: f64) -> f64 {
-    if high < -ON_GROUND_M {
-        return 0.0;
-    }
-    (STANDING_LIFT * ROAD_LIFT_M - STANDING_FALL * high).max(0.0)
 }
 
 /// Where the ray enters the box from `lo` to `hi` (0 when it starts inside), or [`None`] when it misses.
@@ -339,13 +274,15 @@ fn slab(origin: DVec3, dir: DVec3, (lo, hi): (DVec3, DVec3)) -> Option<f64> {
     (enter <= leave).then_some(enter)
 }
 
-/// The instances of one terrain tile.
+/// The road parts of one terrain tile, or the other instances of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tile {
     /// The south-west lower corner of the box their boxes fill, which may reach out of the tile.
     pub lo: DVec3,
     /// The north-east upper corner of that box.
     pub hi: DVec3,
+    /// They are road parts.
+    pub roads: bool,
     /// Where they are in [`Objects::instances`].
     pub range: Range<usize>,
 }
@@ -368,7 +305,7 @@ impl From<&Terrain> for Tiling {
 /// The number the next [`Objects`] get as their identity (a counter, nothing else is shared). 0 is the empty ones.
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-/// The instances, sorted into the tiles of a terrain. They do not change once made.
+/// The instances, sorted into the tiles of a terrain, the road parts first. They do not change once made.
 #[derive(Clone, Debug, Default)]
 pub struct Objects {
     /// Unique in the process among what differs: a clone has the same instances and keeps it.
@@ -383,8 +320,9 @@ pub struct Objects {
 
 impl Objects {
     /// Sorts `instances` into the tiles of `terrain`, by the middle of their boxes; one outside the map belongs to
-    /// the nearest tile. Instances that cannot be used (see [`Instance::corners`]) are left out. The order within a
-    /// tile is that of `instances`. `tiles` is a `&Terrain` or its [`Tiling`].
+    /// the nearest tile. Road parts and the rest get tiles of their own. Instances that cannot be used (see
+    /// [`Instance::corners`]) are left out. The order within a tile is that of `instances`. `tiles` is a `&Terrain` or
+    /// its [`Tiling`].
     #[must_use]
     pub fn new(instances: Vec<Instance>, tiles: impl Into<Tiling>) -> Objects {
         let Tiling { tile_m, count } = tiles.into();
@@ -395,10 +333,15 @@ impl Objects {
             .filter_map(|instance| {
                 let (lo, hi) = ModelBox::new(&instance)?.bounds();
                 let middle = (lo + hi) / 2.0;
-                Some(((index(middle.y), index(middle.x)), (lo, hi), instance))
+                let roads = instance.kind == StandInKind::Road;
+                let at = (roads, index(middle.y), index(middle.x));
+                Some((at, (lo, hi), instance))
             })
             .collect();
-        sorted.sort_by(|a, b| a.0.0.total_cmp(&b.0.0).then(a.0.1.total_cmp(&b.0.1)));
+        sorted.sort_by(|(a, ..), (b, ..)| {
+            let rows = a.1.total_cmp(&b.1);
+            b.0.cmp(&a.0).then(rows).then(a.2.total_cmp(&b.2))
+        });
         let mut objects = Objects {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             ..Objects::default()
@@ -415,6 +358,7 @@ impl Objects {
                 None => objects.tiles.push(Tile {
                     lo,
                     hi,
+                    roads: at.0,
                     range: start..start + 1,
                 }),
             }
@@ -449,56 +393,54 @@ impl Objects {
             .copied()
     }
 
-    /// The instances that can be used, tile by tile.
+    /// The instances that can be used, tile by tile, the road parts first. Of road parts over each other a later one is
+    /// drawn over an earlier one.
     #[must_use]
     pub fn instances(&self) -> &[Instance] {
         &self.instances
     }
 
-    /// The tiles that have instances.
+    /// The tiles that have instances: those of the road parts, then those of the rest.
     #[must_use]
     pub fn tiles(&self) -> &[Tile] {
         &self.tiles
     }
 
-    /// The nearest box that the ray from `origin` along `dir` enters no later than `limit`, by [`Met::order`].
+    /// The instances of `tile` with their boxes on the map.
+    fn of(&self, tile: &Tile) -> impl DoubleEndedIterator<Item = (&Instance, (DVec3, DVec3))> {
+        let instances = self.instances.get(tile.range.clone()).unwrap_or_default();
+        let bounds = self.bounds.get(tile.range.clone()).unwrap_or_default();
+        instances.iter().zip(bounds.iter().copied())
+    }
+
+    /// The nearest box besides the road parts that the ray from `origin` along `dir` enters no later than `limit`.
     fn nearest(&self, origin: DVec3, dir: DVec3, limit: f64) -> Option<Met<'_>> {
-        // a raised box may count as nearer than it is
-        let nearer = |enter: f64| enter * ROAD_NEAREST;
         let mut crossed: Vec<(f64, &Tile)> = self
             .tiles
             .iter()
+            .filter(|tile| !tile.roads)
             .filter_map(|tile| Some((slab(origin, dir, (tile.lo, tile.hi))?, tile)))
-            .filter(|&(enter, _)| nearer(enter) <= limit)
+            .filter(|&(enter, _)| enter <= limit)
             .collect();
         crossed.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut best: Option<Met<'_>> = None;
         for (enter, tile) in crossed {
-            let reach = best.as_ref().map_or(limit, |met| met.order);
-            if nearer(enter) > reach {
+            if enter > best.as_ref().map_or(limit, |met| met.t) {
                 break;
             }
-            let instances = self.instances.get(tile.range.clone()).unwrap_or_default();
-            let bounds = self.bounds.get(tile.range.clone()).unwrap_or_default();
-            for (instance, &bounds) in instances.iter().zip(bounds) {
-                let reach = best.as_ref().map_or(limit, |met| met.order);
-                let raised = instance.is_raised();
-                let early = |enter: f64| if raised { nearer(enter) } else { enter };
-                if slab(origin, dir, bounds).is_none_or(|enter| early(enter) > reach) {
+            for (instance, bounds) in self.of(tile) {
+                let reach = best.as_ref().map_or(limit, |met| met.t);
+                if slab(origin, dir, bounds).is_none_or(|enter| enter > reach) {
                     continue;
                 }
-                let Some(b) = ModelBox::new(instance) else {
+                let hit = ModelBox::new(instance).and_then(|b| b.hit(origin, dir));
+                let Some((t, triangle)) = hit else {
                     continue;
                 };
-                let Some(hit) = b.hit(origin, dir) else {
-                    continue;
-                };
-                let order = b.order(instance, origin, dir, hit);
-                if order <= limit && best.as_ref().is_none_or(|met| order < met.order) {
+                if t <= limit && best.as_ref().is_none_or(|met| t < met.t) {
                     best = Some(Met {
-                        order,
-                        t: hit.0,
-                        triangle: hit.1,
+                        t,
+                        triangle,
                         instance,
                     });
                 }
@@ -507,35 +449,44 @@ impl Objects {
         best
     }
 
-    /// The road part whose footprint the ground point `at` is in, and the height of its top there: the highest one, and
-    /// of several at the same height the first, tile by tile.
-    fn road_at(&self, at: DVec3) -> Option<(f64, &Instance)> {
+    /// The road part that is drawn where the ray from `origin` along `dir` meets the ground, at `limit`: the last one
+    /// that [counts as](ModelBox::raised) nearer.
+    fn road_seen(&self, origin: DVec3, dir: DVec3, limit: f64) -> Option<Met<'_>> {
+        let near =
+            |bounds| slab(origin, dir, bounds).is_some_and(|enter| enter * ROAD_NEAREST <= limit);
+        let tiles = self.tiles.iter().rev();
+        tiles
+            .filter(|tile| tile.roads && near((tile.lo, tile.hi)))
+            .flat_map(|tile| self.of(tile).rev())
+            .filter(|&(_, bounds)| near(bounds))
+            .find_map(|(instance, _)| {
+                let part = ModelBox::new(instance)?;
+                let hit = part.hit(origin, dir)?;
+                (part.raised(dir, hit) <= limit).then_some(Met {
+                    t: hit.0,
+                    triangle: hit.1,
+                    instance,
+                })
+            })
+    }
+
+    /// The last road part whose footprint the ground point `at` is in.
+    fn road_at(&self, at: DVec3) -> Option<&Instance> {
         let over = |(lo, hi): (DVec3, DVec3)| {
             (lo.x..=hi.x).contains(&at.x) && (lo.y..=hi.y).contains(&at.y)
         };
-        self.tiles
-            .iter()
-            .filter(|tile| over((tile.lo, tile.hi)))
-            .flat_map(|tile| {
-                let instances = self.instances.get(tile.range.clone()).unwrap_or_default();
-                let bounds = self.bounds.get(tile.range.clone()).unwrap_or_default();
-                instances.iter().zip(bounds)
-            })
-            .filter(|&(instance, &bounds)| instance.kind == StandInKind::Road && over(bounds))
-            .filter_map(|(instance, bounds)| {
-                let part = ModelBox::new(instance).filter(|b| b.covers(at))?;
-                // on the very edge the way down may miss the top
-                Some((part.top(at).unwrap_or(bounds.0.z), instance))
-            })
-            .reduce(higher)
+        let tiles = self.tiles.iter().rev();
+        tiles
+            .filter(|tile| tile.roads && over((tile.lo, tile.hi)))
+            .flat_map(|tile| self.of(tile).rev())
+            .filter(|&(_, bounds)| over(bounds))
+            .find(|(instance, _)| ModelBox::new(instance).is_some_and(|b| b.covers(at)))
+            .map(|(instance, _)| instance)
     }
 }
 
 /// A box that a ray enters.
 struct Met<'a> {
-    /// What it is compared with other things by: the metres along the ray, less for a raised box (see
-    /// [`ModelBox::order`]).
-    order: f64,
     /// Metres along the ray.
     t: f64,
     /// The triangle the ray enters through, in model space.
@@ -554,15 +505,6 @@ impl Met<'_> {
         // the side the ray comes from is the outside, whichever way the matrix turns the triangle
         let towards = if normal.dot(dir) > 0.0 { -1.0 } else { 1.0 };
         towards * normal.normalize_or_zero().z > std::f64::consts::FRAC_1_SQRT_2
-    }
-}
-
-/// The higher one of two things with their heights, the first at the same height.
-fn higher<T>(first: (f64, T), second: (f64, T)) -> (f64, T) {
-    if second.0 > first.0 + SAME_M {
-        second
-    } else {
-        first
     }
 }
 
@@ -638,15 +580,14 @@ pub struct Picked {
     pub ground: Option<DVec3>,
 }
 
-/// The nearest of the terrain and the boxes under `ray`; [`None`] when it meets neither. A box hit up to 5 cm behind
-/// the terrain wins over it, and a box the ray starts in is not hit (the camera may fly through a house).
+/// The nearest of the terrain and the boxes under `ray`; [`None`] when it meets neither. A box the ray starts in is not
+/// hit (the camera may fly through a house). Of the same place in several `sets` the first one wins.
 ///
-/// A road part lies on the ground by its corners, and the ground between them may rise over it. It is picked where it is
-/// drawn, which is over ground up to 43 cm higher (`ROAD_LIFT_M`), and also where the ground point of the ray is
-/// inside its footprint, however high the ground is; of several there the highest. Where the ray meets the ground first,
-/// the point is the one of the ground. The lowest metre of what stands on the ground ([`Instance::over_ground`]) is lifted
-/// with the road parts, so that a low box is picked on a road; the higher one of two things stays the higher one. Of the
-/// same place in several `sets` the first one wins.
+/// A road part lies on the ground in the game, so it is picked as it is drawn: only where the ray meets no other box before
+/// the ground, but there over ground up to 43 cm higher (`ROAD_LIFT_M`), as the ground between its corners may rise over
+/// it. It is also picked where the ground point of the ray is inside its footprint, however high the ground is. Of several
+/// parts the one drawn last is picked, which is the last one of the last set. Where the ray meets the ground first, the
+/// point is the one of the ground.
 #[must_use]
 pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[&Objects]) -> Option<Picked> {
     let dir = ray.dir.normalize_or_zero();
@@ -654,47 +595,40 @@ pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[&Objects]) -> Option<Picked> {
         return None;
     }
     let ground = terrain.pick(ray);
-    let ground_t = ground.map(|at| (at - ray.origin).dot(dir));
-    let limit = ground_t.map_or(MAX_PICK_M, |t| t + ON_GROUND_M);
+    let on_ground = ground.map(|at| ((at - ray.origin).dot(dir), at));
+    let limit = on_ground.map_or(MAX_PICK_M, |(t, _)| t);
     let mut nearest: Option<Met<'_>> = None;
     for objects in sets {
-        let reach = nearest.as_ref().map_or(limit, |met| met.order);
+        let reach = nearest.as_ref().map_or(limit, |met| met.t);
         if let Some(met) = objects.nearest(ray.origin, dir, reach)
-            && nearest.as_ref().is_none_or(|best| met.order < best.order)
+            && nearest.as_ref().is_none_or(|best| met.t < best.t)
         {
             nearest = Some(met);
         }
     }
-    if let Some(met) = nearest {
-        let up = met.up(dir);
-        let Met { t, instance, .. } = met;
-        let hit = Hit::Object(instance.key.clone());
-        let on_ground = ground.zip(ground_t);
-        let (at, t) = on_ground
-            .filter(|&(_, ground_t)| instance.is_raised() && ground_t < t)
-            .unwrap_or((ray.origin + dir * t, t));
-        let kind = Some(instance.kind);
+    let road = || {
+        let mut sets = sets.iter().rev();
+        sets.find_map(|objects| objects.road_seen(ray.origin, dir, limit))
+    };
+    if let Some(met) = nearest.or_else(road) {
+        let at_box = (met.t, ray.origin + dir * met.t);
+        let (t, at) = on_ground.filter(|&(t, _)| t < met.t).unwrap_or(at_box);
         return Some(Picked {
             t,
             at,
-            hit,
-            kind,
-            up,
+            hit: Hit::Object(met.instance.key.clone()),
+            kind: Some(met.instance.kind),
+            up: met.up(dir),
             ground,
         });
     }
-    let at = ground?;
-    let road = sets
-        .iter()
-        .filter_map(|objects| objects.road_at(at))
-        .reduce(higher);
-    let kind = road.map(|(_, road)| road.kind);
-    let hit = road.map_or(Hit::Terrain, |(_, road)| Hit::Object(road.key.clone()));
+    let (t, at) = on_ground?;
+    let road = sets.iter().rev().find_map(|objects| objects.road_at(at));
     Some(Picked {
-        t: ground_t?,
+        t,
         at,
-        hit,
-        kind,
+        hit: road.map_or(Hit::Terrain, |road| Hit::Object(road.key.clone())),
+        kind: road.map(|road| road.kind),
         up: false,
         ground,
     })

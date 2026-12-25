@@ -11,12 +11,11 @@ use wgpu::util::DeviceExt;
 
 use crate::gpu::{AMBIENT, SUN_ELEVATION_DEG};
 use crate::objects::{
-    Instance, Marks, ON_GROUND_M, ObjectSet, Objects, ROAD_LIFT_M, ROAD_NEAREST, STANDING_FALL,
-    STANDING_LIFT, StandInKind, visible_tiles,
+    Instance, Marks, ObjectSet, Objects, ROAD_LIFT_M, ROAD_NEAREST, StandInKind, visible_tiles,
 };
 use crate::{Camera, Scene};
 
-/// How much higher than it is a road part counts in the depth test, per metre between the vertices the ground is drawn
+/// How much higher than it is a road part counts against the ground, per metre between the vertices the ground is drawn
 /// with, where that is not every vertex of the heightmap: on the example with cells of 4 m, 1 % of the area of its road
 /// parts lies deeper than 0.8, 3.1, 5.4 and 10.5 m where the ground has every 2nd, 4th, 8th and 16th vertex (measured
 /// 2026-12-25). Those vertices are 4 to 8 pixels apart, so this is never more than 1.6 pixels.
@@ -27,8 +26,6 @@ const BOX_VERTICES: u32 = 36;
 const MARKER_VERTICES: u32 = 6;
 /// See `objects.wgsl`.
 const MIRRORED: u32 = 0x100;
-/// See `objects.wgsl`.
-const ON_GROUND: u32 = 0x200;
 /// See `objects.wgsl`.
 const SELECTED: u32 = 1;
 /// See `objects.wgsl`.
@@ -96,7 +93,6 @@ struct Globals {
     sun: [f32; 4],
     screen: [f32; 4],
     road: [f32; 4],
-    standing: [f32; 4],
     kinds: [[f32; 4]; 6],
     edge: [f32; 4],
     selected: [f32; 4],
@@ -113,7 +109,6 @@ struct Packed {
     flags: u32,
     sides: [[f32; 3]; 3],
     lift: [f32; 4],
-    over_ground: [f32; 3],
 }
 
 impl Packed {
@@ -127,18 +122,11 @@ impl Packed {
             StandInKind::Prop => 4,
             StandInKind::Unknown => 5,
         };
-        let over = instance.on_ground();
         Some(Packed {
             origin: narrow(frame.origin),
-            flags: kind
-                | if frame.mirrored { MIRRORED } else { 0 }
-                | if over.is_some() { ON_GROUND } else { 0 },
+            flags: kind | if frame.mirrored { MIRRORED } else { 0 },
             sides: frame.sides.map(narrow),
             lift: instance.lift,
-            over_ground: over.map_or([0.0; 3], |over| {
-                let [east, north] = over.slope;
-                [east, north, over.top_m]
-            }),
         })
     }
 }
@@ -166,13 +154,22 @@ struct Draw {
     /// Its index in [`ObjectsGpu::sets`].
     set: usize,
     opacity: f32,
-    ranges: Vec<Range<u32>>,
+    boxes: InView,
+}
+
+/// The boxes of the tiles in view, as few ranges as there can be.
+#[derive(Default)]
+struct InView {
+    roads: Vec<Range<u32>>,
+    rest: Vec<Range<u32>>,
 }
 
 /// Draws the boxes of a scene; owns their GPU copies.
 pub(crate) struct ObjectsGpu {
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// Leaves the depth as it is, which is that of the ground.
+    road: wgpu::RenderPipeline,
     /// Writes the depth only: a faded set hides its own back.
     depth_only: wgpu::RenderPipeline,
     colour: wgpu::RenderPipeline,
@@ -220,8 +217,9 @@ impl ObjectsGpu {
         ObjectsGpu {
             globals,
             bind_group,
-            depth_only: make.boxes(device, wgpu::ColorWrites::empty()),
-            colour: make.boxes(device, wgpu::ColorWrites::ALL),
+            road: make.boxes(device, (false, wgpu::ColorWrites::ALL)),
+            depth_only: make.boxes(device, (true, wgpu::ColorWrites::empty())),
+            colour: make.boxes(device, (true, wgpu::ColorWrites::ALL)),
             marker: make.markers(device),
             sets: Vec::new(),
             marks: Marks::default(),
@@ -239,7 +237,7 @@ impl ObjectsGpu {
     pub(crate) fn boxes_drawn(&self) -> u64 {
         self.draws
             .iter()
-            .flat_map(|draw| &draw.ranges)
+            .flat_map(|draw| draw.boxes.roads.iter().chain(&draw.boxes.rest))
             .map(|range| u64::from(range.end - range.start))
             .sum()
     }
@@ -284,14 +282,12 @@ impl ObjectsGpu {
             self.draws.push(Draw {
                 set: index,
                 opacity: opacity.min(1.0),
-                ranges: in_view(camera, aspect, objects, count),
+                boxes: in_view(camera, aspect, objects, count),
             });
         }
         if self.draws.is_empty() {
             return;
         }
-        // the faded ones last, over what is behind them
-        self.draws.sort_by_key(|draw| draw.opacity < 1.0);
         let globals = globals(scene, camera, view_proj, size);
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
     }
@@ -301,19 +297,21 @@ impl ObjectsGpu {
             return;
         }
         pass.set_bind_group(0, &self.bind_group, &[]);
+        // The road parts of all sets first, straight on the ground, where the game lays them: what is in front of the ground
+        // is in front of the road. Without a depth of their own the later one is over the earlier one.
+        pass.set_pipeline(&self.road);
         for (draw, gpu) in self.drawn() {
-            set_opacity(pass, draw.opacity);
-            pass.set_vertex_buffer(0, gpu.boxes.slice(..));
-            pass.set_vertex_buffer(1, gpu.marks.slice(..));
-            if draw.opacity < 1.0 {
-                pass.set_pipeline(&self.depth_only);
-                for range in &draw.ranges {
-                    pass.draw(0..BOX_VERTICES, range.clone());
-                }
-            }
-            pass.set_pipeline(&self.colour);
-            for range in &draw.ranges {
-                pass.draw(0..BOX_VERTICES, range.clone());
+            gpu.paint(pass, draw.opacity, &draw.boxes.roads);
+        }
+        pass.set_pipeline(&self.colour);
+        for (draw, gpu) in self.drawn().filter(|(draw, _)| draw.opacity >= 1.0) {
+            gpu.paint(pass, draw.opacity, &draw.boxes.rest);
+        }
+        // the faded ones last, over what is behind them
+        for (draw, gpu) in self.drawn().filter(|(draw, _)| draw.opacity < 1.0) {
+            for pipeline in [&self.depth_only, &self.colour] {
+                pass.set_pipeline(pipeline);
+                gpu.paint(pass, draw.opacity, &draw.boxes.rest);
             }
         }
         // after the boxes of all sets: a marker leaves no depth, and a box behind it would cover it
@@ -396,6 +394,16 @@ impl SetGpu {
         }
     }
 
+    /// Draws the boxes of `ranges` with the pipeline that is set.
+    fn paint(&self, pass: &mut wgpu::RenderPass<'_>, opacity: f32, ranges: &[Range<u32>]) {
+        set_opacity(pass, opacity);
+        pass.set_vertex_buffer(0, self.boxes.slice(..));
+        pass.set_vertex_buffer(1, self.marks.slice(..));
+        for range in ranges {
+            pass.draw(0..BOX_VERTICES, range.clone());
+        }
+    }
+
     /// Writes the marks of the boxes that have one now or had one before.
     fn mark(&mut self, queue: &wgpu::Queue, objects: &Objects, marks: &Marks) {
         let write = |index: usize, mark: u32| {
@@ -437,9 +445,9 @@ fn without(count: usize, hidden: &[usize]) -> Vec<Range<u32>> {
         .collect()
 }
 
-/// The boxes of the tiles in view, as few ranges as there can be, of the first `count` boxes only.
-fn in_view(camera: &Camera, aspect: f64, objects: &Objects, count: u32) -> Vec<Range<u32>> {
-    let mut ranges: Vec<Range<u32>> = Vec::new();
+/// The boxes of the tiles in view, of the first `count` boxes only.
+fn in_view(camera: &Camera, aspect: f64, objects: &Objects, count: u32) -> InView {
+    let mut seen = InView::default();
     for index in visible_tiles(camera, aspect, objects.tiles()) {
         let Some(tile) = objects.tiles().get(index) else {
             continue;
@@ -454,12 +462,17 @@ fn in_view(camera: &Camera, aspect: f64, objects: &Objects, count: u32) -> Vec<R
         if start >= end {
             continue;
         }
+        let ranges = if tile.roads {
+            &mut seen.roads
+        } else {
+            &mut seen.rest
+        };
         match ranges.last_mut().filter(|last| last.end == start) {
             Some(last) => last.end = end,
             None => ranges.push(start..end),
         }
     }
-    ranges
+    seen
 }
 
 fn globals(scene: &Scene, camera: &Camera, view_proj: Mat4, size: (u32, u32)) -> Globals {
@@ -486,8 +499,6 @@ fn globals(scene: &Scene, camera: &Camera, view_proj: Mat4, size: (u32, u32)) ->
             let numbers = [ROAD_LIFT_M, ROAD_NEAREST, coarsening, COARSE_LIFT * cell_m];
             numbers.map(|v| DVec3::splat(v).as_vec3().x)
         },
-        standing: [STANDING_LIFT, STANDING_FALL, ON_GROUND_M, 0.0]
-            .map(|v| DVec3::splat(v).as_vec3().x),
         kinds: [
             look.road,
             look.bridge,
@@ -539,14 +550,19 @@ impl Pipelines {
         }
     }
 
-    fn boxes(&self, device: &wgpu::Device, writes: wgpu::ColorWrites) -> wgpu::RenderPipeline {
+    /// `writes`: whether the depth is written, and which colours.
+    fn boxes(
+        &self,
+        device: &wgpu::Device,
+        writes: (bool, wgpu::ColorWrites),
+    ) -> wgpu::RenderPipeline {
         let buffers = [
             Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<Packed>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &wgpu::vertex_attr_array![
                     0 => Float32x3, 1 => Uint32, 2 => Float32x3, 3 => Float32x3, 4 => Float32x3,
-                    5 => Float32x4, 7 => Float32x3
+                    5 => Float32x4
                 ],
             }),
             Some(wgpu::VertexBufferLayout {
@@ -555,7 +571,7 @@ impl Pipelines {
                 attributes: &wgpu::vertex_attr_array![6 => Uint32],
             }),
         ];
-        self.make(device, ("vs_box", "fs_box"), &buffers, (true, writes))
+        self.make(device, ("vs_box", "fs_box"), &buffers, writes)
     }
 
     fn markers(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
@@ -650,7 +666,6 @@ mod tests {
             bbox_max: [1.0; 3],
             kind: StandInKind::Prop,
             lift: [0.0; 4],
-            over_ground: None,
         });
         let objects = Objects::new(boxes.collect(), &terrain);
         let camera = Camera {
@@ -658,8 +673,12 @@ mod tests {
             ..Camera::default()
         };
         let drawn = |count| {
-            let ranges = in_view(&camera, 1.0, &objects, count);
-            ranges.iter().map(|r| (r.start, r.end)).collect::<Vec<_>>()
+            let seen = in_view(&camera, 1.0, &objects, count);
+            assert_eq!(seen.roads, []);
+            seen.rest
+                .iter()
+                .map(|r| (r.start, r.end))
+                .collect::<Vec<_>>()
         };
         assert_eq!(drawn(10), [(0, 10)]);
         assert_eq!(drawn(7), [(0, 7)]);
