@@ -13,6 +13,9 @@ struct Globals {
     sun: vec4<f32>,
     // x, y: size of the picture in pixels, z: pixels per point.
     screen: vec4<f32>,
+    // How a road counts in the depth test: x: metres higher than it is, y: the least share of its distance, z: how much
+    // coarser the ground is drawn per metre of distance, w: metres higher per vertex of the ground that is left out.
+    road: vec4<f32>,
     // One colour per kind: road, bridge, building, plant, prop, unknown.
     kinds: array<vec4<f32>, 6>,
     edge: vec4<f32>,
@@ -31,9 +34,6 @@ const MIRRORED: u32 = 0x100u;
 const SELECTED: u32 = 1u;
 const HOVERED: u32 = 2u;
 
-// How much nearer than it is a road counts in the depth test: the ground is drawn coarser far away and would come
-// through it.
-const ROAD_BIAS: f32 = 0.002;
 // The strength of the lines along the edges of a box that is not marked.
 const EDGE_ALPHA: f32 = 0.65;
 // The marker over an unknown model: half its height, its rim and its gap to the box, in points.
@@ -97,6 +97,23 @@ fn corner_at(in: BoxIn, base: vec3<f32>, corner: u32) -> vec3<f32> {
     return at;
 }
 
+// How much of its distance a road face counts as in the depth test. The ground bulges over the parts, which are flat between
+// their corners, so the face is compared as if it lay higher: `p0` is a corner of it and `normal` its unit normal. The
+// view ray meets the plane of the higher face at the same share of the distance everywhere on it, and what stands on the
+// ground before the road is covered to that height at most. `ModelBox::raised` in objects.rs picks by the same rule.
+fn raised_share(p0: vec3<f32>, normal: vec3<f32>) -> f32 {
+    // the level of detail of the ground there, see `Terrain::coarsening`
+    let coarse = clamp(ceil(log2(length(p0) * globals.road.z)), 0.0, 4.0);
+    var lift = globals.road.x;
+    if coarse > 0.0 {
+        lift = max(lift, globals.road.w * exp2(coarse));
+    }
+    let above = -dot(normal, p0);
+    let share = 1.0 - lift * max(normal.z, 0.0) / above;
+    // nothing moves before the near plane
+    return min(max(max(share, globals.road.y), 1.0 / above), 1.0);
+}
+
 @vertex
 fn vs_box(in: BoxIn) -> BoxOut {
     let face = in.vertex / 6u;
@@ -137,7 +154,9 @@ fn vs_box(in: BoxIn) -> BoxOut {
     out.normal = normalize(normal);
     out.clip = globals.view_proj * vec4<f32>(at, 1.0);
     if (in.flags & KIND_MASK) == KIND_ROAD {
-        out.clip.z *= 1.0 + ROAD_BIAS;
+        // the depth is a + b / w, with b in the last column
+        let share = raised_share(p0, out.normal);
+        out.clip.z += globals.view_proj[3].z * (1.0 / share - 1.0);
     }
     return out;
 }

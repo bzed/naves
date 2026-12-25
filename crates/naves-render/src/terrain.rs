@@ -179,6 +179,14 @@ impl Terrain {
         out
     }
 
+    /// How much coarser than the heightmap the ground has to be drawn at 1 m from `camera`, and the side of a cell in
+    /// metres: at `d` metres [`Terrain::select`] takes every `n`-th vertex, `n` being the first power of two that is not
+    /// less than `d` times the first number (and at most 16), or less where the tile reaches nearer to the camera.
+    pub(crate) fn coarsening(&self, camera: &Camera) -> (f64, f64) {
+        let px_per_m_at_1m = SCREEN_LINES / 2.0 / (camera.fov_y / 2.0).tan();
+        (MIN_CELL_PX / (px_per_m_at_1m * self.cell_m), self.cell_m)
+    }
+
     /// The mesh of `tile` at `lod` (above 4 counts as 4); empty for a tile that does not exist. Positions are
     /// relative to the tile's south-west corner in x and y; the height is absolute.
     #[must_use]

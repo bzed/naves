@@ -10,11 +10,16 @@ use glam::{DVec3, Mat4};
 use wgpu::util::DeviceExt;
 
 use crate::gpu::{AMBIENT, SUN_ELEVATION_DEG};
-use crate::objects::{Instance, Marks, ObjectSet, Objects, StandInKind, visible_tiles};
+use crate::objects::{
+    Instance, Marks, ObjectSet, Objects, ROAD_LIFT_M, ROAD_NEAREST, StandInKind, visible_tiles,
+};
 use crate::{Camera, Scene};
 
-/// A road part is drawn this far above the ground it lies on.
-const ROAD_LIFT_M: f64 = 0.05;
+/// How much higher than it is a road part counts in the depth test, per metre between the vertices the ground is drawn
+/// with, where that is not every vertex of the heightmap: on the example with cells of 4 m, 1 % of the area of its road
+/// parts lies deeper than 0.8, 3.1, 5.4 and 10.5 m where the ground has every 2nd, 4th, 8th and 16th vertex (measured
+/// 2026-12-25). Those vertices are 4 to 8 pixels apart, so this is never more than 1.6 pixels.
+const COARSE_LIFT: f64 = 0.2;
 /// Vertices of a box: six faces of two triangles.
 const BOX_VERTICES: u32 = 36;
 /// Vertices of the marker over an unknown model: two triangles.
@@ -85,6 +90,7 @@ struct Globals {
     eye_lo: [f32; 4],
     sun: [f32; 4],
     screen: [f32; 4],
+    road: [f32; 4],
     kinds: [[f32; 4]; 6],
     edge: [f32; 4],
     selected: [f32; 4],
@@ -106,16 +112,16 @@ struct Packed {
 impl Packed {
     fn new(instance: &Instance) -> Option<Packed> {
         let frame = instance.frame()?;
-        let (kind, lift) = match instance.kind {
-            StandInKind::Road => (0, ROAD_LIFT_M),
-            StandInKind::Bridge => (1, 0.0),
-            StandInKind::Building => (2, 0.0),
-            StandInKind::Plant => (3, 0.0),
-            StandInKind::Prop => (4, 0.0),
-            StandInKind::Unknown => (5, 0.0),
+        let kind = match instance.kind {
+            StandInKind::Road => 0,
+            StandInKind::Bridge => 1,
+            StandInKind::Building => 2,
+            StandInKind::Plant => 3,
+            StandInKind::Prop => 4,
+            StandInKind::Unknown => 5,
         };
         Some(Packed {
-            origin: narrow(frame.origin + DVec3::Z * lift),
+            origin: narrow(frame.origin),
             flags: kind | if frame.mirrored { MIRRORED } else { 0 },
             sides: frame.sides.map(narrow),
             lift: instance.lift,
@@ -268,7 +274,7 @@ impl ObjectsGpu {
         }
         // the faded ones last, over what is behind them
         self.draws.sort_by_key(|draw| draw.opacity < 1.0);
-        let globals = globals(&scene.look, camera.eye, view_proj, size);
+        let globals = globals(scene, camera, view_proj, size);
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
     }
 
@@ -420,7 +426,8 @@ fn in_view(camera: &Camera, aspect: f64, objects: &Objects, count: u32) -> Vec<R
     ranges
 }
 
-fn globals(look: &ObjectLook, eye: DVec3, view_proj: Mat4, size: (u32, u32)) -> Globals {
+fn globals(scene: &Scene, camera: &Camera, view_proj: Mat4, size: (u32, u32)) -> Globals {
+    let (look, eye) = (&scene.look, camera.eye);
     let colour = |[r, g, b]: [f32; 3]| [r, g, b, 1.0];
     let point = |[x, y, z]: [f32; 3]| [x, y, z, 0.0];
     let eye_hi = eye.as_vec3();
@@ -438,6 +445,11 @@ fn globals(look: &ObjectLook, eye: DVec3, view_proj: Mat4, size: (u32, u32)) -> 
         // from the south, as the terrain
         sun: [0.0, -sun.cos(), sun.sin(), AMBIENT],
         screen: [pixels(size.0), pixels(size.1), scale, 0.0],
+        road: {
+            let (coarsening, cell_m) = scene.terrain.coarsening(camera);
+            let numbers = [ROAD_LIFT_M, ROAD_NEAREST, coarsening, COARSE_LIFT * cell_m];
+            numbers.map(|v| DVec3::splat(v).as_vec3().x)
+        },
         kinds: [
             look.road,
             look.bridge,

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use naves_core::heightmap::Heightmap;
 use naves_core::objects::ObjectId;
 use naves_render::{
-    Camera, DVec3, Hit, Instance, ObjectKey, Objects, Picked, Ray, StandInKind, Terrain, pick,
-    visible_tiles,
+    Camera, DVec3, Ground, Hit, Instance, ObjectKey, Objects, Picked, Ray, StandInKind, Terrain,
+    pick, visible_tiles,
 };
 
 fn terrain(size: u32, cell_m: f32, f: impl Fn(f32, f32) -> f32) -> Terrain {
@@ -382,6 +382,66 @@ fn the_nearest_of_several_sets_is_picked() {
         alone
     );
     assert_ne!(alone, Hit::Terrain);
+}
+
+#[test]
+fn a_road_part_is_picked_where_it_is_drawn_over_the_ground() {
+    let (t, road) = bump_and_road();
+    // the side of the bump is 40 cm high here, and beside the part: the ray meets the ground before the part, which is
+    // drawn over it
+    let r = ray([180.0, 87.0, 12.4], [195.0, 97.8, 10.05]);
+    let ground = t.pick(&r).unwrap();
+    assert!(
+        ground.y < 97.0,
+        "the ground is met beside the part: {ground}"
+    );
+    let got = picked(&r, &t, vec![road.clone()]).unwrap();
+    assert_eq!(got.hit, placed(1), "{got:?}");
+    assert_eq!(got.at, ground, "and the point is the one of the ground");
+    // not where the ground is higher than that
+    let mut deep = road;
+    deep.matrix[3][2] = 9.0;
+    assert_eq!(picked(&r, &t, vec![deep]).unwrap().hit, Hit::Terrain);
+}
+
+#[test]
+fn of_road_parts_over_each_other_the_highest_is_picked() {
+    // the ground is 1 m over both, so that they are found by the ground point
+    let t = flat();
+    let part = |id: u64, x: f32, z: f32, half: f32| {
+        let mut part = block(id, [x, 100.0, z], half, 0.0);
+        part.kind = StandInKind::Road;
+        part
+    };
+    let down = ray([125.0, 100.0, 40.0], [125.0, 100.0, 10.0]);
+    // in one tile, and with the middle of one in the next (a tile is 128 m)
+    for x in [120.0, 135.0] {
+        let low = part(1, 124.0, 8.9, 5.0);
+        let high = part(2, x, 9.0, 12.0);
+        for parts in [[low.clone(), high.clone()], [high.clone(), low.clone()]] {
+            assert_eq!(
+                picked(&down, &t, parts.to_vec()).unwrap().hit,
+                placed(2),
+                "{x}"
+            );
+        }
+        // also of two sets
+        let (low, high) = (Objects::new(vec![low], &t), Objects::new(vec![high], &t));
+        assert_eq!(pick(&down, &t, &[&low, &high]).unwrap().hit, placed(2));
+        assert_eq!(pick(&down, &t, &[&high, &low]).unwrap().hit, placed(2));
+    }
+    // a part that slopes is higher at one end
+    let mut sloping = part(3, 124.0, 9.0, 5.0);
+    sloping.lift = [-0.5, 0.5, 0.5, -0.5];
+    let level = part(4, 124.0, 9.0, 5.0);
+    for (x, id) in [(121.0, 4), (127.0, 3)] {
+        let down = ray([x, 100.0, 40.0], [x, 100.0, 10.0]);
+        let parts = vec![level.clone(), sloping.clone()];
+        assert_eq!(picked(&down, &t, parts).unwrap().hit, placed(id), "{x}");
+    }
+    // at the same height the first of the list
+    let parts = vec![part(7, 124.0, 9.0, 5.0), part(6, 124.0, 9.0, 5.0)];
+    assert_eq!(picked(&down, &t, parts).unwrap().hit, placed(7));
 }
 
 #[test]

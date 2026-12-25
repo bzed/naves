@@ -545,6 +545,135 @@ fn a_box_against_the_sky_is_drawn_with_no_ground_in_view() {
     assert!(is(p, lit(look().building, [0.0, -1.0, 0.0])), "{p:?}");
 }
 
+/// `scene` on a terrain of `size` vertices a side, `cell` metres apart, with the heights `h`.
+fn on_terrain(scene: &mut Scene, size: u32, cell_m: f32, h: impl Fn(u32, u32) -> f32) {
+    let heights = (0..size).flat_map(|row| (0..size).map(move |col| (col, row)));
+    scene.terrain = naves_render::Terrain::new(Arc::new(naves_core::heightmap::Heightmap {
+        size,
+        cell_m,
+        h: heights.map(|(col, row)| h(col, row)).collect(),
+    }));
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn the_ground_between_the_corners_of_a_road_part_does_not_hide_it() {
+    let road = block(
+        1,
+        StandInKind::Road,
+        [32.0, 32.0, GROUND],
+        0.0,
+        [5.0, 10.0],
+        0.0,
+    );
+    let mut scene = scene_with(vec![road]);
+    scene.look.edge = scene.look.road;
+    // a ridge of 40 cm along the middle of the part, which its corners do not reach
+    on_terrain(&mut scene, 65, 1.0, |col, row| {
+        let on = (28..=36).contains(&col) && (25..=39).contains(&row);
+        if on { GROUND + 0.4 } else { GROUND }
+    });
+    let want = lit(look().road, [0.0, 0.0, 1.0]);
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let from = |y: f64, z: f64| Camera {
+        eye: DVec3::new(32.0, y, z),
+        pitch: ((10.0 - z) / (32.0 - y)).atan(),
+        ..Camera::default()
+    };
+    // from above, at half a right angle and flat over the ground
+    for camera in [from(31.0, 40.0), from(2.0, 40.0), from(2.0, 13.0)] {
+        let img = r.render(&scene, &camera, SIZE).unwrap();
+        for y in [23.0, 27.0, 32.0, 37.0] {
+            let p = pixel(&img, &camera, DVec3::new(32.0, y, 10.0));
+            assert!(is(p, want), "from {} at y {y}: {p:?}", camera.eye);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_road_does_not_show_through_a_deck_or_a_ridge_over_it() {
+    let road = block(
+        1,
+        StandInKind::Road,
+        [32.0, 32.0, GROUND],
+        0.0,
+        [20.0, 28.0],
+        0.0,
+    );
+    let deck = block(
+        2,
+        StandInKind::Bridge,
+        [32.0, 20.0, GROUND + 0.6],
+        0.0,
+        [20.0, 4.0],
+        0.1,
+    );
+    let mut scene = scene_with(vec![road, deck]);
+    scene.look.edge = scene.look.road;
+    on_terrain(&mut scene, 65, 1.0, |_, row| {
+        if (40..=48).contains(&row) {
+            GROUND + 1.0
+        } else {
+            GROUND
+        }
+    });
+    // half a kilometre above, through a lens
+    let camera = Camera {
+        eye: DVec3::new(32.0, 31.0, 510.0),
+        pitch: -89.0_f64.to_radians(),
+        fov_y: 8.0_f64.to_radians(),
+        ..Camera::default()
+    };
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let img = r.render(&scene, &camera, SIZE).unwrap();
+    let over = pixel(&img, &camera, DVec3::new(32.0, 20.0, 10.7));
+    assert!(is(over, lit(look().bridge, [0.0, 0.0, 1.0])), "{over:?}");
+    let ridge = pixel(&img, &camera, DVec3::new(32.0, 44.0, 11.0));
+    assert!(is_ground(ridge), "{ridge:?}");
+    let road = pixel(&img, &camera, DVec3::new(32.0, 30.0, 10.0));
+    assert!(is(road, lit(look().road, [0.0, 0.0, 1.0])), "{road:?}");
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn the_coarse_ground_far_away_does_not_hide_a_road() {
+    let road = block(
+        1,
+        StandInKind::Road,
+        [514.0, 514.0, GROUND],
+        0.0,
+        [60.0, 200.0],
+        0.0,
+    );
+    let mut scene = scene_with(vec![road]);
+    // every fourth vertex is 2 m up: that is all there is of the ground where it is drawn with every fourth one
+    on_terrain(&mut scene, 257, 4.0, |col, row| {
+        if col % 4 == 0 && row % 4 == 0 {
+            GROUND + 2.0
+        } else {
+            GROUND
+        }
+    });
+    let camera = Camera {
+        eye: DVec3::new(514.0, 500.0, 2500.0),
+        pitch: -89.0_f64.to_radians(),
+        ..Camera::default()
+    };
+    let tiles = scene.terrain.select(&camera, 1.0);
+    assert!(tiles.iter().all(|tile| tile.lod == 2), "{tiles:?}");
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let img = r.render(&scene, &camera, SIZE).unwrap();
+    let p = pixel(&img, &camera, DVec3::new(514.0, 514.0, 10.0));
+    assert!(is(p, lit(look().road, [0.0, 0.0, 1.0])), "{p:?}");
+}
+
 #[test]
 #[ignore = "needs a Vulkan device"]
 fn the_marker_of_one_set_is_over_the_boxes_of_the_next() {

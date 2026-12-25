@@ -256,9 +256,10 @@ turned, leaned and scaled as the game will show it, at the height it gets there.
 | Almost black, flat on the ground | Road pieces and junctions |
 | Grey, 1 m, with an orange diamond over it | A model that neither the game nor the chosen mods have |
 
-Road pieces and junctions lie on the ground by their four corners. In the game they follow the ground everywhere, so
-where it bulges in the middle of a large piece the ground covers a part of the box; that is a flaw of the picture, not
-of the road.
+Road pieces and junctions lie on the ground by their four corners. In the game they follow the ground everywhere; the
+view draws them over the ground between the corners where that is up to 43 cm higher. Where it bulges more, in less than
+1 % of the area of the roads, it covers a part of the box: that is a flaw of the picture, not of the road. The other way
+round, a road also shows through what stands up to 43 cm high in front of it.
 
 The boxes belong to the layers **Objects** and **Trees** of level 7: switch a layer off and its boxes are gone, and on
 another level they fade with it. The outlines that the Objects layer draws on the map are left out in 3D. With the Select
