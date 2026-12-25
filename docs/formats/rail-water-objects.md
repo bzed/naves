@@ -329,8 +329,8 @@ the engine's water query (section 9.5). All eight proxies have only a visual LOD
 5. The platform segment pitch, the use of `Passing`, `SP`, `LB*`/`LE*`.
    Náves does not use `Rail_Track_Passing_*`: a passing loop is two turnouts and ordinary fitted track between them; the
    Passing pieces are left for the game check (Task 12).
-6. Exit points and angles of the curved water pieces. (The streambed proxy and the scaling of water planes were
-   answered in game, section 9.)
+6. Exit points and angles of the curved river and stream pieces. (The curved streambeds are in
+   section 9.7; the streambed proxy and the scaling of water planes were answered in game, section 9.)
 7. Which small-set curve direction a mirrored placement would give.
 
 ## 8. Heights of the track models, and how deep Náves sinks them (ruling R38)
@@ -519,13 +519,25 @@ figures are for `long_straight`. Percentiles unless it says otherwise.
   mountain stream.
 - **The model:** the box centre, which the world file places, is 0.46 m (long) and 0.42 m (short) below the author's zero. The slab's flat top lies
   0.2 m over the centre, its water 0.34 m. The last 2 m at each end bend down by about 0.6 m, and the water is flat over about 20 m of the long
-  piece; 8 m for the short one is assumed. The stones lie within 2.5 m of the middle.
+  piece; 8 m for the short one. The stones lie within 2.5 m of the middle.
+- **The shapes beside the straight ones** (the vertices of the models, read with dayzmake 2026-12-25; metres in the model's
+  own axes, z along the stream):
+
+| Shape | What it is |
+|---|---|
+| `short_arrow` | straight and symmetric, 6.0 m wide and 11.85 m long, its corners cut off; the same profile along as `short_straight` (8 m flat, 2 m bent down at each end), the box centre 0.45 m below the author's zero, water 6.0 x 11.12 m |
+| `long_curve_left` | enters at (0, -12), turns by about 45 degrees and leaves with its middle at about (9.1, 10), 14 m wide all along; `_right` is taken to be its mirror image (not measured) |
+| `long_snake` | a straight 14 x 24 m slab, only its stones wind |
+| `short_slanted` | 6.7 m wide, its stones and water shift to one side by about 2.6 m; `_inv` is taken to shift to the other (not measured) |
+
+  A curve turns by one angle only and is as wide as the straight slab. Náves uses the arrow and leaves the curves out: the turns
+  between its straight pieces are smaller than those of Chernarus (p75 and p90 10 and 22 degrees against 10.5 and 41.9).
 
 ### 9.8 What is left open
 
 - Whether a non-uniform WRP matrix (across-only scale) is honoured in a world: **not determined**, no WRP spike was made.
-- The exit points and angles of the curved water pieces (item 6 of section 7): **not determined**, this spike
-  only used straight pieces.
+- The exit points and angles of the curved `river_*` and `stream_*` pieces (item 6 of section 7): **not determined**, this
+  spike only used straight pieces. The curved streambeds are in section 9.7.
 - The visible water surface against the query's level: the 0.1 to 0.2 m above the origin is the query's value; the
   distance of the rendered surface from it was not measured separately.
 - Stream and river flow (the visual shows ripples, nothing flows): not in the plan's questions.

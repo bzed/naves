@@ -189,9 +189,9 @@ fn model(name: &str) -> String {
 
 #[test]
 fn water_names_classify() {
-    // The table of `docs/formats/rail-water-objects.md` section 6, as it stands (ruling F18). A curve, a snake, an
-    // arrow and a slanted bed are not pieces: their exit edge was never measured, so they are left out until it is
-    // (ruling F8). A proxy belongs to the bed it is drawn with, and Livonia's own models (`enoch_*`, `enoch_50x50`
+    // The table of `docs/formats/rail-water-objects.md` section 6, as it stands (ruling F18). A curve, a snake and
+    // a slanted bed are not pieces: they are wide for their water and turn by one fixed angle, so the short straight arrow
+    // follows a small stream better. A proxy belongs to the bed it is drawn with, and Livonia's own models (`enoch_*`, `enoch_50x50`
     // among them) are not used at all.
     let cases: Vec<(&str, Option<WaterPart>)> = vec![
         ("streams\\river_24_6", Some(WaterPart::River)),
@@ -229,10 +229,17 @@ fn water_names_classify() {
             }),
         ),
         ("streambed\\streambed_moss_long_curve_left_2", None),
-        // a curved, a snaking, an arrow and a slanted bed are no pieces
+        // the arrow is the shortest straight bed
+        (
+            "streambed\\streambed_leaf_short_arrow",
+            Some(WaterPart::Streambed {
+                ground: BedGround::Leaf,
+                shape: BedShape::ShortArrow,
+            }),
+        ),
+        // a curved, a snaking and a slanted bed are no pieces
         ("streambed\\streambed_sand_long_curve_left", None),
         ("streambed\\streambed_moss_long_snake", None),
-        ("streambed\\streambed_leaf_short_arrow", None),
         ("streambed\\streambed_sand_short_slanted", None),
         ("streambed\\streambed_moss_short_slanted_inv", None),
         // the `_water` models are the sheets of water a bed carries as its proxy: they come with the bed, so they
@@ -1107,6 +1114,7 @@ fn every_kind_has_its_name() {
     for (shape, name) in [
         (BedShape::LongStraight, "long_straight"),
         (BedShape::ShortStraight, "short_straight"),
+        (BedShape::ShortArrow, "short_arrow"),
     ] {
         assert_eq!(shape.name(), name);
     }

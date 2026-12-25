@@ -32,8 +32,9 @@ use crate::tools::Tools;
 /// Bumped when the cached shape changes, or when the model reader reads more or other models (6 to 7: the
 /// models are read with `dayzmake-core`; 7 to 8: the dirt-track T is left out; 8 to 9: the road enters an end cap
 /// at `le`/`pe`; 9 to 10: the rail archives; 10 to 11: the water archives; 11 to 12: the streambeds of the water
-/// archives, whose ground is in the file name; 12 to 13: the bounding centres of the rail models).
-const CACHE_FORMAT: u32 = 13;
+/// archives, whose ground is in the file name; 12 to 13: the bounding centres of the rail models; 13 to 14: the
+/// arrow streambeds).
+const CACHE_FORMAT: u32 = 14;
 
 /// Errors from reading the catalog.
 #[derive(Debug, thiserror::Error)]
