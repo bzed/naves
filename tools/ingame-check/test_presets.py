@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests of presets.sh (the player's key presets of run.sh), with fake folders, a fake /proc and a fake pgrep."""
+import fcntl
 import glob
 import os
 import shutil
@@ -30,9 +31,10 @@ class Presets(unittest.TestCase):
             f.write(OURS + "\n")
         self.pids = os.path.join(self.root, "pids")
         open(self.pids, "w").close()
-        with open(os.path.join(stub, "pgrep"), "w") as f:
-            f.write(f'#!/bin/sh\ncat "{self.pids}"\n')
-        os.chmod(os.path.join(stub, "pgrep"), 0o755)
+        self.stub_dir = stub
+        # pgrep -f <pattern> over the fake /proc
+        self.stub("pgrep", f'while read -r pid; do tr "\\0" " " <"{self.proc}/$pid/cmdline" 2>/dev/null | '
+                           f'grep -Eq -- "$2" && echo "$pid"; done <"{self.pids}"\nexit 0')
         self.env = {"PATH": stub + ":" + os.environ["PATH"], "HOME": self.root, "NAVES_PROC_ROOT": self.proc,
                     "NAVES_PRESET_RECHECK": "0", "NAVES_PRESET_INTERVAL": "0.1"}
         self.put(PRESET, PLAYER)
@@ -51,13 +53,22 @@ class Presets(unittest.TestCase):
     def doc(self, name=PRESET):
         return self.read(os.path.join(self.docs, name))
 
-    def client(self, pid, display, state="S"):
+    def stub(self, name, body):
+        path = os.path.join(self.stub_dir, name)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(path, 0o755)
+
+    def client(self, pid, display, state="S", comm="enfMain", argv=("Z:\\DayZ\\DayZ_x64.exe", "-window"),
+               ppid=1, env=()):
         d = os.path.join(self.proc, str(pid))
         os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, "environ"), "wb") as f:
-            f.write(b"A=1\0WAYLAND_DISPLAY=" + display.encode() + b"\0")
+        entries = ["A=1", *env] + ([f"WAYLAND_DISPLAY={display}"] if display is not None else [])
+        for name, items in (("environ", entries), ("cmdline", argv)):
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(b"".join(i.encode() + b"\0" for i in items))
         with open(os.path.join(d, "stat"), "w") as f:
-            f.write(f"{pid} (DayZ_x64.exe) {state} 1 1\n")
+            f.write(f"{pid} ({comm}) {state} {ppid} 1 1\n")
         with open(self.pids, "a") as f:
             f.write(f"{pid}\n")
 
@@ -70,7 +81,8 @@ class Presets(unittest.TestCase):
 
     def sh(self, script):
         args = f'"{self.docs}" "{self.out}" "{self.state}"'
-        return subprocess.run(["bash", "-c", f'set -euo pipefail; . "{PRESETS_SH}"; A=({args}); {script}'],
+        return subprocess.run(["bash", "-c", f'set -euo pipefail; . "{PRESETS_SH}"; RUN_TOKEN=tok-1; '
+                                             f'A=({args}); {script}'],
                               env=self.env, capture_output=True, text=True, timeout=60)
 
     def ok(self, script):
@@ -236,7 +248,94 @@ class Presets(unittest.TestCase):
         self.ok('start_preset_watch "${A[@]}"; kill -KILL "$PRESET_WATCH_PID"; sleep 0.2\n'
                 'stop_preset_watch "${A[1]}"; [ "$PRESET_WATCH_OK" = 0 ]')
 
+    # --- the finder ---
+    def counted(self):
+        r = self.ok('mkdir -p "${A[1]}/presets-watch"; dayz_clients "${A[2]}" "${A[1]}/presets-watch"')
+        return sorted(r.stdout.splitlines())
+
+    def test_a_shell_that_only_names_the_client_is_not_one(self):
+        for pid, comm, argv in ((1, "zsh", ("/bin/zsh", "-c", "grep DayZ_x64.exe log")),
+                                (2, "bash", ("bash", "-lc", "ls DayZDiag_x64.exe")),
+                                (3, "sh", ("sh", "-e", "-c", "echo DayZ_x64.exe"))):
+            self.client(pid, "wayland-0", comm=comm, argv=argv)
+        self.assertEqual(self.counted(), [])
+
+    def test_every_client_and_every_wrapper_is_counted(self):
+        self.client(1, "wayland-0")
+        self.client(2, "wayland-0", comm="DayZDiag_x64.ex", argv=("C:\\DayZDiag_x64.exe",))
+        self.client(3, "wayland-0", comm="sh", argv=("/bin/sh", "/steam/_v2-entry-point", "-c", "DayZ_x64.exe"))
+        self.client(4, "wayland-0", comm="python3", argv=("python3", "proton", "run", "/x/DayZ_x64.exe"))
+        self.client(5, "wayland-0", comm="bash", argv=("bash", "DayZ_x64.exe"))
+        self.assertEqual(self.counted(), [f"foreign {n}" for n in range(1, 6)])
+        self.assertEqual(self.ok("running_clients").stdout.split(), ["1", "2", "3", "4", "5"])
+
+    def test_wrappers_of_our_start_are_ours_whatever_their_display(self):
+        self.client(10, None, env=("NAVES_INGAME_RUN=tok-1",))
+        self.client(11, "wayland-0", env=("NAVES_INGAME_RUN=tok-1",))
+        self.client(12, None, ppid=10)  # its environment does not say
+        os.remove(os.path.join(self.proc, "12", "environ"))
+        self.client(13, None, ppid=12)
+        self.client(14, "wayland-0", env=("NAVES_INGAME_RUN=tok-10",))
+        self.client(15, None, ppid=14)
+        self.assertEqual(self.counted(),
+                         ["foreign 14", "foreign 15", "own 10", "own 11", "own 12", "own 13"])
+
+    def test_one_line_says_what_was_counted(self):
+        self.copy()
+        self.client(100, OURS)
+        self.client(200, "wayland-0", comm="sh", argv=("sh", "DayZ_x64.exe"))
+        self.tick()
+        self.tick()
+        r = self.ok('report_clients "${A[1]}"')
+        self.assertEqual(r.stdout, "DayZ client processes counted as this run's: 100 (enfMain); as not this run's: "
+                                   "200 (sh)\n")
+
+    def test_a_client_that_appears_before_the_rename_keeps_the_file(self):
+        self.our_client_writes({PRESET: GAME})
+        self.client(200, "wayland-0")
+        os.rename(self.pids, self.pids + ".later")
+        open(self.pids, "w").close()
+        # the player's game starts while the copy is being written next to the preset
+        self.stub("cp", f'case "$*" in *.naves-restore.*) cat "{self.pids}.later" >>"{self.pids}" ;; esac\n'
+                        f'exec {shutil.which("cp")} "$@"')
+        self.assert_kept(self.restore(), "appeared just now")
+        self.assertEqual(os.listdir(self.docs), [PRESET])
+
+    # --- the lock ---
+    def test_a_second_run_is_refused_while_the_first_holds_the_folder(self):
+        fd = os.open(self.docs, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        self.ok('lock_run "${A[0]}"')
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        r = self.sh('lock_run "${A[0]}"')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("another in-game check", r.stderr)
+
+    def test_the_watch_does_not_inherit_the_lock(self):
+        self.ok('lock_run "${A[0]}"; start_preset_watch "${A[@]}"; sleep 0.3\n'
+                '[ -e /proc/$$/fd/9 ]; [ ! -e "/proc/$PRESET_WATCH_PID/fd/9" ]; stop_preset_watch "${A[1]}"')
+
     # --- copies ---
+    def test_a_copy_that_cannot_be_kept_is_not_deleted(self):
+        for tool in ("mktemp", "mv"):
+            with self.subTest(tool=tool):
+                self.put(PRESET, PLAYER)
+                self.copy()
+                self.put(PRESET, GAME)
+                self.stub(tool, "exit 1")
+                r = self.sh('copy_documents "${A[0]}" "${A[1]}"')
+                os.remove(os.path.join(self.stub_dir, tool))
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertIn("cannot keep", r.stderr)
+                self.assertEqual(self.read(os.path.join(self.out, "documents-before", PRESET)), PLAYER)
+                self.assertEqual(glob.glob(os.path.join(self.out, "documents-kept.*")), [])
+
+    def test_a_leftover_of_a_killed_restore_is_mentioned_and_stays(self):
+        self.put(".naves-restore.Ab12", b"left")
+        r = self.ok('copy_documents "${A[0]}" "${A[1]}"')
+        self.assertIn(os.path.join(self.docs, ".naves-restore.Ab12"), r.stdout)
+        self.assertEqual(self.doc(".naves-restore.Ab12"), b"left")
+
     def test_a_kept_copy_survives_the_next_run(self):
         self.our_client_writes({PRESET: GAME})
         self.put(PRESET, b"later")

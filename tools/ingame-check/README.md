@@ -96,7 +96,7 @@ loaded: a mod that they require, but that no model of the map comes from, is not
 
 ## What it protects
 
-- It refuses to start while a DayZ client runs, with less than 20 GB of free memory, or if it would overwrite
+- It refuses to start while a DayZ client runs (also `DayZDiag`), with less than 20 GB of free memory, or if it would overwrite
   a file it did not make.
 - It copies the player's files in `Documents/DayZ/` to `documents-before/` in the out folder before and compares
   `steamuser_settings.DayZProfile` after: any difference apart from the `lastMP*` lines that the game writes when it
@@ -110,7 +110,17 @@ loaded: a mod that they require, but that no model of the map comes from, is not
   was never seen or is still running, or the watch of the clients did not run to the end. The run then fails and names
   the player's version, moved to `documents-kept.*/` in the out folder. No run removes such a folder; delete it by
   hand. A copy that differs from the player's presets when the next run starts (e.g. after a killed run) is kept the
-  same way. After a run that was killed hard, nothing is put back: copy the preset from `documents-before/` yourself.
+  same way, and if it cannot be renamed, the run stops without touching it.
+- After a run that was killed hard, nothing is put back. A later run into **another** out folder takes the rewritten
+  preset for the player's: before you run again, copy the preset from the killed run's `documents-before/` back to
+  `Documents/DayZ/`. A file `.naves-restore.*` there is left from a run killed while it put a preset back; the next
+  run names it and leaves it.
+- One run at a time for a profile folder, whatever the out folder: the run holds a `flock` on `Documents/DayZ/`.
+- Which processes are the run's own client decides what is put back. Its own are those with the display of its
+  headless sway or its mark (`NAVES_INGAME_RUN`) in the environment, and their children; a shell that only names the
+  program in a command string is not counted; every other one is somebody else's. The run ends with one line that
+  lists both.
+- Ctrl-C, `TERM`, `HUP` and a closed output pipe are ignored while the run cleans up.
 - Its only files in the client's profile folder are `nc_cam.txt`, `nc_ack.txt` and `nc_client.txt`, removed
   at the end.
 - A run that was killed hard leaves its `@naves_<world>` and `@NavesCam` symlinks in the install. A new run removes
