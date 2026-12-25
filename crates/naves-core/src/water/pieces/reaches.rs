@@ -587,7 +587,7 @@ fn sides_shown(
             let x = middle.0 + dir.0 * along - dir.1 * left;
             let y = middle.1 + dir.1 * along + dir.0 * left;
             let over = mid_height + tan_pitch * along - run.base.sample_game(x, y);
-            shown += (over - HIDE_OVER_M).max(0.0);
+            shown += (over - streambeds::EDGE_OVER_M).max(0.0);
         }
     }
     PENALTY_SIDE_SHOWN * shown
@@ -618,9 +618,11 @@ fn over_the_sills(base: &Heightmap, nodes: &mut [Node], lakes: [Option<f64>; 2],
             .filter(|(_, height)| height.is_finite())
             .collect();
         for node in nodes.iter_mut() {
+            // past the sill the water comes back to its bed at once: that of an outflow may fall steeply from there
+            let past = ((node.arc - end).abs() - SILL_WITHIN_M).max(0.0);
             node.prof = raised
                 .iter()
-                .map(|&(arc, height)| height - TO_SILL_TAN * (node.arc - arc).abs())
+                .map(|&(arc, height)| height - TO_SILL_TAN * (node.arc - arc).abs() - past)
                 .fold(node.prof, f64::max);
         }
     }
