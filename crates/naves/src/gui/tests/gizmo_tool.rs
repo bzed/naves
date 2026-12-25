@@ -1233,6 +1233,51 @@ fn a_turned_object_of_the_build_keeps_its_place_and_its_turn() {
 }
 
 #[test]
+fn the_turns_of_the_build_are_saved_as_whole_degrees() {
+    let mut s = near();
+    let id = with_built(&mut s.h, POWER_PRESET, WOOD5.path);
+    take(&mut s.h, Target::Built(id), ToolId::ROTATE);
+    // to degrees that do not come back from radians as they were
+    for want in [3.0_f64, 6.0, 12.0, 15.0, 29.0, 58.0, 101.0, 205.0, 359.0] {
+        let by = Pull::Around {
+            axis: DVec3::Z,
+            deg: 0.5_f64.to_degrees() - want,
+        };
+        pull(&mut s.h, ToolId::ROTATE, by);
+        let (_, yaw) = built_edit(&s).unwrap();
+        assert_eq!(yaw.to_bits(), want.to_bits(), "{yaw} is not {want}");
+    }
+}
+
+#[test]
+fn a_replaced_object_is_moved_with_the_turn_it_has() {
+    let mut s = near();
+    let h = &mut s.h;
+    let object = generated(h).objects[0].clone();
+    let id = object.id.clone().unwrap();
+    let frame = h.state().edit.session().unwrap().source.frame.clone();
+    // the road was changed since the replacement: the object is turned otherwise now
+    let replaced = NewObjectEdit {
+        object: id.clone(),
+        generated_model: object.model.clone(),
+        generated_at: frame.to_geo(object.x, object.y).unwrap(),
+        generated_yaw_deg: object.yaw.to_degrees() + 20.0,
+        edit: ObjectAction::Replaced {
+            model: object.model.clone(),
+        },
+        by: naves_core::edits::By::User,
+    };
+    h.state_mut()
+        .edit_objects(|objects, _| objects.set_object_edit(replaced))
+        .unwrap();
+    take(h, Target::Built(id), ToolId::MOVE);
+    pull(h, ToolId::MOVE, Pull::Level(DVec2::new(6.0, 3.0)));
+    let (_, yaw) = built_edit(&s).unwrap();
+    let turned = object.yaw.to_degrees().rem_euclid(360.0);
+    assert!((yaw - turned).abs() < 1e-9, "{yaw} is not {turned}");
+}
+
+#[test]
 fn an_object_of_the_build_is_looked_up_once_per_build() {
     let mut s = near();
     let h = &mut s.h;

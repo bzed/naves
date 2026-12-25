@@ -319,7 +319,8 @@ fn save(app: &mut NavesApp, drag: Drag) {
             };
             let turned = now.object.yaw.to_bits() != start.object.yaw.to_bits();
             let action = if turned {
-                app.turned_built(&object, now.object.yaw.to_degrees())
+                // the way through radians leaves its trace in the last digits
+                app.turned_built(&object, hundredths(now.object.yaw.to_degrees()))
             } else {
                 app.moved_built(&object, to, object.yaw.to_degrees())
             };

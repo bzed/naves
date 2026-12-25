@@ -451,8 +451,9 @@ proptest::proptest! {
             proptest::prop_assert!((-180.0..=180.0).contains(&v));
         }
         for v in [turned.yaw_deg, turned.pitch_deg, turned.roll_deg] {
-            proptest::prop_assert!(v.to_bits() != (-0.0_f64).to_bits());
-            proptest::prop_assert!((v * 100.0 - (v * 100.0).round()).abs() < 1e-6, "{v}");
+            // the very number that "123.45" in the file is, and no negative zero
+            let written: f64 = format!("{v:.2}").parse().unwrap();
+            proptest::prop_assert!(v.to_bits() == (written + 0.0).to_bits(), "{v}");
         }
     }
 }

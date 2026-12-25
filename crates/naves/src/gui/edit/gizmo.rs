@@ -558,7 +558,8 @@ impl Turn {
         let unrolled_up = DVec3::new(-pitch_sin * sin, -pitch_sin * cos, pitch_cos);
         let roll = up.dot(unrolled_right).atan2(up.dot(unrolled_up));
         Self {
-            yaw_deg: wrap_yaw(hundredths(yaw.to_degrees())),
+            // wrapping a negative one may leave the hundredths, and rounding one may reach 360
+            yaw_deg: wrap_yaw(hundredths(wrap_yaw(yaw.to_degrees()))),
             pitch_deg: hundredths(pitch.to_degrees()),
             roll_deg: hundredths(roll.to_degrees()),
         }
