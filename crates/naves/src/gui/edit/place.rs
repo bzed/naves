@@ -54,8 +54,9 @@ const TILT_DEG: RangeInclusive<f64> = -180.0..=180.0;
 const ON_THE_GROUND: &str = "On the ground";
 const ABOVE_THE_GROUND: &str = "Above the ground";
 const ABOVE_THE_GROUND_BY: &str = "Above the ground by";
-/// A top that is nearer to the ground than this, in map metres, is the ground.
-const ON_THE_GROUND_M: f64 = 0.05;
+/// A top that is nearer to the ground than this is the ground. In map metres, as the view has them: it is about how exactly
+/// the two are known there, not about a height that somebody asked for.
+const NO_TOP_MAP_M: f64 = 0.05;
 /// Why nothing can be placed where the pointer is.
 const OFF_THE_MAP: &str =
     "Place: this is beyond the edge of the map, where the build places nothing.";
@@ -657,7 +658,7 @@ impl NavesApp {
         match (on.footing, on.z) {
             (Footing::Top(under), Some(z)) => {
                 let above = z - under;
-                if above.abs() < ON_THE_GROUND_M {
+                if above.abs() < NO_TOP_MAP_M {
                     return Ok(ground);
                 }
                 // a road piece has no height of its own: it would lie under the deck and say it stands on it

@@ -31,8 +31,9 @@ use crate::gui::shortcuts::ToolId;
 use crate::gui::viewport::stand_ins::{Ghost, is_laid_on_the_ground, is_on_the_map, is_upright};
 use crate::gui::viewport::{ViewEvent, ViewKind, WorldPoint};
 
-/// A placed model nearer to the ground than this, in real metres, is put on it.
-const ON_THE_GROUND_M: f64 = 0.05;
+/// A placed model that is lifted or lowered to nearer to the ground than this is put on it. In real metres, as the entry
+/// has it; what counts as a top to place on is measured on the map ([`place`]).
+const SET_DOWN_REAL_M: f64 = 0.05;
 /// The least distance from the zero of a model at which the ground under it is read, in map metres.
 const REACH_M: f64 = 0.5;
 /// Why an object cannot follow the ground.
@@ -593,7 +594,7 @@ fn lifted(model: &PlacedModel, metres: f64) -> Option<PlacedModel> {
     }
     let offset = hundredths(place::offset_of(model.height) + metres);
     let offset = offset.clamp(*OFFSET_M.start(), *OFFSET_M.end());
-    let height = if offset.abs() < ON_THE_GROUND_M {
+    let height = if offset.abs() < SET_DOWN_REAL_M {
         HeightMode::Ground
     } else {
         HeightMode::Offset(offset)
