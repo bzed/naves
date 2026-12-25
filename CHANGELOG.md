@@ -16,6 +16,9 @@ All notable changes to this project are documented here. The format follows
 - `naves.toml` has a table `[forest_objects]`: how many hunting stands, feeding shacks, feeding racks, beetle traps,
   anthills and rows of wood piles the map gets per km² of forest (0 to 50). Nothing is placed until the
   vegetation is switched on.
+- Buildings placed by hand are listed for loot: every object of the map whose class the server mission knows
+  (`mapgroupproto.xml` of `dayzOffline.enoch`) gets its entry in the built mission's `mapgrouppos.xml`. Loot itself
+  also needs economy files made for the map, which Náves does not write yet.
 - The model browser of the editor lists every model of the game, not only the road pieces: the Objects level and
   *Everything* show houses, plants, props and the rest, read from the DayZ game install, with chips for the
   categories (Roads, Buildings, Plants, Props, Military, Water, Rail), rows with in-game name, class and size, and a
@@ -579,6 +582,9 @@ All notable changes to this project are documented here. The format follows
 - Trees and bushes of the vegetation stage stand with their foot on the ground. Before, the middle of the model was put
   at ground height, so that a big spruce stood about 12 m deep in the ground. The forest is now taller. The dwarf pines
   of the belt keep their look: the default of `belt_pine_sink_m` grows by the depth they had by mistake.
+- With dayzmake-core 0.7.3 a chosen mod whose `addons` folder cannot be read is reported as unreadable with the reason,
+  not as a mod without PBOs, and a placed MLOD model with Edit LODs, or with `autocenter` outside its Geometry LOD, stands
+  where the map shows it.
 - Every model that can be placed builds: a model of any archive of the game (a house, a plant, a prop) is copied from
   the DayZ game install for `binarize` and removed again. Before, such a build failed with "Cannot open object", and
   a world with only placed models failed for a road network it cannot have.

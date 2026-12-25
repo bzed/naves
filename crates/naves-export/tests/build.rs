@@ -1999,6 +1999,14 @@ fn the_report_names_the_height_solve() {
 
 const HOUSE: &str = "dz\\structures\\residential\\houses\\house.p3d";
 
+/// The property `autocenter = 0`, which counts only in the Geometry LOD.
+fn autocenter_property() -> Tagg {
+    let mut data = vec![0u8; 128];
+    data[..10].copy_from_slice(b"autocenter");
+    data[64] = b'0';
+    Tagg::new(1, "#Property#", data)
+}
+
 /// An MLOD box from `min` to `max` (its bounding centre is the middle), with `autocenter=0` when asked.
 fn mlod_box(min: [f32; 3], max: [f32; 3], autocenter_off: bool) -> Vec<u8> {
     let mut lod = LOD::new(1.0);
@@ -2022,14 +2030,14 @@ fn mlod_box(min: [f32; 3], max: [f32; 3], autocenter_off: bool) -> Vec<u8> {
         face.vertices.push(vertex);
     }
     lod.faces = vec![face];
-    if autocenter_off {
-        let mut data = vec![0u8; 128];
-        data[..10].copy_from_slice(b"autocenter");
-        data[64] = b'0';
-        lod.taggs.push(Tagg::new(1, "#Property#", data));
-    }
     let mut p3d = P3D::new(0x101);
     p3d.lods = vec![lod];
+    if autocenter_off {
+        let mut geometry = LOD::new(1.0e13);
+        geometry.points.clone_from(&p3d.lods[0].points);
+        geometry.taggs.push(autocenter_property());
+        p3d.lods.push(geometry);
+    }
     let mut bytes = Vec::new();
     p3d.write(&mut bytes).unwrap();
     bytes
@@ -2453,6 +2461,15 @@ fn the_bounding_centre_is_the_middle_of_all_lods_or_zero() {
     let mut bytes = Vec::new();
     with_memory.write(&mut bytes).unwrap();
     assert!(close(bounding_centre(&bytes).unwrap(), [17.0, 10.5, 0.5]));
+    // binarize leaves an Edit LOD out, and an `autocenter` that is not in the Geometry LOD
+    let mut with_edit = P3D::read(&mut house().as_slice()).unwrap();
+    with_edit.lods[0].taggs.push(autocenter_property());
+    let mut edit = LOD::new(20_000.0);
+    edit.points.clone_from(&with_memory.lods[1].points);
+    with_edit.lods.push(edit);
+    let mut bytes = Vec::new();
+    with_edit.write(&mut bytes).unwrap();
+    assert!(close(bounding_centre(&bytes).unwrap(), [5.0, 3.0, -6.0]));
     let binarized =
         naves_formats::odol::synthetic::boxed_model_bytes([-1.0; 3], [1.0; 3], [5.0, 3.0, -6.0]);
     assert!(close(
@@ -2901,4 +2918,85 @@ fn the_belt_pines_keep_their_look() {
     let p = Project::new("Test", INSIDE.0, INSIDE.1, 1500.0);
     let (shallow, deep) = p.vegetation.belt_pine_sink_m;
     assert!((shallow - 2.5).abs() < 1e-12 && (deep - 2.9).abs() < 1e-12);
+}
+
+// ---- loot ----
+
+/// Writes the loot classes of the fake server's mission.
+fn loot_proto(env: &FakeEnv, text: &str) {
+    let file = env
+        .tools()
+        .dayz_server
+        .join("mpmissions/dayzOffline.enoch/mapgroupproto.xml");
+    std::fs::write(file, text).unwrap();
+}
+
+#[test]
+fn a_house_placed_by_hand_has_a_loot_group() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, INSIDE);
+    // the centre of the box is (0.5, 3, 0): off the zero of the model, to the east when it is not turned
+    client_archive(
+        &env,
+        "structures_loot",
+        "DZ\\structures\\loot",
+        &[(
+            "House.p3d",
+            mlod_box([0.0, 1.0, -3.0], [1.0, 5.0, 3.0], false),
+        )],
+    );
+    loot_proto(
+        &env,
+        "<prototype><group name=\"Land_House\"/></prototype>\n",
+    );
+    let model = "dz\\structures\\loot\\house.p3d";
+    let yaws = [0.0, 90.0, 270.0];
+    let places: Vec<Place> = yaws
+        .iter()
+        .zip([300.0, 400.0, 500.0])
+        .map(|(&yaw_deg, x)| Place {
+            yaw_deg,
+            ..Place::at(model, (x, 375.0))
+        })
+        .collect();
+    place(&proj, &p, &places);
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    let written = std::fs::read_to_string(out.mission_dir.join("mapgrouppos.xml")).unwrap();
+    let entries: Vec<&str> = written
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("<group "))
+        .collect();
+    let transforms = staged_transforms(&proj, model);
+    let turns = [
+        ("0.000000", "90.000000", (300.5, 375.0)),
+        ("90.000000", "0.000000", (400.0, 374.5)),
+        ("-90.000000", "180.000000", (500.0, 375.5)),
+    ];
+    let expected: Vec<String> = transforms
+        .iter()
+        .zip(turns)
+        .map(|(t, (yaw, a, (x, z)))| {
+            assert!(
+                (t[9] - x).abs() < 0.01 && (t[11] - z).abs() < 0.01,
+                "the centre of the model: {t:?}"
+            );
+            format!(
+                "<group name=\"Land_House\" pos=\"{:.6} {:.6} {:.6}\" rpy=\"0 0 {yaw}\" a=\"{a}\"/>",
+                t[9], t[10], t[11]
+            )
+        })
+        .collect();
+    assert_eq!(entries, expected);
+}
+
+#[test]
+fn a_damaged_proto_file_stops_the_build_before_binarize() {
+    let (_dir, env, proj) = setup();
+    project(&proj, INSIDE);
+    loot_proto(&env, "<prototype><group name=\"Land_A\">");
+    let list = recording_proton(&env, 0);
+    let error = build(&proj, &env.tools(), &quiet).unwrap_err();
+    assert!(error.to_string().contains("mapgroupproto.xml"), "{error}");
+    assert!(!list.exists(), "binarize did not run");
 }
