@@ -35,7 +35,8 @@
 //! **Rows:** the **room rows** from [`super::neighbours`], `distance + n · (move(b) − move(a)) + slack ≥ room` with `n` the
 //! unit vector from `a`'s sample to `b`'s, and `0 ≤ slack ≤ room` — the last bound is what keeps a member on its side, so
 //! that two members never swap; the **bend rows**, the discrete curvature of the moved line against the member's tightest
-//! bend wherever the line was within it before, and one such row across each node that moves for each pair of its arms; the
+//! bend wherever the line was within it before, and one such row across each node that moves for each pair of its arms (at a
+//! node that stays, for two roads that the moves alone would fold there); the
 //! **bounds**, `±max_move_m`; and `0 ≤ o` at every sample that does not move. With [`Params::rails_free`] the railway
 //! additionally moves no more than [`Params::rail_slope_per_m`] per metre along its line, and no tighter than
 //! [`Params::rail_radius_factor`] times its tightest arc.
@@ -328,13 +329,14 @@ pub fn solve(
     }
     bend_rows(&mut problem, members, &moves, params);
     corner_rows(&mut problem, members, &moves, params);
-    node_bend_rows(&mut problem, members, &moves, &nodes);
+    let (across, at_rest) = node_bend_rows(members, &moves, &nodes);
+    problem.rows.extend(across);
     slope_rows(&mut problem, members, &walks, &unknown, params);
     for (k, room) in rooms.iter().enumerate() {
         push_room_row(&mut problem, slack_at + k, room);
     }
     // a group whose program does not solve keeps its lines and reports what it lacks: that is no input error
-    let solution = match qp::solve(&problem) {
+    let solution = match unfolded(&mut problem, at_rest) {
         Ok(x) => finish(
             members,
             &walks,
@@ -352,6 +354,61 @@ pub fn solve(
         unknowns: problem.unknowns,
         ..solution
     })
+}
+
+/// The cosine of the most two arms of a node may turn, 45 degrees, to be one road that runs on through it.
+const RUNS_ON_COS: f64 = std::f64::consts::FRAC_1_SQRT_2;
+/// The tangent of half that turn.
+const RUNS_ON_HALF_TAN: f64 = std::f64::consts::SQRT_2 - 1.0;
+/// The most times a group is solved again for the roads that its moves fold at nodes that stay (see [`unfolded`]).
+const UNFOLD_ROUNDS: usize = 4;
+
+/// Solves `problem`, and again with the rows of those `at_rest` that its solution folds, until it folds none. A road that
+/// runs on through a node that stays is folded there only where both its halves give way to the same side, which is rare;
+/// a group without such a fold is solved once, and its solution is the one it has without these rows.
+///
+/// Where the program has no solution with the rows, the solution before them stands: a fold is better than no room.
+fn unfolded(problem: &mut Problem, mut at_rest: Vec<AtRest>) -> Result<Vec<f64>, qp::QpError> {
+    let mut x = qp::solve(problem)?;
+    for _ in 0..UNFOLD_ROUNDS {
+        let (folded, kept): (Vec<AtRest>, Vec<AtRest>) =
+            at_rest.into_iter().partition(|arms| arms.is_folded(&x));
+        if folded.is_empty() {
+            break;
+        }
+        at_rest = kept;
+        problem.rows.extend(folded.into_iter().map(|arms| arms.row));
+        match qp::solve(problem) {
+            Ok(again) => x = again,
+            Err(_) => break,
+        }
+    }
+    Ok(x)
+}
+
+/// The bend row of two arms that are one road at a node that stays, and when to pose it.
+#[derive(Debug)]
+struct AtRest {
+    /// The row.
+    row: Row,
+    /// What the drawn line comes to in the terms of the row.
+    own: f64,
+    /// The bend, in the same measure, from which on the road no longer runs on through the node ([`RUNS_ON_COS`]).
+    fold: f64,
+}
+
+impl AtRest {
+    /// Whether the moves `x` fold the road at the node. A smaller bend over the limit is left to the fit of the pieces, as
+    /// everywhere else.
+    fn is_folded(&self, x: &[f64]) -> bool {
+        let moved: f64 = self
+            .row
+            .terms
+            .iter()
+            .map(|&(id, factor)| factor * x.get(id).copied().unwrap_or(0.0))
+            .sum();
+        (self.own + moved).abs() > self.fold
+    }
 }
 
 /// Gives each posed node its two unknowns after the ones in `bound_of`, and their bounds.
@@ -2081,26 +2138,31 @@ fn corner_rows(problem: &mut Problem, members: &[Member], moves: &Moves<'_>, par
     }
 }
 
-/// Adds one bend row across each node that moves, for each pair of its arms (spec 5.3): the discrete curvature of the line
+/// One bend row across each node, for each pair of its arms (spec 5.3): the discrete curvature of the line
 /// that runs in along one arm and out along the other stays within the tighter of the two arms' bends wherever the drawn line
 /// was within it, as [`bend_rows`] holds a line inside one member. What moves with the node translates, so the row matters
 /// where a neighbour of the node is not of its piece — an arm too short to have samples of its own. Like those, the bounds
 /// take the drawn line as it is, and no row can make a group unmeetable.
+///
+/// The second list is of the nodes that stay. There the arms move and the node does not: the two halves of a road that both
+/// give way to the same side leave the node as the two sides of a V, and the row holds them back ([`unfolded`]). It is for
+/// roads that run on through the node ([`RUNS_ON_COS`]) only: a side road may turn as it needs, at a crossing of two roads
+/// the one held back would bend the other, a track keeps its own limits ([`slope_rows`]), and a stream may turn at a node.
 fn node_bend_rows(
-    problem: &mut Problem,
     members: &[Member],
     moves: &Moves<'_>,
     nodes: &BTreeMap<i64, Node>,
-) {
+) -> (Vec<Row>, Vec<AtRest>) {
+    let (mut moving, mut at_rest) = (Vec::new(), Vec::new());
     for node in nodes.values() {
-        let Some((dx, dy)) = node.moved else {
-            continue;
-        };
         for (i, &(first, first_end)) in node.arms.iter().enumerate() {
             for &(second, second_end) in node.arms.iter().skip(i + 1) {
                 let (Some(a), Some(b)) = (members.get(first), members.get(second)) else {
                     continue;
                 };
+                if node.moved.is_none() && !(a.kind == Kind::Road && b.kind == Kind::Road) {
+                    continue;
+                }
                 let radius = length_m(a.min_radius_m).max(length_m(b.min_radius_m));
                 if radius <= 0.0 {
                     continue;
@@ -2124,10 +2186,17 @@ fn node_bend_rows(
                 if s1 <= 0.0 || s2 <= 0.0 {
                     continue;
                 }
+                let onward = (here.0 - before.0) * (after.0 - here.0)
+                    + (here.1 - before.1) * (after.1 - here.1);
+                if node.moved.is_none() && (node.arms.len() > 3 || onward < RUNS_ON_COS * s1 * s2) {
+                    continue;
+                }
                 let normal = left_normal(&[before, here, after], 1);
                 let mut terms = moves.terms(first, before_at, normal, s2);
-                terms.push((dx, -(s1 + s2) * normal.0));
-                terms.push((dy, -(s1 + s2) * normal.1));
+                if let Some((dx, dy)) = node.moved {
+                    terms.push((dx, -(s1 + s2) * normal.0));
+                    terms.push((dy, -(s1 + s2) * normal.1));
+                }
                 terms.extend(moves.terms(second, after_at, normal, s1));
                 let terms = merged(terms);
                 if terms.is_empty() {
@@ -2136,14 +2205,22 @@ fn node_bend_rows(
                 let own = s2 * (normal.0 * (before.0 - here.0) + normal.1 * (before.1 - here.1))
                     + s1 * (normal.0 * (after.0 - here.0) + normal.1 * (after.1 - here.1));
                 let allowed = s1 * s2 * (s1 + s2) / (2.0 * radius);
-                problem.rows.push(Row {
+                let row = Row {
                     terms,
                     lo: (-allowed - own).min(0.0),
                     hi: (allowed - own).max(0.0),
-                });
+                };
+                if node.moved.is_some() {
+                    moving.push(row);
+                } else {
+                    // the bend of two legs that turn by an angle, in the measure of the row
+                    let fold = 2.0 * s1 * s2 * RUNS_ON_HALF_TAN;
+                    at_rest.push(AtRest { row, own, fold });
+                }
             }
         }
     }
+    (moving, at_rest)
 }
 
 /// The sample next to the node at `end` of a member's line, on the line's inside.

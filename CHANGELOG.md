@@ -644,6 +644,10 @@ All notable changes to this project are documented here. The format follows
   bridge that leads from one road to another is built as a road, with the driveways that lead to it. It used to be
   painted, and the two ends of the road met on the bank or in the water. This changes maps with such bridges.
 
+- **A road is no longer folded at a junction where it makes room for a railway or a river**: where both halves of a road
+  moved to the same side and the junction between them stayed, the road made a V there, with a hole in it. It leaves the
+  junction as one line now. This changes maps with railways.
+
 - **`bridge_culverted` counts the pipes that were laid**: a build no longer says "with 4 culvert pipes" where the road
   as built was too low for any. This changes the text also without water.
 

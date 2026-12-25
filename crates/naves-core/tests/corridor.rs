@@ -1814,6 +1814,58 @@ fn a_node_with_a_held_arm_does_not_move() {
 }
 
 #[test]
+fn a_road_runs_on_through_a_node_that_does_not_move() {
+    // the road beside the track has a junction in its middle with a side road that is held: the junction stays, and both
+    // halves of the road move off the track beside it. They leave it as one line, not as the two sides of a V
+    let junction = 33;
+    let mut side = Member::road(
+        "side",
+        vec![(200.0, 1.5), (200.0, 60.0)],
+        [junction, NO_NODE],
+        12.0,
+        12.0,
+    );
+    side.holds.push(Hold {
+        from_m: 0.0,
+        to_m: 57.0,
+        cause: Cause::Lot,
+        by: "lot".to_owned(),
+    });
+    let members = vec![
+        rail(),
+        Member::road(
+            "west",
+            vec![(100.0, 1.5), (200.0, 1.5)],
+            [NO_NODE, junction],
+            12.0,
+            12.0,
+        ),
+        Member::road(
+            "east",
+            vec![(200.0, 1.5), (300.0, 1.5)],
+            [junction, NO_NODE],
+            12.0,
+            12.0,
+        ),
+        side,
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert!(
+        !s.nodes.contains_key(&junction),
+        "a node with a held arm stays"
+    );
+    for (line, moved) in [(1, "west"), (2, "east")] {
+        assert!(s.moved_m[line] > 5.0, "{moved} moved {} m", s.moved_m[line]);
+    }
+    // the samples lie 4 m apart, and a bend of 12 m turns by 19 degrees over that
+    let kink = turned(
+        heading_into_end(&s.lines[1]),
+        heading_from_start(&s.lines[2]),
+    );
+    assert!(kink <= 20.0, "the road kinks by {kink} degrees at the node");
+}
+
+#[test]
 fn two_stretches_joined_at_a_degree_two_node_move_as_one_line() {
     let joint = 41;
     let members = vec![
