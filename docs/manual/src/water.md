@@ -115,6 +115,10 @@ not held down to the water beside it, so that the fill stands high enough for th
 **causeway**: the line keeps its own ground, and bed and water stop beside it. Ways and limits of each are in
 [Troubleshooting](troubleshooting.md#water), with the table that decides which one is made.
 
+The terrain has no holes, so at a culvert the water ends at the fill. Where a stream under 8 m runs into a fill that
+stands high and steep enough over the water, a concrete pipe 0.8 to 1.6 m wide sticks out of the fill there and has the
+stream in its lower part, and so it does on the other side. A lower or a flatter fill has no pipe: the stream ends under its bank.
+
 The bed under a bridge goes up to its deck. Where that takes the ground from under the road at the end of the deck, the
 ground is raised to the road again, but not over another road. What stays open is a `bridge_end_hole`.
 

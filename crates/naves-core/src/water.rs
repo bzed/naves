@@ -17,6 +17,7 @@ pub mod beside;
 pub mod bridges;
 pub mod crossings;
 pub mod levels;
+pub mod mouths;
 pub mod network;
 pub mod pieces;
 pub mod spurs;

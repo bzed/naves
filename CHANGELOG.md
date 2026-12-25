@@ -19,6 +19,9 @@ All notable changes to this project are documented here. The format follows
   of up to 60°. Rivers and wide streams stand no higher than the ground on their lower side, or where a lake backs them up. The new finding
   `water_corner` tells the corners of water pieces that are left over the ground.
 
+- **Streams run into the fill of a road through a pipe** (with the water stage, which is still off): where the fill at a
+  culvert is high and steep enough, a concrete pipe sticks out of it on both sides with the stream in it.
+
 - **Water makes room beside the roads and tracks as they are built** (with the water stage, which is still off): a river
   or stream with no room for its bed moves up to 10 m to the side once the pieces are laid, without its level rising, and
   an abandoned railway gives way to a river (`trackbed_gives_way`). Fewer rivers are cut into pools.

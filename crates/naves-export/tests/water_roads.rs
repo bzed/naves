@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Water beside roads and railways in the build: it makes room beside what is built, and an abandoned railway gives way to
-//! a river.
+//! Water beside and under roads and railways in the build: it makes room beside what is built, an abandoned railway gives
+//! way to a river, and a stream runs into the fill of a road through a pipe.
 
 #![cfg(unix)]
 #![expect(clippy::unwrap_used, reason = "a test fails loudly")]
@@ -11,7 +11,8 @@ mod common;
 
 use std::path::Path;
 
-use common::{project_water_along, quiet, setup};
+use common::{project_water_along, project_water_fill, quiet, setup};
+use naves_core::culvert::PIPE_PRESET;
 use naves_core::project::Project;
 use naves_core::validate::Rule;
 use naves_export::generate::{Generated, Stages, generate_with};
@@ -67,4 +68,19 @@ fn an_abandoned_railway_gives_way_to_a_river() {
             .iter()
             .all(|v| v.rule != Rule::TrackbedGivesWay)
     );
+}
+
+#[test]
+fn a_stream_runs_into_the_fill_of_a_road_through_a_pipe() {
+    let pipes = |on: &Generated| {
+        on.objects
+            .iter()
+            .filter(|o| o.id.as_ref().is_some_and(|id| id.preset == PIPE_PRESET))
+            .count()
+    };
+    let high = built(&|proj| project_water_fill(proj, 4.0), true);
+    assert!(pipes(&high) >= 2, "{} pipes", pipes(&high));
+    assert_eq!(high.objects.len(), high.heights.len());
+    let flat = built(&|proj| project_water_fill(proj, 0.0), true);
+    assert_eq!(pipes(&flat), 0);
 }

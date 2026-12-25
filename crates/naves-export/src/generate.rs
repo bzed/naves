@@ -10948,7 +10948,31 @@ pub(crate) fn generate_in_pool(
     let pipes = pipe_objects(&roads.net.bridge_fits, &road_at);
     // what the build tells about its culverts follows the pipes that are laid
     let culverts_told = culvert_violations(&roads.net, &pipes);
-    for pipe in pipes {
+    // and the streams run into the fill of a road through a pipe of their own
+    let mouths = match (
+        &roads.water,
+        roads.catalog.as_ref().and_then(|catalog| catalog.pipe()),
+    ) {
+        (Some(plan), Some(pipe)) => {
+            let laid: Vec<(f64, f64)> = pipes.iter().map(|p| (p.object.x, p.object.y)).collect();
+            naves_core::water::mouths::pipe_mouths(
+                &plan.network,
+                &plan.levels,
+                &plan.spans,
+                pipe,
+                &road_at,
+                &laid,
+            )
+        }
+        _ => Vec::new(),
+    };
+    if !mouths.is_empty() {
+        progress(&format!(
+            "Culvert mouths: {} pipes where streams run into the fill of a road or a track",
+            mouths.len()
+        ));
+    }
+    for pipe in pipes.into_iter().chain(mouths) {
         objects.push(pipe.object);
         heights.push(narrow(pipe.height));
     }

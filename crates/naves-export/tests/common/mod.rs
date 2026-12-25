@@ -955,6 +955,21 @@ pub fn project_water_along_slope(
     write_project(proj, dem_sloped(0.0, slope), &by_place(&nodes), &[], &ways)
 }
 
+/// A stream to the south at x = 500 at the bottom of a hollow `depth` m deep and 30 m wide, and a road over it at y = 600.
+pub fn project_water_fill(proj: &Path, depth: f64) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (500, 500.0, 300.0),
+        (501, 500.0, 850.0),
+        (510, 300.0, 600.0),
+        (511, 700.0, 600.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (600, vec![500, 501], vec![("waterway", "stream")]),
+        (610, vec![510, 511], vec![("highway", "tertiary")]),
+    ];
+    write_project(proj, dem_with(depth, 30.0), &by_place(&nodes), &[], &ways)
+}
+
 /// Crossings on flat ground: a river at x = 300 and a stream at x = 700, both north to south. With `roads`, a road
 /// along y = 500 that fords the river (`ford=yes`) and crosses the stream untagged; a railway along y = 800 crosses
 /// both.
