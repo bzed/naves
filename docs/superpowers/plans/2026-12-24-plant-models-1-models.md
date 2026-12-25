@@ -190,9 +190,9 @@ and `sheet.json` (`{"shoots": {"0": [u0, v0, u1, v1], ...}, "cones": {"violet": 
 | height × width, ±10 % | 1.0 × 3.0 m | 2.5 × 3.5 m |
 | stems | 6 to 8, on the ground for 60 to 80 % of their length, ends up | 5 to 7 from one base, leaning 25 to 50° out, then up |
 | cones | 8 | 16 |
-| far level | two upright pictures and one lying | two upright pictures and one tilted |
+| far level | two upright pictures and one lying | two upright pictures and one lying (a tilted one shades the upright ones, 2026-12-25) |
 
-Cards of level 1: two thirds of level 0, each 1.22 times larger; level 2: one third, 1.73 times larger (the covered area stays the same). The far pictures are rendered from level 0 by `textures.py --far`.
+Cards of level 1: about two thirds of level 0 (at least 0.60), each about 1.22 times larger; level 2: about one third (at least 0.30), about 1.73 times larger; the covered area stays within 10 %. The far pictures are rendered from level 0 by `textures.py --far`.
 Collision: component 01 is the crown (foliage), 02 and 03 stems (wood), made with `hull`.
 
 - [ ] **Step 1:** Failing tests, for both shapes with a made-up sheet: `test_each_level_is_within_its_limit`, `test_the_size_is_as_designed`, `test_only_stems_go_below_the_ground` (lowest stem point -0.3 m ± 0.02, lowest card point at least 0),
