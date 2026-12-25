@@ -3,6 +3,12 @@
 
 //! A town street made small is built with the 7 m pieces but gives way to a real tertiary road.
 
+#![expect(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "test helper code; failing loudly is the point"
+)]
+
 mod common;
 
 use std::collections::BTreeSet;
@@ -10,12 +16,17 @@ use std::collections::BTreeSet;
 use common::{lens, ring_road, road_of, road_with};
 use naves_core::bridgekind::BridgeWater;
 use naves_core::catalog::Family;
+use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::features::{Feature, FeatureKind, Oneway};
+use naves_core::heightmap::Heightmap;
+use naves_core::junctions::find_junctions;
 use naves_core::netclean::bypass::drop_bypasses;
 use naves_core::netclean::carriageway::carriageway_pairs;
 use naves_core::netclean::island::collapse_islands;
 use naves_core::netclean::square::square_joins;
+use naves_core::profile::solve_clearing;
 use naves_core::roadnet::{build_graph, chains, level_low_crossings, overlay_rank, rings};
+use naves_core::roadplace::{PlacedKind, place_network};
 
 /// The feature as a town street made small (see `small_streets`).
 fn small(mut feature: Feature) -> Feature {
@@ -199,4 +210,55 @@ fn a_small_street_bridge_gives_way_to_a_tertiary_road_in_a_level_crossing() {
     };
     assert!(holds_its_height(false));
     assert!(!holds_its_height(true));
+}
+
+/// The ranks of a T of a through road and a side road, each small or a real tertiary road: of the junctions found,
+/// and of the solved strip of the through road and of the side road.
+fn ranks_at_a_t(through_small: bool, side_small: bool) -> (Vec<u8>, u8, u8) {
+    let graph = build_graph(&[
+        narrow(
+            through_small,
+            1,
+            &[1, 2, 3],
+            &[(50.0, 200.0), (200.0, 200.0), (350.0, 200.0)],
+        ),
+        narrow(side_small, 2, &[2, 4], &[(200.0, 200.0), (200.0, 350.0)]),
+    ]);
+    let net = place_network(&graph, &synthetic_catalog()).expect("placed");
+    let flat = Heightmap {
+        size: 128,
+        cell_m: 3.125,
+        h: vec![100.0; 128 * 128],
+    };
+    let junctions = find_junctions(&net, &graph, &flat);
+    let (profiles, _) =
+        solve_clearing(&net, &flat, &junctions, &[], &graph, &|_| None).expect("solved");
+    let strip = |way: &str| {
+        profiles
+            .strips
+            .iter()
+            .find(|s| {
+                s.slots.iter().any(|i| {
+                    let road = &net.roads[*i];
+                    road.kind != PlacedKind::Junction && road.slot.stretch.starts_with(way)
+                })
+            })
+            .expect("a strip")
+            .rank
+    };
+    (
+        junctions.points.iter().map(|j| j.rank).collect(),
+        strip("1:"),
+        strip("2:"),
+    )
+}
+
+#[test]
+fn a_small_street_ranks_below_a_tertiary_road_at_their_junction_and_in_the_solve() {
+    // the junction takes the highest rank at it; its strips keep their own
+    assert_eq!(ranks_at_a_t(false, true), (vec![4], 4, 3));
+    assert_eq!(ranks_at_a_t(true, false), (vec![4], 3, 4));
+    // two small streets: their junction ranks below one of tertiary roads
+    assert_eq!(ranks_at_a_t(true, true), (vec![3], 3, 3));
+    assert_eq!(ranks_at_a_t(false, false), (vec![4], 4, 4));
 }
