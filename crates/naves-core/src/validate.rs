@@ -14,6 +14,7 @@ use crate::checks::{DriveState, PieceCheck, SteepPathSection};
 use crate::conform::{Buried, Conformed, Holder, POST_FLOATS_M, PostFloat};
 use crate::dips::{Dip, DipAction};
 use crate::edits::{EditIssue, EditReport, ElementId, TerrainIssue, TerrainReport};
+use crate::forestry::FOREST_PRESET;
 use crate::heightmap::{Heightmap, MapGeo};
 use crate::junctions::{HOLD_M, Junction, JunctionKind, Junctions};
 use crate::limits::{CROSS_FALL_LIMIT, RAMP_JOINT_MIN_M, earthwork_allowance_m};
@@ -3012,6 +3013,13 @@ pub fn check_roads(
         let message = if o.id.preset == POWER_PRESET {
             format!(
                 "The edit of {} matches no power pole that it can change; it is kept in the file and places nothing",
+                o.id
+            )
+        } else if o.id.preset == FOREST_PRESET {
+            // the object is kept on its own or nothing is built: the words are true for both (forest objects 5.7)
+            format!(
+                "The edit of {} has lost its forest object or puts it where it cannot be built; it is kept in the \
+                 file",
                 o.id
             )
         } else {

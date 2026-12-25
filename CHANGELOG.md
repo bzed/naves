@@ -16,6 +16,9 @@ All notable changes to this project are documented here. The format follows
 - `naves.toml` has a table `[forest_objects]`: how many hunting stands, feeding shacks, feeding racks, beetle traps,
   anthills and rows of wood piles the map gets per km² of forest (0 to 50). Nothing is placed until the
   vegetation is switched on.
+- The build places the forest objects (switched off in this version): hunting stands and feeding places of
+  OpenStreetMap and random ones, with the trees kept off them, edits in the editor, a `forest_objects` section in
+  `build/report.json`, their addons, a check of the installed models and loot entries for stands and shacks.
 - Buildings placed by hand are listed for loot: every object of the map whose class the server mission knows
   (`mapgroupproto.xml` of `dayzOffline.enoch`) gets its entry in the built mission's `mapgrouppos.xml`. Loot itself
   also needs economy files made for the map, which Náves does not write yet.

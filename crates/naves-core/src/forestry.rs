@@ -3,7 +3,8 @@
 
 //! Forest objects (hunting stands, feeding places, wood piles, beetle traps and anthills) and rocks
 //! (design `docs/superpowers/specs/2026-12-24-forest-objects-design.md`). [`build`] places the mapped and the
-//! random forest objects; the build of a map does not call it yet, and there are no rocks yet.
+//! random forest objects; the build of a map calls it when [`FOREST_OBJECTS_ENABLED`] is on. There are no rocks
+//! yet.
 
 pub mod edits;
 pub mod mapped;

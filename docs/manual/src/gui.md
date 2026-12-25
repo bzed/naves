@@ -517,7 +517,8 @@ model then turns with **Alt+wheel** or in its properties.
 ## Changing what the build made
 
 The objects the build placed — road pieces, junctions, bridge parts, and the poles and towers of the
-[power lines](power-lines.md#editing-poles-and-towers) once that stage is switched on — are the build's, not yours, so they are
+[power lines](power-lines.md#editing-poles-and-towers) and the [forest objects](vegetation.md#forest-objects) once those
+stages are switched on — are the build's, not yours, so they are
 edited where they are instead of being deleted: an edit follows its object when the roads are placed again. They are there
 once the roads are built; until then the Objects level has only the models you placed and says so.
 
@@ -525,6 +526,7 @@ once the roads are built; until then the Objects level has only the models you p
   footprint is under the pointer, or whose origin is within the usual 8 screen pixels.
 - **G** moves it: press on it, drag, let go. **X** (or **Delete**) takes it away. Each gesture is one edit, saved at
   once to `edits/objects.toml`, and one undo step.
+- A forest object says *Placed in the forest*, or *From OpenStreetMap way/70* (the element it was mapped as).
 - The properties name the model, the road stretch the build made it for, and **Replace with the picked model**: pick a
   model in the list and press it. **Reset** drops the edit and the build generates the object again.
 - On the map a piece you changed carries the same tick across both of its ends as a road you changed, and one you took

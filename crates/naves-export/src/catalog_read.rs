@@ -27,7 +27,11 @@ use naves_formats::odol::{OdolError, OdolModel, read_odol};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::game_files::GameFiles;
 use crate::tools::Tools;
+use dayzmake_core::measure::{ModelShape, measure};
+use naves_core::forestry::models::{ForestModel, forest_model};
+use naves_core::seat::ModelBox;
 
 /// Bumped when the cached shape changes, or when the model reader reads more or other models (6 to 7: the
 /// models are read with `dayzmake-core`; 7 to 8: the dirt-track T is left out; 8 to 9: the road enters an end cap
@@ -90,6 +94,26 @@ pub enum CatalogReadError {
         known: f64,
         /// Which size: `wide`, `tall` or `deep`.
         measure: &'static str,
+    },
+    /// A model of a forest object is not in the game's files or cannot be read.
+    #[error("the model {path} of a forest object cannot be read from the DayZ install: {why}")]
+    ForestModel {
+        /// The game path of the model.
+        path: &'static str,
+        /// Why not.
+        why: String,
+    },
+    /// A model of a forest object is not of the size the table has.
+    #[error(
+        "the installed model {path} is {found}, Náves knows it with {known}; its box has to be measured again"
+    )]
+    ForestModelSize {
+        /// The game path of the model.
+        path: &'static str,
+        /// Its box in the install.
+        found: String,
+        /// The box the table has.
+        known: String,
     },
     /// The models do not make a complete catalog.
     #[error(transparent)]
@@ -727,6 +751,75 @@ pub fn check_power_models(server: &Path, used: &BTreeSet<String>) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// How far a side of a forest object's box may be off the table, in metres.
+const FOREST_SIZE_TOLERANCE_M: f64 = 0.05;
+
+/// Checks the models of the forest objects the build places against the table of their boxes
+/// ([`naves_core::forestry::models`]): the build stands them on the ground by that table, so a game update that
+/// changes a model must not leave them in the air or in the ground. `used` holds game paths, lower case with `\`;
+/// those that are not in the table are not looked at.
+///
+/// Every side of the box around the author's zero is compared with the measured one.
+///
+/// # Errors
+/// [`CatalogReadError::ForestModel`] if a model is in no archive of `files` or cannot be read,
+/// [`CatalogReadError::ForestModelSize`] if a side is more than 5 cm off the table.
+pub fn check_forest_models(
+    files: &GameFiles,
+    used: &BTreeSet<String>,
+) -> Result<(), CatalogReadError> {
+    let used: Vec<&ForestModel> = used.iter().filter_map(|path| forest_model(path)).collect();
+    let paths: Vec<&str> = used.iter().map(|m| m.path).collect();
+    for ((_, read), known) in files.read_many(&paths).into_iter().zip(used) {
+        let unreadable = |why: String| CatalogReadError::ForestModel {
+            path: known.path,
+            why,
+        };
+        let bytes = read.map_err(|e| unreadable(e.to_string()))?;
+        let shape = ModelShape::read(&bytes).map_err(|e| unreadable(e.to_string()))?;
+        let visual = measure(&shape, &|_| 0.0)
+            .visual
+            .ok_or_else(|| unreadable("it has no visible mesh".to_string()))?;
+        // an ODOL box lies around the bounding centre; an MLOD box is in the author's coordinates already
+        let centre = shape.center.unwrap_or_default();
+        let around_zero = |corner: [f32; 3]| -> [f64; 3] {
+            std::array::from_fn(|axis| {
+                let at = |v: [f32; 3]| f64::from(v.get(axis).copied().unwrap_or_default());
+                at(corner) + at(centre)
+            })
+        };
+        let found = ModelBox {
+            min: around_zero(visual.min),
+            max: around_zero(visual.max),
+        };
+        // a side that is no number fails too
+        let same = |a: [f64; 3], b: [f64; 3]| {
+            a.iter()
+                .zip(b)
+                .all(|(a, b)| (a - b).abs() <= FOREST_SIZE_TOLERANCE_M)
+        };
+        if !(same(found.min, known.shape.min) && same(found.max, known.shape.max)) {
+            return Err(CatalogReadError::ForestModelSize {
+                path: known.path,
+                found: box_text(&found),
+                known: box_text(&known.shape),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The size of a box and where it lies around the author's zero: width (x), height and depth (z).
+fn box_text(shape: &ModelBox) -> String {
+    let ([x0, y0, z0], [x1, y1, z1]) = (shape.min, shape.max);
+    format!(
+        "{:.2} x {:.2} x {:.2} m from ({x0:.2}, {y0:.2}, {z0:.2})",
+        x1 - x0,
+        y1 - y0,
+        z1 - z0
+    )
 }
 
 /// A path inside an archive that is safe to name: relative, no `..`, no drive.

@@ -655,8 +655,13 @@ of a generated one, with their height above the ground; check that they clear it
 
 ## Forest objects
 
-The forest object stage is not switched on yet; this finding is one it will give. Only the build reports it, not
-the GUI or the MCP tools.
+The forest object stage is not switched on yet; this finding and this error are ones it will give. Only the build
+reports them, not the GUI or the MCP tools.
+
+**`the installed model ... of a forest object ...` / `... its box has to be measured again`**
+The build stands the forest objects on the ground by the measured boxes of the game's models. A model that the DayZ
+install lacks, cannot be read, or has a box more than 5 cm off (a game update, or a mod that overrides it) stops the
+build. Verify the game files in Steam, take the overriding mod out of the project, or report it to Náves.
 
 **`forest_object_left_out` (warning)**
 A hunting stand or feeding place of OpenStreetMap (`amenity=hunting_stand`, `amenity=game_feeding`) has no free

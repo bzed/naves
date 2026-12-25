@@ -37,6 +37,12 @@ use naves_core::edits::{
 use naves_core::features::{
     Feature, FeatureKind, WaterLine, bridge_water_lines, rail_features, road_features, water_lines,
 };
+use naves_core::forestry::edits::{EditedForest, apply_forest_edits};
+use naves_core::forestry::mapped::LeftOut;
+use naves_core::forestry::models::forest_model;
+use naves_core::forestry::{
+    self, FOREST_OBJECTS_ENABLED, FOREST_PRESET, ForestryInput, ForestryReport,
+};
 use naves_core::gridsolve::{GridCrossing, GridInput, solve_grid, violations as grid_violations};
 use naves_core::heightmap::{Heightmap, HeightmapError, MapGeo, build_heightmap};
 use naves_core::junctions::{
@@ -47,6 +53,7 @@ use naves_core::lot::{
     contains, edge_distance,
 };
 use naves_core::netclean::{self, CleanReport, CutAccess, surviving_entries};
+use naves_core::objects::Leaning;
 use naves_core::objects::{
     GeneratedObject, ObjectId, Override, Overrides, PinnedEdit, PlacedObject, apply_overrides,
     bridge_object_height, panel_object_height, road_object_id, road_objects,
@@ -92,6 +99,7 @@ use naves_core::smooth::{
     SMOOTH_ENABLED, SmoothParams, SmoothReport, WaterTest, min_radius, smooth_graph_in_water,
 };
 use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
+use naves_core::surround::Surroundings;
 use naves_core::surround::{
     area_surroundings, osm_surroundings, power_surroundings, rail_bed_surroundings, rail_lines,
     road_surroundings,
@@ -102,7 +110,9 @@ use naves_core::validate::{
     rail_in_water_violations, rail_join_violations, rail_switch_violations, rail_tunnel_violations,
     sort_violations, water_test,
 };
+use naves_core::vegetation::floor::{FloorInput, conifer_shares};
 use naves_core::vegetation::region::map_warnings;
+use naves_core::vegetation::tags::project_tags;
 use naves_core::vegetation::{VEGETATION_ENABLED, VegetationReport};
 use naves_core::water::WATER_CLEARANCE_M;
 use naves_core::water::beds::{BedKind, DeepCut, Moved};
@@ -118,7 +128,7 @@ use crate::fitcache::FitCache;
 use crate::osm_report::{OsmSummary, summarize};
 use crate::tools::Tools;
 use crate::vegetation_stage::{
-    GroundInput, Tilt, VegetationParams, ground_for_vegetation, vegetation,
+    GroundInput, Tilt, VegetationGround, VegetationParams, ground_for_vegetation, vegetation,
 };
 
 /// Share of the map that the land cover may leave undecided before the build says so.
@@ -557,6 +567,11 @@ pub struct Generated {
     /// The trees, bushes and hedge plants of the vegetation stage: not part of `objects`, written to the world after
     /// every other object. Empty when the stage is off.
     pub vegetation: Vec<PlacedObject>,
+    /// The forest objects, after their edits: not part of `objects`, written to the world like the plants, after
+    /// `objects` and before `vegetation`. Their footprints follow those of the spans. Empty when the stage is off.
+    pub forestry: Leaning,
+    /// The numbers of the forest objects; `None` when the stage is off.
+    pub forestry_report: Option<ForestryReport>,
     /// The height at which each of `vegetation` stands, in the same order.
     pub vegetation_heights: Vec<f32>,
     /// How far each of `vegetation` leans (bushes only), in the same order.
@@ -2408,6 +2423,9 @@ pub struct Stages {
     pub vegetation: bool,
     /// The power line stage: poles and wires (`POWER_ENABLED`).
     pub power: bool,
+    /// The forest object stage: hunting stands, feeding places, wood piles, beetle traps and anthills
+    /// (`FOREST_OBJECTS_ENABLED`). It needs the forest outline: without `vegetation` it has no effect.
+    pub forest_objects: bool,
 }
 
 impl Stages {
@@ -2425,6 +2443,7 @@ impl Stages {
         cache: true,
         vegetation: VEGETATION_ENABLED,
         power: POWER_ENABLED,
+        forest_objects: FOREST_OBJECTS_ENABLED,
     };
 }
 
@@ -10203,6 +10222,11 @@ pub(crate) fn generate_in_pool(
         .into_iter()
         .partition(|edit: &PinnedEdit| edit.id.preset == POWER_PRESET);
     overrides.edits = rest;
+    // and those of the forest objects to their stage, which matches them by id; with it off they wait in their file
+    let (forest_edits, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut overrides.edits)
+        .into_iter()
+        .partition(|edit: &PinnedEdit| edit.id.preset == FOREST_PRESET);
+    overrides.edits = rest;
     // the edits of trees go to the vegetation stage, which follows them by place (design 9.3); with the stage off
     // nothing changes
     let tree_edits: Vec<PinnedEdit> = if stages.vegetation {
@@ -10449,6 +10473,13 @@ pub(crate) fn generate_in_pool(
             power_edits.len()
         ));
     }
+    let forest_stage = stages.vegetation && stages.forest_objects;
+    if !forest_stage && !forest_edits.is_empty() {
+        warnings.push(format!(
+            "{} edit(s) of forest objects wait until forest objects are built",
+            forest_edits.len()
+        ));
+    }
     let skipped = skipped_lots + skipped_lot_rings;
     if skipped > 0 {
         warnings.push(format!(
@@ -10456,6 +10487,7 @@ pub(crate) fn generate_in_pool(
              than three corners or a point that cannot be projected; they get no surface"
         ));
     }
+    let mut forest_objects: Option<ForestObjects> = None;
     let (ground, planted) = {
         let _span = tracing::debug_span!("stage.paint_surfaces").entered();
         // the vegetation stage: the ground under the trees, before the lots, the paths, the user's ground edits and the
@@ -10532,7 +10564,31 @@ pub(crate) fn generate_in_pool(
         );
 
         let planted = match planted {
-            Some((around, ground)) => {
+            Some((mut around, ground)) => {
+                // on the finished ground and before the trees, which keep off what each object keeps free
+                if forest_stage {
+                    progress("Placing the forest objects");
+                    let mut found = place_forest_objects(&ForestObjectsInput {
+                        project,
+                        project_dir,
+                        osm: osm_data.as_deref(),
+                        frame: &frame,
+                        ground: &ground,
+                        surfaces: &surfaces,
+                        surroundings: &around,
+                        heightmap: &heightmap,
+                        edits: &forest_edits,
+                    })?;
+                    around.kept.append(&mut found.edited.kept);
+                    orphans.extend(found.edited.orphans.iter().cloned());
+                    edited += found
+                        .edited
+                        .applied
+                        .iter()
+                        .filter(|id| new_ids.contains(id))
+                        .count();
+                    forest_objects = Some(found);
+                }
                 progress("Planting the vegetation");
                 let built = vegetation(&VegetationParams {
                     project,
@@ -10619,6 +10675,10 @@ pub(crate) fn generate_in_pool(
         // water wider than the pieces may cover within its own banks (water plan Task 6, ruling 13)
         if !water_findings.is_empty() {
             violations.append(&mut water_findings);
+            sort_violations(&mut violations);
+        }
+        if let Some(found) = forest_objects.as_mut().filter(|f| !f.violations.is_empty()) {
+            violations.append(&mut found.violations);
             sort_violations(&mut violations);
         }
         if let Some(built) = planted.as_ref().filter(|b| !b.violations.is_empty()) {
@@ -10827,7 +10887,12 @@ pub(crate) fn generate_in_pool(
         outside,
         broken,
     };
-    let footprints = footprints(&objects, &spans, roads.catalog.as_ref());
+    let mut footprints = footprints(&objects, &spans, roads.catalog.as_ref());
+    let (forestry, forestry_report) = match forest_objects {
+        Some(found) => (found.edited.objects, Some(found.report)),
+        None => (Leaning::default(), None),
+    };
+    footprints.extend(forest_footprints(&forestry, roads.catalog.as_ref()));
     let used_tree_cover = planted
         .as_ref()
         .map_or_else(Vec::new, |_| project.sources.tree_cover.clone());
@@ -10877,6 +10942,8 @@ pub(crate) fn generate_in_pool(
         rail,
         corridor,
         fit_memo: roads.fit_memo,
+        forestry,
+        forestry_report,
         vegetation,
         vegetation_heights,
         vegetation_tilts,
@@ -10885,6 +10952,79 @@ pub(crate) fn generate_in_pool(
         wires,
         power_report,
     })
+}
+
+/// What [`place_forest_objects`] reads.
+struct ForestObjectsInput<'a> {
+    project: &'a Project,
+    project_dir: &'a Path,
+    osm: Option<&'a OsmData>,
+    frame: &'a MapGeo,
+    ground: &'a VegetationGround,
+    surfaces: &'a SurfaceGrid,
+    surroundings: &'a Surroundings,
+    heightmap: &'a Heightmap,
+    edits: &'a [PinnedEdit],
+}
+
+/// What the forest object stage and the user's edits of its objects came to.
+struct ForestObjects {
+    edited: EditedForest,
+    report: ForestryReport,
+    violations: Vec<Violation>,
+}
+
+/// The forest objects of the map with the user's edits (forest objects design 5.1). The conifer stands are those of
+/// the species the vegetation draws from.
+fn place_forest_objects(input: &ForestObjectsInput<'_>) -> Result<ForestObjects, BuildError> {
+    let _span = tracing::debug_span!("stage.forest_objects").entered();
+    let tags = project_tags(input.project_dir)?;
+    let floor = FloorInput {
+        project: input.project,
+        forest: &input.ground.forest,
+        bands: &input.ground.bands,
+        heightmap: input.heightmap,
+        tags: &tags,
+    };
+    let share = conifer_shares(&floor);
+    let mut built = forestry::build(&ForestryInput {
+        project: input.project,
+        osm: input.osm,
+        frame: input.frame,
+        forest: &input.ground.forest,
+        bands: &input.ground.bands,
+        earth: &input.ground.earth,
+        surfaces: input.surfaces,
+        surroundings: input.surroundings,
+        heightmap: input.heightmap,
+        conifer_share: &share,
+    });
+    let edited = apply_forest_edits(&mut built, input.edits, input.heightmap);
+    // after the edits: a left out object that has one is built and no finding
+    let violations = built.left_out.iter().map(LeftOut::violation).collect();
+    Ok(ForestObjects {
+        edited,
+        report: built.report,
+        violations,
+    })
+}
+
+/// The outline of every forest object in map metres, in their order: the box of its model, else (a model in place of
+/// one) what [`footprints`] gives.
+fn forest_footprints(forestry: &Leaning, catalog: Option<&PieceCatalog>) -> Vec<Vec<(f64, f64)>> {
+    forestry
+        .objects
+        .iter()
+        .flat_map(|object| match forest_model(&object.model) {
+            Some(model) => vec![
+                model
+                    .shape
+                    .outline((object.x, object.y), object.yaw, object.scale)
+                    .to_vec(),
+            ],
+            None => footprints(std::slice::from_ref(object), &[], catalog),
+        })
+        .collect()
 }
 
 /// The decks the wires have to keep clear of: the outline of every span, as high as its higher port, plus what a

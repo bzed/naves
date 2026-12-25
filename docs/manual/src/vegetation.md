@@ -291,6 +291,22 @@ Single trees elsewhere in a stand can change when a line is built or moved. The 
 after the other, so where one place is kept free, the trees drawn after it can be others and stand elsewhere. The
 density and the spacing of the forest do not change.
 
+## Forest objects
+
+> **Not switched on yet** (`FOREST_OBJECTS_ENABLED` is `false` in the code). They need the vegetation stage.
+
+Hunting stands, feeding shacks and racks, beetle traps, anthills and rows of wood piles are placed in the forest, the
+mapped ones (`amenity=hunting_stand`, `amenity=game_feeding`) and random ones by the densities of
+[`[forest_objects]`](project-file.md#forest_objects). They are placed on the finished terrain before the trees, which
+keep off each of them; a hunting stand also has an open view in front and a feeding shack a free strip before its
+ladder. They change no terrain, ground class or forest outline. The build adds the addons of their models to the world
+and checks the installed models against the boxes it was made for; another size stops the build. Stands and shacks
+get a loot entry, as every building of the map does.
+
+In the GUI they are [edited like the poles](gui.md#changing-what-the-build-made). `report.json` has a
+`forest_objects` section with `mapped`, `random`, `wanted`, `moved` and `left_out` per kind. A mapped object without
+a free place is the finding [`forest_object_left_out`](troubleshooting.md#forest-objects).
+
 ## Hedges and roadside trees move with the road
 
 OpenStreetMap draws a hedge or a tree row beside a road. The build often moves that road (a smoother curve, a different

@@ -486,6 +486,11 @@ forest outline without the dwarf-pine belt and the tree groups. What OpenStreetM
 `amenity=game_feeding`) is placed anyway and taken off the number. A map with too few good places gets fewer. The seed is
 `[vegetation] seed`.
 
+An edit of a forest object is kept in `edits/objects.toml` with an id of the preset `forest`, as
+`forest/way/70/0` (a mapped one) or `forest/beetle_trap:1:2/3` (a random one). While the stage is off such edits wait
+there, and the build warns. An edited object stays where you put it, also when the build would no longer choose that
+place. A model of yours that replaces one stands with its zero on the ground.
+
 A road counts as unpaved when its `surface` tag says so. Without that tag a gravel or dirt road is unpaved.
 
 | Field | Default | Valid values |

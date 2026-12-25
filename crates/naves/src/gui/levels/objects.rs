@@ -112,7 +112,8 @@ fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
 
 fn objects_tooltip() -> String {
     "What the generation placed: every road piece, junction and bridge as its outline, and the deck of every bridge. \
-     Hidden while the roads are being placed."
+     Hunting stands and the other forest objects are among them once they are switched on. Hidden while the roads are \
+     being placed."
         .to_string()
 }
 

@@ -124,7 +124,8 @@ items each), none for the other models. Náves copies that file and empties `map
 ### 5.1 Stage and order
 
 The stage runs after `ground_for_vegetation` (which decides the forest outline, on the final terrain, with roads, lots and power poles
-known) and before `vegetation`. It does, in this order:
+known) and after the ground is painted (lots, paths, road beds), directly before `vegetation`: it needs the finished ground classes.
+It does, in this order:
 
 1. place the mapped objects (5.2);
 2. place the random ones (5.3), kind by kind: stands, shacks, racks, wood piles, traps, anthills;
@@ -211,8 +212,9 @@ forest floor stay as they are, so the ground in an opening is forest floor with 
 - Form: `name` is the class (`Land_Misc_DeerStand1`), `pos` the object's position in the world file, so its **centre** (east, height, north), `rpy` is `0 0 yaw` and `a` is `90 − yaw`, both in degrees, wrapped to ±180. Checked
   against all 5753 groups of Livonia: positions equal, angles within 10⁻⁶.
 - The order is by position, so the file is reproducible.
-- The groups belong to the switch of 5.1: while it is off, the list stays empty, also with stands placed by hand.
-- The list is made by one function from model paths to classes, so that buildings can be added later.
+- The groups come from the general loot list of the build (every object of the world whose class the mission's
+  `mapgroupproto.xml` has), so they do not depend on the switch of 5.1: a stand placed by hand has its group also
+  while the stage is off.
 - **Known limit:** loot tiers come from `areaflags.map`, which is still Livonia's.
 
 ### 5.7 Editing, settings, report

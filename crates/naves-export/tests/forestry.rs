@@ -1,0 +1,936 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The forest object stage in the build: hunting stands, feeding places, wood piles, beetle traps and anthills on a
+//! synthetic map, with the game's models faked, and with the stage off the world as it is without it.
+
+#![cfg(unix)]
+#![expect(clippy::unwrap_used, reason = "a test fails loudly")]
+
+mod kept;
+mod osm_map;
+mod pbo_pack;
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use dayzmake_core::pbo::{PBO, PackOptions};
+use dayzmake_core::warning::Warnings;
+use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
+use naves_core::forestry::models::{FOREST_MODELS, ForestModel, ObjectKind, forest_model};
+use naves_core::forestry::space::kept_free;
+use naves_core::forestry::{FOREST_PRESET, ForestObject};
+use naves_core::heightmap::MapGeo;
+use naves_core::objects::{ObjectId, PlacedObject, Tilt};
+use naves_core::project::Project;
+use naves_core::seat::Seat;
+use naves_core::surround::Outline;
+use naves_core::validate::Rule;
+use naves_core::vegetation::tags::{SHIPPED_TAGS, read_tags};
+use naves_export::build::{build_with, has_own_origin};
+use naves_export::catalog_read::check_forest_models;
+use naves_export::game_files::GameFiles;
+use naves_export::generate::{Generated, Stages, generate_with};
+use naves_export::testing::FakeEnv;
+use naves_export::vegetation_stage::plant_transform;
+use naves_formats::odol::synthetic::{boxed_model_bytes, model_bytes};
+use naves_formats::wrp8::{EditableWorld, WorldObject};
+use osm_map::{CENTRE, FLAT_M, MAP_M, dem, lat_of, lon_of, pbf};
+
+/// The bounding centre of every model of the fake archives.
+const CENTRE_OF: [f32; 3] = [0.3, 1.5, -0.2];
+/// A model that is not of the table, with [`CENTRE_OF`] as its centre.
+const ROCK: &str = "dz\\rocks\\rock_big.p3d";
+
+#[derive(Clone, Copy)]
+#[expect(clippy::struct_excessive_bools, reason = "switches of a test map")]
+struct Opts {
+    /// The OpenStreetMap data at all.
+    osm: bool,
+    /// A forest over most of the map.
+    forest: bool,
+    /// Its `leaf_type`.
+    leaf: &'static str,
+    /// The mapped stand and feeding place.
+    mapped: bool,
+    /// Rise per metre towards the east.
+    slope: f64,
+    /// A building over the place of the mapped stand and all around it.
+    built_over: bool,
+}
+
+const ALL: Opts = Opts {
+    osm: true,
+    forest: true,
+    leaf: "needleleaved",
+    mapped: true,
+    slope: 0.08,
+    built_over: false,
+};
+
+/// The nodes of the mapped stand and of the mapped feeding place (areas, of which the centroid counts).
+const STAND_WAY: i64 = 70;
+
+fn project(proj: &Path, opts: Opts) {
+    std::fs::create_dir_all(proj.join("dem")).unwrap();
+    std::fs::create_dir_all(proj.join("osm")).unwrap();
+    std::fs::write(proj.join("dem/flat.tif"), dem(opts.slope, FLAT_M)).unwrap();
+    let mut nodes = Vec::new();
+    let mut ways = Vec::new();
+    let mut id = 100;
+    let mut area = |way: i64,
+                    (x0, y0, x1, y1): (f64, f64, f64, f64),
+                    tags: Vec<(&'static str, &'static str)>,
+                    nodes: &mut Vec<(i64, f64, f64)>| {
+        let refs: Vec<i64> = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            .iter()
+            .map(|&(x, y)| {
+                id += 1;
+                nodes.push((id, lat_of(y), lon_of(x)));
+                id
+            })
+            .collect();
+        let mut ring = refs.clone();
+        ring.extend(refs.first().copied());
+        (way, ring, tags)
+    };
+    if opts.forest {
+        // two woods with open ground between them and around them: forest lines for the stands
+        let tags = vec![("landuse", "forest"), ("leaf_type", opts.leaf)];
+        ways.push(area(
+            60,
+            (80.0, 80.0, 920.0, 440.0),
+            tags.clone(),
+            &mut nodes,
+        ));
+        ways.push(area(61, (80.0, 560.0, 920.0, 920.0), tags, &mut nodes));
+    }
+    if opts.mapped {
+        ways.push(area(
+            STAND_WAY,
+            (298.0, 248.0, 302.0, 252.0),
+            vec![("amenity", "hunting_stand")],
+            &mut nodes,
+        ));
+        ways.push(area(
+            71,
+            (598.0, 248.0, 602.0, 252.0),
+            vec![("amenity", "game_feeding")],
+            &mut nodes,
+        ));
+    }
+    if opts.built_over {
+        ways.push(area(
+            72,
+            (270.0, 220.0, 330.0, 280.0),
+            vec![("building", "yes")],
+            &mut nodes,
+        ));
+    }
+    // a track through each wood
+    for (way, y) in [(10, 300.0), (11, 700.0)] {
+        id += 2;
+        nodes.push((id - 1, lat_of(y), lon_of(20.0)));
+        nodes.push((id, lat_of(y), lon_of(980.0)));
+        ways.push((
+            way,
+            vec![id - 1, id],
+            vec![("highway", "track"), ("surface", "gravel")],
+        ));
+    }
+    let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
+    p.scale.horizontal = 1.0;
+    p.scale.height = 1.0;
+    p.grid.terrain_size = 512;
+    p.grid.land_size = 64;
+    p.sources.dem = vec!["dem/flat.tif".into()];
+    // enough of every kind on 0.6 km² of forest
+    let f = &mut p.forest_objects;
+    (f.hunting_stand, f.feed_shack, f.feed_rack) = (8.0, 6.0, 8.0);
+    (f.wood_piles, f.beetle_trap, f.anthill) = (8.0, 8.0, 20.0);
+    if opts.osm {
+        std::fs::write(proj.join("osm/map.osm.pbf"), pbf(&nodes, &ways)).unwrap();
+        p.sources.osm = vec!["osm/map.osm.pbf".into()];
+    }
+    p.save(proj).unwrap();
+    if opts.osm {
+        naves_export::osm_import::import(proj, &p, false).unwrap();
+    }
+}
+
+/// The model of the table as the game would have it, `grow` metres wider.
+fn model_bytes_of(model: &ForestModel, grow: f64) -> Vec<u8> {
+    let local = |p: [f64; 3], extra: f64| {
+        #[expect(clippy::cast_possible_truncation, reason = "small test sizes")]
+        let v = [
+            (p[0] + extra) as f32 - CENTRE_OF[0],
+            p[1] as f32 - CENTRE_OF[1],
+            p[2] as f32 - CENTRE_OF[2],
+        ];
+        v
+    };
+    boxed_model_bytes(
+        local(model.shape.min, 0.0),
+        local(model.shape.max, grow),
+        CENTRE_OF,
+    )
+}
+
+/// The addon and folder of each archive that holds models of the table.
+const ARCHIVES: [(&str, &str, &str); 3] = [
+    (
+        "structures_residential",
+        "DZ\\structures\\residential",
+        "DZ_Structures_Residential",
+    ),
+    (
+        "structures_industrial",
+        "DZ\\structures\\industrial",
+        "DZ_Structures_Industrial",
+    ),
+    (
+        "structures_specific_bliss",
+        "DZ\\structures_bliss\\specific",
+        "DZ_Structures_Bliss_Specific",
+    ),
+];
+
+/// Writes the archives of the forest models into `root/Addons` (or `addons` for the server); `grow` widens every
+/// model of the kind.
+fn write_models(env: &FakeEnv, grow: Option<(ObjectKind, f64)>) {
+    let client = env.steam.join("steamapps/common/DayZ");
+    for (pbo, prefix, addon) in ARCHIVES {
+        let below = format!("{}\\", prefix.to_ascii_lowercase());
+        let mut files: Vec<(String, Vec<u8>)> = FOREST_MODELS
+            .iter()
+            .filter_map(|m| {
+                let inside = m.path.strip_prefix(&below)?;
+                let extra = grow.filter(|(k, _)| *k == m.kind).map_or(0.0, |(_, g)| g);
+                Some((inside.replace('\\', "/"), model_bytes_of(m, extra)))
+            })
+            .collect();
+        files.push((
+            "config.cpp".to_string(),
+            format!("class CfgPatches {{ class {addon} {{ requiredAddons[] = {{}}; }}; }};\n")
+                .into_bytes(),
+        ));
+        let files: Vec<(&str, Vec<u8>)> = files
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.clone()))
+            .collect();
+        pbo_pack::pack(&client, &format!("Addons/{pbo}.pbo"), prefix, &files);
+        // binarize's drive takes the industrial archive from the server
+        if pbo == "structures_industrial" {
+            pbo_pack::pack(&env.server, &format!("addons/{pbo}.pbo"), prefix, &files);
+        }
+    }
+    pbo_pack::pack(
+        &client,
+        "Addons/rocks.pbo",
+        "DZ\\rocks",
+        &[(
+            "rock_big.p3d",
+            boxed_model_bytes([-1.0; 3], [1.0; 3], CENTRE_OF),
+        )],
+    );
+}
+
+/// A plant model with a bounding box of 3 m to either side and 10 m up and down around its middle.
+fn plant_model() -> Vec<u8> {
+    let mut bytes = model_bytes(&[("x", [0.0; 3])]);
+    let lods = usize::try_from(u32::from_le_bytes(
+        bytes.get(8..12).unwrap().try_into().unwrap(),
+    ))
+    .unwrap();
+    let at = 12 + 4 * lods + 48;
+    for (i, v) in [-3.0_f32, -10.0, -3.0, 3.0, 10.0, 3.0].iter().enumerate() {
+        bytes
+            .get_mut(at + 4 * i..at + 4 * i + 4)
+            .unwrap()
+            .copy_from_slice(&v.to_le_bytes());
+    }
+    bytes
+}
+
+/// `addons/plants.pbo` of the fake server, with a model for every tag of the shipped tag file that lies in it.
+fn write_plants(server: &Path) {
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("$PBOPREFIX$"), "DZ\\plants").unwrap();
+    for path in read_tags(SHIPPED_TAGS).unwrap().keys() {
+        let Some(inside) = path.strip_prefix("dz\\plants\\") else {
+            continue;
+        };
+        let file = tree.path().join(inside.replace('\\', "/"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, plant_model()).unwrap();
+    }
+    let mut warnings = Warnings::new();
+    let packed =
+        PBO::from_directory(tree.path(), &PackOptions::pack(), None, &mut warnings).unwrap();
+    let mut bytes = Vec::new();
+    packed.write(&mut bytes).unwrap();
+    std::fs::create_dir_all(server.join("addons")).unwrap();
+    std::fs::write(server.join("addons/plants.pbo"), bytes).unwrap();
+}
+
+struct Map {
+    _dir: tempfile::TempDir,
+    env: FakeEnv,
+    proj: PathBuf,
+}
+
+impl Map {
+    fn new(opts: Opts) -> Map {
+        let dir = tempfile::tempdir().unwrap();
+        let env = FakeEnv::new(&dir.path().join("fake")).unwrap();
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        project(&proj, opts);
+        write_models(&env, None);
+        write_plants(&env.server);
+        Map {
+            _dir: dir,
+            env,
+            proj,
+        }
+    }
+
+    fn load(&self) -> Project {
+        Project::load(&self.proj).unwrap()
+    }
+
+    fn generate(&self, stages: Stages) -> Generated {
+        generate_with(&self.proj, &self.load(), &self.env.tools(), stages, &|_| {}).unwrap()
+    }
+
+    fn build(&self, stages: Stages) -> PathBuf {
+        build_with(&self.proj, &self.env.tools(), stages, &|_| {})
+            .unwrap()
+            .mission_dir
+    }
+
+    fn staged(&self, name: &str) -> Vec<u8> {
+        std::fs::read(
+            self.proj
+                .join("build/staging/P/naves/worlds/test")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    fn world(&self) -> Vec<WorldObject> {
+        EditableWorld::read(&mut &self.staged("test.wrp")[..])
+            .unwrap()
+            .objects
+    }
+
+    fn config(&self) -> String {
+        String::from_utf8(self.staged("config.cpp")).unwrap()
+    }
+
+    fn report(&self) -> serde_json::Value {
+        let text = std::fs::read_to_string(self.proj.join("build/report.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+}
+
+/// The vegetation with the forest objects.
+fn on() -> Stages {
+    Stages {
+        vegetation: true,
+        forest_objects: true,
+        ..Stages::default()
+    }
+}
+
+/// The vegetation without them.
+fn off() -> Stages {
+    Stages {
+        forest_objects: false,
+        ..on()
+    }
+}
+
+fn objects(generated: &Generated) -> Vec<(&PlacedObject, f32, Tilt)> {
+    let f = &generated.forestry;
+    assert_eq!(f.objects.len(), f.zeros_m.len());
+    assert_eq!(f.objects.len(), f.tilts.len());
+    f.objects
+        .iter()
+        .zip(&f.zeros_m)
+        .zip(&f.tilts)
+        .map(|((o, &z), &t)| (o, z, t))
+        .collect()
+}
+
+fn model_of(object: &PlacedObject) -> &'static ForestModel {
+    forest_model(&object.model).unwrap()
+}
+
+/// The object as the stage knows it, for what it keeps free.
+fn as_forest_object(object: &PlacedObject) -> ForestObject {
+    ForestObject {
+        id: object.id.clone().unwrap(),
+        model: model_of(object),
+        at: (object.x, object.y),
+        yaw: object.yaw,
+        seat: Seat {
+            zero_m: 0.0,
+            buried_m: 0.0,
+            tilt: Tilt::default(),
+        },
+    }
+}
+
+fn of_kind(generated: &Generated, kind: ObjectKind) -> Vec<PlacedObject> {
+    objects(generated)
+        .into_iter()
+        .filter(|(o, ..)| forest_model(&o.model).is_some_and(|m| m.kind == kind))
+        .map(|(o, ..)| o.clone())
+        .collect()
+}
+
+fn mapped_stand_id() -> ObjectId {
+    format!("forest/way/{STAND_WAY}/0").parse().unwrap()
+}
+
+fn geo(map: &Map, x: f64, y: f64) -> (f64, f64) {
+    MapGeo::new(&map.load()).unwrap().to_geo(x, y).unwrap()
+}
+
+/// Writes an edit of the forest object `object`, pinned as it is.
+fn edit(map: &Map, object: &PlacedObject, action: ObjectAction) {
+    let mut edits = ObjectEdits::load(&map.proj).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: object.id.clone().unwrap(),
+            generated_model: object.model.clone(),
+            generated_at: geo(map, object.x, object.y),
+            generated_yaw_deg: object.yaw.to_degrees(),
+            edit: action,
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&map.proj).unwrap();
+}
+
+fn stand_of_map(generated: &Generated) -> PlacedObject {
+    objects(generated)
+        .into_iter()
+        .find(|(o, ..)| o.id == Some(mapped_stand_id()))
+        .unwrap()
+        .0
+        .clone()
+}
+
+#[test]
+fn switched_off_the_world_and_mission_are_unchanged() {
+    assert!(!Stages::default().forest_objects);
+    let with = Map::new(ALL);
+    let without = Map::new(Opts {
+        mapped: false,
+        ..ALL
+    });
+    let result = |map: &Map, stages: Stages| {
+        let mission = map.build(stages);
+        (
+            map.staged("test.wrp"),
+            map.config(),
+            std::fs::read_to_string(mission.join("mapgrouppos.xml")).ok(),
+        )
+    };
+    let before = result(&without, off());
+    assert_eq!(result(&with, off()), before);
+    assert!(with.report().get("forest_objects").is_none());
+    let generated = with.generate(off());
+    assert_eq!(generated.forestry.objects, []);
+    assert!(generated.forestry_report.is_none());
+    // without the vegetation there is no forest outline: the switch has no effect
+    let alone = Stages {
+        forest_objects: true,
+        ..Stages::default()
+    };
+    assert_eq!(result(&with, alone), result(&with, Stages::default()));
+    assert!(with.generate(alone).forestry_report.is_none());
+}
+
+#[test]
+fn the_written_position_is_the_zero_plus_the_centre() {
+    let map = Map::new(ALL);
+    let generated = map.generate(on());
+    map.build(on());
+    let world = map.world();
+    let built = objects(&generated);
+    let kinds: BTreeSet<&str> = built.iter().map(|(o, ..)| o.model.as_str()).collect();
+    assert!(kinds.len() >= 4, "{kinds:?}");
+    let records = world
+        .get(generated.objects.len()..generated.objects.len() + built.len())
+        .unwrap();
+    for (record, &(object, zero, tilt)) in records.iter().zip(&built) {
+        assert_eq!(record.model, object.model);
+        let expected = kept::to_centre(plant_transform(object, zero, tilt), CENTRE_OF);
+        assert!(
+            kept::same(record.transform, expected),
+            "{object:?}: {:?}, expected {expected:?}",
+            record.transform
+        );
+    }
+    // a turned shack on the slope stands upright with its zero near the ground, an anthill leans with it
+    let shack = of_kind(&generated, ObjectKind::Shack);
+    assert!(!shack.is_empty(), "{built:?}");
+    assert!(shack.iter().any(|o| o.yaw.sin().abs() > 0.1), "{shack:?}");
+    for &(object, zero, tilt) in &built {
+        let ground = generated.heightmap.sample_game(object.x, object.y);
+        assert!(f64::from(zero) <= ground + 0.01, "{object:?}");
+        assert!(ground - f64::from(zero) < 1.5, "{object:?}");
+        if model_of(object).kind == ObjectKind::Anthill {
+            assert!(tilt.angle > 0.02, "{object:?} {tilt:?}");
+        } else {
+            assert!(tilt.angle.abs() < 1e-12, "{object:?}");
+        }
+    }
+}
+
+/// Whether `p` lies in the ring (ray cast).
+fn inside(ring: &[(f64, f64)], p: (f64, f64)) -> bool {
+    ring.iter()
+        .zip(ring.iter().cycle().skip(1))
+        .filter(|&(a, b)| {
+            (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0)
+        })
+        .count()
+        % 2
+        == 1
+}
+
+/// The distance from `p` to the segment `a`-`b`.
+fn distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+}
+
+#[test]
+fn no_trunk_in_what_an_object_keeps_free() {
+    let map = Map::new(ALL);
+    let generated = map.generate(on());
+    let trunks: Vec<(f64, f64)> = generated
+        .vegetation
+        .iter()
+        .filter(|o| o.model.contains("\\t_"))
+        .map(|o| (o.x, o.y))
+        .collect();
+    assert!(trunks.len() > 1000, "{}", trunks.len());
+    for (object, ..) in objects(&generated) {
+        for shape in kept_free(&as_forest_object(object)) {
+            let Outline::Ring { outer, .. } = &shape.outline else {
+                panic!("{shape:?}");
+            };
+            let near = trunks.iter().find(|&&at| {
+                inside(outer, at)
+                    || outer
+                        .iter()
+                        .zip(outer.iter().cycle().skip(1))
+                        .any(|(&a, &b)| distance(at, a, b) < shape.trees_m - 0.01)
+            });
+            assert_eq!(near, None, "{object:?} {shape:?}");
+        }
+    }
+}
+
+#[test]
+fn far_from_an_object_the_trees_are_the_same() {
+    let map = Map::new(ALL);
+    // only the mapped stand and feeding place
+    let mut p = map.load();
+    let f = &mut p.forest_objects;
+    (f.hunting_stand, f.feed_shack, f.feed_rack) = (0.0, 0.0, 0.0);
+    (f.wood_piles, f.beetle_trap, f.anthill) = (0.0, 0.0, 0.0);
+    p.save(&map.proj).unwrap();
+    let with = map.generate(on());
+    let without = map.generate(off());
+    let places: Vec<(f64, f64)> = objects(&with).iter().map(|(o, ..)| (o.x, o.y)).collect();
+    assert_eq!(places.len(), 2);
+    // the objects stand in the southern wood; the fill is greedy within its tiles, so the whole northern wood, across
+    // the open ground, is what is compared
+    assert!(places.iter().all(|p| p.1 < 300.0), "{places:?}");
+    let plants = |generated: &Generated, north: bool| -> Vec<(String, u64, u64)> {
+        generated
+            .vegetation
+            .iter()
+            .filter(|o| (o.y > 520.0) == north)
+            .map(|o| (o.model.clone(), o.x.to_bits(), o.y.to_bits()))
+            .collect()
+    };
+    let north = plants(&with, true);
+    assert!(north.len() > 500, "{}", north.len());
+    assert_eq!(north, plants(&without, true));
+    assert_ne!(plants(&with, false), plants(&without, false));
+}
+
+#[test]
+fn a_map_without_forest_or_osm_builds() {
+    for opts in [
+        Opts {
+            forest: false,
+            mapped: false,
+            ..ALL
+        },
+        Opts {
+            osm: false,
+            forest: false,
+            mapped: false,
+            ..ALL
+        },
+    ] {
+        let map = Map::new(opts);
+        // nothing is placed, so no archive of the models is needed
+        std::fs::remove_dir_all(map.env.steam.join("steamapps/common/DayZ/Addons")).unwrap();
+        let generated = map.generate(on());
+        assert_eq!(generated.forestry.objects, []);
+        map.build(on());
+        let report = map.report();
+        assert_eq!(report["forest_objects"]["hunting_stand"]["random"], 0);
+        assert!(!map.config().contains("DZ_Structures_Residential"));
+    }
+}
+
+#[test]
+fn traps_stand_among_conifers_only() {
+    let needle = Map::new(ALL).generate(on());
+    assert_ne!(of_kind(&needle, ObjectKind::Trap), []);
+    let broad = Map::new(Opts {
+        leaf: "broadleaved",
+        ..ALL
+    })
+    .generate(on());
+    assert_eq!(of_kind(&broad, ObjectKind::Trap), []);
+    assert_ne!(of_kind(&broad, ObjectKind::Stand), []);
+}
+
+#[test]
+fn edits_wait_while_the_stage_is_off() {
+    let map = Map::new(ALL);
+    let built = map.generate(on());
+    let stand = stand_of_map(&built);
+    let other = of_kind(&built, ObjectKind::Anthill).swap_remove(0);
+    edit(
+        &map,
+        &stand,
+        ObjectAction::Moved {
+            at: geo(&map, stand.x + 6.0, stand.y),
+            yaw_deg: 30.0,
+        },
+    );
+    edit(&map, &other, ObjectAction::Deleted);
+    let file = std::fs::read(map.proj.join("edits/objects.toml")).unwrap();
+    let warning = "2 edit(s) of forest objects wait until forest objects are built";
+
+    for stages in [off(), Stages::default()] {
+        let waiting = map.generate(stages);
+        assert!(
+            waiting.warnings.iter().any(|w| w == warning),
+            "{:?}",
+            waiting.warnings
+        );
+        assert!(
+            waiting
+                .violations
+                .iter()
+                .all(|v| v.rule != Rule::OrphanedEdit)
+        );
+        assert_eq!(waiting.objects_report.edited, 0);
+        assert_eq!(waiting.forestry.objects, []);
+        assert!(
+            waiting
+                .objects
+                .iter()
+                .all(|o| forest_model(&o.model).is_none())
+        );
+    }
+    assert_eq!(
+        std::fs::read(map.proj.join("edits/objects.toml")).unwrap(),
+        file
+    );
+
+    let applied = map.generate(on());
+    assert!(!applied.warnings.iter().any(|w| w == warning));
+    assert_eq!(applied.objects_report.edited, 2);
+    let moved = stand_of_map(&applied);
+    assert!(
+        (moved.x - stand.x - 6.0).hypot(moved.y - stand.y) < 0.05,
+        "{moved:?}"
+    );
+    assert!(objects(&applied).iter().all(|(o, ..)| o.id != other.id));
+}
+
+#[test]
+fn an_edit_of_a_mapped_object_that_is_gone_is_reported() {
+    let map = Map::new(ALL);
+    let mut gone = stand_of_map(&map.generate(on()));
+    gone.id = Some("forest/way/999/0".parse().unwrap());
+    edit(
+        &map,
+        &gone,
+        ObjectAction::Moved {
+            at: geo(&map, 500.0, 500.0),
+            yaw_deg: 0.0,
+        },
+    );
+    let generated = map.generate(on());
+    let found: Vec<&str> = generated
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::OrphanedEdit)
+        .map(|v| v.message.as_str())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "The edit of forest/way/999/0 has lost its forest object or puts it where it cannot be built; it is kept \
+          in the file"
+        ]
+    );
+}
+
+#[test]
+fn a_model_in_place_of_a_forest_object_stands_on_its_zero() {
+    let map = Map::new(ALL);
+    let stand = stand_of_map(&map.generate(on()));
+    edit(
+        &map,
+        &stand,
+        ObjectAction::Replaced {
+            model: ROCK.to_string(),
+        },
+    );
+    let generated = map.generate(on());
+    map.build(on());
+    let (i, (object, zero, tilt)) = objects(&generated)
+        .into_iter()
+        .enumerate()
+        .find(|(_, (o, ..))| o.model == ROCK)
+        .unwrap();
+    let ground = generated.heightmap.sample_game(object.x, object.y);
+    assert!((f64::from(zero) - ground).abs() < 1e-3);
+    let expected = kept::to_centre(plant_transform(object, zero, tilt), CENTRE_OF);
+    let record = map.world().swap_remove(generated.objects.len() + i);
+    assert!(kept::same(record.transform, expected), "{record:?}");
+    // the same without the whole build: nothing of this preset is positioned as the build's own
+    assert!(!has_own_origin(
+        None,
+        Some(FOREST_PRESET),
+        "dz\\structures\\rail\\tracks\\rail_tracke_25.p3d"
+    ));
+}
+
+#[test]
+fn a_mapped_object_without_a_free_place_is_a_finding() {
+    let map = Map::new(Opts {
+        built_over: true,
+        ..ALL
+    });
+    let generated = map.generate(on());
+    let found: Vec<&str> = generated
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::ForestObjectLeftOut)
+        .map(|v| v.message.as_str())
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("way 70"), "{found:?}");
+    assert_eq!(generated.forestry_report.unwrap().hunting_stand.left_out, 1);
+    // an edit of it builds it all the same, and it is no finding any more
+    let mut stand = stand_of_map(&Map::new(ALL).generate(on()));
+    (stand.x, stand.y) = (300.0, 250.0);
+    edit(
+        &map,
+        &stand,
+        ObjectAction::Moved {
+            at: geo(&map, 300.0, 250.0),
+            yaw_deg: 0.0,
+        },
+    );
+    let edited = map.generate(on());
+    assert!(
+        edited
+            .violations
+            .iter()
+            .all(|v| v.rule != Rule::ForestObjectLeftOut)
+    );
+    stand_of_map(&edited);
+}
+
+#[test]
+fn the_report_counts_each_kind() {
+    let map = Map::new(ALL);
+    map.build(on());
+    let generated = map.generate(on());
+    let report = map.report();
+    let section = report.get("forest_objects").unwrap();
+    for (name, kind) in [
+        ("hunting_stand", ObjectKind::Stand),
+        ("feed_shack", ObjectKind::Shack),
+        ("feed_rack", ObjectKind::Rack),
+        ("beetle_trap", ObjectKind::Trap),
+        ("anthill", ObjectKind::Anthill),
+    ] {
+        let count = |key: &str| section[name][key].as_u64().unwrap();
+        assert!(count("wanted") > 0, "{name}: {section}");
+        let placed = of_kind(&generated, kind).len() as u64;
+        assert!(placed > 0, "{name}: {section}");
+        // an anthill counts per hill
+        assert_eq!(
+            count("random") + count("mapped"),
+            placed,
+            "{name}: {section}"
+        );
+    }
+    assert!(
+        section["wood_piles"]["random"].as_u64().unwrap() > 0,
+        "{section}"
+    );
+    assert_eq!(section["hunting_stand"]["mapped"], 1);
+    assert_eq!(
+        section["feed_shack"]["mapped"].as_u64().unwrap()
+            + section["feed_rack"]["mapped"].as_u64().unwrap(),
+        1
+    );
+}
+
+#[test]
+fn the_addons_and_models_of_the_placed_objects_are_in_the_world() {
+    let map = Map::new(ALL);
+    map.env
+        .replace_proton(
+            r#"if [ "$4" = "exit" ]; then mkdir -p "$STEAM_COMPAT_DATA_PATH/pfx/dosdevices"; exit 0; fi
+sandbox="$(dirname "$STEAM_COMPAT_DATA_PATH")"
+for d in naves/worlds/*/; do w="$(basename "$d")"; printf 'OPRW\040\000\000\000' > "$sandbox/out/$w.wrp"; done
+{ for m in misc_deerstand misc_woodpile forest_anthill; do
+    if [ -n "$(find "$(pwd -P)/dz" -iname "$m*.p3d" 2>/dev/null)" ]; then echo "$m on P: yes"; else echo "$m on P: no"; fi
+  done
+  if [ -d "$(pwd -P)/dz/structures/roads/Parts" ]; then echo "Road 2 dirs: 4"; else echo "Road 2 dirs: 0"; fi
+} > "$sandbox/binarize.log"
+exit 0"#,
+        )
+        .unwrap();
+    // a track is a road of the world: the road archive the fake server has is enough for it
+    map.build(on());
+    let log = std::fs::read_to_string(map.proj.join("build/logs/binarize.log")).unwrap();
+    for model in ["misc_deerstand", "misc_woodpile", "forest_anthill"] {
+        assert!(log.contains(&format!("{model} on P: yes")), "{log}");
+    }
+    let config = map.config();
+    for (_, _, addon) in ARCHIVES {
+        let addon = addon.to_ascii_lowercase();
+        assert!(config.contains(&format!("\"{addon}\"")), "{config}");
+    }
+    map.build(off());
+    for (_, _, addon) in ARCHIVES {
+        let config = map.config().to_ascii_lowercase();
+        assert!(!config.contains(&addon.to_ascii_lowercase()), "{config}");
+    }
+}
+
+#[test]
+fn a_model_of_another_size_is_an_error() {
+    let map = Map::new(ALL);
+    write_models(&map.env, Some((ObjectKind::Stand, 0.2)));
+    let error = build_with(&map.proj, &map.env.tools(), on(), &|_| {})
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("misc_deerstand"), "{error}");
+    // both sizes: the installed one and the one of the table
+    assert!(error.contains("2.77") && error.contains("2.57"), "{error}");
+    assert!(!map.proj.join("build/staging").exists());
+}
+
+#[test]
+fn the_check_allows_5_cm_and_looks_at_used_models_only() {
+    let map = Map::new(ALL);
+    let client = map.env.steam.join("steamapps/common/DayZ");
+    let files = || GameFiles::open(&client, &[]).unwrap().0;
+    let used: BTreeSet<String> = FOREST_MODELS.iter().map(|m| m.path.to_string()).collect();
+    write_models(&map.env, Some((ObjectKind::Shack, 0.04)));
+    check_forest_models(&files(), &used).unwrap();
+    write_models(&map.env, Some((ObjectKind::Shack, 0.07)));
+    let error = check_forest_models(&files(), &used).unwrap_err();
+    assert!(error.to_string().contains("misc_feedshack"), "{error}");
+    let others: BTreeSet<String> = used
+        .iter()
+        .filter(|p| !p.contains("feedshack"))
+        .cloned()
+        .collect();
+    check_forest_models(&files(), &others).unwrap();
+    // not of the table
+    check_forest_models(&files(), &BTreeSet::from([ROCK.to_string()])).unwrap();
+}
+
+#[test]
+fn two_builds_are_equal() {
+    let map = Map::new(ALL);
+    let read = |map: &Map| {
+        let mission = map.build(on());
+        (
+            map.staged("test.wrp"),
+            map.config(),
+            map.report(),
+            std::fs::read_to_string(mission.join("mapgrouppos.xml")).ok(),
+        )
+    };
+    let first = read(&map);
+    assert_eq!(first, read(&map));
+}
+
+#[test]
+fn a_stand_has_a_loot_group_at_its_written_position() {
+    let map = Map::new(ALL);
+    let proto = "<group name=\"Land_Misc_DeerStand1\"/><group name=\"Land_Misc_DeerStand2\"/>\
+                 <group name=\"Land_Misc_FeedShack\"/>";
+    std::fs::write(
+        map.env
+            .server
+            .join("mpmissions/dayzOffline.enoch/mapgroupproto.xml"),
+        format!("<prototype>{proto}</prototype>\n"),
+    )
+    .unwrap();
+    let groups = |map: &Map| -> Vec<String> {
+        let mission = map.build(on());
+        std::fs::read_to_string(mission.join("mapgrouppos.xml"))
+            .unwrap()
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("<group "))
+            .map(str::to_string)
+            .collect()
+    };
+    let pos = |w: &WorldObject| {
+        format!(
+            "pos=\"{:.6} {:.6} {:.6}\"",
+            w.transform[9], w.transform[10], w.transform[11]
+        )
+    };
+    let written = groups(&map);
+    let world = map.world();
+    let with_loot = |part: &str| -> Vec<&WorldObject> {
+        world.iter().filter(|o| o.model.contains(part)).collect()
+    };
+    let stands = with_loot("misc_deerstand");
+    let shacks = with_loot("misc_feedshack");
+    assert!(!stands.is_empty() && !shacks.is_empty());
+    assert_eq!(written.len(), stands.len() + shacks.len(), "{written:?}");
+    for object in stands.iter().chain(&shacks) {
+        assert!(
+            written.iter().any(|g| g.contains(&pos(object))),
+            "{object:?}"
+        );
+    }
+    assert_ne!(with_loot("beetletrap").len(), 0);
+    for trap in with_loot("beetletrap") {
+        assert!(written.iter().all(|g| !g.contains(&pos(trap))), "{trap:?}");
+    }
+    // a deleted stand has none
+    let stand = stand_of_map(&map.generate(on()));
+    edit(&map, &stand, ObjectAction::Deleted);
+    assert_eq!(groups(&map).len(), written.len() - 1);
+}
