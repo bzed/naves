@@ -7,7 +7,7 @@ the axes of DayZ. Only the V coordinate is flipped, here and nowhere else. Mass 
 """
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 Vec3 = tuple[float, float, float]
 
@@ -41,6 +41,20 @@ class Lod:
 def triangles(mesh: Mesh) -> int:
     """The number of triangles; a quad counts as two."""
     return sum(len(f.points) - 2 for f in mesh.faces)
+
+
+def join(*meshes: Mesh) -> Mesh:
+    """The meshes as one. Equal points stay apart."""
+    points, faces = [], []
+    for mesh in meshes:
+        faces += [replace(f, points=tuple(i + len(points) for i in f.points)) for f in mesh.faces]
+        points += mesh.points
+    return Mesh(points, faces)
+
+
+def dressed(mesh: Mesh, texture: str, material: str) -> Mesh:
+    """The mesh with this texture and material on all faces."""
+    return Mesh(mesh.points, [replace(f, texture=texture, material=material) for f in mesh.faces])
 
 
 def to_json(lods: list[Lod]) -> str:

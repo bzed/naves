@@ -10,7 +10,7 @@ import sys
 import unittest
 
 from plantkit.grow import hull
-from plantkit.mlod import Face, Lod, Mesh, to_json, triangles
+from plantkit.mlod import Face, Lod, Mesh, dressed, join, to_json, triangles
 
 UP = (0.0, 0.0, 1.0)
 
@@ -196,6 +196,17 @@ class Json(unittest.TestCase):
         for mesh in (short, flat, no_normal):
             with self.subTest(mesh=mesh), self.assertRaises(ValueError):
                 to_json([Lod(1.0, mesh)])
+
+
+class Meshes(unittest.TestCase):
+    def test_joined_meshes_keep_their_points_and_a_dressed_one_its_shape(self):
+        one = Mesh([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)],
+                   [Face((0, 1, 2), ((0.0, 0.0, 1.0),) * 3, ((0.0, 0.0),) * 3, "", "")])
+        both = join(one, Mesh([], []), dressed(one, "a.paa", "b.rvmat"))
+        self.assertEqual(both.points, one.points * 2)
+        self.assertEqual([f.points for f in both.faces], [(0, 1, 2), (3, 4, 5)])
+        self.assertEqual([(f.texture, f.material) for f in both.faces], [("", ""), ("a.paa", "b.rvmat")])
+        self.assertEqual(one.faces[0].texture, "")
 
 
 if __name__ == "__main__":

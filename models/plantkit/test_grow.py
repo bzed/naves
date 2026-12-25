@@ -7,7 +7,7 @@ import math
 import random
 import unittest
 
-from plantkit.grow import Shoot, Stem, cards, hull, tube
+from plantkit.grow import Shoot, Stem, cards, cone, fitted, hull, pictures, stem_hull, tube
 
 # A stem that lies, turns up and ends upright, as a mountain pine branch does.
 STEM = Stem(line=[(0.0, 0.0, -0.3), (0.0, 0.0, 0.1), (0.5, 0.1, 0.2), (1.0, 0.3, 0.3), (1.2, 0.4, 0.8)],
@@ -229,6 +229,51 @@ class Hull(unittest.TestCase):
     def test_points_without_a_volume_are_an_error(self):
         with self.assertRaises(ValueError):
             hull([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 1.0, 0.0)], "component01", "wood.rvmat")
+
+
+class OtherShapes(unittest.TestCase):
+    def test_a_cone_grows_along_its_way_and_faces_outward(self):
+        mesh = cone((1.0, 2.0, 3.0), (0.0, 0.0, 1.0), (0.2, 0.1, 0.4, 0.9), 0.05)
+        self.assertEqual(sum(len(f.points) - 2 for f in mesh.faces), 20)
+        self.assertAlmostEqual(min(p[2] for p in mesh.points), 3.0)
+        self.assertAlmostEqual(max(p[2] for p in mesh.points), 3.05)
+        for face in mesh.faces:
+            a, b, c = (mesh.points[i] for i in face.points[:3])
+            u, v = ([q - p for p, q in zip(a, other)] for other in (b, c))
+            normal = u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]
+            outward = [p - q for p, q in zip([sum(c) / 3.0 for c in zip(a, b, c)], (1.0, 2.0, 3.025))]
+            self.assertGreater(sum(n * o for n, o in zip(normal, outward)), 0.0)
+            for u_, v_ in face.uvs:
+                self.assertTrue(0.2 <= u_ <= 0.4 and 0.1 <= v_ <= 0.9)
+
+    def test_a_fitted_bush_has_the_wanted_box_and_keeps_its_foot(self):
+        crown = cards([Shoot((0.1, 0.05, 0.0), (0.0, 0.0, 1.0), 1.0, 0)], CENTRE, SHEET, width=2.6, both_sides=False)
+        wood = tube(Stem([(0.0, 0.0, -0.3), (0.0, 0.0, 0.0), (0.9, 0.2, 0.5)], [0.02, 0.02, 0.01]), 3, 0.25)
+        mesh = fitted(crown, wood, 3.0, 2.0)
+        low, high = ([f(c) for c in zip(*mesh.points[:len(crown.points)])] for f in (min, max))
+        for value, wanted in zip(low + high, (-1.5, -1.5, 0.0, 1.5, 1.5, 2.0)):
+            self.assertAlmostEqual(value, wanted)
+        self.assertEqual(len(mesh.faces), len(crown.faces) + len(wood.faces))
+        for before, after in zip(wood.points[:3], mesh.points[len(crown.points):]):
+            self.assertLess(math.dist(before, after), 0.01)  # the lowest ring hardly moves
+            self.assertEqual(before[2], after[2])
+
+    def test_a_picture_is_seen_from_both_sides(self):
+        quad = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 0.0, 2.0), (0.0, 0.0, 2.0))
+        mesh = pictures([quad, quad], [(0.0, 0.0, 0.5, 1.0), (0.5, 0.0, 1.0, 1.0)])
+        self.assertEqual(len(mesh.points), 8)
+        front, back = mesh.faces[2:]
+        self.assertEqual((front.points, back.points), ((4, 5, 6, 7), (7, 6, 5, 4)))
+        self.assertEqual((front.normals[0], back.normals[0]), ((0.0, -1.0, 0.0), (0.0, 1.0, 0.0)))
+        self.assertEqual(dict(zip(front.points, front.uvs)), dict(zip(back.points, back.uvs)))
+        self.assertEqual(front.uvs[0], (0.5, 0.0))
+
+    def test_a_stem_box_goes_around_its_line(self):
+        mesh = stem_hull((0.0, 0.0, 0.0), (0.0, 1.0, 1.0), 0.05, "component02", "wood")
+        self.assertEqual(sum(len(f.points) - 2 for f in mesh.faces), 12)
+        self.assertEqual({(f.part, f.material) for f in mesh.faces}, {("component02", "wood")})
+        for axis, (low, high) in enumerate(zip(*[[f(c) for c in zip(*mesh.points)] for f in (min, max)])):
+            self.assertAlmostEqual(high - low, (0.1, 1.0 + 0.1 * math.sqrt(0.5), 1.0 + 0.1 * math.sqrt(0.5))[axis])
 
 
 if __name__ == "__main__":
