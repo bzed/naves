@@ -5,15 +5,17 @@
 //! replaces or deletes its object; no other object is moved, and none takes the place of a deleted one.
 //!
 //! - An object the build placed, moved: it stands at the place and heading of the edit, whatever the rules say.
+//! - An object the build placed, replaced: it stands at the place and heading the edit was made for, also when the
+//!   build now puts its object elsewhere.
 //! - A random candidate the build did not choose, or a mapped object it left out, moved or replaced: it is built
 //!   all the same, from the place and heading the edit was made for.
 //! - A mapped object that OpenStreetMap no longer has (or an id of neither kind), moved or replaced: it is kept as
 //!   an object of its own without an id, and reported as orphaned. A deletion of it is dropped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::models::{forest_model, seat_of};
-use super::random::is_random_feature;
+use super::models::{ObjectKind, forest_model, seat_of};
+use super::random::{counted_slot, random_kind};
 use super::space::kept_free;
 use super::{FOREST_PRESET, ForestObject, ForestryBuilt};
 use crate::heightmap::Heightmap;
@@ -119,7 +121,7 @@ fn seated(id: &ObjectId, keeps_id: bool, stance: Stance, heightmap: &Heightmap) 
     }
 }
 
-/// The model and place the edit asks for, from the object as it is (`base`); `None` for a deletion.
+/// The model and place the edit asks for, from the object it was made for (`base`); `None` for a deletion.
 fn edited_stance(edit: &Override, base: Stance) -> Option<Stance> {
     match edit {
         Override::Deleted => None,
@@ -152,21 +154,45 @@ fn drop_left_out(built: &mut ForestryBuilt, feature: &str) {
         let found = left.feature() == feature;
         if found {
             // a feeding place counts as a rack
-            let count = if left.kind == super::models::ObjectKind::Stand {
-                &mut report.hunting_stand
-            } else {
-                &mut report.feed_rack
-            };
+            let count = report.of_mut(left.kind);
             count.left_out = count.left_out.saturating_sub(1);
         }
         !found
     });
 }
 
+/// Counts the objects that an edit built although the build did not: `mapped` the kinds of the mapped ones, `random`
+/// the ids of the random ones. Of a row of wood piles that has several, or that stands in part, one counts.
+fn count_restored(built: &mut ForestryBuilt, mapped: &[ObjectKind], random: &[&ObjectId]) {
+    for &kind in mapped {
+        built.report.of_mut(kind).mapped += 1;
+    }
+    let counted = |id: &ObjectId| {
+        let kind = random_kind(&id.feature)?;
+        Some((kind, id.feature.clone(), counted_slot(kind, id.slot)))
+    };
+    let mut seen: BTreeSet<(ObjectKind, String, u32)> = if random.is_empty() {
+        BTreeSet::new()
+    } else {
+        built
+            .objects
+            .iter()
+            .filter_map(|o| counted(&o.id))
+            .collect()
+    };
+    for one in random.iter().filter_map(|id| counted(id)) {
+        let kind = one.0;
+        if seen.insert(one) {
+            built.report.of_mut(kind).random += 1;
+        }
+    }
+}
+
 /// Applies the edits of the preset `forest` to the forest objects; of two edits of one id the later one wins.
 /// Heights are taken from `heightmap`, the finished terrain. An object that an edit puts off the map, or at a number
 /// that is not finite, is not built. A left-out mapped object that has an edit is taken from `built.left_out` and
-/// from the report, unless its edit cannot be built.
+/// from the report, unless its edit cannot be built. An object that is built only because of its edit counts in the
+/// report; a deleted one is not taken off.
 pub fn apply_forest_edits(
     built: &mut ForestryBuilt,
     edits: &[PinnedEdit],
@@ -185,26 +211,21 @@ pub fn apply_forest_edits(
         .map(|o| (o.id.clone(), unedited(o)))
         .collect();
     let mut edited = EditedForest::default();
+    let (mut mapped, mut random) = (Vec::new(), Vec::new());
     for (&id, &edit) in &by_id {
         let found = items.remove(id);
-        let left_out = found.is_none()
-            && built
-                .left_out
-                .iter()
-                .any(|left| id.slot == 0 && left.feature() == id.feature);
+        let left_out = built
+            .left_out
+            .iter()
+            .find(|left| found.is_none() && id.slot == 0 && left.feature() == id.feature)
+            .map(|left| left.kind);
         // whether the object still has its source: placed, left out or a random candidate
-        let known = found.is_some() || left_out || is_random_feature(&id.feature);
-        let base = match found {
-            Some(item) => Stance {
-                model: item.object.model,
-                at: (item.object.x, item.object.y),
-                yaw: item.object.yaw,
-            },
-            None => Stance {
-                model: edit.generated_model.clone(),
-                at: edit.generated_at,
-                yaw: edit.generated_yaw,
-            },
+        let known = found.is_some() || left_out.is_some() || random_kind(&id.feature).is_some();
+        let placed = found.is_some();
+        let base = Stance {
+            model: found.map_or_else(|| edit.generated_model.clone(), |item| item.object.model),
+            at: edit.generated_at,
+            yaw: edit.generated_yaw,
         };
         let Some(stance) = edited_stance(&edit.edit, base) else {
             if known {
@@ -226,9 +247,16 @@ pub fn apply_forest_edits(
         if known {
             edited.applied.push(id.clone());
             drop_left_out(built, &id.feature);
+            if let Some(kind) = left_out {
+                // the edit was made for a feeding place that was a shack or a rack
+                mapped.push(forest_model(&edit.generated_model).map_or(kind, |m| m.kind));
+            } else if !placed {
+                random.push(id);
+            }
         }
         items.insert(id.clone(), seated(id, known, stance, heightmap));
     }
+    count_restored(built, &mapped, &random);
     for item in items.into_values() {
         edited.objects.objects.push(item.object);
         edited.objects.zeros_m.push(narrow(item.zero_m));

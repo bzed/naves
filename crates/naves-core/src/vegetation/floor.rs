@@ -50,6 +50,8 @@ struct Floor<'a> {
     crowned: bool,
     /// The forest preset has models of its own: no recipe of a conifer stand chooses its trees.
     own_models: bool,
+    /// The share of the conifers by the weights of those models; `None` without models of a known leaf type.
+    own_conifers: Option<f64>,
 }
 
 /// The answers by stand, band and species list of OpenStreetMap: the leaf type of most of the trees.
@@ -112,8 +114,12 @@ impl Floor<'_> {
         }
     }
 
-    /// The share of the conifers of the forest at `at`, decided as [`Floor::class_at`] decides the floor.
+    /// The share of the conifers of the forest at `at`: that of the preset's own models, which are planted whatever
+    /// the place says, else decided as [`Floor::class_at`] decides the floor.
     fn conifer_share(&self, at: (f64, f64)) -> f64 {
+        if let Some(share) = self.own_conifers {
+            return share;
+        }
         let input = self.input;
         if let Some(leaf) = input.forest.osm_leaf(at) {
             return f64::from(u8::from(leaf == Leaf::Needleleaved));
@@ -166,6 +172,19 @@ impl Floor<'_> {
     }
 }
 
+/// The share of the conifers in `models` by their weights; models without tags do not count.
+fn conifers_of(models: &[(String, f64)], tags: &BTreeMap<String, TreeTags>) -> Option<f64> {
+    let (mut broad, mut needle) = (0.0_f64, 0.0_f64);
+    for (model, weight) in models.iter().filter(|(_, w)| w.is_finite() && *w > 0.0) {
+        match tags.get(&model.to_lowercase()).map(|t| t.leaf) {
+            Some(Leaf::Broadleaved) => broad += weight,
+            Some(Leaf::Needleleaved) => needle += weight,
+            None => {}
+        }
+    }
+    (broad + needle > 0.0).then(|| needle / (broad + needle))
+}
+
 /// What decides the floor, made from `input`.
 fn floor_of<'a>(input: &'a FloorInput<'a>) -> Floor<'a> {
     let presets = project_presets(input.project);
@@ -175,11 +194,12 @@ fn floor_of<'a>(input: &'a FloorInput<'a>) -> Floor<'a> {
         stand_bands: stand_bands(input.project, input.bands, input.tags),
         crowned: preset.is_some_and(|p| p.crowns),
         own_models: preset.is_some_and(|p| !p.models.is_empty()),
+        own_conifers: preset.and_then(|p| conifers_of(&p.models, input.tags)),
     }
 }
 
-/// The share of conifers, 0 to 1, of the species the vegetation draws from at a place of the forest: what
-/// OpenStreetMap says of the leaf type, a dense conifer stand, else the weights of the species of the stand, else
+/// The share of conifers, 0 to 1, of the species the vegetation draws from at a place of the forest: the models of a
+/// `[[fill]]` of `forest` by their weights, else what OpenStreetMap says of the leaf type, a dense conifer stand, else the weights of the species of the stand, else
 /// the broadleaved share of the altitude band.
 pub fn conifer_shares<'a>(input: &'a FloorInput<'a>) -> impl Fn((f64, f64)) -> f64 + 'a {
     let floor = floor_of(input);

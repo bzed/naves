@@ -928,6 +928,16 @@ impl Project {
                     "edge_m": DEFAULT_EDGE_M,
                 })
             });
+            for (key, defaults) in [
+                (
+                    "forest_objects",
+                    serde_json::to_value(ForestObjectSettings::default()),
+                ),
+                ("rocks", serde_json::to_value(RockSettings::default())),
+            ] {
+                let defaults = defaults.map_err(|e| bad(&e.to_string()))?;
+                root.entry(key).or_insert(defaults);
+            }
             // A map has no weather table until one is set or fetched: an entry here would give a map that never
             // asked for one a weather of its own, and change what the mission script does.
             if path == "weather" || path.starts_with("weather.") {

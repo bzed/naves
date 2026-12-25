@@ -42,6 +42,8 @@ const SHACK_APART_M: f64 = 400.0;
 const RACK_APART_M: f64 = 150.0;
 const TRAP_APART_M: f64 = 100.0;
 const ROW_APART_M: f64 = 150.0;
+/// The slots of the ids of one row of wood piles.
+const ROW_SLOTS: u32 = 8;
 /// How far inside the forest a shack stands at least ...
 const SHACK_INSIDE_M: f64 = 10.0;
 /// ... and a rack or a trap.
@@ -305,17 +307,26 @@ fn feature(kind: ObjectKind, tile: (i32, i32)) -> String {
     format!("{}:{}:{}", kind_name(kind), tile.0, tile.1)
 }
 
-/// Whether `text` is the feature of the id of a random object: a kind and two tile numbers.
-pub(super) fn is_random_feature(text: &str) -> bool {
+/// The kind of the random object whose id has the feature `text`, a kind and two tile numbers; `None` for any other
+/// text.
+pub(super) fn random_kind(text: &str) -> Option<ObjectKind> {
     let mut parts = text.split(':');
-    let kind = parts.next();
+    let name = parts.next();
     let number = |part: Option<&str>| part.is_some_and(|p| p.parse::<i32>().is_ok());
-    FOREST_MODELS
+    let kind = FOREST_MODELS
         .iter()
-        .any(|m| kind == Some(kind_name(m.kind)))
-        && number(parts.next())
-        && number(parts.next())
-        && parts.next().is_none()
+        .map(|m| m.kind)
+        .find(|&kind| name == Some(kind_name(kind)))?;
+    (number(parts.next()) && number(parts.next()) && parts.next().is_none()).then_some(kind)
+}
+
+/// What the report counts for the slot of a random object: the row of a wood pile, else the object itself.
+pub(super) fn counted_slot(kind: ObjectKind, slot: u32) -> u32 {
+    if kind == ObjectKind::WoodPile {
+        slot / ROW_SLOTS
+    } else {
+        slot
+    }
 }
 
 /// The candidate of a draw for an object of `model` at its drawn place, when it is free there.
@@ -820,7 +831,7 @@ fn pile_pass(
                         id: ObjectId {
                             preset: FOREST_PRESET.to_owned(),
                             feature: feature(ObjectKind::WoodPile, c.tile),
-                            slot: c.number * 8 + index,
+                            slot: c.number * ROW_SLOTS + index,
                         },
                         model,
                         at,

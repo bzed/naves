@@ -61,6 +61,8 @@ pub enum RockGround {
 /// classes do not tell: a grassland is painted as a meadow.
 pub struct NaturalGrass {
     areas: Option<GroundLayer<bool>>,
+    /// The last column and row.
+    last_cell: u32,
     cell_m: f64,
 }
 
@@ -94,6 +96,7 @@ impl NaturalGrass {
             .collect();
         Ok(NaturalGrass {
             areas: GroundLayer::new(project, &areas, cells, cell_m, false)?,
+            last_cell: cells.saturating_sub(1),
             cell_m,
         })
     }
@@ -102,9 +105,13 @@ impl NaturalGrass {
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
-            reason = "clamped to 0 and above; a map is far smaller than u32"
+            reason = "clamped to the cells of the map"
         )]
-        let cell = |v: f64| (v / self.cell_m).floor().clamp(0.0, 1.0e9) as u32;
+        let cell = |v: f64| {
+            (v / self.cell_m)
+                .floor()
+                .clamp(0.0, f64::from(self.last_cell)) as u32
+        };
         self.areas
             .as_ref()
             .and_then(|areas| areas.at(cell(at.0), cell(at.1)))

@@ -1982,7 +1982,8 @@ fn a_deleted_one_keeps_nothing_free_and_is_not_replaced() {
 #[test]
 fn a_replacement_by_a_foreign_model_stands_on_its_zero() {
     let (w, stand, id) = sloped_stand();
-    let edit = pinned(id.clone(), stand.model, stand.at, replaced(FOREIGN));
+    let mut edit = pinned(id.clone(), stand.model, stand.at, replaced(FOREIGN));
+    edit.generated_yaw = stand.yaw;
     let edited = apply(&w, &[edit]);
     let (o, zero, tilt) = only_one(&edited);
     assert_eq!(o.model, FOREIGN);
@@ -2009,7 +2010,8 @@ fn a_replacement_by_a_model_of_the_table_gets_its_seat_and_shapes() {
         .find(|m| m.kind == ObjectKind::Stand && m.path != stand.model.path)
         .expect("there are two stands");
     let written = other.path.to_uppercase().replace('\\', "/");
-    let edit = pinned(id, stand.model, stand.at, replaced(&written));
+    let mut edit = pinned(id, stand.model, stand.at, replaced(&written));
+    edit.generated_yaw = stand.yaw;
     let edited = apply(&w, &[edit]);
     let (o, zero, _) = only_one(&edited);
     assert_eq!(o.model, written);
@@ -2241,4 +2243,71 @@ fn the_later_edit_wins_and_their_order_does_not_matter() {
     let places: Vec<(f64, f64)> = one.objects.objects.iter().map(|o| (o.x, o.y)).collect();
     assert_eq!(places, [(120.0, 100.0), (410.0, 400.0)]);
     assert_eq!(one.applied, [node_id(a), node_id(b)]);
+}
+
+/// A new road makes the build put a mapped stand elsewhere: the replacement stays where the user saw it.
+#[test]
+fn a_replacement_stays_where_the_edit_was_made() {
+    let mut w = edit_world();
+    let node = w.stand(MID);
+    let seen = w.build().objects[0].clone();
+    let mut edit = pinned(node_id(node), seen.model, seen.at, replaced(FOREIGN));
+    edit.generated_yaw = seen.yaw;
+    w.road((0.0, MID.1), (MAP, MID.1), 3.0);
+    let relocated = w.build().objects[0].clone();
+    assert!(dist(relocated.at, seen.at) > 1.0);
+    let edited = apply(&w, &[edit]);
+    let (o, _, _) = only_one(&edited);
+    assert_eq!(o.id, Some(node_id(node)));
+    assert!(close((o.x, o.y), seen.at));
+    assert!((o.yaw - seen.yaw).abs() < 1e-12);
+}
+
+/// An edit that brings back what the build did not place counts it; one of an object that stands anyway does not.
+#[test]
+fn a_restored_object_is_counted() {
+    let mut w = edit_world();
+    w.building((200.0, 200.0), (312.0, 312.0));
+    let node = w.stand(MID);
+    let stand = model("misc_deerstand1");
+    let there = moved((100.0, 100.0), 0.0);
+    let back = pinned(node_id(node), stand, MID, there.clone());
+    let candidate = |feature: &str, name: &str, slot: u32| {
+        let id = forest_id(feature, slot);
+        pinned(id, model(name), (50.0, 50.0), there.clone())
+    };
+    let edits = [
+        back.clone(),
+        candidate("hunting_stand:1:2", "misc_deerstand1", 15),
+        // two piles of one row, and one of another
+        candidate("wood_piles:1:1", "misc_woodpile_forest1", 8),
+        candidate("wood_piles:1:1", "misc_woodpile_forest1", 9),
+        candidate("wood_piles:1:1", "misc_woodpile_forest1", 16),
+    ];
+    let mut built = w.build();
+    let before = built.report;
+    assert_eq!(before.hunting_stand.left_out, 1);
+    apply_forest_edits(&mut built, &edits, &w.heightmap);
+    let after = built.report;
+    assert_eq!(after.hunting_stand.left_out, 0);
+    assert_eq!(after.hunting_stand.mapped, 1);
+    assert_eq!(after.hunting_stand.random, 1);
+    assert_eq!(after.wood_piles.random, 2);
+
+    // a deletion places nothing
+    let gone = PinnedEdit {
+        edit: Override::Deleted,
+        ..back
+    };
+    let mut built = w.build();
+    apply_forest_edits(&mut built, &[gone], &w.heightmap);
+    assert_eq!(built.report.hunting_stand.mapped, 0);
+
+    // one that stands is not counted twice
+    let (w, stand, id) = sloped_stand();
+    let mut built = w.build();
+    let before = built.report;
+    let edit = pinned(id, stand.model, stand.at, there);
+    apply_forest_edits(&mut built, &[edit], &w.heightmap);
+    assert_eq!(built.report, before);
 }

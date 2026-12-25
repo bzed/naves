@@ -54,7 +54,10 @@ fn main() -> Result<()> {
     let plants: Vec<_> = world
         .objects
         .iter()
-        .filter(|o| o.model.to_ascii_lowercase().starts_with("dz\\plants"))
+        .filter(|o| {
+            let model = o.model.to_ascii_lowercase().replace('/', "\\");
+            model.starts_with("dz\\plants")
+        })
         .collect();
     let mut models: Vec<&str> = plants.iter().map(|o| o.model.as_str()).collect();
     models.sort_unstable();

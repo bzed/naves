@@ -992,7 +992,11 @@ impl<T: Copy> GroundLayer<T> {
     }
 
     pub(crate) fn at(&self, col: u32, row: u32) -> Option<T> {
-        let at = usize::try_from(row).ok()? * self.size + usize::try_from(col).ok()?;
+        let (col, row) = (usize::try_from(col).ok()?, usize::try_from(row).ok()?);
+        if col >= self.size || row >= self.size {
+            return None;
+        }
+        let at = row * self.size + col;
         self.filled
             .get(at)
             .copied()
