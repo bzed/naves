@@ -14,7 +14,9 @@
 //! lake), nor within the stretches a lake holds the water of the reach up in. Where a reach flows into another, the level it
 //! ends at is where the lowered surface of that one begins, so that a tributary meets the main water; [`lowered_levels`] works
 //! from the mouth upstream for it. The level solve, the carve and the ties of roads
-//! and rails are not changed; only what the pieces, the wet stretches of a creek and the leak measurement read is.
+//! and rails are not changed. A river is taken down further: ahead of a drop, so that it runs no steeper than its pieces are
+//! tilted, and by [`RIVER_DRAWN_M`] all along, but at a ford, with [`RIVER_WATER_MIN_M`] of water left over its bed.
+//! Only what the pieces, the wet stretches of a creek and the leak measurement read is.
 
 use std::collections::BTreeMap;
 
@@ -24,8 +26,9 @@ use crate::corridor::{Pt, WaterClass};
 use crate::heightmap::Heightmap;
 use crate::roadnet::NO_NODE;
 use crate::water::BANK_FREEBOARD_M;
+use crate::water::crossings::{ReachSpan, SpanKind, Spans};
 use crate::water::levels::{Levels, RIVER_EASY_PITCH_DEG, RIVER_MAX_PITCH_DEG};
-use crate::water::network::{FlowNetwork, Reach};
+use crate::water::network::{FlowNetwork, LakeNodes, Reach};
 
 /// How far over the finished ground plus the water depth the surface of a reach may stand before it is taken down, in
 /// metres: a surface within it is the level solve's own.
@@ -49,6 +52,19 @@ pub fn lowered_surface(
     knots: &[(f64, f64)],
     backed: &[(f64, f64)],
     end_floor: f64,
+) -> Vec<(f64, f64)> {
+    lowered_past(base, reach, knots, backed, end_floor, (&[], false))
+}
+
+/// [`lowered_surface`] of a reach with the stretches `spans` a crossing takes of it, and whether it starts at a lake: a river
+/// keeps its water at both.
+fn lowered_past(
+    base: &Heightmap,
+    reach: &Reach,
+    knots: &[(f64, f64)],
+    backed: &[(f64, f64)],
+    end_floor: f64,
+    (spans, from_lake): (&[ReachSpan], bool),
 ) -> Vec<(f64, f64)> {
     let total = line_length(&reach.points);
     let readable =
@@ -113,7 +129,17 @@ pub fn lowered_surface(
         lowered.push((along, surface));
     }
     if reach.class == WaterClass::River {
-        changed |= ease(&mut lowered, (depth - RIVER_WATER_MIN_M).max(0.0));
+        let most = (depth - RIVER_WATER_MIN_M).max(0.0);
+        let given = lowered.clone();
+        changed |= ease(&mut lowered, most);
+        let eased = lowered.clone();
+        changed |= draw_down(
+            &mut lowered,
+            RIVER_DRAWN_M.min(most),
+            end_floor,
+            (spans, from_lake),
+        );
+        keep_least(&mut lowered, &given, &eased, most);
     }
     if changed { lowered } else { knots.to_vec() }
 }
@@ -152,10 +178,89 @@ fn ease(knots: &mut [(f64, f64)], most_m: f64) -> bool {
     floor(knots, EASY_LOWER_M.min(most_m));
     hold(knots, RIVER_MAX_PITCH_DEG);
     floor(knots, most_m);
+    round_lips(knots);
+    floor(knots, most_m);
     knots
         .iter()
         .zip(&given)
         .any(|(knot, given)| knot.1 < given - 1e-9)
+}
+
+/// How far the surface of a river lies under the one its channel is planned for, in metres: its sheets are flat and straight,
+/// and the lower they lie in the trough, the more of their edges and corners the banks hide.
+pub const RIVER_DRAWN_M: f64 = 0.6;
+
+/// How fast it is taken down where the river leaves a lake, as rise over run.
+const DRAWN_TAN: f64 = 0.04;
+
+/// Takes the surface of a river, falling `knots`, down by `drawn_m`, but not under `end_floor`, what it ends at, nor at a ford
+/// of `spans`, nowhere so that it would rise to one of them, and from a lake on only step by step ([`DRAWN_TAN`]). Whether anything changed.
+fn draw_down(
+    knots: &mut [(f64, f64)],
+    drawn_m: f64,
+    end_floor: f64,
+    (spans, from_lake): (&[ReachSpan], bool),
+) -> bool {
+    let mut floor = end_floor;
+    let mut changed = false;
+    for knot in knots.iter_mut().rev() {
+        let at_ford = spans.iter().any(|span| {
+            span.kind == SpanKind::Ford && knot.0 >= span.from_m && knot.0 <= span.to_m
+        });
+        let drawn_m = if from_lake {
+            drawn_m.min(DRAWN_TAN * knot.0)
+        } else {
+            drawn_m
+        };
+        let drawn = if at_ford { knot.1 } else { knot.1 - drawn_m };
+        let surface = drawn.max(floor).min(knot.1);
+        changed |= surface < knot.1 - 1e-9;
+        knot.1 = surface;
+        floor = floor.max(surface);
+    }
+    changed
+}
+
+/// Raises the surface of a river, falling `knots`, back to where it keeps its least water, `most_m` under the `given` one, and
+/// past such a place as far as it would fall steeper than the pieces are tilted, but not over the `eased` one.
+fn keep_least(knots: &mut [(f64, f64)], given: &[(f64, f64)], eased: &[(f64, f64)], most_m: f64) {
+    let tan = RIVER_MAX_PITCH_DEG.to_radians().tan();
+    let mut above: Option<(f64, f64)> = None;
+    for ((knot, given), eased) in knots.iter_mut().zip(given).zip(eased) {
+        let falling = above.map_or(f64::NEG_INFINITY, |(along, height)| {
+            height - tan * (knot.0 - along)
+        });
+        knot.1 = knot.1.max(given.1 - most_m).max(falling).min(eased.1);
+        above = Some(*knot);
+    }
+}
+
+/// How much the slope of a river may grow for every metre along it, as rise over run: the flat pieces meet at a lip, and what
+/// one reaches past the joint stands over the next by the change of the slope.
+const LIP_BEND_PER_M: f64 = 0.02;
+
+/// Rounds the lips of a falling surface off, from below: the highest surface no higher than the given one whose slope grows
+/// by no more than [`LIP_BEND_PER_M`]. That is the lower convex hull of the knots on a parabola of that bend.
+fn round_lips(knots: &mut [(f64, f64)]) {
+    let lift = |along: f64| LIP_BEND_PER_M * along * along / 2.0;
+    let mut hull: Vec<(f64, f64)> = Vec::with_capacity(knots.len());
+    for &(along, height) in knots.iter() {
+        let next = (along, height + lift(along));
+        while let [.., a, b] = hull.as_slice() {
+            // `b` lies on or over the straight line from `a` to the next one
+            if (b.1 - a.1) * (next.0 - a.0) >= (next.1 - a.1) * (b.0 - a.0) {
+                hull.pop();
+            } else {
+                break;
+            }
+        }
+        hull.push(next);
+    }
+    for knot in knots.iter_mut() {
+        if let Some(on) = profile_at(&hull, knot.0) {
+            knot.1 = knot.1.min(on - lift(knot.0));
+        }
+    }
 }
 
 /// `levels` with the surface of every reach of `net` lowered by [`lowered_surface`] to the finished ground `base`, from the
@@ -164,6 +269,12 @@ fn ease(knots: &mut [(f64, f64)], most_m: f64) -> bool {
 /// in `reach_surface` of the result, although the level solve gives it none.
 #[must_use]
 pub fn lowered_levels(base: &Heightmap, net: &FlowNetwork, levels: &Levels) -> Levels {
+    lowered_levels_past(base, net, levels, &Spans::new())
+}
+
+/// The reaches each reach flows into, and the reaches in the order in which their water is lowered: from the mouth
+/// upstream, each one after what it flows into.
+fn upstream_order(net: &FlowNetwork) -> (Vec<Vec<usize>>, Vec<usize>) {
     let n = net.reaches.len();
     let mut starting_at: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
     for (index, reach) in net.reaches.iter().enumerate() {
@@ -192,7 +303,6 @@ pub fn lowered_levels(base: &Heightmap, net: &FlowNetwork, levels: &Levels) -> L
     }
     let mut waiting: Vec<usize> = flows_into.iter().map(Vec::len).collect();
     let mut ready: Vec<usize> = (0..n).filter(|&i| waiting.get(i) == Some(&0)).collect();
-    let mut out = levels.clone();
     let mut done = vec![false; n];
     let mut order: Vec<usize> = Vec::with_capacity(n);
     while let Some(index) = ready.pop() {
@@ -211,6 +321,20 @@ pub fn lowered_levels(base: &Heightmap, net: &FlowNetwork, levels: &Levels) -> L
     }
     // what a loop leaves: lowered last, with the level it ends at
     order.extend((0..n).filter(|&i| done.get(i) == Some(&false)));
+    (flows_into, order)
+}
+
+/// [`lowered_levels`] with the crossings `spans`: a river keeps its water at a ford.
+#[must_use]
+pub(super) fn lowered_levels_past(
+    base: &Heightmap,
+    net: &FlowNetwork,
+    levels: &Levels,
+    spans: &Spans,
+) -> Levels {
+    let lakes = LakeNodes::of(&net.lakes);
+    let (flows_into, order) = upstream_order(net);
+    let mut out = levels.clone();
     for index in order {
         let Some(reach) = net.reaches.get(index) else {
             continue;
@@ -263,7 +387,20 @@ pub fn lowered_levels(base: &Heightmap, net: &FlowNetwork, levels: &Levels) -> L
             own_end
         };
         let backed = levels.backed.get(&reach.id).map_or(&[][..], Vec::as_slice);
-        let surface = lowered_surface(base, reach, knots, backed, floor);
+        let surface = lowered_past(
+            base,
+            reach,
+            knots,
+            backed,
+            floor,
+            (
+                spans.get(&reach.id).map_or(&[][..], Vec::as_slice),
+                reach
+                    .points
+                    .first()
+                    .is_some_and(|&p| lakes.hold(p).is_some()),
+            ),
+        );
         // a creek keeps no surface of its own unless it was taken down
         if !is_creek || surface != *knots {
             out.reach_surface.insert(reach.id.clone(), surface);

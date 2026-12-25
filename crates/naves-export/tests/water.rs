@@ -1312,13 +1312,18 @@ fn a_river_beside_a_lot_leaves_it_its_ground_and_comes_down_under_it() {
 #[test]
 fn a_lot_that_the_water_covers_is_told() {
     // the lake may come down for the lot by a metre, and that is not enough. No piece lies on a vertex of the lot, but the lot
-    // reaches up to a cell further than its vertices, over the edge of the river's sheets
-    let (on, _) = built_with_water(&|proj| {
-        common::project_water_backed_up(proj, InTheHollow::LotFrom(507.5), &[("waterway", "river")])
-    });
-    let wet = told_as_wet(&on);
+    // reaches up to a cell further than its vertices, over the edge of the straight sheets of a wide stream
+    let beside = |from: f64, tags: &'static [(&'static str, &'static str)]| {
+        let (on, _) = built_with_water(&|proj| {
+            common::project_water_backed_up(proj, InTheHollow::LotFrom(from), tags)
+        });
+        told_as_wet(&on)
+    };
+    let wet = beside(501.0, &[("waterway", "stream"), ("width", "10")]);
     assert_eq!(wet.len(), 1, "{wet:?}");
     assert!(wet[0].1.contains("The lot osm/way/610"), "{wet:?}");
+    // a river's sheets are narrowed on the side of the lot
+    assert_eq!(beside(507.5, &[("waterway", "river")]), []);
 }
 
 #[test]

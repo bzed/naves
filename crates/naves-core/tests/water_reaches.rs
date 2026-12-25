@@ -406,7 +406,7 @@ fn water_over_dry_ground_is_one_finding_that_names_the_worst_place() {
         500.0
             - 0.01 * y
             - if (x - 400.0).abs() >= 2.0 && (200.0..260.0).contains(&y) {
-                12.0
+                3.5
             } else {
                 0.0
             }
@@ -888,13 +888,11 @@ fn a_reach_longer_than_the_nodes_can_follow_gives_a_warning() {
 }
 
 #[test]
-fn a_river_with_one_open_side_reaches_to_the_top_half_width_and_a_stream_does_not() {
-    // The ground closes 3 m east of the line and never to the west. A river's open side counts as its channel's crest, so
-    // the piece is as wide as the channel; a stream takes the closed side alone.
-    // Where the open side lies more than half a metre under the water, a river's piece stays off it too.
+fn a_river_with_one_open_side_covers_its_bed_and_a_stream_takes_the_closed_side() {
+    // The ground closes 3 m east of the line and never to the west. A river's piece reaches over the 7 m of its bed there and
+    // not much further, as its edge shows wherever it ends; a stream takes the closed side alone.
     for (class, bed, open_ground, wide) in [
-        (WaterClass::River, 14.0, 100.6, true),
-        (WaterClass::River, 14.0, 100.0, false),
+        (WaterClass::River, 14.0, 100.0, true),
         (WaterClass::Stream, 12.0, 100.6, false),
     ] {
         let base = grid(
@@ -908,15 +906,14 @@ fn a_river_with_one_open_side_reaches_to_the_top_half_width_and_a_stream_does_no
             .reach_surface
             .insert("1#0".to_string(), vec![(0.0, 101.0), (200.0, 101.0)]);
         let surfaces = lay_raw(&net, &base, &levels);
-        let top_half = net.reaches[0].channel.top_m() / 2.0;
-        let sheets = sheets_of(&surfaces, &water_catalog(), "1#0", class);
-        assert!(sheets.len() > 3, "{class:?}");
-        for s in &sheets {
+        assert!(surfaces.sheets.len() > 3, "{class:?}");
+        for sheet in &surfaces.sheets {
+            // a river's piece may lie beside its line, where its two sides need different widths
+            let west = 300.0 - (sheet.centre.0 - sheet.half_width_m);
             assert_eq!(
-                s.half_width >= top_half - 0.05,
+                (7.0..=10.0).contains(&west),
                 wide,
-                "{class:?}: a piece reaches {:.2} m to a side, the top half width is {top_half:.2}",
-                s.half_width
+                "{class:?}: a piece reaches {west:.2} m to the west",
             );
         }
     }

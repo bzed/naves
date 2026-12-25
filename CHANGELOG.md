@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **No edge of the water stands in the air** (with the water stage, which is still off): a river lies 0.6 m lower in its channel, so
+  that the banks hide the straight edges of its pieces, its pieces lie beside its line where the channel does, and small
+  extra ones close the outside of its bends. Where a river, stream or creek starts or stops, its bed runs out and its last
+  piece is tilted into the ground, or left out. Small streams have no plain sheets of water but at fords, and the shore of a lake is closed where a stream meets it.
+
 - **Streams lie in the ground** (with the water stage, which is still off): a stream or creek with a bed under 8 m is a narrow V cut into
   the ground, with no banks built up, and carries the stony streambed pieces of the game as on Chernarus, in sand, moss or
   leaves like the land around, in bends the short, narrow piece of them. The pieces lie in the plane of their ground, sideways too, so that a stream keeps its water down slopes

@@ -1763,6 +1763,7 @@ pub mod testing {
         for ground in ["sand", "moss", "leaf"] {
             add("streambed", &format!("streambed_{ground}_long_straight"));
             add("streambed", &format!("streambed_{ground}_short_straight"));
+            add("streambed", &format!("streambed_{ground}_short_arrow"));
         }
         // the second variant of the moss and leaf beds; the sand set has none
         for ground in ["moss", "leaf"] {

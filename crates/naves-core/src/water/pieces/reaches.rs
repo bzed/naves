@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use super::clamp::on_map;
 use super::keep::{DryPlace, Keep, ROAD_WET_TOL_M};
 use super::stones::Stones;
-use super::streambeds;
+use super::{corner_sheets, streambeds};
 
 use super::{
     CHORD_SIDEWAYS_M, CREEK_WATER_MAX_GRADE, CREEK_WATER_MIN_RUN_M, END_OVERSHOOT_M, Level,
@@ -33,7 +33,7 @@ use crate::water::crossings::{ReachSpan, SpanKind};
 use crate::water::levels::{Levels, RIVER_RAPID_PITCH_DEG, STREAM_MAX_PITCH_DEG};
 use crate::water::network::{NodeRef, Reach};
 use crate::water::pieces::Lengths;
-use crate::water::wet::WaterSheet;
+use crate::water::wet::{Sheets, WaterSheet};
 
 /// What a metre of surface over the profile (past [`PROFILE_ABOVE_M`]) or under it (past [`PROFILE_BELOW_M`]) costs per
 /// metre of length, in objects: 0.5 m over the profile along 10 m costs 50 pieces, and a hundredth of a metre over the
@@ -42,6 +42,9 @@ const PENALTY_SURFACE: f64 = 200.0;
 
 /// What a metre of the line further than [`CHORD_SIDEWAYS_M`] from the chord costs per metre of length, in objects.
 const PENALTY_SIDEWAYS: f64 = 10.0;
+
+/// What a metre of the edge of a river's sheet over the ground costs at each of the ten places it is read at, in objects.
+const PENALTY_SIDE_SHOWN: f64 = 6.0;
 
 /// What a metre of a piece reaching past [`END_OVERSHOOT_M`] beyond the end of a run costs, in objects.
 const PENALTY_OVERSHOOT: f64 = 10.0;
@@ -97,10 +100,13 @@ const BENDS_TRIED: usize = 2;
 
 /// What a stretch without water costs to begin, in objects: a gap is laid where no piece can be, or where every piece would
 /// stand far off the profile.
-const DRY_START: f64 = 60.0;
+const DRY_START: f64 = 120.0;
 
 /// What a metre of a stretch without water costs, in objects.
 const DRY_PER_M: f64 = 20.0;
+
+/// How far beside a ford of a small stream a plain sheet may still lie, in metres: the shortest streambed ends that far off.
+const FORD_BESIDE_M: f64 = 3.0;
 
 /// What a sheet costs in a small stream on top, in objects.
 const SHEET_IN_SMALL: f64 = 25.0;
@@ -133,6 +139,9 @@ const TURN_WINDOW_M: f64 = 3.0;
 /// The most a joint's turn counts for when the overlap is worked out, in radians (120 degrees): a corner sharper than that
 /// would ask a piece to reach back over the whole of itself.
 pub(super) const TURN_MAX: f64 = 2.0 * std::f64::consts::FRAC_PI_3;
+
+/// The turn assumed where a river goes on in another reach, in radians: the sheets of the two have to meet there.
+const TURN_ONWARD: f64 = 0.6;
 
 /// A straight chord of a line: the span a piece is laid over.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -359,11 +368,13 @@ pub(super) struct Run<'a> {
     /// Whether the water goes on past the run's start and its end: a confluence or a lake there.
     pub(super) continues: [bool; 2],
     /// The places of roads, tracks and lots near it that no sheet may lie over.
-    dry: RTree<DryPlace>,
+    pub(super) dry: RTree<DryPlace>,
     /// The ground.
     pub(super) base: &'a Heightmap,
     /// The stretches of the reach in which a road fords it.
     pub(super) fords: Vec<(f64, f64)>,
+    /// The ground of a river to the left and to the right of each node, every [`super::ACROSS_STEP_M`] from the line outwards.
+    sides: Vec<[Vec<f64>; 2]>,
 }
 
 impl Run<'_> {
@@ -394,6 +405,14 @@ impl Run<'_> {
         } else {
             b.prof
         }
+    }
+
+    /// Whether the road of a ford lies within a node or two of the span from node `from` to node `to`.
+    fn fords_within(&self, from: usize, to: usize) -> bool {
+        let (start, end) = (self.at(from).arc, self.at(to).arc);
+        self.fords
+            .iter()
+            .any(|&(a, b)| end > a - FORD_BESIDE_M && start < b + FORD_BESIDE_M)
     }
 
     /// The number of nodes.
@@ -484,7 +503,7 @@ fn closed_half(
         while across < limit {
             let next = (across + super::ACROSS_STEP_M).min(limit);
             let probe = (p.0 + sign * normal.0 * next, p.1 + sign * normal.1 * next);
-            if f64::from(base.sample(probe.0, probe.1).height) >= level {
+            if base.sample_game(probe.0, probe.1) >= level {
                 closed = true;
                 break;
             }
@@ -495,12 +514,81 @@ fn closed_half(
             best = Some(best.map_or(half, |have: f64| have.max(half)));
         } else if let Some(crest) = open {
             let at = (p.0 + sign * normal.0 * crest, p.1 + sign * normal.1 * crest);
-            if level - f64::from(base.sample(at.0, at.1).height) <= OPEN_CREST_DROP_M {
+            if level - base.sample_game(at.0, at.1) <= OPEN_CREST_DROP_M {
                 open_half = Some(crest);
             }
         }
     }
     best.map(|half| open_half.map_or(half, |crest| half.max(crest)))
+}
+
+/// The ground to the left and to the right of `p` on a line that runs in `tangent`, from the line out to `limit` metres.
+fn ground_beside(base: &Heightmap, p: Pt, tangent: Pt, limit: f64) -> [Vec<f64>; 2] {
+    let count = count_of((limit / super::ACROSS_STEP_M).ceil());
+    [1.0, -1.0].map(|side| {
+        (0..=count)
+            .map(|k| {
+                let out = side * super::ACROSS_STEP_M * f64::from(u32::try_from(k).unwrap_or(0));
+                base.sample_game(p.0 - tangent.1 * out, p.1 + tangent.0 * out)
+            })
+            .collect()
+    })
+}
+
+/// The share of the half width of a channel at the top of its banks that is its flat bed, at the most: the edge of a sheet lies
+/// beyond it where no place of its side is dry all along.
+const BED_SHARE: f64 = 0.8;
+
+/// How far to the left and to the right of its line a sheet of a river from node `from` to node `to` reaches: on each side to
+/// the first place where the ground stands over the water all along the span, so that its edge lies in the bank, and where there
+/// is none to the place beyond the bed where it shows the least. The two sides differ where the river does not lie in the middle
+/// of its trough.
+fn sides_of(run: &Run<'_>, ctx: &Ctx<'_>, from: usize, to: usize) -> Option<[f64; 2]> {
+    let mut out = [0.0_f64; 2];
+    let places = |share: f64| count_of((ctx.top_half * share / super::ACROSS_STEP_M).ceil());
+    for (side, out) in out.iter_mut().enumerate() {
+        let mut best: Option<(f64, usize)> = None;
+        for place in places(0.25)..run.sides.get(from)?.get(side)?.len() {
+            let mut shows = f64::NEG_INFINITY;
+            for k in from..=to {
+                let ground = run.sides.get(k)?.get(side)?.get(place)?;
+                shows = shows.max(run.at(k).prof - ground);
+            }
+            // a place that shows no less than another further in is none better
+            if shows <= 0.0
+                || (place >= places(BED_SHARE) && best.is_none_or(|(have, _)| shows < have - 0.01))
+            {
+                best = Some((shows, place));
+            }
+            if shows <= 0.0 {
+                break;
+            }
+        }
+        let (_, place) = best?;
+        *out = super::ACROSS_STEP_M * f64::from(u32::try_from(place).ok()?);
+    }
+    Some(out)
+}
+
+/// What the edges of a sheet of a river cost where they stand over the ground: its middle and direction, half its length and
+/// width, and its surface at the middle with its slope.
+fn sides_shown(
+    run: &Run<'_>,
+    (middle, dir): (Pt, Pt),
+    (half_length, half_across): (f64, f64),
+    (mid_height, tan_pitch): (f64, f64),
+) -> f64 {
+    let mut shown = 0.0;
+    for share in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+        let along = share * half_length;
+        for left in [half_across, -half_across] {
+            let x = middle.0 + dir.0 * along - dir.1 * left;
+            let y = middle.1 + dir.1 * along + dir.0 * left;
+            let over = mid_height + tan_pitch * along - run.base.sample_game(x, y);
+            shown += (over - streambeds::EDGE_OVER_M).max(0.0);
+        }
+    }
+    PENALTY_SIDE_SHOWN * shown
 }
 
 /// The run from `from` to `to` metres along `reach`, or `None` for one too short or one with no surface.
@@ -532,6 +620,7 @@ fn build_run<'a>(
     let positions = points_at(&reach.points, &arcs);
     let limit = ctx.top_half + f64::from(base.cell_m).abs();
     let mut nodes: Vec<Node> = Vec::with_capacity(count);
+    let mut sides = Vec::new();
     for (k, (&arc, &pos)) in arcs.iter().zip(&positions).enumerate() {
         let before = positions.get(k.saturating_sub(1)).copied().unwrap_or(pos);
         let after = positions.get(k + 1).copied().unwrap_or(pos);
@@ -545,6 +634,14 @@ fn build_run<'a>(
         let prof = surface_of(levels, reach, arc)?;
         if !prof.is_finite() {
             return None;
+        }
+        if reach.class == WaterClass::River {
+            sides.push(ground_beside(
+                base,
+                pos,
+                tangent,
+                limit + f64::from(base.cell_m).abs(),
+            ));
         }
         nodes.push(Node {
             pos,
@@ -595,6 +692,7 @@ fn build_run<'a>(
         dry,
         base,
         fords: Vec::new(),
+        sides,
     })
 }
 
@@ -612,6 +710,8 @@ pub(super) struct Cand {
     pub(super) half: f64,
     /// How much it rises for every metre to the right.
     pub(super) bank: f64,
+    /// How far to the left of the line its middle lies, in metres.
+    pub(super) aside: f64,
     pub(super) cost: f64,
 }
 
@@ -692,6 +792,20 @@ enum Refused {
     Road,
 }
 
+/// [`turns_at`], with the turn a river takes where it goes on in another reach, whose line this one does not know.
+fn turns_past(run: &Run<'_>, ctx: &Ctx<'_>, (from, to): (usize, usize), dir: Pt) -> (f64, f64) {
+    let (mut start, mut end) = turns_at(run, (from, to), dir);
+    if ctx.class == WaterClass::River {
+        if from == 0 && run.continues[0] {
+            start = TURN_ONWARD;
+        }
+        if to == run.len() - 1 && run.continues[1] {
+            end = TURN_ONWARD;
+        }
+    }
+    (start, end)
+}
+
 /// The candidate piece of model `model` laid from node `from` to node `to`, at `share` of the width its span needs: less than
 /// all of it only on a steep run, or where the full width is refused for a road (`beside_road`).
 fn candidate(
@@ -707,9 +821,8 @@ fn candidate(
         width_m: model_width,
         ..
     } = ctx.models.get(model).ok_or(Refused::Span)?;
-    let last = run.len() - 1;
     let start = run.at(from);
-    let to = to.min(last);
+    let to = to.min(run.len() - 1);
     if to <= from {
         return Err(Refused::Span);
     }
@@ -733,26 +846,20 @@ fn candidate(
     let cos_pitch = tan_pitch.atan().cos();
     // what the span needs, and the overlap at both joints from how much the line turns past them (half the turn, at the
     // half width of the piece)
-    let full_half = widest_need(run, from, to).unwrap_or(ctx.top_half);
+    let sides = sides_of(run, ctx, from, to);
+    let (full_half, aside) = match sides {
+        Some([left, right]) => (f64::midpoint(left, right), (left - right) / 2.0),
+        None => (widest_need(run, from, to).unwrap_or(ctx.top_half), 0.0),
+    };
+    let middle = chord.middle(aside);
     if share < 1.0 && !beside_road && tan_pitch.abs() < NARROW_MIN_PITCH {
         return Err(Refused::Span);
     }
     let half = full_half * share;
     let need_scale = scale_for(half, *model_width, ctx.class);
-    let reach_w = count_of((TURN_WINDOW_M / run.step).ceil()).max(1);
-    let after = run.at((to + reach_w).min(last)).pos;
-    let before = run.at(from.saturating_sub(reach_w)).pos;
-    let turn_end = if to < last {
-        angle_between(dir, (after.0 - end.pos.0, after.1 - end.pos.1))
-    } else {
-        0.0
-    };
-    let turn_start = if from > 0 {
-        angle_between(dir, (start.pos.0 - before.0, start.pos.1 - before.1))
-    } else {
-        0.0
-    };
-    let piece_half = need_scale * model_width / 2.0;
+    let (turn_start, turn_end) = turns_past(run, ctx, (from, to), dir);
+    // the outer edge of a sheet that lies beside its line is further out than half its width
+    let piece_half = need_scale * model_width / 2.0 + aside.abs();
     let overlap = overlap_at(piece_half, turn_start).max(overlap_at(piece_half, turn_end));
     // the scale covers the width and, where the model is too short for the span and its overlaps, the span
     let cover = (d + 2.0 * overlap) / (model_length * cos_pitch);
@@ -762,15 +869,14 @@ fn candidate(
     let shortfall = (d + 2.0 * overlap - plan).max(0.0);
     let reach_out = ((plan - d) / 2.0).max(0.0);
     let across = scale * model_width;
-    let half_across = if ctx.class == WaterClass::River {
-        rows_half(half, across)
-    } else {
-        across / 2.0
+    let half_across = match ctx.class {
+        WaterClass::River => rows_half(half, across),
+        _ => across / 2.0,
     };
     let mid_height = f64::midpoint(up, down);
     if on_a_road(
-        run,
-        (chord.middle(0.0), dir),
+        &run.dry,
+        (middle, dir),
         (plan.max(d) / 2.0, half_across),
         (mid_height, tan_pitch, 0.0),
     ) {
@@ -789,10 +895,18 @@ fn candidate(
     cost += hairpin_cost(
         run,
         (from, to),
-        (dir, chord.middle(0.0)),
+        (dir, middle),
         (plan, scale * model_width),
         (mid_height, tan_pitch),
     );
+    if sides.is_some() {
+        cost += sides_shown(
+            run,
+            (middle, dir),
+            (plan.max(d) / 2.0, half_across),
+            (mid_height, tan_pitch),
+        );
+    }
     // wider than the trough needs
     let wide = scale * model_width / 2.0 - half - WIDE_ALLOWED_M;
     if wide > 0.0 && scale < max_scale {
@@ -807,6 +921,7 @@ fn candidate(
         down,
         half,
         bank: 0.0,
+        aside,
         cost,
     })
 }
@@ -905,28 +1020,27 @@ fn surface_cost(
 /// Whether the sheet of a piece shows over a carriageway: its middle and direction, half its length and width, and its surface
 /// at the middle with its slope.
 pub(super) fn on_a_road(
-    run: &Run<'_>,
+    dry: &RTree<DryPlace>,
     (middle, dir): (Pt, Pt),
     (half_length, half_across): (f64, f64),
     (mid_height, tan_pitch, bank): (f64, f64, f64),
 ) -> bool {
-    if run.dry.size() == 0 {
+    if dry.size() == 0 {
         return false;
     }
     let out = half_length.hypot(half_across);
-    run.dry
-        .locate_in_envelope(AABB::from_corners(
-            [middle.0 - out, middle.1 - out],
-            [middle.0 + out, middle.1 + out],
-        ))
-        .any(|place| {
-            let (px, py) = (place.geom()[0] - middle.0, place.geom()[1] - middle.1);
-            let along = px * dir.0 + py * dir.1;
-            let right = px * dir.1 - py * dir.0;
-            along.abs() <= half_length
-                && right.abs() <= half_across
-                && mid_height + tan_pitch * along + bank * right > place.data + ROAD_WET_TOL_M
-        })
+    dry.locate_in_envelope(AABB::from_corners(
+        [middle.0 - out, middle.1 - out],
+        [middle.0 + out, middle.1 + out],
+    ))
+    .any(|place| {
+        let (px, py) = (place.geom()[0] - middle.0, place.geom()[1] - middle.1);
+        let along = px * dir.0 + py * dir.1;
+        let right = px * dir.1 - py * dir.0;
+        along.abs() <= half_length
+            && right.abs() <= half_across
+            && mid_height + tan_pitch * along + bank * right > place.data + ROAD_WET_TOL_M
+    })
 }
 
 /// The cost of the line's sideways distance from the chord of a span and of a piece that reaches `reach_out` metres past the
@@ -1065,9 +1179,13 @@ fn chain(run: &Run<'_>, ctx: &Ctx<'_>) -> Vec<Vec<Cand>> {
 
 /// The sheets of `model` from node `from` of `run`.
 fn sheets_from(run: &Run<'_>, ctx: &Ctx<'_>, from: usize, model: usize, out: &mut Vec<Cand>) {
-    // a small stream takes a sheet only where no streambed can lie, and then a narrow one if that hides its edges
+    // a small stream takes a sheet only over a ford, whose road would lie under the stones of a streambed, and then a narrow
+    // one if that hides its edges
     let small = ctx.models.first().is_some_and(|first| first.bed);
     for to in span_ends(run, ctx, from, model) {
+        if small && !run.fords_within(from, to) {
+            continue;
+        }
         let mut any_share = small;
         for share in SHARES {
             match candidate(run, ctx, (from, to), model, share, any_share) {
@@ -1138,6 +1256,8 @@ struct Laid {
     model: String,
     /// Whether it is a streambed.
     bed: bool,
+    /// Whether it is the sheet of a river.
+    river: bool,
     /// How much it rises for every metre to the right.
     bank: f64,
     /// How far its origin lies under its surface, in metres.
@@ -1162,6 +1282,8 @@ struct Laid {
     short_rows: bool,
     /// What the trough needs to each side, with the surplus.
     need: f64,
+    /// How far to the left of its chord its middle lies, in metres.
+    aside: f64,
     /// How far its middle lies downstream of the middle of its span, in metres ([`settle`]).
     slide: f64,
 }
@@ -1170,13 +1292,27 @@ impl Laid {
     /// Its middle, `across` metres to the left of its direction.
     fn centre(&self, across: f64) -> Pt {
         let (dx, dy) = self.chord.direction();
-        let (x, y) = self.chord.middle(across);
+        let (x, y) = self.chord.middle(self.aside + across);
         (x + dx * self.slide, y + dy * self.slide)
     }
 
     /// The tangent of its pitch.
     fn tan_pitch(&self) -> f64 {
         (self.down - self.up) / self.chord.length_m().max(1e-6)
+    }
+
+    /// Tilts it to the slope `tan` about its upper end (`down`), or about its lower one.
+    fn tilt_about_the_other_end(&mut self, tan: f64, down: bool) {
+        let before = self.tan_pitch();
+        let end = if down { -self.plan } else { self.plan } / 2.0 + self.slide;
+        let mid = f64::midpoint(self.up, self.down) + (before - tan) * end;
+        let half = self.chord.length_m().max(1e-6) / 2.0;
+        self.up = mid - tan * half;
+        self.down = mid + tan * half;
+        self.plan *= tan.atan().cos() / before.atan().cos();
+        if self.bed {
+            self.below = bed_below(self.scale, tan, self.bank);
+        }
     }
 
     /// Its surface at its own middle.
@@ -1301,7 +1437,7 @@ fn settle(run: &Run<'_>, laid: &mut [Laid], buried: [bool; 2]) {
         piece.slide = spare / 2.0 - up;
         let sheet = (piece.plan / 2.0, piece.half_width);
         if on_a_road(
-            run,
+            &run.dry,
             (piece.centre(0.0), dir),
             sheet,
             (piece.mid(), tan, 0.0),
@@ -1309,6 +1445,11 @@ fn settle(run: &Run<'_>, laid: &mut [Laid], buried: [bool; 2]) {
             piece.slide = 0.0;
         }
     }
+}
+
+/// How far the origin of a streambed of `scale` lies under its water, plumb down, where it is tilted by `slope` and `bank`.
+fn bed_below(scale: f64, slope: f64, bank: f64) -> f64 {
+    streambeds::BED_ORIGIN_BELOW_M * scale * slope.hypot(bank).hypot(1.0)
 }
 
 /// The pieces of the cheapest chain of `run`, as they are laid (`rows` of them for a river wider than one piece).
@@ -1336,9 +1477,10 @@ fn laid_of(run: &Run<'_>, ctx: &Ctx<'_>, path: &[Cand]) -> Vec<Laid> {
             Some(Laid {
                 model: model.clone(),
                 bed: *bed,
+                river: ctx.class == WaterClass::River,
                 bank: c.bank,
                 below: if *bed {
-                    streambeds::BED_ORIGIN_BELOW_M * c.scale * slope.hypot(c.bank).hypot(1.0)
+                    bed_below(c.scale, slope, c.bank)
                 } else {
                     origin_below(ctx.class)
                 },
@@ -1355,6 +1497,7 @@ fn laid_of(run: &Run<'_>, ctx: &Ctx<'_>, path: &[Cand]) -> Vec<Laid> {
                         / 2.0,
                 short_rows,
                 need: c.half,
+                aside: c.aside,
                 slide: 0.0,
             })
         })
@@ -1386,11 +1529,23 @@ struct Face {
 #[derive(Debug, Default)]
 pub(super) struct Sheet {
     pieces: Vec<Laid>,
+    /// The small sheets that close the outside of its bends ([`corner_sheets`]).
+    closing: Vec<Laid>,
+    /// The stretches of water its pieces make, until [`finish_reach`] has laid them.
+    stretches: Vec<Stretch>,
     leak: Leak,
     /// The stretches the bed falls too steeply for water along, in metres along the reach.
     steep: Vec<(f64, f64)>,
     /// The joints of its pieces where the water steps down more than [`STEP_JOINT_M`].
     steps: Vec<Step>,
+}
+
+/// The pieces of a stretch of water between two places without.
+#[derive(Debug)]
+struct Stretch {
+    laid: Vec<Laid>,
+    /// The run it lies in, in metres along the reach.
+    run: (f64, f64),
 }
 
 /// A step of the water at a joint.
@@ -1476,16 +1631,21 @@ impl Sheet {
 
     /// The water of the pieces as they are seen, for the reach `id`.
     pub(super) fn water<'a>(&'a self, id: &'a str) -> impl Iterator<Item = WaterSheet> + 'a {
-        self.pieces.iter().map(move |piece| WaterSheet {
-            water: id.to_string(),
-            centre: piece.centre(0.0),
-            along: piece.chord.direction(),
-            half_length_m: piece.plan.max(piece.chord.length_m()) / 2.0,
-            half_width_m: piece.half_width,
-            surface_m: piece.mid(),
-            slope: piece.tan_pitch(),
-            bank: piece.bank,
-        })
+        let waiting = self.stretches.iter().flat_map(|stretch| &stretch.laid);
+        self.pieces
+            .iter()
+            .chain(waiting)
+            .chain(&self.closing)
+            .map(move |piece| WaterSheet {
+                water: id.to_string(),
+                centre: piece.centre(0.0),
+                along: piece.chord.direction(),
+                half_length_m: piece.plan.max(piece.chord.length_m()) / 2.0,
+                half_width_m: piece.half_width,
+                surface_m: piece.mid(),
+                slope: piece.tan_pitch(),
+                bank: piece.bank,
+            })
     }
 }
 
@@ -1806,7 +1966,7 @@ fn runs_of(
     out
 }
 
-/// The objects of one reach: its pieces (one per row of a wide river), the stones along its bed, and what they found.
+/// The pieces of one reach, for [`close_ends`] and [`finish_reach`].
 #[expect(
     clippy::too_many_arguments,
     reason = "one input per source: the ground, the reach, the levels, the models, the leave-outs and the output"
@@ -1846,7 +2006,6 @@ pub(super) fn lay_reach(
             levels,
             &ctx,
             stones.keep,
-            stones.beside.bed,
             spans,
             total,
             continues,
@@ -1855,6 +2014,258 @@ pub(super) fn lay_reach(
             sheet,
         );
     }
+}
+
+/// How far the water at an open end may stand over the ground just past it, in metres, before the end is sunk.
+const END_OVER_M: f64 = 0.05;
+
+/// The same before a piece that cannot be sunk is left out.
+const END_LEFT_OUT_M: f64 = 0.3;
+
+/// How far the end of a streambed and of a river's sheet are sunk at most, in metres.
+const BED_SINK_M: f64 = 2.0;
+const RIVER_SINK_M: f64 = 2.2;
+
+/// How much a piece may be tilted for that, in degrees.
+const SINK_DEG: f64 = 25.0;
+
+/// How much steeper than any other streambed the last one before a wall may lie, in degrees.
+const BED_SINK_STEEPER_DEG: f64 = 10.0;
+
+/// How many pieces are left out at an end at most.
+const LEFT_OUT_AT_END: usize = 4;
+
+/// How far past the end of a piece the ground is read, in metres.
+const PAST_END_M: f64 = 0.25;
+
+/// Brings the open ends of the water of a reach into the ground: where the water stops with nothing beyond its last piece, that
+/// piece is tilted about its inner end until its outer one lies under the ground, and a streambed that would have to be tilted
+/// too far is left out. `water` is all the water of the map as laid so far: an end over other water falls into it.
+pub(super) fn close_ends(base: &Heightmap, sheet: &mut Sheet, water: &Sheets<'_>) {
+    let extent = f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m);
+    for stretch in &mut sheet.stretches {
+        for down in [false, true] {
+            for _ in 0..LEFT_OUT_AT_END {
+                let laid = &mut stretch.laid;
+                let Some(piece) = (if down {
+                    laid.last_mut()
+                } else {
+                    laid.first_mut()
+                }) else {
+                    break;
+                };
+                let river = piece.river;
+                let sinks = piece.bed || river;
+                let closed = !sinks || sink_end(base, piece, down, extent, water);
+                // a river keeps its water
+                if closed || river {
+                    break;
+                }
+                if down {
+                    laid.pop();
+                } else {
+                    laid.remove(0);
+                }
+            }
+        }
+    }
+    sheet.stretches.retain(|stretch| !stretch.laid.is_empty());
+}
+
+/// Lays the sheets that close the outside of the bends of a river. `water` is all the water of the map as laid so far, that of
+/// `sheet` from the place `first` of its list on, and `model` the shortest river piece.
+pub(super) fn close_corners(
+    base: &Heightmap,
+    sheet: &mut Sheet,
+    keep: &Keep<'_>,
+    water: &Sheets<'_>,
+    first: usize,
+    model: &LineModel,
+) {
+    let mut closing = Vec::new();
+    let laid = sheet.stretches.iter().flat_map(|stretch| &stretch.laid);
+    for (own, piece) in (first..).zip(laid).filter(|(_, piece)| piece.river) {
+        let (dx, dy) = piece.chord.direction();
+        let middle = piece.centre(0.0);
+        let half_length = piece.plan.max(piece.chord.length_m()) / 2.0;
+        let out = half_length + piece.half_width + model.width_m;
+        // a closing sheet may lean, so it stands higher at its edge than the piece does anywhere: every road beside counts
+        let dry = keep.dry_places(base, std::iter::once(middle), out, f64::INFINITY);
+        for (sign, arc) in [(-1.0, piece.arc.0), (1.0, piece.arc.1)] {
+            let end = corner_sheets::End {
+                middle: (
+                    middle.0 + sign * dx * half_length,
+                    middle.1 + sign * dy * half_length,
+                ),
+                out: (sign * dx, sign * dy),
+                half_width: piece.half_width,
+                surface: piece.mid() + sign * half_length * piece.tan_pitch(),
+                tan: sign * piece.tan_pitch(),
+                own,
+            };
+            let size = (model.length_m, model.width_m);
+            if let Some(found) = corner_sheets::closing(base, water, &dry, &end, size) {
+                closing.push(closing_piece(&found, model, arc));
+            }
+        }
+    }
+    sheet.closing.append(&mut closing);
+}
+
+/// The piece of the closing sheet `found` at `arc` metres along the reach.
+fn closing_piece(found: &corner_sheets::Closing, model: &LineModel, arc: f64) -> Laid {
+    let plan = model.length_m * found.scale * found.tan.atan().cos();
+    let (half, half_width) = (plan / 2.0, model.width_m * found.scale / 2.0);
+    let at = |sign: f64| {
+        (
+            found.middle.0 + sign * half * found.dir.0,
+            found.middle.1 + sign * half * found.dir.1,
+        )
+    };
+    Laid {
+        model: model.model.clone(),
+        bed: false,
+        river: true,
+        bank: found.bank,
+        below: origin_below(WaterClass::River),
+        scale: found.scale,
+        chord: Chord {
+            a: at(-1.0),
+            b: at(1.0),
+        },
+        arc: (arc, arc),
+        up: found.surface - half * found.tan,
+        down: found.surface + half * found.tan,
+        plan,
+        rows: 1,
+        row_step: 0.0,
+        half_width,
+        short_rows: false,
+        need: half_width,
+        aside: 0.0,
+        slide: 0.0,
+    }
+}
+
+/// How far the water at the end of `piece` (its lower one with `down`) stands over the ground just past it, at the worst place
+/// across; nothing where it falls into other water or lies at the edge of the map.
+fn end_over(
+    base: &Heightmap,
+    piece: &Laid,
+    down: bool,
+    extent: f64,
+    water: &Sheets<'_>,
+) -> Option<f64> {
+    let sign = if down { 1.0 } else { -1.0 };
+    let half_length = sign * piece.plan / 2.0;
+    let surface = piece.mid() + half_length * piece.tan_pitch();
+    let (dx, dy) = piece.chord.direction();
+    let centre = piece.centre(0.0);
+    let past = half_length + sign * PAST_END_M;
+    let mut worst: Option<f64> = None;
+    let mut across = -piece.half_width;
+    while across <= piece.half_width + 1e-9 {
+        let at = (
+            centre.0 + dx * past - dy * across,
+            centre.1 + dy * past + dx * across,
+        );
+        if !on_map(at, extent) || water.at(at).is_some() {
+            return None;
+        }
+        let over = surface - across * piece.bank - base.sample_game(at.0, at.1);
+        if over.is_finite() {
+            worst = Some(worst.map_or(over, |have| have.max(over)));
+        }
+        across += ACROSS_STEP_M;
+    }
+    worst
+}
+
+/// Tilts `piece` so that its end lies in the ground, if it stands over it. Whether the end is as good as in the ground now.
+fn sink_end(
+    base: &Heightmap,
+    piece: &mut Laid,
+    down: bool,
+    extent: f64,
+    water: &Sheets<'_>,
+) -> bool {
+    let Some(over) = end_over(base, piece, down, extent, water) else {
+        return true;
+    };
+    if over <= END_OVER_M {
+        return true;
+    }
+    let before = piece.clone();
+    let most = if piece.river {
+        RIVER_SINK_M
+    } else {
+        BED_SINK_M
+    };
+    let limit = if piece.bed {
+        (streambeds::BED_MAX_PITCH_DEG + BED_SINK_STEEPER_DEG)
+            .to_radians()
+            .tan()
+    } else {
+        max_pitch(WaterClass::River).tan() + END_EXTRA_TAN
+    };
+    let sign = if down { 1.0 } else { -1.0 };
+    let tan = before.tan_pitch();
+    let mut sunk = over + END_OVER_M;
+    // the end comes nearer as the piece is tilted, so the ground there is read again
+    for _ in 0..3 {
+        let turned = (tan - sign * sunk / before.plan.max(1e-6)).clamp(-limit, limit);
+        if sunk > most || (turned.atan() - tan.atan()).abs() > SINK_DEG.to_radians() {
+            break;
+        }
+        *piece = before.clone();
+        piece.tilt_about_the_other_end(turned, down);
+        match end_over(base, piece, down, extent, water) {
+            Some(left) if left > END_OVER_M => sunk += left + END_OVER_M,
+            _ => return true,
+        }
+    }
+    let left = end_over(base, piece, down, extent, water).unwrap_or(0.0);
+    if left > END_LEFT_OUT_M && piece.river {
+        // no better than it was: a river keeps its water
+        *piece = before;
+    }
+    left <= END_LEFT_OUT_M
+}
+
+/// Lays the objects of the pieces of one reach once their ends are closed, with the stones along its bed, and notes what they
+/// found.
+pub(super) fn finish_reach(
+    base: &Heightmap,
+    reach: &Reach,
+    stones: &Stones<'_>,
+    spans: &[ReachSpan],
+    shut: [bool; 2],
+    out: &mut Surfaces,
+    sheet: &mut Sheet,
+) {
+    let total = line_length(&reach.points);
+    if !(total.is_finite() && total > 0.0) {
+        return;
+    }
+    let mut slot = 0_u32;
+    let mut stretches = std::mem::take(&mut sheet.stretches).into_iter().peekable();
+    while let Some(Stretch { mut laid, run }) = stretches.next() {
+        sheet.joints(&laid);
+        while let Some(mut more) = stretches.next_if(|next| next.run == run) {
+            sheet.joints(&more.laid);
+            laid.append(&mut more.laid);
+        }
+        leaks_of(base, &laid, &mut sheet.leak);
+        faces_of(base, reach, spans, shut, run, &laid, &mut sheet.leak);
+        beds_on_their_ground(&mut laid, reach, total, stones.beside.bed);
+        slot = lay_objects(reach, &laid, slot, out);
+        sheet.pieces.append(&mut laid);
+    }
+    let mut closing = std::mem::take(&mut sheet.closing);
+    lay_objects(reach, &closing, slot, out);
+    // before the others: the last piece is the one that meets the mouth
+    closing.append(&mut sheet.pieces);
+    sheet.pieces = closing;
     // the stones along a stream's and a creek's bed (ruling 8)
     if reach.class != WaterClass::River {
         let beds: Vec<(f64, f64)> = sheet
@@ -1899,7 +2310,7 @@ fn too_long_for_nodes(reach: &Reach, length: f64) -> Option<String> {
     })
 }
 
-/// The chain of every run of a reach, its objects, its steps and its findings.
+/// The chain of every run of a reach, and where a river is wider than its pieces.
 #[expect(
     clippy::too_many_arguments,
     reason = "one input per source: the ground, the reach, the levels, the context, the leave-outs and the output"
@@ -1910,7 +2321,6 @@ fn lay_chain(
     levels: &Levels,
     ctx: &Ctx<'_>,
     keep: &Keep<'_>,
-    ground: &(dyn Fn(Pt) -> BedGround + Sync),
     spans: &[ReachSpan],
     total: f64,
     continues: [bool; 2],
@@ -1919,7 +2329,6 @@ fn lay_chain(
     sheet: &mut Sheet,
 ) {
     let mut too_long = false;
-    let mut slot = 0_u32;
     // the longest run of a river that its rows cannot cover, and the worst place of it
     let mut short_run = 0.0_f64;
     let mut short_worst: Option<(f64, f64, Pt)> = None;
@@ -1936,7 +2345,7 @@ fn lay_chain(
         }
         // no piece off the map
         let extent = f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m);
-        let mut laid: Vec<Laid> = Vec::new();
+        let first_of_run = sheet.stretches.len();
         // where the water has come to, for the stretches it leaves out
         let mut wet_to = from;
         let mut first = true;
@@ -1972,15 +2381,16 @@ fn lay_chain(
             settle(&run, &mut stretch, buried);
             first = false;
             stretch.retain(|piece| on_map(piece.centre(0.0), extent));
-            sheet.joints(&stretch);
-            laid.append(&mut stretch);
+            sheet.stretches.push(Stretch {
+                laid: stretch,
+                run: (from, to),
+            });
         }
         if to > wet_to + 1e-6 {
             sheet.dry_stretch(&run, wet_to, to);
         }
-        leaks_of(base, &laid, &mut sheet.leak);
-        faces_of(base, reach, spans, shut, (from, to), &laid, &mut sheet.leak);
-        for piece in &laid {
+        let of_run = sheet.stretches.get(first_of_run..).unwrap_or(&[]);
+        for piece in of_run.iter().flat_map(|stretch| &stretch.laid) {
             // the metres of the piece whose own trough its rows cannot cover: a pool of 10 m inside a longer piece is 10 m
             let wide_m = run
                 .nodes
@@ -2006,9 +2416,6 @@ fn lay_chain(
         }
         short_run = 0.0;
         short_worst = None;
-        beds_on_their_ground(&mut laid, reach, total, ground);
-        slot = lay_objects(reach, &laid, slot, out);
-        sheet.pieces.append(&mut laid);
     }
     if reach.class == WaterClass::River
         && let Some((deficit, need, at)) = short_report

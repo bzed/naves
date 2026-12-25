@@ -334,10 +334,24 @@ fn a_corner_shows_where_neither_ground_nor_water_covers_it() {
 
 #[test]
 fn a_river_with_open_corners_is_told() {
-    // the ground falls away 9 m beside a river that runs on a narrow dam: its corners cannot lie in the ground
-    let height = |x: f64, y: f64| 500.0 - 0.01 * y - 3.0 * (x.abs() - 9.0).max(0.0);
-    let (net, base) = water(WaterClass::River, 15.0, height);
-    let (surfaces, ground) = lay(&net, &base, &Beside::NOTHING);
+    // a river laid on level ground with no channel dug for it: nothing covers its corners
+    let (net, ground) = water(WaterClass::River, 15.0, |_, y| 500.0 - 0.01 * y);
+    let levels = levels_of(&net, &ground);
+    let planes = lake_planes(&ground, &net, &levels, &catalog());
+    let mut levels = levels;
+    for knot in levels.reach_surface.get_mut("1#0").unwrap() {
+        knot.1 += 3.0;
+    }
+    let surfaces = surface_objects_beside(
+        &ground,
+        &net,
+        &levels,
+        &planes,
+        &catalog(),
+        7,
+        &BTreeMap::new(),
+        &Beside::NOTHING,
+    );
     let shown = shown_corners(&surfaces.sheets, &ground);
     let told: Vec<_> = surfaces
         .findings

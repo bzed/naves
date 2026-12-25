@@ -9,6 +9,10 @@
 //! the shore goes on further into the lake. What is left has ground around it on all sides. Only a small hollow that the
 //! ground closes behind is filled ([`Basin::fill`]).
 //!
+//! **The bed of a small stream may rise to the shore** (`Site::Bed`): where its V cuts into the shore of a lake, the vertex is
+//! raised to a sill just over the water ([`sill_allowed`]), so that the lake ends there and the stream comes in
+//! over it.
+//!
 //! **The squares lie on the terrain's own grid** ([`Basin::tiles`]). Each covers whole cells, every cell that touches the
 //! lake's water lies in one, and beside those only cells whose ground is above the water. The edges of the squares then run
 //! along ground that stands over them, and the line one sees is where the ground meets the water.
@@ -17,11 +21,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::lakes::WaterMask;
 use super::{
-    LAKE_GROUND_ABOVE_M, LAKE_PLANE_OVERLAP_M, LAKE_PLANE_SIDE_M, OTHER_WATER_M, SHEET_SHOWS_M,
+    LAKE_GROUND_ABOVE_M, LAKE_PLANE_OVERLAP_M, LAKE_PLANE_SIDE_M, LAKE_RAISE_MAX_M, OTHER_WATER_M,
+    SHEET_SHOWS_M,
 };
 use crate::corridor::Pt;
 use crate::heightmap::Heightmap;
-use crate::water::beds::shore_depth;
+use crate::water::beds::{ChannelAt, shore_depth};
 use crate::water::network::Lake;
 
 /// A part of a lake smaller than this many vertices of the terrain is no lake but a hole of the grid.
@@ -37,6 +42,21 @@ const AGREEMENT_MAX: usize = 400;
 /// How many places are read along the side of a cell for that.
 const AGREEMENT_STEPS: i64 = 4;
 
+/// How far the bed of a small stream is raised to a sill where it meets a lake, in metres, and how far where the ground it was
+/// dug into stands as high as the sill: that only fills the end of its channel again.
+const BED_RAISE_MAX_M: f64 = 1.0;
+const BED_FILL_MAX_M: f64 = 1.7;
+
+/// Whether the bed of a small stream at the height `bed`, dug into ground at `own`, may be raised to `target`.
+pub(crate) fn sill_allowed(bed: f64, own: f64, target: f64) -> bool {
+    let most = if target - own <= LAKE_RAISE_MAX_M {
+        BED_FILL_MAX_M
+    } else {
+        BED_RAISE_MAX_M
+    };
+    target - bed <= most
+}
+
 /// The ground of a vertex beside a lake.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Site {
@@ -48,6 +68,8 @@ enum Site {
     Fixed(f64),
     /// The ground as it is, which can be raised.
     Own(f64),
+    /// The bed of a small stream that meets the lake, which can be raised to a sill, and the ground it is dug into.
+    Bed(f64, f64),
 }
 
 /// What a lake is planned on.
@@ -57,8 +79,8 @@ pub(super) struct Around<'a> {
     pub level: f64,
     /// The vertices a road, a track or a lot stands on, with their height.
     pub roads: &'a BTreeMap<usize, f64>,
-    /// The vertices in the channel of a waterway, with the height of its water.
-    pub channels: &'a BTreeMap<usize, f64>,
+    /// The vertices in the channel of a waterway, with its water and its ground there.
+    pub channels: &'a BTreeMap<usize, ChannelAt>,
     /// The other lakes, with their level.
     pub lakes: Vec<(&'a WaterMask, f64)>,
 }
@@ -171,8 +193,15 @@ impl<'a> Basin<'a> {
             .h
             .get(vertex)
             .map_or(f64::NAN, |&h| f64::from(h));
+        let channel = self.around.channels.get(&vertex);
         if self.mask_holds(col, row) {
-            return Site::Own(own);
+            // where the lake ends before its outline, the bed of a small stream that flows into it is dug into its shore
+            return match channel {
+                Some(channel) if channel.water.is_none() && channel.ground < own => {
+                    Site::Bed(channel.ground, own)
+                }
+                _ => Site::Own(own),
+            };
         }
         let lakes = self.around.lakes.iter().filter_map(|(mask, level)| {
             let (Ok(col), Ok(row)) = (u32::try_from(col), u32::try_from(row)) else {
@@ -181,10 +210,16 @@ impl<'a> Basin<'a> {
             mask.holds(col, row).then_some(*level)
         });
         let other = lakes
-            .chain(self.around.channels.get(&vertex).copied())
+            .chain(channel.and_then(|channel| channel.water))
             .fold(f64::NAN, f64::max);
         if other.is_nan() {
-            Site::Own(own)
+            channel.map_or(Site::Own(own), |channel| {
+                if channel.ground < own {
+                    Site::Bed(channel.ground, own)
+                } else {
+                    Site::Own(own)
+                }
+            })
         } else if other > self.around.level - OTHER_WATER_M {
             Site::Water
         } else {
@@ -210,6 +245,7 @@ impl<'a> Basin<'a> {
             Site::Off | Site::Water => true,
             Site::Fixed(height) => height > self.around.level - SHEET_SHOWS_M,
             Site::Own(height) => self.over_water() - height <= self.raise_max_m + 1e-6,
+            Site::Bed(height, own) => sill_allowed(height, own, self.over_water()),
         }
     }
 
@@ -380,19 +416,31 @@ impl<'a> Basin<'a> {
 
     /// The vertices of the shore that are raised, with the height each is raised to.
     pub(super) fn raised(&self) -> BTreeMap<usize, f64> {
-        let mut out = BTreeMap::new();
-        for (index, _) in self.pool.iter().enumerate().filter(|(_, pool)| **pool) {
-            for (col, row) in Self::beside(self.place(index)) {
-                if !self.holds(col, row)
-                    && let Site::Own(height) = self.site(col, row)
-                    && height < self.over_water()
-                    && let Some(vertex) = self.vertex(col, row)
-                {
-                    out.insert(vertex, self.over_water());
-                }
-            }
-        }
-        out
+        self.beside_pool()
+            .filter(|&(_, site)| {
+                matches!(site, Site::Own(height) | Site::Bed(height, _) if height < self.over_water())
+            })
+            .map(|(vertex, _)| (vertex, self.over_water()))
+            .collect()
+    }
+
+    /// The vertices of the shore whose ground no other water or road makes, and how high they have to stand.
+    pub(super) fn shore(&self) -> BTreeMap<usize, f64> {
+        self.beside_pool()
+            .filter(|&(_, site)| matches!(site, Site::Own(_) | Site::Bed(..)))
+            .map(|(vertex, _)| (vertex, self.over_water()))
+            .collect()
+    }
+
+    /// The vertices on the map beside those the lake holds.
+    fn beside_pool(&self) -> impl Iterator<Item = (usize, Site)> + '_ {
+        self.pool
+            .iter()
+            .enumerate()
+            .filter(|(_, pool)| **pool)
+            .flat_map(|(index, _)| Self::beside(self.place(index)))
+            .filter(|&(col, row)| !self.holds(col, row))
+            .filter_map(|(col, row)| Some((self.vertex(col, row)?, self.site(col, row))))
     }
 
     /// Whether the cell with its first vertex at (`col`, `row`) has the lake's water in it.
@@ -409,7 +457,7 @@ impl<'a> Basin<'a> {
             .all(|(x, y)| match self.site(col + x, row + y) {
                 Site::Off => true,
                 Site::Water => false,
-                Site::Fixed(height) | Site::Own(height) => {
+                Site::Fixed(height) | Site::Own(height) | Site::Bed(height, _) => {
                     self.holds(col + x, row + y) || height >= self.over_water()
                 }
             })
@@ -508,7 +556,7 @@ impl<'a> Basin<'a> {
         let ground = |col: i64, row: i64| -> Option<f64> {
             let own = match self.site(col, row) {
                 Site::Own(height) => height,
-                Site::Off | Site::Water | Site::Fixed(_) => return None,
+                Site::Off | Site::Water | Site::Fixed(_) | Site::Bed(..) => return None,
             };
             Some(if !self.holds(col, row) {
                 own.max(level)

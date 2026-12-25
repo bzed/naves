@@ -39,6 +39,12 @@
 //! ruling 5; water plan Task 5, fix round 1, ruling M2), so a bed 3 m deep is reached 9 m inside the outline and the bed
 //! is flat beyond that. An island stays land, and an intermittent lake gets no bed at all.
 //!
+//! **An open end runs out**: where a reach starts from nothing or stops, its bed comes up to the ground, so that the last piece
+//! of water can end in the ground (Task 7a).
+//!
+//! **A sill keeps the shore of a lake whole** where a small stream meets it: over the last [`SILL_M`] metres the bed of the
+//! stream rises to just over the lake, and what the lake's planes still need there is raised as far as `sill_allowed` lets it.
+//!
 //! **The lowest claim wins a vertex** (ruling 4): where two reaches meet, the lower of their beds is the ground at the
 //! vertices both of them cover, so that no wall of ground is left in the mouth of a confluence.
 //!
@@ -66,7 +72,7 @@ use crate::water::crossings::{
 };
 use crate::water::levels::Levels;
 use crate::water::network::{FlowNetwork, Lake, LakeNodes, Reach};
-use crate::water::pieces::{LakePlanes, lake_leaks};
+use crate::water::pieces::{LAKE_GROUND_ABOVE_M, LakePlanes, lake_leaks, sill_allowed};
 use crate::water::{BANK_FREEBOARD_M, DEFAULT_LAKE_DEPTH_M, SWIM_DEPTH_M};
 
 /// How far from the centre line of a channel its cut may reach, in metres: beyond the top of its banks a cutting goes
@@ -260,6 +266,40 @@ fn open_ends(net: &FlowNetwork) -> BTreeMap<&str, [bool; 2]> {
         .collect()
 }
 
+/// What is known of the two ends of a reach: which are open ([`open_ends`]), and how high its sill at a lake is ([`lake_sills`]).
+type Ends = ([bool; 2], [Option<f64>; 2]);
+
+/// How far the bed of each small stream rises at its start and at its end where that lies at the shore of a lake that gets
+/// water, in metres: up to [`LAKE_GROUND_ABOVE_M`] over the lake. The channel would else cut the shore the lake's sheet ends in.
+fn lake_sills<'a>(
+    net: &'a FlowNetwork,
+    levels: &Levels,
+    planes: &LakePlanes,
+) -> BTreeMap<&'a str, [Option<f64>; 2]> {
+    let lakes = LakeNodes::of(&net.lakes);
+    let laid: BTreeSet<&str> = planes.planes.iter().map(|p| p.lake.as_str()).collect();
+    net.reaches
+        .iter()
+        .filter(|reach| is_small(reach))
+        .filter_map(|reach| {
+            let rise = |end: usize| {
+                let (point, along) = if end == 0 {
+                    (reach.points.first(), 0.0)
+                } else {
+                    (reach.points.last(), reach.length_m())
+                };
+                let lake = net.lakes.get(lakes.hold(*point?)?)?;
+                let level = levels.lake_level.get(&lake.id)?;
+                let floor = levels.bank_top(&reach.id, along)? - figures(reach.channel).1;
+                laid.contains(lake.id.as_str())
+                    .then_some(level + LAKE_GROUND_ABOVE_M - floor)
+            };
+            let sills = [rise(0), rise(1)];
+            (sills != [None, None]).then_some((reach.id.as_str(), sills))
+        })
+        .collect()
+}
+
 /// What lies behind the open ends of a reach: beyond the plane square to the line at such an end, only the channel itself is
 /// rounded off, and the ground is not cut (water plan Task 8). A source at the foot of a steep slope would otherwise dig
 /// the cut of its banks back into it.
@@ -319,6 +359,15 @@ pub fn carve(
     carve_beside(base, net, levels, spans, lake_depth_m, planes, &[])
 }
 
+/// The ids of the small streams ([`is_small`]).
+fn small_reaches(net: &FlowNetwork) -> BTreeSet<&str> {
+    net.reaches
+        .iter()
+        .filter(|reach| is_small(reach))
+        .map(|reach| reach.id.as_str())
+        .collect()
+}
+
 /// [`carve`] beside the roads and tracks that are built: `kept` has one flag per vertex of `base`, for the ground they
 /// run on ([`crate::conform::footprint`]), and may be empty.
 ///
@@ -360,10 +409,13 @@ pub fn carve_beside(
     // no bed of another reach is dug into the channel a culvert's span covers
     let culverts = culvert_vertices(base, net, spans, cell);
     let open = open_ends(net);
+    let sills = lake_sills(net, levels, planes);
     for reach in &net.reaches {
         let out = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
         let ends = open.get(reach.id.as_str()).copied().unwrap_or_default();
         bed.water(&reach.id, BedKind::of(reach.class));
+        let sills = sills.get(reach.id.as_str()).copied().unwrap_or_default();
+        let ends = (ends, sills);
         dig_reach(base, reach, levels, cell, (out, &culverts, ends), &mut bed);
     }
     for lake in &net.lakes {
@@ -372,7 +424,7 @@ pub fn carve_beside(
     }
     // a plane only raises ground, and which lake's it is is not told
     bed.water("", BedKind::Lake);
-    raise_by_planes(base, planes, &mut bed);
+    raise_by_planes(base, planes, &small_reaches(net), &mut bed);
     // what still lies under the water of a lake, from the ground as it ends up
     let leaks = lake_leaks(base, net, levels, planes, &|vertex| {
         bed.ground(base, vertex)
@@ -410,8 +462,8 @@ pub fn carve_beside(
             *flag = true;
         }
     }
-    // the ground the lake planes raised is held as a lake's bed is: a road may not fill it back under the water
-    for &vertex in &bed.raised {
+    // the shore of a lake with planes is held as its bed is: no road may cut it away from the edge of the water
+    for vertex in bed.raised.iter().chain(planes.shore.keys()).copied() {
         if let Some(flag) = held.get_mut(vertex) {
             *flag = true;
         }
@@ -1196,7 +1248,7 @@ fn dig_reach(
     reach: &Reach,
     levels: &Levels,
     cell: f64,
-    (spans, culverts, open): (&[ReachSpan], &BTreeMap<usize, f64>, [bool; 2]),
+    (spans, culverts, (open, sills)): (&[ReachSpan], &BTreeMap<usize, f64>, Ends),
     bed: &mut Bed<'_>,
 ) {
     // a reach with no length has no sides and no ends
@@ -1224,7 +1276,8 @@ fn dig_reach(
     }
     // the parts a crossing takes are its own (water plan Task 7): no bed, no bank and no cut there
     let taken = Taken::of(spans, depth_m, base)
-        .running_out((open[1] && reach.class != WaterClass::River).then(|| reach.length_m()));
+        .running_out(open, reach.length_m())
+        .with_sills(sills, reach.length_m());
     let roads = bed.kept_of(&nearest, &taken);
     // a vertex that is nearer to the line of a culvert than to this reach's own is the culvert's: no bed of this one
     let apart = |vertex: usize| narrow && is_the_culverts(vertex, culverts, &nearest);
@@ -1323,27 +1376,85 @@ fn dig_reach(
     }
 }
 
-/// The vertices within the channels of the rivers and streams of `net`, up to the top of their banks, with the height of the
-/// water there: the lowest of the waters that share one.
+/// What a waterway makes of a vertex in its channel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ChannelAt {
+    /// The height of its water, for one that covers the vertex.
+    pub(crate) water: Option<f64>,
+    /// How high the ground stands there at most once it is dug.
+    pub(crate) ground: f64,
+}
+
+/// The vertices within the channels of the waterways of `net`, up to the top of their banks, with what the lowest of the waters
+/// that share one makes of it. A small stream covers none: only the middle of its V has water. At its end at a lake its bed is
+/// taken to rise as [`lake_sills`] makes it.
 pub(crate) fn channel_water(
     base: &Heightmap,
     net: &FlowNetwork,
     levels: &Levels,
-) -> BTreeMap<usize, f64> {
+) -> BTreeMap<usize, ChannelAt> {
     let cell = f64::from(base.cell_m);
-    let mut out: BTreeMap<usize, f64> = BTreeMap::new();
-    for reach in net
-        .reaches
-        .iter()
-        .filter(|reach| !matches!(reach.class, WaterClass::Creek))
-    {
+    let lakes = LakeNodes::of(&net.lakes);
+    let mut out: BTreeMap<usize, ChannelAt> = BTreeMap::new();
+    for reach in &net.reaches {
+        let small = is_small(reach);
+        if reach.class == WaterClass::Creek && !small {
+            continue;
+        }
         let (bed_m, depth_m, slope) = figures(reach.channel);
-        let half = bed_m.max(cell) / 2.0 + depth_m / slope;
-        for (vertex, (_, along)) in nearest_by_vertex(base, &reach.points, cell, half) {
-            if let Some(top) = levels.bank_top(&reach.id, along) {
+        // the sides of the V of a small stream are gentle: it is wider at its top than a channel with a flat bed
+        let half = if small {
+            V_FLOOR_M + (depth_m + V_TOP_M) / V_SLOPE
+        } else {
+            bed_m.max(cell) / 2.0 + depth_m / slope
+        };
+        let length = reach.length_m();
+        // how far the bed of a small stream rises at its two ends for a lake that gets water there
+        let rise = |end: Option<&Pt>, along: f64| {
+            let lake = net.lakes.get(lakes.hold(*end?)?)?;
+            let level = levels.lake_level.get(&lake.id)?;
+            Some(level + LAKE_GROUND_ABOVE_M - levels.bank_top(&reach.id, along)? + depth_m)
+        };
+        let sills = if small {
+            [
+                rise(reach.points.first(), 0.0),
+                rise(reach.points.last(), length),
+            ]
+        } else {
+            [None; 2]
+        };
+        for (vertex, (distance, along)) in nearest_by_vertex(base, &reach.points, cell, half) {
+            let Some(top) = levels.bank_top(&reach.id, along) else {
+                continue;
+            };
+            let lift = sills
+                .iter()
+                .zip([along, length - along])
+                .filter_map(|(rise, from)| Some((*rise)? * (1.0 - from / SILL_M)))
+                .fold(0.0, f64::max);
+            let found = if small {
+                let floor = top - depth_m + lift;
+                // where a lake holds it up it has a flat bed, at every corner of the cells its line crosses
+                let flat = levels.is_backed_up(&reach.id, along)
+                    && distance < cell * std::f64::consts::SQRT_2;
+                ChannelAt {
+                    water: None,
+                    ground: if flat {
+                        floor
+                    } else {
+                        v_height(distance, floor, top, slope)
+                    },
+                }
+            } else {
                 let water = top - BANK_FREEBOARD_M;
-                let have = out.entry(vertex).or_insert(water);
-                *have = have.min(water);
+                ChannelAt {
+                    water: Some(water),
+                    ground: water,
+                }
+            };
+            let have = out.entry(vertex).or_insert(found);
+            if found.ground < have.ground {
+                *have = found;
             }
         }
     }
@@ -1387,12 +1498,15 @@ struct Taken<'a> {
     width: u32,
     /// The depth of the channel, in metres.
     depth_m: f64,
-    /// The length of a reach whose water stops at its end, and over how many metres its bed runs out there.
-    runs_out: Option<(f64, f64)>,
+    /// The places where the water of a reach starts or stops, over how many metres its bed runs out there, and by how much.
+    runs_out: Vec<(f64, f64, f64)>,
 }
 
 /// How many metres of the reach the bed of a water that ends in nothing takes for each metre it rises to its bank top.
 const RUN_OUT_RUN: f64 = 12.0;
+
+/// How long the sill of a small stream at the shore of a lake is, in metres: a cell of the usual terrain and a half.
+const SILL_M: f64 = 6.0;
 
 impl<'a> Taken<'a> {
     fn of(spans: &'a [ReachSpan], depth_m: f64, base: &Heightmap) -> Taken<'a> {
@@ -1402,15 +1516,32 @@ impl<'a> Taken<'a> {
             cell: f64::from(base.cell_m),
             width: base.size,
             depth_m,
-            runs_out: None,
+            runs_out: Vec::new(),
         }
     }
 
-    /// With the bed of a stream or a creek running out to the top of its banks at the end of the reach, where its water stops: over
-    /// [`RUN_OUT_RUN`] metres for each metre of its depth, or half of its `length`.
-    fn running_out(mut self, length: Option<f64>) -> Taken<'a> {
-        self.runs_out =
-            length.map(|length| (length, (self.depth_m * RUN_OUT_RUN).min(length / 2.0)));
+    /// With the bed running out to the top of its banks at the `open` ends of a reach of `length` metres, where its water starts
+    /// or stops: over [`RUN_OUT_RUN`] metres for each metre of its depth, or half of the length.
+    fn running_out(mut self, open: [bool; 2], length: f64) -> Taken<'a> {
+        let run = (self.depth_m * RUN_OUT_RUN).min(length / 2.0);
+        for (at, _) in [0.0, length]
+            .into_iter()
+            .zip(open)
+            .filter(|(_, open)| *open)
+        {
+            self.runs_out.push((at, run, self.depth_m));
+        }
+        self
+    }
+
+    /// With a sill at the ends of a small stream of `length` metres that lie at the shore of a lake: the bed rises by `sills`
+    /// metres there, so that the edge of the lake's water lies in the ground.
+    fn with_sills(mut self, sills: [Option<f64>; 2], length: f64) -> Taken<'a> {
+        for (at, rise) in [0.0, length].into_iter().zip(sills) {
+            if let Some(rise) = rise.filter(|rise| *rise > 0.0) {
+                self.runs_out.push((at, SILL_M, rise));
+            }
+        }
         self
     }
 
@@ -1426,10 +1557,10 @@ impl<'a> Taken<'a> {
     fn lift(&self, along: f64) -> f64 {
         let out = self
             .runs_out
-            .filter(|&(_, run)| run > 0.0)
-            .map_or(0.0, |(length, run)| {
-                self.depth_m * (1.0 - (length - along) / run).clamp(0.0, 1.0)
-            });
+            .iter()
+            .filter(|(_, run, _)| *run > 0.0)
+            .map(|&(at, run, rise)| rise * (1.0 - (along - at).abs() / run).clamp(0.0, 1.0))
+            .fold(0.0, f64::max);
         self.spans
             .iter()
             .filter(|s| s.kind == SpanKind::Ford && s.from_m <= s.to_m)
@@ -1819,7 +1950,12 @@ fn channel_strip(reach: &Reach, levels: &Levels, half_width: f64) -> Option<Road
 
 /// Raises the ground the planes of the lakes raise, as the plan of the planes says it (one computation, fix round 1): a
 /// vertex of a channel or of the water of a lake keeps its own ground, and the rest is held as a lake's bed is.
-fn raise_by_planes(base: &Heightmap, planes: &LakePlanes, bed: &mut Bed<'_>) {
+fn raise_by_planes(
+    base: &Heightmap,
+    planes: &LakePlanes,
+    small: &BTreeSet<&str>,
+    bed: &mut Bed<'_>,
+) {
     for (&vertex, &target) in &planes.raised {
         if bed.inside.contains(&vertex) || bed.keeps(vertex) {
             continue;
@@ -1828,6 +1964,23 @@ fn raise_by_planes(base: &Heightmap, planes: &LakePlanes, bed: &mut Bed<'_>) {
             && target > f64::from(own)
         {
             bed.fill(vertex, target, f64::from(own));
+            bed.raised.insert(vertex);
+        }
+    }
+    // the bed of a small stream rises to a sill where it meets the lake
+    for (&vertex, &target) in &planes.shore {
+        let dug = bed.owner.get(&vertex).and_then(|&by| bed.waters.get(by));
+        let own = base.h.get(vertex).map_or(f64::NAN, |&h| f64::from(h));
+        let low = bed
+            .targets
+            .get(&vertex)
+            .is_some_and(|have| *have < target && sill_allowed(*have, own, target));
+        if low
+            && !bed.keeps(vertex)
+            && !bed.lake.contains(&vertex)
+            && dug.is_some_and(|(id, _)| small.contains(id.as_str()))
+        {
+            bed.targets.insert(vertex, target);
             bed.raised.insert(vertex);
         }
     }

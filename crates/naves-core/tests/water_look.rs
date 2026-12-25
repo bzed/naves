@@ -238,6 +238,10 @@ fn a_river_comes_down_ahead_of_a_weir() {
             "{fall:.2} m over {run:.1} m at {:.0}",
             pair[0].0
         );
+        // the bed runs out to the top of its banks at both ends
+        if !(24.0..=276.0).contains(&pair[0].0) {
+            continue;
+        }
         let bed = carved.heightmap.sample_game(200.0, 100.0 + pair[0].0);
         assert!(pair[0].1 - bed > 0.4, "{:.2} m of water", pair[0].1 - bed);
     }
@@ -260,7 +264,8 @@ fn a_river_runs_on_down_a_rapid() {
         bent_line((200.0, 100.0), &[0.0], 300.0),
     );
     let (surfaces, ground) = lay(&net, &base, &Beside::NOTHING);
-    for y in (110..390).map(f64::from) {
+    // but for the ends, where the bed runs out to the top of its banks
+    for y in (125..375).map(f64::from) {
         let water = water_at(&surfaces.sheets, (200.0, y)).unwrap_or(f64::NEG_INFINITY);
         assert!(water > ground.sample_game(200.0, y), "dry at {y}");
     }
@@ -511,7 +516,14 @@ fn a_river_that_flows_into_lower_water_is_a_step_that_is_told() {
     let base = grid(1.0, 600.0, |x, y| {
         let river = (x - 300.0).abs() < 6.0 && y <= 200.0;
         let lake = (x - 300.0).abs() < 40.0 && (199.5..=240.5).contains(&y);
-        if river || lake { 499.0 } else { 502.0 }
+        if lake {
+            499.0
+        } else if river {
+            // the bed runs out where the river starts
+            499.0 + 2.3 * ((115.0 - y) / 15.0).clamp(0.0, 1.0)
+        } else {
+            502.0
+        }
     });
     let mut net = one_reach(
         "1#0",

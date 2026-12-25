@@ -502,7 +502,7 @@ pub struct Generated {
     /// [`naves_core::rail::PITCH_PIECES`] is on.
     pub pitches: Vec<f64>,
     /// How much the plane of each object rises for every metre to the right of its heading, in the order of `objects`: zero
-    /// for everything but a streambed on a steep slope.
+    /// for everything but a streambed on a steep slope and a small sheet that closes the outside of a bend of a river.
     pub banks: Vec<f64>,
     /// The outline of every object on the map in map metres, in the order of `objects`, then the deck of every
     /// span in the order of `spans`: what the map's Objects layer draws.

@@ -411,7 +411,8 @@ fn a_reach_ends_where_the_lowered_reach_it_flows_into_begins() {
         "2#0",
         WaterClass::River,
         12.0,
-        bent_line((305.0, 250.0), &[0.0], 150.0),
+        // it starts further up: a bed runs out at its start
+        bent_line((305.0, 200.0), &[0.0], 200.0),
     )
     .reaches;
     third[0].nodes = [10, 11];

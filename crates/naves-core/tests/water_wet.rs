@@ -215,12 +215,12 @@ fn a_stream_the_ground_covers_shows_no_water() {
         vec![(20.0, 200.0), (380.0, 200.0)],
     );
     let (ground, sheets) = built(&base, &net);
-    // but for the last metres, where a stream that ends in nothing runs out
+    // but for the first and last metres, where a stream runs out
     let hidden = |ground: &Heightmap| {
         let mut runs = hidden_runs(&net, &BTreeMap::new(), &Sheets::of(&sheets), 400.0, &|p| {
             ground.sample_game(p.0, p.1)
         });
-        runs.retain(|run| run.x < 370.0 || run.length_m > 8.0);
+        runs.retain(|run| (30.0..370.0).contains(&run.x) || run.length_m > 8.0);
         runs
     };
     assert_eq!(hidden(&ground), []);

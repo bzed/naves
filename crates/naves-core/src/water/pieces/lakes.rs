@@ -26,6 +26,7 @@ use crate::catalog::PieceCatalog;
 use crate::corridor::Pt;
 use crate::heightmap::Heightmap;
 use crate::validate::{Rule, Violation};
+use crate::water::beds::ChannelAt;
 use crate::water::levels::Levels;
 use crate::water::network::{FlowNetwork, Lake};
 use crate::water::stands::Stand;
@@ -135,6 +136,9 @@ pub struct LakePlanes {
     pub planes: Vec<Plane>,
     /// Every vertex of a shore that is raised, by its index in [`Heightmap::h`], with the height it is raised to.
     pub raised: BTreeMap<usize, f64>,
+    /// Every vertex of a shore that no road or other water makes, with the height the ground has to have there: the bed of a small
+    /// stream that flows in gets a sill.
+    pub shore: BTreeMap<usize, f64>,
     /// The vertices inside the outline of a lake that are not dug, by the lake: they are its shore, or a road beside them
     /// lies under its level.
     pub undug: BTreeMap<String, BTreeSet<usize>>,
@@ -388,7 +392,7 @@ struct Lakes<'a> {
     base: &'a Heightmap,
     wet: Vec<(&'a Lake, WaterMask, f64)>,
     roads: BTreeMap<usize, f64>,
-    channels: BTreeMap<usize, f64>,
+    channels: BTreeMap<usize, ChannelAt>,
 }
 
 impl<'a> Lakes<'a> {
@@ -588,6 +592,10 @@ pub fn lake_planes_beside(
             }));
         for (vertex, target) in basin.raised() {
             let entry = plan.raised.entry(vertex).or_insert(target);
+            *entry = entry.max(target);
+        }
+        for (vertex, target) in basin.shore() {
+            let entry = plan.shore.entry(vertex).or_insert(target);
             *entry = entry.max(target);
         }
         let undug = basin.undug();

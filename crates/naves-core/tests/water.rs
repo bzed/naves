@@ -5049,9 +5049,11 @@ fn a_river_bed_is_surface_minus_depth_with_1_5_banks() {
     assert_close(vertex_at(&carved.heightmap, 50, 61), 100.0);
     // and beyond the top of the banks nothing is cut: the cut only follows the ground up
     assert_close(vertex_at(&carved.heightmap, 50, 62), 100.0);
-    // the terrain is only what was claimed: the ends of the river are dug as well
-    assert_close(vertex_at(&carved.heightmap, 10, 50), bed);
-    assert_close(vertex_at(&carved.heightmap, 89, 50), bed);
+    // the bed runs out to the top of its banks where the river starts and stops
+    assert_close(vertex_at(&carved.heightmap, 10, 50), 100.0);
+    assert_close(vertex_at(&carved.heightmap, 90, 50), 100.0);
+    assert_close(vertex_at(&carved.heightmap, 35, 50), bed);
+    assert_close(vertex_at(&carved.heightmap, 65, 50), bed);
     // nothing was built up
     assert_close(carved.fill_m3, 0.0);
     assert!(carved.cut_m3 > 0.0);
@@ -5254,8 +5256,8 @@ fn a_bank_on_a_cross_slope_has_its_crest_on_the_first_vertices_outside_the_bed()
             };
             let inside = |col: u32, row: u32| {
                 let along = along_of(col, row);
-                // the bed runs out over its last metres
-                along >= 2.0 && along <= run - 14.0
+                // the bed runs out over its first and last metres
+                along >= 14.0 && along <= run - 14.0
             };
             // the bed the carve dug: the ground it lowered
             let mut bed: BTreeSet<(u32, u32)> = BTreeSet::new();
@@ -5491,7 +5493,8 @@ fn a_stream_on_a_cross_slope_comes_down_instead_of_a_wall_going_up() {
     );
 }
 
-/// Over how many metres the bed of a stream or a creek runs out where it ends in nothing, at the most, on cells of 4 m.
+/// Over how many metres the bed of a stream or a creek runs out where it starts and where it ends in nothing, at the most, on
+/// cells of 4 m.
 const RUN_OUT_M: f64 = 12.0;
 
 #[test]
@@ -5524,7 +5527,7 @@ fn a_narrow_bed_is_dug_where_its_line_runs_between_or_across_the_rows() {
         let bed = bed_top - Channel::of(WaterClass::Stream, None).depth_m;
         let allowed = bed + 0.05;
         let length = (points[1].0 - points[0].0).hypot(points[1].1 - points[0].1);
-        let mut along = 0.0_f64;
+        let mut along = RUN_OUT_M;
         while along <= length - RUN_OUT_M {
             let t = along / length;
             let at = (
@@ -5589,13 +5592,14 @@ fn no_reach_is_left_undug() {
     for reach in &net.reaches {
         let depth = reach.channel.depth_m;
         let length = reach.length_m();
-        let mut along = 0.0_f64;
-        // a stream and a creek run out where they end in nothing
-        let dug = if reach.class == WaterClass::River {
-            length
+        // a waterway runs out where it starts and where it ends in nothing: 12 m for each metre of its depth
+        let run_out = if reach.class == WaterClass::River {
+            2.0 * RUN_OUT_M
         } else {
-            length - RUN_OUT_M
+            RUN_OUT_M
         };
+        let mut along = run_out;
+        let dug = length - run_out;
         while along <= dug {
             let at = reach
                 .at(along / length)
@@ -6031,17 +6035,17 @@ fn a_span_is_left_undug_for_a_crossing() {
     // The spans are the parts of a reach the crossings take (water plan Task 7): a culvert or a ford is the road's, and
     // the bed is not dug there. They are given in metres along the reach from where the water enters it, by reach id; the
     // crossings give them (water plan Task 7).
-    let base = grid(1.0, 100.0, |_, _| 100.0);
+    let base = grid(1.0, 140.0, |_, _| 100.0);
     let net = net_of(vec![line_of(
         "30#0",
         WaterClass::River,
-        vec![(10.0, 50.5), (90.0, 50.5)],
+        vec![(10.0, 50.5), (130.0, 50.5)],
         [1, 2],
     )]);
     let levels = flat_bank(&net, 100.0);
     let bed = bed_of(WaterClass::River, 100.0);
     let mut spans = naves_core::water::crossings::Spans::new();
-    spans.insert("30#0".to_string(), vec![ReachSpan::left_out(30.0, 40.0)]);
+    spans.insert("30#0".to_string(), vec![ReachSpan::left_out(50.0, 60.0)]);
     let (carved, _findings) = carve(
         &base,
         &net,
@@ -6050,20 +6054,20 @@ fn a_span_is_left_undug_for_a_crossing() {
         DEFAULT_LAKE_DEPTH_M,
         &LakePlanes::default(),
     );
-    // 30 to 40 m along the reach is x 40 to 50: the bed there is the ground's own height
-    for col in 40..=50 {
+    // 50 to 60 m along the reach is x 60 to 70: the bed there is the ground's own height
+    for col in 60..=70 {
         assert_close(vertex_at(&carved.heightmap, col, 50), 100.0);
     }
     // and dug before and after it
-    assert_close(vertex_at(&carved.heightmap, 30, 50), bed);
-    assert_close(vertex_at(&carved.heightmap, 60, 50), bed);
+    assert_close(vertex_at(&carved.heightmap, 50, 50), bed);
+    assert_close(vertex_at(&carved.heightmap, 80, 50), bed);
     // the held vertices follow the dig
     let size = usize::try_from(base.size).unwrap_or(0);
     let index = |col: u32, row: u32| {
         usize::try_from(row).unwrap_or(0) * size + usize::try_from(col).unwrap_or(0)
     };
-    assert!(carved.held.get(index(30, 50)).copied().unwrap_or(false));
-    assert!(!carved.held.get(index(45, 50)).copied().unwrap_or(false));
+    assert!(carved.held.get(index(50, 50)).copied().unwrap_or(false));
+    assert!(!carved.held.get(index(65, 50)).copied().unwrap_or(false));
     // no spans at all is the whole reach
     let (whole, _findings) = carve(
         &base,
@@ -6073,7 +6077,7 @@ fn a_span_is_left_undug_for_a_crossing() {
         DEFAULT_LAKE_DEPTH_M,
         &LakePlanes::default(),
     );
-    assert_close(vertex_at(&whole.heightmap, 45, 50), bed);
+    assert_close(vertex_at(&whole.heightmap, 65, 50), bed);
 }
 
 #[test]
@@ -6399,7 +6403,8 @@ fn the_ground_on_the_centre_line_of_a_steep_reach_stays_under_its_water() {
                             );
                             // the bed's full depth under the bank top, not only the water's surface: the water keeps its depth
                             let depth = Channel::of(class, None).depth_m;
-                            let mut along = 2.0 * cell;
+                            // but for the ends, where the bed runs out
+                            let mut along = 2.0 * cell + RUN_OUT_M;
                             while along <= run - 2.0 * cell - RUN_OUT_M {
                                 let at = (from.0 + dir.0 * along, from.1 + dir.1 * along);
                                 let surface = levels.bank_top("s#0", along).unwrap() - depth;
@@ -6693,7 +6698,9 @@ fn pieces_cover_the_trough_at_every_sample_of_a_bend() {
                     (1.0, 0.0)
                 };
                 let normal = (-dy, dx);
-                let level = along(at, knots);
+                // a river lies 0.6 m lower in its channel than the solve put it
+                let drawn = if class == WaterClass::River { 0.6 } else { 0.0 };
+                let level = along(at, knots) - drawn;
                 let Some((left, right)) =
                     trough_across(&carved.heightmap, level, place, normal, limit)
                 else {
@@ -6849,10 +6856,14 @@ fn river_pieces_follow_the_surface_pitch() {
             (surface - level.height - below).abs() < 1e-9,
             "the origin of the piece at {along:.0} m is not 0.17 m under its water"
         );
-        let want = along_at(*along, knots);
+        // the river lies 0.6 m lower in its channel than the solve put it, but not under what it ends at
+        if *along > 370.0 {
+            continue;
+        }
+        let want = along_at(*along, knots) - 0.6;
         assert!(
             (level.height + naves_core::water::pieces::RIVER_ORIGIN_BELOW_SURFACE_M - want).abs()
-                < 0.60,
+                < 0.10,
             "the water of the piece at {along:.0} m stands {:.2} m off the profile",
             level.height + naves_core::water::pieces::RIVER_ORIGIN_BELOW_SURFACE_M - want
         );
@@ -7719,14 +7730,16 @@ fn nothing_is_cut_behind_an_end_where_the_water_starts_or_stops() {
             vertex_at(&base, col, row),
         );
     }
-    // the water has its bed from its start on, and it runs out to its bank top at its end
-    for col in [30, 31, 60] {
+    // the water has its bed between its ends, and it runs out to its bank top at both
+    for col in [36, 45, 60] {
         assert_close(
             vertex_at(&carved.heightmap, col, 50),
             bed_of(WaterClass::Stream, 100.0),
         );
     }
-    assert_close(vertex_at(&carved.heightmap, 70, 50), 100.0);
+    for col in [30, 70] {
+        assert_close(vertex_at(&carved.heightmap, col, 50), 100.0);
+    }
 }
 
 #[test]

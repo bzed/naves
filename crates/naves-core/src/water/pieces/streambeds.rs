@@ -61,8 +61,8 @@ const SHEET_IN_AIR_M: f64 = 0.5;
 const PENALTY_SHEET_SHOWN: f64 = 15.0;
 
 /// How much further than a piece its water is kept from a road, in metres to the side and up: a road is read at places.
-const ROAD_BESIDE_M: f64 = 0.5;
-const ROAD_UNDER_M: f64 = 0.1;
+pub(super) const ROAD_BESIDE_M: f64 = 0.5;
+pub(super) const ROAD_UNDER_M: f64 = 0.1;
 
 /// What a metre of ground over the slab on the line costs per metre of length, in objects: the water is to be seen.
 const PENALTY_BURIED: f64 = 40.0;
@@ -156,7 +156,7 @@ pub(super) fn candidates(
             scale,
         };
         if on_a_road(
-            run,
+            &run.dry,
             (middle, dir),
             (laid.flat + ROAD_BESIDE_M, half + ROAD_BESIDE_M),
             (laid.mid + ROAD_UNDER_M, tan, laid.bank),
@@ -175,6 +175,7 @@ pub(super) fn candidates(
             down: end.prof,
             half,
             bank: laid.bank,
+            aside: 0.0,
             cost: laid.cost(run, (from, to), (d, overlap)),
         });
     }
