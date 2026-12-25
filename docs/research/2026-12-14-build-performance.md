@@ -448,3 +448,53 @@ What the table says about a warm build:
 - The fit spans are gone (`0` calls), and with them the whole fitting cost: `fn.roadfit.fit_memo` falls from `38.303 s` to `0.050 s` — 10 922 memo requests answered from memory and from the folder in 50 ms, ~4.6 µs each (a file read, the JSON reader and the check of every model against the pieces).
 - What stays is what does not fit pieces: `fn.railwiden.widen_stretch` (`24.092 s` → `24.533 s`, the widen loop of the rail stage, 310 calls) and `stage.place_rails_water` (`11.003 s` → `5.048 s`, the water lines for the rails; that is not a fit cost, the whole run's memo is `0.050 s`). So a warm build is `stage.place_roads 30.098 s` of which `25.963 s` is the rail stage, and the rest is the layers, the mission, the packing and the ground.
 - The moved map on another map's folder pays only for the five fits that read the moved node (`fn.roadfit.fit_line_with 5 total 1.823`); its `place_once`/`end_depth` totals (`2.862 s` / `0.516 s`) are above the warm run's (`2.372 s` / `0.054 s`) by exactly those fits.
+
+## 10. The corridor step and the stream spurs with water on (2026-12-25)
+
+With the water stage on, the example at 2048 builds almost six times as long as with it off. This section says where the time goes and what was taken out of it **without changing a byte of the result**.
+
+Measured with `road-analysis` (`NAVES_WATER=on|off NAVES_RAIL=on NAVES_RAIL_ONLY=1 NAVES_HEIGHT_SOLVE=joints`), a warm fit cache, at most two cores. The machine was busy with other work all the time (load 12 to 50), and the wall time of the *same* program went from 236 s to 304 s and more, so the count of instructions is the figure to trust.
+
+### Where the time went (2048, water on, 2 threads, before)
+
+| Part | Time | Why |
+|---|---:|---|
+| the solver (`clarabel`) in `stage.corridor` | about 110 of 159 s | one group holds 3098 lines, and eight rounds of it are eight different problems of 77,000 to 80,500 unknowns and up to 438,000 rows, about 100 iterations and 12 to 16 s each, on one thread |
+| the rest of `stage.corridor` | about 49 s | the same 3098 lines were measured again for each of some 40 small solves (neighbours, conflicts, crossings: about 0.75 s each), on one thread |
+| `stage.water_spurs` | 40 s | every candidate line walked from its start for every place, and the whole profile measured for lines that cheaper rules refuse |
+| `stage.water_beside_roads` | 14 s | six rounds of laying the water pieces; not touched here |
+
+### Before and after
+
+| Build | Wall before | Wall after | CPU before | CPU after |
+|---|---:|---:|---:|---:|
+| 2048, water on | 236 s | 198 s | 274 s | 229 s |
+| 2048, water on, both again one after the other | 304 s | 279 s | 332 s | 312 s |
+| 2048, water off | 40.7 s | 40.4 s | 42.8 s | 43.8 s |
+| 1024, water on | 259 s | 243 s | 286 s | 274 s |
+| 1024, water off | 46.9 s | 40.4 s | 47.4 s | 42.5 s |
+| 4096, water on | 274 s | 262 s | 332 s | 314 s |
+| 4096, water off | 47.1 s (whole run) | 46.1 s (whole run) | 47.4 s | 48.1 s |
+
+Instructions at 2048: water on 3,550 to 3,096 thousand million (13 % less), water off 694 to 629 (9 % less). In the first pair of runs `stage.corridor` went from 159 s to 134 s and `stage.water_spurs` from 40 s to 30 s.
+
+The digests of the surfaces, tilts, footprints, warnings and spans, and a digest over every finding, are the same before and after: with water on and off at 1024, 2048 (1, 2 and 4 threads) and 4096 (2 threads), and on two synthetic maps.
+
+### Growth
+
+A synthetic map of 4 km with 100 streams, 50 ponds and 20 roads, and one of 8 km with 500 streams, 250 ponds and 60 roads:
+
+| | small, before | large, before | large, after |
+|---|---:|---:|---:|
+| whole build, water on | 122 s | 728 s | 596 s |
+| `stage.water_spurs` | 40 s | 205 s | 180 s |
+| `stage.corridor` | 1.6 s | 90 s | 79 s |
+| of it the solves | 1.0 s | 77 s | 70 s |
+
+The spurs grow with the number of streams. What compared every line with every other line, lake or area in the corridor step now asks an index of boxes. What still grows faster than the map is the solve: on a dense map the lines join into one group, and every round solves all of it again.
+
+### What the solver could still give
+
+The eight large problems fall into 1000 to 1350 parts that share no unknown once the held samples are put in as constants, the largest of 5,800 to 8,500 unknowns. A trial that solves the parts on their own took 1.5 to 2 s in place of 12 to 16 s for each of them; `stage.corridor` took 39 s and the build 128 to 152 s, with the same digest for one and two threads. **It does not give the same result**: the solver stops within a tolerance, and it stops elsewhere. The offsets differ in the last digits, a few of the choices made from them come out the other way, and the counts of the findings move by a few either way (`corridor_exception` 143 to 145, `road_not_drivable` 118 to 122, `road_gap` 73 to 72), with water off too. So it is not in this change and needs a decision of its own.
+
+Without it, twice the time of a build without water is out of reach: the eight solves alone take longer than that. With it the build comes to about three times.
