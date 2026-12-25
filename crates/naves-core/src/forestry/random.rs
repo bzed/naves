@@ -109,15 +109,6 @@ pub struct Candidate {
     pub weight: f64,
 }
 
-/// The random objects of one kind.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Placed {
-    /// The objects.
-    pub objects: Vec<ForestObject>,
-    /// How many there should be; fewer are placed where the map has too few good places.
-    pub wanted: usize,
-}
-
 /// What a candidate draws before any rule is tested.
 #[derive(Debug, Clone, Copy)]
 struct Draw {
@@ -995,7 +986,7 @@ fn stand(
     })
 }
 
-/// The stands, `wanted` of them.
+/// The random hunting stands at clearings and forest lines, `wanted` of them; they take their places in `space`.
 fn place_stands(
     input: &ForestryInput<'_>,
     space: &mut Space<'_>,
@@ -1013,20 +1004,6 @@ fn place_stands(
         wanted,
         |space, tile, draw| stand(input, &areas, space, tile, draw),
     )
-}
-
-/// Places the random hunting stands at clearings and forest lines and takes their places in `space`. `mapped` is the
-/// number of mapped stands, which are in `space` already: they count for the number and for the least distance.
-pub fn stands(input: &ForestryInput<'_>, space: &mut Space<'_>, mapped: usize) -> Placed {
-    let density = input.project.forest_objects.hunting_stand;
-    let km2 = if density > 0.0 {
-        forest_km2(input)
-    } else {
-        0.0
-    };
-    let wanted = wanted(density, km2, mapped);
-    let objects = place_stands(input, space, wanted);
-    Placed { objects, wanted }
 }
 
 /// Places the random objects of every kind and adds them to `objects`; `report` has the mapped ones already and gets

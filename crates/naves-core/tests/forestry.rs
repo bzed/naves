@@ -14,9 +14,9 @@ use std::collections::BTreeMap;
 
 use naves_core::fill::Form;
 use naves_core::forestry::edits::{EditedForest, apply_forest_edits};
-use naves_core::forestry::mapped::{LeftOut, mapped};
+use naves_core::forestry::mapped::LeftOut;
 use naves_core::forestry::models::{FOREST_MODELS, ForestModel, ObjectKind, seat_of};
-use naves_core::forestry::random::{Placed, TILE_M, stands};
+use naves_core::forestry::random::TILE_M;
 use naves_core::forestry::space::{Space, kept_free};
 use naves_core::forestry::{ForestObject, ForestryBuilt, ForestryInput, build};
 use naves_core::heightmap::{Heightmap, MapGeo};
@@ -56,6 +56,13 @@ fn plane(deg: f64) -> Heightmap {
             .flat_map(|_| (0..CELLS).map(move |col| (100.0 + f64::from(col) * CELL * rise) as f32))
             .collect(),
     }
+}
+
+/// The random hunting stands of a map.
+#[derive(Debug, PartialEq)]
+struct Stands {
+    objects: Vec<ForestObject>,
+    wanted: usize,
 }
 
 struct World {
@@ -131,9 +138,18 @@ impl World {
     }
 
     /// The random hunting stands at `density` per km².
-    fn stands(&mut self, density: f64) -> Placed {
-        self.project.forest_objects.hunting_stand = density;
-        self.with(|input| stands(input, &mut Space::new(input), 0))
+    fn stands(&mut self, density: f64) -> Stands {
+        self.densities([density, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let built = self.build();
+        let report = built.report.hunting_stand;
+        // the mapped ones come first
+        let mut objects = built.objects;
+        objects.drain(..report.mapped);
+        assert_eq!(objects.len(), report.random);
+        Stands {
+            objects,
+            wanted: report.wanted,
+        }
     }
 
     fn frame(&self) -> MapGeo {
@@ -264,8 +280,27 @@ impl World {
         })
     }
 
+    /// The mapped objects alone.
     fn mapped(&self) -> (Vec<ForestObject>, Vec<LeftOut>) {
-        self.with(|input| mapped(input, &mut Space::new(input)))
+        let mut none = self.project.clone();
+        let s = &mut none.forest_objects;
+        for density in [
+            &mut s.hunting_stand,
+            &mut s.feed_shack,
+            &mut s.feed_rack,
+            &mut s.wood_piles,
+            &mut s.beetle_trap,
+            &mut s.anthill,
+        ] {
+            *density = 0.0;
+        }
+        let built = self.with(|input| {
+            build(&ForestryInput {
+                project: &none,
+                ..*input
+            })
+        });
+        (built.objects, built.left_out)
     }
 }
 
@@ -899,17 +934,12 @@ fn the_dwarf_pine_belt_is_no_forest() {
 #[test]
 fn mapped_ones_count() {
     let mut w = clearings();
-    w.project.forest_objects.hunting_stand = 2.0;
     let all = w.stands(2.0).wanted;
     for at in [(400.0, 430.0), (1200.0, 1230.0)] {
         w.stand(at);
     }
-    let (first, placed) = w.with(|input| {
-        let mut space = Space::new(input);
-        let (first, _) = mapped(input, &mut space);
-        let placed = stands(input, &mut space, first.len());
-        (first, placed)
-    });
+    let (first, _) = w.mapped();
+    let placed = w.stands(2.0);
     assert_eq!(first.len(), 2);
     assert_eq!(placed.wanted, all - 2);
     assert_eq!(placed.objects.len(), all - 2);
@@ -918,7 +948,8 @@ fn mapped_ones_count() {
             assert!(dist(a.at, b.at) >= 300.0, "{:?} {:?}", a.at, b.at);
         }
     }
-    let none = w.with(|input| stands(input, &mut Space::new(input), all + 3));
+    // one is wanted, two are mapped
+    let none = w.stands(0.3);
     assert_eq!((none.wanted, none.objects.len()), (0, 0));
 }
 

@@ -57,21 +57,11 @@ fn slope(deg: f64) -> f64 {
 fn the_table_is_found_in_any_case_and_with_either_slash() {
     let found = forest_model("DZ/Structures/Residential/Misc/Misc_DeerStand1.p3d").unwrap();
     assert_eq!(found.kind, ObjectKind::Stand);
-    assert_eq!(found.loot_class, Some("Land_Misc_DeerStand1"));
     assert!(forest_model("dz\\structures\\residential\\misc\\nothing.p3d").is_none());
     for m in &FOREST_MODELS {
         assert_eq!(forest_model(m.path).map(|f| f.path), Some(m.path));
         assert_eq!(m.path, m.path.to_ascii_lowercase());
     }
-    let loot: Vec<_> = FOREST_MODELS.iter().filter_map(|m| m.loot_class).collect();
-    assert_eq!(
-        loot,
-        [
-            "Land_Misc_DeerStand1",
-            "Land_Misc_DeerStand2",
-            "Land_Misc_FeedShack"
-        ]
-    );
 }
 
 #[test]

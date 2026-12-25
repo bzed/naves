@@ -684,14 +684,8 @@ pub fn check_vegetation(
     let mut out = Vec::new();
     for tree in trees {
         let at = (tree.x, tree.y);
-        // a view and a forest object are no thing a plant may not stand on, and lie over roads and water
         let inside = mask
-            .nearest_of(at, 0.0, |kind| {
-                !matches!(
-                    kind,
-                    KeepKind::StandView | KeepKind::ForestObject | KeepKind::Rock
-                )
-            })
+            .nearest(at, 0.0)
             .filter(|&(_, distance)| distance < 0.0)
             .and_then(|(kind, _)| match kind {
                 KeepKind::Road => Some((Rule::TreeOnRoad, "a road")),
@@ -710,6 +704,7 @@ pub fn check_vegetation(
                 | KeepKind::Aerialway
                 | KeepKind::Cutline
                 | KeepKind::PowerPole
+                // the stage takes the plants there away itself; a tree the user put there stays
                 | KeepKind::ForestObject
                 | KeepKind::Rock
                 | KeepKind::StandView => None,

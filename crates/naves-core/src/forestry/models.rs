@@ -38,8 +38,6 @@ pub struct ForestModel {
     pub shape: ModelBox,
     /// The way the ladder points in model axes (x, z).
     pub ladder: Option<(f64, f64)>,
-    /// The class with loot in `mapgroupproto.xml`.
-    pub loot_class: Option<&'static str>,
 }
 
 /// All models of the forest objects.
@@ -52,7 +50,6 @@ pub static FOREST_MODELS: [ForestModel; 11] = [
             max: [0.266, 7.057, 1.366],
         },
         ladder: Some((0.0, 1.0)),
-        loot_class: Some("Land_Misc_DeerStand1"),
     },
     ForestModel {
         path: "dz\\structures\\residential\\misc\\misc_deerstand2.p3d",
@@ -62,7 +59,6 @@ pub static FOREST_MODELS: [ForestModel; 11] = [
             max: [1.634, 6.087, 1.619],
         },
         ladder: Some((0.0, 1.0)),
-        loot_class: Some("Land_Misc_DeerStand2"),
     },
     ForestModel {
         path: "dz\\structures\\residential\\misc\\misc_feedshack.p3d",
@@ -72,7 +68,6 @@ pub static FOREST_MODELS: [ForestModel; 11] = [
             max: [2.244, 5.621, 2.227],
         },
         ladder: Some((-1.0, 0.0)),
-        loot_class: Some("Land_Misc_FeedShack"),
     },
     ForestModel {
         path: "dz\\structures\\residential\\misc\\misc_feedrack.p3d",
@@ -82,7 +77,6 @@ pub static FOREST_MODELS: [ForestModel; 11] = [
             max: [0.978, 1.859, 0.754],
         },
         ladder: None,
-        loot_class: None,
     },
     ForestModel {
         path: "dz\\structures_bliss\\specific\\forest\\forest_beetletrap1.p3d",
@@ -92,7 +86,6 @@ pub static FOREST_MODELS: [ForestModel; 11] = [
             max: [0.053, 1.307, 0.329],
         },
         ladder: None,
-        loot_class: None,
     },
     ForestModel {
         path: "dz\\structures_bliss\\specific\\forest\\forest_beetletrap2.p3d",
@@ -102,7 +95,6 @@ pub static FOREST_MODELS: [ForestModel; 11] = [
             max: [0.067, 1.397, 0.535],
         },
         ladder: None,
-        loot_class: None,
     },
     ForestModel {
         path: "dz\\structures_bliss\\specific\\forest\\forest_beetletrap3.p3d",
@@ -112,7 +104,6 @@ pub static FOREST_MODELS: [ForestModel; 11] = [
             max: [0.286, 1.803, 1.102],
         },
         ladder: None,
-        loot_class: None,
     },
     ForestModel {
         path: "dz\\structures_bliss\\specific\\forest\\forest_anthill.p3d",
@@ -122,7 +113,6 @@ pub static FOREST_MODELS: [ForestModel; 11] = [
             max: [1.374, 0.990, 1.336],
         },
         ladder: None,
-        loot_class: None,
     },
     ForestModel {
         path: "dz\\structures\\industrial\\misc\\misc_woodpile_forest1.p3d",
@@ -132,7 +122,6 @@ pub static FOREST_MODELS: [ForestModel; 11] = [
             max: [1.243, 1.576, 1.236],
         },
         ladder: None,
-        loot_class: None,
     },
     ForestModel {
         path: "dz\\structures\\industrial\\misc\\misc_woodpile_forest2.p3d",
@@ -142,7 +131,6 @@ pub static FOREST_MODELS: [ForestModel; 11] = [
             max: [1.312, 1.530, 1.246],
         },
         ladder: None,
-        loot_class: None,
     },
     ForestModel {
         path: "dz\\structures\\industrial\\misc\\misc_woodpile_forest3.p3d",
@@ -152,7 +140,6 @@ pub static FOREST_MODELS: [ForestModel; 11] = [
             max: [1.088, 1.469, 1.443],
         },
         ladder: None,
-        loot_class: None,
     },
 ];
 

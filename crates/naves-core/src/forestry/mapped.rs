@@ -255,17 +255,8 @@ fn place(
 
 /// Places the mapped hunting stands and feeding places, nodes first, then ways, then relations, each by id, and
 /// takes their places in `space`. What has no free place is returned as left out; what is mapped off the map is
-/// not looked at.
-pub fn mapped(
-    input: &ForestryInput<'_>,
-    space: &mut Space<'_>,
-) -> (Vec<ForestObject>, Vec<LeftOut>) {
-    let placed = mapped_moved(input, space);
-    (placed.0, placed.1)
-}
-
-/// As [`mapped`], and the kinds of the objects that do not stand at their mapped place.
-pub(super) fn mapped_moved(
+/// not looked at. The kinds are those of the objects that do not stand at their mapped place.
+pub(super) fn mapped(
     input: &ForestryInput<'_>,
     space: &mut Space<'_>,
 ) -> (Vec<ForestObject>, Vec<LeftOut>, Vec<ObjectKind>) {

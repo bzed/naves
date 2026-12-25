@@ -3274,30 +3274,6 @@ mod trees {
     }
 
     #[test]
-    fn a_stand_view_or_forest_object_hides_no_finding() {
-        let r = VegetationReport::default();
-        for over in [KeepKind::StandView, KeepKind::ForestObject] {
-            for (kind, rule) in [
-                (KeepKind::Road, Rule::TreeOnRoad),
-                (KeepKind::Path, Rule::TreeOnRoad),
-                (KeepKind::WaterBank, Rule::TreeInWater),
-                (KeepKind::Lot, Rule::TreeInBuilding),
-            ] {
-                // the tree is deeper inside the view than inside what it stands on
-                let shapes = vec![
-                    square(over, (100.0, 100.0), 10.0),
-                    square(kind, (100.0, 100.0), 1.5),
-                ];
-                assert_eq!(
-                    run(&[tree(100.0, 100.0)], shapes, &bands(), 100.0, &r),
-                    [rule],
-                    "{over:?} over {kind:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn a_tree_on_a_road_or_path_is_reported() {
         let r = VegetationReport::default();
         for kind in [KeepKind::Road, KeepKind::Path] {

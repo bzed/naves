@@ -121,7 +121,7 @@ pub struct ForestryBuilt {
 #[must_use]
 pub fn build(input: &ForestryInput<'_>) -> ForestryBuilt {
     let mut space = Space::new(input);
-    let (mut objects, left_out, moved) = mapped::mapped_moved(input, &mut space);
+    let (mut objects, left_out, moved) = mapped::mapped(input, &mut space);
     let count = |kind: ObjectKind| {
         let mapped = objects.iter().filter(|o| o.model.kind == kind).count();
         KindReport {
