@@ -502,6 +502,21 @@ A road counts as unpaved when its `surface` tag says so. Without that tag a grav
 | `anthill` | 10.0 | 0 to 50; anthills, in conifer stands, in groups of 1 to 3 within 25 m |
 | `wood_piles` | 2.0 | 0 to 50; rows of 2 to 5 wood piles, 1 m beside an unpaved road or a track with forest on both sides, at least 150 m apart |
 
+## `[rocks]`
+
+How many rocks the map gets: big rocks, and stones between the trees. The build does not place rocks yet: the values are
+read and checked, and take effect when rocks are switched on. They need the [vegetation](vegetation.md).
+
+```toml
+[rocks]
+density = 1.0
+big_rocks = "grey"
+```
+
+`density` is a factor on the number of rocks, 0 to 4; 0 places none. The default is 1. `big_rocks` is the colour of the
+big rocks: `"grey"` (default) or `"bright"`, as limestone. Náves does not know the geology. The seed is
+`[vegetation] seed`.
+
 ## `[weather]`
 
 The weather of the map: the temperature limits the base temperature is clamped into, and the real monthly weather of

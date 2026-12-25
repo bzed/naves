@@ -67,6 +67,9 @@ pub struct Project {
     /// How many forest objects the map gets (`[forest_objects]`).
     #[serde(default, skip_serializing_if = "ForestObjectSettings::is_default")]
     pub forest_objects: ForestObjectSettings,
+    /// How many rocks the map gets and which big ones (`[rocks]`).
+    #[serde(default, skip_serializing_if = "RockSettings::is_default")]
+    pub rocks: RockSettings,
     /// The mods the models may come from (`[[mods]]`), in load order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mods: Vec<ModRef>,
@@ -127,6 +130,53 @@ impl ForestObjectSettings {
                     "forest_objects.{name} must be between 0 and 50 (per km² of forest)"
                 ));
             }
+        }
+        Ok(())
+    }
+}
+
+/// How many rocks the map gets, and the colour of the big ones. The seed is that of `[vegetation]`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct RockSettings {
+    /// A factor on the number of rocks, 0 to 4; 0 for none.
+    pub density: f64,
+    /// Which set of the game's big rocks is used.
+    pub big_rocks: BigRocks,
+}
+
+/// The two sets of big rocks of the game.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BigRocks {
+    /// Grey rock.
+    #[default]
+    Grey,
+    /// Bright rock, as limestone.
+    Bright,
+}
+
+/// The values [`RockSettings::density`] accepts.
+pub const ROCK_DENSITY: RangeInclusive<f64> = 0.0..=4.0;
+
+impl Default for RockSettings {
+    fn default() -> Self {
+        RockSettings {
+            density: 1.0,
+            big_rocks: BigRocks::Grey,
+        }
+    }
+}
+
+impl RockSettings {
+    fn is_default(&self) -> bool {
+        *self == RockSettings::default()
+    }
+
+    fn validate(&self) -> Result<(), ProjectError> {
+        // a number that is none is in no range
+        if !ROCK_DENSITY.contains(&self.density) {
+            return invalid("rocks.density must be between 0 and 4");
         }
         Ok(())
     }
@@ -742,6 +792,7 @@ impl Project {
             vegetation: VegetationSettings::default(),
             fills: Vec::new(),
             forest_objects: ForestObjectSettings::default(),
+            rocks: RockSettings::default(),
             mods: Vec::new(),
         }
     }
@@ -1008,6 +1059,7 @@ impl Project {
         validate_vegetation(&self.vegetation)?;
         validate_fills(&self.fills)?;
         self.forest_objects.validate()?;
+        self.rocks.validate()?;
         validate_mods(&self.mods)?;
         Ok(())
     }

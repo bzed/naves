@@ -54,6 +54,7 @@ pub mod reroute;
 pub mod roadfit;
 pub mod roadnet;
 pub mod roadplace;
+pub mod rocks;
 pub mod seat;
 pub mod sideslope;
 pub mod smooth;

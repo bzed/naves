@@ -19,7 +19,7 @@ const CELL_M: f64 = 32.0;
 /// The most cells along a side.
 const MAX_CELLS: usize = 2048;
 /// How far an aerialway reaches beside its line, in metres.
-const AERIALWAY_REACH_M: f64 = 3.0;
+pub(crate) const AERIALWAY_REACH_M: f64 = 3.0;
 /// The largest margin of any shape, in metres: no power line reaches further than an aerialway.
 const MAX_MARGIN_M: f64 = AERIALWAY_REACH_M + MARGIN_M;
 /// What an object keeps from anything in the way.
@@ -33,7 +33,7 @@ const SHACK_SLOPE_DEG: f32 = 12.0;
 /// The most the ground at a corner may stand above the zero.
 const BURIED_M: f64 = 0.6;
 /// No random object stands where the build moved the ground by more.
-const MOVED_M: f64 = 1.0;
+pub(crate) const MOVED_M: f64 = 1.0;
 /// The view of a hunting stand: how far, and half its opening in degrees.
 const VIEW_M: f64 = 30.0;
 const VIEW_HALF_DEG: f64 = 40.0;
@@ -265,17 +265,23 @@ impl<'a> Space<'a> {
 
     /// Whether the outline of a model of `model` comes too near to anything.
     fn blocked(&self, outline: &[Point; 4], model: ObjectKind) -> bool {
+        self.blocked_by(outline, |kind| margin(kind, model))
+    }
+
+    /// Whether `outline` comes nearer to a shape than `keep` says for its kind, `None` for a kind that does not
+    /// matter. A margin larger than [`MAX_MARGIN_M`] is not seen in full.
+    pub(crate) fn blocked_by(
+        &self,
+        outline: &[Point; 4],
+        keep: impl Fn(KeepKind) -> Option<f64>,
+    ) -> bool {
         let mut low = (f64::INFINITY, f64::INFINITY);
         let mut high = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         for p in outline {
             low = (low.0.min(p.0), low.1.min(p.1));
             high = (high.0.max(p.0), high.1.max(p.1));
         }
-        let margin_of = |shape: usize| {
-            self.shapes
-                .get(shape)
-                .and_then(|&(kind, _)| margin(kind, model))
-        };
+        let margin_of = |shape: usize| self.shapes.get(shape).and_then(|&(kind, _)| keep(kind));
         let [corner, ..] = *outline;
         self.cells_of(low, high)
             .filter_map(|i| self.cells.get(i))
@@ -343,7 +349,7 @@ impl<'a> Space<'a> {
         best.map(|(_, p)| p)
     }
 
-    fn on_map(&self, at: Point) -> bool {
+    pub(crate) fn on_map(&self, at: Point) -> bool {
         (0.0..=self.size).contains(&at.0) && (0.0..=self.size).contains(&at.1)
     }
 

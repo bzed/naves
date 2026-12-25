@@ -1,0 +1,630 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Where rocks lie, how many and how deep (design 5.8), on synthetic maps.
+
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::expect_used,
+    reason = "test helper code; failing loudly is the point and the numbers are tiny"
+)]
+
+use naves_core::climate::Climate;
+use naves_core::forestry::ForestryInput;
+use naves_core::heightmap::{Heightmap, MapGeo};
+use naves_core::objects::leaned_axes;
+use naves_core::project::{BigRocks, Project};
+use naves_core::rocks::{
+    BIG_ROCK_MODELS, Look, ROCK_PRESET, Rock, RockGround, RockInput, STONE_MODELS, amount,
+    big_rocks, ground_at, patch_factor, stones, table,
+};
+use naves_core::surface::{SurfaceClass, SurfaceGrid};
+use naves_core::surround::{Earthwork, KeepKind, KeptShape, Outline, Surroundings};
+use naves_core::vegetation::bands::{Band, Wander};
+use naves_core::vegetation::forest::Forest;
+
+const CELL: f64 = 2.0;
+const CELLS: u32 = 512;
+const MAP: f64 = 1024.0;
+
+/// Heights far from the tree line (1000 m) and the top of the belt (1300 m), which wander by up to 60 m.
+const LOW: f64 = 100.0;
+const BELOW: f64 = 500.0;
+const BELT: f64 = 1150.0;
+const ABOVE: f64 = 1600.0;
+
+fn band(below_m: f64, trees: &[(&str, f64)], bushes: &[(&str, f64)]) -> Band {
+    let own = |l: &[(&str, f64)]| l.iter().map(|&(n, s)| (n.to_owned(), s)).collect();
+    Band {
+        below_m,
+        broadleaved: 0.0,
+        density: 1.0,
+        trees: own(trees),
+        bushes: own(bushes),
+    }
+}
+
+/// A heightmap of the function `h` of the map position.
+fn terrain(h: impl Fn(f64, f64) -> f64) -> Heightmap {
+    Heightmap {
+        size: CELLS,
+        cell_m: CELL as f32,
+        h: (0..CELLS)
+            .flat_map(|row| (0..CELLS).map(move |col| (col, row)))
+            .map(|(col, row)| h(f64::from(col) * CELL, f64::from(row) * CELL) as f32)
+            .collect(),
+    }
+}
+
+struct World {
+    project: Project,
+    forest: Forest,
+    surfaces: SurfaceGrid,
+    surroundings: Surroundings,
+    heightmap: Heightmap,
+    earth_base: Heightmap,
+    bands: Vec<Band>,
+}
+
+impl World {
+    /// Flat ground at `height` of one class, without forest.
+    fn new(height: f64, class: SurfaceClass) -> World {
+        let mut project = Project::new("r", 47.55, 12.975, MAP);
+        project.scale.horizontal = 1.0;
+        project.scale.height = 1.0;
+        let flat = terrain(|_, _| height);
+        World {
+            project,
+            forest: Forest::from_fn(CELLS, CELL, |_, _| false),
+            surfaces: SurfaceGrid::from_fn(CELLS, CELL, |_, _| class),
+            surroundings: Surroundings::default(),
+            heightmap: flat.clone(),
+            earth_base: flat,
+            bands: vec![
+                band(1000.0, &[("picea", 1.0)], &[]),
+                band(1300.0, &[], &[("picea", 1.0)]),
+            ],
+        }
+    }
+
+    fn set_terrain(&mut self, h: impl Fn(f64, f64) -> f64) {
+        self.heightmap = terrain(h);
+        self.earth_base = self.heightmap.clone();
+    }
+
+    fn all_forest(&mut self) {
+        self.forest = Forest::from_fn(CELLS, CELL, |_, _| true);
+    }
+
+    fn keep(&mut self, kind: KeepKind, outline: Outline) {
+        self.surroundings.kept.push(KeptShape {
+            kind,
+            outline,
+            trees_m: 1.0,
+            bushes_m: 1.0,
+            crown_air_m: None,
+            way: None,
+        });
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&RockInput<'_>) -> T) -> T {
+        let frame = MapGeo::new(&self.project).expect("a frame");
+        let earth = Earthwork::new(&self.earth_base, &self.heightmap);
+        let conifer = |_: (f64, f64)| 1.0;
+        let ground = ForestryInput {
+            project: &self.project,
+            osm: None,
+            frame: &frame,
+            forest: &self.forest,
+            bands: &self.bands,
+            earth: &earth,
+            surfaces: &self.surfaces,
+            surroundings: &self.surroundings,
+            heightmap: &self.heightmap,
+            conifer_share: &conifer,
+        };
+        f(&RockInput::new(&ground, Wander::of(&self.project)))
+    }
+
+    /// The amount without the patches at `at`.
+    fn base(&self, at: (f64, f64)) -> Option<(f64, f64)> {
+        let factor = patch_factor(self.project.vegetation.seed, at);
+        (factor > 0.0).then(|| {
+            let (s, b) = self.with(|i| amount(i, at));
+            (s / factor, b / factor)
+        })
+    }
+
+    /// The amount without the patches at the first of some places near `at` that lies in a patch.
+    fn base_near(&self, at: (f64, f64)) -> (f64, f64) {
+        (0..200)
+            .find_map(|k| self.base((at.0 + f64::from(k % 20), at.1 + 7.0 * f64::from(k / 20))))
+            .expect("a patch")
+    }
+
+    fn mean(&self) -> (f64, f64) {
+        self.with(|input| {
+            let n = 200_u32;
+            let mut sum = (0.0, 0.0);
+            for i in 0..n {
+                for j in 0..n {
+                    let at = (
+                        (f64::from(i) + 0.5) * MAP / f64::from(n),
+                        (f64::from(j) + 0.5) * MAP / f64::from(n),
+                    );
+                    let (s, b) = amount(input, at);
+                    sum = (sum.0 + s, sum.1 + b);
+                }
+            }
+            let count = f64::from(n * n);
+            (sum.0 / count, sum.1 / count)
+        })
+    }
+
+    fn big(&self) -> Vec<Rock> {
+        self.with(big_rocks)
+    }
+
+    fn stones(&self, trunks: &[(f64, f64)]) -> Vec<Rock> {
+        self.with(|i| stones(i, trunks))
+    }
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+fn assert_amount(found: (f64, f64), expected: (f64, f64)) {
+    assert!(
+        near(found.0, expected.0) && near(found.1, expected.1),
+        "{found:?} is not {expected:?}"
+    );
+}
+
+#[test]
+fn the_table_of_the_design() {
+    use RockGround as G;
+    use SurfaceClass as C;
+    for (ground, expected) in [
+        (G::ForestLow, (4.0, 0.0)),
+        (G::ForestHigh, (15.0, 0.2)),
+        (G::Belt, (20.0, 0.5)),
+        (G::HighGrass, (15.0, 0.7)),
+        (G::HighRock, (40.0, 2.0)),
+        (G::LowRock, (25.0, 1.0)),
+        (G::HighSnow, (25.0, 2.0)),
+        (G::SteepGrass, (3.0, 0.0)),
+    ] {
+        assert_amount(table(ground), expected);
+    }
+    let at = (500.0, 500.0);
+    for (height, class, ground) in [
+        (BELT, C::Grass, G::Belt),
+        (BELT, C::Rock, G::Belt),
+        (ABOVE, C::Grass, G::HighGrass),
+        (ABOVE, C::Rock, G::HighRock),
+        (ABOVE, C::Snow, G::HighSnow),
+        (BELOW, C::Rock, G::LowRock),
+    ] {
+        let w = World::new(height, class);
+        assert_eq!(
+            w.with(|i| ground_at(i, at)),
+            Some(ground),
+            "{height} {class:?}"
+        );
+        assert_amount(w.base_near(at), table(ground));
+    }
+    // open grass steeper than 25 degrees below the tree line
+    let mut w = World::new(BELOW, C::Grass);
+    w.set_terrain(|x, _| 200.0 + x * 30_f64.to_radians().tan());
+    assert_eq!(
+        w.with(|i| ground_at(i, (400.0, 500.0))),
+        Some(G::SteepGrass)
+    );
+    assert_amount(w.base_near((400.0, 500.0)), (3.0, 0.0));
+}
+
+#[test]
+fn more_rocks_higher_in_the_forest() {
+    let mut w = World::new(LOW, SurfaceClass::ForestConifer);
+    w.all_forest();
+    // a gentle rise from 100 m to about 870 m, over 1 km
+    w.set_terrain(|x, _| 100.0 + 0.75 * x);
+    let low = w.base_near((10.0, 500.0));
+    let middle = w.base_near((500.0, 500.0));
+    let high = w.base_near((950.0, 500.0));
+    assert!(low.0 < 6.0 && low.1 < 0.04, "{low:?}");
+    assert!(
+        middle.0 > low.0 + 2.0 && high.0 > middle.0 + 2.0,
+        "{low:?} {middle:?} {high:?}"
+    );
+    assert!(high.0 <= 15.0 && high.1 <= 0.2, "{high:?}");
+    // linear in the height: the stones and big rocks rise together
+    assert!(near((middle.0 - 4.0) / 11.0, middle.1 / 0.2), "{middle:?}");
+}
+
+#[test]
+fn more_above_the_belt_than_below_on_rock() {
+    let above = World::new(ABOVE, SurfaceClass::Rock).mean();
+    let below = World::new(BELOW, SurfaceClass::Rock).mean();
+    assert!(
+        above.0 > below.0 * 1.4 && above.1 > below.1 * 1.8,
+        "{above:?} {below:?}"
+    );
+}
+
+#[test]
+fn none_in_fields_meadows_settlements_water() {
+    use SurfaceClass as C;
+    for class in [
+        C::Farmland,
+        C::Meadow,
+        C::Settlement,
+        C::WaterBed,
+        C::Orchard,
+        C::Tarmac,
+        C::Soil,
+        C::Sand,
+        // flat grass below the tree line
+        C::Grass,
+    ] {
+        for height in [BELOW, ABOVE] {
+            if height > BELOW && class == C::Grass {
+                continue;
+            }
+            let w = World::new(height, class);
+            assert_amount(w.mean(), (0.0, 0.0));
+            assert!(w.big().is_empty() && w.stones(&[]).is_empty(), "{class:?}");
+        }
+    }
+}
+
+#[test]
+fn twice_as_many_below_a_rock_face() {
+    let mut w = World::new(BELOW, SurfaceClass::Rock);
+    // flat, then a face of 60 degrees from x = 500 to 530, flat again
+    w.set_terrain(|x, _| BELOW + (x - 500.0).clamp(0.0, 30.0) * 60_f64.to_radians().tan());
+    assert_amount(w.base_near((300.0, 500.0)), (25.0, 1.0));
+    assert_amount(w.base_near((470.0, 500.0)), (50.0, 2.0));
+    // above the face there is no slope above
+    assert_amount(w.base_near((600.0, 500.0)), (25.0, 1.0));
+}
+
+#[test]
+fn the_patches_keep_the_mean() {
+    let w = World::new(BELOW, SurfaceClass::Rock);
+    let (s, b) = w.mean();
+    assert!(
+        (s / 25.0 - 1.0).abs() < 0.05 && (b - 1.0).abs() < 0.05,
+        "{s} {b}"
+    );
+    let factors: Vec<f64> = (0..4000)
+        .map(|k| patch_factor(1, (f64::from(k % 80) * 13.0, f64::from(k / 80) * 17.0)))
+        .collect();
+    assert!(factors.iter().all(|f| (0.0..=3.0).contains(f)));
+    assert!(factors.iter().any(|f| *f <= 0.0) && factors.iter().any(|f| *f > 2.5));
+}
+
+/// The distance of `p` to the outline of `r`; 0 inside.
+fn distance(r: &Rock, p: (f64, f64)) -> f64 {
+    let o = r.model.shape.outline(r.at, r.yaw, r.scale);
+    let sides: Vec<_> = o.iter().zip(o.iter().cycle().skip(1)).collect();
+    let crosses = sides
+        .iter()
+        .map(|&(a, b)| (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0))
+        .collect::<Vec<_>>();
+    if crosses.iter().all(|c| *c <= 0.0) || crosses.iter().all(|c| *c >= 0.0) {
+        return 0.0;
+    }
+    sides
+        .iter()
+        .map(|&(a, b)| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+            (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn none_on_a_road_or_in_a_view() {
+    let mut w = World::new(ABOVE, SurfaceClass::Rock);
+    w.project.rocks.density = 4.0;
+    w.keep(
+        KeepKind::Road,
+        Outline::Strip {
+            line: vec![(0.0, 300.0), (MAP, 300.0)],
+            half_m: 3.0,
+        },
+    );
+    w.keep(
+        KeepKind::PowerLine,
+        Outline::Strip {
+            line: vec![(0.0, 800.0), (MAP, 800.0)],
+            half_m: 0.0,
+        },
+    );
+    w.keep(
+        KeepKind::StandView,
+        Outline::Ring {
+            outer: vec![
+                (400.0, 500.0),
+                (500.0, 500.0),
+                (500.0, 600.0),
+                (400.0, 600.0),
+            ],
+            holes: Vec::new(),
+        },
+    );
+    // a lot and a forest object, each with a corner that no rock may reach
+    for (kind, x) in [(KeepKind::Lot, 700.0), (KeepKind::ForestObject, 850.0)] {
+        w.keep(
+            kind,
+            Outline::Ring {
+                outer: vec![(x, 500.0), (x + 60.0, 500.0), (x + 60.0, 560.0), (x, 560.0)],
+                holes: Vec::new(),
+            },
+        );
+    }
+    let (big, small) = (w.big(), w.stones(&[]));
+    for r in big.iter().chain(&small) {
+        for x in [700.0, 850.0] {
+            let inside = (0..=60).any(|k| {
+                let k = f64::from(k);
+                [
+                    (x + k, 500.0),
+                    (x + k, 560.0),
+                    (x, 500.0 + k),
+                    (x + 60.0, 500.0 + k),
+                ]
+                .iter()
+                .any(|&p| distance(r, p) <= 0.0)
+            });
+            let covers = (x..x + 60.0).contains(&r.at.0) && (500.0..560.0).contains(&r.at.1);
+            assert!(!inside && !covers, "{r:?}");
+        }
+    }
+    assert!(big.len() > 100 && small.len() > 1000);
+    let road = |r: &Rock, margin: f64| {
+        (0..=2048).all(|k| distance(r, (f64::from(k) * 0.5, 300.0)) >= 3.0 + margin)
+    };
+    assert!(big.iter().all(|r| road(r, 4.0)));
+    assert!(small.iter().all(|r| road(r, 1.0)));
+    let line = |r: &Rock| (0..=2048).all(|k| distance(r, (f64::from(k) * 0.5, 800.0)) > 1.0);
+    assert!(big.iter().all(line));
+    assert!(!small.iter().all(line), "stones may lie under a line");
+    let in_view = |r: &Rock| (400.0..=500.0).contains(&r.at.0) && (500.0..=600.0).contains(&r.at.1);
+    assert!(!big.iter().any(in_view));
+    assert!(small.iter().any(in_view), "stones may lie in a view");
+}
+
+#[test]
+fn big_rocks_stay_off_moved_ground() {
+    let mut w = World::new(ABOVE, SurfaceClass::Rock);
+    w.project.rocks.density = 4.0;
+    w.heightmap = terrain(|x, _| if x < 512.0 { ABOVE } else { ABOVE + 3.0 });
+    let big = w.big();
+    assert!(!big.is_empty() && big.iter().all(|r| r.at.0 < 514.0));
+    assert!(w.stones(&[]).iter().any(|r| r.at.0 > 520.0));
+}
+
+#[test]
+fn no_hanging_edge_on_40_degrees() {
+    let mut w = World::new(BELOW, SurfaceClass::Rock);
+    w.set_terrain(|x, _| 200.0 + x * 40_f64.to_radians().tan());
+    let small = w.stones(&[]);
+    assert!(small.len() > 500, "{}", small.len());
+    assert!(w.big().is_empty(), "too steep for big rocks");
+    let hm = &w.heightmap;
+    for r in small {
+        assert!(r.seat.tilt.angle <= 25_f64.to_radians() + 1e-9);
+        let [ax, ay, az] = leaned_axes(r.yaw, r.scale, r.seat.tilt);
+        let shape = &r.model.shape;
+        let mid = |i: usize| f64::midpoint(shape.min[i], shape.max[i]);
+        for (x, z) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            // the corners of the outline shrunk to 70 %, at the bottom
+            let x = mid(0) + 0.7 * ([shape.min, shape.max][x][0] - mid(0));
+            let z = mid(2) + 0.7 * ([shape.min, shape.max][z][2] - mid(2));
+            let p: Vec<f64> = (0..3)
+                .map(|i| ax[i] * x + ay[i] * shape.min[1] + az[i] * z)
+                .collect();
+            let ground = hm.sample_game(r.at.0 + p[0], r.at.1 + p[2]);
+            assert!(r.seat.zero_m + p[1] <= ground + 1e-6, "{r:?}");
+        }
+    }
+}
+
+#[test]
+fn a_monolith_lies_1_5_m_deep_and_shows_40_percent_of_its_height() {
+    let mut w = World::new(ABOVE, SurfaceClass::Rock);
+    w.project.rocks.density = 4.0;
+    let big = w.big();
+    let monoliths: Vec<_> = big
+        .iter()
+        .filter(|r| r.model.path.contains("monolith"))
+        .collect();
+    assert!(monoliths.len() > 20);
+    for r in &monoliths {
+        let [_, bottom, _] = r.model.shape.min;
+        let [_, top, _] = r.model.shape.max;
+        let height = top - bottom;
+        let depth = (ABOVE - r.seat.zero_m) / r.scale;
+        assert!(
+            (1.5 - 1e-6..=1.5 + 0.1 * height + 1e-6).contains(&depth),
+            "{depth}"
+        );
+        let shows = (top - depth) / height;
+        assert!((0.36..=0.5).contains(&shows), "{shows}");
+        assert!((0.7..=1.3).contains(&r.scale));
+    }
+    for r in big.iter().filter(|r| r.model.path.contains("apart1")) {
+        assert!((ABOVE - r.seat.zero_m) / r.scale >= 1.8 - 1e-6);
+    }
+}
+
+#[test]
+fn snow_gets_snowy_stones() {
+    let w = World::new(ABOVE, SurfaceClass::Snow);
+    let mut cold = World::new(BELOW, SurfaceClass::ForestConifer);
+    cold.all_forest();
+    cold.project.climate = Climate::Cold;
+    cold.project.rocks.density = 4.0;
+    for rocks in [w.stones(&[]), w.big(), cold.stones(&[])] {
+        assert_ne!(rocks, Vec::new());
+        for r in rocks {
+            assert!(r.model.look == Look::Snow && r.model.path.contains("\\snow_"));
+        }
+    }
+}
+
+#[test]
+fn the_look_follows_the_ground_and_the_climate() {
+    let mut forest = World::new(BELOW, SurfaceClass::ForestConifer);
+    forest.all_forest();
+    forest.project.rocks.density = 4.0;
+    let mossy = forest.stones(&[]);
+    assert!(!mossy.is_empty() && mossy.iter().all(|r| r.model.look == Look::Mossy));
+    forest.project.climate = Climate::Dry;
+    let bare = forest.stones(&[]);
+    assert!(!bare.is_empty() && bare.iter().all(|r| r.model.look == Look::Bare));
+    let mut high = World::new(ABOVE, SurfaceClass::Rock);
+    assert!(high.stones(&[]).iter().all(|r| r.model.look == Look::Bare));
+    let grey = high.big();
+    assert!(!grey.is_empty() && grey.iter().all(|r| r.model.look == Look::Grey));
+    high.project.rocks.big_rocks = BigRocks::Bright;
+    let bright = high.big();
+    assert!(!bright.is_empty() && bright.iter().all(|r| r.model.look == Look::Bright));
+    // the same places, another colour
+    assert!(
+        grey.iter()
+            .zip(&bright)
+            .all(|(a, b)| a.id == b.id && a.at == b.at)
+    );
+    // the colour holds under snow
+    let mut snow = World::new(ABOVE, SurfaceClass::Snow);
+    snow.project.rocks.big_rocks = BigRocks::Bright;
+    assert!(
+        snow.big()
+            .iter()
+            .all(|r| r.model.path.contains("snow_rock_bright_"))
+    );
+}
+
+#[test]
+fn the_table_of_models() {
+    assert_eq!(STONE_MODELS.len(), 20);
+    assert_eq!(BIG_ROCK_MODELS.len(), 16);
+}
+
+#[test]
+fn a_map_without_a_tree_line() {
+    let mut w = World::new(ABOVE, SurfaceClass::ForestConifer);
+    w.all_forest();
+    w.bands.clear();
+    assert_amount(w.base_near((500.0, 500.0)), (4.0, 0.0));
+    assert_ne!(w.stones(&[]), Vec::new());
+    assert_eq!(w.big(), Vec::new());
+}
+
+#[test]
+fn stones_between_the_trunks() {
+    let mut w = World::new(ABOVE, SurfaceClass::Rock);
+    w.project.rocks.density = 2.0;
+    let trunks: Vec<(f64, f64)> = (0..256)
+        .flat_map(|i| (0..256).map(move |j| (f64::from(i) * 4.0, f64::from(j) * 4.0)))
+        .collect();
+    let small = w.stones(&trunks);
+    assert!(small.len() > 100);
+    assert!(w.stones(&[]).len() > small.len());
+    for r in &small {
+        let o = r.model.shape.outline(r.at, r.yaw, r.scale);
+        let middle = (
+            o.iter().map(|p| p.0).sum::<f64>() / 4.0,
+            o.iter().map(|p| p.1).sum::<f64>() / 4.0,
+        );
+        let ([x0, _, z0], [x1, _, z1]) = (r.model.shape.min, r.model.shape.max);
+        let half = (x1 - x0).max(z1 - z0) / 2.0 * r.scale;
+        let nearest = trunks
+            .iter()
+            .map(|t| (t.0 - middle.0).hypot(t.1 - middle.1))
+            .fold(f64::INFINITY, f64::min);
+        assert!(nearest >= half + 0.3, "{nearest} {half}");
+    }
+}
+
+#[test]
+fn ids_name_the_tile_and_the_same_input_gives_the_same_rocks() {
+    let w = World::new(ABOVE, SurfaceClass::Rock);
+    let (big, small) = (w.big(), w.stones(&[]));
+    assert_eq!(big, w.big());
+    assert_eq!(small, w.stones(&[]));
+    for (rocks, kind) in [(&big, "big"), (&small, "stone")] {
+        let mut ids = std::collections::BTreeSet::new();
+        for r in rocks {
+            assert_eq!(r.id.preset, ROCK_PRESET);
+            let tile = |v: f64| (v / 32.0).floor();
+            assert_eq!(
+                r.id.feature,
+                format!("{kind}:{}:{}", tile(r.at.0), tile(r.at.1))
+            );
+            assert!(ids.insert(r.id.to_string()));
+        }
+    }
+}
+
+#[test]
+fn a_change_in_one_place_moves_no_rock_elsewhere() {
+    let mut w = World::new(ABOVE, SurfaceClass::Rock);
+    let before = w.stones(&[]);
+    w.keep(
+        KeepKind::Road,
+        Outline::Strip {
+            line: vec![(100.0, 100.0), (200.0, 100.0)],
+            half_m: 4.0,
+        },
+    );
+    let after = w.stones(&[]);
+    assert_ne!(before, after);
+    let far = |v: &[Rock]| -> Vec<Rock> {
+        v.iter()
+            .filter(|r| !((60.0..240.0).contains(&r.at.0) && (60.0..140.0).contains(&r.at.1)))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(far(&before), far(&after));
+}
+
+#[test]
+fn density_0_is_none() {
+    let mut w = World::new(ABOVE, SurfaceClass::Rock);
+    w.project.rocks.density = 0.0;
+    assert!(w.big().is_empty() && w.stones(&[]).is_empty());
+}
+
+#[test]
+fn the_number_follows_the_density() {
+    let mut w = World::new(BELOW, SurfaceClass::Rock);
+    let one = w.stones(&[]).len();
+    // 25 per hectare on 105 ha
+    assert!((2300..2950).contains(&one), "{one}");
+    w.project.rocks.density = 2.0;
+    let two = w.stones(&[]).len();
+    assert!((4700..5800).contains(&two), "{two}");
+}
+
+#[test]
+fn density_5_is_an_error() {
+    let dir = tempfile::TempDir::new().expect("a folder");
+    let mut p = Project::new("r", 47.55, 12.975, MAP);
+    let text = |p: &Project| p.save(dir.path()).and_then(|()| Project::load(dir.path()));
+    p.rocks.density = 4.0;
+    p.rocks.big_rocks = BigRocks::Bright;
+    assert_eq!(text(&p).expect("a valid project").rocks, p.rocks);
+    let written = std::fs::read_to_string(dir.path().join("naves.toml")).expect("the file");
+    assert!(written.contains("[rocks]") && written.contains("big_rocks = \"bright\""));
+    for density in [5.0, -0.1, f64::NAN] {
+        p.rocks.density = density;
+        let error = text(&p).expect_err("out of range").to_string();
+        assert!(error.contains("rocks.density"), "{error}");
+    }
+}

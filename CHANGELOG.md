@@ -16,6 +16,8 @@ All notable changes to this project are documented here. The format follows
 - `naves.toml` has a table `[forest_objects]`: how many hunting stands, feeding shacks, feeding racks, beetle traps,
   anthills and rows of wood piles the map gets per km² of forest (0 to 50). Nothing is placed until the
   vegetation is switched on.
+- `naves.toml` has a table `[rocks]`: `density` (0 to 4, default 1) and `big_rocks` (`"grey"` or `"bright"`). Rocks
+  are not switched on yet: the build places none.
 - The build places the forest objects (switched off in this version): hunting stands and feeding places of
   OpenStreetMap and random ones, with the trees kept off them, edits in the editor, a `forest_objects` section in
   `build/report.json`, their addons, a check of the installed models and loot entries for stands and shacks.
