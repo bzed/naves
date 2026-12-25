@@ -20,7 +20,8 @@ All notable changes to this project are documented here. The format follows
   selected ones are highlighted. They stay while the roads are built again with **Ctrl+R**.
 - Models can be placed in the 3D view: the picked model hangs at the pointer as a see-through box, turned with
   **Alt+wheel**, and a click puts it exactly there, on the ground or on top of a building, bridge, panel or prop, with
-  the height above the ground that this takes.
+  the height above the ground that this takes. A road piece or junction goes on the ground below such a top, where the
+  game lays it.
 - A placed model can be pitched and rolled: `pitch_deg` and `roll_deg` in `edits/objects.toml` and in the MCP tools
   `model_place` and `model_change`. Road pieces, junctions, bridges and panels stay upright. Older versions of Náves
   do not read a file that has these fields.
@@ -582,6 +583,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A click beyond the edge of the map places no model and says why. Before, it stored one that the build left out.
 - In the 3D view, a tool's drag that ends with the pointer over the sky or outside the map now ends at the last point on
   the ground; before, the tool never got the release and its drag stayed open.
 - A placed model stands on the height the game reads at its place, from the two triangles of the terrain cell, not on a

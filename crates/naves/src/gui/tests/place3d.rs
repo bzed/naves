@@ -6,8 +6,8 @@
 
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
-use naves_core::edits::objects::{HeightMode, PlacedModel};
-use naves_render::{DVec3, Hit, Instance, ObjectKey, StandInKind};
+use naves_core::edits::objects::{Earthwork, HeightMode, PlacedModel};
+use naves_render::{DVec3, Hit, Instance, ObjectKey, StandInKind, ViewPreset};
 
 use super::built::Setup;
 use super::stand_ins::{BARREL, HOUSE, NOBODY_HAS, OAK, boxes, ground_at, in_3d, place, sets};
@@ -17,10 +17,8 @@ use crate::gui::edit::overlay::OverlayShape;
 use crate::gui::levels::roads::model_name;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::viewport::WorldPoint;
+use crate::gui::viewport::stand_ins::GHOST;
 use crate::gui::viewport::terrain::screen_of;
-
-/// The key of the box of the model that hangs at the pointer.
-const GHOST: ObjectKey = ObjectKey::Placed(u64::MAX);
 
 /// Puts Place on the model `model`.
 fn hang(h: &mut Harness<'_, NavesApp>, model: &str) {
@@ -325,4 +323,136 @@ fn a_model_nobody_has_hangs_as_the_cube() {
         .find(|(_, _, b)| b.iter().any(|b| b.key == GHOST))
         .map(|(_, opacity, _)| opacity);
     assert!(strength.is_some_and(|o| o > 0.0 && o < 1.0), "{strength:?}");
+}
+
+/// A bridge 3 m over the ground in the middle of the view; the middle of its deck.
+fn a_deck(h: &mut Harness<'_, NavesApp>) -> (ObjectKey, DVec3) {
+    let bridge = h.state().catalog.as_ref().unwrap().bridges()[0]
+        .model
+        .clone();
+    let under = h.state().views.active().focus().unwrap().center;
+    let key = place(h, &bridge, (under.x, under.y), |new| {
+        new.height = HeightMode::Offset(3.0);
+    });
+    let top = top_of(&boxes(h).remove(&key).expect("the bridge"));
+    (key, top)
+}
+
+/// Whether the status line of the window has `text` in it.
+fn says(h: &Harness<'_, NavesApp>, text: &str) -> bool {
+    h.query_by_label_contains(text).is_some()
+}
+
+#[test]
+fn a_road_piece_over_a_deck_goes_on_the_ground_below() {
+    let mut s = in_3d();
+    let h = &mut s.h;
+    let (deck, top) = a_deck(h);
+    let road = h.state().catalog.as_ref().unwrap();
+    let road = road.pieces(naves_core::catalog::Family::Asf1)[0]
+        .model
+        .clone();
+    hang(h, &road);
+    let pos = screen(h, top);
+    hover(h, pos);
+    let pointed = h.state().pointed.clone().unwrap();
+    assert_eq!(pointed.hit, Hit::Object(deck));
+    let hanging = ghost(h).expect("under the deck");
+    assert_eq!(hanging.kind, StandInKind::Road);
+    let status = h.state().place_status().unwrap();
+    assert!(status.contains("on the ground below"), "{status}");
+    click(h, pos);
+    let placed = models(h).pop().unwrap();
+    assert_eq!(placed.model, road);
+    assert_eq!(
+        (placed.height, placed.earthwork),
+        (HeightMode::Ground, None)
+    );
+    let at = map_at(h, &placed);
+    assert!((at.x - pointed.at.x).hypot(at.y - pointed.at.y) < 0.01);
+    let key = ObjectKey::Placed(placed.id);
+    assert_eq!(boxes(h).remove(&key).unwrap().matrix, hanging.matrix);
+    // on the ground it is the ground
+    hover(h, centre(h) + egui::vec2(0.0, 200.0));
+    let status = h.state().place_status().unwrap();
+    assert!(!status.contains("below"), "{status}");
+}
+
+#[test]
+fn what_stands_on_a_top_shapes_no_ground() {
+    let mut s = in_3d();
+    let h = &mut s.h;
+    let (_, top) = a_deck(h);
+    let panel = h.state().catalog.as_ref().unwrap().panels()[0]
+        .model
+        .clone();
+    hang(h, &panel);
+    let pos = screen(h, top);
+    click(h, pos);
+    let on_deck = models(h).pop().unwrap();
+    assert_eq!(on_deck.model, panel);
+    assert!(matches!(on_deck.height, HeightMode::Offset(_)));
+    assert_eq!(on_deck.earthwork, Some(Earthwork::None));
+    let ground = centre(h) + egui::vec2(0.0, 200.0);
+    click(h, ground);
+    let on_ground = models(h).pop().unwrap();
+    assert_eq!(
+        (on_ground.height, on_ground.earthwork),
+        (HeightMode::Ground, None)
+    );
+}
+
+#[test]
+fn the_status_line_follows_the_pointer() {
+    let mut s = in_3d();
+    let h = &mut s.h;
+    hang(h, BARREL);
+    let rect = h.state().seen_rect;
+    let sky = egui::pos2(rect.center().x, rect.top() + 4.0);
+    // the sky: nothing to click on
+    hover(h, sky);
+    assert_eq!(h.state().hover, None);
+    assert!(!says(h, "click to place"), "in the sky");
+    assert!(says(h, "point at the ground"));
+    let ground = centre(h);
+    hover(h, ground);
+    assert!(says(h, "click to place"));
+    // a tree against the sky refuses, and what it said goes when the pointer moves on
+    let camera = camera(h);
+    let ndc = naves_render::DVec2::new(0.0, 1.0 - 8.0 / f64::from(rect.height()));
+    let ray = camera.ray(ndc, f64::from(rect.width()) / f64::from(rect.height()));
+    let mut tree = box_round(ray.origin + ray.dir * 300.0);
+    tree.kind = StandInKind::Plant;
+    h.state_mut().views.active_mut().set_objects(vec![tree]);
+    click(h, sky);
+    assert!(says(h, "there is no ground here"));
+    hover(h, ground);
+    assert!(says(h, "click to place"));
+    assert!(!says(h, "there is no ground here"));
+}
+
+#[test]
+fn a_top_beyond_the_edge_of_the_map_takes_nothing() {
+    let mut s = in_3d();
+    let h = &mut s.h;
+    // a house on the edge reaches over it to the east
+    let size = h.state().edit.session().unwrap().source.map_size_m;
+    let key = place(h, HOUSE, (size - 2.0, 700.0), |new| new.scale = 8.0);
+    let b = boxes(h).remove(&key).unwrap();
+    let top = top_of(&b);
+    assert!(top.x > size + 10.0, "{top}");
+    // from above, over the hills between
+    let views = &mut h.state_mut().views;
+    assert!(views.active_mut().show_preset(ViewPreset::Above));
+    h.run_steps(2);
+    hang(h, BARREL);
+    let pos = screen(h, top);
+    hover(h, pos);
+    assert_eq!(h.state().pointed.as_ref().unwrap().hit, Hit::Object(key));
+    assert_eq!(ghost(h), None);
+    let status = h.state().place_status().unwrap();
+    assert!(status.contains("edge of the map"), "{status}");
+    click(h, pos);
+    assert_eq!(models(h).len(), 1);
+    assert!(says(h, "edge of the map"));
 }

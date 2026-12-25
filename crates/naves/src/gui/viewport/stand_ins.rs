@@ -44,8 +44,10 @@ use crate::gui::{NavesApp, layers, selection, shortcuts};
 
 /// A part with more objects than this is made on a thread of its own.
 const INLINE: usize = 1000;
-/// The key of the box of the model that hangs at the pointer: an id no entry of a file has.
-pub const GHOST: ObjectKey = ObjectKey::Placed(u64::MAX);
+/// The id of the model that hangs at the pointer: one no entry of a file has.
+pub const GHOST_ID: u64 = u64::MAX;
+/// The key of its box.
+pub const GHOST: ObjectKey = ObjectKey::Placed(GHOST_ID);
 /// How strongly that box is drawn: it is not there yet.
 const GHOST_OPACITY: f32 = 0.6;
 
@@ -59,7 +61,7 @@ pub struct ObjectInputs<'a> {
     pub models: Option<&'a Arc<Read>>,
     /// The project's data with the edits of the session, and a number that changes with every edit and every read.
     pub source: Option<(&'a Source, (u64, u64))>,
-    /// The model that Place would put down now, as the entry a click would make, with the id of [`GHOST`].
+    /// The model that Place would put down now, as the entry a click would make, with [`GHOST_ID`].
     pub ghost: Option<PlacedModel>,
     /// Which of them are drawn, and how.
     pub shown: Shown,
@@ -167,6 +169,19 @@ fn shape_of(catalogues: &Catalogues, preset: Option<&str>, model: &str) -> Shape
         },
         None => UNKNOWN,
     }
+}
+
+/// Whether the engine lays a placed `model` on the ground whatever its height: a road piece or a junction, not a panel.
+#[must_use]
+pub fn is_laid_on_the_ground(roads: Option<&PieceCatalog>, model: &str) -> bool {
+    kind_of(roads, None, None, &model_key(model)) == StandInKind::Road
+}
+
+/// Whether the build places what stands at (`x`, `y`): on the map, its edges with it.
+#[must_use]
+pub fn is_on_the_map(map_size_m: f64, x: f64, y: f64) -> bool {
+    let on_map = 0.0..=map_size_m;
+    on_map.contains(&x) && on_map.contains(&y)
 }
 
 /// Whether the rail or the water stage made the object: it follows the profile of its line.
@@ -421,8 +436,7 @@ fn placed(
         .filter_map(|entry| {
             // the build leaves out what is not on the map
             let (x, y) = site.frame.to_map(entry.at.0, entry.at.1).ok()?;
-            let on_map = 0.0..=site.map_size_m;
-            if !on_map.contains(&x) || !on_map.contains(&y) {
+            if !is_on_the_map(site.map_size_m, x, y) {
                 return None;
             }
             let object = PlacedObject {

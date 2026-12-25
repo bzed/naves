@@ -25,6 +25,7 @@ use crate::gui::levels::roads::model_name;
 use crate::gui::selection::Selection;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::theme::{checkbox, tokens};
+use crate::gui::viewport::stand_ins::{GHOST_ID, is_laid_on_the_ground, is_on_the_map};
 use crate::gui::viewport::{Footing, Pointed, ViewEvent, ViewKind, WorldPoint};
 
 /// The prefix of the id of a model in the item list.
@@ -46,12 +47,23 @@ const ABOVE_THE_GROUND_BY: &str = "Above the ground by";
 /// A top that is nearer to the ground than this, in map metres, is the ground.
 const ON_THE_GROUND_M: f64 = 0.05;
 /// Why nothing can be placed where the pointer is.
+const OFF_THE_MAP: &str =
+    "Place: this is beyond the edge of the map, where the build places nothing.";
 const NO_GROUND: &str =
     "Place: there is no ground here; point at the ground or at the top of something.";
 const TOO_HIGH: &str =
     "Place: this is more than 100 m above or below the ground, further than a model can stand.";
 const NO_HEIGHTS: &str =
     "Place: the height scale of the project is 0, so a model cannot stand on anything.";
+
+/// Where a model put down now would stand.
+#[derive(Debug, Clone, Copy)]
+struct Spot {
+    at: WorldPoint,
+    height: HeightMode,
+    /// The pointer is on the top of something, and the model is one that lies on the ground all the same.
+    below: bool,
+}
 
 /// What a drag of a placed model does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,14 +243,14 @@ pub fn place_event(app: &mut NavesApp, event: &ViewEvent) {
         app.notice = Some("Place: pick a model in the list, then click on the map.");
         return;
     };
-    match app.spot(at, on) {
-        Ok((at, height)) => place(app, &model, at, height),
+    match app.spot(&model, at, on) {
+        Ok(spot) => place(app, &model, spot),
         Err(why) => app.notice = Some(why),
     }
 }
 
-fn place(app: &mut NavesApp, model: &str, at: WorldPoint, height: HeightMode) {
-    let new = match app.new_model(model, at, height) {
+fn place(app: &mut NavesApp, model: &str, spot: Spot) {
+    let new = match app.new_model(model, spot) {
         Some(Ok(new)) => new,
         Some(Err(error)) => {
             app.set_edit_problem(format!("The edit cannot be made: {error}"));
@@ -570,16 +582,35 @@ impl NavesApp {
         }
     }
 
-    /// Where a model put down now would stand, and how high: `at` is the ground point of the view and `on` what is
-    /// under the pointer. Why it cannot stand there, otherwise.
-    fn spot(&self, at: WorldPoint, on: &Pointed) -> Result<(WorldPoint, HeightMode), &'static str> {
+    /// Where `model` put down now would stand: `at` is the ground point of the view and `on` what is under the pointer.
+    /// Why it cannot stand there, otherwise.
+    fn spot(&self, model: &str, at: WorldPoint, on: &Pointed) -> Result<Spot, &'static str> {
+        let at = match on.footing {
+            Footing::Nowhere => return Err(NO_GROUND),
+            Footing::Behind => at,
+            Footing::Here | Footing::Top(_) => on.at,
+        };
+        let map_size_m = self.edit.session().map(|s| s.source.map_size_m);
+        if map_size_m.is_some_and(|size| !is_on_the_map(size, at.x, at.y)) {
+            return Err(OFF_THE_MAP);
+        }
+        let ground = Spot {
+            at,
+            height: HeightMode::Ground,
+            below: false,
+        };
         match (on.footing, on.z) {
-            (Footing::Nowhere, _) => Err(NO_GROUND),
-            (Footing::Behind, _) => Ok((at, HeightMode::Ground)),
-            (Footing::Top(ground), Some(z)) => {
-                let above = z - ground;
+            (Footing::Top(under), Some(z)) => {
+                let above = z - under;
                 if above.abs() < ON_THE_GROUND_M {
-                    return Ok((on.at, HeightMode::Ground));
+                    return Ok(ground);
+                }
+                // a road piece has no height of its own: it would lie under the deck and say it stands on it
+                if is_laid_on_the_ground(self.catalog.as_deref(), model) {
+                    return Ok(Spot {
+                        below: true,
+                        ..ground
+                    });
                 }
                 let scale = self.form.project.scale.height;
                 if scale.abs() <= f64::EPSILON {
@@ -588,21 +619,23 @@ impl NavesApp {
                 // real metres, to the millimetre
                 let metres = (above / scale * 1000.0).round() / 1000.0;
                 if (-100.0..=100.0).contains(&metres) {
-                    Ok((on.at, HeightMode::Offset(metres)))
+                    Ok(Spot {
+                        height: HeightMode::Offset(metres),
+                        ..ground
+                    })
                 } else {
                     Err(TOO_HIGH)
                 }
             }
-            (Footing::Here | Footing::Top(_), _) => Ok((on.at, HeightMode::Ground)),
+            _ => Ok(ground),
         }
     }
 
-    /// The entry a click would add for `model` at `at`; [`None`] while the project is not read.
+    /// The entry a click would add for `model` at `spot`; [`None`] while the project is not read.
     fn new_model(
         &self,
         model: &str,
-        at: WorldPoint,
-        height: HeightMode,
+        Spot { at, height, .. }: Spot,
     ) -> Option<Result<NewModel, impl std::fmt::Display + use<>>> {
         let session = self.edit.session()?;
         Some(session.source.frame.to_geo(at.x, at.y).map(|at| NewModel {
@@ -613,7 +646,8 @@ impl NavesApp {
             roll_deg: 0.0,
             scale: 1.0,
             height,
-            earthwork: None,
+            // the ground under a bridge is not shaped to what stands on the bridge
+            earthwork: matches!(height, HeightMode::Offset(_)).then_some(Earthwork::None),
             by: By::User,
         }))
     }
@@ -625,10 +659,10 @@ impl NavesApp {
             return None;
         }
         let model = self.picked_model()?;
-        let (at, height) = self.spot(self.hover?, self.pointed.as_ref()?).ok()?;
+        let spot = self.spot(model, self.hover?, self.pointed.as_ref()?).ok()?;
         // a point that has no place on the globe hangs nothing; the click says why
-        let new = self.new_model(model, at, height)?.ok()?;
-        Some(PlacedModel::from_new(u64::MAX, new))
+        let new = self.new_model(model, spot)?.ok()?;
+        Some(PlacedModel::from_new(GHOST_ID, new))
     }
 
     /// The model of the object `key`, as the last build or the edits have it.
@@ -660,14 +694,27 @@ impl NavesApp {
         let model = self.picked_model()?;
         let mut on_what = String::new();
         if let Some((at, on)) = self.hover.zip(self.pointed.as_ref()) {
-            match (self.spot(at, on), &on.hit) {
+            match (self.spot(model, at, on), &on.hit) {
                 (Err(why), _) => return Some(Cow::Borrowed(why)),
-                (Ok((_, HeightMode::Offset(_))), Hit::Object(key)) => {
+                (Ok(Spot { below: true, .. }), _) => on_what = " on the ground below".to_owned(),
+                (
+                    Ok(Spot {
+                        height: HeightMode::Offset(_),
+                        ..
+                    }),
+                    Hit::Object(key),
+                ) => {
                     let name = self.model_of(key).map(|model| model_name(&model));
                     on_what = format!(" on {}", name.as_deref().unwrap_or("an object"));
                 }
                 _ => {}
             }
+        } else if self.views.active().kind() == ViewKind::ThreeD {
+            // the pointer is in the sky, where a click does nothing
+            return Some(Cow::Owned(format!(
+                "Place: point at the ground or at the top of something to place {}.",
+                model_name(model)
+            )));
         }
         Some(Cow::Owned(format!(
             "Place: click to place {}{on_what}. Alt+wheel turns it ({:.0}°).",

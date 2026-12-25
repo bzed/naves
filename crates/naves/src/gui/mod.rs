@@ -2175,6 +2175,10 @@ impl NavesApp {
         // what hangs at the pointer was drawn from where the pointer was: draw again where it is
         if self.tool == shortcuts::ToolId::ADD && self.pointed != pointed {
             ui.ctx().request_repaint();
+            // why nothing could be placed is said of where the pointer was
+            if self.picked_model().is_some() {
+                self.notice = None;
+            }
         }
         #[cfg(test)]
         {

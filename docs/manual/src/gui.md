@@ -291,14 +291,16 @@ Where it goes depends on the nearest thing under the pointer:
 | Under the pointer | The model |
 |---|---|
 | The ground, or a road | Stands on the ground there |
-| A face that looks up of a building, a bridge, a panel or a prop | Stands on it: its **Height** is *Above the ground by* as many metres as the top is above the ground |
+| A face that looks up of a building, a bridge, a panel or a prop | Stands on it: its **Height** is *Above the ground by* as many metres as the top is above the ground, and *Shape the ground to fit* is off |
 | A wall of one of these, a plant or a grey cube | Stands on the ground behind it |
 
-The status line says *on* and the name of the object when the model will stand on one. Until real models are drawn, the
+The status line says *on* and the name of the object when the model will stand on one. A road piece or a junction cannot:
+the game lays it on the ground at any height, so it goes on the ground below the top, and the status line says that. Until real models are drawn, the
 top is that of the box: on a model with a gable roof or with railings it is higher than what the game shows there. What
 stands on the top is the point of the model that stands on the ground elsewhere (the zero of its author), so a
-foundation reaches below it in both cases. Where a wall or a plant has only the sky behind it, or the top is more than
-100 m from the ground, no box hangs, a click places nothing and the status line says why.
+foundation reaches below it in both cases. In the sky, on a wall or a plant with only the
+sky behind it, beyond the edge of the map and on a top more than 100 m from the ground no box hangs, a click places
+nothing and the status line says why.
 
 ## Finding your way back
 
@@ -540,7 +542,7 @@ their groups. The models need the DayZ game install, the road pieces the DayZ Se
 
 - Pick a model in the list: the tool becomes **Place** and a dotted outline follows the pointer, turned the way the
   model would stand. **Click** puts it down where the pointer is, on the ground, at scale 1. The status line says what
-  the next click places and how it is turned. Place stays the tool, so the next click puts another one down; **Esc**
+  the next click places and how it is turned; beyond the edge of the map a click places nothing. Place stays the tool, so the next click puts another one down; **Esc**
   goes back to Select. In the 3D view the model hangs as a box and can stand on other objects (see
   [Placing in 3D](#placing-in-3d)).
 - **Alt+wheel** turns what Place would put down by 15°, **Shift+Alt+wheel** by 1°.
