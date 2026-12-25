@@ -15,12 +15,12 @@ SYSTEM = ("bash", "cat", "cp", "dirname", "env", "find", "grep", "head", "mkdir"
           "sort", "tr", "xargs")
 
 DAYZMAKE = r'''#!PYTHON
-"""Stands in for dayzmake. FAIL names the command that fails, OLD leaves out `model import`."""
-import json, os, pathlib, struct, sys
+"""Stands in for dayzmake. FAIL names the command that fails, OLD leaves out `model import`, VERSION is what it says."""
+import json, os, pathlib, sys
 args = [a for a in sys.argv[1:] if a not in ("-f", "-v")]
 command = " ".join(args[:2]) if args[0] == "model" else args[0]
 if command == "--version":
-    print("v9.9.9")
+    print(os.environ.get("VERSION", "v9.9.9"))
 elif command == "--help":
     for name in ("model import", "model edit", "model check", "img2paa", "unpack"):
         if not (name == "model import" and "OLD" in os.environ):
@@ -39,9 +39,7 @@ elif command == "model check":
     assert all(pathlib.Path(a).read_text().startswith("MLOD") for a in args[2:])
 elif command == "img2paa":
     kind, source, target = args[args.index("-t") + 1], args[-2], args[-1]
-    offsets = struct.pack("<16I", 80, *[0] * 15)
-    pathlib.Path(target).write_bytes({"dxt1": b"\x01\xff", "dxt5": b"\x05\xff"}[kind] + b"GGATSFFO"
-                                     + struct.pack("<I", 64) + offsets + b"\0\0" + b"mipmap")
+    pathlib.Path(target).write_bytes({"dxt1": b"\x01\xff", "dxt5": b"\x05\xff"}[kind] + b"mipmap")
 elif command == "build":
     assert "--proton-binarize" in args, args
     addon, pbo = map(pathlib.Path, args[-2:])
@@ -171,6 +169,15 @@ class Build(unittest.TestCase):
     def test_a_dayzmake_without_import_is_named_with_its_version(self):
         self.assert_fails("dayzmake", "v9.9.9", "model import", OLD="1")
 
+    def test_a_dayzmake_before_3_4_is_too_old(self):
+        for version in ("v3.3.1", "v2.10.0", "3.3.9"):
+            with self.subTest(version):
+                self.assert_fails(f"dayzmake {version}", "3.4.0", VERSION=version)
+        self.assert_fails("nonsense", VERSION="nonsense")
+        for version in ("v3.4.0", "3.4.1", "v3.10.0", "v4.0.0", "v3.4.0-7-gabcdef0"):
+            with self.subTest(version):
+                self.assert_builds(VERSION=version)
+
     def test_missing_dayz_tools_and_proton_are_named(self):
         self.assert_fails("binarize.exe", "DAYZ_TOOLS", DAYZ_TOOLS=str(self.temp))
         self.assert_fails("Proton", "PROTON", PROTON=str(self.temp))
@@ -281,13 +288,11 @@ class Build(unittest.TestCase):
         self.assertEqual(list(self.scratch.iterdir()), [])
         self.assertEqual(sorted(p.name for p in self.plant.iterdir() if p.is_dir()), ["built", "source"])
 
-    def test_the_textures_have_the_format_and_tags_of_their_kind(self):
+    def test_the_textures_have_the_format_of_their_kind(self):
         self.assert_builds()
         built = files(self.plant / "built")
         self.assertEqual(built["sheet_ca.paa"][:2], b"\x05\xff")
         self.assertEqual(built["bark_co.paa"][:2], b"\x01\xff")
-        self.assertIn(b"GGATGALF", built["sheet_ca.paa"])
-        self.assertIn(b"GGATCGVA", built["bark_co.paa"])
 
     def test_the_checksums_are_of_the_sources_and_materials(self):
         self.assert_builds()

@@ -59,10 +59,15 @@ if [[ -f $plant/textures.py ]]; then
     need blender "textures.py of $name needs it"
 fi
 need dayzmake "https://github.com/bzed/dayzmake"
+dayzmake_version=$(dayzmake --version) || die "dayzmake --version failed"
+# older ones write textures without the colour tags (dayzmake#184) and do not check that collision parts are convex
+[[ $dayzmake_version =~ ^v?([0-9]+)[.]([0-9]+) ]] || die "dayzmake has an unknown version: $dayzmake_version"
+((BASH_REMATCH[1] > 3 || (BASH_REMATCH[1] == 3 && BASH_REMATCH[2] >= 4))) ||
+    die "dayzmake $dayzmake_version is too old: 3.4.0 or newer is needed"
 dayzmake_help=$(dayzmake --help) || die "dayzmake --help failed"
 for command in 'model import' 'model edit' 'model check' img2paa build unpack; do
     [[ $dayzmake_help == *"dayzmake $command "* ]] ||
-        die "dayzmake $(dayzmake --version) has no '$command': a newer dayzmake is needed"
+        die "dayzmake $dayzmake_version has no '$command': a newer dayzmake is needed"
 done
 
 # What `dayzmake build --proton-binarize` looks for, in the same places.
@@ -159,7 +164,7 @@ for model in "${models[@]}"; do
     run "dayzmake model edit ($model)" dayzmake model edit --from-blender --mass 10000 \
         "$work/import/$model.p3d" "$new/source/$model.p3d"
     run "dayzmake model check ($model)" dayzmake model check "$new/source/$model.p3d"
-    # binarize.exe drops the surface of a material that is not in the addon, without a message (dayzmake#185)
+    # binarize.exe drops the surface of a material that it does not find, without a message (dayzmake#185)
     status=0
     LC_ALL=C grep -aoiE '[[:print:]]*[.]rvmat' -- "$new/source/$model.p3d" >"$work/list" || status=$?
     [[ $status -le 1 ]] || die "cannot search $model.p3d"
@@ -175,9 +180,8 @@ for picture in "${pictures[@]}"; do
         *_ca | *_mca) type=dxt5 ;;
         *) type=dxt1 ;;
     esac
-    texture=$addon/$name/$picture.paa
-    run "dayzmake img2paa ($picture)" dayzmake img2paa -t "$type" "$work/pictures/$picture.png" "$texture"
-    run "colour tags ($picture)" env PYTHONPATH="$here" python3 -m plantkit.paa "$work/pictures/$picture.png" "$texture"
+    run "dayzmake img2paa ($picture)" dayzmake img2paa -t "$type" "$work/pictures/$picture.png" \
+        "$addon/$name/$picture.paa"
 done
 for material in "${materials[@]}"; do
     cp -- "$plant/$material.rvmat" "$addon/$name/"
