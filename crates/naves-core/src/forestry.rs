@@ -105,6 +105,20 @@ pub struct ForestryReport {
     pub anthill: KindReport,
 }
 
+impl ForestryReport {
+    /// The numbers of `kind`.
+    fn of_mut(&mut self, kind: ObjectKind) -> &mut KindReport {
+        match kind {
+            ObjectKind::Stand => &mut self.hunting_stand,
+            ObjectKind::Shack => &mut self.feed_shack,
+            ObjectKind::Rack => &mut self.feed_rack,
+            ObjectKind::WoodPile => &mut self.wood_piles,
+            ObjectKind::Trap => &mut self.beetle_trap,
+            ObjectKind::Anthill => &mut self.anthill,
+        }
+    }
+}
+
 /// What the forest object stage places.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForestryBuilt {

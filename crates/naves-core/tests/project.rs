@@ -12,7 +12,7 @@
 use naves_core::climate::Climate;
 use naves_core::ident::world_ident;
 use naves_core::modref::{CannotAdd, why_not_add};
-use naves_core::project::{GroundSettings, HeightSolve, ModRef, Project, ProjectError};
+use naves_core::project::{GroundSettings, HeightSolve, ModRef, Project, ProjectError, RockColour};
 use naves_core::weather::{DEFAULT_MIN_TEMP_C, RealWeather, WeatherSettings};
 
 fn close(a: f64, b: f64) -> bool {
@@ -1293,5 +1293,33 @@ fn the_depth_of_a_lake_bed_round_trips() {
     assert!(
         !saved.contains("[water]"),
         "saving must not add the section:\n{saved}"
+    );
+}
+
+#[test]
+fn with_value_sets_forest_objects_and_rocks_of_a_default_project() {
+    let p = Project::new("x", 47.0, 12.0, 4000.0);
+    let q = p
+        .with_value("rocks.colour", serde_json::json!("bright"))
+        .unwrap();
+    assert_eq!(q.rocks.colour, RockColour::Bright);
+    assert!(close(q.rocks.density, 1.0));
+    // what is set stays, and back at the defaults the table can be set again
+    let q = q
+        .with_value("rocks.density", serde_json::json!(2.0))
+        .unwrap();
+    assert_eq!(q.rocks.colour, RockColour::Bright);
+    let q = p
+        .with_value("forest_objects.anthill", serde_json::json!(3.0))
+        .unwrap();
+    assert!(close(q.forest_objects.anthill, 3.0));
+    assert!(close(q.forest_objects.feed_rack, 3.0));
+    let q = q
+        .with_value("forest_objects.anthill", serde_json::json!(10.0))
+        .unwrap();
+    assert_eq!(q, p);
+    assert!(
+        q.with_value("forest_objects.wood_piles", serde_json::json!(0.0))
+            .is_ok()
     );
 }

@@ -618,7 +618,7 @@ All notable changes to this project are documented here. The format follows
   at ground height, so that a big spruce stood about 12 m deep in the ground. The forest is now taller. The dwarf pines
   of the belt keep their look: the default of `belt_pine_sink_m` grows by the depth they had by mistake.
   In a project with its own `belt_pine_sink_m` the pines stand about 1.9 m higher than before; add that to both numbers
-  to keep the look.
+  to keep the look. No depth may be more than 20 m, so a range that ends deeper than about 18 m cannot keep it fully.
 - A click beyond the edge of the map places no model and says why. Before, it stored one that the build left out.
 - Moving an object of the build that is replaced by another model no longer drops the replacement: such an object stays
   where it is and the status line says why.

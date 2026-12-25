@@ -42,6 +42,9 @@ pub struct EditedTrees {
     pub objects: Vec<PlacedObject>,
     /// The origin of each of `objects`.
     pub origins: Vec<TreeOrigin>,
+    /// The edit of each of `objects` that is a generated tree with another model ([`TreeOrigin::Replaced`]), by the
+    /// index of the object.
+    pub replaced_by: BTreeMap<usize, ObjectId>,
     /// The edits that found no tree, in the order of their ids (a deletion included).
     pub orphans: Vec<OrphanedEdit>,
     /// The ids of the edits that took a tree, in the order of the ids.
@@ -258,10 +261,19 @@ pub fn edit_trees(trees: &[PlacedObject], edits: &[PinnedEdit]) -> EditedTrees {
     }
 
     let (mut objects, mut origins) = apply_assigned(trees, &assigned, &cleared);
+    let replaced_by = origins
+        .iter()
+        .enumerate()
+        .filter_map(|(at, origin)| match origin {
+            TreeOrigin::Replaced(index) => Some((at, assigned.get(index)?.id.clone())),
+            _ => None,
+        })
+        .collect();
     let orphans = keep_orphans(&by_id, &taken, &mut objects, &mut origins);
     EditedTrees {
         objects,
         origins,
+        replaced_by,
         orphans,
         applied: taken.into_iter().cloned().collect(),
     }

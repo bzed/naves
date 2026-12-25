@@ -1191,3 +1191,52 @@ fn a_farmed_or_settled_grassland_is_not_natural() {
         assert_eq!(ground, Some(RockGround::HighGrass), "{key}={value}");
     }
 }
+
+/// The east and north borders of the map belong to the cells beside them, not to the start of the next row.
+#[test]
+fn the_natural_grass_at_the_border_is_that_of_the_edge_cell() {
+    let mut w = World::new(ABOVE, SurfaceClass::Meadow);
+    let mut found = |west: f64, east: f64, at: (f64, f64)| {
+        let land = OsmLand {
+            ground: vec![area(("natural", "grassland"), (47.0, west), (48.0, east))],
+            ..OsmLand::default()
+        };
+        w.grass = Some(NaturalGrass::new(&w.project, &land, CELLS, CELL).expect("a mask"));
+        w.with(|i| ground_at(i, at))
+    };
+    let map = f64::from(CELLS) * CELL;
+    let high = Some(RockGround::HighGrass);
+    // the west half only: the start of every row
+    assert_eq!(found(12.0, 12.975, (1.0, 100.0)), high);
+    assert_eq!(found(12.0, 12.975, (map, 100.0)), None);
+    assert_eq!(found(12.0, 14.0, (map, map)), high);
+}
+
+/// The stones of a rebuild may lie a little elsewhere: a replaced one stays where the edit was made, which is where the
+/// trees gave way.
+#[test]
+fn a_replaced_stone_stays_where_its_plants_were_cleared() {
+    let (world, rocks) = open_rocks();
+    let stone = &rocks[0];
+    // followed by its id, and by its place under an id that no rock has
+    for id in [stone.id.to_string(), "rock/stone:999:999/0".to_owned()] {
+        let edit = PinnedEdit {
+            generated_yaw: stone.yaw + 1.0,
+            ..pinned(
+                &id,
+                stone.model.path,
+                (stone.at.0 + 0.5, stone.at.1),
+                Override::Replaced {
+                    model: BIG_ROCK_MODELS[0].path.to_owned(),
+                },
+            )
+        };
+        let edits = [edit];
+        let edited = apply_rock_edits(&rocks, &edits, &world.heightmap);
+        assert_eq!(edited.orphans, [], "{id}");
+        assert_eq!(edited.objects.objects.len(), rocks.len(), "{id}");
+        let shapes = big_rock_shapes(&edited);
+        assert_eq!(shapes.len(), 1);
+        assert_eq!(shapes, under_replaced_stones(&edits, &world.heightmap));
+    }
+}

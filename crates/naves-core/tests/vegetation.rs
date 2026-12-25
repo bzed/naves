@@ -6719,3 +6719,34 @@ fn the_conifer_share_without_a_leaf_type() {
         }
     }
 }
+
+/// The models of a `[[fill]]` of `forest` are planted whatever OpenStreetMap and the band say, so they give the share.
+#[test]
+fn the_conifer_share_of_a_forest_with_models_of_its_own() {
+    for (weights, share) in [((1.0, 0.0), 0.0), ((0.0, 2.0), 1.0), ((3.0, 1.0), 0.25)] {
+        let mut v = tagged_forest(stand_project(0.5), &[("leaf_type", "needleleaved")]);
+        let model = |leaf: Leaf| {
+            let mut found = v.tags.iter().filter(|(_, t)| t.leaf == leaf);
+            found.next().expect("a model").0.clone()
+        };
+        let models = [
+            (model(Leaf::Broadleaved), weights.0),
+            (model(Leaf::Needleleaved), weights.1),
+            ("dz\\plants\\unknown.p3d".to_owned(), 5.0),
+        ];
+        v.p.fills = vec![FillSetting {
+            id: "forest".to_owned(),
+            form: FillForm::Tree,
+            spacing_m: 3.0,
+            density_per_ha: 300.0,
+            max_slope_deg: 45.0,
+            half_density_from_deg: 35.0,
+            scale: (0.9, 1.1),
+            tilt_deg: 0.0,
+            models: models.into_iter().collect(),
+        }];
+        let input = floor_input(&v);
+        let found = conifer_shares(&input)((500.0, 500.0));
+        assert!((found - share).abs() < 1e-9, "{found} instead of {share}");
+    }
+}

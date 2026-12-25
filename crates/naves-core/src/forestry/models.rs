@@ -11,7 +11,7 @@ use crate::seat::{ModelBox, Seat, seat_leaning, seat_upright};
 const ANTHILL_LEAN_DEG: f64 = 15.0;
 
 /// What a model is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ObjectKind {
     /// A hunting stand.
     Stand,

@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The user's edits of rocks (design 5.8): followed by place like the edits of trees
-//! ([`crate::vegetation::edits`]). A moved or replaced rock is seated anew where it is.
+//! ([`crate::vegetation::edits`]). A moved or replaced rock is seated anew where it is. A replaced one stands where
+//! the edit was made, also when the rebuild put its rock a little elsewhere: the trees gave way there
+//! ([`under_replaced_stones`]).
 
 use std::collections::BTreeMap;
 
@@ -115,7 +117,13 @@ pub fn apply_rock_edits(rocks: &[Rock], edits: &[PinnedEdit], hm: &Heightmap) ->
         applied: edited.applied,
         ..EditedRocks::default()
     };
-    for (object, origin) in edited.objects.into_iter().zip(&edited.origins) {
+    let objects = edited.objects.into_iter().zip(&edited.origins).enumerate();
+    for (index, (mut object, origin)) in objects {
+        let replaced_by = edited.replaced_by.get(&index);
+        if let Some(edit) = replaced_by.and_then(|id| edits.iter().rev().find(|e| &e.id == id)) {
+            (object.x, object.y) = edit.generated_at;
+            object.yaw = edit.generated_yaw;
+        }
         let orphan = matches!(origin, TreeOrigin::Orphan);
         if !(on_map(object.x) && on_map(object.y) && object.yaw.is_finite()) {
             // an orphan is already listed

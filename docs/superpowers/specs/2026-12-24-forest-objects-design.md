@@ -226,7 +226,7 @@ The same holds for big rocks (5.8), also for one that the user put in the place 
 - Ids have their own preset, `forest`. A mapped object is named by its OpenStreetMap element, a random one by kind, tile and the **number of the candidate** in its tile. The candidates depend
   only on the seed, the kind and the tile, so a change elsewhere never gives an id to another place.
 - Edits are matched by id, not by model. With the stage off they wait in the file, with a warning.
-- **An edited object stays, also when the build would no longer choose it** (a new road made another candidate better): a moved or replaced one is built where the user has it. The random
+- **An edited object stays, also when the build would no longer choose it** (a new road made another candidate better): a moved or replaced one is built where the user has it (a replaced one at the place and heading it had when it was replaced). The random
   choice does not look at edits at all, so two objects may end up close together if the user puts them there. A deletion of a candidate that is not chosen does nothing. Only an edit of a mapped object that OpenStreetMap no longer has is reported as orphaned; a moved
   one is then kept as an object of its own, as for the roads.
 - A model from 3.2 gets its height by 5.4, also after a move or as a replacement. Any other model that replaces one stands with its author's zero on the ground.
@@ -287,7 +287,7 @@ Two kinds, because one needs room and the other fits anywhere:
 - **Plants:** stones keep 0.3 m plus their half width from a trunk, and the foot of every bush stays 0.3 m outside their leaned outline. No plant gives way.
 - **Kept free:** nothing on a road, path, rail bed, water, lot, building, runway or piste, nor on a forest object. Stones keep 1 m from a road's edge, big rocks 4 m. No big rock stands in the view of a stand, in front of a shack's ladder,
   or under a power line. Stones may lie on moved ground, big rocks not.
-- **Objects and edits:** ids have the preset `rock` and are named by tile and slot. Edits work as for trees (by place), and like trees the editor shows them only when zoomed in.
+- **Objects and edits:** ids have the preset `rock` and are named by tile and slot. Edits work as for trees (by place), but a replaced rock stays at the place and heading of the edit, because the plants gave way there; like trees the editor shows them only when zoomed in.
 - **Settings:** a table `[rocks]` in `naves.toml` with `density` (0 to 4, default 1) and `colour = "grey"` or `"bright"`. The seed is `[vegetation] seed`.
 - **Report:** `report.json` gets a section `rocks` with the counts per kind and ground.
 - **Switch:** a constant of its own (`ROCKS_ENABLED`). It needs the vegetation stage, like the forest objects.
