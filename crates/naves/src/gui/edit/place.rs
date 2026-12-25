@@ -738,7 +738,8 @@ impl NavesApp {
             }
             ObjectKey::Built(id) => {
                 let built = self.boxed_roads()?;
-                let mut objects = built.objects.iter();
+                // a plant has no top to stand on
+                let mut objects = super::built::all_objects(&built).chain(&built.rocks.objects);
                 Some(objects.find(|o| o.id.as_ref() == Some(id))?.model.clone())
             }
             ObjectKey::Bridge(entry) => {

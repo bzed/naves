@@ -14,8 +14,10 @@ use std::sync::Arc;
 use naves_core::catalog::PieceCatalog;
 use naves_core::edits::objects::{ObjectAction, ObjectEdit};
 use naves_core::edits::{HeightMode, PlacedModel};
+use naves_core::forestry::FOREST_PRESET;
 use naves_core::heightmap::Heightmap;
-use naves_core::objects::{ObjectId, PlacedObject};
+use naves_core::objects::{Leaning, ObjectId, PlacedObject};
+use naves_core::rocks::ROCK_PRESET;
 use naves_core::vegetation::TREE_PRESET;
 use naves_export::generate::Generated;
 use naves_export::transform::Orientation;
@@ -78,10 +80,10 @@ impl Subject {
         }
     }
 
-    /// Whether its box is one of the plants the build made.
+    /// Whether its box is of the layer Trees: a plant or a rock the build made.
     #[must_use]
-    pub fn is_a_plant(&self) -> bool {
-        matches!(self, Subject::Built(built) if built.id.preset == TREE_PRESET)
+    pub fn is_a_mark(&self) -> bool {
+        matches!(self, Subject::Built(built) if super::built::is_mark(&built.id.preset))
     }
 
     fn yaw_deg(&self) -> f64 {
@@ -206,6 +208,13 @@ fn pose_of(generated: &Generated, id: &ObjectId) -> Option<BuiltPose> {
             *generated.vegetation_heights.get(index)?,
             Orientation::Leaning(*generated.vegetation_tilts.get(index)?),
         )
+    } else if let Some(leaning) = leaning_of(generated, &id.preset) {
+        let index = find(&leaning.objects)?;
+        (
+            leaning.objects.get(index)?,
+            *leaning.zeros_m.get(index)?,
+            Orientation::Leaning(*leaning.tilts.get(index)?),
+        )
     } else {
         let index = find(&generated.objects)?;
         let turned = Orientation::Free {
@@ -228,6 +237,15 @@ fn pose_of(generated: &Generated, id: &ObjectId) -> Option<BuiltPose> {
         height,
         orientation,
     })
+}
+
+/// The forest objects or the rocks of the build, whichever `preset` made.
+fn leaning_of<'a>(generated: &'a Generated, preset: &str) -> Option<&'a Leaning> {
+    match preset {
+        FOREST_PRESET => Some(&generated.forestry),
+        ROCK_PRESET => Some(&generated.rocks),
+        _ => None,
+    }
 }
 
 /// What the gizmo offers for `subject` while `tool` is in use, and along which axes.

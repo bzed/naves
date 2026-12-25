@@ -208,12 +208,12 @@ pub fn span_properties(
 }
 
 /// The objects of the build that are edited like any other: the pieces, poles and models, then the forest objects.
-fn all_objects(generated: &Generated) -> impl Iterator<Item = &PlacedObject> {
+pub(super) fn all_objects(generated: &Generated) -> impl Iterator<Item = &PlacedObject> {
     generated.objects.iter().chain(&generated.forestry.objects)
 }
 
 /// Whether objects of `preset` are marks in a close view, as trees are: trees and rocks.
-fn is_mark(preset: &str) -> bool {
+pub(super) fn is_mark(preset: &str) -> bool {
     preset == TREE_PRESET || preset == ROCK_PRESET
 }
 

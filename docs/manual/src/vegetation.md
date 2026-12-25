@@ -304,7 +304,7 @@ fills in. The objects change no terrain, ground class or forest outline. The bui
 and checks the installed models against the boxes it was made for; another size stops the build. Stands and shacks
 get a loot entry, as every building of the map does.
 
-In the GUI they are [edited like the poles](gui.md#changing-what-the-build-made). `report.json` has a
+In the GUI they are [edited like the poles](gui.md#changing-what-the-build-made), and each is a box in the 3D view. `report.json` has a
 `forest_objects` section with `mapped`, `random`, `wanted`, `moved` and `left_out` per kind. A mapped object without
 a free place is the finding [`forest_object_left_out`](troubleshooting.md#forest-objects-and-rocks).
 
@@ -327,7 +327,8 @@ terrain, leaned with the slope by at most 25 degrees. No rock lies across a step
 model (`stone8`) is not used on ground steeper than 22 degrees, where it would stand on one end. The build adds the addons of their models to the world and checks
 the installed models against the boxes it was made for; another size stops the build.
 
-In the GUI a rock has a mark like a tree, in a close view only, and is picked, moved, replaced and removed like one. An
+In the GUI a rock has a mark like a tree, in a close view of the map only, and a box in the 3D view. It is picked, moved,
+replaced and removed like a tree. An
 edit is followed by place, within 3 m. A moved or replaced rock is laid on the ground where it now is; a model that is
 not a rock stands upright with its zero on the ground. A big rock put in the place of a stone takes the plants under
 it away as a big rock does; no stone moves for it, and other stones may lie in it. `report.json` has a `rocks` section: for `stones` and

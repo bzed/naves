@@ -11,11 +11,13 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use naves_core::edits::ObjectEdits;
 use naves_core::edits::objects::{HeightMode, NewObjectEdit, ObjectAction, PlacedModel};
+use naves_core::forestry::FOREST_PRESET;
 use naves_core::heightmap::Heightmap;
 use naves_core::objects::{ObjectId, PlacedObject};
 use naves_core::power::POWER_PRESET;
 use naves_core::power::models::WOOD5;
 use naves_core::render::MapLayer;
+use naves_core::rocks::ROCK_PRESET;
 use naves_core::vegetation::TREE_PRESET;
 use naves_export::transform::{Orientation, object_matrix, object_transform};
 use naves_export::vegetation_stage::Tilt;
@@ -538,6 +540,8 @@ fn what_is_shown_during_a_drag_is_what_is_saved() {
 fn a_dragged_box_is_drawn_as_strongly_as_its_layer() {
     let mut s = near();
     let tree = with_built(&mut s.h, TREE_PRESET, OAK);
+    let stand = with_built(&mut s.h, FOREST_PRESET, TOWER);
+    let rock = with_built(&mut s.h, ROCK_PRESET, BARREL);
     let h = &mut s.h;
     let key = with_model(h, TOWER, ToolId::MOVE, |new| new.scale = 9.0);
     let ObjectKey::Placed(id) = key else {
@@ -553,6 +557,16 @@ fn a_dragged_box_is_drawn_as_strongly_as_its_layer() {
         (
             Target::Built(tree.clone()),
             ObjectKey::Built(tree),
+            MapLayer::Trees,
+        ),
+        (
+            Target::Built(stand.clone()),
+            ObjectKey::Built(stand),
+            MapLayer::Objects,
+        ),
+        (
+            Target::Built(rock.clone()),
+            ObjectKey::Built(rock),
             MapLayer::Trees,
         ),
     ] {
@@ -1568,7 +1582,7 @@ fn why_something_cannot_follow_the_ground_goes_with_it() {
     assert_eq!(app.notice, None);
 }
 
-/// Adds an object of the build at [`AT`]: a power pole, or a tree that leans.
+/// Adds an object of the build at [`AT`]: a power pole, or a tree, a forest object or a rock that leans.
 fn with_built(h: &mut Harness<'_, NavesApp>, preset: &str, model: &str) -> ObjectId {
     let id: ObjectId = format!("{preset}/forest:1:1/4").parse().unwrap();
     let object = PlacedObject {
@@ -1582,13 +1596,23 @@ fn with_built(h: &mut Harness<'_, NavesApp>, preset: &str, model: &str) -> Objec
     #[expect(clippy::cast_possible_truncation, reason = "metres of a map")]
     let height = ground_at(h, AT.0, AT.1) as f32 - 0.25;
     let mut changed = (*generated(h)).clone();
-    if preset == TREE_PRESET {
+    let tilt = Tilt {
+        angle: 0.2,
+        azimuth: 1.0,
+    };
+    let leaning = match preset {
+        FOREST_PRESET => Some(&mut changed.forestry),
+        ROCK_PRESET => Some(&mut changed.rocks),
+        _ => None,
+    };
+    if let Some(leaning) = leaning {
+        leaning.objects.push(object);
+        leaning.zeros_m.push(height);
+        leaning.tilts.push(tilt);
+    } else if preset == TREE_PRESET {
         changed.vegetation = vec![object];
         changed.vegetation_heights = vec![height];
-        changed.vegetation_tilts = vec![Tilt {
-            angle: 0.2,
-            azimuth: 1.0,
-        }];
+        changed.vegetation_tilts = vec![tilt];
     } else {
         changed.objects.push(object);
         changed.heights.push(height);
@@ -1611,9 +1635,19 @@ fn built_edit(s: &Setup) -> Option<((f64, f64), f64)> {
 }
 
 #[test]
-fn a_tree_of_the_build_is_dragged_with_its_lean() {
+fn what_leans_is_dragged_with_its_lean() {
+    for (preset, model) in [
+        (TREE_PRESET, OAK),
+        (FOREST_PRESET, TOWER),
+        (ROCK_PRESET, BARREL),
+    ] {
+        is_dragged_with_its_lean(preset, model);
+    }
+}
+
+fn is_dragged_with_its_lean(preset: &str, model: &str) {
     let mut s = near();
-    let id = with_built(&mut s.h, TREE_PRESET, OAK);
+    let id = with_built(&mut s.h, preset, model);
     let key = ObjectKey::Built(id.clone());
     let there = boxes(&s.h)[&key].clone();
     take(&mut s.h, Target::Built(id), ToolId::MOVE);
@@ -1698,6 +1732,8 @@ fn a_turned_object_of_the_build_keeps_its_place_and_its_turn() {
 fn a_move_before_the_roads_are_built_again_keeps_the_turn() {
     for (preset, model) in [
         (TREE_PRESET, OAK),
+        (FOREST_PRESET, TOWER),
+        (ROCK_PRESET, BARREL),
         ("road", "dz\\structures\\roads\\parts\\asf1_25.p3d"),
     ] {
         let mut s = near();

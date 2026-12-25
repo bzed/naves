@@ -276,7 +276,10 @@ fn open_in_3d() -> Harness<'static, NavesApp> {
 fn boxes_of_a_real_project() {
     let mut h = open_in_3d();
     let generated = h.state().generated_roads().expect("the roads are built");
-    let count = generated.objects.len() + generated.vegetation.len();
+    let count = generated.objects.len()
+        + generated.vegetation.len()
+        + generated.forestry.objects.len()
+        + generated.rocks.objects.len();
     println!("{count} objects of the build, with the placed ones of an earlier run");
 
     // the busiest place of the network that is well inside the map
