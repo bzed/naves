@@ -341,7 +341,7 @@ All notable changes to this project are documented here. The format follows
   orchards keep their density. 0 gives the uniform density of before. The default forest and tree groups use
   `density_variation` for the closeness of their stands instead (see the entry on stands above).
 - The small Scots pines of the dwarf-pine belt are the `1f` forest model at full size, sunk by a random depth between
-  0.6 and 1.0 m (`[vegetation] belt_pine_sink_m`, a smallest and largest depth, 0 to 20 m, default `[0.6, 1.0]`;
+  2.5 and 2.9 m (`[vegetation] belt_pine_sink_m`, a smallest and largest depth, 0 to 20 m, default `[2.5, 2.9]`;
   `belt_pine_scale`, default `[1.0, 1.0]`). The depth follows from the seed and the place. A pine you move or replace
   in the editor gets the depth of its new place when it is a small Scots pine standing in the belt, and is not sunk
   otherwise; `belt_pine_scale` is for generated pines only.
@@ -571,6 +571,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Trees and bushes of the vegetation stage stand with their foot on the ground. Before, the middle of the model was put
+  at ground height, so that a big spruce stood about 12 m deep in the ground. The forest is now taller. The dwarf pines
+  of the belt keep their look: the default of `belt_pine_sink_m` grows by the depth they had by mistake.
 - Every model that can be placed builds: a model of any archive of the game (a house, a plant, a prop) is copied from
   the DayZ game install for `binarize` and removed again. Before, such a build failed with "Cannot open object", and
   a world with only placed models failed for a road network it cannot have.

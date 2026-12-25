@@ -2893,3 +2893,12 @@ fn a_pole_that_only_the_server_could_have_is_left_to_the_staging() {
     build(&proj, &env.tools(), &|_| *steps.borrow_mut() += 1).unwrap_err();
     assert!(*steps.borrow() > 1, "stopped before the generation");
 }
+
+/// The dwarf pines looked right when the game had them sunk with their middle: since plants stand with their zero on
+/// the ground, the belt sinks them that much itself.
+#[test]
+fn the_belt_pines_keep_their_look() {
+    let p = Project::new("Test", INSIDE.0, INSIDE.1, 1500.0);
+    let (shallow, deep) = p.vegetation.belt_pine_sink_m;
+    assert!((shallow - 2.5).abs() < 1e-12 && (deep - 2.9).abs() < 1e-12);
+}

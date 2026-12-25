@@ -1087,7 +1087,7 @@ fn density_variation_outside_0_to_1_is_rejected() {
 fn belt_pine_sink_range_is_checked() {
     let text = base();
     let p = Project::parse(&text).unwrap();
-    assert_eq!(p.vegetation.belt_pine_sink_m, (0.6, 1.0));
+    assert_eq!(p.vegetation.belt_pine_sink_m, (2.5, 2.9));
     assert_eq!(p.vegetation.belt_pine_scale, (1.0, 1.0));
     let with = |line: &str| {
         text.replace(

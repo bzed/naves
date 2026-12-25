@@ -4260,14 +4260,14 @@ fn an_edited_pine_is_sunk_by_where_it_stands() {
     assert!(sink(&in_belt, TALL).abs() < 1e-12);
 }
 
-// --- design 9.8, the pick: 1f at full size, sunk 0.6 to 1.0 m -----------------------------------------------------
+// --- design 9.8, the pick: 1f at full size, sunk 2.5 to 2.9 m -----------------------------------------------------
 
 #[test]
 fn belt_pines_sink_between_the_two_depths() {
     use naves_core::vegetation::fills::{belt_pine_sink_for, belt_pine_sink_m};
     const PINE: &str = "dz\\plants\\tree\\t_pinussylvestris_1f.p3d";
     let v = belt_with(project());
-    assert_eq!(v.p.vegetation.belt_pine_sink_m, (0.6, 1.0));
+    assert_eq!(v.p.vegetation.belt_pine_sink_m, (2.5, 2.9));
     let objects = v.run(0.0, 0.0, 511.0, 255.0);
     let pines = small_pines(&v, &objects);
     assert!(pines.len() > 100, "{} pines", pines.len());
@@ -4275,7 +4275,7 @@ fn belt_pines_sink_between_the_two_depths() {
         .iter()
         .map(|o| belt_pine_sink_m(&v.input(), o))
         .collect();
-    assert!(depths.iter().all(|d| (0.6..=1.0).contains(d)));
+    assert!(depths.iter().all(|d| (2.5..=2.9).contains(d)));
     let (lo, hi) = depths
         .iter()
         .fold((f64::MAX, f64::MIN), |(a, b), d| (a.min(*d), b.max(*d)));

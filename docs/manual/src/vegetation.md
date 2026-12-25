@@ -174,7 +174,7 @@ has them. There is no forest in a belt of bushes, and no tree of a mapped `natur
 where the bands let none grow (the Kampfzone excepted). The game has no *Pinus mugo*.
 
 The plants of the alpine belt are chosen by code from the tag file: about 35 % are small Scots pines
-(`t_pinussylvestris_1f`, size 1, at `belt_pine_scale`, 1.0 by default, and sunk 0.6 to 1.0 m; any small Scots pine
+(`t_pinussylvestris_1f`, size 1, at `belt_pine_scale`, 1.0 by default, and sunk 2.5 to 2.9 m; any small Scots pine
 where that model is missing) as stand-ins for the dwarf pine, the rest are the bushes of the belt's band
 (`b_piceaabies_1f` and `b_piceaabies_1fb` by default, a bush at 0.9 to 1.1 of its scale, 1.4 to 1.8 in a thicket). The
 pines need a tagged `pinussylvestris` of the climate; where a model is missing its share becomes bushes of the band,
@@ -313,12 +313,15 @@ their density, and so do the dense stands and the thickets of the belt. The thin
 on slopes multiply with it. The noise depends on the place and the seed only, so the same project gives the same
 plants.
 
+**On the ground.** Every plant stands with its foot on the finished terrain. On a slope it is sunk a little, by
+0.3 m times the slope: 0.15 m where the ground rises 1 m over 2 m.
+
 **Sunk dwarf pines.** The game has no *Pinus mugo*; the small Scots pines of the dwarf-pine belt (`pinussylvestris`,
 size 1) read as thin upright trees. The belt therefore uses the forest model `t_pinussylvestris_1f` at full size
-(`belt_pine_scale`, default `[1.0, 1.0]`) and sinks each pine into the ground by a random depth between 0.6 and 1.0 m
-(`belt_pine_sink_m`, a smallest and largest depth, default `[0.6, 1.0]`, `[0, 0]` for none). The depth follows from the
+(`belt_pine_scale`, default `[1.0, 1.0]`) and sinks each pine into the ground by a random depth between 2.5 and 2.9 m
+(`belt_pine_sink_m`, a smallest and largest depth, default `[2.5, 2.9]`, `[0, 0]` for none). The depth follows from the
 seed and the place of the pine, so a build repeats. The box of the `1f` model is 4.85 m high and about 2 m of crown
-shows, so a sink of 1.6 m already hides it. Both are for the belt's small pines only; bushes and other trees are not
+shows at the default depth. Both are for the belt's small pines only; bushes and other trees are not
 touched. The scale applies to generated pines only, not to plants you place or replace in the editor. A plant you move or
 replace in the editor is sunk by what it is and where it stands now: a small Scots pine (size 1) standing in the belt
 gets the depth of that place, one anywhere else is not sunk, whichever fill it came from.

@@ -969,6 +969,31 @@ pub(crate) fn preset_of(object: &PlacedObject) -> Option<&str> {
     object.id.as_ref().map(|id| id.preset.as_str())
 }
 
+/// The bounding centre of `model`, read from its file on the `P:` drive; [`None`] when it is the author's zero.
+fn model_centre(drive: &Path, model: &str) -> Result<Option<[f32; 3]>, BuildError> {
+    let file = model_file(drive, model).ok_or_else(|| ModelError::NotFound {
+        model: model.to_string(),
+    })?;
+    let bytes = std::fs::read(&file).map_err(io_err(&file))?;
+    let centre = bounding_centre(&bytes).map_err(|why| ModelError::Unreadable {
+        model: model.to_string(),
+        why,
+    })?;
+    Ok(centre.iter().any(|c| c.abs() > 0.0).then_some(centre))
+}
+
+/// The centres of the models of `plants` (see [`model_centre`]), one per model and not one per plant: a world has a
+/// million plants of a few hundred models.
+fn plant_centres(
+    drive: &Path,
+    plants: &BTreeSet<String>,
+) -> Result<BTreeMap<String, Option<[f32; 3]>>, BuildError> {
+    plants
+        .iter()
+        .map(|model| Ok((model.clone(), model_centre(drive, model)?)))
+        .collect()
+}
+
 /// For every object of `objects`, in their order, the bounding centre of its model that the build has to add,
 /// turned and scaled like the model, because the world file positions that centre: read from the files on the `P:`
 /// drive, and [`None`] for an object with an origin rule of its own (see [`has_own_origin`]) and for a model whose
@@ -998,15 +1023,7 @@ fn centres_of(
             centres.push(*centre);
             continue;
         }
-        let file = model_file(drive, model).ok_or_else(|| ModelError::NotFound {
-            model: model.to_string(),
-        })?;
-        let bytes = std::fs::read(&file).map_err(io_err(&file))?;
-        let centre = bounding_centre(&bytes).map_err(|why| ModelError::Unreadable {
-            model: model.to_string(),
-            why,
-        })?;
-        let centre = centre.iter().any(|c| c.abs() > 0.0).then_some(centre);
+        let centre = model_centre(drive, model)?;
         read.insert(model, centre);
         centres.push(centre);
     }
@@ -1079,14 +1096,16 @@ fn to_centre(mut transform: [f32; 12], centre: [f32; 3]) -> [f32; 12] {
 
 /// The objects of the world file, numbered from 1: the build's `objects` with their `heights` (of their author's
 /// zero, and of their position for the models with an origin rule of their own) in the order of their
-/// ids, then the plants of the vegetation stage in theirs, then the wires with their own transforms. The plants are
-/// consumed, so that their model names are not held twice while the world is written.
+/// ids, then the plants of the vegetation stage in theirs, moved to the centres of their models (`plant_centres`),
+/// then the wires with their own transforms. The plants are consumed, so that their model names are not held twice
+/// while the world is written.
 fn world_objects(
     objects: &[PlacedObject],
     heights: &[f32],
     pitches: &[f64],
     centres: &[Option<[f32; 3]>],
     (trees, tree_heights, tilts): (Vec<PlacedObject>, Vec<f32>, Vec<Tilt>),
+    plant_centres: &BTreeMap<String, Option<[f32; 3]>>,
     wires: &[WirePiece],
 ) -> Vec<WorldObject> {
     let roads = objects.iter().zip(heights).zip(pitches).zip(centres).map(
@@ -1102,6 +1121,8 @@ fn world_objects(
         .zip(tilts)
         .map(|((object, height), tilt)| {
             let transform = plant_transform(&object, height, tilt);
+            let centre = plant_centres.get(&object.model).copied().flatten();
+            let transform = centre.map_or(transform, |centre| to_centre(transform, centre));
             (object.model, transform)
         });
     roads
@@ -1883,13 +1904,16 @@ fn ready_world(
         std::mem::take(&mut generated.vegetation_tilts),
     );
     let (on_drive, warnings) = put_models(layout, tools, road_models, &models, &plants, chosen)?;
-    let centres = centres_of(&layout.staging.join("P"), tools, &generated.objects)?;
+    let drive = layout.staging.join("P");
+    let centres = centres_of(&drive, tools, &generated.objects)?;
+    let plant_centres = plant_centres(&drive, &plants)?;
     let objects = world_objects(
         &generated.objects,
         &generated.heights,
         &generated.pitches,
         &centres,
         trees,
+        &plant_centres,
         &generated.wires,
     );
     Ok(ReadyWorld {

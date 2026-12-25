@@ -339,10 +339,8 @@ fn share(count: usize, total: usize) -> f64 {
 /// and the tree groups, kept off everything the build placed ([`ExclusionMask`]) and put beside the roads, rails and
 /// waterways as built ([`Followers`]). A tree stands at the terrain height of its trunk, sunk by
 /// [`SINK_PER_SLOPE_M`] times the slope; the origin of a plant model is its foot. A bush leans by a few degrees,
-/// from its id.
-///
-/// Known to be wrong while the stage is off: the height is written as the position of the object, which is the
-/// bounding centre of the model, so a plant is sunk by `scale * centre.y` (see `docs/formats/binarize-world.md`).
+/// from its id. The heights are those of the models' zero; the build writes each plant at its model's bounding centre
+/// (see `docs/formats/binarize-world.md`).
 ///
 /// The plant models are read from the game's server install; the tag file ([`project_tags`]) says what each is.
 ///

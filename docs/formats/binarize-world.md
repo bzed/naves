@@ -147,6 +147,10 @@ property `autocenter = 0`. Measured by binarizing six small synthetic MLOD model
 a memory point far off, with a taller shadow LOD, with a second visual LOD, with `autocenter = 0`); proxies,
 animations and `model.cfg` were not part of them.
 
+Náves does this for placed models and for the plants of the vegetation stage: their heights are those of the models'
+origin, and the build adds `M c` when it writes the world file (`build.rs`, `to_centre`). The example
+`ground-levels` of `naves-export` prints how far the plants of a build stand above or below the ground.
+
 The game turns the object of a model by 180 degrees when its `Land_` class has `reversed` (mods; no model of the
 vanilla game has it).
 

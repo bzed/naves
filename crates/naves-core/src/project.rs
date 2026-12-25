@@ -89,7 +89,7 @@ pub struct VegetationSettings {
     /// How deep the small Scots pines of the dwarf-pine belt stand in the ground, in metres below the terrain
     /// (design 9.8): the smallest and the largest depth, `0 <= smallest <= largest <= 20`, on top of the sink by the
     /// slope. Each pine gets a depth in the range from the seed and its place. `[0, 0]` sinks nothing. Default
-    /// `[0.6, 1.0]`.
+    /// `[2.5, 2.9]`.
     #[serde(
         default = "default_belt_pine_sink_m",
         skip_serializing_if = "is_default_belt_pine_sink_m"
@@ -141,7 +141,7 @@ fn default_band_density() -> f64 {
 pub const VEGETATION_DENSITY: RangeInclusive<f64> = 0.0..=4.0;
 
 /// The default of [`VegetationSettings::belt_pine_sink_m`], in metres.
-pub const BELT_PINE_SINK_DEFAULT_M: (f64, f64) = (0.6, 1.0);
+pub const BELT_PINE_SINK_DEFAULT_M: (f64, f64) = (2.5, 2.9);
 /// The default of [`VegetationSettings::belt_pine_scale`].
 pub const BELT_PINE_SCALE_DEFAULT: (f64, f64) = (1.0, 1.0);
 
