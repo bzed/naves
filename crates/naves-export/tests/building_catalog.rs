@@ -1335,6 +1335,43 @@ fn the_steps_of_a_deep_porch_are_the_stairs_of_its_door() {
     }
 }
 
+/// Of each door of `shape`, whether it has stairs.
+fn stairs_of_doors(shape: &Shape) -> Vec<bool> {
+    let doors = shape
+        .entrances
+        .iter()
+        .filter(|e| e.kind == EntranceKind::Door);
+    doors.map(|door| door.stairs).collect()
+}
+
+#[test]
+fn a_slab_under_the_far_part_of_a_porch_is_no_step() {
+    // 0.4 m under its floor, and farther from the door than the 2 m in which any step counts
+    let shape = house_with_a_porch(&[[-2.0, -6.1, 2.0, -5.1, 0.3]]);
+    assert_eq!(stairs_of_doors(&shape), [false], "{:?}", shape.entrances);
+}
+
+#[test]
+fn steps_far_along_a_gallery_are_not_the_stairs_of_the_door() {
+    // the gallery goes on to the east, with steps at its end
+    let gallery = |end: f32| {
+        house_with_a_porch(&[
+            [2.0, -6.1, end, -3.1, 0.7],
+            [end, -5.9, end + 0.4, -3.9, 0.4],
+            [end + 0.4, -5.9, end + 0.8, -3.9, 0.2],
+        ])
+    };
+    for (end, stairs) in [(7.0, true), (9.0, false)] {
+        let shape = gallery(end);
+        assert_eq!(
+            stairs_of_doors(&shape),
+            [stairs],
+            "{end}: {:?}",
+            shape.entrances
+        );
+    }
+}
+
 #[test]
 fn steps_at_the_back_door_are_not_those_of_the_front_door() {
     let mut walls = tall_walls(4.0, Some(0.7), true);
