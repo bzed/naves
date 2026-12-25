@@ -607,8 +607,9 @@ impl NavesApp {
         self.built_objects().into_iter().find(|o| &o.id == id)
     }
 
-    /// The edit that puts `object`, which is turned to `yaw_deg`, at `to`. A pole that was only moved goes on facing its
-    /// lines: the heading it has in the last build is not saved, but the one of the edit there is.
+    /// The edit that puts `object`, which is turned to `yaw_deg` in the last build, at `to`. The turn of a move there is
+    /// stays: the last build may be from before it. A pole keeps that of any edit, because it goes on facing its lines and
+    /// has a heading in the build that nobody gave it.
     pub(super) fn moved_built(
         &mut self,
         object: &GeneratedObject,
@@ -617,8 +618,11 @@ impl NavesApp {
     ) -> Option<ObjectAction> {
         let at = self.geo_of(to)?;
         let session = self.edit.session()?;
+        let edits = &session.source.objects;
+        let edit = edits.objects.iter().find(|edit| edit.object == object.id);
+        let was_moved = edit.is_some_and(|edit| matches!(edit.edit, ObjectAction::Moved { .. }));
         let is_a_pole = object.id.preset == POWER_PRESET;
-        let kept = is_a_pole.then(|| session.source.objects.kept_yaw_deg(&object.id));
+        let kept = (was_moved || is_a_pole).then(|| edits.kept_yaw_deg(&object.id));
         Some(ObjectAction::Moved {
             at,
             yaw_deg: kept.flatten().unwrap_or(yaw_deg),

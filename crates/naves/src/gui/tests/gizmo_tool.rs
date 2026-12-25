@@ -1534,6 +1534,29 @@ fn a_turned_object_of_the_build_keeps_its_place_and_its_turn() {
 }
 
 #[test]
+fn a_move_before_the_roads_are_built_again_keeps_the_turn() {
+    for (preset, model) in [
+        (TREE_PRESET, OAK),
+        ("road", "dz\\structures\\roads\\parts\\asf1_25.p3d"),
+    ] {
+        let mut s = near();
+        let id = with_built(&mut s.h, preset, model);
+        take(&mut s.h, Target::Built(id), ToolId::ROTATE);
+        let quarter = Pull::Around {
+            axis: DVec3::Z,
+            deg: 90.0,
+        };
+        pull(&mut s.h, ToolId::ROTATE, quarter);
+        let (_, turned) = built_edit(&s).unwrap();
+        let by = Pull::Level(DVec2::new(6.0, 3.0));
+        pull(&mut s.h, ToolId::MOVE, by);
+        let ((x, y), yaw) = built_edit(&s).unwrap();
+        assert!((x - AT.0 - 6.0).abs() < 1e-3 && (y - AT.1 - 3.0).abs() < 1e-3);
+        assert_eq!(yaw.to_bits(), turned.to_bits(), "{preset}: {yaw}");
+    }
+}
+
+#[test]
 fn the_turns_of_the_build_are_saved_as_whole_degrees() {
     let mut s = near();
     let id = with_built(&mut s.h, POWER_PRESET, WOOD5.path);
