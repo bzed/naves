@@ -500,7 +500,7 @@ fn a_tower_says_that_it_is_a_tower() {
 }
 
 /// Puts a forest object into the build the editor holds.
-fn inject_forest(app: &mut NavesApp, id: &ObjectId, (x, y): (f64, f64)) {
+pub(super) fn inject_forest(app: &mut NavesApp, id: &ObjectId, (x, y): (f64, f64)) {
     let mut changed = (*app.generated_roads().expect("the roads are built")).clone();
     changed.forestry.objects.push(PlacedObject {
         id: Some(id.clone()),
@@ -515,7 +515,7 @@ fn inject_forest(app: &mut NavesApp, id: &ObjectId, (x, y): (f64, f64)) {
     app.roads = RoadsState::Ready(std::sync::Arc::new(changed));
 }
 
-const STAND: &str = "dz\\structures\\residential\\misc\\misc_deerstand1.p3d";
+pub(super) const STAND: &str = "dz\\structures\\residential\\misc\\misc_deerstand1.p3d";
 
 /// The hunting stands and the other forest objects are objects like the poles: picked, told where they come from,
 /// moved, taken away and reset. The stage is off in a real build, so the test puts them into the build the editor
@@ -592,6 +592,27 @@ fn a_forest_object_can_be_selected_and_moved() {
     h.get_by_role_and_label(Role::Button, "Reset").click();
     h.run_steps(3);
     assert_eq!(ObjectEdits::load(&dir).unwrap().objects.len(), 0);
+}
+
+/// A forest object is hit by its box also when no catalogue gives its footprint, as the build takes it.
+#[test]
+fn a_forest_object_is_hit_by_its_box_without_a_catalogue() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let app = app(root.path(), &dir);
+    let origin = WorldPoint { x: 500.0, y: 500.0 };
+    // so many map metres per model metre that the stand, under 3 m wide, is far larger than the hit tolerance
+    let far = app.hit_tolerance_m();
+    let hit = |x: f64| {
+        let at = WorldPoint {
+            x: origin.x + x,
+            y: origin.y,
+        };
+        app.piece_hit(STAND, origin, 0.0, 10.0 * far, at)
+    };
+    // the author's zero is east of the middle: the box reaches 2.3 m west of it and 0.27 m east
+    assert!(hit(-5.0 * far));
+    assert!(!hit(5.0 * far));
 }
 
 /// The next build has a moved pole where it was put, turned to face its lines; a second drag turns nothing.

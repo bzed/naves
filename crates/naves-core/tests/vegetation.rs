@@ -40,7 +40,7 @@ use naves_core::vegetation::fills::{
     ModelCache, PRESET_IDS, VegetationInput, choose_model, choose_model_with, edge_real_m,
     place_fills, presets, project_presets, share_at, vegetation_fills,
 };
-use naves_core::vegetation::floor::{FloorInput, paint_forest_floor};
+use naves_core::vegetation::floor::{FloorInput, conifer_shares, paint_forest_floor};
 use naves_core::vegetation::forest::{Forest, Wood, close_line_gaps, forest, osm_species};
 use naves_core::vegetation::stands::{Age, stand_at};
 use naves_core::vegetation::tags::{Kind as ModelKind, Leaf, SHIPPED_TAGS, TreeTags, read_tags};
@@ -6693,4 +6693,29 @@ fn a_species_without_a_smaller_model_stays_big_until_250_m_below_the_line() {
     assert!((half - far).abs() < 0.05, "{half} instead of {far}");
     // 175 m below it no big tree stands, whatever the species
     assert_eq!(trees(1825.0).1, 0);
+}
+
+/// Without a `leaf_type` the conifer share comes from the species weights of the stand, and from the broadleaved
+/// share of the band where the species say nothing.
+#[test]
+fn the_conifer_share_without_a_leaf_type() {
+    // (broadleaved of the band, its only species, the share)
+    for (broadleaved, species, share) in [
+        (0.6, "picea", 1.0),
+        (0.2, "fagus", 0.0),
+        // "p" is spruce, pine, poplar and more: its leaf type is unknown
+        (0.7, "p", 0.3),
+        (0.4, "p", 0.6),
+    ] {
+        let v = one_band_forest(broadleaved, &[(species, 1.0)], &[]);
+        let input = floor_input(&v);
+        let shares = conifer_shares(&input);
+        for at in [(200.0, 200.0), (500.0, 500.0), (800.0, 300.0)] {
+            let found = shares(at);
+            assert!(
+                (found - share).abs() < 1e-9,
+                "{species} in a band with {broadleaved}: {found} at {at:?}"
+            );
+        }
+    }
 }

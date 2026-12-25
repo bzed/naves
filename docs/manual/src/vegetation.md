@@ -299,7 +299,8 @@ Hunting stands, feeding shacks and racks, beetle traps, anthills and rows of woo
 mapped ones (`amenity=hunting_stand`, `amenity=game_feeding`) and random ones by the densities of
 [`[forest_objects]`](project-file.md#forest_objects). They are placed on the finished terrain before the trees, which
 keep off each of them; a hunting stand also has an open view in front and a feeding shack a free strip before its
-ladder. They change no terrain, ground class or forest outline. The build adds the addons of their models to the world
+ladder. Plants in these places are only taken away: every other plant is the same as without the objects, and nothing
+fills in. The objects change no terrain, ground class or forest outline. The build adds the addons of their models to the world
 and checks the installed models against the boxes it was made for; another size stops the build. Stands and shacks
 get a loot entry, as every building of the map does.
 

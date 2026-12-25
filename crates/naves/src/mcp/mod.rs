@@ -1382,6 +1382,7 @@ impl NavesMcp {
         let placed = built
             .objects
             .iter()
+            .chain(&built.forestry.objects)
             .find(|placed| placed.id.as_ref() == Some(&object))
             .cloned();
         let Some(placed) = placed else {

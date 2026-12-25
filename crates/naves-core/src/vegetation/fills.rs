@@ -238,6 +238,9 @@ pub struct VegetationInput<'a> {
     pub surroundings: &'a Surroundings,
     /// What is kept free.
     pub mask: &'a ExclusionMask,
+    /// What only takes plants away: the fills place as if it were not there, then the plants it blocks are dropped.
+    /// So nothing else moves, and nothing fills in beside a dropped one (forest objects design 7).
+    pub cleared: Option<&'a ExclusionMask>,
     /// The roads, rails and waterways that hedges, rows and trees follow.
     pub followers: &'a Followers,
     /// How far the build moved the ground.
@@ -1547,6 +1550,17 @@ pub fn place_fills(
                 .mask
                 .crown_blocked((o.x, o.y), radius(&o.model) * o.scale))
     });
+    // last, so that no other plant depends on it
+    if let Some(cleared) = input.cleared {
+        objects.retain(|o| {
+            let form = if is_tree(&o.model) {
+                Form::Tree
+            } else {
+                Form::Bush
+            };
+            !cleared.blocked((o.x, o.y), form)
+        });
+    }
     objects
 }
 

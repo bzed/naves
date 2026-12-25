@@ -284,7 +284,7 @@ The railways and water (PR #60) are not a condition: they come in through the `S
 
 - Synthetic maps: a straight forest line gives stands with the ladder to the forest (all four directions); a clearing of 0.3 ha gets one, a gap of 0.1 ha does not; no stand looks at a building.
 - Mapped: a stand on a road moves off it; one with no free place is reported; `raised=no` gives a stand; a mapped stand in deep forest has an empty view sector after planting; mapped ones count towards the number.
-- No trunk within the distances of 5.5 of any object; outside them the forest is the same, tree for tree, as without the stage, except next to a removed tree where the spacing lets another one stand.
+- No trunk within the distances of 5.5 of any object; outside them the forest is the same, tree for tree, as without the stage. The fills place their plants without the objects and then take away the blocked ones, so nothing fills in next to a removed tree.
 - Heights: on a slope of 12° no corner hangs and none is buried by more than 0.6 m. The y in the written world is the height of the zero plus the centre, for an upright, a leaning and a scaled object, and for a tree.
 - **Ground levels of a real build:** a script reads the binarized world and compares every object of this design and every plant with the terrain under its author's zero. In the game: a big spruce, a stand on
   a slope, and a stand placed by hand, seen from the ground next to their feet.

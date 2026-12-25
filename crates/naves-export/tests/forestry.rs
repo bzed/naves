@@ -11,7 +11,7 @@ mod kept;
 mod osm_map;
 mod pbo_pack;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use dayzmake_core::pbo::{PBO, PackOptions};
@@ -454,6 +454,79 @@ fn switched_off_the_world_and_mission_are_unchanged() {
     assert!(with.generate(alone).forestry_report.is_none());
 }
 
+/// With the stage off, edits of forest objects that move, replace and delete change no byte of the world, the
+/// config or the mission.
+#[test]
+fn switched_off_edits_leave_the_world_and_mission_unchanged() {
+    let map = Map::new(ALL);
+    write_proto(&map);
+    let built = map.generate(on());
+    let result = |map: &Map| {
+        let mission = map.build(off());
+        (map.staged("test.wrp"), map.config(), files_below(&mission))
+    };
+    let without = result(&map);
+    assert!(
+        without.2.contains_key("mapgrouppos.xml"),
+        "{:?}",
+        without.2.keys()
+    );
+    let stand = stand_of_map(&built);
+    edit(
+        &map,
+        &stand,
+        ObjectAction::Moved {
+            at: geo(&map, stand.x + 40.0, stand.y),
+            yaw_deg: 30.0,
+        },
+    );
+    let shack = of_kind(&built, ObjectKind::Shack).swap_remove(0);
+    edit(
+        &map,
+        &shack,
+        ObjectAction::Replaced {
+            model: ROCK.to_string(),
+        },
+    );
+    let other = of_kind(&built, ObjectKind::Rack).swap_remove(0);
+    edit(&map, &other, ObjectAction::Deleted);
+    let with = result(&map);
+    assert!(with.0 == without.0, "the world differs");
+    assert_eq!(with.1, without.1);
+    assert_eq!(with.2, without.2);
+}
+
+/// Every file below `dir` with its bytes, by its path within.
+fn files_below(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut open = vec![dir.to_path_buf()];
+    while let Some(at) = open.pop() {
+        for entry in std::fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                open.push(path);
+            } else {
+                let name = path.strip_prefix(dir).unwrap().display().to_string();
+                found.insert(name, std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+/// The loot groups of the server's mission: the stands and shacks.
+fn write_proto(map: &Map) {
+    let proto = "<group name=\"Land_Misc_DeerStand1\"/><group name=\"Land_Misc_DeerStand2\"/>\
+                 <group name=\"Land_Misc_FeedShack\"/>";
+    std::fs::write(
+        map.env
+            .server
+            .join("mpmissions/dayzOffline.enoch/mapgroupproto.xml"),
+        format!("<prototype>{proto}</prototype>\n"),
+    )
+    .unwrap();
+}
+
 #[test]
 fn the_written_position_is_the_zero_plus_the_centre() {
     let map = Map::new(ALL);
@@ -538,34 +611,62 @@ fn no_trunk_in_what_an_object_keeps_free() {
     }
 }
 
+/// The fills place their plants without the objects and only take the blocked ones away afterwards (design 7):
+/// nothing outside what is kept free changes, and nothing fills in.
 #[test]
-fn far_from_an_object_the_trees_are_the_same() {
+fn the_objects_only_take_plants_away_where_they_keep_free() {
     let map = Map::new(ALL);
-    // only the mapped stand and feeding place
-    let mut p = map.load();
-    let f = &mut p.forest_objects;
-    (f.hunting_stand, f.feed_shack, f.feed_rack) = (0.0, 0.0, 0.0);
-    (f.wood_piles, f.beetle_trap, f.anthill) = (0.0, 0.0, 0.0);
-    p.save(&map.proj).unwrap();
     let with = map.generate(on());
     let without = map.generate(off());
-    let places: Vec<(f64, f64)> = objects(&with).iter().map(|(o, ..)| (o.x, o.y)).collect();
-    assert_eq!(places.len(), 2);
-    // the objects stand in the southern wood; the fill is greedy within its tiles, so the whole northern wood, across
-    // the open ground, is what is compared
-    assert!(places.iter().all(|p| p.1 < 300.0), "{places:?}");
-    let plants = |generated: &Generated, north: bool| -> Vec<(String, u64, u64)> {
-        generated
-            .vegetation
-            .iter()
-            .filter(|o| (o.y > 520.0) == north)
-            .map(|o| (o.model.clone(), o.x.to_bits(), o.y.to_bits()))
-            .collect()
+    let shapes: Vec<_> = objects(&with)
+        .iter()
+        .flat_map(|(object, ..)| kept_free(&as_forest_object(object)))
+        .collect();
+    let key = |o: &PlacedObject| {
+        (
+            o.model.clone(),
+            o.x.to_bits(),
+            o.y.to_bits(),
+            o.yaw.to_bits(),
+            o.scale.to_bits(),
+        )
     };
-    let north = plants(&with, true);
-    assert!(north.len() > 500, "{}", north.len());
-    assert_eq!(north, plants(&without, true));
-    assert_ne!(plants(&with, false), plants(&without, false));
+    let all: BTreeSet<_> = without.vegetation.iter().map(&key).collect();
+    let left: BTreeSet<_> = with.vegetation.iter().map(&key).collect();
+    let new: Vec<_> = left.difference(&all).collect();
+    assert!(
+        new.is_empty(),
+        "{} plants are new: {:?}",
+        new.len(),
+        new.first()
+    );
+    let gone: Vec<&PlacedObject> = without
+        .vegetation
+        .iter()
+        .filter(|o| !left.contains(&key(o)))
+        .collect();
+    assert_ne!(gone.first(), None);
+    for plant in gone {
+        let at = (plant.x, plant.y);
+        let kept = shapes.iter().any(|shape| {
+            let Outline::Ring { outer, .. } = &shape.outline else {
+                panic!("{shape:?}");
+            };
+            // (the bushes lie in a folder of their own)
+            let keep = if plant.model.contains("\\bush\\") {
+                shape.bushes_m
+            } else {
+                shape.trees_m
+            };
+            keep > 0.0
+                && (inside(outer, at)
+                    || outer
+                        .iter()
+                        .zip(outer.iter().cycle().skip(1))
+                        .any(|(&a, &b)| distance(at, a, b) < keep + 0.01))
+        });
+        assert!(kept, "{plant:?} is missing outside every kept shape");
+    }
 }
 
 #[test]
@@ -885,15 +986,7 @@ fn two_builds_are_equal() {
 #[test]
 fn a_stand_has_a_loot_group_at_its_written_position() {
     let map = Map::new(ALL);
-    let proto = "<group name=\"Land_Misc_DeerStand1\"/><group name=\"Land_Misc_DeerStand2\"/>\
-                 <group name=\"Land_Misc_FeedShack\"/>";
-    std::fs::write(
-        map.env
-            .server
-            .join("mpmissions/dayzOffline.enoch/mapgroupproto.xml"),
-        format!("<prototype>{proto}</prototype>\n"),
-    )
-    .unwrap();
+    write_proto(&map);
     let groups = |map: &Map| -> Vec<String> {
         let mission = map.build(on());
         std::fs::read_to_string(mission.join("mapgrouppos.xml"))

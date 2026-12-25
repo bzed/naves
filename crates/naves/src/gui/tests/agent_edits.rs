@@ -10,7 +10,7 @@ use naves_core::surface::SurfaceClass;
 use serde_json::json;
 
 use super::agent::{Agent, agent, json_of};
-use super::objects::inject_pole;
+use super::objects::{STAND, inject_forest, inject_pole};
 use super::*;
 use crate::gui::conversation::Entry;
 use crate::gui::edit::overlay::{LineStyle, OverlayShape};
@@ -449,4 +449,28 @@ fn an_agent_edits_a_pole_again_and_again() {
     let last = entry(&mut a);
     assert_eq!(last.generated_at, first.generated_at);
     assert_eq!(moved(&last).1, 30.0, "a turned pole stays turned");
+}
+
+/// `object_edit` knows the forest objects of the build. The stage is off in a real build, so the test puts one into
+/// the build the editor holds.
+#[test]
+fn an_agent_edits_a_forest_object() {
+    let mut a = agent(true);
+    let id = ObjectId {
+        preset: naves_core::forestry::FOREST_PRESET.to_string(),
+        feature: "way/70".to_string(),
+        slot: 0,
+    };
+    step_until(&mut a.h, |h| {
+        matches!(h.state().heightmap, HeightmapState::Ready(_))
+            && !matches!(h.state().roads, RoadsState::Generating)
+    });
+    inject_forest(a.app_mut(), &id, (750.0, 750.0));
+    let args = json!({ "object": id.to_string(), "action": "deleted" });
+    let done = a.call("object_edit", &args);
+    assert_ne!(done.is_error, Some(true), "{}", json_of(&done));
+    let session = a.app().edit.session().unwrap();
+    assert_eq!(session.source.objects.objects.len(), 1);
+    assert_eq!(session.source.objects.objects[0].object, id);
+    assert_eq!(session.source.objects.objects[0].generated_model, STAND);
 }

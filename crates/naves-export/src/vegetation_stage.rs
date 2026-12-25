@@ -21,7 +21,9 @@ use naves_core::objects::{
 };
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, SurfaceSources};
-use naves_core::surround::{Earthwork, ExclusionMask, Followers, Surroundings, earthwork_ground};
+use naves_core::surround::{
+    Earthwork, ExclusionMask, Followers, KeepKind, Surroundings, earthwork_ground,
+};
 use naves_core::treecover::TreeCover;
 use naves_core::validate::{Rule, VegetationChecks, Violation, check_vegetation};
 use naves_core::vegetation::VegetationReport;
@@ -333,7 +335,22 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     let (tags, mut violations) = usable(&project_tags(p.project_dir)?, &sizes);
     let project = fills_with_game_models(p.project, &sizes, &mut violations);
     let project = &project;
-    let mask = ExclusionMask::new(p.surroundings, p.frame.map_size_m());
+    // the fills place without what the forest objects keep free and drop the plants there afterwards
+    let (cleared, kept): (Vec<_>, Vec<_>) = p
+        .surroundings
+        .kept
+        .iter()
+        .cloned()
+        .partition(|shape| matches!(shape.kind, KeepKind::ForestObject | KeepKind::StandView));
+    let mask_of = |kept| {
+        let shapes = Surroundings {
+            kept,
+            ..Surroundings::default()
+        };
+        ExclusionMask::new(&shapes, p.frame.map_size_m())
+    };
+    let mask = mask_of(kept);
+    let cleared = (!cleared.is_empty()).then(|| mask_of(cleared));
     let followers = Followers::new(p.surroundings);
     let stands = stand_bands(project, &p.ground.bands, &tags);
     let crowns = crowns_of(&sizes);
@@ -345,6 +362,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         surfaces: p.surfaces,
         surroundings: p.surroundings,
         mask: &mask,
+        cleared: cleared.as_ref(),
         followers: &followers,
         earth: &p.ground.earth,
         heightmap: p.heightmap,

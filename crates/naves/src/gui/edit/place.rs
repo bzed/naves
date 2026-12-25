@@ -8,6 +8,7 @@
 //! the build turns it, with a short tick towards its heading; a model the catalogue has no size for is a small square
 //! at its origin.
 
+use naves_core::forestry::models::forest_model;
 use std::borrow::Cow;
 
 use eframe::egui::{self, RichText};
@@ -551,7 +552,14 @@ impl NavesApp {
         if (at.x - origin.x).hypot(at.y - origin.y) <= self.hit_tolerance_m() {
             return true;
         }
-        outline_of(self.footprint(None, model), origin, yaw_deg, unit)
+        // without a catalogue a forest object has the box the build takes (along the model: z, across: x)
+        let footprint = self.footprint(None, model).or_else(|| {
+            forest_model(model).map(|m| {
+                let corners = m.shape.outline((0.0, 0.0), 0.0, 1.0);
+                corners.iter().map(|&(x, z)| (z, x)).collect()
+            })
+        });
+        outline_of(footprint, origin, yaw_deg, unit)
             .is_some_and(|points| points.len() >= 3 && super::shapes::inside(at, &points))
     }
 

@@ -168,6 +168,7 @@ impl Veg {
             surfaces: &self.surfaces,
             surroundings: &self.surr,
             mask: &self.mask,
+            cleared: None,
             followers: &self.followers,
             earth: &self.earth,
             heightmap: &self.hm,
