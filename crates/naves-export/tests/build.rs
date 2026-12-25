@@ -1999,6 +1999,14 @@ fn the_report_names_the_height_solve() {
 
 const HOUSE: &str = "dz\\structures\\residential\\houses\\house.p3d";
 
+/// The property `autocenter = 0`, which counts only in the Geometry LOD.
+fn autocenter_property() -> Tagg {
+    let mut data = vec![0u8; 128];
+    data[..10].copy_from_slice(b"autocenter");
+    data[64] = b'0';
+    Tagg::new(1, "#Property#", data)
+}
+
 /// An MLOD box from `min` to `max` (its bounding centre is the middle), with `autocenter=0` when asked.
 fn mlod_box(min: [f32; 3], max: [f32; 3], autocenter_off: bool) -> Vec<u8> {
     let mut lod = LOD::new(1.0);
@@ -2022,14 +2030,14 @@ fn mlod_box(min: [f32; 3], max: [f32; 3], autocenter_off: bool) -> Vec<u8> {
         face.vertices.push(vertex);
     }
     lod.faces = vec![face];
-    if autocenter_off {
-        let mut data = vec![0u8; 128];
-        data[..10].copy_from_slice(b"autocenter");
-        data[64] = b'0';
-        lod.taggs.push(Tagg::new(1, "#Property#", data));
-    }
     let mut p3d = P3D::new(0x101);
     p3d.lods = vec![lod];
+    if autocenter_off {
+        let mut geometry = LOD::new(1.0e13);
+        geometry.points.clone_from(&p3d.lods[0].points);
+        geometry.taggs.push(autocenter_property());
+        p3d.lods.push(geometry);
+    }
     let mut bytes = Vec::new();
     p3d.write(&mut bytes).unwrap();
     bytes
@@ -2453,6 +2461,15 @@ fn the_bounding_centre_is_the_middle_of_all_lods_or_zero() {
     let mut bytes = Vec::new();
     with_memory.write(&mut bytes).unwrap();
     assert!(close(bounding_centre(&bytes).unwrap(), [17.0, 10.5, 0.5]));
+    // binarize leaves an Edit LOD out, and an `autocenter` that is not in the Geometry LOD
+    let mut with_edit = P3D::read(&mut house().as_slice()).unwrap();
+    with_edit.lods[0].taggs.push(autocenter_property());
+    let mut edit = LOD::new(20_000.0);
+    edit.points.clone_from(&with_memory.lods[1].points);
+    with_edit.lods.push(edit);
+    let mut bytes = Vec::new();
+    with_edit.write(&mut bytes).unwrap();
+    assert!(close(bounding_centre(&bytes).unwrap(), [5.0, 3.0, -6.0]));
     let binarized =
         naves_formats::odol::synthetic::boxed_model_bytes([-1.0; 3], [1.0; 3], [5.0, 3.0, -6.0]);
     assert!(close(
