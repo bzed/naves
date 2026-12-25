@@ -13,6 +13,9 @@ without the rule, once with it. The same cameras photographed both maps in the g
 
 ## Figures
 
+These are the figures of the build in the pictures, before the later fixes; after them all findings with the rule are
+6557.
+
 | | Without | With |
 |---|---|---|
 | `city` roads | 71.4 km | 0 |
@@ -82,7 +85,7 @@ That leaves the wedge, and nothing ties the height of the junction to the deck: 
 of the ground under its end. A build without that junction model has a step of 4 mm. A junction piece beside a deck end can do the same
 without the rule.
 
-## Deck ends on all maps
+## Every deck end of this map
 
 The height of every deck end against the road that joins it, taken from the built terrain (not from the game), after the fixes:
 
