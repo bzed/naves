@@ -260,6 +260,9 @@ Run **`make fastcheck`** by default, after every change and before every push. I
 only when its CI run is green. When a change may lower coverage, run `make coverage-check` locally first, e.g.
 after a change to a parser or when coverage is close to the floor.
 
+The tests of `models/` (part of `make test`) need numpy, Pillow and SciPy (Debian: `python3-numpy`, `python3-pil`,
+`python3-scipy`); `make` and fastcheck use the interpreter of the variable `PYTHON`, by default `python3`.
+
 `make check` runs these steps:
 
 | Step | Target | Notes |

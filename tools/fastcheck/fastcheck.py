@@ -14,6 +14,8 @@ CI fuzzes every pull request and measures the coverage on main.
 import argparse
 import dataclasses
 import json
+import os
+import shlex
 import subprocess
 import sys
 
@@ -107,8 +109,9 @@ def commands(p, libs=None, root="."):
         if doc_sel:
             out.append(["cargo", "test", *doc_sel, "--doc", "--locked"])
     if p.python:
+        python = shlex.split(os.environ.get("PYTHON") or "python3")  # as `PYTHON` in the Makefile
         for where in ("tools/ingame-check", "tools/fastcheck", "models"):
-            out.append(["env", "PYTHONDONTWRITEBYTECODE=1", "python3", "-m", "unittest", "discover", "-s", where,
+            out.append(["env", "PYTHONDONTWRITEBYTECODE=1", *python, "-m", "unittest", "discover", "-s", where,
                         "-p", "test_*.py"])
     if p.docs:
         out.append(["mdbook", "build", "docs/manual"])
