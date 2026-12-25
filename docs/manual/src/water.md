@@ -58,6 +58,7 @@ no water.
   such end.
 - **Roads beside water.** A road next to a river or stream is raised towards the top of its bank where it would lie
   lower, and lowered where it hangs above the slope to it, as far as the road stays drivable (the joint height solve).
+  Beside a creek, ditch or drain, which is dry, it keeps its own height.
   No verge is shaped up to the bank top. Where the road stays lower than the water, the water comes down
   ([below](#beside-roads-tracks-and-lots)); a road that is still under water is reported, and so is one that hangs more
   than 2 m above its slope. A railway is never moved: where one stands under or far above the bank it is reported. A `tunnel=culvert` run has no water beside

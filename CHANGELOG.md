@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format follows
   or stream with no room for its bed moves up to 10 m to the side once the pieces are laid, without its level rising, and
   an abandoned railway gives way to a river (`trackbed_gives_way`). Fewer rivers are cut into pools.
 
+- **No road is raised beside a dry creek or ditch** (with the water stage, which is still off): only a river or a stream
+  holds the road beside it above its bank.
+
 - **Streams and rivers without steps** (with the water stage, which is still off): the water follows its bed without a
   ladder of strips, a wide stream up to 35° and a river up to 30°, mostly under 15°. A river's steeper bed is a dry gully with boulders, and the water
   ends under the bed there. A stream that simply stops runs out smoothly. No water is laid over the carriageway of a

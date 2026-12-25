@@ -1221,7 +1221,14 @@ fn water_pair_ties(
     let _span = tracing::debug_span!("fn.water_pair_ties").entered();
     let mut lines = roads_beside_water(graph, rails, catalog, tracks);
     // the reaches as the network has them, on the lines the corridor step made, which the levels were solved along
-    lines.extend(plan.network.reaches.iter().map(water_member));
+    // a creek is dry: no road has to stand over it
+    lines.extend(
+        plan.network
+            .reaches
+            .iter()
+            .filter(|reach| reach.class != WaterClass::Creek)
+            .map(water_member),
+    );
     naves_core::corridor::water_bank_ties(
         &lines,
         &open_bank_top(plan),

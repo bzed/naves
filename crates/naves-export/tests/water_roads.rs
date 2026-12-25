@@ -11,7 +11,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{project_water_along, project_water_fill, quiet, setup};
+use common::{project_water_along, project_water_along_slope, project_water_fill, quiet, setup};
 use naves_core::culvert::PIPE_PRESET;
 use naves_core::project::Project;
 use naves_core::validate::Rule;
@@ -83,4 +83,30 @@ fn a_stream_runs_into_the_fill_of_a_road_through_a_pipe() {
     assert_eq!(high.objects.len(), high.heights.len());
     let flat = built(&|proj| project_water_fill(proj, 0.0), true);
     assert_eq!(pipes(&flat), 0);
+}
+
+#[test]
+fn a_road_below_a_dry_creek_is_not_raised_over_its_bank() {
+    // the road lies to the west of the ditch, on the lower side of the hill
+    let road = [("highway", "tertiary")];
+    let raised = |water: &[(&'static str, &'static str)]| {
+        let on = built(
+            &|proj| project_water_along_slope(proj, water, &road, -12.0, 0.4),
+            true,
+        );
+        (0..30)
+            .map(|west| {
+                let at = (500.0 - f64::from(west), 500.0);
+                on.heightmap.sample(at.0, at.1).height - on.dem.sample(at.0, at.1).height
+            })
+            .fold(0.0, f32::max)
+    };
+    let (ditch, none) = (
+        raised(&[("waterway", "ditch")]),
+        raised(&[("barrier", "hedge")]),
+    );
+    assert!(
+        ditch < none + 0.5,
+        "raised by {ditch:.1} m, {none:.1} m without the ditch"
+    );
 }
