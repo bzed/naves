@@ -763,12 +763,12 @@ impl TerrainViewport {
                 self.drag_at = Some(at);
                 events.push(ViewEvent::Drag { at, modifiers, on });
             }
-            // a click on the gizmo is for nothing behind it
-            let through = !self.gizmo.is_on_a_handle();
+            // a click on the gizmo is for nothing behind it, and what the buttons do during its drag is no click
+            let through = !is_the_gizmos && !self.gizmo.is_on_a_handle();
             if through && response.clicked() {
                 events.extend(at(pos).map(|(at, on)| ViewEvent::Click { at, modifiers, on }));
             }
-            if response.secondary_clicked() {
+            if !is_the_gizmos && response.secondary_clicked() {
                 events.extend(at(pos).map(|(at, on)| ViewEvent::SecondaryClick {
                     at,
                     modifiers,

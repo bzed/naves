@@ -272,7 +272,13 @@ fn an_arrow_keeps_the_last_place_when_the_pointer_leaves_the_world() {
 
 #[test]
 fn a_ring_turns_by_the_angle_in_its_plane() {
-    let eye = slanted();
+    // from above, and from below on the other side, where every ring is seen from its back
+    for from in [(-30.0, -40.0, 33.0), (28.0, 41.0, -35.0)] {
+        a_ring_turns_seen_from(&eye(DVec3::from(from)));
+    }
+}
+
+fn a_ring_turns_seen_from(eye: &Eye) {
     let g = gizmo(&TURN);
     let radius = eye.metres_per_point(ANCHOR).unwrap() * f64::from(SIZE_PT);
     // counter-clockwise seen from the tip of the axis
@@ -280,11 +286,11 @@ fn a_ring_turns_by_the_angle_in_its_plane() {
     for (axis, k, u, v) in [(Axis::X, x, y, z), (Axis::Y, y, z, x), (Axis::Z, z, x, y)] {
         let on = |deg: f64| {
             let (sin, cos) = deg.to_radians().sin_cos();
-            screen(&eye, ANCHOR + (u * cos + v * sin) * radius)
+            screen(eye, ANCHOR + (u * cos + v * sin) * radius)
         };
-        let mut grip = Grip::on(&eye, &g, Handle::Turn(axis), on(20.0)).unwrap();
+        let mut grip = Grip::on(eye, &g, Handle::Turn(axis), on(20.0)).unwrap();
         for turned in [10.0, 75.0, 170.0, -100.0] {
-            let Some(Pull::Around { axis, deg }) = grip.pull(&eye, on(20.0 + turned)) else {
+            let Some(Pull::Around { axis, deg }) = grip.pull(eye, on(20.0 + turned)) else {
                 panic!("no turn")
             };
             assert_eq!(axis, k);

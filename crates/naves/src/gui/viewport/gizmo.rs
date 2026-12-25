@@ -75,9 +75,8 @@ impl GizmoPointer {
     ) -> Vec<ViewEvent> {
         let primary = PointerButton::Primary;
         let mut events = Vec::new();
-        if response.drag_started_by(primary) {
-            // the end of the drag before may have gone to another view
-            self.held = None;
+        // egui begins and ends a drag with every button that goes down and up while one is held
+        if self.held.is_none() && response.drag_started_by(primary) {
             let (down, modifiers) = ui.input(|i| (i.pointer.press_origin(), i.modifiers));
             let orbits = drag_role(primary, modifiers, ViewKind::ThreeD) == DragRole::Orbit;
             if let Some((gizmo, down)) = gizmo.zip(down) {
@@ -95,13 +94,13 @@ impl GizmoPointer {
                 events.push(ViewEvent::Grab);
             }
         }
-        let stopped = response.drag_stopped_by(primary);
         if let Some(held) = &mut self.held {
-            let pos = response.interact_pointer_pos();
+            // so it is the button itself that says how long it is held, also when it went up over another view
+            let (pos, down) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_down()));
             if let Some(pull) = pos.and_then(|pos| held.grip.pull(eye, pos)) {
                 events.push(ViewEvent::Pull(pull));
             }
-            if stopped || !response.dragged_by(primary) {
+            if !down {
                 events.push(ViewEvent::LetGo);
                 self.held = None;
             }

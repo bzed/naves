@@ -533,6 +533,196 @@ fn what_is_shown_during_a_drag_is_what_is_saved() {
 }
 
 #[test]
+fn the_right_button_during_a_drag_neither_ends_nor_saves_it() {
+    const SECONDARY: egui::PointerButton = egui::PointerButton::Secondary;
+    let mut s = near();
+    let h = &mut s.h;
+    let key = with_model(h, TOWER, ToolId::MOVE, |new| new.scale = 9.0);
+    let before = only(h);
+    let looks = camera(h);
+    let grabs = [
+        grab_point(h, Handle::Move(Axis::X)),
+        body_point(h, &key), // the object itself
+    ];
+    for from in grabs {
+        for moves in [false, true] {
+            let there = from + vec2(30.0, 0.0);
+            hold(h, from, there);
+            h.state_mut().seen_events.clear();
+            let on = there
+                + if moves {
+                    vec2(15.0, 0.0)
+                } else {
+                    vec2(0.0, 0.0)
+                };
+            press(h, SECONDARY, there, NONE, true);
+            h.run_steps(1);
+            hover(h, on);
+            press(h, SECONDARY, on, NONE, false);
+            h.run_steps(2);
+            assert!(h.state().gizmo.dragged().is_some(), "the drag goes on");
+            assert_eq!(only(h), before, "nothing is saved yet");
+            let to = from + vec2(60.0, 0.0);
+            hover(h, to);
+            up(h, to, NONE);
+            let is_a_click = |e: &ViewEvent| {
+                matches!(
+                    e,
+                    ViewEvent::Click { .. }
+                        | ViewEvent::SecondaryClick { .. }
+                        | ViewEvent::DoubleClick { .. }
+                )
+            };
+            assert_eq!(event_count(h, is_a_click), 0, "for nothing else");
+            assert_eq!(event_count(h, |e| *e == ViewEvent::LetGo), 1);
+            assert_eq!(camera(h), looks);
+            let after = only(h);
+            undo(h);
+            // the same as without the right button
+            drag(h, from, to);
+            let same = only(h);
+            assert_ne!(same, before);
+            let (a, b) = (map_at(h, &after), map_at(h, &same));
+            assert!((a.x - b.x).hypot(a.y - b.y) < 1e-6, "{a:?} {b:?}");
+            undo(h);
+            assert_eq!(only(h), before);
+        }
+    }
+}
+
+/// Replaces the entry of the placed model `id` as the agent does.
+fn agents_edit(h: &mut Harness<'_, NavesApp>, id: u64, change: impl FnOnce(&mut PlacedModel)) {
+    let mut model = models(h).into_iter().find(|m| m.id == id).unwrap();
+    change(&mut model);
+    let new = naves_core::edits::objects::NewModel {
+        model: model.model,
+        at: model.at,
+        yaw_deg: model.yaw_deg,
+        pitch_deg: model.pitch_deg,
+        roll_deg: model.roll_deg,
+        scale: model.scale,
+        height: model.height,
+        earthwork: model.earthwork,
+        by: naves_core::edits::By::Ai,
+    };
+    h.state_mut()
+        .edit_objects(|objects, _| objects.replace_model(id, new))
+        .unwrap();
+    h.run_steps(1);
+}
+
+#[test]
+fn an_edit_of_the_agent_to_the_dragged_object_drops_the_drag() {
+    let mut s = near();
+    let h = &mut s.h;
+    let ObjectKey::Placed(other) = place(h, BARREL, (AT.0 + 20.0, AT.1), |_| {}) else {
+        panic!("a placed model")
+    };
+    let ObjectKey::Placed(id) = with_model(h, HOUSE, ToolId::MOVE, |_| {}) else {
+        panic!("a placed model")
+    };
+    let (from, to) = along(h, Axis::X, 8.0);
+    // another object: the drag goes on
+    hold(h, from, to);
+    agents_edit(h, other, |model| model.scale = 3.0);
+    assert!(h.state().gizmo.dragged().is_some());
+    up(h, to, NONE);
+    let house = |h: &Harness<'_, NavesApp>| models(h).into_iter().find(|m| m.id == id).unwrap();
+    let moved = house(h);
+    assert!((map_at(h, &moved).x - AT.0 - 8.0).abs() < 0.05);
+    // the same: what the agent did stays, and the rest of the drag is nothing
+    let (from, to) = along(h, Axis::X, 8.0);
+    hold(h, from, to);
+    agents_edit(h, id, |model| model.yaw_deg = 70.0);
+    assert!(h.state().gizmo.dragged().is_none());
+    hover(h, to + vec2(10.0, 0.0));
+    up(h, to, NONE);
+    let expected = PlacedModel {
+        yaw_deg: 70.0,
+        by: naves_core::edits::By::Ai,
+        ..moved
+    };
+    assert_eq!(house(h), expected);
+}
+
+#[test]
+fn a_build_during_a_drag_ends_only_the_one_of_its_objects() {
+    let mut s = near();
+    with_model(&mut s.h, HOUSE, ToolId::MOVE, |_| {});
+    let id = with_built(&mut s.h, POWER_PRESET, WOOD5.path);
+    let ready = generated(&s.h);
+    let mut moved = (*ready).clone();
+    moved.objects.last_mut().unwrap().x += 5.0;
+    let same = RoadsState::Ready(Arc::new((*ready).clone()));
+    let other = RoadsState::Ready(Arc::new(moved));
+    // a placed model does not care
+    let before = only(&s.h);
+    let (from, to) = along(&s.h, Axis::X, 8.0);
+    hold(&mut s.h, from, to);
+    s.h.state_mut().roads = RoadsState::Generating;
+    s.h.run_steps(2);
+    assert!(s.h.state().gizmo.dragged().is_some());
+    s.h.state_mut().roads = RoadsState::Ready(Arc::clone(&ready));
+    s.h.run_steps(2);
+    up(&mut s.h, to, NONE);
+    assert_ne!(only(&s.h), before);
+    // an object of the build is gone while it is built again, and may be another one after it
+    for (roads, goes_on) in [
+        (RoadsState::Generating, false),
+        (other, false),
+        (same, true),
+    ] {
+        s.h.state_mut().roads = RoadsState::Ready(Arc::clone(&ready));
+        take(&mut s.h, Target::Built(id.clone()), ToolId::MOVE);
+        let (from, to) = along(&s.h, Axis::X, 8.0);
+        hold(&mut s.h, from, to);
+        s.h.state_mut().roads = roads;
+        s.h.run_steps(2);
+        assert_eq!(s.h.state().gizmo.dragged().is_some(), goes_on);
+        up(&mut s.h, to, NONE);
+        assert_eq!(built_edit(&s).is_some(), goes_on);
+    }
+}
+
+#[test]
+fn a_change_of_the_view_drops_the_drag() {
+    let mut s = near();
+    let h = &mut s.h;
+    with_model(h, HOUSE, ToolId::MOVE, |_| {});
+    let before = only(h);
+    let from = grab_point(h, Handle::Move(Axis::X));
+    let to = from + vec2(50.0, 0.0);
+    let switch = |h: &mut Harness<'_, NavesApp>| {
+        h.key_press_modifiers(Modifiers::CTRL, Key::Tab);
+        h.run_steps(2);
+    };
+    // let go over the map, or in 3D again
+    for back_first in [false, true] {
+        hold(h, from, to);
+        switch(h);
+        assert_eq!(h.state().views.active().kind(), ViewKind::Map);
+        assert!(h.state().gizmo.dragged().is_none());
+        if back_first {
+            switch(h);
+            hover(h, to + vec2(20.0, 0.0));
+            up(h, to, NONE);
+        } else {
+            up(h, to, NONE);
+            switch(h);
+        }
+        assert_eq!(h.state().views.active().kind(), ViewKind::ThreeD);
+        assert_eq!(only(h), before);
+        // the view holds nothing any more
+        hover(h, from + vec2(0.0, 40.0));
+        hover(h, from);
+        assert!(h.state().gizmo.dragged().is_none());
+        assert_eq!(only(h), before);
+    }
+    drag(h, from, to);
+    assert_ne!(only(h), before, "and the next drag is one");
+}
+
+#[test]
 fn the_gizmo_goes_with_the_object_and_the_marker_with_the_edit() {
     let mut s = near();
     let h = &mut s.h;
