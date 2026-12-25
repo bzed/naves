@@ -79,8 +79,8 @@ def fronts(mesh):
     return list(found.values())
 
 
-def wood_pieces(mesh):
-    """The bark of a level as separate pieces, each an array of triangles: faces that share a point are one piece."""
+def numbered(mesh, faces):
+    """For each of the faces the number of the piece that it belongs to: faces that share a point are one piece."""
     owner = {}
 
     def root(i):
@@ -88,15 +88,38 @@ def wood_pieces(mesh):
             i = owner[i]
         return i
 
-    faces = [f.points for f in mesh.faces if is_wood(f)]
-    for points in faces:
-        for other in points[1:]:
-            owner[root(other)] = root(points[0])
+    for face in faces:
+        for other in face.points[1:]:
+            owner[root(other)] = root(face.points[0])
+    return [root(face.points[0]) for face in faces]
+
+
+def wood_pieces(mesh):
+    """The bark of a level as separate pieces, each an array of triangles."""
+    faces = [f for f in mesh.faces if is_wood(f)]
     found = collections.defaultdict(list)
-    for points in faces:
-        for k in range(1, len(points) - 1):
-            found[root(points[0])].append([mesh.points[i] for i in (points[0], points[k], points[k + 1])])
+    for piece, face in zip(numbered(mesh, faces), faces):
+        for k in range(1, len(face.points) - 1):
+            found[piece].append([mesh.points[i] for i in (face.points[0], face.points[k], face.points[k + 1])])
     return [numpy.array(triangles_) for triangles_ in found.values()]
+
+
+def twig_ends(mesh):
+    """The two ends of each twig of a level, each as an array of the points of that ring. A twig is open at both, so its
+    first and last ring are the edges of its faces across it that belong to one face only."""
+    owner, faces = collections.Counter(), [f for f in mesh.faces if is_wood(f) and len(f.points) == 4]
+    for face in faces:
+        for edge in (face.points[:2], face.points[2:]):
+            owner[frozenset(edge)] += 1
+    found = collections.defaultdict(list)
+    for piece, face in zip(numbered(mesh, faces), faces):
+        for up, edge in enumerate((face.points[:2], face.points[2:])):
+            if owner[frozenset(edge)] == 1:
+                found[piece, up] += [mesh.points[i] for i in edge]
+    pieces = collections.defaultdict(list)
+    for (piece, _), points in found.items():
+        pieces[piece].append(numpy.array(points))
+    return list(pieces.values())
 
 
 def places_on(triangles_, step=0.02):
@@ -208,18 +231,19 @@ def seen_through(mesh, turn, high, opaque=OPAQUE, step=0.03):
     return float((within & ~hidden).sum() / within.sum())
 
 
-def looked_into(mesh, turn, away=4.2, eye=1.7, step=0.03, opaque=OPAQUE):
-    """How open the crown is to eyes at a man's height, 3 m from its edge: the largest share of a window, a flat one or a
-    square one, through which one looks past the middle of the bush. There one sees the dark inside, or stems."""
+def seen(mesh, turn, away, eye=1.7, step=0.03, opaque=OPAQUE):
+    """What a man sees of the cards of the branch sheet, `away` metres from the middle of the bush. Lines go from his eyes to
+    the places of an upright plane through the middle, which they reach at 1. Returns these places, across and up, and for
+    each how far along its line the first card is (infinite for none) and the number of that card's face (-1 for none)."""
     turn = math.radians(turn)
     front = numpy.array((math.cos(turn), math.sin(turn), 0.0))
     right, up = numpy.array((-front[1], front[0], 0.0)), numpy.array((0.0, 0.0, 1.0))
     start = away * front + eye * up
-    # lines to the places of an upright plane through the middle, which they reach at 1
-    x, z = step * numpy.arange(-60, 61), step * numpy.arange(1, 80)
+    # the ground in front of the bush lies behind the lower part of the plane
+    x, z = step * numpy.arange(-65, 66), step * numpy.arange(-45, 90)
     ways = x[None, :, None] * right + z[:, None, None] * up - start
-    first = numpy.full(ways.shape[:2], numpy.inf)
-    for face in mesh.faces:
+    first, which = numpy.full(ways.shape[:2], numpy.inf), numpy.full(ways.shape[:2], -1)
+    for number, face in enumerate(mesh.faces):
         if not is_branch(face, *SHEET["branches"]):
             continue
         a, b, _, d = (numpy.array(mesh.points[i]) for i in face.points)
@@ -236,18 +260,43 @@ def looked_into(mesh, turn, away=4.2, eye=1.7, step=0.03, opaque=OPAQUE):
         low, wide, high = (numpy.array(face.uvs[k]) for k in (0, 1, 3))
         uv = low + s[inside][:, None] * (wide - low) + t[inside][:, None] * (high - low)
         column, row = (numpy.clip((c * len(opaque)).astype(int), 0, len(opaque) - 1) for c in (uv[:, 0], 1.0 - uv[:, 1]))
-        first[inside] = numpy.where(opaque[row, column], far[inside], first[inside])
+        shown = opaque[row, column]
+        first[inside] = numpy.where(shown, far[inside], first[inside])
+        which[inside] = numpy.where(shown, number, which[inside])
+    return x, z, first, which
+
+
+def looked_into(mesh, turn, away, step=0.03, window=(4, 20)):
+    """How open the crown is to a man's eyes: the largest share of a flat window, 12 cm high and 60 cm wide, through which he
+    looks past the middle of the bush. There he sees the dark inside, or stems."""
+    x, z, first, _ = seen(mesh, turn, away, step=step)
     # beside the bush is not inside it
     hit = numpy.isfinite(first)
     between = numpy.logical_or.accumulate(hit, axis=1) & numpy.logical_or.accumulate(hit[:, ::-1], axis=1)[:, ::-1]
     sums = numpy.pad(((first > 1.0) & between).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
-    worst = 0.0
-    for high, wide in ((4, 20), (10, 10)):  # 12 cm by 60, and 30 by 30
-        share = (sums[high:, wide:] - sums[:-high, wide:] - sums[high:, :-wide] + sums[:-high, :-wide]) / (high * wide)
-        across_ = x[:share.shape[1]] + 0.5 * step * wide
-        above = z[:share.shape[0]] + 0.5 * step * high
-        worst = max(worst, share[(above > 0.4) & (above < 1.8)][:, abs(across_) < 1.0].max())
-    return float(worst)
+    high, wide = window
+    share = (sums[high:, wide:] - sums[:-high, wide:] - sums[high:, :-wide] + sums[:-high, :-wide]) / (high * wide)
+    side, above = x[:share.shape[1]] + 0.5 * step * wide, z[:share.shape[0]] + 0.5 * step * high
+    return float(share[(above > 0.4) & (above < 1.8)][:, abs(side) < 1.0].max())
+
+
+def hanging(mesh, turn, away, eye=1.7, step=0.03):
+    """How much a man sees, below everything else, of the cards that no wood leads to, in square metres on the plane of
+    `seen`: of the mats, which hang in the air there, and of the thickets whose edge is towards him, green lines on the
+    ground. A thicket that he sees from its front is a dense part of the skirt."""
+    _, _, _, which = seen(mesh, turn, away, eye, step)
+    man = numpy.array((away * math.cos(math.radians(turn)), away * math.sin(math.radians(turn)), eye))
+
+    def is_loose(face):
+        if not is_branch(face, "thicket"):
+            return is_branch(face, "mat")
+        a, b, _, d = (numpy.array(mesh.points[i]) for i in face.points)
+        normal, way = numpy.cross(b - a, d - a), man - 0.5 * (b + d)
+        return abs(normal @ way) < 0.35 * numpy.linalg.norm(normal) * numpy.linalg.norm(way)
+
+    loose = numpy.array([is_loose(f) for f in mesh.faces] + [False])[which]
+    others = (which >= 0) & ~loose
+    return float((loose & ~numpy.logical_or.accumulate(others, axis=0)).sum()) * step * step
 
 
 def box(points):
@@ -333,8 +382,9 @@ class Bush(unittest.TestCase):
                     self.assertIn(min(u for u, _ in face.uvs), with_cones)
 
     def test_every_card_but_the_mats_has_a_back_with_the_same_normals(self):
-        """The game does not draw a face from behind. A mat needs no back: its front looks up and outwards, and from behind
-        it is hidden."""
+        """The game does not draw a face from behind. A mat needs no back: its front looks up and outwards. One
+        sees it from behind only from near the ground, looking up under the skirt: there it is not drawn, and the bush is a
+        little more open."""
         for shape, lods in self.each():
             for resolution in VISUAL:
                 mesh = lods[resolution].mesh
@@ -446,13 +496,25 @@ class Bush(unittest.TestCase):
                     self.assertLess(max(slopes), limit)
 
     def test_no_dark_band_shows_at_eye_height(self):
-        """From 3 m one must not look into the full-grown bush through a gap that is wider than one between two shoots.
-        The limit guards the present look; the band that this is about had 0.95."""
-        _, lods = self.bushes["full"]
+        """From 3 m before its edge one must not see a wide dark gap in the full-grown bush, through which one looks past its
+        middle. Small dark places between the shoots are natural: they are narrower than this window of 60 x 12 cm.
+
+        The limit is set from pictures: a bush with an evident band had 0.94, and two without any at most 0.64."""
+        shape, lods = self.bushes["full"]
         for resolution in (1.0, 2.0):
-            for turn in range(0, 360, 15):
+            for turn in range(0, 360, 5):
                 with self.subTest(level=resolution, turn=turn):
-                    self.assertLess(looked_into(lods[resolution].mesh, turn), 0.75)
+                    self.assertLess(looked_into(lods[resolution].mesh, turn, 0.5 * shape.width + 3.0), 0.72)
+
+    def test_nothing_without_wood_hangs_below_the_branchlets(self):
+        """From 3 m before the edge no mat floats below everything else, and no mat or thicket is a green line on the ground.
+        What is left are tips of rosettes and shoots between two branchlets. The limits are set from pictures: a bush with
+        such mats and lines had 0.47 square metres in level 0 and 0.61 in level 1."""
+        for shape, lods in self.each():
+            for resolution, limit in ((1.0, 0.10), (2.0, 0.16)):
+                for turn in range(0, 360, 5):
+                    with self.subTest(shape.name, level=resolution, turn=turn):
+                        self.assertLess(hanging(lods[resolution].mesh, turn, 0.5 * shape.width + 3.0), limit)
 
     def test_no_card_at_the_ground_points_its_edge_outwards(self):
         """Nothing hides it there: from in front it is a thin green line on the ground. The farther
@@ -501,7 +563,11 @@ class Bush(unittest.TestCase):
     def test_every_branchlet_can_be_followed_to_the_root(self):
         """Each branchlet, and each shoot with cones, begins at the end of a twig, and the twig hangs on limbs and stems down
         to the ground. Else it floats. Level 2 has stems only: at 100 m a twig is far thinner than a pixel, and the
-        triangles go into the branchlets."""
+        triangles go into the branchlets.
+
+        This is about where wood is, not whether it is drawn: most twigs have no face towards the stem, and those of level 1
+        are bands with one face. From outside, a few of the ends that one could see are drawn from behind only, so not at
+        all: about 1 of 24 in level 0. In level 1 it is a quarter, but there a twig is thinner than a pixel."""
         shoots = [rect for rect in SHEET["shoots"].values()]
 
         def is_cone_shoot(face):
@@ -521,14 +587,24 @@ class Bush(unittest.TestCase):
             self.assertEqual({len(piece) for piece in wood_pieces(lods[3.0].mesh)}, {9}, shape.name)
 
     def test_a_twig_is_as_thick_as_the_picture_that_it_ends_in(self):
+        """The twig in the pictures is 10 mm thick, and more or less in a branchlet that is larger or smaller than on the
+        sheet. The end of the wood is as thick, or one sees a step there."""
         for shape, lods in self.each():
-            mesh = lods[1.0].mesh
-            points = numpy.array(used(mesh, is_wood))
-            for foot in feet(mesh, is_branch):
-                near = points[numpy.linalg.norm(points - foot, axis=1) < 0.03]
-                wide = max((numpy.linalg.norm(near - p, axis=1).max() for p in near), default=0.0)
-                # the twig in the picture is 10 mm thick
-                self.assertGreater(wide, 0.008, (shape.name, foot))
+            for resolution in (1.0, 2.0):
+                mesh = lods[resolution].mesh
+                # a twig is one piece of wood, and the last ring of it is the end
+                rings = [ring for piece in twig_ends(mesh) for ring in piece]
+                middles = numpy.array([ring.mean(axis=0) for ring in rings])
+                for face in fronts(mesh):
+                    if not is_branch(face):
+                        continue
+                    a, b = (numpy.array(mesh.points[i]) for i in face.points[:2])
+                    ring = rings[int(numpy.linalg.norm(middles - 0.5 * (a + b), axis=1).argmin())]
+                    wide = max(numpy.linalg.norm(ring - p, axis=1).max() for p in ring)
+                    size = numpy.linalg.norm(b - a) / (abs(face.uvs[1][0] - face.uvs[0][0]) * SHEET["branch_sheet_m"])
+                    with self.subTest(shape.name, level=resolution, foot=0.5 * (a + b)):
+                        self.assertGreater(wide, 0.8 * 0.010 * size)
+                        self.assertLess(wide, 1.3 * 0.010 * size)
 
     def test_the_wood_rises_and_forks(self):
         """Limbs that carry several branchlets, not a spoke for each."""

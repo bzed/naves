@@ -120,9 +120,19 @@ class _Place(NamedTuple):
     far: float  # metres along the wood to the root
     twig: int  # the number of the twig, or -1 on a stem
     along: float  # where on its twig, 0 to 1
+    thick: float  # the radius of a stem here; that of a twig is not known before all twigs are there
 
 
-_THINNEST_LEAVE = 0.25  # a twig does not leave another one nearer to its start than this share
+# From where to where along a twig, as shares of its length, others can leave it. Beyond, it is already as thin as its end.
+_FIRST_FORK, _LAST_FORK = 0.25, 0.80
+_THICKER = 0.45  # wood that carries n ends is n to this power times as thick
+# What makes one place on the wood a better start for a twig than another, against its length alone: how much a twig is to
+# rise, to lead outwards and to go on in the way of the wood, as sines and cosines, and how much it counts to miss that; and
+# what a metre of the way down to the root counts.
+_RISE, _RISE_COUNTS = 0.45, 3.0
+_OUT, _OUT_COUNTS = 0.35, 2.0
+_ON, _ON_COUNTS = 0.5, 1.5
+_ROOT_COUNTS = 0.25
 
 
 def _bow(start, way, end, end_way, count):
@@ -135,24 +145,26 @@ def _bow(start, way, end, end_way, count):
             for t in (k / count for k in range(count + 1))]
 
 
-def branching(stems: list[Stem], ends: list[tuple[Vec3, Vec3]], thin: float, bend: float,
-              lowest: float = 0.0) -> list[Twig]:
-    """Twigs from the stems to all the ends, given as (place, way in which the shoot there goes on).
+def branching(stems: list[Stem], ends: list[tuple[Vec3, Vec3, float]], bend: float, lowest: float = 0.0) -> list[Twig]:
+    """Twigs from the stems to all the ends, given as (place, way in which the shoot there goes on, radius of its twig).
 
     One after the other, the farthest first, each end gets a twig from the stems or from a twig that is there already: so
     there are limbs that fork, thicker the more they carry, and nothing hangs in the air. A twig rather goes on in the way
-    of the wood that it leaves, rises, and leads away from the middle. It is `thin` metres in radius at its end, and bent
-    where it is longer than `bend`. None leaves a stem below the height `lowest`."""
+    of the wood that it leaves, rises, and leads away from the middle. It ends as thick as the shoot
+    there, begins no thicker than the wood that it leaves, and is bent where it is longer than `bend`. None leaves a stem
+    below the height `lowest`."""
     places = []
     for stem in stems:
         far = 0.0
         # the first part is below the ground, the last one runs out into a point
         for number, (a, b) in enumerate(zip(stem.line, stem.line[1:])):
             long, way = math.dist(a, b), unit(_sub(b, a))
+            thick, thinner = stem.radii[number], stem.radii[number + 1] - stem.radii[number]
             last = number == len(stem.line) - 2
             count = max(2, round(long / 0.05))
             if number:
-                places += [_Place(_add(a, way, long * k / count), way, far + long * k / count, -1, 0.0)
+                places += [_Place(_add(a, way, long * k / count), way, far + long * k / count, -1, 0.0,
+                                  thick + thinner * k / count)
                            for k in range(count) if not (last and k > 0.8 * count)
                            and a[2] + way[2] * long * k / count >= lowest]
             far += long if number else 0.0
@@ -166,20 +178,21 @@ def branching(stems: list[Stem], ends: list[tuple[Vec3, Vec3]], thin: float, ben
         flat = math.hypot(*end[:2])
         out = (step[0] * end[0] + step[1] * end[1]) / flat if flat > 0.0 else 0.0
         turn = _dot(step, place.way)
-        return long * (1.0 + 3.0 * max(0.0, 0.45 - step[2]) + 2.0 * max(0.0, 0.35 - out)
-                       + 1.5 * max(0.0, 0.5 - turn)) + 0.25 * place.far
+        return long * (1.0 + _RISE_COUNTS * max(0.0, _RISE - step[2]) + _OUT_COUNTS * max(0.0, _OUT - out)
+                       + _ON_COUNTS * max(0.0, _ON - turn)) + _ROOT_COUNTS * place.far
 
-    best = [min((cost(p, end), n) for n, p in enumerate(places)) for end, _ in ends]
-    waiting, lines, parents = sorted(range(len(ends)), key=lambda k: -best[k][0]), [], []
+    best = [min((cost(p, end), n) for n, p in enumerate(places)) for end, *_ in ends]
+    waiting, lines, parents, thins = sorted(range(len(ends)), key=lambda k: -best[k][0]), [], [], []
     while waiting:
         chosen = waiting.pop(0)
-        end, way = ends[chosen]
+        end, way, thin = ends[chosen]
         start = places[best[chosen][1]]
         long = math.dist(start.at, end)
         line = _bow(start.at, start.way, end, way, 2 if long > bend else 1)
         number, first = len(lines), len(places)
         lines.append(line)
-        parents.append((start.twig, start.along))
+        parents.append(start)
+        thins.append(thin)
         walked, whole = 0.0, sum(math.dist(a, b) for a, b in zip(line, line[1:]))
         for a, b in zip(line, line[1:]):
             part = math.dist(a, b)
@@ -187,28 +200,31 @@ def branching(stems: list[Stem], ends: list[tuple[Vec3, Vec3]], thin: float, ben
                 count = max(1, round(part / 0.05))
                 for k in range(count):
                     along = (walked + part * (k + 1) / count) / whole
-                    if along >= _THINNEST_LEAVE:
+                    if _FIRST_FORK <= along <= _LAST_FORK:
                         places.append(_Place(_add(a, _sub(b, a), (k + 1) / count), unit(_sub(b, a)),
-                                             start.far + along * whole, number, along))
+                                             start.far + along * whole, number, along, 0.0))
             walked += part
         for k in waiting:
             best[k] = min(best[k], min(((cost(p, ends[k][0]), first + n) for n, p in enumerate(places[first:])),
                                        default=best[k]))
 
-    # what each twig carries at its start, and at its end
-    whole, beyond = [1] * len(lines), [1] * len(lines)
+    carried = [1] * len(lines)
     for number in reversed(range(len(lines))):
-        parent, along = parents[number]
-        if parent >= 0:
-            whole[parent] += whole[number]
-            if along > 0.75:
-                beyond[parent] += whole[number]
+        if parents[number].twig >= 0:
+            carried[parents[number].twig] += carried[number]
     twigs = []
-    for line, start, end in zip(lines, whole, beyond):
-        radii = [thin * count ** 0.45 for count in (start, end)]
-        steps = len(line) - 1
-        twigs.append(Twig(line, [radii[0] + (radii[1] - radii[0]) * k / steps for k in range(steps + 1)], start))
+    # the wood that a twig leaves comes before it
+    for line, parent, thin, carries in zip(lines, parents, thins, carried):
+        wood = _thick_at(twigs[parent.twig], parent.along) if parent.twig >= 0 else parent.thick
+        first, parts = min(wood, thin * carries ** _THICKER), [math.dist(a, b) for a, b in zip(line, line[1:])]
+        alongs = [sum(parts[:k]) / sum(parts) for k in range(len(line))]
+        twigs.append(Twig(line, [first + (thin - first) * along for along in alongs], carries))
     return twigs
+
+
+def _thick_at(twig, along):
+    """The radius of a twig at a share of its length: `branching` makes it change evenly from end to end."""
+    return twig.radii[0] + (twig.radii[-1] - twig.radii[0]) * along
 
 
 def strip(twig: Twig, faces: int, uv_m: float) -> Mesh:
@@ -248,11 +264,11 @@ def cards(shoots: list[Shoot], crown_centre: Vec3, sheet: dict[int, UvRect], wid
           both_sides: bool, own_share: float = 0.0, crossed: bool = True, front: Vec3 | None = None) -> Mesh:
     """Two crossed cards for each shoot, its picture upright from the shoot's base to its tip.
 
-    The front of a card is the side away from the crown's centre, or the one that looks towards `front`, and the normals point away from that centre, so
-    that the bush is shaded as one body. `own_share`, from 0 to 1, is how much of the direction of the card's front is
-    mixed in: the game hides a card where its normals stand nearly across the view. With `both_sides` each card gets a
-    back with the same normals. Without `crossed` a shoot has only the first card, whose lower and
-    upper edges are level if the shoot is not turned.
+    The front of a card is the side away from the crown's centre, or the one that looks towards `front`, and the normals
+    point away from that centre, so that the bush is shaded as one body. `own_share`, from 0 to 1, is how much of the
+    direction of the card's front is mixed in: the game hides a card where its normals stand nearly across the view. With
+    `both_sides` each card gets a back with the same normals. Without `crossed` a shoot has only the first card, whose lower
+    and upper edges are level if the shoot is not turned.
     """
     if not 0.0 <= own_share <= 1.0:
         raise ValueError(f"the share of a card's own normal is from 0 to 1, not {own_share}")
@@ -286,8 +302,8 @@ def cards(shoots: list[Shoot], crown_centre: Vec3, sheet: dict[int, UvRect], wid
 
 
 def cone(at: Vec3, way: Vec3, rect: UvRect, length: float) -> Mesh:
-    """A solid cone of a conifer, 15 triangles, that grows from `at`, open where it sits on its twig. Its skin is the picture of the cone from the front, on
-    both halves."""
+    """A solid cone of a conifer, 15 triangles, that grows from `at`, open where it sits on its twig. Its skin is the picture
+    of the cone from the front, on both halves."""
     way = unit(way)
     side = unit((way[1], -way[0], 0.0)) if math.hypot(way[0], way[1]) > 1e-3 else (1.0, 0.0, 0.0)
     other = cross(way, side)

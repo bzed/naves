@@ -233,11 +233,11 @@ class Hull(unittest.TestCase):
 
 class Branching(unittest.TestCase):
     STEM = Stem([(0.0, 0.0, -0.3), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, 1.5)], [0.04, 0.04, 0.03, 0.02])
-    ENDS = [((0.5 + 0.1 * k, 0.05 * k, 0.9 + 0.1 * (k % 3)), (0.0, 0.0, 1.0)) for k in range(6)]
+    ENDS = [((0.5 + 0.1 * k, 0.05 * k, 0.9 + 0.1 * (k % 3)), (0.0, 0.0, 1.0), 0.005) for k in range(6)]
 
     def test_each_end_gets_a_twig_that_begins_on_other_wood(self):
-        twigs = branching([self.STEM], self.ENDS, thin=0.005, bend=9.0)
-        self.assertEqual(sorted(twig.line[-1] for twig in twigs), sorted(end for end, _ in self.ENDS))
+        twigs = branching([self.STEM], self.ENDS, bend=9.0)
+        self.assertEqual(sorted(twig.line[-1] for twig in twigs), sorted(end for end, *_ in self.ENDS))
         lines = [self.STEM.line, *(twig.line for twig in twigs)]
         for number, twig in enumerate(twigs):
             start = twig.line[0]
@@ -248,17 +248,32 @@ class Branching(unittest.TestCase):
             self.assertGreaterEqual(start[2], 0.0)
 
     def test_limbs_fork_and_are_thicker_the_more_they_carry(self):
-        twigs = branching([self.STEM], self.ENDS, thin=0.005, bend=9.0)
+        twigs = branching([self.STEM], self.ENDS, bend=9.0)
         on_the_stem = [twig for twig in twigs if twig.line[0][:2] == (0.0, 0.0)]
         self.assertLess(len(on_the_stem), len(twigs))
         self.assertEqual(sum(twig.carries for twig in on_the_stem), len(self.ENDS))
         for twig in twigs:
-            self.assertAlmostEqual(twig.radii[0], 0.005 * twig.carries ** 0.45)
+            self.assertLessEqual(twig.radii[0], 0.005 * twig.carries ** 0.45 + 1e-12)
             self.assertGreaterEqual(twig.radii[0], twig.radii[-1])
-            self.assertGreaterEqual(twig.radii[-1], 0.005)
+        self.assertGreater(max(twig.radii[0] for twig in twigs), 0.008)
+
+    def test_a_twig_ends_as_thick_as_its_shoot_and_begins_no_thicker_than_the_wood_that_it_leaves(self):
+        ends = [(at, way, 0.004 + 0.001 * k) for k, (at, way, _) in enumerate(self.ENDS)]
+        for stem in (self.STEM, self.STEM._replace(radii=[0.008, 0.008, 0.007, 0.002])):
+            twigs = branching([stem], ends, bend=0.3)
+            thick = {at: radius for at, _, radius in ends}
+            wood = [(stem.line, stem.radii)]
+            for twig in twigs:
+                self.assertAlmostEqual(twig.radii[-1], thick[twig.line[-1]])
+                start = twig.line[0]
+                there = [ra + (rb - ra) * math.dist(a, start) / math.dist(a, b) for line, radii in wood
+                         for a, b, ra, rb in zip(line, line[1:], radii, radii[1:])
+                         if math.dist(a, start) + math.dist(start, b) - math.dist(a, b) < 1e-9]
+                self.assertLessEqual(twig.radii[0], max(there) + 1e-9)
+                wood.append((twig.line, twig.radii))
 
     def test_long_twigs_are_bent_and_low_places_left_out(self):
-        (twig,) = branching([self.STEM], [((1.0, 0.0, 0.3), (0.0, 0.0, 1.0))], thin=0.005, bend=0.5, lowest=0.2)
+        (twig,) = branching([self.STEM], [((1.0, 0.0, 0.3), (0.0, 0.0, 1.0), 0.005)], bend=0.5, lowest=0.2)
         self.assertEqual(len(twig.line), 3)
         self.assertGreaterEqual(twig.line[0][2], 0.2)
 
