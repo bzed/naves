@@ -38,6 +38,47 @@ fn models() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models")
 }
 
+/// The plant folders of `models/`: those with results in `built/`.
+fn plants() -> Vec<String> {
+    let mut plants: Vec<String> = std::fs::read_dir(models())
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.path().join("built").is_dir())
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect();
+    plants.sort();
+    assert_ne!(plants, Vec::<String>::new());
+    plants
+}
+
+/// The names of the files in `folder`, sorted. It holds no folders.
+fn files(folder: &Path) -> BTreeSet<String> {
+    std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            assert!(entry.file_type().unwrap().is_file(), "{}", path.display());
+            entry.file_name().into_string().unwrap()
+        })
+        .collect()
+}
+
+/// The scripts of `folder` that a build runs, as their names: every `.py` but the tests.
+fn scripts(folder: &Path) -> Vec<String> {
+    std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| has_extension(name, "py") && !name.starts_with("test_"))
+        .collect()
+}
+
+fn has_extension(name: &str, extension: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(extension))
+}
+
 /// The file name of a model of the library, below its plant folder.
 fn file_name(path: &str) -> &str {
     path.rsplit('\\').next().unwrap()
@@ -68,13 +109,13 @@ fn every_file_of_built_is_in_the_library() {
         "config.cpp".to_owned(),
         std::fs::read(models().join("config.cpp")).unwrap(),
     );
-    for entry in std::fs::read_dir(models().join("pinus_mugo/built")).unwrap() {
-        let entry = entry.unwrap();
-        assert!(entry.file_type().unwrap().is_file(), "{:?}", entry.path());
-        let name = entry.file_name().into_string().unwrap();
-        if name != "SOURCES.sha256" {
-            let bytes = std::fs::read(entry.path()).unwrap();
-            expected.insert(format!("pinus_mugo/{name}"), bytes);
+    for plant in plants() {
+        let built = models().join(&plant).join("built");
+        for name in files(&built) {
+            if name != "SOURCES.sha256" {
+                let bytes = std::fs::read(built.join(&name)).unwrap();
+                expected.insert(format!("{plant}/{name}"), bytes);
+            }
         }
     }
     let names: Vec<&str> = LIBRARY_FILES.iter().map(|(name, _)| *name).collect();
@@ -128,17 +169,67 @@ fn the_sizes_are_those_of_the_models() {
 
 #[test]
 fn the_shipped_models_are_made_from_the_sources() {
-    let plant = models().join("pinus_mugo");
-    let list = std::fs::read_to_string(plant.join("built/SOURCES.sha256")).unwrap();
-    assert_ne!(list, "");
-    for line in list.lines() {
-        let (sum, name) = line.split_once("  ").unwrap();
-        let bytes = std::fs::read(plant.join(name)).unwrap();
-        let mut found = String::new();
-        for byte in Sha256::digest(&bytes) {
-            write!(found, "{byte:02x}").unwrap();
+    for plant in plants() {
+        let folder = models().join(&plant);
+        let list = std::fs::read_to_string(folder.join("built/SOURCES.sha256")).unwrap();
+        let mut listed = BTreeSet::new();
+        for line in list.lines() {
+            let (sum, name) = line.split_once("  ").unwrap();
+            let bytes = std::fs::read(folder.join(name)).unwrap();
+            let mut found = String::new();
+            for byte in Sha256::digest(&bytes) {
+                write!(found, "{byte:02x}").unwrap();
+            }
+            assert_eq!(
+                found, sum,
+                "{plant}: {name} changed: build the models again"
+            );
+            listed.insert(name.to_owned());
         }
-        assert_eq!(found, sum, "{name} changed: build the models again");
+        // what `build.sh` puts into the list: the scripts, those of plantkit, the materials and the editable models
+        let mut inputs: BTreeSet<String> = scripts(&folder).into_iter().collect();
+        inputs.extend(
+            scripts(&models().join("plantkit"))
+                .iter()
+                .map(|n| format!("../plantkit/{n}")),
+        );
+        inputs.extend(
+            std::fs::read_dir(&folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| has_extension(name, "rvmat")),
+        );
+        inputs.extend(
+            files(&folder.join("source"))
+                .iter()
+                .map(|n| format!("source/{n}")),
+        );
+        assert_eq!(listed, inputs, "{plant}: build the models again");
+    }
+}
+
+#[test]
+fn the_shipped_materials_are_those_of_the_plant() {
+    for plant in plants() {
+        let folder = models().join(&plant);
+        for name in files(&folder.join("built")) {
+            if has_extension(&name, "rvmat") {
+                let shipped = std::fs::read(folder.join("built").join(&name)).unwrap();
+                let own = std::fs::read(folder.join(&name)).unwrap();
+                assert!(shipped == own, "{plant}/built/{name} is not {plant}/{name}");
+            }
+        }
+    }
+}
+
+/// The program embeds these files as they are checked out: with other line ends on one platform, it would ship
+/// another mod there.
+#[test]
+fn the_shipped_text_files_have_no_carriage_returns() {
+    for (name, bytes) in LIBRARY_FILES {
+        if has_extension(name, "cpp") || has_extension(name, "rvmat") {
+            assert!(!bytes.contains(&b'\r'), "{name}");
+        }
     }
 }
 
@@ -189,8 +280,7 @@ fn every_texture_and_material_is_shipped_or_a_known_game_path() {
         }
     }
     for (name, bytes) in LIBRARY_FILES {
-        let extension = Path::new(name).extension();
-        if extension.is_some_and(|e| e.eq_ignore_ascii_case("rvmat")) {
+        if has_extension(name, "rvmat") {
             let rvmat = Rvmat::read(&mut Cursor::new(bytes)).unwrap();
             named.extend(rvmat.stages.into_iter().map(|s| s.texture));
             // the surface is no stage: take every quoted path of the text as well
