@@ -792,11 +792,12 @@ models come after the objects the build generates in the world file, in the orde
 
 `pitch_deg` and `roll_deg` turn a model out of the upright. The roll is made first, about the axis the model faces
 along, then the pitch, then the yaw. The model turns about its origin, which stays where the upright model has it.
-Road pieces, junctions, bridges and panels are built upright: a value set for one of them is ignored and `naves build`
-warns, naming the entry. On a map without roads Náves reads the road models only to tell whether such a model is one of
-them; when it cannot read them, it generates the map with the values as they are set and warns, naming the entry and the
-reason. The editor's 2D map draws the outline of the upright model, and its earthwork is made for
-that outline.
+Houses, road pieces, junctions, bridges and panels are built upright: a value set for one of them is ignored and
+`naves build` warns, naming the entry. Náves tells a house by the names of its model file and folder (house, barn, shed,
+garage, church, barracks and the like), so that also holds for the models of a mod. On a map without roads Náves reads
+the road models only to tell whether such a model is one of them; when it cannot read them, it generates the map with
+the values as they are set and warns, naming the entry and the reason. The editor's 2D map draws the outline of the
+upright model, and its earthwork is made for that outline.
 
 What stands at `at` is the model's origin, the point its author built it around (for a house the floor level at its
 door or middle). The world file holds the model's bounding centre, which `naves build` computes from the model. Road

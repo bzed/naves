@@ -20,12 +20,14 @@ use naves_core::heightmap::Heightmap;
 use naves_core::objects::{PlacedObject, piece_transform, piece_transform_pitched};
 
 use crate::build::{RAIL_PRESET, is_water_preset};
+use crate::building_catalog::is_house;
 use crate::vegetation_stage::{Tilt, plant_transform};
 
 /// How an object is turned besides its yaw.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Orientation {
-    /// Its up axis is vertical: road parts, junctions and panels, which the engine lays on the ground itself.
+    /// Its up axis is vertical: houses, and road parts, junctions and panels, which the engine lays on the ground
+    /// itself.
     Upright,
     /// Turned as given, in radians: track, water and the models the user placed.
     Free {
@@ -38,11 +40,11 @@ pub enum Orientation {
     Leaning(Tilt),
 }
 
-/// How an object of the world is turned: `pitch_rad` and `roll_rad` as given, and [`Orientation::Upright`] for a road
-/// part, a junction, a panel or a bridge of the road catalogue (see [`built_upright`]). The pieces the rail and water
-/// stages made keep their pitch whatever their model, because it is that of their profile. `preset` is the one that
-/// generated the object, [`None`] for a model the user placed; `catalog` is [`None`] where no object can be a part of
-/// it. The plants, the forest objects and the rocks are not asked for here: they lean.
+/// How an object of the world is turned: `pitch_rad` and `roll_rad` as given, and [`Orientation::Upright`] for a
+/// house and for a road part, a junction, a panel or a bridge of the road catalogue (see [`built_upright`]). The
+/// pieces the rail and water stages made keep their pitch whatever their model, because it is that of their profile.
+/// `preset` is the one that generated the object, [`None`] for a model the user placed; `catalog` is [`None`] where
+/// no object can be a part of it. The plants, the forest objects and the rocks are not asked for here: they lean.
 #[must_use]
 pub fn orientation_of(
     preset: Option<&str>,
@@ -52,7 +54,7 @@ pub fn orientation_of(
     roll_rad: f64,
 ) -> Orientation {
     let of_a_profile = preset.is_some_and(|p| p == RAIL_PRESET || is_water_preset(p));
-    if !of_a_profile && catalog.is_some_and(|c| built_upright(c, model)) {
+    if !of_a_profile && built_upright(catalog, model) {
         Orientation::Upright
     } else {
         Orientation::Free {
@@ -122,15 +124,18 @@ pub fn placed_height(
     narrow(heightmap.sample_game(x, y) + offset)
 }
 
-/// Whether `model` is built upright wherever it stands: a road part, a junction, a panel or a bridge of the road
-/// catalogue.
+/// Whether `model` is built upright wherever it stands: a house (see [`is_house`]), or a road part, a junction, a panel
+/// or a bridge of the road `catalog`.
 #[must_use]
-pub fn built_upright(catalog: &PieceCatalog, model: &str) -> bool {
-    catalog.is_road_part(model)
-        || catalog
-            .bridges()
-            .iter()
-            .any(|bridge| same_model(&bridge.model, model))
+pub fn built_upright(catalog: Option<&PieceCatalog>, model: &str) -> bool {
+    is_house(model)
+        || catalog.is_some_and(|catalog| {
+            catalog.is_road_part(model)
+                || catalog
+                    .bridges()
+                    .iter()
+                    .any(|bridge| same_model(&bridge.model, model))
+        })
 }
 
 /// The transform of an object with a roll.
