@@ -6,6 +6,8 @@
 //! Lengths are metres; a point is (east, north), or (x, z) of a model. Nothing here panics: input that
 //! is not finite, or beyond [`LIMIT`], gives nothing.
 
+use std::cmp::Ordering;
+
 use serde::{Deserialize, Serialize};
 
 /// A point or a direction in the plane.
@@ -24,7 +26,7 @@ pub struct Rect {
     pub centre: Point,
     /// Unit vector of the long side. A vector without a direction counts as east.
     pub along: Point,
-    /// Half the length along `along`, and half the width.
+    /// Half the length along `along`, and half the width. A half side below zero counts as zero.
     pub half: (f64, f64),
 }
 
@@ -40,15 +42,23 @@ impl Rect {
         [(e, n), (-n, e)]
     }
 
+    /// The half sides, none below zero.
+    fn halves(&self) -> (f64, f64) {
+        (self.half.0.max(0.0), self.half.1.max(0.0))
+    }
+
     /// The four corners, counter-clockwise.
     #[must_use]
     pub fn corners(&self) -> [Point; 4] {
-        let [a, s] = self.axes();
-        let (l, w) = self.half;
+        self.corners_on(self.axes())
+    }
+
+    fn corners_on(&self, [along, side]: [Point; 2]) -> [Point; 4] {
+        let (l, w) = self.halves();
         [(-l, -w), (l, -w), (l, w), (-l, w)].map(|(x, y)| {
             (
-                self.centre.0 + x * a.0 + y * s.0,
-                self.centre.1 + x * a.1 + y * s.1,
+                self.centre.0 + x * along.0 + y * side.0,
+                self.centre.1 + x * along.1 + y * side.1,
             )
         })
     }
@@ -56,43 +66,48 @@ impl Rect {
     /// The same rectangle with every side moved out by `by`; a negative `by` shrinks it, down to nothing.
     #[must_use]
     pub fn grown(&self, by: f64) -> Rect {
+        let (l, w) = self.halves();
         Rect {
-            half: ((self.half.0 + by).max(0.0), (self.half.1 + by).max(0.0)),
+            half: ((l + by).max(0.0), (w + by).max(0.0)),
             ..*self
         }
     }
 
-    /// How far `p` is outside the two pairs of sides; negative between them.
-    fn outside(&self, p: Point) -> Point {
-        let [a, s] = self.axes();
+    /// Where `p` is, measured along the two sides from the centre.
+    fn local(&self, [along, side]: [Point; 2], p: Point) -> Point {
         let d = (p.0 - self.centre.0, p.1 - self.centre.1);
-        (dot(d, a).abs() - self.half.0, dot(d, s).abs() - self.half.1)
+        (dot(d, along), dot(d, side))
     }
 
-    /// Whether `p` is inside or on the outline.
+    /// Whether `p` is inside or on the outline. Never for a rectangle with a value that is not finite or
+    /// beyond [`LIMIT`].
     #[must_use]
     pub fn contains(&self, p: Point) -> bool {
-        let (x, y) = self.outside(p);
-        x <= 0.0 && y <= 0.0
+        let (long, across) = self.local(self.axes(), p);
+        let (length, width) = self.halves();
+        self.usable() && long.abs() <= length && across.abs() <= width
     }
 
-    /// Distance from the outline, 0 inside. Infinite for a point that is not finite.
+    /// Distance from the outline, 0 inside. Infinite for a point that is not finite, and for a rectangle
+    /// that [`contains`](Self::contains) nothing.
     #[must_use]
     pub fn distance(&self, p: Point) -> f64 {
-        if !(p.0.is_finite() && p.1.is_finite()) {
+        if !(self.usable() && p.0.is_finite() && p.1.is_finite()) {
             return f64::INFINITY;
         }
-        let (x, y) = self.outside(p);
-        x.max(0.0).hypot(y.max(0.0))
+        let (long, across) = self.local(self.axes(), p);
+        let (length, width) = self.halves();
+        (long.abs() - length)
+            .max(0.0)
+            .hypot((across.abs() - width).max(0.0))
     }
 
     /// The point of the rectangle nearest to `p`.
-    fn nearest(&self, p: Point) -> Point {
-        let [along, side] = self.axes();
-        let d = (p.0 - self.centre.0, p.1 - self.centre.1);
-        // Not `clamp`: it panics on a half side below zero, which a hand-built rectangle may have.
-        let x = dot(d, along).min(self.half.0).max(-self.half.0);
-        let y = dot(d, side).min(self.half.1).max(-self.half.1);
+    fn nearest(&self, axes: [Point; 2], p: Point) -> Point {
+        let (long, across) = self.local(axes, p);
+        let (length, width) = self.halves();
+        let (x, y) = (long.clamp(-length, length), across.clamp(-width, width));
+        let [along, side] = axes;
         (
             self.centre.0 + x * along.0 + y * side.0,
             self.centre.1 + x * along.1 + y * side.1,
@@ -100,9 +115,9 @@ impl Rect {
     }
 
     /// Half the length of the shadow on the unit vector `axis`.
-    fn radius(&self, axis: Point) -> f64 {
-        let [a, s] = self.axes();
-        self.half.0 * dot(a, axis).abs() + self.half.1 * dot(s, axis).abs()
+    fn radius(&self, [along, side]: [Point; 2], axis: Point) -> f64 {
+        let (l, w) = self.halves();
+        l * dot(along, axis).abs() + w * dot(side, axis).abs()
     }
 
     fn usable(&self) -> bool {
@@ -140,12 +155,17 @@ pub fn push(a: &Rect, b: &Rect, gap: f64) -> Option<(f64, Point)> {
         return None;
     }
     let between = (a.centre.0 - b.centre.0, a.centre.1 - b.centre.1);
+    let (of_a, of_b) = (a.axes(), b.axes());
     let mut apart = false;
     let mut best: Option<(f64, Point)> = None;
-    for axis in a.axes().into_iter().chain(b.axes()) {
+    for axis in of_a.into_iter().chain(of_b) {
         let offset = dot(between, axis);
         // How deep the two shadows on this axis overlap; below zero there is space between them.
-        let depth = a.radius(axis) + b.radius(axis) - offset.abs();
+        let depth = a.radius(of_a, axis) + b.radius(of_b, axis) - offset.abs();
+        // Shadows with `gap` or more between them: so have the rectangles.
+        if depth + gap <= 0.0 {
+            return None;
+        }
         apart |= depth < -TOLERANCE;
         if best.is_none_or(|(least, _)| depth + gap < least) {
             let away = if offset >= 0.0 {
@@ -157,18 +177,18 @@ pub fn push(a: &Rect, b: &Rect, gap: f64) -> Option<(f64, Point)> {
         }
     }
     if apart {
-        let (distance, away) = nearest_way(a, b);
+        let (distance, away) = nearest_way((a, of_a), (b, of_b));
         return (distance < gap).then_some((gap - distance, away));
     }
-    best.filter(|&(missing, _)| missing > 0.0)
+    best
 }
 
 /// The distance of two rectangles that are apart, and the unit direction from `b`'s nearest point to
-/// `a`'s.
-fn nearest_way(a: &Rect, b: &Rect) -> (f64, Point) {
+/// `a`'s. Each rectangle comes with its axes.
+fn nearest_way((a, of_a): (&Rect, [Point; 2]), (b, of_b): (&Rect, [Point; 2])) -> (f64, Point) {
     // One of the two nearest points is a corner.
-    let from_a = a.corners().map(|c| (c, b.nearest(c)));
-    let from_b = b.corners().map(|c| (a.nearest(c), c));
+    let from_a = a.corners_on(of_a).map(|c| (c, b.nearest(of_b, c)));
+    let from_b = b.corners_on(of_b).map(|c| (a.nearest(of_a, c), c));
     let mut best = (f64::INFINITY, (1.0, 0.0));
     for (on_a, on_b) in from_a.into_iter().chain(from_b) {
         let way = (on_a.0 - on_b.0, on_a.1 - on_b.1);
@@ -180,10 +200,11 @@ fn nearest_way(a: &Rect, b: &Rect) -> (f64, Point) {
     best
 }
 
-/// The convex hull, counter-clockwise from the westmost (then southmost) point, no point twice; empty
+/// The convex hull, counter-clockwise from the westmost (then southmost) corner, no point twice; empty
 /// when there are fewer than 3 corners or a coordinate is not finite or beyond [`LIMIT`].
 ///
-/// The order of the input does not change the result.
+/// A point within a nanometre of the side between its neighbours is no corner; no point is further than
+/// that outside the hull. The order of the input does not change the result.
 #[must_use]
 pub fn hull(points: &[Point]) -> Vec<Point> {
     if !points.iter().all(|p| in_range(p.0) && in_range(p.1)) {
@@ -191,32 +212,43 @@ pub fn hull(points: &[Point]) -> Vec<Point> {
     }
     // Adding zero turns -0.0 into 0.0, which `total_cmp` would else sort apart.
     let mut sorted: Vec<Point> = points.iter().map(|p| (p.0 + 0.0, p.1 + 0.0)).collect();
-    sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    sorted.dedup_by(|a, b| a.0.total_cmp(&b.0).is_eq() && a.1.total_cmp(&b.1).is_eq());
+    sorted.sort_unstable_by(compare);
+    sorted.dedup_by(|a, b| compare(a, b).is_eq());
 
     // Andrew's monotone chain: the lower side from west to east, then the upper side back.
-    let mut lower = chain(sorted.iter());
+    let mut ring = chain(sorted.iter());
     let mut upper = chain(sorted.iter().rev());
     // Each side ends where the other one starts.
-    lower.pop();
+    ring.pop();
     upper.pop();
-    lower.append(&mut upper);
-    if lower.len() < 3 {
-        lower.clear();
+    ring.append(&mut upper);
+
+    let mut corners = without_flat_corners(&ring);
+    let west = corners
+        .iter()
+        .enumerate()
+        .min_by(|a, b| compare(a.1, b.1))
+        .map_or(0, |(i, _)| i);
+    corners.rotate_left(west);
+    if corners.len() < 3 {
+        corners.clear();
     }
-    lower
+    corners
 }
 
-/// One side of the hull: the points of `sorted` where the way turns counter-clockwise.
+/// West to east, then south to north.
+fn compare(a: &Point, b: &Point) -> Ordering {
+    a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+}
+
+/// One side of the hull: the points of `sorted` where the way turns counter-clockwise. The test is exact
+/// enough to keep every corner; [`without_flat_corners`] then takes out the ones that are hardly any.
 fn chain<'a>(sorted: impl Iterator<Item = &'a Point>) -> Vec<Point> {
     let mut side: Vec<Point> = Vec::new();
     for &p in sorted {
         while let [.., from, last] = side[..] {
-            let way = (p.0 - from.0, p.1 - from.1);
-            let step = (last.0 - from.0, last.1 - from.1);
-            // Twice the area of the triangle; divided by the way it is the distance of `last` from it.
-            let turn = step.0 * way.1 - step.1 * way.0;
-            if turn > TOLERANCE * way.0.hypot(way.1) {
+            let turn = (last.0 - from.0) * (p.1 - from.1) - (last.1 - from.1) * (p.0 - from.0);
+            if turn > 0.0 {
                 break;
             }
             side.pop();
@@ -224,6 +256,81 @@ fn chain<'a>(sorted: impl Iterator<Item = &'a Point>) -> Vec<Point> {
         side.push(p);
     }
     side
+}
+
+/// The corners of the closed `ring` without those within [`TOLERANCE`] of the outline that stays.
+///
+/// Douglas and Peucker's way: a run between two kept corners is replaced by its chord only when every
+/// point of it is near the chord, so that small errors do not add up.
+fn without_flat_corners(ring: &[Point]) -> Vec<Point> {
+    // Two corners far apart to start with: the furthest from any corner, and the furthest from that one.
+    let furthest = |from: Point| {
+        let far = |p: &Point| (p.0 - from.0).hypot(p.1 - from.1);
+        ring.iter()
+            .enumerate()
+            .max_by(|a, b| far(a.1).total_cmp(&far(b.1)))
+    };
+    let Some((start, &first)) = ring.first().and_then(|&p| furthest(p)) else {
+        return Vec::new();
+    };
+    let Some((_, &second)) = furthest(first) else {
+        return Vec::new();
+    };
+
+    // The ring once around from `first`, closed.
+    let mut around = ring.to_vec();
+    around.rotate_left(start);
+    around.push(first);
+    let opposite = around.iter().position(|&p| compare(&p, &second).is_eq());
+    let Some(opposite) = opposite else {
+        return Vec::new();
+    };
+
+    let mut kept = vec![false; around.len()];
+    let mut runs = vec![(0, opposite), (opposite, around.len() - 1)];
+    while let Some((from, to)) = runs.pop() {
+        for end in [from, to] {
+            if let Some(k) = kept.get_mut(end) {
+                *k = true;
+            }
+        }
+        let (Some(&a), Some(&b), Some(run)) =
+            (around.get(from), around.get(to), around.get(from + 1..to))
+        else {
+            continue;
+        };
+        let worst = run
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| (from + 1 + i, segment_distance(p, a, b)))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((i, off)) = worst
+            && off > TOLERANCE
+        {
+            runs.extend([(from, i), (i, to)]);
+        }
+    }
+
+    // The last one is `first` again.
+    around.pop();
+    around
+        .into_iter()
+        .zip(kept)
+        .filter_map(|(p, keep)| keep.then_some(p))
+        .collect()
+}
+
+/// Distance of `p` from the line piece from `a` to `b`.
+fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
+    let way = (b.0 - a.0, b.1 - a.1);
+    let to = (p.0 - a.0, p.1 - a.1);
+    let length = dot(way, way);
+    let at = if length > 0.0 {
+        (dot(to, way) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (to.0 - at * way.0).hypot(to.1 - at * way.1)
 }
 
 /// The rectangle of the smallest area around all points; None when they have no area (see [`hull`]).

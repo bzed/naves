@@ -250,6 +250,91 @@ fn thousands_of_points_on_a_circle() {
     assert!((r.half.0 - 10.0).abs() < 1e-4 && (r.half.1 - 10.0).abs() < 1e-4);
 }
 
+/// How far the furthest of `points` is outside the counter-clockwise polygon `h`.
+fn furthest_outside(h: &[Point], points: &[Point]) -> f64 {
+    let edges = || h.iter().zip(h.iter().cycle().skip(1));
+    points
+        .iter()
+        .flat_map(|p| {
+            edges().map(move |(a, b)| {
+                let (e, n) = (b.0 - a.0, b.1 - a.1);
+                ((p.0 - a.0) * n - (p.1 - a.1) * e) / e.hypot(n)
+            })
+        })
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn the_hull_keeps_the_corner_beyond_a_noisy_wall() {
+    // The east wall: rounding puts its points out of order when they are sorted by x.
+    let points = [
+        (0.0, 0.0),
+        (10.0, 0.0),
+        (10.0 + 4e-15, 1.0),
+        (10.0 + 2e-15, 5.0),
+        (0.0, 3.0),
+    ];
+    let h = hull(&points);
+    assert!(furthest_outside(&h, &points) < 1e-6, "{h:?}");
+    let r = smallest_rect(&points).expect("has an area");
+    assert!(points.iter().all(|&p| r.distance(p) < 1e-6), "{r:?}");
+}
+
+#[test]
+fn a_noisy_wall_alone_is_a_line() {
+    let points: Vec<Point> = (0..200)
+        .map(|i| {
+            let noise = f64::from((i * 7) % 11) * 2e-15;
+            (10.0 + noise, f64::from((i * 37) % 200) * 0.1)
+        })
+        .collect();
+    assert!(hull(&points).is_empty(), "{:?}", hull(&points));
+}
+
+#[test]
+fn many_small_corners_do_not_add_up() {
+    // Each point is closer to the line of its neighbours than the tolerance, the circle is not.
+    let points: Vec<Point> = (0..5000)
+        .map(|i| {
+            let (sin, cos) = (TAU * f64::from(i) / 5000.0).sin_cos();
+            (1e-3 * cos, 1e-3 * sin)
+        })
+        .collect();
+    let h = hull(&points);
+    assert!(h.len() >= 3);
+    let off = furthest_outside(&h, &points);
+    assert!(off < 2e-9, "{off} with {} corners", h.len());
+}
+
+#[test]
+fn a_broken_rect_is_far_from_everything() {
+    let good = rect((0.0, 0.0), 0.0, (5.0, 2.0));
+    for broken in [
+        rect((f64::NAN, 0.0), 0.0, (5.0, 2.0)),
+        rect((0.0, 0.0), 0.0, (f64::NAN, 2.0)),
+        rect((0.0, 0.0), 0.0, (5.0, f64::NAN)),
+        rect((0.0, 0.0), 0.0, (f64::INFINITY, 2.0)),
+    ] {
+        assert!(!broken.contains((0.0, 0.0)), "{broken:?}");
+        assert!(broken.distance((0.0, 0.0)) > 1e300, "{broken:?}");
+        assert_eq!(push(&broken, &good, 1.0), None, "{broken:?}");
+    }
+}
+
+#[test]
+fn a_half_side_below_zero_counts_as_zero() {
+    let negative = rect((0.0, 0.0), 0.0, (-5.0, 2.0));
+    let zero = rect((0.0, 0.0), 0.0, (0.0, 2.0));
+    let other = rect((1.0, 0.0), 0.0, (3.0, 3.0));
+    assert_eq!(negative.corners(), zero.corners());
+    assert!(negative.contains((0.0, 1.0)));
+    assert!(near(negative.distance((4.0, 0.0)), 4.0));
+    assert_eq!(negative.grown(1.0).half, zero.grown(1.0).half);
+    assert_eq!(push(&negative, &other, 1.0), push(&zero, &other, 1.0));
+    let far = rect((9.0, 0.0), 0.0, (3.0, 3.0));
+    assert_eq!(push(&negative, &far, 7.0), push(&zero, &far, 7.0));
+}
+
 fn any_rect() -> impl Strategy<Value = Rect> {
     (
         (-20.0..20.0_f64, -20.0..20.0_f64),
@@ -318,5 +403,40 @@ proptest! {
             points.iter().map(f).fold(f64::MIN, f64::max) - points.iter().map(f).fold(f64::MAX, f64::min)
         };
         prop_assert!(4.0 * r.half.0 * r.half.1 <= span(|p| p.0) * span(|p| p.1) + 1e-6);
+    }
+
+    /// Outlines with a slanted side and more points on their walls, turned and turned back, so that the
+    /// walls are noisy.
+    #[test]
+    fn a_turned_outline_is_inside_its_hull_and_its_rect(
+        (width, left, right) in (1.0..30.0_f64, 1.0..30.0_f64, 1.0..30.0_f64),
+        walls in prop::collection::vec((0..4_usize, 0.0..1.0_f64), 0..20),
+        degrees in 0.0..360.0_f64,
+        far in prop::bool::ANY,
+    ) {
+        let corners = [(0.0, 0.0), (width, 0.0), (width, right), (0.0, left)];
+        let mut points = corners.to_vec();
+        for (wall, t) in walls {
+            let (a, b) = (corners[wall], corners[(wall + 1) % 4]);
+            points.push((a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)));
+        }
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let shift = if far { 15_000.0 } else { 0.0 };
+        for p in &mut points {
+            let turned = (p.0 * cos - p.1 * sin, p.0 * sin + p.1 * cos);
+            *p = (
+                turned.0 * cos + turned.1 * sin + shift,
+                turned.1 * cos - turned.0 * sin + shift,
+            );
+        }
+        let h = hull(&points);
+        prop_assert!(h.len() >= 3, "{h:?}");
+        prop_assert!(furthest_outside(&h, &points) < 1e-6, "{h:?}");
+        for i in 0..h.len() {
+            let (a, b, c) = (h[i], h[(i + 1) % h.len()], h[(i + 2) % h.len()]);
+            prop_assert!((b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) > 0.0, "{h:?}");
+        }
+        let r = smallest_rect(&points).expect("has an area");
+        prop_assert!(points.iter().all(|&p| r.distance(p) < 1e-6), "{r:?}");
     }
 }
