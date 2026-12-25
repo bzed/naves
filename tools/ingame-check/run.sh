@@ -57,6 +57,8 @@ HERE=$(cd "$(dirname "$0")" && pwd -P)
 . "$HERE/mods.sh"
 # shellcheck source=tools/ingame-check/presets.sh
 . "$HERE/presets.sh"
+# shellcheck source=tools/ingame-check/traps.sh
+. "$HERE/traps.sh"
 STEAM_ROOT=${STEAM_ROOT:-$HOME/.steam/debian-installation}
 SCRIPTS=${DAYZ_DEV_SCRIPTS:-$HOME/.claude/skills/dayz-dev/scripts}
 INSTALL=$STEAM_ROOT/steamapps/common/DayZ
@@ -148,11 +150,10 @@ own_clients() {
 }
 
 # --- clean up: always ----------------------------------------------------------------------------------
+# Called once, by the traps of traps.sh, with the signals ignored (what it starts inherits that, and none of it
+# needs them).
 cleanup() {
-  local status=$? pid alive
-  # first of all: a second Ctrl-C, a TERM or a HUP, or a pipe whose reader is gone, must not stop this half way
-  # (what it starts inherits that, and none of it needs these signals)
-  trap '' INT TERM HUP PIPE
+  local status=$1 pid alive
   trap - EXIT
   set +e
   # the one line of this start for starts.tsv; a client that connected and is gone before a failed end crashed
@@ -182,14 +183,12 @@ cleanup() {
   unlink_ours
   rm -f "$CLIENT_PROFILE/nc_cam.txt" "$CLIENT_PROFILE/nc_cam.txt.tmp" "$CLIENT_PROFILE/nc_ack.txt" \
     "$CLIENT_PROFILE/nc_client.txt"
-  exit $status
+  exit "$status"
 }
-trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 141' PIPE
-trap 'exit 143' TERM
-rm -f "$STATE/wayland-display" # of an earlier run: until our client runs, every client is a foreign one
+# Of a killed run in this out folder, before anything can call the cleanup: its stop would send TERM to whatever has
+# the number in sway.pid now; and until our client runs, every client is a foreign one, whatever display it names.
+rm -f -- "$STATE/sway.pid" "$STATE/wayland-display"
+set_cleanup_traps
 start_preset_watch "$DOCS" "$OUT" "$STATE"
 
 # --- the helper mod, signed with a key made here -------------------------------------------------------

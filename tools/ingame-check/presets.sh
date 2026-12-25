@@ -5,8 +5,8 @@
 # The player's key presets for run.sh (sourced, not run). The run starts the client without the player's mods, and
 # the game then rewrites Documents/DayZ/*.dayz_preset_*.xml without the key entries of those mods. So the run copies
 # the folder first and puts such a file back afterwards, but only when nobody but the run's own client can have
-# written it. RUN_TOKEN is the run's mark: run.sh starts its client with NAVES_INGAME_RUN set to it. NAVES_PROC_ROOT (default /proc), NAVES_PRESET_RECHECK and NAVES_PRESET_INTERVAL (seconds) exist for the
-# tests.
+# written it. RUN_TOKEN is the run's mark: run.sh starts its client with NAVES_INGAME_RUN set to it. NAVES_PROC_ROOT
+# (default /proc), NAVES_PRESET_RECHECK and NAVES_PRESET_INTERVAL (seconds) exist for the tests.
 #
 # How "nobody else" is known. The client writes the file when it starts and may write it once more when it ends, so
 # the file's contents while the client runs say nothing. Instead a watch looks at the DayZ clients every two seconds

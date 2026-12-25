@@ -181,6 +181,20 @@ esac''')
         self.write("flags/go", "")
         self.output(p)
 
+    def test_the_sway_pid_of_a_killed_run_is_not_signalled(self):
+        # a process of the test's own now has the number that the killed run's sway had
+        other = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        os.makedirs(self.path("out/client-state"))
+        self.write("out/client-state/sway.pid", f"{other.pid}\n")
+        self.script("bin/dayzmake", "exit 1")  # the run ends before it starts a client of its own
+        p = self.start()
+        out = self.output(p)
+        self.assertNotEqual(p.returncode, 0, out)
+        self.assertTrue(os.path.exists(self.path("flags/stopping")), out)  # the cleanup did call stop
+        self.assertIsNone(other.poll(), "the process was signalled\n" + out)
+
     def interrupted(self, first, again):
         self.write("flags/slow-stop", "")
         p = self.driving()
