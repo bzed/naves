@@ -1,0 +1,125 @@
+<!--
+SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Water
+
+**The water stage is off.** It is built and tested behind a switch (`WATER_ENABLED` in
+`crates/naves-core/src/water.rs`), and a build with it off makes no beds, water objects or water findings. There is no
+project setting or command line option for it. It will be switched on by changing that constant once maps built with it
+have been checked in the game. This page describes what the stage does with the switch on.
+
+## What is read from OpenStreetMap
+
+| Tags | What is built |
+|---|---|
+| `waterway=river`, `waterway=canal` | a river: a bed 15 m wide and 2 m deep below the bank top, banks of 1:1.5, about 1.7 m of water |
+| `waterway=stream`, `waterway=brook` | a stream: 3 m wide, 0.6 m deep, banks of 1:1, about 0.3 m of water |
+| the same with `intermittent` or `seasonal` set to any value but `no` (`yes`, `spring`, ...), `waterway=ditch`, `waterway=drain` | a creek: 1.5 m wide, 0.4 m deep, banks of 1:1, dry except on flat stretches |
+| `width` on a waterway (`4.5`, `3m`, `3 m`) | the width of the bed, up to 200 m |
+| `tunnel=culvert` | the water runs under what crosses it |
+| any other `tunnel=*` | left out (`waterway_tunnel_omitted`) |
+| `water=river` area | a waterway that lies mostly in it is a river as wide as the area |
+| `water=lake`, `water=pond`, `water=reservoir`, `natural=water`, `landuse=reservoir` | a lake |
+| `natural=wetland` | no water surface |
+| `ford=*` other than `no` on a road, or a `ford` node | a ford |
+
+Ways that continue each other are read as one waterway. If it rises more than 2 m from its start to its end, it is read
+the other way round, unless water both runs into it and out of it: a stretch between two junctions or lakes keeps its
+direction, and its bed is cut through the rise. A loop with no way out is cut open. An intermittent lake gets no bed and
+no water.
+
+## What is built
+
+- **Streams across a spur.** A line that OpenStreetMap draws over a rise would be trenched through it, as the water never
+  rises downstream. Where the ground of a waterway stands more than 5 m above its bank, Náves moves that stretch, with
+  96 m before and after it, up to 20 m to the side into lower ground, before the corridor step. The ends of a waterway,
+  confluences, lake ends, culvert runs, steps and the crossings of roads tagged `ford` stay. The stretch moves only where
+  it is a real gain: less height above the bank and less to dig (at least a quarter less where it stays over 5 m), and the
+  water at the end no more than 0.25 m lower. It gets no new place over 5 m unless the length over 5 m at least halves and
+  a quarter less is dug. It does not move where that would add or lose a crossing with a road or a railway, bring it into
+  a lake, a river area or the channel of another waterway, or give it a new hairpin; from a road or railway it does not
+  cross it keeps the room the corridor step would give the two. A window of more than 1 km (rises that follow each other
+  closely) is moved rise by rise, and a single rise longer than that stays, as does a waterway of more than 20 000 points.
+  What cannot move keeps its trench. Rivers drawn as areas are not moved. Everything that reads the water afterwards reads
+  the moved line, and power lines and vegetation keep off it there.
+- **Levels.** The water follows the ground of the line and never rises downstream. A lake takes its level from the
+  ground along its outline and from the water that arrives at it.
+- **Beds.** Every reach and lake is dug into the terrain, also where that takes a deep cutting; banks are built up by at
+  most 1 m, except where a lake backs the water up. Roads and railways are shaped on top and may not fill a bed again.
+  Where a waterway starts (no other one leads into it) or simply stops, outside any lake, no bank is cut behind that
+  end: only the channel itself is rounded off there, and the slope behind a source stays as it is. The map's edge is no
+  such end.
+- **Roads beside water.** A road next to a river or stream is raised towards the top of its bank where it would lie
+  lower, and lowered where it hangs above the slope to it, as far as the road stays drivable (the joint height solve).
+  The water's level never moves for a road, and no verge is shaped up to the bank top. A road that still stands in the
+  water, with no bank holding it off, is reported, and so is one that hangs more than 2 m above its slope. A railway is
+  never moved: where one stands under or far above the bank it is reported. A `tunnel=culvert` run has no water beside
+  the road or the railway, so none of this holds along it; along the open rest of the same waterway it does.
+- **Water.** Rivers and streams are laid with the straight water pieces of the game (`river_24`, `stream_14`), lakes with
+  its square planes (`lake_50x50`). Creeks get stone groups, and water only where their bed falls less than 2 % over
+  more than 20 m. A dry creek is the normal case: on the Berchtesgaden example 55 of 57 km of creeks have no water, and
+  a stretch with stone groups only counts as dry bed.
+- **Lakes.** The bed lies `[water] lake_depth_m` (3 m by default, [project file](project-file.md#water)) below the
+  level. The shore runs 1:5 for its first 5 m and then 1:2.
+
+## Crossings
+
+A road or railway that crosses the water gets a bridge from OpenStreetMap, a bridge that Náves adds (a river) or a
+culvert (a stream or creek; a `tunnel=culvert` run); a road, but never a railway, may also go through a ford. A river that needs a bridge and has no room for one is crossed on a
+**causeway**: the line keeps its own ground, and bed and water stop beside it. Ways and limits of each are in
+[Troubleshooting](troubleshooting.md#water), with the table that decides which one is made.
+
+## Room for roads and railways
+
+Before the levels are solved, the corridor step may move a stream, creek or river sideways (at most 10 m, a river at most
+6 m) where a road or railway lacks room to its channel, sharing the move with the road by what each costs. Lakes, rivers
+drawn as areas and places held by a waterfall, weir, dam, lock gate, ford, culvert or crossing do not move; a crossing
+holds 10 m either side on both lines. Bridges, culvert pipes and dips are made for the water
+where the step built it, and power lines and vegetation keep off a moved channel where it now lies, at the width of its
+banks. A run that
+stays short is a `corridor_exception` (the cause is known) or a `road_water_conflict` / `rail_water_conflict` (it is not).
+See [Roads beside railways](getting-started.md#roads-beside-railways) and [Troubleshooting](troubleshooting.md).
+
+## Findings
+
+All are explained in [Troubleshooting](troubleshooting.md).
+
+| Finding | What it tells |
+|---|---|
+| `waterway_reversed` | the direction in OpenStreetMap was turned round |
+| `waterway_loop_cut` | a loop with no way out was cut open |
+| `waterway_tunnel_omitted` | a waterway in a tunnel was left out |
+| `waterway_uphill` | the water stands above its ground, or ends under its lake |
+| `lake_too_shallow` | no place of the lake is deep enough to swim in |
+| `river_wider_than_pieces` | part of a wide river has no water piece |
+| `water_leak` | a water surface can be seen hanging over dry ground, or ending in the air |
+| `water_clearance` | a bridge deck is less than 2 m over the water |
+| `road_in_water`, `rail_in_water` | a road or track stands in a bed or a bank could not be kept |
+| `road_over_water`, `rail_bridge_not_built` | a causeway, with the reason no bridge was built |
+| `road_water_conflict`, `rail_water_conflict` | a road or track still lacks room to a channel and the corridor step has no cause for it |
+
+The waterway, lake, river, leak and clearance findings come from the build alone. The GUI and the MCP tools, which do
+not dig the beds, also list `road_in_water` and `road_over_water`: there the first means a road in a water area of
+OpenStreetMap, and the second a road left standing over water in a low spot without a bridge.
+
+## Measures
+
+A build with the stage on and water on its map writes them to `water` in `build/report.json` and as `Water measures:`
+lines in its log. Without water they are absent.
+
+| Field | What it is |
+|---|---|
+| `rivers`, `streams`, `creeks` | kilometres with water pieces (`water_km`), dug without one (`streambed_km`) and taken by a road, railway or `tunnel=culvert` (`culvert_km`) |
+| `lakes`, `lakes_with_plane` | the lakes, ponds and reservoirs, and those that got water |
+| `moved_m3` | earth dug away (`cut_m3`) and built up (`fill_m3`) by the beds of `river`, `stream`, `creek` and `lake`; a terrain vertex counts for one terrain cell |
+| `deep_cut_vertices`, `deep_cut_waters` | terrain vertices cut deeper than 5 m, and the reaches and lakes they belong to |
+| `deepest_cuts` | the deepest place of each of the ten reaches or lakes that cut deepest: `x`, `y`, `depth_m`, `water`, `kind` |
+| `crossings` | for `road` and `rail`: `bridge` (from OpenStreetMap, with a deck laid over the water), `no_bridge` (from OpenStreetMap, but no deck was laid), `added_bridge`, `causeway`, `culvert`, `ford` |
+| `spans` | stretches of reaches that culverts and `tunnel=culvert` runs leave out and fords raise |
+| `spur_moves` | waterways moved off spurs (`reaches`), over how many metres (`metres`) in how many places (`moved`), and the places that stay because of a crossing (`left_crossing`) or because no line within reach gains (`left_no_gain`) |
+
+A reach is named by its OpenStreetMap way, the number of the way's piece and, where a junction cut that again, a second
+number (`123456#0`, `123456#0/1`). A lake is named `osm/way/<id>` or `osm/relation/<id>/<part>`.

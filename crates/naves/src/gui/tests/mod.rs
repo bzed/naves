@@ -29,13 +29,18 @@ mod dock;
 mod e2e;
 mod earthwork;
 mod edit;
+mod gizmo;
+mod gizmo_tool;
 mod ground_edit;
 mod layers;
 mod levels;
+mod models;
+mod mods;
 mod objects;
 mod osm_import;
 mod palette;
 mod place;
+mod place3d;
 mod prefs_window;
 mod progress;
 mod rail;
@@ -45,6 +50,8 @@ mod selection;
 mod shapes;
 mod shortcuts;
 mod stack;
+mod stand_ins;
+mod stand_ins_real;
 mod terrain;
 mod theme;
 mod trees;
@@ -165,6 +172,7 @@ fn step_until_settled(harness: &mut Harness<'_, NavesApp>) {
             && app.source_job.is_none()
             && app.preview_job.is_none()
             && app.catalog_job.is_none()
+            && !app.browser.is_loading()
     });
     harness.run_steps(3);
 }

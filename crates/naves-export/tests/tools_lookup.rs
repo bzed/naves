@@ -10,7 +10,9 @@ use std::path::PathBuf;
 
 use naves_core::prefs::ToolPaths;
 use naves_export::testing::FakeEnv;
-use naves_export::tools::{Origin, ToolError, locate_preferring_with, tool_origins_with};
+use naves_export::tools::{
+    Origin, ToolError, locate_game_preferring_with, locate_preferring_with, tool_origins_with,
+};
 
 fn env_of(pairs: Vec<(&'static str, PathBuf)>) -> impl Fn(&str) -> Option<OsString> {
     move |key| {
@@ -131,4 +133,52 @@ fn tools_are_found_without_dayzmake() {
 fn tool_origins_lists_no_dayzmake() {
     let rows = tool_origins_with(&ToolPaths::default(), &env_of(vec![]), None);
     assert!(rows.iter().all(|r| r.tool != "dayzmake"), "{rows:?}");
+}
+
+#[test]
+fn the_game_folder_is_found_without_the_other_tools() {
+    let root = tempfile::tempdir().unwrap();
+    let fakes = FakeEnv::new(root.path()).unwrap();
+    let paths = settings_of(&fakes);
+    std::fs::remove_dir_all(&fakes.server).unwrap();
+    std::fs::remove_dir_all(fakes.steam.join("steamapps/common/DayZ Tools")).unwrap();
+    assert!(locate_preferring_with(&paths, &env_of(vec![]), None).is_err());
+    let cache = root.path().join("xdg");
+    let env = env_of(vec![("XDG_CACHE_HOME", cache.clone())]);
+    let dirs = locate_game_preferring_with(&paths, &env, None).unwrap();
+    assert_eq!(dirs.dayz, fakes.steam.join("steamapps/common/DayZ"));
+    assert_eq!(dirs.cache_dir, cache.join("naves"));
+}
+
+#[test]
+fn the_game_folder_alone_needs_no_steam() {
+    let root = tempfile::tempdir().unwrap();
+    let env = env_of(vec![("DAYZ", root.path().to_path_buf())]);
+    let dirs = locate_game_preferring_with(&ToolPaths::default(), &env, None).unwrap();
+    assert_eq!(dirs.dayz, root.path());
+}
+
+#[test]
+fn a_missing_game_folder_names_the_setting_or_the_variable() {
+    let root = tempfile::tempdir().unwrap();
+    let fakes = FakeEnv::new(root.path()).unwrap();
+    let mut paths = settings_of(&fakes);
+    paths.dayz = Some(root.path().join("gone"));
+    let err = locate_game_preferring_with(&paths, &env_of(vec![]), None).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ToolError::BadSetting {
+                setting: "dayz",
+                ..
+            }
+        ),
+        "{err}"
+    );
+    std::fs::remove_dir_all(fakes.steam.join("steamapps/common/DayZ")).unwrap();
+    let err = locate_game_preferring_with(&settings_of(&fakes), &env_of(vec![]), None).unwrap_err();
+    assert!(
+        matches!(err, ToolError::Missing { env: "DAYZ", .. }),
+        "{err}"
+    );
 }

@@ -25,7 +25,7 @@ use super::*;
 use crate::gui::edit::hit::Target;
 use crate::gui::edit::{EditSession, EditState};
 use crate::gui::testing::FakeViewport;
-use crate::gui::viewport::{ViewEvent, Viewport, WorldPoint};
+use crate::gui::viewport::{Pointed, ViewEvent, Viewport, WorldPoint};
 use crate::gui::worker::{HeightmapState, RoadsState};
 
 /// A straight road piece of the synthetic catalog, so that the build can place the model.
@@ -45,6 +45,8 @@ fn model_at(frame: &MapGeo, x: f64, y: f64) -> NewModel {
         model: straight_piece(),
         at: frame.to_geo(x, y).unwrap(),
         yaw_deg: 30.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
         scale: 1.0,
         height: HeightMode::Ground,
         earthwork: None,
@@ -431,7 +433,14 @@ fn a_pole_can_be_moved_and_reset() {
     };
     let at = WorldPoint { x, y };
     let modifiers = Modifiers::NONE;
-    send(&mut h, &[ViewEvent::Click { at, modifiers }]);
+    send(
+        &mut h,
+        &[ViewEvent::Click {
+            at,
+            modifiers,
+            on: Pointed::flat(at),
+        }],
+    );
     let selection = h.state().selection.clone().expect("the pole is picked");
     assert_eq!(selection.target, Some(Target::Built(id.clone())));
     assert_eq!(
@@ -447,9 +456,21 @@ fn a_pole_can_be_moved_and_reset() {
     send(
         &mut h,
         &[
-            ViewEvent::Press { at, modifiers },
-            ViewEvent::Drag { at: to, modifiers },
-            ViewEvent::Release { at: to, modifiers },
+            ViewEvent::Press {
+                at,
+                modifiers,
+                on: Pointed::flat(at),
+            },
+            ViewEvent::Drag {
+                at: to,
+                modifiers,
+                on: Pointed::flat(to),
+            },
+            ViewEvent::Release {
+                at: to,
+                modifiers,
+                on: Pointed::flat(to),
+            },
         ],
     );
     let saved = ObjectEdits::load(&dir).unwrap();
@@ -488,6 +509,7 @@ fn a_tower_says_that_it_is_a_tower() {
     handle.borrow_mut().queued.push(ViewEvent::Click {
         at: WorldPoint { x: 750.0, y: 750.0 },
         modifiers: Modifiers::NONE,
+        on: Pointed::flat(WorldPoint { x: 750.0, y: 750.0 }),
     });
     h.run_steps(3);
     let selection = h.state().selection.clone().expect("the tower is picked");
@@ -531,11 +553,27 @@ fn a_second_drag_of_a_pole_turns_nothing() {
             y: from.1,
         };
         for events in [
-            vec![ViewEvent::Click { at, modifiers }],
+            vec![ViewEvent::Click {
+                at,
+                modifiers,
+                on: Pointed::flat(at),
+            }],
             vec![
-                ViewEvent::Press { at, modifiers },
-                ViewEvent::Drag { at: to, modifiers },
-                ViewEvent::Release { at: to, modifiers },
+                ViewEvent::Press {
+                    at,
+                    modifiers,
+                    on: Pointed::flat(at),
+                },
+                ViewEvent::Drag {
+                    at: to,
+                    modifiers,
+                    on: Pointed::flat(to),
+                },
+                ViewEvent::Release {
+                    at: to,
+                    modifiers,
+                    on: Pointed::flat(to),
+                },
             ],
         ] {
             handle.borrow_mut().queued.extend(events);
@@ -567,7 +605,7 @@ pub(super) fn inject_pole(app: &mut NavesApp, id: &ObjectId, at: (f64, f64), yaw
 }
 
 /// [`inject_pole`] with a model of its own.
-fn inject(app: &mut NavesApp, id: &ObjectId, model: &str, (x, y): (f64, f64), yaw: f64) {
+pub(super) fn inject(app: &mut NavesApp, id: &ObjectId, model: &str, (x, y): (f64, f64), yaw: f64) {
     let mut changed = (*app.generated_roads().expect("the roads are built")).clone();
     changed.objects.retain(|o| o.id.as_ref() != Some(id));
     changed.objects.push(PlacedObject {

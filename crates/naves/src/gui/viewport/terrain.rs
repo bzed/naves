@@ -19,17 +19,24 @@ use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::imagery::TileImagery;
 use naves_core::render::{MapLayer, Overlay, RenderRequest, render_layer, render_topdown};
 use naves_render::{
-    Camera, CameraInput, DEPTH_CLEAR, DVec2, DVec3, Drape, Ground, MAX_LAYERS, Renderer, Scene,
-    Terrain, ViewPreset,
+    Camera, CameraInput, DEPTH_CLEAR, DVec2, DVec3, Drape, Ground, Hit, MAX_LAYERS, Marks,
+    ObjectLook, ObjectSet, Renderer, Scene, StandInKind, Terrain, Tiling, ViewPreset,
 };
 
+use super::gizmo::GizmoPointer;
 use super::map::{OverlayScreen, layer_data, paint_overlay};
+use super::stand_ins::{self, Ghost, Site, StandIns};
 use super::{
-    DragRole, GpuInfo, ViewEvent, ViewFocus, ViewFrame, ViewKind, Viewport, WorldPoint, drag_role,
-    zoom_factor,
+    DragRole, Footing, GpuInfo, Pointed, ViewEvent, ViewFocus, ViewFrame, ViewKind, Viewport,
+    WorldPoint, drag_role, zoom_factor,
 };
+use crate::gui::edit::gizmo::{Eye, Gizmo};
 use crate::gui::shortcuts::{Movement, PAN_VIEWS_PER_S, ZOOM_PER_S};
 
+/// The depth buffer of the view's own picture. The window's format has 24 bits for a whole number: with the near plane
+/// at the front of all of them that leaves steps of some centimetres at 500 m and of half a metre at 2 km, too coarse
+/// for a road that lies on the ground. A float keeps the steps small far away (reverse-Z).
+const SCENE_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The widest picture of the whole map that the 3D view drapes over the terrain.
 const MAX_DRAPE_PX: u32 = 4096;
 /// The colour of the sky: light, a little blue, so that the horizon reads against the ground.
@@ -76,12 +83,29 @@ pub struct TerrainViewport {
     base: Option<((Overlay, u64), Drape)>,
     /// One picture per layer, and the generation it was made for.
     layers: BTreeMap<MapLayer, (u64, Drape)>,
+    /// The boxes that stand for the objects.
+    stand_ins: StandIns,
+    /// The identity of the box of what is acted on, which is drawn and not picked.
+    ghost_set: Option<u64>,
+    /// Boxes to show in place of them.
+    #[cfg(test)]
+    fixed_objects: Option<Arc<naves_render::Objects>>,
     /// Gives every picture its own number, so that the renderer sees a slot change its content.
     drape_clock: u64,
     /// The point an Alt drag turns round.
     pivot: Option<DVec3>,
     /// Whether the left drag in progress orbits (and is not for the tools).
     orbiting: bool,
+    /// The last ground point a press or drag of the tools reported: where the release goes when the pointer
+    /// is over nothing by then.
+    drag_at: Option<WorldPoint>,
+    /// Whether the press that began the left drag in progress was sent: the tools see none of a drag otherwise.
+    press_sent: bool,
+    /// What the pointer does with the gizmo.
+    gizmo: GizmoPointer,
+    /// Whether the wheel's scroll in progress began with Alt: it turns something and does not move the camera, also what
+    /// egui has left of it once Alt is up.
+    wheel_turns: bool,
     /// How fast the movement keys fly, 1 is normal; the wheel changes it while the right button is down.
     fly_speed: f64,
     /// How many pictures were rendered so far.
@@ -104,9 +128,17 @@ impl TerrainViewport {
             last_stroke: None,
             base: None,
             layers: BTreeMap::new(),
+            stand_ins: StandIns::default(),
+            ghost_set: None,
+            #[cfg(test)]
+            fixed_objects: None,
             drape_clock: 0,
             pivot: None,
             orbiting: false,
+            drag_at: None,
+            press_sent: false,
+            gizmo: GizmoPointer::default(),
+            wheel_turns: false,
             fly_speed: 1.0,
             renders: 0,
         }
@@ -122,7 +154,7 @@ impl TerrainViewport {
 
     /// Brings the scene up to date with `frame`: the terrain when the heights are new, the pictures when their
     /// generation is, and the opacities always. `None` while the map cannot be shown.
-    fn sync(&mut self, frame: &ViewFrame<'_>) -> Option<Arc<RwLock<Scene>>> {
+    fn sync(&mut self, ctx: &egui::Context, frame: &ViewFrame<'_>) -> Option<Arc<RwLock<Scene>>> {
         let shown = self.choose_heights(frame);
         let heights = &shown;
         let fresh_heights = self
@@ -144,6 +176,9 @@ impl TerrainViewport {
                 layers: Vec::new(),
                 opacities: Vec::new(),
                 sky: SKY,
+                objects: Vec::new(),
+                look: ObjectLook::default(),
+                marks: Marks::default(),
             };
             self.scene = Some(Arc::new(RwLock::new(scene)));
         } else if fresh_heights && let Some(Ok(mut scene)) = self.scene.as_ref().map(|s| s.write())
@@ -153,7 +188,10 @@ impl TerrainViewport {
         }
         self.heights = Some(Arc::clone(heights));
         let scene = Arc::clone(self.scene.as_ref()?);
-        let extent = scene.read().ok()?.terrain.extent_m();
+        let (extent, tiling) = {
+            let scene = scene.read().ok()?;
+            (scene.terrain.extent_m(), Tiling::from(&scene.terrain))
+        };
         if extent <= 0.0 {
             return None;
         }
@@ -186,14 +224,57 @@ impl TerrainViewport {
             self.base = Some((key, drape));
             self.renders += 1;
         }
+        let (drapes, opacities) = self.layer_drapes(frame, &request);
+        let mut objects = self.boxes(ctx, frame, heights, tiling);
+        let ghost = self
+            .stand_ins
+            .ghost(&frame.objects, &Self::ground(frame, heights, tiling));
+        self.ghost_set = ghost.as_ref().map(|set| set.objects.id());
+        let let_go = self.stand_ins.let_go(&frame.objects);
+        objects.extend(ghost);
+        let mut guard = scene.write().ok()?;
+        guard.objects = objects;
+        guard.look = stand_ins::look(ctx.pixels_per_point());
+        guard.marks.clone_from(&frame.objects.shown.marks);
+        if let Some(key) = let_go {
+            // as during the drag that has just ended
+            for selected in &mut guard.marks.selected {
+                if *selected == key {
+                    *selected = stand_ins::GHOST;
+                }
+            }
+            guard.marks.hidden = Some(key);
+        }
+        if matches!(frame.objects.ghost, Some(Ghost::Hanging(_))) {
+            // the outline of a box that is being acted on
+            guard.marks.hovered = Some(stand_ins::GHOST);
+        }
+        if let Some((_, base)) = &self.base {
+            guard.base = base.clone();
+        }
+        guard.layers = drapes;
+        guard.opacities = opacities;
+        drop(guard);
+        Some(scene)
+    }
+
+    /// The pictures of the layers over the base map, drawn again when their generation is new, and their opacities.
+    fn layer_drapes(
+        &mut self,
+        frame: &ViewFrame<'_>,
+        request: &RenderRequest,
+    ) -> (Vec<Drape>, Vec<f32>) {
         let mut drapes = Vec::new();
         let mut opacities = Vec::new();
-        for visible in frame.layers.iter().take(MAX_LAYERS) {
+        // the objects stand on the ground as boxes; their outlines on it would only be a dark blur beside them
+        let layers = frame.layers.iter();
+        let layers = layers.filter(|l| l.layer != MapLayer::Objects);
+        for visible in layers.take(MAX_LAYERS) {
             let stale = self
                 .layers
                 .get(&visible.layer)
                 .is_none_or(|(g, _)| *g != frame.generation);
-            if stale && let Ok(image) = render_layer(visible.layer, &layer_data(frame), &request) {
+            if stale && let Ok(image) = render_layer(visible.layer, &layer_data(frame), request) {
                 let drape = self.next_drape(image);
                 self.layers.insert(visible.layer, (frame.generation, drape));
                 self.renders += 1;
@@ -203,14 +284,37 @@ impl TerrainViewport {
                 opacities.push(visible.opacity);
             }
         }
-        let mut guard = scene.write().ok()?;
-        if let Some((_, base)) = &self.base {
-            guard.base = base.clone();
+        (drapes, opacities)
+    }
+
+    /// The boxes of the objects on the terrain `heights`, which is cut as `tiling` says.
+    fn boxes(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &ViewFrame<'_>,
+        heights: &Arc<Heightmap>,
+        tiling: Tiling,
+    ) -> Vec<ObjectSet> {
+        #[cfg(test)]
+        if let Some(fixed) = &self.fixed_objects {
+            return vec![ObjectSet::new(Arc::clone(fixed), 1.0)];
         }
-        guard.layers = drapes;
-        guard.opacities = opacities;
-        drop(guard);
-        Some(scene)
+        let ground = Self::ground(frame, heights, tiling);
+        self.stand_ins.update(ctx, &frame.objects, &ground)
+    }
+
+    /// The terrain the boxes stand on.
+    fn ground<'a>(
+        frame: &ViewFrame<'_>,
+        heights: &'a Arc<Heightmap>,
+        tiling: Tiling,
+    ) -> stand_ins::Ground<'a> {
+        stand_ins::Ground {
+            shown: heights,
+            dragging: frame.stroke.is_some(),
+            tiling,
+            height_scale: frame.project.scale.height,
+        }
     }
 
     /// The terrain to show: the newest of what the roads shaped, what the map data holds and what a stroke in
@@ -271,15 +375,39 @@ struct Preview {
 /// roads shaped, however old its edits (a refit in progress must not drop the cuts and embankments; a stroke is kept
 /// on top until the refit has caught up with it), and the map data's only when there are no roads.
 fn real_terrain(frame: &ViewFrame<'_>) -> (Arc<Heightmap>, u64) {
-    let data = &frame.data.heightmap;
-    match &frame.shaped {
-        Some((shaped, generation))
-            if shaped.size == data.size && shaped.cell_m.to_bits() == data.cell_m.to_bits() =>
-        {
-            (Arc::clone(shaped), *generation)
-        }
-        _ => (Arc::clone(data), frame.terrain_gen),
-    }
+    let shaped = frame.shaped.as_ref();
+    let shown = shaped_or(shaped.map(|(shaped, _)| shaped), &frame.data.heightmap);
+    let generation = shaped
+        .filter(|(shaped, _)| Arc::ptr_eq(shaped, &shown))
+        .map_or(frame.terrain_gen, |(_, generation)| *generation);
+    (shown, generation)
+}
+
+/// The terrain the roads `shaped`, where it is of the grid of the map `data`, else that.
+pub(in crate::gui) fn shaped_or(
+    shaped: Option<&Arc<Heightmap>>,
+    data: &Arc<Heightmap>,
+) -> Arc<Heightmap> {
+    let shaped = shaped.filter(|shaped| {
+        shaped.size == data.size && shaped.cell_m.to_bits() == data.cell_m.to_bits()
+    });
+    Arc::clone(shaped.unwrap_or(data))
+}
+
+/// The gizmo the editor offers, at the zero of the object on the shown `heights`.
+fn gizmo_of(frame: &ViewFrame<'_>, heights: &Heightmap) -> Option<Gizmo> {
+    let offer = frame.gizmo?;
+    let (source, _) = frame.objects.source?;
+    let site = Site {
+        frame: &source.frame,
+        map_size_m: source.map_size_m,
+        height_scale: frame.project.scale.height,
+    };
+    Some(Gizmo {
+        anchor: stand_ins::zero_of(&offer.subject, &site, heights)?,
+        axes: offer.axes,
+        handles: offer.handles.clone(),
+    })
 }
 
 /// `base` with `stroke` applied, as the build applies it.
@@ -443,7 +571,7 @@ impl OverlayScreen for GroundScreen<'_> {
 }
 
 /// The screen position `pos` inside `rect` as normalised device coordinates: x right, y up, both -1 to 1.
-fn ndc(rect: egui::Rect, pos: egui::Pos2) -> DVec2 {
+pub(in crate::gui) fn ndc(rect: egui::Rect, pos: egui::Pos2) -> DVec2 {
     let (w, h) = (f64::from(rect.width()), f64::from(rect.height()));
     DVec2::new(
         f64::from(pos.x - rect.left()) / w * 2.0 - 1.0,
@@ -476,11 +604,14 @@ fn fly_input(movement: &Movement, fly_speed: f64) -> CameraInput {
     }
 }
 
-/// Where the view is on the screen and what it looks at: enough to turn a pointer position into a ground point.
+/// Where the view is on the screen and what it looks at: enough to turn a pointer position into what is under it.
 struct Lens<'a> {
     rect: egui::Rect,
     aspect: f64,
     ground: &'a Terrain,
+    /// The heights the terrain is made of.
+    heights: &'a Heightmap,
+    objects: Vec<ObjectSet>,
 }
 
 impl Lens<'_> {
@@ -488,6 +619,29 @@ impl Lens<'_> {
     fn pick(&self, camera: &Camera, pos: egui::Pos2) -> Option<DVec3> {
         self.ground
             .pick(&camera.ray(ndc(self.rect, pos), self.aspect))
+    }
+
+    /// The ground point under `pos`, also behind an object ([`None`] where there is no ground), and the nearest thing
+    /// there.
+    fn pointed(&self, camera: &Camera, pos: egui::Pos2) -> Option<(Option<WorldPoint>, Pointed)> {
+        let ray = camera.seen_ray(ndc(self.rect, pos), self.aspect);
+        let picked = naves_render::pick(&ray, self.ground, &self.objects)?;
+        let footing = match picked.kind {
+            None | Some(StandInKind::Road) => Footing::Here,
+            Some(StandInKind::Building | StandInKind::Bridge | StandInKind::Prop) if picked.up => {
+                Footing::Top(self.heights.sample_game(picked.at.x, picked.at.y))
+            }
+            Some(_) if picked.ground.is_some() => Footing::Behind,
+            Some(_) => Footing::Nowhere,
+        };
+        let on = Pointed {
+            at: TerrainViewport::point(picked.at),
+            z: Some(picked.at.z),
+            hit: picked.hit,
+            footing,
+            has_ground: picked.ground.is_some(),
+        };
+        Some((picked.ground.map(TerrainViewport::point), on))
     }
 }
 
@@ -508,6 +662,9 @@ impl TerrainViewport {
         let delta = response.drag_delta();
         let (dx, dy) = (f64::from(delta.x), f64::from(delta.y));
         if response.drag_started_by(primary) {
+            // the end of the drag before may have gone to another view
+            self.press_sent = false;
+            self.drag_at = None;
             self.orbiting = drag_role(primary, modifiers, ViewKind::ThreeD) == DragRole::Orbit;
             self.pivot = if self.orbiting {
                 let down = ui.input(|i| i.pointer.press_origin());
@@ -535,7 +692,14 @@ impl TerrainViewport {
         }
         if let Some(pos) = response.hover_pos() {
             let scroll = f64::from(ui.input(|i| i.smooth_scroll_delta.y));
-            if scroll != 0.0 && !modifiers.alt {
+            let notch = |event: &egui::Event| match event {
+                egui::Event::MouseWheel { modifiers, .. } => Some(modifiers.alt),
+                _ => None,
+            };
+            if let Some(alt) = ui.input(|i| i.events.iter().rev().find_map(notch)) {
+                self.wheel_turns = alt;
+            }
+            if scroll != 0.0 && !modifiers.alt && !self.wheel_turns {
                 let factor = zoom_factor(scroll, invert_zoom);
                 if ui.input(|i| i.pointer.secondary_down()) {
                     self.fly_speed =
@@ -548,47 +712,106 @@ impl TerrainViewport {
         }
     }
 
-    /// What the tools see: the ground point under the pointer, for every kind of click and for the left drag
-    /// (unless it orbits).
+    /// The drag in progress is one of the gizmo: neither the tools nor the camera get anything of it.
+    fn leave_the_drag(&mut self, ui: &egui::Ui) {
+        self.press_sent = false;
+        self.drag_at = None;
+        self.orbiting = false;
+        self.pivot = None;
+        // nor does what is left of a turn of the wheel move the camera after it
+        let is_wheel = |event: &egui::Event| matches!(event, egui::Event::MouseWheel { .. });
+        self.wheel_turns |= ui.input(|i| i.events.iter().any(is_wheel));
+    }
+
+    /// What the tools see: the ground point under the pointer and what is on it, for every kind of click and for the
+    /// left drag (unless it orbits, is one of the gizmo, or began where there is no ground).
     fn events(
         &mut self,
         ui: &egui::Ui,
         response: &egui::Response,
         camera: &Camera,
         lens: &Lens<'_>,
+        is_the_gizmos: bool,
     ) -> Vec<ViewEvent> {
         let modifiers = ui.input(|i| i.modifiers);
         let primary = PointerButton::Primary;
-        let at = |pos: egui::Pos2| lens.pick(camera, pos).map(Self::point);
+        // a hover or a click without ground behind an object is at the point on the object; a press or a drag needs
+        // the ground, so that a tool's drag does not jump between the ground and what stands against the sky
+        let at = |pos: egui::Pos2| {
+            let (ground, on) = lens.pointed(camera, pos)?;
+            Some((ground.unwrap_or(on.at), on))
+        };
+        let on_ground = |pos: egui::Pos2| {
+            let (ground, on) = lens.pointed(camera, pos)?;
+            Some((ground?, on))
+        };
         let mut events = Vec::new();
         match response.hover_pos() {
-            Some(pos) => events.push(at(pos).map_or(ViewEvent::Left, ViewEvent::Hover)),
+            Some(pos) => {
+                let hover = at(pos).map(|(at, on)| ViewEvent::Hover { at, on });
+                events.push(hover.unwrap_or(ViewEvent::Left));
+            }
             None if !response.hovered() => events.push(ViewEvent::Left),
             None => {}
         }
         if let Some(pos) = response.interact_pointer_pos() {
-            let tool = !self.orbiting;
+            let tool = !self.orbiting && !is_the_gizmos;
             if tool && response.drag_started_by(primary) {
                 let down = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
-                events.extend(at(down).map(|at| ViewEvent::Press { at, modifiers }));
+                let down = on_ground(down);
+                self.drag_at = down.as_ref().map(|(at, _)| *at);
+                self.press_sent = down.is_some();
+                events.extend(down.map(|(at, on)| ViewEvent::Press { at, modifiers, on }));
             }
-            if tool && response.dragged_by(primary) {
-                events.extend(at(pos).map(|at| ViewEvent::Drag { at, modifiers }));
+            if tool
+                && self.press_sent
+                && response.dragged_by(primary)
+                && let Some((at, on)) = on_ground(pos)
+            {
+                self.drag_at = Some(at);
+                events.push(ViewEvent::Drag { at, modifiers, on });
             }
-            if tool && response.drag_stopped_by(primary) {
-                events.extend(at(pos).map(|at| ViewEvent::Release { at, modifiers }));
+            // a click on the gizmo is for nothing behind it, and what the buttons do during its drag is no click
+            let through = !is_the_gizmos && !self.gizmo.is_on_a_handle();
+            if through && response.clicked() {
+                events.extend(at(pos).map(|(at, on)| ViewEvent::Click { at, modifiers, on }));
             }
-            if response.clicked() {
-                events.extend(at(pos).map(|at| ViewEvent::Click { at, modifiers }));
+            if !is_the_gizmos && response.secondary_clicked() {
+                events.extend(at(pos).map(|(at, on)| ViewEvent::SecondaryClick {
+                    at,
+                    modifiers,
+                    on,
+                }));
             }
-            if response.secondary_clicked() {
-                events.extend(at(pos).map(|at| ViewEvent::SecondaryClick { at, modifiers }));
-            }
-            if response.double_clicked() {
-                events.extend(at(pos).map(|at| ViewEvent::DoubleClick { at, modifiers }));
+            if through && response.double_clicked() {
+                events.extend(at(pos).map(|(at, on)| ViewEvent::DoubleClick { at, modifiers, on }));
             }
         }
         if response.drag_stopped_by(primary) {
+            // a release must end the tool's drag, also over the horizon
+            let release = match response
+                .interact_pointer_pos()
+                .and_then(|pos| lens.pointed(camera, pos))
+            {
+                Some((Some(at), on)) => Some((at, on)),
+                here => self.drag_at.map(|at| {
+                    let nothing = Pointed {
+                        at,
+                        z: None,
+                        hit: Hit::None,
+                        footing: Footing::Here,
+                        has_ground: false,
+                    };
+                    (at, here.map_or(nothing, |(_, on)| on))
+                }),
+            };
+            if self.press_sent
+                && let Some((at, on)) = release
+            {
+                events.push(ViewEvent::Release { at, modifiers, on });
+            }
+            self.drag_at = None;
+            self.press_sent = false;
             self.orbiting = false;
             self.pivot = None;
         }
@@ -615,13 +838,16 @@ impl Viewport for TerrainViewport {
         if w < 1.0 || h < 1.0 {
             return Vec::new();
         }
-        let Some(scene) = self.sync(frame) else {
+        let Some(scene) = self.sync(ui.ctx(), frame) else {
             return Vec::new();
         };
         let Ok(guard) = scene.read() else {
             return Vec::new();
         };
         let ground = &guard.terrain;
+        let Some(heights) = self.heights.clone() else {
+            return Vec::new();
+        };
         let mut camera = self.camera.take().unwrap_or_else(|| {
             if let Some(preset) = self.pending_preset.take() {
                 let bounds = self.heights.as_deref().map_or_else(
@@ -651,10 +877,32 @@ impl Viewport for TerrainViewport {
             rect,
             aspect: w / h,
             ground,
+            heights: &heights,
+            objects: guard
+                .objects
+                .iter()
+                .filter(|set| Some(set.objects.id()) != self.ghost_set)
+                .cloned()
+                .collect(),
         };
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
-        self.navigate(ui, &response, &mut camera, &lens, frame.invert_zoom);
-        let events = self.events(ui, &response, &camera, &lens);
+        let gizmo = gizmo_of(frame, &heights);
+        let body = frame.gizmo.and_then(|offer| offer.body.as_ref());
+        let of_the_gizmo = self.gizmo.events(
+            ui,
+            &response,
+            &Eye { camera, rect },
+            (gizmo.as_ref(), body),
+            |pos| Some(lens.pointed(&camera, pos)?.1),
+        );
+        let is_its_drag = self.gizmo.holds() || !of_the_gizmo.is_empty();
+        if is_its_drag {
+            self.leave_the_drag(ui);
+        } else {
+            self.navigate(ui, &response, &mut camera, &lens, frame.invert_zoom);
+        }
+        let mut events = self.events(ui, &response, &camera, &lens, is_its_drag);
+        events.extend(of_the_gizmo);
         let overlay = GroundScreen {
             camera: &camera,
             rect,
@@ -672,9 +920,18 @@ impl Viewport for TerrainViewport {
             .add(egui_wgpu::Callback::new_paint_callback(rect, callback));
         paint_overlay(ui, rect, frame.overlay, &overlay);
         drop(guard);
+        if let Some(gizmo) = gizmo {
+            let dragging = frame.gizmo.is_some_and(|offer| offer.dragging);
+            let shapes = self.gizmo.shapes(&gizmo, &Eye { camera, rect }, dragging);
+            ui.painter().with_clip_rect(rect).extend(shapes);
+        }
 
         self.camera = Some(camera);
         events
+    }
+
+    fn shown_heights(&self) -> Option<Arc<Heightmap>> {
+        self.heights.clone()
     }
 
     #[cfg(test)]
@@ -739,8 +996,12 @@ impl Viewport for TerrainViewport {
         self.camera = None;
         self.pending = None;
         self.pending_preset = None;
+        self.drag_at = None;
+        self.press_sent = false;
+        self.gizmo.reset();
         self.scene = None;
         self.heights = None;
+        self.stand_ins = StandIns::default();
         self.invalidate();
     }
 
@@ -773,6 +1034,27 @@ impl Viewport for TerrainViewport {
     #[cfg(test)]
     fn camera(&self) -> Option<Camera> {
         self.camera
+    }
+
+    #[cfg(test)]
+    fn set_camera(&mut self, camera: Camera) {
+        self.camera = Some(camera);
+    }
+
+    #[cfg(test)]
+    fn set_objects(&mut self, instances: Vec<naves_render::Instance>) {
+        let objects = self.with_ground(|ground| naves_render::Objects::new(instances, ground));
+        self.fixed_objects = objects.map(Arc::new);
+    }
+
+    #[cfg(test)]
+    fn scene(&self) -> Option<Arc<RwLock<Scene>>> {
+        self.scene.clone()
+    }
+
+    #[cfg(test)]
+    fn set_inline_objects(&mut self, count: usize) {
+        self.stand_ins.inline = count;
     }
 }
 
@@ -884,7 +1166,7 @@ impl GpuState {
             ..wgpu::SamplerDescriptor::default()
         });
         Self {
-            renderer: Renderer::new(device, queue, gpu.format, gpu.depth),
+            renderer: Renderer::new(device, queue, gpu.format, SCENE_DEPTH),
             blit,
             layout,
             sampler,
@@ -925,7 +1207,7 @@ impl GpuState {
                 gpu.format,
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             );
-            let depth = texture(gpu.depth, wgpu::TextureUsages::RENDER_ATTACHMENT);
+            let depth = texture(SCENE_DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT);
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("naves 3d blit"),
                 layout: &self.layout,
@@ -1103,6 +1385,9 @@ mod gpu_callback {
             layers: Vec::new(),
             opacities: Vec::new(),
             sky: SKY,
+            objects: Vec::new(),
+            look: ObjectLook::default(),
+            marks: Marks::default(),
         }))
     }
 
@@ -1296,6 +1581,46 @@ mod gpu_callback {
             near(r, SKY[0] * 255.0) && near(g, SKY[1] * 255.0) && near(b, SKY[2] * 255.0),
             "looking up shows the sky colour: {:?}",
             centre(&sky)
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a Vulkan device"]
+    fn gpu_callback_draws_the_boxes_of_the_objects() {
+        let Some(gpu) = device() else { return };
+        let scene = scene([200, 100, 50, 255]);
+        let house = naves_render::Instance {
+            key: naves_render::ObjectKey::Placed(1),
+            matrix: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [32.0, 32.0, 10.0, 1.0],
+            ],
+            bbox_min: [-10.0, 0.0, -10.0],
+            bbox_max: [10.0, 4.0, 10.0],
+            kind: naves_render::StandInKind::Building,
+            lift: [0.0; 4],
+        };
+        {
+            let mut scene = scene.write().unwrap();
+            let objects = naves_render::Objects::new(vec![house], &scene.terrain);
+            scene.look = stand_ins::look(1.0);
+            scene.objects = vec![ObjectSet::new(Arc::new(objects), 1.0)];
+        }
+        let mut resources = egui_wgpu::CallbackResources::default();
+        let picture = frame(
+            &gpu,
+            &mut resources,
+            &callback(&scene, from_above(), SIZE),
+            SIZE,
+        );
+        let [r, g, b, _] = crate::gui::theme::map_objects::BUILDING.to_array();
+        let want = [r, g, b].map(|v| f32::from(v) * light());
+        let got = centre(&picture);
+        assert!(
+            got.iter().zip(want).all(|(&got, want)| near(got, want)),
+            "{got:?} is not {want:?}"
         );
     }
 

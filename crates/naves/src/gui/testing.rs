@@ -141,7 +141,7 @@ thread_local! {
 }
 
 fn fake_tool_event(_app: &mut NavesApp, event: &ViewEvent) {
-    TOOL_EVENTS.with(|e| e.borrow_mut().push(*event));
+    TOOL_EVENTS.with(|e| e.borrow_mut().push(event.clone()));
 }
 
 /// What the fake tools were told since the last call (on this thread, so tests do not meet).
@@ -162,6 +162,7 @@ fn fake_items(_app: &NavesApp) -> Vec<PaletteItem> {
         size_m: None,
         detail: None,
         tags: vec![],
+        meta: None,
     };
     let mut road = item(
         "road.fake",

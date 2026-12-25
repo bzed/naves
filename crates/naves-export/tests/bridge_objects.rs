@@ -13,6 +13,8 @@
     reason = "test helper code; failing loudly is the point, and the protobuf helpers are one-off"
 )]
 
+mod kept;
+
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -27,7 +29,8 @@ use naves_core::heightmap::Heightmap;
 use naves_core::objects::{PlacedObject, piece_transform};
 use naves_core::project::Project;
 use naves_core::roadnet::{RoadGraph, build_graph};
-use naves_export::generate::{Placed, generate, place_once_with, read_source};
+use naves_export::build::build_with;
+use naves_export::generate::{Placed, Stages, generate, place_once_with, read_source};
 use naves_export::testing::FakeEnv;
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
@@ -170,8 +173,13 @@ fn track_with_a_bridge(dir: &Path, road_below: bool) -> (std::path::PathBuf, Pro
         (14, vec![7, 8], vec![("waterway", "river")]),
     ];
     if road_below {
+        // the road under the bridge lies in the bed of the river (it is what gives the bridge something below): it is
+        // made a road with a surface, because the corridor step cuts a minor road that cannot be got out of a channel out
+        // of the map (spec 5.5), and a road the bridge reports under it is what this fixture is for
         nodes.extend([(5, lat - 0.0008, 12.9745), (6, lat + 0.0008, 12.9745)]);
-        ways.push((13, vec![5, 6], track));
+        let mut under = track.clone();
+        under.push(("surface", "asphalt"));
+        ways.push((13, vec![5, 6], under));
     }
     std::fs::write(proj.join("osm/bridge.osm.pbf"), pbf(&nodes, &ways)).unwrap();
 
@@ -183,6 +191,24 @@ fn track_with_a_bridge(dir: &Path, road_below: bool) -> (std::path::PathBuf, Pro
     p.save(&proj).unwrap();
     naves_export::osm_import::import(&proj, &p, false).unwrap();
     (proj, p, env)
+}
+
+#[test]
+fn bridges_panels_and_pieces_keep_their_positions_in_the_world() {
+    let mut kinds = std::collections::BTreeSet::new();
+    for below in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (proj, p, env) = track_with_a_bridge(dir.path(), below);
+        let generated = generate(&proj, &p, &env.tools(), &|_| {}).unwrap();
+        build_with(&proj, &env.tools(), Stages::default(), &|_| {}).unwrap();
+        kinds.extend(kept::assert_kept(&proj, &generated, |_| true));
+    }
+    for kind in ["\\bridges\\", "\\panels\\", "\\parts\\"] {
+        assert!(
+            kinds.iter().any(|m| m.contains(kind)),
+            "no {kind}: {kinds:?}"
+        );
+    }
 }
 
 #[test]
@@ -374,6 +400,7 @@ fn a_panel_grid_and_a_fallback_are_told_in_the_summary() {
     use naves_core::bridgekind::{BridgeFit, Fallback, Lead, RoomEnd};
     use naves_core::catalog::Family;
     let fit = BridgeFit {
+        added: false,
         stretches: vec!["1:1-2".into(), "2:2-3".into()],
         stretch: "1:1-2".into(),
         at: (10.4, 20.6),
@@ -498,6 +525,7 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)], bridge: bool) -> Feature {
         way_id: id,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family: Family::Grav,
             drivable: true,
             bridge,
@@ -511,6 +539,7 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)], bridge: bool) -> Feature {
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -532,9 +561,11 @@ fn track_over_the_valley() -> Vec<Feature> {
 /// it is a fill with a culvert, which is not what these tests are about: the valley is 5 m deep.)
 fn stream() -> WaterLine {
     WaterLine {
+        way: 0,
         points: vec![(500.0, 400.0), (500.0, 600.0)],
         kind: WaterKind::River,
         width_m: None,
+        intermittent: false,
     }
 }
 

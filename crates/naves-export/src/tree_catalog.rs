@@ -151,8 +151,7 @@ pub fn plant_archives_of<'a>(
 }
 
 /// Unpacks, below `dest` (binarize's `P:` drive), every plant archive that holds one of the `models` the world
-/// uses, into the folder of its prefix (`dest/dz/plants`), where binarize looks for the models. The world file
-/// stores the position of a tree as binarize read it from its model, so the models have to be there.
+/// uses, into the folder of its prefix (`dest/dz/plants`), where binarize looks for the models.
 ///
 /// # Errors
 /// [`CatalogReadError::MissingArchive`] naming the first model of an archive that is not in the `server`

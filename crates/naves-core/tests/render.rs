@@ -406,6 +406,7 @@ fn road_feature(family: Family, points: &[(f64, f64)]) -> Feature {
         way_id: 1,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge: false,
@@ -419,6 +420,7 @@ fn road_feature(family: Family, points: &[(f64, f64)]) -> Feature {
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: (1..=i64::try_from(points.len()).unwrap()).collect(),
@@ -433,6 +435,7 @@ fn path_feature(points: &[(f64, f64)]) -> Feature {
         kind: FeatureKind::Path {
             width_m: 1.6,
             street: false,
+            trackbed: false,
         },
         points: points.to_vec(),
         nodes: (1..=i64::try_from(points.len()).unwrap()).collect(),
@@ -441,6 +444,7 @@ fn path_feature(points: &[(f64, f64)]) -> Feature {
 
 fn piece(state: DriveState, from: (f64, f64), to: (f64, f64)) -> PieceCheck {
     PieceCheck {
+        id: "road/test/0".parse().unwrap(),
         slot: 0,
         family: Family::Asf3,
         start: from,

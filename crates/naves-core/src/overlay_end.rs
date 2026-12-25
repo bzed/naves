@@ -104,7 +104,9 @@ pub fn surface_lab(family: Family) -> [f64; 3] {
         Family::Asf3 => [33.2, 1.2, 7.6],
         Family::City => [30.8, 0.6, 4.5],
         Family::Grav => [26.9, 2.5, 13.0],
-        Family::Mud => [26.9, 1.1, 14.1],
+        // a railway has no end cap and never ends under a road; the ballast is taken for the dirt track here, and so
+        // is a water piece, which has no end cap either
+        Family::Mud | Family::Rail | Family::RailSmall | Family::Water => [26.9, 1.1, 14.1],
     }
 }
 
@@ -395,7 +397,10 @@ pub enum CapAnchor {
 pub fn cap_anchor(family: Family) -> CapAnchor {
     match family {
         Family::Asf1 | Family::Asf2 | Family::Asf3 | Family::City => CapAnchor::Visible,
-        Family::Grav | Family::Mud => CapAnchor::Faded,
+        // a railway and a water piece have no end cap (`Catalog::cap` is `None` for them), so this is never asked
+        Family::Grav | Family::Mud | Family::Rail | Family::RailSmall | Family::Water => {
+            CapAnchor::Faded
+        }
     }
 }
 
@@ -421,6 +426,8 @@ pub fn cap_visible_m(family: Family) -> f64 {
         Family::City => 1.97,
         Family::Grav => 3.75,
         Family::Mud => 3.18,
+        // a railway and a water piece have no end cap: nothing of one is visible
+        Family::Rail | Family::RailSmall | Family::Water => 0.0,
     }
 }
 

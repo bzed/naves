@@ -6,7 +6,30 @@
 use std::path::PathBuf;
 
 use naves_core::imagery::catalog::catalog;
+use naves_export::building_catalog::parse_tags;
+use naves_export::building_catalog::shape::{meshes, shape_of};
 use naves_export::imagery_fetch::search_scene_count;
+use naves_export::staged_models::bounding_centre;
+
+include!("../../../fuzz/case/fit_cache_read.rs");
+include!("../../../fuzz/case/loot_proto.rs");
+
+#[test]
+fn loot_proto_seeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/loot_proto");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let found = loot_proto_case::run(&std::fs::read(&path).unwrap());
+        match name.as_str() {
+            "valid" => assert_eq!(found, Some(2)),
+            _ => assert_eq!(found, None, "seed {name}"),
+        }
+        seen += 1;
+    }
+    assert!(seen >= 4, "seeds in {}", dir.display());
+}
 
 #[test]
 fn stac_response_seeds() {
@@ -104,6 +127,21 @@ fn osm_overpass_json_seeds() {
 }
 
 #[test]
+fn fit_cache_read_seeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/fit_cache_read");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&path).unwrap();
+        let read = fit_cache_read_case::run(&bytes);
+        assert_eq!(read, Some(name == "valid"), "seed {name}");
+        seen += 1;
+    }
+    assert!(seen >= 7, "seeds in {}", dir.display());
+}
+
+#[test]
 fn hansen_tile_seeds() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/hansen_tile");
     let mut seen = 0;
@@ -158,4 +196,58 @@ fn eu_tree_cover_seeds() {
         seen += 1;
     }
     assert!(seen >= 3, "seeds in {}", dir.display());
+}
+
+#[test]
+fn model_centre_seeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/model_centre");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let result = bounding_centre(&std::fs::read(&path).unwrap());
+        assert_eq!(
+            result.is_ok(),
+            name.ends_with("valid"),
+            "seed {name}: {result:?}"
+        );
+        seen += 1;
+    }
+    assert!(seen >= 4, "seeds in {}", dir.display());
+}
+
+#[test]
+fn building_shape_seeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/building_shape");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let result = meshes(&std::fs::read(&path).unwrap());
+        assert_eq!(result.is_ok(), name.ends_with("valid"), "seed {name}");
+        if let Ok(Some(meshes)) = result {
+            assert!(shape_of(&meshes).is_some(), "seed {name}");
+        }
+        seen += 1;
+    }
+    assert!(seen >= 3, "seeds in {}", dir.display());
+}
+
+#[test]
+fn building_tags_parse_seeds() {
+    let dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/building_tags_parse");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let result = parse_tags(&std::fs::read_to_string(&path).unwrap());
+        assert_eq!(
+            result.is_ok(),
+            name.ends_with("valid"),
+            "seed {name}: {result:?}"
+        );
+        seen += 1;
+    }
+    assert!(seen >= 4, "seeds in {}", dir.display());
 }

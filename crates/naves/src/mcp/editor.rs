@@ -22,7 +22,8 @@ use naves_export::osm_import::ImportReport;
 use naves_formats::osm::OsmData;
 use tokio::sync::oneshot;
 
-use super::host::{CopyCache, MapData, MapNeeds, blocking, fetch_from_catalog};
+use super::host::{CopyCache, MapData, MapNeeds, ModelsAnswer, blocking, fetch_from_catalog};
+use crate::gui::models::Read;
 
 /// Where the answer to a request goes.
 pub type Reply<T> = oneshot::Sender<T>;
@@ -261,6 +262,8 @@ pub enum EditorRequest {
     },
     /// The game's road pieces, junctions, bridges and panels, as the editor read them.
     Catalog(Reply<Ready<Arc<PieceCatalog>>>),
+    /// The general model catalogue as the editor read it, and the chosen mods that are not on this machine.
+    Models(Reply<(Ready<Arc<Read>>, Vec<String>)>),
     /// The heightmap and what `needs` asks for, as the editor holds them.
     Map {
         /// What the caller needs besides the heightmap.
@@ -616,6 +619,19 @@ impl EditorHost {
             Ready::Now(data) => Ok(data.roads),
             Ready::NotYet(_) | Ready::Failed(_) => Ok(None),
         }
+    }
+
+    /// The general models as the editor holds them now; nothing is waited for.
+    pub(super) async fn models(&self) -> Result<ModelsAnswer, String> {
+        let (read, mut missing) = self.ask(EditorRequest::Models).await?;
+        let read = match read {
+            Ready::Now(read) => Some(read),
+            Ready::NotYet(why) | Ready::Failed(why) => {
+                missing.push(why);
+                None
+            }
+        };
+        Ok(ModelsAnswer { read, missing })
     }
 
     /// The game's models; waits while the editor reads them.

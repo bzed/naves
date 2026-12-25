@@ -61,8 +61,8 @@ Level 7, **Objects**, has **Objects**: every object the generation placed (road 
 models you placed) as its outline in the dark road ink over a light fill, the way the game's map draws buildings,
 and the deck of every bridge. An object the game's catalogue does not know is a small square. **Trees** shows the
 generated trees, bushes and hedge plants as a small dark green mark each, once the view shows less than 2 m in a
-pixel (zoomed out there is none), in the map view only. It shows something only once the vegetation stage is switched on, which it is not
-yet; see [Vegetation](vegetation.md). The trees are not in the list of objects. In a close view of the map (not in the 3D view), a click on a tree
+pixel (zoomed out there is none); in the 3D view each is a box. It shows something only once the vegetation stage is switched on, which it is not
+yet; see [Vegetation](vegetation.md). The trees are not in the list of objects. In a close view of the map, or in the 3D view, a click on a tree
 selects it (its id begins with `veg/`), **G** moves it and **X** takes it away, like any generated object; **Reset**
 in its properties brings it back. The layer is listed in Settings, Map, with the other layers you can start with.
 
@@ -118,7 +118,7 @@ is too long; hover a name to see the whole path.
 
 ## Project settings (level 0, left)
 
-The fields of [`naves.toml`](project-file.md), in four sections:
+The fields of [`naves.toml`](project-file.md), in five sections:
 
 - **Place**: name, centre (latitude, longitude) and real extent.
 - **Map size**, with the size of the map in metres at its right: both scales and the two grid sizes, and under them the
@@ -127,6 +127,7 @@ The fields of [`naves.toml`](project-file.md), in four sections:
 - **Sources**: the elevation, land cover, tree cover and OpenStreetMap files. They are edited in `naves.toml` for now; see
   [the project file](project-file.md#sources). Changing a list reloads the map. The tree cover files are for the forests
   of the [vegetation stage](vegetation.md#measured-tree-cover), which is not switched on yet.
+- **Mods**: see below.
 
 A change is checked at once and saved to `naves.toml` when it is valid. A value that is out of range is **not**
 saved; a red line under the head of the panel says which field and why, and the file stays as it was. A saved change
@@ -225,7 +226,9 @@ The mouse and keys are those of Workbench:
 **Shift** flies three times faster, **Ctrl** three times slower. The camera is faster the higher it is above the
 ground, and it never goes under the ground. Settings → Map → *Invert the zoom direction* turns the wheel around here
 too. Clicks, drags and the pointer reach the tools as ground points, so reading a point, selecting and drawing work
-in 3D as on the map; the markers of the selection and of the problems are drawn in the 3D view too.
+in 3D as on the map. Against the sky an object can be selected and a model placed on its top; a click there does
+nothing with the tools that work on the ground: the brushes, roads, areas and earthwork. The markers of the selection
+and of the problems are drawn in the 3D view too.
 
 The editing overlay (the brush circle, ways, earthwork outlines, footprints) lies on the ground in the 3D view, a little
 above it, and follows the relief. It is drawn over the picture without a depth test: a shape behind a hill shows
@@ -240,6 +243,103 @@ terrain the new roads shaped.
 
 The whole map is draped as one picture of up to 4096 pixels on a side; layers and the base map are drawn again when
 the map changes (an edit, a new build), not when you fade a layer.
+
+### Objects as boxes
+
+Every object the build places, except the wires of power lines, and every model you placed stands in the 3D view as a
+plain box: as large as the model, turned, leaned and scaled as the game will show it, at the height it gets there. The
+colour says what it is:
+
+| Box | Object |
+|---|---|
+| Light sand | Buildings and military structures |
+| Dark green | Trees, bushes and other plants |
+| Blue | Props: furniture, gear, vehicles, signs, tracks and all the rest |
+| Light grey-blue | Bridges and bridge panels |
+| Almost black, flat on the ground | Road pieces and junctions |
+| Grey, 1 m, with an orange diamond over it | A model that neither the game nor the chosen mods have |
+
+Road pieces and junctions lie on the ground by their four corners. In the game they follow the ground everywhere; the
+view draws them over the ground between the corners where that is up to 43 cm higher. Far away, where the ground is drawn
+coarser (beyond about 0.9 km with cells of 4 m), that is 1.6 to 12.8 m instead. Where the ground bulges more, in less than
+1 % of the area of the roads, it covers a part of the box: that is a flaw of the picture, not of the road. Seen very flat
+over uneven ground, a road can also show through a low rise of the ground before it. A road covers the ground only: what
+stands on it is drawn over it, so that you see a plank on a road and can click it. Where road pieces overlap, one of them is
+drawn on top, and a click takes that one; while the layer is faded, the overlaps are darker than the rest of the road.
+
+The box of a bridge ends at its deck, so that you see the deck and what stands on it, and **Place** puts a model on the deck.
+What a bridge has above the deck, such as the truss of the metal bridge or a railing, is not shown until the view draws real models.
+
+The boxes belong to the layers **Objects** and **Trees** of level 7: switch a layer off and its boxes are gone, and on
+another level they fade with it. The outlines that the Objects layer draws on the map are left out in 3D. With the Select
+tool, the box under the pointer gets a blue outline when a click would select it, and a selected one is blue all over; a
+bridge is marked as a whole. A click takes the box in front, not the ground behind it.
+
+A placed model shows at once when you place, move or change it, and moves with the ground while you brush. A deleted
+object goes at once; other changes to generated objects show when the roads are built again, as on the map. While the
+models of the game are still being read, road pieces and bridges have their size already and
+everything else is a grey cube.
+
+While the roads are built again from the start (**Ctrl+R**, **F5**, or new OpenStreetMap data), the map shows no roads
+and no generated objects, but the 3D view keeps the boxes of the last build until the new ones are there. Those cannot
+be selected meanwhile: a click on one selects nothing, and nothing behind it either. The models you placed can be
+selected as always. When the roads are only fitted to a terrain edit, everything stays as it is until the result is
+there.
+
+### Placing in 3D
+
+With **Place** (see [Placing models](#placing-models)) the picked model hangs at the pointer as a see-through box with a
+blue outline, of the size and turned the way it would be placed; **Alt+wheel** turns it and leaves the camera where it
+is. A click puts the model exactly where the box is, at scale 1, and selects it; **Ctrl+Z** takes it away again. A model
+that neither the game nor the chosen mods have hangs as the grey 1 m cube.
+
+Where it goes depends on the nearest thing under the pointer:
+
+| Under the pointer | The model |
+|---|---|
+| The ground, or a road | Stands on the ground there |
+| A face that looks up of a building, a bridge, a panel or a prop | Stands on it: its **Height** is *Above the ground by* as many metres as the top is above the ground, and *Shape the ground to fit* is off |
+| A wall of one of these, a plant or a grey cube | Stands on the ground behind it |
+
+The status line says *on* and the name of the object when the model will stand on one. A road piece or a junction cannot:
+the game lays it on the ground at any height, so it goes on the ground below the top, and the status line says that. Until real models are drawn, the
+top is that of the box: on a model with a gable roof or with railings it is higher than what the game shows there. What
+stands on the top is the point of the model that stands on the ground elsewhere (the zero of its author), so a
+foundation reaches below it in both cases. In the sky, on a wall or a plant with only the
+sky behind it, beyond the edge of the map and on a top more than 100 m from the ground no box hangs, a click places
+nothing and the status line says why.
+
+### Moving, turning and scaling in 3D
+
+While **Move** (**G**), **Rotate** (**R**) or **Scale** (**Shift+R**) is the tool, the selected object carries a gizmo:
+handles of the same size however far away the object is, drawn over everything else. Drag one by its line or by its
+letter:
+
+| Tool | Handles | What a drag does |
+|---|---|---|
+| **Move** | Arrows **X** (east), **Y** (north) and **Z** (up) | X and Y move the object over the map and it follows the ground there. Z changes its **Height** in real metres, from 100 m under to 100 m over the ground; nearer than 5 cm it stands on the ground again |
+| **Rotate** | A ring around each axis | Turns the object by whole degrees. The ring around Z changes the **Yaw** as on the map; the others change **Pitch** and **Roll**, and may change the yaw with them |
+| **Scale** | One square | Away from the object grows it, towards it shrinks it, between 0.1 and 10 |
+
+With **Move** you can also drag the object itself: it keeps to the level plane through the point you took, also with
+only the sky behind it. Where you look at that point almost level, under 10°, it moves away and back only a little for the
+way of the pointer up and down, so that it does not run off. A handle under the pointer lights up and wins over everything behind it: the click selects nothing
+and the camera stays still until you let go. The box follows the drag, and the model stands afterwards exactly where the box was. One
+drag is one edit and one undo step; **Esc** during the drag leaves the object as it was. When the agent changes the same
+object during the drag, the drag ends and the change of the agent stays.
+
+**Shift+X** switches the axes between those of the world and the object's own: **Move** then goes to the right of the
+object and forward, still level, and **Rotate** turns about the tilted axes of the object. An arrow that points almost at
+you is not shown; turn the camera a little. During a drag the axes do not switch.
+
+An object has only the handles for what it can do, and the status line says why:
+
+- road pieces, junctions, bridges and panels always stand upright, so they have only the ring around Z; road pieces and junctions lie
+  on the ground, so they have no arrow Z either;
+- what the build made (see [Changing what the build made](#changing-what-the-build-made)) can be moved and turned around Z. The
+  edit is saved at once, but its box goes back until the roads are built again with **Ctrl+R**, and the next drag starts
+  from there: a second move replaces the first one. A move keeps the turn you gave it, and a turn the place;
+- in a project whose height scale is 0 there is no arrow Z.
 
 ## Finding your way back
 
@@ -273,13 +373,15 @@ list the built piece under the click below *Built here*. A click on nothing pick
 Every level shows one list of items in the left panel, with the level's own settings or numbers under it. Every
 level uses the same list:
 
-- **Search** (**Ctrl+F**) narrows the list by name or group, over the items of the chosen scope.
+- **Search** (**Ctrl+F**) narrows the list by name or group, over the items of the chosen scope. The game's models
+  are searched in more places: see [Every model of the game](#every-model-of-the-game).
 - Under the search a two-part switch picks the **scope**: the name of the level (for example *Buildings*) shows the
   items that fit the level; *Everything* shows all items, the ones that fit the level first. The choice is
   remembered for each level and kept between sessions; it is not in Settings.
 - Each row has a thumbnail, the name, what the item is, and at the right edge its width or length in metres. All
-  thumbnails share one scale (2 px per metre, cut off at the 64 px column), so a 12 m asphalt road is visibly
-  twice as thick as a 5 m track.
+  thumbnails have the same scale (2 px per metre), so a 12 m asphalt road is visibly twice as thick as a 5 m track.
+  A line or road piece longer than the 64 px column is cut off; the outline of a model that is too large for the row
+  is shrunk until it is seen whole.
 - In *Everything*, an item that belongs to another level carries that level's colour chip with its number; the
   level name shows when you rest the pointer on it.
 - *Last used* lists the items you picked last in this level.
@@ -291,8 +393,9 @@ level uses the same list:
   header. Click a chip to list only that kind; click it again to list all. The count in the header follows the chips.
   The choice is not kept between sessions.
 - Long lists scroll quickly: only the rows in view are drawn. With three groups or more, a thin **index** at the right
-  edge of the list shows the first letter of each group; click a letter, or drag along the strip, to jump to that
-  group. The letter of the group you are in is highlighted.
+  edge of the list shows the first letter of each group (for the groups of models, such as *Buildings: Residential*,
+  the letter of the folder); click a letter, or drag along the strip, to jump to that group. The letter of the group
+  you are in is highlighted.
 - **Tab** puts the keyboard on the list (a bar at its left edge shows it). **Up** and **Down** then move a highlight
   through the items, scrolling it into view, and **Enter** picks the highlighted item as a click does. Anything you
   type goes into the search field, which takes the keyboard. While the list has the keyboard, the letter keys
@@ -300,6 +403,61 @@ level uses the same list:
 
 Picking an item of another level does not change the level you are working on: you keep the level and use the
 item's tool. **Esc** ends it and goes back to Select.
+
+### Mods
+
+The section **Mods** lists the mods whose models the project may use, numbered in load order, with the Workshop id or
+folder of each. **↑** and **↓** change the order and **×** takes a mod out. A change is saved to `naves.toml` like the
+other settings ([`[[mods]]`](project-file.md#mods)) and the models are read again.
+
+**Add mod** opens the list of the mods on this computer: the Workshop mods you have downloaded, and the folders with an
+`addons` folder below the [mods folder](settings.md#models) of your settings. The list is read in the background; type
+a name or a Workshop id to narrow it, and click a mod to add it. A mod that is already chosen says *added*. A mod
+that a project cannot take says why and cannot be clicked: a chosen folder has the same name (apart from upper and
+lower case), its name cannot be stored, or the project has 256 mods already. A mods folder that is not there or cannot
+be read is named below the list.
+
+A chosen mod that is not on this computer says **▲ Missing** and why (not subscribed or downloaded, no mods folder set,
+or the folder is not there). A mod that is there but gives no models says **▲ Cannot be used** and why: it has no PBO
+in its `addons` folder, as while Steam is still downloading it, or it cannot be read. Both have a link to the Workshop
+page where there is one, and are listed under **Problems**. The project opens all the same.
+**Check again**, there whenever the project has mods, looks once more and reads the models again: after a download has
+finished, or after Steam has updated a mod, which is not noticed otherwise. (The MCP server of `naves mcp` reads again
+when the project's mods or your settings change; restart it after a mod update.) Models placed from such a mod stay in
+`edits/objects.toml` and are listed under Problems, one row per model, with the mods they may come from; on the map
+they show as a small square.
+
+The **model browser** has a chip *Mod: name* for each chosen mod that has models; two mods with the same name also show
+their id or folder.
+
+### Every model of the game
+
+The Objects level, and *Everything* on any level, list every model of the game, more than ten thousand of them. They
+are read from the DayZ game install (the client, not the server; see [External tools](settings.md)) on a background
+thread when the project opens and again after the tool paths, the chosen [mods](#mods), the mods folder or the
+language change. They need no other tool. The first reading takes
+some seconds; after that the indexes are cached in Náves' cache folder and it takes about a second. While it runs, the
+list says *Reading the models of the game…*; when it fails, it says why, and where to set the DayZ folder when that is
+the cause. When something of the game or of a mod could not be read, a line with the number of problems shows, and
+resting the pointer on it lists them. For a damaged file of the game, let Steam check the installed files.
+
+- Under the scope switch a row of **chips** filters the models by category: *All*, *Roads* (the road pieces,
+  junctions, bridges and other road models), *Buildings*, *Plants*, *Props*, *Military*, *Water*, *Rail* (each only
+  when it has models). The category comes from the folder of the model; a folder that is none of these is in *Props*.
+  A model from a mod has the category of its mod (*Mod: name*). One chip is chosen at a time; the choice is kept
+  while the window is open. The chips filter models only: the small items of a level, such as the road classes, stay
+  at the top.
+- The groups are named after the category and the folder, for example *Buildings: Residential*; those of a mod are
+  *Mod: name: folder*.
+- A row has the in-game name (or, without one, the file name), the class name below it (or the file name) and at the
+  right the size as length × width. A mod's model also shows the mod's name in a small box.
+- The **search** looks in the class names, the in-game name, the folder names, the file name, the description and the
+  tags of each model. Words may come in any order and all must match; case does not count. A hit in the class or file
+  name comes first, then the in-game name, the folders and the description. The groups, those of the road pieces and
+  those of the other models, stand in the order of their best hit. The chosen chip applies while searching. Road
+  pieces, junctions and bridges are also found through their class names.
+- Road pieces, junctions and bridges keep their readable names and plan shapes, and are listed once, with their class
+  when the game has one.
 
 ### The Roads list
 
@@ -314,7 +472,8 @@ roads (placing, missing tools, errors, the numbers of the last build) or, withou
   [External tools](settings.md)), the list also has the groups *Pieces* (one group for each road family, for example *Pieces, asphalt*), *Junctions* and *Bridges* with one row per
   model of the game. A row shows the piece from above at the shared scale, coloured like its road, and says what
   it is: *Straight 12.5 m*, *Curve R 25, 15°* (radius and angle of the turn), *End*, *T junction, asphalt 9 m into
-  gravel 6 m*, *Bridge 30 m, 9 m wide*. The file name of the model is on the second line. The search takes several words in any order
+  gravel 6 m*, *Bridge 30 m, 9 m wide*. The second line has the class name of the model, or its file name when the
+  game has no class for it or has not been read. The search takes several words in any order
   (*15 curve* finds *Curve R 25, 15°*); every word must match the name, the file name or model path (`.p3d` is optional), the group or the kind, and `\` and `/` count
   alike in paths. A piece is drawn lying along the row, a junction with its side arms up or down. Matches in the name or file name come before matches in the group, and those before matches in the kind. An empty search shows
   everything. A curve that bends by less than a quarter of a degree counts as a straight. Without the tools these groups are
@@ -415,22 +574,32 @@ selectable: take them back with **Ctrl+Z** or paint over them.
 
 ## Placing models
 
-Level 7, **Objects**, puts any model of the game's catalogue on the map: road pieces, junctions, bridges and panels. The
-list is the one of the Roads level's models, grouped the same way; it needs the DayZ Server install (see
-[External tools](settings.md)) and the panel says what is missing without it.
+Level 7, **Objects**, puts any model of the game on the map: houses, plants, props, road pieces, junctions, bridges
+and more. The list is [every model of the game](#every-model-of-the-game), with the road pieces of the Roads list in
+their groups. The models need the DayZ game install, the road pieces the DayZ Server install (see
+[External tools](settings.md)), and the panel says what is missing.
 
 - Pick a model in the list: the tool becomes **Place** and a dotted outline follows the pointer, turned the way the
   model would stand. **Click** puts it down where the pointer is, on the ground, at scale 1. The status line says what
-  the next click places and how it is turned. Place stays the tool, so the next click puts another one down; **Esc**
-  goes back to Select.
+  the next click places and how it is turned; beyond the edge of the map a click places nothing. Place stays the tool, so the next click puts another one down; **Esc**
+  goes back to Select. In the 3D view the model hangs as a box and can stand on other objects (see
+  [Placing in 3D](#placing-in-3d)).
 - **Alt+wheel** turns what Place would put down by 15°, **Shift+Alt+wheel** by 1°.
 - **R** (**Rotate**): press on the selected model, drag around it, let go; the turn is a whole degree and one undo
   step. **Shift+R** (**Scale**): drag away from the model to grow it, towards it to shrink; the scale stays between
   0.1 and 10, and one drag is one step.
 - **G** (**Move**): with a model selected, drag it where it should stand.
+- In the 3D view these three have handles, and a model can be raised, pitched and rolled too (see
+  [Moving, turning and scaling in 3D](#moving-turning-and-scaling-in-3d)).
+- **Shift+G** lays the selected model along the ground under its footprint: it sets the pitch and the roll and keeps the
+  yaw, on the map and in the 3D view. It takes the ground that the view shows at that moment; press it again when a
+  stroke or the fitted roads change the ground later. Road pieces, junctions, bridges and panels always stand upright
+  and stay as they are.
 - **Ctrl+G** puts a copy 5 m east of the selected model and selects the copy. **X** or **Delete** takes the selected
   model away together with the earthwork the build made for it.
-- A model is drawn as its footprint from the catalogue — the plan outline the list shows — turned the way the build
+- A model is drawn as its footprint from the catalogue — the plan outline the list shows, or for a model that is not a
+  road part the visible box of the model around its origin, which is the point the build puts on the ground and need
+  not be in the middle of the box (nor of the outline of a piece of track) — turned the way the build
   turns it, with a short bar from its centre towards its front. The selected one is in the accent colour, heavier, with
   a small square at its origin. A model the catalogue has no size for is a small square at its origin. A model keeps the
   size the game gives it, times its own scale: the project's horizontal scale says how big the map is, not how big the
@@ -440,13 +609,17 @@ A click picks a placed model inside its footprint, or within the usual 8 screen 
 saved at once to `edits/objects.toml` in latitude and longitude, and every gesture is one undo step (see
 [Edits, undo and redo](#edits-undo-and-redo)).
 
-Under the stack, the properties of a selected model have its name, the model path, **Yaw**, **Scale**, **Height**
-(*On the ground*, or *Above the ground by* so many metres), **Shape the ground to fit** and **Delete**. The switch is
+Under the stack, the properties of a selected model have its name, the model path, **Yaw**, **Pitch** (positive is
+nose up), **Roll** (positive is right side down), **Scale**, **Height** (*On the ground*, or *Above the ground by* so many
+metres), **Shape the ground to fit** and **Delete**. What always stands upright has no pitch and roll. The switch is
 on for a road piece until you turn it off: the build levels a pad under its footprint. Other models stand on the ground
-as it is.
+as it is; the switch can be turned on for a bridge or a rail part. For a house, a prop and any other model without an
+outline in the road catalogue it is off and cannot be used: shape the ground under such a model with an
+[earthwork shape](#earthwork).
 
-Models fit the Objects level and the Roads level. Picking one on the Roads level puts **Place** on the rail and keeps
-the level's own keys (**T** stays *Join*); the model then turns with **Alt+wheel** or in its properties.
+Road pieces, junctions, bridges and panels fit the Objects level and the Roads level; other models fit Objects.
+Picking one on the Roads level puts **Place** on the rail and keeps the level's own keys (**T** stays *Join*); the
+model then turns with **Alt+wheel** or in its properties.
 
 ## Changing what the build made
 
@@ -457,10 +630,13 @@ once the roads are built; until then the Objects level has only the models you p
 
 - A click on the Objects level picks a model you placed first, then a piece the build placed: the nearest one whose
   footprint is under the pointer, or whose origin is within the usual 8 screen pixels.
-- **G** moves it: press on it, drag, let go. **X** (or **Delete**) takes it away. Each gesture is one edit, saved at
-  once to `edits/objects.toml`, and one undo step.
+- **G** moves it: press on it, drag, let go. In the 3D view **R** turns it around the vertical too, where it stands (see
+  [Moving, turning and scaling in 3D](#moving-turning-and-scaling-in-3d)); a power pole you turned no longer turns with
+  its lines. **X** (or **Delete**) takes it away. Each gesture is one edit, saved at once to `edits/objects.toml`, and
+  one undo step.
 - The properties name the model, the road stretch the build made it for, and **Replace with the picked model**: pick a
-  model in the list and press it. **Reset** drops the edit and the build generates the object again.
+  model in the list and press it. **Reset** drops the edit and the build generates the object again. An object has one
+  edit, so a replaced one is neither moved nor turned; the status line says so.
 - On the map a piece you changed carries the same tick across both of its ends as a road you changed, and one you took
   away stays visible as a dashed grey outline where it was, so that you can see what you took away. The selected one is
   drawn in the accent colour with a small square at its middle.
@@ -580,7 +756,7 @@ first message, not when the panel opens. See [the agent chat](agent.md).
 
 ## Settings
 
-The **Settings** button at the right end of the dock (or **F2**) opens the [settings](settings.md): keyboard shortcuts, the map, the paths of the external tools and the connection for agents. They apply to every project. With **Agent** switched on, an MCP client can read the project, move the view and edit roads in this window; see [MCP server](mcp.md#in-the-editor).
+The **Settings** button at the right end of the dock (or **F2**) opens the [settings](settings.md): keyboard shortcuts, the map, the paths of the external tools, the mods folder and language of the models and the connection for agents. They apply to every project. With **Agent** switched on, an MCP client can read the project, move the view and edit roads in this window; see [MCP server](mcp.md#in-the-editor).
 
 ## The dock (bottom)
 
@@ -593,6 +769,7 @@ fails they give the reason (a missing tool is named together with the variable t
 invalid value.
 
 **Problems** lists what is wrong: the warnings and the error of the last build, the notes of the imagery merge,
+a missing mod and a placed model that neither the game nor a chosen mod has,
 a setting that was not saved, and a level that could not be generated (a terrain that cannot be read, roads and
 objects that could not be generated, for example because the DayZ tools are missing); those last ones are listed
 on every level. They stay in the build log too. The tab says how many there are ("Problems 3");

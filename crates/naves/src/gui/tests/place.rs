@@ -7,7 +7,7 @@
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use naves_core::edits::{By, Earthwork, HeightMode, ObjectEdits, PlacedModel};
 
 use super::edit::wait_for_the_session;
@@ -19,7 +19,9 @@ use crate::gui::levels::{Level, roads};
 use crate::gui::palette::ItemKind;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::testing::{FakeHandle, FakeViewport};
-use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
+use naves_render::{Hit, ObjectKey};
+
+use crate::gui::viewport::{Footing, Pointed, ViewEvent, ViewFocus, Viewport, WorldPoint};
 use crate::gui::worker::HeightmapState;
 
 fn at(x: f64, y: f64) -> WorldPoint {
@@ -143,6 +145,7 @@ impl Setup {
         self.send(&[ViewEvent::Click {
             at: at(x, y),
             modifiers: Modifiers::NONE,
+            on: Pointed::flat(at(x, y)),
         }]);
     }
 
@@ -151,21 +154,27 @@ impl Setup {
             ViewEvent::Press {
                 at: at(from.0, from.1),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(from.0, from.1)),
             },
             ViewEvent::Drag {
                 at: at(to.0, to.1),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(to.0, to.1)),
             },
             ViewEvent::Release {
                 at: at(to.0, to.1),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(to.0, to.1)),
             },
         ]);
     }
 
     /// Where the pointer is, so that the Place ghost is drawn.
     fn hover(&mut self, x: f64, y: f64) {
-        self.send(&[ViewEvent::Hover(at(x, y))]);
+        self.send(&[ViewEvent::Hover {
+            at: at(x, y),
+            on: Pointed::flat(at(x, y)),
+        }]);
     }
 
     fn saved(&self) -> ObjectEdits {
@@ -409,6 +418,47 @@ fn g_moves_a_placed_model() {
 }
 
 #[test]
+fn every_gesture_keeps_pitch_and_roll() {
+    let mut s = setup();
+    let model = bridge(&s.h);
+    s.place(&model, 700.0, 700.0);
+    // a pitch and a roll as a hand-written file or the server's tools give them
+    let mut new = s.models()[0].clone();
+    (new.pitch_deg, new.roll_deg) = (12.0, -34.0);
+    s.h.state_mut()
+        .edit_objects(|objects, _| {
+            objects.models[0] = new.clone();
+            Ok(())
+        })
+        .unwrap();
+    s.h.run_steps(3);
+    let arm = model.size_m / 4.0;
+    s.key(Key::R);
+    s.drag((700.0, 700.0 + arm), (700.0 + arm, 700.0));
+    s.key_with(Modifiers::SHIFT, Key::R);
+    s.drag((700.0 + arm, 700.0), (700.0 + 2.0 * arm, 700.0));
+    s.key(Key::G);
+    s.drag((700.0, 700.0), (710.0, 720.0));
+    let id = s.models()[0].id;
+    for change in [
+        ModelChange::Height(HeightMode::Offset(1.0)),
+        ModelChange::Earthwork(Earthwork::None),
+    ] {
+        s.h.state_mut().change_model(id, &change).unwrap();
+        s.h.run_steps(3);
+    }
+    s.key_with(Modifiers::CTRL, Key::G);
+    let saved = s.models();
+    assert_eq!(saved.len(), 2);
+    assert!((saved[0].yaw_deg - 90.0).abs() < 1e-9, "turned");
+    assert!(saved[0].scale > 1.5, "scaled: {}", saved[0].scale);
+    for model in saved {
+        assert!((model.pitch_deg - 12.0).abs() < 1e-9, "{model:?}");
+        assert!((model.roll_deg + 34.0).abs() < 1e-9, "{model:?}");
+    }
+}
+
+#[test]
 fn x_deletes_a_placed_model() {
     let mut s = setup();
     let model = bridge(&s.h);
@@ -521,6 +571,8 @@ fn the_model_properties_have_names() {
         model: "dz\\gear\\bridges\\naves_bridge.p3d".to_string(),
         at: (47.55, 12.97),
         yaw_deg: 30.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
         scale: 1.0,
         height: HeightMode::Ground,
         earthwork: None,
@@ -528,9 +580,11 @@ fn the_model_properties_have_names() {
     };
     let mut h = Harness::builder().with_size((320.0, 600.0)).build_ui_state(
         |ui, model: &mut PlacedModel| {
-            if let Some(change) = model_properties(ui, model, "naves_bridge", true) {
+            if let Some(change) = model_properties(ui, model, "naves_bridge", true, true, false) {
                 match change {
                     ModelChange::Yaw(v) => model.yaw_deg = v,
+                    ModelChange::Pitch(v) => model.pitch_deg = v,
+                    ModelChange::Roll(v) => model.roll_deg = v,
                     ModelChange::Scale(v) => model.scale = v,
                     ModelChange::Height(height) => model.height = height,
                     ModelChange::Earthwork(earthwork) => model.earthwork = Some(earthwork),
@@ -553,6 +607,9 @@ fn the_model_properties_have_names() {
             1,
             "{name} names exactly one widget"
         );
+    }
+    for name in ["Pitch", "Roll"] {
+        assert!(h.query_by_label(name).is_none(), "a bridge has no {name}");
     }
     assert!(h.query_by_label("naves_bridge").is_some(), "its name");
     assert!(
@@ -587,4 +644,234 @@ fn the_model_properties_have_names() {
         h.query_by_role_and_label(Role::Button, "Delete").is_some(),
         "the Delete button"
     );
+}
+
+#[test]
+fn a_model_without_an_outline_cannot_be_shaped_to() {
+    let mut model = PlacedModel {
+        id: 3,
+        model: "dz\\structures\\residential\\house.p3d".to_string(),
+        at: (47.55, 12.97),
+        yaw_deg: 0.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
+        scale: 1.0,
+        height: HeightMode::Ground,
+        earthwork: None,
+        by: By::User,
+    };
+    let why = "Only road, rail and bridge parts have the ground shaped to them.";
+    // the switch is off and cannot be used; one that the file has on can be switched off
+    for (earthwork, usable) in [(None, false), (Some(Earthwork::Fit), true)] {
+        model.earthwork = earthwork;
+        let mut h = Harness::builder().with_size((320.0, 600.0)).build_ui_state(
+            |ui, model: &mut PlacedModel| {
+                let _ = model_properties(ui, model, "house", false, false, true);
+            },
+            model.clone(),
+        );
+        h.run_steps(3);
+        let switch = h.get_by_label("Shape the ground to fit");
+        assert_eq!(
+            !switch.accesskit_node().is_disabled(),
+            usable,
+            "{earthwork:?}"
+        );
+        assert!(h.query_by_label(why).is_some());
+    }
+}
+
+/// What a view reports when the pointer is on the object `key` in front of the ground point `at`.
+fn on_object(at: WorldPoint, key: ObjectKey) -> Pointed {
+    Pointed {
+        at,
+        z: Some(3.0),
+        hit: Hit::Object(key),
+        footing: Footing::Here,
+        has_ground: true,
+    }
+}
+
+impl Setup {
+    /// A click at the ground point `(x, y)` with the placed model `id` in front of it.
+    fn click_through(&mut self, x: f64, y: f64, id: u64, modifiers: Modifiers) {
+        self.send(&[ViewEvent::Click {
+            at: at(x, y),
+            modifiers,
+            on: on_object(at(x, y), ObjectKey::Placed(id)),
+        }]);
+    }
+
+    fn selected(&self) -> Option<Target> {
+        self.h.state().selection.as_ref()?.target.clone()
+    }
+
+    /// Places a bridge at (700, 550) and goes back to Select with nothing selected; returns its id.
+    fn one_model(&mut self) -> u64 {
+        let model = bridge(&self.h);
+        self.place(&model, 700.0, 550.0);
+        self.h.state_mut().tool = ToolId::SELECT;
+        self.h.state_mut().selection = None;
+        self.models()[0].id
+    }
+}
+
+#[test]
+fn a_click_on_an_object_selects_it_whatever_is_behind_it() {
+    let mut s = setup();
+    let id = s.one_model();
+    // the ground behind it is far from the model
+    s.click_through(400.0, 800.0, id, Modifiers::NONE);
+    assert_eq!(s.selected(), Some(Target::Model(id)));
+    // an object that is not there any more: the click works with the ground point
+    s.click_through(400.0, 800.0, id + 100, Modifiers::NONE);
+    assert_eq!(s.selected(), None);
+}
+
+#[test]
+fn another_level_selects_an_object_only_with_alt() {
+    let mut s = setup();
+    let id = s.one_model();
+    s.level(Key::Num4);
+    s.click_through(400.0, 800.0, id, Modifiers::NONE);
+    assert_ne!(s.selected(), Some(Target::Model(id)));
+    s.click_through(400.0, 800.0, id, Modifiers::ALT);
+    assert_eq!(s.selected(), Some(Target::Model(id)));
+    assert_eq!(s.h.state().panel.active, Level::Objects);
+}
+
+#[test]
+fn the_terrain_level_picks_an_object_only_with_alt() {
+    let mut s = setup();
+    let id = s.one_model();
+    s.level(Key::Num1);
+    assert_eq!(s.h.state().panel.active, Level::Terrain);
+    s.click_through(400.0, 800.0, id, Modifiers::NONE);
+    assert_ne!(s.selected(), Some(Target::Model(id)));
+    assert_eq!(s.h.state().panel.active, Level::Terrain);
+    s.click_through(400.0, 800.0, id, Modifiers::ALT);
+    assert_eq!(s.selected(), Some(Target::Model(id)));
+    assert_eq!(s.h.state().panel.active, Level::Objects);
+}
+
+#[test]
+fn move_takes_the_model_the_pointer_is_on() {
+    let mut s = setup();
+    let id = s.one_model();
+    s.click_through(400.0, 800.0, id, Modifiers::NONE);
+    s.h.state_mut().tool = ToolId::MOVE;
+    let before = s.position(&s.models()[0]);
+    let none = Modifiers::NONE;
+    // the press is on the model's box, its ground point far off the footprint
+    s.send(&[
+        ViewEvent::Press {
+            at: at(400.0, 800.0),
+            modifiers: none,
+            on: on_object(at(400.0, 800.0), ObjectKey::Placed(id)),
+        },
+        ViewEvent::Release {
+            at: at(410.0, 820.0),
+            modifiers: none,
+            on: Pointed::flat(at(410.0, 820.0)),
+        },
+    ]);
+    let after = s.position(&s.models()[0]);
+    assert!(
+        (after.0 - before.0 - 10.0).abs() < 0.05 && (after.1 - before.1 - 20.0).abs() < 0.05,
+        "{before:?} {after:?}"
+    );
+}
+
+impl Setup {
+    /// A drag from `from` to `to` whose press is on the box of the model `id`.
+    fn drag_on(&mut self, id: u64, from: WorldPoint, to: WorldPoint) {
+        let none = Modifiers::NONE;
+        self.send(&[
+            ViewEvent::Press {
+                at: from,
+                modifiers: none,
+                on: on_object(from, ObjectKey::Placed(id)),
+            },
+            ViewEvent::Release {
+                at: to,
+                modifiers: none,
+                on: Pointed::flat(to),
+            },
+        ]);
+    }
+}
+
+#[test]
+fn rotate_and_scale_take_the_model_the_pointer_is_on() {
+    let mut s = setup();
+    let id = s.one_model();
+    s.click_through(400.0, 800.0, id, Modifiers::NONE);
+    let (x, y) = s.position(&s.models()[0]);
+    // far off the footprint: a quarter turn about the model, then twice as far from it
+    s.h.state_mut().tool = ToolId::ROTATE;
+    s.drag_on(id, at(x + 100.0, y), at(x, y - 100.0));
+    let yaw = s.models()[0].yaw_deg;
+    assert!((yaw - 90.0).abs() < 0.01, "{yaw}");
+    s.h.state_mut().tool = ToolId::SCALE;
+    s.drag_on(id, at(x + 100.0, y), at(x + 200.0, y));
+    let scale = s.models()[0].scale;
+    assert!((scale - 2.0).abs() < 0.01, "{scale}");
+}
+
+#[test]
+fn what_is_pointed_at_says_where_a_click_puts_the_model() {
+    let mut s = setup();
+    let model = bridge(&s.h);
+    s.level(Key::Num7);
+    s.pick(&model.name);
+    let (ground_behind, on_it) = (at(700.0, 700.0), at(705.0, 703.0));
+    let click = |s: &mut Setup, footing, z: f64| {
+        s.send(&[ViewEvent::Click {
+            at: ground_behind,
+            modifiers: Modifiers::NONE,
+            on: Pointed {
+                at: on_it,
+                z: Some(z),
+                hit: Hit::Object(ObjectKey::Placed(u64::MAX - 1)),
+                footing,
+                // a top is one against the sky, too
+                has_ground: matches!(footing, Footing::Here | Footing::Behind),
+            },
+        }]);
+    };
+    // on a top, 3 m over the ground under it; on a road; on the ground behind a wall; a top no higher than the ground
+    click(&mut s, Footing::Top(10.0), 13.0);
+    click(&mut s, Footing::Here, 10.2);
+    click(&mut s, Footing::Behind, 13.0);
+    click(&mut s, Footing::Top(10.0), 10.03);
+    let scale = s.h.state().form.project.scale.height;
+    let placed = s.models();
+    let stands: Vec<_> = placed
+        .iter()
+        .map(|m| (s.position(m).0.round(), m.height))
+        .collect();
+    assert_eq!(
+        stands,
+        [
+            (
+                705.0,
+                HeightMode::Offset((3.0 / scale * 1000.0).round() / 1000.0)
+            ),
+            (705.0, HeightMode::Ground),
+            (700.0, HeightMode::Ground),
+            (705.0, HeightMode::Ground),
+        ]
+    );
+    // nowhere, too high for the file, and no height scale: nothing is placed, and it says why
+    for (footing, z, height_scale, why) in [
+        (Footing::Nowhere, 13.0, scale, "no ground"),
+        (Footing::Top(10.0), 510.0, scale, "100 m"),
+        (Footing::Top(10.0), 13.0, 0.0, "height scale"),
+    ] {
+        s.h.state_mut().form.project.scale.height = height_scale;
+        click(&mut s, footing, z);
+        assert_eq!(s.models().len(), 4, "{why}");
+        let notice = s.h.state().notice.expect("it says why");
+        assert!(notice.contains(why), "{notice}");
+    }
 }

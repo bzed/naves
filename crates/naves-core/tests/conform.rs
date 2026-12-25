@@ -1583,7 +1583,7 @@ fn road_over_block() -> RoadStrip {
 #[test]
 fn a_held_vertex_keeps_its_height_under_a_road() {
     let (base, held) = held_block(3.0);
-    let out = conform_held(&base, &[road_over_block()], &[], &[], &[], &held).unwrap();
+    let out = conform_held(&base, &[road_over_block()], &[], &[], &[], &held, &[]).unwrap();
     assert_held_unchanged(&base, &out, &held);
     // the road outside the block takes the road's height
     assert!((at(&out.heightmap, 20, 56) - 100.0).abs() < 1e-3);
@@ -1593,13 +1593,33 @@ fn a_held_vertex_keeps_its_height_under_a_road() {
 #[test]
 fn a_road_over_held_ground_is_a_conflict() {
     let (base, held) = held_block(3.0);
-    let out = conform_held(&base, &[road_over_block()], &[], &[], &[], &held).unwrap();
+    let out = conform_held(&base, &[road_over_block()], &[], &[], &[], &held, &[]).unwrap();
     let conflicts: Vec<_> = out.conflicts.iter().filter(|c| c.held).collect();
     assert_eq!(conflicts.len(), 1, "{:?}", out.conflicts);
     assert!((conflicts[0].height_difference_m - 3.0).abs() < 0.05);
     let (base, held) = held_block(0.2);
-    let out = conform_held(&base, &[road_over_block()], &[], &[], &[], &held).unwrap();
+    let out = conform_held(&base, &[road_over_block()], &[], &[], &[], &held, &[]).unwrap();
     assert!(out.conflicts.iter().all(|c| !c.held), "{:?}", out.conflicts);
+}
+
+#[test]
+fn ground_the_water_holds_is_no_ground_shaped_by_hand() {
+    // The beds the water digs are held like hand-shaped ground, but they are not the user's: a road that parts from one
+    // is reported as water, and where hand-shaped ground and a bed both hold a vertex the hand's stays and is named
+    // (water plan Task 5, ruling I1).
+    let (base, held) = held_block(3.0);
+    // the same block, held by the water and by nobody's hand
+    let none = vec![false; 120 * 120];
+    let out = conform_held(&base, &[road_over_block()], &[], &[], &[], &none, &held).unwrap();
+    let conflicts: Vec<_> = out.conflicts.iter().filter(|c| c.held).collect();
+    assert_eq!(conflicts.len(), 1, "{:?}", out.conflicts);
+    assert!(conflicts[0].water, "{:?}", conflicts[0]);
+    assert!(!conflicts[0].lot, "{:?}", conflicts[0]);
+    // and a hand-shaped block that the water holds as well is the hand's: it wins the ground and the finding says so
+    let out = conform_held(&base, &[road_over_block()], &[], &[], &[], &held, &held).unwrap();
+    let conflicts: Vec<_> = out.conflicts.iter().filter(|c| c.held).collect();
+    assert_eq!(conflicts.len(), 1, "{:?}", out.conflicts);
+    assert!(!conflicts[0].water, "{:?}", conflicts[0]);
 }
 
 #[test]
@@ -1614,7 +1634,7 @@ fn a_lot_over_held_ground_is_a_conflict() {
         (0.0, 0.0),
         1.0,
     );
-    let out = conform_held(&base, &[], &[], std::slice::from_ref(&lot), &[], &held).unwrap();
+    let out = conform_held(&base, &[], &[], std::slice::from_ref(&lot), &[], &held, &[]).unwrap();
     assert_eq!(out.conflicts.len(), 1, "{:?}", out.conflicts);
     let conflict = &out.conflicts[0];
     assert!(conflict.held && conflict.lot, "{conflict:?}");
@@ -1631,7 +1651,7 @@ fn a_lot_over_held_ground_is_a_conflict() {
         (0.0, 0.0),
         1.0,
     );
-    let out = conform_held(&base, &[], &[], &[close], &[], &held).unwrap();
+    let out = conform_held(&base, &[], &[], &[close], &[], &held, &[]).unwrap();
     assert!(out.conflicts.is_empty(), "{:?}", out.conflicts);
 }
 
@@ -1646,7 +1666,7 @@ fn held_ground_is_not_flooded() {
         }
     }
     let road = road((50.0, 300.0), (700.0, 300.0), 100.0, 100.0, 3.5, 3);
-    let out = conform_held(&base, &[road], &[], &[], &[], &held).unwrap();
+    let out = conform_held(&base, &[road], &[], &[], &[], &held, &[]).unwrap();
     assert_held_unchanged(&base, &out, &held);
     // the free side, away from the cliff, is made as before
     assert!((at(&out.heightmap, 20, 48) - 100.0).abs() < 1e-3);
@@ -1665,11 +1685,11 @@ fn nothing_held_is_conform_areas() {
     let plain = conform_areas(&hill, &roads, &[], &[], &[]).unwrap();
     assert_eq!(
         plain,
-        conform_held(&hill, &roads, &[], &[], &[], &[]).unwrap()
+        conform_held(&hill, &roads, &[], &[], &[], &[], &[]).unwrap()
     );
     assert_eq!(
         plain,
-        conform_held(&hill, &roads, &[], &[], &[], &none).unwrap()
+        conform_held(&hill, &roads, &[], &[], &[], &none, &[]).unwrap()
     );
     // with a bridge
     let gorge = terrain(120, 6.25, |_, y| {
@@ -1695,15 +1715,15 @@ fn nothing_held_is_conform_areas() {
     let plain = conform_areas(&gorge, &[bridge_road.clone()], &[], &[], &spans).unwrap();
     assert_eq!(
         plain,
-        conform_held(&gorge, &[bridge_road], &[], &[], &spans, &none).unwrap()
+        conform_held(&gorge, &[bridge_road], &[], &[], &spans, &none, &[]).unwrap()
     );
 }
 
 #[test]
 fn a_wrong_mask_is_an_error() {
     let base = terrain(10, 6.25, |_, _| 0.0);
-    assert!(conform_held(&base, &[], &[], &[], &[], &[false; 99]).is_err());
-    assert!(conform_held(&base, &[], &[], &[], &[], &[false; 100]).is_ok());
+    assert!(conform_held(&base, &[], &[], &[], &[], &[false; 99], &[]).is_err());
+    assert!(conform_held(&base, &[], &[], &[], &[], &[false; 100], &[]).is_ok());
 }
 
 /// A level deck from `y0` to `y1` at 100 m along x = 300, as thick as a panel, 7 m wide.

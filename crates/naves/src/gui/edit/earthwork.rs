@@ -167,6 +167,7 @@ pub fn items(levels: &[Level]) -> Vec<PaletteItem> {
             size_m: Some(s.size_m),
             detail: None,
             tags: vec![],
+            meta: None,
         })
         .collect()
 }
@@ -314,20 +315,20 @@ impl NavesApp {
 /// Alt+drag a circle.
 pub fn area_event(app: &mut NavesApp, event: &ViewEvent) {
     match *event {
-        ViewEvent::Press { at, modifiers } => {
+        ViewEvent::Press { at, modifiers, .. } => {
             app.shape_drag = Some(Drag {
                 start: at,
                 now: at,
                 alt: modifiers.alt,
             });
         }
-        ViewEvent::Drag { at, modifiers } => {
+        ViewEvent::Drag { at, modifiers, .. } => {
             if let Some(drag) = &mut app.shape_drag {
                 drag.now = at;
                 drag.alt = modifiers.alt;
             }
         }
-        ViewEvent::Release { at, modifiers } => {
+        ViewEvent::Release { at, modifiers, .. } => {
             if let Some(mut drag) = app.shape_drag.take() {
                 drag.now = at;
                 drag.alt = modifiers.alt || drag.alt;

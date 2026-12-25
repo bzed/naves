@@ -148,6 +148,12 @@ impl EditableWorld {
                     "an object needs a model (an empty one marks the end of the list)",
                 );
             }
+            if !o.transform.iter().all(|v| v.is_finite()) {
+                return inconsistent(format!(
+                    "the transform of object {} ({}) is not finite",
+                    o.id, o.model
+                ));
+            }
         }
         Ok(())
     }
@@ -157,7 +163,7 @@ impl EditableWorld {
     /// # Errors
     ///
     /// `InvalidInput` if the world violates the format's invariants (grid sizes, lengths,
-    /// non-ASCII names), otherwise any I/O error of `w`.
+    /// non-ASCII names, transforms that are not finite), otherwise any I/O error of `w`.
     pub fn write<W: Write>(&self, w: &mut W) -> io::Result<()> {
         self.validate().map_err(|e| match e {
             FormatError::Io(e) => e,

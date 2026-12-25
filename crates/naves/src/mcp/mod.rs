@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
+use naves_core::catalog::{PieceCatalog, model_key};
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::imagery::TileImagery;
 use naves_core::imagery::catalog::{SourceKind, catalog, options_for, user_catalog_path};
@@ -30,8 +31,10 @@ use naves_core::objects::ObjectId;
 use naves_core::osm::OsmWay;
 use naves_core::validate::Rule;
 use naves_export::build::BuildOutput;
+use naves_export::catalog_read::in_road_catalog_folder;
 use naves_export::generate::Source;
 use naves_export::imagery_fetch::FetchRequest;
+use naves_export::transform::built_upright;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities};
@@ -51,7 +54,7 @@ pub mod osm;
 pub mod roads;
 pub mod terrain;
 use editor::{ViewState, ViewTarget};
-use host::{Host, MapData, MapNeeds, StandaloneHost, ToolLocator, blocking};
+use host::{Host, MapData, MapNeeds, ModelLocator, StandaloneHost, ToolLocator, blocking};
 
 /// Widest picture `render_topdown` returns.
 const MAX_RENDER_WIDTH: u32 = 2048;
@@ -270,6 +273,41 @@ fn invalid(what: &str, problem: &'static str) -> EditsError {
     }
 }
 
+/// Whether only the road catalogue can say that `model` takes `tilt` (pitch and roll): there is a tilt, and the model
+/// lies in the catalogue's folders.
+fn needs_catalog(model: &str, tilt: (f64, f64)) -> bool {
+    tilt != (0.0, 0.0) && in_road_catalog_folder(&model_key(model))
+}
+
+/// Refuses a pitch or roll for a model the build stands upright. `catalog` is what the call read where
+/// [`needs_catalog`] asked for it, before it had the file to itself.
+fn check_tilt(
+    what: &str,
+    catalog: Option<&Result<Arc<PieceCatalog>, String>>,
+    model: &str,
+    tilt: (f64, f64),
+) -> Result<(), EditsError> {
+    if !needs_catalog(model, tilt) {
+        return Ok(());
+    }
+    match catalog {
+        Some(Ok(catalog)) if built_upright(catalog, model) => Err(invalid(
+            what,
+            "pitch_deg and roll_deg: a road part, junction, bridge or panel is built upright; leave them out or set \
+             them to 0",
+        )),
+        Some(Ok(_)) => Ok(()),
+        Some(Err(error)) => Err(invalid(
+            &format!("{what}: {error}"),
+            "pitch_deg and roll_deg: the road catalogue is needed to tell whether this model can be turned",
+        )),
+        None => Err(invalid(
+            what,
+            "pitch_deg and roll_deg: the model was changed while the call ran; call again",
+        )),
+    }
+}
+
 /// The map point `point` as `(lat, lon)` in the map of `source`.
 ///
 /// # Errors
@@ -426,7 +464,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "The project (naves.toml) as JSON: name, area, scales, grid sizes and sources."
+        description = "The project (naves.toml) as JSON: name, area, scales, grid sizes, sources and chosen mods."
     )]
     async fn project_get(&self) -> Result<CallToolResult, McpError> {
         Ok(match self.host.project().await {
@@ -1277,20 +1315,33 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Places a model of the game's files, as catalog_search gives its path: `point` is [x, y] in map metres, `yaw_deg` the rotation in degrees clockwise from north (default 0), `scale` the uniform scale (0.1 to 10, default 1), `height` how high it stands above the ground in real metres (default: on the ground). Written to edits/objects.toml at once; there is no undo here. Returns the model as objects_list shows it."
+        description = "Places a model of the game's files, as catalog_search gives its path: `point` is [x, y] in map metres, `yaw_deg` the rotation in degrees clockwise from north (default 0), `pitch_deg` (nose up) and `roll_deg` (right side down) from -180 to 180 (default 0; only 0 for a road part, junction, bridge or panel), `scale` the uniform scale (0.1 to 10, default 1), `height` how high it stands above the ground in real metres (default: on the ground). Written to edits/objects.toml at once; there is no undo here. Returns the model as objects_list shows it."
     )]
     async fn model_place(
         &self,
         Parameters(params): Parameters<objects::PlaceParams>,
     ) -> Result<CallToolResult, McpError> {
+        let tilt = (
+            params.pitch_deg.unwrap_or(0.0),
+            params.roll_deg.unwrap_or(0.0),
+        );
+        // the road catalogue says which models cannot be turned that way; it is read only when that matters
+        let catalog = if needs_catalog(&params.model, tilt) {
+            Some(self.host.catalog().await)
+        } else {
+            None
+        };
         let result = self
             .host
             .edit_objects("Placed a model".to_string(), move |edits, source| {
                 let what = "new model";
+                check_tilt(what, catalog.as_ref(), &params.model, tilt)?;
                 let id = edits.add_model(NewModel {
                     model: params.model,
                     at: geo_point(source, what, params.point)?,
                     yaw_deg: params.yaw_deg.unwrap_or(0.0),
+                    pitch_deg: tilt.0,
+                    roll_deg: tilt.1,
                     scale: params.scale.unwrap_or(1.0),
                     height: objects::height_of(params.height),
                     earthwork: None,
@@ -1308,12 +1359,37 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Changes a placed model, by the id objects_list gives. What is left out stays as it is: `model` (as catalog_search gives its path), `point` ([x, y] in map metres), `yaw_deg`, `scale` and `height` (0 puts it on the ground). Returns the model as objects_list shows it."
+        description = "Changes a placed model, by the id objects_list gives. What is left out stays as it is: `model` (as catalog_search gives its path), `point` ([x, y] in map metres), `yaw_deg`, `pitch_deg`, `roll_deg` (only 0 for a road part, junction, bridge or panel), `scale` and `height` (0 puts it on the ground). Returns the model as objects_list shows it."
     )]
     async fn model_change(
         &self,
         Parameters(params): Parameters<objects::ChangeParams>,
     ) -> Result<CallToolResult, McpError> {
+        // only a new tilt or a new model can turn a road part, and only the entry says what the call results in
+        let turns =
+            params.pitch_deg.is_some() || params.roll_deg.is_some() || params.model.is_some();
+        let stored = if turns {
+            // an error here is the error of the edit below
+            self.host.source().await.ok().and_then(|source| {
+                let found = source.objects.models.iter().find(|m| m.id == params.id);
+                found.cloned()
+            })
+        } else {
+            None
+        };
+        let asked = stored.is_some_and(|stored| {
+            let model = params.model.as_deref().unwrap_or(&stored.model);
+            let tilt = (
+                params.pitch_deg.unwrap_or(stored.pitch_deg),
+                params.roll_deg.unwrap_or(stored.roll_deg),
+            );
+            needs_catalog(model, tilt)
+        });
+        let catalog = if asked {
+            Some(self.host.catalog().await)
+        } else {
+            None
+        };
         let result = self
             .host
             .edit_objects(
@@ -1330,6 +1406,8 @@ impl NavesMcp {
                         model: model.model,
                         at: model.at,
                         yaw_deg: model.yaw_deg,
+                        pitch_deg: model.pitch_deg,
+                        roll_deg: model.roll_deg,
                         scale: model.scale,
                         height: model.height,
                         earthwork: model.earthwork,
@@ -1344,8 +1422,18 @@ impl NavesMcp {
                     if let Some(yaw_deg) = params.yaw_deg {
                         changed.yaw_deg = yaw_deg;
                     }
+                    if let Some(pitch_deg) = params.pitch_deg {
+                        changed.pitch_deg = pitch_deg;
+                    }
+                    if let Some(roll_deg) = params.roll_deg {
+                        changed.roll_deg = roll_deg;
+                    }
                     if let Some(scale) = params.scale {
                         changed.scale = scale;
+                    }
+                    if turns {
+                        let tilt = (changed.pitch_deg, changed.roll_deg);
+                        check_tilt(&what, catalog.as_ref(), &changed.model, tilt)?;
                     }
                     if let Some(height) = params.height {
                         changed.height = objects::height_of(Some(height));
@@ -1552,7 +1640,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Searches the models of the game's files: the `query` words must each be in a model's path or in the group the editor lists it in, whatever the case. `limit` is at most 50 (the default). Returns {models, more}: each model's `path` (for model_place, model_change, object_edit and bridge_replace), the `group` it is listed in, its `length_m` and `width_m` and its `footprint` as [x, y] points in metres, which are null for a model whose size cannot be read. Needs the DayZ Server install."
+        description = "Searches the models of the game and of the project's mods (`[[mods]]`): each word of `query` must be in a model's class or file name, in-game name, folders, group or description, whatever the case; an empty query lists all by path. `limit` is at most 50 (the default). Returns {models, total, more, missing?}: each model's `path` (for model_place, model_change, object_edit and bridge_replace), `category` (the mod's name for a mod's model), `classes`, `name`, `description`, `mod` (null for the game), the `group` it is listed in, `length_m`, `width_m`, `height_m` (general models) and its `footprint` (null for a model whose size cannot be read): the corners in metres relative to the `point` it is placed at, the first value along the model's length (north at yaw 0), the second across it (east at yaw 0). `total` counts every match. `missing` says why some models are not searched (the models are still being read: ask again; a mod is not there). Needs the DayZ Server install for the road pieces and the DayZ game for the rest."
     )]
     async fn catalog_search(
         &self,
@@ -1565,14 +1653,47 @@ impl NavesMcp {
             }),
             None => objects::SEARCH_LIMIT,
         };
-        let catalog = match self.host.catalog().await {
-            Ok(catalog) => catalog,
-            Err(e) => return Ok(failure(e)),
+        let road = self.host.catalog().await;
+        let general = self.host.models().await;
+        let mut missing = Vec::new();
+        let general = match general {
+            Ok(answer) => {
+                missing = answer.missing;
+                answer.read
+            }
+            Err(e) => {
+                missing.push(e);
+                None
+            }
+        };
+        let road = match road {
+            Ok(road) => Some(road),
+            Err(e) if general.is_none() => {
+                missing.insert(0, e);
+                return Ok(failure(missing.join("; ")));
+            }
+            Err(e) => {
+                missing.push(e);
+                None
+            }
         };
         let query = params.query;
         let found = blocking(move || {
-            let (models, more) = objects::search(&catalog, &query, limit);
-            json!({"models": models, "more": more})
+            if let Some(read) = &general {
+                missing.extend(
+                    read.catalog
+                        .unusable()
+                        .iter()
+                        .map(|m| format!("the mod {} gives no models: {}", m.name, m.why)),
+                );
+            }
+            let (models, total) =
+                objects::search(road.as_deref(), general.as_deref(), &query, limit);
+            let mut value = json!({"models": models, "total": total, "more": total > models.len()});
+            if let (false, Some(object)) = (missing.is_empty(), value.as_object_mut()) {
+                object.insert("missing".to_string(), json!(missing.join("; ")));
+            }
+            value
         })
         .await;
         Ok(match found {
@@ -1881,6 +2002,12 @@ fn build_json(out: &BuildOutput, progress: &[String]) -> serde_json::Value {
     if let (Some(edits), Some(object)) = (&out.edits, value.as_object_mut()) {
         object.insert("edits".to_string(), serde_json::Value::from(edits.clone()));
     }
+    if let (false, Some(object)) = (out.mods.is_empty(), value.as_object_mut()) {
+        object.insert(
+            "mods".to_string(),
+            serde_json::Value::from(out.mods.clone()),
+        );
+    }
     value
 }
 
@@ -1905,7 +2032,10 @@ impl ServerHandler for NavesMcp {
 pub async fn serve(dir: &Path) -> anyhow::Result<()> {
     let locate: ToolLocator =
         Arc::new(|| crate::user_prefs::locate_tools().map_err(|e| e.to_string()));
-    let service = NavesMcp::new(Host::Standalone(Box::new(StandaloneHost::new(dir, locate))))
+    let models: ModelLocator =
+        Arc::new(|| crate::user_prefs::locate_models().map_err(|e| e.to_string()));
+    let host = StandaloneHost::new(dir, locate).with_model_places(models);
+    let service = NavesMcp::new(Host::Standalone(Box::new(host)))
         .serve(rmcp::transport::stdio())
         .await
         .map_err(|e| anyhow::anyhow!("cannot start the MCP server: {e}"))?;
@@ -2010,6 +2140,7 @@ mod tests {
             mod_dir: PathBuf::from("/mod"),
             mission_dir: PathBuf::from("/mission"),
             warnings: vec!["a warning".to_string()],
+            mods: Vec::new(),
             bridges: vec!["a bridge".to_string()],
             planning: None,
             smoothing: None,

@@ -10,6 +10,7 @@
 //! them when it has been measured.
 
 use crate::catalog::Family;
+use crate::rail::RAIL_MAX_GRADE;
 
 /// The grade a road of this family is aimed at (rise over run).
 ///
@@ -29,6 +30,8 @@ pub fn grade_aim(family: Family) -> f64 {
         Family::City => 0.14,
         Family::Grav => 0.18,
         Family::Mud => 0.25,
+        // a water piece is no line of the graph and is never asked for a grade aim: it is answered as a railway
+        Family::Rail | Family::RailSmall | Family::Water => RAIL_MAX_GRADE,
     }
 }
 
@@ -47,6 +50,7 @@ pub fn drive_grade(family: Family) -> f64 {
         Family::Asf1 | Family::Asf2 | Family::Asf3 | Family::City => 0.30,
         Family::Grav => 0.40,
         Family::Mud => 0.50,
+        Family::Rail | Family::RailSmall | Family::Water => RAIL_MAX_GRADE,
     }
 }
 
@@ -57,7 +61,13 @@ pub fn drive_grade(family: Family) -> f64 {
 /// `docs/research/2026-11-10-road-alignment.md`, section 3.
 #[must_use]
 pub fn grade_ceiling(family: Family) -> f64 {
-    0.9 * drive_grade(family)
+    match family {
+        Family::Asf1 | Family::Asf2 | Family::Asf3 | Family::City | Family::Grav | Family::Mud => {
+            0.9 * drive_grade(family)
+        }
+        // a railway has one limit, not a car's margin below it; a water piece is answered as one
+        Family::Rail | Family::RailSmall | Family::Water => RAIL_MAX_GRADE,
+    }
 }
 
 /// The smallest vertical radius a road of this family may have, in metres.
@@ -73,6 +83,10 @@ pub fn min_vertical_radius(family: Family) -> f64 {
         Family::City => 150.0,
         Family::Grav => 100.0,
         Family::Mud => 60.0,
+        // estimates for a railway, not measured: the later rail stages replace them; a water piece is answered as a
+        // railway
+        Family::Rail | Family::Water => 500.0,
+        Family::RailSmall => 200.0,
     }
 }
 

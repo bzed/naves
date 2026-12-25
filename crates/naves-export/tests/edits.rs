@@ -13,25 +13,31 @@
     reason = "test helper code; failing loudly is the point, and the protobuf helpers are one-off"
 )]
 
+mod kept;
+mod pbo_pack;
+
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use naves_core::catalog::testing::synthetic_catalog;
-use naves_core::catalog::{Family, PieceKind};
+use naves_core::catalog::{Family, PieceKind, RailPart};
 use naves_core::edits::{
     Attached, By, ClassSet, Earthwork, EdgeSet, ElementId, GroundEdits, GroundReport, Height,
     HeightMode, NewBridge, NewGroundArea, NewModel, NewObjectEdit, NewShape, ObjectAction,
     ObjectEdits, ShapeKind, Stage, TerrainEdits, USER_ID_BASE, WayEdits,
 };
 use naves_core::heightmap::MapGeo;
-use naves_core::objects::{ObjectId, Override, Overrides, PinnedEdit, PlacedObject};
+use naves_core::objects::{
+    ObjectId, Override, Overrides, PinnedEdit, PlacedObject, piece_transform,
+};
 use naves_core::osm::OsmWay;
 use naves_core::project::Project;
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::{Rule, Violation};
 use naves_export::build::{BuildError, build_with};
 use naves_export::generate::{Stages, built_spans, generate_from, generate_with, read_source};
-use naves_export::testing::FakeEnv;
+use naves_export::testing::{FakeEnv, SYNTHETIC_CENTRE};
+use naves_export::transform::{Orientation, object_transform};
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
 
@@ -1219,6 +1225,8 @@ fn new_model(model: &str, at: (f64, f64), yaw_deg: f64, scale: f64) -> NewModel 
         model: model.to_string(),
         at,
         yaw_deg,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
         scale,
         height: HeightMode::Ground,
         earthwork: None,
@@ -1237,6 +1245,34 @@ fn new_bridge(at: (f64, f64), ways: Vec<ElementId>, model: &str) -> NewBridge {
         earthwork: Earthwork::Fit,
         by: By::User,
     }
+}
+
+#[test]
+fn a_generated_junction_keeps_its_position() {
+    let (_dir, env, proj) = setup();
+    let p = bridge_project(&proj);
+    // two roads that meet in a T
+    let nodes = [
+        (50, lat_of(500.0), lon_of(100.0)),
+        (51, lat_of(500.0), lon_of(500.0)),
+        (52, lat_of(500.0), lon_of(900.0)),
+        (53, lat_of(800.0), lon_of(500.0)),
+    ];
+    let road = vec![("highway", "secondary")];
+    let ways = [
+        (10, vec![50, 51, 52], road.clone()),
+        (11, vec![51, 53], road),
+    ];
+    std::fs::write(proj.join("osm/bridge.osm.pbf"), pbf(&nodes, &ways)).unwrap();
+    naves_export::osm_import::import(&proj, &p, true).unwrap();
+    let generated = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let seen = kept::assert_kept(&proj, &generated, |_| true);
+    let catalog = synthetic_catalog();
+    assert!(
+        catalog.junctions().any(|j| seen.contains(&j.model)),
+        "no junction: {seen:?}"
+    );
 }
 
 #[test]
@@ -1315,6 +1351,139 @@ fn a_placed_model_is_in_the_world() {
 }
 
 #[test]
+fn a_placed_model_is_turned_in_the_world_and_a_road_part_stays_upright() {
+    let (_dir, env, proj) = setup();
+    let p = bridge_project(&proj);
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let at = |x, y| (lat_of(y), lon_of(x));
+    let piece = straight_piece(Family::Asf3, "_25");
+    pbo_pack::pack(
+        &env.steam.join("steamapps/common/DayZ"),
+        "Addons/rocks.pbo",
+        "DZ\\rocks",
+        &[(
+            "rock_big.p3d",
+            naves_formats::odol::synthetic::boxed_model_bytes(
+                [-1.0; 3],
+                [1.0; 3],
+                SYNTHETIC_CENTRE,
+            ),
+        )],
+    );
+    let mut edits = ObjectEdits::default();
+    let mut rock = new_model(ROCK, at(750.0, 500.0), 30.0, 1.5);
+    (rock.pitch_deg, rock.roll_deg) = (20.0, -10.0);
+    edits.add_model(rock).unwrap();
+    let mut road = new_model(&piece, at(250.0, 750.0), 30.0, 1.0);
+    (road.pitch_deg, road.roll_deg) = (20.0, -10.0);
+    road.earthwork = Some(Earthwork::None);
+    edits.add_model(road).unwrap();
+    edits.save(&proj).unwrap();
+
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let last = g.objects.len() - 1;
+    let (rock_at, road_at) = (last - 1, last);
+    assert_eq!(g.objects[rock_at].model, ROCK);
+    assert_eq!(g.objects[road_at].model, piece);
+    assert_eq!(g.pitches.len(), g.objects.len());
+    assert_eq!(g.rolls.len(), g.objects.len());
+    assert!((g.pitches[rock_at] - 20.0_f64.to_radians()).abs() < 1e-12);
+    assert!((g.rolls[rock_at] + 10.0_f64.to_radians()).abs() < 1e-12);
+    assert_eq!((g.pitches[road_at], g.rolls[road_at]), (0.0, 0.0));
+    let warnings: Vec<&String> = g
+        .warnings
+        .iter()
+        .filter(|w| w.contains("built upright"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{:?}", g.warnings);
+    assert!(warnings[0].contains("model 2"), "{}", warnings[0]);
+    // the rock stands on the height the game reads
+    let (x, y) = frame
+        .to_map(at(750.0, 500.0).0, at(750.0, 500.0).1)
+        .unwrap();
+    let ground = g.heightmap.sample_game(x, y);
+    assert!((f64::from(g.heights[rock_at]) - ground).abs() < 1e-4);
+
+    build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let world = kept::staged(&proj);
+    let free = Orientation::Free {
+        pitch_rad: g.pitches[rock_at],
+        roll_rad: g.rolls[rock_at],
+    };
+    let expected = object_transform(
+        &g.objects[rock_at],
+        g.heights[rock_at],
+        free,
+        Some(SYNTHETIC_CENTRE),
+    );
+    assert_eq!(world[rock_at].1, expected);
+    let upright = piece_transform(&g.objects[road_at], g.heights[road_at]);
+    assert_eq!(world[road_at].1, upright);
+}
+
+#[test]
+fn a_turned_road_part_stays_upright_on_a_map_without_roads() {
+    let (_dir, env, proj) = setup();
+    // no OpenStreetMap data and no drawn way: the road stage reads no catalogue
+    let p = project(&proj, false);
+    let piece = straight_piece(Family::Asf3, "_25");
+    let mut edits = ObjectEdits::default();
+    let mut road = new_model(&piece, (lat_of(750.0), lon_of(250.0)), 30.0, 1.0);
+    (road.pitch_deg, road.roll_deg) = (20.0, -10.0);
+    road.earthwork = Some(Earthwork::None);
+    edits.add_model(road).unwrap();
+    edits.save(&proj).unwrap();
+
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert!(g.features.is_empty(), "{:?}", g.features);
+    assert_eq!(g.objects.len(), 1);
+    assert_eq!((g.pitches[0], g.rolls[0]), (0.0, 0.0));
+    assert!(
+        g.warnings
+            .iter()
+            .any(|w| w.contains("model 1") && w.contains("built upright")),
+        "{:?}",
+        g.warnings
+    );
+
+    build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let world = kept::staged(&proj);
+    assert_eq!(world[0].1, piece_transform(&g.objects[0], g.heights[0]));
+}
+
+#[test]
+fn a_turned_road_part_without_a_server_install_is_a_warning() {
+    let (dir, env, proj) = setup();
+    // no OpenStreetMap data and no drawn way: nothing else needs the road models
+    let p = project(&proj, false);
+    let piece = straight_piece(Family::Asf3, "_25");
+    let mut edits = ObjectEdits::default();
+    let mut road = new_model(&piece, (lat_of(750.0), lon_of(250.0)), 30.0, 1.0);
+    road.pitch_deg = 20.0;
+    road.earthwork = Some(Earthwork::None);
+    edits.add_model(road.clone()).unwrap();
+    road.pitch_deg = 0.0;
+    edits.add_model(road.clone()).unwrap();
+    road.roll_deg = 5.0;
+    edits.add_model(road).unwrap();
+    edits.save(&proj).unwrap();
+    let mut tools = env.tools();
+    tools.dayz_server = dir.path().join("no server");
+
+    let g = generate_with(&proj, &p, &tools, Stages::default(), &quiet).unwrap();
+    assert_eq!(g.objects.len(), 3);
+    let warnings: Vec<&String> = g
+        .warnings
+        .iter()
+        .filter(|w| w.contains("pitch_deg") && w.contains("no server"))
+        .collect();
+    // one for each turned one, none for the upright one between them
+    assert_eq!(warnings.len(), 2, "{:?}", g.warnings);
+    assert!(warnings[0].contains("model 1 "), "{}", warnings[0]);
+    assert!(warnings[1].contains("model 3 "), "{}", warnings[1]);
+}
+
+#[test]
 fn a_bridge_replacement_takes_the_whole_span() {
     let (_dir, env, proj) = setup();
     let p = bridge_project(&proj);
@@ -1383,6 +1552,33 @@ fn a_bridge_replacement_takes_the_whole_span() {
     assert!(after.violations.iter().all(|v| v.rule != Rule::EditBroken));
     // the span is still listed, so the editor can say what replaced it
     assert_eq!(after.spans.len(), before.spans.len());
+}
+
+/// The editor has to tell which entry an object without an id came from.
+#[test]
+fn a_bridge_replacement_among_the_objects_names_its_entry() {
+    let (_dir, env, proj) = setup();
+    let p = bridge_project(&proj);
+    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(before.bridge_entries, []);
+    let span = before.spans.first().unwrap().clone();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let at = frame.to_geo(span.at.0, span.at.1).unwrap();
+    let mut edits = ObjectEdits::default();
+    let model = catalog_bridge("metal_25");
+    // a placed model stands before the bridge in the list and takes the first id
+    let house = edits.add_model(new_model(&model, at, 0.0, 1.0)).unwrap();
+    let bridge = edits
+        .set_bridge(new_bridge(at, vec![ElementId::Osm(11)], &model))
+        .unwrap();
+    assert_ne!(house, bridge);
+    edits.save(&proj).unwrap();
+    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let of_the_model: Vec<usize> = (0..after.objects.len())
+        .filter(|&i| after.objects[i].model == model)
+        .collect();
+    assert_eq!(of_the_model.len(), 2);
+    assert_eq!(after.bridge_entries, [(of_the_model[1], bridge)]);
 }
 
 /// The same replacement, but with the `scale` an older Náves wrote into the file: it is ignored, and the model is
@@ -1627,6 +1823,16 @@ fn the_report_counts_object_edits() {
         .unwrap();
     edits.save(&proj).unwrap();
 
+    // the rock is in an archive of the game
+    pbo_pack::pack(
+        &env.steam.join("steamapps/common/DayZ"),
+        "Addons/rocks.pbo",
+        "DZ\\rocks",
+        &[(
+            "rock_big.p3d",
+            naves_formats::odol::synthetic::boxed_model_bytes([-1.0; 3], [1.0; 3], [0.0; 3]),
+        )],
+    );
     let out = build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
     let report: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(proj.join("build/report.json")).unwrap())
@@ -1919,6 +2125,94 @@ fn other_models_have_no_fit() {
     );
 }
 
+/// The first rail model of the synthetic catalog that is `part`.
+fn rail_model(part: RailPart) -> String {
+    synthetic_catalog()
+        .rail(Family::Rail)
+        .iter()
+        .find(|piece| piece.part == part)
+        .map_or_else(
+            || panic!("no rail model {part:?}"),
+            |piece| piece.model.clone(),
+        )
+}
+
+/// The terrain of the slope project with `model` placed at (600, 700) with `earthwork`, and the same without the model.
+fn ground_with_placed(model: &str, earthwork: Option<Earthwork>) -> (Vec<f32>, Vec<f32>) {
+    let (_dir, env, proj) = setup();
+    let p = slope_project(&proj);
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let plain = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let mut edits = ObjectEdits::default();
+    let mut entry = new_model(model, frame.to_geo(600.0, 700.0).unwrap(), 30.0, 1.0);
+    entry.earthwork = earthwork;
+    edits.add_model(entry).unwrap();
+    edits.save(&proj).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(g.objects_report.placed, 1);
+    (g.heightmap.h, plain.heightmap.h)
+}
+
+#[test]
+fn a_placed_rail_model_shapes_the_ground_only_with_earthwork_fit() {
+    // a piece of track and a rail bridge, which the catalog has an outline of; the road bridge of the same kind of entry
+    // is the control: a placed bridge model shapes the ground under its outline when it is asked to, like any model
+    let road_bridge = catalog_bridge("metal_25");
+    for (name, model) in [
+        ("rail straight", rail_model(RailPart::Straight)),
+        ("rail bridge", rail_model(RailPart::Bridge)),
+        ("road bridge", road_bridge),
+    ] {
+        let (fit, plain) = ground_with_placed(&model, Some(Earthwork::Fit));
+        assert_ne!(fit, plain, "{name} with earthwork fit left the ground");
+        // not asked: no road part, so nothing (the default of a rail model stays none)
+        let (default, plain) = ground_with_placed(&model, None);
+        assert_eq!(default, plain, "{name} without earthwork shaped the ground");
+    }
+}
+
+#[test]
+fn a_placed_piece_of_track_flattens_the_ground_it_lies_on() {
+    // the build puts the author's zero of the track at the point, and its middle is at the bounding centre
+    let model = "dz\\structures\\rail\\tracks\\rail_tracke_25.p3d";
+    let (half_length, half_width) = outline_halves(model);
+    let [centre_x, _, centre_z] = SYNTHETIC_CENTRE.map(f64::from);
+    let (fit, plain) = ground_with_placed(model, Some(Earthwork::Fit));
+    let size = u32::try_from(fit.len().isqrt()).unwrap();
+    let cell = MAP_M / f64::from(size);
+    let origin = (600.0, 700.0);
+    let height =
+        |heights: &[f32], col: u32, row: u32| f64::from(heights[(row * size + col) as usize]);
+    let target = height(
+        &plain,
+        (origin.0 / cell).round() as u32,
+        (origin.1 / cell).round() as u32,
+    );
+    let (mut inside, mut outside) = (0, 0);
+    for row in 0..size {
+        for col in 0..size {
+            let point = (f64::from(col) * cell, f64::from(row) * cell);
+            let (along, across) = local(point, origin, 30.0);
+            let (along, across) = ((along - centre_z).abs(), (across - centre_x).abs());
+            if along <= half_length && across <= half_width {
+                let ground = height(&fit, col, row);
+                assert!(
+                    (ground - target).abs() < 0.5,
+                    "{along:.1} along and {across:.1} across the track the ground is {ground}, not {target}"
+                );
+                inside += 1;
+            } else if along > half_length + 3.0 + cell || across > half_width + 3.0 + cell {
+                assert!(
+                    (height(&fit, col, row) - height(&plain, col, row)).abs() < 1e-3,
+                    "the ground {along:.1} along and {across:.1} across was shaped"
+                );
+                outside += 1;
+            }
+        }
+    }
+    assert!(inside >= 8 && outside >= 8, "{inside} {outside}");
+}
+
 #[test]
 fn a_replaced_bridge_meets_the_ground_at_its_ports() {
     let (_dir, env, proj) = setup();
@@ -1959,4 +2253,48 @@ fn a_replaced_bridge_meets_the_ground_at_its_ports() {
             "the ground at {into:?} is {now}, not the deck's {deck}"
         );
     }
+}
+
+#[test]
+fn a_fit_without_an_outline_is_a_warning_per_model() {
+    let (_dir, env, proj) = setup();
+    let p = slope_project(&proj);
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let mut edits = ObjectEdits::default();
+    // the same unknown model twice, written both ways, asks for a fit; another one does not
+    for (model, at, earthwork) in [
+        (ROCK.to_string(), (600.0, 700.0), Some(Earthwork::Fit)),
+        (
+            ROCK.to_uppercase().replace('\\', "/"),
+            (650.0, 700.0),
+            Some(Earthwork::Fit),
+        ),
+        ("dz\\other\\hut.p3d".to_string(), (700.0, 700.0), None),
+    ] {
+        let mut entry = new_model(&model, frame.to_geo(at.0, at.1).unwrap(), 0.0, 1.0);
+        entry.earthwork = earthwork;
+        edits.add_model(entry).unwrap();
+    }
+    edits.save(&proj).unwrap();
+
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let told: Vec<&String> = g
+        .warnings
+        .iter()
+        .filter(|w| w.contains("earthwork"))
+        .collect();
+    assert_eq!(told.len(), 1, "{:?}", g.warnings);
+    assert!(
+        told[0].contains(&ROCK.to_ascii_lowercase()) && told[0].contains("2 placed"),
+        "{}",
+        told[0]
+    );
+}
+
+#[test]
+fn a_road_part_written_with_slashes_and_capitals_gets_its_pad() {
+    let bridge_free = synthetic_catalog().panels().first().unwrap().model.clone();
+    let written = bridge_free.to_uppercase().replace('\\', "/");
+    let (fit, plain) = ground_with_placed(&written, None);
+    assert_ne!(fit, plain, "{written} got no pad");
 }

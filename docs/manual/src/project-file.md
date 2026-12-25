@@ -262,6 +262,104 @@ the roads had to give way in that solve, or what its terrain leaves in a bridge'
 memory than `"joints"`, and the default may change once the two solves have been compared and driven; until then
 `"joints"` stays the default.
 
+## `[rail]`
+
+How railways are built (they are built by default, and a project without rail ways gets none).
+
+| Field | Default | Valid values |
+|---|---|---|
+| `build` | `true` | `true` or `false`; `false` turns railways off: no track, trackbed, platform, level crossing or rail bridge, and no road gives way to a railway. The build is the one of a map without them and warns when the map has railways |
+| `max_grade` | 0.04 | 0.005 to 0.10; the steepest grade of a railway, rise over run (0.04 is 4 %), in map metres after both scales |
+
+The height solve keeps the track at or below `max_grade` everywhere the ground lets it, with a change of grade of at most
+0.5 % from one piece to the next and no tilt across; where the ground is steeper over a long stretch than the limit
+allows, the profile takes the limit and the terrain is cut or filled to it. A railway and the roads of a map are solved
+together. `rail_grade` and `rail_grade_change` say where the limits could not be kept.
+
+A railway curve tighter than the tightest arc of its track set (about 115 m for the standard set, as the game's curve pieces give it) is widened toward the outside of the bend to that radius before the track is laid; the ends of a stretch stay where OpenStreetMap has them, and the bed and the earthwork follow the widened line. `build/report.json` (`rail`) tells how many curves were widened (`widened_curves`) and how far the line moved at most (`widen_max_move_m`). The room a railway keeps beside the roads is reported there too: `clearance_before` and `clearance_after`, the runs closer to a road than the clearance (6 m from the track's centre to the road's edge on level ground, more where the ground falls between them) on the line of OpenStreetMap and on the line as it was built (both measured against the room fixed on the line of OpenStreetMap; the runs after the move on the
+lines as they were laid, with the crossing zones of the lines of OpenStreetMap, so that a laid line that cuts a road it did not
+cross is short along it), each with its stretch, road, place, distance, worst shortfall, length and `summed_m2`, the shortfall
+times the length summed over the run. The widening goes outward; only where that cannot reach the radius may an open corner be cut inward as well (as the roads' widening does). A curve may end up widened to a little less than the arc's radius: at least 0.97 times the radius of the tightest arc, the rest being taken by the 1 m the fitted track may stray from the line. The ends of a stretch keep their position, and where a stretch joins the next one in a line also their heading, so that the stretches still join pose to pose; where that is not possible for a stretch, it is widened with a different end heading rather than left out; the next stretch then takes up the turn, or the join is reported as `rail_kink`. A curve too close to an end cannot be widened. Every later step (signals, platforms, level crossings, bridges over roads, the height solve) works on the widened line, not on the OpenStreetMap one. A curve that cannot be widened that far is laid with the small set where that is allowed, or left out and reported as `rail_gap`.
+
+A track whose line runs on into plain track may end up to 0.5 m short of or beyond its OpenStreetMap node when that takes fewer pieces; the next stretch starts where it ends. The same holds for a stretch that goes on through a switch (the turnout, or the stretch after it, starts where the stretch really ends; at a switch that stays plain the diverging stretch starts there too, with the heading of its own line). The end of a line at a cut of the data at the edge of the map needs no closure and is not reported. The end of a line (a buffer stop, the edge of the map, the end of a branch at the branch end of a turnout), a stretch before a bridge or tunnel, a bridge and a node of a level crossing or of a crossing with a road close to 2 cm, so that a piece set that cannot add up to the length is reported as `rail_gap`.
+
+A stretch that continues the track before it keeps that track's end pose (position and heading): after a turnout it starts at the turnout's through port or branch end, after a bridge at the end of the bridge's models. Where the line does not leave that pose the way the pieces can follow (a turnout's through route is straight; the pieces turn by 5 degrees over 25 m at the least), the track leaves the pose with its heading and finds its way onto the line over the next 30 to 240 m, and may stay up to 2 m from the line of OpenStreetMap over the length of that lead-in only (measured against the line of OpenStreetMap, not against the lead-in curve; beyond the lead-in, and at the end, the track keeps to 1 m of the line; a stretch is tried with leads of 30, 60, 120 and 240 m, and last with its whole length, which keeps to 1 m everywhere, before it is given up); A pose that lies off the line by `d` m (a bridge model that ends beside its line, a stretch end that used its slack) gives the stretch after it 1 m + `d` (at most 2 m) at the pose, falling to 1 m by 240 m along the stretch (or by its end, where it is shorter), never over the whole stretch. Only where even that does not fit, the stretch starts again on its own line at the foot of where the track before it ends, with the line's heading there (never under a bridge's deck or inside a turnout behind that point), and the join is reported as `rail_gap` and `rail_kink`. A stretch that no turnout of the switch's ports can follow, or one that is shorter than the turnout, leaves the switch plain track (`rail_switch_plain`). A stretch that does not fit with the heading of its first segment is tried again with the heading of the line over its first 8 and 20 m.
+
+Where a road and a railway cross, the crossing is **level** when OpenStreetMap tags it (`railway=level_crossing` or
+`railway=crossing` on a node the two share) or when the ground under the two lines differs by at most 1.5 m (the mean
+height within 20 m on each side of the crossing); both are then held at one height, the railway keeping its grade limit and
+the road a hump only within its own, and a crossing block (`Rail_Crossing_Block_10` or `_25`, by the width of the road;
+`Rail_Crossing_Block_Small` on a narrow-gauge line) lies on the track, with a barrier (`Rail_Crossing_Barrier`) on each
+side on roads of class tertiary and above (not on a road that is `highway=unclassified` all along between two junctions;
+a tertiary road that goes on as an unclassified one keeps them). A bridge or a junction piece of the road at the crossing means there is no level
+crossing: the bridge passes over (a level-crossing tag on a bridge is ignored); a junction piece covers the crossing, with no
+block, and the road's surface is held at the rail heads there (in both height solves), so the rails do not stand above it. An untagged crossing over more difference
+in height makes a bridge of the road on the higher ground, which keeps 5.5 m over the rail (a railway bridge over a road
+keeps 4.5 m); `rail_clearance` reports a clearance that could not be kept.
+
+A piece of track is rigid: it is pitched along the chord of the rail's profile from its one end to the other, so a crossing
+never bends it. At a level crossing the road, not the track, rises to the top of the crossing block (0.56 m above the
+rail's profile, 0.19 m on a narrow-gauge line) over the width of the bed, with ramps at the road's own grade limit, and
+the bed under the block is raised to the road and falls back to the rail's profile just beyond it. The joint height solve
+ties the road to the block's top; the grid height solve, which has one ground for both, solves them at one height and then
+gives the road its hump and shapes the ground around the crossing again.
+
+A railway that OpenStreetMap marks as a bridge (`bridge=*`), and an untagged railway that passes over a road on higher
+ground, gets a chain of the game's rail bridge models in place of track: a `Rail_Bridge_15_End` at each end (the ramp end
+outward), `Rail_Bridge_40` as many as fit and `Rail_Bridge_15` to fill, end to end by the models' own end points. The
+bridge models are not scaled, so the chain is as long as a sum of them: Náves takes one that covers the line (at most one
+short model longer, so an end may stand in the terrain). Where none reaches the line's end, the next piece of track starts
+at the bridge's end and the miss is reported as `rail_gap`, at the end of a line or in the middle of it. A bridge shorter
+than two ends gets one end or a single model. The chain follows the rail's profile as a straight deck, tilted with it. A
+bridge curves only as far as the chords of its models follow the line: where a curve is too tight even for the short
+models, no bridge is built, no track is laid over the gap and `rail_bridge_not_built` says so. A double-track line gets
+the single-track bridge (the game has no double-track rail bridge), so the second track has no bridge of its own. A
+narrow-gauge line has no bridge models and keeps its track over the bridge. An abandoned railway (a trackbed) that is a
+bridge gets no bridge: its trackbed ends at the gap on both sides, and `rail_bridge_not_built` says so once for the gap.
+
+Beside the track stand the objects of its points. A `railway=signal` node gets a `Rail_Signals` 1.5 m beyond the edge of
+the bed, on the side `railway:signal:position` names (`left` or `right`, seen along the way; anything else, such as
+`bridge` or `overhead`, or nothing, goes to the right); `railway:signal:direction=backward` makes it a signal for the
+opposite direction (the side is seen from there and it faces against the way). A `railway=buffer_stop` gets a
+`Rail_LineBreak_Concrete` (`Rail_LineBreak_Small` on a narrow-gauge line) across the track with its far face at the node.
+A `railway=platform` way is a platform: `Rail_Platform_Start`, `Rail_Platform_Segment`s and a turned `Start`, laid along the
+way on the side of the nearest railway that the way is on, following the curve of the track at the height of its profile (a
+way that encloses the track is no platform). A `railway=station`, `halt` or `stop` node with no platform way within 40 m
+gets a 60 m platform of game size (not scaled with the map) centred on it, on both sides of the track for a station and on
+the right for a halt or stop; beside a double track the platforms stand outside its bed. The objects are laid only where the
+track has a solved profile (not in a tunnel); an abandoned line (a trackbed) gets none, and no platform is laid beside a railway bridge.
+
+## `[water]`
+
+How the [water](water.md) of the map is built. The water stage itself is off (`WATER_ENABLED` in
+`crates/naves-core/src/water.rs`), so nothing of it reaches a build yet and the section only sets what the stage will do
+once it is turned on. A project without the section has the defaults.
+
+| Field | Default | Valid values |
+|---|---|---|
+| `lake_depth_m` | 3.0 | 1.5 to 30, finite; how far a lake's bed lies below its level, in metres |
+
+A reach's level follows the ground it runs on, and it follows the **lower** of its two bank tops as well as its centre
+line: a stream on a hillside therefore comes down the slope instead of a bank being built up beside it, and a bank that is
+still built is at most a metre above the ground it stands on, wherever its crest really stands on the terrain grid, and falls
+away outside at its class's slope; only where a lake backs the reach up may a bank stand higher. A level can come down this
+way, never up. The limit has a price on steep ground: the bank on the
+downhill side is built a metre high at most and falls away at its class's slope, so where the ground falls faster than
+that across the reach, the water can stand over the ground beside the foot of its lower bank; the level is not taken
+further down for that. The bed, the banks within the channel's own top width and every vertex in a lake's water are held against
+roads and tracks; the crest ring outside that width is dug but not held, so a road may shape it, and where it ends under
+the water's surface there that is reported as `road_in_water` (`rail_in_water` for a railway). The cut beyond a bank
+starts at its crest, so no ditch is left behind a bank on a fine grid. Where a reach falls fast, the bed is dug deeper
+than its depth under the bank top, so that the ground the game reads on the centre line (by the bilinear reading and by
+the triangles of either diagonal) is nowhere higher than the bed's depth under the bank top, and the water keeps its
+depth there.
+
+`lake_depth_m` is the depth of every lake's bed below the lake's level: the bed is dug inside the outline and the shore
+runs down to it — at 1:5 for its first 5 m from the outline, then at 1:2 — and a lake whose water cannot reach 1.5 m — the
+depth a player swims in — is reported ([`lake_too_shallow`](troubleshooting.md)) once the stage is on. 1.5 is the
+shallowest value; a deeper bed is a longer shore, since the shore's run grows with the depth (a 3 m bed is reached 9 m
+inside the outline, a 30 m one at 63 m).
+
 ## `[vegetation]`
 
 The seed and the overall density of the vegetation fills; [Vegetation](vegetation.md) says what the stage places (it
@@ -448,10 +546,58 @@ A table from `naves weather fetch` comes with two notices, which the finished ma
 (https://open-meteo.com/), CC BY 4.0` and `Generated using Copernicus Climate Change Service information <year>`, with
 the year of `fetched_year`. The free Open-Meteo API is for non-commercial use only.
 
-These sections (`[[sources.imagery]]`, `[[sources.tree_cover]]`, `[imagery]`, `[roads]`, `[ground]`) and the
+These sections (`[[sources.imagery]]`, `[[sources.tree_cover]]`, `[imagery]`, `[roads]`, `[rail]`, `[ground]`) and the
 `climate` line are left out of the file while they are empty or default, so a project of before them loads and saves as
-it did. `[weather]` is left out only while the project has none; once it is written, it is saved back, also when it only
+it did. So is `[[mods]]` while the project chooses no mod. `[weather]` is left out only while the project has none; once it is written, it is saved back, also when it only
 holds the default limits.
+
+## `[[mods]]`
+
+The mods the [models](gui.md#every-model-of-the-game) may come from besides the game's, in load order. The editor
+writes them ([level 0, Mods](gui.md#mods)); you can also edit the file. A project stores what finds a mod on any
+computer, never an absolute path.
+
+```toml
+[[mods]]
+workshop_id = 1559212036
+name = "Community Framework"
+
+[[mods]]
+folder = "@tents"      # a folder below the mods folder of your settings
+name = "Tents"
+```
+
+| Field | Valid values |
+|---|---|
+| `workshop_id` | the Steam Workshop id, above 0; the mod is looked for in `steamapps/workshop/content/221100` |
+| `folder` | the name of one folder, without `/`, `\` or `:`, not `.` or `..`, at most 255 bytes; looked for, in any case, below the [mods folder](settings.md#models) of your settings |
+| `name` | 1 to 200 characters without control characters; shown in the editor, also when the mod is not found |
+
+Each entry has exactly one of `workshop_id` and `folder`, no mod is listed twice, and there are at most 256. A project
+with a mod that is not on your computer opens all the same: the mod is marked as missing, and the models placed from it
+stay in `edits/objects.toml` as they are.
+
+`naves build` (and the Build button and the MCP `build` tool) finds the mods the same way and declares them:
+
+- `requiredAddons` of the world's `config.cpp` gets the `CfgPatches` classes of every archive that a placed model is
+  taken from, after the addons every world has, the game's first and then the mods' in the order of `[[mods]]`. An
+  archive of a mod without `CfgPatches` is a warning.
+- `build/mods.json` lists the mods players need, in the order of `[[mods]]`, and notes every chosen mod that nothing is
+  taken from. It is written only while the project chooses mods, and holds no path of your computer:
+
+  ```json
+  {
+    "mods": [{ "workshop_id": 1559212036, "name": "Community Framework" }],
+    "notes": ["the mod Tents is chosen but no model of it is used"]
+  }
+  ```
+
+  A mod from a folder has `folder` in place of `workshop_id`. The build prints the same list.
+- For `binarize` the build unpacks some archives of the DayZ Server whole: the roads, the plants, the industrial
+  buildings, the Sakhal structures, rail and water, when the map uses a model of theirs. A mod that replaces a file at a
+  path of one of these archives is not used there: `binarize` reads the game's file.
+- A placed model that nothing holds stops the build when a chosen mod is missing or gives no models (see
+  [Troubleshooting](troubleshooting.md#mods)). A missing mod that nothing needs is only a note.
 
 ## `edits/overrides.toml`
 
@@ -512,6 +658,8 @@ id = 1
 model = "dz\\rocks\\rock_big.p3d"
 at = [47.5500, 12.9700]
 yaw_deg = 90.0
+pitch_deg = 10.0
+roll_deg = -5.0
 scale = 2.5
 height = { offset = 1.5 }
 earthwork = "none"
@@ -546,6 +694,8 @@ offset_m = -1.25
 | `model.model` | a model path: relative, `/` or `\\` between its parts, 1 to 256 bytes of printable ASCII, no empty part, no `..`, no drive letter |
 | `model.at` | `[lat, lon]`, where it stands |
 | `model.yaw_deg` | degrees clockwise from north, -360 to 720; the editor writes 0 to 360 |
+| `model.pitch_deg` | nose up, -180 to 180, default 0; left out of the file when 0 |
+| `model.roll_deg` | right side down, -180 to 180, default 0; left out of the file when 0 |
 | `model.scale` | 0.1 to 10, default 1 |
 | `model.height` | `"ground"` (default) or `{ offset = metres }`, -100 to 100, above (or below) the ground |
 | `model.earthwork` | `"fit"` or `"none"`; left out for the default of the kind |
@@ -592,7 +742,33 @@ model 1, `attached = { bridge = 2 }` with the bridge replacement 2, and deleting
 
 A **placed model** stands where its `at` is, turned by its `yaw_deg` and scaled by its `scale`, on the finished terrain
 at that point; `height = { offset = m }` lifts it by real metres, so with a height scale of 0.5 an offset of 2 m lifts it
-1 map metre. The placed models come after the objects the build generates in the world file, in the order of their ids.
+1 map metre. "On the terrain" is the height the game reads there, from the two triangles of a terrain cell. The placed
+models come after the objects the build generates in the world file, in the order of their ids.
+
+`pitch_deg` and `roll_deg` turn a model out of the upright. The roll is made first, about the axis the model faces
+along, then the pitch, then the yaw. The model turns about its origin, which stays where the upright model has it.
+Road pieces, junctions, bridges and panels are built upright: a value set for one of them is ignored and `naves build`
+warns, naming the entry. On a map without roads Náves reads the road models only to tell whether such a model is one of
+them; when it cannot read them, it generates the map with the values as they are set and warns, naming the entry and the
+reason. The editor's 2D map draws the outline of the upright model, and its earthwork is made for
+that outline.
+
+What stands at `at` is the model's origin, the point its author built it around (for a house the floor level at its
+door or middle). The world file holds the model's bounding centre, which `naves build` computes from the model. Road
+pieces, junctions, bridges and panels keep their own rule, also when you place them. So do the poles, towers, culvert
+pipes, wires, rails and water that the build generates; one that you place from the list, or put in the place of a road
+object, stands at its origin like any other model. A
+generated pole that you replace by another pole model keeps the generated rule.
+
+A placed building is listed for loot. The server spawns loot in a building only when the mission's `mapgrouppos.xml` lists it,
+so `naves build` writes an entry for every object of the map whose class (`Land_` and the model's file name) is a group
+of `mapgroupproto.xml` in the server's `dayzOffline.enoch`. A model the file does not know, such as a building of a
+mod, gets none, and without the file no entry is written. The entry alone is not enough: how much loot appears, and
+which, comes from the mission's economy files. Those are still Livonia's, so do not count on loot yet.
+
+Any model of the game can be placed. `naves build` takes the models that `binarize` needs from the DayZ game install
+(`DAYZ`; the road, pole and plant archives from the DayZ Server as before), only the `.p3d` files it uses, and
+removes them again after `binarize`. A model that no archive holds stops the build with its name.
 
 A **bridge replacement** takes a whole span — a bridge OpenStreetMap drew, or one the build put over a dip: the span
 whose middle is nearest to `at` within 25 m, and of two such spans the one that shares a way with `ways`. Every object
@@ -620,8 +796,14 @@ A **replaced bridge** gets a pad at each of its ports: as wide as the deck and 6
 a 10 m soft edge, so the ground meets the end of the deck.
 
 `earthwork = "none"` switches either off. Left out, a road part is fitted and any other model is not; `earthwork =
-"fit"` on a model the catalog knows (a bridge model placed as a model, for example) uses the catalog's outline, and a
-model the catalog does not know has no outline, so it gets no shape.
+"fit"` on a model the catalog knows (a bridge model placed as a model, for example) uses the catalog's outline. Any
+other model (a house, a plant, a prop, a model of a mod) has no outline in the catalog: the ground is not shaped to it,
+and with `earthwork = "fit"` the build warns about each such model, with the number of times it is placed. Shape the
+ground under it with an [earthwork shape](gui.md#earthwork) of your own. The catalog has an outline for the pieces of track, the
+turnouts, the ramps and the bridges of a railway too (the piece's length by the 4.5 m of the track), so `earthwork = "fit"`
+on a placed rail model levels the ground under it like it does under a road part, where the model lies: its origin need
+not be in its middle (a 25 m piece of track starts near it); a signal, a barrier, a platform and a
+crossing block have none.
 
 ## `edits/ways.toml`
 

@@ -162,6 +162,17 @@ impl NavesApp {
                 };
                 reply.send(answer).ok();
             }
+            EditorRequest::Models(reply) => {
+                let answer = match self.browser.shared() {
+                    Ok(read) => Ready::Now(read),
+                    Err(super::models::ModelsState::Reading) => {
+                        Ready::NotYet("The models of the game are still being read".to_string())
+                    }
+                    Err(super::models::ModelsState::Failed(why)) => Ready::Failed(why),
+                };
+                let missing = self.mods.missing.iter().map(ToString::to_string).collect();
+                reply.send((answer, missing)).ok();
+            }
         }
     }
 

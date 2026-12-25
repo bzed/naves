@@ -106,8 +106,8 @@ Give the full path of the project folder. The environment variables from [Instal
 | Tool | Arguments | Result |
 |---|---|---|
 | `guide` | none | the guide to the editor, its project, its data and its tools (see above): the tools by what they are for, and where each one's details are (its own description). The editor's variant says what the user sees and that Ctrl+Z undoes an edit; the standalone one that there is no undo and no view |
-| `project_get` | none | the project as JSON (name, area, scale, grid, sources) |
-| `project_set` | `path`, `value` | sets one field, for example `{"path": "scale.height", "value": 0.75}`; returns the new project |
+| `project_get` | none | the project as JSON (name, area, scale, grid, sources, mods) |
+| `project_set` | `path`, `value` | sets one field, for example `{"path": "scale.height", "value": 0.75}`; returns the new project. The path `mods` replaces the whole list of [`[[mods]]`](project-file.md#mods) |
 | `heightmap_stats` | none | `{min, max, size, cell_m, map_size_m}` of the heightmap |
 | `imagery_options` | none | `{area, options}`: the imagery sources for the area of the project with `id`, `name`, `kind`, `covers`, `pixel_m`, `licence`, `attribution`, `non_commercial` and `note` |
 | `imagery_fetch` | `id`, `from`?, `to`? | fetches imagery from a catalogue source into the project and lists it in `naves.toml`; returns `{files, warnings}`. Takes catalogue ids only, never an address |
@@ -133,15 +133,15 @@ Give the full path of the project folder. The environment variables from [Instal
 | `ground_area_change` | `id`, and any of the above | the area after the change; what is left out stays |
 | `ground_delete` | `id` | `{"deleted": id}` |
 | `objects_list` | `x0, y0, x1, y1`, `limit`? | `{models, objects, bridges, spans, more}`: what `edits/objects.toml` places and replaces in the rectangle, and the bridge spans of the last build (`id`, `at`, `ways`, `length`, `width`, `kind`); `spans` is empty with a `note` until the roads are built |
-| `model_place` | `model`, `point`, `yaw_deg`?, `scale`?, `height`? | the placed model; `model` is a path from `catalog_search`, `point` is `[x, y]` in map metres, `height` in metres above the ground (default: on the ground) |
+| `model_place` | `model`, `point`, `yaw_deg`?, `pitch_deg`?, `roll_deg`?, `scale`?, `height`? | the placed model; `model` is a path from `catalog_search`, `point` is `[x, y]` in map metres, `height` in metres above the ground (default: on the ground) |
 | `model_change` | `id`, and any of the above | the model after the change; what is left out stays |
 | `object_edit` | `object`, `action`, `point`?, `yaw_deg`?, `model`? | the entry as `objects_list` shows it; `object` is the id the build gave it (`road/123:1-5/4`), `action` is `moved`, `deleted` or `replaced` |
 | `bridge_replace` | `span`, `model`, `offset_m`? | the entry as `objects_list` shows it, with the `span` it took; the model is laid at its own size, never stretched to the span |
 | `object_delete` | `id` | `{"deleted": id}`; the earthwork attached to it goes in the same step |
-| `catalog_search` | `query`, `limit`? | `{models, more}`: the models of the game's files whose path or the group the editor lists them in holds every word, each with `path`, `group`, `length_m`, `width_m` and `footprint`; at most 50 |
+| `catalog_search` | `query`, `limit`? | `{models, total, more, missing?}`: the models of the game and of the project's mods that match every word, each with `path`, `name`, `category`, `classes`, `description`, `mod`, `group`, `length_m`, `width_m`, `height_m` and `footprint`; at most 50 |
 | `view_get` | none | editor only: what the editor shows, `{rect: {x0, y0, x1, y1}, level, base_map, layers, tool, selection, pointer}` (map metres, rounded to 0.01 m; `selection` and `pointer` are `null` when there is none) |
 | `view_go` | `x0, y0, x1, y1` or `x, y` | editor only: moves the view. A rectangle is fitted so that all of it shows; a point centres on it and keeps the zoom. Returns what `view_get` returns after the move. A target more than ten map sizes away is refused: "the rectangle is far outside the map" |
-| `build` | none | `{mod_dir, mission_dir, warnings, bridges, progress}` after the build; `bridges` has one line per OpenStreetMap bridge: what it was built from |
+| `build` | none | `{mod_dir, mission_dir, warnings, bridges, progress}` after the build; `bridges` has one line per OpenStreetMap bridge: what it was built from. For a project with [`[[mods]]`](project-file.md#mods) also `mods`: the mods players need and the chosen mods nothing is taken from |
 
 The three `osm_` tools work on the project's own copy of the OpenStreetMap data. Without a copy `osm_kinds` and
 `osm_features` say to run `osm_import`; errors that name `naves osm import` also name the tool. In `naves mcp`, a copy that another program changed (`naves osm import` while
@@ -256,8 +256,8 @@ at the next `build`.
 
 **`objects_list`, `model_place`, `model_change`, `object_edit`, `bridge_replace` and `object_delete`** work on
 `edits/objects.toml`. `objects_list` takes the rectangle like `roads_list` and answers `{models, objects, bridges,
-spans, more}`: the placed models (`{id, model, point, yaw_deg, scale, height, earthwork, by}`), the edits of
-generated objects (`{id, object, model, at, action, by}`), the bridge replacements (`{id, at, ways, model,
+spans, more}`: the placed models (`{id, model, point, yaw_deg, pitch_deg, roll_deg, scale, height, earthwork, by}`),
+the edits of generated objects (`{id, object, model, at, action, by}`), the bridge replacements (`{id, at, ways, model,
 yaw_deg, offset_m, earthwork, by}`) and the bridge spans of the last build (`{id, at, ways, length, width, kind}`).
 Ids are numbers; `height` is `"ground"` or `{"offset": metres}`; `yaw_deg` is degrees clockwise from north; `scale`
 is a multiplier. Where the spans come from: `naves mcp <dir>` lists the spans of the roads it generated last
@@ -270,10 +270,26 @@ the Roads level, or press Ctrl+R); before that the note is there too.
 {"query": "asf1 6"}
 ```
 
-is a `catalog_search`: it answers `{models, more}` with the models of the game's files whose path or group holds
-every word — `{"path": "dz\\structures\\roads\\parts\\asf1_6.p3d", "group": "Pieces, wide asphalt", "length_m":
-25.0, "width_m": 8.0, "footprint": [[-4, -12.5], ...]}`, the size and the outline of the model in metres — and
-takes a `limit` of at most 50. It needs the DayZ Server install, as the editor's model lists do.
+is a `catalog_search`. It searches the road pieces, junctions and bridges and every other model of the game and of
+the project's [`[[mods]]`](project-file.md#mods), with the rules and the order of the editor's
+[model list](gui.md#every-model-of-the-game): each word must be in a model's class or file name, its in-game name,
+its folders, its group or its description, whatever the case. An empty query lists every model by path. The answer is
+`{models, total, more}`; a model is like
+`{"path": "dz\\structures\\roads\\parts\\asf1_6.p3d", "name": "Straight 6 m", "category": "Roads", "classes": [],
+"description": null, "mod": null, "group": "Pieces, wide asphalt", "length_m": 6.0, "width_m": 8.0, "footprint":
+[[-3.0, -4.0], ...]}`, the size and the outline of the model in metres. The points of `footprint` are relative to the
+`point` that `model_place` puts the model on: the first value runs along the model's length (north at yaw 0), the
+second across it (east at yaw 0). The outline need not be centred on that point. `category` is the mod's name for a model of a
+mod; a model that is not a road piece also has `height_m`. `limit` is at most 50 and `total` counts every match. The
+server reads the other models in the background when it is first asked, and again when the project's mods or your
+settings change. A mod that Steam updates while the server runs is not noticed: restart the server. While that runs, or when it fails or a mod is not there, the road items still come and `missing`
+says why: ask again. The road pieces need the DayZ Server install, the other models the DayZ game.
+
+`pitch_deg` (nose up) and `roll_deg` (right side down), from -180 to 180 and 0 when left out, turn a placed model
+out of the upright, as in [`objects.toml`](project-file.md#what-the-build-does-with-the-models-and-bridges). A road
+piece, junction, bridge or panel takes only 0: any other value is an error, and so is making a turned model into one.
+To turn a model that lies in the folders of the road models, both calls need the road pieces of the DayZ Server
+install, to tell which models those are; without it they say why they cannot be read.
 
 `model_place {"model": "dz\\structures\\roads\\parts\\asf1_6.p3d", "point": [700, 700], "yaw_deg": 45, "scale":
 1.5}` places a model, `model_change {"id": 3, "point": [720, 700]}` moves it, `object_edit {"object":

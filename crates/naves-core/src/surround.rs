@@ -5,8 +5,8 @@
 //! free of vegetation around it.
 //!
 //! Vegetation never reads an OpenStreetMap road, rail or waterway line to decide where something is kept free; it
-//! reads a [`Surroundings`], which each stage that builds lines or areas fills (roads and lots now; rails and water
-//! when their stages are merged). The [`ExclusionMask`] answers "is this place free for a tree, for a bush" quickly.
+//! reads a [`Surroundings`], which each stage that builds lines or areas fills (roads, lots and rails now; water
+//! when its stage is merged). The [`ExclusionMask`] answers "is this place free for a tree, for a bush" quickly.
 
 mod earthwork;
 mod follow;
@@ -34,9 +34,10 @@ use crate::heightmap::MapGeo;
 use crate::lot::LotArea;
 use crate::osm::OsmLand;
 use crate::osmkind::{self, ElementRef, Kind};
+use crate::profile::RoadStrip;
 use crate::project::Scale;
-use crate::roadnet::{RoadGraph, slot_stretch_ids, stretch_ways};
-use crate::roadplace::{PlacedKind, PlacedNetwork};
+use crate::roadnet::{Rails, RoadGraph, slot_stretch_ids, stretch_ways};
+use crate::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad};
 use crate::surface::SurfaceClass;
 
 /// What a built line is.
@@ -206,6 +207,44 @@ impl Surroundings {
     pub fn merge(&mut self, other: Surroundings) {
         self.lines.extend(other.lines);
         self.kept.extend(other.kept);
+    }
+
+    /// Puts the waterways of OpenStreetMap ([`osm_surroundings`]) where the build put them: a water line with a stretch
+    /// that a reach of `moved` was drawn on keeps that line as its [`BuiltLine::original`], is built on the moved line
+    /// and is as wide as the reach's channel at the top of its banks, and so is its strip of water bank. Water that did
+    /// not move keeps the line and the nominal width it has. A line has one width: a way with one moved reach takes the
+    /// width of the widest moved reach along all of it.
+    pub fn move_water(&mut self, moved: &[crate::water::network::MovedReach]) {
+        let mut by_id: BTreeMap<String, Vec<&crate::water::network::MovedReach>> = BTreeMap::new();
+        for reach in moved {
+            by_id
+                .entry(format!("osm/way/{}", reach.way))
+                .or_default()
+                .push(reach);
+        }
+        for line in &mut self.lines {
+            if line.kind != LineKind::Water {
+                continue;
+            }
+            let Some(reaches) = by_id.get(&line.id) else {
+                continue;
+            };
+            let Some(built) = crate::water::network::line_as_built(&line.original, reaches) else {
+                continue;
+            };
+            let half = reaches.iter().map(|reach| reach.top_m).fold(0.0, f64::max) / 2.0;
+            for shape in &mut self.kept {
+                if shape.kind == KeepKind::WaterBank
+                    && let Outline::Strip { line: at, half_m } = &mut shape.outline
+                    && *at == line.original
+                {
+                    at.clone_from(&built);
+                    *half_m = half;
+                }
+            }
+            line.built = vec![built];
+            line.half_width_m = half;
+        }
     }
 }
 
@@ -463,9 +502,81 @@ pub fn road_surroundings(
                 built: vec![feature.points.clone()],
                 half_width_m: width_m / 2.0,
             }),
+            // railways and waterways are no lines of the road graph: what they keep free comes from elsewhere
+            FeatureKind::Rail { .. }
+            | FeatureKind::Waterway { .. }
+            | FeatureKind::WaterPoint { .. } => {}
         }
     }
     out
+}
+
+/// The railways as built: one [`BuiltLine`] of [`LineKind::Rail`] for every railway feature that carries track (not an
+/// abandoned line, whose trackbed is a path, and not a tunnel), made like a road's: its `built` holds the runs of the
+/// pieces of track (`chains`, the build's rail chains) that lie on it, each piece on the nearest of the ways of its
+/// stretch (`rails`), and its half width is `half_of` the stretch's bed. Hedges, tree rows and single trees beside a line
+/// that the build moved follow it, and the forest closes over the old line.
+#[must_use]
+pub fn rail_lines(
+    chains: &[Vec<PlacedRoad>],
+    rails: &Rails,
+    features: &[Feature],
+    half_of: &dyn Fn(&str) -> f64,
+) -> Vec<BuiltLine> {
+    let mut by_way: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (i, f) in features.iter().enumerate() {
+        if matches!(
+            f.kind,
+            FeatureKind::Rail {
+                trackbed_only: false,
+                tunnel: false,
+                ..
+            }
+        ) {
+            by_way.entry(f.way_id).or_default().push(i);
+        }
+    }
+    let by_id: BTreeMap<&str, &crate::roadnet::Stretch> =
+        rails.stretches.iter().map(|s| (s.id.as_str(), s)).collect();
+    let mut built: BTreeMap<usize, Vec<Vec<(f64, f64)>>> = BTreeMap::new();
+    let mut half: BTreeMap<usize, f64> = BTreeMap::new();
+    for piece in chains.iter().flatten() {
+        let id = piece.slot.stretch.as_str();
+        let ways = match by_id.get(id) {
+            Some(s) if !s.ways.is_empty() => s.ways.clone(),
+            _ => stretch_ways(id),
+        };
+        let (from, to) = ((piece.start.x, piece.start.y), (piece.end.x, piece.end.y));
+        let at = (from.0.midpoint(to.0), from.1.midpoint(to.1));
+        let nearest = ways
+            .iter()
+            .flat_map(|way| by_way.get(way).into_iter().flatten().copied())
+            .min_by(|&a, &b| {
+                let d = |i: usize| {
+                    features
+                        .get(i)
+                        .map_or(f64::INFINITY, |f| line_distance(&f.points, at))
+                };
+                d(a).total_cmp(&d(b))
+            });
+        let Some(i) = nearest else { continue };
+        push_segment(built.entry(i).or_default(), from, to);
+        let h = half.entry(i).or_insert(0.0);
+        *h = h.max(half_of(id));
+    }
+    let mut lines = Vec::new();
+    for (i, feature) in features.iter().enumerate() {
+        if let Some(runs) = built.remove(&i) {
+            lines.push(BuiltLine {
+                id: feature.id.clone(),
+                kind: LineKind::Rail,
+                original: feature.points.clone(),
+                built: runs,
+                half_width_m: half.get(&i).copied().unwrap_or(0.0),
+            });
+        }
+    }
+    lines
 }
 
 /// The areas as built: every lot (outer ring and holes), the deck of every bridge and the outline of every placed
@@ -488,6 +599,41 @@ pub fn area_surroundings(
     for outline in placed {
         out.kept
             .push(ring(KeepKind::PlacedModel, outline.clone(), Vec::new()));
+    }
+    out
+}
+
+/// The line of a rail bed that has no strip and its half width in map metres (see [`rail_bed_surroundings`]).
+pub type BedLine = (Vec<(f64, f64)>, f64);
+
+/// What the rail stage keeps free: the beds of the railways as the terrain was shaped to them (`beds`, each strip as wide
+/// as its bed), the decks of its bridges (`decks`, strips of the same kind where the terrain is not shaped; kept free
+/// like the deck of a road bridge) and the lines of the beds that have no strip because no piece of track was laid on
+/// them (`lines`: the line and the half width of the bed), which are painted as bed all the same.
+///
+/// The strips of an abandoned line ([`crate::railbed::PATH_RANK`]) are left out: it is a path on the old line, kept
+/// free as every path is (see [`road_surroundings`]).
+#[must_use]
+pub fn rail_bed_surroundings(
+    beds: &[RoadStrip],
+    decks: &[RoadStrip],
+    lines: &[BedLine],
+) -> Surroundings {
+    let mut out = Surroundings::default();
+    let strip_of =
+        |s: &RoadStrip| -> Vec<(f64, f64)> { s.joints.iter().map(|&(x, y, _)| (x, y)).collect() };
+    for (strips, kind) in [(beds, KeepKind::RailBed), (decks, KeepKind::Deck)] {
+        for s in strips.iter().filter(|s| s.rank > crate::railbed::PATH_RANK) {
+            let line = strip_of(s);
+            if line.len() >= 2 {
+                out.kept.push(strip(kind, line, s.half_width));
+            }
+        }
+    }
+    for (line, half) in lines {
+        if line.len() >= 2 {
+            out.kept.push(strip(KeepKind::RailBed, line.clone(), *half));
+        }
     }
     out
 }
@@ -799,4 +945,50 @@ pub fn osm_surroundings(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod move_water_tests {
+    use super::*;
+    use crate::water::network::MovedReach;
+
+    fn water(id: &str, y: f64) -> (BuiltLine, KeptShape) {
+        let line = vec![(0.0, y), (100.0, y)];
+        let built = BuiltLine {
+            id: id.to_owned(),
+            kind: LineKind::Water,
+            original: line.clone(),
+            built: vec![line.clone()],
+            half_width_m: 1.0,
+        };
+        (built, strip(KeepKind::WaterBank, line, 1.0))
+    }
+
+    #[test]
+    fn moved_water_is_followed_and_kept_free_where_it_was_built() {
+        let (first, first_strip) = water("osm/way/60", 0.0);
+        let (second, second_strip) = water("osm/way/61", 50.0);
+        let mut around = Surroundings {
+            lines: vec![first.clone(), second.clone()],
+            kept: vec![first_strip, second_strip.clone()],
+        };
+        let to = vec![(0.0, 0.0), (50.0, 4.0), (100.0, 0.0)];
+        around.move_water(&[MovedReach {
+            id: "60#0".to_owned(),
+            way: 60,
+            from: first.original.clone(),
+            to: to.clone(),
+            top_m: 4.2,
+        }]);
+        assert_eq!(around.lines[0].original, first.original);
+        assert_eq!(around.lines[0].built, std::slice::from_ref(&to));
+        assert!((around.lines[0].half_width_m - 2.1).abs() < 1e-9);
+        assert_eq!(around.lines[1], second);
+        let Outline::Strip { line, half_m } = &around.kept[0].outline else {
+            panic!("a strip");
+        };
+        assert_eq!(line, &to);
+        assert!((half_m - 2.1).abs() < 1e-9);
+        assert_eq!(around.kept[1], second_strip);
+    }
 }

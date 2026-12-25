@@ -15,7 +15,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 serde_json = "1"
 naves-formats = { path = "../crates/naves-formats" }
-naves-core = { path = "../crates/naves-core" }
+naves-core = { path = "../crates/naves-core", features = ["test-util"] }
 naves-export = { path = "../crates/naves-export" }
 osmpbf = "0.3.8"
 tempfile = "3.27.0"
@@ -177,6 +177,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "fit_cache_read"
+path = "fuzz_targets/fit_cache_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "loot_proto"
+path = "fuzz_targets/loot_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "osm_copy_roundtrip"
 path = "fuzz_targets/osm_copy_roundtrip.rs"
 test = false
@@ -247,6 +261,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rail_input"
+path = "fuzz_targets/rail_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "vegetation_tags"
 path = "fuzz_targets/vegetation_tags.rs"
 test = false
@@ -263,6 +284,27 @@ bench = false
 [[bin]]
 name = "hansen_tile"
 path = "fuzz_targets/hansen_tile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "model_centre"
+path = "fuzz_targets/model_centre.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "building_shape"
+path = "fuzz_targets/building_shape.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "building_tags_parse"
+path = "fuzz_targets/building_tags_parse.rs"
 test = false
 doc = false
 bench = false

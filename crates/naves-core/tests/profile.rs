@@ -1042,6 +1042,7 @@ fn feature(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Fe
         way_id: way,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge: false,
@@ -1055,6 +1056,7 @@ fn feature(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Fe
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -1767,6 +1769,7 @@ fn the_deck_end_heights_equal_the_approach_heights() {
         way_id: way,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family: Family::Asf3,
             drivable: true,
             bridge,
@@ -1780,6 +1783,7 @@ fn the_deck_end_heights_equal_the_approach_heights() {
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),

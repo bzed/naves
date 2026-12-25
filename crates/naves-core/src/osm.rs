@@ -595,6 +595,78 @@ pub const WAY_TAGS: [&str; 15] = [
 /// roads stay as they are.
 pub const WATER_WAY_TAGS: [&str; 1] = ["width"];
 
+/// The tags a railway way keeps: the ones [`crate::features::classify`] reads for a line of rails. Kept apart from
+/// [`WAY_TAGS`] so that the fingerprints of edits on roads stay as they are.
+pub const RAIL_WAY_TAGS: [&str; 8] = [
+    "railway", "gauge", "tracks", "usage", "service", "bridge", "tunnel", "layer",
+];
+
+/// The tags a railway node keeps: the ones the stages of the railway read ([`crate::railgraph::RailNode`]).
+pub const RAIL_NODE_TAGS: [&str; 9] = [
+    "railway",
+    "railway:signal:position",
+    "railway:signal:direction",
+    "name",
+    "public_transport",
+    "platform",
+    "local_ref",
+    "ref",
+    "crossing:barrier",
+];
+
+/// An OpenStreetMap node with a `railway` tag that is a point of a railway (see [`rail_nodes_from`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OsmRailNode {
+    /// The OSM node id.
+    pub id: i64,
+    /// Latitude in degrees.
+    pub lat: f64,
+    /// Longitude in degrees.
+    pub lon: f64,
+    /// The tags of [`RAIL_NODE_TAGS`] the node has.
+    pub tags: BTreeMap<String, String>,
+}
+
+/// The nodes of `data` inside `window` whose `railway` tag is a point of a railway (a switch, a level crossing, a
+/// signal, a stop, a buffer stop: see [`crate::railgraph::RailPointKind`]), in the order of their ids. Like
+/// [`rail_ways_from`] they are kept apart from everything the road stages read.
+#[must_use]
+pub fn rail_nodes_from(data: &OsmData, window: GeoWindow) -> Vec<OsmRailNode> {
+    data.nodes
+        .values()
+        .filter(|n| {
+            n.lat >= window.south
+                && n.lat <= window.north
+                && n.lon >= window.west
+                && n.lon <= window.east
+                && n.tags
+                    .get("railway")
+                    .is_some_and(|v| crate::railgraph::RailPointKind::from_tag(v).is_some())
+        })
+        .map(|n| OsmRailNode {
+            id: n.id,
+            lat: n.lat,
+            lon: n.lon,
+            tags: n
+                .tags
+                .iter()
+                .filter(|(key, _)| RAIL_NODE_TAGS.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        })
+        .collect()
+}
+
+/// The `railway` values of a line of rails (not a platform or a point): the rows of [`crate::osmkind::Kind::Railway`].
+const RAILWAYS: [&str; 6] = [
+    "rail",
+    "light_rail",
+    "narrow_gauge",
+    "abandoned",
+    "disused",
+    "razed",
+];
+
 /// The `waterway` values that are kept: the water lines that are wide or steady enough to be a dip in a road.
 const WATERWAYS: [&str; 3] = ["stream", "river", "canal"];
 
@@ -676,6 +748,193 @@ pub fn ways_from(data: &OsmData, window: GeoWindow) -> OsmWays {
             }),
             _ => result.skipped += 1,
         }
+    }
+    result
+}
+
+/// The railway ways of `data` that touch `window`, with the positions of their nodes, in id order.
+///
+/// They are kept out of [`ways_from`] on purpose: everything that reads the ways of roads (the editor, the way edits,
+/// the road graph) sees no railway while the rail stage is off. A way that also has a `highway` tag is a road and is not
+/// listed. A way that misses nodes in `data` or has fewer than two is left out.
+#[must_use]
+pub fn rail_ways_from(data: &OsmData, window: GeoWindow) -> Vec<OsmWay> {
+    let inside = |lat: f64, lon: f64| {
+        lat >= window.south && lat <= window.north && lon >= window.west && lon <= window.east
+    };
+    let mut result = Vec::new();
+    for way in data.ways.values() {
+        let is_rail = way
+            .tags
+            .get("railway")
+            .is_some_and(|value| RAILWAYS.contains(&value.as_str()))
+            && !way.tags.contains_key("highway");
+        if !is_rail {
+            continue;
+        }
+        let points: Option<Vec<Point>> = way
+            .nodes
+            .iter()
+            .map(|id| data.nodes.get(id).map(|n| (n.lat, n.lon)))
+            .collect();
+        let Some(points) = points.filter(|p| p.len() >= 2) else {
+            continue;
+        };
+        if !points.iter().any(|&(lat, lon)| inside(lat, lon)) {
+            continue;
+        }
+        let tags = way
+            .tags
+            .iter()
+            .filter(|(key, _)| RAIL_WAY_TAGS.contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        result.push(OsmWay {
+            id: way.id,
+            tags,
+            nodes: way.nodes.clone(),
+            points,
+        });
+    }
+    result
+}
+
+// --- water ways and water points ------------------------------------------------------------------------------------
+
+/// The tags a water way keeps: the ones the water stage reads. Kept apart from [`WAY_TAGS`], so that the fingerprints
+/// of edits on roads, the bridge water and the corridor step's members stay as they are while the water stage is off
+/// (ruling F1). A water way of this set is not in [`ways_from`].
+pub const WATERWAY_TAGS: [&str; 7] = [
+    "waterway",
+    "width",
+    "intermittent",
+    "seasonal",
+    "tunnel",
+    "bridge",
+    "layer",
+];
+
+/// The tags a water point keeps: the ones that make a step of a waterway, and the height of a waterfall.
+pub const WATER_NODE_TAGS: [&str; 3] = ["waterway", "ford", "height"];
+
+/// An OpenStreetMap node that is a step of a waterway or a ford (see [`water_nodes_from`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OsmWaterNode {
+    /// The OSM node id.
+    pub id: i64,
+    /// Latitude in degrees.
+    pub lat: f64,
+    /// Longitude in degrees.
+    pub lon: f64,
+    /// The tags of [`WATER_NODE_TAGS`] the node has.
+    pub tags: BTreeMap<String, String>,
+}
+
+/// The nodes of `data` inside `window` that make a step of a waterway (a waterfall, a weir, a dam, a lock gate) or a
+/// ford, in the order of their ids.
+///
+/// They are kept apart from everything the road stages read, like [`rail_nodes_from`]: the water stage reads them, and
+/// no `ways_from` way does.
+#[must_use]
+pub fn water_nodes_from(data: &OsmData, window: GeoWindow) -> Vec<OsmWaterNode> {
+    data.nodes
+        .values()
+        .filter(|n| {
+            n.lat >= window.south
+                && n.lat <= window.north
+                && n.lon >= window.west
+                && n.lon <= window.east
+                && crate::features::WaterStep::of(&n.tags).is_some()
+        })
+        .map(|n| OsmWaterNode {
+            id: n.id,
+            lat: n.lat,
+            lon: n.lon,
+            tags: n
+                .tags
+                .iter()
+                .filter(|(key, _)| WATER_NODE_TAGS.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        })
+        .collect()
+}
+
+/// The water ways of `data` that touch `window`, with the positions of their nodes, in id order.
+///
+/// A way is kept if [`crate::features::water_kind`] names its water, so a stream, a brook, a river, a canal, a ditch
+/// and a drain, and it is no road. The set is wider than the streams, rivers and canals of [`ways_from`]: a ditch, a
+/// drain and a brook are water lines the water stage digs and paints, and a way tagged `intermittent` or `seasonal` is
+/// a creek. Like [`rail_ways_from`] they are kept out of [`ways_from`] on purpose, so that everything that reads the
+/// ways of roads (the bridge water, the corridor members, the culvert pipes) sees what it saw before the water stage
+/// existed. A way that misses nodes in `data` or has fewer than two is left out.
+#[must_use]
+pub fn water_ways_from(data: &OsmData, window: GeoWindow) -> Vec<OsmWay> {
+    let inside = |lat: f64, lon: f64| {
+        lat >= window.south && lat <= window.north && lon >= window.west && lon <= window.east
+    };
+    let mut result = Vec::new();
+    for way in data.ways.values() {
+        if crate::features::water_kind(&way.tags).is_none() {
+            continue;
+        }
+        let points: Option<Vec<Point>> = way
+            .nodes
+            .iter()
+            .map(|id| data.nodes.get(id).map(|n| (n.lat, n.lon)))
+            .collect();
+        let Some(points) = points.filter(|p| p.len() >= 2) else {
+            continue;
+        };
+        if !points.iter().any(|&(lat, lon)| inside(lat, lon)) {
+            continue;
+        }
+        let tags = way
+            .tags
+            .iter()
+            .filter(|(key, _)| WATERWAY_TAGS.contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        result.push(OsmWay {
+            id: way.id,
+            tags,
+            nodes: way.nodes.clone(),
+            points,
+        });
+    }
+    result
+}
+
+/// The `railway=platform` ways of `data` that touch `window` (a platform beside a track; the area of `public_transport=platform`
+/// is not read), each with the positions of its nodes, in id order: what the platforms of stations and halts follow. Kept apart
+/// from the other ways like [`rail_ways_from`]. A way that misses nodes in `data` or has fewer than two is left out.
+#[must_use]
+pub fn rail_platforms_from(data: &OsmData, window: GeoWindow) -> Vec<OsmWay> {
+    let inside = |lat: f64, lon: f64| {
+        lat >= window.south && lat <= window.north && lon >= window.west && lon <= window.east
+    };
+    let mut result = Vec::new();
+    for way in data.ways.values() {
+        if way.tags.get("railway").map(String::as_str) != Some("platform") {
+            continue;
+        }
+        let points: Option<Vec<Point>> = way
+            .nodes
+            .iter()
+            .map(|id| data.nodes.get(id).map(|n| (n.lat, n.lon)))
+            .collect();
+        let Some(points) = points.filter(|p| p.len() >= 2) else {
+            continue;
+        };
+        if !points.iter().any(|&(lat, lon)| inside(lat, lon)) {
+            continue;
+        }
+        result.push(OsmWay {
+            id: way.id,
+            tags: BTreeMap::from([("railway".to_string(), "platform".to_string())]),
+            nodes: way.nodes.clone(),
+            points,
+        });
     }
     result
 }

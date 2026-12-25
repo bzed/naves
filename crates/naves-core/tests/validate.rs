@@ -28,7 +28,9 @@ use naves_core::roadplace::{
     Underpass,
 };
 use naves_core::surface::SurfaceClass;
-use naves_core::validate::{Rule, Violation, check_roads, water_test};
+use naves_core::validate::{
+    RAIL_WATER_STEP_M, Rule, Violation, check_roads, rail_in_water_violations, water_test,
+};
 
 fn road(index: u32, kind: PlacedKind, at: (f64, f64)) -> PlacedRoad {
     PlacedRoad {
@@ -63,6 +65,7 @@ fn road(index: u32, kind: PlacedKind, at: (f64, f64)) -> PlacedRoad {
 
 fn check(slot: usize, state: DriveState, grade: f64, miss: f64) -> PieceCheck {
     PieceCheck {
+        id: "road/test/0".parse().unwrap(),
         slot,
         family: Family::Asf3,
         start: (100.0, 100.0 + 25.0 * slot as f64),
@@ -290,6 +293,8 @@ fn the_other_rules_each_give_a_violation() {
         height_difference_m: 4.0,
         held: false,
         lot: false,
+        water: false,
+        rail: false,
     });
     c.capped = vec![(90.0, 100.0), (91.0, 100.0), (500.0, 500.0)];
     let orphan = OrphanedEdit {
@@ -385,6 +390,46 @@ fn a_grade_and_a_bend_of_the_profile_are_worded_each_their_own_way() {
         found[1].message,
         "Crest or dip too sharp: vertical radius 40 m, the minimum is 60 m"
     );
+}
+
+#[test]
+fn rail_excesses_are_the_rail_rules_with_their_own_words() {
+    let profiles = Profiles {
+        excesses: vec![
+            GradeExcess {
+                at: (1.0, 2.0),
+                kind: GradeExcessKind::RailGrade,
+                grade: -0.065,
+                limit: 0.04,
+            },
+            GradeExcess {
+                at: (3.0, 4.0),
+                kind: GradeExcessKind::RailGradeChange,
+                grade: 0.012,
+                limit: 0.005,
+            },
+        ],
+        ..Profiles::default()
+    };
+    let v = run(&net(vec![]), &profiles, &conformed(), &[], &[], &[], &[]);
+    // none of them is a road's finding
+    assert_eq!(only(Rule::RoadGrade, &v).len(), 0);
+    let grade = only(Rule::RailGrade, &v);
+    assert_eq!(grade.len(), 1);
+    assert_eq!(
+        grade[0].message,
+        "The railway is 6.5 % steep, the limit is 4.0 %"
+    );
+    let change = only(Rule::RailGradeChange, &v);
+    assert_eq!(change.len(), 1);
+    assert_eq!(
+        change[0].message,
+        "The railway's grade changes by 1.20 % at one joint, the most a railway takes is 0.50 %"
+    );
+    assert_eq!(Rule::RailGrade.id(), "rail_grade");
+    assert_eq!(Rule::RailGradeChange.id(), "rail_grade_change");
+    // the rail rules come from the build only
+    assert!(Rule::RailGrade.is_build_only() && Rule::RailGradeChange.is_build_only());
 }
 
 fn lake() -> LandPolygon {
@@ -507,7 +552,10 @@ fn violations_are_sorted() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "one line for each rule")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the list names every rule once, in order"
+)]
 fn the_rule_ids_are_distinct_snake_case_words() {
     let rules = [
         Rule::RoadNotDrivable,
@@ -571,6 +619,30 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::EditOutsideMap,
         Rule::OsmSourceChanged,
         Rule::OsmSourcesChanged,
+        Rule::RailGap,
+        Rule::RailGrade,
+        Rule::RailGradeChange,
+        Rule::RoadRailConflict,
+        Rule::RailEarthworkLarge,
+        Rule::RailClearance,
+        Rule::RailLevelCrossingStep,
+        Rule::RailBridgeNotBuilt,
+        Rule::RailKink,
+        Rule::RailInWater,
+        Rule::RailTunnelOmitted,
+        Rule::RailSwitchPlain,
+        Rule::RailPointLost,
+        Rule::RailStretchLost,
+        Rule::RailPieceOnRoad,
+        Rule::CorridorRoadDropped,
+        Rule::CorridorInWater,
+        Rule::CorridorKnot,
+        Rule::CorridorEarthworkLarge,
+        Rule::CorridorException,
+        Rule::RoadWaterConflict,
+        Rule::RailWaterConflict,
+        Rule::BridgeDeckFarFromGround,
+        Rule::BridgeClearanceImplausible,
         Rule::VegetationModelMissing,
         Rule::VegetationModelUntagged,
         Rule::TreeOnRoad,
@@ -579,6 +651,14 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::TreeInBuilding,
         Rule::TreeAboveTreeLine,
         Rule::VegetationFollowersDropped,
+        Rule::WaterwayReversed,
+        Rule::WaterwayTunnelOmitted,
+        Rule::WaterwayLoopCut,
+        Rule::WaterwayUphill,
+        Rule::LakeTooShallow,
+        Rule::RiverWiderThanPieces,
+        Rule::WaterLeak,
+        Rule::WaterClearance,
         Rule::PowerLineInterrupted,
         Rule::PowerSpanWithoutWires,
         Rule::PowerWireLow,
@@ -605,12 +685,21 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     );
     assert_eq!(Rule::RoadNotDrivable.id(), "road_not_drivable");
     assert_eq!(Rule::RoadDuplicateDropped.id(), "road_duplicate_dropped");
+    assert_eq!(Rule::LakeTooShallow.id(), "lake_too_shallow");
     assert_eq!(Rule::BridgeClearance.id(), "bridge_clearance");
     assert_eq!(Rule::BridgeNotBuilt.id(), "bridge_not_built");
     assert_eq!(Rule::BridgeBlocksRoad.id(), "bridge_blocks_road");
     assert_eq!(Rule::BridgeBuried.id(), "bridge_buried");
     assert_eq!(Rule::BridgePostFloats.id(), "bridge_post_floats");
     assert_eq!(Rule::BridgeEndStep.id(), "bridge_end_step");
+    assert_eq!(
+        Rule::BridgeDeckFarFromGround.id(),
+        "bridge_deck_far_from_ground"
+    );
+    assert_eq!(
+        Rule::BridgeClearanceImplausible.id(),
+        "bridge_clearance_implausible"
+    );
     assert_eq!(Rule::RoadKink.id(), "road_kink");
     assert_eq!(
         Rule::RoadRoundaboutCollapsed.id(),
@@ -631,6 +720,24 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     assert_eq!(Rule::RoadCurveTooTight.id(), "road_curve_too_tight");
     assert_eq!(Rule::RoadCurvePlanned.id(), "road_curve_planned");
     assert_eq!(Rule::RoadCurveNotPlanned.id(), "road_curve_not_planned");
+}
+
+#[test]
+fn the_water_rules_have_their_ids_and_are_build_only() {
+    // the water stage's findings are the build's: the GUI and the MCP tools have no water of a map to judge
+    for (rule, id) in [
+        (Rule::WaterwayReversed, "waterway_reversed"),
+        (Rule::WaterwayTunnelOmitted, "waterway_tunnel_omitted"),
+        (Rule::WaterwayLoopCut, "waterway_loop_cut"),
+        (Rule::WaterwayUphill, "waterway_uphill"),
+        (Rule::RiverWiderThanPieces, "river_wider_than_pieces"),
+        (Rule::WaterLeak, "water_leak"),
+        (Rule::WaterClearance, "water_clearance"),
+    ] {
+        assert_eq!(rule.id(), id);
+        assert!(rule.is_build_only(), "{id}");
+        assert!(Rule::ALL.contains(&rule), "{id}");
+    }
 }
 
 #[test]
@@ -1093,6 +1200,7 @@ fn a_carriageway_pair_is_a_finding() {
 fn an_osm_bridge_without_parts_is_a_finding_and_a_fill_is_not() {
     use naves_core::bridgekind::{BridgeFit, BridgeKind, Fallback, Lead, RoomEnd};
     let fit = |id: &str, fallback: Vec<Fallback>, at: (f64, f64)| BridgeFit {
+        added: false,
         stretches: vec![id.to_string()],
         stretch: id.to_string(),
         at,
@@ -1135,6 +1243,7 @@ fn a_junction_on_the_end_of_plain_road_is_no_finding() {
     use naves_core::bridgekind::{BridgeFit, BridgeKind, Lead, RoomEnd};
     use naves_core::netclean::NoApproach;
     let fit = |id: &str, kind: BridgeKind| BridgeFit {
+        added: false,
         stretches: vec![id.to_string()],
         stretch: id.to_string(),
         at: (1.0, 2.0),
@@ -1202,6 +1311,7 @@ fn a_bridge_on_the_road_below_is_a_finding_with_the_missing_metres_where_the_roa
         placed: true,
     };
     let fit = |id: &str, below: Vec<BelowFit>| BridgeFit {
+        added: false,
         stretches: vec![id.to_string()],
         stretch: id.to_string(),
         at: (0.0, 0.0),
@@ -1437,6 +1547,35 @@ fn a_buried_deck_held_by_a_strip_names_the_road_nearest_to_it() {
     );
 }
 
+// the build shapes the ground with strips of railway beds beside the roads' own, which are not in the profiles
+#[test]
+fn a_buried_deck_held_by_a_strip_that_is_no_road_says_what_holds_it() {
+    use naves_core::conform::{Buried, Holder};
+    let mut c = conformed();
+    c.buried = vec![Buried {
+        stretch: "9:1-2".to_string(),
+        at: (300.0, 40.0),
+        above_m: 1.2,
+        vertices: 3,
+        holder: Holder::Strip(1),
+        guarded: false,
+    }];
+    let profiles = Profiles {
+        strips: vec![strip(&[], &[], &[])],
+        ..Profiles::default()
+    };
+    let v = run(&net(vec![]), &profiles, &c, &[], &[], &[], &[]);
+    let buried = only(Rule::BridgeBuried, &v);
+    assert_eq!(buried.len(), 1, "{v:?}");
+    assert!(
+        buried[0]
+            .message
+            .ends_with("held by the bed of a railway or the ground shaped beside it"),
+        "{}",
+        buried[0].message
+    );
+}
+
 #[test]
 fn a_dropped_duplicate_is_one_finding_at_its_middle() {
     let mut n = net(vec![]);
@@ -1638,6 +1777,7 @@ fn an_overlay_is_not_a_conflict_or_a_join_without_junction() {
         way_id: way,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge: false,
@@ -1651,6 +1791,7 @@ fn an_overlay_is_not_a_conflict_or_a_join_without_junction() {
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -1702,6 +1843,7 @@ fn roads_that_all_end_at_a_crossing_are_still_a_join_without_junction() {
         way_id: way,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge: false,
@@ -1715,6 +1857,7 @@ fn roads_that_all_end_at_a_crossing_are_still_a_join_without_junction() {
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -2053,6 +2196,35 @@ fn a_refused_junction_piece_is_reported_with_both_angles() {
 }
 
 #[test]
+fn a_bridge_over_a_rail_that_misses_its_clearance_is_a_rail_clearance_finding() {
+    use naves_core::profile::Clearance;
+    let profiles = Profiles {
+        clearances: vec![
+            Clearance {
+                at: (10.0, 20.0),
+                reached: 4.6,
+                wanted: 5.5,
+                rail: true,
+            },
+            Clearance {
+                at: (30.0, 40.0),
+                reached: 5.5,
+                wanted: 5.5,
+                rail: true,
+            },
+        ],
+        ..Profiles::default()
+    };
+    let v = run(&net(vec![]), &profiles, &conformed(), &[], &[], &[], &[]);
+    assert_eq!(only(Rule::BridgeClearance, &v).len(), 0);
+    let found = only(Rule::RailClearance, &v);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].at, (10.0, 20.0));
+    assert!(found[0].message.contains("4.6 m"), "{}", found[0].message);
+    assert!(found[0].message.contains("5.5 m"), "{}", found[0].message);
+}
+
+#[test]
 fn a_bridge_that_misses_its_clearance_is_a_finding_that_names_what_was_reached() {
     use naves_core::profile::Clearance;
     let profiles = Profiles {
@@ -2061,11 +2233,13 @@ fn a_bridge_that_misses_its_clearance_is_a_finding_that_names_what_was_reached()
                 at: (10.0, 20.0),
                 reached: 3.2,
                 wanted: 4.5,
+                rail: false,
             },
             Clearance {
                 at: (30.0, 40.0),
                 reached: 4.48,
                 wanted: 4.5,
+                rail: false,
             },
         ],
         ..Profiles::default()
@@ -2088,6 +2262,8 @@ fn a_conflict_that_the_cut_under_a_bridge_causes_names_the_bridge() {
         bridge: true,
         held: false,
         lot: false,
+        water: false,
+        rail: false,
     });
     c.conflicts.push(RoadConflict {
         at: (30.0, 40.0),
@@ -2095,6 +2271,8 @@ fn a_conflict_that_the_cut_under_a_bridge_causes_names_the_bridge() {
         bridge: false,
         held: false,
         lot: false,
+        water: false,
+        rail: false,
     });
     let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
     let found = only(Rule::RoadConflict, &v);
@@ -2589,12 +2767,64 @@ fn a_conflict_with_hand_shaped_ground_says_so() {
         bridge: false,
         held: true,
         lot: false,
+        water: false,
+        rail: false,
     });
     let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
     let found = only(Rule::RoadConflict, &v);
     assert_eq!(
         found[0].message,
         "A road meets ground you shaped by hand 3.0 m away from its height here"
+    );
+}
+
+#[test]
+fn a_conflict_with_the_water_s_bed_says_so_and_is_the_water_s_finding() {
+    // A road or a railway that parts from the bed the water dug stands in water: the finding is `road_in_water` or
+    // `rail_in_water`, never "ground you shaped by hand" (water plan Task 5, ruling I1).
+    let mut c = conformed();
+    c.conflicts.push(RoadConflict {
+        at: (10.0, 20.0),
+        height_difference_m: 1.24,
+        bridge: false,
+        held: true,
+        lot: false,
+        water: true,
+        rail: false,
+    });
+    let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
+    let found = only(Rule::RoadInWater, &v);
+    assert_eq!(found.len(), 1, "{v:?}");
+    assert_eq!(found[0].at, (10.0, 20.0));
+    assert!(
+        found[0].message.contains("the bed the water dug"),
+        "{}",
+        found[0].message
+    );
+    assert!(
+        !found[0].message.contains("by hand"),
+        "{}",
+        found[0].message
+    );
+    // the same for a railway
+    let mut c = conformed();
+    c.conflicts.push(RoadConflict {
+        at: (30.0, 40.0),
+        height_difference_m: 8.6,
+        bridge: false,
+        held: true,
+        lot: false,
+        water: true,
+        rail: true,
+    });
+    let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
+    let found = only(Rule::RailInWater, &v);
+    assert_eq!(found.len(), 1, "{v:?}");
+    assert!(found[0].message.contains("railway"), "{}", found[0].message);
+    assert!(
+        !found[0].message.contains("by hand"),
+        "{}",
+        found[0].message
     );
 }
 
@@ -2607,6 +2837,8 @@ fn a_lot_over_hand_shaped_ground_says_so() {
         bridge: false,
         held: true,
         lot: true,
+        water: false,
+        rail: false,
     });
     let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
     let found = only(Rule::RoadConflict, &v);
@@ -2691,6 +2923,7 @@ fn culvert_violations_of(crossings: Vec<CulvertCrossing>) -> Vec<Violation> {
     use naves_core::catalog::Pipe;
     let mut n = net(vec![]);
     n.bridge_fits = vec![BridgeFit {
+        added: false,
         stretches: vec!["5:1-2".to_string()],
         stretch: "5:1-2".to_string(),
         at: (1.0, 2.0),
@@ -2783,6 +3016,92 @@ fn an_underpass_is_reported_where_it_crosses_under_its_bridge() {
         &[],
     );
     assert_eq!(only(Rule::TunnelMadeUnderpass, &v)[0].at, (1234.5, 678.25));
+}
+
+#[test]
+fn a_rail_in_water_is_one_finding_for_each_run_and_a_dry_line_is_none() {
+    let in_lake = water_test(&[lake()], &frame());
+    // one line through the lake, one beside it, one that goes through, out and in again
+    let through = [(250.0, 50.0), (250.0, 450.0)];
+    let dry = [(20.0, 50.0), (20.0, 450.0)];
+    let twice = [(200.0, 50.0), (200.0, 450.0), (300.0, 450.0), (300.0, 50.0)];
+    let v = rail_in_water_violations(
+        &[("20:1-2", &through), ("21:3-4", &dry), ("22:5-6", &twice)],
+        &in_lake,
+    );
+    assert!(v.iter().all(|f| f.rule == Rule::RailInWater), "{v:?}");
+    assert_eq!(only(Rule::RailInWater, &v).len(), 3, "{v:?}");
+    // the finding is at the first sample in the water and names the stretch
+    let first = &v[0];
+    assert!((first.at.0 - 250.0).abs() < 1e-9);
+    assert!(first.at.1 > 50.0 && first.at.1 < 250.0, "{:?}", first.at);
+    assert!(first.message.contains("20:1-2"), "{}", first.message);
+    assert_eq!(v.iter().filter(|f| f.message.contains("22:5-6")).count(), 2);
+    assert!(v.iter().all(|f| !f.message.contains("21:3-4")));
+    assert_eq!(Rule::RailInWater.id(), "rail_in_water");
+    assert!(Rule::RailInWater.is_build_only());
+    // a lake narrower than the step may slip between two samples: the step is the documented one
+    assert!((RAIL_WATER_STEP_M - 5.0).abs() < 1e-12);
+}
+
+#[test]
+fn a_rail_line_with_no_points_or_nothing_in_water_makes_no_finding() {
+    let none = rail_in_water_violations(&[("a", &[]), ("b", &[(1.0, 1.0)])], &|_| false);
+    assert_eq!(none.len(), 0);
+    // a single point in water is a run of one
+    let one = rail_in_water_violations(&[("b", &[(1.0, 1.0)])], &|_| true);
+    assert_eq!(one.len(), 1);
+}
+
+#[test]
+fn every_rail_rule_has_its_entry_in_the_manual() {
+    let page = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/manual/src/troubleshooting.md"),
+    )
+    .unwrap();
+    let rail: Vec<Rule> = Rule::ALL
+        .into_iter()
+        .filter(|r| r.id().starts_with("rail_") || *r == Rule::RoadRailConflict)
+        .collect();
+    // the ten rules of the rail stage, the level crossing step, the plain switch, the lost point, the lost stretch, the
+    // piece on a road and the water conflict
+    assert_eq!(rail.len(), 16, "{rail:?}");
+    for rule in rail {
+        assert!(
+            page.contains(&format!("**`{}` (warning)**", rule.id())),
+            "{} has no entry in troubleshooting.md",
+            rule.id()
+        );
+        assert!(rule.is_build_only(), "{}", rule.id());
+    }
+}
+
+#[test]
+fn a_line_that_is_not_finite_or_enormous_is_looked_at_a_bounded_number_of_times() {
+    let count = std::cell::Cell::new(0_u32);
+    let wet = |_: (f64, f64)| {
+        count.set(count.get() + 1);
+        false
+    };
+    let huge = [(0.0, 0.0), (1e15, 0.0)];
+    let inf = [(0.0, 0.0), (f64::INFINITY, 0.0)];
+    let nan = [(0.0, 0.0), (f64::NAN, 1.0)];
+    let found = rail_in_water_violations(&[("h", &huge), ("i", &inf), ("n", &nan)], &wet);
+    assert_eq!(found.len(), 0);
+    assert!(count.get() < 30_000, "{} looks", count.get());
+}
+
+#[test]
+fn a_family_is_a_rail_by_its_line_kind() {
+    for family in Family::ALL.into_iter().chain(Family::RAILS) {
+        assert_eq!(
+            family.is_rail(),
+            family.line_kind() == naves_core::catalog::LineKind::Rail,
+            "{family:?}"
+        );
+    }
+    assert!(Family::RailSmall.is_rail() && !Family::Asf3.is_rail());
 }
 
 // ---- the tree checks ----

@@ -14,7 +14,7 @@ use crate::gui::palette::{PaletteItem, filter};
 use crate::gui::shortcuts::ToolId;
 use crate::gui::testing::{FAKE_LEVEL, FakeViewport, take_tool_events};
 use crate::gui::viewport::map::MapViewport;
-use crate::gui::viewport::{ViewEvent, Viewport, WorldPoint};
+use crate::gui::viewport::{Pointed, ViewEvent, Viewport, WorldPoint};
 
 /// The fake level (6) is active.
 fn started(root: &Path) -> Harness<'static, NavesApp> {
@@ -181,13 +181,15 @@ fn tool_events_arrive_in_metres_from_either_view() {
     handle.borrow_mut().queued.push(ViewEvent::Click {
         at,
         modifiers: Modifiers::NONE,
+        on: Pointed::flat(at),
     });
     h.run_steps(3);
     assert_eq!(
         take_tool_events(),
         [ViewEvent::Click {
             at,
-            modifiers: Modifiers::NONE
+            modifiers: Modifiers::NONE,
+            on: Pointed::flat(at)
         }]
     );
     assert!(
@@ -269,6 +271,7 @@ fn item(id: &str, name: &str, group: &str) -> PaletteItem {
         size_m: None,
         detail: None,
         tags: vec![],
+        meta: None,
     }
 }
 
@@ -320,7 +323,7 @@ fn each_item_says_what_it_is() {
     h.get_by_label("Small house").hover();
     h.run_steps(6);
     assert!(
-        h.query_by_label("Single model. From the game").is_some(),
+        h.query_by_label("Preset. From the game").is_some(),
         "the tooltip says what the item is and where it comes from"
     );
 }

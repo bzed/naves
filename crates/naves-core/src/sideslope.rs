@@ -54,6 +54,14 @@ pub fn side_slopes(net: &PlacedNetwork, base: &Heightmap) -> Vec<f64> {
     smooth
 }
 
+/// The side slope of the original ground `base` across the line `from`-`to` at its middle (rise over run, not
+/// negative): the absolute difference of the ground at [`SIDE_M`] to its left and to its right, over `2 * SIDE_M`, as
+/// [`side_slopes`] measures a road before smoothing. 0 for a line of no length.
+#[must_use]
+pub fn slope_across(base: &Heightmap, from: (f64, f64), to: (f64, f64)) -> f64 {
+    raw_slope(base, from, to)
+}
+
 /// The slope across the line `from`-`to` at its middle.
 fn raw_slope(base: &Heightmap, from: (f64, f64), to: (f64, f64)) -> f64 {
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);

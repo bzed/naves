@@ -349,6 +349,9 @@ fn share(count: usize, total: usize) -> f64 {
 /// from its id. The plants of our own library ([`library_model`]) are the exception: they also lean with the ground,
 /// and only the part of the slope that they do not follow sinks them ([`follow_slope`]).
 ///
+/// Known to be wrong while the stage is off: the height is written as the position of the object, which is the
+/// bounding centre of the model, so a plant is sunk by `scale * centre.y` (see `docs/formats/binarize-world.md`).
+///
 /// The plant models are read from the game's server install; the tag file ([`project_tags`]) says what each is.
 ///
 /// # Errors

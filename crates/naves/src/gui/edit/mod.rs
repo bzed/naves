@@ -11,6 +11,8 @@ pub(crate) mod e2e;
 pub mod earthwork;
 #[cfg(test)]
 pub mod fixture;
+pub mod gizmo;
+pub mod gizmo_tool;
 pub mod ground;
 pub mod hit;
 pub mod overlay;
@@ -250,6 +252,8 @@ pub struct EditSession {
     moved: BTreeSet<i64>,
     /// How often `projected` was built (for the tests).
     builds: usize,
+    /// Counts the changes of `source`.
+    revision: u64,
 }
 
 impl EditSession {
@@ -272,6 +276,7 @@ impl EditSession {
             edited: BTreeSet::new(),
             moved: BTreeSet::new(),
             builds: 0,
+            revision: 0,
         };
         session.project();
         session
@@ -327,6 +332,12 @@ impl EditSession {
         }
         self.projected = projected;
         self.builds += 1;
+    }
+
+    /// Counts the changes of the edits, for what is derived from them and kept.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Whether there is a step to undo.
@@ -666,6 +677,7 @@ impl EditSession {
     }
 
     fn changed(&mut self) {
+        self.revision += 1;
         Arc::make_mut(&mut self.source).reapply();
         self.project();
     }

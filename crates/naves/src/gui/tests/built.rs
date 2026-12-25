@@ -5,15 +5,19 @@
 //! bridge span is picked with Alt on the Roads level and replaced, scaled, offset, given earthwork and reset.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use naves_core::edits::objects::{BridgeReplacement, ObjectAction, ObjectEdit, ObjectEdits};
+use naves_core::edits::objects::{
+    BridgeReplacement, NewObjectEdit, ObjectAction, ObjectEdit, ObjectEdits,
+};
 use naves_core::edits::{By, Earthwork, ElementId};
 use naves_core::objects::{GeneratedObject, ObjectId};
 use naves_export::generate::BuiltSpan;
+use naves_export::model_catalog::ModelCatalog;
 
 use super::edit::wait_for_the_session;
 use super::*;
@@ -24,10 +28,13 @@ use crate::gui::edit::hit::Target;
 use crate::gui::edit::overlay::OverlayShape;
 use crate::gui::levels::{Level, roads};
 use crate::gui::palette::ItemKind;
+use crate::gui::selection::Selection;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::testing::{FakeHandle, FakeViewport};
-use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
-use crate::gui::worker::{HeightmapState, RoadsState};
+use naves_render::{Hit, ObjectKey};
+
+use crate::gui::viewport::{Pointed, ViewEvent, ViewFocus, Viewport, WorldPoint};
+use crate::gui::worker::{HeightmapState, ModelsError, RoadsState};
 
 fn at(x: f64, y: f64) -> WorldPoint {
     WorldPoint { x, y }
@@ -70,10 +77,10 @@ fn wait_for_the_catalog(app: &mut NavesApp) {
     assert!(app.catalog.is_some(), "the models of the fake tools");
 }
 
-struct Setup {
-    h: Harness<'static, NavesApp>,
+pub(super) struct Setup {
+    pub(super) h: Harness<'static, NavesApp>,
     fake: FakeHandle,
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     _root: tempfile::TempDir,
 }
 
@@ -179,6 +186,15 @@ fn setup_with(bridge: bool) -> Setup {
 
 /// The same for a project whose map is `horizontal` map metres per real metre.
 fn setup_at(bridge: bool, horizontal: f64) -> Setup {
+    setup_of(bridge, horizontal, |app| app)
+}
+
+/// The same with `change` applied to the app before the window.
+pub(super) fn setup_of(
+    bridge: bool,
+    horizontal: f64,
+    change: impl FnOnce(NavesApp) -> NavesApp,
+) -> Setup {
     let root = tempfile::tempdir().unwrap();
     let dir = with_roads_at(root.path(), horizontal);
     let mut app = app(root.path(), &dir);
@@ -187,6 +203,8 @@ fn setup_at(bridge: bool, horizontal: f64) -> Setup {
     if bridge {
         make_a_bridge(&mut app);
     }
+    let mut app = change(app);
+    super::models::wait_for_the_models(&mut app);
     let (fake, handle) = FakeViewport::new();
     let views: Vec<Box<dyn Viewport>> = vec![Box::new(fake)];
     let mut h = state_harness(app.with_views(views));
@@ -259,6 +277,7 @@ impl Setup {
         self.send(&[ViewEvent::Click {
             at: at(x, y),
             modifiers: Modifiers::NONE,
+            on: Pointed::flat(at(x, y)),
         }]);
     }
 
@@ -266,6 +285,7 @@ impl Setup {
         self.send(&[ViewEvent::Click {
             at: at(x, y),
             modifiers: Modifiers::ALT,
+            on: Pointed::flat(at(x, y)),
         }]);
     }
 
@@ -274,14 +294,17 @@ impl Setup {
             ViewEvent::Press {
                 at: at(from.0, from.1),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(from.0, from.1)),
             },
             ViewEvent::Drag {
                 at: at(to.0, to.1),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(to.0, to.1)),
             },
             ViewEvent::Release {
                 at: at(to.0, to.1),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(to.0, to.1)),
             },
         ]);
     }
@@ -385,7 +408,7 @@ fn far_end(h: &Harness<'_, NavesApp>, piece: &GeneratedObject) -> (f64, f64) {
 }
 
 /// The setup with a bridge of the last build picked on the Roads level and replaced by a bridge model.
-fn replaced_span() -> (Setup, BuiltSpan) {
+pub(super) fn replaced_span() -> (Setup, BuiltSpan) {
     let mut s = setup_with_a_bridge();
     let span = span(&s.h);
     let model = bridge_model(&s.h);
@@ -452,6 +475,95 @@ fn g_moves_a_built_piece() {
     // one gesture, one step
     s.key_with(Modifiers::CTRL, Key::Z);
     assert_eq!(s.saved().objects.len(), 0, "the edit is gone");
+}
+
+#[test]
+fn a_replaced_piece_is_not_moved() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    let model = bridge_model(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    s.pick(&model.name);
+    s.h.get_by_role_and_label(Role::Button, "Replace with the picked model")
+        .click();
+    s.h.run_steps(3);
+    let before = s.saved().objects;
+    assert!(matches!(before[0].edit, ObjectAction::Replaced { .. }));
+    s.key(Key::G);
+    s.drag((piece.x, piece.y), (piece.x + 10.0, piece.y + 20.0));
+    assert_eq!(s.saved().objects, before, "the replacement stays");
+    assert!(
+        s.h.query_by_label_contains("is replaced by another model")
+            .is_some(),
+        "the status line says why"
+    );
+    // without the replacement it goes on
+    s.key_with(Modifiers::CTRL, Key::Z);
+    s.drag((piece.x, piece.y), (piece.x + 10.0, piece.y + 20.0));
+    let edits = s.saved().objects;
+    assert!(matches!(edits[0].edit, ObjectAction::Moved { .. }));
+}
+
+#[test]
+fn a_press_beside_a_replaced_piece_is_for_the_tool_of_the_level() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    s.key(Key::G);
+    let model = piece.model.clone();
+    let press = |p: WorldPoint| ViewEvent::Press {
+        at: p,
+        modifiers: Modifiers::NONE,
+        on: Pointed::flat(p),
+    };
+    let object = s.h.state().built_object(&piece.id).unwrap();
+    let app = s.h.state_mut();
+    app.edit_built(&object, ObjectAction::Replaced { model })
+        .unwrap();
+    let mut takes = |p| crate::gui::edit::built::move_event(app, &press(p));
+    assert!(!takes(nowhere()), "it is not on the piece");
+    assert!(takes(at(piece.x, piece.y)));
+    assert!(app.built_drag.is_none());
+}
+
+#[test]
+fn an_edit_made_during_a_move_on_the_map_stays() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    s.key(Key::G);
+    let object = s.h.state().built_object(&piece.id).unwrap();
+    let (from, to) = (at(piece.x, piece.y), at(piece.x + 10.0, piece.y + 20.0));
+    let moved = ObjectAction::Moved {
+        at: (47.544, 12.9724),
+        yaw_deg: 12.0,
+    };
+    let replaced = ObjectAction::Replaced {
+        model: piece.model.clone(),
+    };
+    for theirs in [moved, replaced, ObjectAction::Deleted] {
+        s.send(&[ViewEvent::Press {
+            at: from,
+            modifiers: Modifiers::NONE,
+            on: Pointed::flat(from),
+        }]);
+        assert!(s.h.state().built_drag.is_some(), "{theirs:?}");
+        let app = s.h.state_mut();
+        app.edit_built(&object, theirs.clone()).unwrap();
+        s.send(&[ViewEvent::Release {
+            at: to,
+            modifiers: Modifiers::NONE,
+            on: Pointed::flat(to),
+        }]);
+        assert_eq!(s.saved().objects[0].edit, theirs);
+        s.h.state_mut()
+            .change_built(&object, &BuiltChange::Reset)
+            .unwrap();
+        s.h.run_steps(1);
+    }
 }
 
 #[test]
@@ -632,6 +744,77 @@ fn picking_a_model_with_a_piece_selected_offers_replace() {
         edits[0].generated_model, piece.model,
         "the model the build placed it with"
     );
+}
+
+#[test]
+fn a_general_model_on_a_generated_object_has_its_outline_and_no_port_ticks() {
+    let game = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    super::models::write_game(game.path());
+    let (from, to) = (game.path().to_path_buf(), cache.path().to_path_buf());
+    let mut s = setup_of(false, 1.0, |app| {
+        app.with_model_loader(Arc::new(move |_, _| {
+            ModelCatalog::open(&from, &[], "english", &to)
+                .map_err(|e| ModelsError::other(e.to_string()))
+        }))
+    });
+    let piece = piece(&s.h);
+    let ticks = |s: &Setup| {
+        s.h.state()
+            .built_shapes()
+            .iter()
+            .filter(|shape| matches!(shape, OverlayShape::Tick { .. }))
+            .count()
+    };
+    let outline = |s: &Setup, gone: bool| {
+        s.h.state()
+            .built_shapes()
+            .into_iter()
+            .find_map(|shape| match shape {
+                OverlayShape::Outline {
+                    points, removed, ..
+                } if removed == gone => Some(points),
+                _ => None,
+            })
+            .expect("an outline")
+    };
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    assert_eq!(ticks(&s), 2, "a road piece has its two ports");
+    s.pick("Red house");
+    s.h.get_by_role_and_label(Role::Button, "Replace with the picked model")
+        .click();
+    s.h.run_steps(3);
+    s.h.state_mut().reload_roads();
+    wait_for_the_roads(s.h.state_mut());
+    s.h.run_steps(3);
+    let house = "dz\\structures\\residential\\house.p3d";
+    assert!(
+        s.h.state()
+            .built_objects()
+            .iter()
+            .any(|o| o.id == piece.id && o.model == house),
+        "the build put the house there"
+    );
+    assert_eq!(outline(&s, false).len(), 4, "the box of the house");
+    assert_eq!(ticks(&s), 0, "a house has no ports");
+    // a generated object that is a general model and is taken away keeps its outline
+    let generated_model = house.to_string();
+    let frame = s.frame();
+    let at = frame.to_geo(piece.x, piece.y).unwrap();
+    let new = NewObjectEdit {
+        object: piece.id.clone(),
+        generated_model,
+        generated_at: at,
+        generated_yaw_deg: piece.yaw.to_degrees(),
+        edit: ObjectAction::Deleted,
+        by: By::User,
+    };
+    s.h.state_mut()
+        .edit_objects(|objects, _| objects.set_object_edit(new))
+        .unwrap();
+    s.h.run_steps(3);
+    assert_eq!(outline(&s, true).len(), 4, "the box of the house");
 }
 
 #[test]
@@ -889,4 +1072,310 @@ fn a_span_without_a_replacement_only_says_what_to_do() {
         0,
         "there is nothing to reset"
     );
+}
+
+impl Setup {
+    /// A click at the ground point `at` with the object `key` in front of it.
+    fn click_through(&mut self, at: WorldPoint, key: ObjectKey, modifiers: Modifiers) {
+        let on = Pointed {
+            at,
+            z: Some(3.0),
+            hit: Hit::Object(key),
+            footing: crate::gui::viewport::Footing::Here,
+            has_ground: true,
+        };
+        self.send(&[ViewEvent::Click { at, modifiers, on }]);
+    }
+}
+
+/// A point of the map with nothing built near it.
+fn nowhere() -> WorldPoint {
+    at(30.0, 30.0)
+}
+
+#[test]
+fn a_click_on_the_box_of_a_built_object_selects_it() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    s.level(Key::Num7);
+    s.click_through(
+        nowhere(),
+        ObjectKey::Built(piece.id.clone()),
+        Modifiers::NONE,
+    );
+    assert_eq!(s.target(), Some(Target::Built(piece.id.clone())));
+    // on the Roads level it is the road piece there
+    s.level(Key::Num4);
+    s.h.state_mut().selection = None;
+    s.click_through(
+        nowhere(),
+        ObjectKey::Built(piece.id.clone()),
+        Modifiers::NONE,
+    );
+    let selection = s.h.state().selection.clone().expect("the piece is picked");
+    assert_eq!(selection.level, Level::Roads);
+    assert_eq!(
+        selection.origin,
+        Some(format!("Generated from {}.", piece.id))
+    );
+}
+
+#[test]
+fn on_the_roads_level_the_source_way_comes_before_the_box() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    let way = bridge_candidates(s.h.state()).pop().expect("a road");
+    let session = s.h.state().edit.session().unwrap();
+    let projected = session
+        .projected()
+        .iter()
+        .find(|w| w.id == way.id)
+        .expect("the way is on the map");
+    let point = projected.points[0].1;
+    s.level(Key::Num4);
+    s.click_through(point, ObjectKey::Built(piece.id.clone()), Modifiers::NONE);
+    assert!(
+        matches!(s.target(), Some(Target::Way(_) | Target::Node { .. })),
+        "{:?}",
+        s.target()
+    );
+}
+
+#[test]
+fn move_takes_the_built_object_the_pointer_is_on() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    s.key(Key::G);
+    let from = nowhere();
+    let to = at(from.x + 10.0, from.y + 20.0);
+    s.send(&[
+        ViewEvent::Press {
+            at: from,
+            modifiers: Modifiers::NONE,
+            on: Pointed {
+                at: from,
+                z: Some(3.0),
+                hit: Hit::Object(ObjectKey::Built(piece.id.clone())),
+                footing: crate::gui::viewport::Footing::Here,
+                has_ground: true,
+            },
+        },
+        ViewEvent::Release {
+            at: to,
+            modifiers: Modifiers::NONE,
+            on: Pointed::flat(to),
+        },
+    ]);
+    let edits = s.saved().objects;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    let ObjectAction::Moved { at, .. } = edits[0].edit else {
+        panic!("not moved: {:?}", edits[0].edit);
+    };
+    let (x, y) = s.position(at);
+    assert!(
+        (x - piece.x - 10.0).abs() < 0.05 && (y - piece.y - 20.0).abs() < 0.05,
+        "{x} {y} from {piece:?}"
+    );
+}
+
+#[test]
+fn a_click_on_the_box_of_a_bridge_replacement_selects_its_span() {
+    let (mut s, span) = replaced_span();
+    let id = s.saved().bridges[0].id;
+    s.h.state_mut().tool = ToolId::SELECT;
+    s.h.state_mut().selection = None;
+    s.level(Key::Num4);
+    s.click_through(nowhere(), ObjectKey::Bridge(id), Modifiers::NONE);
+    assert_eq!(s.target(), Some(Target::Span(span.id)));
+}
+
+/// The piece of the last build whose id and data are checked: what the Roads level shows for `object` is its own.
+fn roads_selection_of(s: &mut Setup, object: &GeneratedObject) -> Selection {
+    s.h.state_mut().selection = None;
+    s.click_through(
+        nowhere(),
+        ObjectKey::Built(object.id.clone()),
+        Modifiers::NONE,
+    );
+    s.h.state()
+        .selection
+        .clone()
+        .unwrap_or_else(|| panic!("{} is not picked", object.id))
+}
+
+fn row<'a>(selection: &'a Selection, name: &str) -> Option<&'a str> {
+    selection
+        .rows
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v.as_str())
+}
+
+#[test]
+fn every_road_object_shows_its_own_data_on_the_roads_level() {
+    let mut s = setup_with_a_bridge();
+    s.level(Key::Num4);
+    let generated = s.h.state().generated_roads().unwrap();
+    let objects = s.h.state().built_objects();
+    let checked = |id: &ObjectId| {
+        generated
+            .pieces
+            .iter()
+            .find(|p| p.id.feature == id.feature && p.id.slot == id.slot)
+    };
+    let (mut measured, mut unmeasured) = (Vec::new(), 0);
+    for object in objects.iter().filter(|o| o.id.preset == "road") {
+        let selection = roads_selection_of(&mut s, object);
+        assert_eq!(selection.level, Level::Roads);
+        assert_eq!(
+            selection.origin,
+            Some(format!("Generated from {}.", object.id))
+        );
+        let model = object.model.rsplit('\\').next().unwrap();
+        assert_eq!(row(&selection, "Model"), Some(model), "{}", object.id);
+        assert!((selection.at.x - object.x).abs() < 1e-9);
+        if let Some(piece) = checked(&object.id) {
+            let shown = format!("{:.0} m", piece.width);
+            assert_eq!(row(&selection, "Width"), Some(shown.as_str()));
+            measured.push(object);
+        } else {
+            // a bridge part or an end cap borrows no neighbour's numbers
+            assert_eq!(row(&selection, "Width"), None, "{}", object.id);
+            unmeasured += 1;
+        }
+    }
+    assert!(unmeasured > 0, "bridge parts and end caps");
+    // another row of a panel grid: its own object, the measurements of the first row
+    let first = measured.first().expect("measured pieces");
+    let row_id = ObjectId {
+        preset: "road-1".to_string(),
+        ..first.id.clone()
+    };
+    let at = (first.x + 3.0, first.y);
+    super::objects::inject(s.h.state_mut(), &row_id, &first.model, at, 0.0);
+    let second = s.h.state().built_object(&row_id).expect("injected");
+    let selection = roads_selection_of(&mut s, &second);
+    assert_eq!(selection.origin, Some(format!("Generated from {row_id}.")));
+    let shown = format!("{:.0} m", checked(&row_id).expect("shared").width);
+    assert_eq!(row(&selection, "Width"), Some(shown.as_str()));
+}
+
+#[test]
+fn alt_click_on_a_deck_selects_its_span_whatever_the_ground_behind() {
+    let mut s = setup_with_a_bridge();
+    s.level(Key::Num4);
+    let span = span(&s.h);
+    let on = |key| Pointed {
+        at: at(span.at.0, span.at.1),
+        z: Some(100.0),
+        hit: Hit::Object(key),
+        footing: crate::gui::viewport::Footing::Here,
+        has_ground: true,
+    };
+    let key = ObjectKey::Built(span.objects[0].clone());
+    s.send(&[ViewEvent::Click {
+        at: nowhere(),
+        modifiers: Modifiers::ALT,
+        on: on(key.clone()),
+    }]);
+    assert_eq!(s.target(), Some(Target::Span(span.id.clone())));
+    // without Alt the way under the deck, not one at the ground point behind it
+    s.level(Key::Num4);
+    s.h.state_mut().selection = None;
+    s.send(&[ViewEvent::Click {
+        at: nowhere(),
+        modifiers: Modifiers::NONE,
+        on: on(key),
+    }]);
+    assert!(
+        matches!(s.target(), Some(Target::Way(_) | Target::Node { .. })),
+        "{:?}",
+        s.target()
+    );
+}
+
+#[test]
+fn alt_click_on_an_object_over_a_deck_selects_the_object() {
+    let mut s = setup_with_a_bridge();
+    let span = span(&s.h);
+    let new = super::models::placed(0, s.frame().to_geo(650.0, 550.0).unwrap(), "house.p3d");
+    let id = {
+        let new = naves_core::edits::objects::NewModel {
+            model: new.model,
+            at: new.at,
+            yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+            scale: 1.0,
+            height: new.height,
+            earthwork: None,
+            by: By::User,
+        };
+        let app = s.h.state_mut();
+        app.edit_objects(|objects, _| objects.add_model(new))
+            .unwrap()
+    };
+    let piece = piece(&s.h);
+    // the ray goes on through the object to the ground under the deck
+    let behind = at(span.at.0, span.at.1);
+    for (key, target) in [
+        (ObjectKey::Placed(id), Target::Model(id)),
+        (
+            ObjectKey::Built(piece.id.clone()),
+            Target::Built(piece.id.clone()),
+        ),
+    ] {
+        s.level(Key::Num4);
+        s.h.state_mut().selection = None;
+        s.click_through(behind, key, Modifiers::ALT);
+        assert_eq!(s.target(), Some(target));
+    }
+}
+
+#[test]
+fn a_click_on_a_box_whose_object_is_gone_selects_nothing_behind_it() {
+    let mut s = setup_with_a_bridge();
+    let span = span(&s.h);
+    let piece = piece(&s.h);
+    let gone = ObjectId {
+        slot: 4_000_000,
+        ..piece.id.clone()
+    };
+    let (on_piece, on_span) = (at(piece.x, piece.y), at(span.at.0, span.at.1));
+    for (level, key, behind, modifiers) in [
+        (
+            Key::Num7,
+            ObjectKey::Built(gone.clone()),
+            on_piece,
+            Modifiers::NONE,
+        ),
+        (Key::Num7, ObjectKey::Placed(99), on_piece, Modifiers::NONE),
+        // the way under it is not taken either
+        (
+            Key::Num4,
+            ObjectKey::Built(gone.clone()),
+            on_piece,
+            Modifiers::NONE,
+        ),
+        (
+            Key::Num4,
+            ObjectKey::Built(gone.clone()),
+            on_span,
+            Modifiers::ALT,
+        ),
+        (Key::Num4, ObjectKey::Bridge(99), on_span, Modifiers::ALT),
+    ] {
+        s.level(level);
+        s.click(behind.x, behind.y);
+        assert!(s.h.state().selection.is_some(), "there is something behind");
+        s.click_through(behind, key.clone(), modifiers);
+        assert_eq!(s.h.state().selection, None, "{key:?}");
+    }
+    // the Terrain level looks through the objects
+    s.level(Key::Num1);
+    s.click_through(on_piece, ObjectKey::Built(gone), Modifiers::NONE);
+    let level = s.h.state().selection.as_ref().map(|s| s.level);
+    assert_eq!(level, Some(Level::Terrain));
 }

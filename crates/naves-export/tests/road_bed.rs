@@ -16,6 +16,7 @@ fn grass() -> SurfaceGrid {
 
 fn stretch(id: &str, a: (f64, f64), b: (f64, f64), bridge: bool, tunnel: bool) -> Stretch {
     Stretch {
+        service: false,
         id: id.to_string(),
         family: Family::Asf3,
         drivable: true,
@@ -36,6 +37,8 @@ fn stretch(id: &str, a: (f64, f64), b: (f64, f64), bridge: bool, tunnel: bool) -
         plan: false,
         earthwork: true,
         link: false,
+        unclassified: false,
+        path: false,
         ways: Vec::new(),
     }
 }
@@ -198,6 +201,7 @@ fn path(id: i64, points: &[(f64, f64)], street: bool) -> Feature {
         kind: FeatureKind::Path {
             width_m: 3.0,
             street,
+            trackbed: false,
         },
         points: points.to_vec(),
         nodes: (0..100).take(points.len()).map(|i| id * 100 + i).collect(),
@@ -376,6 +380,34 @@ fn an_aisle_across_two_touching_lots_is_not_painted() {
     );
 }
 
+// ---- the bed of a railway ----
+
+#[test]
+fn a_rail_bed_is_painted_as_wide_as_the_bed_and_not_under_a_bridge() {
+    use naves_export::generate::{RailBed, paint_rails};
+    let bed = |id: &str, y: f64, width: f64, shaped: bool| RailBed {
+        stretch: id.to_string(),
+        points: vec![(50.0, y), (400.0, y)],
+        width_m: width,
+        shaped,
+        trackbed: false,
+    };
+    let mut surfaces = SurfaceGrid::from_fn(500, 1.0, |_, _| SurfaceClass::Grass);
+    paint_rails(
+        &mut surfaces,
+        &[
+            bed("single", 100.0, 6.0, true),
+            bed("double", 200.0, 10.5, true),
+            bed("bridge", 300.0, 6.0, false),
+        ],
+    );
+    let soil = |x: f64, y: f64| surfaces.at(x, y) == SurfaceClass::Soil;
+    assert!(soil(200.0, 100.0) && soil(200.0, 203.0));
+    assert!(!soil(200.0, 105.5), "the single bed is 6 m and a margin");
+    assert!(soil(200.0, 205.5), "the double bed is wider");
+    assert!(!soil(200.0, 300.0), "no bed under a bridge");
+}
+
 // ---- the edge width of the cells a path or a bed paints ----
 
 /// The edge width of the cell at the map position (`x`, `y`), in steps of `EDGE_STEP_M`.
@@ -470,4 +502,24 @@ fn a_lot_keeps_the_edge_it_has() {
     );
     assert_eq!(surfaces.at(120.0, 120.0), SurfaceClass::Tarmac);
     assert_eq!(edge_at(&surfaces, 120.0, 120.0), 32, "a lot keeps its edge");
+}
+
+#[test]
+fn rail_bed_cells_are_hard() {
+    use naves_export::generate::{RailBed, paint_rails};
+    let mut surfaces = grass();
+    surfaces.fill_edge(32);
+    paint_rails(
+        &mut surfaces,
+        &[RailBed {
+            stretch: "rail".to_string(),
+            points: vec![(50.0, 100.0), (400.0, 100.0)],
+            width_m: 6.0,
+            shaped: true,
+            trackbed: false,
+        }],
+    );
+    assert_eq!(surfaces.at(200.0, 100.0), SurfaceClass::Soil, "painted");
+    assert_eq!(edge_at(&surfaces, 200.0, 100.0), 0, "a rail bed is hard");
+    assert_eq!(edge_at(&surfaces, 200.0, 300.0), 32, "the ground beside it");
 }

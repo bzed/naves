@@ -75,7 +75,8 @@ pub const PLACE_TOOLS: &[ToolDef] = &[ToolDef {
     on_event: Some(place::place_event),
 }];
 
-/// The items of the level: every model of the game's catalogue.
+/// The items of the level: the road pieces. The other models of the game are the browser's, not items of a level
+/// (see `gui::models`).
 #[must_use]
 pub fn items(app: &NavesApp) -> Vec<PaletteItem> {
     app.models()
@@ -110,15 +111,15 @@ fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
 }
 
 fn objects_tooltip() -> String {
-    "What the generation placed: every road piece, junction and bridge as its outline, and the deck of every bridge. \
-     Hidden while the roads are being placed."
+    "What the generation placed: every road piece, junction and bridge as its outline, and the deck of every bridge; \
+     in the 3D view each is a box. Hidden while the roads are being placed."
         .to_string()
 }
 
 fn trees_tooltip() -> String {
     format!(
         "The trees, bushes and hedge plants the vegetation stage placed, one mark each, while the view shows less than \
-         {} m in a pixel. Click one to select it; G moves it and X takes it away. Nothing grows until the vegetation \
+         {} m in a pixel; in the 3D view each is a box. Click one to select it; G moves it and X takes it away. Nothing grows until the vegetation \
          stage is switched on.",
         crate::gui::trees::MARK_BELOW_M_PER_PX
     )

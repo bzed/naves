@@ -250,12 +250,19 @@ height above the ground **[my call]**, so that flying close over a road and acro
 **Which objects**: everything the build places (road pieces, junctions, bridges, later houses, trees, props) and
 everything in `edits/objects.toml`. The list comes from the same code that writes the world, with the same
 transform (anti-goal 1): a function `object_transform(object, heightmap) -> Mat4` in `naves-export`, used by the WRP
-writer and by the view.
+writer and by the view. It also needs the model's bounding centre and `has_own_origin`: a world file positions the
+bounding centre, not the author's zero (`docs/formats/binarize-world.md`, "Where a world file puts a model").
 
 **Road pieces lie on the ground the way the engine lays them.** The build writes road pieces without pitch ("the
 engine drapes them", `naves-core/src/objects.rs` `piece_transform`), which `docs/formats/road-objects.md` part 2 calls
 untested. Phase 3 starts with an in-game check of how the engine places a piece on a slope and a crest (rigid on its
 origin, or bent to the ground); the view then does exactly that for road pieces, junctions and panels. **[my call]**
+
+**As built (2026-12-25).** Panels are rigid, with a surface of their own (`docs/formats/road-objects.md` part 2), so the
+view does not lay them on the ground; only road pieces and junctions follow it. The shared function takes the finished
+height, not the heightmap: `object_transform(object: &PlacedObject, height: f32, orientation: Orientation,
+centre: Option<[f32; 3]>) -> [f32; 12]`. `centre` is `None` for a model with an origin rule of its own, and
+`orientation_of` says which objects are built upright.
 
 **Stand-ins** (phase 3): each model drawn as its bounding box from the catalog, coloured by kind. They are what the
 view falls back to whenever a model's mesh is not (yet) readable.

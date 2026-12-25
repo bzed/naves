@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::checks::{DriveState, PieceCheck};
 use naves_core::features::{FeatureKind, classify};
+use naves_core::objects::GeneratedObject;
 use naves_core::render::MapLayer;
+use naves_export::build::is_road_preset;
 use naves_export::generate::Generated;
 
 use super::{Level, LevelDef, ToolDef, number_row, road_items};
@@ -183,7 +185,13 @@ fn class_width(tags: &[(&str, &str)]) -> f64 {
     match classify(&tags) {
         Some(FeatureKind::Road { family, .. }) => family.width_m(),
         Some(FeatureKind::Path { width_m, .. }) => width_m,
-        None => 2.0,
+        // a line of rails and a waterway are not in the list of road classes
+        Some(
+            FeatureKind::Rail { .. }
+            | FeatureKind::Waterway { .. }
+            | FeatureKind::WaterPoint { .. },
+        )
+        | None => 2.0,
     }
 }
 
@@ -217,6 +225,7 @@ pub fn items(app: &NavesApp) -> Vec<PaletteItem> {
                 size_m: Some(width_m),
                 detail: None,
                 tags: vec![],
+                meta: None,
             }
         })
         .collect();
@@ -259,6 +268,7 @@ pub(in crate::gui) fn model_item(
         size_m: Some(length_m),
         detail: None,
         tags: vec![],
+        meta: None,
     })
 }
 
@@ -581,6 +591,9 @@ pub(crate) fn family_name(family: Family) -> &'static str {
         Family::City => "Street",
         Family::Grav => "Gravel",
         Family::Mud => "Dirt track",
+        Family::Rail => "Railway",
+        Family::RailSmall => "Narrow-gauge railway",
+        Family::Water => "Water",
     }
 }
 
@@ -603,6 +616,64 @@ fn distance_to(piece: &PieceCheck, at: WorldPoint) -> f64 {
         0.0
     };
     (at.x - piece.start.0 - along * dx).hypot(at.y - piece.start.1 - along * dy)
+}
+
+/// What a piece of road with the model `model` shows: the file, surface, width, grade and whether it can be driven.
+fn piece_rows(model: &str, piece: &PieceCheck) -> Vec<(String, String)> {
+    vec![
+        ("Model".to_string(), file_name(model)),
+        ("Surface".to_string(), family_name(piece.family).to_string()),
+        ("Width".to_string(), format!("{:.0} m", piece.width)),
+        ("Grade".to_string(), format!("{:.0} %", piece.grade * 100.0)),
+        (
+            "Cross fall".to_string(),
+            format!("{:.0} %", piece.cross_fall * 100.0),
+        ),
+        (
+            "Off the ground".to_string(),
+            format!("{:.2} m", piece.miss_m),
+        ),
+        (
+            "Can be driven".to_string(),
+            state_text(piece.state).to_string(),
+        ),
+    ]
+}
+
+/// The file of a model path.
+fn file_name(model: &str) -> String {
+    model.rsplit('\\').next().unwrap_or(model).to_string()
+}
+
+/// The road, track or water object `object` of the build as the Roads level shows it: its own model and place, with
+/// the measurements of its piece among `pieces`. A bridge part, an end cap, track and water are not measured.
+#[must_use]
+pub fn object_selection(pieces: &[PieceCheck], object: &GeneratedObject) -> Selection {
+    let id = &object.id;
+    // the rows of a panel grid share the measurements of the first
+    let piece = pieces
+        .iter()
+        .find(|p| p.id.feature == id.feature && p.id.slot == id.slot)
+        .filter(|_| is_road_preset(&id.preset));
+    let (title, rows) = match piece {
+        Some(piece) => ("Road piece".to_string(), piece_rows(&object.model, piece)),
+        None => (
+            model_name(&object.model),
+            vec![("Model".to_string(), file_name(&object.model))],
+        ),
+    };
+    Selection {
+        level: Level::Roads,
+        title,
+        rows,
+        origin: Some(format!("Generated from {id}.")),
+        at: WorldPoint {
+            x: object.x,
+            y: object.y,
+        },
+        span_m: Some(120.0),
+        target: None,
+    }
 }
 
 /// The piece of road at a point: its model, surface, grade and whether it can be driven.
@@ -628,25 +699,7 @@ fn pick(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
             };
             d(a).total_cmp(&d(b))
         });
-    let model = object.map_or("", |o| o.model.rsplit('\\').next().unwrap_or(&o.model));
-    let rows = vec![
-        ("Model".to_string(), model.to_string()),
-        ("Surface".to_string(), family_name(piece.family).to_string()),
-        ("Width".to_string(), format!("{:.0} m", piece.width)),
-        ("Grade".to_string(), format!("{:.0} %", piece.grade * 100.0)),
-        (
-            "Cross fall".to_string(),
-            format!("{:.0} %", piece.cross_fall * 100.0),
-        ),
-        (
-            "Off the ground".to_string(),
-            format!("{:.2} m", piece.miss_m),
-        ),
-        (
-            "Can be driven".to_string(),
-            state_text(piece.state).to_string(),
-        ),
-    ];
+    let rows = piece_rows(object.map_or("", |o| &o.model), piece);
     Some(Selection {
         level: Level::Roads,
         title: "Road piece".to_string(),

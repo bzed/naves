@@ -6,7 +6,13 @@
 use std::path::PathBuf;
 
 use naves_core::prefs::{Preferences, config_dir, default_path};
-use naves_export::tools::{ToolError, Tools, locate_preferring};
+use naves_export::model_catalog::ModPlaces;
+use naves_export::tools::{
+    GameDirs, ToolError, Tools, locate_game_preferring, locate_preferring,
+    steam_libraries_preferring,
+};
+
+use crate::mcp::host::ModelPlaces;
 
 use crate::output;
 
@@ -40,5 +46,34 @@ pub fn locate_tools() -> Result<Tools, ToolError> {
             "warning: the settings file is damaged and is ignored: {problem}"
         ));
     }
-    locate_preferring(&prefs.tools)
+    let mut tools = locate_preferring(&prefs.tools)?;
+    tools.mods.mods_path = prefs.models.mods_path;
+    Ok(tools)
+}
+
+/// Finds the game folder and the cache folder alone, for the models of the game (see [`locate_game_preferring`]).
+/// A damaged settings file is left out, as in [`locate_tools`], which says so.
+///
+/// # Errors
+///
+/// As [`locate_game_preferring`].
+pub fn locate_game() -> Result<GameDirs, ToolError> {
+    locate_game_preferring(&load().0.tools)
+}
+
+/// [`locate_game`] with the places of the mods, as [`locate_tools`] has them: what the models are read from.
+///
+/// # Errors
+///
+/// As [`locate_game_preferring`].
+pub fn locate_models() -> Result<ModelPlaces, ToolError> {
+    let prefs = load().0;
+    Ok(ModelPlaces {
+        dirs: locate_game_preferring(&prefs.tools)?,
+        mods: ModPlaces::of(
+            &steam_libraries_preferring(&prefs.tools),
+            prefs.models.mods_path,
+        ),
+        language: prefs.models.language,
+    })
 }

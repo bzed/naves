@@ -17,15 +17,15 @@ with alpha test and a normal map. Instances are batched per (model, LOD); LOD by
 the drape stands in. Stand-ins of phase 3 remain the fallback for any model that does not read. Thumbnails and the
 agent's previews come from `dayzmake_core::render`, which draws on the CPU; the turning preview uses our renderer.
 
-**Tech Stack:** Rust 1.99; `dayzmake-core` ≥ 0.7.1 with `index` + `render` (which includes `image`), reached through
+**Tech Stack:** Rust 1.99; `dayzmake-core` ≥ 0.7.3 with `index` + `render` (which includes `image`), reached through
 phase 1b's `naves-export::game_files::GameFiles`; `naves-render` (wgpu: BC textures where `Features::TEXTURE_COMPRESSION_BC` exists), `naves` GUI and MCP.
 
 **Spec:** `docs/superpowers/specs/2026-12-01-3d-view-design.md` sections 5.0 items 1–4, 5.1 (thumbnails, preview),
 5.4 (real models), 5.9, 5.10 (`model_info`, `model_preview`), 7 (phase 4).
 
-**Blocked by:** phase 3 merged (and with it phase 1b, which bumps `dayzmake-core` to 0.7.1 and adds `GameFiles`).
+**Blocked by:** phase 3 merged (and with it phase 1b, which bumps `dayzmake-core` to 0.7.2 and adds `GameFiles`).
 Tasks 5 (thumbnails only) and 6 need phase 1b alone and can come before phase 3; Task 6 also needs
-bzed/dayzmake#174 (the turn of the camera) in a release. Readers that are missing in
+bzed/dayzmake#174 (the turn of the camera), released in 0.7.2 as `render::Turn`. Readers that are missing in
 dayzmake-core still go there first, not into Náves (design 5.0).
 
 ## Global Constraints
@@ -68,7 +68,7 @@ dayzmake-core still go there first, not into Náves (design 5.0).
 
 ### Task 1: Textures and materials through `GameFiles`
 
-The bump to 0.7.1 and `GameFiles` come from phase 1b Task 1. This task adds what models need on top: a model names its
+The bump to 0.7.2 and `GameFiles` come from phase 1b Task 1. This task adds what models need on top: a model names its
 textures and `.rvmat`s by game path, often in another PBO or mod than the model.
 
 **Files:** Modify `crates/naves-export/src/game_files.rs`; Test `crates/naves-export/tests/game_files.rs`

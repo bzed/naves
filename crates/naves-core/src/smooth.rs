@@ -544,6 +544,105 @@ pub fn min_radius(catalog: &PieceCatalog, family: Family) -> Option<f64> {
     catalog.tightest_arc(family)
 }
 
+/// What [`widen_line`] holds and allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WidenOptions {
+    /// Hold the heading at the start of the line (the first segment), not only its position.
+    pub hold_start_heading: bool,
+    /// Hold the heading at the end of the line.
+    pub hold_end_heading: bool,
+    /// Let a zone around an open corner cut inward as well (as the roads do); off, the line is widened outward only.
+    pub inward_ok: bool,
+}
+
+/// A line widened by [`widen_line`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct WidenedLine {
+    /// The widened line, resampled at [`SAMPLE_M`]; its first and last point are those of the line given.
+    pub line: Vec<(f64, f64)>,
+    /// How many tight zones the line had and how many of them reached the radius (the others are not widened enough).
+    pub zones: usize,
+    /// How many of the zones reached the minimum radius.
+    pub reached: usize,
+    /// The furthest any sample of the line lies from the original line, in metres.
+    pub max_move_m: f64,
+}
+
+/// Widens the tight curves of one open line outward to `minimum` (metres of radius), with the first and last point held (and, as `options` say, the first and last segment with them: the heading at the ends):
+/// the line is resampled at [`SAMPLE_M`] and goes through the widening pass of [`smooth_graph`] as a chain of one
+/// link that is not a bridge and has no fit before it. `None` when the line has no sample tighter than `minimum` (it is
+/// not changed), is shorter than three samples, has a point that is not finite or `minimum` cannot be used; also when
+/// the solver fails.
+#[must_use]
+pub fn widen_line(
+    line: &[(f64, f64)],
+    minimum: f64,
+    in_water: WaterTest<'_>,
+    options: WidenOptions,
+) -> Option<WidenedLine> {
+    if !widen::usable(minimum) || line.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+        return None;
+    }
+    let samples = resample(line, SAMPLE_M);
+    let n = samples.len();
+    if !(3..=MAX_CHAIN_SAMPLES).contains(&n) {
+        return None;
+    }
+    // the end samples are held, and the next one where the heading is: a stretch before or after the line meets
+    // it pose to pose
+    let movable: Vec<bool> = (0..n)
+        .map(|k| {
+            let start_held = if options.hold_start_heading { 2 } else { 1 };
+            let end_held = if options.hold_end_heading { 2 } else { 1 };
+            k >= start_held && k + end_held < n
+        })
+        .collect();
+    // the fit first, as for a road: the corners of a polyline whose vertices are far apart are not tight curves
+    let fit_samples: Vec<Sample> = samples
+        .iter()
+        .zip(&movable)
+        .map(|(&at, &free)| Sample {
+            at,
+            fixed: !free,
+            stiffness: 1.0,
+        })
+        .collect();
+    let fitted = smooth_line(&fit_samples, &SmoothParams::default()).ok()?;
+    let outcome = widen::widen_chain(&widen::ChainLine {
+        original: line,
+        fitted: &fitted,
+        bounds: &[n - 1],
+        link_minimum: &[minimum],
+        link_bridge: &[false],
+        movable: &movable,
+        resampled: &samples,
+        in_water,
+        inward_ok: options.inward_ok,
+    })?;
+    if outcome.error.is_some() {
+        return None;
+    }
+    let max_move_m = outcome
+        .line
+        .iter()
+        .map(|&p| {
+            line.windows(2)
+                .filter_map(|w| match w {
+                    [a, b] => Some(segment_distance(p, *a, *b)),
+                    _ => None,
+                })
+                .fold(f64::INFINITY, f64::min)
+        })
+        .filter(|d| d.is_finite())
+        .fold(0.0, f64::max);
+    Some(WidenedLine {
+        zones: outcome.zones.len(),
+        reached: outcome.zones.iter().filter(|z| z.reached).count(),
+        line: outcome.line,
+        max_move_m,
+    })
+}
+
 /// An end of a stretch: the stretch's index and whether it is its start.
 type Arm = (usize, bool);
 
@@ -1056,6 +1155,7 @@ fn solve_chain(
             movable: &movable,
             resampled: &resampled,
             in_water: context.in_water,
+            inward_ok: true,
         }),
         _ => None,
     };
@@ -1297,6 +1397,7 @@ fn smooth_graph_with(
     params: &SmoothParams,
     widen_on: bool,
 ) -> (RoadGraph, SmoothReport) {
+    let _span = tracing::debug_span!("fn.smooth.smooth_graph").entered();
     let mut tally = Tally::new(graph);
     let plans = unheld_chains(graph, &mut tally.kept);
     let family_minimum: Vec<f64> = graph.stretches.iter().map(min_radius).collect();

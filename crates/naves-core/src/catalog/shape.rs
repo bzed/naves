@@ -484,7 +484,8 @@ impl Span {
 }
 
 /// Whether every coordinate is a number within [`MAX_COORDINATE_M`] of the origin.
-pub(crate) fn sane(points: &[[f32; 3]]) -> bool {
+#[must_use]
+pub fn sane(points: &[[f32; 3]]) -> bool {
     points
         .iter()
         .flatten()

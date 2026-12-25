@@ -41,6 +41,8 @@ pub struct OdolModel {
     pub bbox_min: [f32; 3],
     /// Upper corner of the bounding box in model coordinates.
     pub bbox_max: [f32; 3],
+    /// The bounding centre: a point in model coordinates plus this gives the coordinates of the author.
+    pub centre: [f32; 3],
     /// Named points of the memory LOD, with the selection names lower-cased.
     /// Empty if the model has no memory LOD.
     pub memory: BTreeMap<String, Vec<[f32; 3]>>,
@@ -115,6 +117,7 @@ pub fn from_core(odol: &Odol) -> Result<OdolModel, OdolError> {
         version: odol.version,
         bbox_min: odol.bbox_min,
         bbox_max: odol.bbox_max,
+        centre: odol.bounding_center,
         memory: odol.memory_points().into_iter().collect(),
         properties: odol.geometry_properties().into_iter().collect(),
         geometry: None,
@@ -185,8 +188,59 @@ pub mod synthetic {
         }
     }
 
+    /// A mesh to write with [`model_bytes_with_meshes`].
+    #[derive(Debug, Clone, Default)]
+    pub struct SyntheticMesh {
+        /// The vertices, in model coordinates.
+        pub vertices: Vec<[f32; 3]>,
+        /// The faces, each with 3 or 4 vertex indices.
+        pub faces: Vec<Vec<u16>>,
+        /// The named selections.
+        pub selections: Vec<SyntheticSelection>,
+    }
+
+    /// A named selection of a [`SyntheticMesh`].
+    #[derive(Debug, Clone, Default)]
+    pub struct SyntheticSelection {
+        /// The name.
+        pub name: String,
+        /// Indices of faces.
+        pub faces: Vec<u16>,
+        /// Indices of vertices.
+        pub vertices: Vec<u16>,
+    }
+
+    fn put_indices(out: &mut Vec<u8>, indices: &[u16]) {
+        put_u32(out, indices.len());
+        let raw: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        array_body(out, &raw);
+    }
+
     /// One LOD: named selections of one point each (`names` index into `vertices`) and the vertices.
     fn lod(names: &[&str], vertices: &[[f32; 3]], faces: &[Vec<u16>]) -> Vec<u8> {
+        let selections = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| SyntheticSelection {
+                name: (*name).to_string(),
+                faces: Vec::new(),
+                vertices: vec![u16::try_from(i).unwrap_or(u16::MAX)],
+            })
+            .collect();
+        mesh_lod(&SyntheticMesh {
+            vertices: vertices.to_vec(),
+            faces: faces.to_vec(),
+            selections,
+        })
+    }
+
+    /// The bytes of one LOD.
+    fn mesh_lod(mesh: &SyntheticMesh) -> Vec<u8> {
+        let SyntheticMesh {
+            vertices,
+            faces,
+            selections,
+        } = mesh;
         let mut lod = Vec::new();
         lod.extend_from_slice(&[0; 12]); // proxies, sub-skeletons, skeleton map
         lod.extend_from_slice(&[0; 56]);
@@ -202,12 +256,12 @@ pub mod synthetic {
             }
         }
         lod.extend_from_slice(&[0; 4]); // sections
-        put_u32(&mut lod, names.len());
-        for (i, name) in names.iter().enumerate() {
-            put_str(&mut lod, name);
-            lod.extend_from_slice(&[0; 4 + 5 + 4]);
-            put_u32(&mut lod, 1);
-            lod.extend_from_slice(&u16::try_from(i).unwrap_or(u16::MAX).to_le_bytes());
+        put_u32(&mut lod, selections.len());
+        for selection in selections {
+            put_str(&mut lod, &selection.name);
+            put_indices(&mut lod, &selection.faces);
+            lod.extend_from_slice(&[0; 5 + 4]);
+            put_indices(&mut lod, &selection.vertices);
             lod.extend_from_slice(&[0; 4]);
         }
         lod.extend_from_slice(&[0; 4]); // properties
@@ -249,6 +303,18 @@ pub mod synthetic {
         faces: &[Vec<u16>],
         roadway: &[[f32; 3]],
     ) -> Vec<u8> {
+        model_bytes_with_centre(points, geometry, faces, roadway, [0.0; 3])
+    }
+
+    /// [`model_bytes_with_lods`] with the bounding `centre`, which a model positions in a world.
+    #[must_use]
+    pub fn model_bytes_with_centre(
+        points: &[(&str, [f32; 3])],
+        geometry: &[[f32; 3]],
+        faces: &[Vec<u16>],
+        roadway: &[[f32; 3]],
+        centre: [f32; 3],
+    ) -> Vec<u8> {
         let names: Vec<&str> = points.iter().map(|(n, _)| *n).collect();
         let vertices: Vec<[f32; 3]> = points.iter().map(|(_, p)| *p).collect();
         let mut lods: Vec<(f32, Vec<u8>)> = Vec::new();
@@ -260,14 +326,68 @@ pub mod synthetic {
             lods.insert(0, (ROADWAY_RESOLUTION, lod(&[], roadway, &[])));
         }
 
+        file_of(&lods, centre, false)
+    }
+
+    /// A model with these Geometry and Roadway LODs (each left out when None), the bounding `centre`, and
+    /// `auto_center` as its flag.
+    #[must_use]
+    pub fn model_bytes_with_meshes(
+        geometry: Option<&SyntheticMesh>,
+        roadway: Option<&SyntheticMesh>,
+        centre: [f32; 3],
+        auto_center: bool,
+    ) -> Vec<u8> {
+        let mut lods = vec![(MEMORY_RESOLUTION, lod(&[], &[], &[]))];
+        lods.extend(geometry.map(|mesh| (GEOMETRY_RESOLUTION, mesh_lod(mesh))));
+        lods.extend(roadway.map(|mesh| (ROADWAY_RESOLUTION, mesh_lod(mesh))));
+        file_of(&lods, centre, auto_center)
+    }
+
+    /// The bytes of an ODOL file of version 56 with one visual LOD, the box from `min` to `max` in model space, and
+    /// the bounding `centre`, which a model positions in a world.
+    #[must_use]
+    pub fn boxed_model_bytes(min: [f32; 3], max: [f32; 3], centre: [f32; 3]) -> Vec<u8> {
+        let vertices: Vec<[f32; 3]> = (0..8_u32)
+            .map(|corner| {
+                std::array::from_fn(|axis| {
+                    let (low, high) = (min.get(axis), max.get(axis));
+                    let pick = if corner & (1 << axis) == 0 { low } else { high };
+                    pick.copied().unwrap_or_default()
+                })
+            })
+            .collect();
+        let faces: Vec<Vec<u16>> = [
+            [0, 1, 3, 2],
+            [4, 6, 7, 5],
+            [0, 4, 5, 1],
+            [2, 3, 7, 6],
+            [0, 2, 6, 4],
+            [1, 5, 7, 3],
+        ]
+        .iter()
+        .map(|quad| quad.to_vec())
+        .collect();
+        file_of(&[(1.0, lod(&[], &vertices, &faces))], centre, false)
+    }
+
+    /// The file of `lods` (resolution and bytes) with the bounding `centre` and the flag `auto_center`.
+    fn file_of(lods: &[(f32, Vec<u8>)], centre: [f32; 3], auto_center: bool) -> Vec<u8> {
         let mut file = Vec::new();
         file.extend_from_slice(b"ODOL");
         put_u32(&mut file, 56);
         put_u32(&mut file, lods.len());
-        for (resolution, _) in &lods {
+        for (resolution, _) in lods {
             file.extend_from_slice(&resolution.to_le_bytes());
         }
-        file.extend_from_slice(&[0; 48 + 24 + 96 + 5 + 28 + 14 + 1 + 1 + 1 + 4 + 34]);
+        // the fixed fields, the bounding box and the visual box; then the centre
+        file.extend_from_slice(&[0; 48 + 48]);
+        for axis in centre {
+            file.extend_from_slice(&axis.to_le_bytes());
+        }
+        file.extend_from_slice(&[0; 168 - 48 - 48 - 12]);
+        file.push(u8::from(auto_center));
+        file.extend_from_slice(&[0; 4 + 28 + 14 + 1 + 1 + 1 + 4 + 34]);
         put_str(&mut file, "road");
         put_str(&mut file, "");
         file.extend_from_slice(&[0; 6 + 1]);
@@ -275,7 +395,7 @@ pub mod synthetic {
         let table = file.len() + 4 * 2 * lods.len() + lods.len();
         let mut at = table;
         let mut ends = Vec::new();
-        for (_, lod) in &lods {
+        for (_, lod) in lods {
             put_u32(&mut file, at);
             at += lod.len();
             ends.push(at);
@@ -284,7 +404,7 @@ pub mod synthetic {
             put_u32(&mut file, end);
         }
         file.extend_from_slice(&vec![1; lods.len()]);
-        for (_, lod) in &lods {
+        for (_, lod) in lods {
             file.extend_from_slice(lod);
         }
         file
