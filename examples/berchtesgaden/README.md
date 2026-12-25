@@ -17,7 +17,12 @@ west.
 *The 3D view of this map, with the village of Königssee in the middle, rendered on 2026-12-25. Terrain and roads are
 what Náves makes from the project. The houses (light) and trees (green) are test objects scattered around the village to
 show placed models; they are not part of the project. Every object is a box of the size of its model, and an orange
-marker stands for a model that nobody has. Elevation: Copernicus GLO-30; roads: © OpenStreetMap contributors.*
+marker stands for a model that nobody has.*
+
+*Elevation: Copernicus DEM GLO-30, © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under
+COPERNICUS by the European Union and ESA; all rights reserved. Roads:
+[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright),
+[ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/).*
 
 | | |
 |---|---|
