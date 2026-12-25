@@ -59,6 +59,7 @@ no water.
   such end.
 - **Roads beside water.** A road next to a river or stream is raised towards the top of its bank where it would lie
   lower, and lowered where it hangs above the slope to it, as far as the road stays drivable (the joint height solve).
+  Beside a creek, ditch or drain, which is dry, it keeps its own height.
   No verge is shaped up to the bank top. Where the road stays lower than the water, the water comes down
   ([below](#beside-roads-tracks-and-lots)); a road that is still under water is reported, and so is one that hangs more
   than 2 m above its slope. A railway is never moved: where one stands under or far above the bank it is reported. A `tunnel=culvert` run has no water beside
@@ -120,6 +121,10 @@ not held down to the water beside it, so that the fill stands high enough for th
 **causeway**: the line keeps its own ground, and bed and water stop beside it. Ways and limits of each are in
 [Troubleshooting](troubleshooting.md#water), with the table that decides which one is made.
 
+The terrain has no holes, so at a culvert the water ends at the fill. Where a stream under 8 m runs into a fill that
+stands high and steep enough over the water, a concrete pipe 0.8 to 1.6 m wide sticks out of the fill there and has the
+stream in its lower part, and so it does on the other side. A lower or a flatter fill has no pipe: the stream ends under its bank.
+
 The bed under a bridge goes up to its deck. Where that takes the ground from under the road at the end of the deck, the
 ground is raised to the road again, but not over another road. What stays open is a `bridge_end_hole`.
 
@@ -135,6 +140,14 @@ where the step built it, and power lines and vegetation keep off a moved channel
 banks. A run that
 stays short is a `corridor_exception` (the cause is known) or a `road_water_conflict` / `rail_water_conflict` (it is not).
 See [Roads beside railways](getting-started.md#roads-beside-railways) and [Troubleshooting](troubleshooting.md).
+
+Once the pieces of the roads and tracks are laid, the water makes room a second time, alone: where a road or track (with
+its terrain cell on either side) or the edge of a lot leaves no bed, the river or stream moves up to 10 m to the side,
+into lower ground rather than higher, and is cut into the ground where it is higher: its level does not rise by the move.
+A river gets no further than 10 m from the line it had before the corridor step, a stream 20 m. It does not cross to the
+other side of a road, a track or other water, it stays under bridges, at weirs, falls, confluences and lakes, and a
+`tunnel=culvert` way is not moved. The build log says how much was moved and how much still lacks room. An abandoned railway gives way to a
+river: its trackbed is interrupted where the bed needs the ground, told as `trackbed_gives_way`.
 
 ## Findings
 
@@ -156,6 +169,7 @@ All are explained in [Troubleshooting](troubleshooting.md).
 | `water_above_road` | water beside a road and above it was left out, or still stands there |
 | `bridge_end_hole` | the road at the end of a bridge has neither deck nor ground under it |
 | `road_in_water`, `rail_in_water` | water lies on a road, lot or track (more than 5 cm over the finished ground), or a track is below the bank beside it |
+| `trackbed_gives_way` | the trackbed of an abandoned railway is interrupted, because a river beside it needs the ground for its bed |
 | `road_over_water`, `rail_bridge_not_built` | a causeway, with the reason no bridge was built |
 | `road_water_conflict`, `rail_water_conflict` | a road or track still lacks room to a channel and the corridor step has no cause for it |
 

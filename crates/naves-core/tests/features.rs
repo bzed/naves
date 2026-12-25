@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use naves_core::catalog::Family;
 use naves_core::features::{
     Feature, FeatureKind, Oneway, Source, WaterKind, WaterLine, bridge_water_lines, classify,
-    rail_features, road_features, water_lines,
+    painted_bridges, rail_features, road_features, water_lines,
 };
 use naves_core::heightmap::MapGeo;
 use naves_core::landcover::GeoWindow;
@@ -533,6 +533,121 @@ fn features_of(ways: Vec<OsmWay>) -> Vec<Feature> {
 
 fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-4
+}
+
+// --- bridges on driveways and parking aisles -----------------------------------------------------------------------
+
+/// A service way at `y = 1000`, 40 m for each node after the first, with `extra` tags.
+fn service(id: i64, nodes: &[i64], extra: &[(&str, &str)]) -> OsmWay {
+    let at: Vec<(f64, f64)> = nodes
+        .iter()
+        .map(|&n| (500.0 + 40.0 * f64::from(i32::try_from(n).unwrap()), 1000.0))
+        .collect();
+    let mut way = way_on_map(id, nodes, &at);
+    way.tags = tags(&[("highway", "service")]);
+    way.tags.extend(tags(extra));
+    way
+}
+
+const DRIVEWAY: (&str, &str) = ("service", "driveway");
+const AISLE: (&str, &str) = ("service", "parking_aisle");
+const BRIDGE: (&str, &str) = ("bridge", "yes");
+
+/// The ids of the ways of `ways` that are roads, and of those the bridges.
+fn roads_and_bridges(ways: Vec<OsmWay>) -> (Vec<i64>, Vec<i64>) {
+    let found = features_of(ways);
+    let of = |bridges_only: bool| {
+        found
+            .iter()
+            .filter(|f| {
+                matches!(f.kind, FeatureKind::Road { bridge, family: Family::City, drivable: true, .. }
+                    if bridge || !bridges_only)
+            })
+            .map(|f| f.way_id)
+            .collect()
+    };
+    (of(false), of(true))
+}
+
+#[test]
+fn a_driveway_bridge_in_the_middle_of_a_road_is_a_road() {
+    let ways = vec![
+        service(1, &[1, 2], &[]),
+        service(2, &[2, 3], &[DRIVEWAY, BRIDGE]),
+        service(3, &[3, 4], &[]),
+    ];
+    assert_eq!(roads_and_bridges(ways), (vec![1, 2, 3], vec![2]));
+}
+
+#[test]
+fn the_streets_that_lead_to_a_bridge_are_roads_with_it() {
+    let ways = vec![
+        service(1, &[1, 2], &[]),
+        service(2, &[2, 3], &[AISLE]),
+        service(3, &[3, 4], &[AISLE, BRIDGE]),
+        service(4, &[4, 5], &[DRIVEWAY]),
+        service(5, &[5, 6], &[]),
+        // off the bridge's way: stays paint
+        service(6, &[4, 9], &[DRIVEWAY]),
+    ];
+    assert_eq!(roads_and_bridges(ways), (vec![1, 2, 3, 4, 5], vec![3]));
+}
+
+#[test]
+fn a_driveway_bridge_to_a_yard_stays_paint() {
+    // a road on one side only
+    let yard = vec![
+        service(1, &[1, 2], &[]),
+        service(2, &[2, 3], &[DRIVEWAY, BRIDGE]),
+        service(3, &[3, 4], &[DRIVEWAY]),
+    ];
+    assert_eq!(roads_and_bridges(yard), (vec![1], vec![]));
+    // out over the bridge and back to the same place on the road
+    let round = vec![
+        service(1, &[1, 2], &[]),
+        service(2, &[2, 3], &[DRIVEWAY, BRIDGE]),
+        service(3, &[3, 4, 2], &[DRIVEWAY]),
+    ];
+    assert_eq!(roads_and_bridges(round), (vec![1], vec![]));
+}
+
+#[test]
+fn a_bridge_for_cars_that_is_only_painted_is_told() {
+    let mut trail = service(3, &[2, 8], &[("sac_scale", "hiking"), BRIDGE]);
+    trail.tags.insert("highway".into(), "track".into());
+    let mut footbridge = service(4, &[2, 9], &[BRIDGE]);
+    footbridge.tags.insert("highway".into(), "footway".into());
+    let ways = vec![
+        service(1, &[1, 2], &[]),
+        // to a yard, and with no road beyond it
+        service(2, &[2, 4], &[DRIVEWAY, BRIDGE]),
+        trail,
+        footbridge,
+        // a bridge that is built, and a driveway on the ground
+        service(5, &[2, 10], &[BRIDGE]),
+        service(6, &[2, 11], &[DRIVEWAY]),
+    ];
+    let told = painted_bridges(&ways, &features_of(ways.clone()));
+    assert_eq!(told.iter().map(|t| t.0).collect::<Vec<_>>(), vec![2, 3]);
+    let (x, y) = told[0].1;
+    assert!(near(x, 620.0) && near(y, 1000.0), "{x} {y}");
+}
+
+#[test]
+fn a_driveway_without_a_bridge_stays_paint_and_so_does_a_long_way_round() {
+    let plain = vec![
+        service(1, &[1, 2], &[]),
+        service(2, &[2, 3], &[DRIVEWAY]),
+        service(3, &[3, 4], &[]),
+    ];
+    assert_eq!(roads_and_bridges(plain), (vec![1, 3], vec![]));
+    let mut long = vec![
+        service(1, &[1, 2], &[]),
+        service(2, &[2, 3], &[DRIVEWAY, BRIDGE]),
+    ];
+    long.extend((3..8).map(|n| service(n, &[n, n + 1], &[DRIVEWAY])));
+    long.push(service(8, &[8, 9], &[]));
+    assert_eq!(roads_and_bridges(long), (vec![1, 8], vec![]));
 }
 
 #[test]

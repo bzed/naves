@@ -293,6 +293,11 @@ below the bank top of a river or stream next to it is reported once for each str
 path, 10 m more on both sides) and the finding says so; the track of an active line stays and only reports. Only the build
 reports it, not the GUI or the MCP tools.
 
+**`trackbed_gives_way` (information)**
+With the water stage on: an abandoned railway runs so near to a river that the river would have no bed beside it. The trackbed
+is interrupted there (no profile, no bed, no path, 10 m more on both sides) and the river has its bed. Nothing needs
+fixing. Only the build reports it, not the GUI or the MCP tools.
+
 **`rail_tunnel_omitted` (warning)**
 A railway is a tunnel in OpenStreetMap. Náves builds no tunnels, so the line is left out there: no track, bed or path, and
 the ground above is untouched. One finding for each run of tunnel stretches that meet end to end, at its first point,
@@ -865,6 +870,12 @@ its end is and the limit; the position is that end, the one furthest over its li
 of the deck comes from something that is not there (a deck joined from bridges that do not meet, a junction held far
 off its ground): look at the bridge and the roads around it in the game or the map, and report it with the way id.
 The build is not changed by it. Only the build reports it, not the GUI or the MCP tools.
+
+**`bridge_painted` (information): "Bridge 1473315803 is not built: its way is a driveway to a yard or a hiking trail, ..."**
+A bridge that a car takes in OpenStreetMap is only painted on the ground, because its way is a driveway or a parking aisle that
+leads to a yard and not to another road, or a track tagged as a hiking trail (`sac_scale`). The number is the OpenStreetMap way, the
+position its middle. If you want a road there, draw it in the editor with a bridge, or take the tag `service` or `sac_scale`
+off the way in `edits/ways.toml`. Footbridges are not told. Only the build reports it, not the GUI or the MCP tools.
 
 **`bridge_clearance_implausible` (warning): "A bridge clears the road below by 255.0 m, more than the 34.5 m a deck over it can"**
 A bridge clears the road or line below it by more than it should (4.5 m over a road, more over a railway) plus 30 m, the

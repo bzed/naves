@@ -18,11 +18,24 @@ All notable changes to this project are documented here. The format follows
   extra ones close the outside of its bends. Where a river, stream or creek starts or stops, its bed runs out and its last
   piece is tilted into the ground, or left out. Small streams have no plain sheets of water but at fords, and the shore of a lake is closed where a stream meets it.
 
+- **The new finding `bridge_painted`** (information, build only) tells the bridges for cars that are only painted on the
+  ground: driveways to a yard and tracks tagged as hiking trails.
+
 - **Streams lie in the ground** (with the water stage, which is still off): a stream or creek with a bed under 8 m is a narrow V cut into
   the ground, with no banks built up, and carries the stony streambed pieces of the game as on Chernarus, in sand, moss or
   leaves like the land around, in bends the short, narrow piece of them. The pieces lie in the plane of their ground, sideways too, so that a stream keeps its water down slopes
   of up to 66°. Rivers and wide streams stand no higher than the ground on their lower side, or where a lake backs them up. The new finding
   `water_corner` tells the corners of water pieces that are left over the ground.
+
+- **Streams run into the fill of a road through a pipe** (with the water stage, which is still off): where the fill at a
+  culvert is high and steep enough, a concrete pipe sticks out of it on both sides with the stream in it.
+
+- **Water makes room beside the roads and tracks as they are built** (with the water stage, which is still off): a river
+  or stream with no room for its bed moves up to 10 m to the side once the pieces are laid, without its level rising, and
+  an abandoned railway gives way to a river (`trackbed_gives_way`). Fewer rivers are cut into pools.
+
+- **No road is raised beside a dry creek or ditch** (with the water stage, which is still off): only a river or a stream
+  holds the road beside it above its bank.
 
 - **Streams and rivers without steps** (with the water stage, which is still off): the water follows its bed without a
   ladder of strips, a wide stream up to 35° and a river up to 30°, mostly under 15°. A river's steeper bed is a dry gully with boulders, and the water
@@ -622,6 +635,10 @@ All notable changes to this project are documented here. The format follows
 - Packaging: the Debian package description no longer lists dayzmake as a requirement (collected for `debian/changelog` at the next release).
 
 ### Fixed
+
+- **Roads no longer stop at a river where the bridge is tagged as a driveway**: a driveway or parking aisle with a
+  bridge that leads from one road to another is built as a road, with the driveways that lead to it. It used to be
+  painted, and the two ends of the road met on the bank or in the water. This changes maps with such bridges.
 
 - **`bridge_culverted` counts the pipes that were laid**: a build no longer says "with 4 culvert pipes" where the road
   as built was too low for any.

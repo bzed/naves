@@ -1328,8 +1328,10 @@ fn a_lot_that_the_water_covers_is_told() {
 
 #[test]
 fn water_that_would_stand_high_beside_a_road_is_left_out_and_told() {
+    // a wide stream: a river goes aside from the end of the road, as far as it has to
+    let wide = [("waterway", "stream"), ("width", "9")];
     let (on, _) = built_with_water(&|proj| {
-        common::project_water_backed_up(proj, InTheHollow::RoadTo(508.0), &[("waterway", "river")])
+        common::project_water_backed_up(proj, InTheHollow::RoadTo(506.0), &wide)
     });
     let told: Vec<&str> = on
         .violations
