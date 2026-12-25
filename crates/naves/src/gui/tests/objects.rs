@@ -540,8 +540,8 @@ pub(super) fn inject_forest(app: &mut NavesApp, id: &ObjectId, (x, y): (f64, f64
 pub(super) const STAND: &str = "dz\\structures\\residential\\misc\\misc_deerstand1.p3d";
 
 /// The hunting stands and the other forest objects are objects like the poles: picked, told where they come from,
-/// moved, taken away and reset. The stage is off in a real build, so the test puts them into the build the editor
-/// holds.
+/// moved, taken away and reset. The editors of these tests run without that stage, so the test puts them into the build
+/// the editor holds.
 #[test]
 fn a_forest_object_can_be_selected_and_moved() {
     let root = tempfile::tempdir().unwrap();
