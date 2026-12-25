@@ -849,3 +849,43 @@ fn a_right_click_in_3d_reports_the_ground_point() {
         h.state().seen_events
     );
 }
+
+#[test]
+fn a_release_over_the_horizon_ends_the_drag_at_the_last_hit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d(root.path(), false);
+    let rect = h.state().seen_rect;
+    let from = rect.center();
+    let ground = from + egui::vec2(40.0, 0.0);
+    // the camera looks down on the whole map: the top of the view is past its north edge
+    let beyond = egui::pos2(from.x, rect.top() + 4.0);
+    h.state_mut().seen_events.clear();
+    h.hover_at(from);
+    h.run_steps(1);
+    let none = egui::Modifiers::NONE;
+    press(&mut h, egui::PointerButton::Primary, from, none, true);
+    h.run_steps(1);
+    h.hover_at(ground);
+    h.run_steps(2);
+    h.hover_at(beyond);
+    h.run_steps(2);
+    press(&mut h, egui::PointerButton::Primary, beyond, none, false);
+    h.run_steps(2);
+    let events = &h.state().seen_events;
+    let last_drag = events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            ViewEvent::Drag { at, .. } => Some(*at),
+            _ => None,
+        })
+        .expect("a drag over the ground");
+    let releases: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Release { at, .. } => Some(*at),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(releases, vec![last_drag], "{events:?}");
+}

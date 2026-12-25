@@ -82,6 +82,9 @@ pub struct TerrainViewport {
     pivot: Option<DVec3>,
     /// Whether the left drag in progress orbits (and is not for the tools).
     orbiting: bool,
+    /// The last ground point a press or drag of the tools reported: where the release goes when the pointer
+    /// is over nothing by then.
+    drag_at: Option<WorldPoint>,
     /// How fast the movement keys fly, 1 is normal; the wheel changes it while the right button is down.
     fly_speed: f64,
     /// How many pictures were rendered so far.
@@ -107,6 +110,7 @@ impl TerrainViewport {
             drape_clock: 0,
             pivot: None,
             orbiting: false,
+            drag_at: None,
             fly_speed: 1.0,
             renders: 0,
         }
@@ -570,13 +574,15 @@ impl TerrainViewport {
             let tool = !self.orbiting;
             if tool && response.drag_started_by(primary) {
                 let down = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
-                events.extend(at(down).map(|at| ViewEvent::Press { at, modifiers }));
+                self.drag_at = at(down);
+                events.extend(self.drag_at.map(|at| ViewEvent::Press { at, modifiers }));
             }
-            if tool && response.dragged_by(primary) {
-                events.extend(at(pos).map(|at| ViewEvent::Drag { at, modifiers }));
-            }
-            if tool && response.drag_stopped_by(primary) {
-                events.extend(at(pos).map(|at| ViewEvent::Release { at, modifiers }));
+            if tool
+                && response.dragged_by(primary)
+                && let Some(at) = at(pos)
+            {
+                self.drag_at = Some(at);
+                events.push(ViewEvent::Drag { at, modifiers });
             }
             if response.clicked() {
                 events.extend(at(pos).map(|at| ViewEvent::Click { at, modifiers }));
@@ -589,6 +595,14 @@ impl TerrainViewport {
             }
         }
         if response.drag_stopped_by(primary) {
+            // a release must end the tool's drag, also over the horizon
+            let here = response.interact_pointer_pos().and_then(at);
+            if !self.orbiting
+                && let Some(at) = here.or(self.drag_at)
+            {
+                events.push(ViewEvent::Release { at, modifiers });
+            }
+            self.drag_at = None;
             self.orbiting = false;
             self.pivot = None;
         }
@@ -739,6 +753,7 @@ impl Viewport for TerrainViewport {
         self.camera = None;
         self.pending = None;
         self.pending_preset = None;
+        self.drag_at = None;
         self.scene = None;
         self.heights = None;
         self.invalidate();
