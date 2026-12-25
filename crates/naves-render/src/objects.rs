@@ -413,7 +413,8 @@ impl Objects {
         instances.iter().zip(bounds.iter().copied())
     }
 
-    /// The nearest box besides the road parts that the ray from `origin` along `dir` enters no later than `limit`.
+    /// The nearest box besides the road parts that the ray from `origin` along `dir` enters no later than `limit`; of
+    /// those at the same place the one that is drawn last, which is the last one of [`Objects::instances`].
     fn nearest(&self, origin: DVec3, dir: DVec3, limit: f64) -> Option<Met<'_>> {
         let mut crossed: Vec<(f64, &Tile)> = self
             .tiles
@@ -423,13 +424,13 @@ impl Objects {
             .filter(|&(enter, _)| enter <= limit)
             .collect();
         crossed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut best: Option<Met<'_>> = None;
+        let mut best: Option<(usize, Met<'_>)> = None;
         for (enter, tile) in crossed {
-            if enter > best.as_ref().map_or(limit, |met| met.t) {
+            if enter > best.as_ref().map_or(limit, |(_, met)| met.t + SAME_M) {
                 break;
             }
-            for (instance, bounds) in self.of(tile) {
-                let reach = best.as_ref().map_or(limit, |met| met.t);
+            for (index, (instance, bounds)) in tile.range.clone().zip(self.of(tile)) {
+                let reach = best.as_ref().map_or(limit, |(_, met)| met.t + SAME_M);
                 if slab(origin, dir, bounds).is_none_or(|enter| enter > reach) {
                     continue;
                 }
@@ -437,16 +438,18 @@ impl Objects {
                 let Some((t, triangle)) = hit else {
                     continue;
                 };
-                if t <= limit && best.as_ref().is_none_or(|met| t < met.t) {
-                    best = Some(Met {
-                        t,
-                        triangle,
-                        instance,
-                    });
+                let met = Met {
+                    t,
+                    triangle,
+                    instance,
+                };
+                let wins = |(last, best): &(usize, Met<'_>)| met.is_over(best, index > *last);
+                if t <= limit && best.as_ref().is_none_or(wins) {
+                    best = Some((index, met));
                 }
             }
         }
-        best
+        best.map(|(_, met)| met)
     }
 
     /// The road part that is drawn where the ray from `origin` along `dir` meets the ground, at `limit`: the last one
@@ -495,6 +498,11 @@ struct Met<'a> {
 }
 
 impl Met<'_> {
+    /// Whether this one is seen and not `other`: the nearer one, and at the same place the one drawn `later`.
+    fn is_over(&self, other: &Met<'_>, later: bool) -> bool {
+        self.t < other.t - SAME_M || (later && self.t <= other.t + SAME_M)
+    }
+
     /// Whether the face the ray (along `dir`) enters through looks up on the map: nearer to flat than to upright.
     fn up(&self, dir: DVec3) -> bool {
         let column = |c: [f32; 4]| DVec3::new(f64::from(c[0]), f64::from(c[1]), f64::from(c[2]));
@@ -540,6 +548,22 @@ pub struct ObjectSet {
     pub opacity: f32,
 }
 
+impl ObjectSet {
+    /// `objects` drawn as strongly as `opacity` says.
+    #[must_use]
+    pub fn new(objects: impl Into<Arc<Objects>>, opacity: f32) -> ObjectSet {
+        ObjectSet {
+            objects: objects.into(),
+            opacity,
+        }
+    }
+
+    /// Whether the set lets through what is behind it. Such sets are drawn after the others, but not their road parts.
+    pub(crate) fn is_faded(&self) -> bool {
+        self.opacity < 1.0
+    }
+}
+
 /// The objects to draw in another way.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Marks {
@@ -581,7 +605,8 @@ pub struct Picked {
 }
 
 /// The nearest of the terrain and the boxes under `ray`; [`None`] when it meets neither. A box the ray starts in is not
-/// hit (the camera may fly through a house). Of the same place in several `sets` the first one wins.
+/// hit (the camera may fly through a house). Of boxes at the same place the one drawn last wins, which is the one that is
+/// seen: the last one of the last set, and the faded sets are after the others.
 ///
 /// A road part lies on the ground in the game, so it is picked as it is drawn: only where the ray meets no other box before
 /// the ground, but there over ground up to 43 cm higher (`ROAD_LIFT_M`), as the ground between its corners may rise over
@@ -589,7 +614,7 @@ pub struct Picked {
 /// parts the one drawn last is picked, which is the last one of the last set. Where the ray meets the ground first, the
 /// point is the one of the ground.
 #[must_use]
-pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[&Objects]) -> Option<Picked> {
+pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[ObjectSet]) -> Option<Picked> {
     let dir = ray.dir.normalize_or_zero();
     if !ray.origin.is_finite() || dir == DVec3::ZERO {
         return None;
@@ -598,17 +623,21 @@ pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[&Objects]) -> Option<Picked> {
     let on_ground = ground.map(|at| ((at - ray.origin).dot(dir), at));
     let limit = on_ground.map_or(MAX_PICK_M, |(t, _)| t);
     let mut nearest: Option<Met<'_>> = None;
-    for objects in sets {
-        let reach = nearest.as_ref().map_or(limit, |met| met.t);
-        if let Some(met) = objects.nearest(ray.origin, dir, reach)
-            && nearest.as_ref().is_none_or(|best| met.t < best.t)
+    // in the order they are drawn
+    let (faded, solid): (Vec<_>, Vec<_>) = sets.iter().partition(|set| set.is_faded());
+    for set in solid.into_iter().chain(faded) {
+        let reach = nearest
+            .as_ref()
+            .map_or(limit, |met| limit.min(met.t + SAME_M));
+        if let Some(met) = set.objects.nearest(ray.origin, dir, reach)
+            && nearest.as_ref().is_none_or(|best| met.is_over(best, true))
         {
             nearest = Some(met);
         }
     }
     let road = || {
         let mut sets = sets.iter().rev();
-        sets.find_map(|objects| objects.road_seen(ray.origin, dir, limit))
+        sets.find_map(|set| set.objects.road_seen(ray.origin, dir, limit))
     };
     if let Some(met) = nearest.or_else(road) {
         let at_box = (met.t, ray.origin + dir * met.t);
@@ -623,7 +652,7 @@ pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[&Objects]) -> Option<Picked> {
         });
     }
     let (t, at) = on_ground?;
-    let road = sets.iter().rev().find_map(|objects| objects.road_at(at));
+    let road = sets.iter().rev().find_map(|set| set.objects.road_at(at));
     Some(Picked {
         t,
         at,

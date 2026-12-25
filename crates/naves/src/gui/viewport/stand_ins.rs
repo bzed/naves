@@ -618,10 +618,7 @@ impl Part {
     }
 
     fn set(&self, opacity: f32) -> ObjectSet {
-        ObjectSet {
-            objects: Arc::clone(&self.shown),
-            opacity,
-        }
+        ObjectSet::new(Arc::clone(&self.shown), opacity)
     }
 }
 
@@ -766,10 +763,8 @@ impl StandIns {
                 layer.filter(|opacity| *opacity > 0.0).unwrap_or(1.0)
             }
         };
-        (!kept.objects.instances().is_empty()).then(|| ObjectSet {
-            objects: Arc::clone(&kept.objects),
-            opacity,
-        })
+        (!kept.objects.instances().is_empty())
+            .then(|| ObjectSet::new(Arc::clone(&kept.objects), opacity))
     }
 
     /// The placed model whose drag was saved while the list of the placed models is still being made: its box is drawn

@@ -62,10 +62,7 @@ fn block(
 fn scene_with(instances: Vec<Instance>) -> Scene {
     let mut scene = flat_scene([40, 90, 40, 255]);
     let objects = Objects::new(instances, &scene.terrain);
-    scene.objects = vec![ObjectSet {
-        objects: Arc::new(objects),
-        opacity: 1.0,
-    }];
+    scene.objects = vec![ObjectSet::new(Arc::new(objects), 1.0)];
     scene.look = look();
     scene
 }
@@ -477,10 +474,10 @@ fn a_set_is_sent_once_and_only_its_tiles_in_view_are_drawn() {
         [2.0, 2.0],
         2.0,
     );
-    scene.objects.push(ObjectSet {
-        objects: Arc::new(Objects::new(vec![behind], &scene.terrain)),
-        opacity: 1.0,
-    });
+    scene.objects.push(ObjectSet::new(
+        Objects::new(vec![behind], &scene.terrain),
+        1.0,
+    ));
     let camera = from_the_south();
     let Some(mut r) = gpu(OffscreenRenderer::new()) else {
         return;
@@ -738,10 +735,10 @@ fn the_marker_of_one_set_is_over_the_boxes_of_the_next() {
         return;
     };
     let mut scene = scene_with(vec![cube]);
-    scene.objects.push(ObjectSet {
-        objects: Arc::new(Objects::new(vec![wall], &scene.terrain)),
-        opacity: 1.0,
-    });
+    scene.objects.push(ObjectSet::new(
+        Objects::new(vec![wall], &scene.terrain),
+        1.0,
+    ));
     for opacity in [1.0, 0.5] {
         scene.objects[1].opacity = opacity;
         let img = r.render(&scene, &camera, SIZE).unwrap();
@@ -884,10 +881,9 @@ fn what_stands_on_a_low_box_is_drawn_over_it() {
                     .partition(|b| b.kind == StandInKind::Plant);
                 let mut through = scene_with(rest);
                 through.look = scene.look;
-                through.objects.push(ObjectSet {
-                    objects: Arc::new(Objects::new(load, &through.terrain)),
-                    opacity: 0.6,
-                });
+                through
+                    .objects
+                    .push(ObjectSet::new(Objects::new(load, &through.terrain), 0.6));
                 let img = r.render(&through, &camera, SIZE).unwrap();
                 let foot = pixel(&img, &camera, DVec3::new(32.0, 31.5, 10.22));
                 assert!(foot[1] > foot[2], "the plant's green: {what}: {foot:?}");
@@ -955,10 +951,7 @@ fn to_the_north(eye: [f64; 2], at: [f64; 2], fov: f64) -> Camera {
 
 /// The sets of `scene` with `boxes`, on its terrain, with plain faces.
 fn put(scene: &mut Scene, boxes: Vec<Instance>) {
-    scene.objects = vec![ObjectSet {
-        objects: Arc::new(Objects::new(boxes, &scene.terrain)),
-        opacity: 1.0,
-    }];
+    scene.objects = vec![ObjectSet::new(Objects::new(boxes, &scene.terrain), 1.0)];
     scene.look.scale = 0.1;
 }
 
@@ -1119,9 +1112,8 @@ fn a_road_hides_nothing_in_whatever_set_and_however_faded_it_is() {
     let over = |top: [f32; 3], opacity: f32, under: [f32; 3]| {
         [0, 1, 2].map(|i| top[i] * opacity + under[i] * (1.0 - opacity))
     };
-    let set = |b: &Instance, scene: &Scene, opacity: f32| ObjectSet {
-        objects: Arc::new(Objects::new(vec![b.clone()], &scene.terrain)),
-        opacity,
+    let set = |b: &Instance, scene: &Scene, opacity: f32| {
+        ObjectSet::new(Objects::new(vec![b.clone()], &scene.terrain), opacity)
     };
     for road_opacity in [1.0, 0.5] {
         for plank_opacity in [1.0, 0.5] {
@@ -1167,20 +1159,16 @@ fn of_road_parts_over_each_other_the_last_is_drawn_and_picked() {
             scene.look.scale = 0.1;
             if !in_one_set {
                 scene.objects = [first, last]
-                    .map(|b| ObjectSet {
-                        objects: Arc::new(Objects::new(vec![b.clone()], &scene.terrain)),
-                        opacity: 1.0,
-                    })
+                    .map(|b| ObjectSet::new(Objects::new(vec![b.clone()], &scene.terrain), 1.0))
                     .into();
             }
-            let sets: Vec<&Objects> = scene.objects.iter().map(|s| &*s.objects).collect();
             // over the middle of where they overlap
             let at = DVec3::new(32.0, 32.0, 10.02);
             let ray = naves_render::Ray {
                 origin: camera.eye,
                 dir: (at - camera.eye).normalize(),
             };
-            let picked = naves_render::pick(&ray, &scene.terrain, &sets).unwrap();
+            let picked = naves_render::pick(&ray, &scene.terrain, &scene.objects).unwrap();
             let hit = naves_render::Hit::Object(last.key.clone());
             assert_eq!(picked.hit, hit, "one set: {in_one_set}");
             for (selected, marked) in [(first, false), (last, true)] {
@@ -1190,5 +1178,80 @@ fn of_road_parts_over_each_other_the_last_is_drawn_and_picked() {
                 assert_eq!(is(p, plain), !marked, "one set: {in_one_set}: {p:?}");
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn of_boxes_with_one_front_the_last_is_drawn_and_picked() {
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    // the south sides are one and the same; the middle of the deep box is in the next tile of 16 m
+    let of = |id: u64, deep: f32| {
+        let mut b = block(
+            id,
+            StandInKind::Building,
+            [32.0, 28.0, GROUND],
+            0.0,
+            [4.0, 1.0],
+            5.0,
+        );
+        b.bbox_max[2] = deep;
+        b
+    };
+    let (short, other, deep) = (of(1, 2.0), of(2, 3.0), of(3, 20.0));
+    let mut scene = scene_with(Vec::new());
+    on_terrain(&mut scene, 257, 0.25, |_, _| GROUND);
+    scene.look.scale = 0.1;
+    let camera = to_the_north([4.0, 13.0], [27.0, 12.0], 20.0);
+    let at = DVec3::new(32.0, 27.0, 12.0);
+    let ray = naves_render::Ray {
+        origin: camera.eye,
+        dir: (at - camera.eye).normalize(),
+    };
+    let set = |boxes: &[&Instance], scene: &Scene, opacity| {
+        let boxes = boxes.iter().map(|&b| b.clone()).collect();
+        ObjectSet::new(Objects::new(boxes, &scene.terrain), opacity)
+    };
+    for (sets, last) in [
+        (vec![set(&[&short, &other], &scene, 1.0)], 2),
+        (vec![set(&[&other, &short], &scene, 1.0)], 1),
+        (vec![set(&[&deep, &short], &scene, 1.0)], 3),
+        (vec![set(&[&short, &deep], &scene, 1.0)], 3),
+        (
+            vec![set(&[&short], &scene, 1.0), set(&[&other], &scene, 1.0)],
+            2,
+        ),
+        (
+            vec![set(&[&short], &scene, 0.5), set(&[&other], &scene, 0.5)],
+            2,
+        ),
+        (
+            vec![set(&[&short], &scene, 1.0), set(&[&other], &scene, 0.5)],
+            2,
+        ),
+        (
+            vec![set(&[&short], &scene, 0.5), set(&[&other], &scene, 1.0)],
+            1,
+        ),
+    ] {
+        let what: Vec<_> = sets
+            .iter()
+            .map(|s| (s.opacity, s.objects.instances().len()))
+            .collect();
+        scene.objects = sets;
+        let picked = naves_render::pick(&ray, &scene.terrain, &scene.objects).unwrap();
+        let key = ObjectKey::Placed(last);
+        assert_eq!(
+            picked.hit,
+            naves_render::Hit::Object(key.clone()),
+            "{what:?}"
+        );
+        scene.marks.selected = Vec::new();
+        let plain = pixel(&r.render(&scene, &camera, SIZE).unwrap(), &camera, at);
+        scene.marks.selected = vec![key];
+        let marked = pixel(&r.render(&scene, &camera, SIZE).unwrap(), &camera, at);
+        assert_ne!(plain, marked, "the picked one is seen: {what:?}");
     }
 }

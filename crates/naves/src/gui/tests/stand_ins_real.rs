@@ -15,7 +15,6 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use egui::Key;
 use egui_kittest::Harness;
@@ -415,10 +414,7 @@ fn boxes_of_a_real_project() {
     };
     let tiling = Tiling::from(&scene.terrain);
     let many = scattered(100_000, scene.terrain.extent_m(), ground);
-    let many = vec![ObjectSet {
-        objects: Arc::new(Objects::new(many, tiling)),
-        opacity: 1.0,
-    }];
+    let many = vec![ObjectSet::new(Objects::new(many, tiling), 1.0)];
     let cameras = [
         ("overview", overview),
         ("close", close),

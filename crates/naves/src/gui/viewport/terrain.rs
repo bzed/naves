@@ -297,10 +297,7 @@ impl TerrainViewport {
     ) -> Vec<ObjectSet> {
         #[cfg(test)]
         if let Some(fixed) = &self.fixed_objects {
-            return vec![ObjectSet {
-                objects: Arc::clone(fixed),
-                opacity: 1.0,
-            }];
+            return vec![ObjectSet::new(Arc::clone(fixed), 1.0)];
         }
         let ground = Self::ground(frame, heights, tiling);
         self.stand_ins.update(ctx, &frame.objects, &ground)
@@ -614,7 +611,7 @@ struct Lens<'a> {
     ground: &'a Terrain,
     /// The heights the terrain is made of.
     heights: &'a Heightmap,
-    objects: Vec<&'a Objects>,
+    objects: Vec<ObjectSet>,
 }
 
 impl Lens<'_> {
@@ -883,7 +880,7 @@ impl Viewport for TerrainViewport {
                 .objects
                 .iter()
                 .filter(|set| Some(set.objects.id()) != self.ghost_set)
-                .map(|set| &*set.objects)
+                .cloned()
                 .collect(),
         };
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
@@ -1603,10 +1600,7 @@ mod gpu_callback {
             let mut scene = scene.write().unwrap();
             let objects = Objects::new(vec![house], &scene.terrain);
             scene.look = stand_ins::look(1.0);
-            scene.objects = vec![ObjectSet {
-                objects: Arc::new(objects),
-                opacity: 1.0,
-            }];
+            scene.objects = vec![ObjectSet::new(Arc::new(objects), 1.0)];
         }
         let mut resources = egui_wgpu::CallbackResources::default();
         let picture = frame(

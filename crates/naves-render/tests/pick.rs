@@ -8,8 +8,8 @@ use std::sync::Arc;
 use naves_core::heightmap::Heightmap;
 use naves_core::objects::ObjectId;
 use naves_render::{
-    Camera, DVec3, Ground, Hit, Instance, ObjectKey, Objects, Picked, Ray, StandInKind, Terrain,
-    pick, visible_tiles,
+    Camera, DVec3, Ground, Hit, Instance, ObjectKey, ObjectSet, Objects, Picked, Ray, StandInKind,
+    Terrain, pick, visible_tiles,
 };
 
 fn terrain(size: u32, cell_m: f32, f: impl Fn(f32, f32) -> f32) -> Terrain {
@@ -55,8 +55,13 @@ fn ray(from: [f64; 3], to: [f64; 3]) -> Ray {
     }
 }
 
+/// `objects` as a set that is not faded.
+fn opaque(objects: Objects) -> ObjectSet {
+    ObjectSet::new(objects, 1.0)
+}
+
 fn picked(ray: &Ray, terrain: &Terrain, instances: Vec<Instance>) -> Option<Picked> {
-    pick(ray, terrain, &[&Objects::new(instances, terrain)])
+    pick(ray, terrain, &[opaque(Objects::new(instances, terrain))])
 }
 
 fn placed(id: u64) -> Hit {
@@ -205,12 +210,18 @@ fn boxes_that_cannot_be_used_are_left_out() {
     let objects = Objects::new(vec![singular, nan, unbounded, lifted], &t);
     assert_eq!(objects.instances(), []);
     let down = ray([100.0, 100.0, 40.0], [100.0, 100.0, 10.0]);
-    assert_eq!(pick(&down, &t, &[&objects]).unwrap().hit, Hit::Terrain);
+    assert_eq!(
+        pick(&down, &t, &[opaque(objects)]).unwrap().hit,
+        Hit::Terrain
+    );
     let not_a_ray = Ray {
         origin: DVec3::new(f64::NAN, 0.0, 0.0),
         dir: DVec3::X,
     };
-    assert_eq!(pick(&not_a_ray, &t, &[&Objects::new(vec![good], &t)]), None);
+    assert_eq!(
+        pick(&not_a_ray, &t, &[opaque(Objects::new(vec![good], &t))]),
+        None
+    );
 }
 
 #[test]
@@ -280,7 +291,7 @@ fn many_boxes_are_all_in_the_index_and_picked() {
     assert_eq!(total, 100_000);
     // grazing the whole map, over the roofs until the box at the end
     let r = ray([0.0, 10.0, 30.0], [7990.0, 10.0, 7.0]);
-    let got = pick(&r, &t, &[&objects]).unwrap();
+    let got = pick(&r, &t, &[opaque(objects)]).unwrap();
     assert!(matches!(got.hit, Hit::Object(_)), "{got:?}");
 }
 
@@ -337,9 +348,10 @@ fn an_object_outside_the_map_is_in_the_nearest_tile_and_picked() {
         &t,
     );
     assert_eq!(objects.instances().len(), 2);
+    let sets = [opaque(objects)];
     for (id, x, y) in [(1, -40.0, 100.0), (2, 600.0, 600.0)] {
         let down = ray([x, y, 40.0], [x, y, 0.0]);
-        let got = pick(&down, &t, &[&objects]).unwrap();
+        let got = pick(&down, &t, &sets).unwrap();
         assert_eq!((got.hit, got.ground), (placed(id), None));
     }
 }
@@ -367,16 +379,17 @@ fn the_nearest_of_several_sets_is_picked() {
     let low = Objects::new(vec![block(1, [100.0, 100.0, 10.0], 2.0, 2.0)], &t);
     let tall = Objects::new(vec![block(2, [100.0, 100.0, 10.0], 2.0, 5.0)], &t);
     let down = ray([100.0, 100.0, 40.0], [100.0, 100.0, 10.0]);
-    for sets in [[&low, &tall], [&tall, &low]] {
+    let (low, tall) = (opaque(low), opaque(tall));
+    for sets in [[low.clone(), tall.clone()], [tall, low]] {
         assert_eq!(pick(&down, &t, &sets).unwrap().hit, placed(2));
     }
     // a road part under the ground point is found in a later set too
     let (bump, road) = bump_and_road();
-    let road = Objects::new(vec![road], &bump);
+    let road = opaque(Objects::new(vec![road], &bump));
     let over = ray([200.0, 100.0, 40.0], [200.0, 100.0, 10.0]);
-    let alone = pick(&over, &bump, &[&road]).unwrap().hit;
+    let alone = pick(&over, &bump, std::slice::from_ref(&road)).unwrap().hit;
     assert_eq!(
-        pick(&over, &bump, &[&Objects::default(), &road])
+        pick(&over, &bump, &[opaque(Objects::default()), road])
             .unwrap()
             .hit,
         alone
@@ -425,8 +438,8 @@ fn of_road_parts_over_each_other_the_last_is_picked() {
             let got = picked(&down, &t, parts.to_vec()).unwrap();
             assert_eq!(got.hit, placed(last), "{z}");
             // also of two sets
-            let sets = parts.map(|part| Objects::new(vec![part], &t));
-            let got = pick(&down, &t, &[&sets[0], &sets[1]]).unwrap();
+            let sets = parts.map(|part| opaque(Objects::new(vec![part], &t)));
+            let got = pick(&down, &t, &sets).unwrap();
             assert_eq!(got.hit, placed(last), "{z}");
         }
         // with its middle in the next tile (a tile is 128 m) it is drawn after those of this one
@@ -755,4 +768,51 @@ fn ground_that_is_higher_than_the_foot_of_a_house_hides_it() {
     assert_eq!(at(0.05), Hit::Terrain);
     assert_eq!(at(0.15), Hit::Terrain);
     assert_eq!(at(0.4), placed(1));
+}
+
+#[test]
+fn of_boxes_with_one_front_the_one_drawn_last_is_picked() {
+    // tiles of 128 m: two of the boxes have the middle in the first one and one in the second. All have their south side
+    // and their west side in the same planes
+    let t = flat();
+    let of = |id: u64, long: f32| {
+        let mut b = block(id, [120.0, 100.0, 10.0], 1.0, 4.0);
+        b.bbox_max[0] = long;
+        b
+    };
+    let (short, other, long) = (of(1, 2.0), of(2, 3.0), of(3, 40.0));
+    // reaches far to the west, so that the way enters the second tile first
+    let mut far = of(4, 30.0);
+    far.matrix[3][0] = 160.0;
+    far.matrix[3][1] = 130.0;
+    let south = ray([120.0, 60.0, 30.0], [120.0, 99.0, 12.0]);
+    let west = ray([60.0, 100.0, 30.0], [119.0, 100.0, 12.0]);
+    for r in [south, west] {
+        let hit = |boxes: &[&Instance]| {
+            let boxes = boxes.iter().map(|&b| b.clone()).collect();
+            picked(&r, &t, boxes).unwrap().hit
+        };
+        assert_eq!(hit(&[&short, &other]), placed(2));
+        assert_eq!(hit(&[&other, &short]), placed(1));
+        // the later tile is drawn later, wherever its boxes are in the list
+        assert_eq!(hit(&[&long, &far, &short, &other]), placed(3));
+        assert_eq!(hit(&[&short, &far, &long]), placed(3));
+        // of several sets the last one, and the faded ones after the others
+        let set =
+            |b: &Instance, opacity| ObjectSet::new(Objects::new(vec![b.clone()], &t), opacity);
+        for (first, second, last) in [(1.0, 1.0, 2), (0.5, 0.5, 2), (1.0, 0.5, 2), (0.5, 1.0, 1)] {
+            for boxes in [[&short, &other], [&other, &short]] {
+                let sets = [set(boxes[0], first), set(boxes[1], second)];
+                let want = &boxes[last - 1].key;
+                let got = pick(&r, &t, &sets).unwrap().hit;
+                assert_eq!(got, Hit::Object(want.clone()), "{first}, {second}");
+            }
+        }
+        // what is nearer is picked whatever is drawn last
+        let mut nearer = of(5, 2.0);
+        nearer.bbox_min = [-1.01, 0.0, -1.01];
+        assert_eq!(hit(&[&nearer, &short]), placed(5));
+        let sets = [set(&nearer, 1.0), set(&short, 0.5)];
+        assert_eq!(pick(&r, &t, &sets).unwrap().hit, placed(5));
+    }
 }
