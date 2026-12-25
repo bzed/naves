@@ -517,6 +517,13 @@ should be swimmable is drawn too small in OpenStreetMap, or the project's depth 
 `lake_depth_m` (no lower than 1.5 m, the depth a player swims in) or accept the shallow water. Only the build reports it,
 not the GUI or the MCP tools.
 
+**`bridge_end_hole` (warning)**
+The road at the end of a bridge has neither the deck nor ground under it: at least 0.5 m² of the carriageway within 8 m
+of the deck lie more than 0.3 m above the ground. The build raises the ground there to the road, except where that would
+bury another road, so this is left mostly where a second road passes close to the end of the deck. The finding names the
+bridge, how much of the road is open and how deep. Look at the place in the game, and shape the ground by hand where a
+wheel would fall in. Only a build with the water stage on reports it, not the GUI or the MCP tools.
+
 **`river_wider_than_pieces` (warning)**
 A river is wider than the rows of the game's water pieces can cover. Each piece is as wide as the trough of its own
 stretch needs (the ground's width at the water level plus 0.3 m a side); a side that does not close within the top of

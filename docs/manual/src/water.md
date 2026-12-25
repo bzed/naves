@@ -85,6 +85,9 @@ not held down to the water beside it, so that the fill stands high enough for th
 **causeway**: the line keeps its own ground, and bed and water stop beside it. Ways and limits of each are in
 [Troubleshooting](troubleshooting.md#water), with the table that decides which one is made.
 
+The bed under a bridge goes up to its deck. Where that takes the ground from under the road at the end of the deck, the
+ground is raised to the road again, but not over another road. What stays open is a `bridge_end_hole`.
+
 ## Room for roads and railways
 
 Before the levels are solved, the corridor step may move a stream, creek or river sideways (at most 10 m, a river at most
@@ -112,6 +115,7 @@ All are explained in [Troubleshooting](troubleshooting.md).
 | `river_wider_than_pieces` | part of a wide river has no water piece |
 | `water_leak` | a water surface can be seen hanging over dry ground, or ending in the air |
 | `water_clearance` | a bridge deck is less than 2 m over the water |
+| `bridge_end_hole` | the road at the end of a bridge has neither deck nor ground under it |
 | `road_in_water`, `rail_in_water` | water lies on a road, lot or track (more than 5 cm over the finished ground), or a track is below the bank beside it |
 | `road_over_water`, `rail_bridge_not_built` | a causeway, with the reason no bridge was built |
 | `road_water_conflict`, `rail_water_conflict` | a road or track still lacks room to a channel and the corridor step has no cause for it |

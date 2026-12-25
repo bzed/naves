@@ -1017,6 +1017,54 @@ pub fn project_water_bridges(proj: &Path, what: Bridges) -> Project {
     write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
 }
 
+/// A river to the south at x = 300 on level ground, and a road across it at an angle, with an OpenStreetMap bridge 22 m long
+/// over it: the bed takes the ground from under the road beside the slanting ends of the deck.
+pub fn project_water_slanting_bridge(proj: &Path) -> Project {
+    let along = |id: i64, x: f64| (id, 300.0 + x, 500.0 + 0.7 * x);
+    let nodes = vec![
+        (500, 300.0, 200.0),
+        (501, 300.0, 900.0),
+        along(530, -180.0),
+        along(531, -9.0),
+        along(532, 9.0),
+        along(533, 180.0),
+    ];
+    let road = || vec![("highway", "tertiary")];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (700, vec![500, 501], vec![("waterway", "river")]),
+        (712, vec![530, 531], road()),
+        (
+            713,
+            vec![531, 532],
+            vec![("highway", "tertiary"), ("bridge", "yes"), ("layer", "1")],
+        ),
+        (714, vec![532, 533], road()),
+    ];
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
+}
+
+/// A lake 390 m long and 40 m wide on level ground whose east end lies in a hollow 80 cm deep, half a metre under the rest
+/// of its shore, and a road far off.
+pub fn project_water_lake_low_end(proj: &Path) -> Project {
+    let nodes = vec![
+        (220, 100.0, 480.0),
+        (221, 490.0, 480.0),
+        (222, 490.0, 520.0),
+        (223, 100.0, 520.0),
+        (700, 100.0, 100.0),
+        (701, 400.0, 100.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            620,
+            vec![220, 221, 222, 223, 220],
+            vec![("natural", "water")],
+        ),
+        (700, vec![700, 701], vec![("highway", "tertiary")]),
+    ];
+    write_project(proj, dem_with(0.8, 60.0), &by_place(&nodes), &[], &ways)
+}
+
 /// How deep the trench of [`project_water_dip`] is, in metres.
 pub const DIP_DEPTH_M: f64 = 4.0;
 

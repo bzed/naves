@@ -1996,6 +1996,43 @@ fn wet_findings(
     out
 }
 
+/// The `bridge_end_hole` findings: every end of a bridge where the carriageway has neither the deck nor ground under it
+/// ([`naves_core::bridge_ends`]), on the finished `ground`.
+fn bridge_end_findings(
+    roads: &Roads,
+    ground: &Heightmap,
+    progress: &dyn Fn(&str),
+) -> Vec<Violation> {
+    let _span = tracing::debug_span!("fn.bridge_end_findings").entered();
+    let Some(catalog) = roads.catalog.as_ref() else {
+        return Vec::new();
+    };
+    let spans = bridge_spans(&roads.net, &roads.profiles.strips, catalog, &roads.graph);
+    let holes = naves_core::bridge_ends::end_holes(
+        &roads.profiles.strips,
+        &spans,
+        &|p| ground.sample_game(p.0, p.1),
+        naves_core::water::wet::WET_WIDTH_SHARE,
+    );
+    progress(&format!(
+        "Holes at the ends of the bridges: {}, {:.0} m2 of road",
+        holes.len(),
+        holes.iter().fold(0.0, |sum, hole| sum + hole.area_m2)
+    ));
+    holes
+        .into_iter()
+        .map(|hole| Violation {
+            rule: Rule::BridgeEndHole,
+            at: hole.at,
+            message: format!(
+                "The road at the end of the bridge {} has neither the deck nor ground under {:.1} m2 of it, {:.2} m deep at \
+                 the worst place",
+                hole.bridge, hole.area_m2, hole.depth_m
+            ),
+        })
+        .collect()
+}
+
 /// The worst place of a stretch's side: how far off, and where.
 type WorstPlace = (f64, (f64, f64));
 
@@ -8522,6 +8559,20 @@ fn place_roads(
             (conformed, profiles, findings)
         }
     };
+    // the beds go up to the decks: the road at the end of a bridge gets its ground back. Without water the ground stays as it is
+    let mut conformed = conformed;
+    if dug.plan.is_some() {
+        let raised = naves_core::bridge_ends::close_ends(
+            &mut conformed.heightmap,
+            &profiles.strips,
+            &spans,
+            held,
+        );
+        progress(&format!(
+            "Ground raised under the ends of the bridges: {} vertices",
+            raised.len()
+        ));
+    }
     // every bridge over water, measured on the heights the build ends up with (water plan Task 7)
     let under = water_at.as_ref().map(|water| {
         let decks = water_under_decks(&plan.graph, &plan.rails, water, &catalog);
@@ -10758,6 +10809,11 @@ pub(crate) fn generate_in_pool(
         if let Some(surfaces) = water_surfaces.as_ref() {
             let sheets = naves_core::water::wet::Sheets::of(&surfaces.sheets);
             tie_findings.extend(wet_findings(&roads, &rail_track, &sheets, &heightmap));
+        }
+        let holes = bridge_end_findings(&roads, &heightmap, progress);
+        // a map without water keeps the report it had
+        if roads.water.is_some() {
+            tie_findings.extend(holes);
         }
         if !tie_findings.is_empty() {
             violations.append(&mut tie_findings);

@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **The road at the end of a bridge has ground under it** (with the water stage, which is still off): where the bed took
+  the ground from under the road beside the deck, it is raised to the road again. `bridge_end_hole` tells what stays open.
+
 - **Lakes stand at the low side of their shore** (with the water stage, which is still off): the level is the height a
   tenth of the outline lies under, no longer the median of it, so that a pond on a slope hangs over less dry ground.
 
