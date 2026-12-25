@@ -2143,6 +2143,7 @@ impl NavesApp {
                     .edit
                     .session()
                     .map(|s| (&*s.source, (self.sources_read, s.revision()))),
+                ghost: self.hanging_model(),
                 shown: self.shown_objects(boxed.as_deref()),
             },
             invert_zoom: self.prefs.map.invert_zoom,
@@ -2156,6 +2157,7 @@ impl NavesApp {
         let events = self.views.active_mut().show(ui, rect, &frame);
         self.draw_markers(ui, rect);
         self.draw_selection(ui, rect);
+        let pointed = self.pointed.clone();
         for event in &events {
             match *event {
                 ViewEvent::Hover { at, ref on } => {
@@ -2169,6 +2171,10 @@ impl NavesApp {
                 _ => {}
             }
             self.route(event);
+        }
+        // what hangs at the pointer was drawn from where the pointer was: draw again where it is
+        if self.tool == shortcuts::ToolId::ADD && self.pointed != pointed {
+            ui.ctx().request_repaint();
         }
         #[cfg(test)]
         {

@@ -441,6 +441,7 @@ impl Objects {
                     best = Some(Met {
                         order,
                         t: hit.0,
+                        triangle: hit.1,
                         instance,
                     });
                 }
@@ -480,7 +481,23 @@ struct Met<'a> {
     order: f64,
     /// Metres along the ray.
     t: f64,
+    /// The triangle the ray enters through, in model space.
+    triangle: [DVec3; 3],
     instance: &'a Instance,
+}
+
+impl Met<'_> {
+    /// Whether the face the ray (along `dir`) enters through looks up on the map: nearer to flat than to upright.
+    fn up(&self, dir: DVec3) -> bool {
+        let column = |c: [f32; 4]| DVec3::new(f64::from(c[0]), f64::from(c[1]), f64::from(c[2]));
+        let [right, up, forward, _] = self.instance.matrix.map(column);
+        let linear = DMat3::from_cols(right, up, forward);
+        let [p0, p1, p2] = self.triangle;
+        let normal = (linear * (p1 - p0)).cross(linear * (p2 - p0));
+        // the side the ray comes from is the outside, whichever way the matrix turns the triangle
+        let towards = if normal.dot(dir) > 0.0 { -1.0 } else { 1.0 };
+        towards * normal.normalize_or_zero().z > std::f64::consts::FRAC_1_SQRT_2
+    }
 }
 
 /// The higher one of two things with their heights, the first at the same height.
@@ -553,6 +570,11 @@ pub struct Picked {
     pub at: DVec3,
     /// What was hit.
     pub hit: Hit,
+    /// The kind of the box that was hit; [`None`] for the ground and for nothing.
+    pub kind: Option<StandInKind>,
+    /// The ray enters a box through a face that looks up, after the turn of the object. `false` for a road part that
+    /// is picked by its footprint.
+    pub up: bool,
     /// Where the ray meets the terrain, also when an object is in front of it.
     pub ground: Option<DVec3>,
 }
@@ -582,24 +604,37 @@ pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[&Objects]) -> Option<Picked> {
             nearest = Some(met);
         }
     }
-    if let Some(Met { t, instance, .. }) = nearest {
+    if let Some(met) = nearest {
+        let up = met.up(dir);
+        let Met { t, instance, .. } = met;
         let hit = Hit::Object(instance.key.clone());
         let on_ground = ground.zip(ground_t);
         let (at, t) = on_ground
             .filter(|&(_, ground_t)| instance.kind == StandInKind::Road && ground_t < t)
             .unwrap_or((ray.origin + dir * t, t));
-        return Some(Picked { t, at, hit, ground });
+        let kind = Some(instance.kind);
+        return Some(Picked {
+            t,
+            at,
+            hit,
+            kind,
+            up,
+            ground,
+        });
     }
     let at = ground?;
-    let hit = sets
+    let road = sets
         .iter()
         .filter_map(|objects| objects.road_at(at))
-        .reduce(higher)
-        .map_or(Hit::Terrain, |(_, road)| Hit::Object(road.key.clone()));
+        .reduce(higher);
+    let kind = road.map(|(_, road)| road.kind);
+    let hit = road.map_or(Hit::Terrain, |(_, road)| Hit::Object(road.key.clone()));
     Some(Picked {
         t: ground_t?,
         at,
         hit,
+        kind,
+        up: false,
         ground,
     })
 }

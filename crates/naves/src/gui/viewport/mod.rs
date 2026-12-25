@@ -48,6 +48,22 @@ pub struct Pointed {
     pub z: Option<f64>,
     /// What it is.
     pub hit: Hit,
+    /// What a model put down at the pointer stands on.
+    pub footing: Footing,
+}
+
+/// What a model put down at the pointer stands on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Footing {
+    /// The ground, or a road that lies on it: it goes to [`Pointed::at`].
+    Here,
+    /// The top of a building, bridge or prop, at [`Pointed::at`] and [`Pointed::z`]; the value is the height of the
+    /// ground under it, in metres.
+    Top(f64),
+    /// A wall or a plant: it goes on the ground behind, at the `at` of the event.
+    Behind,
+    /// A wall or a plant with no ground behind it: nowhere.
+    Nowhere,
 }
 
 impl Pointed {
@@ -58,6 +74,7 @@ impl Pointed {
             at,
             z: None,
             hit: Hit::Terrain,
+            footing: Footing::Here,
         }
     }
 }

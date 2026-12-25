@@ -21,7 +21,7 @@ use crate::gui::shortcuts::ToolId;
 use crate::gui::testing::{FakeHandle, FakeViewport};
 use naves_render::{Hit, ObjectKey};
 
-use crate::gui::viewport::{Pointed, ViewEvent, ViewFocus, Viewport, WorldPoint};
+use crate::gui::viewport::{Footing, Pointed, ViewEvent, ViewFocus, Viewport, WorldPoint};
 use crate::gui::worker::HeightmapState;
 
 fn at(x: f64, y: f64) -> WorldPoint {
@@ -682,6 +682,7 @@ fn on_object(at: WorldPoint, key: ObjectKey) -> Pointed {
         at,
         z: Some(3.0),
         hit: Hit::Object(key),
+        footing: Footing::Here,
     }
 }
 
@@ -809,4 +810,60 @@ fn rotate_and_scale_take_the_model_the_pointer_is_on() {
     s.drag_on(id, at(x + 100.0, y), at(x + 200.0, y));
     let scale = s.models()[0].scale;
     assert!((scale - 2.0).abs() < 0.01, "{scale}");
+}
+
+#[test]
+fn what_is_pointed_at_says_where_a_click_puts_the_model() {
+    let mut s = setup();
+    let model = bridge(&s.h);
+    s.level(Key::Num7);
+    s.pick(&model.name);
+    let (ground_behind, on_it) = (at(700.0, 700.0), at(705.0, 703.0));
+    let click = |s: &mut Setup, footing, z: f64| {
+        s.send(&[ViewEvent::Click {
+            at: ground_behind,
+            modifiers: Modifiers::NONE,
+            on: Pointed {
+                at: on_it,
+                z: Some(z),
+                hit: Hit::Object(ObjectKey::Placed(u64::MAX - 1)),
+                footing,
+            },
+        }]);
+    };
+    // on a top, 3 m over the ground under it; on a road; on the ground behind a wall; a top no higher than the ground
+    click(&mut s, Footing::Top(10.0), 13.0);
+    click(&mut s, Footing::Here, 10.2);
+    click(&mut s, Footing::Behind, 13.0);
+    click(&mut s, Footing::Top(10.0), 10.03);
+    let scale = s.h.state().form.project.scale.height;
+    let placed = s.models();
+    let stands: Vec<_> = placed
+        .iter()
+        .map(|m| (s.position(m).0.round(), m.height))
+        .collect();
+    assert_eq!(
+        stands,
+        [
+            (
+                705.0,
+                HeightMode::Offset((3.0 / scale * 1000.0).round() / 1000.0)
+            ),
+            (705.0, HeightMode::Ground),
+            (700.0, HeightMode::Ground),
+            (705.0, HeightMode::Ground),
+        ]
+    );
+    // nowhere, too high for the file, and no height scale: nothing is placed, and it says why
+    for (footing, z, height_scale, why) in [
+        (Footing::Nowhere, 13.0, scale, "no ground"),
+        (Footing::Top(10.0), 510.0, scale, "100 m"),
+        (Footing::Top(10.0), 13.0, 0.0, "height scale"),
+    ] {
+        s.h.state_mut().form.project.scale.height = height_scale;
+        click(&mut s, footing, z);
+        assert_eq!(s.models().len(), 4, "{why}");
+        let notice = s.h.state().notice.expect("it says why");
+        assert!(notice.contains(why), "{notice}");
+    }
 }

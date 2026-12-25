@@ -463,3 +463,38 @@ fn the_instances_of_an_object_are_found_by_its_key() {
     assert_eq!(of(9), [20.0]);
     assert_eq!(of(2), [0.0; 0]);
 }
+
+#[test]
+fn a_pick_says_the_kind_of_the_box_and_whether_the_face_looks_up() {
+    let t = flat();
+    let house = || block(1, [100.0, 100.0, 10.0], 5.0, 8.0);
+    let face = |from: [f64; 3], to: [f64; 3], instance: Instance| {
+        let found = picked(&ray(from, to), &t, vec![instance]).unwrap();
+        (found.kind, found.up)
+    };
+    let building = Some(StandInKind::Building);
+    let top = face([100.0, 90.0, 40.0], [100.0, 100.0, 18.0], house());
+    assert_eq!(top, (building, true));
+    let side = face([100.0, 60.0, 16.0], [100.0, 100.0, 14.0], house());
+    assert_eq!(side, (building, false));
+    // mirrored: what is the top on the map stays the top
+    let mut mirrored = house();
+    mirrored.matrix[0][0] = -1.0;
+    let top = face([100.0, 90.0, 40.0], [100.0, 100.0, 18.0], mirrored);
+    assert_eq!(top, (building, true));
+    // on its side (model x up): the face that was a side is the top now
+    let mut lying = house();
+    lying.matrix[0] = [0.0, 0.0, 1.0, 0.0];
+    lying.matrix[1] = [-1.0, 0.0, 0.0, 0.0];
+    let top = face([96.0, 90.0, 40.0], [96.0, 100.0, 15.0], lying);
+    assert_eq!(top, (building, true));
+    // the ground, and a road part by its footprint
+    let ground = picked(&ray([50.0, 50.0, 40.0], [60.0, 60.0, 10.0]), &t, vec![]).unwrap();
+    assert_eq!((ground.kind, ground.up), (None, false));
+    let mut road = block(2, [100.0, 100.0, 9.0], 5.0, 0.0);
+    road.kind = StandInKind::Road;
+    let down = ray([100.0, 90.0, 40.0], [100.0, 100.0, 10.0]);
+    let found = picked(&down, &t, vec![road]).unwrap();
+    assert_eq!(found.hit, placed(2));
+    assert_eq!(found.kind, Some(StandInKind::Road));
+}

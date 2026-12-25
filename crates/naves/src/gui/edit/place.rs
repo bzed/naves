@@ -25,7 +25,7 @@ use crate::gui::levels::roads::model_name;
 use crate::gui::selection::Selection;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::theme::{checkbox, tokens};
-use crate::gui::viewport::{ViewEvent, WorldPoint};
+use crate::gui::viewport::{Footing, Pointed, ViewEvent, ViewKind, WorldPoint};
 
 /// The prefix of the id of a model in the item list.
 const MODEL_ITEM: &str = "model.";
@@ -43,6 +43,15 @@ const SCALE_ARM_M: f64 = 0.5;
 const ON_THE_GROUND: &str = "On the ground";
 const ABOVE_THE_GROUND: &str = "Above the ground";
 const ABOVE_THE_GROUND_BY: &str = "Above the ground by";
+/// A top that is nearer to the ground than this, in map metres, is the ground.
+const ON_THE_GROUND_M: f64 = 0.05;
+/// Why nothing can be placed where the pointer is.
+const NO_GROUND: &str =
+    "Place: there is no ground here; point at the ground or at the top of something.";
+const TOO_HIGH: &str =
+    "Place: this is more than 100 m above or below the ground, further than a model can stand.";
+const NO_HEIGHTS: &str =
+    "Place: the height scale of the project is 0, so a model cannot stand on anything.";
 
 /// What a drag of a placed model does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,40 +222,29 @@ pub fn pick(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
 }
 
 /// Place: a click puts the picked model down at the pointer, turned by [`NavesApp::place_yaw`], and stays in Place.
+/// In the 3D view it stands where it hung: on the ground or on the top of what is pointed at (see [`Footing`]).
 pub fn place_event(app: &mut NavesApp, event: &ViewEvent) {
-    let ViewEvent::Click { at, .. } = *event else {
+    let ViewEvent::Click { at, ref on, .. } = *event else {
         return;
     };
     let Some(model) = app.picked_model().map(str::to_owned) else {
         app.notice = Some("Place: pick a model in the list, then click on the map.");
         return;
     };
-    place(app, &model, at);
+    match app.spot(at, on) {
+        Ok((at, height)) => place(app, &model, at, height),
+        Err(why) => app.notice = Some(why),
+    }
 }
 
-fn place(app: &mut NavesApp, model: &str, at: WorldPoint) {
-    let geo = app
-        .edit
-        .session()
-        .map(|session| session.source.frame.to_geo(at.x, at.y));
-    let at = match geo {
-        Some(Ok(at)) => at,
+fn place(app: &mut NavesApp, model: &str, at: WorldPoint, height: HeightMode) {
+    let new = match app.new_model(model, at, height) {
+        Some(Ok(new)) => new,
         Some(Err(error)) => {
             app.set_edit_problem(format!("The edit cannot be made: {error}"));
             return;
         }
         None => return,
-    };
-    let new = NewModel {
-        model: model.to_string(),
-        at,
-        yaw_deg: app.place_yaw,
-        pitch_deg: 0.0,
-        roll_deg: 0.0,
-        scale: 1.0,
-        height: HeightMode::Ground,
-        earthwork: None,
-        by: By::User,
     };
     if let Ok(id) = app.edit_objects(|objects, _| objects.add_model(new)) {
         app.select_model(id);
@@ -572,6 +570,87 @@ impl NavesApp {
         }
     }
 
+    /// Where a model put down now would stand, and how high: `at` is the ground point of the view and `on` what is
+    /// under the pointer. Why it cannot stand there, otherwise.
+    fn spot(&self, at: WorldPoint, on: &Pointed) -> Result<(WorldPoint, HeightMode), &'static str> {
+        match (on.footing, on.z) {
+            (Footing::Nowhere, _) => Err(NO_GROUND),
+            (Footing::Behind, _) => Ok((at, HeightMode::Ground)),
+            (Footing::Top(ground), Some(z)) => {
+                let above = z - ground;
+                if above.abs() < ON_THE_GROUND_M {
+                    return Ok((on.at, HeightMode::Ground));
+                }
+                let scale = self.form.project.scale.height;
+                if scale.abs() <= f64::EPSILON {
+                    return Err(NO_HEIGHTS);
+                }
+                // real metres, to the millimetre
+                let metres = (above / scale * 1000.0).round() / 1000.0;
+                if (-100.0..=100.0).contains(&metres) {
+                    Ok((on.at, HeightMode::Offset(metres)))
+                } else {
+                    Err(TOO_HIGH)
+                }
+            }
+            (Footing::Here | Footing::Top(_), _) => Ok((on.at, HeightMode::Ground)),
+        }
+    }
+
+    /// The entry a click would add for `model` at `at`; [`None`] while the project is not read.
+    fn new_model(
+        &self,
+        model: &str,
+        at: WorldPoint,
+        height: HeightMode,
+    ) -> Option<Result<NewModel, impl std::fmt::Display + use<>>> {
+        let session = self.edit.session()?;
+        Some(session.source.frame.to_geo(at.x, at.y).map(|at| NewModel {
+            model: model.to_string(),
+            at,
+            yaw_deg: self.place_yaw,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+            scale: 1.0,
+            height,
+            earthwork: None,
+            by: By::User,
+        }))
+    }
+
+    /// The model that hangs at the pointer in the 3D view: the entry a click would make there, with an id of no entry.
+    #[must_use]
+    pub(in crate::gui) fn hanging_model(&self) -> Option<PlacedModel> {
+        if self.tool != ToolId::ADD || self.views.active().kind() != ViewKind::ThreeD {
+            return None;
+        }
+        let model = self.picked_model()?;
+        let (at, height) = self.spot(self.hover?, self.pointed.as_ref()?).ok()?;
+        // a point that has no place on the globe hangs nothing; the click says why
+        let new = self.new_model(model, at, height)?.ok()?;
+        Some(PlacedModel::from_new(u64::MAX, new))
+    }
+
+    /// The model of the object `key`, as the last build or the edits have it.
+    fn model_of(&self, key: &ObjectKey) -> Option<String> {
+        match key {
+            ObjectKey::Placed(id) => {
+                let models = &self.edit.session()?.source.objects.models;
+                Some(models.iter().find(|m| m.id == *id)?.model.clone())
+            }
+            ObjectKey::Built(id) => {
+                let built = self.boxed_roads()?;
+                let mut objects = built.objects.iter();
+                Some(objects.find(|o| o.id.as_ref() == Some(id))?.model.clone())
+            }
+            ObjectKey::Bridge(entry) => {
+                let built = self.boxed_roads()?;
+                let (index, _) = built.bridge_entries.iter().find(|(_, e)| e == entry)?;
+                Some(built.objects.get(*index)?.model.clone())
+            }
+        }
+    }
+
     /// The status line while Place is the tool and a model is picked: what it would put down and how it is turned.
     #[must_use]
     pub(in crate::gui) fn place_status(&self) -> Option<Cow<'static, str>> {
@@ -579,8 +658,19 @@ impl NavesApp {
             return None;
         }
         let model = self.picked_model()?;
+        let mut on_what = String::new();
+        if let Some((at, on)) = self.hover.zip(self.pointed.as_ref()) {
+            match (self.spot(at, on), &on.hit) {
+                (Err(why), _) => return Some(Cow::Borrowed(why)),
+                (Ok((_, HeightMode::Offset(_))), Hit::Object(key)) => {
+                    let name = self.model_of(key).map(|model| model_name(&model));
+                    on_what = format!(" on {}", name.as_deref().unwrap_or("an object"));
+                }
+                _ => {}
+            }
+        }
         Some(Cow::Owned(format!(
-            "Place: click to place {}. Alt+wheel turns it ({:.0}°).",
+            "Place: click to place {}{on_what}. Alt+wheel turns it ({:.0}°).",
             model_name(model),
             self.place_yaw
         )))
@@ -690,8 +780,8 @@ impl NavesApp {
         self.edit_objects(|objects, _| objects.replace_model(id, new))
     }
 
-    /// The footprints of the placed models, the selected one with a handle at its origin, and the ghost of the model
-    /// Place would put down at the pointer.
+    /// The footprints of the placed models, the selected one with a handle at its origin, and on the map the ghost of
+    /// the model Place would put down at the pointer. The 3D view shows that one as a box.
     #[must_use]
     pub(in crate::gui) fn model_shapes(&self) -> Vec<OverlayShape> {
         let Some(session) = self.edit.session() else {
@@ -723,6 +813,7 @@ impl NavesApp {
             }
         }
         if self.tool == ToolId::ADD
+            && self.views.active().kind() == ViewKind::Map
             && let (Some(model), Some(pointer)) = (self.picked_model(), self.hover)
         {
             shapes.push(OverlayShape::Footprint {

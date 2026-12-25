@@ -20,14 +20,14 @@ use naves_core::imagery::TileImagery;
 use naves_core::render::{MapLayer, Overlay, RenderRequest, render_layer, render_topdown};
 use naves_render::{
     Camera, CameraInput, DEPTH_CLEAR, DVec2, DVec3, Drape, Ground, Hit, MAX_LAYERS, Marks,
-    ObjectLook, ObjectSet, Objects, Renderer, Scene, Terrain, Tiling, ViewPreset,
+    ObjectLook, ObjectSet, Objects, Renderer, Scene, StandInKind, Terrain, Tiling, ViewPreset,
 };
 
 use super::map::{OverlayScreen, layer_data, paint_overlay};
 use super::stand_ins::{self, StandIns};
 use super::{
-    DragRole, GpuInfo, Pointed, ViewEvent, ViewFocus, ViewFrame, ViewKind, Viewport, WorldPoint,
-    drag_role, zoom_factor,
+    DragRole, Footing, GpuInfo, Pointed, ViewEvent, ViewFocus, ViewFrame, ViewKind, Viewport,
+    WorldPoint, drag_role, zoom_factor,
 };
 use crate::gui::shortcuts::{Movement, PAN_VIEWS_PER_S, ZOOM_PER_S};
 
@@ -83,6 +83,8 @@ pub struct TerrainViewport {
     layers: BTreeMap<MapLayer, (u64, Drape)>,
     /// The boxes that stand for the objects.
     stand_ins: StandIns,
+    /// The identity of the box of the model that hangs at the pointer, which is drawn and not picked.
+    ghost_set: Option<u64>,
     /// Boxes to show in place of them.
     #[cfg(test)]
     fixed_objects: Option<Arc<Objects>>,
@@ -120,6 +122,7 @@ impl TerrainViewport {
             base: None,
             layers: BTreeMap::new(),
             stand_ins: StandIns::default(),
+            ghost_set: None,
             #[cfg(test)]
             fixed_objects: None,
             drape_clock: 0,
@@ -213,11 +216,20 @@ impl TerrainViewport {
             self.renders += 1;
         }
         let (drapes, opacities) = self.layer_drapes(frame, &request);
-        let objects = self.boxes(ctx, frame, heights, tiling);
+        let mut objects = self.boxes(ctx, frame, heights, tiling);
+        let ghost = self
+            .stand_ins
+            .ghost(&frame.objects, &Self::ground(frame, heights, tiling));
+        self.ghost_set = ghost.as_ref().map(|set| set.objects.id());
+        objects.extend(ghost);
         let mut guard = scene.write().ok()?;
         guard.objects = objects;
         guard.look = stand_ins::look(ctx.pixels_per_point());
         guard.marks.clone_from(&frame.objects.shown.marks);
+        if self.ghost_set.is_some() {
+            // the outline of a box that is being acted on
+            guard.marks.hovered = Some(stand_ins::GHOST);
+        }
         if let Some((_, base)) = &self.base {
             guard.base = base.clone();
         }
@@ -271,13 +283,22 @@ impl TerrainViewport {
                 opacity: 1.0,
             }];
         }
-        let ground = stand_ins::Ground {
+        let ground = Self::ground(frame, heights, tiling);
+        self.stand_ins.update(ctx, &frame.objects, &ground)
+    }
+
+    /// The terrain the boxes stand on.
+    fn ground<'a>(
+        frame: &ViewFrame<'_>,
+        heights: &'a Arc<Heightmap>,
+        tiling: Tiling,
+    ) -> stand_ins::Ground<'a> {
+        stand_ins::Ground {
             shown: heights,
             dragging: frame.stroke.is_some(),
             tiling,
             height_scale: frame.project.scale.height,
-        };
-        self.stand_ins.update(ctx, &frame.objects, &ground)
+        }
     }
 
     /// The terrain to show: the newest of what the roads shaped, what the map data holds and what a stroke in
@@ -548,6 +569,8 @@ struct Lens<'a> {
     rect: egui::Rect,
     aspect: f64,
     ground: &'a Terrain,
+    /// The heights the terrain is made of.
+    heights: &'a Heightmap,
     objects: Vec<&'a Objects>,
 }
 
@@ -563,10 +586,19 @@ impl Lens<'_> {
     fn pointed(&self, camera: &Camera, pos: egui::Pos2) -> Option<(Option<WorldPoint>, Pointed)> {
         let ray = camera.ray(ndc(self.rect, pos), self.aspect);
         let picked = naves_render::pick(&ray, self.ground, &self.objects)?;
+        let footing = match picked.kind {
+            None | Some(StandInKind::Road) => Footing::Here,
+            Some(StandInKind::Building | StandInKind::Bridge | StandInKind::Prop) if picked.up => {
+                Footing::Top(self.heights.sample_game(picked.at.x, picked.at.y))
+            }
+            Some(_) if picked.ground.is_some() => Footing::Behind,
+            Some(_) => Footing::Nowhere,
+        };
         let on = Pointed {
             at: TerrainViewport::point(picked.at),
             z: Some(picked.at.z),
             hit: picked.hit,
+            footing,
         };
         Some((picked.ground.map(TerrainViewport::point), on))
     }
@@ -702,6 +734,7 @@ impl TerrainViewport {
                         at,
                         z: None,
                         hit: Hit::None,
+                        footing: Footing::Here,
                     };
                     (at, here.map_or(nothing, |(_, on)| on))
                 }),
@@ -746,6 +779,9 @@ impl Viewport for TerrainViewport {
             return Vec::new();
         };
         let ground = &guard.terrain;
+        let Some(heights) = self.heights.clone() else {
+            return Vec::new();
+        };
         let mut camera = self.camera.take().unwrap_or_else(|| {
             if let Some(preset) = self.pending_preset.take() {
                 let bounds = self.heights.as_deref().map_or_else(
@@ -775,7 +811,13 @@ impl Viewport for TerrainViewport {
             rect,
             aspect: w / h,
             ground,
-            objects: guard.objects.iter().map(|set| &*set.objects).collect(),
+            heights: &heights,
+            objects: guard
+                .objects
+                .iter()
+                .filter(|set| Some(set.objects.id()) != self.ghost_set)
+                .map(|set| &*set.objects)
+                .collect(),
         };
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         self.navigate(ui, &response, &mut camera, &lens, frame.invert_zoom);

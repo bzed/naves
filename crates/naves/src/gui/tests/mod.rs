@@ -38,6 +38,7 @@ mod objects;
 mod osm_import;
 mod palette;
 mod place;
+mod place3d;
 mod prefs_window;
 mod progress;
 mod rail;

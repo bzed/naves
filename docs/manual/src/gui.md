@@ -277,6 +277,27 @@ be selected meanwhile: a click on one selects nothing, and nothing behind it eit
 selected as always. When the roads are only fitted to a terrain edit, everything stays as it is until the result is
 there.
 
+### Placing in 3D
+
+With **Place** (see [Placing models](#placing-models)) the picked model hangs at the pointer as a see-through box with a
+blue outline, of the size and turned the way it would be placed; **Alt+wheel** turns it and leaves the camera where it
+is. A click puts the model exactly where the box is, at scale 1, and selects it; **Ctrl+Z** takes it away again. A model
+that neither the game nor the chosen mods have hangs as the grey 1 m cube.
+
+Where it goes depends on the nearest thing under the pointer:
+
+| Under the pointer | The model |
+|---|---|
+| The ground, or a road | Stands on the ground there |
+| A face that looks up of a building, a bridge, a panel or a prop | Stands on it: its **Height** is *Above the ground by* as many metres as the top is above the ground |
+| A wall of one of these, a plant or a grey cube | Stands on the ground behind it |
+
+The status line says *on* and the name of the object when the model will stand on one. Until real models are drawn, the
+top is that of the box: on a model with a gable roof or with railings it is higher than what the game shows there. What
+stands on the top is the point of the model that stands on the ground elsewhere (the zero of its author), so a
+foundation reaches below it in both cases. Where a wall or a plant has only the sky behind it, or the top is more than
+100 m from the ground, no box hangs, a click places nothing and the status line says why.
+
 ## Finding your way back
 
 The corner of the map top right brings back a whole view of the project.
@@ -518,7 +539,8 @@ their groups. The models need the DayZ game install, the road pieces the DayZ Se
 - Pick a model in the list: the tool becomes **Place** and a dotted outline follows the pointer, turned the way the
   model would stand. **Click** puts it down where the pointer is, on the ground, at scale 1. The status line says what
   the next click places and how it is turned. Place stays the tool, so the next click puts another one down; **Esc**
-  goes back to Select.
+  goes back to Select. In the 3D view the model hangs as a box and can stand on other objects (see
+  [Placing in 3D](#placing-in-3d)).
 - **Alt+wheel** turns what Place would put down by 15°, **Shift+Alt+wheel** by 1°.
 - **R** (**Rotate**): press on the selected model, drag around it, let go; the turn is a whole degree and one undo
   step. **Shift+R** (**Scale**): drag away from the model to grow it, towards it to shrink; the scale stays between

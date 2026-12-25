@@ -43,6 +43,10 @@ use crate::gui::{NavesApp, layers, selection, shortcuts};
 
 /// A part with more objects than this is made on a thread of its own.
 const INLINE: usize = 1000;
+/// The key of the box of the model that hangs at the pointer: an id no entry of a file has.
+pub const GHOST: ObjectKey = ObjectKey::Placed(u64::MAX);
+/// How strongly that box is drawn: it is not there yet.
+const GHOST_OPACITY: f32 = 0.6;
 
 /// What the shell hands to the 3D view for the objects each frame.
 pub struct ObjectInputs<'a> {
@@ -54,6 +58,8 @@ pub struct ObjectInputs<'a> {
     pub models: Option<&'a Arc<Read>>,
     /// The project's data with the edits of the session, and a number that changes with every edit and every read.
     pub source: Option<(&'a Source, (u64, u64))>,
+    /// The model that Place would put down now, as the entry a click would make, with the id of [`GHOST`].
+    pub ghost: Option<PlacedModel>,
     /// Which of them are drawn, and how.
     pub shown: Shown,
 }
@@ -513,11 +519,19 @@ impl Part {
     }
 }
 
+/// The box of the model that hangs at the pointer, kept while nothing about it changes.
+struct Hanging {
+    model: PlacedModel,
+    key: Key,
+    objects: Arc<Objects>,
+}
+
 /// The list of the boxes, kept between frames.
 pub struct StandIns {
     built: Part,
     placed: Part,
     plants: Part,
+    hanging: Option<Hanging>,
     /// The generated objects the edits delete, and the state of the edits they were read from.
     deleted: Arc<BTreeSet<ObjectId>>,
     deleted_of: Option<(u64, u64)>,
@@ -531,6 +545,7 @@ impl Default for StandIns {
             built: Part::default(),
             placed: Part::default(),
             plants: Part::default(),
+            hanging: None,
             deleted: Arc::default(),
             deleted_of: None,
             inline: INLINE,
@@ -581,6 +596,54 @@ impl StandIns {
         // what is not seen is not picked either
         sets.retain(|set| set.opacity > 0.0 && !set.objects.instances().is_empty());
         sets
+    }
+
+    /// The box of the model that hangs at the pointer, apart from the others, so that they stay as they are while it
+    /// moves: the box its entry would have, whatever the layers show.
+    pub fn ghost(&mut self, inputs: &ObjectInputs<'_>, ground: &Ground<'_>) -> Option<ObjectSet> {
+        let Some((model, (source, state))) = inputs.ghost.as_ref().zip(inputs.source) else {
+            self.hanging = None;
+            return None;
+        };
+        let scale = ground.height_scale;
+        let key = Key {
+            generated: Same::of(None),
+            ground: Same::of(Some(ground.shown)),
+            roads: Same::of(inputs.roads),
+            models: Same::of(inputs.models),
+            deleted: Same::of(None),
+            edits: Some((state, scale.to_bits())),
+        };
+        let same = |h: &Hanging| h.model == *model && h.key == key;
+        if !self.hanging.as_ref().is_some_and(same) {
+            let catalogues = Catalogues {
+                roads: inputs.roads.cloned(),
+                models: inputs.models.cloned(),
+            };
+            let site = Site {
+                frame: &source.frame,
+                map_size_m: source.map_size_m,
+                height_scale: scale,
+            };
+            let boxes = placed(
+                std::slice::from_ref(model),
+                &site,
+                ground.shown,
+                &catalogues,
+            );
+            self.hanging = Some(Hanging {
+                model: model.clone(),
+                key,
+                objects: Arc::new(Objects::new(boxes, ground.tiling)),
+            });
+        }
+        self.hanging
+            .as_ref()
+            .filter(|h| !h.objects.instances().is_empty())
+            .map(|h| ObjectSet {
+                objects: Arc::clone(&h.objects),
+                opacity: GHOST_OPACITY,
+            })
     }
 
     /// Reads which generated objects the edits delete. The same ones as before keep their handle, so that an edit of

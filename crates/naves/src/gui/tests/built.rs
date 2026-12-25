@@ -992,6 +992,7 @@ impl Setup {
             at,
             z: Some(3.0),
             hit: Hit::Object(key),
+            footing: crate::gui::viewport::Footing::Here,
         };
         self.send(&[ViewEvent::Click { at, modifiers, on }]);
     }
@@ -1067,6 +1068,7 @@ fn move_takes_the_built_object_the_pointer_is_on() {
                 at: from,
                 z: Some(3.0),
                 hit: Hit::Object(ObjectKey::Built(piece.id.clone())),
+                footing: crate::gui::viewport::Footing::Here,
             },
         },
         ViewEvent::Release {
@@ -1178,6 +1180,7 @@ fn alt_click_on_a_deck_selects_its_span_whatever_the_ground_behind() {
         at: at(span.at.0, span.at.1),
         z: Some(100.0),
         hit: Hit::Object(key),
+        footing: crate::gui::viewport::Footing::Here,
     };
     let key = ObjectKey::Built(span.objects[0].clone());
     s.send(&[ViewEvent::Click {

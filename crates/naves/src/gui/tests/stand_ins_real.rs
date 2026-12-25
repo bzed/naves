@@ -31,8 +31,10 @@ use naves_render::{
 use super::viewport3d::gpu;
 use super::*;
 use crate::gui::edit::EditState;
-use crate::gui::viewport::default_views;
+use crate::gui::shortcuts::ToolId;
 use crate::gui::viewport::stand_ins::{Catalogues, built};
+use crate::gui::viewport::terrain::screen_of;
+use crate::gui::viewport::{ViewFocus, WorldPoint, default_views};
 use crate::gui::worker::{ModelsError, RoadsState};
 
 const SIZE: (u32, u32) = (1920, 1080);
@@ -224,10 +226,9 @@ fn time_the_list(app: &NavesApp, generated: &Generated, terrain: &Terrain) {
     }
 }
 
-#[test]
-#[ignore = "needs DayZ"]
-#[expect(clippy::too_many_lines, reason = "one walk through a real project")]
-fn boxes_of_a_real_project() {
+/// The project of `NAVES_3D_PROJECT` with the models of the installed game, in the 3D view on the Objects level with
+/// the layers of the objects only.
+fn open_in_3d() -> Harness<'static, NavesApp> {
     let dir = env_path("NAVES_3D_PROJECT");
     let app = NavesApp::open_locating(
         &dir,
@@ -256,6 +257,14 @@ fn boxes_of_a_real_project() {
     let on = &mut h.state_mut().panel.on;
     on.clear();
     on.extend([MapLayer::Objects, MapLayer::Trees]);
+    h
+}
+
+#[test]
+#[ignore = "needs DayZ"]
+#[expect(clippy::too_many_lines, reason = "one walk through a real project")]
+fn boxes_of_a_real_project() {
+    let mut h = open_in_3d();
     let generated = h.state().generated_roads().expect("the roads are built");
     let count = generated.objects.len() + generated.vegetation.len();
     println!("{count} objects of the build, with the placed ones of an earlier run");
@@ -486,5 +495,81 @@ fn boxes_of_a_real_project() {
             "{name}: terrain only {}, the project {}, 100 000 {}",
             row[0], row[1], row[2]
         );
+    }
+}
+
+#[test]
+#[ignore = "needs DayZ"]
+fn the_hanging_model_in_a_real_project() {
+    let mut h = open_in_3d();
+    let out = env_path("NAVES_3D_OUT");
+    let house = {
+        let read = h.state().browser.shared().expect("the models");
+        let all = read.catalog.models();
+        let mut houses = all.iter().filter(|m| {
+            m.path
+                .contains("dz\\structures\\residential\\houses\\house_1w")
+        });
+        houses.next().expect("a house").path.clone()
+    };
+    // a bridge deck with room round it, and the ground 30 m beside it
+    wait(&mut h, "the boxes", |a| {
+        a.views.active().scene().is_some_and(|scene| {
+            let scene = scene.read().unwrap();
+            let mut boxes = scene.objects.iter().flat_map(|s| s.objects.instances());
+            boxes.any(|b| b.kind == StandInKind::Bridge)
+        })
+    });
+    let deck = {
+        let scene = h.state().views.active().scene().unwrap();
+        let scene = scene.read().unwrap();
+        let mut boxes = scene.objects.iter().flat_map(|s| s.objects.instances());
+        let bridge = boxes.find(|b| b.kind == StandInKind::Bridge).unwrap();
+        let corners = bridge.corners().unwrap();
+        corners[4..].iter().sum::<DVec3>() / 4.0
+    };
+    let renderer = OffscreenRenderer::new().unwrap();
+    let mut shots = Shots { renderer, out };
+    for (name, model, target) in [
+        (
+            "ghost-ground",
+            house.clone(),
+            deck + DVec3::new(30.0, 30.0, 0.0),
+        ),
+        ("ghost-deck", house, deck),
+    ] {
+        h.state_mut().tool = ToolId::SELECT;
+        h.state_mut().views.active_mut().set_focus(ViewFocus {
+            center: WorldPoint {
+                x: target.x,
+                y: target.y,
+            },
+            span_m: 70.0,
+        });
+        h.run_steps(3);
+        let camera = h.state().views.active().camera().expect("a camera");
+        let ground = h
+            .state()
+            .views
+            .active()
+            .terrain_height(WorldPoint {
+                x: target.x,
+                y: target.y,
+            })
+            .unwrap();
+        let at = DVec3::new(target.x, target.y, target.z.max(ground));
+        let pos = screen_of(&camera, h.state().seen_rect, at).expect("in view");
+        let app = h.state_mut();
+        app.item = Some(format!("model.{model}"));
+        app.tool = ToolId::ADD;
+        app.place_yaw = 35.0;
+        h.hover_at(pos);
+        h.run_steps(5);
+        println!("{name}: {:?}", h.state().place_status());
+        println!("{name}: {:?}", h.state().pointed);
+        let scene = h.state().views.active().scene().unwrap();
+        let scene = scene.read().unwrap();
+        let eye = at + DVec3::new(-22.0, -28.0, 18.0);
+        shots.save(&scene, &look_at(eye, at + DVec3::Z * 2.0), name);
     }
 }

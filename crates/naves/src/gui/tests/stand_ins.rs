@@ -37,15 +37,15 @@ use crate::gui::viewport::terrain::screen_of;
 use crate::gui::viewport::{Pointed, ViewFocus, ViewportSet, WorldPoint, default_views};
 use crate::gui::worker::{ModelsError, RoadsState};
 
-const HOUSE: &str = "dz\\structures\\residential\\house.p3d";
-const OAK: &str = "dz\\plants\\tree\\t_oak.p3d";
+pub(super) const HOUSE: &str = "dz\\structures\\residential\\house.p3d";
+pub(super) const OAK: &str = "dz\\plants\\tree\\t_oak.p3d";
 const TOWER: &str = "dz\\structures\\military\\tower.p3d";
-const BARREL: &str = "dz\\gear\\camping\\barrel.p3d";
+pub(super) const BARREL: &str = "dz\\gear\\camping\\barrel.p3d";
 const TRACK: &str = "dz\\structures\\rail\\tracks\\rail_tracke_25.p3d";
 const STREAM: &str = "dz\\water\\streams\\stream_14_24.p3d";
 const PIPE: &str = "dz\\structures\\industrial\\misc\\misc_concretepipe.p3d";
 const STAGE_SIZE: [f32; 3] = [2.0, 3.0, 8.0];
-const NOBODY_HAS: &str = "some_mod\\houses\\unknown.p3d";
+pub(super) const NOBODY_HAS: &str = "some_mod\\houses\\unknown.p3d";
 
 /// The game of the tests: a house of 9 by 5 by 12 m whose zero is a corner of its floor, an oak, a military tower
 /// and a barrel.
@@ -80,7 +80,7 @@ fn write_models(game: &Path) {
 
 /// The project with its roads built and the models of [`write_models`] read, in the 3D view on the Objects level,
 /// with both layers of it on.
-fn in_3d() -> Setup {
+pub(super) fn in_3d() -> Setup {
     let game = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     write_models(game.path());
@@ -108,7 +108,7 @@ fn to_3d(mut s: Setup) -> Setup {
 }
 
 /// The boxes of the scene, set by set, with the identity and the opacity of each set.
-fn sets(h: &Harness<'_, NavesApp>) -> Vec<(u64, f32, Vec<Instance>)> {
+pub(super) fn sets(h: &Harness<'_, NavesApp>) -> Vec<(u64, f32, Vec<Instance>)> {
     let scene = h.state().views.active().scene().expect("a scene");
     let scene = scene.read().unwrap();
     scene
@@ -124,7 +124,7 @@ fn sets(h: &Harness<'_, NavesApp>) -> Vec<(u64, f32, Vec<Instance>)> {
         .collect()
 }
 
-fn boxes(h: &Harness<'_, NavesApp>) -> BTreeMap<ObjectKey, Instance> {
+pub(super) fn boxes(h: &Harness<'_, NavesApp>) -> BTreeMap<ObjectKey, Instance> {
     sets(h)
         .into_iter()
         .flat_map(|(_, _, boxes)| boxes)
@@ -146,12 +146,12 @@ fn marks(h: &Harness<'_, NavesApp>) -> Marks {
     scene.marks.clone()
 }
 
-fn generated(h: &Harness<'_, NavesApp>) -> Arc<Generated> {
+pub(super) fn generated(h: &Harness<'_, NavesApp>) -> Arc<Generated> {
     h.state().generated_roads().expect("the roads are built")
 }
 
 /// Places `model` at the map position (`x`, `y`) with `change` made to it; its key.
-fn place(
+pub(super) fn place(
     h: &mut Harness<'_, NavesApp>,
     model: &str,
     (x, y): (f64, f64),
@@ -179,7 +179,7 @@ fn place(
 }
 
 /// The height the game reads from the terrain the view shows.
-fn ground_at(h: &Harness<'_, NavesApp>, x: f64, y: f64) -> f64 {
+pub(super) fn ground_at(h: &Harness<'_, NavesApp>, x: f64, y: f64) -> f64 {
     h.state()
         .views
         .active()
@@ -187,7 +187,7 @@ fn ground_at(h: &Harness<'_, NavesApp>, x: f64, y: f64) -> f64 {
         .unwrap()
 }
 
-fn assert_near(got: DVec3, want: DVec3) {
+pub(super) fn assert_near(got: DVec3, want: DVec3) {
     assert!((got - want).length() < 0.02, "{got} is not {want}");
 }
 
@@ -622,6 +622,7 @@ fn the_boxes_fade_with_their_level_and_are_hovered_only_where_a_click_picks_them
         at: WorldPoint { x, y },
         z: Some(0.0),
         hit: Hit::Object(key.clone()),
+        footing: crate::gui::viewport::Footing::Here,
     });
     let marks = |s: &Setup| s.h.state().shown_objects(None).marks;
     assert_eq!(marks(&s).hovered, Some(key));
@@ -739,6 +740,7 @@ fn the_old_boxes_stay_while_the_roads_are_built_again_and_select_nothing() {
             at: WorldPoint { x: at.0, y: at.1 },
             z: Some(500.0),
             hit: Hit::Object(key.clone()),
+            footing: crate::gui::viewport::Footing::Here,
         };
         app.select(on.at, &on, egui::Modifiers::NONE);
         app.pointed = Some(on);

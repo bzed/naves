@@ -900,12 +900,13 @@ fn a_release_over_the_horizon_ends_the_drag_at_the_last_hit() {
         at: last_drag,
         z: None,
         hit: naves_render::Hit::None,
+        footing: crate::gui::viewport::Footing::Here,
     };
     assert_eq!(on, Some(nothing));
 }
 
 /// A box of 4 by 4 by 4 m round `middle`, standing for the placed model 7.
-fn box_round(middle: naves_render::DVec3) -> naves_render::Instance {
+pub(super) fn box_round(middle: naves_render::DVec3) -> naves_render::Instance {
     #[expect(clippy::cast_possible_truncation, reason = "small test coordinates")]
     let [x, y, z] = middle.to_array().map(|v| v as f32);
     naves_render::Instance {
