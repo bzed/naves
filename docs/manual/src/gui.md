@@ -36,8 +36,8 @@ Every level but the project ends with *Earthwork shapes* (see [Earthwork](#earth
 Every level is generated in the background when the project opens and again when its inputs change (an import, a
 fetch, a change of the sources or the area in the project settings); you never press a key for it. While a level is being generated, its row shows a
 spinner in place of its number and ends with *generating*; the head of the left panel says the stage, for the roads
-for example "Placing the roads, 3 of 5 stages" (reading the data, reading the road pieces, placing the roads,
-shaping the terrain, checking the roads). The roads and the objects come out of the same generation, so levels 4
+for example "Placing the roads, 3 of 6 stages" (reading the data, reading the road pieces, placing the roads,
+shaping the terrain, planting the vegetation, checking the roads). The roads and the objects come out of the same generation, so levels 4
 and 7 show it together. A level that could not be generated shows `▲` and *failed*; hover the row, or open the
 level, to read why.
 
@@ -238,7 +238,9 @@ bridge approaches), before that the DEM with your terrain edits. While you drag 
 result at once, on the tiles under the brush only. When you let go, the roads are fitted to the new terrain again in
 the background when the roads could be placed (otherwise press Ctrl+R); the old roads stay on the map until the new
 ones are there, and the view keeps the shaping of the old roads and your stroke meanwhile, then switches to the
-terrain the new roads shaped.
+terrain the new roads shaped. This starts by itself after every terrain edit. It also makes the plants, forest objects
+and rocks again and so takes longer than the roads alone: on the Berchtesgaden example about 92 seconds instead of 50. To work faster,
+[turn them off](vegetation.md#turning-them-off) while you shape the terrain.
 
 The whole map is draped as one picture of up to 4096 pixels on a side; layers and the base map are drawn again when
 the map changes (an edit, a new build), not when you fade a layer.
@@ -744,8 +746,8 @@ The road edits and the terrain edits (`edits/terrain.toml`) are one history: an 
 road also deletes the earthwork shapes attached to it) is one step, and **Ctrl+Z** brings both back. If you change
 `edits/ways.toml` or `edits/terrain.toml` with another program while the project is open, the next edit that would
 write that file is refused (the problems list names the file) and Náves reads the files again; nothing you did
-outside is overwritten. A terrain edit shows on the map as soon as the heights are recomputed; the roads layer keeps
-the last build until **Ctrl+R**.
+outside is overwritten. A terrain edit shows on the map as soon as the heights are recomputed; the roads are then fitted
+to it again in the background, and the roads layer keeps the old ones until the new ones are there.
 
 ## The agent chat (side panel)
 
@@ -775,7 +777,8 @@ fails they give the reason (a missing tool is named together with the variable t
 [Installation](installation.md)). The button is disabled while a build is running or while the settings hold an
 invalid value.
 
-**Problems** lists what is wrong: the warnings and the error of the last build, the notes of the imagery merge,
+**Problems** lists what is wrong: the warnings and the error of the last build, the warnings about the map in the editor
+(for example why it has no plants), the notes of the imagery merge,
 a missing mod and a placed model that neither the game nor a chosen mod has,
 a setting that was not saved, and a level that could not be generated (a terrain that cannot be read, roads and
 objects that could not be generated, for example because the DayZ tools are missing); those last ones are listed

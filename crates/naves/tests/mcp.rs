@@ -898,6 +898,36 @@ async fn roads_stats_counts_the_network() {
     assert!(stats["km_by_family"]["grav"].as_f64().unwrap() > 0.1);
 }
 
+/// The answers about the generated roads carry the warnings of the generation, such as why the plants are left out: a
+/// tree cover file that is gone does not make them fail. Once it is back, they are made again.
+#[tokio::test]
+async fn the_answers_say_what_is_left_out() {
+    let f = start_roads(true).await;
+    let mut p = naves_core::project::Project::load(&f.proj).unwrap();
+    p.sources.tree_cover = vec![naves_core::project::TreeCoverFile {
+        path: "treecover/gone.tif".into(),
+        attribution: "Test".to_string(),
+        licence: "CC0".to_string(),
+        non_commercial: false,
+        low_growth: false,
+    }];
+    p.save(&f.proj).unwrap();
+    for tool in ["roads_stats", "validation_list"] {
+        let answer = json_of(&call(&f, tool, json!({})).await);
+        let warnings = answer["warnings"].to_string();
+        assert!(
+            warnings.contains("left out") && warnings.contains("gone.tif"),
+            "{tool}: {warnings}"
+        );
+    }
+    // the file comes, and nothing else changes: it is looked at again
+    std::fs::create_dir_all(f.proj.join("treecover")).unwrap();
+    std::fs::write(f.proj.join("treecover/gone.tif"), b"no tiff").unwrap();
+    let answer = json_of(&call(&f, "roads_stats", json!({})).await);
+    let warnings = answer["warnings"].to_string();
+    assert!(warnings.contains("cannot decode"), "{warnings}");
+}
+
 #[tokio::test]
 async fn validation_list_filters_by_rule() {
     let f = start_roads_scaled(true, 2.0).await;

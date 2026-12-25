@@ -139,6 +139,51 @@ fn build_warnings_become_problems() {
     );
 }
 
+/// The editor with the stages of a release: it generates the map, plants and all, and says in the log and under Problems
+/// why something is left out. Building the roads again says it once.
+#[test]
+fn the_editor_says_why_the_plants_are_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let tools = FakeEnv::new(&root.path().join("fake")).unwrap().tools();
+    let plants = tools.dayz_server.join("addons/plants.pbo");
+    let mut app = NavesApp::open(&dir, Box::new(move || Ok(tools.clone()))).unwrap();
+    assert_eq!(app.road_stages, naves_export::generate::Stages::DEFAULT);
+    let left_out = |app: &NavesApp| {
+        let in_log = |line: &&Line| matches!(line, Line::Warning(t) if t.contains("left out"));
+        app.log.iter().filter(in_log).count()
+    };
+    wait_for_the_roads(&mut app);
+    let RoadsState::Ready(generated) = &app.roads else {
+        panic!("no roads");
+    };
+    assert!(generated.vegetation_report.is_some(), "the stages ran");
+    assert_eq!(left_out(&app), 0);
+
+    std::fs::remove_file(plants).unwrap();
+    for _ in 0..2 {
+        app.reload_roads();
+        app.reload_source();
+        step_the_source(&mut app);
+        wait_for_the_roads(&mut app);
+        assert_eq!(left_out(&app), 1);
+    }
+    let mut h = state_harness(app);
+    step_until_settled(&mut h);
+    click_tab(&mut h, "Problems");
+    assert!(h.query_by_label_contains("plants.pbo").is_some());
+}
+
+/// Steps the app without a window until the map data for editing is read.
+fn step_the_source(app: &mut NavesApp) {
+    let deadline = std::time::Instant::now() + crate::gui::testing::HANG_GUARD;
+    while app.source_job.is_some() {
+        assert!(std::time::Instant::now() < deadline, "timed out");
+        app.poll_background();
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 fn a_failed_build_is_a_problem_that_goes_when_the_next_build_starts() {
     let root = tempfile::tempdir().unwrap();

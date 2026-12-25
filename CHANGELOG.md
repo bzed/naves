@@ -13,10 +13,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- Every build now plants the vegetation (forests, scrub, hedges and trees), the forest objects and the rocks. It needs
-  `addons/plants.pbo` of the DayZ Server install; without it a build stops and names it, and the editor makes the map
-  without plants and warns. A density of 0 in `[vegetation]`, `[forest_objects]` and `[rocks]` gives a map without
-  them. Power lines and water stay off.
+- Every build now plants the vegetation (forests, scrub, hedges and trees), the forest objects and the rocks. Power lines
+  and water stay off.
+  - **It takes longer:** builds, and every time the editor builds the roads again (also by itself, after a terrain edit).
+    On the Berchtesgaden example, generating the map takes about 92 s instead of 50 s.
+  - **A map without plants:** set the densities in `[vegetation]`, `[forest_objects]` and `[rocks]` to 0. The hunting
+    stands and feeding places that OpenStreetMap maps are still built, and the ground keeps the forest floor and the
+    rock or grass on earthwork.
+  - **It needs** `addons/plants.pbo` of the DayZ Server install (not with `[vegetation] density = 0`) and every file listed
+    in `sources.tree_cover` (not with all densities at 0). Without one a build stops and names it. The editor and the
+    MCP server make the map without plants, forest objects and rocks and warn.
+- The editor shows the warnings about its map, such as why the plants are left out, in the log and under **Problems**. The
+  MCP tools `roads_stats` and `validation_list` have them as `warnings`. While it plants, the editor says so.
 - `naves.toml` has a table `[forest_objects]`: how many hunting stands, feeding shacks, feeding racks, beetle traps,
   anthills and rows of wood piles the map gets per km² of forest (0 to 50). They need the
   vegetation.

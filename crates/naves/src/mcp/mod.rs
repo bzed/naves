@@ -32,7 +32,7 @@ use naves_core::osm::OsmWay;
 use naves_core::validate::Rule;
 use naves_export::build::BuildOutput;
 use naves_export::catalog_read::in_road_catalog_folder;
-use naves_export::generate::Source;
+use naves_export::generate::{Generated, Source};
 use naves_export::imagery_fetch::FetchRequest;
 use naves_export::transform::built_upright;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -114,6 +114,11 @@ pub struct RenderParams {
     /// Layers to draw over it, by id: `terrain_changes`, `too_steep_to_walk`, `roads`, `paths`, `drivable`. The road
     /// layers generate the roads, which needs the DayZ Server install. Drawn in a fixed order.
     layers: Option<Vec<String>>,
+}
+
+/// What the generation of `roads` warned about.
+fn warnings_of(roads: Option<&Generated>) -> &[String] {
+    roads.map(|r| r.warnings.as_slice()).unwrap_or_default()
 }
 
 /// Arguments of `validation_list`.
@@ -1709,7 +1714,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "The numbers of the generated road network: kilometres per surface, pieces, stretches and how many are not closed, the median distance of the pieces from the OpenStreetMap line, the steepest grade, the deepest cut and highest fill, the length that vehicles cannot drive, the largest distance of a piece from the ground and the length of paths that are too steep to walk. Generates the roads (the DayZ Server install is needed). A project without OpenStreetMap files has empty numbers."
+        description = "The numbers of the generated road network: kilometres per surface, pieces, stretches and how many are not closed, the median distance of the pieces from the OpenStreetMap line, the steepest grade, the deepest cut and highest fill, the length that vehicles cannot drive, the largest distance of a piece from the ground and the length of paths that are too steep to walk; and `warnings`: what the generation warns about, such as why the plants are left out. Generates the roads (the DayZ Server install is needed). A project without OpenStreetMap files has empty numbers."
     )]
     async fn roads_stats(&self) -> Result<CallToolResult, McpError> {
         let map = match self
@@ -1723,19 +1728,21 @@ impl NavesMcp {
             Ok(map) => map,
             Err(e) => return Ok(failure(e)),
         };
-        let stats = map
-            .roads
-            .as_deref()
-            .map(|r| r.stats.clone())
-            .unwrap_or_default();
+        let roads = map.roads.as_deref();
+        let stats = roads.map(|r| r.stats.clone()).unwrap_or_default();
         Ok(match serde_json::to_value(&stats) {
-            Ok(value) => json_text(&value),
+            Ok(mut value) => {
+                if let Some(answer) = value.as_object_mut() {
+                    answer.insert("warnings".to_string(), json!(warnings_of(roads)));
+                }
+                json_text(&value)
+            }
             Err(e) => failure(e.to_string()),
         })
     }
 
     #[tool(
-        description = "What is wrong with the generated roads: a list of violations, each with its rule, a position in map metres and a message. Optional rule (road_not_drivable, road_misses_terrain, path_too_steep, road_grade, road_gap, road_kink, road_in_water, road_conflict, earthworks_capped, bank_too_steep, orphaned_edit, join_without_junction, junction_angle_overlaid, overlay_end_shows, overlay_end_above, tunnel_omitted, tunnel_made_underpass, bridge_levelled, bridge_culverted, ramp_dropped, junction_too_steep, road_far_from_ground, road_over_water, road_duplicate_dropped, bridge_clearance, bridge_blocks_road, bridge_not_built, bridge_buried, bridge_post_floats, bridge_end_step, road_roundabout_collapsed, road_loop_collapsed, road_sidepath_dropped, road_stub_dropped, road_island_collapsed, road_island_kept, road_bypass_dropped, road_bypass_kept, road_carriageways_merged, road_carriageways_kept, road_join_squared, road_join_not_squared, road_junctions_merged, road_junctions_not_merged, bridge_approach_made, bridge_end_at_junction, road_curve_widened, road_curve_too_tight, road_curve_planned, road_curve_not_planned, lot_smoothed, lot_surface_only, lot_excluded, lot_steep, lot_move_limited, road_in_lot_dropped, edit_broken, edit_original_changed, edit_outside_map) keeps only that rule. Generates the roads. The findings that only a build makes (power_*, forest_object_*, vegetation_*, tree_*, osm_source*) are not listed here; `build` writes them to build/report.json."
+        description = "What is wrong with the generated roads: a list of violations, each with its rule, a position in map metres and a message. Optional rule (road_not_drivable, road_misses_terrain, path_too_steep, road_grade, road_gap, road_kink, road_in_water, road_conflict, earthworks_capped, bank_too_steep, orphaned_edit, join_without_junction, junction_angle_overlaid, overlay_end_shows, overlay_end_above, tunnel_omitted, tunnel_made_underpass, bridge_levelled, bridge_culverted, ramp_dropped, junction_too_steep, road_far_from_ground, road_over_water, road_duplicate_dropped, bridge_clearance, bridge_blocks_road, bridge_not_built, bridge_buried, bridge_post_floats, bridge_end_step, road_roundabout_collapsed, road_loop_collapsed, road_sidepath_dropped, road_stub_dropped, road_island_collapsed, road_island_kept, road_bypass_dropped, road_bypass_kept, road_carriageways_merged, road_carriageways_kept, road_join_squared, road_join_not_squared, road_junctions_merged, road_junctions_not_merged, bridge_approach_made, bridge_end_at_junction, road_curve_widened, road_curve_too_tight, road_curve_planned, road_curve_not_planned, lot_smoothed, lot_surface_only, lot_excluded, lot_steep, lot_move_limited, road_in_lot_dropped, edit_broken, edit_original_changed, edit_outside_map) keeps only that rule. `warnings` lists what the generation warns about, such as why the plants are left out. Generates the roads. The findings that only a build makes (power_*, forest_object_*, vegetation_*, tree_*, osm_source*) are not listed here; `build` writes them to build/report.json."
     )]
     async fn validation_list(
         &self,
@@ -1768,9 +1775,8 @@ impl NavesMcp {
             Ok(map) => map,
             Err(e) => return Ok(failure(e)),
         };
-        let violations: Vec<serde_json::Value> = map
-            .roads
-            .as_deref()
+        let roads = map.roads.as_deref();
+        let violations: Vec<serde_json::Value> = roads
             .map(|r| r.violations.as_slice())
             .unwrap_or_default()
             .iter()
@@ -1782,7 +1788,9 @@ impl NavesMcp {
             })
             .map(|v| json!({ "rule": v.rule.id(), "x": v.at.0, "y": v.at.1, "message": v.message }))
             .collect();
-        Ok(json_text(&json!({ "violations": violations })))
+        Ok(json_text(
+            &json!({ "violations": violations, "warnings": warnings_of(roads) }),
+        ))
     }
 
     #[tool(

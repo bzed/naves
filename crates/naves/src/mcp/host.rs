@@ -492,6 +492,24 @@ pub(super) fn ground_stamp(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join("edits").join(GROUND_FILE)).ok()
 }
 
+/// The size and the time of the last change of every listed tree cover file, `None` for one that is not there.
+type CoverStamp = Vec<Option<(u64, Option<std::time::SystemTime>)>>;
+
+/// The [`CoverStamp`] of `project` in `dir`: a file that comes or changes changes the plants.
+fn cover_stamp(dir: &Path, project: &Project) -> CoverStamp {
+    project
+        .sources
+        .tree_cover
+        .iter()
+        .map(|file| {
+            // a file that cannot be looked at counts as none: the generation says what is wrong with it
+            let found = std::fs::metadata(dir.join(&file.path)).ok()?;
+            // not every file system has the time; the size is left then
+            Some((found.len(), found.modified().ok()))
+        })
+        .collect()
+}
+
 /// What a reader says when the project has no copy of the OSM data (the wording of `CopyError::Missing`).
 const NO_COPY: &str = "the project has no copy of the OpenStreetMap data yet; run `naves osm import` once (builds read only the project's own copy, not the extracts)";
 
@@ -541,6 +559,8 @@ struct Cached {
     roads_edits: Option<WayEdits>,
     /// The OSM copy the `roads` were generated from.
     roads_copy: Option<String>,
+    /// The tree cover files the `roads` were generated with ([`cover_stamp`]): their plants need them.
+    roads_cover: CoverStamp,
     /// The OSM copy the `surfaces` were decided with.
     surfaces_copy: Option<String>,
     /// The text of `edits/ground.toml` the `surfaces` were made with.
@@ -765,6 +785,7 @@ impl StandaloneHost {
                 roads: None,
                 roads_edits: None,
                 roads_copy: None,
+                roads_cover: CoverStamp::new(),
                 surfaces_copy: None,
                 surfaces_ground: None,
             });
@@ -810,9 +831,14 @@ impl StandaloneHost {
             // `edits/ground.toml`; the ground of the views is `cached.surfaces`.
             let dir = self.dir.clone();
             let edits = blocking(move || load_edits(&dir)).await??;
+            let cover = {
+                let (dir, project) = (self.dir.clone(), project.clone());
+                blocking(move || cover_stamp(&dir, &project)).await?
+            };
             if !cached.roads_loaded
                 || cached.roads_edits.as_ref() != Some(&edits)
                 || cached.roads_copy != stamp
+                || cached.roads_cover != cover
             {
                 let tools = (self.locate_tools)()
                     .map_err(|e| format!("Roads need the game's files: {e}"))?;
@@ -826,6 +852,7 @@ impl StandaloneHost {
                 // the edits read before generating: a change made meanwhile is noticed by the next call
                 cached.roads_edits = Some(edits);
                 cached.roads_copy = stamp;
+                cached.roads_cover = cover;
             }
         }
         if needs.roads {
