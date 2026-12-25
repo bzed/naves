@@ -69,9 +69,9 @@ pub struct ForestObject {
     pub seat: Seat,
 }
 
-/// Whether the forest object stage runs in a build. Off until the maintainer has seen it in the game; it needs
-/// the vegetation stage.
-pub const FOREST_OBJECTS_ENABLED: bool = false;
+/// Whether the forest object stage runs in a build. On since 2026-12-25 (maintainer decision); it needs the
+/// vegetation stage.
+pub const FOREST_OBJECTS_ENABLED: bool = true;
 
 /// The numbers of one kind of forest object.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]

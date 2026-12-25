@@ -454,14 +454,14 @@ fn setup_with(opts: Opts) -> (tempfile::TempDir, FakeEnv, PathBuf, Project) {
 fn on() -> Stages {
     Stages {
         vegetation: true,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
 fn off() -> Stages {
     Stages {
         vegetation: false,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
@@ -933,15 +933,15 @@ fn digest_stages() -> Stages {
     Stages {
         vegetation: false,
         rail: false,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
 #[test]
 fn with_vegetation_off_the_build_is_unchanged() {
     let (_dir, env, proj, p) = setup();
-    // the default of this release is off
-    assert!(!Stages::default().vegetation);
+    // the release has the stage on; off is tested here
+    assert!(Stages::default().vegetation);
     let stages = digest_stages();
     let generated = generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap();
     assert_eq!(generated.vegetation.len(), 0);
@@ -984,8 +984,8 @@ fn with_vegetation_off_no_plant_archive_is_read_and_the_files_have_no_plants() {
     std::fs::create_dir_all(&proj).unwrap();
     project(&proj);
     write_rock_archive(&env);
-    assert!(!env.server.join("addons/plants.pbo").exists());
-    build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    std::fs::remove_file(env.server.join("addons/plants.pbo")).unwrap();
+    build_with(&proj, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let text = std::fs::read_to_string(proj.join("build/report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert!(report.get("vegetation").is_none(), "{text}");
@@ -993,7 +993,7 @@ fn with_vegetation_off_no_plant_archive_is_read_and_the_files_have_no_plants() {
         &proj,
         &Project::load(&proj).unwrap(),
         &env.tools(),
-        Stages::default(),
+        Stages::NO_PLANTS,
         &quiet,
     )
     .unwrap();
@@ -1013,8 +1013,17 @@ fn with_vegetation_on_and_no_plants_archive_the_build_says_which() {
     let proj = dir.path().join("proj");
     std::fs::create_dir_all(&proj).unwrap();
     let p = project(&proj);
-    let error = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap_err();
+    std::fs::remove_file(env.server.join("addons/plants.pbo")).unwrap();
+    let error = build_with(&proj, &env.tools(), on(), &quiet).unwrap_err();
     assert!(error.to_string().contains("plants.pbo"), "{error}");
+    // the editor still gets its map
+    let generated = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(generated.vegetation, []);
+    assert!(
+        generated.warnings.iter().any(|w| w.contains("plants.pbo")),
+        "{:?}",
+        generated.warnings
+    );
 }
 
 // --- what is kept free ----------------------------------------------------------------------------------------------
@@ -1386,6 +1395,18 @@ fn a_fill_model_the_install_lacks_is_dropped_and_reported() {
         "{:?}",
         g.violations
     );
+}
+
+/// `[vegetation] density = 0` is how a map gets no plants: not those of rows, hedges and single trees either.
+#[test]
+fn a_density_of_0_plants_nothing() {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        density: 0.0,
+        extras: Extras::Typed,
+        ..Opts::default()
+    });
+    let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(g.vegetation, []);
 }
 
 #[test]

@@ -49,8 +49,7 @@ object ids are numbers.
 - **Tree cover** (`[[sources.tree_cover]]`): GeoTIFF files with the share of the ground under tree crowns, each with
   an attribution and a licence. `naves treecover fetch` downloads them on the command line (the Copernicus data in
   Europe, then Hansen), and `naves fetch` and the editor's **Get missing data** do so too when no listed file covers
-  the map (there is no tool for it). The forests of the vegetation stage use these files; the stage is not switched
-  on yet, so a build does not read them.
+  the map (there is no tool for it). The forests of the vegetation use these files.
 - **Imagery** (`[[sources.imagery]]`): satellite or aerial GeoTIFF files with an attribution and a licence, which
   become the satellite image the game shows from a distance. `imagery_options` lists the catalogue of sources that
   have something for the area of the project, best first, each with its licence, its credit and whether it may be

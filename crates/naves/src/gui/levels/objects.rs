@@ -120,8 +120,8 @@ fn objects_tooltip() -> String {
 fn trees_tooltip() -> String {
     format!(
         "The trees, bushes and hedge plants the vegetation stage placed, one mark each, while the view shows less than \
-         {} m in a pixel; in the 3D view each is a box. Click one to select it; G moves it and X takes it away. Nothing \
-         grows until the vegetation stage is switched on. Rocks are shown the same way once they are switched on.",
+         {} m in a pixel; in the 3D view each is a box. Click one to select it; G moves it and X takes it away. Rocks are \
+         shown the same way.",
         crate::gui::trees::MARK_BELOW_M_PER_PX
     )
 }

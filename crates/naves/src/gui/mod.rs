@@ -107,6 +107,8 @@ enum AfterJob {
 
 /// The application state.
 pub struct NavesApp {
+    /// The stages the editor makes its maps with: those of the release, others only in tests.
+    road_stages: naves_export::generate::Stages,
     form: SettingsForm,
     views: ViewportSet,
     /// Counts up with every new `MapData` and every change of what the pictures show.
@@ -529,6 +531,7 @@ impl NavesApp {
             osm: osm_import::OsmImportState::default(),
             missing: missing_inputs::MissingInputsState::default(),
             log: Vec::new(),
+            road_stages: naves_export::generate::Stages::DEFAULT,
             locate_tools,
             locate_game,
             fetch: None,
@@ -716,6 +719,7 @@ impl NavesApp {
             self.form.dir(),
             (self.locate_tools)(),
             source,
+            self.road_stages,
         ));
     }
 

@@ -30,7 +30,7 @@ use naves_core::reroute::REROUTE_ENABLED;
 use naves_core::smooth::SMOOTH_ENABLED;
 use naves_core::surface::SurfaceClass;
 use naves_core::weather::{RealWeather, WeatherSettings};
-use naves_export::build::{BuildError, build};
+use naves_export::build::BuildError;
 use naves_export::game_files::GameFiles;
 use naves_export::model_catalog::ResolvedMod;
 use naves_export::staged_models::{ModelError, StagedModels, bounding_centre};
@@ -1311,7 +1311,7 @@ fn build_is_reproducible_with_imagery() {
 
 // --- roads -------------------------------------------------------------------------------------------------------
 
-use naves_export::generate::{generate, read_source};
+use naves_export::generate::{Stages, read_source};
 use naves_formats::wrp8::EditableWorld;
 
 /// The Königssee project with the OSM highways of the area listed as a source.
@@ -3001,4 +3001,23 @@ fn a_damaged_proto_file_stops_the_build_before_binarize() {
     let error = build(&proj, &env.tools(), &quiet).unwrap_err();
     assert!(error.to_string().contains("mapgroupproto.xml"), "{error}");
     assert!(!list.exists(), "binarize did not run");
+}
+
+/// [`naves_export::build::build`] without the plants ([`Stages::NO_PLANTS`]).
+fn build(
+    project_dir: &std::path::Path,
+    tools: &naves_export::tools::Tools,
+    progress: &dyn Fn(&str),
+) -> Result<naves_export::build::BuildOutput, naves_export::build::BuildError> {
+    naves_export::build::build_with(project_dir, tools, Stages::NO_PLANTS, progress)
+}
+
+/// [`naves_export::generate::generate`] without the plants ([`Stages::NO_PLANTS`]).
+fn generate(
+    project_dir: &std::path::Path,
+    project: &naves_core::project::Project,
+    tools: &naves_export::tools::Tools,
+    progress: &dyn Fn(&str),
+) -> Result<naves_export::generate::Generated, naves_export::build::BuildError> {
+    naves_export::generate::generate_with(project_dir, project, tools, Stages::NO_PLANTS, progress)
 }

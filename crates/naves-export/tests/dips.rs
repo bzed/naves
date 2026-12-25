@@ -19,7 +19,7 @@ use std::path::Path;
 use naves_core::dips::BRIDGE_DIP_M;
 use naves_core::project::Project;
 use naves_core::validate::Rule;
-use naves_export::generate::{Generated, Stages, generate, generate_with};
+use naves_export::generate::{Generated, Stages, generate_with};
 use naves_export::testing::FakeEnv;
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
@@ -339,7 +339,7 @@ fn a_stream_under_a_dip_bridge_keeps_its_bed_under_the_deck() {
     let env = FakeEnv::new(&dir.path().join("fake")).unwrap();
     let stages = Stages {
         water: true,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let lines = std::sync::Mutex::new(Vec::new());
     let generated = generate_with(
@@ -427,4 +427,14 @@ fn dip_bridges_are_spans() {
             );
         }
     }
+}
+
+/// [`naves_export::generate::generate`] without the plants ([`Stages::NO_PLANTS`]).
+fn generate(
+    project_dir: &std::path::Path,
+    project: &naves_core::project::Project,
+    tools: &naves_export::tools::Tools,
+    progress: &dyn Fn(&str),
+) -> Result<naves_export::generate::Generated, naves_export::build::BuildError> {
+    naves_export::generate::generate_with(project_dir, project, tools, Stages::NO_PLANTS, progress)
 }

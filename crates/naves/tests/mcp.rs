@@ -65,6 +65,7 @@ async fn start_with(sources: bool) -> Fixture {
         p.sources.land_cover = vec!["landcover/koenigssee.tif".into()];
         p.sources.osm = vec!["osm/koenigssee.osm.pbf".into()];
     }
+    naves_export::testing::without_forest_objects_and_rocks(&mut p);
     p.save(&proj).unwrap();
     if sources {
         naves_export::osm_import::import(&proj, &p, false).unwrap();
@@ -128,6 +129,7 @@ async fn start_roads_scaled(tools: bool, height: f64) -> Fixture {
     )
     .unwrap();
     p.sources.osm = vec!["osm/roads.osm.pbf".into()];
+    naves_export::testing::without_forest_objects_and_rocks(&mut p);
     p.save(&proj).unwrap();
     naves_export::osm_import::import(&proj, &p, false).unwrap();
 

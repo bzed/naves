@@ -6,12 +6,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Vegetation
 
-> **Not switched on yet.** The vegetation stage is built, but it is off in this version (`VEGETATION_ENABLED` is
-> `false` in the code): a build places no trees, bushes or hedges, and the objects, ground classes, terrain and
-> report keys it makes are what they were without the stage (a test pins a digest of them). This page documents what
-> the stage does and how it is set, so that you can prepare a project. The settings in `naves.toml` are read and
-> checked when the project is loaded; `vegetation-tags.toml` is read only when the stage runs, so for now nothing
-> reads it.
+> Every build plants the vegetation, the [forest objects](#forest-objects) and the [rocks](#rocks). They need the
+> plant archives of the DayZ Server install (`addons/plants.pbo`, and `plants_bliss.pbo` and the DLC archives where
+> installed). Without `plants.pbo` a build stops and names it; the editor still makes the map, without plants, and says
+> so in a warning. See [Turning them off](#turning-them-off). They make the map slower to build: on the Berchtesgaden
+> example, generating it takes about two minutes instead of 50 seconds, also when the editor builds the roads again.
 
 Náves plants forests, scrub, orchards, hedges, tree rows and single trees from land cover and OpenStreetMap, on the map
 **as built**: after the roads, rails, waterways, buildings, lots and your own objects are placed. Nothing is placed
@@ -293,8 +292,6 @@ density and the spacing of the forest do not change.
 
 ## Forest objects
 
-> **Not switched on yet** (`FOREST_OBJECTS_ENABLED` is `false` in the code). They need the vegetation stage.
-
 Hunting stands, feeding shacks and racks, beetle traps, anthills and rows of wood piles are placed in the forest, the
 mapped ones (`amenity=hunting_stand`, `amenity=game_feeding`) and random ones by the densities of
 [`[forest_objects]`](project-file.md#forest_objects). They are placed on the finished terrain before the trees, which
@@ -309,8 +306,6 @@ In the GUI they are [edited like the poles](gui.md#changing-what-the-build-made)
 a free place is the finding [`forest_object_left_out`](troubleshooting.md#forest-objects-and-rocks).
 
 ## Rocks
-
-> **Not switched on yet** (`ROCKS_ENABLED` is `false` in the code). They need the vegetation stage.
 
 Big rocks (about 6 to 18 m) and stones (1 to 4 m) are placed in the forest, in the dwarf-pine belt, above it, on rock and
 scree and on steep open grass. There are more of them higher up and below rock faces. Above the tree line, grass
@@ -334,6 +329,30 @@ not a rock stands upright with its zero on the ground. A big rock put in the pla
 it away as a big rock does; no stone moves for it, and other stones may lie in it. `report.json` has a `rocks` section: for `stones` and
 `big_rocks` the `total` and the number on each ground (`forest_low`, `forest_high`, `belt`, `high_grass`, `high_rock`,
 `low_rock`, `high_snow`, `steep_grass`, and `other` for rocks you put elsewhere).
+
+## Turning them off
+
+There is no switch in `naves.toml` for a whole stage, but the densities can be set to 0:
+
+```toml
+[vegetation]
+density = 0.0
+
+[forest_objects]
+hunting_stand = 0.0
+feed_shack = 0.0
+feed_rack = 0.0
+beetle_trap = 0.0
+anthill = 0.0
+wood_piles = 0.0
+
+[rocks]
+density = 0.0
+```
+
+`[vegetation] density = 0` plants no trees or bushes, also none of mapped hedges, rows and single trees. The mapped
+hunting stands and feeding places of OpenStreetMap are still built. The forest floor is still painted on the ground,
+and the plant archives are still needed.
 
 ## Hedges and roadside trees move with the road
 

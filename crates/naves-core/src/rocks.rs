@@ -37,9 +37,9 @@ pub fn rock_model(path: &str) -> Option<&'static RockModel> {
 /// The preset of the ids of rocks, as in `rock/stone:3:4/0`.
 pub const ROCK_PRESET: &str = "rock";
 
-/// Whether the rock stage runs in a build. Off until the maintainer has seen it in the game; it needs the
-/// vegetation stage.
-pub const ROCKS_ENABLED: bool = false;
+/// Whether the rock stage runs in a build. On since 2026-12-25 (maintainer decision); it needs the vegetation
+/// stage.
+pub const ROCKS_ENABLED: bool = true;
 
 /// Everything the rock stage reads.
 pub struct RockInput<'a> {

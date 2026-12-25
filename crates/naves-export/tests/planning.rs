@@ -127,7 +127,7 @@ fn the_stages_off_leave_the_graph_of_today() {
             lots: false,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &|_| false,
         &[],
@@ -163,7 +163,7 @@ fn a_tight_corner_is_planned_and_only_its_chain_moves() {
             lots: false,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &|_| false,
         &[],
@@ -180,7 +180,7 @@ fn a_tight_corner_is_planned_and_only_its_chain_moves() {
             lots: false,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &|_| false,
         &[],
@@ -226,7 +226,7 @@ fn a_stream_beside_the_corner_is_not_crossed_by_a_planned_route() {
             lots: false,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &|_| false,
         &[],
@@ -247,7 +247,7 @@ fn a_stream_beside_the_corner_is_not_crossed_by_a_planned_route() {
             lots: false,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &|_| false,
         &[stream.to_vec()],
@@ -396,7 +396,7 @@ fn the_stage_prints_its_progress_line_with_its_time() {
             lots: false,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &[],
         &|l| {

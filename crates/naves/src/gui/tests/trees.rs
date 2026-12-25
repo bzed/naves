@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The generated trees on the map: a mark each in a close view, the layer switch, the object list without them, and a
-//! tree picked, moved and deleted like any generated object. The vegetation stage is off in a real build, so the
-//! tests put synthetic trees into the build the editor holds.
+//! tree picked, moved and deleted like any generated object. The editor of these tests makes its maps
+//! without the vegetation, so they put synthetic trees into the build it holds.
 
 use std::sync::Arc;
 

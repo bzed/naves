@@ -34,7 +34,7 @@ The first source that has an answer decides a cell:
 
 **OpenStreetMap wins over the land cover.** A drawn meadow is a statement about that field; WorldCover is a classifier
 that guesses from a satellite image. This decides the ground class of a cell only: the outline of a forest that
-vegetation fills still comes from WorldCover (the design's section 5.3), and that stage is described in [Vegetation](vegetation.md) and is not switched on yet. OpenStreetMap is
+vegetation fills still comes from WorldCover (the design's section 5.3), and that stage is described in [Vegetation](vegetation.md). OpenStreetMap is
 decided before the land cover, and the snow line reaches only its rock: a ridge drawn as `natural=bare_rock`,
 `natural=scree` or `natural=shingle` above the line is snow, a meadow drawn above the line stays a meadow.
 
@@ -145,11 +145,7 @@ or not. Whether a player whose account does not own **Frostline** (the DLC that 
 can join a server of such a map is **not verified**; nothing in Náves changes the answer, and a map for such players is
 one with `climate = "temperate"`, no sand and no glacier.
 
-## Ground under the vegetation (not yet switched on)
-
-> **Coming:** the [vegetation stage](vegetation.md) (forests, hedges and trees) is built but switched off in this
-> release, so a build does not do what this section describes yet. The section says what the ground will get when it
-> is switched on.
+## Ground under the vegetation
 
 Two rules of the vegetation stage change the ground, before the lots, the paths, your own ground edits and the road
 beds are painted over it, so those still win:

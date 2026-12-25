@@ -554,8 +554,13 @@ Only the build reports it, not the GUI or the MCP tools.
 
 ## Vegetation
 
-The vegetation stage is not switched on yet (see [Vegetation](vegetation.md)); these findings and errors are those it
-will give.
+These are the findings and errors of the [vegetation](vegetation.md).
+
+**`.../addons/plants.pbo not found; the vegetation is read from the plant archives of the DayZ Server install ...`
+(the build stops)**
+The DayZ Server install is missing, incomplete or not where Náves looks. Set `DAYZ_SERVER`, or the path in
+**Settings**, **External tools**, or verify the game files in Steam. The editor makes the map without the vegetation,
+forest objects and rocks and warns about it.
 
 **`<file>: cannot read the file: ...`, `<file>: cannot decode GeoTIFF: ...` or `<file>: unsupported tree cover file: ...`
 (the build stops)**
@@ -655,8 +660,7 @@ of a generated one, with their height above the ground; check that they clear it
 
 ## Forest objects and rocks
 
-Forest objects and rocks are not switched on yet; this finding and this error are ones they will give. The error comes
-from the build only. The finding also comes when the roads are generated, so the editor lists it too.
+The error comes from the build only. The finding also comes when the roads are generated, so the editor lists it too.
 
 **`the model ... of a forest object or a rock cannot be read from the DayZ install: ...`** or
 **`the installed model ... is ..., Náves knows it with ...; its box has to be measured again`**

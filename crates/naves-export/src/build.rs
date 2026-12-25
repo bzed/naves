@@ -128,6 +128,13 @@ pub enum BuildError {
     /// There is no elevation data to build from.
     #[error("the project has no elevation data: add DEM files to sources.dem in naves.toml")]
     NoDem,
+    /// The plant archive the vegetation is read from is not in the DayZ Server install.
+    #[error(
+        "{} not found; the vegetation is read from the plant archives of the DayZ Server install (set DAYZ_SERVER or \
+         Settings, External tools)",
+        .0.display()
+    )]
+    NoPlants(PathBuf),
     /// A DEM file cannot be read.
     #[error(transparent)]
     Dem(#[from] DemError),
@@ -2144,6 +2151,14 @@ pub fn build_with(
     })?
 }
 
+/// A build with the vegetation needs the plant archive of the game.
+fn check_plants(stages: Stages, tools: &Tools) -> Result<(), BuildError> {
+    match crate::generate::missing_plants(tools) {
+        Some(plants) if stages.vegetation => Err(BuildError::NoPlants(plants)),
+        _ => Ok(()),
+    }
+}
+
 fn build_with_in_pool(
     project_dir: &Path,
     project: &Project,
@@ -2151,6 +2166,7 @@ fn build_with_in_pool(
     stages: Stages,
     progress: &dyn Fn(&str),
 ) -> Result<BuildOutput, BuildError> {
+    check_plants(stages, tools)?;
     // All sources are read before anything is cleaned or any tool runs, so a bad file costs nothing.
     let mut chosen = Chosen::open(project, tools)?;
     chosen.check_edits(project, project_dir)?;

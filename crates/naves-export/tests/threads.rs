@@ -215,12 +215,12 @@ fn assert_same_build_across_thread_counts(
     let s1 = Stages {
         rail,
         threads: Some(1),
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let s4 = Stages {
         rail,
         threads: Some(4),
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
 
     let g1 = generate_with(&proj1, &p1, &env1.tools(), s1, &quiet).unwrap();
@@ -338,7 +338,7 @@ fn the_build_runs_inside_the_capped_pool() {
                 &env.tools(),
                 Stages {
                     threads: Some(asked),
-                    ..Stages::DEFAULT
+                    ..Stages::NO_PLANTS
                 },
                 &quiet,
             )
@@ -355,7 +355,7 @@ fn the_build_runs_inside_the_capped_pool() {
                 &env.tools(),
                 Stages {
                     threads: Some(asked),
-                    ..Stages::DEFAULT
+                    ..Stages::NO_PLANTS
                 },
                 &quiet,
             )

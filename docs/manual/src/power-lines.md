@@ -113,7 +113,7 @@ line), else the shorter one.
 
 ## Power lines in the forest
 
-With the [vegetation stage](vegetation.md#power-lines-and-the-crown-rule) (also not switched on yet), trees are kept
+With the power line stage on, [trees are kept](vegetation.md#power-lines-and-the-crown-rule)
 off the lines as they are built: no crown hangs over the wires of a small line, and a high-voltage line has a strip
 of 15 m to each side.
 

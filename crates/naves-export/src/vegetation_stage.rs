@@ -309,6 +309,16 @@ fn share(count: usize, total: usize) -> f64 {
     share
 }
 
+/// Where the fills put their plants. A density of 0 is no plant at all, also none of the rows, hedges and single
+/// trees, whose number no density sets.
+fn places(input: &VegetationInput<'_>, fills: &Fills) -> Vec<GeneratedObject> {
+    if input.project.vegetation.density > 0.0 {
+        place_fills(input, fills, None)
+    } else {
+        Vec::new()
+    }
+}
+
 /// The trees, bushes and hedges of the map as built (design 9): the fills of the forest, the OpenStreetMap features
 /// and the tree groups, kept off everything the build placed ([`ExclusionMask`]) and put beside the roads, rails and
 /// waterways as built ([`Followers`]). A tree stands at the terrain height of its trunk, sunk by
@@ -364,7 +374,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         measured: p.ground.measured.as_ref(),
     };
     let fills = vegetation_fills(&input);
-    let placed = place_fills(&input, &fills, None);
+    let placed = places(&input, &fills);
 
     let mut presets = project_presets(project);
     presets.extend(fills.extra_presets.clone());

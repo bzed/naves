@@ -133,6 +133,7 @@ use crate::osm_report::{OsmSummary, summarize};
 use crate::rock_stage::{self, RockStage};
 use crate::tools::Tools;
 use crate::transform::{built_upright, placed_height};
+use crate::tree_catalog::plant_archive;
 use crate::vegetation_stage::{
     GroundInput, Tilt, VegetationGround, VegetationParams, ground_for_vegetation, vegetation,
 };
@@ -781,6 +782,13 @@ pub(crate) fn read_source_with(
         ground,
         objects,
     })
+}
+
+/// Where the game's plant archive should be, if the install has none.
+pub(crate) fn missing_plants(tools: &Tools) -> Option<PathBuf> {
+    plant_archive(&tools.dayz_server, "plants.pbo")
+        .is_none()
+        .then(|| tools.dayz_server.join("addons/plants.pbo"))
 }
 
 /// `stages` as `project` lets them run: `[rail] build = false` takes the rail stage out.
@@ -2449,8 +2457,10 @@ pub struct Stages {
 }
 
 impl Stages {
-    /// The stages as their switches say: road planning, the smoothing and the vegetation are off until they were
-    /// judged, the lot stage is on (`REROUTE_ENABLED`, `SMOOTH_ENABLED`, `LOTS_ENABLED`, `VEGETATION_ENABLED`).
+    /// The stages as their switches say: road planning, the smoothing, the water and the power lines are off until they
+    /// were judged; the lots, the vegetation, the forest objects and the rocks are on (`REROUTE_ENABLED`,
+    /// `SMOOTH_ENABLED`, `WATER_ENABLED`, `POWER_ENABLED`, `LOTS_ENABLED`, `VEGETATION_ENABLED`,
+    /// `FOREST_OBJECTS_ENABLED`, `ROCKS_ENABLED`).
     pub const DEFAULT: Stages = Stages {
         rail: RAIL_ENABLED,
         reroute: REROUTE_ENABLED,
@@ -2465,6 +2475,15 @@ impl Stages {
         power: POWER_ENABLED,
         forest_objects: FOREST_OBJECTS_ENABLED,
         rocks: ROCKS_ENABLED,
+    };
+
+    /// [`Stages::DEFAULT`] without the vegetation, the forest objects and the rocks, as on a map that needs no plant
+    /// archives of the game: for tests and measurements of the other stages.
+    pub const NO_PLANTS: Stages = Stages {
+        vegetation: false,
+        forest_objects: false,
+        rocks: false,
+        ..Stages::DEFAULT
     };
 }
 
@@ -10019,6 +10038,12 @@ pub(crate) fn generate_in_pool(
     // `[rail] build = false` is the rail stage off, for the whole build
     let rail_turned_off = stages.rail && !project.rail.build;
     let stages = built_stages(stages, project);
+    // without the plants of the game there is nothing to plant: the map is made without them (a build refuses it first)
+    let no_plants = stages.vegetation.then(|| missing_plants(tools)).flatten();
+    let stages = Stages {
+        vegetation: stages.vegetation && no_plants.is_none(),
+        ..stages
+    };
     // the stage reads the tree cover only after the roads and the terrain: a file that is gone is found now
     if stages.vegetation {
         TreeCover::check_readable(project_dir, &project.sources.tree_cover)?;
@@ -10571,6 +10596,13 @@ pub(crate) fn generate_in_pool(
         warnings.push(format!(
             "{} edit(s) of rocks wait until rocks are built",
             rock_edits.len()
+        ));
+    }
+    if let Some(plants) = no_plants {
+        warnings.push(format!(
+            "the vegetation, the forest objects and the rocks are left out: {} is not in the DayZ Server install (set \
+             DAYZ_SERVER or Settings, External tools)",
+            plants.display()
         ));
     }
     let skipped = skipped_lots + skipped_lot_rings;

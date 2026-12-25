@@ -11,6 +11,7 @@ mod kept;
 mod osm_map;
 mod pbo_pack;
 mod plants_fake;
+mod rocks_fake;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -36,6 +37,7 @@ use naves_formats::odol::synthetic::boxed_model_bytes;
 use naves_formats::wrp8::{EditableWorld, WorldObject};
 use osm_map::{CENTRE, FLAT_M, MAP_M, dem, lat_of, lon_of, pbf};
 use plants_fake::write_plants;
+use rocks_fake::write_rock_models;
 
 /// The bounding centre of every model of the fake archives.
 const CENTRE_OF: [f32; 3] = [0.3, 1.5, -0.2];
@@ -301,7 +303,7 @@ fn on() -> Stages {
     Stages {
         vegetation: true,
         forest_objects: true,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
@@ -386,8 +388,54 @@ fn stand_of_map(generated: &Generated) -> PlacedObject {
 }
 
 #[test]
+fn the_default_build_has_plants_forest_objects_and_rocks() {
+    let map = Map::new(ALL);
+    write_rock_models(&map.env, 0.0, "");
+    let mut project = map.load();
+    project.rocks.density = 4.0;
+    project.save(&map.proj).unwrap();
+    map.build(Stages::default());
+    let report = map.report();
+    for (section, count) in [
+        ("vegetation", &report["vegetation"]["trees"]),
+        ("rocks", &report["rocks"]["stones"]["total"]),
+    ] {
+        assert!(count.as_u64().is_some_and(|n| n > 0), "{section}: {count}");
+    }
+    let generated = map.generate(Stages::default());
+    assert_ne!(generated.forestry.objects, []);
+    assert!(!generated.vegetation.is_empty() && !generated.rocks.objects.is_empty());
+}
+
+/// Without the plant archive a project still generates, without the vegetation; a build says what it needs.
+#[test]
+fn without_the_plants_it_generates_and_the_build_says_why_it_fails() {
+    let map = Map::new(ALL);
+    std::fs::remove_file(map.env.server.join("addons/plants.pbo")).unwrap();
+    let generated = map.generate(Stages::default());
+    assert_eq!(generated.vegetation, []);
+    assert_eq!(generated.forestry.objects, []);
+    assert_eq!(generated.rocks.objects, []);
+    let warning = generated
+        .warnings
+        .iter()
+        .find(|w| w.contains("plants.pbo"))
+        .unwrap();
+    assert!(warning.contains("DAYZ_SERVER"), "{warning}");
+    let error = build_with(&map.proj, &map.env.tools(), Stages::default(), &|_| {})
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("plants.pbo") && error.contains("DAYZ_SERVER"),
+        "{error}"
+    );
+    assert!(!map.proj.join("build").exists());
+}
+
+#[test]
 fn switched_off_the_world_and_mission_are_unchanged() {
-    assert!(!Stages::default().forest_objects);
+    // the release has the stage on; off is tested here
+    assert!(Stages::default().forest_objects);
     let with = Map::new(ALL);
     let without = Map::new(Opts {
         mapped: false,
@@ -410,9 +458,9 @@ fn switched_off_the_world_and_mission_are_unchanged() {
     // without the vegetation there is no forest outline: the switch has no effect
     let alone = Stages {
         forest_objects: true,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     };
-    assert_eq!(result(&with, alone), result(&with, Stages::default()));
+    assert_eq!(result(&with, alone), result(&with, Stages::NO_PLANTS));
     assert!(with.generate(alone).forestry_report.is_none());
 }
 
@@ -860,7 +908,7 @@ fn edits_wait_while_the_stage_is_off() {
     let file = std::fs::read(map.proj.join("edits/objects.toml")).unwrap();
     let warning = "2 edit(s) of forest objects wait until forest objects are built";
 
-    for stages in [off(), Stages::default()] {
+    for stages in [off(), Stages::NO_PLANTS] {
         let waiting = map.generate(stages);
         assert!(
             waiting.warnings.iter().any(|w| w == warning),
