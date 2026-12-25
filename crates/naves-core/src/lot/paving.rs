@@ -19,7 +19,8 @@
 //!    decision of the group: the roads of all its members, pooled.
 //! 5. A lot still without roads takes the roads whose earthwork touches it: every stretch of the graph before the lot
 //!    step, except those removed in a lot, bridges and tunnels, counted by the metres that lie in the lot or within
-//!    `core_reach_m(half the family's width, cell) + cell` of its edge. When no member of a group has roads of its own
+//!    `core_reach_m(half the family's width, cell) + cell` of its edge (the width of the `City` family for a town
+//!    street made small). When no member of a group has roads of its own
 //!    the streets beside *all* its members are pooled (each metre once) and every member gets the same class, so two
 //!    touching car parks never differ for that reason; a member with a tag of its own still follows its tag.
 //! 6. Nothing at all: grass. So is a lot with a ring, an outer ring or a hole, that has a point which is not a finite

@@ -7,8 +7,9 @@
 //! `cargo run --release -p naves-export --example building-check streets <project dir> [dump dir]`
 //!
 //! `streets` is rule 1 of design 6.6, the small streets: junction pieces by kind, overlays and joins, components, road
-//! length by family, lots by surface and every lot whose surface changes (the rule must change none), findings by rule and the time. With a dump directory it also writes `off-*.tsv` and `on-*.tsv`
-//! there: the findings, the roads of the features, the measured pieces and the junction pieces, to look places up.
+//! length by family, lots by surface and every lot whose surface changes (the rule must change none), findings by rule
+//! and the time. With a dump directory it also writes `off-*.tsv` and `on-*.tsv` there: the findings, the roads of the
+//! features, the measured pieces and the junction pieces, to look places up.
 //!
 //! The project is built from, never written to by this tool; work on a copy all the same.
 

@@ -17,7 +17,7 @@ use crate::bridgekind::{BridgeKind, BridgeWater, LEVEL_MAX_M, straight_room, wat
 use crate::catalog::{Family, LineKind};
 use crate::features::{Feature, FeatureKind, Oneway};
 use crate::lot::Paving;
-use crate::profile::rank;
+use crate::profile::stretch_height_rank;
 pub use crate::railgraph::{RailNode, RailPointAt, RailPointKind, rail_points};
 
 /// A road from crossing to crossing.
@@ -1485,7 +1485,7 @@ pub fn level_low_crossings(
         // the bridge's road keeps its height where it ranks at or above the road below (the order of the junction
         // height solve): the pieces are held to the line of the whole bridge, not to the ground at their own ends,
         // one of which is the crossing, where the ground is the lower road's
-        let line = if rank(bridge.family) >= rank(road.family) {
+        let line = if stretch_height_rank(bridge) >= stretch_height_rank(road) {
             levelled_line(&bridge.points, ground)
         } else {
             None

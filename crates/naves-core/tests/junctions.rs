@@ -298,7 +298,7 @@ fn a_placed_junction_piece_is_a_piece_with_a_patch_of_half_its_length() {
     assert_eq!(j.points.len(), 1, "{j:?}");
     let p = &j.points[0];
     assert_eq!(p.kind, JunctionKind::Piece);
-    assert_eq!(p.rank, 3);
+    assert_eq!(p.rank, 4);
     assert!((p.patch_m - half).abs() < 1e-6, "{} {half}", p.patch_m);
     assert!(((p.at.0 - 200.0).hypot(p.at.1 - 200.0)) < 1.0);
 }
@@ -365,7 +365,7 @@ fn a_chain_end_on_another_road_without_a_crossing_is_a_junction() {
     assert_eq!(j.points.len(), 1, "{j:?}");
     let p = &j.points[0];
     assert_eq!(p.kind, JunctionKind::EndOnRoad);
-    assert_eq!(p.rank, 3);
+    assert_eq!(p.rank, 4);
     assert!(((p.at.0 - 100.0).hypot(p.at.1 - 103.0)) < 1e-6);
     assert!((p.patch_m - 3.5).abs() < 1e-6);
 }
