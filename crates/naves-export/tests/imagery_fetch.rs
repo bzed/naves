@@ -10,7 +10,6 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
-use naves_export::generate::Stages;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -953,7 +952,7 @@ fn project_stays_portable() {
 #[cfg(unix)]
 #[test]
 fn fetched_project_builds_offline() {
-    use naves_export::testing::FakeEnv;
+    use naves_export::testing::{FakeEnv, build_without_plants as build};
     let dir = tempfile::tempdir().unwrap();
     let proj = dir.path().join("proj");
     std::fs::create_dir_all(&proj).unwrap();
@@ -1135,13 +1134,4 @@ fn real_sentinel_search() {
     let count =
         naves_export::imagery_fetch::search_scene_count(&source, "visual", &answer).unwrap();
     assert!(count > 0, "the search finds scenes");
-}
-
-/// [`naves_export::build::build`] without the plants ([`Stages::NO_PLANTS`]).
-fn build(
-    project_dir: &std::path::Path,
-    tools: &naves_export::tools::Tools,
-    progress: &dyn Fn(&str),
-) -> Result<naves_export::build::BuildOutput, naves_export::build::BuildError> {
-    naves_export::build::build_with(project_dir, tools, Stages::NO_PLANTS, progress)
 }

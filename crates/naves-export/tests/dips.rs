@@ -20,7 +20,7 @@ use naves_core::dips::BRIDGE_DIP_M;
 use naves_core::project::Project;
 use naves_core::validate::Rule;
 use naves_export::generate::{Generated, Stages, generate_with};
-use naves_export::testing::FakeEnv;
+use naves_export::testing::{FakeEnv, generate_without_plants as generate};
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
 
@@ -427,14 +427,4 @@ fn dip_bridges_are_spans() {
             );
         }
     }
-}
-
-/// [`naves_export::generate::generate`] without the plants ([`Stages::NO_PLANTS`]).
-fn generate(
-    project_dir: &std::path::Path,
-    project: &naves_core::project::Project,
-    tools: &naves_export::tools::Tools,
-    progress: &dyn Fn(&str),
-) -> Result<naves_export::generate::Generated, naves_export::build::BuildError> {
-    naves_export::generate::generate_with(project_dir, project, tools, Stages::NO_PLANTS, progress)
 }

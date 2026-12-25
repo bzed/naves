@@ -21,7 +21,9 @@ use naves_core::project::Project;
 use naves_export::build::BuildError;
 use naves_export::generate::{Stages, generate_with, read_source};
 use naves_export::osm_import::import;
-use naves_export::testing::FakeEnv;
+use naves_export::testing::{
+    FakeEnv, build_without_plants as build, generate_without_plants as generate,
+};
 use naves_formats::osm::{Node, OsmData, Way};
 use naves_formats::osm_pbf::{PbfHeader, write_pbf};
 
@@ -379,23 +381,4 @@ fn only_the_build_hashes_the_extracts() {
     assert!(generated.violations.iter().all(|v| !v.rule.is_build_only()));
     build(&proj, &env.tools(), &|_| {}).unwrap();
     assert!(rules_of(&report(&proj)).contains(&"osm_source_changed".to_string()));
-}
-
-/// [`naves_export::build::build`] without the plants ([`Stages::NO_PLANTS`]).
-fn build(
-    project_dir: &std::path::Path,
-    tools: &naves_export::tools::Tools,
-    progress: &dyn Fn(&str),
-) -> Result<naves_export::build::BuildOutput, naves_export::build::BuildError> {
-    naves_export::build::build_with(project_dir, tools, Stages::NO_PLANTS, progress)
-}
-
-/// [`naves_export::generate::generate`] without the plants ([`Stages::NO_PLANTS`]).
-fn generate(
-    project_dir: &std::path::Path,
-    project: &naves_core::project::Project,
-    tools: &naves_export::tools::Tools,
-    progress: &dyn Fn(&str),
-) -> Result<naves_export::generate::Generated, naves_export::build::BuildError> {
-    naves_export::generate::generate_with(project_dir, project, tools, Stages::NO_PLANTS, progress)
 }

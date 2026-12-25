@@ -31,7 +31,9 @@ use naves_core::project::Project;
 use naves_core::roadnet::{RoadGraph, build_graph};
 use naves_export::build::build_with;
 use naves_export::generate::{Placed, Stages, place_once_with, read_source};
-use naves_export::testing::FakeEnv;
+use naves_export::testing::{
+    FakeEnv, build_without_plants as build, generate_without_plants as generate,
+};
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
 
@@ -888,23 +890,4 @@ fn a_replacement_finds_the_bridge_part_of_a_split() {
         "the replacement is at {} and not in the part over the stream",
         object.x
     );
-}
-
-/// [`naves_export::build::build`] without the plants ([`Stages::NO_PLANTS`]).
-fn build(
-    project_dir: &std::path::Path,
-    tools: &naves_export::tools::Tools,
-    progress: &dyn Fn(&str),
-) -> Result<naves_export::build::BuildOutput, naves_export::build::BuildError> {
-    naves_export::build::build_with(project_dir, tools, Stages::NO_PLANTS, progress)
-}
-
-/// [`naves_export::generate::generate`] without the plants ([`Stages::NO_PLANTS`]).
-fn generate(
-    project_dir: &std::path::Path,
-    project: &naves_core::project::Project,
-    tools: &naves_export::tools::Tools,
-    progress: &dyn Fn(&str),
-) -> Result<naves_export::generate::Generated, naves_export::build::BuildError> {
-    naves_export::generate::generate_with(project_dir, project, tools, Stages::NO_PLANTS, progress)
 }
