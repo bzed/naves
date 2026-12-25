@@ -226,7 +226,9 @@ The mouse and keys are those of Workbench:
 **Shift** flies three times faster, **Ctrl** three times slower. The camera is faster the higher it is above the
 ground, and it never goes under the ground. Settings → Map → *Invert the zoom direction* turns the wheel around here
 too. Clicks, drags and the pointer reach the tools as ground points, so reading a point, selecting and drawing work
-in 3D as on the map; the markers of the selection and of the problems are drawn in the 3D view too.
+in 3D as on the map. Against the sky an object can be selected and a model placed on its top; a click there does
+nothing with the tools that work on the ground: the brushes, roads, areas and earthwork. The markers of the selection
+and of the problems are drawn in the 3D view too.
 
 The editing overlay (the brush circle, ways, earthwork outlines, footprints) lies on the ground in the 3D view, a little
 above it, and follows the relief. It is drawn over the picture without a depth test: a shape behind a hill shows

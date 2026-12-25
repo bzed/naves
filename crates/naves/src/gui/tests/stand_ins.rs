@@ -700,6 +700,7 @@ fn the_boxes_fade_with_their_level_and_are_hovered_only_where_a_click_picks_them
         z: Some(0.0),
         hit: Hit::Object(key.clone()),
         footing: crate::gui::viewport::Footing::Here,
+        has_ground: true,
     });
     let marks = |s: &Setup| s.h.state().shown_objects(None).marks;
     assert_eq!(marks(&s).hovered, Some(key));
@@ -908,6 +909,7 @@ fn the_old_boxes_stay_while_the_roads_are_built_again_and_select_nothing() {
             z: Some(500.0),
             hit: Hit::Object(key.clone()),
             footing: crate::gui::viewport::Footing::Here,
+            has_ground: true,
         };
         app.select(on.at, &on, egui::Modifiers::NONE);
         app.pointed = Some(on);

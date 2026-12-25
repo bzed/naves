@@ -937,6 +937,7 @@ fn a_release_over_the_horizon_ends_the_drag_at_the_last_hit() {
         z: None,
         hit: naves_render::Hit::None,
         footing: crate::gui::viewport::Footing::Here,
+        has_ground: false,
     };
     assert_eq!(on, Some(nothing));
 }
@@ -1044,6 +1045,72 @@ fn with_a_box_in_the_sky(h: &mut Harness<'_, NavesApp>) -> egui::Pos2 {
         .active_mut()
         .set_objects(vec![box_round(ray.origin + ray.dir * 300.0)]);
     pos
+}
+
+#[test]
+fn a_click_without_ground_is_for_the_tools_of_objects_only() {
+    use crate::gui::levels::Level;
+    use crate::gui::shortcuts::ToolId;
+    use naves_core::edits::terrain::ShapeKind;
+
+    /// What the ground tools have made or begun: strokes of the terrain and of the ground, shapes, areas, and points.
+    fn made(h: &Harness<'_, NavesApp>) -> [usize; 5] {
+        let app = h.state();
+        let source = &app.edit.session().unwrap().source;
+        let (terrain, ground) = (&source.terrain, &source.ground);
+        [
+            terrain.strokes.len(),
+            terrain.shapes.len(),
+            ground.strokes.len(),
+            ground.areas.len(),
+            app.drawing.points.len(),
+        ]
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d_with_roads(root.path());
+    let none = egui::Modifiers::NONE;
+    let secondary = egui::PointerButton::Secondary;
+    for (level, tool, shape) in [
+        (Level::Terrain, ToolId::BRUSH, None),
+        (Level::Ground, ToolId::BRUSH, None),
+        (Level::Ground, ToolId::AREA, None),
+        (Level::Roads, ToolId::LINE, None),
+        (Level::Terrain, ToolId::AREA, Some(ShapeKind::Pad)),
+        (Level::Terrain, ToolId::LINE, Some(ShapeKind::Ditch)),
+    ] {
+        let app = h.state_mut();
+        app.panel.active = level;
+        app.item = None;
+        app.item_level = None;
+        if let Some(shape) = shape {
+            app.pick_shape(shape);
+        }
+        app.tool = tool;
+        app.drawing.points.clear();
+        h.run_steps(2);
+        assert_eq!(h.state().tool, tool, "{level:?}");
+        // the panels beside the view differ
+        let sky = with_a_box_in_the_sky(&mut h);
+        let middle = h.state().seen_rect.center();
+        let before = made(&h);
+        let (_, on) = click_at(&mut h, sky);
+        assert!(matches!(on.hit, naves_render::Hit::Object(_)), "{on:?}");
+        assert_eq!(made(&h), before, "{level:?}, {tool:?}, {shape:?}: the sky");
+        // over the ground the tool works
+        for by in [0.0, 60.0] {
+            click_at(&mut h, middle + egui::vec2(by, 0.0));
+        }
+        let after = made(&h);
+        assert_ne!(after, before, "{level:?}, {tool:?}, {shape:?}: the ground");
+        // nor does the other button end there what has been begun
+        h.hover_at(sky);
+        h.run_steps(1);
+        press(&mut h, secondary, sky, none, true);
+        h.run_steps(1);
+        press(&mut h, secondary, sky, none, false);
+        h.run_steps(2);
+        assert_eq!(made(&h), after, "{level:?}, {tool:?}, {shape:?}: the end");
+    }
 }
 
 #[test]

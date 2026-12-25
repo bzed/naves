@@ -52,6 +52,9 @@ pub struct Pointed {
     pub hit: Hit,
     /// What a model put down at the pointer stands on.
     pub footing: Footing,
+    /// There is ground under the pointer, be it behind an object. Without it the `at` of a hover or a click is the
+    /// point on the object, and a click is nothing for a tool that works on the ground.
+    pub has_ground: bool,
 }
 
 /// What a model put down at the pointer stands on.
@@ -77,14 +80,16 @@ impl Pointed {
             z: None,
             hit: Hit::Terrain,
             footing: Footing::Here,
+            has_ground: true,
         }
     }
 }
 
 /// What happened in a view, in map metres. `at` is the point of the ground under the pointer, which the tools
 /// work with, so that a building does not get in the way of a brush. `on` is the nearest thing under the pointer.
-/// Where there is no ground behind an object, `at` of a hover or a click is the point on the object; a press and a
-/// drag are then not sent, and a release is at the last ground point.
+/// Where there is no ground behind an object, `at` of a hover or a click is the point on the object, and
+/// [`Pointed::has_ground`] says so: a click is then for selecting and placing objects only. A press and a drag are not
+/// sent there, and a release is at the last ground point.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewEvent {
     /// The pointer moved over the map.

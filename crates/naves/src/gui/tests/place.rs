@@ -688,6 +688,7 @@ fn on_object(at: WorldPoint, key: ObjectKey) -> Pointed {
         z: Some(3.0),
         hit: Hit::Object(key),
         footing: Footing::Here,
+        has_ground: true,
     }
 }
 
@@ -833,6 +834,8 @@ fn what_is_pointed_at_says_where_a_click_puts_the_model() {
                 z: Some(z),
                 hit: Hit::Object(ObjectKey::Placed(u64::MAX - 1)),
                 footing,
+                // a top is one against the sky, too
+                has_ground: matches!(footing, Footing::Here | Footing::Behind),
             },
         }]);
     };

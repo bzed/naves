@@ -2236,6 +2236,15 @@ impl NavesApp {
             }
             return;
         }
+        // against the sky there is only the object, which is something for Place alone
+        if let ViewEvent::Click { on, .. }
+        | ViewEvent::SecondaryClick { on, .. }
+        | ViewEvent::DoubleClick { on, .. } = event
+            && !on.has_ground
+            && self.tool != shortcuts::ToolId::ADD
+        {
+            return;
+        }
         // a picked earthwork shape wins over the level's own tool of the same name
         if matches!(event, ViewEvent::Click { .. } | ViewEvent::Press { .. }) {
             self.notice = None;

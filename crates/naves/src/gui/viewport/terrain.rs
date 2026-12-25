@@ -639,6 +639,7 @@ impl Lens<'_> {
             z: Some(picked.at.z),
             hit: picked.hit,
             footing,
+            has_ground: picked.ground.is_some(),
         };
         Some((picked.ground.map(TerrainViewport::point), on))
     }
@@ -799,6 +800,7 @@ impl TerrainViewport {
                         z: None,
                         hit: Hit::None,
                         footing: Footing::Here,
+                        has_ground: false,
                     };
                     (at, here.map_or(nothing, |(_, on)| on))
                 }),
