@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 BUILD = Path(__file__).resolve().parent / "build.sh"
 # the programs of the system that build.sh may use; nothing else is on its PATH
@@ -170,11 +171,11 @@ class Build(unittest.TestCase):
         self.assert_fails("dayzmake", "v9.9.9", "model import", OLD="1")
 
     def test_a_dayzmake_before_3_4_1_is_too_old(self):
-        for version in ("v3.3.9", "v2.10.5", "3.4.0", "v3.4.0-7-gabcdef0"):
+        for version in ("v3.3.9", "v2.10.5", "3.4.0", "v3.4.0-7-gabcdef0", "v3.4.1-rc1", "3.4.1-beta.2"):
             with self.subTest(version):
                 self.assert_fails(f"dayzmake {version}", "3.4.1", VERSION=version)
         self.assert_fails("nonsense", VERSION="nonsense")
-        for version in ("v3.4.1", "3.4.2", "v3.4.10", "v3.10.0", "v4.0.0", "v3.4.1-7-gabcdef0"):
+        for version in ("v3.4.1", "3.4.2", "v3.4.10", "v3.10.0", "v4.0.0", "v3.4.1-7-gabcdef0", "v3.4.2-rc1", "v3.4.08"):
             with self.subTest(version):
                 self.assert_builds(VERSION=version)
 
@@ -294,13 +295,27 @@ class Build(unittest.TestCase):
         self.assertEqual(built["sheet_ca.paa"][:2], b"\x05\xff")
         self.assertEqual(built["bark_co.paa"][:2], b"\x01\xff")
 
-    def test_the_checksums_are_of_the_sources_and_materials(self):
+    def test_the_checksums_are_of_the_scripts_sources_and_materials(self):
+        (self.plant / "test_bush.py").write_text("")
         self.assert_builds()
         lines = (self.plant / "built/SOURCES.sha256").read_text().splitlines()
         self.assertEqual([line.split("  ")[1] for line in lines],
-                         ["leaves.rvmat", "source/a.p3d", "source/b.p3d", "trunk.rvmat"])
+                         ["bush.py", "leaves.rvmat", "source/a.p3d", "source/b.p3d", "trunk.rvmat"])
         subprocess.run(["sha256sum", "--strict", "-c", "built/SOURCES.sha256"], cwd=self.plant, check=True,
                        capture_output=True)
+
+    def test_a_plant_beside_plantkit_has_its_checksums_too(self):
+        models = self.temp / "models"
+        shutil.copytree(BUILD.parent / "plantkit", models / "plantkit", ignore=shutil.ignore_patterns("__pycache__"))
+        for name in ("build.sh", "config.cpp"):
+            shutil.copy(BUILD.parent / name, models)
+        shutil.copytree(self.plant, models / "bush")
+        with mock.patch(f"{__name__}.BUILD", models / "build.sh"):
+            done = self.build(plant=models / "bush")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        names = [line.split("  ")[1] for line in (models / "bush/built/SOURCES.sha256").read_text().splitlines()]
+        self.assertEqual(names[:3], ["../plantkit/__init__.py", "../plantkit/grow.py", "../plantkit/mlod.py"])
+        self.assertEqual(names[3], "bush.py")
 
     def test_a_second_build_gives_the_same_bytes(self):
         self.assert_builds()

@@ -61,8 +61,11 @@ fi
 need dayzmake "https://github.com/bzed/dayzmake"
 dayzmake_version=$(dayzmake --version) || die "dayzmake --version failed"
 # older ones write textures without the colour tags (dayzmake#184) and do not check that collision parts are convex
-[[ $dayzmake_version =~ ^v?([0-9]+)[.]([0-9]+)[.]([0-9]+) ]] || die "dayzmake has an unknown version: $dayzmake_version"
-((BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3] >= 3004001)) ||
+[[ $dayzmake_version =~ ^v?([0-9]+)[.]([0-9]+)[.]([0-9]+)(.*)$ ]] || die "dayzmake has an unknown version: $dayzmake_version"
+number=$((10#${BASH_REMATCH[1]} * 1000000 + 10#${BASH_REMATCH[2]} * 1000 + 10#${BASH_REMATCH[3]}))
+# 3.4.1-rc1 comes before 3.4.1, but 3.4.1-7-gabcdef0 seven commits after it
+[[ ${BASH_REMATCH[4]} != -* || ${BASH_REMATCH[4]} =~ ^-[0-9]+-g[0-9a-f]+ ]] || number=$((number - 1))
+((number >= 3004001)) ||
     die "dayzmake $dayzmake_version is too old: 3.4.1 or newer is needed"
 dayzmake_help=$(dayzmake --help) || die "dayzmake --help failed"
 for command in 'model import' 'model edit' 'model check' img2paa build unpack; do
@@ -132,6 +135,18 @@ list() {
     find "$1" -maxdepth 1 -type f -name "*$2" -printf '%f\n' | sort | sed "s/[.][a-z]*\$//" >"$work/list" ||
         die "cannot list the $2 files in $1"
 }
+
+# What the checksums are of. The scripts are in the list, so that a changed one without a new build is seen: as they are
+# now, before they run. Those of plantkit have a path that is right from a plant folder beside it, so only such a one has them.
+sums=$work/sums
+mkdir -p "$sums/$name"
+find "$plant" -maxdepth 1 -type f -name '*.py' ! -name 'test_*' -exec cp -t "$sums/$name" -- {} + ||
+    die "cannot copy the scripts of $name"
+if [[ ${plant%/*} == "$here" ]]; then
+    mkdir "$sums/plantkit"
+    find "$here/plantkit" -maxdepth 1 -type f -name '*.py' ! -name 'test_*' -exec cp -t "$sums/plantkit" -- {} + ||
+        die "cannot copy plantkit"
+fi
 
 # --- pictures and meshes ------------------------------------------------------------------------------------------
 
@@ -242,10 +257,12 @@ for model in "${models[@]}"; do
 done
 for picture in "${pictures[@]}"; do cp -- "$addon/$name/$picture.paa" "$new/built/"; done
 for material in "${materials[@]}"; do cp -- "$new/$material.rvmat" "$new/built/"; done
+for material in "${materials[@]}"; do cp -- "$new/$material.rvmat" "$sums/$name/"; done
+cp -r -- "$new/source" "$sums/$name/"
 (
-    cd -- "$new"
-    { find source -type f -printf '%p\0' && find . -maxdepth 1 -name '*.rvmat' -printf '%f\0'; } |
-        sort -z | xargs -0 sha256sum -- >built/SOURCES.sha256
+    cd -- "$sums/$name"
+    { find . -type f -printf '%P\0' && { [[ ! -d ../plantkit ]] || find ../plantkit -type f -printf '%p\0'; }; } |
+        sort -z | xargs -0 sha256sum -- >"$new/built/SOURCES.sha256"
 )
 
 # --- both folders or none -----------------------------------------------------------------------------------------

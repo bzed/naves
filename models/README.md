@@ -93,5 +93,6 @@ The name of the folder is part of the path in the game: `naves\plants\<folder>\<
   `naves\plants\` or if a surface of ours is missing.
 - Pictures that end in `_ca` or `_mca` become DXT5 textures with alpha, all others DXT1 without. The sides are powers of two.
   `dayzmake img2paa` writes the colour and alpha tags that the textures of the game have.
-- `built/SOURCES.sha256` has the checksums of `source/` and the materials that `built/` was made from. Check it in the plant
-  folder with `sha256sum -c built/SOURCES.sha256`.
+- `built/SOURCES.sha256` has the checksums of all that `built/` was made from: `source/`, the materials, the scripts, and
+  those of plantkit for a plant beside it (not the tests). Check it in the plant folder with
+  `sha256sum -c built/SOURCES.sha256`. After a change to a script, also to a comment, build again.
