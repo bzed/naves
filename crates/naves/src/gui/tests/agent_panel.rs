@@ -4,6 +4,7 @@
 //! The chat panel: opening and closing it, its side, its width and the place it shares with its neighbour.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
@@ -483,6 +484,14 @@ fn picker_top(h: &Harness<'_, NavesApp>) -> f32 {
         .y
 }
 
+/// Steps until the fake agent was asked to change a setting, and returns what it was asked. The request reaches
+/// it on other threads, after no fixed number of frames.
+fn sent_to(c: &mut agent_chat::Chat) -> Vec<(String, v1::SessionConfigOptionValue)> {
+    let sets = Arc::clone(&c.fake.sets);
+    step_until(&mut c.h, |_| !sets.lock().unwrap().is_empty());
+    sets.lock().unwrap().clone()
+}
+
 /// Opens the picker's menu.
 fn open_the_picker(h: &mut Harness<'_, NavesApp>) {
     header_menus(h)
@@ -638,7 +647,10 @@ fn choosing_a_model_changes_the_agents_model() {
     let mut c = with_the_agent(vibe());
     open_the_picker(&mut c.h);
     c.h.get_by_label("GLM 5.3").click();
-    c.h.run_steps(3);
+    // the header follows once the agent has answered, which takes other threads and no fixed number of frames
+    step_until(&mut c.h, |h| {
+        picker_text(h).is_some_and(|shown| shown.contains("GLM 5.3"))
+    });
     let sent = c.fake.sets.lock().unwrap().clone();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].0, "model");
@@ -652,8 +664,6 @@ fn choosing_a_model_changes_the_agents_model() {
         agent.chosen.get("model"),
         Some(&ChosenValue::Value("zai-glm-5-3".into()))
     );
-    let shown = picker_text(&c.h).expect("the picker");
-    assert!(shown.contains("GLM 5.3"), "the header follows: {shown}");
 }
 
 #[test]
@@ -665,8 +675,7 @@ fn choosing_a_thinking_level_changes_it() {
         .click();
     c.h.run_steps(2);
     c.h.get_by_label("Low").click();
-    c.h.run_steps(3);
-    let sent = c.fake.sets.lock().unwrap().clone();
+    let sent = sent_to(&mut c);
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].0, "thinking");
     assert_eq!(sent[0].1, v1::SessionConfigOptionValue::value_id("low"));
@@ -724,8 +733,7 @@ fn a_boolean_setting_is_a_checkbox() {
     )]);
     let checkbox = c.h.get_by_role_and_label(Role::CheckBox, "Answer fast");
     checkbox.click();
-    c.h.run_steps(3);
-    let sent = c.fake.sets.lock().unwrap().clone();
+    let sent = sent_to(&mut c);
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].0, "fast");
     assert_eq!(sent[0].1, v1::SessionConfigOptionValue::boolean(false));
