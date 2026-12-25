@@ -1,0 +1,227 @@
+<!--
+SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Rocks: real build and game check
+
+## Question
+
+Do the stones and big rocks lie right on a real map? Do they look natural? What do they cost? The design is
+`docs/superpowers/specs/2026-12-24-forest-objects-design.md`, 5.8.
+
+## How it was measured
+
+- Code: 446f9b5a. Vegetation, forest objects and rocks were switched on for this check only.
+- Project: a copy of Berchtesgaden, terrain size 2048, `[rocks] big_rocks = "bright"`. Release build, real `binarize`.
+- A second build had only the rocks switched off. It is used for the frame rate and to see what else changes.
+- Heights: the author's zero, the box and the real mesh of each model against the finished ground, triangulated as the
+  game does it. The model data came from `dayzmake`, not from Náves. All rocks were measured.
+- Game: headless client and own server, noon, clear. 64 pictures, and 8 views for the frame rate. A test mod moved the camera.
+
+## Counts
+
+| Ground | Stones | Big rocks |
+|---|---:|---:|
+| forest, lower half | 20 669 | 153 |
+| forest, upper half | 16 470 | 159 |
+| dwarf-pine belt | 14 539 | 269 |
+| rock above the belt | 3 848 | 122 |
+| snow above the belt | 768 | 53 |
+| grass above the belt | 0 | 0 |
+| rock below the tree line | 33 800 | 859 |
+| steep grass | 1 532 | 0 |
+| **together** | **91 626** | **1 615** |
+
+- 93 241 rocks. The limit is 150 000.
+- The stage takes 1.5 s (big rocks 0.5 s, stones 1.0 s) with 4 threads and a load of about 20. The limit is 10 s.
+- The two builds have the same ground. With rocks, 1 649 plants are missing, all others are the same. Nothing else changes.
+
+## Depth
+
+Depth of the zero below the ground, less the depth of the design's table, as a share of the rock's height. The table is
+1.8 m for `rock_apart1`, 1.5 m for the monoliths and 0 for all others, times the scale. Medians by slope. The design
+wants 0 to 0.10. Moss and snow versions are counted with their bare model.
+
+| Model | Count | Height, m | Below 5° (count) | 5–15° | 15–25° | 25–35° | over 35° | 95 % of all | Max |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `stone1` | 5 433 | 2.1 | 0.05 (70) | 0.05 | 0.05 | 0.05 | 0.06 | 0.11 | 0.67 |
+| `stone2` | 5 340 | 2.7 | 0.04 (46) | 0.05 | 0.05 | 0.05 | 0.05 | 0.10 | 0.68 |
+| `stone3` | 5 539 | 1.8 | 0.05 (82) | 0.05 | 0.05 | 0.05 | 0.05 | 0.09 | 0.10 |
+| `stone4` | 5 297 | 1.7 | 0.05 (61) | 0.05 | 0.05 | 0.05 | 0.06 | 0.10 | 2.44 |
+| `stone5` | 5 649 | 1.1 | 0.06 (84) | 0.05 | 0.05 | 0.05 | 0.05 | 0.10 | 0.32 |
+| `stone6` | 13 389 | 0.7 | 0.05 (261) | 0.05 | 0.05 | 0.05 | 0.07 | 0.15 | 2.12 |
+| `stone7` | 13 500 | 0.6 | 0.05 (241) | 0.05 | 0.05 | 0.05 | 0.07 | 0.16 | 1.17 |
+| `stone8` | 12 825 | 0.9 | 0.05 (248) | 0.05 | 0.05 | 0.05 | 0.08 | 0.18 | 1.85 |
+| `stone9` | 11 895 | 1.0 | 0.05 (206) | 0.05 | 0.05 | 0.05 | 0.15 | 0.39 | 2.69 |
+| `stone10` | 12 759 | 1.9 | 0.05 (215) | 0.05 | 0.05 | 0.05 | 0.05 | 0.10 | 0.48 |
+| `rock_bright_apart1` | 360 | 8.2 | 0.04 (6) | 0.06 | 0.05 | 0.06 | 0.06 | 0.10 | 0.43 |
+| `rock_bright_apart2` | 419 | 4.9 | 0.04 (11) | 0.05 | 0.05 | 0.05 | 0.03 | 0.10 | 0.10 |
+| `rock_bright_monolith3` | 387 | 5.4 | 0.06 (6) | 0.05 | 0.06 | 0.05 | 0.06 | 0.09 | 0.66 |
+| `rock_bright_monolith4` | 449 | 5.1 | 0.05 (7) | 0.06 | 0.05 | 0.05 | 0.06 | 0.10 | 0.25 |
+
+- On flat ground every model is within 10 % of its height. The big rocks have few places on flat ground (30 together).
+- **Rocks on slopes are not buried too deep.** The middle of the top of a stone stands 63 % of its height above the
+  ground on flat ground and 76 % on 35 to 45°. For big rocks it is 43 % and 57 %.
+- 576 stones (0.6 %) show less than 35 %, nearly all on slopes over 35°. 23 have the middle of their top below the ground,
+  and one is wholly below it. They lie at sharp steps of the ground, such as road banks.
+
+## Hanging edges
+
+| Check, all rocks | Stones | Big rocks |
+|---|---:|---:|
+| a bottom corner of the leaned box above the ground by more than 1 mm | 1 (1 mm) | 0 |
+| a bottom edge of the box above the ground by more than 2 cm, between two corners | 23 | 0 |
+| the same by more than 10 cm | 3 (at most 26 cm) | 0 |
+| real mesh wholly above the ground | 0 | 0 |
+
+- The edges that hang between two corners lie over a gully or a sharp step, most of them on road banks.
+- **`stone8` is not flat below.** On flat ground one end of its mesh is up to 0.2 m above the ground, by its shape. On
+  steeper slopes, where the lean stops at 25°, it is more: over 0.3 m at 1 321 of 12 825 stones, nearly all of them on
+  slopes over 30°, and at most 0.8 m. It touches the ground, but it looks as if it stood on one end.
+  `stone7` has the same up to 0.2 m, the others hardly at all.
+
+## Binarized world against the staged world
+
+Both worlds have 870 229 objects. All 93 241 rocks are in both, with the same model. Position, lean and scale are equal
+bit for bit.
+
+## Neighbours
+
+The visible part of the real mesh against the feet of plants and the meshes of roads and rails.
+
+| Check | Rocks |
+|---|---:|
+| on the trunk of a tree | 0 |
+| **on the foot of a bush** | **430 stones** |
+| stone in a big rock (boxes) | 0 |
+| on the driving track of a road | 0 |
+| on the soft edge of a road piece | 1 |
+| on a rail bed | 0 (2 touch the buried part of the ballast) |
+| against another object | 0 |
+| pairs of stones whose boxes meet | 8 026 |
+| pairs of big rocks whose boxes meet | 43 |
+
+The map has no houses yet, so "against a building" was not tested here.
+
+## Density and pattern
+
+- No squares and no rows from the 32 m tiles, neither in the pictures from above nor in the numbers: the count of
+  16 m cells changes no more across a tile border (1.57) than inside a tile (1.70).
+- Above the belt the stones lie in loose groups with empty ground between them. It looks natural.
+- **Ledges at steep faces are crowded.** The number of a tile is drawn for its whole area, also for the part that is too
+  steep for a rock. All of them are then put on the part that is left. In tiles that are rock only:
+
+| Share of the tile that is 45° or less | Tiles | Stones per ha of that part |
+|---|---:|---:|
+| all | 4 734 | 33 |
+| 75 to 100 % | 1 606 | 53 |
+| 50 to 75 % | 1 108 | 76 |
+| 25 to 50 % | 1 135 | 118 |
+| 10 to 25 % | 768 | 202 |
+| under 10 % | 678 | 327 |
+
+  The design doubles the number below a rock face. That explains a factor of 2, not 10. Big rocks show the same (1 per ha
+  against 9). In the picture from above, some rows of stones follow the edge of a face.
+
+## Grass above the belt
+
+The report says 0 rocks on grass above the belt. That is right, but not because of the grass line. The grass line is only
+used where neither OpenStreetMap nor the land cover says anything, and here they cover the ground.
+
+| Real height, m | Map area, ha | Rock | Grass | Meadow | Snow |
+|---|---:|---:|---:|---:|---:|
+| 2100–2200 | 205 | 155 | 19.9 | 29.4 | 0.3 |
+| 2200–2300 | 97 | 86 | 0.3 | 10.6 | 0.4 |
+| 2300–2400 | 51 | 49 | 0 | 1.7 | 0.5 |
+| over 2400 | 35 | 15 | 0 | 0 | 20 |
+
+The green ground up there is `natural=grassland` in OpenStreetMap. Náves makes it a meadow, and a meadow gets no rocks
+at any height. So the alpine meadows are empty, also in the belt, between slopes full of stones.
+
+## What was seen in the game
+
+| Site | Seen |
+|---|---|
+| forest floor, low, 2 sites | mossy stones between ferns and trees, partly hidden; a big rock behind a clearing |
+| forest below the tree line | few stones, half in the plants; natural |
+| belt, 2 views | dark stones between dwarf pines; a small spruce grows out of a stone |
+| rock slope above the belt, 3 views | loose groups of stones, all on the ground |
+| edge of the snow | snow versions on the snow, bare stones beside it |
+| foot of a rock face, 2 views | blocks lie where the face ends; a believable place for them |
+| rock below the tree line | groups of stones in a hollow |
+| `rock_apart1` from below and the side, 34° | four pillars deep in the slope, no gap |
+| `rock_apart2` from below and the side, 35° | stands out far downhill, but its foot is in the ground |
+| `rock_monolith3` from below and the side, 30° | lies along the slope, no gap |
+| `rock_monolith4` from below and the side, 35° | the same |
+| big rock under snow, 33° | no gap; the view was too close for more |
+| `rock_monolith4` on a meadow edge, 4° | lies deep in the grass, natural |
+| two big rocks that meet | stand close together and look like one group |
+| `stone1` on 43°, 2 sites | deep enough, no gap |
+| `stone8` on 43° | one end clearly off the ground, with a shadow below it |
+| `stone8` on 38° and on 7° | lower side a little clear at one end, looks right |
+| `stone9` on 39° and 40° | flat on the slope, no gap |
+| `stone9` in a hollow, 40° | touches the ground; the dark line at one side is mostly shadow |
+| `stone8` on a road bank, 52° | sticks out of the ridge of the bank like a nose; looks wrong |
+| `stone8` on a bank, 46° | lies on the bank, the lower end is clear of it |
+| `stone7` and `stone9` in a gully on a bank | lie across the gully; a gap below was not visible from the place of the camera |
+| `stone8` in ferns, 41° and 44° | the plants hide the end that is off the ground |
+| most deeply buried stone | not to be seen at all |
+| `stone9`, 0.6 m deep | about a third of it shows; looks like a rock in the ground |
+| stone at a dirt road | on the verge, the track is free |
+| 2 stones beside the rails | beside the ballast, track and road are free |
+| stones that meet | look like a heap; the seam between them is visible from close by |
+| bushes in stones, 3 more sites | the dry top of a spruce comes out of one stone; not clear at the other two |
+| meadow between rock slopes | no stone on the meadow, many on both sides |
+| 6 views from 200 to 260 m above | loose fields and groups, no squares; rows only along edges of faces |
+
+The colours do not fit well. The bare stones are dark grey to black and the "bright" big rocks are brown, on ground that is
+nearly white. All stones stand out from far away.
+
+## Frame rate
+
+**Provisional.** The machine was not quiet: other builds ran all the time. The runs with and without rocks took turns.
+Each value is the median of about 10 averages of 64 frames, in frames per second. Four places above the belt, each from
+2 m and from 30 m above the ground, 3840 × 2160, own output with 240 Hz. The highest possible value is about 245.
+
+| View | With rocks, run 1 / 2 / 3 | Without rocks, run 1 / 2 / 3 |
+|---|---:|---:|
+| place 1, 2 m | 152 / 182 / 139 | 203 / 226 / 181 |
+| place 1, 30 m | 123 / 157 / 94 | 195 / 225 / 170 |
+| place 2, 2 m | 112 / 168 / 128 | 191 / 207 / 203 |
+| place 2, 30 m | 119 / 161 / 120 | 230 / 213 / 142 |
+| place 3, 2 m | 155 / 185 / 116 | 234 / 212 / 136 |
+| place 3, 30 m | 169 / 172 / 101 | 201 / 199 / 158 |
+| place 4, 2 m | 168 / 212 / 113 | 217 / 187 / 167 |
+| place 4, 30 m | 148 / 225 / 106 | 231 / 163 / 159 |
+| **all values, median** | **149** | **201** |
+| lowest 5 % of the values | 96 | 135 |
+| lowest value | 78 | 112 |
+| load of the machine, median | 30 / 19 / 27 | 21 / 18 / 23 |
+
+- With rocks the median is about a quarter lower (6.7 ms for a frame instead of 5.0 ms). It is lower in 22 of the 24 pairs.
+- The load was higher in every run with rocks. So a part of the difference is not from the rocks. How much is not known.
+- Even with the load, no average with rocks was below 78. The rocks do not make the map unplayable here.
+
+## Findings
+
+1. **430 stones stand on a bush** (0.5 %). The stones keep away from trunks only. The bushes are not passed on to the
+   stage (`rock_stage.rs`). Most are small spruces and beeches.
+2. **Ledges at steep faces get up to ten times the density.** The number of a tile does not leave out the ground that is
+   too steep (`tiles` in `rocks/place.rs`).
+3. **Alpine meadows get no rocks** when OpenStreetMap maps them as grassland. The row "above the belt, on grass" is
+   never used on this map.
+4. **`stone8` stands on one end on steep slopes.** The corners of its box are in the ground, its mesh is not.
+5. **A few stones at sharp road banks look wrong:** they stick out, or are buried. The lean comes from 1 m around the
+   zero and does not fit a step in the ground.
+6. **The stones are too dark** for this map's limestone.
+
+Nothing was changed because of these findings.
+
+## Not verified
+
+- The frame rate on a quiet machine, with other players, or on a slower computer.
+- Walking on or against the rocks.
+- Grey big rocks and the dry and cold climates.
+- Rocks against buildings.
+- The script of the game does not list the rocks. Their places were judged by picture and world file.
