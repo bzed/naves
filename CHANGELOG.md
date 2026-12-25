@@ -571,6 +571,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- With dayzmake-core 0.7.3 a chosen mod whose `addons` folder cannot be read is reported as unreadable with the reason,
+  not as a mod without PBOs, and a placed MLOD model with Edit LODs, or with `autocenter` outside its Geometry LOD, stands
+  where the map shows it.
 - Every model that can be placed builds: a model of any archive of the game (a house, a plant, a prop) is copied from
   the DayZ game install for `binarize` and removed again. Before, such a build failed with "Cannot open object", and
   a world with only placed models failed for a road network it cannot have.

@@ -10,7 +10,6 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use dayzmake_core::measure::ModelShape;
-use dayzmake_core::p3d::P3D;
 use naves_core::catalog::{MAX_COORDINATE_M, model_key};
 
 use crate::catalog_read::{CatalogReadError, entry_ci, safe_entry};
@@ -214,15 +213,18 @@ impl Drop for StagedModels {
 }
 
 /// The bounding centre of a model, in the coordinates of its author: the point of the model that a world file
-/// positions. An ODOL file stores it. For an MLOD file it is what `binarize` computes: the middle of the box of
-/// the points of all LODs, the memory, geometry and shadow LODs included, and zero with the property
-/// `autocenter` set to `0`.
+/// positions. An ODOL file stores it; for an MLOD file it is the one that `binarize` computes
+/// ([`ModelShape::binarized_center`]).
 ///
 /// # Errors
 /// A text saying why the model cannot be read, also for a centre that is not a number or lies more than
 /// [`MAX_COORDINATE_M`] out.
 pub fn bounding_centre(bytes: &[u8]) -> Result<[f32; 3], String> {
-    let centre = stored_or_computed_centre(bytes)?;
+    let shape = ModelShape::read(bytes).map_err(|e| e.to_string())?;
+    let centre = shape
+        .center
+        .or(shape.binarized_center)
+        .ok_or_else(|| "it has no bounding centre".to_string())?;
     if centre
         .iter()
         .all(|c| c.is_finite() && f64::from(*c).abs() <= MAX_COORDINATE_M)
@@ -232,47 +234,5 @@ pub fn bounding_centre(bytes: &[u8]) -> Result<[f32; 3], String> {
         Err(format!(
             "its bounding centre is not a number or lies more than {MAX_COORDINATE_M} m out"
         ))
-    }
-}
-
-fn stored_or_computed_centre(bytes: &[u8]) -> Result<[f32; 3], String> {
-    match bytes.get(..4) {
-        Some(b"ODOL") => ModelShape::read(bytes)
-            .map_err(|e| e.to_string())?
-            .center
-            .ok_or_else(|| "it stores no bounding centre".to_string()),
-        Some(b"MLOD") => {
-            let model = P3D::read(&mut &*bytes).map_err(|e| e.to_string())?;
-            let centred = !model
-                .lods
-                .iter()
-                .flat_map(dayzmake_core::p3d::LOD::properties)
-                .any(|(name, value)| name.eq_ignore_ascii_case("autocenter") && value == "0");
-            let mut bounds: Option<([f32; 3], [f32; 3])> = None;
-            for point in model.lods.iter().flat_map(|lod| &lod.points) {
-                let at = [point.coords.0, point.coords.1, point.coords.2];
-                if !at.iter().all(|c| c.is_finite()) {
-                    continue;
-                }
-                let (low, high) = bounds.get_or_insert((at, at));
-                for ((low, high), c) in low.iter_mut().zip(high.iter_mut()).zip(at) {
-                    *low = low.min(c);
-                    *high = high.max(c);
-                }
-            }
-            Ok(match bounds {
-                Some((low, high)) if centred => {
-                    std::array::from_fn(|i| {
-                        let (Some(low), Some(high)) = (low.get(i), high.get(i)) else {
-                            return 0.0;
-                        };
-                        // not (low + high) / 2, which can overflow
-                        low / 2.0 + high / 2.0
-                    })
-                }
-                _ => [0.0; 3],
-            })
-        }
-        _ => Err("it is neither an ODOL nor an MLOD model".to_string()),
     }
 }

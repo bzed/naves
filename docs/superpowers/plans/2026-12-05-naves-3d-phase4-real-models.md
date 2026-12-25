@@ -17,7 +17,7 @@ with alpha test and a normal map. Instances are batched per (model, LOD); LOD by
 the drape stands in. Stand-ins of phase 3 remain the fallback for any model that does not read. Thumbnails and the
 agent's previews come from `dayzmake_core::render`, which draws on the CPU; the turning preview uses our renderer.
 
-**Tech Stack:** Rust 1.99; `dayzmake-core` ≥ 0.7.2 with `index` + `render` (which includes `image`), reached through
+**Tech Stack:** Rust 1.99; `dayzmake-core` ≥ 0.7.3 with `index` + `render` (which includes `image`), reached through
 phase 1b's `naves-export::game_files::GameFiles`; `naves-render` (wgpu: BC textures where `Features::TEXTURE_COMPRESSION_BC` exists), `naves` GUI and MCP.
 
 **Spec:** `docs/superpowers/specs/2026-12-01-3d-view-design.md` sections 5.0 items 1–4, 5.1 (thumbnails, preview),
