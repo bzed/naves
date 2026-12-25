@@ -200,7 +200,7 @@ The method is that of the study (section 3); its values:
 pub enum Category { House, RowHouse, Apartment, Shop, Office, Hotel, Church, Chapel, School, Hospital, FireStation, Police, Barn, Stable, Greenhouse,
     Workshop, Warehouse, Industrial, Garage, Shed, Hut, Station, Special }
 pub enum Style { City, Village, Rural, Any }
-pub struct BuildingModel { pub path: String /* lower case, `\` */, pub shape: Shape, pub category: Category, pub style: Style, pub weight: f64, pub storeys: u8, pub usage: Vec<String>, pub loot: bool }
+pub struct BuildingModel { pub path: String /* lower case, `\` */, pub shape: Shape, pub category: Category, pub style: Style, pub weight: f64, pub storeys: u8, pub usage: Vec<String>, pub loot: bool, pub archive: String /* file name, for messages */ }
 // naves-export
 pub struct BuildingCatalog { /* sorted by path */ }
 impl BuildingCatalog {
@@ -324,7 +324,7 @@ pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a Build
 ```
 
 - Category in the order: own tags (`building`, `amenity`, `shop`, `tourism`, `historic`, `man_made`), `inside`, `around`, then group and size (6.5 rule 1). `farm_auxiliary` and `cowshed`: Stable from 150 m², `barn`: Barn. On a farm the others are Barn from 120 m², Stable never by size, Shed below 60 m², Workshop between.
-- Score, higher wins: size match `1 − (|ln(L/l)| + |ln(W/w)|)`, weight 4; storeys equal to `building:levels` 1, one off 0.5; enterable 1; loot 0.5; the whole times the tag's `weight`, and times 0.5 when the style does not fit (city: town; village: village and single; rural: farm and single; any: everywhere). Difference under 1e-9 is a tie: smaller `hash_of(seed, ["building", id, path])`.
+- Score, higher wins: size match `1 / (1 + |ln(L/l)| + |ln(W/w)|)` (never negative, as factors follow), weight 4; storeys equal to `building:levels` 1, one off 0.5; enterable 1; loot 0.5; the whole times the tag's `weight`, and times 0.5 when the style does not fit (city: town; village: village and single; rural: farm and single; any: everywhere). Difference under 1e-9 is a tie: smaller `hash_of(seed, ["building", id, path])`.
 - Fit 0.7 to 1.25 for both sides; long with long. None fits: nearest size of the category; empty category: this table, then None. RowHouse→House, Apartment→House, Office→Shop→House, Hotel→Apartment, Chapel→Church→Hut, School→Office, Hospital→School, FireStation→Garage, Police→Office, Stable→Barn, Greenhouse→Shed, Workshop→Warehouse→Barn,
   Industrial→Warehouse, Garage→Shed, Hut→Shed, Station→None.
 - `vary`: a model of one of the three nearest already done sites is taken only if no other scores and is within 10 % of the provisional length and width and `fits`. RowHouse and landmarks are left alone.
@@ -397,7 +397,8 @@ pub fn check(hm: &Heightmap, m: &BuildingModel, at: Point, yaw: f64, zero_m: f64
 The bounds are the part the signatures do not settle. With the outline turned to its place, `d(v)` the distance of vertex `v` from the outline and `S` = `SLOPE`:
 
 ```text
-up    = 0.3, or floor − clear when the model has a floor and that is less     (no ground or grass inside; may be negative: the zero over the ground)
+up    = 0.3, or floor − clear when that is less     (no ground or grass inside; may be negative: the zero over the ground)
+        floor: the model's; None: the lowest sill at or under 2 m; none of both: up = 0.3
         clear = 0.2; Barn, Stable, Garage, Shed, Workshop, Warehouse, Industrial: 0.02
 down  = depth − 0.2                                                           (foundation reaches the ground)
 near an entrance without stairs (2 m in front, over its width; sill at most 2 m, higher ones are upper floors): down = min(down, max(0.4 − sill, 0.1 − up))
@@ -417,7 +418,7 @@ wanted range of v for a zero z:  [ z − down − S·e(v),  z + up + S·e(v) ], 
 - In step 2 a neighbour's vertices take part only where the pads touch the same cell. A shape with `depth < 0.2` uses `down = 0` (it stands on the ground, `up` as above).
 
 - [ ] **Step 1: Failing tests** (cells of 4 m and 16 m each): `flat_ground_stays`; `a_gentle_slope_stays_and_the_foundation_covers_it`; `a_steep_slope_gets_a_pad_within_the_slope_limit`; `a_house_beside_a_street_that_climbs_8_percent_stands` (street 7 m, house 10 × 8 m, 4 m from the edge, depth 1.8 m); `at_15_percent_it_has_no_height`;
-  `no_fixed_vertex_moves`; `a_cut_of_3_m_is_refused_and_allowed_for_a_landmark`; `the_step_at_a_door_is_at_most_0_4_m` and `stairs_allow_more`; `a_door_on_an_upper_floor_does_not_count`; `a_low_floor_wins_over_a_high_sill` (floor 0.1 m, sill 1.0 m, flat ground: stands unshaped, floor 0.2 m clear, `step_m` over 0.4); `two_neighbours_on_a_slope_share_the_ground_between_them`; `no_ground_above_a_low_floor`; `a_house_with_a_floor_of_0_08_m_stands_0_12_m_over_the_highest_ground` and `a_barn_with_the_same_floor_stands_level`; `a_users_house_at_15_percent_stands_and_tells_its_step`; `a_house_at_the_map_edge_does_not_panic`;
+  `no_fixed_vertex_moves`; `a_cut_of_3_m_is_refused_and_allowed_for_a_landmark`; `the_step_at_a_door_is_at_most_0_4_m` and `stairs_allow_more`; `a_door_on_an_upper_floor_does_not_count`; `a_house_without_a_known_floor_uses_its_lowest_sill`; `a_low_floor_wins_over_a_high_sill` (floor 0.1 m, sill 1.0 m, flat ground: stands unshaped, floor 0.2 m clear, `step_m` over 0.4); `two_neighbours_on_a_slope_share_the_ground_between_them`; `no_ground_above_a_low_floor`; `a_house_with_a_floor_of_0_08_m_stands_0_12_m_over_the_highest_ground` and `a_barn_with_the_same_floor_stands_level`; `a_users_house_at_15_percent_stands_and_tells_its_step`; `a_house_at_the_map_edge_does_not_panic`;
   property test `after_finish_check_is_clean` (random terrain, random places: every accepted seat passes `check` with 5 cm tolerance).
 - [ ] **Step 2–5:** as before; commit `feat: the height of a building and the ground under it`.
 
