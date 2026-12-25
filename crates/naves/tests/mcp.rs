@@ -2039,6 +2039,44 @@ async fn a_model_can_be_pitched_and_rolled_but_a_road_part_cannot() {
 }
 
 #[tokio::test]
+async fn without_a_road_catalogue_only_models_of_its_folders_cannot_be_turned() {
+    // no DayZ Server install, so the catalogue cannot be read
+    let f = start_roads(false).await;
+    let rock = "dz\\rocks\\rock_big.p3d";
+    let road = "dz\\structures\\roads\\parts\\asf1_25.p3d";
+    let placed = json_of(
+        &call(
+            &f,
+            "model_place",
+            json!({"model": rock, "point": [700, 700], "pitch_deg": 10.0}),
+        )
+        .await,
+    );
+    assert_eq!(placed["pitch_deg"], 10.0);
+    let refused = call(
+        &f,
+        "model_change",
+        json!({"id": placed["id"], "model": road}),
+    )
+    .await;
+    assert_eq!(refused.is_error, Some(true));
+    let message = text(&refused);
+    assert!(message.contains("road catalogue is needed"), "{message}");
+    // why it cannot be read
+    assert!(message.contains("The game's models"), "{message}");
+    // upright, the same change needs no catalogue
+    let changed = json_of(
+        &call(
+            &f,
+            "model_change",
+            json!({"id": placed["id"], "model": road, "pitch_deg": 0.0}),
+        )
+        .await,
+    );
+    assert_eq!(changed["model"], road);
+}
+
+#[tokio::test]
 async fn a_bad_model_path_is_refused_and_nothing_is_saved() {
     let f = start_roads(false).await;
     let result = call(

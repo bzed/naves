@@ -288,7 +288,8 @@ says why: ask again. The road pieces need the DayZ Server install, the other mod
 `pitch_deg` (nose up) and `roll_deg` (right side down), from -180 to 180 and 0 when left out, turn a placed model
 out of the upright, as in [`objects.toml`](project-file.md#what-the-build-does-with-the-models-and-bridges). A road
 piece, junction, bridge or panel takes only 0: any other value is an error, and so is making a turned model into one.
-Both calls then need the road pieces of the DayZ Server install, to tell which models those are.
+To turn a model that lies in the folders of the road models, both calls need the road pieces of the DayZ Server
+install, to tell which models those are; without it they say why they cannot be read.
 
 `model_place {"model": "dz\\structures\\roads\\parts\\asf1_6.p3d", "point": [700, 700], "yaw_deg": 45, "scale":
 1.5}` places a model, `model_change {"id": 3, "point": [720, 700]}` moves it, `object_edit {"object":

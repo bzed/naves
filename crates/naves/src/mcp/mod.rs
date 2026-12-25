@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
-use naves_core::catalog::PieceCatalog;
+use naves_core::catalog::{PieceCatalog, model_key};
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::imagery::TileImagery;
 use naves_core::imagery::catalog::{SourceKind, catalog, options_for, user_catalog_path};
@@ -31,6 +31,7 @@ use naves_core::objects::ObjectId;
 use naves_core::osm::OsmWay;
 use naves_core::validate::Rule;
 use naves_export::build::BuildOutput;
+use naves_export::catalog_read::in_road_catalog_folder;
 use naves_export::generate::Source;
 use naves_export::imagery_fetch::FetchRequest;
 use naves_export::transform::built_upright;
@@ -272,15 +273,21 @@ fn invalid(what: &str, problem: &'static str) -> EditsError {
     }
 }
 
-/// Refuses a pitch or roll for a model the build stands upright. `catalog` is [`None`] where the call cannot have
-/// turned one, and an error where the road catalogue cannot be read.
+/// Whether only the road catalogue can say that `model` takes `tilt` (pitch and roll): there is a tilt, and the model
+/// lies in the catalogue's folders.
+fn needs_catalog(model: &str, tilt: (f64, f64)) -> bool {
+    tilt != (0.0, 0.0) && in_road_catalog_folder(&model_key(model))
+}
+
+/// Refuses a pitch or roll for a model the build stands upright. `catalog` is what the call read where
+/// [`needs_catalog`] asked for it, before it had the file to itself.
 fn check_tilt(
     what: &str,
     catalog: Option<&Result<Arc<PieceCatalog>, String>>,
     model: &str,
-    (pitch_deg, roll_deg): (f64, f64),
+    tilt: (f64, f64),
 ) -> Result<(), EditsError> {
-    if pitch_deg == 0.0 && roll_deg == 0.0 {
+    if !needs_catalog(model, tilt) {
         return Ok(());
     }
     match catalog {
@@ -289,11 +296,15 @@ fn check_tilt(
             "pitch_deg and roll_deg: a road part, junction, bridge or panel is built upright; leave them out or set \
              them to 0",
         )),
-        Some(Err(_)) => Err(invalid(
-            what,
-            "pitch_deg and roll_deg: the road catalogue cannot be read, which says whether the model can be turned",
+        Some(Ok(_)) => Ok(()),
+        Some(Err(error)) => Err(invalid(
+            &format!("{what}: {error}"),
+            "pitch_deg and roll_deg: the road catalogue is needed to tell whether this model can be turned",
         )),
-        _ => Ok(()),
+        None => Err(invalid(
+            what,
+            "pitch_deg and roll_deg: the model was changed while the call ran; call again",
+        )),
     }
 }
 
@@ -1315,10 +1326,10 @@ impl NavesMcp {
             params.roll_deg.unwrap_or(0.0),
         );
         // the road catalogue says which models cannot be turned that way; it is read only when that matters
-        let catalog = if tilt == (0.0, 0.0) {
-            None
-        } else {
+        let catalog = if needs_catalog(&params.model, tilt) {
             Some(self.host.catalog().await)
+        } else {
+            None
         };
         let result = self
             .host
@@ -1354,13 +1365,31 @@ impl NavesMcp {
         &self,
         Parameters(params): Parameters<objects::ChangeParams>,
     ) -> Result<CallToolResult, McpError> {
-        // only a new tilt or a new model can turn a road part
-        let catalog =
-            if params.pitch_deg.is_some() || params.roll_deg.is_some() || params.model.is_some() {
-                Some(self.host.catalog().await)
-            } else {
-                None
-            };
+        // only a new tilt or a new model can turn a road part, and only the entry says what the call results in
+        let turns =
+            params.pitch_deg.is_some() || params.roll_deg.is_some() || params.model.is_some();
+        let stored = if turns {
+            // an error here is the error of the edit below
+            self.host.source().await.ok().and_then(|source| {
+                let found = source.objects.models.iter().find(|m| m.id == params.id);
+                found.cloned()
+            })
+        } else {
+            None
+        };
+        let asked = stored.is_some_and(|stored| {
+            let model = params.model.as_deref().unwrap_or(&stored.model);
+            let tilt = (
+                params.pitch_deg.unwrap_or(stored.pitch_deg),
+                params.roll_deg.unwrap_or(stored.roll_deg),
+            );
+            needs_catalog(model, tilt)
+        });
+        let catalog = if asked {
+            Some(self.host.catalog().await)
+        } else {
+            None
+        };
         let result = self
             .host
             .edit_objects(
@@ -1402,8 +1431,10 @@ impl NavesMcp {
                     if let Some(scale) = params.scale {
                         changed.scale = scale;
                     }
-                    let tilt = (changed.pitch_deg, changed.roll_deg);
-                    check_tilt(&what, catalog.as_ref(), &changed.model, tilt)?;
+                    if turns {
+                        let tilt = (changed.pitch_deg, changed.roll_deg);
+                        check_tilt(&what, catalog.as_ref(), &changed.model, tilt)?;
+                    }
                     if let Some(height) = params.height {
                         changed.height = objects::height_of(Some(height));
                     }
