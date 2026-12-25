@@ -169,12 +169,12 @@ class Build(unittest.TestCase):
     def test_a_dayzmake_without_import_is_named_with_its_version(self):
         self.assert_fails("dayzmake", "v9.9.9", "model import", OLD="1")
 
-    def test_a_dayzmake_before_3_4_is_too_old(self):
-        for version in ("v3.3.1", "v2.10.0", "3.3.9"):
+    def test_a_dayzmake_before_3_4_1_is_too_old(self):
+        for version in ("v3.3.9", "v2.10.5", "3.4.0", "v3.4.0-7-gabcdef0"):
             with self.subTest(version):
-                self.assert_fails(f"dayzmake {version}", "3.4.0", VERSION=version)
+                self.assert_fails(f"dayzmake {version}", "3.4.1", VERSION=version)
         self.assert_fails("nonsense", VERSION="nonsense")
-        for version in ("v3.4.0", "3.4.1", "v3.10.0", "v4.0.0", "v3.4.0-7-gabcdef0"):
+        for version in ("v3.4.1", "3.4.2", "v3.4.10", "v3.10.0", "v4.0.0", "v3.4.1-7-gabcdef0"):
             with self.subTest(version):
                 self.assert_builds(VERSION=version)
 

@@ -61,9 +61,9 @@ fi
 need dayzmake "https://github.com/bzed/dayzmake"
 dayzmake_version=$(dayzmake --version) || die "dayzmake --version failed"
 # older ones write textures without the colour tags (dayzmake#184) and do not check that collision parts are convex
-[[ $dayzmake_version =~ ^v?([0-9]+)[.]([0-9]+) ]] || die "dayzmake has an unknown version: $dayzmake_version"
-((BASH_REMATCH[1] > 3 || (BASH_REMATCH[1] == 3 && BASH_REMATCH[2] >= 4))) ||
-    die "dayzmake $dayzmake_version is too old: 3.4.0 or newer is needed"
+[[ $dayzmake_version =~ ^v?([0-9]+)[.]([0-9]+)[.]([0-9]+) ]] || die "dayzmake has an unknown version: $dayzmake_version"
+((BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3] >= 3004001)) ||
+    die "dayzmake $dayzmake_version is too old: 3.4.1 or newer is needed"
 dayzmake_help=$(dayzmake --help) || die "dayzmake --help failed"
 for command in 'model import' 'model edit' 'model check' img2paa build unpack; do
     [[ $dayzmake_help == *"dayzmake $command "* ]] ||

@@ -34,7 +34,7 @@ Proton. `source/` and `built/` change only when every step passed. Commit both.
 
 You need:
 
-- **dayzmake** 3.4.0 or newer; the build stops for an older one. `built/` was made with 3.4.0.
+- **dayzmake** 3.4.1 or newer; the build stops for an older one. `built/` was made with 3.4.1.
 - **Blender** 5.2 for a plant with a `textures.py`, with numpy and PIL in its Python (Debian's Blender uses the system's)
 - **Python 3** with numpy, PIL and scipy (Debian: `python3-numpy`, `python3-pil`, `python3-scipy`)
 - **DayZ Tools** and **Proton** from Steam. `STEAM_ROOT`, `DAYZ_TOOLS` and `PROTON` name them if they are not in the usual
