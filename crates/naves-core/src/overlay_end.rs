@@ -628,7 +628,8 @@ pub fn cap_miss(join: Pose, cap: CapShape, along: f64, under: &EndUnder) -> f64 
 
 /// The depth at which the opaque edge of a cap `cap` is cut so that the cap lies nearest where its surface's caps
 /// belong ([`cap_miss`]), and how far it misses there: the depths from [`MIN_UNDER_M`] to `max_join` are swept in
-/// steps of [`FINE_DEPTH_STEP_M`], `pose_at(depth)` being the pose a cut at that depth gives. `None` for a
+/// steps of [`FINE_DEPTH_STEP_M`], `pose_at(depth)` being the pose a cut at that depth gives. The sweep stops where
+/// the line, after it was under that road, is more than its half width and the cap's length from it. `None` for a
 /// `max_join` that leaves nothing to search.
 #[must_use]
 pub fn best_cap_depth(
@@ -644,8 +645,17 @@ pub fn best_cap_depth(
     }
     let mut best: Option<(f64, f64)> = None;
     let mut depth = MIN_UNDER_M;
+    // a road that has left the one above may come back to it (a loop that ends under its own beginning): a cap there
+    // would cut off all that lies between
+    let left = under.top_half + cap.len;
+    let mut was_under = false;
     loop {
         let join = pose_at(depth);
+        match distance_to((join.x, join.y), &under.top) {
+            Some(d) if d <= left => was_under = true,
+            Some(_) if was_under => break,
+            _ => {}
+        }
         let miss = cap_miss(join, cap, along, under);
         if best.is_none_or(|(before, _)| miss < before) {
             best = Some((miss, depth));

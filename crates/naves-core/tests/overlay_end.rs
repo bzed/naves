@@ -448,3 +448,29 @@ fn a_cap_goes_deep_under_a_road_that_looks_like_its_own() {
         assert!(cap_fits(join, cap, 1.0, &under));
     }
 }
+
+#[test]
+fn the_depth_of_a_cap_is_not_searched_past_where_the_road_has_left_the_one_above() {
+    // a loop that ends under its own beginning: it leaves the road above and comes back to it 40 m further on, where
+    // a cap would lie exactly right. A cap there would cut the whole loop off.
+    let under = straight(2.5);
+    let cap = cap_of(Family::City);
+    let looped = |depth: f64| match depth {
+        d if d < 3.0 => from_the_north(d),
+        d if d < 40.0 => from_the_north(d),
+        d if d < 44.0 => from_the_north(3.97),
+        d => from_the_north(d),
+    };
+    let straight_line = best_cap_depth(20.0, cap, 1.0, &under, from_the_north).expect("searched");
+    let found = best_cap_depth(80.0, cap, 1.0, &under, looped).expect("searched");
+    assert!((found.1 - straight_line.1).abs() < 1e-9, "{found:?}");
+
+    // and where the loop leaves before the best place, the depth stays short of it
+    let early = |depth: f64| match depth {
+        d if d < 2.0 => from_the_north(d),
+        d if d < 40.0 => from_the_north(d + 20.0),
+        _ => from_the_north(3.97),
+    };
+    let found = best_cap_depth(80.0, cap, 1.0, &under, early).expect("searched");
+    assert!(found.1 < 2.0, "{found:?}");
+}

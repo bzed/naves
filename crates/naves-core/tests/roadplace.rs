@@ -3516,3 +3516,60 @@ fn a_family_without_a_cap_ends_at_an_overlay_as_before() {
         "the last Mud piece ends {nearest} m from the centre line"
     );
 }
+
+/// A loop that leaves a junction and ends there again, from a place in a town where one was lost: the road through
+/// the junction comes from `from` and goes on to `to` (both seen from the junction).
+fn lollipop(from: (f64, f64), to: (f64, f64)) -> Vec<Feature> {
+    let n = (6346.0, 7306.2);
+    let round = [
+        n,
+        (6347.9, 7332.9),
+        (6348.9, 7333.9),
+        (6351.8, 7336.5),
+        (6354.4, 7336.4),
+        (6357.5, 7336.2),
+        (6361.1, 7333.1),
+        (6367.4, 7325.8),
+        (6366.9, 7317.3),
+        (6359.7, 7313.5),
+        (6352.9, 7310.0),
+        (6346.9, 7306.7),
+        n,
+    ];
+    let mut nodes = vec![2];
+    nodes.extend(101..112);
+    nodes.push(2);
+    vec![
+        feature(1, Family::Asf3, &[1, 2], &[(n.0 + from.0, n.1 + from.1), n]),
+        feature(2, Family::Asf3, &nodes, &round),
+        feature(3, Family::Asf3, &[2, 3], &[n, (n.0 + to.0, n.1 + to.1)]),
+    ]
+}
+
+#[test]
+fn a_loop_that_ends_under_its_own_start_is_laid_whole() {
+    for (from, to) in [
+        // the cap of the loop's end was put where the loop crosses its own start: the rest was left away
+        ((-8.3, -4.7), (-0.7, -10.8)),
+        // a fit onto the shortened loop went round in circles to reach it
+        ((-12.0, -9.0), (3.0, -12.0)),
+    ] {
+        let features = lollipop(from, to);
+        let net = place(&features);
+        let path: f64 = features[1]
+            .points
+            .windows(2)
+            .map(|w| dist(w[0], w[1]))
+            .sum();
+        let laid: f64 = net
+            .roads
+            .iter()
+            .filter(|r| r.slot.stretch.starts_with("2:"))
+            .map(|r| dist((r.start.x, r.start.y), (r.end.x, r.end.y)))
+            .sum();
+        assert!(
+            (0.8 * path..1.3 * path).contains(&laid),
+            "{from:?}: {laid:.0} m laid of {path:.0} m"
+        );
+    }
+}

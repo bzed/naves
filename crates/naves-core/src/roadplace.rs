@@ -74,6 +74,40 @@ const BRIDGE_SLIDE_STEPS: u32 = 10;
 /// chord's heading: the arcs leave a degree or two, a larger error is a road that turns into the bridge (a span
 /// on a curve), and forcing it onto the chord puts a tight turn right before the deck (research 9.6).
 const BRIDGE_TURN_MAX_DEG: f64 = 2.5;
+/// How much longer than its line the pieces of a road that ends under another may be: by this share and by
+/// [`END_DETOUR_M`]. The fit of a long road weaves about its line by up to a tenth of its length. Asked only of a
+/// road that [`comes_back`] to the one it ends under.
+const END_DETOUR_SHARE: f64 = 0.15;
+/// The allowance of [`END_DETOUR_SHARE`] that does not depend on the length, in metres: two pieces of overshoot.
+const END_DETOUR_M: f64 = 15.0;
+
+/// Whether `pieces` go a long way round a line of `length` metres. A fit closed onto the cut of an end may circle to
+/// arrive there.
+fn detours(pieces: &[FitPiece], length: f64) -> bool {
+    pieces
+        .iter()
+        .map(|p| (p.end.x - p.start.x).hypot(p.end.y - p.start.y))
+        .sum::<f64>()
+        > length * (1.0 + END_DETOUR_SHARE) + END_DETOUR_M
+}
+/// Whether the line, going back from its end as far as `most` metres, leaves the road it ends under (more than `left`
+/// metres from its centre line) and comes back to it: a loop that ends under its own beginning.
+fn comes_back(line: &Polyline, most: f64, under: &EndUnder, left: f64) -> bool {
+    let total = line.total();
+    let mut was_away = false;
+    let mut depth = 0.0;
+    while depth <= most {
+        let at = line.pose_at(total - depth);
+        if distance_to_path(&under.top, (at.x, at.y)) > left {
+            was_away = true;
+        } else if was_away {
+            return true;
+        }
+        depth += 1.0;
+    }
+    false
+}
+
 /// A bridge model shorter than this is not used: a length near zero would ask for endless pieces.
 pub const MIN_BRIDGE_M: f64 = 1.0;
 /// A bridge model may be this much narrower than the piece of its road, in metres; wider is always fine. Bridges
@@ -2000,6 +2034,8 @@ impl<'a> Placer<'a> {
                 // ask for, so the search stops there and costs at most that much reported exposure against the best
                 // fit (a fit's end can sit sideways of the line, so it may show even less than the line's best)
                 let floor = searched.map_or(f64::INFINITY, |(_, shows)| shows + SHOWS_TOLERATED_M);
+                // a road that comes back to the one above may circle to reach its end there
+                let returns = comes_back(&line, most, &under, under.top_half + END_DETOUR_M);
                 let mut best: Option<(f64, Vec<FitPiece>, Pose)> = None;
                 for depth in depths {
                     let s_end = (total - depth).max(s_cur);
@@ -2009,9 +2045,13 @@ impl<'a> Placer<'a> {
                         continue;
                     }
                     let cut = line.pose_at(s_end);
+                    let length = polyline_length(&trial);
                     for goal in [EndGoal::Free, EndGoal::Fixed(cut)] {
                         let (pieces, end) =
                             self.fit_quiet(&trial, pose, goal, family, &stretch_id)?;
+                        if returns && detours(&pieces, length) {
+                            continue;
+                        }
                         let violation = exposure(end, half, &under);
                         if best.as_ref().is_none_or(|(v, _, _)| violation < *v) {
                             best = Some((violation, pieces, end));
@@ -2160,6 +2200,7 @@ impl<'a> Placer<'a> {
         else {
             return Ok(None);
         };
+        let returns = comes_back(line, most, under, under.top_half + shape.len);
         let depths = fit_depths(finest, most, under);
         self.prefetch_end_fits(line, s_cur, pose, &depths, family);
         // a stop rule: a cap that misses what the maps do by less than the tolerance of a showing end is placed as
@@ -2173,8 +2214,13 @@ impl<'a> Placer<'a> {
                 continue;
             }
             let cut = line.pose_at(s_end);
+            let length = polyline_length(&trial);
             for goal in [EndGoal::Free, EndGoal::Fixed(cut)] {
                 let (pieces, end) = self.fit_quiet(&trial, pose, goal, family, stretch)?;
+                // however well a cap would lie at its end
+                if returns && detours(&pieces, length) {
+                    continue;
+                }
                 let (cap_piece, faded) = cap_at(&cap, end, 1.0);
                 let miss = cap_miss(end, shape, 1.0, under);
                 if best.as_ref().is_none_or(|(before, ..)| miss < *before) {

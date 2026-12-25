@@ -579,6 +579,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A road that ends under a road it has left before, such as a loop that comes back under its own start, is laid to its
+  end. It could stop after a few pieces at the place where it crosses itself, without a finding.
 - With dayzmake-core 0.7.3 a chosen mod whose `addons` folder cannot be read is reported as unreadable with the reason,
   not as a mod without PBOs, and a placed MLOD model with Edit LODs, or with `autocenter` outside its Geometry LOD, stands
   where the map shows it.
