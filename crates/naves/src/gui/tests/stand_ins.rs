@@ -835,6 +835,29 @@ fn a_plant_of_the_library_has_its_size_and_the_colour_of_plants() {
     }
 }
 
+#[test]
+fn a_plant_of_the_library_needs_no_catalogue() {
+    let mut s = in_3d();
+    let places: Vec<ObjectKey> = (LIBRARY.iter().zip([700.0, 720.0]))
+        .map(|(plant, x)| place(&mut s.h, &plant.path.to_uppercase(), (x, 640.0), |_| {}))
+        .collect();
+    let read = boxes(&s.h);
+    // no install of the game, and then no road catalogue either
+    s.h.state_mut().browser.fail("no game");
+    for _ in 0..2 {
+        s.h.run_steps(2);
+        let now = boxes(&s.h);
+        for key in &places {
+            assert_eq!(now[key].kind, StandInKind::Plant, "{key:?}");
+            let corners = |b: &Instance| b.corners().unwrap();
+            for (got, want) in corners(&now[key]).into_iter().zip(corners(&read[key])) {
+                assert_near(got, want);
+            }
+        }
+        s.h.state_mut().catalog = None;
+    }
+}
+
 /// The stages of the forest objects and the rocks are off in a real build, so the test puts one of each into the build
 /// the editor holds: a hunting stand (the house of the tests) and a rock (its barrel), both leaning.
 fn with_a_stand_and_a_rock(s: &mut Setup) -> [PlacedObject; 2] {

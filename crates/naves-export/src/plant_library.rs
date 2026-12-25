@@ -29,6 +29,8 @@ pub struct LibraryModel {
     pub bbox_min: [f32; 3],
     /// The upper corner of the bounding box.
     pub bbox_max: [f32; 3],
+    /// The bounding centre as the built model gives it, from the point on the ground.
+    pub centre: [f32; 3],
     /// How the plant follows the slope.
     pub slope: SlopeRule,
 }
@@ -96,6 +98,7 @@ pub const LIBRARY: [LibraryModel; 2] = [
         path: "naves\\plants\\pinus_mugo\\b_pinusmugo_flat.p3d",
         bbox_min: [-1.5, -0.65, -1.5],
         bbox_max: [1.5, 0.65, 1.5],
+        centre: [0.0, 0.35, 0.0],
         slope: SlopeRule {
             share: 1.0,
             max_deg: 35.0,
@@ -105,6 +108,7 @@ pub const LIBRARY: [LibraryModel; 2] = [
         path: "naves\\plants\\pinus_mugo\\b_pinusmugo_full.p3d",
         bbox_min: [-1.75, -1.4, -1.75],
         bbox_max: [1.75, 1.4, 1.75],
+        centre: [0.0, 1.1, 0.0],
         slope: SlopeRule {
             share: 0.5,
             max_deg: 15.0,
@@ -136,11 +140,23 @@ pub(crate) fn keep_archive(root: &Path) -> std::io::Result<()> {
     }
     let mut archive = Vec::new();
     pbo.write(&mut archive)?;
-    let path = root.join("addons").join(LIBRARY_PBO);
-    if std::fs::read(&path).is_ok_and(|there| there == archive) {
+    keep_file(&root.join("addons").join(LIBRARY_PBO), &archive, |path| {
+        write_atomic(path, &archive).map_err(std::io::Error::other)
+    })
+}
+
+/// Has `write` make the file `path` unless it holds `bytes` already. A write that fails is no error when the file holds
+/// them afterwards: another Náves may have written it, or have it open, at the same time.
+fn keep_file(
+    path: &Path,
+    bytes: &[u8],
+    write: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let is_kept = || std::fs::read(path).is_ok_and(|there| there == bytes);
+    if is_kept() {
         return Ok(());
     }
-    write_atomic(&path, &archive).map_err(std::io::Error::other)
+    write(path).or_else(|why| if is_kept() { Ok(()) } else { Err(why) })
 }
 
 /// Writes every file of [`LIBRARY_FILES`] below `dest`, and makes the folders it needs.
@@ -152,4 +168,24 @@ pub fn write_library(dest: &Path) -> std::io::Result<()> {
         write_atomic(&dest.join(name), bytes).map_err(std::io::Error::other)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_write_counts_when_the_right_file_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.pbo");
+        let fails_after = |there: &'static [u8]| {
+            move |path: &Path| {
+                std::fs::write(path, there)?;
+                Err(std::io::Error::other("in use"))
+            }
+        };
+        assert!(keep_file(&path, b"new", fails_after(b"old")).is_err());
+        // another program wrote it meanwhile
+        keep_file(&path, b"new", fails_after(b"new")).unwrap();
+    }
 }

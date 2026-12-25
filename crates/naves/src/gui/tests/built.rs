@@ -821,18 +821,37 @@ fn a_general_model_on_a_generated_object_has_its_outline_and_no_port_ticks() {
     assert_eq!(outline(&s, true).len(), 4, "the box of the house");
 }
 
-#[test]
-fn a_library_plant_can_replace_a_tree_and_is_not_offered_as_a_plain_object() {
+/// The project with the models of a small game and the plants of Náves read.
+fn setup_with_the_models() -> Setup {
     let game = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     super::models::write_game(game.path());
-    let (from, to) = (game.path().to_path_buf(), cache.path().to_path_buf());
-    let mut s = setup_of(false, 1.0, |app| {
+    setup_of(false, 1.0, |app| {
         app.with_model_loader(Arc::new(move |_, _| {
-            ModelCatalog::open(&from, &[], "english", &to)
+            ModelCatalog::open(game.path(), &[], "english", cache.path())
                 .map_err(|e| ModelsError::other(e.to_string()))
         }))
-    });
+    })
+}
+
+#[test]
+fn a_library_plant_is_placed_with_the_place_tool() {
+    let mut s = setup_with_the_models();
+    s.level(Key::Num7);
+    s.pick("b_pinusmugo_flat");
+    assert_eq!(s.h.state().tool, ToolId::ADD);
+    s.click(650.0, 550.0);
+    let saved = s.saved();
+    assert_eq!(saved.models.len(), 1);
+    assert_eq!(saved.models[0].model, LIBRARY[0].path);
+    let (x, y) = s.position(saved.models[0].at);
+    assert!((x - 650.0).hypot(y - 550.0) < 0.01, "{x} {y}");
+    assert_eq!(saved.objects.len(), 0, "nothing is replaced");
+}
+
+#[test]
+fn a_library_plant_can_replace_a_tree_and_is_not_offered_as_a_plain_object() {
+    let mut s = setup_with_the_models();
     s.level(Key::Num7);
     // it is one of the plants, not of the props or the other models
     let group = "Plants: Náves plants";

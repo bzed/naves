@@ -279,7 +279,7 @@ bridge is marked as a whole. A click takes the box in front, not the ground behi
 
 A placed model shows at once when you place, move or change it, and moves with the ground while you brush. A deleted
 object goes at once; other changes to generated objects show when the roads are built again, as on the map. While the
-models of the game are still being read, road pieces and bridges have their size already and
+models of the game are still being read, road pieces, bridges and the plants of Náves have their size already and
 everything else is a grey cube.
 
 While the roads are built again from the start (**Ctrl+R**, **F5**, or new OpenStreetMap data), the map shows no roads
@@ -455,7 +455,8 @@ resting the pointer on it lists them. For a damaged file of the game, let Steam 
 - [Náves' own plant models](vegetation.md) are listed too, in the group *Plants: Náves plants* under the chip *Plants*. They
   come with Náves and need no mod, but are read together with the models of the game, so they are listed only with a
   DayZ install. Use them like any other plant: pick one to put it in the place of a tree or bush, or to place it.
-  The build adds their archive to the world when the world uses one.
+  The build adds their archive to the world when the world uses one. A world with the name `plants` cannot use them: the
+  build stops and [says so](troubleshooting.md).
 - A row has the in-game name (or, without one, the file name), the class name below it (or the file name) and at the
   right the size as length × width. A mod's model also shows the mod's name in a small box.
 - The **search** looks in the class names, the in-game name, the folder names, the file name, the description and the

@@ -159,6 +159,7 @@ fn the_sizes_are_those_of_the_models() {
         for (own, read) in [
             (model.bbox_min, odol.bbox_min),
             (model.bbox_max, odol.bbox_max),
+            (model.centre, odol.bounding_center),
         ] {
             for (a, b) in own.iter().zip(read) {
                 assert!((a - b).abs() < 1e-4, "{}: {own:?} != {read:?}", model.path);

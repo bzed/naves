@@ -4,9 +4,9 @@
 //! The general models of the browser and the list made of them.
 //!
 //! Every model of the game, the chosen mods and our plant library comes from [`ModelCatalog`]; the road pieces,
-//! junctions and bridges keep the items of the road catalogue. There are more than ten thousand general models, so their items are made
-//! once, when the catalogue is read ([`items_of`]), and what the list shows is kept until something it depends on
-//! changes ([`Found`], [`Rows`]).
+//! junctions and bridges keep the items of the road catalogue. There are more than ten thousand general models, so
+//! their items are made once, when the catalogue is read ([`items_of`]), and what the list shows is kept until something
+//! it depends on changes ([`Found`], [`Rows`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
