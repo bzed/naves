@@ -16,13 +16,15 @@ use naves_core::edits::objects::{
     BridgeReplacement, NewBridge, NewObjectEdit, ObjectAction, ObjectEdit,
 };
 use naves_core::edits::{By, Earthwork, ElementId, ObjectEdits};
+use naves_core::forestry::FOREST_PRESET;
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{GeneratedObject, ObjectId, PlacedObject};
 use naves_core::power::POWER_PRESET;
 use naves_core::power::models::{HV_TOWER, pole_model};
+use naves_core::rocks::{ROCK_PRESET, is_big_rock};
 use naves_core::vegetation::TREE_PRESET;
 use naves_export::build::{has_own_origin, is_piece_preset};
-use naves_export::generate::{BRIDGE_MATCH_M, BuiltSpan};
+use naves_export::generate::{BRIDGE_MATCH_M, BuiltSpan, Generated};
 use naves_render::{Hit, ObjectKey};
 
 use super::EditSession;
@@ -205,12 +207,36 @@ pub fn span_properties(
     change
 }
 
-/// Where a generated object comes from, for the line under its name: the road stretch of a piece, the fill of a tree,
-/// the OpenStreetMap way or node of a pole or tower, told apart by `model`.
+/// The objects of the build that are edited like any other: the pieces, poles and models, then the forest objects.
+fn all_objects(generated: &Generated) -> impl Iterator<Item = &PlacedObject> {
+    generated.objects.iter().chain(&generated.forestry.objects)
+}
+
+/// Whether objects of `preset` are marks in a close view, as trees are: trees and rocks.
+pub(super) fn is_mark(preset: &str) -> bool {
+    preset == TREE_PRESET || preset == ROCK_PRESET
+}
+
+/// Where a generated object comes from, for the line under its name: the road stretch of a piece, the fill of a tree, the kind of a rock,
+/// the OpenStreetMap way or node of a pole or tower, told apart by `model`; for a forest object the OpenStreetMap
+/// element it was mapped as, else the forest.
 fn origin_of(id: &ObjectId, model: &str) -> String {
     if id.preset == TREE_PRESET {
         let fill = id.feature.split(':').next().unwrap_or(&id.feature);
         format!("Planted by the vegetation fill {fill}")
+    } else if id.preset == ROCK_PRESET {
+        if is_big_rock(id) {
+            "Placed as a big rock".to_string()
+        } else {
+            "Placed as a stone".to_string()
+        }
+    } else if id.preset == FOREST_PRESET {
+        // a random object is named by kind and tile, as `beetle_trap:1:2`; a mapped one by its element
+        if id.feature.contains(':') {
+            "Placed in the forest".to_string()
+        } else {
+            format!("From OpenStreetMap {}", id.feature)
+        }
     } else if id.preset == POWER_PRESET {
         // `node/<node>`, or `way/<way>` followed by where on the way the pole was added
         let element: Vec<&str> = id.feature.split('/').take(2).collect();
@@ -293,7 +319,7 @@ pub fn pick(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
     Some(selection_of(&object))
 }
 
-/// The generated object `id` of the last build, a tree too, as a selection of the Objects level.
+/// The generated object `id` of the last build, a tree or rock too, as a selection of the Objects level.
 #[must_use]
 pub fn selection_by_id(app: &NavesApp, id: &ObjectId) -> Option<Selection> {
     Some(selection_of(&app.built_object(id)?))
@@ -332,16 +358,26 @@ pub fn span_of_entry(app: &NavesApp, entry: u64) -> Option<Selection> {
         .map(span_selection)
 }
 
-/// The tree of the last build that a click at `at` picks: the nearest within the hit tolerance, while the trees are
+/// The tree or rock of the last build that a click at `at` picks: the nearest within the hit tolerance, while they are
 /// shown (the layer is on and the view is close).
 #[must_use]
 pub fn pick_tree(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
     app.tree_view()?;
     let generated = app.generated_roads()?;
-    let tree =
-        app.tree_index
-            .nearest(&generated.vegetation, (at.x, at.y), app.hit_tolerance_m())?;
-    Some(selection_of(&generated_of(tree)?))
+    let near = (at.x, at.y);
+    let tolerance = app.hit_tolerance_m();
+    let tree = app
+        .tree_index
+        .nearest(&generated.vegetation, near, tolerance);
+    let rock = app
+        .rock_index
+        .nearest(&generated.rocks.objects, near, tolerance);
+    let distance = |o: &PlacedObject| (o.x - at.x).hypot(o.y - at.y);
+    let found = tree
+        .into_iter()
+        .chain(rock)
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+    Some(selection_of(&generated_of(found)?))
 }
 
 /// A generated object of the build as the editor knows it; `None` for one without an id.
@@ -448,8 +484,8 @@ fn removed_shapes(
         .objects
         .iter()
         .filter(|edit| matches!(edit.edit, ObjectAction::Deleted))
-        // a tree that was taken away is outlined while the trees are shown
-        .filter(|edit| trees || edit.object.preset != TREE_PRESET)
+        // a tree or rock that was taken away is outlined while the trees are shown
+        .filter(|edit| trees || !is_mark(&edit.object.preset))
     {
         let Ok((x, y)) = session
             .source
@@ -599,20 +635,20 @@ fn moved(app: &mut NavesApp, drag: &Drag, to: WorldPoint) {
 
 impl NavesApp {
     /// The generated objects of the last build: the pieces, junctions and bridge parts it placed. Empty while the
-    /// roads are not built. The trees are not among them (see [`NavesApp::tree`]).
+    /// roads are not built. The trees and rocks are not among them (see [`NavesApp::marked`]).
     #[must_use]
     pub(in crate::gui) fn built_objects(&self) -> Vec<GeneratedObject> {
         let Some(generated) = self.generated_roads() else {
             return Vec::new();
         };
-        generated.objects.iter().filter_map(generated_of).collect()
+        all_objects(&generated).filter_map(generated_of).collect()
     }
 
-    /// The generated object `id`: one of [`NavesApp::built_objects`], or a tree.
+    /// The generated object `id`: one of [`NavesApp::built_objects`], or a tree or rock.
     #[must_use]
     pub(in crate::gui) fn built_object(&self, id: &ObjectId) -> Option<GeneratedObject> {
-        if id.preset == TREE_PRESET {
-            return self.tree(id).as_ref().and_then(generated_of);
+        if is_mark(&id.preset) {
+            return self.marked(id).as_ref().and_then(generated_of);
         }
         self.built_objects().into_iter().find(|o| &o.id == id)
     }
@@ -729,7 +765,7 @@ impl NavesApp {
             _ => None,
         };
         let mut shapes = Vec::new();
-        for object in &generated.objects {
+        for object in all_objects(&generated) {
             let Some(id) = object.id.as_ref() else {
                 continue;
             };
@@ -782,9 +818,9 @@ impl NavesApp {
             &|preset, model| self.footprint(preset, model),
             self.tree_view().is_some(),
         ));
-        // the selected tree: the marks are drawn from the build, so it needs its own outline
-        let tree = selected_built.as_ref().and_then(|id| self.tree(id));
-        if let Some(tree) = tree.map(|tree| dragged.cloned().unwrap_or(tree)) {
+        // the selected tree or rock: the marks are drawn from the build, so it needs its own outline
+        let mark = selected_built.as_ref().and_then(|id| self.marked(id));
+        if let Some(tree) = mark.map(|mark| dragged.cloned().unwrap_or(mark)) {
             let at = WorldPoint {
                 x: tree.x,
                 y: tree.y,

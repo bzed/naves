@@ -40,7 +40,7 @@ use naves_core::vegetation::fills::{
     ModelCache, PRESET_IDS, VegetationInput, choose_model, choose_model_with, edge_real_m,
     place_fills, presets, project_presets, share_at, vegetation_fills,
 };
-use naves_core::vegetation::floor::{FloorInput, paint_forest_floor};
+use naves_core::vegetation::floor::{FloorInput, conifer_shares, paint_forest_floor};
 use naves_core::vegetation::forest::{Forest, Wood, close_line_gaps, forest, osm_species};
 use naves_core::vegetation::stands::{Age, stand_at};
 use naves_core::vegetation::tags::{Kind as ModelKind, Leaf, SHIPPED_TAGS, TreeTags, read_tags};
@@ -49,7 +49,9 @@ use naves_formats::osm::{Node, OsmData, Way};
 #[path = "common/veg.rs"]
 mod veg;
 
-use veg::{LAT, LON, Veg, cover, cover_px, covered_ground, crown_of, flat_sized, plain, project};
+use veg::{
+    LAT, LON, Veg, cover, cover_px, covered_ground, crown_of, flat_sized, mugo, plain, project,
+};
 
 fn flat_map() -> Heightmap {
     Heightmap {
@@ -159,6 +161,7 @@ fn world_floor(surfaces: &mut SurfaceGrid, w: &World, f: &Forest, bands: &[Band]
             bands,
             heightmap: &w.hm,
             tags: &tags,
+            named_tags: &tags,
         },
     )
 }
@@ -315,6 +318,7 @@ fn line(id: &str, original: &[(f64, f64)], built: Vec<Vec<(f64, f64)>>) -> Built
         original: original.to_vec(),
         built,
         half_width_m: 2.0,
+        unpaved: false,
     }
 }
 
@@ -1244,6 +1248,7 @@ fn road_strip(y: f64, half: f64) -> Surroundings {
             original: line.clone(),
             built: vec![line.clone()],
             half_width_m: half,
+            unpaved: false,
         }],
         kept: vec![KeptShape {
             kind: KeepKind::Road,
@@ -1505,6 +1510,7 @@ fn stream(original_y: f64, built_y: f64) -> Surroundings {
             original: line(original_y),
             built: vec![line(built_y)],
             half_width_m: 1.0,
+            unpaved: false,
         }],
         kept: vec![KeptShape {
             kind: KeepKind::WaterBank,
@@ -4263,14 +4269,14 @@ fn an_edited_pine_is_sunk_by_where_it_stands() {
     assert!(sink(&in_belt, TALL).abs() < 1e-12);
 }
 
-// --- design 9.8, the pick: 1f at full size, sunk 0.6 to 1.0 m -----------------------------------------------------
+// --- design 9.8, the pick: 1f at full size, sunk 2.5 to 2.9 m -----------------------------------------------------
 
 #[test]
 fn belt_pines_sink_between_the_two_depths() {
     use naves_core::vegetation::fills::{belt_pine_sink_for, belt_pine_sink_m};
     const PINE: &str = "dz\\plants\\tree\\t_pinussylvestris_1f.p3d";
     let v = belt_with(project());
-    assert_eq!(v.p.vegetation.belt_pine_sink_m, (0.6, 1.0));
+    assert_eq!(v.p.vegetation.belt_pine_sink_m, (2.5, 2.9));
     let objects = v.run(0.0, 0.0, 511.0, 255.0);
     let pines = small_pines(&v, &objects);
     assert!(pines.len() > 100, "{} pines", pines.len());
@@ -4278,7 +4284,7 @@ fn belt_pines_sink_between_the_two_depths() {
         .iter()
         .map(|o| belt_pine_sink_m(&v.input(), o))
         .collect();
-    assert!(depths.iter().all(|d| (0.6..=1.0).contains(d)));
+    assert!(depths.iter().all(|d| (2.5..=2.9).contains(d)));
     let (lo, hi) = depths
         .iter()
         .fold((f64::MAX, f64::MIN), |(a, b), d| (a.min(*d), b.max(*d)));
@@ -6177,6 +6183,7 @@ fn floor_input(v: &Veg) -> FloorInput<'_> {
         bands: &v.bands,
         heightmap: &v.hm,
         tags: &v.tags,
+        named_tags: &v.named_tags,
     }
 }
 
@@ -6696,4 +6703,98 @@ fn a_species_without_a_smaller_model_stays_big_until_250_m_below_the_line() {
     assert!((half - far).abs() < 0.05, "{half} instead of {far}");
     // 175 m below it no big tree stands, whatever the species
     assert_eq!(trees(1825.0).1, 0);
+}
+
+/// Without a `leaf_type` the conifer share comes from the species weights of the stand, and from the broadleaved
+/// share of the band where the species say nothing.
+#[test]
+fn the_conifer_share_without_a_leaf_type() {
+    // (broadleaved of the band, its only species, the share)
+    for (broadleaved, species, share) in [
+        (0.6, "picea", 1.0),
+        (0.2, "fagus", 0.0),
+        // "p" is spruce, pine, poplar and more: its leaf type is unknown
+        (0.7, "p", 0.3),
+        (0.4, "p", 0.6),
+    ] {
+        let v = one_band_forest(broadleaved, &[(species, 1.0)], &[]);
+        let input = floor_input(&v);
+        let shares = conifer_shares(&input);
+        for at in [(200.0, 200.0), (500.0, 500.0), (800.0, 300.0)] {
+            let found = shares(at);
+            assert!(
+                (found - share).abs() < 1e-9,
+                "{species} in a band with {broadleaved}: {found} at {at:?}"
+            );
+        }
+    }
+}
+
+/// The models of a `[[fill]]` of `forest` are planted whatever OpenStreetMap and the band say, so they give the share.
+#[test]
+fn the_conifer_share_of_a_forest_with_models_of_its_own() {
+    for (weights, share) in [((1.0, 0.0), 0.0), ((0.0, 2.0), 1.0), ((3.0, 1.0), 0.25)] {
+        let mut v = tagged_forest(stand_project(0.5), &[("leaf_type", "needleleaved")]);
+        let model = |leaf: Leaf| {
+            let mut found = v.tags.iter().filter(|(_, t)| t.leaf == leaf);
+            found.next().expect("a model").0.clone()
+        };
+        let models = [
+            (model(Leaf::Broadleaved), weights.0),
+            (model(Leaf::Needleleaved), weights.1),
+            ("dz\\plants\\unknown.p3d".to_owned(), 5.0),
+        ];
+        v.p.fills = vec![FillSetting {
+            id: "forest".to_owned(),
+            form: FillForm::Tree,
+            spacing_m: 3.0,
+            density_per_ha: 300.0,
+            max_slope_deg: 45.0,
+            half_density_from_deg: 35.0,
+            scale: (0.9, 1.1),
+            tilt_deg: 0.0,
+            models: models.into_iter().collect(),
+        }];
+        let input = floor_input(&v);
+        let found = conifer_shares(&input)((500.0, 500.0));
+        assert!((found - share).abs() < 1e-9, "{found} instead of {share}");
+    }
+}
+
+/// A `[[fill]]` of `forest` may name a plant of the dwarf-pine belt, which the automatic choice does not know: it counts
+/// as what it is. The species of a band never mean a marked model.
+#[test]
+fn the_conifer_share_knows_the_belt_plants_a_fill_names_only() {
+    const FLAT: &str = "naves\\test\\flat.p3d";
+    const FULL: &str = "naves\\test\\full.p3d";
+    let mut v = tagged_forest(stand_project(0.5), &[("leaf_type", "broadleaved")])
+        .with_belt_plants(FLAT, FULL);
+    let broad = (v.tags.iter().find(|(_, t)| t.leaf == Leaf::Broadleaved))
+        .expect("a model")
+        .0
+        .clone();
+    v.p.fills = vec![FillSetting {
+        id: "forest".to_owned(),
+        form: FillForm::Tree,
+        spacing_m: 3.0,
+        density_per_ha: 300.0,
+        max_slope_deg: 45.0,
+        half_density_from_deg: 35.0,
+        scale: (0.9, 1.1),
+        tilt_deg: 0.0,
+        models: [(broad, 1.0), (FLAT.to_owned(), 3.0)].into_iter().collect(),
+    }];
+    let found = conifer_shares(&floor_input(&v))((500.0, 500.0));
+    assert!((found - 0.75).abs() < 1e-9, "{found}");
+
+    // the only model of the band's species is a marked tree: the share is that of the band
+    let mut v = one_band_forest(0.6, &[("testpine", 1.0)], &[]);
+    let marked = TreeTags {
+        species: "testpine".to_owned(),
+        kind: ModelKind::Tree,
+        ..mugo(3)
+    };
+    v.named_tags.insert(FLAT.to_owned(), marked);
+    let found = conifer_shares(&floor_input(&v))((500.0, 500.0));
+    assert!((found - 0.4).abs() < 1e-9, "{found}");
 }

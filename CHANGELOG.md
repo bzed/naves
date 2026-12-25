@@ -22,12 +22,28 @@ All notable changes to this project are documented here. The format follows
   profiles, `[[vegetation.band]]` entries of your own and a `dwarf_pine` fill with `models` keep their plants.
 - The vegetation tag file knows the mark `belt`, for plants that only the dwarf-pine belt chooses automatically. A
   `[[fill]]` or a tree edit that names a marked model uses it anywhere.
+- `naves.toml` has a table `[forest_objects]`: how many hunting stands, feeding shacks, feeding racks, beetle traps,
+  anthills and rows of wood piles the map gets per km² of forest (0 to 50). Forest objects are not switched on yet:
+  the build places none. They also need the vegetation.
+- `naves.toml` has a table `[rocks]`: `density` (0 to 4, default 1) and `colour` (`"grey"` or `"bright"`, as limestone).
+  Rocks are not switched on yet: the build places none. Bright maps get two of the game's wall rocks as big rocks and
+  grey bare stones.
+- The build places rocks (switched off in this version): big rocks before the trees, which keep 1 m from them, and
+  stones between the trunks, with edits in the editor (shown with the trees), `object_edit` over MCP, a `rocks`
+  section in `build/report.json`, their addons and a check of the installed models. The Berchtesgaden example asks for
+  bright rocks.
+- The build places the forest objects (switched off in this version): hunting stands and feeding places of
+  OpenStreetMap and random ones, beetle traps, anthills and rows of 2 to 5 wood piles (mostly 3), with the trees kept
+  off them (dead and untagged models of a `[[fill]]` of trees too), edits in the editor, a `forest_objects` section in
+  `build/report.json`, their addons, a check of the installed models and loot entries for stands and shacks.
 - The 3D view shows the objects of the map as boxes: road pieces, junctions, bridges, rails, trees and the models you
   placed (not the wires of power lines), each with the size of its model and standing, turned, leaned and scaled as in
   the built map. The colour tells buildings, plants, props, bridges and roads apart; a model that neither the game nor
   the chosen mods have is a grey cube with an orange mark over it, and the box of a bridge ends at its deck. The boxes
   come and go with the layers *Objects* and *Trees*, and the one under the pointer and the selected ones are
   highlighted. They stay while the roads are built again with **Ctrl+R**.
+- The 3D view shows the forest objects (with the layer *Objects*) and the rocks (with the layer *Trees*) as boxes too, once
+  they are switched on. They can be selected, moved, turned and taken away there, and models can be placed on them.
 - Models can be placed in the 3D view: the picked model hangs at the pointer as a see-through box, turned with
   **Alt+wheel**, and a click puts it exactly there, on the ground or on top of a building, bridge, panel or prop, with
   the height above the ground that this takes. A road piece or junction goes on the ground below such a top, where the
@@ -372,7 +388,7 @@ All notable changes to this project are documented here. The format follows
   orchards keep their density. 0 gives the uniform density of before. The default forest and tree groups use
   `density_variation` for the closeness of their stands instead (see the entry on stands above).
 - The small Scots pines of the dwarf-pine belt are the `1f` forest model at full size, sunk by a random depth between
-  0.6 and 1.0 m (`[vegetation] belt_pine_sink_m`, a smallest and largest depth, 0 to 20 m, default `[0.6, 1.0]`;
+  2.5 and 2.9 m (`[vegetation] belt_pine_sink_m`, a smallest and largest depth, 0 to 20 m, default `[2.5, 2.9]`;
   `belt_pine_scale`, default `[1.0, 1.0]`). The depth follows from the seed and the place. A pine you move or replace
   in the editor gets the depth of its new place when it is a small Scots pine standing in the belt, and is not sunk
   otherwise; `belt_pine_scale` is for generated pines only.
@@ -509,6 +525,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The count of OpenStreetMap features (the build report's `osm.kinds` and the MCP `osm_kinds`) has feeding places
+  (`amenity=game_feeding`) and hunting stands mapped as areas in `point_object`. Nothing is built from them yet.
 - The water's banks stand at most a metre above the ground at their crest on the terrain grid, whatever the grid, the cross slope or the angle of the river (a lake backing a reach up excepts); the cut beyond a bank starts at its crest so no ditch forms behind it; only the bed, the banks within the channel's top width and every lake vertex are held, and a road or track that shapes the ring outside it under the surface is reported as `road_in_water` / `rail_in_water`.
 - On a steep reach the ground on the centre line of a stream or a creek no longer stands over its water: a vertex of the bank's crest holds the bank top where it lies along the reach instead of the nearest sample only, and the bed is dug to its full depth under the bank top at the places where the mesh of the game would read the ground higher (the bank top falls fast there). The Berchtesgaden example at `terrain_size = 2048`: stream samples over the surface 653 to 0 of 19,793, creek samples over the bank top 1,669 to 0 of 28,678, 0.37 million m3 more cut. The water stage is still off, so nothing of this reaches a build yet.
 - In the grid height solve a track beside a river keeps the height it has without water: the corners of every cell the track's bed crosses are the track's wherever the water holds one of them, not only the vertices within the half width of the bed, so a river bed held beside the track no longer pulls it (36 of 296 joints of the active lines moved by more than a centimetre, up to 0.97 m, on the Berchtesgaden example; now none by more than 0.3 m). Without water nothing changes. The water stage is still off, so nothing of this reaches a build yet.
@@ -602,13 +620,19 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A model placed by hand stands on the ground as the game draws it (two triangles per cell). At sharp edges of the
+  terrain it could hang or sink by up to a few metres. The same holds for the pad under a road part placed by hand
+  and for a pole model of your own.
+- Trees and bushes of the vegetation stage stand with their foot on the ground. Before, the middle of the model was put
+  at ground height, so that a big spruce stood about 12 m deep in the ground. The forest is now taller. The dwarf pines
+  of the belt keep their look: the default of `belt_pine_sink_m` grows by the depth they had by mistake.
+  In a project with its own `belt_pine_sink_m` the pines stand about 1.9 m higher than before; add that to both numbers
+  to keep the look. No depth may be more than 20 m, so a range that ends deeper than about 18 m cannot keep it fully.
 - A click beyond the edge of the map places no model and says why. Before, it stored one that the build left out.
 - Moving an object of the build that is replaced by another model no longer drops the replacement: such an object stays
   where it is and the status line says why.
 - An edit that the agent makes of an object of the build while you drag it on the map stays; the drag no longer
   overwrites it.
-- A placed model stands on the height the game reads at its place, from the two triangles of the terrain cell, not on a
-  bilinear one; in a cell that is not flat the two can differ by most of a metre.
 - With dayzmake-core 0.7.3 a chosen mod whose `addons` folder cannot be read is reported as unreadable with the reason,
   not as a mod without PBOs, and a placed MLOD model with Edit LODs, or with `autocenter` outside its Geometry LOD, stands
   where the map shows it.

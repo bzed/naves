@@ -663,6 +663,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::PowerSpanWithoutWires,
         Rule::PowerWireLow,
         Rule::PowerWireThroughTower,
+        Rule::ForestObjectLeftOut,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();

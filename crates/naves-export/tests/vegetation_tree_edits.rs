@@ -14,7 +14,7 @@ use naves_core::vegetation::VegetationReport;
 use naves_core::vegetation::tags::{Kind, SHIPPED_TAGS, read_tags};
 use naves_export::plant_library::LIBRARY;
 use naves_export::vegetation_stage::{
-    SINK_PER_SLOPE_M, Tilt, VegetationBuilt, apply_tree_edits_to, follow_slope,
+    Feet, SINK_PER_SLOPE_M, Tilt, VegetationBuilt, apply_tree_edits_to, follow_slope,
 };
 
 fn ramp() -> Heightmap {
@@ -83,6 +83,7 @@ fn each_origin_gets_its_height_and_lean() {
     };
     let stale = |x: f64| terrain(&hm, x) + 7.0;
     let mut built = VegetationBuilt {
+        feet: Feet::default(),
         objects: vec![
             plant(1, &tree, 100.0),
             plant(2, &bush, 200.0),
@@ -178,6 +179,7 @@ fn sunk_pine_with(
     #[expect(clippy::cast_possible_truncation, reason = "a height")]
     let sunk = terrain(hm, 100.0) - BELT_SINK_M as f32;
     let mut built = VegetationBuilt {
+        feet: Feet::default(),
         objects: vec![plant(1, BELT_PINE, 100.0)],
         heights: vec![sunk],
         tilts: vec![Tilt::default()],
@@ -283,6 +285,7 @@ fn edited_and_followed(model: &str, tilt: Tilt, what: Override, hm: &Heightmap) 
         objects: vec![plant(1, model, 100.0)],
         heights: vec![terrain(hm, 100.0)],
         tilts: vec![tilt],
+        feet: Feet::default(),
         orphans: Vec::new(),
         applied: Vec::new(),
         report: VegetationReport::default(),
@@ -364,6 +367,7 @@ fn an_orphaned_mugo_follows_the_slope() {
         objects: Vec::new(),
         heights: Vec::new(),
         tilts: Vec::new(),
+        feet: Feet::default(),
         orphans: Vec::new(),
         applied: Vec::new(),
         report: VegetationReport::default(),

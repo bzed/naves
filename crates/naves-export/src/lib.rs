@@ -29,6 +29,7 @@ pub mod osm_fetch;
 pub mod osm_import;
 pub mod osm_report;
 pub mod plant_library;
+mod rock_stage;
 pub mod rvmat;
 pub mod scripts;
 pub mod sites;

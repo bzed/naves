@@ -354,7 +354,11 @@ pub enum RoadsMsg {
     /// A line about the step the generation is at.
     Progress(String),
     /// The roads, and the index of their trees by tile (made on the thread of the job, once).
-    Ready(Box<Generated>, super::trees::TreeIndex),
+    Ready(
+        Box<Generated>,
+        super::trees::TreeIndex,
+        super::trees::TreeIndex,
+    ),
     /// The tools are missing.
     ToolsMissing(String),
     /// The generation failed.
@@ -391,7 +395,8 @@ impl RoadJob {
                     ) {
                         Ok(generated) => {
                             let trees = super::trees::TreeIndex::new(&generated.vegetation);
-                            RoadsMsg::Ready(Box::new(generated), trees)
+                            let rocks = super::trees::TreeIndex::rocks(&generated.rocks.objects);
+                            RoadsMsg::Ready(Box::new(generated), trees, rocks)
                         }
                         Err(error) => RoadsMsg::Failed(error.to_string()),
                     },

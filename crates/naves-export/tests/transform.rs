@@ -13,8 +13,12 @@ mod kept;
 use dayzmake_core::measure::{Anchor, ModelShape, Placement, measure_whole, placement_height};
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::edits::objects::{HeightMode, ObjectEdits};
+use naves_core::forestry::FOREST_PRESET;
 use naves_core::heightmap::Heightmap;
 use naves_core::objects::{PlacedObject, piece_transform, piece_transform_pitched};
+use naves_core::rocks::ROCK_PRESET;
+use naves_core::vegetation::TREE_PRESET;
+use naves_export::build::has_own_origin;
 use naves_export::transform::{
     Orientation, object_matrix, object_transform, orientation_of, placed_height,
 };
@@ -301,6 +305,21 @@ fn road_parts_and_bridges_are_upright_and_profile_pieces_keep_their_pitch() {
     );
     // without a catalogue no model is a part of it
     assert_eq!(orientation_of(None, &part, None, 0.1, 0.2), rock);
+}
+
+/// What stands on the height of its author's zero gets its centre added whatever its model is, also a road part that
+/// the user put in the place of a tree.
+#[test]
+fn what_leans_is_positioned_by_the_zero_of_its_author() {
+    let catalog = synthetic_catalog();
+    let part = catalog.junctions().next().unwrap().model.clone();
+    assert!(has_own_origin(Some(&catalog), Some("road"), &part));
+    for preset in [TREE_PRESET, FOREST_PRESET, ROCK_PRESET] {
+        assert!(
+            !has_own_origin(Some(&catalog), Some(preset), &part),
+            "{preset}"
+        );
+    }
 }
 
 fn model_entry(extra: &str) -> String {

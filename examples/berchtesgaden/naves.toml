@@ -39,3 +39,7 @@ path = "imagery/bayern-dop40.tif"
 attribution = "Bayerische Vermessungsverwaltung, https://geoservices.bayern.de (DOP40)"
 licence = "CC BY 4.0"
 non_commercial = false
+
+# limestone: bright grey rocks
+[rocks]
+colour = "bright"

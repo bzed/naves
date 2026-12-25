@@ -8,6 +8,7 @@
 #![cfg(unix)]
 #![expect(
     clippy::unwrap_used,
+    clippy::indexing_slicing,
     clippy::cast_possible_truncation,
     reason = "test helper code; failing loudly is the point"
 )]
@@ -40,9 +41,9 @@ use naves_export::generate::{Generated, Stages, generate_with, read_source};
 use naves_export::plant_library::LIBRARY;
 use naves_export::testing::FakeEnv;
 use naves_export::vegetation_stage::{
-    SINK_PER_SLOPE_M, Tilt, VegetationBuilt, follow_slope, plant_transform,
+    Feet, SINK_PER_SLOPE_M, Tilt, VegetationBuilt, follow_slope, plant_transform,
 };
-use naves_formats::odol::synthetic::model_bytes;
+use naves_formats::odol::synthetic::{boxed_model_bytes, model_bytes};
 use naves_formats::wrp8::EditableWorld;
 use osm_map::{CENTRE, FLAT_M, MAP_M, dem, lat_of, lon_of, pbf};
 use tiff::encoder::{TiffEncoder, colortype};
@@ -358,13 +359,20 @@ fn project_with(proj: &Path, opts: Opts) -> Project {
 
 /// A model whose bounding box is a tree's: `half` m to either side of its foot and 10 m above and below it.
 fn plant_model_of(half: f32) -> Vec<u8> {
-    let mut bytes = model_bytes(&[("x", [0.0; 3])]);
+    with_box(
+        model_bytes(&[("x", [0.0; 3])]),
+        [-half, -10.0, -half, half, 10.0, half],
+    )
+}
+
+/// The model file `bytes` with the visual box `min`, `max` in its header, which the tree catalogue reads.
+fn with_box(mut bytes: Vec<u8>, min_max: [f32; 6]) -> Vec<u8> {
     let lods = usize::try_from(u32::from_le_bytes(
         bytes.get(8..12).unwrap().try_into().unwrap(),
     ))
     .unwrap();
     let at = 12 + 4 * lods + 48;
-    for (i, v) in [-half, -10.0, -half, half, 10.0, half].iter().enumerate() {
+    for (i, v) in min_max.iter().enumerate() {
         bytes
             .get_mut(at + 4 * i..at + 4 * i + 4)
             .unwrap()
@@ -376,28 +384,27 @@ fn plant_model_of(half: f32) -> Vec<u8> {
 /// The archive `rel` of the fake server, with prefix `prefix` and a model for every tag of the shipped tag file that
 /// lies in `inside` (the model path's start).
 fn write_archive(server: &Path, rel: &str, prefix: &str, models: &str) {
-    write_archive_of(server, rel, prefix, models, 3.0);
+    write_archive_of(server, rel, prefix, models, &plant_model_of(3.0));
 }
 
-/// [`write_archive`] with models of `half` m to either side of their foot.
-fn write_archive_of(server: &Path, rel: &str, prefix: &str, models: &str, half: f32) {
+/// [`write_archive`] with the model file `model` for every tag.
+fn write_archive_of(server: &Path, rel: &str, prefix: &str, models: &str, model: &[u8]) {
     let tags = read_tags(SHIPPED_TAGS).unwrap();
-    let files: Vec<(&str, f32)> = tags
+    let files: Vec<(&str, Vec<u8>)> = tags
         .keys()
-        .filter_map(|path| Some((path.strip_prefix(models)?, half)))
+        .filter_map(|path| Some((path.strip_prefix(models)?, model.to_vec())))
         .collect();
     write_models(server, rel, prefix, &files);
 }
 
-/// The archive `rel` of the fake server, with prefix `prefix` and `models`: the path inside it and how far the model
-/// reaches to either side of its foot.
-fn write_models(server: &Path, rel: &str, prefix: &str, models: &[(&str, f32)]) {
+/// The archive `rel` of the fake server, with prefix `prefix` and `models`: the path inside it and the model file.
+fn write_models(server: &Path, rel: &str, prefix: &str, models: &[(&str, Vec<u8>)]) {
     let tree = tempfile::tempdir().unwrap();
     std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
-    for &(inside, half) in models {
+    for (inside, model) in models {
         let file = tree.path().join(inside.replace('\\', "/"));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, plant_model_of(half)).unwrap();
+        std::fs::write(file, model).unwrap();
     }
     let mut warnings = Warnings::new();
     let packed =
@@ -1686,11 +1693,11 @@ fn setup_with_mugo() -> (tempfile::TempDir, FakeEnv, PathBuf, Project) {
         ..Opts::default()
     });
     let tags = read_tags(SHIPPED_TAGS).unwrap();
-    let models: Vec<(&str, f32)> = tags
+    let models: Vec<(&str, Vec<u8>)> = tags
         .keys()
         .map(|path| (path.as_str(), 3.0))
         .chain(MUGO)
-        .filter_map(|(path, half)| Some((path.strip_prefix("dz\\plants\\")?, half)))
+        .filter_map(|(path, half)| Some((path.strip_prefix("dz\\plants\\")?, plant_model_of(half))))
         .collect();
     write_models(&env.server, "addons/plants.pbo", "DZ\\plants", &models);
     let own: Vec<String> = (1..=2)
@@ -2082,7 +2089,7 @@ fn the_export_sinks_the_belt_pines_by_the_set_depth() {
 
 #[test]
 fn the_export_sinks_the_belt_pines_by_a_depth_in_the_range() {
-    // the default range 0.6 to 1.0 m against no sink at all: every belt pine stands in the range below, and they differ
+    // the default range 2.5 to 2.9 m against no sink at all: every belt pine stands in the range below, and they differ
     let (_dir, env, proj, p) = setup_with(Opts {
         slope: 0.6,
         base_m: 1400.0,
@@ -2110,7 +2117,7 @@ fn the_export_sinks_the_belt_pines_by_a_depth_in_the_range() {
         let is_pine = o.model.to_lowercase().contains("t_pinussylvestris_1")
             && o.id.as_ref().unwrap().feature.starts_with("dwarf_pine");
         if is_pine {
-            assert!((0.6 - 1e-3..=1.0 + 1e-3).contains(&drop), "{drop}");
+            assert!((2.5 - 1e-3..=2.9 + 1e-3).contains(&drop), "{drop}");
             drops.push(drop);
         } else {
             assert!(drop.abs() < 1e-6, "{} sinks by {drop}", o.model);
@@ -2192,7 +2199,7 @@ fn forest_with_models_of(half: f32) -> Vec<PlacedObject> {
         "addons/plants.pbo",
         "DZ\\plants",
         "dz\\plants\\",
-        half,
+        &plant_model_of(half),
     );
     let proj = dir.path().join("proj");
     std::fs::create_dir_all(&proj).unwrap();
@@ -2643,6 +2650,7 @@ fn standing(hm: &Heightmap, model: &str, at: (f64, f64), tilt: Tilt) -> Vegetati
         }],
         heights: vec![height],
         tilts: vec![tilt],
+        feet: Feet::default(),
         orphans: Vec::new(),
         applied: Vec::new(),
         report: VegetationReport::default(),
@@ -2900,4 +2908,92 @@ fn the_stage_leans_a_library_plant_with_the_ground() {
     );
     let ground = edited.heightmap.sample_game(o.x, o.y);
     assert!((ground - f64::from(*edited.vegetation_heights.get(i).unwrap())).abs() < 1e-3);
+}
+
+/// The bounding centre of the plant models of [`sunk_plants`]: above the author's zero, and beside it.
+const PLANT_CENTRE: [f32; 3] = [0.5, 5.0, 0.0];
+
+/// A built map on a slope whose plant models have their bounding centre at [`PLANT_CENTRE`], with what was generated
+/// and every plant's transform in the staged world.
+fn sunk_plants() -> (Generated, Vec<[f32; 12]>) {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        slope: 0.2,
+        ..Opts::default()
+    });
+    let model = with_box(
+        boxed_model_bytes([-1.0, -6.0, -1.0], [1.0, 6.0, 1.0], PLANT_CENTRE),
+        [-1.0, -6.0, -1.0, 1.0, 6.0, 1.0],
+    );
+    write_archive_of(
+        &env.server,
+        "addons/plants.pbo",
+        "DZ\\plants",
+        "dz\\plants\\",
+        &model,
+    );
+    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    let generated = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let written = staged_world(&proj)
+        .objects
+        .split_off(generated.objects.len())
+        .into_iter()
+        .map(|o| o.transform)
+        .collect();
+    (generated, written)
+}
+
+/// Fails unless each plant that `wanted` picks has its author's zero, `position - M * centre`, at the place the
+/// stage gave it, on the ground less the sink by the slope.
+fn assert_zero_on_the_ground(
+    generated: &Generated,
+    written: &[[f32; 12]],
+    wanted: impl Fn(&PlacedObject, Tilt) -> bool,
+) {
+    assert_eq!(written.len(), generated.vegetation.len());
+    let mut checked = 0;
+    let mut scaled = 0;
+    for ((object, tilt), transform) in generated
+        .vegetation
+        .iter()
+        .zip(&generated.vegetation_tilts)
+        .zip(written)
+    {
+        if !wanted(object, *tilt) {
+            continue;
+        }
+        let zero: [f64; 3] = std::array::from_fn(|row| {
+            let turned: f32 = (0..3)
+                .map(|axis| transform[3 * axis + row] * PLANT_CENTRE[axis])
+                .sum();
+            f64::from(transform[9 + row] - turned)
+        });
+        assert!((zero[0] - object.x).abs() < 0.01, "{object:?}: {zero:?}");
+        assert!((zero[2] - object.y).abs() < 0.01, "{object:?}: {zero:?}");
+        let ground = generated.heightmap.sample(zero[0], zero[2]);
+        let slope = f64::from(ground.dz_dx.hypot(ground.dz_dy));
+        let height = generated.heightmap.sample_game(zero[0], zero[2]) - slope * SINK_PER_SLOPE_M;
+        assert!(
+            (zero[1] - height).abs() < 0.01,
+            "{object:?}: zero at {} instead of {height}",
+            zero[1]
+        );
+        checked += 1;
+        scaled += usize::from((object.scale - 1.0).abs() > 0.05);
+    }
+    assert!(
+        checked > 0 && scaled > 0,
+        "{checked} checked, {scaled} scaled"
+    );
+}
+
+#[test]
+fn a_tree_stands_with_its_zero_on_the_ground() {
+    let (generated, written) = sunk_plants();
+    assert_zero_on_the_ground(&generated, &written, |o, _| o.model.contains("\\t_"));
+}
+
+#[test]
+fn a_leaning_bush_stands_with_its_zero_on_the_ground() {
+    let (generated, written) = sunk_plants();
+    assert_zero_on_the_ground(&generated, &written, |_, tilt| tilt.angle > 0.0);
 }
