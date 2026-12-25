@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
+use naves_core::catalog::PieceCatalog;
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::imagery::TileImagery;
 use naves_core::imagery::catalog::{SourceKind, catalog, options_for, user_catalog_path};
@@ -32,6 +33,7 @@ use naves_core::validate::Rule;
 use naves_export::build::BuildOutput;
 use naves_export::generate::Source;
 use naves_export::imagery_fetch::FetchRequest;
+use naves_export::transform::built_upright;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities};
@@ -267,6 +269,31 @@ fn invalid(what: &str, problem: &'static str) -> EditsError {
     EditsError::Invalid {
         what: what.to_string(),
         problem,
+    }
+}
+
+/// Refuses a pitch or roll for a model the build stands upright. `catalog` is [`None`] where the call cannot have
+/// turned one, and an error where the road catalogue cannot be read.
+fn check_tilt(
+    what: &str,
+    catalog: Option<&Result<Arc<PieceCatalog>, String>>,
+    model: &str,
+    (pitch_deg, roll_deg): (f64, f64),
+) -> Result<(), EditsError> {
+    if pitch_deg == 0.0 && roll_deg == 0.0 {
+        return Ok(());
+    }
+    match catalog {
+        Some(Ok(catalog)) if built_upright(catalog, model) => Err(invalid(
+            what,
+            "pitch_deg and roll_deg: a road part, junction, bridge or panel is built upright; leave them out or set \
+             them to 0",
+        )),
+        Some(Err(_)) => Err(invalid(
+            what,
+            "pitch_deg and roll_deg: the road catalogue cannot be read, which says whether the model can be turned",
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -1277,20 +1304,33 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Places a model of the game's files, as catalog_search gives its path: `point` is [x, y] in map metres, `yaw_deg` the rotation in degrees clockwise from north (default 0), `scale` the uniform scale (0.1 to 10, default 1), `height` how high it stands above the ground in real metres (default: on the ground). Written to edits/objects.toml at once; there is no undo here. Returns the model as objects_list shows it."
+        description = "Places a model of the game's files, as catalog_search gives its path: `point` is [x, y] in map metres, `yaw_deg` the rotation in degrees clockwise from north (default 0), `pitch_deg` (nose up) and `roll_deg` (right side down) from -180 to 180 (default 0; only 0 for a road part, junction, bridge or panel), `scale` the uniform scale (0.1 to 10, default 1), `height` how high it stands above the ground in real metres (default: on the ground). Written to edits/objects.toml at once; there is no undo here. Returns the model as objects_list shows it."
     )]
     async fn model_place(
         &self,
         Parameters(params): Parameters<objects::PlaceParams>,
     ) -> Result<CallToolResult, McpError> {
+        let tilt = (
+            params.pitch_deg.unwrap_or(0.0),
+            params.roll_deg.unwrap_or(0.0),
+        );
+        // the road catalogue says which models cannot be turned that way; it is read only when that matters
+        let catalog = if tilt == (0.0, 0.0) {
+            None
+        } else {
+            Some(self.host.catalog().await)
+        };
         let result = self
             .host
             .edit_objects("Placed a model".to_string(), move |edits, source| {
                 let what = "new model";
+                check_tilt(what, catalog.as_ref(), &params.model, tilt)?;
                 let id = edits.add_model(NewModel {
                     model: params.model,
                     at: geo_point(source, what, params.point)?,
                     yaw_deg: params.yaw_deg.unwrap_or(0.0),
+                    pitch_deg: tilt.0,
+                    roll_deg: tilt.1,
                     scale: params.scale.unwrap_or(1.0),
                     height: objects::height_of(params.height),
                     earthwork: None,
@@ -1308,12 +1348,19 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Changes a placed model, by the id objects_list gives. What is left out stays as it is: `model` (as catalog_search gives its path), `point` ([x, y] in map metres), `yaw_deg`, `scale` and `height` (0 puts it on the ground). Returns the model as objects_list shows it."
+        description = "Changes a placed model, by the id objects_list gives. What is left out stays as it is: `model` (as catalog_search gives its path), `point` ([x, y] in map metres), `yaw_deg`, `pitch_deg`, `roll_deg` (only 0 for a road part, junction, bridge or panel), `scale` and `height` (0 puts it on the ground). Returns the model as objects_list shows it."
     )]
     async fn model_change(
         &self,
         Parameters(params): Parameters<objects::ChangeParams>,
     ) -> Result<CallToolResult, McpError> {
+        // only a new tilt or a new model can turn a road part
+        let catalog =
+            if params.pitch_deg.is_some() || params.roll_deg.is_some() || params.model.is_some() {
+                Some(self.host.catalog().await)
+            } else {
+                None
+            };
         let result = self
             .host
             .edit_objects(
@@ -1330,6 +1377,8 @@ impl NavesMcp {
                         model: model.model,
                         at: model.at,
                         yaw_deg: model.yaw_deg,
+                        pitch_deg: model.pitch_deg,
+                        roll_deg: model.roll_deg,
                         scale: model.scale,
                         height: model.height,
                         earthwork: model.earthwork,
@@ -1344,9 +1393,17 @@ impl NavesMcp {
                     if let Some(yaw_deg) = params.yaw_deg {
                         changed.yaw_deg = yaw_deg;
                     }
+                    if let Some(pitch_deg) = params.pitch_deg {
+                        changed.pitch_deg = pitch_deg;
+                    }
+                    if let Some(roll_deg) = params.roll_deg {
+                        changed.roll_deg = roll_deg;
+                    }
                     if let Some(scale) = params.scale {
                         changed.scale = scale;
                     }
+                    let tilt = (changed.pitch_deg, changed.roll_deg);
+                    check_tilt(&what, catalog.as_ref(), &changed.model, tilt)?;
                     if let Some(height) = params.height {
                         changed.height = objects::height_of(Some(height));
                     }

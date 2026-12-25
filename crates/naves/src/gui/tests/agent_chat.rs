@@ -643,6 +643,8 @@ fn a_model(frame: &MapGeo, by: By) -> NewModel {
         model: "dz\\structures\\roads\\parts\\asf1_25.p3d".to_string(),
         at: frame.to_geo(750.0, 750.0).unwrap(),
         yaw_deg: 0.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
         scale: 1.0,
         height: HeightMode::Ground,
         earthwork: None,

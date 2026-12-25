@@ -409,6 +409,47 @@ fn g_moves_a_placed_model() {
 }
 
 #[test]
+fn every_gesture_keeps_pitch_and_roll() {
+    let mut s = setup();
+    let model = bridge(&s.h);
+    s.place(&model, 700.0, 700.0);
+    // a pitch and a roll as a hand-written file or the server's tools give them
+    let mut new = s.models()[0].clone();
+    (new.pitch_deg, new.roll_deg) = (12.0, -34.0);
+    s.h.state_mut()
+        .edit_objects(|objects, _| {
+            objects.models[0] = new.clone();
+            Ok(())
+        })
+        .unwrap();
+    s.h.run_steps(3);
+    let arm = model.size_m / 4.0;
+    s.key(Key::R);
+    s.drag((700.0, 700.0 + arm), (700.0 + arm, 700.0));
+    s.key_with(Modifiers::SHIFT, Key::R);
+    s.drag((700.0 + arm, 700.0), (700.0 + 2.0 * arm, 700.0));
+    s.key(Key::G);
+    s.drag((700.0, 700.0), (710.0, 720.0));
+    let id = s.models()[0].id;
+    for change in [
+        ModelChange::Height(HeightMode::Offset(1.0)),
+        ModelChange::Earthwork(Earthwork::None),
+    ] {
+        s.h.state_mut().change_model(id, &change).unwrap();
+        s.h.run_steps(3);
+    }
+    s.key_with(Modifiers::CTRL, Key::G);
+    let saved = s.models();
+    assert_eq!(saved.len(), 2);
+    assert!((saved[0].yaw_deg - 90.0).abs() < 1e-9, "turned");
+    assert!(saved[0].scale > 1.5, "scaled: {}", saved[0].scale);
+    for model in saved {
+        assert!((model.pitch_deg - 12.0).abs() < 1e-9, "{model:?}");
+        assert!((model.roll_deg + 34.0).abs() < 1e-9, "{model:?}");
+    }
+}
+
+#[test]
 fn x_deletes_a_placed_model() {
     let mut s = setup();
     let model = bridge(&s.h);
@@ -521,6 +562,8 @@ fn the_model_properties_have_names() {
         model: "dz\\gear\\bridges\\naves_bridge.p3d".to_string(),
         at: (47.55, 12.97),
         yaw_deg: 30.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
         scale: 1.0,
         height: HeightMode::Ground,
         earthwork: None,
@@ -596,6 +639,8 @@ fn a_model_without_an_outline_cannot_be_shaped_to() {
         model: "dz\\structures\\residential\\house.p3d".to_string(),
         at: (47.55, 12.97),
         yaw_deg: 0.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
         scale: 1.0,
         height: HeightMode::Ground,
         earthwork: None,

@@ -657,6 +657,8 @@ id = 1
 model = "dz\\rocks\\rock_big.p3d"
 at = [47.5500, 12.9700]
 yaw_deg = 90.0
+pitch_deg = 10.0
+roll_deg = -5.0
 scale = 2.5
 height = { offset = 1.5 }
 earthwork = "none"
@@ -691,6 +693,8 @@ offset_m = -1.25
 | `model.model` | a model path: relative, `/` or `\\` between its parts, 1 to 256 bytes of printable ASCII, no empty part, no `..`, no drive letter |
 | `model.at` | `[lat, lon]`, where it stands |
 | `model.yaw_deg` | degrees clockwise from north, -360 to 720; the editor writes 0 to 360 |
+| `model.pitch_deg` | nose up, -180 to 180, default 0; left out of the file when 0 |
+| `model.roll_deg` | right side down, -180 to 180, default 0; left out of the file when 0 |
 | `model.scale` | 0.1 to 10, default 1 |
 | `model.height` | `"ground"` (default) or `{ offset = metres }`, -100 to 100, above (or below) the ground |
 | `model.earthwork` | `"fit"` or `"none"`; left out for the default of the kind |
@@ -737,7 +741,14 @@ model 1, `attached = { bridge = 2 }` with the bridge replacement 2, and deleting
 
 A **placed model** stands where its `at` is, turned by its `yaw_deg` and scaled by its `scale`, on the finished terrain
 at that point; `height = { offset = m }` lifts it by real metres, so with a height scale of 0.5 an offset of 2 m lifts it
-1 map metre. The placed models come after the objects the build generates in the world file, in the order of their ids.
+1 map metre. "On the terrain" is the height the game reads there, from the two triangles of a terrain cell. The placed
+models come after the objects the build generates in the world file, in the order of their ids.
+
+`pitch_deg` and `roll_deg` turn a model out of the upright. The roll is made first, about the axis the model faces
+along, then the pitch, then the yaw. The model turns about its origin, which stays where the upright model has it.
+Road pieces, junctions, bridges and panels are built upright: a value set for one of them is ignored and `naves build`
+warns, naming the entry. The editor's 2D map draws the outline of the upright model, and its earthwork is made for
+that outline.
 
 What stands at `at` is the model's origin, the point its author built it around (for a house the floor level at its
 door or middle). The world file holds the model's bounding centre, which `naves build` computes from the model. Road

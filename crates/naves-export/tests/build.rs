@@ -2085,6 +2085,8 @@ fn place(proj: &Path, p: &Project, models: &[Place]) {
                 model: model.model.to_string(),
                 at: frame.to_geo(model.at.0, model.at.1).unwrap(),
                 yaw_deg: model.yaw_deg,
+                pitch_deg: 0.0,
+                roll_deg: 0.0,
                 scale: model.scale,
                 height: model.height,
                 earthwork: None,

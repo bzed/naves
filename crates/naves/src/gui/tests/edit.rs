@@ -107,6 +107,8 @@ fn which_file_an_edit_wrote_is_told_once() {
         model: "naves\\asf3\\asf3_25.p3d".to_string(),
         at: session.source.frame.to_geo(750.0, 750.0).unwrap(),
         yaw_deg: 0.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
         scale: 1.0,
         height: HeightMode::Ground,
         earthwork: None,

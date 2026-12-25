@@ -340,6 +340,8 @@ fn project_with(proj: &Path, opts: Opts) -> Project {
             model: "dz\\rocks\\rock_big.p3d".to_string(),
             at: (lat_of(MODEL_AT.1), lon_of(MODEL_AT.0)),
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
             scale: 1.0,
             height: HeightMode::Ground,
             earthwork: None,

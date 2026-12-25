@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A placed model can be pitched and rolled: `pitch_deg` and `roll_deg` in `edits/objects.toml` and in the MCP tools
+  `model_place` and `model_change`. Road pieces, junctions, bridges and panels stay upright. Older versions of Náves
+  do not read a file that has these fields.
 - The model browser of the editor lists every model of the game, not only the road pieces: the Objects level and
   *Everything* show houses, plants, props and the rest, read from the DayZ game install, with chips for the
   categories (Roads, Buildings, Plants, Props, Military, Water, Rail), rows with in-game name, class and size, and a
@@ -571,6 +574,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A placed model stands on the height the game reads at its place, from the two triangles of the terrain cell, not on a
+  bilinear one; in a cell that is not flat the two can differ by most of a metre.
 - The 3D view splits a terrain cell as the game does, from north-west to south-east. It split it the other way, so
   the ground it drew, and the point a click hit, could be off by up to the height difference across the cell.
 - Every model that can be placed builds: a model of any archive of the game (a house, a plant, a prop) is copied from

@@ -35,7 +35,7 @@ use naves_core::heightmap::{Heightmap, HeightmapError};
 use naves_core::imagery::{ImageryError, TileImagery, load_imagery};
 use naves_core::lot::{LotReport, SurfaceSource, centre};
 use naves_core::netclean::CleanReport;
-use naves_core::objects::{OverridesError, PlacedObject, piece_transform_pitched};
+use naves_core::objects::{OverridesError, PlacedObject};
 use naves_core::profile::ProfileError;
 use naves_core::project::{ImageryFile, Project, ProjectError, TreeCoverFile};
 use naves_core::reroute::{Candidate, RerouteReport, ZoneOutcome};
@@ -63,8 +63,9 @@ use crate::staged_models::{
     ModelError, StagedModels, bounding_centre, check_model_paths, model_file,
 };
 use crate::tools::{ToolError, Tools};
+use crate::transform::{Orientation, object_transform};
 use crate::tree_catalog::{plant_archives_of, unpack_plants};
-use crate::vegetation_stage::{Tilt, plant_transform};
+use crate::vegetation_stage::Tilt;
 use crate::weather_fetch::SOURCE as WEATHER_SOURCE;
 use naves_core::edits::{EditIssue, TerrainIssue};
 use naves_core::osmkind::PlaceName;
@@ -1060,23 +1061,6 @@ fn world_parts(generated: &Generated) -> WorldParts {
     }
 }
 
-/// Moves the position of `transform` from the author's zero of a model to its bounding `centre`, turned and scaled
-/// as `transform` turns and scales the model.
-fn to_centre(mut transform: [f32; 12], centre: [f32; 3]) -> [f32; 12] {
-    // column by column: the images of the model's x, y and z axes, then the position
-    let (axes, position) = transform.split_at_mut(9);
-    for (row, at) in position.iter_mut().enumerate() {
-        *at += axes
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .zip(centre)
-            .map(|(axis, c)| axis.get(row).copied().unwrap_or_default() * c)
-            .sum::<f32>();
-    }
-    transform
-}
-
 /// The objects of the world file, numbered from 1: the build's `objects` with their `heights` (of their author's
 /// zero, and of their position for the models with an origin rule of their own) in the order of their
 /// ids, then the plants of the vegetation stage in theirs, then the wires with their own transforms. The plants are
@@ -1084,24 +1068,31 @@ fn to_centre(mut transform: [f32; 12], centre: [f32; 3]) -> [f32; 12] {
 fn world_objects(
     objects: &[PlacedObject],
     heights: &[f32],
-    pitches: &[f64],
+    (pitches, rolls): (&[f64], &[f64]),
     centres: &[Option<[f32; 3]>],
     (trees, tree_heights, tilts): (Vec<PlacedObject>, Vec<f32>, Vec<Tilt>),
     wires: &[WirePiece],
 ) -> Vec<WorldObject> {
-    let roads = objects.iter().zip(heights).zip(pitches).zip(centres).map(
-        |(((object, height), pitch), centre)| {
-            let transform = piece_transform_pitched(object, *height, *pitch);
-            let transform = centre.map_or(transform, |centre| to_centre(transform, centre));
+    let roads = objects
+        .iter()
+        .zip(heights)
+        .zip(pitches.iter().zip(rolls))
+        .zip(centres)
+        .map(|(((object, height), (&pitch_rad, &roll_rad)), centre)| {
+            // with both at zero this is the upright transform, bit for bit
+            let orientation = Orientation::Free {
+                pitch_rad,
+                roll_rad,
+            };
+            let transform = object_transform(object, *height, orientation, *centre);
             (object.model.clone(), transform)
-        },
-    );
+        });
     let plants = trees
         .into_iter()
         .zip(tree_heights)
         .zip(tilts)
         .map(|((object, height), tilt)| {
-            let transform = plant_transform(&object, height, tilt);
+            let transform = object_transform(&object, height, Orientation::Leaning(tilt), None);
             (object.model, transform)
         });
     roads
@@ -1887,7 +1878,7 @@ fn ready_world(
     let objects = world_objects(
         &generated.objects,
         &generated.heights,
-        &generated.pitches,
+        (&generated.pitches, &generated.rolls),
         &centres,
         trees,
         &generated.wires,

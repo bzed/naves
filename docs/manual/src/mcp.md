@@ -133,7 +133,7 @@ Give the full path of the project folder. The environment variables from [Instal
 | `ground_area_change` | `id`, and any of the above | the area after the change; what is left out stays |
 | `ground_delete` | `id` | `{"deleted": id}` |
 | `objects_list` | `x0, y0, x1, y1`, `limit`? | `{models, objects, bridges, spans, more}`: what `edits/objects.toml` places and replaces in the rectangle, and the bridge spans of the last build (`id`, `at`, `ways`, `length`, `width`, `kind`); `spans` is empty with a `note` until the roads are built |
-| `model_place` | `model`, `point`, `yaw_deg`?, `scale`?, `height`? | the placed model; `model` is a path from `catalog_search`, `point` is `[x, y]` in map metres, `height` in metres above the ground (default: on the ground) |
+| `model_place` | `model`, `point`, `yaw_deg`?, `pitch_deg`?, `roll_deg`?, `scale`?, `height`? | the placed model; `model` is a path from `catalog_search`, `point` is `[x, y]` in map metres, `height` in metres above the ground (default: on the ground) |
 | `model_change` | `id`, and any of the above | the model after the change; what is left out stays |
 | `object_edit` | `object`, `action`, `point`?, `yaw_deg`?, `model`? | the entry as `objects_list` shows it; `object` is the id the build gave it (`road/123:1-5/4`), `action` is `moved`, `deleted` or `replaced` |
 | `bridge_replace` | `span`, `model`, `offset_m`? | the entry as `objects_list` shows it, with the `span` it took; the model is laid at its own size, never stretched to the span |
@@ -256,8 +256,8 @@ at the next `build`.
 
 **`objects_list`, `model_place`, `model_change`, `object_edit`, `bridge_replace` and `object_delete`** work on
 `edits/objects.toml`. `objects_list` takes the rectangle like `roads_list` and answers `{models, objects, bridges,
-spans, more}`: the placed models (`{id, model, point, yaw_deg, scale, height, earthwork, by}`), the edits of
-generated objects (`{id, object, model, at, action, by}`), the bridge replacements (`{id, at, ways, model,
+spans, more}`: the placed models (`{id, model, point, yaw_deg, pitch_deg, roll_deg, scale, height, earthwork, by}`),
+the edits of generated objects (`{id, object, model, at, action, by}`), the bridge replacements (`{id, at, ways, model,
 yaw_deg, offset_m, earthwork, by}`) and the bridge spans of the last build (`{id, at, ways, length, width, kind}`).
 Ids are numbers; `height` is `"ground"` or `{"offset": metres}`; `yaw_deg` is degrees clockwise from north; `scale`
 is a multiplier. Where the spans come from: `naves mcp <dir>` lists the spans of the roads it generated last
@@ -284,6 +284,11 @@ mod; a model that is not a road piece also has `height_m`. `limit` is at most 50
 server reads the other models in the background when it is first asked, and again when the project's mods or your
 settings change. A mod that Steam updates while the server runs is not noticed: restart the server. While that runs, or when it fails or a mod is not there, the road items still come and `missing`
 says why: ask again. The road pieces need the DayZ Server install, the other models the DayZ game.
+
+`pitch_deg` (nose up) and `roll_deg` (right side down), from -180 to 180 and 0 when left out, turn a placed model
+out of the upright, as in [`objects.toml`](project-file.md#what-the-build-does-with-the-models-and-bridges). A road
+piece, junction, bridge or panel takes only 0: any other value is an error, and so is making a turned model into one.
+Both calls then need the road pieces of the DayZ Server install, to tell which models those are.
 
 `model_place {"model": "dz\\structures\\roads\\parts\\asf1_6.p3d", "point": [700, 700], "yaw_deg": 45, "scale":
 1.5}` places a model, `model_change {"id": 3, "point": [720, 700]}` moves it, `object_edit {"object":

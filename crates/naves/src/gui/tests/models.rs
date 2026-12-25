@@ -123,6 +123,8 @@ pub(super) fn placed(
             model: model.to_string(),
             at,
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
             scale: 1.0,
             height: HeightMode::default(),
             earthwork: None,

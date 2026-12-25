@@ -45,6 +45,8 @@ fn model_at(frame: &MapGeo, x: f64, y: f64) -> NewModel {
         model: straight_piece(),
         at: frame.to_geo(x, y).unwrap(),
         yaw_deg: 30.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
         scale: 1.0,
         height: HeightMode::Ground,
         earthwork: None,

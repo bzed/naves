@@ -197,6 +197,8 @@ fn a_chosen_model_among_the_rails_stands_on_its_zero() {
             model: TRACK.to_string(),
             at: frame.to_geo(450.0, 430.0).unwrap(),
             yaw_deg: 30.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
             scale: 1.0,
             height: HeightMode::Ground,
             earthwork: None,
