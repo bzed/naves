@@ -20,8 +20,8 @@ use crate::camera::{Camera, Ground, Ray};
 use crate::terrain::{MAX_PICK_M, hit_triangle, outside};
 
 /// A road part is flat between its corners, and the ground bulges over it: the part counts as this much higher when it is
-/// compared with the ground, in the depth test and in the pick. 1 % of the area of the road parts of a real project lies
-/// deeper than this (24 633 parts on cells of 4 m, measured 2026-12-25: 0.42 m).
+/// compared with the ground, in the depth test and in the pick. Of the area of the road parts of a real project 0.86 %
+/// lies deeper than this, and 1 % deeper than 0.39 m (24 633 parts on cells of 4 m, measured 2026-12-25).
 pub(crate) const ROAD_LIFT_M: f64 = 0.43;
 /// A road part never counts as nearer than this share of its distance.
 pub(crate) const ROAD_NEAREST: f64 = 0.5;

@@ -160,11 +160,15 @@ fn over_the_roads(scene: &Scene, cell: f64, step: u32) -> Vec<f64> {
     let mut over = Vec::new();
     let boxes = scene.objects.iter().flat_map(|s| s.objects.instances());
     for part in boxes.filter(|b| b.kind == StandInKind::Road) {
-        let corners = part.corners().unwrap();
+        let [_, _, _, _, first, left, across, right] = part.corners().unwrap();
         for i in 0..81_u32 {
             let (u, v) = (f64::from(i % 9) / 8.0, f64::from(i / 9) / 8.0);
-            let south = corners[4].lerp(corners[7], u);
-            let at = south.lerp(corners[5].lerp(corners[6], u), v);
+            // the top is drawn as two triangles, too, split between its first corner and the one across
+            let at = if v <= u {
+                first + (right - first) * u + (across - right) * v
+            } else {
+                first + (left - first) * v + (across - left) * u
+            };
             over.push(drawn(at.x, at.y) - at.z);
         }
     }
