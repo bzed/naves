@@ -54,6 +54,7 @@ no water.
   A waterway that starts or stops with no other water there does not do so at a wall: its bed runs out over 12 m for each
   metre of its depth, at most over half its length, and its water ends under the ground there. Where a stream or creek meets
   a lake, its bed rises to a sill just above the lake over the last 6 m, so that the shore is closed.
+  The water of the stream is led over that sill, 15 cm deep, into the lake.
   Where a waterway starts (no other one leads into it) or simply stops, outside any lake, no bank is cut behind that
   end: only the channel itself is rounded off there, and the slope behind a source stays as it is. The map's edge is no
   such end.

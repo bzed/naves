@@ -118,7 +118,7 @@ use crate::validate::Violation;
 use crate::water::beds::is_small;
 use crate::water::crossings::{SpanKind, Spans};
 use crate::water::levels::Levels;
-use crate::water::network::{FlowNetwork, Lake, Reach};
+use crate::water::network::{FlowNetwork, Lake, LakeNodes, Reach};
 use crate::water::wet::WaterSheet;
 
 /// How far the origin of a river piece stands below the water surface it shows, in metres (section 9.2 of
@@ -684,6 +684,16 @@ pub fn surface_objects_beside(
             || (end == 1 && reach.downstream.is_some())
             || point.is_some_and(|&p| lake_index.holding(&net.lakes, p))
     };
+    // the level of the lake with water that an end of a small stream lies in
+    let lake_nodes = LakeNodes::of(&net.lakes);
+    let lake_beyond = |reach: &Reach, end: usize| -> Option<f64> {
+        let ends = [reach.points.first(), reach.points.last()];
+        let lake = net
+            .lakes
+            .get(lake_nodes.hold(*ends.get(end).copied().flatten()?)?)?;
+        let laid = is_small(reach) && planes.of_lake(&lake.id).next().is_some();
+        laid.then(|| levels.lake_level.get(&lake.id).copied())?
+    };
     let shut = shut_ends(net, spans);
     let parts: Vec<(Surfaces, reaches::Sheet)> = net
         .reaches
@@ -702,6 +712,7 @@ pub fn surface_objects_beside(
                 &stones,
                 leave_out,
                 [goes_on(reach, 0), goes_on(reach, 1)],
+                [lake_beyond(reach, 0), lake_beyond(reach, 1)],
                 shut.get(&reach.id).copied().unwrap_or_default(),
                 &mut part,
                 &mut sheet,

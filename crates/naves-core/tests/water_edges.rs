@@ -246,3 +246,41 @@ fn a_stream_does_not_cut_the_shore_of_its_lake() {
     }
     assert_eq!(hanging, Vec::<String>::new());
 }
+
+#[test]
+fn a_stream_is_seen_to_run_into_its_lake() {
+    let centre = (300.0, 300.0);
+    for fall in [0.0, 0.01, 0.05] {
+        for heading in [0.0, 20.0_f64] {
+            let (sin, cos) = heading.to_radians().sin_cos();
+            // the land falls towards the lake and is flat around it
+            let base = grid(4.0, 600.0, |x, y| {
+                let along = (x - centre.0) * sin + (y - centre.1) * cos;
+                500.0 + fall * (-60.0 - along).max(0.0)
+            });
+            let start = (centre.0 - 200.0 * sin, centre.1 - 200.0 * cos);
+            let mut net = one_reach(
+                "1#0",
+                WaterClass::Stream,
+                3.0,
+                bent_line(start, &[heading], 140.5),
+            );
+            net.lakes = vec![lake_of("osm/way/9", circle(centre, 60.0, 60))];
+            net.reaches[0].downstream = Some(NodeRef::Lake("osm/way/9".to_owned()));
+            let (surfaces, ground, _) = lay(&net, &base);
+            let dry: Vec<i32> = (110..=145)
+                .filter(|&along| {
+                    let along = f64::from(along);
+                    let p = (start.0 + along * sin, start.1 + along * cos);
+                    let water = surfaces
+                        .sheets
+                        .iter()
+                        .filter_map(|sheet| sheet.surface_at(p))
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    water < ground.sample_game(p.0, p.1) + 0.03
+                })
+                .collect();
+            assert_eq!(dry, Vec::<i32>::new(), "fall {fall}, heading {heading}");
+        }
+    }
+}

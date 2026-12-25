@@ -13,12 +13,12 @@ use super::stones::Stones;
 use super::{corner_sheets, streambeds};
 
 use super::{
-    CHORD_SIDEWAYS_M, CREEK_WATER_MAX_GRADE, CREEK_WATER_MIN_RUN_M, END_OVERSHOOT_M, Level,
-    NODE_STEP_M, NODES_MAX, OVERLAP_MIN_M, PROFILE_ABOVE_M, PROFILE_BELOW_M, REACH_LEAK_MIN_RISE_M,
-    REACH_LEAK_MIN_RUN_M, RIVER_MAX_SCALE, RIVER_MIN_SCALE, RIVER_ORIGIN_BELOW_SURFACE_M,
-    RIVER_WIDER_MIN_RUN_M, ROW_OVERLAP_M, ROWS_MAX, SAMPLE_STEP_M, STEP_JOINT_M, STREAM_MAX_SCALE,
-    STREAM_MIN_SCALE, STREAM_ORIGIN_BELOW_SURFACE_M, Surfaces, WIDTH_SURPLUS_M, line_at,
-    line_length,
+    CHORD_SIDEWAYS_M, CREEK_WATER_MAX_GRADE, CREEK_WATER_MIN_RUN_M, END_OVERSHOOT_M,
+    LAKE_GROUND_ABOVE_M, Level, NODE_STEP_M, NODES_MAX, OVERLAP_MIN_M, PROFILE_ABOVE_M,
+    PROFILE_BELOW_M, REACH_LEAK_MIN_RISE_M, REACH_LEAK_MIN_RUN_M, RIVER_MAX_SCALE, RIVER_MIN_SCALE,
+    RIVER_ORIGIN_BELOW_SURFACE_M, RIVER_WIDER_MIN_RUN_M, ROW_OVERLAP_M, ROWS_MAX, SAMPLE_STEP_M,
+    STEP_JOINT_M, STREAM_MAX_SCALE, STREAM_MIN_SCALE, STREAM_ORIGIN_BELOW_SURFACE_M, Surfaces,
+    WIDTH_SURPLUS_M, line_at, line_length,
 };
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
@@ -433,6 +433,8 @@ pub(super) struct Ctx<'a> {
     pub(super) limit_tan: f64,
     /// Half the width of the channel at the top of its banks: what a piece takes where no side of the trough closes.
     top_half: f64,
+    /// The level of the lake at the start and at the end of a small stream.
+    lakes: [Option<f64>; 2],
 }
 
 /// A count of nodes or steps from a length, as a `usize`.
@@ -591,6 +593,39 @@ fn sides_shown(
     PENALTY_SIDE_SHOWN * shown
 }
 
+/// How far from the end of a small stream at a lake its water is led over the sill, in metres, how high over the sill it
+/// stands there, and how fast it comes up to that, as rise over run.
+const SILL_WITHIN_M: f64 = 10.0;
+const OVER_SILL_M: f64 = 0.15;
+const TO_SILL_TAN: f64 = 0.03;
+
+/// Leads the water of a small stream over the sill its bed rises to at the shore of a lake (`beds::lake_sills`): the profile
+/// would go on under it, and the stream would be seen to stop before the lake. `lakes` are the levels of the lakes at its two
+/// ends, and `total` is its length.
+fn over_the_sills(base: &Heightmap, nodes: &mut [Node], lakes: [Option<f64>; 2], total: f64) {
+    for (end, level) in [0.0, total].into_iter().zip(lakes) {
+        let Some(level) = level else {
+            continue;
+        };
+        let sill = level + LAKE_GROUND_ABOVE_M;
+        let raised: Vec<(f64, f64)> = nodes
+            .iter()
+            .filter(|node| (node.arc - end).abs() <= SILL_WITHIN_M)
+            .map(|node| {
+                let ground = base.sample_game(node.pos.0, node.pos.1);
+                (node.arc, ground.min(sill) + OVER_SILL_M)
+            })
+            .filter(|(_, height)| height.is_finite())
+            .collect();
+        for node in nodes.iter_mut() {
+            node.prof = raised
+                .iter()
+                .map(|&(arc, height)| height - TO_SILL_TAN * (node.arc - arc).abs())
+                .fold(node.prof, f64::max);
+        }
+    }
+}
+
 /// The run from `from` to `to` metres along `reach`, or `None` for one too short or one with no surface.
 fn build_run<'a>(
     base: &'a Heightmap,
@@ -658,6 +693,7 @@ fn build_run<'a>(
             bend: 0.0,
         });
     }
+    over_the_sills(base, &mut nodes, ctx.lakes, line_length(&reach.points));
     let bends: Vec<f64> = (0..nodes.len())
         .map(|k| {
             let at = |i: usize| nodes.get(i.min(nodes.len().saturating_sub(1)));
@@ -1652,9 +1688,6 @@ impl Sheet {
 /// How much lower than the end of a water another sheet may stand over it and still hide the end, in metres.
 const COVER_TOL_M: f64 = 0.05;
 
-/// How far apart the places are read across the end of a sheet, in metres.
-const ACROSS_STEP_M: f64 = 0.5;
-
 /// The box around a laid piece, with the indices of its reach and of itself there.
 type PieceBox = GeomWithData<Rectangle<[f64; 2]>, (usize, usize)>;
 
@@ -1809,7 +1842,7 @@ fn faces_of(
             if over.is_finite() && over > FACE_LEAK_M {
                 places.push(Face { over, at, surface });
             }
-            across += ACROSS_STEP_M;
+            across += super::ACROSS_STEP_M;
         }
         if !places.is_empty() {
             leak.ends.push(places);
@@ -1979,6 +2012,7 @@ pub(super) fn lay_reach(
     stones: &Stones<'_>,
     spans: &[ReachSpan],
     continues: [bool; 2],
+    lakes: [Option<f64>; 2],
     shut: [bool; 2],
     out: &mut Surfaces,
     sheet: &mut Sheet,
@@ -1999,6 +2033,7 @@ pub(super) fn lay_reach(
             } else {
                 reach.channel.bed_m / 2.0
             },
+            lakes,
         };
         lay_chain(
             base,
@@ -2176,7 +2211,7 @@ fn end_over(
         if over.is_finite() {
             worst = Some(worst.map_or(over, |have| have.max(over)));
         }
-        across += ACROSS_STEP_M;
+        across += super::ACROSS_STEP_M;
     }
     worst
 }
