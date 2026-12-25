@@ -1100,8 +1100,18 @@ fn world_objects(
         .zip(pitches.iter().zip(rolls))
         .zip(centres)
         .map(|(((object, height), (&pitch_rad, &roll_rad)), centre)| {
-            let preset = preset_of(object);
-            let orientation = orientation_of(preset, &object.model, catalog, pitch_rad, roll_rad);
+            // most objects are not tilted: the search in the catalogue would say the same for them
+            let orientation = if pitch_rad.abs() > 0.0 || roll_rad.abs() > 0.0 {
+                orientation_of(
+                    preset_of(object),
+                    &object.model,
+                    catalog,
+                    pitch_rad,
+                    roll_rad,
+                )
+            } else {
+                Orientation::Upright
+            };
             let transform = object_transform(object, *height, orientation, *centre);
             (object.model.clone(), transform)
         });
