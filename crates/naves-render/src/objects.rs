@@ -52,9 +52,9 @@ pub enum ObjectKey {
 /// What kind of thing a box stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StandInKind {
-    /// A road part, junction or panel.
+    /// A road part or junction, which lies on the ground.
     Road,
-    /// A bridge.
+    /// A bridge or a panel, which are rigid.
     Bridge,
     /// A building.
     Building,

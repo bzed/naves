@@ -257,7 +257,8 @@ turned, leaned and scaled as the game will show it, at the height it gets there.
 | Grey, 1 m, with an orange diamond over it | A model that neither the game nor the chosen mods have |
 
 Road pieces and junctions lie on the ground by their four corners. In the game they follow the ground everywhere; the
-view draws them over the ground between the corners where that is up to 43 cm higher. Where it bulges more, in less than
+view draws them over the ground between the corners where that is up to 43 cm higher. Far away, where the ground is drawn
+coarser (beyond about 0.9 km with cells of 4 m), that is 1.6 to 12.8 m instead. Where the ground bulges more, in less than
 1 % of the area of the roads, it covers a part of the box: that is a flaw of the picture, not of the road. The other way
 round, a road also shows through what stands up to 43 cm high in front of it. An object that is lower than that, such as a
 plank, is drawn with the roads, so that you see it on one and can click it.
