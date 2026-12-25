@@ -42,6 +42,8 @@ const BUILT_STAYS: &str =
 /// An object of the last build, as it stands or as a drag has it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuiltPose {
+    /// Which one it is.
+    pub id: ObjectId,
     /// The object; its place and its yaw may be those of a drag.
     pub object: PlacedObject,
     /// The height of its zero where the build put it.
@@ -67,11 +69,7 @@ impl Subject {
     pub fn key(&self) -> ObjectKey {
         match self {
             Subject::Model(model) => ObjectKey::Placed(model.id),
-            Subject::Built(built) => match &built.object.id {
-                Some(id) => ObjectKey::Built(id.clone()),
-                // the build gives every object a pose is made from an id
-                None => crate::gui::viewport::stand_ins::GHOST,
-            },
+            Subject::Built(built) => ObjectKey::Built(built.id.clone()),
         }
     }
 
@@ -91,6 +89,15 @@ struct Drag {
     now: Subject,
 }
 
+/// How an object of a build stands. That a build does not have it is kept, too: a removed tree stays selected, and the
+/// walk over all trees must not be made again for every frame.
+#[derive(Debug)]
+struct LookedUp {
+    generated: Arc<Generated>,
+    id: ObjectId,
+    pose: Option<BuiltPose>,
+}
+
 /// What the editor keeps for the gizmo.
 #[derive(Debug, Default)]
 pub struct GizmoState {
@@ -98,7 +105,10 @@ pub struct GizmoState {
     pub local: bool,
     drag: Option<Drag>,
     /// The selected object of the build, and the build it was looked up in.
-    built: Option<(Arc<Generated>, BuiltPose)>,
+    built: Option<LookedUp>,
+    /// How often an object of the build was looked up.
+    #[cfg(test)]
+    pub lookups: usize,
 }
 
 impl GizmoState {
@@ -146,13 +156,19 @@ pub fn sync(app: &mut NavesApp) {
     app.built_drag = None;
     let wanted = app.selected_built().zip(app.generated_roads());
     let known = app.gizmo.built.take();
-    app.gizmo.built = wanted.and_then(|(id, generated)| match known {
-        Some((of, pose))
-            if Arc::ptr_eq(&of, &generated) && pose.object.id.as_ref() == Some(&id) =>
-        {
-            Some((of, pose))
+    app.gizmo.built = wanted.map(|(id, generated)| match known {
+        Some(known) if Arc::ptr_eq(&known.generated, &generated) && known.id == id => known,
+        _ => {
+            #[cfg(test)]
+            {
+                app.gizmo.lookups += 1;
+            }
+            LookedUp {
+                pose: pose_of(&generated, &id),
+                generated,
+                id,
+            }
         }
-        _ => pose_of(&generated, &id).map(|pose| (generated, pose)),
     });
     let gone =
         app.gizmo.drag.as_ref().is_some_and(|drag| {
@@ -186,6 +202,7 @@ fn pose_of(generated: &Generated, id: &ObjectId) -> Option<BuiltPose> {
         )
     };
     Some(BuiltPose {
+        id: id.clone(),
         built_at: WorldPoint {
             x: object.x,
             y: object.y,
@@ -365,8 +382,8 @@ impl NavesApp {
         if let Some(id) = self.selected_model() {
             return placed_model(self, id).map(Subject::Model);
         }
-        let (_, pose) = self.gizmo.built.as_ref()?;
-        let edit = pose.object.id.as_ref().and_then(|id| self.object_edit(id));
+        let pose = self.gizmo.built.as_ref()?.pose.as_ref()?;
+        let edit = self.object_edit(&pose.id);
         if matches!(edit.map(|edit| edit.edit), Some(ObjectAction::Deleted)) {
             return None;
         }

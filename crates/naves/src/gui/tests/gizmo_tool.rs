@@ -1194,6 +1194,28 @@ fn a_turned_object_of_the_build_keeps_its_place_and_its_turn() {
 }
 
 #[test]
+fn an_object_of_the_build_is_looked_up_once_per_build() {
+    let mut s = near();
+    let h = &mut s.h;
+    let there = with_built(h, TREE_PRESET, OAK);
+    // a removed tree stays selected; the next build does not have it
+    let gone: ObjectId = format!("{TREE_PRESET}/forest:1:1/5").parse().unwrap();
+    for (id, has_one) in [(there, true), (gone, false)] {
+        take(h, Target::Built(id), ToolId::MOVE);
+        for _ in 0..2 {
+            assert_eq!(h.state().gizmo_offer().is_some(), has_one);
+            h.state_mut().gizmo.lookups = 0;
+            h.run_steps(5);
+            assert_eq!(h.state().gizmo.lookups, 0, "in the same build");
+            let again = (*generated(h)).clone();
+            h.state_mut().roads = RoadsState::Ready(Arc::new(again));
+            h.run_steps(5);
+            assert_eq!(h.state().gizmo.lookups, 1, "in the next build");
+        }
+    }
+}
+
+#[test]
 fn an_object_of_the_build_that_is_taken_away_has_no_gizmo() {
     let mut s = near();
     let h = &mut s.h;
