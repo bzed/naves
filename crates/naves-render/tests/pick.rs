@@ -134,6 +134,8 @@ fn a_box_on_the_ground_wins_over_the_ground() {
     road.kind = StandInKind::Road;
     let got = picked(&down, &t, vec![road.clone()]).unwrap();
     assert_eq!(got.hit, placed(1), "{got:?}");
+    // what is not a road part and lies well under the ground is not hit (a road part is, by its footprint)
+    road.kind = StandInKind::Prop;
     road.matrix[3][2] = 9.0;
     assert_eq!(picked(&down, &t, vec![road]).unwrap().hit, Hit::Terrain);
 }
@@ -280,4 +282,81 @@ fn many_boxes_are_all_in_the_index_and_picked() {
     let r = ray([0.0, 10.0, 30.0], [7990.0, 10.0, 7.0]);
     let got = pick(&r, &t, &objects).unwrap();
     assert!(matches!(got.hit, Hit::Object(_)), "{got:?}");
+}
+
+/// Flat at 10 m with a bump of 1 m at (200, 100), and a road part 20 m long over it whose corners are on the flat.
+fn bump_and_road() -> (Terrain, Instance) {
+    let t = terrain(257, 2.0, |x, y| {
+        10.0 + (1.0 - (x - 200.0).abs().max((y - 100.0).abs()) / 8.0).max(0.0)
+    });
+    let mut road = block(1, [200.0, 100.0, 10.0], 3.0, 0.05);
+    road.bbox_min = [-10.0, 0.0, -3.0];
+    road.bbox_max = [10.0, 0.05, 3.0];
+    road.kind = StandInKind::Road;
+    (t, road)
+}
+
+#[test]
+fn a_road_part_under_a_bump_of_the_ground_is_still_picked() {
+    let (t, road) = bump_and_road();
+    // straight down on the top of the bump, and grazing onto its side
+    for r in [
+        ray([200.0, 100.0, 60.0], [200.0, 100.0, 11.0]),
+        ray([150.0, 100.0, 13.0], [197.0, 100.0, 10.625]),
+    ] {
+        let got = picked(&r, &t, vec![road.clone()]).unwrap();
+        assert_eq!(got.hit, placed(1), "{got:?}");
+        let ground = got.ground.unwrap();
+        assert_eq!(got.at, ground, "the point is the one of the ground");
+        assert!(got.at.z > 10.05, "above the box: {got:?}");
+    }
+    // beside the road the ground is the ground
+    let beside = ray([200.0, 104.0, 60.0], [200.0, 104.0, 10.5]);
+    assert_eq!(
+        picked(&beside, &t, vec![road.clone()]).unwrap().hit,
+        Hit::Terrain
+    );
+    // what is not a road part does not reach up through the ground
+    let mut house = road.clone();
+    house.kind = StandInKind::Building;
+    let down = ray([200.0, 100.0, 60.0], [200.0, 100.0, 11.0]);
+    assert_eq!(picked(&down, &t, vec![house]).unwrap().hit, Hit::Terrain);
+    // and a box in front still wins
+    let over = block(2, [200.0, 100.0, 20.0], 2.0, 2.0);
+    assert_eq!(picked(&down, &t, vec![road, over]).unwrap().hit, placed(2));
+}
+
+#[test]
+fn an_object_outside_the_map_is_in_the_nearest_tile_and_picked() {
+    let t = flat();
+    let objects = Objects::new(
+        vec![
+            block(1, [-40.0, 100.0, 10.0], 2.0, 5.0),
+            block(2, [600.0, 600.0, 10.0], 2.0, 5.0),
+        ],
+        &t,
+    );
+    assert_eq!(objects.instances().len(), 2);
+    for (id, x, y) in [(1, -40.0, 100.0), (2, 600.0, 600.0)] {
+        let down = ray([x, y, 40.0], [x, y, 0.0]);
+        let got = pick(&down, &t, &objects).unwrap();
+        assert_eq!((got.hit, got.ground), (placed(id), None));
+    }
+}
+
+#[test]
+fn a_tile_is_seen_when_only_the_reach_of_an_instance_is_in_view() {
+    let t = flat();
+    let mut long = block(1, [20.0, 20.0, 10.0], 1.0, 5.0);
+    long.bbox_min = [-1.0, 0.0, -1.0];
+    // its middle is in the south-western tile (below 128 m), its end far to the east
+    long.bbox_max = [200.0, 5.0, 1.0];
+    let objects = Objects::new(vec![long], &t);
+    // standing south of the end, looking north: the tile's own square is behind and to the left
+    let camera = Camera {
+        eye: DVec3::new(200.0, -10.0, 12.0),
+        fov_y: 30.0_f64.to_radians(),
+        ..Camera::default()
+    };
+    assert_eq!(visible_tiles(&camera, 1.0, objects.tiles()), [0]);
 }

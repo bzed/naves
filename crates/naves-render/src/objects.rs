@@ -174,6 +174,14 @@ impl ModelBox {
         // a way out before any way in: the ray starts inside
         (front.is_finite() && back >= front - SAME_M).then_some(front)
     }
+
+    /// Whether the map point `at` is inside the footprint of the box: its sides in model x and z.
+    fn covers(&self, at: DVec3) -> bool {
+        let at = self.inverse * (at - self.position);
+        let [first, _, third, ..] = self.corners;
+        let (lo, hi) = (first.min(third), first.max(third));
+        (lo.x..=hi.x).contains(&at.x) && (lo.z..=hi.z).contains(&at.z)
+    }
 }
 
 /// Where the ray enters the box from `lo` to `hi` (0 when it starts inside), or [`None`] when it misses.
@@ -304,6 +312,27 @@ impl Objects {
         }
         best
     }
+
+    /// The road part whose footprint the ground point `at` is in; the first of them, tile by tile.
+    fn road_at(&self, at: DVec3) -> Option<&Instance> {
+        let over = |(lo, hi): (DVec3, DVec3)| {
+            (lo.x..=hi.x).contains(&at.x) && (lo.y..=hi.y).contains(&at.y)
+        };
+        self.tiles
+            .iter()
+            .filter(|tile| over((tile.lo, tile.hi)))
+            .flat_map(|tile| {
+                let instances = self.instances.get(tile.range.clone()).unwrap_or_default();
+                let bounds = self.bounds.get(tile.range.clone()).unwrap_or_default();
+                instances.iter().zip(bounds)
+            })
+            .find(|&(instance, &bounds)| {
+                instance.kind == StandInKind::Road
+                    && over(bounds)
+                    && ModelBox::new(instance).is_some_and(|b| b.covers(at))
+            })
+            .map(|(instance, _)| instance)
+    }
 }
 
 /// The indexes of the `tiles` that the view of `camera` can see (`aspect` is width over height): a tile is left out
@@ -355,7 +384,8 @@ pub struct Picked {
 
 /// The nearest of the terrain and the boxes under `ray`; [`None`] when it meets neither. A box hit up to 5 cm behind
 /// the terrain wins over it (a road lies on the ground), and a box the ray starts in is not hit (the camera may fly
-/// through a house).
+/// through a house). A road part is also hit where the ground point of the ray is inside its footprint: the ground
+/// between its corners may rise above its box.
 #[must_use]
 pub fn pick(ray: &Ray, terrain: &Terrain, objects: &Objects) -> Option<Picked> {
     let dir = ray.dir.normalize_or_zero();
@@ -373,10 +403,14 @@ pub fn pick(ray: &Ray, terrain: &Terrain, objects: &Objects) -> Option<Picked> {
             ground,
         });
     }
+    let at = ground?;
+    let hit = objects
+        .road_at(at)
+        .map_or(Hit::Terrain, |road| Hit::Object(road.key.clone()));
     Some(Picked {
         t: ground_t?,
-        at: ground?,
-        hit: Hit::Terrain,
+        at,
+        hit,
         ground,
     })
 }
