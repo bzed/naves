@@ -248,7 +248,8 @@ keep a mask of what the user shaped; today it does not.
 - **Bringing one back**: a dropped building is listed in the report. A new edit, "wanted", names its id and makes it count like a landmark. It needs a new form in `edits/objects.toml`, as the edits of today all belong to an object that was built.
 - **Power lines** run after the buildings: poles avoid the placed outlines, and a wire keeps 1 m above a roof, as one more row in the table of that design (5.5).
 - **Vegetation** keeps off the placed outlines instead of the OpenStreetMap ones, and off the 2 m in front of entrances. The ground of a dropped building is ordinary ground of its area.
-- **Ground**: unchanged. Settlement ground stays as it is.
+- **Ground**: under a placed building and 1 m around it the ground is one without tall grass, because blades come through low floors, also on levelled ground
+  (`docs/research/2026-12-25-buildings-proof.md`). Else settlement ground stays as it is.
 - **Loot**: `mapgrouppos.xml` gets one entry per placed building whose class is in the mission's `mapgroupproto.xml`, with its final position and rotation. Livonia's file knows all classes placed on Chernarus too. The other economy files
   stay Livonia's for now: its `areaflags.map`, whose effect on loot is not known (`docs/formats/areaflags.md`), and its item totals. Loot that works needs economy files for the map: a task of its own, much later (maintainer, 2026-12-25). Until then loot in the game is neither expected nor tested.
 - **Navigation mesh**: `naves navmesh` reads the finished world and needs no change; its result is checked in the game.
