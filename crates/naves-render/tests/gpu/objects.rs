@@ -477,7 +477,8 @@ fn a_set_is_sent_once_and_only_its_tiles_in_view_are_drawn() {
 #[test]
 #[ignore = "needs a Vulkan device"]
 fn a_box_far_from_the_corner_of_the_map_does_not_shake() {
-    // 8 km out, the camera a few metres from the box: a move of 1 mm must not move a face by a pixel
+    // 8 km out an f32 has steps of 0.5 mm. Seen through a lens that shows 1 cm in 200 pixels, the edge of the box has to
+    // stand where the f64 position of the camera puts it
     let hm = Arc::new(naves_core::heightmap::Heightmap {
         size: 1025,
         cell_m: 8.0,
@@ -486,31 +487,100 @@ fn a_box_far_from_the_corner_of_the_map_does_not_shake() {
     let mut scene = scene_with(vec![block(
         1,
         StandInKind::Building,
-        [8000.3, 8000.7, GROUND],
+        [8000.5, 8000.5, GROUND],
         0.0,
         [1.0, 1.0],
         2.0,
     )]);
     scene.terrain = naves_render::Terrain::new(hm);
+    scene.sky = [0.0, 1.0, 1.0];
     let Some(mut r) = gpu(OffscreenRenderer::new()) else {
         return;
     };
-    let mut left_edge = Vec::new();
-    for step in 0..12_u8 {
+    let edge = DVec3::new(7999.5, 7999.5, 11.0);
+    for step in 0..16_u8 {
         let camera = Camera {
-            eye: DVec3::new(8000.3 + f64::from(step) * 1e-4, 7996.0, 11.0),
+            // 4 m before the wall and right of its edge, so that the wall round the corner is not in view
+            eye: edge + DVec3::new(1e-3 + f64::from(step) * 1.1e-4, -4.0, 0.0),
+            fov_y: 2.0 * (0.005_f64 / 4.0).atan(),
             ..Camera::default()
         };
         let img = r.render(&scene, &camera, SIZE).unwrap();
-        let first = (0..SIZE.0).find(|&x| {
-            let p = img.get_pixel(x, 95).0;
-            p[0] < 150 && p[2] < 100
-        });
-        left_edge.push(first.unwrap());
+        let first = (0..SIZE.0).find(|&x| img.get_pixel(x, 100).0[..3] != [0, 255, 255]);
+        let found = f64::from(first.expect("the wall is in view"));
+        assert!(found > 0.0, "the sky is left of the wall");
+        // 0.05 mm per pixel
+        let expected = 100.0 + (edge.x - camera.eye.x) / 5e-5;
+        assert!(
+            (found - expected).abs() <= 1.5,
+            "step {step}: the edge is at pixel {found}, not at {expected:.1}"
+        );
     }
-    let (lo, hi) = (
-        left_edge.iter().min().unwrap(),
-        left_edge.iter().max().unwrap(),
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_box_against_the_sky_is_drawn_with_no_ground_in_view() {
+    let tower = block(
+        1,
+        StandInKind::Building,
+        [32.0, 32.0, GROUND],
+        0.0,
+        [8.0, 2.0],
+        60.0,
     );
-    assert!(hi - lo <= 1, "{left_edge:?}");
+    let scene = scene_with(vec![tower]);
+    let camera = Camera {
+        eye: DVec3::new(32.0, 2.0, 30.0),
+        pitch: 35.0_f64.to_radians(),
+        fov_y: 10.0_f64.to_radians(),
+        ..Camera::default()
+    };
+    assert_eq!(scene.terrain.select(&camera, 1.0), []);
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let img = r.render(&scene, &camera, SIZE).unwrap();
+    let p = pixel(&img, &camera, DVec3::new(32.0, 30.0, 30.0 + 28.0 * 0.7));
+    assert!(is(p, lit(look().building, [0.0, -1.0, 0.0])), "{p:?}");
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn the_marker_of_one_set_is_over_the_boxes_of_the_next() {
+    let cube = block(
+        1,
+        StandInKind::Unknown,
+        [32.0, 14.0, GROUND],
+        0.0,
+        [0.5, 0.5],
+        1.0,
+    );
+    let wall = block(
+        2,
+        StandInKind::Building,
+        [32.0, 30.0, GROUND],
+        0.0,
+        [20.0, 1.0],
+        15.0,
+    );
+    let camera = Camera {
+        // low enough that the wall stands right behind the marker
+        eye: DVec3::new(32.0, 2.0, 11.5),
+        ..Camera::default()
+    };
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let mut scene = scene_with(vec![cube]);
+    scene.objects.push(ObjectSet {
+        objects: Arc::new(Objects::new(vec![wall], &scene.terrain)),
+        opacity: 1.0,
+    });
+    for opacity in [1.0, 0.5] {
+        scene.objects[1].opacity = opacity;
+        let img = r.render(&scene, &camera, SIZE).unwrap();
+        let red = img.pixels().filter(|p| p.0[..3] == [255, 0, 0]).count();
+        assert!(red >= 40, "{red} red pixels");
+    }
 }

@@ -262,20 +262,20 @@ impl Renderer {
 
     /// Draws what `prepare` set up. The pass needs a colour target and a depth buffer cleared to [`DEPTH_CLEAR`].
     pub fn paint(&self, pass: &mut wgpu::RenderPass<'_>) {
-        let (Some(bind_group), Some(instances)) = (&self.bind_group, &self.instances) else {
-            return;
-        };
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, bind_group, &[]);
-        pass.set_vertex_buffer(1, instances.slice(..));
-        for (i, key) in self.draws.iter().enumerate() {
-            let Some(tile) = self.tiles.get(key) else {
-                continue;
-            };
-            let Ok(i) = u32::try_from(i) else { break };
-            pass.set_vertex_buffer(0, tile.vertices.slice(..));
-            pass.set_index_buffer(tile.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..tile.count, 0, i..i + 1);
+        // without a tile in view there may still be an object against the sky
+        if let (Some(bind_group), Some(instances)) = (&self.bind_group, &self.instances) {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.set_vertex_buffer(1, instances.slice(..));
+            for (i, key) in self.draws.iter().enumerate() {
+                let Some(tile) = self.tiles.get(key) else {
+                    continue;
+                };
+                let Ok(i) = u32::try_from(i) else { break };
+                pass.set_vertex_buffer(0, tile.vertices.slice(..));
+                pass.set_index_buffer(tile.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..tile.count, 0, i..i + 1);
+            }
         }
         self.objects.paint(pass);
     }

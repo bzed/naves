@@ -127,6 +127,8 @@ impl Packed {
 struct SetGpu {
     id: u64,
     boxes: wgpu::Buffer,
+    /// How many boxes there are in `boxes`.
+    count: u32,
     /// The marks per box, in the order of `boxes`.
     marks: wgpu::Buffer,
     /// The boxes whose mark is not 0.
@@ -254,10 +256,11 @@ impl ObjectsGpu {
                 self.uploads += 1;
                 self.sets.len() - 1
             });
+            let count = self.sets.get(index).map_or(0, |gpu| gpu.count);
             self.draws.push(Draw {
                 set: index,
                 opacity: opacity.min(1.0),
-                ranges: in_view(camera, aspect, objects),
+                ranges: in_view(camera, aspect, objects, count),
             });
         }
         if self.draws.is_empty() {
@@ -274,17 +277,8 @@ impl ObjectsGpu {
             return;
         }
         pass.set_bind_group(0, &self.bind_group, &[]);
-        for draw in &self.draws {
-            let Some(gpu) = self.sets.get(draw.set) else {
-                continue;
-            };
-            let opacity = f64::from(draw.opacity);
-            pass.set_blend_constant(wgpu::Color {
-                r: opacity,
-                g: opacity,
-                b: opacity,
-                a: 1.0,
-            });
+        for (draw, gpu) in self.drawn() {
+            set_opacity(pass, draw.opacity);
             pass.set_vertex_buffer(0, gpu.boxes.slice(..));
             pass.set_vertex_buffer(1, gpu.marks.slice(..));
             if draw.opacity < 1.0 {
@@ -297,13 +291,35 @@ impl ObjectsGpu {
             for range in &draw.ranges {
                 pass.draw(0..BOX_VERTICES, range.clone());
             }
+        }
+        // after the boxes of all sets: a marker leaves no depth, and a box behind it would cover it
+        pass.set_pipeline(&self.marker);
+        for (draw, gpu) in self.drawn() {
             if let Some((places, count)) = &gpu.markers {
-                pass.set_pipeline(&self.marker);
+                set_opacity(pass, draw.opacity);
                 pass.set_vertex_buffer(0, places.slice(..));
                 pass.draw(0..MARKER_VERTICES, 0..*count);
             }
         }
     }
+
+    /// What this frame draws, with the set it is of.
+    fn drawn(&self) -> impl Iterator<Item = (&Draw, &SetGpu)> {
+        self.draws
+            .iter()
+            .filter_map(|draw| Some((draw, self.sets.get(draw.set)?)))
+    }
+}
+
+/// Sets how strongly the pipelines, which take it from the blend constant, draw.
+fn set_opacity(pass: &mut wgpu::RenderPass<'_>, opacity: f32) {
+    let opacity = f64::from(opacity);
+    pass.set_blend_constant(wgpu::Color {
+        r: opacity,
+        g: opacity,
+        b: opacity,
+        a: 1.0,
+    });
 }
 
 impl SetGpu {
@@ -337,6 +353,7 @@ impl SetGpu {
         SetGpu {
             id: objects.id(),
             boxes: vertices("naves boxes", bytemuck::cast_slice(&boxes)),
+            count: u32::try_from(boxes.len()).unwrap_or(u32::MAX),
             // wgpu clears a new buffer: nothing is marked
             marks: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("naves box marks"),
@@ -378,8 +395,8 @@ impl SetGpu {
     }
 }
 
-/// The boxes of the tiles in view, as few ranges as there can be.
-fn in_view(camera: &Camera, aspect: f64, objects: &Objects) -> Vec<Range<u32>> {
+/// The boxes of the tiles in view, as few ranges as there can be, of the first `count` boxes only.
+fn in_view(camera: &Camera, aspect: f64, objects: &Objects, count: u32) -> Vec<Range<u32>> {
     let mut ranges: Vec<Range<u32>> = Vec::new();
     for index in visible_tiles(camera, aspect, objects.tiles()) {
         let Some(tile) = objects.tiles().get(index) else {
@@ -391,6 +408,10 @@ fn in_view(camera: &Camera, aspect: f64, objects: &Objects) -> Vec<Range<u32>> {
         ) else {
             break;
         };
+        let end = end.min(count);
+        if start >= end {
+            continue;
+        }
         match ranges.last_mut().filter(|last| last.end == start) {
             Some(last) => last.end = end,
             None => ranges.push(start..end),
@@ -548,5 +569,50 @@ impl Pipelines {
             multiview_mask: None,
             cache: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use naves_core::heightmap::Heightmap;
+
+    use super::*;
+    use crate::{ObjectKey, Terrain};
+
+    #[test]
+    fn boxes_that_do_not_fit_into_the_buffer_are_not_drawn() {
+        let size = 257;
+        let terrain = Terrain::new(std::sync::Arc::new(Heightmap {
+            size,
+            cell_m: 1.0,
+            h: vec![0.0; (size * size) as usize],
+        }));
+        // five in one tile and five in the next
+        let boxes = (0..10_u8).map(|i| Instance {
+            key: ObjectKey::Placed(i.into()),
+            matrix: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [30.0 + 64.0 * f32::from(i / 5), 100.0, 0.0, 1.0],
+            ],
+            bbox_min: [-1.0; 3],
+            bbox_max: [1.0; 3],
+            kind: StandInKind::Prop,
+            lift: [0.0; 4],
+        });
+        let objects = Objects::new(boxes.collect(), &terrain);
+        let camera = Camera {
+            eye: DVec3::new(62.0, 0.0, 10.0),
+            ..Camera::default()
+        };
+        let drawn = |count| {
+            let ranges = in_view(&camera, 1.0, &objects, count);
+            ranges.iter().map(|r| (r.start, r.end)).collect::<Vec<_>>()
+        };
+        assert_eq!(drawn(10), [(0, 10)]);
+        assert_eq!(drawn(7), [(0, 7)]);
+        assert_eq!(drawn(5), [(0, 5)]);
+        assert_eq!(drawn(0), []);
     }
 }
