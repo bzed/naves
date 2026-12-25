@@ -15,7 +15,10 @@ use std::path::Path;
 use naves_core::fill::{FillPreset, Form, hash_of};
 use naves_core::heightmap::{Heightmap, HeightmapError, MapGeo};
 use naves_core::lot::LotArea;
-use naves_core::objects::{GeneratedObject, ObjectId, OrphanedEdit, PinnedEdit, PlacedObject};
+pub use naves_core::objects::Tilt;
+use naves_core::objects::{
+    GeneratedObject, ObjectId, OrphanedEdit, PinnedEdit, PlacedObject, leaned_axes,
+};
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, SurfaceSources};
 use naves_core::surround::{Earthwork, ExclusionMask, Followers, Surroundings, earthwork_ground};
@@ -177,15 +180,6 @@ pub fn ground_for_vegetation(
     })
 }
 
-/// A tilt of a bush away from the vertical: the angle and the compass direction it leans to, both in radians.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Tilt {
-    /// The angle from the vertical.
-    pub angle: f64,
-    /// The direction it leans to, clockwise from north.
-    pub azimuth: f64,
-}
-
 /// The trees of a map and what was found out placing them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VegetationBuilt {
@@ -287,28 +281,10 @@ pub fn plant_transform(object: &PlacedObject, height: f32, tilt: Tilt) -> [f32; 
     if tilt.angle == 0.0 {
         return naves_core::objects::piece_transform(object, height);
     }
-    // the world's axes are east, up, north. Rodrigues' rotation by `angle` about the horizontal axis
-    // (lean_z, 0, -lean_x), which turns the up axis towards (lean_x, 0, lean_z)
-    let (lean_x, lean_z) = tilt.azimuth.sin_cos();
-    let (ax, az) = (lean_z, -lean_x);
-    let (s, c) = tilt.angle.sin_cos();
-    let k = 1.0 - c;
-    let lean = [
-        [c + ax * ax * k, -az * s, ax * az * k],
-        [az * s, c, -ax * s],
-        [ax * az * k, ax * s, c + az * az * k],
-    ];
-    let (sin_y, cos_y) = object.yaw.sin_cos();
-    // the images of the model's x, y and z axes under the yaw
-    let yaw = [[cos_y, 0.0, -sin_y], [0.0, 1.0, 0.0], [sin_y, 0.0, cos_y]];
     let mut out = [0.0_f32; 12];
-    for (column, axis) in yaw.iter().enumerate() {
-        for (row, line) in lean.iter().enumerate() {
-            let value: f64 = line.iter().zip(axis).map(|(l, a)| l * a).sum();
-            if let Some(slot) = out.get_mut(column * 3 + row) {
-                *slot = narrow(value * object.scale);
-            }
-        }
+    let axes = leaned_axes(object.yaw, object.scale, tilt);
+    for (slot, value) in out.iter_mut().zip(axes.into_iter().flatten()) {
+        *slot = narrow(value);
     }
     if let Some(p) = out.get_mut(9..12) {
         p.copy_from_slice(&[narrow(object.x), height, narrow(object.y)]);
