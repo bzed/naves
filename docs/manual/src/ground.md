@@ -140,6 +140,9 @@ the world's `requiredAddons` lists `DZ_Surfaces_Sakhal` as soon as one tile name
 one `Nasdara` (`DZ_Worlds_Sakhal`, `DZ_Worlds_Nasdara`): without that pack the client does not know the class and the
 world does not load at all ([Troubleshooting](troubleshooting.md#ground) has the warning the build gives then).
 
+Rocks, beetle traps, anthills and some plants come from the archives of Livonia (`*_bliss.pbo`). They lie in the `Addons`
+folder of the base game, so players need no DLC for them.
+
 The DLC data folders come with the game and are installed in every player's install, whether the account owns the DLC
 or not. Whether a player whose account does not own **Frostline** (the DLC that brings Sakhal) or the **Nasdara** DLC
 can join a server of such a map is **not verified**; nothing in Náves changes the answer, and a map for such players is
