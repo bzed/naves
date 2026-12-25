@@ -238,9 +238,6 @@ pub struct VegetationInput<'a> {
     pub surroundings: &'a Surroundings,
     /// What is kept free.
     pub mask: &'a ExclusionMask,
-    /// What only takes plants away: the fills place as if it were not there, then the plants it blocks are dropped.
-    /// So nothing else moves, and nothing fills in beside a dropped one (forest objects design 7).
-    pub cleared: Option<&'a ExclusionMask>,
     /// The roads, rails and waterways that hedges, rows and trees follow.
     pub followers: &'a Followers,
     /// How far the build moved the ground.
@@ -1550,29 +1547,7 @@ pub fn place_fills(
                 .mask
                 .crown_blocked((o.x, o.y), radius(&o.model) * o.scale))
     });
-    // last, so that no other plant depends on it
-    drop_cleared(input, fills, &all, &mut objects);
     objects
-}
-
-/// Takes away the plants that stand where [`VegetationInput::cleared`] keeps free.
-fn drop_cleared(
-    input: &VegetationInput<'_>,
-    fills: &Fills,
-    all: &BTreeMap<String, FillPreset>,
-    objects: &mut Vec<GeneratedObject>,
-) {
-    let Some(cleared) = input.cleared else {
-        return;
-    };
-    let presets = preset_by_fill(fills);
-    objects.retain(|o| {
-        let bush_preset = split_fill_id(&o.id.feature)
-            .and_then(|(fill, _)| presets.get(fill))
-            .and_then(|key| all.get(*key))
-            .is_some_and(|p| p.form == Form::Bush);
-        !cleared.blocked((o.x, o.y), plant_form(input.tags, &o.model, bush_preset))
-    });
 }
 
 /// The preset key of every fill id of `fills`.

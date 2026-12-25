@@ -21,10 +21,11 @@ use naves_core::forestry::space::kept_free;
 use naves_core::forestry::{FOREST_PRESET, ForestObject};
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{ObjectId, PlacedObject, Tilt};
-use naves_core::project::Project;
+use naves_core::project::{FillForm, FillSetting, Project};
 use naves_core::seat::Seat;
 use naves_core::surround::{KeepKind, Outline};
 use naves_core::validate::Rule;
+use naves_core::vegetation::tags::{Kind, SHIPPED_TAGS, read_tags};
 use naves_export::build::{build_with, has_own_origin};
 use naves_export::catalog_read::check_forest_models;
 use naves_export::game_files::GameFiles;
@@ -674,6 +675,131 @@ fn a_tree_moved_into_the_view_of_a_stand_stays() {
     assert_eq!(report.trees, edited.vegetation.len());
     assert_eq!(report.by_fill.values().sum::<usize>(), report.trees);
     assert_eq!(report.by_band.values().sum::<usize>(), report.trees);
+}
+
+/// A tree of the map without the objects that the build with them takes away from a view, with a plant within
+/// 3 m that stays.
+fn cleared_tree(with: &Generated, without: &Generated) -> PlacedObject {
+    let left: BTreeSet<_> = with.vegetation.iter().map(|o| o.id.clone()).collect();
+    without
+        .vegetation
+        .iter()
+        .find(|tree| {
+            tree.model.contains("\\t_")
+                && !left.contains(&tree.id)
+                && with
+                    .vegetation
+                    .iter()
+                    .any(|o| (o.x - tree.x).hypot(o.y - tree.y) < 2.9)
+        })
+        .unwrap()
+        .clone()
+}
+
+fn no_orphans(generated: &Generated) {
+    let orphan = generated
+        .violations
+        .iter()
+        .find(|v| v.rule == Rule::OrphanedEdit);
+    assert_eq!(orphan, None);
+}
+
+/// The edits are matched before the plants are taken away: the deletion of a tree that a view takes finds its tree
+/// and takes no other plant.
+#[test]
+fn a_deleted_tree_in_a_view_is_found_and_takes_nothing_else() {
+    let map = Map::new(ALL);
+    let (before, without) = (map.generate(on()), map.generate(off()));
+    edit(
+        &map,
+        &cleared_tree(&before, &without),
+        ObjectAction::Deleted,
+    );
+    let after = map.generate(on());
+    no_orphans(&after);
+    assert_eq!(after.vegetation, before.vegetation);
+    assert_eq!(after.vegetation_heights, before.vegetation_heights);
+    assert_eq!(after.vegetation_report, before.vegetation_report);
+}
+
+#[test]
+fn a_tree_moved_out_of_a_view_is_the_same_tree() {
+    let map = Map::new(ALL);
+    let (before, without) = (map.generate(on()), map.generate(off()));
+    let tree = cleared_tree(&before, &without);
+    let to = (tree.x + 40.0, tree.y);
+    edit(
+        &map,
+        &tree,
+        ObjectAction::Moved {
+            at: geo(&map, to.0, to.1),
+            yaw_deg: 0.0,
+        },
+    );
+    let after = map.generate(on());
+    no_orphans(&after);
+    let moved = after.vegetation.iter().find(|o| o.id == tree.id).unwrap();
+    assert!((moved.x - to.0).hypot(moved.y - to.1) < 0.05, "{moved:?}");
+    assert_eq!((&moved.model, moved.scale), (&tree.model, tree.scale));
+    // every other plant, and its height, is as it was
+    let others = |g: &Generated| -> Vec<(PlacedObject, u32)> {
+        assert_eq!(g.vegetation.len(), g.vegetation_heights.len());
+        g.vegetation
+            .iter()
+            .zip(&g.vegetation_heights)
+            .filter(|(o, _)| o.id != tree.id)
+            .map(|(o, h)| (o.clone(), h.to_bits()))
+            .collect()
+    };
+    assert_eq!(others(&after), others(&before));
+    let report = after.vegetation_report.as_ref().unwrap();
+    assert_eq!(report.trees, before.vegetation.len() + 1);
+}
+
+/// A dead model of a preset of trees keeps the distance of a tree, not that of a bush.
+#[test]
+fn a_fill_of_dead_trees_keeps_the_distance_of_trees() {
+    let map = Map::new(ALL);
+    let dead = read_tags(SHIPPED_TAGS)
+        .unwrap()
+        .into_iter()
+        .find(|(path, t)| t.kind == Kind::Dead && path.starts_with("dz\\plants\\"))
+        .unwrap()
+        .0;
+    let mut p = map.load();
+    p.fills.push(FillSetting {
+        id: "forest".into(),
+        form: FillForm::Tree,
+        spacing_m: 4.0,
+        density_per_ha: 400.0,
+        max_slope_deg: 45.0,
+        half_density_from_deg: 35.0,
+        scale: (1.0, 1.0),
+        tilt_deg: 0.0,
+        models: BTreeMap::from([(dead.clone(), 1.0)]),
+    });
+    p.save(&map.proj).unwrap();
+    let (with, without) = (map.generate(on()), map.generate(off()));
+    let views: Vec<_> = objects(&with)
+        .iter()
+        .flat_map(|(object, ..)| kept_free(&as_forest_object(object)))
+        .filter(|shape| shape.kind == KeepKind::StandView)
+        .collect();
+    assert_ne!(views.len(), 0);
+    let in_view = |g: &Generated| {
+        g.vegetation
+            .iter()
+            .filter(|o| o.model.eq_ignore_ascii_case(&dead))
+            .filter(|o| {
+                views.iter().any(|shape| match &shape.outline {
+                    Outline::Ring { outer, .. } => inside(outer, (o.x, o.y)),
+                    Outline::Strip { .. } => false,
+                })
+            })
+            .count()
+    };
+    assert_ne!(in_view(&without), 0);
+    assert_eq!(in_view(&with), 0);
 }
 
 #[test]

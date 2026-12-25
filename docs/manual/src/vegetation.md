@@ -382,7 +382,9 @@ All of them are in `naves.toml`; see [Project file](project-file.md#vegetation) 
 ## Your edits
 
 A tree you moved, replaced or removed in the GUI is an edit with the id of the tree. A rebuild finds the tree again by
-its id (and by place, within 3 m, if the id changed) and applies the edit. An edit that finds no tree is reported like
+its id (and by place, within 3 m, if the id changed) and applies the edit. This holds too for a tree in a place that
+a forest object, the view of a hunting stand or a big rock keeps free: a tree you moved or replaced stays, also there,
+and only trees you did not touch are taken away. An edit that finds no tree is reported like
 an edit of any object (`orphaned_edit`) and kept as an object of its own.
 
 ## The report

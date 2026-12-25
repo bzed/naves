@@ -695,6 +695,68 @@ fn a_stone_replaced_by_a_big_rock_keeps_the_trees_off_and_moves_no_stone() {
     );
 }
 
+/// A stone replaced by a big rock takes the trees at its place away. The edits of such trees still find them, and
+/// no stone moves for the rock.
+#[test]
+fn edits_of_trees_under_a_replaced_stone_are_found() {
+    let map = Map::new();
+    let before = map.generate(on());
+    let near = |s: &PlacedObject| -> Vec<PlacedObject> {
+        before
+            .vegetation
+            .iter()
+            .filter(|o| o.model.contains("\\t_") && (o.x - s.x).hypot(o.y - s.y) < 3.0)
+            .cloned()
+            .collect()
+    };
+    let (stone, trees) = of_kind(&before, false)
+        .into_iter()
+        .map(|s| (near(&s), s))
+        .find(|(trees, _)| trees.len() >= 2)
+        .map(|(trees, s)| (s, trees))
+        .unwrap();
+    let (deleted, moved) = (&trees[0], &trees[1]);
+    edit(&map, deleted, ObjectAction::Deleted);
+    let to = (moved.x + 0.5, moved.y);
+    edit(
+        &map,
+        moved,
+        ObjectAction::Moved {
+            at: geo(&map, to.0, to.1),
+            yaw_deg: 0.0,
+        },
+    );
+    let stones = |g: &Generated| -> Vec<PlacedObject> {
+        of_kind(g, false)
+            .into_iter()
+            .filter(|s| s.id != stone.id)
+            .collect()
+    };
+    let edited = map.generate(on());
+    edit(
+        &map,
+        &stone,
+        ObjectAction::Replaced {
+            model: BIG_ROCK_MODELS[0].path.to_string(),
+        },
+    );
+    let after = map.generate(on());
+    let orphan = after
+        .violations
+        .iter()
+        .find(|v| v.rule == Rule::OrphanedEdit);
+    assert_eq!(orphan, None);
+    assert!(after.vegetation.len() < edited.vegetation.len());
+    assert!(after.vegetation.iter().all(|o| o.id != deleted.id));
+    let stands = after.vegetation.iter().find(|o| o.id == moved.id).unwrap();
+    assert!((stands.x - to.0).hypot(stands.y - to.1) < 0.05);
+    assert_eq!((&stands.model, stands.scale), (&moved.model, moved.scale));
+    assert_eq!(stones(&after), stones(&edited));
+    let report = after.vegetation_report.as_ref().unwrap();
+    assert_eq!(report.trees, after.vegetation.len());
+    assert_eq!(after.vegetation.len(), after.vegetation_heights.len());
+}
+
 /// Stones give way to every plant, to a bush as to a tree.
 #[test]
 fn stones_keep_off_the_bushes() {

@@ -206,6 +206,9 @@ one that already stands, until the number is reached. If the map has fewer good 
 The view gives a mapped stand deep in the forest its own small opening of about 600 m². At the edge it only takes the small trees of the soft edge away. The forest outline and the
 forest floor stay as they are, so the ground in an opening is forest floor with bushes.
 
+The user's edits of trees come first: they are matched against all plants, then the generated plants in a free place are taken away. A tree the user moved, replaced or put there stays, a deleted one stays deleted.
+The same holds for big rocks (5.8), also for one that the user put in the place of a stone. The stones keep off the trunks as they were before that last clearing, so no stone moves for it.
+
 ### 5.6 Loot
 
 - The mission's `mapgrouppos.xml` gets one `<group>` for every object of the **finished** object list whose model is one of the two stands or the shack. So a moved, replaced or deleted object is
