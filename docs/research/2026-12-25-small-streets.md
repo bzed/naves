@@ -1,0 +1,116 @@
+<!--
+SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Residential streets as small roads
+
+Task 7 of the [buildings plan](../superpowers/plans/2026-12-24-naves-buildings.md): `residential`, `living_street` and `service` roads are
+built from the 7 m `asf3` pieces instead of the 10 m `city` pieces. The rule is in the code and switched off (`SMALL_STREETS_ENABLED`).
+Checked on 2026-12-25 on a copy of the Berchtesgaden example (1:2, terrain size 2048), built twice with the real tools: once
+without the rule, once with it. The same cameras photographed both maps in the game (local server, headless client). At 16 of the cameras the height of the drivable surface was read every
+0.25 m over 30 m, in three lanes 1.2 m apart.
+
+## Figures
+
+| | Without | With |
+|---|---|---|
+| `city` roads | 71.4 km | 0 |
+| `asf3` roads | 31.8 km | 103.3 km |
+| junction pieces | 180 | 261 |
+| crossings without a piece (overlays and joins) | 929 | 857 |
+| parts of the network that are not connected | 101 | 101 |
+| all findings | 7202 | 6541 |
+| `road_misses_terrain` | 3451 | 2973 |
+| `road_conflict` | 1374 | 1103 |
+| not drivable | 2840 m | 2673 m |
+| `road_gap` | 68 | **90** |
+| `road_grade` | 24 | **29** |
+| `overlay_end_shows` | 27 | **32** |
+| `road_kink` | 9 | **12** |
+| parallel roads removed | 95 runs, 4521 m | 71 runs, 4304 m |
+| car parks and other lots whose surface changes | | 0 |
+
+## What the game shows
+
+**The surface changes more than the width.** `city` is grey asphalt with a white centre line and edge lines. `asf3` is cracked, dusty and
+brown, without any line, and its edges fray into the ground. At eye level it looks like a worn country lane or a dirt track. With the rule
+every residential street of the town looks like that. Between the streets there is more room.
+
+| Site (map metres) | With the rule | What is seen |
+|---|---|---|
+| crossroads 6205, 7345 | better | the crossing is clean; before, the right arm was set off to the side and the lines did not meet |
+| T 5040, 6892 | better | the bare corner beside the T is closed, and streets that ran into each other are separate |
+| main road 4895, 6832, now 4886, 6855 | **worse** | the street makes a sharp bend, runs beside the main road and ends about half a street width beside the arm of the junction piece. At 4873, 6818, where three small streets meet, a patch of bare ground is left in the middle |
+| town centre 6320, 7496 | same | same layout, more room between the streets |
+| slope 6034, 5115 | same | follows the slope equally well; one thin open slit across the street, seen from above only; no step in height |
+| parallel road 6329, 7342 | same | one street in both; it lies on the other line, below a higher bank. See the open points for the loop beside it |
+| parallel road 2398, 6837 | better | the double bend where the road changed its width is gone |
+| fork 5509, 5786 | better | holes between the overlaid roads are gone, but two streets run together at a narrow angle |
+| fork 5630, 6773 | better | three clean junctions instead of roads laid over each other |
+| bridge 2456, 6104 | **much worse** | **the deck ends 1.1 m above the main road**, so the bridge cannot be driven. Without the rule it meets the road within 2 cm. At the other end a bare wedge of ground lies between the street and the deck, without a step |
+| overlay end 6133, 7050 | better | one short stub that leads nowhere, instead of three overlapping fragments |
+| gap 6869, 7911 | better to drive, not to look at | the deck covers the reported 6.6 m, the bare strip in front of it and the step at the main road are gone. New: a hole beside the street under the left corner of the deck (0.24 m), and the brown arm of the junction piece lies as a patch across half of the main road |
+| new gap of 2.1 m, 5174, 5900 | same | no open strip: the pieces overlap with notched edges, not noticed at eye level |
+| new gap of 0.7 m, 5228, 5758 | slightly worse | a small wedge at the left edge, visible from close; the lane is closed, no step |
+| car park 6230, 7074 | same | shows as soil in **both** maps, see below |
+| roundabout 6190, 7019 | same | the ring does not change, only the streets that lead to it |
+
+**Can a vehicle hit an edge?** Not at a gap between road pieces: the game reports that these pieces have no collision shape, so there is
+only the step in height, and none of 6 cm or more was measured at the street end on the main road, at the two new gaps, at the slit or at the
+three-street junction. Bridge decks are the exception:
+
+| Deck | Without | With |
+|---|---|---|
+| 2456, 6104, at the main road | under 0.03 m | **1.1 m in all three lanes** |
+| 2456, 6104, at the street | 0.02 m | none |
+| 6869, 7911, at the main road | 0.3 to 0.4 m in two of three lanes | none |
+| 6869, 7911, at the street | up to 0.03 m | 0.24 m in the outer lane, at the hole; none in the others |
+
+Nothing was driven, and only these two decks were measured.
+
+## Causes of the two defects
+
+**Street end at the main road, 4886, 6855.** There is no `asf3` piece short enough to reach the port of the junction piece exactly. The
+placement then tries to move the junction, and it accepted a move of 22 m after which the street arrives 60 degrees off the port. It
+compares the number and the size of the gaps, not their angle. This can happen without the rule too: gaps more than 20 degrees off number
+9 without and 11 with it.
+
+**Bridge, 2456, 6104.** The game has a junction piece for a secondary road with an `asf3` side road and none with a `city` one, so only
+with the rule a piece is placed 5 m from the end of the deck. The 2.2 m between its side port and the deck are too short for a road piece.
+That leaves the wedge, and nothing ties the height of the junction to the deck: the main road takes the junction's height and the deck that
+of the ground under its end. A build without that junction model has a step of 4 mm. A junction piece beside a deck end can do the same
+without the rule.
+
+## Deck ends on all maps
+
+The height of every deck end against the road that joins it, taken from the built terrain (not from the game), after the fixes:
+
+| Deck ends | Without | With |
+|---|---|---|
+| counted | 61 | 59 |
+| more than 0.15 m off | 26 | 24 |
+| more than 0.3 m off | 15 | 13 |
+| more than 0.5 m off | 14 | 12 |
+
+The worst are there with and without the rule: 3.7 m at 8145, 7705, 3.5 m at 5121, 7924, 3.2 m at 6066, 6495 and 2.4 m at 6101, 6621. They
+deserve a task of their own. The count samples up to 1.2 m from the middle of the road, so it misses corners such as the one at 6869, 7911.
+
+## Open points
+
+- **The look of `asf3`** is the main question for the decision, more than the gaps.
+- **The deck 1.1 m above the road** at 2456, 6104 is not reported by any finding. The 1.1 m of `road_gap` there is how far the
+  street misses in plan; that the step in height is also 1.1 m is chance.
+- `road_gap` 68 -> 90. Of the four new or changed gaps in the pictures, two show bare ground to the player (main road, bridge) and two hardly
+  show. The number of metres in the finding does not say which.
+- Forks that keep both roads: 24 parallel runs (445 m) are now built. The two in the pictures look acceptable.
+- Overlay ends 27 -> 32: the worst one looks better than before.
+- Kinks 9 -> 12: the one in the pictures is at the bridge 2456, 6104.
+- The loop street around the car park at 6356, 7329 (way 51582515) was cut off after its first 20 m in the pictured build. A
+  road that ended under its own start got its end cap where it crosses itself. This is fixed; it was not checked in the game again.
+- Way 229417072 at 5556, 5487 is still wrong with the rule and no finding says so: its pieces leave the street's line, run a circle up to
+  30 m east of it and come back. The cause is not traced.
+- The car park at 6230, 7074 is `tarmac` in both reports, but it has 30 m² and gets no slot among the four materials of its terrain tile, so it
+  is drawn as soil, as the manual says for small lots. The rule does not change that.
+
+Maintainer, 2026-12-25: towns need paved-looking streets, asf3 looks like a dirt track there; the grey set asf3sakhal is tried next. The switch stays off.
