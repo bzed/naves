@@ -1,0 +1,4 @@
+<prototype>
+    <group name="Land_A"><container name="c" /></group>
+    <group name="Land_B" />
+</prototype>

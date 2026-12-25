@@ -31,6 +31,9 @@ All notable changes to this project are documented here. The format follows
 - A placed model can be pitched and rolled: `pitch_deg` and `roll_deg` in `edits/objects.toml` and in the MCP tools
   `model_place` and `model_change`. Road pieces, junctions, bridges and panels stay upright. Older versions of Náves
   do not read a file that has these fields.
+- Buildings placed by hand are listed for loot: every object of the map whose class the server mission knows
+  (`mapgroupproto.xml` of `dayzOffline.enoch`) gets its entry in the built mission's `mapgrouppos.xml`. Loot itself
+  also needs economy files made for the map, which Náves does not write yet.
 - The model browser of the editor lists every model of the game, not only the road pieces: the Objects level and
   *Everything* show houses, plants, props and the rest, read from the DayZ game install, with chips for the
   categories (Roads, Buildings, Plants, Props, Military, Water, Rail), rows with in-game name, class and size, and a

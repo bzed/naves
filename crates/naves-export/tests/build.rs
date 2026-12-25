@@ -2912,3 +2912,84 @@ fn a_pole_that_only_the_server_could_have_is_left_to_the_staging() {
     build(&proj, &env.tools(), &|_| *steps.borrow_mut() += 1).unwrap_err();
     assert!(*steps.borrow() > 1, "stopped before the generation");
 }
+
+// ---- loot ----
+
+/// Writes the loot classes of the fake server's mission.
+fn loot_proto(env: &FakeEnv, text: &str) {
+    let file = env
+        .tools()
+        .dayz_server
+        .join("mpmissions/dayzOffline.enoch/mapgroupproto.xml");
+    std::fs::write(file, text).unwrap();
+}
+
+#[test]
+fn a_house_placed_by_hand_has_a_loot_group() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, INSIDE);
+    // the centre of the box is (0.5, 3, 0): off the zero of the model, to the east when it is not turned
+    client_archive(
+        &env,
+        "structures_loot",
+        "DZ\\structures\\loot",
+        &[(
+            "House.p3d",
+            mlod_box([0.0, 1.0, -3.0], [1.0, 5.0, 3.0], false),
+        )],
+    );
+    loot_proto(
+        &env,
+        "<prototype><group name=\"Land_House\"/></prototype>\n",
+    );
+    let model = "dz\\structures\\loot\\house.p3d";
+    let yaws = [0.0, 90.0, 270.0];
+    let places: Vec<Place> = yaws
+        .iter()
+        .zip([300.0, 400.0, 500.0])
+        .map(|(&yaw_deg, x)| Place {
+            yaw_deg,
+            ..Place::at(model, (x, 375.0))
+        })
+        .collect();
+    place(&proj, &p, &places);
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    let written = std::fs::read_to_string(out.mission_dir.join("mapgrouppos.xml")).unwrap();
+    let entries: Vec<&str> = written
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("<group "))
+        .collect();
+    let transforms = staged_transforms(&proj, model);
+    let turns = [
+        ("0.000000", "90.000000", (300.5, 375.0)),
+        ("90.000000", "0.000000", (400.0, 374.5)),
+        ("-90.000000", "180.000000", (500.0, 375.5)),
+    ];
+    let expected: Vec<String> = transforms
+        .iter()
+        .zip(turns)
+        .map(|(t, (yaw, a, (x, z)))| {
+            assert!(
+                (t[9] - x).abs() < 0.01 && (t[11] - z).abs() < 0.01,
+                "the centre of the model: {t:?}"
+            );
+            format!(
+                "<group name=\"Land_House\" pos=\"{:.6} {:.6} {:.6}\" rpy=\"0 0 {yaw}\" a=\"{a}\"/>",
+                t[9], t[10], t[11]
+            )
+        })
+        .collect();
+    assert_eq!(entries, expected);
+}
+
+#[test]
+fn a_damaged_proto_file_stops_the_build_before_binarize() {
+    let (_dir, env, proj) = setup();
+    project(&proj, INSIDE);
+    loot_proto(&env, "<prototype><group name=\"Land_A\">");
+    let list = recording_proton(&env, 0);
+    let error = build(&proj, &env.tools(), &quiet).unwrap_err();
+    assert!(error.to_string().contains("mapgroupproto.xml"), "{error}");
+    assert!(!list.exists(), "binarize did not run");
+}

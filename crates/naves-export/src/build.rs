@@ -56,7 +56,7 @@ use crate::catalog_read::{
 use crate::config::{navmesh_seed, prefix, world_config_declaring};
 use crate::generate::{Generated, Stages};
 use crate::layers::{LayerSet, build_layers, climate_materials, missing_world_pack};
-use crate::mission::{MissionError, write_mission};
+use crate::mission::{MissionError, loot_classes, loot_groups, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
 use crate::scripts::{MISSION_SCRIPT_DIR, MISSION_SCRIPT_FILE, mission_script};
 use crate::staged_models::{
@@ -2072,6 +2072,8 @@ fn build_with_in_pool(
     // All sources are read before anything is cleaned or any tool runs, so a bad file costs nothing.
     let mut chosen = Chosen::open(project, tools)?;
     chosen.check_edits(project, project_dir)?;
+    let mpmissions = tools.dayz_server.join("mpmissions");
+    let with_loot = loot_classes(&mpmissions)?;
     let mut generated =
         crate::generate::generate_in_pool(project_dir, project, tools, stages, None, progress)?;
     add_source_notices(project_dir, project, &mut generated);
@@ -2129,6 +2131,8 @@ fn build_with_in_pool(
         warnings: model_warnings,
     } = ready_world(&layout, tools, &mut generated, &mut chosen)?;
     warnings.extend(model_warnings);
+    // the world's objects, placed by hand or generated, whose class has loot
+    let loot = loot_groups(&objects, &with_loot);
     let declared = chosen.declare(&general, tools)?;
     warnings.extend(declared.warnings);
     let (heightmap, names) = (&generated.heightmap, &generated.place_names);
@@ -2154,10 +2158,11 @@ fn build_with_in_pool(
     let half = narrow(project.map_size_m() / 2.0);
     let new_mission = tracing::debug_span!("stage.write_mission").in_scope(|| {
         write_mission(
-            &tools.dayz_server.join("mpmissions"),
+            &mpmissions,
             &layout.new_missions,
             &layout.world,
             (half, half),
+            &loot,
         )
     })?;
 
