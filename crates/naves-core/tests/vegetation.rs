@@ -315,6 +315,7 @@ fn line(id: &str, original: &[(f64, f64)], built: Vec<Vec<(f64, f64)>>) -> Built
         original: original.to_vec(),
         built,
         half_width_m: 2.0,
+        unpaved: false,
     }
 }
 
@@ -1244,6 +1245,7 @@ fn road_strip(y: f64, half: f64) -> Surroundings {
             original: line.clone(),
             built: vec![line.clone()],
             half_width_m: half,
+            unpaved: false,
         }],
         kept: vec![KeptShape {
             kind: KeepKind::Road,
@@ -1505,6 +1507,7 @@ fn stream(original_y: f64, built_y: f64) -> Surroundings {
             original: line(original_y),
             built: vec![line(built_y)],
             half_width_m: 1.0,
+            unpaved: false,
         }],
         kept: vec![KeptShape {
             kind: KeepKind::WaterBank,

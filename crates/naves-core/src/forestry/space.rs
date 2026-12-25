@@ -123,8 +123,20 @@ fn crosses(a: Point, b: Point, c: Point, d: Point) -> bool {
     side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
 }
 
+/// The point of the segment `a`-`b` that is nearest to `at`.
+pub(super) fn foot_of(at: Point, a: Point, b: Point) -> Point {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length2 = dx * dx + dy * dy;
+    let t = if length2 > 0.0 {
+        (((at.0 - a.0) * dx + (at.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (a.0 + t * dx, a.1 + t * dy)
+}
+
 /// The distance between a convex outline and the segment `a`-`b`, 0 where they meet.
-fn outline_distance(outline: &[Point], a: Point, b: Point) -> f64 {
+pub(super) fn outline_distance(outline: &[Point], a: Point, b: Point) -> f64 {
     if ring_contains(outline, a)
         || ring_contains(outline, b)
         || sides(outline).any(|(c, d)| crosses(a, b, c, d))
@@ -322,20 +334,18 @@ impl<'a> Space<'a> {
             if !way {
                 continue;
             }
-            let (dx, dy) = (e.b.0 - e.a.0, e.b.1 - e.a.1);
-            let length2 = dx * dx + dy * dy;
-            let t = if length2 > 0.0 {
-                (((at.0 - e.a.0) * dx + (at.1 - e.a.1) * dy) / length2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let p = (e.a.0 + t * dx, e.a.1 + t * dy);
+            let p = foot_of(at, e.a, e.b);
             let d = (p.0 - at.0).hypot(p.1 - at.1);
             if d <= reach_m && best.is_none_or(|(b, _)| d < b) {
                 best = Some((d, p));
             }
         }
         best.map(|(_, p)| p)
+    }
+
+    /// The side of the map in metres.
+    pub(super) fn size_m(&self) -> f64 {
+        self.size
     }
 
     fn on_map(&self, at: Point) -> bool {
@@ -402,13 +412,40 @@ impl<'a> Space<'a> {
         .map(|e| (e.a, e.b, e.half_m))
     }
 
-    /// The distance from `at` to the edge of the nearest shape of `kind` (from outside an area), if one is within
-    /// `reach_m`.
-    pub(super) fn distance_to(&self, kind: KeepKind, at: Point, reach_m: f64) -> Option<f64> {
-        self.edges_near(kind, at, reach_m)
-            .map(|(a, b, half_m)| (segment_distance(at, a, b) - half_m).max(0.0))
-            .filter(|&d| d <= reach_m)
-            .min_by(f64::total_cmp)
+    /// Whether a shape of `kind` lies on `at`.
+    pub(super) fn covers(&self, kind: KeepKind, at: Point) -> bool {
+        let is = |shape: usize| self.shapes.get(shape).is_some_and(|s| s.0 == kind);
+        self.cells_of(at, at)
+            .filter_map(|i| self.cells.get(i))
+            .any(|cell| {
+                cell.edges
+                    .iter()
+                    .any(|e| is(e.shape) && segment_distance(at, e.a, e.b) <= e.half_m)
+                    || cell.rings.iter().any(|&s| is(s) && self.inside(s, at))
+            })
+    }
+
+    /// The nearest shape of one of `kinds` whose edge is within `reach_m` of `at`: the distance to that edge, 0 on
+    /// the shape, and the nearest point of its line (of its side, for an area).
+    pub(super) fn nearest_shape(
+        &self,
+        kinds: &[KeepKind],
+        at: Point,
+        reach_m: f64,
+    ) -> Option<(f64, Point)> {
+        let near = kinds
+            .iter()
+            .flat_map(|&kind| self.edges_near(kind, at, reach_m))
+            .map(|(a, b, half_m)| {
+                let p = foot_of(at, a, b);
+                (((p.0 - at.0).hypot(p.1 - at.1) - half_m).max(0.0), p)
+            })
+            .filter(|&(d, _)| d <= reach_m)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if kinds.iter().any(|&kind| self.covers(kind, at)) {
+            return Some((0.0, near.map_or(at, |n| n.1)));
+        }
+        near
     }
 
     /// From now on `object`, and what it keeps open, is in the way.

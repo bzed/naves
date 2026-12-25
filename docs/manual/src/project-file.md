@@ -486,14 +486,16 @@ forest outline without the dwarf-pine belt and the tree groups. What OpenStreetM
 `amenity=game_feeding`) is placed anyway and taken off the number. A map with too few good places gets fewer. The seed is
 `[vegetation] seed`.
 
+A road counts as unpaved when its `surface` tag says so. Without that tag a gravel or dirt road is unpaved.
+
 | Field | Default | Valid values |
 |---|---|---|
 | `hunting_stand` | 2.0 | 0 to 50; hunting stands, at clearings and forest lines, at least 300 m apart |
-| `feed_shack` | 1.2 | 0 to 50; big feeding shacks |
-| `feed_rack` | 3.0 | 0 to 50; small feeding racks |
-| `beetle_trap` | 1.7 | 0 to 50; beetle traps |
-| `anthill` | 10.0 | 0 to 50; groups of anthills |
-| `wood_piles` | 2.0 | 0 to 50; rows of wood piles |
+| `feed_shack` | 1.2 | 0 to 50; big feeding shacks, 10 m or more inside the forest, 10 to 100 m from a road or path, the ladder towards it, at least 400 m apart |
+| `feed_rack` | 3.0 | 0 to 50; small feeding racks, 5 m or more inside the forest, 10 m or more from a road or path, at least 150 m apart |
+| `beetle_trap` | 1.7 | 0 to 50; beetle traps, in stands that are at least half conifers, at least 100 m apart |
+| `anthill` | 10.0 | 0 to 50; anthills, in conifer stands, in groups of 1 to 3 within 25 m |
+| `wood_piles` | 2.0 | 0 to 50; rows of 2 to 5 wood piles, 1 m beside an unpaved road or a track with forest on both sides, at least 150 m apart |
 
 ## `[weather]`
 

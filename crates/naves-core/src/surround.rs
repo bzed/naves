@@ -27,11 +27,11 @@ pub use follow::{
 pub use mask::ExclusionMask;
 pub use power::power_surroundings;
 
-use crate::catalog::PieceCatalog;
+use crate::catalog::{Family, PieceCatalog};
 use crate::features::{Feature, FeatureKind};
 use crate::fill::Form;
 use crate::heightmap::MapGeo;
-use crate::lot::LotArea;
+use crate::lot::{LotArea, Paving};
 use crate::osm::OsmLand;
 use crate::osmkind::{self, ElementRef, Kind};
 use crate::profile::RoadStrip;
@@ -66,6 +66,9 @@ pub struct BuiltLine {
     pub built: Vec<Vec<(f64, f64)>>,
     /// Half the width of what was built, in map metres.
     pub half_width_m: f64,
+    /// A road or track without a paved surface: its `surface` tag says so, or it has no such tag and is of a gravel
+    /// or dirt family. Never set for a footpath, a railway or water.
+    pub unpaved: bool,
 }
 
 /// What is kept free of vegetation, by what it is (the rows of the table of design 9.2, rule 5).
@@ -326,7 +329,7 @@ fn line_distance(line: &[(f64, f64)], at: (f64, f64)) -> f64 {
 }
 
 /// The width of the first piece of a family in the catalog, else the family's nominal width.
-fn family_width(catalog: Option<&PieceCatalog>, family: crate::catalog::Family) -> f64 {
+fn family_width(catalog: Option<&PieceCatalog>, family: Family) -> f64 {
     catalog
         .and_then(|c| c.pieces(family).first())
         .map_or(family.width_m(), |p| p.width)
@@ -493,7 +496,7 @@ pub fn road_surroundings(
     let (mut built, half) = built_courses(graph, net, features, catalog, &unplaced);
     for (i, feature) in features.iter().enumerate() {
         match feature.kind {
-            FeatureKind::Road { family, .. } => out.lines.push(BuiltLine {
+            FeatureKind::Road { family, paving, .. } => out.lines.push(BuiltLine {
                 id: feature.id.clone(),
                 kind: LineKind::Road,
                 original: feature.points.clone(),
@@ -502,6 +505,9 @@ pub fn road_surroundings(
                     .get(&i)
                     .copied()
                     .unwrap_or_else(|| family_width(catalog, family) / 2.0),
+                unpaved: paving.map_or(matches!(family, Family::Grav | Family::Mud), |p| {
+                    p == Paving::Unpaved
+                }),
             }),
             FeatureKind::Path { width_m, .. } => out.lines.push(BuiltLine {
                 id: feature.id.clone(),
@@ -509,6 +515,7 @@ pub fn road_surroundings(
                 original: feature.points.clone(),
                 built: vec![feature.points.clone()],
                 half_width_m: width_m / 2.0,
+                unpaved: false,
             }),
             // railways and waterways are no lines of the road graph: what they keep free comes from elsewhere
             FeatureKind::Rail { .. }
@@ -581,6 +588,7 @@ pub fn rail_lines(
                 original: feature.points.clone(),
                 built: runs,
                 half_width_m: half.get(&i).copied().unwrap_or(0.0),
+                unpaved: false,
             });
         }
     }
@@ -948,6 +956,7 @@ pub fn osm_surroundings(
                 original: line.clone(),
                 built: vec![line.clone()],
                 half_width_m: half,
+                unpaved: false,
             });
             out.kept.push(strip(KeepKind::WaterBank, line, half));
         }
@@ -968,6 +977,7 @@ mod move_water_tests {
             original: line.clone(),
             built: vec![line.clone()],
             half_width_m: 1.0,
+            unpaved: false,
         };
         (built, strip(KeepKind::WaterBank, line, 1.0))
     }

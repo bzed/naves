@@ -14,7 +14,7 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - `naves.toml` has a table `[forest_objects]`: how many hunting stands, feeding shacks, feeding racks, beetle traps,
-  anthill groups and rows of wood piles the map gets per km² of forest (0 to 50). Nothing is placed until the
+  anthills and rows of wood piles the map gets per km² of forest (0 to 50). Nothing is placed until the
   vegetation is switched on.
 - The model browser of the editor lists every model of the game, not only the road pieces: the Objects level and
   *Everything* show houses, plants, props and the rest, read from the DayZ game install, with chips for the

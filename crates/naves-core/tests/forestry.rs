@@ -17,12 +17,14 @@ use naves_core::forestry::mapped::{LeftOut, mapped};
 use naves_core::forestry::models::{FOREST_MODELS, ForestModel, ObjectKind};
 use naves_core::forestry::random::{Placed, TILE_M, stands};
 use naves_core::forestry::space::{Space, kept_free};
-use naves_core::forestry::{ForestObject, ForestryInput};
+use naves_core::forestry::{ForestObject, ForestryBuilt, ForestryInput, build};
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::objects::ObjectId;
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceClass, SurfaceGrid};
-use naves_core::surround::{Earthwork, ExclusionMask, KeepKind, KeptShape, Outline, Surroundings};
+use naves_core::surround::{
+    BuiltLine, Earthwork, ExclusionMask, KeepKind, KeptShape, LineKind, Outline, Surroundings,
+};
 use naves_core::validate::Rule;
 use naves_core::vegetation::bands::Band;
 use naves_core::vegetation::forest::Forest;
@@ -69,6 +71,8 @@ struct World {
     base: Heightmap,
     next_id: i64,
     bands: Vec<Band>,
+    /// The share of conifers at a place.
+    conifer: fn((f64, f64)) -> f64,
 }
 
 impl World {
@@ -86,6 +90,7 @@ impl World {
             base: flat(),
             next_id: 1,
             bands: Vec::new(),
+            conifer: |_| 1.0,
         }
     }
 
@@ -192,6 +197,46 @@ impl World {
         );
     }
 
+    /// A road with its built line, as `road_surroundings` gives them.
+    fn built_road(&mut self, line: &[(f64, f64)], half_m: f64, unpaved: bool) {
+        self.keep(
+            KeepKind::Road,
+            Outline::Strip {
+                line: line.to_vec(),
+                half_m,
+            },
+        );
+        self.surroundings.lines.push(BuiltLine {
+            id: format!("osm/way/{}", self.surroundings.lines.len()),
+            kind: LineKind::Road,
+            original: line.to_vec(),
+            built: vec![line.to_vec()],
+            half_width_m: half_m,
+            unpaved,
+        });
+    }
+
+    fn track(&mut self, from: (f64, f64), to: (f64, f64)) {
+        self.built_road(&[from, to], 2.0, true);
+    }
+
+    /// Sets the densities: stands, shacks, racks, wood piles, traps, anthills.
+    fn densities(&mut self, d: [f64; 6]) {
+        let s = &mut self.project.forest_objects;
+        [
+            s.hunting_stand,
+            s.feed_shack,
+            s.feed_rack,
+            s.wood_piles,
+            s.beetle_trap,
+            s.anthill,
+        ] = d;
+    }
+
+    fn build(&self) -> ForestryBuilt {
+        self.with(build)
+    }
+
     fn with<T>(&self, run: impl FnOnce(&ForestryInput<'_>) -> T) -> T {
         let frame = self.frame();
         let earth = Earthwork::new(&self.base, &self.heightmap);
@@ -203,7 +248,7 @@ impl World {
                 SurfaceClass::Grass
             }
         });
-        let share = |_: (f64, f64)| 1.0;
+        let share = self.conifer;
         run(&ForestryInput {
             project: &self.project,
             osm: Some(&self.osm),
@@ -684,9 +729,18 @@ fn a_clearing_of_0_3_ha_gets_a_stand() {
     let id = o.id.to_string();
     assert!(id.starts_with("forest/hunting_stand:"), "{id}");
     let tile = |v: f64| (v / TILE_M).floor() as i32;
-    let feature = format!("hunting_stand:{}:{}", tile(o.at.0), tile(o.at.1));
     // the point is moved by a few metres at most, so it is still in or beside its tile
-    assert_eq!(o.id.feature.split(':').next(), feature.split(':').next());
+    let numbers: Vec<i32> =
+        o.id.feature
+            .split(':')
+            .skip(1)
+            .map(|n| n.parse().expect("a number"))
+            .collect();
+    let [x, y] = numbers[..] else {
+        panic!("a tile: {id}");
+    };
+    assert!((x - tile(o.at.0)).abs() <= 1, "{id} {:?}", o.at);
+    assert!((y - tile(o.at.1)).abs() <= 1, "{id} {:?}", o.at);
     assert!(o.id.slot < 16);
 }
 
@@ -950,4 +1004,454 @@ fn density_above_50_is_an_error() {
             assert!(error.contains(&format!("forest_objects.{key}")), "{error}");
         }
     }
+}
+
+const SHACKS: usize = 1;
+const RACKS: usize = 2;
+const PILES: usize = 3;
+
+fn only(kind: usize) -> [f64; 6] {
+    let mut d = [0.0; 6];
+    d[kind] = 50.0;
+    d
+}
+
+fn of(built: &ForestryBuilt, kind: ObjectKind) -> Vec<&ForestObject> {
+    built
+        .objects
+        .iter()
+        .filter(|o| o.model.kind == kind)
+        .collect()
+}
+
+/// The distance from `p` to the segment `a`-`b`.
+fn from_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    dist(p, (a.0 + t * dx, a.1 + t * dy))
+}
+
+/// The rows of piles by their id, the piles of each by slot.
+fn rows(built: &ForestryBuilt) -> BTreeMap<(String, u32), Vec<&ForestObject>> {
+    let mut rows: BTreeMap<(String, u32), Vec<&ForestObject>> = BTreeMap::new();
+    for o in of(built, ObjectKind::WoodPile) {
+        rows.entry((o.id.feature.clone(), o.id.slot / 8))
+            .or_default()
+            .push(o);
+    }
+    rows
+}
+
+#[test]
+fn the_shack_ladder_points_to_the_road() {
+    let mut w = World::big();
+    w.road((0.0, 1000.0), (2048.0, 1000.0), 3.0);
+    w.densities(only(SHACKS));
+    let built = w.build();
+    let shacks = of(&built, ObjectKind::Shack);
+    assert!(!shacks.is_empty(), "{:?}", built.report);
+    for o in shacks {
+        let to_road = (0.0, (1000.0 - o.at.1).signum());
+        assert!(angle_deg(ladder(o), to_road) < 1.0, "{o:?}");
+    }
+}
+
+#[test]
+fn a_shack_keeps_10_to_100_m_from_the_road() {
+    let mut w = World::big();
+    w.densities(only(SHACKS));
+    assert!(
+        of(&w.build(), ObjectKind::Shack).is_empty(),
+        "no road, no shack"
+    );
+    w.road((0.0, 1000.0), (2048.0, 1000.0), 3.0);
+    let built = w.build();
+    let shacks = of(&built, ObjectKind::Shack);
+    assert!(!shacks.is_empty(), "{:?}", w.project.forest_objects);
+    for (i, a) in shacks.iter().enumerate() {
+        let d = (a.at.1 - 1000.0).abs() - 3.0;
+        assert!((10.0..=100.0).contains(&d), "{d}");
+        assert_eq!(a.id.slot / 8, 0, "8 candidates a tile");
+        for b in &shacks[i + 1..] {
+            assert!(dist(a.at, b.at) >= 400.0);
+        }
+    }
+    // the forest is only 8 m deep
+    let mut w = World::big();
+    w.forest(|_, y| (1020.0..1036.0).contains(&y));
+    w.road((0.0, 1000.0), (2048.0, 1000.0), 3.0);
+    w.densities(only(SHACKS));
+    assert!(
+        of(&w.build(), ObjectKind::Shack).is_empty(),
+        "{:?}",
+        w.project.forest_objects
+    );
+}
+
+#[test]
+fn piles_stand_parallel_1_m_beside_the_track() {
+    let mut w = World::big();
+    // a slanting track
+    let (from, to) = ((0.0, 500.0), (2048.0, 1400.0));
+    w.track(from, to);
+    w.densities(only(PILES));
+    let built = w.build();
+    let rows = rows(&built);
+    assert!(rows.len() >= 5, "{:?}", built.report);
+    assert_eq!(built.report.wood_piles.random, rows.len());
+    let along = {
+        let length = dist(from, to);
+        ((to.0 - from.0) / length, (to.1 - from.1) / length)
+    };
+    let mut sides = [0, 0];
+    for row in rows.values() {
+        assert!((2..=5).contains(&row.len()), "{}", row.len());
+        for o in row {
+            let x = world(o, (1.0, 0.0));
+            assert!((x.0 * along.1 - x.1 * along.0).abs() < 1e-6, "parallel");
+            let c = outline(o);
+            // the track is straight and longer than the row: a corner is the nearest point
+            let near = c
+                .iter()
+                .map(|&p| from_segment(p, from, to))
+                .fold(f64::MAX, f64::min)
+                - 2.0;
+            assert!((near - 1.0).abs() < 0.01, "{near}");
+            let left = along.0 * (o.at.1 - from.1) - along.1 * (o.at.0 - from.0) > 0.0;
+            sides[usize::from(left)] += 1;
+        }
+        for pair in row.windows(2) {
+            assert!((dist(pair[0].at, pair[1].at) - 2.5).abs() < 0.1);
+        }
+    }
+    assert!(sides[0] > 0 && sides[1] > 0, "{sides:?}");
+    let all: Vec<_> = rows.values().collect();
+    for (i, a) in all.iter().enumerate() {
+        for b in &all[i + 1..] {
+            for p in *a {
+                assert!(b.iter().all(|q| dist(p.at, q.at) >= 150.0));
+            }
+        }
+    }
+}
+
+#[test]
+fn piles_need_an_unpaved_road_with_forest_on_both_sides() {
+    let count = |w: &mut World| {
+        w.densities(only(PILES));
+        of(&w.build(), ObjectKind::WoodPile).len()
+    };
+    let (a, b) = ((0.0, 1000.0), (2048.0, 1000.0));
+    let mut w = World::big();
+    w.built_road(&[a, b], 2.0, false);
+    assert_eq!(count(&mut w), 0, "paved");
+    let mut w = World::big();
+    w.track(a, b);
+    w.forest(|_, y| y < 1000.0);
+    assert_eq!(count(&mut w), 0, "forest on one side");
+    w.forest(|_, y| !(1000.0..1030.0).contains(&y));
+    assert_eq!(count(&mut w), 0, "forest more than 20 m away");
+    w.forest(|_, y| !(1000.0..1015.0).contains(&y));
+    assert!(count(&mut w) > 0);
+    // a bridge is no place for a row
+    let mut w = World::big();
+    w.track(a, b);
+    w.keep(
+        KeepKind::Deck,
+        Outline::Ring {
+            outer: vec![
+                (0.0, 998.0),
+                (2048.0, 998.0),
+                (2048.0, 1002.0),
+                (0.0, 1002.0),
+            ],
+            holes: Vec::new(),
+        },
+    );
+    assert_eq!(count(&mut w), 0, "on a deck");
+}
+
+#[test]
+fn a_row_on_a_bent_road_stays_within_1_to_4_m() {
+    let mut w = World::big();
+    // a zigzag: bends of 90 degrees every 14 m
+    let line: Vec<(f64, f64)> = (0..200)
+        .map(|i| (f64::from(i) * 10.0, 1000.0 + f64::from(i % 2) * 10.0))
+        .collect();
+    w.built_road(&line, 2.0, true);
+    w.densities(only(PILES));
+    let built = w.build();
+    let piles = of(&built, ObjectKind::WoodPile);
+    assert!(!piles.is_empty(), "{:?}", w.project.forest_objects);
+    for o in piles {
+        let gap = outline(o)
+            .iter()
+            .flat_map(|&p| line.windows(2).map(move |s| from_segment(p, s[0], s[1])))
+            .fold(f64::MAX, f64::min)
+            - 2.0;
+        assert!((1.0 - 1e-6..=4.0 + 1e-6).contains(&gap), "{gap}");
+    }
+}
+
+#[test]
+fn a_row_that_does_not_fit_is_shorter_never_1() {
+    let mut w = World::big();
+    w.track((0.0, 1000.0), (2048.0, 1000.0));
+    // lots that leave 6 m of every 40 m: room for 2 piles, not for 3
+    for i in 0..52 {
+        let x = f64::from(i) * 40.0;
+        for (low, high) in [(975.0, 997.0), (1003.0, 1025.0)] {
+            w.keep(
+                KeepKind::Lot,
+                Outline::Ring {
+                    outer: vec![
+                        (x + 8.5, low),
+                        (x + 40.0, low),
+                        (x + 40.0, high),
+                        (x + 8.5, high),
+                    ],
+                    holes: Vec::new(),
+                },
+            );
+        }
+    }
+    w.densities(only(PILES));
+    let built = w.build();
+    let rows = rows(&built);
+    assert!(!rows.is_empty());
+    for row in rows.values() {
+        assert_eq!(row.len(), 2, "{row:?}");
+    }
+    assert!(built.report.wood_piles.random < built.report.wood_piles.wanted);
+    // room for one pile only
+    for shape in &mut w.surroundings.kept {
+        if let Outline::Ring { outer, .. } = &mut shape.outline {
+            for p in outer {
+                if (p.0 % 40.0 - 8.5).abs() < 1e-9 {
+                    p.0 -= 2.0;
+                }
+            }
+        }
+    }
+    assert!(
+        of(&w.build(), ObjectKind::WoodPile).is_empty(),
+        "{:?}",
+        w.project.forest_objects
+    );
+}
+
+#[test]
+fn traps_and_anthills_only_among_conifers() {
+    let mut w = World::big();
+    w.conifer = |at| if at.0 < 1024.0 { 0.5 } else { 0.49 };
+    w.densities([0.0, 0.0, 0.0, 0.0, 50.0, 50.0]);
+    let built = w.build();
+    let (traps, hills) = (
+        of(&built, ObjectKind::Trap),
+        of(&built, ObjectKind::Anthill),
+    );
+    assert!(traps.len() > 20 && hills.len() > 20, "{:?}", built.report);
+    for o in traps.iter().chain(&hills) {
+        assert!(o.at.0 < 1024.0, "{:?}", o.at);
+    }
+    let models: std::collections::BTreeSet<_> = traps.iter().map(|o| o.model.path).collect();
+    assert_eq!(models.len(), 3);
+    // groups of 1 to 3 within 25 m, the hills counted
+    let mut groups: BTreeMap<(&str, u32), Vec<&ForestObject>> = BTreeMap::new();
+    for o in &hills {
+        groups
+            .entry((&o.id.feature, o.id.slot / 4))
+            .or_default()
+            .push(o);
+    }
+    assert!(groups.values().any(|g| g.len() == 1));
+    assert!(groups.values().any(|g| g.len() > 1));
+    for g in groups.values() {
+        assert!(g.len() <= 3);
+        assert!(g.iter().all(|a| g.iter().all(|b| dist(a.at, b.at) <= 25.0)));
+    }
+    assert_eq!(built.report.anthill.random, hills.len());
+    // 1024 m by 2048 m of 2048 m by 2048 m of forest: the number is the forest's, not the conifers'
+    assert_eq!(built.report.anthill.wanted, 210);
+}
+
+#[test]
+fn racks_keep_off_roads_and_decks_and_so_do_stands() {
+    let mut w = World::big();
+    w.densities(only(RACKS));
+    w.road((0.0, 500.0), (2048.0, 500.0), 3.0);
+    let deck = |x0: f64, x1: f64| Outline::Ring {
+        outer: vec![(x0, 0.0), (x1, 0.0), (x1, 2048.0), (x0, 2048.0)],
+        holes: Vec::new(),
+    };
+    // a deck over all of the west half, so that its edges alone do not count
+    w.keep(KeepKind::Deck, deck(0.0, 1024.0));
+    let built = w.build();
+    let racks = of(&built, ObjectKind::Rack);
+    assert!(racks.len() > 20);
+    for o in racks {
+        assert!(o.at.0 >= 1034.0, "{:?}", o.at);
+        assert!((o.at.1 - 500.0).abs() >= 13.0, "{:?}", o.at);
+    }
+    // decks every 20 m: no place is 10 m from all of them
+    let mut w = World::big();
+    w.densities(only(RACKS));
+    for i in 0..103 {
+        let x = f64::from(i) * 20.0;
+        w.keep(KeepKind::Deck, deck(x, x + 2.0));
+    }
+    assert!(
+        of(&w.build(), ObjectKind::Rack).is_empty(),
+        "{:?}",
+        w.project.forest_objects
+    );
+    // the deck is 1 m from the forest edge, as the road of `a_stand_keeps_10_m_from_a_road`
+    let mut w = forest_line();
+    w.keep(KeepKind::Deck, deck(MID.0 + 1.0, MID.0 + 5.0));
+    assert_eq!(w.stands(50.0).objects.len(), 0);
+}
+
+#[test]
+fn no_two_objects_touch() {
+    let mut w = clearings();
+    w.road((0.0, 1000.0), (2048.0, 1000.0), 3.0);
+    w.track((500.0, 0.0), (500.0, 2048.0));
+    w.track((1500.0, 0.0), (1500.0, 2048.0));
+    w.densities([50.0; 6]);
+    let built = w.build();
+    for kind in [
+        ObjectKind::Stand,
+        ObjectKind::Shack,
+        ObjectKind::Rack,
+        ObjectKind::WoodPile,
+        ObjectKind::Trap,
+        ObjectKind::Anthill,
+    ] {
+        assert!(!of(&built, kind).is_empty(), "{kind:?}");
+    }
+    let row = |o: &ForestObject| {
+        (o.model.kind == ObjectKind::WoodPile).then(|| (o.id.feature.clone(), o.id.slot / 8))
+    };
+    for (i, a) in built.objects.iter().enumerate() {
+        for b in &built.objects[i + 1..] {
+            if row(a).is_some() && row(a) == row(b) {
+                continue;
+            }
+            assert_ne!(a.id, b.id);
+            let inside = |p: &ForestObject, q: &ForestObject| {
+                outline(p).iter().any(|&c| contains(&outline(q), c))
+            };
+            assert!(!inside(a, b) && !inside(b, a), "{a:?} {b:?}");
+        }
+    }
+    assert_eq!(built, w.build(), "the same seed gives the same");
+}
+
+/// Whether the convex ring holds `p`.
+fn contains(ring: &[(f64, f64); 4], p: (f64, f64)) -> bool {
+    let sides: Vec<f64> = (0..4)
+        .map(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % 4]);
+            (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
+        })
+        .collect();
+    sides.iter().all(|&s| s > 0.0) || sides.iter().all(|&s| s < 0.0)
+}
+
+#[test]
+fn under_a_power_line_no_stand_and_no_shack() {
+    let mut w = clearings();
+    w.road((0.0, 1000.0), (2048.0, 1000.0), 3.0);
+    for i in 0..205 {
+        let y = f64::from(i) * 10.0 + 5.0;
+        w.keep(
+            KeepKind::PowerLine,
+            Outline::Strip {
+                line: vec![(0.0, y), (2048.0, y)],
+                half_m: 0.0,
+            },
+        );
+    }
+    w.densities([50.0; 6]);
+    let built = w.build();
+    assert!(
+        of(&built, ObjectKind::Stand).is_empty(),
+        "{:?}",
+        w.project.forest_objects
+    );
+    assert!(
+        of(&built, ObjectKind::Shack).is_empty(),
+        "{:?}",
+        w.project.forest_objects
+    );
+    assert!(
+        !of(&built, ObjectKind::Rack).is_empty(),
+        "{:?}",
+        w.project.forest_objects
+    );
+    assert!(
+        !of(&built, ObjectKind::Trap).is_empty(),
+        "{:?}",
+        w.project.forest_objects
+    );
+    assert!(
+        !of(&built, ObjectKind::Anthill).is_empty(),
+        "{:?}",
+        w.project.forest_objects
+    );
+}
+
+#[test]
+fn density_0_places_none_but_the_mapped() {
+    let mut w = World::big();
+    w.track((0.0, 700.0), (2048.0, 700.0));
+    w.stand((1000.0, 700.0));
+    w.feeding((300.0, 300.0));
+    // nowhere to go
+    let lot = vec![
+        (1480.0, 1480.0),
+        (1560.0, 1480.0),
+        (1560.0, 1560.0),
+        (1480.0, 1560.0),
+    ];
+    w.keep(
+        KeepKind::Lot,
+        Outline::Ring {
+            outer: lot,
+            holes: Vec::new(),
+        },
+    );
+    w.feeding((1520.0, 1520.0));
+    w.densities([0.0; 6]);
+    let built = w.build();
+    assert_eq!(built.objects.len(), 2, "{:?}", built.objects);
+    assert_eq!(built.left_out.len(), 1);
+    let r = built.report;
+    let numbers =
+        |k: naves_core::forestry::KindReport| [k.mapped, k.random, k.wanted, k.moved, k.left_out];
+    assert_eq!(numbers(r.hunting_stand), [1, 0, 0, 1, 0]);
+    assert_eq!(numbers(r.feed_shack), [1, 0, 0, 0, 0]);
+    assert_eq!(numbers(r.feed_rack), [0, 0, 0, 0, 1]);
+    assert_eq!(numbers(r.wood_piles), [0; 5]);
+    let json = serde_json::to_value(r).expect("json");
+    assert_eq!(json["hunting_stand"]["moved"], 1);
+
+    // mapped shacks count against the shack number
+    w.densities([0.0, 1.2, 0.0, 0.0, 0.0, 0.0]);
+    let r = w.build().report;
+    assert_eq!(r.feed_shack.wanted, 4, "1.2 per km2 of 4.19 km2, less one");
+}
+
+#[test]
+fn a_map_without_forest_places_nothing() {
+    let mut w = World::big();
+    w.forest(|_, _| false);
+    w.track((0.0, 700.0), (2048.0, 700.0));
+    w.densities([50.0; 6]);
+    let built = w.build();
+    assert!(built.objects.is_empty(), "{:?}", built.objects);
+    assert_eq!(
+        built.report,
+        naves_core::forestry::ForestryReport::default()
+    );
 }

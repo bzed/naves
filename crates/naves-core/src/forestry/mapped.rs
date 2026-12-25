@@ -249,9 +249,18 @@ pub fn mapped(
     input: &ForestryInput<'_>,
     space: &mut Space<'_>,
 ) -> (Vec<ForestObject>, Vec<LeftOut>) {
-    let (mut objects, mut left) = (Vec::new(), Vec::new());
+    let placed = mapped_moved(input, space);
+    (placed.0, placed.1)
+}
+
+/// As [`mapped`], and the kinds of the objects that do not stand at their mapped place.
+pub(super) fn mapped_moved(
+    input: &ForestryInput<'_>,
+    space: &mut Space<'_>,
+) -> (Vec<ForestObject>, Vec<LeftOut>, Vec<ObjectKind>) {
+    let (mut objects, mut left, mut moved) = (Vec::new(), Vec::new(), Vec::new());
     let Some(data) = input.osm else {
-        return (objects, left);
+        return (objects, left, moved);
     };
     let projected = Projected {
         data,
@@ -286,6 +295,10 @@ pub fn mapped(
         match place(input, space, wanted, &id, from) {
             Some(object) => {
                 space.take(&object);
+                // the search starts at the mapped place itself
+                if (object.at.0 - from.0).hypot(object.at.1 - from.1) > 1e-6 {
+                    moved.push(object.model.kind);
+                }
                 objects.push(object);
             }
             None => left.push(LeftOut {
@@ -299,5 +312,5 @@ pub fn mapped(
             }),
         }
     }
-    (objects, left)
+    (objects, left, moved)
 }

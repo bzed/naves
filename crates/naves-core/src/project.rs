@@ -85,7 +85,7 @@ pub struct ForestObjectSettings {
     pub feed_rack: f64,
     /// Beetle traps.
     pub beetle_trap: f64,
-    /// Groups of anthills.
+    /// Anthills (hills, not groups of them).
     pub anthill: f64,
     /// Rows of wood piles.
     pub wood_piles: f64,
