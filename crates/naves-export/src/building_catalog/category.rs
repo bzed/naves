@@ -113,16 +113,23 @@ pub(super) fn style(path: &str, usage: &[String]) -> Style {
     }
 }
 
-/// The number in the name of a house (`house_2w03` has 2, `houseblock_3f1` has 3): `house_` or `houseblock_`, a
-/// digit from 1 to 9 and a letter.
+/// The storeys that the name of a house tells. The number of `house_<N><letter>` counts the storeys (`house_2w03`
+/// has 2); that of `houseblock_<N>f` counts the floors above the ground floor (`houseblock_3f1` has 4). N is 1 to 9.
 fn storeys_in_name(stem: &str) -> Option<u8> {
-    let rest = stem
-        .strip_prefix("house_")
-        .or_else(|| stem.strip_prefix("houseblock_"))?;
+    let (rest, block) = match stem.strip_prefix("house_") {
+        Some(rest) => (rest, false),
+        None => (stem.strip_prefix("houseblock_")?, true),
+    };
     let mut chars = rest.chars();
     let digit = chars.next()?.to_digit(10).filter(|digit| *digit > 0)?;
-    chars.next()?.is_ascii_alphabetic().then_some(())?;
-    u8::try_from(digit).ok()
+    let letter = chars.next()?;
+    let fits = if block {
+        letter == 'f'
+    } else {
+        letter.is_ascii_alphabetic()
+    };
+    fits.then_some(())?;
+    u8::try_from(digit + u32::from(block)).ok()
 }
 
 /// The number of storeys of the model with this file name: that in the name of a house, else
@@ -199,8 +206,10 @@ mod tests {
         for (stem, expected) in [
             ("house_1w01", 1),
             ("house_2w03_brown", 2),
-            ("houseblock_3f_corner1", 3),
-            ("houseblock_5f", 5),
+            ("houseblock_3f_corner1", 4),
+            ("houseblock_1f1", 2),
+            ("houseblock_5f", 6),
+            ("houseblock_2b", 3),
             ("house_0w1", 3),
             ("house_2", 3),
             ("house_22w", 3),
