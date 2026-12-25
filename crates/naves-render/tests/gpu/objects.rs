@@ -821,3 +821,133 @@ fn a_low_box_on_a_road_is_drawn_over_it() {
         );
     }
 }
+
+/// A box at (32, `y`) that is `wide` metres to each side and stands `low` to `top` metres over the flat ground.
+fn over_flat(id: u64, kind: StandInKind, y: f32, wide: f32, (low, top): (f32, f32)) -> Instance {
+    let mut b = block(
+        id,
+        kind,
+        [32.0, y, GROUND + low],
+        0.0,
+        [wide, wide],
+        top - low,
+    );
+    b.over_ground = Some(OverGround {
+        top_m: top,
+        slope: [0.0; 2],
+    });
+    b
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn what_stands_on_a_low_box_is_drawn_over_it() {
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let road = block(
+        1,
+        StandInKind::Road,
+        [32.0, 32.0, GROUND],
+        0.0,
+        [20.0, 28.0],
+        0.0,
+    );
+    let up = [0.0, 0.0, 1.0];
+    let south = [0.0, -1.0, 0.0];
+    for top in [0.55, 2.15] {
+        for on_a_road in [false, true] {
+            let mut boxes = vec![
+                over_flat(2, StandInKind::Prop, 32.0, 1.0, (0.0, 0.15)),
+                over_flat(3, StandInKind::Plant, 32.0, 0.5, (0.15, top)),
+            ];
+            if on_a_road {
+                boxes.push(road.clone());
+            }
+            let mut scene = scene_with(boxes);
+            // plain faces: the lines along the edges are not what this is about
+            scene.look.scale = 0.1;
+            for height in [30.0, 2.0] {
+                let camera = Camera {
+                    eye: DVec3::new(32.0, 12.0, 10.0 + height),
+                    pitch: -(height / 20.0).atan(),
+                    fov_y: 16.0_f64.to_radians(),
+                    ..Camera::default()
+                };
+                let img = r.render(&scene, &camera, SIZE).unwrap();
+                let at = |y: f64, z: f64| pixel(&img, &camera, DVec3::new(32.0, y, 10.0 + z));
+                let what = format!("top {top}, from {height} m, road: {on_a_road}");
+                if height > f64::from(top) + 1.0 {
+                    let load = at(32.0, f64::from(top));
+                    assert!(is(load, lit(look().plant, up)), "{what}: {load:?}");
+                }
+                let foot = at(31.5, 0.22);
+                assert!(is(foot, lit(look().plant, south)), "{what}: {foot:?}");
+                let pallet = at(31.2, 0.15);
+                assert!(is(pallet, lit(look().prop, up)), "{what}: {pallet:?}");
+                // the same load as it hangs at the pointer: a set of its own, seen through
+                let hanging = scene.objects[0].objects.instances();
+                let (load, rest): (Vec<_>, Vec<_>) = hanging
+                    .iter()
+                    .cloned()
+                    .partition(|b| b.kind == StandInKind::Plant);
+                let mut through = scene_with(rest);
+                through.look = scene.look;
+                through.objects.push(ObjectSet {
+                    objects: Arc::new(Objects::new(load, &through.terrain)),
+                    opacity: 0.6,
+                });
+                let img = r.render(&through, &camera, SIZE).unwrap();
+                let foot = pixel(&img, &camera, DVec3::new(32.0, 31.5, 10.22));
+                assert!(foot[1] > foot[2], "the plant's green: {what}: {foot:?}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn the_ground_hides_the_buried_side_of_a_box_and_a_dip_no_box() {
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let camera = Camera {
+        eye: DVec3::new(32.0, 12.0, 13.0),
+        pitch: -(3.0_f64 / 20.0).atan(),
+        fov_y: 10.0_f64.to_radians(),
+        ..Camera::default()
+    };
+    // 2 m deep in the ground
+    for top in [0.3, 5.0] {
+        let mut scene = scene_with(vec![over_flat(
+            1,
+            StandInKind::Prop,
+            34.0,
+            2.0,
+            (-2.0, top),
+        )]);
+        scene.look.scale = 0.1;
+        let img = r.render(&scene, &camera, SIZE).unwrap();
+        let buried = pixel(&img, &camera, DVec3::new(32.0, 32.0, 9.8));
+        assert!(is_ground(buried), "top {top}: {buried:?}");
+        let side = pixel(&img, &camera, DVec3::new(32.0, 32.0, 10.15));
+        let want = lit(look().prop, [0.0, -1.0, 0.0]);
+        assert!(is(side, want), "top {top}: {side:?}");
+    }
+    // a road part 12 cm over the ground, and a plank under it
+    let mut scene = scene_with(vec![
+        over_flat(1, StandInKind::Prop, 32.0, 1.0, (0.0, 0.05)),
+        block(
+            2,
+            StandInKind::Road,
+            [32.0, 32.0, GROUND + 0.12],
+            0.0,
+            [20.0, 28.0],
+            0.0,
+        ),
+    ]);
+    scene.look.scale = 0.1;
+    let img = r.render(&scene, &camera, SIZE).unwrap();
+    let plank = pixel(&img, &camera, DVec3::new(32.0, 32.0, 10.05));
+    assert!(is(plank, lit(look().prop, [0.0, 0.0, 1.0])), "{plank:?}");
+}

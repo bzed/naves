@@ -819,8 +819,8 @@ impl StandIns {
     ) {
         let key = Key {
             generated: Same::of(inputs.generated),
-            // a plant stands where the build put it. How it stands on the terrain matters only for a low box on a road,
-            // where the build plants nothing
+            // a plant stands where the build put it. How it stands on the terrain matters only for its lowest metre on a
+            // road, where the build plants nothing
             ground: Same::of(None),
             roads: Same::of(None),
             models: Same::of(inputs.models),

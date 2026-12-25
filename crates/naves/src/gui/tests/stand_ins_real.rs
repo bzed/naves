@@ -384,6 +384,10 @@ fn boxes_of_a_real_project() {
         ];
         let shares = lifts.map(|lift| format!("{lift}: {:.2}", share(lift)));
         println!("1 in {step}: 99 % need {least:.2} m; hidden in % by lift {shares:?}");
+        // where the part lies over a dip of the ground: how high, by the share of the area that is higher
+        let dips = [1, 2, 5, 10, 25]
+            .map(|share| format!("{share} %: {:.2}", -over[over.len() * share / 100]));
+        println!("1 in {step}: over the ground in m {dips:?}");
     }
     let ground = |x: f64, y: f64| scene.terrain.height(x, y);
     let point = |x: f64, y: f64| DVec3::new(x, y, ground(x, y));
@@ -584,6 +588,72 @@ fn the_hanging_model_in_a_real_project() {
         let eye = at + DVec3::new(-22.0, -28.0, 18.0);
         shots.save(&scene, &look_at(eye, at + DVec3::Z * 2.0), name);
     }
+}
+
+/// A crate on a pallet, in the middle of a road part of the build.
+#[test]
+#[ignore = "needs DayZ"]
+fn a_crate_on_a_pallet_on_a_road_in_a_real_project() {
+    let mut h = open_in_3d();
+    let out = env_path("NAVES_3D_OUT");
+    wait(&mut h, "the boxes", |a| has_boxes(a, StandInKind::Road));
+    let find = |app: &NavesApp, name: &str| {
+        let read = app.browser.shared().expect("the models");
+        let mut models = read.catalog.models().iter();
+        let found = models.find(|m| m.path.ends_with(name));
+        found.unwrap_or_else(|| panic!("{name}")).path.clone()
+    };
+    let pallet = find(h.state(), "\\misc_pallet.p3d");
+    let load = find(h.state(), "\\misc_woodencrate.p3d");
+    // the middle of a road part with little slope
+    let (spot, yaw) = {
+        let app = h.state();
+        let view = app.views.active();
+        let generated = app.generated_roads().unwrap();
+        let level = |o: &&PlacedObject| {
+            let at = |e: f64, n: f64| {
+                let (x, y) = (o.x + e, o.y + n);
+                view.terrain_height(WorldPoint { x, y }).unwrap_or(1e9)
+            };
+            is_laid_on_the_ground(app.catalog.as_deref(), &o.model)
+                && (at(3.0, 0.0) - at(-3.0, 0.0)).abs() < 0.3
+                && (at(0.0, 3.0) - at(0.0, -3.0)).abs() < 0.3
+        };
+        let part = generated.objects.iter().find(level).expect("a level road");
+        ((part.x, part.y), part.yaw.to_degrees())
+    };
+    let mut top = 0.0;
+    for model in [pallet, load] {
+        let ObjectKey::Placed(id) = place(&mut h, &model, spot, |new| {
+            new.yaw_deg = yaw;
+            new.height = HeightMode::Offset(top);
+        }) else {
+            panic!("{model}")
+        };
+        let scene = h.state().views.active().scene().unwrap();
+        let scene = scene.read().unwrap();
+        let mut boxes = scene.objects.iter().flat_map(|s| s.objects.instances());
+        let placed = boxes.find(|b| b.key == ObjectKey::Placed(id)).unwrap();
+        let corners = placed.corners().unwrap();
+        println!("{model}: {corners:?}, {:?}", placed.over_ground);
+        top += corners[4].z - corners[0].z;
+    }
+    let ground = h.state().views.active().terrain_height(WorldPoint {
+        x: spot.0,
+        y: spot.1,
+    });
+    let at = DVec3::new(spot.0, spot.1, ground.unwrap() + 0.7);
+    let renderer = OffscreenRenderer::new().unwrap();
+    let mut shots = Shots { renderer, out };
+    let scene = h.state().views.active().scene().unwrap();
+    let scene = scene.read().unwrap();
+    shots.save(
+        &scene,
+        &look_at(at + DVec3::new(-4.0, -6.0, 3.5), at),
+        "stack",
+    );
+    let flat = look_at(at + DVec3::new(-5.0, -8.0, 1.2), at);
+    shots.save(&scene, &flat, "stack-flat");
 }
 
 /// Draws `shapes` over `picture`, whose points are its pixels.

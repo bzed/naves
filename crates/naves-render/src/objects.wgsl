@@ -16,6 +16,9 @@ struct Globals {
     // How a road counts in the depth test: x: metres higher than it is, y: the least share of its distance, z: how much
     // coarser the ground is drawn per metre of distance, w: metres higher per vertex of the ground that is left out.
     road: vec4<f32>,
+    // How what stands on the ground counts there: x: times the lift of a road, y: less per metre above the ground, z: how
+    // far under the ground that begins.
+    standing: vec4<f32>,
     // One colour per kind: road, bridge, building, plant, prop, unknown.
     kinds: array<vec4<f32>, 6>,
     edge: vec4<f32>,
@@ -31,6 +34,8 @@ const KIND_ROAD: u32 = 0u;
 const KIND_MASK: u32 = 0xffu;
 // The matrix of the instance mirrors: its triangles turn the other way round.
 const MIRRORED: u32 = 0x100u;
+// `over_ground` says how the box stands on the ground.
+const ON_GROUND: u32 = 0x200u;
 const SELECTED: u32 = 1u;
 const HOVERED: u32 = 2u;
 const HIDDEN: u32 = 4u;
@@ -55,7 +60,7 @@ struct BoxIn {
     @location(5) lift: vec4<f32>,
     @location(6) marks: u32,
     // How a rigid box stands on the ground: x, y: metres the ground rises per metre to the east and north, z: metres from
-    // the ground to its highest corner, far more than any lift for a box that is never raised.
+    // the ground under its middle to its highest corner. Only with ON_GROUND.
     @location(7) over_ground: vec3<f32>,
 }
 
@@ -66,6 +71,11 @@ struct BoxOut {
     @location(1) @interpolate(flat) normal: vec3<f32>,
     @location(2) @interpolate(flat) flags: u32,
     @location(3) @interpolate(flat) marks: u32,
+    // Metres over the plane of the ground under the box.
+    @location(4) high: f32,
+    // The same of the eye, and how much a road there counts as higher; 0 for what never does.
+    @location(5) @interpolate(flat) eye_high: f32,
+    @location(6) @interpolate(flat) lift: f32,
 }
 
 // The corners of the faces, counter-clockwise seen from outside in model space. Corners 0 to 3 are the bottom, at the
@@ -114,13 +124,22 @@ fn road_lift(p0: vec3<f32>) -> f32 {
 
 // How much of its distance a road face counts as in the depth test. The ground bulges over the parts, which are flat between
 // their corners, so the face is compared as if it lay `lift` higher: `p0` is a corner of it and `normal` its unit normal.
-// The view ray meets the plane of the higher face at the same share of the distance everywhere on it, and what stands on
-// the ground before the road is covered to that height at most. `ModelBox::order` in objects.rs picks by the same rule.
+// The view ray meets the plane of the higher face at the same share of the distance everywhere on it. `ModelBox::order` in
+// objects.rs picks by the same rule.
 fn raised_share(p0: vec3<f32>, normal: vec3<f32>, lift: f32) -> f32 {
-    let above = -dot(normal, p0);
-    let share = 1.0 - lift * max(normal.z, 0.0) / above;
+    return share_of(-dot(normal, p0), lift * max(normal.z, 0.0));
+}
+
+// The share of the way to a plane at which the view ray meets the one `lift` over it, with the eye `above` the first.
+fn share_of(above: f32, lift: f32) -> f32 {
     // nothing moves before the near plane
-    return min(max(max(share, globals.road.y), 1.0 / above), 1.0);
+    return min(max(max(1.0 - lift / above, globals.road.y), 1.0 / above), 1.0);
+}
+
+// What is added to the clip depth, which is a + b / w with b in the last column, for a point that counts as at `share` of
+// its distance: this over w.
+fn nearer(share: f32) -> f32 {
+    return globals.view_proj[3].z * (1.0 / share - 1.0);
 }
 
 @vertex
@@ -162,27 +181,41 @@ fn vs_box(in: BoxIn) -> BoxOut {
     );
     out.normal = normalize(normal);
     out.clip = globals.view_proj * vec4<f32>(at, 1.0);
-    var share = 1.0;
     if (in.flags & KIND_MASK) == KIND_ROAD {
-        share = raised_share(p0, out.normal, road_lift(p0));
-    } else {
-        // a box that is not as high as that would be hidden by the road it stands on: all its faces are raised by the share
-        // of the ground laid through its highest corner, which is no less than what the road is raised by
-        var top = base + (in.side_x + in.side_y + in.side_z) / 2.0;
-        top.z += (abs(in.side_x.z) + abs(in.side_y.z) + abs(in.side_z.z)) / 2.0;
-        let lift = road_lift(top);
-        if in.over_ground.z < lift {
-            let ground = normalize(vec3<f32>(-in.over_ground.xy, 1.0));
-            share = raised_share(top, ground, lift);
-        }
+        out.clip.z += nearer(raised_share(p0, out.normal, road_lift(p0)));
+    } else if (in.flags & ON_GROUND) != 0u {
+        // the ground under the middle of the box, from its highest corner
+        var under = base + (in.side_x + in.side_y + in.side_z) / 2.0;
+        under.z += (abs(in.side_x.z) + abs(in.side_y.z) + abs(in.side_z.z)) / 2.0 - in.over_ground.z;
+        let slope = in.over_ground.xy;
+        out.high = at.z - under.z - dot(slope, at.xy - under.xy);
+        out.eye_high = dot(slope, under.xy) - under.z;
+        out.lift = road_lift(under);
     }
-    // the depth is a + b / w, with b in the last column
-    out.clip.z += globals.view_proj[3].z * (1.0 / share - 1.0);
     return out;
 }
 
+struct Painted {
+    @location(0) colour: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+
+// How much nearer a point of what stands on the ground is in the depth buffer than it is. It counts as higher near the
+// ground, or a road would hide it, and the less the higher it is: a function that grows with the height, the same for
+// all, so that what stands on something stays in front of it. It bends on the faces, so it is worked out for each pixel.
+// `standing_lift` in objects.rs picks by the same rule.
+fn depth_of(in: BoxOut) -> f32 {
+    let lift = globals.standing.x * in.lift - globals.standing.y * in.high;
+    let above = in.eye_high - in.high;
+    if in.lift <= 0.0 || in.high < -globals.standing.z || lift <= 0.0 || above <= 0.0 {
+        return in.clip.z;
+    }
+    // here w is 1 / w
+    return in.clip.z + nearer(share_of(above, lift)) * in.clip.w;
+}
+
 @fragment
-fn fs_box(in: BoxOut) -> @location(0) vec4<f32> {
+fn fs_box(in: BoxOut) -> Painted {
     let lambert = max(dot(in.normal, globals.sun.xyz), 0.0);
     let light = globals.sun.w + (1.0 - globals.sun.w) * lambert;
     var colour = globals.kinds[min(in.flags & KIND_MASK, 5u)].rgb;
@@ -210,7 +243,8 @@ fn fs_box(in: BoxOut) -> @location(0) vec4<f32> {
     width *= globals.screen.z;
     let away = min(in.uv, 1.0 - in.uv) * size;
     let lines = (1.0 - smoothstep(vec2<f32>(width - 0.5), vec2<f32>(width + 0.5), away)) * shown;
-    return vec4<f32>(mix(colour * light, line, max(lines.x, lines.y) * strength), 1.0);
+    let painted = mix(colour * light, line, max(lines.x, lines.y) * strength);
+    return Painted(vec4<f32>(painted, 1.0), depth_of(in));
 }
 
 struct MarkerOut {

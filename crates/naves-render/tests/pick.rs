@@ -566,3 +566,87 @@ fn a_box_well_under_the_ground_does_not_count_as_low() {
     });
     assert_eq!(picked(&down, &t, vec![sunk]).unwrap().hit, Hit::Terrain);
 }
+
+/// A box of `half` metres to each side at (`x`, 200), from `low` to `top` metres over the flat ground at 10 m.
+fn over_flat(id: u64, x: f32, half: f32, (low, top): (f32, f32)) -> Instance {
+    let mut b = block(id, [x, 200.0, 10.0 + low], half, top - low);
+    b.kind = StandInKind::Prop;
+    b.over_ground = Some(OverGround {
+        top_m: top,
+        slope: [0.0; 2],
+    });
+    b
+}
+
+/// What is picked at the point `at`, seen from the west: steep, at half a right angle and flat over the ground.
+fn seen_from_the_west(t: &Terrain, boxes: &[Instance], at: [f64; 3]) -> [Option<Hit>; 3] {
+    [(1.0, 30.0), (30.0, 30.0), (30.0, 3.0)].map(|(back, up)| {
+        let r = ray([at[0] - back, at[1], at[2] + up], at);
+        picked(&r, t, boxes.to_vec()).map(|p| p.hit)
+    })
+}
+
+/// The placed model `id` from all three.
+fn hits(id: u64) -> [Option<Hit>; 3] {
+    [id; 3].map(|id| Some(placed(id)))
+}
+
+#[test]
+fn what_stands_on_a_low_box_is_picked() {
+    let t = flat();
+    let road = road_and_low_box(&t, 0.0).remove(0);
+    let pallet = over_flat(2, 200.0, 0.6, (0.0, 0.15));
+    // a crate, one more pallet as it hangs at the pointer, and a cupboard
+    for top in [0.55, 0.3, 2.15] {
+        let load = over_flat(3, 200.2, 0.3, (0.15, top));
+        // a wall right behind the pallet, on the ground
+        let wall = over_flat(4, 201.7, 1.0, (0.0, 3.0));
+        for boxes in [
+            vec![pallet.clone(), load.clone(), wall.clone()],
+            vec![road.clone(), pallet.clone(), load.clone(), wall.clone()],
+        ] {
+            let at = |x: f64, z: f64| seen_from_the_west(&t, &boxes, [x, 200.0, 10.0 + z]);
+            assert_eq!(at(200.0, f64::from(top)), hits(3), "on {top}");
+            // its lower part, 3 cm over the pallet, and the pallet before it
+            assert_eq!(at(199.9, 0.18)[1..], hits(3)[1..], "of {top}");
+            assert_eq!(at(199.5, 0.15), hits(2), "before {top}");
+            // the pallet does not cover the foot of the wall beside it, nor the wall the pallet
+            let beside = |x: f64, z: f64| seen_from_the_west(&t, &boxes, [x, 200.5, 10.0 + z]);
+            assert_eq!(beside(200.7, 0.27)[1..], hits(4)[1..]);
+            assert_eq!(beside(200.58, 0.15), hits(2));
+        }
+    }
+}
+
+#[test]
+fn a_low_box_on_the_ground_under_a_road_part_is_picked() {
+    // the part spans a dip: it lies 15 cm over the ground, and higher than the box
+    let t = flat();
+    let mut road = road_and_low_box(&t, 0.0).remove(0);
+    road.matrix[3][2] = 10.12;
+    let boxes = [road, over_flat(2, 200.0, 0.5, (0.0, 0.05))];
+    let got = seen_from_the_west(&t, &boxes, [200.0, 200.0, 10.05]);
+    assert_eq!(got, hits(2));
+    // and one on level ground under a road part that falls by 1 % away from the eye
+    let mut boxes = road_and_low_box(&t, 0.0);
+    boxes[0].lift = [-1.0, 1.0, 1.0, -1.0].map(|side: f32| side * -0.4);
+    let got = seen_from_the_west(&t, &boxes, [200.0, 200.0, 10.05]);
+    assert_eq!(got, hits(2));
+}
+
+#[test]
+fn the_buried_side_of_a_box_is_not_picked_through_the_ground() {
+    let t = flat();
+    // a slab and a house, both 2 m deep in the ground
+    for top in [0.3, 6.0] {
+        let boxes = [over_flat(1, 200.0, 2.0, (-2.0, top))];
+        for (z, want) in [(-0.1, Hit::Terrain), (-0.3, Hit::Terrain), (0.1, placed(1))] {
+            let got = seen_from_the_west(&t, &boxes, [198.0, 200.0, 10.0 + z]);
+            assert_eq!(
+                got[1..],
+                [Some(want.clone()), Some(want)],
+                "{top}: {z} m up the side"
+            );
+        }
+    }
+}

@@ -259,9 +259,10 @@ turned, leaned and scaled as the game will show it, at the height it gets there.
 Road pieces and junctions lie on the ground by their four corners. In the game they follow the ground everywhere; the
 view draws them over the ground between the corners where that is up to 43 cm higher. Far away, where the ground is drawn
 coarser (beyond about 0.9 km with cells of 4 m), that is 1.6 to 12.8 m instead. Where the ground bulges more, in less than
-1 % of the area of the roads, it covers a part of the box: that is a flaw of the picture, not of the road. The other way
-round, a road also shows through what stands up to 43 cm high in front of it. An object that is lower than that, such as a
-plank, is drawn with the roads, so that you see it on one and can click it.
+1 % of the area of the roads, it covers a part of the box: that is a flaw of the picture, not of the road. What stands on
+the ground is brought forward with the roads, most at its foot, so that you see a plank on a road and can click it; what
+stands on another object stays in front of it. Seen very flat over uneven ground, a road or the foot of an object can still
+show through a low rise of the ground before it.
 
 The boxes belong to the layers **Objects** and **Trees** of level 7: switch a layer off and its boxes are gone, and on
 another level they fade with it. The outlines that the Objects layer draws on the map are left out in 3D. With the Select

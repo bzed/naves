@@ -11,7 +11,8 @@ use wgpu::util::DeviceExt;
 
 use crate::gpu::{AMBIENT, SUN_ELEVATION_DEG};
 use crate::objects::{
-    Instance, Marks, ObjectSet, Objects, ROAD_LIFT_M, ROAD_NEAREST, StandInKind, visible_tiles,
+    Instance, Marks, ON_GROUND_M, ObjectSet, Objects, ROAD_LIFT_M, ROAD_NEAREST, STANDING_FALL,
+    STANDING_LIFT, StandInKind, visible_tiles,
 };
 use crate::{Camera, Scene};
 
@@ -26,6 +27,8 @@ const BOX_VERTICES: u32 = 36;
 const MARKER_VERTICES: u32 = 6;
 /// See `objects.wgsl`.
 const MIRRORED: u32 = 0x100;
+/// See `objects.wgsl`.
+const ON_GROUND: u32 = 0x200;
 /// See `objects.wgsl`.
 const SELECTED: u32 = 1;
 /// See `objects.wgsl`.
@@ -93,6 +96,7 @@ struct Globals {
     sun: [f32; 4],
     screen: [f32; 4],
     road: [f32; 4],
+    standing: [f32; 4],
     kinds: [[f32; 4]; 6],
     edge: [f32; 4],
     selected: [f32; 4],
@@ -123,12 +127,15 @@ impl Packed {
             StandInKind::Prop => 4,
             StandInKind::Unknown => 5,
         };
+        let over = instance.on_ground();
         Some(Packed {
             origin: narrow(frame.origin),
-            flags: kind | if frame.mirrored { MIRRORED } else { 0 },
+            flags: kind
+                | if frame.mirrored { MIRRORED } else { 0 }
+                | if over.is_some() { ON_GROUND } else { 0 },
             sides: frame.sides.map(narrow),
             lift: instance.lift,
-            over_ground: instance.on_ground().map_or([0.0, 0.0, f32::MAX], |over| {
+            over_ground: over.map_or([0.0; 3], |over| {
                 let [east, north] = over.slope;
                 [east, north, over.top_m]
             }),
@@ -479,6 +486,8 @@ fn globals(scene: &Scene, camera: &Camera, view_proj: Mat4, size: (u32, u32)) ->
             let numbers = [ROAD_LIFT_M, ROAD_NEAREST, coarsening, COARSE_LIFT * cell_m];
             numbers.map(|v| DVec3::splat(v).as_vec3().x)
         },
+        standing: [STANDING_LIFT, STANDING_FALL, ON_GROUND_M, 0.0]
+            .map(|v| DVec3::splat(v).as_vec3().x),
         kinds: [
             look.road,
             look.bridge,
