@@ -133,6 +133,28 @@ fn non_ascii_material_is_rejected_on_write() {
 }
 
 #[test]
+fn an_object_that_is_nowhere_is_rejected_by_name() {
+    for (value, at) in [
+        (f32::NAN, 9),
+        (f32::INFINITY, 10),
+        (f32::NEG_INFINITY, 11),
+        (f32::NAN, 0),
+    ] {
+        let mut w = sample();
+        w.objects.push(WorldObject {
+            id: 7,
+            model: "a\\lost.p3d".to_string(),
+            ..w.objects[0].clone()
+        });
+        w.objects[1].transform[at] = value;
+        let err = w.write(&mut Vec::new()).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        let text = err.to_string();
+        assert!(text.contains("a\\lost.p3d") && text.contains('7'), "{text}");
+    }
+}
+
+#[test]
 fn truncated_input_is_error() {
     let buf = encode(&sample());
     for len in 0..buf.len() {
