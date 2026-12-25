@@ -72,6 +72,8 @@ pub enum SpanChange {
 pub struct Drag {
     /// The object.
     pub object: GeneratedObject,
+    /// Its edit at the press.
+    pub edit: Option<ObjectEdit>,
     /// Where it stands, in map metres.
     pub origin: WorldPoint,
     /// Where the pointer went down.
@@ -540,9 +542,6 @@ pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
             let Some(object) = object else {
                 return false;
             };
-            if app.is_replaced(&object.id) {
-                return true; // the status line says why
-            }
             let origin = WorldPoint {
                 x: object.x,
                 y: object.y,
@@ -555,7 +554,11 @@ pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
             {
                 return false;
             }
+            if app.is_replaced(&object.id) {
+                return true; // the status line says why
+            }
             app.built_drag = Some(Drag {
+                edit: app.object_edit(&object.id),
                 origin,
                 from: at,
                 yaw_deg: object.yaw.to_degrees(),
@@ -575,11 +578,15 @@ pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
     }
 }
 
-/// Puts the object where the drag let go: by as much as the pointer moved, one edit.
+/// Puts the object where the drag let go: by as much as the pointer moved, one edit. An edit that somebody else made of it
+/// during the drag stays.
 fn moved(app: &mut NavesApp, drag: &Drag, to: WorldPoint) {
     let (dx, dy) = (to.x - drag.from.x, to.y - drag.from.y);
     if dx.hypot(dy) < place::MOVED_M {
         return; // not moved
+    }
+    if app.object_edit(&drag.object.id) != drag.edit {
+        return;
     }
     let to = WorldPoint {
         x: drag.origin.x + dx,

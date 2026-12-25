@@ -596,6 +596,8 @@ All notable changes to this project are documented here. The format follows
 - A click beyond the edge of the map places no model and says why. Before, it stored one that the build left out.
 - Moving an object of the build that is replaced by another model no longer drops the replacement: such an object stays
   where it is and the status line says why.
+- An edit that the agent makes of an object of the build while you drag it on the map stays; the drag no longer
+  overwrites it.
 - A placed model stands on the height the game reads at its place, from the two triangles of the terrain cell, not on a
   bilinear one; in a cell that is not flat the two can differ by most of a metre.
 - With dayzmake-core 0.7.3 a chosen mod whose `addons` folder cannot be read is reported as unreadable with the reason,

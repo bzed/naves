@@ -414,16 +414,21 @@ impl NavesApp {
     }
 
     /// The selected object as it stands: a placed model, or an object of the build unless it is taken away or replaced.
+    /// For Move it has the turn that an edit gave it since the build: a move keeps that.
     fn subject(&self) -> Option<Subject> {
         if let Some(id) = self.selected_model() {
             return placed_model(self, id).map(Subject::Model);
         }
         let pose = self.gizmo.built.as_ref()?.pose.as_ref()?;
-        let edit = self.object_edit(&pose.id).map(|edit| edit.edit);
-        if matches!(edit, Some(ObjectAction::Deleted)) || self.is_replaced(&pose.id) {
-            return None;
+        let mut pose = pose.clone();
+        match self.object_edit(&pose.id).map(|edit| edit.edit) {
+            Some(ObjectAction::Deleted | ObjectAction::Replaced { .. }) => return None,
+            Some(ObjectAction::Moved { yaw_deg, .. }) if self.tool == ToolId::MOVE => {
+                pose.object.yaw = yaw_deg.to_radians();
+            }
+            _ => {}
         }
-        Some(Subject::Built(pose.clone()))
+        Some(Subject::Built(pose))
     }
 
     /// The edit there is of an object of the build; a placed model is its own entry.
@@ -572,9 +577,12 @@ impl NavesApp {
         Some(Cow::Owned(text))
     }
 
-    /// Shift+X: the axes of the gizmo are the object's own, or the world's again.
+    /// Shift+X: the axes of the gizmo are the object's own, or the world's again. Not during a drag, which goes along the axis that
+    /// was taken.
     pub(in crate::gui) fn switch_axes(&mut self) {
-        self.gizmo.local = !self.gizmo.local;
+        if self.gizmo.drag.is_none() {
+            self.gizmo.local = !self.gizmo.local;
+        }
     }
 
     /// Says why the selected object cannot follow the ground, until another object or another tool is chosen.

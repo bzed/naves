@@ -1718,6 +1718,56 @@ fn a_move_before_the_roads_are_built_again_keeps_the_turn() {
 }
 
 #[test]
+fn a_move_shows_the_turn_that_it_saves() {
+    let mut s = near();
+    let id = with_built(&mut s.h, POWER_PRESET, WOOD5.path);
+    take(&mut s.h, Target::Built(id), ToolId::ROTATE);
+    let quarter = Pull::Around {
+        axis: DVec3::Z,
+        deg: 90.0,
+    };
+    pull(&mut s.h, ToolId::ROTATE, quarter);
+    // the roads are not built again: the last build does not have the turn
+    s.h.state_mut().tool = ToolId::MOVE;
+    s.h.run_steps(1);
+    let by = Pull::Level(DVec2::new(6.0, 3.0));
+    for event in [ViewEvent::Grab, ViewEvent::Pull(by)] {
+        s.h.state_mut().route(&event);
+    }
+    let Some(crate::gui::edit::gizmo_tool::Subject::Built(shown)) =
+        s.h.state().gizmo.dragged().cloned()
+    else {
+        panic!("it is dragged");
+    };
+    s.h.state_mut().route(&ViewEvent::LetGo);
+    let ((x, y), yaw) = built_edit(&s).unwrap();
+    let shown = &shown.object;
+    let off = (shown.yaw.to_degrees() - yaw).rem_euclid(360.0);
+    assert!(off.min(360.0 - off) < 1e-6, "{yaw} is not {}", shown.yaw);
+    assert!((shown.x - x).hypot(shown.y - y) < 1e-3);
+}
+
+#[test]
+fn the_axes_do_not_switch_during_a_drag() {
+    let mut s = near();
+    let h = &mut s.h;
+    with_model(h, HOUSE, ToolId::MOVE, |new| new.yaw_deg = 90.0);
+    let axes = |h: &Harness<'_, NavesApp>| h.state().gizmo_offer().unwrap().axes;
+    let before = axes(h);
+    let (from, to) = along(h, Axis::X, 9.0);
+    hold(h, from, to);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::X);
+    h.run_steps(2);
+    assert_eq!(axes(h), before, "the arrow that is held");
+    up(h, to, NONE);
+    let after = map_at(h, &only(h));
+    assert!((after.x - AT.0 - 9.0).abs() < 0.1 && (after.y - AT.1).abs() < 1e-6);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::X);
+    h.run_steps(2);
+    assert_ne!(axes(h), before);
+}
+
+#[test]
 fn the_turns_of_the_build_are_saved_as_whole_degrees() {
     let mut s = near();
     let id = with_built(&mut s.h, POWER_PRESET, WOOD5.path);

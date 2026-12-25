@@ -330,14 +330,15 @@ object during the drag, the drag ends and the change of the agent stays.
 
 **Shift+X** switches the axes between those of the world and the object's own: **Move** then goes to the right of the
 object and forward, still level, and **Rotate** turns about the tilted axes of the object. An arrow that points almost at
-you is not shown; turn the camera a little.
+you is not shown; turn the camera a little. During a drag the axes do not switch.
 
 An object has only the handles for what it can do, and the status line says why:
 
 - road pieces, junctions, bridges and panels always stand upright, so they have only the ring around Z; road pieces and junctions lie
   on the ground, so they have no arrow Z either;
 - what the build made (see [Changing what the build made](#changing-what-the-build-made)) can be moved and turned around Z. The
-  edit is saved at once, but its box goes back until the roads are built again with **Ctrl+R**;
+  edit is saved at once, but its box goes back until the roads are built again with **Ctrl+R**, and the next drag starts
+  from there: a second move replaces the first one. A move keeps the turn you gave it, and a turn the place;
 - in a project whose height scale is 0 there is no arrow Z.
 
 ## Finding your way back

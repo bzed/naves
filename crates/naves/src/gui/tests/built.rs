@@ -506,6 +506,67 @@ fn a_replaced_piece_is_not_moved() {
 }
 
 #[test]
+fn a_press_beside_a_replaced_piece_is_for_the_tool_of_the_level() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    s.key(Key::G);
+    let model = piece.model.clone();
+    let press = |p: WorldPoint| ViewEvent::Press {
+        at: p,
+        modifiers: Modifiers::NONE,
+        on: Pointed::flat(p),
+    };
+    let object = s.h.state().built_object(&piece.id).unwrap();
+    let app = s.h.state_mut();
+    app.edit_built(&object, ObjectAction::Replaced { model })
+        .unwrap();
+    let mut takes = |p| crate::gui::edit::built::move_event(app, &press(p));
+    assert!(!takes(nowhere()), "it is not on the piece");
+    assert!(takes(at(piece.x, piece.y)));
+    assert!(app.built_drag.is_none());
+}
+
+#[test]
+fn an_edit_made_during_a_move_on_the_map_stays() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    s.key(Key::G);
+    let object = s.h.state().built_object(&piece.id).unwrap();
+    let (from, to) = (at(piece.x, piece.y), at(piece.x + 10.0, piece.y + 20.0));
+    let moved = ObjectAction::Moved {
+        at: (47.544, 12.9724),
+        yaw_deg: 12.0,
+    };
+    let replaced = ObjectAction::Replaced {
+        model: piece.model.clone(),
+    };
+    for theirs in [moved, replaced, ObjectAction::Deleted] {
+        s.send(&[ViewEvent::Press {
+            at: from,
+            modifiers: Modifiers::NONE,
+            on: Pointed::flat(from),
+        }]);
+        assert!(s.h.state().built_drag.is_some(), "{theirs:?}");
+        let app = s.h.state_mut();
+        app.edit_built(&object, theirs.clone()).unwrap();
+        s.send(&[ViewEvent::Release {
+            at: to,
+            modifiers: Modifiers::NONE,
+            on: Pointed::flat(to),
+        }]);
+        assert_eq!(s.saved().objects[0].edit, theirs);
+        s.h.state_mut()
+            .change_built(&object, &BuiltChange::Reset)
+            .unwrap();
+        s.h.run_steps(1);
+    }
+}
+
+#[test]
 fn x_deletes_a_built_piece() {
     let mut s = setup();
     let piece = piece(&s.h);
