@@ -134,9 +134,13 @@ impl Packed {
     }
 }
 
-/// The GPU copy of one [`Objects`].
+/// Which set of a scene a copy is of: the number of its [`Objects`], and how many sets before it have the same ones. Each
+/// has marks of its own, because each has its own gone ones.
+type SetKey = (u64, usize);
+
+/// The GPU copy of one [`ObjectSet`].
 struct SetGpu {
-    id: u64,
+    key: SetKey,
     boxes: wgpu::Buffer,
     /// How many boxes there are in `boxes`.
     count: u32,
@@ -257,31 +261,31 @@ impl ObjectsGpu {
         view_proj: Mat4,
         size: (u32, u32),
     ) {
-        self.sets
-            .retain(|gpu| scene.objects.iter().any(|set| set.objects.id() == gpu.id));
+        let keys = keys(&scene.objects);
+        self.sets.retain(|gpu| keys.contains(&gpu.key));
         self.draws.clear();
         let changed = self.marks != scene.marks;
         if changed {
             self.marks.clone_from(&scene.marks);
         }
         // also of a set that is not drawn: its marks must not be old when it comes back
-        for set in &scene.objects {
-            let known = self.sets.iter_mut().find(|gpu| gpu.id == set.objects.id());
+        for (set, key) in scene.objects.iter().zip(&keys) {
+            let known = self.sets.iter_mut().find(|gpu| gpu.key == *key);
             if let Some(gpu) = known.filter(|gpu| changed || gpu.gone != set.gone) {
                 gpu.mark(queue, set, &self.marks);
             }
         }
         let aspect = f64::from(size.0.max(1)) / f64::from(size.1.max(1));
-        for set in &scene.objects {
+        for (set, key) in scene.objects.iter().zip(&keys) {
             let ObjectSet {
                 objects, opacity, ..
             } = set;
-            if objects.instances().is_empty() || opacity.is_nan() || *opacity <= 0.0 {
+            if objects.instances().is_empty() || !set.is_drawn() {
                 continue;
             }
-            let known = self.sets.iter().position(|gpu| gpu.id == objects.id());
+            let known = self.sets.iter().position(|gpu| gpu.key == *key);
             let index = known.unwrap_or_else(|| {
-                let mut gpu = SetGpu::new(device, objects);
+                let mut gpu = SetGpu::new(device, *key, objects);
                 gpu.mark(queue, set, &self.marks);
                 self.sets.push(gpu);
                 self.uploads += 1;
@@ -355,8 +359,18 @@ fn set_opacity(pass: &mut wgpu::RenderPass<'_>, opacity: f32) {
     });
 }
 
+/// The keys of `sets`, in their order.
+fn keys(sets: &[ObjectSet]) -> Vec<SetKey> {
+    let ids = || sets.iter().map(|set| set.objects.id());
+    let before = |index, id| ids().take(index).filter(|&other| other == id).count();
+    ids()
+        .enumerate()
+        .map(|(index, id)| (id, before(index, id)))
+        .collect()
+}
+
 impl SetGpu {
-    fn new(device: &wgpu::Device, objects: &Objects) -> SetGpu {
+    fn new(device: &wgpu::Device, key: SetKey, objects: &Objects) -> SetGpu {
         // a buffer holds some millions of boxes; what does not fit is not drawn
         let limit = device.limits().max_buffer_size / size_of::<Packed>() as u64;
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
@@ -375,7 +389,7 @@ impl SetGpu {
             })
         };
         SetGpu {
-            id: objects.id(),
+            key,
             boxes: vertices("naves boxes", bytemuck::cast_slice(&boxes)),
             count: u32::try_from(boxes.len()).unwrap_or(u32::MAX),
             // wgpu clears a new buffer: nothing is marked

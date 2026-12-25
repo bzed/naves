@@ -848,3 +848,31 @@ fn what_is_gone_is_not_picked() {
         assert_eq!(hit(&of(roads, &[3, 4])), Hit::Terrain, "{z}");
     }
 }
+
+#[test]
+fn a_set_that_is_not_drawn_is_not_picked() {
+    let t = flat();
+    let down = ray([100.0, 100.0, 40.0], [100.0, 100.0, 10.0]);
+    let house = block(1, [100.0, 100.0, 10.0], 2.0, 5.0);
+    // a road part that the ray meets before the ground, and one that is under it
+    let [over, under] = [10.1, 8.0].map(|z| {
+        let mut road = block(2, [100.0, 100.0, z], 5.0, 0.0);
+        road.kind = StandInKind::Road;
+        road
+    });
+    for instance in [house, over, under] {
+        let key = Hit::Object(instance.key.clone());
+        let objects = std::sync::Arc::new(Objects::new(vec![instance], &t));
+        for (opacity, want) in [
+            (1.0, &key),
+            (0.01, &key),
+            (0.0, &Hit::Terrain),
+            (-1.0, &Hit::Terrain),
+            (f32::NAN, &Hit::Terrain),
+        ] {
+            let sets = [ObjectSet::new(objects.clone(), opacity)];
+            let hit = pick(&down, &t, &sets).unwrap().hit;
+            assert_eq!(&hit, want, "{key:?} at {opacity}");
+        }
+    }
+}

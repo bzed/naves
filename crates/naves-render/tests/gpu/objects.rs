@@ -1286,3 +1286,34 @@ fn what_is_gone_is_not_drawn_and_nothing_is_sent_for_it() {
         assert_eq!(img == all, gone.is_empty(), "{gone:?}");
     }
 }
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn sets_of_the_same_objects_have_their_own_gone_ones() {
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let at = |id: u64, x: f32| {
+        let kind = StandInKind::Prop;
+        block(id, kind, [x, 32.0, GROUND], 0.0, [4.0, 4.0], 4.0)
+    };
+    let camera = from_the_south();
+    let mut scene = scene_with(vec![at(1, 20.0), at(2, 44.0)]);
+    let both = r.render(&scene, &camera, SIZE).unwrap();
+    let of = |set: &ObjectSet, id: u64| ObjectSet {
+        gone: Arc::new([ObjectKey::Placed(id)].into()),
+        ..set.clone()
+    };
+    let set = scene.objects[0].clone();
+    // each draws the box that the other one has not
+    for gone in [[1, 2], [2, 1]] {
+        scene.objects = gone.iter().map(|&id| of(&set, id)).collect();
+        for frame in 0..3 {
+            let img = r.render(&scene, &camera, SIZE).unwrap();
+            assert!(img == both, "frame {frame} of {gone:?}");
+        }
+    }
+    let uploads = r.uploads();
+    r.render(&scene, &camera, SIZE).unwrap();
+    assert_eq!(r.uploads(), uploads, "nothing is sent again");
+}

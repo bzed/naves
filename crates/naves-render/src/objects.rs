@@ -489,6 +489,11 @@ impl ObjectSet {
         }
     }
 
+    /// Whether anything of the set is seen.
+    pub(crate) fn is_drawn(&self) -> bool {
+        self.opacity > 0.0 // not a number is not drawn either
+    }
+
     /// Whether the set lets through what is behind it. Such sets are drawn after the others, but not their road parts.
     pub(crate) fn is_faded(&self) -> bool {
         self.opacity < 1.0
@@ -618,7 +623,7 @@ pub struct Picked {
 }
 
 /// The nearest of the terrain and the boxes under `ray`; [`None`] when it meets neither. A box the ray starts in is not
-/// hit (the camera may fly through a house). Of boxes at the same place the one drawn last wins, which is the one that is
+/// hit (the camera may fly through a house), and neither is one of a set that is not drawn. Of boxes at the same place the one drawn last wins, which is the one that is
 /// seen: the last one of the last set, and the faded sets are after the others.
 ///
 /// A road part lies on the ground in the game, so it is picked as it is drawn: only where the ray meets no other box before
@@ -636,8 +641,9 @@ pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[ObjectSet]) -> Option<Picked> 
     let on_ground = ground.map(|at| ((at - ray.origin).dot(dir), at));
     let limit = on_ground.map_or(MAX_PICK_M, |(t, _)| t);
     let mut nearest: Option<Met<'_>> = None;
+    let drawn = || sets.iter().filter(|set| set.is_drawn());
     // in the order they are drawn
-    let (faded, solid): (Vec<_>, Vec<_>) = sets.iter().partition(|set| set.is_faded());
+    let (faded, solid): (Vec<_>, Vec<_>) = drawn().partition(|set| set.is_faded());
     for set in solid.into_iter().chain(faded) {
         let reach = nearest
             .as_ref()
@@ -649,7 +655,7 @@ pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[ObjectSet]) -> Option<Picked> 
         }
     }
     let road = || {
-        let mut sets = sets.iter().rev();
+        let mut sets = drawn().rev();
         sets.find_map(|set| set.road_seen(ray.origin, dir, limit))
     };
     if let Some(met) = nearest.or_else(road) {
@@ -665,7 +671,7 @@ pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[ObjectSet]) -> Option<Picked> 
         });
     }
     let (t, at) = on_ground?;
-    let road = sets.iter().rev().find_map(|set| set.road_at(at));
+    let road = drawn().rev().find_map(|set| set.road_at(at));
     Some(Picked {
         t,
         at,
