@@ -569,6 +569,9 @@ struct Key {
     edits: Option<((u64, u64), u64)>,
 }
 
+/// The state of the edits: see [`ObjectInputs::source`].
+type EditState = Option<(u64, u64)>;
+
 /// One part of the list.
 #[derive(Default)]
 struct Part {
@@ -576,6 +579,10 @@ struct Part {
     key: Option<Key>,
     shown: Arc<Objects>,
     job: Option<Receiver<Objects>>,
+    /// The objects of `shown` that are not there any more: they go at once, however long the next list takes.
+    gone: Arc<BTreeSet<ObjectKey>>,
+    /// The list and the state of the edits `gone` was worked out from.
+    gone_of: Option<(u64, EditState)>,
 }
 
 impl Part {
@@ -617,8 +624,30 @@ impl Part {
         self.job = Some(rx);
     }
 
-    fn set(&self, opacity: f32) -> ObjectSet {
-        ObjectSet::new(Arc::clone(&self.shown), opacity)
+    /// The list to draw and pick, `state` being that of the edits and `gone` the ones of the list that they take away.
+    fn set(
+        &mut self,
+        opacity: f32,
+        state: EditState,
+        gone: impl FnOnce(&Objects) -> BTreeSet<ObjectKey>,
+    ) -> ObjectSet {
+        let of = Some((self.shown.id(), state));
+        if self.gone_of != of {
+            self.gone = Arc::new(gone(&self.shown));
+            self.gone_of = of;
+        }
+        ObjectSet {
+            gone: Arc::clone(&self.gone),
+            ..ObjectSet::new(Arc::clone(&self.shown), opacity)
+        }
+    }
+}
+
+/// The `deleted` objects of the build that a list still has.
+fn deleted_of(deleted: &BTreeSet<ObjectId>) -> impl FnOnce(&Objects) -> BTreeSet<ObjectKey> {
+    |list| {
+        let keys = deleted.iter().cloned().map(ObjectKey::Built);
+        keys.filter(|key| list.find(key).next().is_some()).collect()
     }
 }
 
@@ -637,7 +666,7 @@ pub struct StandIns {
     ghost: Option<Kept>,
     /// The generated objects the edits delete, and the state of the edits they were read from.
     deleted: Arc<BTreeSet<ObjectId>>,
-    deleted_of: Option<(u64, u64)>,
+    deleted_of: EditState,
     /// See [`INLINE`]; the tests set it.
     pub inline: usize,
 }
@@ -678,6 +707,7 @@ impl StandIns {
         ground: &Ground<'_>,
     ) -> Vec<ObjectSet> {
         self.note_deleted(inputs);
+        let state = self.deleted_of;
         let catalogues = Catalogues {
             roads: inputs.roads.cloned(),
             models: inputs.models.cloned(),
@@ -690,11 +720,21 @@ impl StandIns {
                 self.update_built(ctx, inputs, &catalogues, ground);
             }
             self.update_placed(ctx, inputs, &catalogues, ground);
-            sets.extend([self.built.set(opacity), self.placed.set(opacity)]);
+            let of_the_build = self.built.set(opacity, state, deleted_of(&self.deleted));
+            let placed = self.placed.set(opacity, state, |list| {
+                let models = inputs.source.map(|(source, _)| &source.objects.models);
+                let left: BTreeSet<u64> = models.into_iter().flatten().map(|m| m.id).collect();
+                let keys = list.instances().iter().map(|instance| &instance.key);
+                keys.filter(|key| matches!(key, ObjectKey::Placed(id) if !left.contains(id)))
+                    .cloned()
+                    .collect()
+            });
+            sets.extend([of_the_build, placed]);
         }
         if let Some(opacity) = inputs.shown.plants {
             self.update_plants(ctx, inputs, &catalogues, ground);
-            sets.push(self.plants.set(opacity));
+            let gone = deleted_of(&self.deleted);
+            sets.push(self.plants.set(opacity, state, gone));
         }
         // what is not seen is not picked either
         sets.retain(|set| set.opacity > 0.0 && !set.objects.instances().is_empty());

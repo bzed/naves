@@ -7,6 +7,7 @@
 //! The matrices, boxes and lifts come from game files and the project and are untrusted: an instance that cannot be
 //! used is left out, nothing panics.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -412,80 +413,6 @@ impl Objects {
         let bounds = self.bounds.get(tile.range.clone()).unwrap_or_default();
         instances.iter().zip(bounds.iter().copied())
     }
-
-    /// The nearest box besides the road parts that the ray from `origin` along `dir` enters no later than `limit`; of
-    /// those at the same place the one that is drawn last, which is the last one of [`Objects::instances`].
-    fn nearest(&self, origin: DVec3, dir: DVec3, limit: f64) -> Option<Met<'_>> {
-        let mut crossed: Vec<(f64, &Tile)> = self
-            .tiles
-            .iter()
-            .filter(|tile| !tile.roads)
-            .filter_map(|tile| Some((slab(origin, dir, (tile.lo, tile.hi))?, tile)))
-            .filter(|&(enter, _)| enter <= limit)
-            .collect();
-        crossed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut best: Option<(usize, Met<'_>)> = None;
-        for (enter, tile) in crossed {
-            if enter > best.as_ref().map_or(limit, |(_, met)| met.t + SAME_M) {
-                break;
-            }
-            for (index, (instance, bounds)) in tile.range.clone().zip(self.of(tile)) {
-                let reach = best.as_ref().map_or(limit, |(_, met)| met.t + SAME_M);
-                if slab(origin, dir, bounds).is_none_or(|enter| enter > reach) {
-                    continue;
-                }
-                let hit = ModelBox::new(instance).and_then(|b| b.hit(origin, dir));
-                let Some((t, triangle)) = hit else {
-                    continue;
-                };
-                let met = Met {
-                    t,
-                    triangle,
-                    instance,
-                };
-                let wins = |(last, best): &(usize, Met<'_>)| met.is_over(best, index > *last);
-                if t <= limit && best.as_ref().is_none_or(wins) {
-                    best = Some((index, met));
-                }
-            }
-        }
-        best.map(|(_, met)| met)
-    }
-
-    /// The road part that is drawn where the ray from `origin` along `dir` meets the ground, at `limit`: the last one
-    /// that [counts as](ModelBox::raised) nearer.
-    fn road_seen(&self, origin: DVec3, dir: DVec3, limit: f64) -> Option<Met<'_>> {
-        let near =
-            |bounds| slab(origin, dir, bounds).is_some_and(|enter| enter * ROAD_NEAREST <= limit);
-        let tiles = self.tiles.iter().rev();
-        tiles
-            .filter(|tile| tile.roads && near((tile.lo, tile.hi)))
-            .flat_map(|tile| self.of(tile).rev())
-            .filter(|&(_, bounds)| near(bounds))
-            .find_map(|(instance, _)| {
-                let part = ModelBox::new(instance)?;
-                let hit = part.hit(origin, dir)?;
-                (part.raised(dir, hit) <= limit).then_some(Met {
-                    t: hit.0,
-                    triangle: hit.1,
-                    instance,
-                })
-            })
-    }
-
-    /// The last road part whose footprint the ground point `at` is in.
-    fn road_at(&self, at: DVec3) -> Option<&Instance> {
-        let over = |(lo, hi): (DVec3, DVec3)| {
-            (lo.x..=hi.x).contains(&at.x) && (lo.y..=hi.y).contains(&at.y)
-        };
-        let tiles = self.tiles.iter().rev();
-        tiles
-            .filter(|tile| tile.roads && over((tile.lo, tile.hi)))
-            .flat_map(|tile| self.of(tile).rev())
-            .filter(|&(_, bounds)| over(bounds))
-            .find(|(instance, _)| ModelBox::new(instance).is_some_and(|b| b.covers(at)))
-            .map(|(instance, _)| instance)
-    }
 }
 
 /// A box that a ray enters.
@@ -546,6 +473,9 @@ pub struct ObjectSet {
     pub objects: Arc<Objects>,
     /// How strongly they are drawn, 0 (not at all) to 1.
     pub opacity: f32,
+    /// The ones that are not there any more, while the list without them is still being made: they are neither drawn nor
+    /// picked.
+    pub gone: Arc<BTreeSet<ObjectKey>>,
 }
 
 impl ObjectSet {
@@ -555,12 +485,95 @@ impl ObjectSet {
         ObjectSet {
             objects: objects.into(),
             opacity,
+            gone: Arc::default(),
         }
     }
 
     /// Whether the set lets through what is behind it. Such sets are drawn after the others, but not their road parts.
     pub(crate) fn is_faded(&self) -> bool {
         self.opacity < 1.0
+    }
+
+    /// Whether the object of `instance` is still there.
+    fn has(&self, instance: &Instance) -> bool {
+        !self.gone.contains(&instance.key)
+    }
+
+    /// The nearest box besides the road parts that the ray from `origin` along `dir` enters no later than `limit`; of
+    /// those at the same place the one that is drawn last, which is the last one of [`Objects::instances`].
+    fn nearest(&self, origin: DVec3, dir: DVec3, limit: f64) -> Option<Met<'_>> {
+        let mut crossed: Vec<(f64, &Tile)> = self
+            .objects
+            .tiles
+            .iter()
+            .filter(|tile| !tile.roads)
+            .filter_map(|tile| Some((slab(origin, dir, (tile.lo, tile.hi))?, tile)))
+            .filter(|&(enter, _)| enter <= limit)
+            .collect();
+        crossed.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut best: Option<(usize, Met<'_>)> = None;
+        for (enter, tile) in crossed {
+            if enter > best.as_ref().map_or(limit, |(_, met)| met.t + SAME_M) {
+                break;
+            }
+            for (index, (instance, bounds)) in tile.range.clone().zip(self.objects.of(tile)) {
+                let reach = best.as_ref().map_or(limit, |(_, met)| met.t + SAME_M);
+                if slab(origin, dir, bounds).is_none_or(|enter| enter > reach) {
+                    continue;
+                }
+                let hit = ModelBox::new(instance).and_then(|b| b.hit(origin, dir));
+                let Some((t, triangle)) = hit else {
+                    continue;
+                };
+                let met = Met {
+                    t,
+                    triangle,
+                    instance,
+                };
+                let wins = |(last, best): &(usize, Met<'_>)| met.is_over(best, index > *last);
+                if t <= limit && best.as_ref().is_none_or(wins) && self.has(instance) {
+                    best = Some((index, met));
+                }
+            }
+        }
+        best.map(|(_, met)| met)
+    }
+
+    /// The road part that is drawn where the ray from `origin` along `dir` meets the ground, at `limit`: the last one
+    /// that [counts as](ModelBox::raised) nearer.
+    fn road_seen(&self, origin: DVec3, dir: DVec3, limit: f64) -> Option<Met<'_>> {
+        let near =
+            |bounds| slab(origin, dir, bounds).is_some_and(|enter| enter * ROAD_NEAREST <= limit);
+        let tiles = self.objects.tiles.iter().rev();
+        tiles
+            .filter(|tile| tile.roads && near((tile.lo, tile.hi)))
+            .flat_map(|tile| self.objects.of(tile).rev())
+            .filter(|&(_, bounds)| near(bounds))
+            .find_map(|(instance, _)| {
+                let part = ModelBox::new(instance)?;
+                let hit = part.hit(origin, dir)?;
+                (part.raised(dir, hit) <= limit && self.has(instance)).then_some(Met {
+                    t: hit.0,
+                    triangle: hit.1,
+                    instance,
+                })
+            })
+    }
+
+    /// The last road part whose footprint the ground point `at` is in.
+    fn road_at(&self, at: DVec3) -> Option<&Instance> {
+        let over = |(lo, hi): (DVec3, DVec3)| {
+            (lo.x..=hi.x).contains(&at.x) && (lo.y..=hi.y).contains(&at.y)
+        };
+        let tiles = self.objects.tiles.iter().rev();
+        tiles
+            .filter(|tile| tile.roads && over((tile.lo, tile.hi)))
+            .flat_map(|tile| self.objects.of(tile).rev())
+            .filter(|&(_, bounds)| over(bounds))
+            .find(|&(instance, _)| {
+                ModelBox::new(instance).is_some_and(|b| b.covers(at)) && self.has(instance)
+            })
+            .map(|(instance, _)| instance)
     }
 }
 
@@ -629,7 +642,7 @@ pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[ObjectSet]) -> Option<Picked> 
         let reach = nearest
             .as_ref()
             .map_or(limit, |met| limit.min(met.t + SAME_M));
-        if let Some(met) = set.objects.nearest(ray.origin, dir, reach)
+        if let Some(met) = set.nearest(ray.origin, dir, reach)
             && nearest.as_ref().is_none_or(|best| met.is_over(best, true))
         {
             nearest = Some(met);
@@ -637,7 +650,7 @@ pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[ObjectSet]) -> Option<Picked> 
     }
     let road = || {
         let mut sets = sets.iter().rev();
-        sets.find_map(|set| set.objects.road_seen(ray.origin, dir, limit))
+        sets.find_map(|set| set.road_seen(ray.origin, dir, limit))
     };
     if let Some(met) = nearest.or_else(road) {
         let at_box = (met.t, ray.origin + dir * met.t);
@@ -652,7 +665,7 @@ pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[ObjectSet]) -> Option<Picked> 
         });
     }
     let (t, at) = on_ground?;
-    let road = sets.iter().rev().find_map(|set| set.objects.road_at(at));
+    let road = sets.iter().rev().find_map(|set| set.road_at(at));
     Some(Picked {
         t,
         at,

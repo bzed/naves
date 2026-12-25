@@ -113,7 +113,7 @@ fn to_3d(mut s: Setup) -> Setup {
     s
 }
 
-/// The boxes of the scene, set by set, with the identity and the opacity of each set.
+/// The boxes the scene shows, set by set, with the identity and the opacity of each set.
 pub(super) fn sets(h: &Harness<'_, NavesApp>) -> Vec<(u64, f32, Vec<Instance>)> {
     let scene = h.state().views.active().scene().expect("a scene");
     let scene = scene.read().unwrap();
@@ -124,7 +124,12 @@ pub(super) fn sets(h: &Harness<'_, NavesApp>) -> Vec<(u64, f32, Vec<Instance>)> 
             (
                 set.objects.id(),
                 set.opacity,
-                set.objects.instances().to_vec(),
+                set.objects
+                    .instances()
+                    .iter()
+                    .filter(|b| !set.gone.contains(&b.key))
+                    .cloned()
+                    .collect(),
             )
         })
         .collect()
@@ -426,18 +431,7 @@ fn a_deleted_object_goes_at_once_and_comes_back() {
     let id = object.id.clone().unwrap();
     let key = ObjectKey::Built(id.clone());
     let all = boxes(&s.h).len();
-    let at = {
-        let frame = &s.h.state().edit.session().unwrap().source.frame;
-        frame.to_geo(object.x, object.y).unwrap()
-    };
-    let new = NewObjectEdit {
-        object: id.clone(),
-        generated_model: object.model.clone(),
-        generated_at: at,
-        generated_yaw_deg: object.yaw.to_degrees(),
-        edit: ObjectAction::Deleted,
-        by: By::User,
-    };
+    let new = deletion(&s.h, &object);
     let app = s.h.state_mut();
     app.edit_objects(|objects, _| objects.set_object_edit(new))
         .unwrap();
@@ -786,6 +780,96 @@ fn a_large_list_is_made_off_the_ui_thread() {
     };
     run_until(&mut s.h, |app| set(app) != Some(before));
     assert_eq!(boxes(&s.h).len(), count);
+}
+
+/// The edit that takes away `object` of the build.
+fn deletion(h: &Harness<'_, NavesApp>, object: &PlacedObject) -> NewObjectEdit {
+    let frame = &h.state().edit.session().unwrap().source.frame;
+    NewObjectEdit {
+        object: object.id.clone().unwrap(),
+        generated_model: object.model.clone(),
+        generated_at: frame.to_geo(object.x, object.y).unwrap(),
+        generated_yaw_deg: object.yaw.to_degrees(),
+        edit: ObjectAction::Deleted,
+        by: By::User,
+    }
+}
+
+#[test]
+fn a_deleted_object_goes_at_once_from_a_large_list_too() {
+    let mut s = in_3d();
+    let mut with_a_tree = (*generated(&s.h)).clone();
+    let tree = PlacedObject {
+        id: Some(format!("{TREE_PRESET}/forest:1:1/4").parse().unwrap()),
+        model: OAK.to_string(),
+        x: 700.0,
+        y: 640.0,
+        yaw: 0.0,
+        scale: 1.0,
+    };
+    with_a_tree.vegetation = vec![tree.clone()];
+    with_a_tree.vegetation_heights = vec![500.0];
+    with_a_tree.vegetation_tilts = vec![Tilt {
+        angle: 0.0,
+        azimuth: 0.0,
+    }];
+    let with_a_tree = Arc::new(with_a_tree);
+    s.h.state_mut().roads = RoadsState::Ready(Arc::clone(&with_a_tree));
+    s.h.run_steps(2);
+    let piece = with_a_tree.objects[3].clone();
+    let key_of = |object: &PlacedObject| ObjectKey::Built(object.id.clone().unwrap());
+    let model = place(&mut s.h, HOUSE, (720.0, 640.0), |_| {});
+    let ObjectKey::Placed(model_id) = model else {
+        panic!("{model:?}")
+    };
+    let all = boxes(&s.h).len();
+    s.h.state_mut().views.active_mut().set_inline_objects(0);
+    let is_settled = |h: &Harness<'_, NavesApp>| {
+        let scene = h.state().views.active().scene().unwrap();
+        let scene = scene.read().unwrap();
+        scene.objects.iter().all(|set| set.gone.is_empty())
+    };
+    // `older`: a list with the object is being made when it is deleted
+    for older in [false, true] {
+        for key in [key_of(&piece), key_of(&tree), model.clone()] {
+            let what = format!("{key:?}, older: {older}");
+            assert!(boxes(&s.h).contains_key(&key), "{what}");
+            if older {
+                let again = Arc::new((*with_a_tree).clone());
+                s.h.state_mut().roads = RoadsState::Ready(again);
+                s.h.run_steps(1);
+            }
+            if key == model {
+                s.h.state_mut().delete_object(model_id).unwrap();
+            } else {
+                let object = if key == key_of(&tree) { &tree } else { &piece };
+                let new = deletion(&s.h, object);
+                let app = s.h.state_mut();
+                app.edit_objects(|objects, _| objects.set_object_edit(new))
+                    .unwrap();
+            }
+            let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
+            let mut frames = 0;
+            while frames == 0 || !is_settled(&s.h) {
+                assert!(Instant::now() < deadline, "{what}");
+                s.h.run_steps(1);
+                frames += 1;
+                let left = boxes(&s.h);
+                assert!(!left.contains_key(&key), "{what}, frame {frames}");
+                assert_eq!(left.len(), all - 1, "the others stay: {what}");
+            }
+            s.h.key_press_modifiers(egui::Modifiers::CTRL, Key::Z);
+            s.h.run_steps(1);
+            run_until(&mut s.h, |app| {
+                let scene = app.views.active().scene().unwrap();
+                let scene = scene.read().unwrap();
+                scene
+                    .objects
+                    .iter()
+                    .any(|set| set.objects.find(&key).count() > 0)
+            });
+        }
+    }
 }
 
 #[test]

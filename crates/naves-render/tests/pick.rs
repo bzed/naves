@@ -816,3 +816,34 @@ fn of_boxes_with_one_front_the_one_drawn_last_is_picked() {
         assert_eq!(pick(&r, &t, &sets).unwrap().hit, placed(5));
     }
 }
+
+#[test]
+fn what_is_gone_is_not_picked() {
+    let t = flat();
+    let of = |instances: Vec<Instance>, gone: &[u64]| {
+        let mut set = opaque(Objects::new(instances, &t));
+        set.gone = std::sync::Arc::new(gone.iter().map(|&id| ObjectKey::Placed(id)).collect());
+        [set]
+    };
+    let down = ray([100.0, 100.0, 40.0], [100.0, 100.0, 10.0]);
+    let house = block(1, [100.0, 100.0, 10.0], 2.0, 5.0);
+    let chest = block(2, [100.0, 100.0, 10.0], 1.0, 1.0);
+    let hit = |sets: &[ObjectSet]| pick(&down, &t, sets).unwrap().hit;
+    let both = vec![house, chest];
+    assert_eq!(hit(&of(both.clone(), &[])), placed(1));
+    // what is in it or behind it is picked instead
+    assert_eq!(hit(&of(both.clone(), &[1])), placed(2));
+    assert_eq!(hit(&of(both, &[1, 2])), Hit::Terrain);
+    // a road part, where it is drawn and under the ground
+    for z in [10.0, 8.0] {
+        let [lower, upper] = [3, 4].map(|id| {
+            let mut road = block(id, [100.0, 100.0, z], 5.0, 0.0);
+            road.kind = StandInKind::Road;
+            road
+        });
+        let roads = vec![lower, upper];
+        assert_eq!(hit(&of(roads.clone(), &[])), placed(4), "{z}");
+        assert_eq!(hit(&of(roads.clone(), &[4])), placed(3), "{z}");
+        assert_eq!(hit(&of(roads, &[3, 4])), Hit::Terrain, "{z}");
+    }
+}

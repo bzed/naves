@@ -3,7 +3,9 @@
 
 //! The objects of a scene on the GPU: one instance per box, sent once per [`Objects`] and drawn tile by tile.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
+use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec3, Mat4};
@@ -11,7 +13,8 @@ use wgpu::util::DeviceExt;
 
 use crate::gpu::{AMBIENT, SUN_ELEVATION_DEG};
 use crate::objects::{
-    Instance, Marks, ObjectSet, Objects, ROAD_LIFT_M, ROAD_NEAREST, StandInKind, visible_tiles,
+    Instance, Marks, ObjectKey, ObjectSet, Objects, ROAD_LIFT_M, ROAD_NEAREST, StandInKind,
+    visible_tiles,
 };
 use crate::{Camera, Scene};
 
@@ -141,6 +144,8 @@ struct SetGpu {
     marks: wgpu::Buffer,
     /// The boxes whose mark is not 0.
     marked: Vec<usize>,
+    /// What the set had as gone when the marks were written.
+    gone: Arc<BTreeSet<ObjectKey>>,
     /// The places of the markers.
     markers: Option<wgpu::Buffer>,
     /// The boxes the markers are over, in the order of `markers`.
@@ -258,22 +263,26 @@ impl ObjectsGpu {
         let changed = self.marks != scene.marks;
         if changed {
             self.marks.clone_from(&scene.marks);
-            // also of a set that is not drawn: its marks must not be old when it comes back
-            for ObjectSet { objects, .. } in &scene.objects {
-                if let Some(gpu) = self.sets.iter_mut().find(|gpu| gpu.id == objects.id()) {
-                    gpu.mark(queue, objects, &self.marks);
-                }
+        }
+        // also of a set that is not drawn: its marks must not be old when it comes back
+        for set in &scene.objects {
+            let known = self.sets.iter_mut().find(|gpu| gpu.id == set.objects.id());
+            if let Some(gpu) = known.filter(|gpu| changed || gpu.gone != set.gone) {
+                gpu.mark(queue, set, &self.marks);
             }
         }
         let aspect = f64::from(size.0.max(1)) / f64::from(size.1.max(1));
-        for ObjectSet { objects, opacity } in &scene.objects {
+        for set in &scene.objects {
+            let ObjectSet {
+                objects, opacity, ..
+            } = set;
             if objects.instances().is_empty() || opacity.is_nan() || *opacity <= 0.0 {
                 continue;
             }
             let known = self.sets.iter().position(|gpu| gpu.id == objects.id());
             let index = known.unwrap_or_else(|| {
                 let mut gpu = SetGpu::new(device, objects);
-                gpu.mark(queue, objects, &self.marks);
+                gpu.mark(queue, set, &self.marks);
                 self.sets.push(gpu);
                 self.uploads += 1;
                 self.sets.len() - 1
@@ -377,6 +386,7 @@ impl SetGpu {
                 mapped_at_creation: false,
             }),
             marked: Vec::new(),
+            gone: Arc::default(),
             markers: (!markers.is_empty())
                 .then(|| vertices("naves box markers", bytemuck::cast_slice(&markers))),
             shown_markers: without(marker_of.len(), &[]),
@@ -395,7 +405,9 @@ impl SetGpu {
     }
 
     /// Writes the marks of the boxes that have one now or had one before.
-    fn mark(&mut self, queue: &wgpu::Queue, objects: &Objects, marks: &Marks) {
+    fn mark(&mut self, queue: &wgpu::Queue, set: &ObjectSet, marks: &Marks) {
+        let objects = &set.objects;
+        self.gone.clone_from(&set.gone);
         let write = |index: usize, mark: u32| {
             let offset = (index * size_of::<u32>()) as u64;
             if offset < self.marks.size() {
@@ -407,19 +419,21 @@ impl SetGpu {
         }
         let hovered = marks.hovered.iter().map(|key| (key, HOVERED));
         let selected = marks.selected.iter().map(|key| (key, SELECTED));
-        let hidden = marks.hidden.iter().map(|key| (key, HIDDEN));
+        let hidden = || marks.hidden.iter().chain(set.gone.iter());
         // the selected ones after it: an object that is both is drawn as selected; one that is hidden is not drawn
-        for (key, mark) in hovered.chain(selected).chain(hidden) {
+        let marked = hovered.chain(selected);
+        for (key, mark) in marked.chain(hidden().map(|key| (key, HIDDEN))) {
             for index in objects.find(key) {
                 write(index, mark);
                 self.marked.push(index);
             }
         }
-        let hidden = marks.hidden.iter().flat_map(|key| objects.find(key));
-        let mut hidden: Vec<usize> = hidden
+        let mut hidden: Vec<usize> = hidden()
+            .flat_map(|key| objects.find(key))
             .filter_map(|index| self.marker_of.binary_search(&index).ok())
             .collect();
         hidden.sort_unstable();
+        hidden.dedup();
         self.shown_markers = without(self.marker_of.len(), &hidden);
     }
 }
@@ -647,7 +661,7 @@ mod tests {
     use naves_core::heightmap::Heightmap;
 
     use super::*;
-    use crate::{ObjectKey, Terrain};
+    use crate::Terrain;
 
     #[test]
     fn boxes_that_do_not_fit_into_the_buffer_are_not_drawn() {

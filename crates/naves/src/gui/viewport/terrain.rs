@@ -20,7 +20,7 @@ use naves_core::imagery::TileImagery;
 use naves_core::render::{MapLayer, Overlay, RenderRequest, render_layer, render_topdown};
 use naves_render::{
     Camera, CameraInput, DEPTH_CLEAR, DVec2, DVec3, Drape, Ground, Hit, MAX_LAYERS, Marks,
-    ObjectLook, ObjectSet, Objects, Renderer, Scene, StandInKind, Terrain, Tiling, ViewPreset,
+    ObjectLook, ObjectSet, Renderer, Scene, StandInKind, Terrain, Tiling, ViewPreset,
 };
 
 use super::gizmo::GizmoPointer;
@@ -89,7 +89,7 @@ pub struct TerrainViewport {
     ghost_set: Option<u64>,
     /// Boxes to show in place of them.
     #[cfg(test)]
-    fixed_objects: Option<Arc<Objects>>,
+    fixed_objects: Option<Arc<naves_render::Objects>>,
     /// Gives every picture its own number, so that the renderer sees a slot change its content.
     drape_clock: u64,
     /// The point an Alt drag turns round.
@@ -1037,7 +1037,7 @@ impl Viewport for TerrainViewport {
 
     #[cfg(test)]
     fn set_objects(&mut self, instances: Vec<naves_render::Instance>) {
-        let objects = self.with_ground(|ground| Objects::new(instances, ground));
+        let objects = self.with_ground(|ground| naves_render::Objects::new(instances, ground));
         self.fixed_objects = objects.map(Arc::new);
     }
 
@@ -1598,7 +1598,7 @@ mod gpu_callback {
         };
         {
             let mut scene = scene.write().unwrap();
-            let objects = Objects::new(vec![house], &scene.terrain);
+            let objects = naves_render::Objects::new(vec![house], &scene.terrain);
             scene.look = stand_ins::look(1.0);
             scene.objects = vec![ObjectSet::new(Arc::new(objects), 1.0)];
         }

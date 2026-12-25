@@ -1255,3 +1255,34 @@ fn of_boxes_with_one_front_the_last_is_drawn_and_picked() {
         assert_ne!(plain, marked, "the picked one is seen: {what:?}");
     }
 }
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn what_is_gone_is_not_drawn_and_nothing_is_sent_for_it() {
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let at = |id: u64, kind, x: f32| block(id, kind, [x, 32.0, GROUND], 0.0, [4.0, 4.0], 4.0);
+    let boxes = vec![
+        at(1, StandInKind::Prop, 20.0),
+        // it has a marker over it
+        at(2, StandInKind::Unknown, 32.0),
+        at(3, StandInKind::Road, 44.0),
+    ];
+    let camera = from_the_south();
+    let mut scene = scene_with(boxes.clone());
+    let all = r.render(&scene, &camera, SIZE).unwrap();
+    let uploads = r.uploads();
+    for gone in [&[1][..], &[2], &[3], &[1, 2, 3], &[]] {
+        let keys = gone.iter().map(|&id| ObjectKey::Placed(id));
+        scene.objects[0].gone = Arc::new(keys.collect());
+        let img = r.render(&scene, &camera, SIZE).unwrap();
+        assert_eq!(r.uploads(), uploads, "the boxes are not sent again");
+        let is_left = |b: &&Instance| !gone.iter().any(|&id| b.key == ObjectKey::Placed(id));
+        let left = boxes.iter().filter(is_left).cloned().collect();
+        let mut fresh = gpu(OffscreenRenderer::new()).unwrap();
+        let want = fresh.render(&scene_with(left), &camera, SIZE).unwrap();
+        assert!(img == want, "{gone:?} leaves nothing");
+        assert_eq!(img == all, gone.is_empty(), "{gone:?}");
+    }
+}
