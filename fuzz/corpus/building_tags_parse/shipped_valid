@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Our tags of the game's building models: model paths and our own judgement, no game data.
+#
+# One table per model, keyed by its path in lower case:
+#
+#   [model.'dz\structures\...\name.p3d']
+#   category = "house"    # house, row_house, apartment, shop, office, hotel, church, chapel, school, hospital,
+#                         # fire_station, police, barn, stable, greenhouse, workshop, warehouse, industrial,
+#                         # garage, shed, hut, station, special
+#   style = "village"     # city, village, rural, any
+#   weight = 1.0          # 0 to 10
+#   storeys = 2           # 1 to 100
+#   exclude = true        # never chosen: not in the catalogue
+#   entrances = [{ at = [x, z], dir = [x, z], width = 1.0, sill = 0.1, stairs = false, kind = "door" }]
+#
+# `entrances` replaces the ones found in the model.
+
+# No usable buildings.
+[model.'dz\structures_bliss\industrial\construction\construction_hopper.p3d']
+exclude = true
+
+[model.'dz\structures\specific\hotel\hotel_damaged_rubble.p3d']
+exclude = true
+
+[model.'dz\structures\specific\hotel\hotel_damaged_airplane_back.p3d']
+exclude = true
+
+[model.'dz\structures_bliss\specific\towers\tower_tc5.p3d']
+exclude = true

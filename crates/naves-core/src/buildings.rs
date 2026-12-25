@@ -56,3 +56,90 @@ pub struct Shape {
     /// Whether an entrance leads to a floor.
     pub enterable: bool,
 }
+
+/// What a building is used as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    /// A house for a family.
+    House,
+    /// A house made to stand wall to wall.
+    RowHouse,
+    /// A block of flats.
+    Apartment,
+    /// A shop, a pub or a market stand.
+    Shop,
+    /// Offices, also a town hall.
+    Office,
+    /// A hotel.
+    Hotel,
+    /// A church.
+    Church,
+    /// A chapel.
+    Chapel,
+    /// A school.
+    School,
+    /// A hospital or a doctor's house.
+    Hospital,
+    /// A fire station.
+    FireStation,
+    /// A police station.
+    Police,
+    /// A barn.
+    Barn,
+    /// A stable or cowshed.
+    Stable,
+    /// A greenhouse.
+    Greenhouse,
+    /// A workshop.
+    Workshop,
+    /// A warehouse.
+    Warehouse,
+    /// An industrial building.
+    Industrial,
+    /// A garage.
+    Garage,
+    /// A shed.
+    Shed,
+    /// A hut.
+    Hut,
+    /// A railway station.
+    Station,
+    /// Anything else; never chosen by itself.
+    Special,
+}
+
+/// Where a building looks at home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Style {
+    /// In a town or city.
+    City,
+    /// In a village.
+    Village,
+    /// On a farm or in the open country.
+    Rural,
+    /// Anywhere.
+    Any,
+}
+
+/// One building model of the game, as the catalogue knows it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BuildingModel {
+    /// The path of the model in the game, in lower case, with `\`.
+    pub path: String,
+    /// Outline, foundation and entrances.
+    pub shape: Shape,
+    /// What it is used as.
+    pub category: Category,
+    /// Where it looks at home.
+    pub style: Style,
+    /// How often it is chosen against others, 1 is normal.
+    pub weight: f64,
+    /// Number of storeys, at least 1.
+    pub storeys: u8,
+    /// The loot usages of its class in `mapgroupproto.xml`, in the order of the file.
+    pub usage: Vec<String>,
+    /// Whether the mission spawns loot in it: its class is a group of `mapgroupproto.xml`.
+    pub loot: bool,
+}

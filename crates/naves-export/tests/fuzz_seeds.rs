@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use naves_core::imagery::catalog::catalog;
+use naves_export::building_catalog::parse_tags;
 use naves_export::building_catalog::shape::{meshes, shape_of};
 use naves_export::imagery_fetch::search_scene_count;
 use naves_export::staged_models::bounding_centre;
@@ -230,4 +231,23 @@ fn building_shape_seeds() {
         seen += 1;
     }
     assert!(seen >= 3, "seeds in {}", dir.display());
+}
+
+#[test]
+fn building_tags_parse_seeds() {
+    let dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/building_tags_parse");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let result = parse_tags(&std::fs::read_to_string(&path).unwrap());
+        assert_eq!(
+            result.is_ok(),
+            name.ends_with("valid"),
+            "seed {name}: {result:?}"
+        );
+        seen += 1;
+    }
+    assert!(seen >= 4, "seeds in {}", dir.display());
 }

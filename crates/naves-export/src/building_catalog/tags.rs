@@ -1,0 +1,192 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The tag file of the building models: `data/buildings.toml`.
+
+use std::collections::BTreeMap;
+
+use naves_core::buildings::{Category, Entrance, EntranceKind, Style};
+use naves_core::edits::objects::check_model_path;
+use serde::Deserialize;
+use toml::Spanned;
+
+use super::BuildingCatalogError;
+
+/// The tags that come with Náves.
+pub(super) const SHIPPED: &str = include_str!("../../data/buildings.toml");
+
+/// Most entries of a tag file.
+const MAX_ENTRIES: usize = 5000;
+/// Largest tag file.
+const MAX_BYTES: usize = 4 << 20;
+/// Most entrances of one entry.
+const MAX_ENTRANCES: usize = 32;
+/// How far from the zero of a model an entrance may be, and how wide.
+const MAX_LENGTH_M: f64 = 150.0;
+
+/// What the tag file says about one model.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Tag {
+    /// The category, instead of that of the rules.
+    pub category: Option<Category>,
+    /// The style, instead of that of the rules.
+    pub style: Option<Style>,
+    /// How often it is chosen, 0 to 10.
+    pub weight: Option<f64>,
+    /// The number of storeys.
+    pub storeys: Option<u8>,
+    /// Left out of the catalogue.
+    pub exclude: bool,
+    /// The entrances, instead of those found in the model.
+    pub entrances: Option<Vec<Entrance>>,
+}
+
+/// A read tag file.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Tags {
+    /// By the path of the model, in lower case, with `\`.
+    pub models: BTreeMap<String, Tag>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    #[serde(default)]
+    model: BTreeMap<Spanned<String>, Entry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    category: Option<Category>,
+    style: Option<Style>,
+    weight: Option<f64>,
+    storeys: Option<u8>,
+    #[serde(default)]
+    exclude: bool,
+    entrances: Option<Vec<Way>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Way {
+    at: [f64; 2],
+    dir: [f64; 2],
+    width: f64,
+    #[serde(default)]
+    sill: f64,
+    #[serde(default)]
+    stairs: bool,
+    #[serde(default)]
+    kind: WayKind,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum WayKind {
+    #[default]
+    Door,
+    Opening,
+}
+
+/// The number of the line that holds the byte `at`, from 1.
+fn line_of(text: &str, at: usize) -> usize {
+    1 + text.bytes().take(at).filter(|b| *b == b'\n').count()
+}
+
+impl Way {
+    fn entrance(&self) -> Result<Entrance, &'static str> {
+        let near = |v: f64| v.abs() <= MAX_LENGTH_M;
+        let [x, z] = self.at;
+        if !(near(x) && near(z) && near(self.sill)) {
+            return Err("an entrance is at most 150 m from the zero");
+        }
+        if !(self.width > 0.0 && near(self.width)) {
+            return Err("the width of an entrance is more than 0 and at most 150 m");
+        }
+        let [dx, dz] = self.dir;
+        let length = dx.hypot(dz);
+        if !(length.is_finite() && length > 1e-6) {
+            return Err("an entrance needs a direction");
+        }
+        Ok(Entrance {
+            at: (x, z),
+            dir: (dx / length, dz / length),
+            width: self.width,
+            sill: self.sill,
+            stairs: self.stairs,
+            kind: match self.kind {
+                WayKind::Door => EntranceKind::Door,
+                WayKind::Opening => EntranceKind::Opening,
+            },
+        })
+    }
+}
+
+impl Entry {
+    fn tag(self) -> Result<Tag, &'static str> {
+        if self.weight.is_some_and(|w| !(0.0..=10.0).contains(&w)) {
+            return Err("the weight is 0 to 10");
+        }
+        if self.storeys.is_some_and(|s| !(1..=100).contains(&s)) {
+            return Err("the storeys are 1 to 100");
+        }
+        let entrances = match self.entrances {
+            Some(ways) if ways.len() > MAX_ENTRANCES => {
+                return Err("more than 32 entrances");
+            }
+            Some(ways) => Some(
+                ways.iter()
+                    .map(Way::entrance)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            None => None,
+        };
+        Ok(Tag {
+            category: self.category,
+            style: self.style,
+            weight: self.weight,
+            storeys: self.storeys,
+            exclude: self.exclude,
+            entrances,
+        })
+    }
+}
+
+/// Reads a tag file.
+///
+/// # Errors
+/// [`BuildingCatalogError::Tags`] with the line for text that is not a tag file: an unknown key or category, a value
+/// out of its range, or a path that is not lower case, is listed twice or is refused by [`check_model_path`].
+/// [`BuildingCatalogError::TooManyTags`] above 5000 entries, [`BuildingCatalogError::TagsTooLarge`] above 4 MiB.
+pub fn parse_tags(text: &str) -> Result<Tags, BuildingCatalogError> {
+    if text.len() > MAX_BYTES {
+        return Err(BuildingCatalogError::TagsTooLarge { limit: MAX_BYTES });
+    }
+    let bad = |at: usize, why: &str| BuildingCatalogError::Tags {
+        line: line_of(text, at),
+        why: why.to_string(),
+    };
+    let file: File = toml::from_str(text)
+        .map_err(|e| bad(e.span().map_or(0, |span| span.start), e.message()))?;
+    if file.model.len() > MAX_ENTRIES {
+        return Err(BuildingCatalogError::TooManyTags { limit: MAX_ENTRIES });
+    }
+    // in the order of the file, so that the second of two equal paths is the one that is named
+    let mut entries: Vec<(Spanned<String>, Entry)> = file.model.into_iter().collect();
+    entries.sort_by_key(|(key, _)| key.span().start);
+    let mut models = BTreeMap::new();
+    for (key, entry) in entries {
+        let at = key.span().start;
+        let path = key.into_inner();
+        check_model_path(&path).map_err(|why| bad(at, why))?;
+        if path.bytes().any(|b| b.is_ascii_uppercase()) {
+            return Err(bad(at, "a model path is written in lower case"));
+        }
+        let tag = entry.tag().map_err(|why| bad(at, why))?;
+        if models.insert(path.replace('/', r"\"), tag).is_some() {
+            return Err(bad(at, "this model is listed twice"));
+        }
+    }
+    Ok(Tags { models })
+}

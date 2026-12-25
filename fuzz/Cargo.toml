@@ -301,3 +301,10 @@ path = "fuzz_targets/building_shape.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "building_tags_parse"
+path = "fuzz_targets/building_tags_parse.rs"
+test = false
+doc = false
+bench = false

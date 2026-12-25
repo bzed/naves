@@ -16,11 +16,15 @@ use dayzmake_core::index::files::{
 };
 use dayzmake_core::warning::Warnings;
 use naves_core::buildings::{Entrance, EntranceKind, Shape};
+use naves_export::building_catalog::is_building;
 use naves_export::building_catalog::shape::{
     Mesh, Meshes, Selection, TooMuchWork, checked_shape_of, meshes, shape_of,
 };
 use naves_export::tools::Tools;
 use naves_formats::odol::synthetic::{SyntheticMesh, SyntheticSelection, model_bytes_with_meshes};
+
+#[path = "building_catalog/catalogue.rs"]
+mod catalogue;
 
 /// A box from the lower to the upper corner (x, y, z).
 #[derive(Clone, Copy)]
@@ -1442,54 +1446,7 @@ fn a_part_with_very_many_corners_is_given_up() {
     assert_eq!(checked_shape_of(&model), Err(TooMuchWork));
 }
 
-/// Whether the study's filter takes the model with this path, in lower case, for a building.
-fn is_building(path: &str) -> bool {
-    const FOLDERS: [&str; 14] = [
-        "walls",
-        "roads",
-        "rail",
-        "ruins",
-        "signs",
-        "wrecks",
-        "underground",
-        "furniture",
-        "proxy",
-        "lamp",
-        "lamps",
-        "bridge",
-        "bridges",
-        "data",
-    ];
-    const PARTS: [&str; 22] = [
-        "platform",
-        "_wall",
-        "fence",
-        "pole",
-        "lamp",
-        "bridge",
-        "pier",
-        "pavement",
-        "sidewalk",
-        "stair_",
-        "stair.",
-        "stairs_",
-        "stairs.",
-        "scaffold",
-        "pipe",
-        "tank_",
-        "roadblock",
-        "barrier",
-        "sandbag",
-        "camonet",
-        "pit",
-        "hesco",
-    ];
-    path.starts_with(r"dz\structures")
-        && !path.split('\\').any(|folder| FOLDERS.contains(&folder))
-        && !PARTS.iter().any(|part| path.contains(part))
-}
-
-/// The figures of `docs/research/2026-12-24-buildings-study.md`, section 3.
+/// The figures of `docs/research/2026-12-24-buildings-study.md`, section 3, without the regions that are left out.
 #[test]
 #[ignore = "needs the DayZ Server"]
 #[expect(
@@ -1503,7 +1460,7 @@ fn the_install_has_the_studys_entrances() {
         .without_mod_folders();
     let mut found: Vec<FileEntry> =
         files(&server, "vanilla", &options, &mut Warnings::new()).unwrap();
-    found.retain(|file| is_building(&file.path.to_ascii_lowercase()));
+    found.retain(|file| is_building(&file.path));
 
     let (mut buildings, mut with_door, mut only_opening) = (0, 0, 0);
     let mut times = Vec::new();
@@ -1534,7 +1491,8 @@ fn the_install_has_the_studys_entrances() {
     times.sort();
     println!("{buildings} buildings, {with_door} with a door, {only_opening} with only an opening");
     println!("time: {:?}, {:?}", times[times.len() / 2], times.last());
-    // The study has 314 with a door and 182 with only an opening. The differences, each looked at in a drawing:
+    // The study counted 808 models, with Sakhal and Nasdara: 314 with a door and 182 with only an opening. The same
+    // models give 332 and 193 here, each difference looked at in a drawing:
     // - We find the front door of 23 more models. The study let the flood in through a crack of 0.3 m or a low
     //   window, took the inside for outside, and then a door inside for an entrance or none at all.
     // - 5 with a door there have none here: open garages, and towers and houses with a door on the first floor only.
@@ -1543,8 +1501,12 @@ fn the_install_has_the_studys_entrances() {
     //   whose floor ends before the roof or is narrow at its edge; the study's program passed over those.
     // - 18 of its openings are none: a strip under a beam, a ruin, a locked door without a niche.
     // - 21 of the 23 had only an opening there.
-    assert!((327..=337).contains(&with_door), "{with_door}");
-    assert!((188..=198).contains(&only_opening), "{only_opening}");
+    // The catalogue's filter leaves 347 of them. Gone are 437 of Sakhal and Nasdara (160 with a door, 125 with only
+    // an opening), 17 containers (5 and none) and 9 damaged variants (3 and 3). New are the city hospital and the
+    // store with stairs, both with a door: the study's "pit" and "stairs." took them for something else.
+    assert!((342..=352).contains(&buildings), "{buildings}");
+    assert!((161..=171).contains(&with_door), "{with_door}");
+    assert!((60..=70).contains(&only_opening), "{only_opening}");
 }
 
 #[test]
