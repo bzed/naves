@@ -55,7 +55,7 @@ use crate::catalog_read::{
     unpack_used,
 };
 use crate::config::{navmesh_seed, prefix, world_config_declaring};
-use crate::generate::{Generated, Stages, missing_plants};
+use crate::generate::{Generated, Stages, needed_plants};
 use crate::layers::{LayerSet, build_layers, climate_materials, missing_world_pack};
 use crate::mission::{MissionError, loot_classes, loot_groups, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
@@ -2162,9 +2162,7 @@ fn check_plants(
     if !stages.vegetation {
         return Ok(());
     }
-    if project.vegetation.density > 0.0
-        && let Some(plants) = missing_plants(tools)
-    {
+    if let Some(plants) = needed_plants(project_dir, project, tools)? {
         return Err(BuildError::NoPlants(plants));
     }
     if !project.plants_nothing()

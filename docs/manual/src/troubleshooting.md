@@ -561,7 +561,9 @@ These are the findings and errors of the [vegetation](vegetation.md).
 The DayZ Server install is missing, incomplete or not where Náves looks. Set `DAYZ_SERVER`, or the path in
 **Settings**, **External tools**, or verify the game files in Steam. The editor and the MCP server make the map without
 the vegetation, forest objects and rocks and warn about it (*the vegetation, the forest objects and the rocks are left
-out: ...*, in the log and under **Problems**). With `[vegetation] density = 0` the file is not needed.
+out: ...*, in the log and under **Problems**). Your edits of trees, forest objects and
+rocks wait meanwhile (*... edit(s) of trees wait until the vegetation is built*); nothing is lost. With
+`[vegetation] density = 0` the file is needed only when you moved or replaced a tree.
 
 **`<file>: cannot read the file: ...`, `<file>: cannot decode GeoTIFF: ...` or `<file>: unsupported tree cover file: ...`
 (the build stops)**

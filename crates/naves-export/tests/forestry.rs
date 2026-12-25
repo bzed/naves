@@ -27,7 +27,7 @@ use naves_core::seat::Seat;
 use naves_core::surround::{KeepKind, Outline};
 use naves_core::validate::Rule;
 use naves_core::vegetation::tags::{Kind, SHIPPED_TAGS, read_tags};
-use naves_export::build::{build_with, has_own_origin};
+use naves_export::build::{BuildError, build_with, has_own_origin};
 use naves_export::catalog_read::check_forest_models;
 use naves_export::game_files::GameFiles;
 use naves_export::generate::{Generated, Stages, generate_with};
@@ -477,14 +477,7 @@ fn without_a_listed_tree_cover_file_it_generates_and_the_build_names_it() {
     }
 }
 
-/// With every density at 0 nothing of the game's plants is needed: neither their archive nor the tree cover file.
-/// The mapped stand and feeding place are still built.
-#[test]
-fn a_map_without_plants_needs_no_plant_archive_and_no_tree_cover() {
-    let map = Map::new(ALL);
-    std::fs::remove_file(map.env.server.join("addons/plants.pbo")).unwrap();
-    list_cover(&map, "gone.tif", None);
-    let mut project = map.load();
+fn no_densities(project: &mut Project) {
     project.vegetation.density = 0.0;
     project.rocks.density = 0.0;
     project.forest_objects = ForestObjectSettings {
@@ -495,6 +488,114 @@ fn a_map_without_plants_needs_no_plant_archive_and_no_tree_cover() {
         anthill: 0.0,
         wood_piles: 0.0,
     };
+}
+
+/// Moves a tree of `built` by 6 m to the east and gives back the tree as it was and its new place.
+fn move_a_tree(map: &Map, built: &Generated) -> (PlacedObject, (f64, f64)) {
+    let tree = built.vegetation.first().unwrap().clone();
+    let to = (tree.x + 6.0, tree.y);
+    let action = ObjectAction::Moved {
+        at: geo(map, to.0, to.1),
+        yaw_deg: 30.0,
+    };
+    edit(map, &tree, action);
+    (tree, to)
+}
+
+/// While the plants are left out, the edits of trees wait in their file like those of the forest objects: no tree
+/// stands alone and none is reported as lost.
+#[test]
+fn edits_of_trees_wait_while_the_plants_are_left_out() {
+    let map = Map::new(ALL);
+    let built = map.generate(Stages::default());
+    move_a_tree(&map, &built);
+    let model = built.vegetation.first().unwrap().model.clone();
+    let [replaced, deleted] = [1, 2].map(|part| {
+        let at = built.vegetation.len() * part / 3;
+        built.vegetation.get(at).unwrap().clone()
+    });
+    edit(&map, &replaced, ObjectAction::Replaced { model });
+    edit(&map, &deleted, ObjectAction::Deleted);
+    let warning = "3 edit(s) of trees wait until the vegetation is built";
+    let waits = |generated: &Generated| {
+        assert!(
+            generated.warnings.iter().any(|w| w == warning),
+            "{:?}",
+            generated.warnings
+        );
+        let orphan = |v: &naves_core::validate::Violation| v.rule == Rule::OrphanedEdit;
+        assert!(!generated.violations.iter().any(orphan));
+        assert!(
+            generated
+                .objects
+                .iter()
+                .all(|o| !o.model.contains("\\plants"))
+        );
+        assert_eq!(generated.objects_report.edited, 0);
+    };
+
+    let plants = map.env.server.join("addons/plants.pbo");
+    let bytes = std::fs::read(&plants).unwrap();
+    std::fs::remove_file(&plants).unwrap();
+    waits(&map.generate(Stages::default()));
+    std::fs::write(&plants, bytes).unwrap();
+    list_cover(&map, "gone.tif", None);
+    waits(&map.generate(Stages::default()));
+
+    let mut project = map.load();
+    project.sources.tree_cover.clear();
+    project.save(&map.proj).unwrap();
+    let applied = map.generate(Stages::default());
+    assert!(!applied.warnings.iter().any(|w| w == warning));
+    assert_eq!(applied.objects_report.edited, 3);
+}
+
+/// A tree the user moved stays at a density of 0 too, so its archive is needed: the build says so before any work. A
+/// tree that was taken away needs nothing.
+#[test]
+fn a_moved_tree_needs_the_plant_archive_at_a_density_of_0() {
+    let map = Map::new(ALL);
+    let built = map.generate(Stages::default());
+    let gone = built.vegetation.last().unwrap().clone();
+    edit(&map, &gone, ObjectAction::Deleted);
+    let mut project = map.load();
+    no_densities(&mut project);
+    project.save(&map.proj).unwrap();
+    let plants = map.env.server.join("addons/plants.pbo");
+    let bytes = std::fs::read(&plants).unwrap();
+    std::fs::remove_file(&plants).unwrap();
+    map.build(Stages::default());
+
+    let (tree, to) = move_a_tree(&map, &built);
+    std::fs::remove_dir_all(map.proj.join("build")).unwrap();
+    let steps = std::sync::Mutex::new(Vec::new());
+    let progress = |line: &str| steps.lock().unwrap().push(line.to_owned());
+    let error = build_with(&map.proj, &map.env.tools(), Stages::default(), &progress).unwrap_err();
+    assert!(matches!(error, BuildError::NoPlants(_)), "{error}");
+    assert_eq!(*steps.lock().unwrap(), ["Loading the project"]);
+    let waiting = map.generate(Stages::default());
+    assert_eq!(waiting.vegetation, []);
+    let says = |text: &str| waiting.warnings.iter().any(|w| w.contains(text));
+    assert!(says("plants.pbo") && says("2 edit(s) of trees wait"));
+
+    std::fs::write(&plants, bytes).unwrap();
+    map.build(Stages::default());
+    let alone = map.generate(Stages::default()).vegetation;
+    assert_eq!(alone.len(), 1);
+    let kept = alone.first().unwrap();
+    assert_eq!(kept.model, tree.model);
+    assert!((kept.x - to.0).hypot(kept.y - to.1) < 0.05, "{kept:?}");
+}
+
+/// With every density at 0 nothing of the game's plants is needed: neither their archive nor the tree cover file.
+/// The mapped stand and feeding place are still built.
+#[test]
+fn a_map_without_plants_needs_no_plant_archive_and_no_tree_cover() {
+    let map = Map::new(ALL);
+    std::fs::remove_file(map.env.server.join("addons/plants.pbo")).unwrap();
+    list_cover(&map, "gone.tif", None);
+    let mut project = map.load();
+    no_densities(&mut project);
     project.save(&map.proj).unwrap();
     let out = build_with(&map.proj, &map.env.tools(), Stages::default(), &|_| {}).unwrap();
     assert!(

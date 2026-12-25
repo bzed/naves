@@ -320,8 +320,8 @@ pub static STONE_MODELS: [RockModel; 20] = [
 /// The big rocks, 8 to 20 m: grey, bright grey, and under snow a grey and a brown set (a bright map takes the brown
 /// one there, as the bright models have no snow version). `rock_wallh4` and `rock_wallh6` are closed piles of
 /// boulders made for cliff walls, whose sides lean out over their foot. They are sunk by the least that leaves no more
-/// than about 0.5 m of overhang on flat ground, but never by so much that less than 2.5 m of the smallest one shows.
-/// The height decides for both. `rock_wallh6` is 19.7 m long and is placed smaller.
+/// than about 0.5 m of overhang on flat ground, but never by so much that less than 2.5 m of the smallest one shows. The
+/// height decides for both. The random extra depth ([`big_rocks`]) comes on top: with all of it about 1.9 m shows. `rock_wallh6` is 19.7 m long and is placed smaller.
 pub static BIG_ROCK_MODELS: [RockModel; 14] = [
     model(
         "dz\\rocks\\rock_apart1.p3d",

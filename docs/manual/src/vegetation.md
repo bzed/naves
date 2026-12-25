@@ -353,8 +353,11 @@ density = 0.0
 
 `[vegetation] density = 0` plants no trees or bushes, also none of mapped hedges, rows and single trees. The mapped
 hunting stands and feeding places of OpenStreetMap are still built. The ground stays as with plants: the forest floor is
-painted, and [steep earthwork is rock](ground.md#ground-under-the-vegetation). `plants.pbo` is not needed then. With all
-the densities above at 0, a listed tree cover file that cannot be read is no error either, only a warning.
+painted, and [steep earthwork is rock](ground.md#ground-under-the-vegetation).
+
+A tree that you moved or replaced yourself stays at density 0. `plants.pbo` is needed then only for such a tree, if its
+model is in that archive. With all the densities above at 0, a listed tree cover file that cannot be read is no error
+either, only a warning.
 
 ## Hedges and roadside trees move with the road
 

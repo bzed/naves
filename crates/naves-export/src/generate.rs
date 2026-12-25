@@ -116,7 +116,7 @@ use naves_core::validate::{
 use naves_core::vegetation::floor::{FloorInput, conifer_shares};
 use naves_core::vegetation::region::map_warnings;
 use naves_core::vegetation::tags::project_tags;
-use naves_core::vegetation::{VEGETATION_ENABLED, VegetationReport};
+use naves_core::vegetation::{TREE_PRESET, VEGETATION_ENABLED, VegetationReport};
 use naves_core::water::WATER_CLEARANCE_M;
 use naves_core::water::beds::{BedKind, DeepCut, Moved};
 use naves_core::water::crossings::CrossingCounts;
@@ -132,7 +132,7 @@ use crate::osm_report::{OsmSummary, summarize};
 use crate::rock_stage::{self, RockStage};
 use crate::tools::Tools;
 use crate::transform::{built_upright, placed_height};
-use crate::tree_catalog::plant_archive;
+use crate::tree_catalog::{plant_archive, plant_archives_of};
 use crate::vegetation_stage::{
     GroundInput, Tilt, VegetationGround, VegetationParams, ground_for_vegetation,
     unreadable_tree_cover, vegetation,
@@ -764,10 +764,7 @@ pub(crate) fn read_source_with(
         path: project_dir.join("edits/ground.toml"),
         source,
     })?;
-    let objects = ObjectEdits::load(project_dir).map_err(|source| BuildError::Edits {
-        path: project_dir.join("edits/objects.toml"),
-        source,
-    })?;
+    let objects = object_edits(project_dir)?;
     Ok(Source {
         frame,
         map_size_m: project.map_size_m(),
@@ -784,11 +781,80 @@ pub(crate) fn read_source_with(
     })
 }
 
+/// The archive of the game that holds most plants and is in every install.
+const PLANTS_PBO: &str = "plants.pbo";
+
 /// Where the game's plant archive should be, if the install has none.
 pub(crate) fn missing_plants(tools: &Tools) -> Option<PathBuf> {
-    plant_archive(&tools.dayz_server, "plants.pbo")
+    plant_archive(&tools.dayz_server, PLANTS_PBO)
         .is_none()
         .then(|| tools.dayz_server.join("addons/plants.pbo"))
+}
+
+/// `edits/objects.toml` of the project.
+fn object_edits(project_dir: &Path) -> Result<ObjectEdits, BuildError> {
+    ObjectEdits::load(project_dir).map_err(|source| BuildError::Edits {
+        path: project_dir.join("edits/objects.toml"),
+        source,
+    })
+}
+
+/// The edits of generated objects, in map metres, and the entries of `objects` that cannot be projected.
+/// `edits/objects.toml` is where they live now; `edits/overrides.toml` is the old file, still read for a project that
+/// was not migrated, and what `objects.toml` has wins.
+#[expect(
+    clippy::type_complexity,
+    reason = "the pair of `ObjectEdits::to_overrides`, passed on"
+)]
+fn generated_edits(
+    project_dir: &Path,
+    objects: &ObjectEdits,
+    frame: &MapGeo,
+) -> Result<(Overrides, Vec<(u64, (f64, f64))>), BuildError> {
+    let old = Overrides::load(project_dir)?;
+    let (mut overrides, unprojected) = objects.to_overrides(frame);
+    let new_ids: BTreeSet<&ObjectId> = objects.objects.iter().map(|e| &e.object).collect();
+    overrides.edits = old
+        .edits
+        .into_iter()
+        .filter(|edit| !new_ids.contains(&edit.id))
+        .chain(overrides.edits)
+        .collect();
+    Ok((overrides, unprojected))
+}
+
+/// Whether the map gets a plant of `plants.pbo`: one that is generated, or a tree that the user moved or replaced,
+/// which stays where the user has it at a density of 0 too.
+fn wants_plants(project: &Project, edits: &[PinnedEdit]) -> bool {
+    let of_the_archive = |edit: &PinnedEdit| {
+        let model = match &edit.edit {
+            Override::Moved { .. } => &edit.generated_model,
+            Override::Replaced { model } => model,
+            Override::Deleted => return false,
+        };
+        edit.id.preset == TREE_PRESET
+            && plant_archives_of([model.as_str()])
+                .iter()
+                .any(|archive| archive.pbo == PLANTS_PBO)
+    };
+    project.vegetation.density > 0.0 || edits.iter().any(of_the_archive)
+}
+
+/// Where the game's plant archive should be, if the project needs it ([`wants_plants`]) and the install has none.
+///
+/// # Errors
+/// [`BuildError`] if the edits cannot be read.
+pub(crate) fn needed_plants(
+    project_dir: &Path,
+    project: &Project,
+    tools: &Tools,
+) -> Result<Option<PathBuf>, BuildError> {
+    let Some(plants) = missing_plants(tools) else {
+        return Ok(None);
+    };
+    let frame = MapGeo::new(project).map_err(HeightmapError::from)?;
+    let (overrides, _) = generated_edits(project_dir, &object_edits(project_dir)?, &frame)?;
+    Ok(wants_plants(project, &overrides.edits).then_some(plants))
 }
 
 /// What the vegetation can be made from.
@@ -808,6 +874,7 @@ fn plant_inputs(
     project: &Project,
     tools: &Tools,
     stages: Stages,
+    edits: &[PinnedEdit],
 ) -> Result<PlantInputs, BuildError> {
     let mut found = PlantInputs {
         vegetation: stages.vegetation,
@@ -818,9 +885,7 @@ fn plant_inputs(
         return Ok(found);
     }
     let left_out = "the vegetation, the forest objects and the rocks are left out";
-    if project.vegetation.density > 0.0
-        && let Some(plants) = missing_plants(tools)
-    {
+    if let Some(plants) = missing_plants(tools).filter(|_| wants_plants(project, edits)) {
         found.vegetation = false;
         found.warning = Some(format!(
             "{left_out}: {} is not in the DayZ Server install (set DAYZ_SERVER or Settings, External tools)",
@@ -10090,12 +10155,6 @@ pub(crate) fn generate_in_pool(
     // `[rail] build = false` is the rail stage off, for the whole build
     let rail_turned_off = stages.rail && !project.rail.build;
     let stages = built_stages(stages, project);
-    let plant_inputs = plant_inputs(project_dir, project, tools, stages)?;
-    let stages = Stages {
-        vegetation: plant_inputs.vegetation,
-        ..stages
-    };
-    let project = plant_inputs.without_cover.as_ref().unwrap_or(project);
     progress("Reading the elevation data");
     let dem = {
         let _span = tracing::debug_span!("stage.dem_open").entered();
@@ -10134,17 +10193,15 @@ pub(crate) fn generate_in_pool(
         osm_data.as_deref(),
         progress,
     )?;
-    // `edits/objects.toml` is where an edit of a generated object lives now; `edits/overrides.toml` is the old file,
-    // still read for a project that was not migrated, and what `objects.toml` has wins
-    let old_overrides = Overrides::load(project_dir)?;
-    let (mut overrides, unprojected) = read.objects.to_overrides(&frame);
+    let (mut overrides, unprojected) = generated_edits(project_dir, &read.objects, &frame)?;
     let new_ids: BTreeSet<&ObjectId> = read.objects.objects.iter().map(|e| &e.object).collect();
-    overrides.edits = old_overrides
-        .edits
-        .into_iter()
-        .filter(|edit| !new_ids.contains(&edit.id))
-        .chain(overrides.edits)
-        .collect();
+    // what can be planted, before the long steps
+    let plant_inputs = plant_inputs(project_dir, project, tools, stages, &overrides.edits)?;
+    let stages = Stages {
+        vegetation: plant_inputs.vegetation,
+        ..stages
+    };
+    let project = plant_inputs.without_cover.as_ref().unwrap_or(project);
     let lakes = sources
         .osm
         .as_ref()
@@ -10370,17 +10427,11 @@ pub(crate) fn generate_in_pool(
         .into_iter()
         .partition(|edit: &PinnedEdit| edit.id.preset == ROCK_PRESET);
     overrides.edits = rest;
-    // the edits of trees go to the vegetation stage, which follows them by place (design 9.3); with the stage off
-    // nothing changes
-    let tree_edits: Vec<PinnedEdit> = if stages.vegetation {
-        let (trees, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut overrides.edits)
-            .into_iter()
-            .partition(|edit| edit.id.preset == naves_core::vegetation::TREE_PRESET);
-        overrides.edits = rest;
-        trees
-    } else {
-        Vec::new()
-    };
+    // and those of the trees to the vegetation stage, which follows them by place (design 9.3)
+    let (tree_edits, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut overrides.edits)
+        .into_iter()
+        .partition(|edit: &PinnedEdit| edit.id.preset == TREE_PRESET);
+    overrides.edits = rest;
     let mut water_findings: Vec<Violation> = Vec::new();
     let mut water_warnings: Vec<String> = Vec::new();
     if let Some(surfaces) = water_surfaces.as_ref() {
@@ -10630,6 +10681,12 @@ pub(crate) fn generate_in_pool(
         warnings.push(format!(
             "{} edit(s) of power poles wait until power lines are built",
             power_edits.len()
+        ));
+    }
+    if !stages.vegetation && !tree_edits.is_empty() {
+        warnings.push(format!(
+            "{} edit(s) of trees wait until the vegetation is built",
+            tree_edits.len()
         ));
     }
     let forest_stage = stages.vegetation && stages.forest_objects;

@@ -928,6 +928,20 @@ async fn the_answers_say_what_is_left_out() {
     assert!(warnings.contains("cannot decode"), "{warnings}");
 }
 
+/// A server that runs while the game's plant archive is restored makes the map again, with the plants.
+#[tokio::test]
+async fn a_restored_plant_archive_is_noticed() {
+    let f = start_roads(true).await;
+    let plants = f.fakes.server.join("addons/plants.pbo");
+    let bytes = std::fs::read(&plants).unwrap();
+    std::fs::remove_file(&plants).unwrap();
+    let warnings = json_of(&call(&f, "roads_stats", json!({})).await)["warnings"].to_string();
+    assert!(warnings.contains("plants.pbo"), "{warnings}");
+    std::fs::write(&plants, bytes).unwrap();
+    let warnings = json_of(&call(&f, "roads_stats", json!({})).await)["warnings"].to_string();
+    assert!(!warnings.contains("left out"), "{warnings}");
+}
+
 #[tokio::test]
 async fn validation_list_filters_by_rule() {
     let f = start_roads_scaled(true, 2.0).await;
