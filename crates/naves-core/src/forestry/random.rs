@@ -24,7 +24,7 @@ use crate::heightmap::Heightmap;
 use crate::objects::ObjectId;
 use crate::project::Project;
 use crate::surface::SurfaceClass;
-use crate::surround::{KeepKind, segment_distance};
+use crate::surround::{KeepKind, LineKind, segment_distance};
 use crate::vegetation::bands::{Band, is_belt, unit_of};
 use crate::vegetation::fills::site_of;
 use crate::vegetation::forest::OpenAreas;
@@ -341,7 +341,7 @@ fn conifers(input: &ForestryInput<'_>, at: Point) -> bool {
     (input.conifer_share)(at) >= CONIFER_SHARE
 }
 
-/// What a shack looks for and a rack keeps away from; a road bridge is kept as a deck.
+/// What a shack and a rack keep away from; a bridge is kept as a deck.
 const WAYS: [KeepKind; 3] = [KeepKind::Road, KeepKind::Path, KeepKind::Deck];
 
 /// Whether a way of `kinds` is nearer than [`ROAD_M`].
@@ -351,16 +351,56 @@ fn beside_way(space: &Space<'_>, kinds: &[KeepKind], at: Point) -> bool {
         .is_some_and(|(d, _)| d < ROAD_M)
 }
 
+/// The parts of the built roads that run over a bridge. A rail bridge is a deck too, but no road runs on it.
+fn road_bridges(input: &ForestryInput<'_>, space: &Space<'_>) -> Vec<TrackPart> {
+    input
+        .surroundings
+        .lines
+        .iter()
+        .filter(|l| l.kind == LineKind::Road)
+        .flat_map(|l| {
+            l.built
+                .iter()
+                .flat_map(|run| run.windows(2))
+                .filter_map(|pair| match *pair {
+                    [a, b] => Some((a, b, l.half_width_m)),
+                    _ => None,
+                })
+        })
+        .filter(|&(a, b, _)| space.covers(KeepKind::Deck, middle(a, b)))
+        .collect()
+}
+
+fn middle(a: Point, b: Point) -> Point {
+    (a.0.midpoint(b.0), a.1.midpoint(b.1))
+}
+
+/// The nearest point of the middle of a road, road bridge or path whose edge is within [`SHACK_ROAD_M`] of `at`.
+fn shack_way(space: &Space<'_>, bridges: &[TrackPart], at: Point) -> Option<Point> {
+    let bridge = bridges.iter().map(|&(a, b, half_m)| {
+        let p = foot_of(at, a, b);
+        (((p.0 - at.0).hypot(p.1 - at.1) - half_m).max(0.0), p)
+    });
+    space
+        .nearest_shape(&[KeepKind::Road, KeepKind::Path], at, SHACK_ROAD_M)
+        .into_iter()
+        .chain(bridge)
+        .filter(|&(d, _)| d <= SHACK_ROAD_M)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, p)| p)
+}
+
 fn shack(
     input: &ForestryInput<'_>,
     space: &Space<'_>,
+    bridges: &[TrackPart],
     tile: (i32, i32),
     draw: Draw,
 ) -> Option<Candidate> {
     if !deep_in_forest(input, draw.at, SHACK_INSIDE_M) || beside_way(space, &WAYS, draw.at) {
         return None;
     }
-    let (_, way) = space.nearest_shape(&WAYS, draw.at, SHACK_ROAD_M)?;
+    let way = shack_way(space, bridges, draw.at)?;
     let model = model_of(ObjectKind::Shack, draw.pick)?;
     let yaw = ladder_to(model, (way.0 - draw.at.0).atan2(way.1 - draw.at.1));
     at_draw(space, tile, draw, model, yaw)
@@ -460,7 +500,28 @@ fn anthills(input: &ForestryInput<'_>, space: &mut Space<'_>, wanted: usize) -> 
 type TrackPart = (Point, Point, f64);
 
 /// The unpaved roads and tracks as built, each segment in every tile that it comes within a tile of.
-struct Tracks(BTreeMap<(i32, i32), Vec<TrackPart>>);
+struct Tracks {
+    parts: BTreeMap<(i32, i32), Vec<TrackPart>>,
+    /// The tiles of a side of the map.
+    n: i32,
+}
+
+/// The half width of the road strip that the segment `a`-`b` of a built line lies on.
+fn strip_half_m(space: &Space<'_>, a: Point, b: Point) -> Option<f64> {
+    let at = middle(a, b);
+    let along = (b.0 - a.0, b.1 - a.1);
+    space
+        .edges_near(KeepKind::Road, at, 0.5)
+        .filter(|&(c, d, _)| {
+            // on it and along it, not a road that crosses there
+            let other = (d.0 - c.0, d.1 - c.1);
+            let cross = along.0 * other.1 - along.1 * other.0;
+            segment_distance(at, c, d) < 0.1
+                && cross.abs() <= 0.5 * along.0.hypot(along.1) * other.0.hypot(other.1)
+        })
+        .map(|(_, _, half_m)| half_m)
+        .max_by(f64::total_cmp)
+}
 
 /// The number of the tile of the coordinate `v`, on a map of `n` tiles a side.
 fn tile_of(v: f64, n: i32) -> i32 {
@@ -472,7 +533,7 @@ fn tile_of(v: f64, n: i32) -> i32 {
 }
 
 impl Tracks {
-    fn new(input: &ForestryInput<'_>) -> Tracks {
+    fn new(input: &ForestryInput<'_>, space: &Space<'_>) -> Tracks {
         let n = tiles(input.project.map_size_m())
             .last()
             .map_or(0, |t| t.0 + 1);
@@ -483,22 +544,26 @@ impl Tracks {
                 if !(a.0.is_finite() && a.1.is_finite() && b.0.is_finite() && b.1.is_finite()) {
                     continue;
                 }
+                // a piece has its road strip; a bridge has a deck instead and is no place for a row
+                let half_m = match strip_half_m(space, a, b) {
+                    Some(half_m) => half_m,
+                    None if space.covers(KeepKind::Deck, middle(a, b)) => continue,
+                    None => line.half_width_m,
+                };
                 let range =
                     |p: f64, q: f64| tile_of(p.min(q) - TILE_M, n)..=tile_of(p.max(q) + TILE_M, n);
                 for y in range(a.1, b.1) {
                     for x in range(a.0, b.0) {
-                        out.entry((x, y))
-                            .or_default()
-                            .push((a, b, line.half_width_m));
+                        out.entry((x, y)).or_default().push((a, b, half_m));
                     }
                 }
             }
         }
-        Tracks(out)
+        Tracks { parts: out, n }
     }
 
     fn near(&self, tile: (i32, i32)) -> &[TrackPart] {
-        self.0.get(&tile).map_or(&[], Vec::as_slice)
+        self.parts.get(&tile).map_or(&[], Vec::as_slice)
     }
 
     /// Whether `outline` keeps to the distances of a row from the edge of the tracks of `tile` and around.
@@ -551,7 +616,34 @@ fn anchor(
 }
 
 /// A pile of a row before it is built.
-type Pile = (&'static ForestModel, Point, f64);
+#[derive(Debug, Clone, Copy)]
+struct Pile {
+    model: &'static ForestModel,
+    at: Point,
+    yaw: f64,
+    /// The point of the track beside its zero, and the direction of the track, which is its model x.
+    track: Point,
+    along: Point,
+}
+
+impl Pile {
+    /// Whether the track beside it, over its length, is on a bridge.
+    fn beside_deck(&self, space: &Space<'_>) -> bool {
+        let ([x0, _, _], [x1, _, _]) = (self.model.shape.min, self.model.shape.max);
+        // every half metre; no model is as long as 32 m
+        (0..64)
+            .map(|i| x0 + f64::from(i) * 0.5)
+            .take_while(|&x| x < x1)
+            .chain(std::iter::once(x1))
+            .any(|x| {
+                let p = (
+                    self.track.0 + self.along.0 * x,
+                    self.track.1 + self.along.1 * x,
+                );
+                space.covers(KeepKind::Deck, p)
+            })
+    }
+}
 
 /// The piles of the row of a candidate beside the track at `at`, which runs the way `along`.
 fn row_of(seed: u64, c: &Candidate, left: bool, at: Point, along: Point, half_m: f64) -> Vec<Pile> {
@@ -581,11 +673,14 @@ fn row_of(seed: u64, c: &Candidate, left: bool, at: Point, along: Point, half_m:
             // a millimetre more, so that rounding does not put it too near
             let beside = side * (half_m + PILE_ROAD_M.0 + 1e-3 + reach);
             let ahead = (f64::from(index) - f64::from(length - 1) / 2.0) * PILE_STEP_M;
-            let pos = (
-                at.0 + along.0 * ahead - along.1 * beside,
-                at.1 + along.1 * ahead + along.0 * beside,
-            );
-            Some((model, pos, yaw))
+            let track = (at.0 + along.0 * ahead, at.1 + along.1 * ahead);
+            Some(Pile {
+                model,
+                at: (track.0 - along.1 * beside, track.1 + along.0 * beside),
+                yaw,
+                track,
+                along,
+            })
         })
         .collect()
 }
@@ -593,14 +688,14 @@ fn row_of(seed: u64, c: &Candidate, left: bool, at: Point, along: Point, half_m:
 /// The row as far as it fits, from its start; empty when not even 2 piles do. All are looked at before any is taken,
 /// as the piles of a row stand closer together than other objects may.
 fn fitting(space: &Space<'_>, tracks: &Tracks, mut row: Vec<Pile>) -> Vec<Pile> {
-    let n = tiles(space.size_m()).last().map_or(0, |t| t.0 + 1);
     let fit = row
         .iter()
-        .take_while(|&&(model, at, yaw)| {
-            space.fits(model, at, yaw, false).is_some()
+        .take_while(|p| {
+            !p.beside_deck(space)
+                && space.fits(p.model, p.at, p.yaw, false).is_some()
                 && tracks.keeps_beside(
-                    &model.shape.outline(at, yaw, 1.0),
-                    (tile_of(at.0, n), tile_of(at.1, n)),
+                    &p.model.shape.outline(p.at, p.yaw, 1.0),
+                    (tile_of(p.at.0, tracks.n), tile_of(p.at.1, tracks.n)),
                 )
         })
         .count();
@@ -618,7 +713,7 @@ fn piles(
     if wanted == 0 {
         return (objects, rows);
     }
-    let tracks = Tracks::new(input);
+    let tracks = Tracks::new(input, space);
     let seed = input.project.vegetation.seed;
     let kept = choose(input, ObjectKind::WoodPile, |tile, draw| {
         let (at, along, half_m) = anchor(input, space, &tracks, tile, draw.at)?;
@@ -641,7 +736,7 @@ fn piles(
         let row = fitting(space, &tracks, row);
         let near = row
             .iter()
-            .any(|p| space.has_within(ObjectKind::WoodPile, p.1, ROW_APART_M));
+            .any(|p| space.has_within(ObjectKind::WoodPile, p.at, ROW_APART_M));
         if row.is_empty() || near {
             continue;
         }
@@ -649,7 +744,7 @@ fn piles(
         let built: Vec<ForestObject> = row
             .iter()
             .zip(0..)
-            .filter_map(|(&(model, at, yaw), index)| {
+            .filter_map(|(&Pile { model, at, yaw, .. }, index)| {
                 Some(ForestObject {
                     id: ObjectId {
                         preset: FOREST_PRESET.to_owned(),
@@ -873,13 +968,14 @@ pub(super) fn place_all(
     objects.extend(placed);
 
     let number = ask(&mut report.feed_shack, settings.feed_shack);
+    let bridges = road_bridges(input, space);
     let placed = place(
         input,
         space,
         ObjectKind::Shack,
         SHACK_APART_M,
         number,
-        |space, tile, draw| shack(input, space, tile, draw),
+        |space, tile, draw| shack(input, space, &bridges, tile, draw),
     );
     report.feed_shack.random = placed.len();
     objects.extend(placed);

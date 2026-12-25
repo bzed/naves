@@ -343,11 +343,6 @@ impl<'a> Space<'a> {
         best.map(|(_, p)| p)
     }
 
-    /// The side of the map in metres.
-    pub(super) fn size_m(&self) -> f64 {
-        self.size
-    }
-
     fn on_map(&self, at: Point) -> bool {
         (0.0..=self.size).contains(&at.0) && (0.0..=self.size).contains(&at.1)
     }

@@ -2234,18 +2234,18 @@ fn a_line_crossing_a_built_one_keeps_its_strip_as_it_was() {
 fn a_road_line_says_whether_it_is_unpaved() {
     use naves_core::lot::Paving;
     let cases = [
-        (Family::Grav, None, false, true),
-        (Family::Mud, None, false, true),
-        (Family::Asf3, None, false, false),
-        (Family::City, None, false, false),
-        (Family::Grav, Some(Paving::Paved), false, false),
-        (Family::Mud, Some(Paving::Paved), false, false),
-        (Family::Asf2, Some(Paving::Unpaved), false, true),
+        (Family::Grav, None, true),
+        (Family::Mud, None, true),
+        (Family::Asf3, None, false),
+        (Family::City, None, false),
+        (Family::Grav, Some(Paving::Paved), false),
+        (Family::Mud, Some(Paving::Paved), false),
+        (Family::Asf2, Some(Paving::Unpaved), true),
     ];
     let mut features: Vec<Feature> = cases
         .iter()
         .zip(1_u16..)
-        .map(|(&(family, tag, ..), way)| {
+        .map(|(&(family, tag, _), way)| {
             let y = f64::from(way) * 50.0;
             let mut f = road_feature(i64::from(way), family, false, &[(0.0, y), (100.0, y)]);
             if let FeatureKind::Road { paving, .. } = &mut f.kind {
@@ -2267,7 +2267,7 @@ fn a_road_line_says_whether_it_is_unpaved() {
         let id = format!("osm/way/{way}/0");
         s.lines.iter().find(|l| l.id == id).unwrap().unpaved
     };
-    for (&(family, tag, _, want), way) in cases.iter().zip(1_i64..) {
+    for (&(family, tag, want), way) in cases.iter().zip(1_i64..) {
         assert_eq!(unpaved(way), want, "{family:?} {tag:?}");
     }
     assert!(!unpaved(100), "a footpath is never an unpaved road");

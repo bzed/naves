@@ -1006,6 +1006,7 @@ fn density_above_50_is_an_error() {
     }
 }
 
+const STANDS: usize = 0;
 const SHACKS: usize = 1;
 const RACKS: usize = 2;
 const PILES: usize = 3;
@@ -1338,30 +1339,54 @@ fn no_two_objects_touch() {
                 continue;
             }
             assert_ne!(a.id, b.id);
-            let inside = |p: &ForestObject, q: &ForestObject| {
-                outline(p).iter().any(|&c| contains(&outline(q), c))
-            };
-            assert!(!inside(a, b) && !inside(b, a), "{a:?} {b:?}");
+            let apart = apart(&outline(a), &outline(b));
+            assert!(apart >= 1.0 - 1e-6, "{apart}: {a:?} {b:?}");
         }
     }
     assert_eq!(built, w.build(), "the same seed gives the same");
 }
 
-/// Whether the convex ring holds `p`.
-fn contains(ring: &[(f64, f64); 4], p: (f64, f64)) -> bool {
-    let sides: Vec<f64> = (0..4)
-        .map(|i| {
-            let (a, b) = (ring[i], ring[(i + 1) % 4]);
-            (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
-        })
-        .collect();
-    sides.iter().all(|&s| s > 0.0) || sides.iter().all(|&s| s < 0.0)
+/// The distance between two convex outlines, 0 where they meet.
+fn apart(first: &[(f64, f64); 4], second: &[(f64, f64); 4]) -> f64 {
+    let side = |o: (f64, f64), a: (f64, f64), b: (f64, f64)| {
+        (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
+    };
+    let holds = |ring: &[(f64, f64); 4], c: (f64, f64)| {
+        let sides: Vec<f64> = (0..4)
+            .map(|i| side(ring[i], ring[(i + 1) % 4], c))
+            .collect();
+        sides.iter().all(|&s| s > 0.0) || sides.iter().all(|&s| s < 0.0)
+    };
+    let mut least = f64::MAX;
+    for (one, other) in [(first, second), (second, first)] {
+        for &c in one {
+            if holds(other, c) {
+                return 0.0;
+            }
+            for i in 0..4 {
+                least = least.min(from_segment(c, other[i], other[(i + 1) % 4]));
+            }
+        }
+    }
+    for i in 0..4 {
+        for j in 0..4 {
+            let (from, to) = (first[i], first[(i + 1) % 4]);
+            let (low, high) = (second[j], second[(j + 1) % 4]);
+            if side(from, to, low) * side(from, to, high) < 0.0
+                && side(low, high, from) * side(low, high, to) < 0.0
+            {
+                return 0.0;
+            }
+        }
+    }
+    least
 }
 
 #[test]
 fn under_a_power_line_no_stand_and_no_shack() {
     let mut w = clearings();
     w.road((0.0, 1000.0), (2048.0, 1000.0), 3.0);
+    w.track((500.0, 0.0), (500.0, 2048.0));
     for i in 0..205 {
         let y = f64::from(i) * 10.0 + 5.0;
         w.keep(
@@ -1393,6 +1418,11 @@ fn under_a_power_line_no_stand_and_no_shack() {
         !of(&built, ObjectKind::Trap).is_empty(),
         "{:?}",
         w.project.forest_objects
+    );
+    assert!(
+        !of(&built, ObjectKind::WoodPile).is_empty(),
+        "{:?}",
+        built.report
     );
     assert!(
         !of(&built, ObjectKind::Anthill).is_empty(),
@@ -1454,4 +1484,112 @@ fn a_map_without_forest_places_nothing() {
         built.report,
         naves_core::forestry::ForestryReport::default()
     );
+}
+
+#[test]
+fn a_row_does_not_reach_beside_a_bridge() {
+    let mut w = World::big();
+    w.track((0.0, 1000.0), (2048.0, 1000.0));
+    // decks of 100 m in every 140 m: many rows have their anchor just before one
+    let decks: Vec<(f64, f64)> = (0..14)
+        .map(|i| (f64::from(i) * 140.0 + 40.0, f64::from(i) * 140.0 + 140.0))
+        .collect();
+    for &(x0, x1) in &decks {
+        w.keep(
+            KeepKind::Deck,
+            Outline::Ring {
+                outer: vec![(x0, 998.0), (x1, 998.0), (x1, 1002.0), (x0, 1002.0)],
+                holes: Vec::new(),
+            },
+        );
+    }
+    w.densities(only(PILES));
+    for seed in 0..8 {
+        w.project.vegetation.seed = seed;
+        let built = w.build();
+        for o in of(&built, ObjectKind::WoodPile) {
+            let xs = outline(o).map(|c| c.0);
+            let low = xs.into_iter().fold(f64::MAX, f64::min);
+            let high = xs.into_iter().fold(f64::MIN, f64::max);
+            for &(x0, x1) in &decks {
+                assert!(high < x0 || low > x1, "{low}..{high} beside {x0}..{x1}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_row_is_measured_from_the_road_where_it_stands() {
+    let mut w = World::big();
+    w.track((0.0, 1000.0), (2048.0, 1000.0));
+    // a wider piece elsewhere, a bridge say, makes the width of the whole line larger
+    w.surroundings.lines[0].half_width_m = 6.0;
+    w.densities(only(PILES));
+    let built = w.build();
+    let piles = of(&built, ObjectKind::WoodPile);
+    assert!(!piles.is_empty(), "{:?}", built.report);
+    for o in piles {
+        let near = outline(o)
+            .iter()
+            .map(|c| (c.1 - 1000.0).abs())
+            .fold(f64::MAX, f64::min)
+            - 2.0;
+        assert!((near - 1.0).abs() < 0.01, "{near}");
+    }
+}
+
+#[test]
+fn a_shack_takes_a_road_bridge_but_no_rail_bridge_as_its_road() {
+    let deck = Outline::Strip {
+        line: vec![(0.0, 1000.0), (2048.0, 1000.0)],
+        half_m: 3.0,
+    };
+    let mut w = World::big();
+    w.keep(KeepKind::Deck, deck.clone());
+    w.densities(only(SHACKS));
+    let built = w.build();
+    assert!(
+        of(&built, ObjectKind::Shack).is_empty(),
+        "a rail bridge: {:?}",
+        built.report
+    );
+    // a road bridge has the line of its road
+    w.surroundings.lines.push(BuiltLine {
+        id: "osm/way/1".to_owned(),
+        kind: LineKind::Road,
+        original: vec![(0.0, 1000.0), (2048.0, 1000.0)],
+        built: vec![vec![(0.0, 1000.0), (2048.0, 1000.0)]],
+        half_width_m: 3.0,
+        unpaved: false,
+    });
+    let built = w.build();
+    let shacks = of(&built, ObjectKind::Shack);
+    assert!(!shacks.is_empty(), "{:?}", built.report);
+    for o in shacks {
+        let to_road = (0.0, (1000.0 - o.at.1).signum());
+        assert!(angle_deg(ladder(o), to_road) < 1.0, "{o:?}");
+    }
+}
+
+#[test]
+fn another_kinds_density_moves_nothing_that_is_chosen_again() {
+    let mut w = clearings();
+    w.road((0.0, 1000.0), (2048.0, 1000.0), 3.0);
+    w.track((500.0, 0.0), (500.0, 2048.0));
+    w.densities([50.0; 6]);
+    let before = w.build().objects;
+    for changed in [STANDS, RACKS] {
+        let mut densities = [50.0; 6];
+        densities[changed] = 2.0;
+        w.densities(densities);
+        let after = w.build().objects;
+        let mut both: BTreeMap<&str, usize> = BTreeMap::new();
+        for a in &after {
+            if let Some(b) = before.iter().find(|b| b.id == a.id) {
+                assert_eq!(a, b);
+                *both.entry(a.model.path).or_default() += 1;
+            }
+        }
+        assert!(both.len() > 5, "{both:?}");
+    }
 }
