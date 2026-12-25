@@ -16,6 +16,7 @@ use naves_core::heightmap::MapGeo;
 use naves_core::modref::ModRef;
 use naves_core::objects::{Override, Overrides};
 use naves_core::project::Project;
+use naves_core::rocks::rock_model;
 use serde::Serialize;
 
 use crate::build::{BuildError, LostMod};
@@ -301,8 +302,10 @@ impl Chosen {
         let general: BTreeSet<String> = world
             .into_iter()
             .map(model_key)
-            // the forest objects are the build's own, of addons that no world requires otherwise
-            .filter(|key| chosen.contains(key) || forest_model(key).is_some())
+            // the forest objects and rocks are the build's own, of addons that no world requires otherwise
+            .filter(|key| {
+                chosen.contains(key) || forest_model(key).is_some() || rock_model(key).is_some()
+            })
             .filter(|key| !(no_mods && key.starts_with(ROADS_FOLDER)))
             .collect();
         if general.is_empty() {

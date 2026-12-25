@@ -1364,7 +1364,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Edits an object of the last build, by the id the build gave it (`road/123:1-5/4`, as the editor shows it): `action` is moved (needs `point`, [x, y] in map metres, and takes `yaw_deg`, default: as generated), deleted or replaced (needs `model`, as catalog_search gives its path). One entry per object: an edit of the same object again replaces it. The objects are the last build's, so build the roads first. Returns the entry as objects_list shows it."
+        description = "Edits an object of the last build, by the id the build gave it (`road/123:1-5/4`, as the editor shows it; rocks are `rock/stone:3:4/0`): `action` is moved (needs `point`, [x, y] in map metres, and takes `yaw_deg`, default: as generated), deleted or replaced (needs `model`, as catalog_search gives its path). One entry per object: an edit of the same object again replaces it. The objects are the last build's, so build the roads first. Returns the entry as objects_list shows it."
     )]
     async fn object_edit(
         &self,
@@ -1383,6 +1383,7 @@ impl NavesMcp {
             .objects
             .iter()
             .chain(&built.forestry.objects)
+            .chain(&built.rocks.objects)
             .find(|placed| placed.id.as_ref() == Some(&object))
             .cloned();
         let Some(placed) = placed else {

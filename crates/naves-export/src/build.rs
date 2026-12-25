@@ -75,6 +75,7 @@ use naves_core::osmkind::PlaceName;
 use naves_core::power::POWER_PRESET;
 use naves_core::power::models::{HV_TOWER, pole_model};
 use naves_core::power::wires::WirePiece;
+use naves_core::rocks::{ROCK_PRESET, rock_model};
 use naves_core::validate::sort_violations;
 
 /// The length of the generated signing keys in bits (what the game and Arma 3 use).
@@ -889,10 +890,12 @@ fn navmesh_warning(layout: &Layout, generated: &Generated) -> Option<String> {
         .project_dir
         .join("navmesh")
         .join(format!("{}.nm", layout.world));
-    let objects = !generated.objects.is_empty() || !generated.forestry.objects.is_empty();
+    let objects = !generated.objects.is_empty()
+        || !generated.forestry.objects.is_empty()
+        || !generated.rocks.objects.is_empty();
     (objects && navmesh.is_file()).then(|| {
         "the world has objects the navigation mesh of the project may not know (roads and their earthworks, \
-         bridges, placed models, poles, forest objects): run `naves navmesh <project>` and then `naves build` again"
+         bridges, placed models, poles, forest objects, rocks): run `naves navmesh <project>` and then `naves build` again"
             .to_string()
     })
 }
@@ -954,8 +957,8 @@ fn is_water_preset(preset: &str) -> bool {
 /// place of a road object, is positioned like any other: track is a rigid model in the game and is not draped.
 #[must_use]
 pub fn has_own_origin(catalog: Option<&PieceCatalog>, preset: Option<&str>, model: &str) -> bool {
-    // a forest object is written with its zero moved to the centre, whatever model it has
-    if preset == Some(FOREST_PRESET) {
+    // a forest object or a rock is written with its zero moved to the centre, whatever model it has
+    if preset == Some(FOREST_PRESET) || preset == Some(ROCK_PRESET) {
         return false;
     }
     let key = model_key(model);
@@ -1073,6 +1076,7 @@ fn world_parts(generated: &Generated) -> WorldParts {
         .iter()
         .map(|o| o.model.clone())
         .chain(generated.forestry.objects.iter().map(|o| o.model.clone()))
+        .chain(generated.rocks.objects.iter().map(|o| o.model.clone()))
         .chain(generated.wires.iter().map(|w| w.model.to_string()))
         .collect();
     WorldParts {
@@ -1106,11 +1110,11 @@ fn to_centre(mut transform: [f32; 12], centre: [f32; 3]) -> [f32; 12] {
 
 /// The objects of the world file, numbered from 1: the build's `objects` with their `heights` (of their author's
 /// zero, and of their position for the models with an origin rule of their own) in the order of their
-/// ids, then the forest objects and the plants of the vegetation stage in theirs, moved to the centres of their
+/// ids, then the forest objects, the rocks and the plants of the vegetation stage in theirs, moved to the centres of their
 /// models (`plant_centres`), then the wires with their own transforms. The plants are consumed, so that their model
 /// names are not held twice while the world is written.
 fn world_objects(
-    (objects, forestry): (&[PlacedObject], &Leaning),
+    (objects, forestry, rocks): (&[PlacedObject], &Leaning, &Leaning),
     heights: &[f32],
     pitches: &[f64],
     centres: &[Option<[f32; 3]>],
@@ -1130,12 +1134,12 @@ fn world_objects(
         let centre = plant_centres.get(&object.model).copied().flatten();
         centre.map_or(transform, |centre| to_centre(transform, centre))
     };
-    let forest = forestry
-        .objects
-        .iter()
-        .zip(&forestry.zeros_m)
-        .zip(&forestry.tilts)
-        .map(|((object, &zero), &tilt)| (object.model.clone(), standing(object, zero, tilt)));
+    let forest = [forestry, rocks].into_iter().flat_map(|leaning| {
+        (leaning.objects.iter())
+            .zip(&leaning.zeros_m)
+            .zip(&leaning.tilts)
+            .map(|((object, &zero), &tilt)| (object.model.clone(), standing(object, zero, tilt)))
+    });
     let plants = trees
         .into_iter()
         .zip(tree_heights)
@@ -1752,7 +1756,8 @@ fn add_stage_sections(
         report,
         "forest_objects",
         generated.forestry_report.as_ref(),
-    )
+    )?;
+    add_section(layout, report, "rocks", generated.rock_report.as_ref())
 }
 
 /// `value` with the keys of every object in sorted order. The report keeps its byte layout whether or
@@ -1936,12 +1941,13 @@ fn ready_world(
         .forestry
         .objects
         .iter()
+        .chain(&generated.rocks.objects)
         .map(|o| o.model.clone())
         .chain(plants.iter().cloned())
         .collect();
     let plant_centres = plant_centres(&drive, &zeroed)?;
     let objects = world_objects(
-        (&generated.objects, &generated.forestry),
+        (&generated.objects, &generated.forestry, &generated.rocks),
         &generated.heights,
         &generated.pitches,
         &centres,
@@ -2231,7 +2237,7 @@ fn build_with_in_pool(
     ))
 }
 
-/// Checks the installed models of the forest objects the build placed against their table, before anything is
+/// Checks the installed models of the forest objects and rocks the build placed against their tables, before anything is
 /// written (see [`check_forest_models`]).
 fn check_forest_objects(
     generated: &Generated,
@@ -2243,8 +2249,14 @@ fn check_forest_objects(
         .forestry
         .objects
         .iter()
-        .filter_map(|o| forest_model(&o.model))
-        .map(|m| m.path.to_string())
+        .filter_map(|o| forest_model(&o.model).map(|m| m.path))
+        .chain(
+            // (a forest object replaced by a rock model is checked too)
+            (generated.rocks.objects.iter())
+                .chain(&generated.forestry.objects)
+                .filter_map(|o| rock_model(&o.model).map(|m| m.path)),
+        )
+        .map(str::to_string)
         .collect();
     if !used.is_empty() {
         check_forest_models(chosen.files(tools, warnings)?, &used)?;
@@ -2256,6 +2268,7 @@ fn check_forest_objects(
 fn world_models(generated: &Generated) -> impl Iterator<Item = &str> {
     (generated.objects.iter())
         .chain(&generated.forestry.objects)
+        .chain(&generated.rocks.objects)
         .chain(&generated.vegetation)
         .map(|o| o.model.as_str())
 }

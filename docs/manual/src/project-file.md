@@ -504,8 +504,8 @@ A road counts as unpaved when its `surface` tag says so. Without that tag a grav
 
 ## `[rocks]`
 
-How many rocks the map gets: big rocks, and stones between the trees. The build does not place rocks yet: the values are
-read and checked, and take effect when rocks are switched on. They need the [vegetation](vegetation.md).
+How many [rocks](vegetation.md#rocks) the map gets: big rocks, and stones between the trees. Rocks are not switched on
+yet: the values are read and checked, and take effect when they are. They need the [vegetation](vegetation.md).
 
 ```toml
 [rocks]

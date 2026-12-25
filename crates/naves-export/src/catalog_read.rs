@@ -30,7 +30,8 @@ use serde::{Deserialize, Serialize};
 use crate::game_files::GameFiles;
 use crate::tools::Tools;
 use dayzmake_core::measure::{ModelShape, measure};
-use naves_core::forestry::models::{ForestModel, forest_model};
+use naves_core::forestry::models::forest_model;
+use naves_core::rocks::rock_model;
 use naves_core::seat::ModelBox;
 
 /// Bumped when the cached shape changes, or when the model reader reads more or other models (6 to 7: the
@@ -95,15 +96,17 @@ pub enum CatalogReadError {
         /// Which size: `wide`, `tall` or `deep`.
         measure: &'static str,
     },
-    /// A model of a forest object is not in the game's files or cannot be read.
-    #[error("the model {path} of a forest object cannot be read from the DayZ install: {why}")]
+    /// A model of a forest object or a rock is not in the game's files or cannot be read.
+    #[error(
+        "the model {path} of a forest object or a rock cannot be read from the DayZ install: {why}"
+    )]
     ForestModel {
         /// The game path of the model.
         path: &'static str,
         /// Why not.
         why: String,
     },
-    /// A model of a forest object is not of the size the table has.
+    /// A model of a forest object or a rock is not of the size the table has.
     #[error(
         "the installed model {path} is {found}, Náves knows it with {known}; its box has to be measured again"
     )]
@@ -756,10 +759,10 @@ pub fn check_power_models(server: &Path, used: &BTreeSet<String>) -> Result<(), 
 /// How far a side of a forest object's box may be off the table, in metres.
 const FOREST_SIZE_TOLERANCE_M: f64 = 0.05;
 
-/// Checks the models of the forest objects the build places against the table of their boxes
-/// ([`naves_core::forestry::models`]): the build stands them on the ground by that table, so a game update that
-/// changes a model must not leave them in the air or in the ground. `used` holds game paths, lower case with `\`;
-/// those that are not in the table are not looked at.
+/// Checks the models of the forest objects and rocks the build places against the tables of their boxes
+/// ([`naves_core::forestry::models`], [`naves_core::rocks`]): the build stands them on the ground by those tables,
+/// so a game update that changes a model must not leave them in the air or in the ground. `used` holds game paths,
+/// lower case with `\`; those that are in neither table are not looked at.
 ///
 /// Every side of the box around the author's zero is compared with the measured one.
 ///
@@ -770,13 +773,17 @@ pub fn check_forest_models(
     files: &GameFiles,
     used: &BTreeSet<String>,
 ) -> Result<(), CatalogReadError> {
-    let used: Vec<&ForestModel> = used.iter().filter_map(|path| forest_model(path)).collect();
-    let paths: Vec<&str> = used.iter().map(|m| m.path).collect();
-    for ((_, read), known) in files.read_many(&paths).into_iter().zip(used) {
-        let unreadable = |why: String| CatalogReadError::ForestModel {
-            path: known.path,
-            why,
-        };
+    let used: Vec<(&'static str, ModelBox)> = used
+        .iter()
+        .filter_map(|path| {
+            forest_model(path)
+                .map(|m| (m.path, m.shape))
+                .or_else(|| rock_model(path).map(|m| (m.path, m.shape)))
+        })
+        .collect();
+    let paths: Vec<&str> = used.iter().map(|m| m.0).collect();
+    for ((_, read), (path, table)) in files.read_many(&paths).into_iter().zip(used) {
+        let unreadable = |why: String| CatalogReadError::ForestModel { path, why };
         let bytes = read.map_err(|e| unreadable(e.to_string()))?;
         let shape = ModelShape::read(&bytes).map_err(|e| unreadable(e.to_string()))?;
         let visual = measure(&shape, &|_| 0.0)
@@ -800,11 +807,11 @@ pub fn check_forest_models(
                 .zip(b)
                 .all(|(a, b)| (a - b).abs() <= FOREST_SIZE_TOLERANCE_M)
         };
-        if !(same(found.min, known.shape.min) && same(found.max, known.shape.max)) {
+        if !(same(found.min, table.min) && same(found.max, table.max)) {
             return Err(CatalogReadError::ForestModelSize {
-                path: known.path,
+                path,
                 found: box_text(&found),
-                known: box_text(&known.shape),
+                known: box_text(&table),
             });
         }
     }

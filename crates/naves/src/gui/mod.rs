@@ -183,6 +183,7 @@ pub struct NavesApp {
     roads: RoadsState,
     /// The trees of the roads' build by tile, made with the build.
     tree_index: trees::TreeIndex,
+    rock_index: trees::TreeIndex,
     roads_job: Option<RoadJob>,
     /// The stage the roads job that runs has reported last.
     roads_progress: progress::RoadProgress,
@@ -430,6 +431,7 @@ impl NavesApp {
             heightmap: HeightmapState::NoDem,
             roads: RoadsState::NoOsm,
             tree_index: trees::TreeIndex::default(),
+            rock_index: trees::TreeIndex::default(),
             roads_job: None,
             roads_progress: progress::RoadProgress::default(),
             catalog: None,
@@ -1041,8 +1043,9 @@ impl NavesApp {
                     self.roads_progress.note(&line);
                     continue;
                 }
-                RoadsMsg::Ready(generated, trees) => {
+                RoadsMsg::Ready(generated, trees, rocks) => {
                     self.tree_index = trees;
+                    self.rock_index = rocks;
                     self.road_problems = levels::roads::problems(&generated);
                     // the 3D view shows the terrain the roads shaped; the serial says which edits it was made from
                     self.shaped = Some((Arc::new(generated.heightmap.clone()), self.roads_serial));

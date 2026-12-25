@@ -18,6 +18,10 @@ All notable changes to this project are documented here. The format follows
   vegetation is switched on.
 - `naves.toml` has a table `[rocks]`: `density` (0 to 4, default 1) and `big_rocks` (`"grey"` or `"bright"`). Rocks
   are not switched on yet: the build places none.
+- The build places rocks (switched off in this version): big rocks before the trees, which keep 1 m from them, and
+  stones between the trunks, with edits in the editor (shown with the trees), `object_edit` over MCP, a `rocks`
+  section in `build/report.json`, their addons and a check of the installed models. The Berchtesgaden example asks for
+  bright big rocks.
 - The build places the forest objects (switched off in this version): hunting stands and feeding places of
   OpenStreetMap and random ones, with the trees kept off them, edits in the editor, a `forest_objects` section in
   `build/report.json`, their addons, a check of the installed models and loot entries for stands and shacks.

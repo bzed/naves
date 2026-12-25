@@ -10,12 +10,11 @@
 mod kept;
 mod osm_map;
 mod pbo_pack;
+mod plants_fake;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use dayzmake_core::pbo::{PBO, PackOptions};
-use dayzmake_core::warning::Warnings;
 use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
 use naves_core::forestry::models::{FOREST_MODELS, ForestModel, ObjectKind, forest_model};
 use naves_core::forestry::space::kept_free;
@@ -26,16 +25,16 @@ use naves_core::project::Project;
 use naves_core::seat::Seat;
 use naves_core::surround::{KeepKind, Outline};
 use naves_core::validate::Rule;
-use naves_core::vegetation::tags::{SHIPPED_TAGS, read_tags};
 use naves_export::build::{build_with, has_own_origin};
 use naves_export::catalog_read::check_forest_models;
 use naves_export::game_files::GameFiles;
 use naves_export::generate::{Generated, Stages, generate_with};
 use naves_export::testing::FakeEnv;
 use naves_export::vegetation_stage::plant_transform;
-use naves_formats::odol::synthetic::{boxed_model_bytes, model_bytes};
+use naves_formats::odol::synthetic::boxed_model_bytes;
 use naves_formats::wrp8::{EditableWorld, WorldObject};
 use osm_map::{CENTRE, FLAT_M, MAP_M, dem, lat_of, lon_of, pbf};
+use plants_fake::write_plants;
 
 /// The bounding centre of every model of the fake archives.
 const CENTRE_OF: [f32; 3] = [0.3, 1.5, -0.2];
@@ -233,44 +232,6 @@ fn write_models(env: &FakeEnv, grow: Option<(ObjectKind, f64)>) {
             boxed_model_bytes([-1.0; 3], [1.0; 3], CENTRE_OF),
         )],
     );
-}
-
-/// A plant model with a bounding box of 3 m to either side and 10 m up and down around its middle.
-fn plant_model() -> Vec<u8> {
-    let mut bytes = model_bytes(&[("x", [0.0; 3])]);
-    let lods = usize::try_from(u32::from_le_bytes(
-        bytes.get(8..12).unwrap().try_into().unwrap(),
-    ))
-    .unwrap();
-    let at = 12 + 4 * lods + 48;
-    for (i, v) in [-3.0_f32, -10.0, -3.0, 3.0, 10.0, 3.0].iter().enumerate() {
-        bytes
-            .get_mut(at + 4 * i..at + 4 * i + 4)
-            .unwrap()
-            .copy_from_slice(&v.to_le_bytes());
-    }
-    bytes
-}
-
-/// `addons/plants.pbo` of the fake server, with a model for every tag of the shipped tag file that lies in it.
-fn write_plants(server: &Path) {
-    let tree = tempfile::tempdir().unwrap();
-    std::fs::write(tree.path().join("$PBOPREFIX$"), "DZ\\plants").unwrap();
-    for path in read_tags(SHIPPED_TAGS).unwrap().keys() {
-        let Some(inside) = path.strip_prefix("dz\\plants\\") else {
-            continue;
-        };
-        let file = tree.path().join(inside.replace('\\', "/"));
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, plant_model()).unwrap();
-    }
-    let mut warnings = Warnings::new();
-    let packed =
-        PBO::from_directory(tree.path(), &PackOptions::pack(), None, &mut warnings).unwrap();
-    let mut bytes = Vec::new();
-    packed.write(&mut bytes).unwrap();
-    std::fs::create_dir_all(server.join("addons")).unwrap();
-    std::fs::write(server.join("addons/plants.pbo"), bytes).unwrap();
 }
 
 struct Map {

@@ -124,6 +124,7 @@ fn keep(kind: KeepKind) -> Option<f64> {
         | KeepKind::Cutline
         | KeepKind::PowerPole
         | KeepKind::ForestObject
+        | KeepKind::Rock
         | KeepKind::StandView => None,
     }
 }

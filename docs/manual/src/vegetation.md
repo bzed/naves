@@ -306,7 +306,29 @@ get a loot entry, as every building of the map does.
 
 In the GUI they are [edited like the poles](gui.md#changing-what-the-build-made). `report.json` has a
 `forest_objects` section with `mapped`, `random`, `wanted`, `moved` and `left_out` per kind. A mapped object without
-a free place is the finding [`forest_object_left_out`](troubleshooting.md#forest-objects).
+a free place is the finding [`forest_object_left_out`](troubleshooting.md#forest-objects-and-rocks).
+
+## Rocks
+
+> **Not switched on yet** (`ROCKS_ENABLED` is `false` in the code). They need the vegetation stage.
+
+Big rocks (8 to 14 m) and stones (1 to 4 m) are placed in the forest, in the dwarf-pine belt, above it, on rock and
+scree and on steep open grass. There are more of them higher up and below rock faces. Fields, meadows, lots,
+settlements and water get none. The amount and the colour of the big rocks are in
+[`[rocks]`](project-file.md#rocks); the seed is `[vegetation] seed`.
+
+The big rocks are placed after the forest objects and before the trees. Trees keep 1 m from their outline and bushes
+0.5 m; plants there are only taken away, and every other plant is the same as without the rocks. The stones come after
+the trees and lie between the trunks, so they change no plant. No rock lies on a road, path, rail bed, water, lot,
+building, runway, piste or forest object; stones keep 1 m from a road and big rocks 4 m. Each rock lies on the finished
+terrain, leaned with the slope by at most 25 degrees. The build adds the addons of their models to the world and checks
+the installed models against the boxes it was made for; another size stops the build.
+
+In the GUI a rock has a mark like a tree, in a close view only, and is picked, moved, replaced and removed like one. An
+edit is followed by place, within 3 m. A moved or replaced rock is laid on the ground where it now is; a model that is
+not a rock stands upright with its zero on the ground. `report.json` has a `rocks` section: for `stones` and
+`big_rocks` the `total` and the number on each ground (`forest_low`, `forest_high`, `belt`, `high_grass`, `high_rock`,
+`low_rock`, `high_snow`, `steep_grass`, and `other` for rocks you put elsewhere).
 
 ## Hedges and roadside trees move with the road
 

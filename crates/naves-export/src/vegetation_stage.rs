@@ -335,13 +335,14 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     let (tags, mut violations) = usable(&project_tags(p.project_dir)?, &sizes);
     let project = fills_with_game_models(p.project, &sizes, &mut violations);
     let project = &project;
-    // the fills place without what the forest objects keep free and drop the plants there afterwards
-    let (cleared, kept): (Vec<_>, Vec<_>) = p
-        .surroundings
-        .kept
-        .iter()
-        .cloned()
-        .partition(|shape| matches!(shape.kind, KeepKind::ForestObject | KeepKind::StandView));
+    // the fills place without what the forest objects and big rocks keep free and drop the plants there afterwards
+    let (cleared, kept): (Vec<_>, Vec<_>) =
+        p.surroundings.kept.iter().cloned().partition(|shape| {
+            matches!(
+                shape.kind,
+                KeepKind::ForestObject | KeepKind::StandView | KeepKind::Rock
+            )
+        });
     let mask_of = |kept| {
         let shapes = Surroundings {
             kept,

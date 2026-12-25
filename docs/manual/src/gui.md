@@ -527,6 +527,8 @@ once the roads are built; until then the Objects level has only the models you p
 - **G** moves it: press on it, drag, let go. **X** (or **Delete**) takes it away. Each gesture is one edit, saved at
   once to `edits/objects.toml`, and one undo step.
 - A forest object says *Placed in the forest*, or *From OpenStreetMap way/70* (the element it was mapped as).
+- A [rock](vegetation.md#rocks), once rocks are switched on, is not on the Objects list: it has a mark like a tree,
+  drawn and picked only where the trees are shown, and says *Placed as a big rock* or *Placed as a stone*.
 - The properties name the model, the road stretch the build made it for, and **Replace with the picked model**: pick a
   model in the list and press it. **Reset** drops the edit and the build generates the object again.
 - On the map a piece you changed carries the same tick across both of its ends as a road you changed, and one you took

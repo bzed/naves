@@ -34,7 +34,7 @@ const TRIES: u32 = 8;
 /// The sizes of the rocks.
 const SCALE: (f64, f64) = (0.7, 1.3);
 /// The most a rock leans with the ground.
-const LEAN_DEG: f64 = 25.0;
+pub(super) const LEAN_DEG: f64 = 25.0;
 /// The share of its height that a rock may lie lower, at random.
 const DEEPER: f64 = 0.1;
 /// The most slope under a stone and a big rock, degrees.
@@ -88,7 +88,8 @@ impl Kind {
             | KeepKind::Piste
             | KeepKind::Aeroway
             | KeepKind::PowerPole
-            | KeepKind::ForestObject => Some(TOUCH_M),
+            | KeepKind::ForestObject
+            | KeepKind::Rock => Some(TOUCH_M),
             // the lines are drawn without their width
             KeepKind::MinorPowerLine => big.then(|| arm_reach_m(LineClass::Minor)),
             KeepKind::PowerLine => big.then(|| arm_reach_m(LineClass::High)),
@@ -234,7 +235,13 @@ fn footprint(model: &RockModel, outline: &[Point; 4], scale: f64) -> (Point, f64
 }
 
 /// The rectangle along the yaw of the rock that holds all 8 corners of its box, leaned by `tilt`.
-fn leaned_outline(model: &RockModel, at: Point, yaw: f64, scale: f64, tilt: Tilt) -> [Point; 4] {
+pub(super) fn leaned_outline(
+    model: &RockModel,
+    at: Point,
+    yaw: f64,
+    scale: f64,
+    tilt: Tilt,
+) -> [Point; 4] {
     let axes = leaned_axes(yaw, scale, tilt);
     let (sin, cos) = yaw.sin_cos();
     let (low, high) = (model.shape.min, model.shape.max);

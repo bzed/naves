@@ -94,6 +94,7 @@ use naves_core::roadplace::{
     PlacedKind, PlacedNetwork, PlacedRoad, RailLevel, Underpass, longest_bridge,
     place_network_over, rail_chains, rail_levels,
 };
+use naves_core::rocks::{EditedRocks, ROCK_PRESET, ROCKS_ENABLED, RockReport, big_rock_shapes};
 use naves_core::sideslope::side_slopes;
 use naves_core::smooth::{
     SMOOTH_ENABLED, SmoothParams, SmoothReport, WaterTest, min_radius, smooth_graph_in_water,
@@ -126,6 +127,7 @@ use crate::build::{BuildError, has_own_origin, preset_of};
 use crate::catalog_read::{check_power_models, road_catalog};
 use crate::fitcache::FitCache;
 use crate::osm_report::{OsmSummary, summarize};
+use crate::rock_stage::{self, RockStage};
 use crate::tools::Tools;
 use crate::vegetation_stage::{
     GroundInput, Tilt, VegetationGround, VegetationParams, ground_for_vegetation, vegetation,
@@ -572,6 +574,11 @@ pub struct Generated {
     pub forestry: Leaning,
     /// The numbers of the forest objects; `None` when the stage is off.
     pub forestry_report: Option<ForestryReport>,
+    /// The big rocks, then the stones, after their edits: written to the world after `forestry`. Their footprints are
+    /// not among `footprints`: they are shown only where the trees are. Empty when the stage is off.
+    pub rocks: Leaning,
+    /// The numbers of the rocks; `None` when the stage is off.
+    pub rock_report: Option<RockReport>,
     /// The height at which each of `vegetation` stands, in the same order.
     pub vegetation_heights: Vec<f32>,
     /// How far each of `vegetation` leans (bushes only), in the same order.
@@ -2426,6 +2433,9 @@ pub struct Stages {
     /// The forest object stage: hunting stands, feeding places, wood piles, beetle traps and anthills
     /// (`FOREST_OBJECTS_ENABLED`). It needs the forest outline: without `vegetation` it has no effect.
     pub forest_objects: bool,
+    /// The rock stage: big rocks before the trees and stones between them (`ROCKS_ENABLED`). It needs the forest
+    /// outline: without `vegetation` it has no effect.
+    pub rocks: bool,
 }
 
 impl Stages {
@@ -2444,6 +2454,7 @@ impl Stages {
         vegetation: VEGETATION_ENABLED,
         power: POWER_ENABLED,
         forest_objects: FOREST_OBJECTS_ENABLED,
+        rocks: ROCKS_ENABLED,
     };
 }
 
@@ -10229,6 +10240,11 @@ pub(crate) fn generate_in_pool(
         .into_iter()
         .partition(|edit: &PinnedEdit| edit.id.preset == FOREST_PRESET);
     overrides.edits = rest;
+    // and those of the rocks to theirs, which follows them by place
+    let (rock_edits, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut overrides.edits)
+        .into_iter()
+        .partition(|edit: &PinnedEdit| edit.id.preset == ROCK_PRESET);
+    overrides.edits = rest;
     // the edits of trees go to the vegetation stage, which follows them by place (design 9.3); with the stage off
     // nothing changes
     let tree_edits: Vec<PinnedEdit> = if stages.vegetation {
@@ -10482,6 +10498,13 @@ pub(crate) fn generate_in_pool(
             forest_edits.len()
         ));
     }
+    let rock_stage = stages.vegetation && stages.rocks;
+    if !rock_stage && !rock_edits.is_empty() {
+        warnings.push(format!(
+            "{} edit(s) of rocks wait until rocks are built",
+            rock_edits.len()
+        ));
+    }
     let skipped = skipped_lots + skipped_lot_rings;
     if skipped > 0 {
         warnings.push(format!(
@@ -10490,6 +10513,7 @@ pub(crate) fn generate_in_pool(
         ));
     }
     let mut forest_objects: Option<ForestObjects> = None;
+    let mut rocks: Option<(EditedRocks, RockReport)> = None;
     let (ground, planted) = {
         let _span = tracing::debug_span!("stage.paint_surfaces").entered();
         // the vegetation stage: the ground under the trees, before the lots, the paths, the user's ground edits and the
@@ -10591,6 +10615,22 @@ pub(crate) fn generate_in_pool(
                         .count();
                     forest_objects = Some(found);
                 }
+                // the big rocks before the trees, which keep off them
+                let stage = RockStage {
+                    project,
+                    osm: osm_data.as_deref(),
+                    frame: &frame,
+                    ground: &ground,
+                    surfaces: &surfaces,
+                    heightmap: &heightmap,
+                    edits: &rock_edits,
+                };
+                let big = rock_stage.then(|| {
+                    progress("Placing the big rocks");
+                    let big = stage.big(&around);
+                    around.kept.extend(big_rock_shapes(&big.objects));
+                    big
+                });
                 progress("Planting the vegetation");
                 let built = vegetation(&VegetationParams {
                     project,
@@ -10612,6 +10652,17 @@ pub(crate) fn generate_in_pool(
                     .iter()
                     .filter(|id| new_ids.contains(id))
                     .count();
+                // the stones after the trees, between their trunks
+                if let Some(big) = big {
+                    progress("Placing the stones");
+                    let tags = project_tags(project_dir)?;
+                    let small = stage.stones(&around, &built.objects, &tags);
+                    let all = rock_stage::join(big, small);
+                    orphans.extend(all.orphans.iter().cloned());
+                    edited += all.applied.iter().filter(|id| new_ids.contains(id)).count();
+                    let report = stage.report(&around, &all.objects.objects);
+                    rocks = Some((all, report));
+                }
                 Some(built)
             }
             None => None,
@@ -10895,6 +10946,10 @@ pub(crate) fn generate_in_pool(
         None => (Leaning::default(), None),
     };
     footprints.extend(forest_footprints(&forestry, roads.catalog.as_ref()));
+    let (rocks, rock_report) = match rocks {
+        Some((found, report)) => (found.objects, Some(report)),
+        None => (Leaning::default(), None),
+    };
     let used_tree_cover = planted
         .as_ref()
         .map_or_else(Vec::new, |_| project.sources.tree_cover.clone());
@@ -10946,6 +11001,8 @@ pub(crate) fn generate_in_pool(
         fit_memo: roads.fit_memo,
         forestry,
         forestry_report,
+        rocks,
+        rock_report,
         vegetation,
         vegetation_heights,
         vegetation_tilts,

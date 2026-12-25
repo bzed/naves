@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Rocks (design `docs/superpowers/specs/2026-12-24-forest-objects-design.md`, 5.8): how many, where and how deep.
-//! [`big_rocks`] places the big ones, before the trees; [`stones`] places the small ones, between the trunks. The
-//! build of a map does not call them yet.
+//! [`big_rocks`] places the big ones, before the trees; [`stones`] places the small ones, between the trunks;
+//! [`apply_rock_edits`] applies the user's edits. The build of a map calls them when [`ROCKS_ENABLED`] is on.
 
 mod amount;
+mod edits;
 mod place;
+mod report;
 
 use std::sync::OnceLock;
 
@@ -16,7 +18,19 @@ use crate::seat::{ModelBox, Seat};
 use crate::vegetation::bands::Wander;
 
 pub use amount::{RockGround, amount, ground_at, patch_factor, table};
+pub use edits::{EditedRocks, apply_rock_edits, big_rock_shapes, is_big_rock};
 pub use place::{big_rocks, stones};
+pub use report::{GroundCounts, RockReport, rock_report};
+
+/// The rock model of the game path `path` (any case, `/` or `\`), if it is one of the stones or big rocks.
+#[must_use]
+pub fn rock_model(path: &str) -> Option<&'static RockModel> {
+    let key = path.to_ascii_lowercase().replace('/', "\\");
+    STONE_MODELS
+        .iter()
+        .chain(&BIG_ROCK_MODELS)
+        .find(|m| m.path == key)
+}
 
 /// The preset of the ids of rocks, as in `rock/stone:3:4/0`.
 pub const ROCK_PRESET: &str = "rock";

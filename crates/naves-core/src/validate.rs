@@ -33,6 +33,7 @@ use crate::roadnet::{
 use crate::roadplace::{
     JunctionRefused, OVERLAY_DROP_M, PlacedKind, PlacedNetwork, RailLine, Underpass,
 };
+use crate::rocks::ROCK_PRESET;
 use crate::smooth::SmoothReport;
 use crate::surface::SurfaceClass;
 use crate::surround::{ExclusionMask, KeepKind};
@@ -686,7 +687,10 @@ pub fn check_vegetation(
         // a view and a forest object are no thing a plant may not stand on, and lie over roads and water
         let inside = mask
             .nearest_of(at, 0.0, |kind| {
-                !matches!(kind, KeepKind::StandView | KeepKind::ForestObject)
+                !matches!(
+                    kind,
+                    KeepKind::StandView | KeepKind::ForestObject | KeepKind::Rock
+                )
             })
             .filter(|&(_, distance)| distance < 0.0)
             .and_then(|(kind, _)| match kind {
@@ -707,6 +711,7 @@ pub fn check_vegetation(
                 | KeepKind::Cutline
                 | KeepKind::PowerPole
                 | KeepKind::ForestObject
+                | KeepKind::Rock
                 | KeepKind::StandView => None,
             });
         if let Some((rule, what)) = inside {
@@ -3020,6 +3025,11 @@ pub fn check_roads(
             format!(
                 "The edit of {} has lost its forest object or puts it where it cannot be built; it is kept in the \
                  file",
+                o.id
+            )
+        } else if o.id.preset == ROCK_PRESET {
+            format!(
+                "The edit of {} has lost its rock or puts it where it cannot be built; it is kept in the file",
                 o.id
             )
         } else {
