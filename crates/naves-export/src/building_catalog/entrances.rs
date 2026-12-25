@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use naves_core::buildings::{Entrance, EntranceKind};
-use naves_core::flat::{Point, dot, smallest_rect};
+use naves_core::flat::{Point, dot, segment_distance, smallest_rect};
 
 use super::grid::{Budget, Grid, count, is_near, is_set, set};
 use super::openings::{Exits, Opening, WallsOver};
@@ -38,6 +38,11 @@ const THRESHOLD_M: f64 = 0.45;
 const SAME_LEVEL_M: f64 = 0.1;
 /// What is between these heights over the floor is a roof.
 const ROOF_M: (f64, f64) = (2.4, 6.5);
+
+/// The ground in front of an entrance is looked for this far out.
+const GROUND_M: f64 = 1.0;
+/// One does not step up more than this into an entrance without stairs.
+const HIGH_EDGE_M: f64 = 0.5;
 
 /// A door is at least this high and wide.
 const MIN_DOOR_M: (f64, f64) = (1.4, 0.5);
@@ -139,11 +144,15 @@ pub(super) fn find(building: Building, budget: &Budget) -> Result<Option<Found>,
 
     let (mut entrances, before_doors) = model.doors(doors, &points)?;
     let mut behind_doors = Vec::new();
+    let mut has_a_way_in = false;
     for door in &entrances {
-        behind_doors.extend(model.floor_behind(door)?);
+        if let Some(floor) = model.floor_behind(door)? {
+            behind_doors.push(floor);
+            has_a_way_in |= !model.is_high_edge(door, false)?;
+        }
     }
     let mut enterable = !behind_doors.is_empty();
-    let (openings, floor) = model.openings(&before_doors, entrances.is_empty())?;
+    let (openings, floor) = model.openings(&before_doors, entrances.is_empty(), has_a_way_in)?;
     enterable |= openings.iter().any(|o| o.leads_in);
     // Under a roof lower than ROOF_M no floor is found above, but a door may lead to one.
     behind_doors.retain(|height| (FLOOR_M.0..=FLOOR_M.1).contains(height));
@@ -231,6 +240,30 @@ impl Model<'_> {
             raised,
             outside,
         })
+    }
+
+    /// The height of the highest floor of each cell, as some models have a second one just under it, and whether
+    /// that floor is flat.
+    fn floor_heights(
+        &self,
+        floors: &[&Tread],
+    ) -> Result<(Vec<Option<f64>>, Vec<bool>), TooMuchWork> {
+        let mut heights: Vec<Option<f64>> = vec![None; self.grid.cells()];
+        let mut is_flat = vec![false; self.grid.cells()];
+        for tread in floors {
+            self.grid.paint(&tread.plan, |cell, p| {
+                let here = tread.height(p);
+                if let Some(height) = heights.get_mut(cell)
+                    && height.is_none_or(|other| here > other)
+                {
+                    *height = Some(here);
+                    if let Some(flat) = is_flat.get_mut(cell) {
+                        *flat = tread.high - tread.low <= FLAT_M;
+                    }
+                }
+            })?;
+        }
+        Ok((heights, is_flat))
     }
 
     /// The cells whose floor is clearly over `y`, with its height. Only flat floors with room to stand:
@@ -359,11 +392,13 @@ impl Model<'_> {
 
     /// The openings without a door that lead in, and the height of the lowest floor. `before_doors` are the places
     /// just before the doors that lead outside, with the height of the sill. When nothing leads in, and
-    /// `or_a_niche`, the niches: one for a door that does not open still tells where the front is.
+    /// `or_a_niche`, the niches: one for a door that does not open still tells where the front is. High edges
+    /// count only when there is no other way in; `has_a_way_in` is whether a door is one.
     fn openings(
         &self,
         before_doors: &[(Point, f64)],
         or_a_niche: bool,
+        has_a_way_in: bool,
     ) -> Result<(Vec<Opening>, Option<f64>), TooMuchWork> {
         let middle = |t: &Tread| f64::midpoint(t.low, t.high);
         let floors: Vec<&Tread> = self
@@ -381,22 +416,7 @@ impl Model<'_> {
             .sum::<f64>()
             / whole;
 
-        // The highest floor of each cell: some models have a second one just under it.
-        let mut heights: Vec<Option<f64>> = vec![None; self.grid.cells()];
-        let mut is_flat = vec![false; self.grid.cells()];
-        for tread in floors {
-            self.grid.paint(&tread.plan, |cell, p| {
-                let here = tread.height(p);
-                if let Some(height) = heights.get_mut(cell)
-                    && height.is_none_or(|other| here > other)
-                {
-                    *height = Some(here);
-                    if let Some(flat) = is_flat.get_mut(cell) {
-                        *flat = tread.high - tread.low <= FLAT_M;
-                    }
-                }
-            })?;
-        }
+        let (mut heights, is_flat) = self.floor_heights(&floors)?;
         let level = self.level(mean, &self.raised_floors(mean, &heights, &is_flat)?)?;
         for (cell, raised) in &level.raised {
             if let Some(height) = heights.get_mut(*cell) {
@@ -448,12 +468,34 @@ impl Model<'_> {
             &covered,
             &heights,
         )?;
-        let mut openings = exits.leading_in(&places)?;
+        let find = |niches: bool| {
+            // each with whether it is a high edge, and whether the rooms may lie behind it
+            let mut found: Vec<(Opening, bool, bool)> = Vec::new();
+            for place in places.chunks(1) {
+                let openings = if niches {
+                    exits.niches(place)?
+                } else {
+                    exits.leading_in(place)?
+                };
+                let has_rooms = place.iter().all(|place| place.len() >= rooms.len());
+                for mut opening in openings {
+                    let entrance = &mut opening.entrance;
+                    entrance.stairs = self.has_stairs(entrance, &level.outside)?;
+                    if !entrance.stairs && entrance.sill > HIGH_EDGE_M {
+                        let open = |cell| is_set(&level.outside, cell) && !is_set(&covered, cell);
+                        entrance.stairs = self.has_steps_beside(entrance, open, &heights)?;
+                    }
+                    let is_high = self.is_high_edge(entrance, niches)?;
+                    found.push((opening, is_high, has_rooms));
+                }
+            }
+            let has_a_way_in = has_a_way_in || found.iter().any(|(_, is_high, _)| !is_high);
+            found.retain(|(_, is_high, has_rooms)| !is_high || *has_rooms && !has_a_way_in);
+            Ok(found.into_iter().map(|(opening, ..)| opening).collect())
+        };
+        let mut openings: Vec<Opening> = find(false)?;
         if openings.is_empty() && or_a_niche {
-            openings = exits.niches(&places)?;
-        }
-        for Opening { entrance, .. } in &mut openings {
-            entrance.stairs = self.has_stairs(entrance, &level.outside)?;
+            openings = find(true)?;
         }
         let floor = self
             .lowest_floor(inside)
@@ -490,6 +532,89 @@ impl Model<'_> {
                         .any(|t| is_near(&t.plan, p, 0.0) && steps.contains(&t.height(p)))
             })
         }))
+    }
+
+    /// Whether one cannot step up to the entrance: it has no stairs, and the ground in front of it, which is at
+    /// the zero where the model has none, is too far under the sill. A floor as high as the sill is no ground: it is
+    /// the landing. For a niche it is enough (`or_a_landing`), as that is no way in and only shows the front.
+    fn is_high_edge(&self, entrance: &Entrance, or_a_landing: bool) -> Result<bool, TooMuchWork> {
+        let lowest = entrance.sill - HIGH_EDGE_M;
+        if entrance.stairs || lowest <= 0.0 {
+            return Ok(false);
+        }
+        let over = if or_a_landing { WALL_M.0 } else { -MIN_STEP_M };
+        let ground = lowest..=entrance.sill + over;
+        let near = self.near(entrance.at, GROUND_M + entrance.width)?;
+        self.budget.spend(near.len() * DOOR_PARTS.len())?;
+        let (at, dir) = (entrance.at, entrance.dir);
+        Ok(!DOOR_PARTS.iter().any(|part| {
+            let beside = part * entrance.width;
+            let p = (
+                at.0 + GROUND_M * dir.0 - beside * dir.1,
+                at.1 + GROUND_M * dir.1 + beside * dir.0,
+            );
+            near.iter()
+                .any(|tread| is_near(&tread.plan, p, 0.0) && ground.contains(&tread.height(p)))
+        }))
+    }
+
+    /// Whether there are steps in the open air on any side of the landing of an opening: near the opening, or
+    /// beside the floor that goes on from it at the same height. `open` is what lies in the open air, and `heights`
+    /// has the height of the floor for each cell.
+    fn has_steps_beside(
+        &self,
+        entrance: &Entrance,
+        open: impl Fn(usize) -> bool,
+        heights: &[Option<f64>],
+    ) -> Result<bool, TooMuchWork> {
+        let (at, along) = (entrance.at, (-entrance.dir.1, entrance.dir.0));
+        let half = entrance.width / 2.0;
+        let end = |by: f64| (at.0 + by * along.0, at.1 + by * along.1);
+        let height = |cell: usize| heights.get(cell).copied().flatten();
+        // Ramps too, which are steep or go far down.
+        let lowest = MIN_STEP_M.max(entrance.sill - HIGH_EDGE_M);
+        let steps = lowest..=entrance.sill - MIN_STEP_M;
+        let mut step = vec![false; self.grid.cells()];
+        for tread in &self.road {
+            if tread.low <= *steps.end() && tread.high >= *steps.start() {
+                self.grid.paint(&tread.plan, |cell, p| {
+                    if steps.contains(&tread.height(p)) && open(cell) {
+                        set(&mut step, cell);
+                    }
+                })?;
+            }
+        }
+        let is_step = |cell: usize| is_set(&step, cell);
+        self.budget.spend(self.grid.cells() * 9)?;
+        let mut left = vec![false; self.grid.cells()];
+        let mut landing = Vec::new();
+        for cell in 0..self.grid.cells() {
+            let way = segment_distance(self.grid.centre(cell), end(-half), end(half));
+            if way <= STAIRS_WITHIN_M && is_step(cell) {
+                return Ok(true);
+            }
+            let is_level = height(cell).is_some_and(|it| (it - entrance.sill).abs() < MIN_STEP_M);
+            if open(cell) && is_level {
+                if way <= 2.0 * self.grid.step {
+                    landing.push(cell);
+                } else {
+                    set(&mut left, cell);
+                }
+            }
+        }
+        while let Some(cell) = landing.pop() {
+            for beside in self.grid.around(cell) {
+                if is_step(beside) {
+                    return Ok(true);
+                }
+                if let Some(is_left) = left.get_mut(beside)
+                    && std::mem::take(is_left)
+                {
+                    landing.push(beside);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// The height of the floor just inside the door, where it is nearest to the height of the sill.

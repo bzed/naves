@@ -1172,6 +1172,133 @@ fn the_floor_behind_a_door_counts_under_a_low_roof() {
     );
 }
 
+/// A dock 1.2 m high and 2.5 m deep before the south wall (z = -3), under a roof, with nothing to climb it.
+fn dock() -> ([Block; 2], [f32; 5]) {
+    (
+        [
+            Block([-5.1, -1.0, -5.6], [5.1, 1.2, -3.1]),
+            roof_over_dock(),
+        ],
+        [-5.1, -5.6, 5.1, -3.1, 1.2],
+    )
+}
+
+fn roof_over_dock() -> Block {
+    Block([-5.1, 4.0, -5.6], [5.1, 4.2, -3.0])
+}
+
+/// The walls of a house of 10 m x 6 m that is `high`, with a gap of 1 m in the south wall from `south` up and,
+/// if `north`, one in the north wall down to the ground.
+fn tall_walls(high: f32, south: Option<f32>, north: bool) -> Vec<Block> {
+    let mut all = walls(north);
+    for wall in &mut all {
+        if wall.0[1] < 0.0 {
+            wall.1[1] = high;
+        } else {
+            *wall = Block([-5.1, high, -3.1], [5.1, high + 0.3, 3.1]);
+        }
+    }
+    let top = south.unwrap_or(high);
+    all.push(Block([-0.6, -1.0, -3.1], [0.6, top, -2.9]));
+    all
+}
+
+#[test]
+fn a_dock_before_a_closed_house_is_no_way_in() {
+    let (blocks, floor) = dock();
+    let mut walls = tall_walls(4.0, None, false);
+    walls.extend(blocks);
+    let shape = shape(&walls, &[], &[FLOOR, floor]);
+    assert_eq!(shape.entrances, []);
+    assert!(!shape.enterable);
+}
+
+#[test]
+fn a_dock_that_goes_on_beyond_its_roof_is_no_way_in() {
+    let mut walls = tall_walls(4.0, None, true);
+    walls.extend([
+        Block([-5.1, -1.0, -7.6], [5.1, 1.2, -3.1]),
+        roof_over_dock(),
+    ]);
+    let shape = shape(&walls, &[], &[FLOOR, [-5.1, -7.6, 5.1, -3.1, 1.2]]);
+    let [entrance] = &shape.entrances[..] else {
+        panic!("{:?}", shape.entrances);
+    };
+    assert!(is_at(entrance, (0.0, 3.0), (0.0, 1.0), 0.2), "{entrance:?}");
+}
+
+#[test]
+fn a_niche_over_a_high_terrace_still_shows_the_front() {
+    // a closed house with a roof over the wall, 0.6 m deep, and a terrace of 1.2 m that goes on for 4 m
+    let mut walls = tall_walls(4.0, None, false);
+    walls.extend([
+        Block([-5.1, -1.0, -7.1], [5.1, 1.2, -3.1]),
+        Block([-1.0, 4.0, -3.7], [1.0, 4.2, -3.0]),
+    ]);
+    let shape = shape(&walls, &[], &[FLOOR, [-5.1, -7.1, 5.1, -3.1, 1.2]]);
+    let [entrance] = &shape.entrances[..] else {
+        panic!("{:?}", shape.entrances);
+    };
+    assert!(close(entrance.dir.1, -1.0, 1e-6), "{entrance:?}");
+    assert!(!shape.enterable);
+}
+
+#[test]
+fn the_edge_of_a_dock_is_left_out_when_there_is_another_way_in() {
+    let (blocks, floor) = dock();
+    let mut walls = tall_walls(4.0, None, true);
+    walls.extend(blocks);
+    let shape = shape(&walls, &[], &[FLOOR, floor]);
+    let [entrance] = &shape.entrances[..] else {
+        panic!("{:?}", shape.entrances);
+    };
+    assert!(is_at(entrance, (0.0, 3.0), (0.0, 1.0), 0.2), "{entrance:?}");
+    assert!(shape.enterable);
+}
+
+#[test]
+fn a_high_edge_that_is_the_only_way_in_is_kept() {
+    // the floor of the house is as high as the dock, and there is a gap between them
+    let (blocks, floor) = dock();
+    let mut walls = tall_walls(4.0, Some(1.2), false);
+    walls.extend(blocks);
+    walls.push(Block([-5.0, -1.0, -3.0], [5.0, 1.2, 3.0]));
+    let shape = shape(&walls, &[], &[[-4.9, -3.1, 4.9, 2.9, 1.2], floor]);
+    assert!(shape.enterable);
+    assert_ne!(shape.entrances, []);
+    for entrance in &shape.entrances {
+        assert!(close(entrance.sill, 1.2, 1e-3), "{entrance:?}");
+        assert!(!entrance.stairs, "{entrance:?}");
+    }
+}
+
+#[test]
+fn steps_at_the_side_of_a_landing_are_its_stairs() {
+    // a landing under a roof before the south wall, with a gap to the house; the steps are at its west side
+    let mut walls = tall_walls(4.0, Some(0.9), false);
+    walls.extend([
+        Block([-5.0, -1.0, -3.0], [5.0, 0.9, 3.0]),
+        Block([-0.9, -1.0, -4.5], [0.9, 0.9, -3.1]),
+        Block([-0.9, 4.0, -4.5], [0.9, 4.2, -3.0]),
+        Block([-1.3, -1.0, -4.5], [-0.9, 0.6, -3.1]),
+        Block([-1.7, -1.0, -4.5], [-1.3, 0.3, -3.1]),
+    ]);
+    let floors = [
+        [-4.9, -3.1, 4.9, 2.9, 0.9],
+        [-0.9, -4.5, 0.9, -3.1, 0.9],
+        [-1.3, -4.5, -0.9, -3.1, 0.6],
+        [-1.7, -4.5, -1.3, -3.1, 0.3],
+    ];
+    let shape = shape(&walls, &[], &floors);
+    assert!(shape.enterable);
+    assert_ne!(shape.entrances, []);
+    assert!(
+        shape.entrances.iter().all(|e| e.stairs),
+        "{:?}",
+        shape.entrances
+    );
+}
+
 #[test]
 fn a_part_named_very_often_is_given_up() {
     // 500 parts share the same 60,000 triangles: a small file, 30 million triangles

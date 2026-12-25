@@ -48,7 +48,8 @@ pub struct Shape {
     pub height: f64,
     /// How far the foundation reaches below the zero; never below 0.
     pub depth: f64,
-    /// Height of the lowest floor inside; None when no floor is known.
+    /// Height of the lowest floor inside. When none is known there, that of the floor just behind a door, which
+    /// can be only its threshold. None when no floor is known at all.
     pub floor: Option<f64>,
     /// The ways in: the doors, then the openings.
     pub entrances: Vec<Entrance>,
