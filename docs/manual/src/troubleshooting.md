@@ -293,6 +293,11 @@ below the bank top of a river or stream next to it is reported once for each str
 path, 10 m more on both sides) and the finding says so; the track of an active line stays and only reports. Only the build
 reports it, not the GUI or the MCP tools.
 
+**`trackbed_gives_way` (information)**
+With the water stage on: an abandoned railway runs so near to a river that the river would have no bed beside it. The trackbed
+is interrupted there (no profile, no bed, no path, 10 m more on both sides) and the river has its bed. Nothing needs
+fixing. Only the build reports it, not the GUI or the MCP tools.
+
 **`rail_tunnel_omitted` (warning)**
 A railway is a tunnel in OpenStreetMap. Náves builds no tunnels, so the line is left out there: no track, bed or path, and
 the ground above is untouched. One finding for each run of tunnel stretches that meet end to end, at its first point,

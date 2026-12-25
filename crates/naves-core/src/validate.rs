@@ -236,6 +236,9 @@ pub enum Rule {
     /// A railway (track or trackbed) on ground that lies in water, with no bridge over it (warning). Once for each run
     /// along a stretch.
     RailInWater,
+    /// An abandoned railway that left a river beside it no room for its bed (info): the trackbed is interrupted there and
+    /// the river has its bed. Once for each run along a stretch.
+    TrackbedGivesWay,
     /// A railway that is a tunnel in OpenStreetMap: no tunnel is built, so the line is left out there (warning). Once for
     /// each run of tunnel stretches, naming them.
     RailTunnelOmitted,
@@ -361,7 +364,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 110] = [
+    pub const ALL: [Rule; 111] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -433,6 +436,7 @@ impl Rule {
         Rule::RailBridgeNotBuilt,
         Rule::RailKink,
         Rule::RailInWater,
+        Rule::TrackbedGivesWay,
         Rule::RailTunnelOmitted,
         Rule::RailSwitchPlain,
         Rule::RailPointLost,
@@ -492,6 +496,7 @@ impl Rule {
                 | Rule::RailBridgeNotBuilt
                 | Rule::RailKink
                 | Rule::RailInWater
+                | Rule::TrackbedGivesWay
                 | Rule::RailTunnelOmitted
                 | Rule::RailSwitchPlain
                 | Rule::RailPointLost
@@ -610,6 +615,7 @@ impl Rule {
             Rule::RailBridgeNotBuilt => "rail_bridge_not_built",
             Rule::RailKink => "rail_kink",
             Rule::RailInWater => "rail_in_water",
+            Rule::TrackbedGivesWay => "trackbed_gives_way",
             Rule::RailTunnelOmitted => "rail_tunnel_omitted",
             Rule::RailSwitchPlain => "rail_switch_plain",
             Rule::RailPointLost => "rail_point_lost",

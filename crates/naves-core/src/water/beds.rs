@@ -230,7 +230,7 @@ pub struct Carved {
 /// lake, and at the lower end nothing is flowed into. An end with a negative id is where the line is cut at the map's edge,
 /// and one with no node (`NO_NODE`) where it is cut at a lake's shore: the water goes on there. No bank is cut behind a
 /// start or a stop ([`Behind`]).
-fn open_ends(net: &FlowNetwork) -> BTreeMap<&str, [bool; 2]> {
+pub(super) fn open_ends(net: &FlowNetwork) -> BTreeMap<&str, [bool; 2]> {
     let mut at_node: BTreeMap<i64, usize> = BTreeMap::new();
     for node in net.reaches.iter().flat_map(|reach| reach.nodes) {
         if node >= 0 {

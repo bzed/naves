@@ -629,6 +629,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RailBridgeNotBuilt,
         Rule::RailKink,
         Rule::RailInWater,
+        Rule::TrackbedGivesWay,
         Rule::RailTunnelOmitted,
         Rule::RailSwitchPlain,
         Rule::RailPointLost,

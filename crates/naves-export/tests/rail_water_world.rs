@@ -110,7 +110,7 @@ fn rails_and_water_keep_their_positions_in_the_world() {
     }
     for water in [
         "\\streams\\river_",
-        "\\streams\\stream_",
+        "\\streambed\\",
         "\\stones_",
         "\\ponds\\",
     ] {

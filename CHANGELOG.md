@@ -19,6 +19,10 @@ All notable changes to this project are documented here. The format follows
   of up to 60°. Rivers and wide streams stand no higher than the ground on their lower side, or where a lake backs them up. The new finding
   `water_corner` tells the corners of water pieces that are left over the ground.
 
+- **Water makes room beside the roads and tracks as they are built** (with the water stage, which is still off): a river
+  or stream with no room for its bed moves up to 10 m to the side once the pieces are laid, without its level rising, and
+  an abandoned railway gives way to a river (`trackbed_gives_way`). Fewer rivers are cut into pools.
+
 - **Streams and rivers without steps** (with the water stage, which is still off): the water follows its bed without a
   ladder of strips, a wide stream up to 35° and a river up to 30°, mostly under 15°. A river's steeper bed is a dry gully with boulders, and the water
   ends under the bed there. A stream that simply stops runs out smoothly. No water is laid over the carriageway of a

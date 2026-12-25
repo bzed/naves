@@ -920,6 +920,41 @@ fn dip_project(proj: &Path, crossed: &str) -> Project {
     )
 }
 
+/// A waterway to the south at x = 500 on flat ground with the tags `water`, and to the east of it, `off` metres away from
+/// y = 300 to y = 700, a line with the tags `beside`. A road lies far off.
+pub fn project_water_along(
+    proj: &Path,
+    water: &[(&'static str, &'static str)],
+    beside: &[(&'static str, &'static str)],
+    off: f64,
+) -> Project {
+    project_water_along_slope(proj, water, beside, off, 0.0)
+}
+
+/// [`project_water_along`] on a hillside that rises by `slope` to the east.
+pub fn project_water_along_slope(
+    proj: &Path,
+    water: &[(&'static str, &'static str)],
+    beside: &[(&'static str, &'static str)],
+    off: f64,
+    slope: f64,
+) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (500, 500.0, 150.0),
+        (501, 500.0, 850.0),
+        (510, 500.0 + off, 300.0),
+        (511, 500.0 + off, 700.0),
+        (700, 100.0, 100.0),
+        (701, 100.0, 900.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (600, vec![500, 501], water.to_vec()),
+        (610, vec![510, 511], beside.to_vec()),
+        (700, vec![700, 701], vec![("highway", "tertiary")]),
+    ];
+    write_project(proj, dem_sloped(0.0, slope), &by_place(&nodes), &[], &ways)
+}
+
 /// Crossings on flat ground: a river at x = 300 and a stream at x = 700, both north to south. With `roads`, a road
 /// along y = 500 that fords the river (`ford=yes`) and crosses the stream untagged; a railway along y = 800 crosses
 /// both.
@@ -1235,7 +1270,8 @@ pub fn project_water_lot(proj: &Path) -> Project {
 pub enum InTheHollow {
     /// A road (way 630) that comes down from the south and ends there.
     RoadTo(f64),
-    /// The car park (way 610).
+    /// The car park (way 610), with an abandoned railway along the other side of the waterway: it gives way to a river, which
+    /// does not get across it and so cannot go aside.
     LotFrom(f64),
 }
 
@@ -1274,6 +1310,8 @@ pub fn project_water_backed_up(
             let (corners, park) = car_park(610, 480.0, y);
             nodes.extend(corners);
             ways.push(park);
+            nodes.extend([(640, 420.0, 499.0), (641, 580.0, 499.0)]);
+            ways.push((640, vec![640, 641], vec![("railway", "abandoned")]));
         }
     }
     write_project(proj, dem_with(10.0, 100.0), &by_place(&nodes), &[], &ways)

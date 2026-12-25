@@ -131,6 +131,14 @@ banks. A run that
 stays short is a `corridor_exception` (the cause is known) or a `road_water_conflict` / `rail_water_conflict` (it is not).
 See [Roads beside railways](getting-started.md#roads-beside-railways) and [Troubleshooting](troubleshooting.md).
 
+Once the pieces of the roads and tracks are laid, the water makes room a second time, alone: where a road or track (with
+its terrain cell on either side) or the edge of a lot leaves no bed, the river or stream moves up to 10 m to the side,
+into lower ground rather than higher, and is cut into the ground where it is higher: its level does not rise by the move.
+A river gets no further than 10 m from the line it had before the corridor step, a stream 20 m. It does not cross to the
+other side of a road, a track or other water, it stays under bridges, at weirs, falls, confluences and lakes, and a
+`tunnel=culvert` way is not moved. The build log says how much was moved and how much still lacks room. An abandoned railway gives way to a
+river: its trackbed is interrupted where the bed needs the ground, told as `trackbed_gives_way`.
+
 ## Findings
 
 All are explained in [Troubleshooting](troubleshooting.md).
@@ -151,6 +159,7 @@ All are explained in [Troubleshooting](troubleshooting.md).
 | `water_above_road` | water beside a road and above it was left out, or still stands there |
 | `bridge_end_hole` | the road at the end of a bridge has neither deck nor ground under it |
 | `road_in_water`, `rail_in_water` | water lies on a road, lot or track (more than 5 cm over the finished ground), or a track is below the bank beside it |
+| `trackbed_gives_way` | the trackbed of an abandoned railway is interrupted, because a river beside it needs the ground for its bed |
 | `road_over_water`, `rail_bridge_not_built` | a causeway, with the reason no bridge was built |
 | `road_water_conflict`, `rail_water_conflict` | a road or track still lacks room to a channel and the corridor step has no cause for it |
 
