@@ -38,7 +38,7 @@ use crate::game_files::GameFiles;
 use crate::mission::{PROTO_PATH, parse_loot_usage};
 
 /// Bumped when the models are read or judged differently, so that caches are rebuilt.
-const EPOCH: u32 = 3;
+const EPOCH: u32 = 4;
 /// How many models are read at a time.
 const CHUNK: usize = 60;
 /// A building is at most this long and wide.
@@ -355,15 +355,16 @@ fn read_model(
         shape.enterable = !entrances.is_empty();
         shape.entrances.clone_from(entrances);
     }
-    let storeys = tag
-        .storeys
-        .unwrap_or_else(|| category::storeys(stem, shape.height));
+    let by_height = category::storeys(stem, shape.height);
     let area = shape::area(&shape.outline);
+    let category = tag
+        .category
+        .unwrap_or_else(|| category::category(path, map, area, tag.storeys.unwrap_or(by_height)));
+    let one_floor = category::is_hall(category);
+    let storeys = tag.storeys.unwrap_or(if one_floor { 1 } else { by_height });
     Ok(Ok(BuildingModel {
         path: path.to_string(),
-        category: tag
-            .category
-            .unwrap_or_else(|| category::category(path, map, area, storeys)),
+        category,
         style: tag.style.unwrap_or_else(|| category::style(path, &usage)),
         weight: tag.weight.unwrap_or(1.0),
         storeys,

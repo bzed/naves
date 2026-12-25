@@ -43,6 +43,24 @@ const BY_WORD: [(&str, Category); 24] = [
     ("workshop", Category::Workshop),
 ];
 
+/// Parts of a plant and masts, by the start of a word of the name: they stand in the folders of buildings.
+const PLANT_PARTS: [&str; 8] = [
+    "convey",
+    "crane",
+    "heap",
+    "hopper",
+    "silo",
+    "smokestack",
+    "tower",
+    "watertower",
+];
+
+/// Whether the model is no building that a building of the map could become: military, or a part of a plant.
+fn is_apart(folder: &str, file: &str) -> bool {
+    words(folder).any(|word| matches!(word, "military" | "dams"))
+        || words(file).any(|word| PLANT_PARTS.iter().any(|part| word.starts_with(part)))
+}
+
 /// Whether `word` is `key` or its plural. The game numbers its cowsheds with letters (`farm_cowsheda`).
 fn is(word: &str, key: &str) -> bool {
     if key == "cowshed" {
@@ -79,6 +97,17 @@ pub(super) fn category(path: &str, map: Option<&str>, area: f64, storeys: u8) ->
         _ => {}
     }
     let (folder, file) = path.rsplit_once('\\').unwrap_or(("", path));
+    if is_apart(folder, file) {
+        return Category::Special;
+    }
+    if words(file).any(|word| word == "houseblock") {
+        // blank gables on both sides; one for a corner has them on two sides that meet
+        return if words(file).any(|word| word == "corner") {
+            Category::Special
+        } else {
+            Category::RowHouse
+        };
+    }
     if let Some(found) = by_words(file).or_else(|| by_words(folder)) {
         return found;
     }
@@ -95,7 +124,7 @@ pub(super) fn category(path: &str, map: Option<&str>, area: f64, storeys: u8) ->
 /// Where a model looks at home: by its path, else by its loot usages.
 pub(super) fn style(path: &str, usage: &[String]) -> Style {
     let has = |key: &str| words(path).any(|word| is(word, key));
-    if has("city") || has("town") {
+    if has("city") || has("town") || has("houseblock") {
         return Style::City;
     }
     if has("village") {
@@ -130,6 +159,24 @@ fn storeys_in_name(stem: &str) -> Option<u8> {
     };
     fits.then_some(())?;
     u8::try_from(digit + u32::from(block)).ok()
+}
+
+/// Whether the height of such a building says nothing about its storeys: it is one high room, or has a tower.
+pub(super) fn is_hall(category: Category) -> bool {
+    matches!(
+        category,
+        Category::Church
+            | Category::Chapel
+            | Category::Barn
+            | Category::Stable
+            | Category::Greenhouse
+            | Category::Workshop
+            | Category::Warehouse
+            | Category::Industrial
+            | Category::Garage
+            | Category::Shed
+            | Category::Hut
+    )
 }
 
 /// The number of storeys of the model with this file name: that in the name of a house, else
@@ -187,6 +234,48 @@ mod tests {
     }
 
     #[test]
+    fn a_military_building_is_special_whatever_its_name() {
+        for path in [
+            r"a\military\tisy\tisy_garages2.p3d",
+            r"a\military\houses\mil_barracks1.p3d",
+        ] {
+            assert_eq!(of(path), Category::Special, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_plant_part_in_an_industrial_folder_is_no_building() {
+        for path in [
+            r"a\industrial\cementworks\cementworks_conveyor_up1.p3d",
+            r"a\industrial\cementworks\cementworks_silobig1a.p3d",
+            r"a\industrial\dams\dam_stone_40.p3d",
+            r"a\industrial\farms\farm_watertower_small.p3d",
+            r"a\industrial\mines\mine_conveyer1_10.p3d",
+            r"a\industrial\power\power_vhv_tower.p3d",
+            r"a\industrial\smokestacks\smokestack_big.p3d",
+        ] {
+            assert_eq!(of(path), Category::Special, "{path}");
+        }
+        let path = r"a\industrial\houses\factory_damaged.p3d";
+        assert_eq!(of(path), Category::Industrial);
+    }
+
+    #[test]
+    fn house_blocks_are_row_houses_but_not_at_a_corner() {
+        let folder = r"a\residential\houseblocks";
+        for (file, expected) in [
+            ("houseblock_2f1", Category::RowHouse),
+            ("houseblock_5f", Category::RowHouse),
+            ("houseblock_1f_corner", Category::Special),
+            ("houseblock_3f_corner2", Category::Special),
+        ] {
+            let path = format!(r"{folder}\{file}.p3d");
+            assert_eq!(category(&path, Some("house"), 300.0, 4), expected, "{path}");
+            assert_eq!(style(&path, &[]), Style::City, "{path}");
+        }
+    }
+
+    #[test]
     fn large_or_high_houses_are_apartments() {
         let path = r"a\residential\houses\house_1.p3d";
         assert_eq!(category(path, None, 250.0, 3), Category::House);
@@ -197,7 +286,23 @@ mod tests {
     #[test]
     fn storeys_are_rounded_and_at_least_one() {
         for (height, expected) in [(2.0, 1), (5.8, 1), (5.9, 2), (10.2, 3), (1e9, 255)] {
-            assert_eq!(storeys("shed", height), expected, "{height}");
+            assert_eq!(storeys("office", height), expected, "{height}");
+        }
+    }
+
+    #[test]
+    fn a_hall_has_one_storey_however_high_it_is() {
+        for category in [
+            Category::Church,
+            Category::Barn,
+            Category::Warehouse,
+            Category::Industrial,
+            Category::Shed,
+        ] {
+            assert!(is_hall(category), "{category:?}");
+        }
+        for category in [Category::House, Category::Office, Category::Special] {
+            assert!(!is_hall(category), "{category:?}");
         }
     }
 

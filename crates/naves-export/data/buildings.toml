@@ -15,17 +15,468 @@
 #   exclude = true        # never chosen: not in the catalogue
 #   entrances = [{ at = [x, z], dir = [x, z], width = 1.0, sill = 0.1, stairs = false, kind = "door" }]
 #
-# `entrances` replaces the ones found in the model.
+# `entrances` replaces the ones found in the model; `[]` means there is no way in. `special` is never chosen by itself.
+#
+# The rules of `building_catalog/category.rs` come first; look at the result on the sheet of
+# `cargo run -p naves-export --example building-sheet target/building-sheet/index.html`.
 
-# No usable buildings.
+# Left out: rubble, wrecks and heaps.
+
 [model.'dz\structures_bliss\industrial\construction\construction_hopper.p3d']
 exclude = true
 
-[model.'dz\structures\specific\hotel\hotel_damaged_rubble.p3d']
+[model.'dz\structures_bliss\industrial\smokestacks\smokestack_big_ruin_bottom.p3d']
+exclude = true
+
+[model.'dz\structures\residential\misc\misc_barricade.p3d']
+exclude = true
+
+[model.'dz\structures\specific\hotel\hotel_damaged.p3d']
 exclude = true
 
 [model.'dz\structures\specific\hotel\hotel_damaged_airplane_back.p3d']
 exclude = true
 
+[model.'dz\structures\specific\hotel\hotel_damaged_airplane_wing.p3d']
+exclude = true
+
+[model.'dz\structures\specific\hotel\hotel_damaged_rubble.p3d']
+exclude = true
+
 [model.'dz\structures_bliss\specific\towers\tower_tc5.p3d']
 exclude = true
+
+# Left out: a second copy of another model.
+
+[model.'dz\structures_bliss\industrial\power\power_vhv_tower_corner_noproxy.p3d']
+exclude = true
+
+[model.'dz\structures_bliss\industrial\power\power_vhv_tower_noproxy.p3d']
+exclude = true
+
+[model.'dz\structures\industrial\mines\mine_hopper_build_nolc.p3d']
+exclude = true
+
+[model.'dz\structures\specific\castles\castle_bastion_nolc.p3d']
+exclude = true
+
+[model.'dz\structures\specific\statues\modelmonument_mig21.p3d']
+exclude = true
+
+# Things in the folders of buildings that are none, or no closed one: machines, open frames, stores in the open.
+
+[model.'dz\structures_bliss\industrial\dieselpowerplant\dieselpowerplant_cooling.p3d']
+category = "special"
+
+[model.'dz\structures_bliss\industrial\dieselpowerplant\dieselpowerplant_transformer.p3d']
+category = "special"
+
+[model.'dz\structures_bliss\industrial\farms\farm_silagestorage.p3d']
+category = "special"
+
+[model.'dz\structures_bliss\industrial\misc\misc_haybale_packed_stack.p3d']
+category = "special"
+
+[model.'dz\structures_bliss\industrial\misc\misc_transformer.p3d']
+category = "special"
+
+[model.'dz\structures_bliss\industrial\power\power_vhv_end.p3d']
+category = "special"
+
+# A pipe bridge.
+[model.'dz\structures\industrial\cementworks\cementworks_expeditionb.p3d']
+category = "special"
+
+# A loading ramp under a roof.
+[model.'dz\structures\industrial\cementworks\cementworks_expeditionc.p3d']
+category = "special"
+
+# An open tower of the mill.
+[model.'dz\structures\industrial\cementworks\cementworks_milla.p3d']
+category = "special"
+
+# A hall without end walls that is put to another one.
+[model.'dz\structures\industrial\cementworks\cementworks_milld.p3d']
+category = "special"
+
+# The kiln, open below.
+[model.'dz\structures\industrial\cementworks\cementworks_rotfurnace.p3d']
+category = "special"
+
+# Shells of houses that were never finished: this one and the next two.
+[model.'dz\structures\industrial\construction\construction_building.p3d']
+category = "special"
+
+[model.'dz\structures\industrial\construction\construction_house1.p3d']
+category = "special"
+
+[model.'dz\structures\industrial\construction\construction_house2.p3d']
+category = "special"
+
+[model.'dz\structures\industrial\farms\farm_strawstack.p3d']
+category = "special"
+
+[model.'dz\structures\industrial\harbour\lighthouse.p3d']
+category = "special"
+
+[model.'dz\structures\industrial\mines\mine_tunnel.p3d']
+category = "special"
+
+[model.'dz\structures\industrial\misc\misc_coil.p3d']
+category = "special"
+
+[model.'dz\structures\industrial\misc\misc_timbers2.p3d']
+category = "special"
+
+# A tower of 3 m x 3 m.
+[model.'dz\structures\industrial\power\power_transformer_build.p3d']
+category = "special"
+
+[model.'dz\structures\industrial\power\power_transformerstation_big.p3d']
+category = "special"
+
+[model.'dz\structures\industrial\quarry\quarry_hammermill.p3d']
+category = "special"
+
+# A roof to put against a wall.
+[model.'dz\structures\industrial\sheds\shed_open_sideroof.p3d']
+category = "special"
+
+# A trailer on wheels.
+[model.'dz\structures\residential\sheds\shed_m2.p3d']
+category = "special"
+
+# The roofs over the pumps: this one and the next.
+[model.'dz\structures\specific\fuelstation\fuelstation_shed.p3d']
+category = "special"
+
+[model.'dz\structures_bliss\specific\fuelstation\fuelstation_shed_enoch.p3d']
+category = "special"
+
+# Stands on posts in the water. One comes in from the deck; the gates are for boats.
+[model.'dz\structures\industrial\harbour\boathouse.p3d']
+category = "special"
+entrances = [
+    { at = [4.35, 7.6], dir = [0, 1], width = 2.1, sill = 1.68, kind = "door" },
+    { at = [6.4, 0.15], dir = [1, 0], width = 1.3, sill = 1.68, kind = "opening" },
+    { at = [-6.4, 0.15], dir = [-1, 0], width = 1.3, sill = 1.68, kind = "opening" },
+]
+
+# Landmarks that would be wrong for nearly every building of their kind.
+
+# The fire station of a base, the same shape as that of the city.
+[model.'dz\structures\residential\firedep\mil_firestation.p3d']
+category = "special"
+
+# 65 m high.
+[model.'dz\structures\residential\offices\office_municipal2.p3d']
+category = "special"
+style = "city"
+
+# A gate with a statue.
+[model.'dz\structures\residential\offices\office_municipal2_archway.p3d']
+category = "special"
+
+# 14 storeys, and the only hotel: every inn would become one.
+[model.'dz\structures\specific\hotel\hotel.p3d']
+category = "special"
+style = "city"
+
+# Blocks of flats. Their door is 2 m up, over stairs that are a model of their own (tenement_*_entry), so they cannot
+# be entered where only the block is placed.
+
+[model.'dz\structures\residential\tenements\tenement_big.p3d']
+category = "special"
+style = "city"
+entrances = [
+    { at = [0, 7.35], dir = [0, 1], width = 2.4, sill = 2.0, kind = "opening" },
+]
+
+[model.'dz\structures\residential\tenements\tenement_small.p3d']
+category = "special"
+style = "city"
+entrances = [
+    { at = [0, 7.35], dir = [0, 1], width = 2.4, sill = 2.0, kind = "opening" },
+]
+
+# Barns and stables.
+
+# A gate over a ramp on each long side.
+[model.'dz\structures\industrial\farms\barn_metal_big.p3d']
+entrances = [
+    { at = [11.0, -2.65], dir = [1, 0], width = 5.4, sill = 0.0, kind = "door" },
+    { at = [-11.0, -2.65], dir = [-1, 0], width = 5.4, sill = 0.0, kind = "door" },
+]
+
+[model.'dz\structures\industrial\farms\barn_metal_big_grey.p3d']
+entrances = [
+    { at = [11.0, -2.65], dir = [1, 0], width = 5.4, sill = 0.0, kind = "door" },
+    { at = [-11.0, -2.65], dir = [-1, 0], width = 5.4, sill = 0.0, kind = "door" },
+]
+
+# A long low cattle shed.
+[model.'dz\structures\industrial\farms\barn_wood1.p3d']
+category = "stable"
+
+# One cowshed in three broken parts. The two ends can stand alone, but a whole building is better. Not the pens inside.
+[model.'dz\structures\industrial\farms\farm_cowsheda.p3d']
+weight = 0.5
+entrances = [
+    { at = [12.32, 6.36], dir = [0, 1], width = 2.4, sill = 0.3, kind = "door" },
+    { at = [24.85, 5.21], dir = [1, 0], width = 1.2, sill = 0.19, kind = "door" },
+    { at = [3.5, -0.55], dir = [-1, 0], width = 8.0, sill = 0.09, kind = "opening" },
+]
+
+# The middle, open at both ends.
+[model.'dz\structures\industrial\farms\farm_cowshedb.p3d']
+category = "special"
+entrances = [
+    { at = [-17.85, -0.6], dir = [-1, 0], width = 8.0, sill = 0.09, kind = "opening" },
+    { at = [3.6, -0.6], dir = [1, 0], width = 8.0, sill = 0.09, kind = "opening" },
+]
+
+[model.'dz\structures\industrial\farms\farm_cowshedc.p3d']
+weight = 0.5
+entrances = [
+    { at = [-17.8, -0.6], dir = [1, 0], width = 8.0, sill = 0.09, kind = "opening" },
+]
+
+# Halls with gates and ramps that are named after something else.
+
+[model.'dz\structures\industrial\cementworks\cementworks_conveyorhall.p3d']
+category = "warehouse"
+
+[model.'dz\structures\industrial\garages\garage_big.p3d']
+category = "warehouse"
+
+[model.'dz\structures\industrial\sheds\shed_closed.p3d']
+category = "warehouse"
+
+[model.'dz\structures_bliss\industrial\sheds\shed_closed2.p3d']
+category = "warehouse"
+
+# Industrial buildings: only the ways in from outside, not the doors between their rooms.
+
+# A closed block; what was found is the space between its tanks.
+[model.'dz\structures_bliss\industrial\dieselpowerplant\dieselpowerplant_building.p3d']
+entrances = []
+
+[model.'dz\structures\industrial\houses\factory_lathes.p3d']
+entrances = [
+    { at = [5.42, -8.43], dir = [0, -1], width = 1.3, sill = 0.61, stairs = true, kind = "door" },
+    { at = [12.75, 1.1], dir = [1, 0], width = 1.6, sill = 0.56, stairs = true, kind = "door" },
+    { at = [-3.8, 7.45], dir = [0, 1], width = 1.4, sill = 0.17, kind = "door" },
+    { at = [-18.84, -8.3], dir = [0, -1], width = 1.3, sill = 0.49, stairs = true, kind = "opening" },
+    { at = [-3.26, -8.29], dir = [0, -1], width = 1.3, sill = 0.45, stairs = true, kind = "opening" },
+    { at = [-22.1, 0.8], dir = [-1, 0], width = 3.6, sill = 0.17, kind = "opening" },
+]
+
+[model.'dz\structures\industrial\houses\factory_small.p3d']
+entrances = [
+    { at = [-1.85, 11.48], dir = [0, 1], width = 2.0, sill = 0.01, kind = "door" },
+    { at = [10.04, -4.26], dir = [1, 0], width = 3.1, sill = 1.01, stairs = true, kind = "opening" },
+]
+
+# Not the spaces between the silos.
+[model.'dz\structures\industrial\quarry\quarry_main.p3d']
+entrances = [
+    { at = [-5.27, -2.8], dir = [-1, 0], width = 1.1, sill = 0.1, kind = "door" },
+]
+
+# Shops, offices and public buildings.
+
+[model.'dz\structures\residential\houses\village_pub.p3d']
+storeys = 2
+
+[model.'dz\structures_bliss\residential\stores\village_store_enoch.p3d']
+storeys = 1
+
+[model.'dz\structures\residential\stores\village_store.p3d']
+storeys = 1
+
+[model.'dz\structures\residential\stores\city_store_withstairs.p3d']
+storeys = 1
+
+# The shop of a petrol station.
+[model.'dz\structures\specific\fuelstation\fuelstation_build.p3d']
+category = "shop"
+
+[model.'dz\structures_bliss\specific\fuelstation\fuelstation_build_enoch.p3d']
+category = "shop"
+
+# A narrow brick house of two storeys with rooms, no gate.
+[model.'dz\structures\industrial\garages\garage_office.p3d']
+category = "office"
+
+[model.'dz\structures\residential\offices\office1.p3d']
+storeys = 2
+
+[model.'dz\structures\residential\offices\office2.p3d']
+storeys = 5
+
+# A town hall; the rest of the height is its spire.
+[model.'dz\structures\residential\offices\office_municipal1.p3d']
+style = "city"
+storeys = 3
+
+[model.'dz\structures\specific\radio\radio_building.p3d']
+category = "office"
+storeys = 1
+
+# The main entrance under its roof, not the broken windows and the doors behind them.
+[model.'dz\structures\residential\medical\city_hospital.p3d']
+storeys = 3
+entrances = [
+    { at = [-2.0, -3.05], dir = [0, -1], width = 4.0, sill = 0.16, kind = "opening" },
+]
+
+[model.'dz\structures_bliss\residential\medical\village_healthcare_enoch.p3d']
+storeys = 1
+
+[model.'dz\structures\residential\medical\village_healthcare.p3d']
+storeys = 1
+
+[model.'dz\structures\residential\schools\city_school.p3d']
+storeys = 3
+
+[model.'dz\structures\residential\firedep\city_firestation.p3d']
+storeys = 3
+
+[model.'dz\structures_bliss\residential\police\city_policestation_enoch.p3d']
+storeys = 3
+
+[model.'dz\structures\residential\police\city_policestation.p3d']
+storeys = 3
+
+[model.'dz\structures_bliss\residential\police\village_policestation_enoch.p3d']
+storeys = 2
+
+[model.'dz\structures\residential\police\village_policestation.p3d']
+storeys = 2
+
+# A village church of 17 m, called a chapel in the model.
+[model.'dz\structures\specific\churches\church1_yellow.p3d']
+category = "church"
+
+# Small buildings.
+
+[model.'dz\structures\residential\misc\misc_polytunnel.p3d']
+category = "greenhouse"
+style = "rural"
+
+[model.'dz\structures\specific\camps\camp_house_brown.p3d']
+category = "hut"
+style = "rural"
+
+[model.'dz\structures\specific\camps\camp_house_red.p3d']
+category = "hut"
+style = "rural"
+
+[model.'dz\structures\specific\camps\camp_house_white.p3d']
+category = "hut"
+style = "rural"
+
+# Closed sheds of corrugated iron; the other huts of the slum are patchwork and stay special.
+[model.'dz\structures_bliss\residential\slums\slum_house1.p3d']
+category = "shed"
+
+[model.'dz\structures_bliss\residential\slums\slum_house5.p3d']
+category = "shed"
+
+[model.'dz\structures_bliss\residential\slums\slum_house6.p3d']
+category = "shed"
+
+[model.'dz\structures_bliss\residential\slums\slum_house2.p3d']
+entrances = [
+    { at = [1.07, -1.8], dir = [0, -1], width = 1.4, sill = 0.23, kind = "door" },
+    { at = [-0.9, 1.7], dir = [0, 1], width = 1.4, sill = 0.0, kind = "opening" },
+]
+
+[model.'dz\structures_bliss\residential\slums\slum_house4.p3d']
+entrances = [
+    { at = [1.78, -2.0], dir = [0, -1], width = 1.2, sill = 0.18, kind = "door" },
+    { at = [-3.7, -0.65], dir = [-1, 0], width = 1.4, sill = 0.0, kind = "opening" },
+]
+
+# The gate, and the open side door.
+[model.'dz\structures\industrial\garages\garage_small.p3d']
+entrances = [
+    { at = [0.1, -3.35], dir = [0, -1], width = 2.9, sill = 0.11, kind = "door" },
+    { at = [-3.05, 0.01], dir = [-1, 0], width = 1.2, sill = 0.11, kind = "opening" },
+]
+
+# The next three have no floor of their own, so their door was thought to lead nowhere.
+[model.'dz\structures_bliss\industrial\garages\garage_tall.p3d']
+entrances = [
+    { at = [-4.04, 0.43], dir = [-1, 0], width = 4.0, sill = 0.0, kind = "door" },
+]
+
+[model.'dz\structures\residential\sheds\shed_m3.p3d']
+entrances = [
+    { at = [0.87, -0.57], dir = [1, 0], width = 1.3, sill = 0.0, kind = "door" },
+]
+
+[model.'dz\structures\residential\sheds\shed_w4.p3d']
+entrances = [
+    { at = [1.26, -0.02], dir = [0, -1], width = 1.3, sill = 0.0, kind = "door" },
+]
+
+[model.'dz\structures\residential\sheds\shed_m4.p3d']
+entrances = [
+    { at = [0.75, -2.95], dir = [0, -1], width = 1.5, sill = 0.0, kind = "opening" },
+]
+
+[model.'dz\structures_bliss\industrial\sheds\shed_closed_small1.p3d']
+entrances = [
+    { at = [0, 2.1], dir = [0, 1], width = 3.0, sill = 0.0, kind = "opening" },
+]
+
+[model.'dz\structures_bliss\industrial\sheds\shed_closed_small2.p3d']
+entrances = [
+    { at = [-2.7, 2.1], dir = [0, 1], width = 3.0, sill = 0.0, kind = "opening" },
+]
+
+# Roofs on posts: open on every side without a wall, no floor of their own. A closed shed that fits is better.
+
+[model.'dz\structures\industrial\sheds\shed_open_small.p3d']
+weight = 0.5
+entrances = [
+    { at = [8.0, -0.03], dir = [1, 0], width = 3.7, sill = 0.0, kind = "opening" },
+    { at = [4.1, 1.95], dir = [0, 1], width = 7.5, sill = 0.0, kind = "opening" },
+    { at = [4.1, -2.0], dir = [0, -1], width = 7.5, sill = 0.0, kind = "opening" },
+]
+
+[model.'dz\structures_bliss\industrial\sheds\shed_open_small_complete.p3d']
+weight = 0.5
+entrances = [
+    { at = [8.0, 10.1], dir = [1, 0], width = 23.9, sill = 0.0, kind = "opening" },
+    { at = [4.1, 22.2], dir = [0, 1], width = 7.5, sill = 0.0, kind = "opening" },
+    { at = [4.1, -2.0], dir = [0, -1], width = 7.5, sill = 0.0, kind = "opening" },
+]
+
+[model.'dz\structures\industrial\sheds\shed_open_sawmill.p3d']
+weight = 0.5
+entrances = [
+    { at = [4.9, 0.0], dir = [1, 0], width = 24.5, sill = 0.0, kind = "opening" },
+    { at = [-4.9, 0.0], dir = [-1, 0], width = 24.5, sill = 0.0, kind = "opening" },
+    { at = [0.0, 12.4], dir = [0, 1], width = 9.5, sill = 0.0, kind = "opening" },
+    { at = [0.0, -12.4], dir = [0, -1], width = 9.5, sill = 0.0, kind = "opening" },
+]
+
+[model.'dz\structures_bliss\industrial\sheds\shed_open_big_complete.p3d']
+weight = 0.5
+entrances = [
+    { at = [8.0, 10.1], dir = [1, 0], width = 23.9, sill = 0.0, kind = "opening" },
+    { at = [-8.0, 10.1], dir = [-1, 0], width = 23.9, sill = 0.0, kind = "opening" },
+    { at = [0.0, 22.2], dir = [0, 1], width = 15.7, sill = 0.0, kind = "opening" },
+    { at = [0.0, -2.0], dir = [0, -1], width = 15.7, sill = 0.0, kind = "opening" },
+]
+
+[model.'dz\structures_bliss\industrial\sheds\shed_open_big2_complete.p3d']
+weight = 0.5
+entrances = [
+    { at = [9.6, 0.0], dir = [1, 0], width = 34.9, sill = 0.0, kind = "opening" },
+    { at = [-9.6, 0.0], dir = [-1, 0], width = 34.9, sill = 0.0, kind = "opening" },
+    { at = [0.0, 17.6], dir = [0, 1], width = 18.9, sill = 0.0, kind = "opening" },
+    { at = [0.0, -17.6], dir = [0, -1], width = 18.9, sill = 0.0, kind = "opening" },
+]

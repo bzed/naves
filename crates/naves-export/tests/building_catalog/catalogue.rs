@@ -275,6 +275,27 @@ fn the_number_in_the_name_gives_the_storeys() {
 }
 
 #[test]
+fn a_high_hall_has_one_storey_and_a_high_office_more() {
+    let high = model_bytes_with_meshes(
+        Some(&collision(&super::tall_walls(10.0, None, false), &[])),
+        None,
+        [0.0; 3],
+        false,
+    );
+    let install = Install::new(&[
+        (r"farms\barn_a.p3d", high.clone()),
+        (r"offices\office_a.p3d", high),
+    ]);
+    let catalog = install.open("");
+    let found: Vec<_> = catalog
+        .models()
+        .iter()
+        .map(|m| (m.category, m.storeys))
+        .collect();
+    assert_eq!(found, [(Category::Barn, 1), (Category::Office, 3)]);
+}
+
+#[test]
 fn the_entrances_of_a_tag_are_doors_then_openings() {
     let install = Install::new(&[(r"houses\house_a.p3d", model())]);
     let way = |x: f64, kind: &str| {
@@ -491,7 +512,55 @@ fn the_shipped_tag_file_parses() {
     let tags = parse_tags(include_str!("../../data/buildings.toml")).unwrap();
     assert!(!tags.models.is_empty());
     assert!(tags.models.keys().all(|path| is_building(path)), "{tags:?}");
-    assert!(tags.models.values().all(|tag| tag.exclude));
+}
+
+/// The categories of Task 9's neighbour table of `docs/superpowers/plans/2026-12-24-naves-buildings.md`: what an
+/// empty category takes its models from.
+const NEIGHBOURS: [(Category, &[Category]); 15] = [
+    (Category::RowHouse, &[Category::House]),
+    (Category::Apartment, &[Category::House]),
+    (Category::Office, &[Category::Shop, Category::House]),
+    (Category::Hotel, &[Category::Apartment]),
+    (Category::Chapel, &[Category::Church, Category::Hut]),
+    (Category::School, &[Category::Office]),
+    (Category::Hospital, &[Category::School]),
+    (Category::FireStation, &[Category::Garage]),
+    (Category::Police, &[Category::Office]),
+    (Category::Stable, &[Category::Barn]),
+    (Category::Greenhouse, &[Category::Shed]),
+    (Category::Workshop, &[Category::Warehouse, Category::Barn]),
+    (Category::Industrial, &[Category::Warehouse]),
+    (Category::Garage, &[Category::Shed]),
+    (Category::Hut, &[Category::Shed]),
+];
+
+#[test]
+#[ignore = "needs the DayZ Server"]
+fn every_category_that_is_chosen_has_a_model() {
+    let server = Tools::locate().unwrap().dayz_server;
+    let cache = tempfile::tempdir().unwrap();
+    let catalog = BuildingCatalog::open(&server, cache.path()).unwrap();
+    assert_eq!(catalog.warnings(), Vec::<String>::new());
+    let has = |category: Category| {
+        let mut models = catalog.models().iter();
+        models.any(|m| m.category == category && m.shape.enterable && m.weight > 0.0)
+    };
+    for category in [
+        Category::House,
+        Category::Shop,
+        Category::Church,
+        Category::Barn,
+        Category::Warehouse,
+        Category::Shed,
+    ] {
+        assert!(has(category), "{category:?} has no neighbour and no model");
+    }
+    for (category, neighbours) in NEIGHBOURS {
+        assert!(
+            has(category) || neighbours.iter().any(|other| has(*other)),
+            "{category:?} has no model, and none of {neighbours:?} has one"
+        );
+    }
 }
 
 fn tag_error(text: &str) -> (usize, String) {

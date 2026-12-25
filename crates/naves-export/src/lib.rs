@@ -8,6 +8,7 @@ pub mod bridge;
 pub mod build;
 mod build_mods;
 pub mod building_catalog;
+pub mod building_sheet;
 pub mod catalog_read;
 pub mod config;
 pub mod corridor_stage;

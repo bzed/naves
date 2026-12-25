@@ -1,0 +1,118 @@
+/* SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de> */
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+:root {
+  color-scheme: light dark;
+  --m: 12;
+  --sheet: light-dark(#e9eef0, #1c2529);
+  --plan: light-dark(#fbfdfd, #263237);
+  --ink: light-dark(#14232b, #e4ecef);
+  --quiet: light-dark(#52656f, #a3b4bc);
+  --edge: light-dark(#c3ced3, #46575f);
+  --door: light-dark(#005fb8, #6cb8ff);
+  --opening: light-dark(#b84a00, #ffa04d);
+  font: 15px/1.4 "Bahnschrift", "DIN Alternate", "Noto Sans", "Liberation Sans", sans-serif;
+  scroll-padding-top: 4rem;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--sheet);
+  color: var(--ink);
+  display: grid;
+  grid-template: "bar bar" auto "nav main" 1fr / 11rem minmax(0, 1fr);
+}
+header {
+  grid-area: bar;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem 1.4rem;
+  padding: .6rem 1rem;
+  background: var(--plan);
+  border-bottom: 2px solid var(--ink);
+}
+h1 { font-size: 1.15rem; margin: 0; }
+input, select { font: inherit; color: inherit; background: var(--sheet); border: 1px solid var(--quiet); padding: .2rem .4rem; }
+:focus-visible { outline: 3px solid var(--door); outline-offset: 2px; }
+.metres { display: inline-flex; align-items: center; gap: .5rem; }
+.metres i { width: calc(var(--m) * 10px); height: 7px; border: 2px solid var(--ink); border-top: 0; }
+output { font-variant-numeric: tabular-nums; }
+#place { margin-left: auto; min-width: 11rem; text-align: right; }
+nav {
+  grid-area: nav;
+  position: sticky;
+  top: 3.4rem;
+  align-self: start;
+  max-height: calc(100vh - 3.4rem);
+  overflow: auto;
+  padding: 1rem 0 1rem 1rem;
+}
+nav ul { list-style: none; margin: 0; padding: 0; }
+nav li { display: flex; justify-content: space-between; padding: .14rem 0; }
+nav b { font-weight: normal; color: var(--quiet); font-variant-numeric: tabular-nums; }
+nav span { color: var(--quiet); }
+nav .apart { margin-top: .8rem; }
+a { color: var(--door); }
+nav a { flex: 1; text-decoration: none; text-transform: capitalize; }
+nav span { text-transform: capitalize; }
+nav a:hover { text-decoration: underline; }
+main { grid-area: main; padding: 1rem 1.6rem 4rem; }
+.legend { max-width: 75ch; }
+.legend ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: .4rem 2rem; }
+.legend svg { vertical-align: middle; width: 40px; height: 19px; background: none; }
+h2 { font-size: 1.9rem; line-height: 1.1; margin: 2.6rem 0 .2rem; }
+h2::first-letter { text-transform: uppercase; }
+.about { color: var(--quiet); margin: 0 0 1rem; }
+.plans { display: flex; flex-wrap: wrap; align-items: end; gap: 2rem 1.6rem; }
+figure {
+  margin: 0;
+  flex: 0 0 auto;
+}
+figure[hidden], section[hidden] { display: none; }
+.plans svg { overflow: visible; max-width: none; }
+svg { width: calc(var(--w) * var(--m) * 1px); height: calc(var(--h) * var(--m) * 1px); display: inline-block; }
+figure > svg { display: block; }
+.ground { fill: var(--plan); }
+path { fill: none; vector-effect: non-scaling-stroke; }
+.edges { stroke: var(--edge); stroke-width: .6; }
+.walls { stroke: var(--ink); stroke-width: 1.3; }
+.rect { stroke: var(--quiet); stroke-width: 1; stroke-dasharray: 5 4; }
+.zero { stroke: var(--ink); stroke-width: 1.6; }
+.bar { stroke-width: 5; }
+.arrow { stroke-width: 2; }
+.door .bar, .door .arrow { stroke: var(--door); }
+.door .arrow { fill: var(--door); }
+.opening .bar { stroke: var(--opening); stroke-dasharray: 3 2; }
+.opening .arrow { stroke: var(--opening); fill: var(--plan); }
+svg text {
+  font-size: calc(1150px / var(--m));
+  font-weight: 600;
+  text-anchor: middle;
+  dominant-baseline: central;
+  paint-order: stroke;
+  stroke: var(--plan);
+  stroke-width: calc(300px / var(--m));
+}
+.door text { fill: var(--door); }
+.opening text { fill: var(--opening); }
+figcaption { width: 17rem; padding-top: .5rem; font-size: .87rem; }
+h3 { margin: 0; font-size: 1.05rem; overflow-wrap: anywhere; }
+figcaption p { margin: 0; }
+.tagged::before { content: "◆ "; }
+details ul { margin: .1rem 0 .3rem; padding-left: 1.1rem; }
+code { font-family: "Noto Sans Mono", "DejaVu Sans Mono", monospace; font-size: .8em; }
+figcaption code, .paths code { cursor: copy; overflow-wrap: anywhere; color: var(--quiet); }
+figcaption code { display: block; margin-top: .2rem; }
+code.copied { color: var(--ink); background: light-dark(#cfe3f7, #174a73); }
+.paths { padding-left: 1.1rem; }
+@media (max-width: 45rem) {
+  body { grid-template: "bar" auto "nav" auto "main" 1fr / minmax(0, 1fr); }
+  header, nav { position: static; }
+  nav { max-height: none; padding-right: 1rem; }
+  nav ul { display: flex; flex-wrap: wrap; gap: 0 1.2rem; }
+  nav li { gap: .4rem; }
+  .plans { overflow-x: auto; }
+}
