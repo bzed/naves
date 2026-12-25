@@ -468,3 +468,58 @@ fn a_damaged_proto_file_is_an_error_that_names_it() {
     let err = loot_classes(&src).unwrap_err();
     assert!(err.to_string().contains("mapgroupproto.xml"), "{err}");
 }
+
+fn one_group(yaw_deg: f64) -> LootGroup {
+    LootGroup {
+        class: "Land_A".to_string(),
+        pos: [1.0, 2.0, 3.0],
+        yaw_deg,
+    }
+}
+
+#[test]
+fn loot_that_cannot_be_written_is_an_error_naming_mapgrouppos() {
+    for text in [
+        None,
+        Some(""),
+        Some("<other/>\n"),
+        Some("<map>\n    <group name=\"x\"/>\n"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let src = fake_install(dir.path());
+        let file = src.join("dayzOffline.enoch/mapgrouppos.xml");
+        match text {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        let out = dir.path().join("out");
+        let err = write_mission(&src, &out, "x", (0.0, 0.0), &[one_group(0.0)]).unwrap_err();
+        assert!(matches!(err, MissionError::Xml { .. }), "{text:?}: {err}");
+        assert!(err.to_string().contains("mapgrouppos.xml"), "{err}");
+        assert!(!out.join("dayzOffline.x").exists(), "{text:?}");
+        // without loot the mission is copied as before
+        let mission = write_mission(&src, &out, "x", (0.0, 0.0), &[]).unwrap();
+        assert_eq!(
+            mission.join("mapgrouppos.xml").exists(),
+            text.is_some(),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn angles_that_round_to_a_limit_are_written_in_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = fake_install(dir.path());
+    let loot = [one_group(-179.999_999_9), one_group(-0.000_000_1)];
+    let mission = write_mission(&src, &dir.path().join("out"), "x", (0.0, 0.0), &loot).unwrap();
+    let groups = std::fs::read_to_string(mission.join("mapgrouppos.xml")).unwrap();
+    assert!(
+        groups.contains(r#"rpy="0 0 180.000000" a="-90.000000""#),
+        "{groups}"
+    );
+    assert!(
+        groups.contains(r#"rpy="0 0 0.000000" a="90.000000""#),
+        "{groups}"
+    );
+}

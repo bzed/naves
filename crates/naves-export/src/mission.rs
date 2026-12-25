@@ -25,6 +25,9 @@ const SOURCE_MISSION: &str = "dayzOffline.enoch";
 /// The file of the mission that names the classes with loot.
 const PROTO: &str = "mapgroupproto.xml";
 
+/// The file of the mission with the loot groups of the map.
+const GROUP_POS: &str = "mapgrouppos.xml";
+
 /// Errors assembling the mission.
 #[derive(Debug, thiserror::Error)]
 pub enum MissionError {
@@ -233,10 +236,22 @@ enum Edit<'a> {
     Groups(&'a [LootGroup]),
 }
 
+impl Edit<'_> {
+    /// The names of the elements this edit removes.
+    fn dropped(&self) -> &[&str] {
+        match self {
+            Edit::SpawnPoint(_) => &[],
+            Edit::Drop(names) => names,
+            Edit::Groups(_) => &["group"],
+        }
+    }
+}
+
 fn xml_edit(text: &str, edit: &Edit<'_>) -> Result<Vec<u8>, String> {
     let mut reader = Reader::from_str(text);
     let mut writer = Writer::new(Vec::new());
     let mut skip_depth = 0_usize;
+    let mut groups_written = false;
     loop {
         let event = reader.read_event().map_err(|e| e.to_string())?;
         if matches!(event, Event::Eof) {
@@ -255,12 +270,11 @@ fn xml_edit(text: &str, edit: &Edit<'_>) -> Result<Vec<u8>, String> {
                 }
             }
             (_, _) if skip_depth > 0 => {}
-            (Event::Start(e), Edit::Drop(names)) if has_name(e, names) => skip_depth = 1,
-            (Event::Empty(e), Edit::Drop(names)) if has_name(e, names) => {}
-            (Event::Start(e), Edit::Groups(_)) if has_name(e, &["group"]) => skip_depth = 1,
-            (Event::Empty(e), Edit::Groups(_)) if has_name(e, &["group"]) => {}
+            (Event::Start(e), _) if has_name(e, edit.dropped()) => skip_depth = 1,
+            (Event::Empty(e), _) if has_name(e, edit.dropped()) => {}
             (Event::End(e), Edit::Groups(loot)) if e.name().into_inner() == "map" => {
                 write_groups(&mut writer, loot).map_err(|e| e.to_string())?;
+                groups_written = true;
                 writer
                     .write_event(event.borrow())
                     .map_err(|e| e.to_string())?;
@@ -270,6 +284,7 @@ fn xml_edit(text: &str, edit: &Edit<'_>) -> Result<Vec<u8>, String> {
                     .write_event(Event::Start(e.borrow()))
                     .map_err(|e| e.to_string())?;
                 write_groups(&mut writer, loot).map_err(|e| e.to_string())?;
+                groups_written = true;
                 writer
                     .write_event(Event::End(e.to_end()))
                     .map_err(|e| e.to_string())?;
@@ -294,6 +309,12 @@ fn xml_edit(text: &str, edit: &Edit<'_>) -> Result<Vec<u8>, String> {
                 .map_err(|e| e.to_string())?,
         }
     }
+    if let Edit::Groups(loot) = edit
+        && !loot.is_empty()
+        && !groups_written
+    {
+        return Err("there is no complete <map> element for the loot groups".to_string());
+    }
     Ok(writer.into_inner())
 }
 
@@ -307,17 +328,18 @@ const NO_GAS_ZONES: &str = "{\n    \"Areas\": [],\n    \"SafePositions\": []\n}\
 
 /// Assembles `out_dir/dayzOffline.<world>` from `<server_mpmissions>/dayzOffline.enoch`.
 ///
-/// `cfgplayerspawnpoints.xml` gets the single spawn position (`x`, `z`) in its fresh, hop and travel
-/// sections; the building groups in `mapgrouppos.xml` (replaced by `loot`, in its order), the positions in `cfgeventspawns.xml` and the gas zones in
-/// `cfgeffectarea.json` are removed; everything else is copied unchanged, including what is still made for Livonia:
-/// `areaflags.map` (no generator yet) and the wildlife territories in `env/`. The source is only read, and the copy is writable even if the
-/// source is not. The folder is built next to its destination and renamed into place.
+/// `cfgplayerspawnpoints.xml` gets the single spawn position (`x`, `z`) in its fresh, hop and travel sections; the
+/// building groups in `mapgrouppos.xml` (replaced by `loot`, in its order), the positions in `cfgeventspawns.xml` and
+/// the gas zones in `cfgeffectarea.json` are removed; everything else is copied unchanged, including what is still made
+/// for Livonia: `areaflags.map` (no generator yet) and the wildlife territories in `env/`. The source is only read, and
+/// the copy is writable even if the source is not. The folder is built next to its destination and renamed into place.
 ///
 /// # Errors
 ///
 /// [`MissionError::BadWorld`] / [`MissionError::BadSpawn`] for invalid arguments,
 /// [`MissionError::SourceMissing`] if the source mission is not installed,
-/// [`MissionError::Exists`] if the target exists, and I/O or XML errors naming the file.
+/// [`MissionError::Exists`] if the target exists, and I/O or XML errors naming the file. With loot, a source mission
+/// without `mapgrouppos.xml`, or with one that has no complete `<map>`, is such an XML error.
 pub fn write_mission(
     server_mpmissions: &Path,
     out_dir: &Path,
@@ -334,6 +356,12 @@ pub fn write_mission(
     let source = server_mpmissions.join(SOURCE_MISSION);
     if !source.is_dir() {
         return Err(MissionError::SourceMissing(source));
+    }
+    if !loot.is_empty() && !source.join(GROUP_POS).is_file() {
+        return Err(MissionError::Xml {
+            file: GROUP_POS.to_string(),
+            message: "the source mission has no such file for the loot groups".to_string(),
+        });
     }
     let target = out_dir.join(format!("dayzOffline.{world}"));
     if target.exists() {
@@ -360,7 +388,7 @@ pub fn write_mission(
         let name = relative.to_str().unwrap_or_default();
         let edit = match name {
             "cfgplayerspawnpoints.xml" => Some(&spawn_edit),
-            "mapgrouppos.xml" => Some(&groups_edit),
+            GROUP_POS => Some(&groups_edit),
             "cfgeventspawns.xml" => Some(&events_edit),
             _ => None,
         };
