@@ -98,6 +98,7 @@ fn class_item(id: &str, name: &str, rgb: [u8; 3]) -> PaletteItem {
         size_m: None,
         detail: None,
         tags: vec![],
+        meta: None,
     }
 }
 

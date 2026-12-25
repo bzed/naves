@@ -4,6 +4,7 @@
 //! Background jobs of the GUI: loading the heightmap for the map view and running a build.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread::JoinHandle;
 
@@ -15,9 +16,12 @@ use naves_core::imagery::{LoadedImagery, load_imagery};
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, project_surfaces_or_without_osm};
 use naves_export::build::BuildOutput;
-use naves_export::catalog_read::road_catalog;
+use naves_export::catalog_read::{CatalogReadError, road_catalog};
 use naves_export::generate::{Generated, Source, Stages, generate_from, read_source};
-use naves_export::tools::Tools;
+use naves_export::model_catalog::{ModelCatalog, ResolvedMod};
+use naves_export::tools::{GameDirs, ToolError, Tools};
+
+use super::models;
 
 /// What a build reports back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -439,6 +443,108 @@ impl CatalogJob {
     /// The result, once it is there.
     pub fn poll(&self) -> Option<Result<PieceCatalog, String>> {
         poll_result(&self.rx)
+    }
+}
+
+/// Why the models of the game are not there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelsError {
+    /// What the panel shows.
+    pub text: String,
+    /// The game folder is the cause and the text does not say where to set it.
+    pub check_folder: bool,
+}
+
+impl ModelsError {
+    /// An error that the game folder is not the cause of, or that says itself what to change.
+    pub fn other(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            check_folder: false,
+        }
+    }
+}
+
+impl From<ToolError> for ModelsError {
+    fn from(error: ToolError) -> Self {
+        Self {
+            check_folder: matches!(error, ToolError::Missing { .. }),
+            text: error.to_string(),
+        }
+    }
+}
+
+/// How the game folder and the cache folder are found.
+pub type LocateGame = Box<dyn Fn() -> Result<GameDirs, ModelsError>>;
+
+/// What the models are read with besides the game: the chosen mods that are on this machine, in load order, and
+/// the language of the in-game names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelRequest {
+    /// The mods.
+    pub mods: Vec<ResolvedMod>,
+    /// A column of the stringtables, such as `english`.
+    pub language: String,
+}
+
+/// How the general catalogue is read: from the client install and the mods, a seam for the tests.
+pub type LoadModels =
+    Arc<dyn Fn(&GameDirs, &ModelRequest) -> Result<ModelCatalog, ModelsError> + Send + Sync>;
+
+/// Reads the models of the client install and the mods, with the texts in the chosen language; the indexes are
+/// cached in Náves' cache folder.
+#[must_use]
+pub fn load_models() -> LoadModels {
+    Arc::new(|dirs, request| {
+        ModelCatalog::open(
+            &dirs.dayz,
+            &request.mods,
+            &request.language,
+            &dirs.cache_dir.join("catalog"),
+        )
+        .map_err(|error| ModelsError {
+            check_folder: matches!(
+                &error,
+                CatalogReadError::Dayzmake { path, .. } if path.starts_with(&dirs.dayz)
+            ),
+            text: error.to_string(),
+        })
+    })
+}
+
+/// The reading of the general model catalogue and the making of its items on their own thread. Dropping the job
+/// does not wait for the thread.
+pub struct ModelJob {
+    rx: Receiver<Result<models::Read, ModelsError>>,
+}
+
+impl ModelJob {
+    /// Reads the catalogue in `dirs` with `request` through `load`.
+    pub fn start(
+        dirs: Result<GameDirs, ModelsError>,
+        request: ModelRequest,
+        load: LoadModels,
+    ) -> Self {
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let result = dirs
+                .and_then(|dirs| load(&dirs, &request))
+                .map(|catalog| models::Read {
+                    items: models::items_of(&catalog),
+                    catalog,
+                });
+            tx.send(result).ok(); // the window may be gone already
+        });
+        Self { rx }
+    }
+
+    /// The result, once it is there.
+    pub fn poll(&self) -> Option<Result<models::Read, ModelsError>> {
+        match self.rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(ModelsError::other("the reading stopped"))),
+        }
     }
 }
 

@@ -550,8 +550,56 @@ the year of `fetched_year`. The free Open-Meteo API is for non-commercial use on
 
 These sections (`[[sources.imagery]]`, `[[sources.tree_cover]]`, `[imagery]`, `[roads]`, `[rail]`, `[ground]`) and the
 `climate` line are left out of the file while they are empty or default, so a project of before them loads and saves as
-it did. `[weather]` is left out only while the project has none; once it is written, it is saved back, also when it only
+it did. So is `[[mods]]` while the project chooses no mod. `[weather]` is left out only while the project has none; once it is written, it is saved back, also when it only
 holds the default limits.
+
+## `[[mods]]`
+
+The mods the [models](gui.md#every-model-of-the-game) may come from besides the game's, in load order. The editor
+writes them ([level 0, Mods](gui.md#mods)); you can also edit the file. A project stores what finds a mod on any
+computer, never an absolute path.
+
+```toml
+[[mods]]
+workshop_id = 1559212036
+name = "Community Framework"
+
+[[mods]]
+folder = "@tents"      # a folder below the mods folder of your settings
+name = "Tents"
+```
+
+| Field | Valid values |
+|---|---|
+| `workshop_id` | the Steam Workshop id, above 0; the mod is looked for in `steamapps/workshop/content/221100` |
+| `folder` | the name of one folder, without `/`, `\` or `:`, not `.` or `..`, at most 255 bytes; looked for, in any case, below the [mods folder](settings.md#models) of your settings |
+| `name` | 1 to 200 characters without control characters; shown in the editor, also when the mod is not found |
+
+Each entry has exactly one of `workshop_id` and `folder`, no mod is listed twice, and there are at most 256. A project
+with a mod that is not on your computer opens all the same: the mod is marked as missing, and the models placed from it
+stay in `edits/objects.toml` as they are.
+
+`naves build` (and the Build button and the MCP `build` tool) finds the mods the same way and declares them:
+
+- `requiredAddons` of the world's `config.cpp` gets the `CfgPatches` classes of every archive that a placed model is
+  taken from, after the addons every world has, the game's first and then the mods' in the order of `[[mods]]`. An
+  archive of a mod without `CfgPatches` is a warning.
+- `build/mods.json` lists the mods players need, in the order of `[[mods]]`, and notes every chosen mod that nothing is
+  taken from. It is written only while the project chooses mods, and holds no path of your computer:
+
+  ```json
+  {
+    "mods": [{ "workshop_id": 1559212036, "name": "Community Framework" }],
+    "notes": ["the mod Tents is chosen but no model of it is used"]
+  }
+  ```
+
+  A mod from a folder has `folder` in place of `workshop_id`. The build prints the same list.
+- For `binarize` the build unpacks some archives of the DayZ Server whole: the roads, the plants, the industrial
+  buildings, the Sakhal structures, rail and water, when the map uses a model of theirs. A mod that replaces a file at a
+  path of one of these archives is not used there: `binarize` reads the game's file.
+- A placed model that nothing holds stops the build when a chosen mod is missing or gives no models (see
+  [Troubleshooting](troubleshooting.md#mods)). A missing mod that nothing needs is only a note.
 
 ## `edits/overrides.toml`
 
@@ -694,6 +742,23 @@ A **placed model** stands where its `at` is, turned by its `yaw_deg` and scaled 
 at that point; `height = { offset = m }` lifts it by real metres, so with a height scale of 0.5 an offset of 2 m lifts it
 1 map metre. The placed models come after the objects the build generates in the world file, in the order of their ids.
 
+What stands at `at` is the model's origin, the point its author built it around (for a house the floor level at its
+door or middle). The world file holds the model's bounding centre, which `naves build` computes from the model. Road
+pieces, junctions, bridges and panels keep their own rule, also when you place them. So do the poles, towers, culvert
+pipes, wires, rails and water that the build generates; one that you place from the list, or put in the place of a road
+object, stands at its origin like any other model. A
+generated pole that you replace by another pole model keeps the generated rule.
+
+A placed building is listed for loot. The server spawns loot in a building only when the mission's `mapgrouppos.xml` lists it,
+so `naves build` writes an entry for every object of the map whose class (`Land_` and the model's file name) is a group
+of `mapgroupproto.xml` in the server's `dayzOffline.enoch`. A model the file does not know, such as a building of a
+mod, gets none, and without the file no entry is written. The entry alone is not enough: how much loot appears, and
+which, comes from the mission's economy files. Those are still Livonia's, so do not count on loot yet.
+
+Any model of the game can be placed. `naves build` takes the models that `binarize` needs from the DayZ game install
+(`DAYZ`; the road, pole and plant archives from the DayZ Server as before), only the `.p3d` files it uses, and
+removes them again after `binarize`. A model that no archive holds stops the build with its name.
+
 A **bridge replacement** takes a whole span — a bridge OpenStreetMap drew, or one the build put over a dip: the span
 whose middle is nearest to `at` within 25 m, and of two such spans the one that shares a way with `ways`. Every object
 the span was built from is removed, and the model stands at the middle of the span, turned with it unless `yaw_deg`
@@ -720,10 +785,13 @@ A **replaced bridge** gets a pad at each of its ports: as wide as the deck and 6
 a 10 m soft edge, so the ground meets the end of the deck.
 
 `earthwork = "none"` switches either off. Left out, a road part is fitted and any other model is not; `earthwork =
-"fit"` on a model the catalog knows (a bridge model placed as a model, for example) uses the catalog's outline, and a
-model the catalog does not know has no outline, so it gets no shape. The catalog has an outline for the pieces of track, the
+"fit"` on a model the catalog knows (a bridge model placed as a model, for example) uses the catalog's outline. Any
+other model (a house, a plant, a prop, a model of a mod) has no outline in the catalog: the ground is not shaped to it,
+and with `earthwork = "fit"` the build warns about each such model, with the number of times it is placed. Shape the
+ground under it with an [earthwork shape](gui.md#earthwork) of your own. The catalog has an outline for the pieces of track, the
 turnouts, the ramps and the bridges of a railway too (the piece's length by the 4.5 m of the track), so `earthwork = "fit"`
-on a placed rail model levels the ground under it like it does under a road part; a signal, a barrier, a platform and a
+on a placed rail model levels the ground under it like it does under a road part, where the model lies: its origin need
+not be in its middle (a 25 m piece of track starts near it); a signal, a barrier, a platform and a
 crossing block have none.
 
 ## `edits/ways.toml`

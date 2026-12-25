@@ -27,7 +27,9 @@ use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::sign::{BIPrivateKey, BISignVersion, signature_path};
 use dayzmake_core::warning::Warnings;
 use naves_core::bridgekind::{BridgeFit, BridgeKind};
+use naves_core::catalog::{PieceCatalog, model_key, rail, water};
 use naves_core::conform::ConformError;
+use naves_core::culvert::PIPE_PRESET;
 use naves_core::dem::DemError;
 use naves_core::heightmap::{Heightmap, HeightmapError};
 use naves_core::imagery::{ImageryError, TileImagery, load_imagery};
@@ -46,13 +48,20 @@ use naves_formats::wrp8::{EditableWorld, WorldObject};
 use rayon::prelude::*;
 
 use crate::bridge::copy_tree;
-use crate::catalog_read::{CatalogReadError, find_ci, unpack_roads, unpack_used};
-use crate::config::{navmesh_seed, prefix, world_config_with};
+use crate::build_mods::{Chosen, ModList};
+use crate::catalog_read::{
+    CatalogReadError, ROADS_FOLDER, find_ci, in_road_catalog_folder, road_catalog, unpack_roads,
+    unpack_used,
+};
+use crate::config::{navmesh_seed, prefix, world_config_declaring};
 use crate::generate::{Generated, Stages};
 use crate::layers::{LayerSet, build_layers, climate_materials, missing_world_pack};
-use crate::mission::{MissionError, write_mission};
+use crate::mission::{MissionError, loot_classes, loot_groups, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
 use crate::scripts::{MISSION_SCRIPT_DIR, MISSION_SCRIPT_FILE, mission_script};
+use crate::staged_models::{
+    ModelError, StagedModels, bounding_centre, check_model_paths, model_file,
+};
 use crate::tools::{ToolError, Tools};
 use crate::tree_catalog::{plant_archives_of, unpack_plants};
 use crate::vegetation_stage::{Tilt, plant_transform};
@@ -87,6 +96,20 @@ pub struct BuildOutput {
     pub lots: Option<String>,
     /// One line on what the hand-made road edits did; `None` when there is nothing to say (no edits, no findings).
     pub edits: Option<String>,
+    /// The mods players need, one line each, then a `note:` line for every chosen mod that no model comes from;
+    /// empty for a project without mods.
+    pub mods: Vec<String>,
+}
+
+/// A chosen mod that gives the build no models, although a model of the world may be its.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostMod {
+    /// The name of the mod in the project.
+    pub name: String,
+    /// The Workshop id, when the mod has one.
+    pub workshop_id: Option<u64>,
+    /// The mod, why it gives no models and where to get it, as one sentence.
+    pub text: String,
 }
 
 /// Errors from the build.
@@ -113,6 +136,20 @@ pub enum BuildError {
     /// The road pieces of the game cannot be read.
     #[error(transparent)]
     Catalog(#[from] CatalogReadError),
+    /// A model is in no archive, and a chosen mod is missing or gives no models, so it may be that mod's.
+    #[error(
+        "the model {model} is in no archive of the game or of the chosen mods that can be read; {}",
+        mods.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("; ")
+    )]
+    MissingMod {
+        /// The path of the model.
+        model: String,
+        /// The chosen mods that give no models.
+        mods: Vec<LostMod>,
+    },
+    /// A model of the world cannot be given to binarize.
+    #[error(transparent)]
+    Model(#[from] ModelError),
     /// The project's vegetation tag file is not valid.
     #[error(transparent)]
     Vegetation(#[from] naves_core::vegetation::tags::TagsError),
@@ -439,8 +476,9 @@ fn stage_world(
     heightmap: &Heightmap,
     layers: &LayerSet,
     objects: Vec<WorldObject>,
-    has_roads: bool,
+    road_models: bool,
     extra_addons: &[&str],
+    model_addons: &[String],
     names: &[PlaceName],
 ) -> Result<(), BuildError> {
     let world_dir = &layout.world_dir;
@@ -460,10 +498,10 @@ fn stage_world(
     write_file(&world_dir.join(format!("{}.wrp", layout.world)), &wrp)?;
     write_file(
         &world_dir.join("config.cpp"),
-        world_config_with(
+        world_config_declaring(
             project,
             heightmap,
-            has_roads,
+            road_models,
             names,
             &layers
                 .addons
@@ -471,6 +509,7 @@ fn stage_world(
                 .copied()
                 .chain(extra_addons.iter().copied())
                 .collect::<Vec<_>>(),
+            model_addons,
         )
         .as_bytes(),
     )?;
@@ -888,11 +927,99 @@ fn is_tower(object: &PlacedObject) -> bool {
     pole_model(&object.model).is_some_and(|m| m.path == HV_TOWER.path)
 }
 
+/// The folder of the road pieces in the road archive.
+const ROAD_PARTS: &str = "dz\\structures\\roads\\parts\\";
+
+/// The preset of the objects of the rail stage.
+const RAIL_PRESET: &str = "rail";
+
+/// Whether `preset` is one of the water stage: `water` for the planes and the first row of a river's pieces,
+/// `water-1` and on for the rows beside it, `water-stones` for the stones.
+fn is_water_preset(preset: &str) -> bool {
+    preset
+        .strip_prefix("water")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
+/// Whether the build positions a `model` it generated with `preset` ([`None`]: the user placed it) itself, so that its
+/// position, the one of its bounding centre, stays: a road part, a junction, a bridge or a panel of the road catalogue,
+/// however it got there, and a pole, tower, culvert pipe, rail part or piece of water that the build generated at its
+/// own height. The places and heights of the rail and water stages are those of the
+/// models' bounding centres, as their catalogue has the models. The same model that the user placed, or put in the
+/// place of a road object, is positioned like any other: track is a rigid model in the game and is not draped.
+#[must_use]
+pub fn has_own_origin(catalog: Option<&PieceCatalog>, preset: Option<&str>, model: &str) -> bool {
+    let key = model_key(model);
+    // `classify` looks at the file name only, and a mod may use any
+    let stage_part = in_road_catalog_folder(&key)
+        && ((preset == Some(RAIL_PRESET) && rail::classify(&key).is_some())
+            || (preset.is_some_and(is_water_preset) && water::classify(&key).is_some()));
+    stage_part
+        || (preset == Some(POWER_PRESET) && pole_model(&key).is_some())
+        || catalog.is_some_and(|catalog| {
+            catalog.is_road_part(&key)
+                || catalog.bridges().iter().any(|b| b.model == key)
+                || (preset == Some(PIPE_PRESET)
+                    && catalog.pipe().is_some_and(|pipe| pipe.model == key))
+        })
+}
+
+/// The preset that generated `object`.
+pub(crate) fn preset_of(object: &PlacedObject) -> Option<&str> {
+    object.id.as_ref().map(|id| id.preset.as_str())
+}
+
+/// For every object of `objects`, in their order, the bounding centre of its model that the build has to add,
+/// turned and scaled like the model, because the world file positions that centre: read from the files on the `P:`
+/// drive, and [`None`] for an object with an origin rule of its own (see [`has_own_origin`]) and for a model whose
+/// centre is its author's zero.
+fn centres_of(
+    drive: &Path,
+    tools: &Tools,
+    objects: &[PlacedObject],
+) -> Result<Vec<Option<[f32; 3]>>, BuildError> {
+    let catalog = if objects
+        .iter()
+        .any(|o| in_road_catalog_folder(&model_key(&o.model)))
+    {
+        Some(road_catalog(tools, &tools.cache_dir)?)
+    } else {
+        None
+    };
+    let mut read: BTreeMap<&str, Option<[f32; 3]>> = BTreeMap::new();
+    let mut centres = Vec::with_capacity(objects.len());
+    for object in objects {
+        if has_own_origin(catalog.as_ref(), preset_of(object), &object.model) {
+            centres.push(None);
+            continue;
+        }
+        let model = object.model.as_str();
+        if let Some(centre) = read.get(model) {
+            centres.push(*centre);
+            continue;
+        }
+        let file = model_file(drive, model).ok_or_else(|| ModelError::NotFound {
+            model: model.to_string(),
+        })?;
+        let bytes = std::fs::read(&file).map_err(io_err(&file))?;
+        let centre = bounding_centre(&bytes).map_err(|why| ModelError::Unreadable {
+            model: model.to_string(),
+            why,
+        })?;
+        let centre = centre.iter().any(|c| c.abs() > 0.0).then_some(centre);
+        read.insert(model, centre);
+        centres.push(centre);
+    }
+    Ok(centres)
+}
+
 /// What the world is made of, for the addons it requires and the models binarize needs.
 struct WorldParts {
-    /// The plants are no road objects, nor are the poles: only the other objects of the build make a world with
-    /// roads.
+    /// The world has a road network, which binarize's log has to show. The plants are no road objects, nor are the
+    /// poles, the rails and the water, nor the models the user placed, except road pieces.
     has_roads: bool,
+    /// The world uses models of the road archive, which it has to require.
+    road_models: bool,
     /// The models of the build's own objects and of the wires.
     models: BTreeSet<String>,
     plants: BTreeSet<String>,
@@ -909,39 +1036,67 @@ fn world_parts(generated: &Generated) -> WorldParts {
     if generated.power_report.is_some() && generated.objects.iter().any(is_tower) {
         addons.push(TOWER_ADDON);
     }
+    // by the preset, not the model: a pole the user replaced is still of the power line stage
+    let has_roads = generated.objects.iter().any(|o| {
+        o.id.as_ref().is_some_and(|id| {
+            id.preset != POWER_PRESET && id.preset != RAIL_PRESET && !is_water_preset(&id.preset)
+        }) || model_key(&o.model).starts_with(ROAD_PARTS)
+    });
+    let models: BTreeSet<String> = generated
+        .objects
+        .iter()
+        .map(|o| o.model.clone())
+        .chain(generated.wires.iter().map(|w| w.model.to_string()))
+        .collect();
     WorldParts {
-        has_roads: generated.objects.iter().any(|o| !is_pole(o)),
-        models: generated
-            .objects
-            .iter()
-            .map(|o| o.model.clone())
-            .chain(generated.wires.iter().map(|w| w.model.to_string()))
-            .collect(),
+        has_roads,
+        road_models: has_roads
+            || models
+                .iter()
+                .any(|m| model_key(m).starts_with(ROADS_FOLDER)),
+        models,
         plants,
         addons,
     }
 }
 
-/// The objects of the world file, numbered from 1: the build's `objects` with their `heights` in the order of their
+/// Moves the position of `transform` from the author's zero of a model to its bounding `centre`, turned and scaled
+/// as `transform` turns and scales the model.
+fn to_centre(mut transform: [f32; 12], centre: [f32; 3]) -> [f32; 12] {
+    // column by column: the images of the model's x, y and z axes, then the position
+    let (axes, position) = transform.split_at_mut(9);
+    for (row, at) in position.iter_mut().enumerate() {
+        *at += axes
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(centre)
+            .map(|(axis, c)| axis.get(row).copied().unwrap_or_default() * c)
+            .sum::<f32>();
+    }
+    transform
+}
+
+/// The objects of the world file, numbered from 1: the build's `objects` with their `heights` (of their author's
+/// zero, and of their position for the models with an origin rule of their own) in the order of their
 /// ids, then the plants of the vegetation stage in theirs, then the wires with their own transforms. The plants are
 /// consumed, so that their model names are not held twice while the world is written.
 fn world_objects(
     objects: &[PlacedObject],
     heights: &[f32],
     (pitches, banks): (&[f64], &[f64]),
+    centres: &[Option<[f32; 3]>],
     (trees, tree_heights, tilts): (Vec<PlacedObject>, Vec<f32>, Vec<Tilt>),
     wires: &[WirePiece],
 ) -> Vec<WorldObject> {
-    let roads = objects
-        .iter()
-        .zip(heights)
-        .zip(pitches.iter().zip(banks))
-        .map(|((object, height), (pitch, bank))| {
-            (
-                object.model.clone(),
-                piece_transform_tilted(object, *height, *pitch, *bank),
-            )
-        });
+    let slopes = pitches.iter().zip(banks);
+    let roads = objects.iter().zip(heights).zip(slopes).zip(centres).map(
+        |(((object, height), (pitch, bank)), centre)| {
+            let transform = piece_transform_tilted(object, *height, *pitch, *bank);
+            let transform = centre.map_or(transform, |centre| to_centre(transform, centre));
+            (object.model.clone(), transform)
+        },
+    );
     let plants = trees
         .into_iter()
         .zip(tree_heights)
@@ -1619,52 +1774,150 @@ pub fn check_binarize_log(
     Ok(())
 }
 
-/// Runs `binarize` on the staged world with the game's road models on its `P:` drive (when the world has roads),
-/// removes them again, and checks the log.
+/// The models on binarize's `P:` drive. They are the game's, so [`GameModels::remove`] takes them away again, and
+/// dropping does so on the way out of a failed build.
+struct GameModels {
+    /// The unpacked archives.
+    dz: PathBuf,
+    staged: StagedModels,
+}
+
+impl GameModels {
+    fn remove(mut self) -> Result<(), BuildError> {
+        // the single files first: some are below `dz`
+        std::mem::take(&mut self.staged).remove()?;
+        remove_dir(&self.dz)
+    }
+}
+
+impl Drop for GameModels {
+    fn drop(&mut self) {
+        drop(std::mem::take(&mut self.staged));
+        // the error that ends the build is the one to report; the next build removes the whole staging folder
+        let _ = remove_dir(&self.dz);
+    }
+}
+
+/// Puts on the `P:` drive what `binarize` opens: the road archive (when the world uses road models), the archives of
+/// [`unpack_used`] and of the plants, and every other model of the world, from the game of the client install. The
+/// second value is what was worth telling while doing so.
+fn put_models(
+    layout: &Layout,
+    tools: &Tools,
+    road_models: bool,
+    models: &BTreeSet<String>,
+    plants: &BTreeSet<String>,
+    chosen: &mut Chosen,
+) -> Result<(GameModels, Vec<String>), BuildError> {
+    let drive = layout.staging.join("P");
+    let mut on_drive = GameModels {
+        dz: drive.join("dz"),
+        staged: StagedModels::default(),
+    };
+    check_model_paths(models.iter().map(String::as_str))?;
+    if models.is_empty() && plants.is_empty() {
+        return Ok((on_drive, Vec::new()));
+    }
+    if road_models {
+        // in any case, as the catalog finds it; the plain path names the file in the error
+        let roads = find_ci(&tools.dayz_server, &["addons", "structures_roads.pbo"])
+            .unwrap_or_else(|| tools.dayz_server.join("addons/structures_roads.pbo"));
+        unpack_roads(&roads, &drive)?;
+    }
+    // the archives besides the road one that hold models the world uses (the Sakhal bridges, the poles and wires)
+    unpack_used(
+        &tools.dayz_server,
+        models.iter().map(String::as_str),
+        &drive,
+    )?;
+    // the plant archives of the trees: binarize needs their models
+    let plants: Vec<&str> = plants.iter().map(String::as_str).collect();
+    unpack_plants(&tools.dayz_server, &plants, &drive)?;
+    // every other model of the world, from whichever archive holds it
+    let lost = chosen.lost();
+    let (staged, warnings) = StagedModels::write(&drive, models.iter().map(String::as_str), || {
+        chosen.take_files(tools)
+    })
+    .map_err(|why| match why {
+        ModelError::NotFound { model } if !lost.is_empty() => {
+            BuildError::MissingMod { model, mods: lost }
+        }
+        why => why.into(),
+    })?;
+    on_drive.staged = staged;
+    Ok((on_drive, warnings))
+}
+
+/// The objects of the world file with their models on the `P:` drive, and what the staging and `binarize` need to know
+/// of them.
+struct ReadyWorld {
+    /// See [`WorldParts::has_roads`].
+    has_roads: bool,
+    /// See [`WorldParts::road_models`].
+    road_models: bool,
+    /// The addons the world requires for plants, poles and wires.
+    addons: Vec<&'static str>,
+    objects: Vec<WorldObject>,
+    on_drive: GameModels,
+    /// What was worth telling while the models were put on the drive.
+    warnings: Vec<String>,
+}
+
+/// Puts the models of the world on the `P:` drive and works out where the world file has its objects. The plants are
+/// taken out of `generated`.
+fn ready_world(
+    layout: &Layout,
+    tools: &Tools,
+    generated: &mut Generated,
+    chosen: &mut Chosen,
+) -> Result<ReadyWorld, BuildError> {
+    let WorldParts {
+        has_roads,
+        road_models,
+        models,
+        plants,
+        addons,
+    } = world_parts(generated);
+    let trees = (
+        std::mem::take(&mut generated.vegetation),
+        std::mem::take(&mut generated.vegetation_heights),
+        std::mem::take(&mut generated.vegetation_tilts),
+    );
+    let (on_drive, warnings) = put_models(layout, tools, road_models, &models, &plants, chosen)?;
+    let centres = centres_of(&layout.staging.join("P"), tools, &generated.objects)?;
+    let objects = world_objects(
+        &generated.objects,
+        &generated.heights,
+        (&generated.pitches, &generated.banks),
+        &centres,
+        trees,
+        &generated.wires,
+    );
+    Ok(ReadyWorld {
+        has_roads,
+        road_models,
+        addons,
+        objects,
+        on_drive,
+        warnings,
+    })
+}
+
+/// Runs `binarize` on the staged world, removes the game's models from its `P:` drive again, and checks the log.
 fn binarize(
     layout: &Layout,
     tools: &Tools,
     has_roads: bool,
-    models: &BTreeSet<String>,
-    plants: &BTreeSet<String>,
+    on_drive: GameModels,
     binarized: &Path,
 ) -> Result<PathBuf, BuildError> {
-    // binarize opens the game's models on its P: drive; they are the game's, so they are removed again
-    let game_models = layout.staging.join("P").join("dz");
-    if !models.is_empty() || !plants.is_empty() {
-        let drive = layout.staging.join("P");
-        let unpacked = (|| {
-            if has_roads {
-                // in any case, as the catalog finds it; the plain path names the file in the error
-                let roads = find_ci(&tools.dayz_server, &["addons", "structures_roads.pbo"])
-                    .unwrap_or_else(|| tools.dayz_server.join("addons/structures_roads.pbo"));
-                unpack_roads(&roads, &drive)?;
-            }
-            // the archives besides the road one that hold models the world uses (the Sakhal bridges, the poles and
-            // wires)
-            unpack_used(
-                &tools.dayz_server,
-                models.iter().map(String::as_str),
-                &drive,
-            )?;
-            // the plant archives of the trees: the world stores the position binarize reads from the model
-            let plants: Vec<&str> = plants.iter().map(String::as_str).collect();
-            unpack_plants(&tools.dayz_server, &plants, &drive)
-        })();
-        if let Err(e) = unpacked {
-            // a failed unpack may have written part of the game's files; the unpack error is the one to
-            // report, and the next build removes the whole staging folder
-            let _ = remove_dir(&game_models);
-            return Err(e.into());
-        }
-    }
     let binarized_world = tools.binarize.binarize_world(
         &layout.staging.join("P"),
         &layout.prefix,
         &layout.world,
         binarized,
     );
-    let cleaned = remove_dir(&game_models);
+    let cleaned = on_drive.remove();
     // a binarize failure wins over a cleanup failure
     let oprw = match binarized_world {
         Ok(oprw) => {
@@ -1699,6 +1952,23 @@ pub fn build(
     progress: &dyn Fn(&str),
 ) -> Result<BuildOutput, BuildError> {
     build_with(project_dir, tools, Stages::DEFAULT, progress)
+}
+
+/// `build/mods.json`, the mods players need; the file of an earlier build goes when the project has no mods.
+fn write_mod_list(project_dir: &Path, list: Option<&ModList>) -> Result<(), BuildError> {
+    let path = project_dir.join("build/mods.json");
+    let Some(list) = list else {
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_err(&path)(e)),
+        };
+    };
+    let text =
+        serde_json::to_vec_pretty(list).map_err(|e| io_err(&path)(std::io::Error::other(e)))?;
+    write_atomic(&path, Access::Everyone, "cannot write", |f| {
+        std::io::Write::write_all(f, &text)
+    })
 }
 
 /// Adds the notices about changed OSM extracts to the violations. Only a build does this: it hashes every listed
@@ -1792,6 +2062,10 @@ fn build_with_in_pool(
     progress: &dyn Fn(&str),
 ) -> Result<BuildOutput, BuildError> {
     // All sources are read before anything is cleaned or any tool runs, so a bad file costs nothing.
+    let mut chosen = Chosen::open(project, tools)?;
+    chosen.check_edits(project, project_dir)?;
+    let mpmissions = tools.dayz_server.join("mpmissions");
+    let with_loot = loot_classes(&mpmissions)?;
     let mut generated =
         crate::generate::generate_in_pool(project_dir, project, tools, stages, None, progress)?;
     add_source_notices(project_dir, project, &mut generated);
@@ -1821,7 +2095,7 @@ fn build_with_in_pool(
     )?;
     drop(layers_span);
     let used_imagery: &[ImageryFile] = imagery.as_ref().map_or(&[], |i| i.used.as_slice());
-    let warnings = collect_build_warnings(
+    let mut warnings = collect_build_warnings(
         project,
         tools,
         &layout,
@@ -1830,47 +2104,57 @@ fn build_with_in_pool(
         &layers,
         imagery.as_ref(),
     );
+    warnings.extend(chosen.warnings.iter().cloned());
     layout.clean()?;
+
+    let world = (generated.objects.iter().map(|o| o.model.as_str()))
+        .chain(generated.vegetation.iter().map(|o| o.model.as_str()));
+    let (general, listing) = chosen.general_archives(project_dir, world, tools)?;
+    warnings.extend(listing);
 
     progress("Writing the world and converting the images");
     let stage_span = tracing::debug_span!("stage.stage_world").entered();
-    let WorldParts {
+    let ReadyWorld {
         has_roads,
-        models,
-        plants,
+        road_models,
         addons,
-    } = world_parts(&generated);
-    let trees = (
-        std::mem::take(&mut generated.vegetation),
-        std::mem::take(&mut generated.vegetation_heights),
-        std::mem::take(&mut generated.vegetation_tilts),
-    );
-    let objects = world_objects(
-        &generated.objects,
-        &generated.heights,
-        (&generated.pitches, &generated.banks),
-        trees,
-        &generated.wires,
-    );
-    let names = &generated.place_names;
+        objects,
+        on_drive,
+        warnings: model_warnings,
+    } = ready_world(&layout, tools, &mut generated, &mut chosen)?;
+    warnings.extend(model_warnings);
+    // the world's objects, placed by hand or generated, whose class has loot
+    let loot = loot_groups(&objects, &with_loot);
+    let declared = chosen.declare(&general, tools)?;
+    warnings.extend(declared.warnings);
+    let (heightmap, names) = (&generated.heightmap, &generated.place_names);
     stage_world(
-        &layout, project, heightmap, &layers, objects, has_roads, &addons, names,
+        &layout,
+        project,
+        heightmap,
+        &layers,
+        objects,
+        road_models,
+        &addons,
+        &declared.addons,
+        names,
     )?;
     drop(stage_span);
 
     progress("Binarizing the world (this takes a while)");
     let binarized = layout.staging.join("binarize");
     let oprw = tracing::debug_span!("stage.binarize")
-        .in_scope(|| binarize(&layout, tools, has_roads, &models, &plants, &binarized))?;
+        .in_scope(|| binarize(&layout, tools, has_roads, on_drive, &binarized))?;
 
     progress("Assembling the server mission");
     let half = narrow(project.map_size_m() / 2.0);
     let new_mission = tracing::debug_span!("stage.write_mission").in_scope(|| {
         write_mission(
-            &tools.dayz_server.join("mpmissions"),
+            &mpmissions,
             &layout.new_missions,
             &layout.world,
             (half, half),
+            &loot,
         )
     })?;
 
@@ -1880,11 +2164,27 @@ fn build_with_in_pool(
     write_credits(&layout, project, &generated, used_imagery, &new_mission)?;
     layout.install()?;
     write_report(&layout, &generated, project, &layers)?;
+    write_mod_list(project_dir, declared.list.as_ref())?;
     drop(pack_span);
+    Ok(output_of(
+        layout,
+        &generated,
+        warnings,
+        declared.list.as_ref(),
+    ))
+}
+
+/// What the finished build of `layout` hands back.
+fn output_of(
+    layout: Layout,
+    generated: &Generated,
+    warnings: Vec<String>,
+    mods: Option<&ModList>,
+) -> BuildOutput {
     let mission_dir = layout
         .missions
         .join(format!("dayzOffline.{}", layout.world));
-    Ok(BuildOutput {
+    BuildOutput {
         mod_dir: layout.mod_dir,
         mission_dir,
         warnings,
@@ -1895,15 +2195,61 @@ fn build_with_in_pool(
             .lots
             .as_ref()
             .map(|report| report.summary(&generated.clean)),
-        edits: edits_summary(&generated),
-    })
+        edits: edits_summary(generated),
+        mods: mods.map(ModList::lines).unwrap_or_default(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::generate::lot_classes;
+    use naves_core::rail::{
+        CROSSING_BARRIER, CROSSING_BLOCK_10, CROSSING_BLOCK_25, CROSSING_BLOCK_SMALL,
+        LINE_BREAK_MODEL, LINE_BREAK_SMALL_MODEL, PLATFORM_SEGMENT_MODEL, PLATFORM_START_MODEL,
+        SIGNAL_MODEL,
+    };
     use naves_core::smooth::WidenedZone;
+
+    #[test]
+    fn generated_rails_and_water_have_their_own_origin() {
+        let own = |preset: Option<&str>, model: &str| has_own_origin(None, preset, model);
+        // every model the rail stage places by its path, and one of the pieces it fits
+        for model in [
+            CROSSING_BARRIER,
+            CROSSING_BLOCK_10,
+            CROSSING_BLOCK_25,
+            CROSSING_BLOCK_SMALL,
+            LINE_BREAK_MODEL,
+            LINE_BREAK_SMALL_MODEL,
+            PLATFORM_SEGMENT_MODEL,
+            PLATFORM_START_MODEL,
+            SIGNAL_MODEL,
+            "dz\\structures\\rail\\tracks\\rail_tracke_25.p3d",
+        ] {
+            assert!(own(Some("rail"), model), "{model}");
+            // placed by hand, or in the place of a piece of road
+            assert!(!own(None, model), "{model}");
+            assert!(!own(Some("road"), model), "{model}");
+        }
+        let river = "dz\\water\\streams\\river_24_12.p3d";
+        let stones = "dz\\water\\streambed\\misc\\stones_sand_bar.p3d";
+        let streambed = "dz\\water\\streambed\\streambed_moss_short_straight.p3d";
+        for (preset, model) in [
+            ("water", river),
+            ("water-2", river),
+            ("water", streambed),
+            ("water-stones", stones),
+            ("water-boulders", stones),
+        ] {
+            assert!(own(Some(preset), model), "{preset} {model}");
+            assert!(!own(None, model), "{model}");
+        }
+        assert!(!own(Some("waterfall"), river));
+        // the file name alone does not make a model one of the game's
+        assert!(!own(Some("rail"), "mymod\\rail_signals.p3d"));
+        assert!(!own(Some("water"), "mymod\\river_24_12.p3d"));
+    }
 
     #[test]
     fn the_simplify_report_counts_the_islands() {

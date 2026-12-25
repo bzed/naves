@@ -16,6 +16,9 @@ does not take is an error and the file stays as it was.
   which must be exactly `terrain_size / 8`. The distance between two vertices is the map width divided by
   `terrain_size`, and DayZ crashes when that is not 4 to 16 m: a 6.4 km map is built at 1024, as Livonia is.
 - `world`: the ASCII identifier of the map, used for file names and the config class.
+- `[[mods]]`: the mods the models may come from, in load order; each entry has a `name` and either a `workshop_id`
+  or a `folder` (the name of a folder below the user's mods folder). `project_set` with the path `mods` replaces the
+  whole list.
 - `[sources]`: `dem`, `land_cover` and `osm`, lists of paths inside the project folder. A spot that no elevation
   file covers is an error when the map is made, not a hole in the map.
 

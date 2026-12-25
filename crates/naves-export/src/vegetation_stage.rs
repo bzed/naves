@@ -341,6 +341,9 @@ fn share(count: usize, total: usize) -> f64 {
 /// [`SINK_PER_SLOPE_M`] times the slope; the origin of a plant model is its foot. A bush leans by a few degrees,
 /// from its id.
 ///
+/// Known to be wrong while the stage is off: the height is written as the position of the object, which is the
+/// bounding centre of the model, so a plant is sunk by `scale * centre.y` (see `docs/formats/binarize-world.md`).
+///
 /// The plant models are read from the game's server install; the tag file ([`project_tags`]) says what each is.
 ///
 /// # Errors

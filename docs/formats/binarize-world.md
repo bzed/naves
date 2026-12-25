@@ -108,6 +108,48 @@ The 8WVR material list holds the in-game path of every tile material, here
   Copying them from the source mission silences these.
 - Binarize prints many `No entry '/CfgWorlds/DefaultWorld.*'` lines: values that the game's base config provides.
 
+## Where a world file puts a model (2026-12-24)
+
+The position of an object in a world file is the **bounding centre** of its model, not the origin its author built it
+around. With `p` the position, `M` the 3x3 of the object (rotation times scale) and `c` the centre in the author's
+coordinates, a point `v` of the author's model is at `p + M (v - c)`. So the origin is at `p - M c`, and to stand a
+model's origin at a point, `p` is that point plus `M c`.
+
+Evidence, from the official worlds (`enoch.wrp` and `chernarusplus.wrp` of the 1.30 install, OPRW 32): for each
+object, the height of `p - M c` less the terrain height (triangle split, diagonal from the east vertex to the north
+vertex) below that same point. `p.y - ground` is the figure if `p` were the origin.
+
+| Kind (objects in enoch / chernarus) | median `p.y - ground` (enoch / chernarus) | `p - M c` within 0.25 m of the ground |
+|---|---|---|
+| residential houses (3 218 / 8 353) | 1.44 / 1.54 m | 90 % / 90 % |
+| industrial houses (2 197 / 3 037) | 1.36 / 1.59 m | 90 % / 90 % |
+| poles (12 480 / 18 235) | 0.69 / 1.12 m | 99 % / 99 % |
+| trees (1.8 M / 2.2 M) | 5.05 / 6.76 m | 100 % / 100 % |
+| bushes (684 k / 299 k) | 1.01 / 1.38 m | 100 % / 99 % |
+| walls and fences (66 k / 148 k) | 0.52 / 0.50 m | 95 % / 94 % |
+
+The ratio `(p.y - ground) / (scale * c.y)` has the median 1.00 for all of them. The horizontal part shows on slopes
+(trees and bushes with more than 0.5 m between `p` and `p - M c` and more than 0.2 m of height between the two
+places, 45 k and 106 k objects): 99 % and 98 % of them are within 2 cm of the ground at `p - M c`, 0 % at `p`. Road
+parts are draped by their centre (`p.y` is the ground at `p`), and rocks are sunk at many different depths.
+
+The points `rail-water-objects.md` gives for the rail and water models, and with them the positions the rail and water
+stages work out, are relative to the centre already: the build writes them as they are. Track is not draped, so a
+piece of track placed by hand is put down by its origin like a house.
+
+`binarize` does **not** move the position: the `OPRW` it writes holds exactly the position of the `8WVR` it reads,
+for ODOL and MLOD models, houses, bridges and plants, at yaw 0, 30 and 90 degrees and scales 1 and 2
+(`binarize_keeps_the_written_position`).
+
+The centre of an ODOL model is stored in it. For an MLOD model `binarize` computes it, and it has no other source:
+the middle of the box of the points of all LODs (memory, geometry and shadow LODs and proxies included, the Edit LODs
+from 20000 to 30000 not), and zero with the property `autocenter = 0` in the Geometry LOD. Náves takes it from
+dayzmake-core (`ModelShape::binarized_center`), whose documentation has the rules in full, measured with
+`binarize.exe` 1.30.164484; animations and `model.cfg` do not change it.
+
+The game turns the object of a model by 180 degrees when its `Land_` class has `reversed` (mods; no model of the
+vanilla game has it).
+
 ## Client requirements found later (2026-11-05)
 
 The minimal config above is enough for binarize and for a server, but not for a game client:

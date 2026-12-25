@@ -57,6 +57,29 @@ All notable changes to this project are documented here. The format follows
   length and depth, lakes included. It replaces the findings that compared the road's planned height with the bed or the
   bank. The build report has the rivers and streams that show no water (`hidden_km`, `hidden`).
 
+- Buildings placed by hand are listed for loot: every object of the map whose class the server mission knows
+  (`mapgroupproto.xml` of `dayzOffline.enoch`) gets its entry in the built mission's `mapgrouppos.xml`. Loot itself
+  also needs economy files made for the map, which Náves does not write yet.
+- The model browser of the editor lists every model of the game, not only the road pieces: the Objects level and
+  *Everything* show houses, plants, props and the rest, read from the DayZ game install, with chips for the
+  categories (Roads, Buildings, Plants, Props, Military, Water, Rail), rows with in-game name, class and size, and a
+  search over class names, in-game names, folders and descriptions. Any of them can be placed on the map.
+- A project chooses the mods its models may come from (`[[mods]]` in `naves.toml`, the section *Mods* of the project
+  settings): Workshop mods found on the computer, or folders below a mods folder set in the settings. The model
+  browser gets a chip for each mod, a missing or unusable mod or model is listed under Problems, and the settings have a *Models*
+  tab with the mods folder and the language of the in-game names. **Check again**
+  reads the mods anew, for example after Steam updated one. *Shape the ground to fit* cannot be switched on for a model
+  that the build cannot shape the ground to.
+- `naves build` takes the placed models of the chosen mods and declares what the map needs: the `CfgPatches` of the
+  archives of the placed models are added to `requiredAddons`, `build/mods.json` and the build output list the mods
+  players need, a chosen mod that nothing comes from is a note, and a model that may be a missing mod's stops the build
+  with the mod's name and Workshop page; in a project with mods a model that nobody has stops it at the start.
+  `earthwork = "fit"` on a model without an outline in the road catalogue is a warning.
+- The MCP tool `catalog_search` searches every model of the game and of the project's mods, as the editor's model
+  list does, and answers with name, category, classes, description, mod and size, and with the number of all matches. The
+  footprint of a result is given relative to the point the model is placed at.
+- The in-game road check (`tools/ingame-check`) loads the mods of a build's `build/mods.json` into the test server and
+  the client, before the map, with their keys.
 - **Streams move off spurs** (with the water stage): where OpenStreetMap draws a waterway over a rise of more than 5 m,
   the line is moved up to 20 m into lower ground where that means a shallower trench, without changing its ends, its
   confluences, its fords or its crossings with roads and railways, and keeping the corridor step's room beside those it
@@ -606,6 +629,20 @@ All notable changes to this project are documented here. The format follows
   false level crossings were made. It now holds such a road, and a level crossing is made only where the road as drawn
   crosses the track as drawn.
 
+- With dayzmake-core 0.7.3 a chosen mod whose `addons` folder cannot be read is reported as unreadable with the reason,
+  not as a mod without PBOs, and a placed MLOD model with Edit LODs, or with `autocenter` outside its Geometry LOD, stands
+  where the map shows it.
+- Every model that can be placed builds: a model of any archive of the game (a house, a plant, a prop) is copied from
+  the DayZ game install for `binarize` and removed again. Before, such a build failed with "Cannot open object", and
+  a world with only placed models failed for a road network it cannot have.
+- A placed or replacing model stands where the map shows it: its origin, not its bounding centre, is at the chosen
+  point and on the ground (plus the height offset). Before, it sat lower by the height of its centre and was shifted
+  sideways, and the map drew the outline of a model around the point. A pole, tower, pipe or wire that you place from
+  the list, or put in the place of a road object, stands this way too, and so does a piece of track, whose outline and
+  pad (`earthwork = "fit"`) lie where the track does. Road pieces, junctions, bridges and panels, and the poles,
+  towers, pipes, wires, rails and water that the build generates, are placed as before.
+- A world with only a power line builds after a pole was replaced by another model, and so does one with only railways
+  or water; both failed for a road network they cannot have.
 - **A buried bridge deck held by a railway's ground says so**: `bridge_buried` ended in "held by the road" with no
   road named.
 

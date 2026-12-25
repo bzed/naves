@@ -7,7 +7,7 @@
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use naves_core::edits::{By, Earthwork, HeightMode, ObjectEdits, PlacedModel};
 
 use super::edit::wait_for_the_session;
@@ -528,7 +528,7 @@ fn the_model_properties_have_names() {
     };
     let mut h = Harness::builder().with_size((320.0, 600.0)).build_ui_state(
         |ui, model: &mut PlacedModel| {
-            if let Some(change) = model_properties(ui, model, "naves_bridge", true) {
+            if let Some(change) = model_properties(ui, model, "naves_bridge", true, true) {
                 match change {
                     ModelChange::Yaw(v) => model.yaw_deg = v,
                     ModelChange::Scale(v) => model.scale = v,
@@ -587,4 +587,37 @@ fn the_model_properties_have_names() {
         h.query_by_role_and_label(Role::Button, "Delete").is_some(),
         "the Delete button"
     );
+}
+
+#[test]
+fn a_model_without_an_outline_cannot_be_shaped_to() {
+    let mut model = PlacedModel {
+        id: 3,
+        model: "dz\\structures\\residential\\house.p3d".to_string(),
+        at: (47.55, 12.97),
+        yaw_deg: 0.0,
+        scale: 1.0,
+        height: HeightMode::Ground,
+        earthwork: None,
+        by: By::User,
+    };
+    let why = "Only road, rail and bridge parts have the ground shaped to them.";
+    // the switch is off and cannot be used; one that the file has on can be switched off
+    for (earthwork, usable) in [(None, false), (Some(Earthwork::Fit), true)] {
+        model.earthwork = earthwork;
+        let mut h = Harness::builder().with_size((320.0, 600.0)).build_ui_state(
+            |ui, model: &mut PlacedModel| {
+                let _ = model_properties(ui, model, "house", false, false);
+            },
+            model.clone(),
+        );
+        h.run_steps(3);
+        let switch = h.get_by_label("Shape the ground to fit");
+        assert_eq!(
+            !switch.accesskit_node().is_disabled(),
+            usable,
+            "{earthwork:?}"
+        );
+        assert!(h.query_by_label(why).is_some());
+    }
 }

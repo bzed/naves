@@ -482,6 +482,7 @@ fn synthetic(groups: &[&str], per: usize) -> Vec<crate::gui::palette::PaletteIte
                 size_m: None,
                 detail: None,
                 tags: Vec::new(),
+                meta: None,
             })
         })
         .collect()

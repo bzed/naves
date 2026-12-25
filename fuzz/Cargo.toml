@@ -184,6 +184,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "loot_proto"
+path = "fuzz_targets/loot_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "osm_copy_roundtrip"
 path = "fuzz_targets/osm_copy_roundtrip.rs"
 test = false
@@ -277,6 +284,13 @@ bench = false
 [[bin]]
 name = "hansen_tile"
 path = "fuzz_targets/hansen_tile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "model_centre"
+path = "fuzz_targets/model_centre.rs"
 test = false
 doc = false
 bench = false

@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 use eframe::egui::{self, Event, Key, Modifiers, RichText, WidgetInfo};
+use naves_export::model_catalog::ModelCatalog;
 use naves_export::tools::{Origin, ToolOrigin};
 
 use super::NavesApp;
@@ -19,7 +20,7 @@ use super::stack::{BASE_MAPS, overlay_id};
 use super::theme::{active, problem};
 use crate::agent::register::{self, CLIS};
 use naves_core::edits::terrain::{RADIUS_M, STRENGTH_RAISE_M};
-use naves_core::prefs::{BrushPrefs, ThemeChoice};
+use naves_core::prefs::{BrushPrefs, DEFAULT_LANGUAGE, ThemeChoice, is_language_name};
 use naves_core::render::MapLayer;
 
 /// The tabs, in the order of the spec.
@@ -31,15 +32,18 @@ pub enum PrefsTab {
     Map,
     /// The paths of Steam, DayZ Tools, DayZ, DayZ Server and Proton.
     ExternalTools,
+    /// The mods folder and the language of the in-game names.
+    Models,
     /// Whether MCP clients may use the running editor, and the connection for them.
     Agent,
 }
 
 impl PrefsTab {
-    const ALL: [(PrefsTab, &'static str); 4] = [
+    const ALL: [(PrefsTab, &'static str); 5] = [
         (PrefsTab::Keyboard, "Keyboard"),
         (PrefsTab::Map, "Map"),
         (PrefsTab::ExternalTools, "External tools"),
+        (PrefsTab::Models, "Models"),
         (PrefsTab::Agent, "Agent"),
     ];
 }
@@ -68,6 +72,8 @@ pub struct PrefsWindow {
     pub search: String,
     /// Why the last key was not taken.
     message: Option<String>,
+    /// The mods folder as it is typed.
+    mods_folder: Option<String>,
     /// Where each tool comes from; looked up when the tab opens and when a path changes.
     origins: Option<Vec<ToolOrigin>>,
     /// The text of the path fields.
@@ -90,6 +96,7 @@ impl Default for PrefsWindow {
             pending: None,
             search: String::new(),
             message: None,
+            mods_folder: None,
             origins: None,
             paths: Vec::new(),
             copied: false,
@@ -236,6 +243,7 @@ fn content(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
             PrefsTab::Keyboard => keyboard_tab(app, window, ui),
             PrefsTab::Map => map_tab(app, ui),
             PrefsTab::ExternalTools => tools_tab(app, window, ui),
+            PrefsTab::Models => models_tab(app, window, ui),
             PrefsTab::Agent => agent_tab(app, window, ui),
         });
     });
@@ -596,6 +604,89 @@ fn tools_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
     }
 }
 
+/// The languages that can be chosen: English, then the `columns` of the stringtables that the settings can store and
+/// read back, and the `chosen` one. `original` is the column the translations are made from.
+fn language_choices(columns: &[String], chosen: &str) -> Vec<String> {
+    let mut languages = vec![DEFAULT_LANGUAGE.to_string()];
+    languages.extend(
+        columns
+            .iter()
+            .filter(|l| *l != "original" && *l != DEFAULT_LANGUAGE && is_language_name(l))
+            .cloned(),
+    );
+    if !languages.iter().any(|l| l == chosen) {
+        languages.push(chosen.to_string());
+    }
+    languages
+}
+
+/// The mods folder and the language of the in-game names. The models are read again after a change.
+fn models_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
+    let mut changed = false;
+    let name = ui.label("Mods folder");
+    let stored = app
+        .prefs
+        .models
+        .mods_path
+        .as_ref()
+        .map_or_else(String::new, |p| p.display().to_string());
+    // what is typed is kept as it is, so that a space can be typed; the settings get it trimmed
+    let mut folder = window
+        .mods_folder
+        .take()
+        .filter(|typed| typed.trim() == stored.trim())
+        .unwrap_or(stored);
+    let edit = ui
+        .add(
+            egui::TextEdit::singleline(&mut folder)
+                .hint_text("Folder with mods that are not from the Workshop")
+                .desired_width(420.0),
+        )
+        .labelled_by(name.id);
+    if edit.changed() {
+        let path = folder.trim();
+        app.prefs.models.mods_path = (!path.is_empty()).then(|| PathBuf::from(path));
+        changed = true;
+    }
+    window.mods_folder = Some(folder);
+    ui.label(
+        RichText::new(
+            "Each folder in it that has an addons folder is a mod. A project stores only the name of \
+             its folder.",
+        )
+        .weak(),
+    );
+    ui.add_space(12.0);
+    let chosen = app.prefs.models.language.clone();
+    let columns = app
+        .browser
+        .catalog()
+        .map_or(&[][..], ModelCatalog::languages);
+    let languages = language_choices(columns, &chosen);
+    ui.horizontal(|ui| {
+        let name = ui.label("Language of in-game names");
+        egui::ComboBox::from_id_salt("language")
+            .selected_text(&app.prefs.models.language)
+            .show_ui(ui, |ui| {
+                for language in languages {
+                    changed |= ui
+                        .selectable_value(
+                            &mut app.prefs.models.language,
+                            language.clone(),
+                            language,
+                        )
+                        .changed();
+                }
+            })
+            .response
+            .labelled_by(name.id);
+    });
+    ui.label(RichText::new("Names a language lacks show in English.").weak());
+    if changed {
+        app.save_prefs();
+    }
+}
+
 /// The state line: a dot and words, so that colour is never the only sign. With `whole` the words have the
 /// colour of the dot (a failure).
 pub(super) fn state_line(
@@ -899,5 +990,20 @@ impl NavesApp {
     /// Saves after a change of the shortcuts: the table of overrides goes into the settings.
     pub(super) fn save_shortcuts(&mut self) {
         self.save_prefs();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_languages_that_can_be_stored_are_offered() {
+        let columns =
+            ["original", "english", "german", "chinese (simp.)", "Czech"].map(str::to_string);
+        assert_eq!(
+            language_choices(&columns, "french"),
+            ["english", "german", "french"]
+        );
     }
 }
