@@ -285,6 +285,17 @@ fn pit(proj: &std::path::Path, x: f64, y: f64, half: f64) {
 }
 
 #[test]
+fn a_driveway_bridge_in_a_road_is_built() {
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_driveway_bridge(&proj);
+    let built = generate_with(&proj, &p, &env.tools(), water_stages(true), &quiet).unwrap();
+    assert!(
+        !bridges_near(&built, at(&p, 300.0, 500.0), 15.0).is_empty(),
+        "no bridge over the river"
+    );
+}
+
+#[test]
 fn a_road_across_a_river_at_an_angle_has_ground_up_to_the_deck() {
     let (_dir, env, proj) = setup();
     let p = common::project_water_slanting_bridge(&proj);

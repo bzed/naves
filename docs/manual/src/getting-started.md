@@ -220,10 +220,15 @@ What is built, from the `highway` tag:
 | `track` with `tracktype` `grade1` or `grade2`, or a hard `surface` | gravel, 6 m |
 | `track` otherwise | dirt track, 5 m |
 | `track` with `tracktype` `grade4`, `grade5` or a very bad `smoothness` | dirt track that must only be walkable |
+| `service` with `service=driveway` or `parking_aisle` | only painted on the ground, 3 m (but see bridges below) |
 | `path`, `footway`, `cycleway`, `steps`, `sac_scale=hiking` | only painted on the ground, 1.6 m |
 | `sac_scale=alpine_hiking` or harder, `trail_visibility=bad` | nothing |
 
 `access` and `motor_vehicle` tags do not matter: a forestry road in a national park is still physically a road.
+
+**A driveway with a bridge is a road** where the bridge leads from one road to another: OpenStreetMap often tags the short
+bridge in the middle of a road as a driveway. The driveways that lead to it (up to four on each side) become
+streets with it. A driveway bridge that leads only to a yard, and a track with a bridge tagged as a hiking trail, stay painted.
 
 The terrain is **held to a slope limit around every road**: a road on a valley side gets a bench, a road across a
 valley an embankment, a road through a ridge a cutting. On gentle ground a cutting is 45° and an embankment 34°; on a

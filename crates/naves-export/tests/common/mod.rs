@@ -1093,6 +1093,40 @@ pub fn project_water_slanting_bridge(proj: &Path) -> Project {
     write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
 }
 
+/// A river to the south at x = 300 on level ground, a street across it at y = 500 whose bridge is 8 m long and tagged as a
+/// driveway (way 713), and another driveway with a bridge over the river to a yard at y = 700 (way 716).
+pub fn project_water_driveway_bridge(proj: &Path) -> Project {
+    let nodes = vec![
+        (500, 300.0, 200.0),
+        (501, 300.0, 900.0),
+        (530, 100.0, 500.0),
+        (531, 296.0, 500.0),
+        (532, 304.0, 500.0),
+        (533, 500.0, 500.0),
+        (540, 100.0, 700.0),
+        (541, 290.0, 700.0),
+        (542, 310.0, 700.0),
+    ];
+    let road = || vec![("highway", "service")];
+    let driveway = || {
+        vec![
+            ("highway", "service"),
+            ("service", "driveway"),
+            ("bridge", "yes"),
+            ("layer", "1"),
+        ]
+    };
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (700, vec![500, 501], vec![("waterway", "river")]),
+        (712, vec![530, 531], road()),
+        (713, vec![531, 532], driveway()),
+        (714, vec![532, 533], road()),
+        (715, vec![540, 541], road()),
+        (716, vec![541, 542], driveway()),
+    ];
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
+}
+
 /// A lake 390 m long and 40 m wide on level ground whose east end lies in a hollow 80 cm deep, half a metre under the rest
 /// of its shore, and a road far off.
 pub fn project_water_lake_low_end(proj: &Path) -> Project {
