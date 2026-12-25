@@ -1522,6 +1522,33 @@ fn a_bridge_replacement_takes_the_whole_span() {
     assert_eq!(after.spans.len(), before.spans.len());
 }
 
+/// The editor has to tell which entry an object without an id came from.
+#[test]
+fn a_bridge_replacement_among_the_objects_names_its_entry() {
+    let (_dir, env, proj) = setup();
+    let p = bridge_project(&proj);
+    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(before.bridge_entries, []);
+    let span = before.spans.first().unwrap().clone();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let at = frame.to_geo(span.at.0, span.at.1).unwrap();
+    let mut edits = ObjectEdits::default();
+    let model = catalog_bridge("metal_25");
+    // a placed model stands before the bridge in the list and takes the first id
+    let house = edits.add_model(new_model(&model, at, 0.0, 1.0)).unwrap();
+    let bridge = edits
+        .set_bridge(new_bridge(at, vec![ElementId::Osm(11)], &model))
+        .unwrap();
+    assert_ne!(house, bridge);
+    edits.save(&proj).unwrap();
+    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let of_the_model: Vec<usize> = (0..after.objects.len())
+        .filter(|&i| after.objects[i].model == model)
+        .collect();
+    assert_eq!(of_the_model.len(), 2);
+    assert_eq!(after.bridge_entries, [(of_the_model[1], bridge)]);
+}
+
 /// The same replacement, but with the `scale` an older Náves wrote into the file: it is ignored, and the model is
 /// laid at its own size.
 #[test]

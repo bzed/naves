@@ -504,6 +504,9 @@ pub struct Generated {
     /// How far each object is rolled, right side down, about the axis along its heading, in radians, in the order of
     /// `objects`: zero for everything but a model the user placed.
     pub rolls: Vec<f64>,
+    /// The bridge replacements among `objects`: the index of the model and the id of its entry in `edits/objects.toml`.
+    /// The other objects without an id are the placed models.
+    pub bridge_entries: Vec<(usize, u64)>,
     /// The outline of every object on the map in map metres, in the order of `objects`, then the deck of every
     /// span in the order of `spans`: what the map's Objects layer draws.
     pub footprints: Vec<Vec<(f64, f64)>>,
@@ -9136,8 +9139,8 @@ struct PlacedEdits {
     warnings: Vec<String>,
     /// How many of `objects` are placed models.
     placed: usize,
-    /// How many of `objects` replaced a bridge.
-    replaced_bridges: usize,
+    /// The entries whose models replaced a bridge: they are the last of `objects`, in this order.
+    bridges: Vec<u64>,
     /// The placed models that lie outside the map, with their `(lat, lon)`.
     models_outside: Vec<(u64, (f64, f64))>,
     /// The bridge replacements that lie outside the map, with their `(lat, lon)`.
@@ -9464,8 +9467,7 @@ fn apply_object_edits(
         tilts.push(tilt);
     }
     let placed = objects.len();
-    let replaced_bridges = replaced.len();
-    tilts.extend(std::iter::repeat_n((0.0, 0.0), replaced_bridges));
+    tilts.extend(std::iter::repeat_n((0.0, 0.0), replaced.len()));
     objects.extend(replaced);
     heights.extend(replaced_heights);
     PlacedEdits {
@@ -9474,7 +9476,7 @@ fn apply_object_edits(
         tilts,
         warnings,
         placed,
-        replaced_bridges,
+        bridges: resolved.bridges.iter().map(|(id, ..)| *id).collect(),
         models_outside: resolved.models_outside,
         bridges_outside: resolved.bridges_outside,
         broken: resolved.broken,
@@ -10314,6 +10316,9 @@ pub(crate) fn generate_in_pool(
     };
     // the placed models come after the generated objects, the replaced bridges after them
     let placed_at = objects.len();
+    let bridge_entries: Vec<(usize, u64)> = (placed_at + placed_edits.placed..)
+        .zip(placed_edits.bridges.iter().copied())
+        .collect();
     objects.extend(placed_edits.objects);
     heights.extend(placed_edits.heights);
     // the pipes of the culverts come last, each scaled and at the height of its bottom
@@ -10864,7 +10869,7 @@ pub(crate) fn generate_in_pool(
     broken.sort_unstable();
     let objects_report = ObjectsReport {
         placed: placed_edits.placed,
-        replaced_bridges: placed_edits.replaced_bridges,
+        replaced_bridges: placed_edits.bridges.len(),
         edited,
         outside,
         broken,
@@ -10895,6 +10900,7 @@ pub(crate) fn generate_in_pool(
         heights,
         pitches,
         rolls,
+        bridge_entries,
         footprints,
         features,
         pieces,
