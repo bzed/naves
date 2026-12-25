@@ -341,11 +341,13 @@ pub enum Rule {
     PowerWireLow,
     /// Wires that pass through a tower they do not end at (warning).
     PowerWireThroughTower,
+    /// A hunting stand or feeding place of OpenStreetMap that has no free place near where it is mapped (warning).
+    ForestObjectLeftOut,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 105] = [
+    pub const ALL: [Rule; 106] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -451,6 +453,7 @@ impl Rule {
         Rule::PowerSpanWithoutWires,
         Rule::PowerWireLow,
         Rule::PowerWireThroughTower,
+        Rule::ForestObjectLeftOut,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -505,6 +508,7 @@ impl Rule {
                 | Rule::PowerSpanWithoutWires
                 | Rule::PowerWireLow
                 | Rule::PowerWireThroughTower
+                | Rule::ForestObjectLeftOut
         )
     }
 
@@ -618,6 +622,7 @@ impl Rule {
             Rule::PowerSpanWithoutWires => "power_span_without_wires",
             Rule::PowerWireLow => "power_wire_low",
             Rule::PowerWireThroughTower => "power_wire_through_tower",
+            Rule::ForestObjectLeftOut => "forest_object_left_out",
         }
     }
 }
@@ -696,7 +701,9 @@ pub fn check_vegetation(
                 | KeepKind::MinorPowerLine
                 | KeepKind::Aerialway
                 | KeepKind::Cutline
-                | KeepKind::PowerPole => None,
+                | KeepKind::PowerPole
+                | KeepKind::ForestObject
+                | KeepKind::StandView => None,
             });
         if let Some((rule, what)) = inside {
             out.push(violation(

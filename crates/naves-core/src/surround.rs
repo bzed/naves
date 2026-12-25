@@ -101,6 +101,11 @@ pub enum KeepKind {
     Aeroway,
     /// The foot of a power pole ([`power_surroundings`]).
     PowerPole,
+    /// The outline of a forest object ([`crate::forestry::space::kept_free`]).
+    ForestObject,
+    /// What a forest object keeps open beyond its outline: the view of a hunting stand and the strip in front of
+    /// the ladder of a feeding shack.
+    StandView,
 }
 
 /// The shape of something that is kept free.
@@ -148,7 +153,8 @@ pub struct KeptShape {
 pub fn keep_free_m(kind: KeepKind, form: Form) -> f64 {
     let (trees, bushes) = match kind {
         KeepKind::Road | KeepKind::Building => (3.0, 1.0),
-        KeepKind::Path => (1.0, 0.5),
+        // a forest object's own shape brings its distances (forest objects design 5.5)
+        KeepKind::Path | KeepKind::ForestObject => (1.0, 0.5),
         KeepKind::RailBed => (4.0, 4.0),
         KeepKind::WaterBank => (2.0, 0.5),
         KeepKind::Lot | KeepKind::PowerPole => (1.0, 1.0),
@@ -159,6 +165,8 @@ pub fn keep_free_m(kind: KeepKind, form: Form) -> f64 {
         KeepKind::Aerialway => (10.0, 0.0),
         KeepKind::Piste => (15.0, 15.0),
         KeepKind::Aeroway => (10.0, 10.0),
+        // the shape itself is what is kept open: any distance above 0 keeps its inside
+        KeepKind::StandView => (0.01, 0.0),
     };
     match form {
         Form::Tree => trees,

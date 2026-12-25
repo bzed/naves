@@ -1,0 +1,533 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Mapped hunting stands and feeding places and the free places of the forest objects, on synthetic maps.
+
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "test helper code; failing loudly is the point and the numbers are tiny"
+)]
+
+use std::collections::BTreeMap;
+
+use naves_core::fill::Form;
+use naves_core::forestry::mapped::{LeftOut, mapped};
+use naves_core::forestry::models::{FOREST_MODELS, ForestModel, ObjectKind};
+use naves_core::forestry::space::{Space, kept_free};
+use naves_core::forestry::{ForestObject, ForestryInput};
+use naves_core::heightmap::{Heightmap, MapGeo};
+use naves_core::objects::ObjectId;
+use naves_core::project::Project;
+use naves_core::surface::{SurfaceClass, SurfaceGrid};
+use naves_core::surround::{Earthwork, ExclusionMask, KeepKind, KeptShape, Outline, Surroundings};
+use naves_core::validate::Rule;
+use naves_core::vegetation::forest::Forest;
+use naves_formats::osm::{Node, OsmData, Way};
+
+const CELLS: u32 = 256;
+const CELL: f64 = 2.0;
+const MAP: f64 = 512.0;
+const MID: (f64, f64) = (256.0, 256.0);
+
+fn project() -> Project {
+    let mut p = Project::new("f", 47.55, 12.975, MAP);
+    p.scale.horizontal = 1.0;
+    p
+}
+
+fn flat() -> Heightmap {
+    plane(0.0)
+}
+
+/// Ground that rises to the east at `deg` degrees.
+fn plane(deg: f64) -> Heightmap {
+    let rise = deg.to_radians().tan();
+    Heightmap {
+        size: CELLS,
+        cell_m: CELL as f32,
+        h: (0..CELLS)
+            .flat_map(|_| (0..CELLS).map(move |col| (100.0 + f64::from(col) * CELL * rise) as f32))
+            .collect(),
+    }
+}
+
+struct World {
+    project: Project,
+    osm: OsmData,
+    forest: Forest,
+    surroundings: Surroundings,
+    heightmap: Heightmap,
+    /// The terrain before the build moved it.
+    base: Heightmap,
+    next_id: i64,
+}
+
+impl World {
+    /// Flat ground that is forest everywhere.
+    fn new() -> World {
+        World {
+            project: project(),
+            osm: OsmData::default(),
+            forest: Forest::from_fn(CELLS, CELL, |_, _| true),
+            surroundings: Surroundings::default(),
+            heightmap: flat(),
+            base: flat(),
+            next_id: 1,
+        }
+    }
+
+    fn frame(&self) -> MapGeo {
+        MapGeo::new(&self.project).expect("a frame")
+    }
+
+    fn node_at(&mut self, at: (f64, f64), tags: &[(&str, &str)]) -> i64 {
+        let (lat, lon) = self.frame().to_geo(at.0, at.1).expect("a place");
+        let id = self.next_id;
+        self.next_id += 1;
+        let tags = tags
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        self.osm.nodes.insert(id, Node { id, lat, lon, tags });
+        id
+    }
+
+    fn stand(&mut self, at: (f64, f64)) -> i64 {
+        self.node_at(at, &[("amenity", "hunting_stand")])
+    }
+
+    fn feeding(&mut self, at: (f64, f64)) -> i64 {
+        self.node_at(at, &[("amenity", "game_feeding")])
+    }
+
+    /// A square area with these tags.
+    fn area(&mut self, at: (f64, f64), half: f64, tags: &[(&str, &str)]) -> i64 {
+        let mut nodes: Vec<i64> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .iter()
+            .map(|(x, y)| self.node_at((at.0 + x * half, at.1 + y * half), &[]))
+            .collect();
+        nodes.push(nodes[0]);
+        let id = self.next_id;
+        self.next_id += 1;
+        let tags: BTreeMap<String, String> = tags
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        self.osm.ways.insert(id, Way { id, nodes, tags });
+        id
+    }
+
+    fn keep(&mut self, kind: KeepKind, outline: Outline) {
+        self.surroundings.kept.push(KeptShape {
+            kind,
+            outline,
+            trees_m: 1.0,
+            bushes_m: 1.0,
+            crown_air_m: None,
+            way: None,
+        });
+    }
+
+    fn road(&mut self, from: (f64, f64), to: (f64, f64), half_m: f64) {
+        self.keep(
+            KeepKind::Road,
+            Outline::Strip {
+                line: vec![from, to],
+                half_m,
+            },
+        );
+    }
+
+    fn with<T>(&self, run: impl FnOnce(&ForestryInput<'_>) -> T) -> T {
+        let frame = self.frame();
+        let earth = Earthwork::new(&self.base, &self.heightmap);
+        let surfaces = SurfaceGrid::from_fn(CELLS, CELL, |_, _| SurfaceClass::Grass);
+        let share = |_: (f64, f64)| 1.0;
+        run(&ForestryInput {
+            project: &self.project,
+            osm: Some(&self.osm),
+            frame: &frame,
+            forest: &self.forest,
+            bands: &[],
+            earth: &earth,
+            surfaces: &surfaces,
+            surroundings: &self.surroundings,
+            heightmap: &self.heightmap,
+            conifer_share: &share,
+        })
+    }
+
+    fn mapped(&self) -> (Vec<ForestObject>, Vec<LeftOut>) {
+        self.with(|input| mapped(input, &mut Space::new(input)))
+    }
+}
+
+fn model(name: &str) -> &'static ForestModel {
+    FOREST_MODELS
+        .iter()
+        .find(|m| m.path.ends_with(&format!("\\{name}.p3d")))
+        .expect("the model is in the table")
+}
+
+fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+/// The way (east, north) that the model direction `(x, z)` of an object points.
+fn world(o: &ForestObject, (x, z): (f64, f64)) -> (f64, f64) {
+    let (sin, cos) = o.yaw.sin_cos();
+    (x * cos + z * sin, z * cos - x * sin)
+}
+
+fn ladder(o: &ForestObject) -> (f64, f64) {
+    world(o, o.model.ladder.expect("a ladder"))
+}
+
+fn outline(o: &ForestObject) -> [(f64, f64); 4] {
+    o.model.shape.outline(o.at, o.yaw, 1.0)
+}
+
+fn angle_deg(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let cos = (a.0 * b.0 + a.1 * b.1) / (a.0.hypot(a.1) * b.0.hypot(b.1));
+    cos.clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+#[test]
+fn a_mapped_stand_on_a_road_moves_off_it() {
+    let mut w = World::new();
+    w.road((0.0, MID.1), (MAP, MID.1), 4.0);
+    let id = w.stand(MID);
+    let (objects, left) = w.mapped();
+    assert!(left.is_empty(), "{left:?}");
+    let [o] = objects.as_slice() else {
+        panic!("one object: {objects:?}");
+    };
+    assert_eq!(o.model.kind, ObjectKind::Stand);
+    assert_eq!(o.id.to_string(), format!("forest/node/{id}/0"));
+    assert!(dist(o.at, MID) <= 25.0 + 1e-6);
+    let north = outline(o).iter().all(|c| c.1 >= MID.1 + 6.0 - 1e-6);
+    let south = outline(o).iter().all(|c| c.1 <= MID.1 - 6.0 + 1e-6);
+    assert!(north || south, "2 m from the road: {:?}", outline(o));
+}
+
+#[test]
+fn a_mapped_stand_without_a_free_place_is_left_out() {
+    let mut w = World::new();
+    let ring = vec![
+        (200.0, 200.0),
+        (312.0, 200.0),
+        (312.0, 312.0),
+        (200.0, 312.0),
+    ];
+    w.keep(
+        KeepKind::Lot,
+        Outline::Ring {
+            outer: ring,
+            holes: Vec::new(),
+        },
+    );
+    let id = w.stand(MID);
+    let (objects, left) = w.mapped();
+    assert!(objects.is_empty(), "{objects:?}");
+    let [out] = left.as_slice() else {
+        panic!("one left out: {left:?}");
+    };
+    assert!(dist(out.at, MID) < 0.1);
+    let v = out.violation();
+    assert_eq!(v.rule, Rule::ForestObjectLeftOut);
+    assert!(v.message.contains(&format!("node {id}")), "{}", v.message);
+    assert_eq!(v.at, out.at);
+}
+
+#[test]
+fn raised_no_is_a_stand() {
+    let mut w = World::new();
+    w.node_at(MID, &[("amenity", "hunting_stand"), ("raised", "no")]);
+    let (objects, _) = w.mapped();
+    assert_eq!(objects.len(), 1);
+    assert_eq!(objects[0].model.kind, ObjectKind::Stand);
+    assert!(dist(objects[0].at, MID) < 0.1, "the place itself is free");
+}
+
+#[test]
+fn a_feeding_place_is_a_shack_where_it_fits_else_a_rack() {
+    let mut w = World::new();
+    w.feeding(MID);
+    let (objects, _) = w.mapped();
+    assert_eq!(objects[0].model.kind, ObjectKind::Shack);
+
+    // too steep for a shack, a mapped rack has no limit
+    w.heightmap = plane(13.5);
+    w.base = plane(13.5);
+    let (objects, left) = w.mapped();
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(objects[0].model.kind, ObjectKind::Rack);
+}
+
+#[test]
+fn the_ladder_of_a_shack_points_to_the_nearest_way() {
+    let mut w = World::new();
+    w.road((0.0, MID.1 + 40.0), (MAP, MID.1 + 40.0), 3.0);
+    w.feeding(MID);
+    let (objects, _) = w.mapped();
+    assert_eq!(objects[0].model.kind, ObjectKind::Shack);
+    assert!(angle_deg(ladder(&objects[0]), (0.0, 1.0)) < 1.0);
+}
+
+#[test]
+fn the_ladder_points_into_the_forest() {
+    type Side = (fn(u32, u32) -> bool, (f64, f64));
+    let sides: [Side; 4] = [
+        (|c, _| c < CELLS / 2, (-1.0, 0.0)),
+        (|c, _| c >= CELLS / 2, (1.0, 0.0)),
+        (|_, r| r < CELLS / 2, (0.0, -1.0)),
+        (|_, r| r >= CELLS / 2, (0.0, 1.0)),
+    ];
+    for (inside, inward) in sides {
+        for depth in [-10.0, 10.0] {
+            let mut w = World::new();
+            w.forest = Forest::from_fn(CELLS, CELL, inside);
+            w.stand((MID.0 + inward.0 * depth, MID.1 + inward.1 * depth));
+            let (objects, _) = w.mapped();
+            let angle = angle_deg(ladder(&objects[0]), inward);
+            assert!(angle < 10.0, "{inward:?} {depth}: {angle}");
+        }
+    }
+}
+
+#[test]
+fn deep_in_the_forest_the_view_is_the_most_open_way() {
+    let mut w = World::new();
+    // a clearing 40 to 100 m east of the stand
+    w.forest = Forest::from_fn(CELLS, CELL, |c, r| {
+        !((148..178).contains(&c) && (108..148).contains(&r))
+    });
+    w.stand(MID);
+    let (objects, _) = w.mapped();
+    let view = ladder(&objects[0]);
+    assert!(angle_deg((-view.0, -view.1), (1.0, 0.0)) < 30.0);
+}
+
+#[test]
+fn node_and_area_give_one_stand() {
+    let mut w = World::new();
+    w.area((MID.0 + 1.0, MID.1), 3.0, &[("amenity", "hunting_stand")]);
+    let id = w.stand(MID);
+    let (objects, left) = w.mapped();
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(objects.len(), 1, "{objects:?}");
+    assert_eq!(
+        objects[0].id.feature,
+        format!("node/{id}"),
+        "nodes come first"
+    );
+}
+
+#[test]
+fn an_area_stands_at_its_centroid() {
+    let mut w = World::new();
+    let id = w.area(MID, 8.0, &[("amenity", "game_feeding")]);
+    let (objects, _) = w.mapped();
+    assert_eq!(objects[0].id.to_string(), format!("forest/way/{id}/0"));
+    assert!(dist(objects[0].at, MID) < 0.1);
+}
+
+#[test]
+fn two_nodes_at_one_place_give_one_stand() {
+    let mut w = World::new();
+    w.stand(MID);
+    w.stand((MID.0 + 3.0, MID.1));
+    // a feeding place there is another object
+    w.feeding(MID);
+    let (objects, _) = w.mapped();
+    let kinds: Vec<ObjectKind> = objects.iter().map(|o| o.model.kind).collect();
+    assert_eq!(kinds, [ObjectKind::Stand, ObjectKind::Shack], "{objects:?}");
+}
+
+#[test]
+fn a_mapped_stand_at_the_map_edge() {
+    let mut w = World::new();
+    w.stand((0.5, MID.1));
+    let (objects, left) = w.mapped();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(
+        outline(&objects[0])
+            .iter()
+            .all(|&(x, y)| (0.0..=MAP).contains(&x) && (0.0..=MAP).contains(&y))
+    );
+}
+
+#[test]
+fn outside_the_map_is_nothing() {
+    let mut w = World::new();
+    w.stand((-5.0, MID.1));
+    w.feeding((MID.0, MAP + 5.0));
+    let (objects, left) = w.mapped();
+    assert!(
+        objects.is_empty() && left.is_empty(),
+        "{objects:?} {left:?}"
+    );
+}
+
+#[test]
+fn both_stand_models_are_used_and_the_same_every_time() {
+    let mut w = World::new();
+    for i in 0..20 {
+        w.stand((30.0 + 24.0 * f64::from(i), MID.1));
+    }
+    let (first, _) = w.mapped();
+    let (second, _) = w.mapped();
+    assert_eq!(first, second);
+    let ones = first
+        .iter()
+        .filter(|o| o.model.path.ends_with("deerstand1.p3d"))
+        .count();
+    assert!((1..20).contains(&ones), "{ones}");
+}
+
+#[test]
+fn the_view_is_a_sector() {
+    let mut w = World::new();
+    w.stand(MID);
+    let (objects, _) = w.mapped();
+    let o = &objects[0];
+    let front = {
+        let l = ladder(o);
+        (-l.0, -l.1)
+    };
+    let mask = ExclusionMask::new(
+        &Surroundings {
+            lines: Vec::new(),
+            kept: kept_free(o),
+        },
+        MAP,
+    );
+    let at = |d: f64| (o.at.0 + d * front.0, o.at.1 + d * front.1);
+    assert!(mask.blocked(at(25.0), Form::Tree));
+    assert!(!mask.blocked(at(25.0), Form::Bush), "bushes stay");
+    assert!(!mask.blocked(at(35.0), Form::Tree));
+    assert!(!mask.blocked(at(-10.0), Form::Tree));
+}
+
+fn object(name: &str, at: (f64, f64)) -> ForestObject {
+    ForestObject {
+        id: ObjectId {
+            preset: "forest".to_owned(),
+            feature: "test".to_owned(),
+            slot: 0,
+        },
+        model: model(name),
+        at,
+        yaw: 0.0,
+        seat: naves_core::seat::Seat {
+            zero_m: 100.0,
+            buried_m: 0.0,
+            tilt: naves_core::objects::Tilt::default(),
+        },
+    }
+}
+
+#[test]
+fn a_shack_keeps_the_foot_of_its_ladder_free() {
+    let shack = object("misc_feedshack", MID);
+    let mask = ExclusionMask::new(
+        &Surroundings {
+            lines: Vec::new(),
+            kept: kept_free(&shack),
+        },
+        MAP,
+    );
+    // the ladder is at x = -5.38 and points west
+    assert!(mask.blocked((MID.0 - 9.5, MID.1), Form::Bush));
+    assert!(!mask.blocked((MID.0 - 11.0, MID.1), Form::Tree));
+    assert!(!mask.blocked((MID.0 - 9.5, MID.1 + 3.0), Form::Tree));
+}
+
+fn fits(w: &World, name: &str, at: (f64, f64), mapped: bool) -> bool {
+    w.with(|input| {
+        Space::new(input)
+            .fits(model(name), at, 0.0, mapped)
+            .is_some()
+    })
+}
+
+#[test]
+fn margins_depend_on_the_model_and_the_shape() {
+    let mut w = World::new();
+    // a road whose edge is at y = 256
+    w.road((0.0, 253.0), (MAP, 253.0), 3.0);
+    // the pile reaches 0.78 m south of its zero, the rack 0.77 m
+    assert!(fits(&w, "misc_woodpile_forest1", (100.0, 257.9), false));
+    assert!(!fits(&w, "misc_woodpile_forest1", (100.0, 257.7), false));
+    assert!(!fits(&w, "misc_feedrack", (100.0, 257.9), false));
+    assert!(fits(&w, "misc_feedrack", (100.0, 258.9), false));
+    // a line in the air
+    w.keep(
+        KeepKind::PowerLine,
+        Outline::Strip {
+            line: vec![(0.0, 400.0), (MAP, 400.0)],
+            half_m: 0.0,
+        },
+    );
+    assert!(!fits(&w, "misc_deerstand1", (100.0, 400.0), false));
+    assert!(!fits(&w, "misc_feedshack", (100.0, 400.0), true));
+    assert!(fits(&w, "misc_feedrack", (100.0, 400.0), false));
+    assert!(fits(&w, "forest_anthill", (100.0, 400.0), false));
+    // inside a big area, far from every edge
+    w.keep(
+        KeepKind::WaterBank,
+        Outline::Ring {
+            outer: vec![(300.0, 0.0), (500.0, 0.0), (500.0, 200.0), (300.0, 200.0)],
+            holes: vec![vec![
+                (380.0, 80.0),
+                (420.0, 80.0),
+                (420.0, 120.0),
+                (380.0, 120.0),
+            ]],
+        },
+    );
+    assert!(!fits(&w, "misc_feedrack", (340.0, 100.0), false));
+    assert!(fits(&w, "misc_feedrack", (400.0, 100.0), false), "a hole");
+}
+
+#[test]
+fn an_object_that_is_taken_and_its_view_are_in_the_way() {
+    let w = World::new();
+    w.with(|input| {
+        let mut space = Space::new(input);
+        let stand = object("misc_deerstand1", MID);
+        space.take(&stand);
+        let free = |name: &str, at| space.fits(model(name), at, 0.0, false).is_some();
+        assert!(!free("misc_feedrack", MID));
+        // in the view, which is to the south
+        let ahead = (MID.0 - 1.0, MID.1 - 15.0);
+        assert!(!free("misc_deerstand1", ahead));
+        assert!(!free("misc_feedshack", ahead));
+        assert!(free("misc_feedrack", ahead));
+        assert!(free("forest_beetletrap1", ahead));
+    });
+}
+
+#[test]
+fn a_random_object_has_limits_that_a_mapped_one_has_not() {
+    // moved ground
+    let mut w = World::new();
+    w.base.h.iter_mut().for_each(|h| *h -= 1.5);
+    assert!(!fits(&w, "misc_feedrack", MID, false));
+    assert!(fits(&w, "misc_feedrack", MID, true));
+    assert!(fits(&w, "misc_feedshack", MID, true));
+    // slope
+    let mut w = World::new();
+    w.heightmap = plane(16.0);
+    w.base = plane(16.0);
+    assert!(!fits(&w, "forest_beetletrap1", MID, false));
+    assert!(fits(&w, "misc_deerstand1", MID, true));
+    assert!(!fits(&w, "misc_feedshack", MID, true));
+    // a buried corner: within the slope limit, but the shack's west end is 5.4 m from its zero
+    w.heightmap = plane(11.9);
+    w.base = plane(11.9);
+    assert!(!fits(&w, "misc_feedshack", MID, false));
+    assert!(fits(&w, "misc_feedrack", MID, false));
+}

@@ -653,6 +653,16 @@ over the ground, 1 m over another line) or, on a small line, is longer than the 
 look at it and decide. The finding also tells of wires that pass over a model you placed, or one you put in the place
 of a generated one, with their height above the ground; check that they clear it. Nothing is changed there.
 
+## Forest objects
+
+The forest object stage is not switched on yet; this finding is one it will give. Only the build reports it, not
+the GUI or the MCP tools.
+
+**`forest_object_left_out` (warning)**
+A hunting stand or feeding place of OpenStreetMap (`amenity=hunting_stand`, `amenity=game_feeding`) has no free
+place within 25 m of where it is mapped: a road, water, a building, a lot or the like is in the way, or the ground is
+too steep for it. It is left out. The finding names the OpenStreetMap element.
+
 ## Roads
 
 **`.../structures_roads.pbo not found; the road pieces are read from the DayZ Server install`**

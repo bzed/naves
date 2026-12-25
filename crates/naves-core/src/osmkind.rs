@@ -262,7 +262,9 @@ fn tag_kind(tags: &BTreeMap<String, String>, key: &str, value: &str, shape: Shap
         ("power", "substation") if nodes || areas => Some(Kind::Power),
         ("aerialway", "pylon" | "station") if nodes => Some(Kind::Aerialway),
         ("aerialway", _) if ways => Some(Kind::Aerialway),
-        ("amenity", "bench" | "waste_basket" | "shelter" | "hunting_stand" | "drinking_water")
+        // hunting stands and feeding places are also mapped as small areas
+        ("amenity", "hunting_stand" | "game_feeding") if nodes || areas => Some(Kind::PointObject),
+        ("amenity", "bench" | "waste_basket" | "shelter" | "drinking_water")
         | ("man_made", "cross" | "water_well" | "mast" | "tower" | "water_tower")
         | ("historic", "wayside_cross" | "wayside_shrine")
         | ("highway", "street_lamp" | "bus_stop")
@@ -350,7 +352,7 @@ pub struct PlaceName {
 }
 
 /// The centroid of a closed ring of map points (shoelace), or the mean of the points when the ring has no area.
-fn ring_centroid(points: &[(f64, f64)]) -> Option<((f64, f64), f64)> {
+pub(crate) fn ring_centroid(points: &[(f64, f64)]) -> Option<((f64, f64), f64)> {
     let (mut area2, mut cx, mut cy) = (0.0_f64, 0.0_f64, 0.0_f64);
     for pair in points.windows(2) {
         let [(x0, y0), (x1, y1)] = pair else {
