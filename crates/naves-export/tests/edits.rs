@@ -1452,6 +1452,38 @@ fn a_turned_road_part_stays_upright_on_a_map_without_roads() {
 }
 
 #[test]
+fn a_turned_road_part_without_a_server_install_is_a_warning() {
+    let (dir, env, proj) = setup();
+    // no OpenStreetMap data and no drawn way: nothing else needs the road models
+    let p = project(&proj, false);
+    let piece = straight_piece(Family::Asf3, "_25");
+    let mut edits = ObjectEdits::default();
+    let mut road = new_model(&piece, (lat_of(750.0), lon_of(250.0)), 30.0, 1.0);
+    road.pitch_deg = 20.0;
+    road.earthwork = Some(Earthwork::None);
+    edits.add_model(road.clone()).unwrap();
+    road.pitch_deg = 0.0;
+    edits.add_model(road.clone()).unwrap();
+    road.roll_deg = 5.0;
+    edits.add_model(road).unwrap();
+    edits.save(&proj).unwrap();
+    let mut tools = env.tools();
+    tools.dayz_server = dir.path().join("no server");
+
+    let g = generate_with(&proj, &p, &tools, Stages::default(), &quiet).unwrap();
+    assert_eq!(g.objects.len(), 3);
+    let warnings: Vec<&String> = g
+        .warnings
+        .iter()
+        .filter(|w| w.contains("pitch_deg") && w.contains("no server"))
+        .collect();
+    // one for each turned one, none for the upright one between them
+    assert_eq!(warnings.len(), 2, "{:?}", g.warnings);
+    assert!(warnings[0].contains("model 1 "), "{}", warnings[0]);
+    assert!(warnings[1].contains("model 3 "), "{}", warnings[1]);
+}
+
+#[test]
 fn a_bridge_replacement_takes_the_whole_span() {
     let (_dir, env, proj) = setup();
     let p = bridge_project(&proj);

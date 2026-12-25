@@ -10214,14 +10214,34 @@ pub(crate) fn generate_in_pool(
         .collect();
     // a map without roads has read no catalogue, and a road part the user placed with a tilt still has to be found: it
     // is built upright
-    let tilted_road_part = roads.catalog.is_none()
-        && resolved.models.iter().any(|(_, entry, _)| {
-            (entry.pitch_deg != 0.0 || entry.roll_deg != 0.0)
+    let tilted_road_parts: Vec<_> = resolved
+        .models
+        .iter()
+        .filter(|(_, entry, _)| {
+            roads.catalog.is_none()
+                && (entry.pitch_deg != 0.0 || entry.roll_deg != 0.0)
                 && in_road_catalog_folder(&model_key(&entry.model))
-        });
-    let read_for_tilts = tilted_road_part
-        .then(|| road_catalog(tools, &tools.cache_dir))
-        .transpose()?;
+        })
+        .collect();
+    let mut unread_for_tilts = Vec::new();
+    let read_for_tilts = if tilted_road_parts.is_empty() {
+        None
+    } else {
+        match road_catalog(tools, &tools.cache_dir) {
+            Ok(catalog) => Some(catalog),
+            // nothing else on this map needs the road models: it is generated without them
+            Err(error) => {
+                unread_for_tilts.extend(tilted_road_parts.iter().map(|(id, entry, _)| {
+                    format!(
+                        "edits/objects.toml, model {id} ({}): it has pitch_deg or roll_deg, which a road part, junction, \
+                         bridge or panel ignores, but the road models cannot be read to tell whether it is one: {error}",
+                        entry.model
+                    )
+                }));
+                None
+            }
+        }
+    };
     let placed_edits = apply_object_edits(
         &mut generated,
         resolved,
@@ -10477,6 +10497,7 @@ pub(crate) fn generate_in_pool(
     let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
     warnings.extend(water_warnings);
     warnings.extend(placed_edits.warnings);
+    warnings.extend(unread_for_tilts);
     if rail_turned_off && has_railway(osm_data.as_deref(), &frame)? {
         warnings.push(
             "the map has railways and they are not built: they are turned off in the project (`[rail] build = false`)"
