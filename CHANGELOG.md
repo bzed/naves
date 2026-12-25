@@ -13,6 +13,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Two plant models of our own for the dwarf-pine belt, in `models/pinus_mugo/`: a flat, creeping *Pinus mugo* of 1.0 x 3.0 m
+  and a full-grown one of 2.5 x 3.5 m, with textures and scripts, all CC0. Builds do not pack them yet.
 - The alpine dwarf-pine belt is planted with Náves' own *Pinus mugo* instead of spruce bushes and small Scots pines
   (the vegetation stage is not switched on yet): full-grown plants at its foot, flat ones at its top and a mix between
   them, with crowns that cover the ground of a thicket 1.1 times and that of a patch 0.5 to 1.0 times. The flat plant

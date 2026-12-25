@@ -45,6 +45,27 @@ it. Move what is in its `old/` back to the plant folder, in place of what is the
 
 The scratch folder is made in `/var/tmp`, or in `NAVES_MODELS_TMP`.
 
+## The two bushes of *Pinus mugo*
+
+| | `b_pinusmugo_flat` | `b_pinusmugo_full` |
+|---|---|---|
+| Form | creeps over the ground, only the ends turn up | several stems from one base, dense crown |
+| Height x width | 1.0 x 3.0 m | 2.5 x 3.5 m |
+
+- **The numbers** of both stand at the top of `pinus_mugo/bush.py`: size, outline, stems, cards, cones and the seed.
+- **`OWN_NORMAL_SHARE`** there says how much of its own direction a card has in its vertex normals; the rest points away from
+  the middle of the crown. The game hides a card where its normals stand nearly across the view. It is tuned in the game.
+- **Two sheets:** `pinusmugo_ca` has the six single shoots and the cones, `pinusmugo_branch_ca` three branchlets and a mat (the
+  crown from above), made of the same needles, twigs and buds. A level has room for some 150 crosses of cards, and only
+  branchlets with 12 to 16 shoots make a closed crown of them.
+- **The far pictures** `pinusmugo_*_far_ca` are level 0 as `bush.py` makes it, rendered by `textures.py`. Change the bush, and they
+  change with the next build.
+- **Single cones:** `_cone` in `textures.py` models each kind of cone as a mesh. The solid cones of level 0 are only 15 faces with
+  its picture.
+- `dayzmake model check -v` has no errors and no warnings for them. Of its notes, these stay: a card and its back enclose no
+  volume, so rounding can make such a pair "inside out"; `autocenter` is not set because the box is centred on the stem already;
+  and `pos center` is a point of items, which the game's bushes do not have.
+
 ## A plant folder
 
 The name of the folder is part of the path in the game: `naves\plants\<folder>\<file>`. Folder and files have names of

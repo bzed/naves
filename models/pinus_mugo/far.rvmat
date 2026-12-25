@@ -13,7 +13,7 @@ specular[] = {0, 0, 0, 1};
 specularPower = 300;
 PixelShaderID = "TreeAdv";
 VertexShaderID = "TreeAdv";
-plantWind[] = {0.01, 0.01, 0.95, 0.5};
+plantWind[] = {0.01, 0.01, 1, 0.5};
 // As in leaves.rvmat, so that the bush keeps its colour when the level changes.
 treeColorization[] = {-0.08, -25, 8, 0};
 // No bumps: a normal that points straight out.

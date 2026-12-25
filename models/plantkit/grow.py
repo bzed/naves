@@ -107,12 +107,16 @@ def tube(stem: Stem, sides: int, uv_m: float) -> Mesh:
 
 
 def cards(shoots: list[Shoot], crown_centre: Vec3, sheet: dict[int, UvRect], width: float,
-          both_sides: bool) -> Mesh:
+          both_sides: bool, own_share: float = 0.0, crossed: bool = True) -> Mesh:
     """Two crossed cards for each shoot, its picture upright from the shoot's base to its tip.
 
     The front of a card is the side away from the crown's centre, and the normals point away from that centre, so
-    that the bush is shaded as one body. With `both_sides` each card gets a back with the same normals.
+    that the bush is shaded as one body. `own_share`, from 0 to 1, is how much of the direction of the card's front is
+    mixed in: the game hides a card where its normals stand nearly across the view. With `both_sides` each card gets a
+    back with the same normals. Without `crossed` a shoot has only the card whose lower and upper edges are level.
     """
+    if not 0.0 <= own_share <= 1.0:
+        raise ValueError(f"the share of a card's own normal is from 0 to 1, not {own_share}")
     points, faces = [], []
     for shoot in shoots:
         along = _unit(shoot.direction)
@@ -121,7 +125,7 @@ def cards(shoots: list[Shoot], crown_centre: Vec3, sheet: dict[int, UvRect], wid
         tip = _add(shoot.at, along, shoot.length)
         outward = _sub(_add(shoot.at, along, shoot.length / 2.0), crown_centre)
         u0, v0, u1, v1 = sheet[shoot.kind]
-        for right in (first, _cross(along, first)):
+        for right in (first, _cross(along, first)) if crossed else (first,):
             # not 0: with the centre in the plane of the card, rounding must not choose the side
             if _dot(_cross(right, along), outward) < -1e-9:
                 right = tuple(-c for c in right)
@@ -129,8 +133,9 @@ def cards(shoots: list[Shoot], crown_centre: Vec3, sheet: dict[int, UvRect], wid
                        _add(tip, right, width / 2.0), _add(tip, right, -width / 2.0)]
             index = tuple(range(len(points), len(points) + 4))
             points += corners
-            normals = tuple(_unit(_sub(p, crown_centre)) if math.dist(p, crown_centre) > 0.0 else along
-                            for p in corners)
+            own = _cross(right, along)
+            away = (_unit(_sub(p, crown_centre)) if math.dist(p, crown_centre) > 0.0 else along for p in corners)
+            normals = tuple(_unit(_add(tuple((1.0 - own_share) * c for c in n), own, own_share)) for n in away)
             front = Face(points=index, normals=normals, uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)),
                          texture="", material="")
             faces.append(front)

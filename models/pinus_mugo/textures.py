@@ -24,11 +24,17 @@ from PIL import Image
 
 # pixels along each side
 SIZES = {"pinusmugo_ca": 2048, "pinusmugo_no": 2048, "pinusmugo_mca": 1024, "pinusmugo_wind_co": 512,
-         "pinusmugo_bark_co": 1024, "pinusmugo_bark_no": 1024}
+         "pinusmugo_branch_ca": 2048, "pinusmugo_branch_no": 1024, "pinusmugo_branch_mca": 1024,
+         "pinusmugo_branch_wind_co": 256, "pinusmugo_bark_co": 1024, "pinusmugo_bark_no": 1024,
+         "pinusmugo_flat_far_ca": (1024, 512), "pinusmugo_full_far_ca": (1024, 512)}
 SHEET_PX = SIZES["pinusmugo_ca"]
 SHOOT_PX_M = 4300.0
 GUTTER = 16  # pixels between two rectangles, and how far the colour goes beyond the alpha edge
 SAMPLES = 96
+# As in the pictures of the game's spruce bush: the mca nearly white, darker inside the crown, and the far picture dark,
+# because the material of the far level makes it several times brighter.
+MCA_MEAN = 0.90
+FAR_MEAN = 23.0 / 255.0
 GOLDEN = math.pi * (3.0 - math.sqrt(5.0))
 
 
@@ -87,10 +93,14 @@ def _inside(box):
     return 0 <= box[0] < box[2] <= SHEET_PX and 0 <= box[1] < box[3] <= SHEET_PX
 
 
-def _boxes(sheet):
+def _boxes(sheet, *kinds):
     """The rectangles in pixels, under the names that the problems use."""
-    return ({f"shoot {k}": _pixels(r) for k, r in sorted(sheet["shoots"].items())}
-            | {f"cone {k}": _pixels(r) for k, r in sorted(sheet["cones"].items())})
+    return {f"{kind} {k}": _pixels(r) for kind, group in kinds for k, r in sorted(sheet[group].items())}
+
+
+def both_sides(size):
+    """An entry of SIZES as width and height."""
+    return size if isinstance(size, tuple) else (size, size)
 
 
 def _alpha_problems(alpha, boxes):
@@ -101,15 +111,14 @@ def _alpha_problems(alpha, boxes):
             continue
         left, top, right, bottom = box
         outside[top:bottom, left:right] = False
-        find = shoot_problems if name.startswith("shoot") else cone_problems
+        find = cone_problems if name.startswith("cone") else shoot_problems
         problems += [f"{name} {p}" for p in find(alpha[top:bottom, left:right])]
     if outside.any():
         problems.append(f"{outside.sum()} pixels with alpha lie outside all rectangles")
     return problems
 
 
-def _sheet_problems(boxes):
-    expected = {f"shoot {k}" for k in range(6)} | {"cone violet", "cone brown"}
+def _sheet_problems(boxes, expected):
     if set(boxes) != expected:
         return [f"sheet.json has {sorted(boxes)}, not {sorted(expected)}"]
     problems = [f"{name} leaves the picture: {box}" for name, box in boxes.items() if not _inside(box)]
@@ -133,18 +142,29 @@ def check(folder):
             continue
         with Image.open(path) as picture:
             mode = "RGBA" if name.endswith("ca") else "RGB"
-            if picture.size != (size, size) or picture.mode != mode:
+            width, height = both_sides(size)
+            if picture.size != (width, height) or picture.mode != mode:
                 problems.append(f"{path.name} is {picture.width} x {picture.height} {picture.mode}, "
-                                f"not {size} x {size} {mode}")
+                                f"not {width} x {height} {mode}")
                 continue
             pictures[name] = np.asarray(picture)
     if not (folder / "sheet.json").is_file():
         return [*problems, "sheet.json is missing"]
     sheet = json.loads((folder / "sheet.json").read_text())
-    boxes = _boxes(sheet)
-    problems += _sheet_problems(boxes)
-    if "pinusmugo_ca" in pictures:
-        problems += _alpha_problems(pictures["pinusmugo_ca"][..., 3], boxes)
+    for name, boxes, expected in (
+            ("pinusmugo_ca", _boxes(sheet, ("shoot", "shoots"), ("cone", "cones")),
+             {f"shoot {k}" for k in range(6)} | {"cone violet", "cone brown"}),
+            ("pinusmugo_branch_ca", _boxes(sheet, ("branch", "branches")),
+             {"branch 0", "branch 1", "branch 2", "branch mat"})):
+        problems += _sheet_problems(boxes, expected)
+        if name in pictures:
+            problems += _alpha_problems(pictures[name][..., 3], boxes)
+    for name in ("pinusmugo_flat_far_ca", "pinusmugo_full_far_ca"):
+        if name in pictures:
+            solid = pictures[name][..., 3] >= 128
+            mean = float(pictures[name][solid][:, :3].mean()) if solid.any() else 0.0
+            if not 20.0 <= mean <= 25.0:
+                problems.append(f"{name}: the mean of the opaque part is {mean:.0f}, not 20 to 25")
     for name in ("pinusmugo_bark_co", "pinusmugo_bark_no"):
         if name in pictures:
             problems += [f"{name}: {p}" for p in seam_problems(pictures[name])]
@@ -152,13 +172,13 @@ def check(folder):
 
 
 def bleed(colour, alpha):
-    """The colour of the opaque pixels carried GUTTER pixels outwards, and their mean beyond that.
+    """The colour of the opaque pixels carried GUTTER pixels outwards, and beyond that that of the nearer shapes.
 
-    Otherwise the background would show as a seam around the needles in the mipmaps.
+    Otherwise the background would show around the needles in the mipmaps, and in the small ones the other end of the
+    sheet: they average over more than the gutter.
     """
     known = alpha > 0.1
     out = np.where(known[..., None], colour, 0.0)
-    mean = out.sum(axis=(0, 1)) / max(1, known.sum())
     for _ in range(GUTTER):
         total, count = np.zeros_like(out), np.zeros(known.shape)
         padded, there = np.pad(out, ((1, 1), (1, 1), (0, 0))), np.pad(known, 1)
@@ -170,8 +190,19 @@ def bleed(colour, alpha):
         new = ~known & (count > 0)
         out[new] = total[new] / count[new][:, None]
         known = known | new
-    out[~known] = mean
-    return out
+    return np.where(known[..., None], out, _pyramid(out, known.astype(float)))
+
+
+def _pyramid(colour, weight):
+    """A pixel without weight takes the mean of the smallest block of 2, 4, 8 ... pixels around it that has some."""
+    if not weight.any() or min(weight.shape) == 1:
+        total = max(1e-12, weight.sum())
+        return np.broadcast_to((colour * weight[..., None]).sum(axis=(0, 1)) / total, colour.shape)
+    share = _half(weight)[..., 0]
+    mean = _half(colour * weight[..., None]) / np.maximum(share, 1e-12)[..., None]
+    known = share > 0.0
+    coarse = np.where(known[..., None], mean, _pyramid(mean, known.astype(float)))
+    return np.where(weight[..., None] > 0.0, colour, coarse.repeat(2, axis=0).repeat(2, axis=1))
 
 
 def _to_srgb(linear):
@@ -388,13 +419,14 @@ def _twig(spec, random):
     return _loft(points, colours)
 
 
-def _scaled_body(length, width, scales, seed, colours, relief, blunt):
+def _scaled_body(length, width, scales, seed, colours, relief, blunt, grid=(340, 420)):
     """An egg-shaped body covered with rhombic scales in spirals: a closed cone or a bud. Base at 0, tip up.
 
-    `colours`: the groove, the scale, the umbo in the middle of the scale. Each scale is a low pyramid.
+    `colours`: the groove, the scale, the umbo in the middle of the scale. Each scale is a low pyramid. `grid`: points
+    from the base to the tip and around.
     """
     random = np.random.default_rng(seed)
-    rows, around = 340, 420
+    rows, around = grid
     t = np.linspace(0.0, 1.0, rows)
     profile = np.sin(math.pi * np.clip(t, 0.0, 1.0) ** blunt) ** 0.62 * (1.0 - 0.18 * t)
     profile = 0.5 * width * profile / profile.max()
@@ -538,14 +570,14 @@ SHOOTS = (
 )
 
 
-def _shoot(spec):
+def _shoot(spec, bud_grid=(340, 420)):
     random = np.random.default_rng(spec.seed)
     shapes = [_twig(spec, random), *_needles(spec, random)]
     along, side, other = (v[0] for v in _twig_frame(spec, np.array([1.0])))
     tip = _twig_line(spec, 1.0) + 0.003 * along
     bud_colours = (_rgb(92, 50, 32), _rgb(158, 90, 54), _rgb(182, 124, 88))
     for number, (length, width) in enumerate(((0.0145, 0.0062), (0.009, 0.0042), (0.0085, 0.0040))):
-        bud = _scaled_body(length, width, 60, spec.seed + number, bud_colours, 0.0004, 0.70)
+        bud = _scaled_body(length, width, 60, spec.seed + number, bud_colours, 0.0004, 0.70, bud_grid)
         turn = spec.seed + 2.4 * number
         lean = 0.0 if number == 0 else 0.55
         away = math.cos(turn) * side + 0.4 * math.sin(turn) * other
@@ -560,7 +592,94 @@ def _shoot(spec):
     return _join(shapes)
 
 
-# --- the sheet ----------------------------------------------------------------------------------------------------
+# --- branchlets: several shoots on one twig, because a bush has room for far fewer cards than it has shoots ---------
+
+SPRIGS = (
+    Spec(0.140, 0.005, 200, GREEN, (), 0.0, 0.03, (), 21),
+    Spec(0.125, -0.006, 180, GREEN * 0.92, (BROWN, ORANGE, YELLOW), 0.22, 0.05, (), 22),
+    Spec(0.115, 0.004, 170, GREEN * 1.05, (), 0.0, 0.03, (), 23),
+    Spec(0.105, -0.004, 160, GREEN * 0.96, (), 0.0, 0.03, (), 24),
+    Spec(0.095, 0.005, 150, GREEN * 1.12, (), 0.0, 0.03, (), 25),
+)
+
+
+def _curve(start, middle, end, count):
+    """Points of a bend from start to end that leaves towards the middle and arrives from there."""
+    t = np.linspace(0.0, 1.0, count)[:, None]
+    return (1.0 - t) ** 2 * start + 2.0 * t * (1.0 - t) * middle + t * t * end
+
+
+def _bough(line, thick, thin, seed):
+    """A bare twig along the points, rough with the feet of fallen needles."""
+    random = np.random.default_rng(seed)
+    around = 14
+    along = _unit(np.gradient(line, axis=0))
+    helper = np.array((0.0, 1.0, 0.0)) if abs(along[:, 1]).max() < 0.9 else np.array((1.0, 0.0, 0.0))
+    side = _unit(np.cross(along, helper))
+    other = np.cross(along, side)
+    angle = 2.0 * math.pi * np.arange(around) / around
+    direction = np.cos(angle)[None, :, None] * side[:, None] + np.sin(angle)[None, :, None] * other[:, None]
+    radius = np.linspace(thick, thin, len(line))[:, None] * (1.0 + random.normal(0.0, 0.10, (len(line), around)))
+    colours = _mix(_rgb(58, 51, 45), _rgb(98, 87, 76), random.random((len(line), around)))
+    return _loft(line[:, None] + radius[..., None] * direction, colours)
+
+
+def _branchlet(seed, height, spread, layers, sprigs):
+    """An upright twig whose side twigs turn up, each with one shoot at its end. `layers`: how many shoots stand in each
+    layer, and how far below the top, as a share of the height."""
+    random = np.random.default_rng(seed)
+    crook = random.uniform(-0.05, 0.05, 2)
+    axis = _curve(np.zeros(3), np.array((crook[0], 0.0, 0.4 * height)), np.array((crook[1], 0.0, 0.72 * height)), 60)
+    shapes = [_bough(axis, 0.0050, 0.0028, seed)]
+    pick = 0
+    for count, below in layers:
+        places = (np.arange(count) + 0.5) / count * 2.0 - 1.0
+        for x in places + random.uniform(-0.35, 0.35, count) / count:
+            sprig, spec = sprigs[pick % len(sprigs)], SPRIGS[pick % len(SPRIGS)]
+            pick += 1
+            length = spec.twig + 0.035  # with the needles beyond the bud
+            tip = np.array((x * (spread - 0.045), random.uniform(-0.06, 0.06),
+                            height * (1.0 - below - 0.20 * x * x) - random.uniform(0.0, 0.05) * height))
+            up = _unit(np.array((0.42 * x + random.normal(0.0, 0.10), random.normal(0.0, 0.20), 1.0)))
+            foot = tip - length * up
+            start = axis[int(np.clip((foot[2] - 0.35 * abs(foot[0]) - 0.02) / (0.72 * height), 0.05, 0.95) * 59)]
+            bend = np.array((0.75 * foot[0] + 0.25 * start[0], foot[1], 0.5 * (start[2] + foot[2]) - 0.02))
+            shapes += [_bough(_curve(start, bend, foot + 0.01 * up, 30), 0.0034, 0.0024, seed + pick),
+                       _placed(sprig, foot, up, random.uniform(0.0, 2.0 * math.pi))]
+    return _join(shapes)
+
+
+def _mat(seed, reach, count, sprigs):
+    """A piece of the crown seen from above: the shoots point at the viewer, those at the edge lean outwards."""
+    random = np.random.default_rng(seed)
+    shapes = []
+    for k in range(count):
+        far = reach * math.sqrt((k + 0.5) / count)
+        angle = k * GOLDEN + random.normal(0.0, 0.15)
+        out = np.array((math.cos(angle), 0.0, math.sin(angle)))
+        up = _unit(np.array((0.0, -1.0, 0.0)) + 0.75 * far / reach * out + random.normal(0.0, 0.16, 3))
+        foot = np.array((0.0, 0.0, reach)) + (far - 0.05) * out + np.array((0.0, random.uniform(0.0, 0.05), 0.0))
+        inner = np.array((0.0, 0.16, reach)) + 0.35 * far * out
+        shapes += [_bough(_curve(inner, 0.5 * (inner + foot) + np.array((0.0, 0.04, 0.0)), foot, 24), 0.0036, 0.0024,
+                          seed + k),
+                   _placed(sprigs[(k * 2) % len(sprigs)], foot, up, random.uniform(0.0, 2.0 * math.pi))]
+    return _join(shapes)
+
+
+def _branch_shapes():
+    """The branchlets and the mat, in the order of _BRANCH_BASES. Metres."""
+    sprigs = [_shoot(spec, bud_grid=(60, 60)) for spec in SPRIGS]
+    return [_branchlet(51, 0.47, 0.235, ((6, 0.0), (6, 0.20), (4, 0.42)), sprigs),
+            _branchlet(52, 0.47, 0.235, ((5, 0.0), (6, 0.15), (5, 0.36)), sprigs[2:] + sprigs[:2]),
+            _branchlet(53, 0.38, 0.235, ((6, 0.0), (6, 0.24)), sprigs[1:] + sprigs[:1]),
+            _mat(54, 0.205, 46, sprigs)]
+
+
+# --- the sheets ---------------------------------------------------------------------------------------------------
+
+# the second sheet: the foot of each branchlet, and the lowest point of the mat
+BRANCH_PX_M = 1950.0
+_BRANCH_BASES = ((512, 40), (1536, 40), (512, 1090), (1536, 1078))
 
 # where the base of each shoot stands, in pixels from the left and from the bottom; the cones with their scale
 _BASES = ((234, 24), (718, 24), (1202, 24), (234, 1165), (718, 1068), (1202, 990))
@@ -689,12 +808,27 @@ def _height_normals(height, pixel):
     return _encode_normals(np.stack([-right, -up, np.ones_like(right)], axis=-1))
 
 
-def write_sheet(out):
-    """Renders the shoots and cones and writes their four pictures and sheet.json."""
+def _shading(occlusion, depth):
+    """The light that reaches each place, 0 to 1, for the mca: `depth` darkens the inside of the crown."""
+    return np.clip(occlusion, 0.0, 1.0) ** 0.25 * depth
+
+
+def _mca(shade, alpha):
+    """Colour factor and occlusion in one: grey, stretched so that the opaque part has the mean MCA_MEAN."""
+    known = alpha > 0.5
+    dark = 1.0 - shade
+    dark = np.clip(dark * (1.0 - MCA_MEAN) / max(1e-6, float(dark[known].mean())), 0.0, 0.75)
+    return np.repeat((1.0 - dark)[..., None], 4, axis=2)
+
+
+def _write_pictures(out, prefix, shapes, reach, depth_of):
+    """Renders shapes in the units of the picture and writes colour, normals and mca. Returns the 8-bit alpha.
+
+    `reach`: how far the occlusion looks, in pixels. `depth_of`: from the alpha, how light each place is that lies deep
+    in the crown, as a picture of the same size."""
     scene = _start_scene(SHEET_PX)
-    material, show = _material(reach=0.022 * SHOOT_PX_M)
-    objects = _sheet_shapes()
-    for number, shape in enumerate(objects):
+    material, show = _material(reach)
+    for number, shape in enumerate(shapes):
         _add_mesh(scene, f"plant{number}", shape, material)
     show["colour"]()
     colour, alpha = _render(scene, out, "colour")
@@ -703,42 +837,211 @@ def write_sheet(out):
     show["normal"]()
     world = 2.0 * _render(scene, out, "normal")[0] - 1.0
 
-    # only a part of the occlusion goes into the colour; the material can add the rest from the mca
+    # only a part of the occlusion goes into the colour; the material adds the rest from the mca
     colour = _to_srgb(bleed(colour * np.clip(occlusion, 0.0, 1.0)[..., None] ** 0.45, alpha))
-    _save(out, "pinusmugo_ca", np.dstack([colour, alpha]))
+    _save(out, f"{prefix}_ca", np.dstack([colour, alpha]))
 
     # flattened: at full strength needles this thin only make noise
     normals = np.stack([0.6 * world[..., 0], 0.6 * world[..., 2], np.maximum(-world[..., 1], 0.15)], axis=-1)
-    _save(out, "pinusmugo_no", _encode_normals(bleed(_unit(normals), alpha)))
+    normals = bleed(_unit(normals), alpha)
+    while len(normals) > SIZES[f"{prefix}_no"]:
+        normals = _half(normals)
+    _save(out, f"{prefix}_no", _encode_normals(normals))
 
-    shade = _half(bleed(np.clip(occlusion, 0.0, 1.0)[..., None], alpha))
-    _save(out, "pinusmugo_mca", np.dstack([np.full((*shade.shape[:2], 3), 128.0 / 255.0), 0.35 + 0.65 * shade]))
+    opaque = _eight_bit(alpha)
+    shade = bleed(_mca(_shading(occlusion, depth_of(opaque)), alpha), alpha)
+    while len(shade) > SIZES[f"{prefix}_mca"]:
+        shade = _half(shade)
+    _save(out, f"{prefix}_mca", shade)
+    return opaque
 
-    middles = [(f"{n}", x) for n, (x, _) in enumerate(_BASES)] + [(k, x) for k, (x, _, _) in _CONES.items()]
-    opaque, rects = _eight_bit(alpha), {}
-    for (name, x), shape in zip(middles, objects):
+
+def _rectangles(opaque, shapes, middles):
+    """The rectangle of each shape on the sheet, with the given place in its middle from left to right."""
+    rects = []
+    for x, shape in zip(middles, shapes):
         low = np.floor(shape.points.min(axis=0)).astype(int) - 3
         high = np.ceil(shape.points.max(axis=0)).astype(int) + 3
         alone = np.zeros_like(opaque)
         window = np.s_[max(0, SHEET_PX - high[2]):SHEET_PX - max(0, low[2]), max(0, low[0]):high[0]]
         alone[window] = opaque[window]
-        rects[name] = _rectangle(alone, x)
-    sheet = {"shoots": {k: r for k, r in rects.items() if k not in _CONES}, "cones": {k: rects[k] for k in _CONES}}
-    (Path(out) / "sheet.json").write_text(json.dumps(sheet, indent=1) + "\n")
-    _save(out, "pinusmugo_wind_co", _wind(sheet))
+        rects.append(_rectangle(alone, x))
+    return rects
 
 
-def _wind(sheet):
-    """How far the wind moves each place, in red: nothing at the base of a shoot, most at its tip."""
-    size = SIZES["pinusmugo_wind_co"]
+def _rise(size, rects, reach=0.5 * GUTTER / SHEET_PX):
+    """For each place of a picture how high it lies in its rectangle, 0 to 1, and -1 outside all of them."""
     middle = (np.arange(size) + 0.5) / size
     u, v = np.meshgrid(middle, 1.0 - middle)
-    red = np.zeros((size, size))
-    reach = 0.5 * GUTTER / SHEET_PX
-    for u0, v0, u1, v1 in sheet["shoots"].values():
+    rise = np.full((size, size), -1.0)
+    for u0, v0, u1, v1 in rects:
         inside = (u > u0 - reach) & (u < u1 + reach) & (v > v0 - reach) & (v < v1 + reach)
-        red[inside] = (0.85 * np.clip((v - v0) / (v1 - v0), 0.0, 1.0) ** 1.4)[inside]
+        rise[inside] = np.clip((v - v0) / (v1 - v0), 0.0, 1.0)[inside]
+    return rise
+
+
+def write_sheets(out):
+    """Renders shoots, cones and branchlets and writes the pictures of both sheets and sheet.json."""
+    shapes = _sheet_shapes()
+    middles = [x for x, _ in _BASES] + [x for x, _, _ in _CONES.values()]
+    opaque = _write_pictures(out, "pinusmugo", shapes, 0.022 * SHOOT_PX_M, lambda _: 1.0)
+    rects = _rectangles(opaque, shapes, middles)
+    count = len(_BASES)
+    shoots, cones = {str(n): r for n, r in enumerate(rects[:count])}, dict(zip(_CONES, rects[count:]))
+
+    shapes = [_placed(shape, (x, 0.0, y), (0.0, 0.0, 1.0), scale=BRANCH_PX_M)
+              for shape, (x, y) in zip(_branch_shapes(), _BRANCH_BASES)]
+    found = []
+
+    def depth(alpha):
+        found.extend(_rectangles(alpha, shapes, [x for x, _ in _BRANCH_BASES]))
+        # a branchlet stands with its foot inside the crown; the mat lies in it as a whole
+        light = 0.2 + 0.8 * _smooth(-0.1, 1.0, np.maximum(0.0, _rise(SHEET_PX, found[:-1])))
+        light[_rise(SHEET_PX, found[-1:]) >= 0.0] = 0.6
+        return light
+
+    _write_pictures(out, "pinusmugo_branch", shapes, 0.05 * BRANCH_PX_M, depth)
+    branches = {**{str(n): r for n, r in enumerate(found[:-1])}, "mat": found[-1]}
+    sheet = {"shoot_sheet_m": SHEET_PX / SHOOT_PX_M, "shoots": shoots, "cones": cones,
+             "branch_sheet_m": SHEET_PX / BRANCH_PX_M, "branches": branches}
+    (Path(out) / "sheet.json").write_text(json.dumps(sheet, indent=1) + "\n")
+    _save(out, "pinusmugo_wind_co", _wind("pinusmugo_wind_co", shoots.values(), cones.values(), 0.15))
+    _save(out, "pinusmugo_branch_wind_co", _wind("pinusmugo_branch_wind_co", found[:-1], found[-1:], 0.6))
+
+
+def _wind(name, rising, level, share):
+    """How far the wind moves each place, in red: nothing at the base of a shoot or branchlet, most at its tip, and
+    `share` everywhere in the `level` rectangles."""
+    size = SIZES[name]
+    red = np.maximum(0.0, _rise(size, rising)) ** 1.4
+    red[_rise(size, level) >= 0.0] = share
     return np.dstack([red, np.zeros_like(red), np.zeros_like(red)])
+
+
+# --- the far pictures: the finished bush as levels() makes it, rendered with the pictures above ---------------------
+
+FAR_SAMPLES = 128
+WOOD = 0.5  # the bark against the leaves, about as the two materials of the near levels have it
+
+
+def _add_level(scene, folder, mesh, lookup):
+    """A visual level as a Blender object. Each face lies 1 mm in front of its plane: Cycles draws a card and
+    its back black where they lie closer together."""
+    import bpy
+
+    points, faces, uvs, slots, names = [], [], [], [], []
+    for face in mesh.faces:
+        corners = np.array([mesh.points[i] for i in face.points])
+        normal = np.cross(corners[1] - corners[0], corners[2] - corners[0])
+        faces.append(range(len(points), len(points) + len(corners)))
+        points += (corners + 1e-3 * _unit(normal)).tolist()
+        uvs += face.uvs
+        if face.texture not in names:
+            names.append(face.texture)
+        slots.append(names.index(face.texture))
+    data = bpy.data.meshes.new("level")
+    data.from_pydata(points, [], [list(f) for f in faces])
+    layer = data.uv_layers.new(name="uv")
+    layer.data.foreach_set("uv", np.array(uvs, np.float32).ravel())
+    for name in names:
+        data.materials.append(lookup(Path(folder) / (name.rsplit("\\", 1)[-1].replace(".paa", ".png"))))
+    data.polygons.foreach_set("material_index", slots)
+    data.update()
+    thing = bpy.data.objects.new("level", data)
+    scene.collection.objects.link(thing)
+    return thing
+
+
+def _leaf_material(path):
+    """The picture on faces that show their front only, lit from both sides."""
+    import bpy
+
+    material = bpy.data.materials.new(path.stem)
+    material.use_nodes = True
+    nodes, links = material.node_tree.nodes, material.node_tree.links
+    nodes.clear()
+    picture = nodes.new("ShaderNodeTexImage")
+    picture.image = bpy.data.images.load(str(path), check_existing=True)
+    shown = nodes.new("ShaderNodeVectorMath")
+    shown.operation = "SCALE"
+    shown.inputs["Scale"].default_value = 1.0 if path.stem.endswith("_ca") else WOOD
+    links.new(picture.outputs["Color"], shown.inputs[0])
+    clear, output = nodes.new("ShaderNodeBsdfTransparent"), nodes.new("ShaderNodeOutputMaterial")
+    front, behind, both = (nodes.new(f"ShaderNode{n}") for n in ("BsdfDiffuse", "BsdfTranslucent", "MixShader"))
+    links.new(shown.outputs[0], front.inputs["Color"])
+    links.new(shown.outputs[0], behind.inputs["Color"])
+    both.inputs[0].default_value = 0.3
+    links.new(front.outputs[0], both.inputs[1])
+    links.new(behind.outputs[0], both.inputs[2])
+    seen, place = nodes.new("ShaderNodeMath"), nodes.new("ShaderNodeNewGeometry")
+    seen.operation = "SUBTRACT"
+    if path.stem.endswith("_ca"):
+        solid = nodes.new("ShaderNodeMath")
+        solid.operation = "GREATER_THAN"
+        solid.inputs[1].default_value = 0.5
+        links.new(picture.outputs["Alpha"], solid.inputs[0])
+        links.new(solid.outputs[0], seen.inputs[0])
+    else:
+        seen.inputs[0].default_value = 1.0
+    seen.use_clamp = True
+    links.new(place.outputs["Backfacing"], seen.inputs[1])
+    mix = nodes.new("ShaderNodeMixShader")
+    links.new(seen.outputs[0], mix.inputs[0])
+    links.new(clear.outputs[0], mix.inputs[1])
+    links.new(both.outputs[0], mix.inputs[2])
+    links.new(mix.outputs[0], output.inputs["Surface"])
+    return material
+
+
+def write_far(out):
+    """The far picture of each bush: its cards of level 3, each with the bush as it is seen along the card's normal."""
+    import bpy
+    import mathutils
+
+    # Blender does not read PYTHONPATH
+    sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
+    import bush
+
+    sheet = json.loads((Path(out) / "sheet.json").read_text())
+    for shape in bush.SHAPES:
+        name = f"pinusmugo_{shape.name}_far_ca"
+        scene = _start_scene(64)
+        scene.cycles.samples = FAR_SAMPLES
+        scene.cycles.transparent_max_bounces = 64
+        scene.cycles.max_bounces = scene.cycles.diffuse_bounces = 2
+        world = bpy.data.worlds.new("sky")
+        world.color = (1.0, 1.0, 1.0)
+        scene.world = world
+        # a soft light from above, so that the crown is light on top and dark below
+        lamp = bpy.data.objects.new("sun", bpy.data.lights.new("sun", "SUN"))
+        lamp.data.energy, lamp.data.angle = 3.0, math.radians(60.0)
+        scene.collection.objects.link(lamp)
+        _add_level(scene, out, bush.levels(shape, sheet)[0].mesh, _leaf_material)
+        width, height = SIZES[name]
+        colour, alpha = np.zeros((height, width, 3)), np.zeros((height, width))
+        for corners, (u0, v0, u1, v1) in zip(bush.far_cards(shape), bush.FAR_RECTS):
+            low, right, _, up = (np.array(c) for c in corners)
+            columns = round(width * u0), round(width * u1)
+            rows = round(height * (1.0 - v1)), round(height * (1.0 - v0))
+            wide, high = np.linalg.norm(right - low), np.linalg.norm(up - low)
+            x, y = (right - low) / wide, (up - low) / high
+            turn = mathutils.Matrix(np.stack([x, y, np.cross(x, y)], axis=1).tolist())
+            camera = scene.camera
+            # a square around the card, squeezed to the pixels of its rectangle
+            camera.matrix_world = mathutils.Matrix.Translation((low + 0.5 * wide * x + 0.5 * high * y
+                                                                + 50.0 * np.cross(x, y)).tolist()) @ turn.to_4x4()
+            camera.data.ortho_scale, camera.data.sensor_fit = float(wide), "HORIZONTAL"
+            scene.render.resolution_x, scene.render.resolution_y = columns[1] - columns[0], rows[1] - rows[0]
+            stretch = (high / (rows[1] - rows[0])) / (wide / (columns[1] - columns[0]))
+            scene.render.pixel_aspect_x, scene.render.pixel_aspect_y = 1.0, float(stretch)
+            if stretch < 1.0:
+                scene.render.pixel_aspect_x, scene.render.pixel_aspect_y = float(1.0 / stretch), 1.0
+            seen, solid = _render(scene, out, "far")
+            place = np.s_[rows[0]:rows[1], columns[0]:columns[1]]
+            colour[place], alpha[place] = seen, solid
+        picture = _to_srgb(bleed(colour, alpha))
+        known = alpha > 0.5
+        _save(out, name, np.dstack([picture * FAR_MEAN / picture[known].mean(), alpha]))
 
 
 # --- bark: numpy only, so that it tiles exactly --------------------------------------------------------------------
@@ -863,7 +1166,8 @@ def main(arguments):
         return 1 if problems else 0
     options.out.mkdir(parents=True, exist_ok=True)
     write_bark(options.out)
-    write_sheet(options.out)
+    write_sheets(options.out)
+    write_far(options.out)
     return 0
 
 

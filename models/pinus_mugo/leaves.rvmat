@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: CC0-1.0
 
-// Shoots and cones, levels 0 to 2.
+// The shoots with cones and the solid cones, levels 0 and 1. branches.rvmat is the same for the other sheet.
 
 // Light: the numbers of the game's spruce bush, rounded, so that both react alike side by side. They are not plain
 // colours in this shader, and their meaning is not documented.
@@ -15,7 +15,7 @@ PixelShaderID = "TreeAdv";
 VertexShaderID = "TreeAdv";
 // The first two numbers are the same in trunk.rvmat and far.rvmat, so that shoots stay on their stems. The other two
 // move the shoots by the wind mask.
-plantWind[] = {0.01, 0.01, 50.95, 2.5};
+plantWind[] = {0.01, 0.01, 50.99, 2.5};
 treeColorization[] = {-0.08, -25, 8, 0};
 class Stage1
 {

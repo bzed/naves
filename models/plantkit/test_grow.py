@@ -107,6 +107,31 @@ class Cards(unittest.TestCase):
                 self.assertAlmostEqual(math.hypot(*normal), 1.0)
                 self.assertGreater(dot(normal, sub(point, CENTRE)), 0.0)
 
+    def test_a_share_of_the_cards_own_direction_is_mixed_into_its_normals(self):
+        outward = cards(SHOOTS, CENTRE, SHEET, width=0.1, both_sides=True)
+        own = cards(SHOOTS, CENTRE, SHEET, width=0.1, both_sides=True, own_share=1.0)
+        mixed = cards(SHOOTS, CENTRE, SHEET, width=0.1, both_sides=True, own_share=0.25)
+        self.assertEqual(mixed.points, outward.points)
+        for i, (a, b, both) in enumerate(zip(outward.faces, own.faces, mixed.faces)):
+            # the back has the normals of its front, not its own
+            front = winding_normal(own, own.faces[i - i % 2])
+            unit = tuple(c / math.hypot(*front) for c in front)
+            for n, m, k in zip(a.normals, b.normals, both.normals):
+                self.assertAlmostEqual(math.dist(m, unit), 0.0)
+                expected = tuple(0.75 * x + 0.25 * y for x, y in zip(n, m))
+                self.assertAlmostEqual(math.dist(k, tuple(c / math.hypot(*expected) for c in expected)), 0.0)
+        with self.assertRaises(ValueError):
+            cards(SHOOTS, CENTRE, SHEET, width=0.1, both_sides=True, own_share=1.1)
+
+    def test_a_shoot_that_is_not_crossed_is_its_card_with_the_level_edges(self):
+        crossed = cards(SHOOTS, CENTRE, SHEET, width=0.1, both_sides=True)
+        single = cards(SHOOTS, CENTRE, SHEET, width=0.1, both_sides=True, crossed=False)
+        self.assertEqual(len(single.faces), 2 * len(SHOOTS))
+        for i, face in enumerate(single.faces):
+            of_cross = crossed.faces[i // 2 * 4 + i % 2]
+            self.assertEqual(corners(single, face), corners(crossed, of_cross))
+            self.assertEqual((face.normals, face.uvs), (of_cross.normals, of_cross.uvs))
+
     def test_a_card_is_wound_as_its_normals_point(self):
         # shoots that grow away from the centre: it lies almost in the plane of both cards
         rng = random.Random(1)

@@ -54,18 +54,55 @@ class Seam(unittest.TestCase):
 
 
 class Bleed(unittest.TestCase):
-    def test_colour_goes_sixteen_pixels_beyond_the_edge_and_no_further(self):
+    def test_colour_goes_sixteen_pixels_beyond_the_edge(self):
         colour, alpha = np.zeros((64, 64, 3)), np.zeros((64, 64))
-        # two colours, so that a pixel out of reach, which gets their mean, differs from a bled one
         colour[:, 20:22], colour[:, 22:24] = (0.2, 0.6, 0.1), (0.4, 0.2, 0.3)
         alpha[:, 20:24] = 1.0
         given = colour.copy(), alpha.copy()
         bled = textures.bleed(colour, alpha)
         np.testing.assert_allclose(bled[32, 4:22], np.tile((0.2, 0.6, 0.1), (18, 1)))
         np.testing.assert_allclose(bled[32, 22:40], np.tile((0.4, 0.2, 0.3), (18, 1)))
-        np.testing.assert_allclose(bled[32, [3, 40, 63]], np.tile((0.3, 0.4, 0.2), (3, 1)))
         np.testing.assert_array_equal(colour, given[0])
         np.testing.assert_array_equal(alpha, given[1])
+
+    def test_further_out_the_nearer_field_counts_and_not_the_mean_of_the_sheet(self):
+        colour, alpha = np.zeros((256, 256, 3)), np.zeros((256, 256))
+        green, brown = np.array((0.2, 0.6, 0.1)), np.array((0.4, 0.2, 0.1))
+        colour[96:160, :32], colour[96:160, 224:] = green, brown
+        alpha[96:160, :32] = alpha[96:160, 224:] = 1.0
+        bled = textures.bleed(colour, alpha)
+        for row, column in ((128, 60), (60, 10), (190, 50)):
+            np.testing.assert_allclose(bled[row, column], green, atol=0.02)
+            np.testing.assert_allclose(bled[row, 255 - column], brown, atol=0.02)
+        # nothing dark or strange anywhere
+        self.assertTrue((bled.min(axis=(0, 1)) >= np.minimum(green, brown) - 1e-9).all())
+        self.assertTrue((bled.max(axis=(0, 1)) <= np.maximum(green, brown) + 1e-9).all())
+
+    def test_a_picture_without_anything_on_it_stays_black(self):
+        self.assertEqual(np.abs(textures.bleed(np.ones((8, 16, 3)), np.zeros((8, 16)))).max(), 0.0)
+
+
+class Mca(unittest.TestCase):
+    def test_the_opaque_part_has_the_mean_of_the_game_and_is_darker_inside(self):
+        rise = np.tile(np.linspace(1.0, 0.0, 64)[:, None], (1, 64))
+        alpha = np.zeros((64, 64))
+        alpha[:, 16:48] = 1.0
+        mca = textures._mca(0.4 + 0.6 * rise, alpha)
+        self.assertEqual(mca.shape, (64, 64, 4))
+        self.assertAlmostEqual(mca[:, 16:48].mean(), textures.MCA_MEAN, places=3)
+        self.assertGreater(mca[0, 32, 0], mca[63, 32, 0] + 0.15)
+        np.testing.assert_array_equal(mca[..., 0], mca[..., 3])
+
+
+class Wind(unittest.TestCase):
+    def test_a_shoot_moves_most_at_its_tip_and_not_at_its_foot(self):
+        red = textures._wind("pinusmugo_wind_co", [(0.25, 0.25, 0.5, 0.75)], [(0.75, 0.25, 0.9, 0.5)], 0.15)[..., 0]
+        size = len(red)
+        column = red[:, int(0.375 * size)]
+        self.assertAlmostEqual(column[int(0.7495 * size) - 1], 0.0, places=2)
+        self.assertGreater(column[int(0.2505 * size) + 1], 0.95)
+        self.assertEqual(column[int(0.1 * size)], 0.0)
+        self.assertAlmostEqual(red[int(0.6 * size), int(0.8 * size)], 0.15)
 
 
 class Normals(unittest.TestCase):
@@ -139,11 +176,19 @@ class Folder(unittest.TestCase):
                 shoots[str(number)] = rect
             else:
                 cones[("violet", "brown")[number - 6]] = rect
-        self.sheet = {"shoots": shoots, "cones": cones}
+        branch_alpha, branches = np.zeros((size, size), np.uint8), {}
+        for number, name in enumerate(("0", "1", "2", "mat")):
+            left, top = 16 + 1000 * (number % 2), 16 + 1000 * (number // 2)
+            branch_alpha[top:top + 640, left:left + 640] = np.tile(stripes(96, 160), (2, 2))
+            branches[name] = [left / size, 1 - (top + 640) / size, (left + 640) / size, 1 - top / size]
+        self.sheet = {"shoot_sheet_m": 0.5, "shoots": shoots, "cones": cones, "branch_sheet_m": 1.0,
+                      "branches": branches}
         for name, pixels in textures.SIZES.items():
-            Image.new("RGBA" if name.endswith("ca") else "RGB", (pixels, pixels), 90).save(self.out / f"{name}.png")
-        Image.merge("RGBA", [*Image.new("RGB", (size, size)).split(), Image.fromarray(alpha)]).save(
-            self.out / "pinusmugo_ca.png")
+            mode, colour = ("RGBA", (23, 23, 23, 255)) if name.endswith("ca") else ("RGB", 90)
+            Image.new(mode, textures.both_sides(pixels), colour).save(self.out / f"{name}.png")
+        for name, channel in (("pinusmugo_ca", alpha), ("pinusmugo_branch_ca", branch_alpha)):
+            Image.merge("RGBA", [*Image.new("RGB", (size, size)).split(), Image.fromarray(channel)]).save(
+                self.out / f"{name}.png")
         self.write_sheet()
 
     def write_sheet(self):
@@ -183,6 +228,24 @@ class Folder(unittest.TestCase):
 
         self.change_alpha(change)
         self.assertEqual(textures.check(self.out), ["cone brown covers 0 % of its rectangle, not 50 % or more"])
+
+    def test_a_branchlet_that_is_cut_off_or_nearly_empty_fails(self):
+        self.sheet["branches"]["mat"][2] = 1.01
+        self.write_sheet()
+        self.assertTrue(any("branch mat leaves the picture" in p for p in textures.check(self.out)))
+        self.sheet["branches"]["mat"][2] = self.sheet["branches"]["mat"][0] + 640 / textures.SHEET_PX
+        path = self.out / "pinusmugo_branch_ca.png"
+        picture = np.array(Image.open(path))
+        picture[16:656, 100:656, 3] = 0
+        Image.fromarray(picture).save(path)
+        self.write_sheet()
+        problems = textures.check(self.out)
+        self.assertTrue(any(p.startswith("branch 0 covers") for p in problems), problems)
+        self.assertEqual(len(problems), 1, problems)
+
+    def test_a_far_picture_that_is_too_bright_fails(self):
+        Image.new("RGBA", (1024, 512), (64, 75, 45, 255)).save(self.out / "pinusmugo_flat_far_ca.png")
+        self.assertEqual(textures.check(self.out), ["pinusmugo_flat_far_ca: the mean of the opaque part is 61, not 20 to 25"])
 
     def test_a_rectangle_outside_the_picture_is_named_once(self):
         size = textures.SHEET_PX
