@@ -12,6 +12,7 @@ mod category;
 mod entrances;
 mod filter;
 mod grid;
+mod house;
 mod openings;
 pub mod shape;
 mod tags;
@@ -29,6 +30,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub use filter::is_building;
+pub use house::is_house;
 pub use tags::{Tag, Tags, parse_tags};
 
 use crate::catalog_read::{

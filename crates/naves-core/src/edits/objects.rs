@@ -131,7 +131,7 @@ pub struct PlacedModel {
     pub at: (f64, f64),
     /// Rotation in degrees clockwise from north.
     pub yaw_deg: f64,
-    /// Pitch in degrees, nose up; 0 for upright. Road parts, junctions, bridges and panels are built upright.
+    /// Pitch in degrees, nose up; 0 for upright. Houses, road parts, junctions, bridges and panels are built upright.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub pitch_deg: f64,
     /// Roll in degrees, right side down.
@@ -160,7 +160,7 @@ pub struct NewModel {
     pub at: (f64, f64),
     /// Rotation in degrees clockwise from north; the operations store it in `0..360`.
     pub yaw_deg: f64,
-    /// Pitch in degrees, nose up; 0 for upright. Road parts, junctions, bridges and panels are built upright.
+    /// Pitch in degrees, nose up; 0 for upright. Houses, road parts, junctions, bridges and panels are built upright.
     pub pitch_deg: f64,
     /// Roll in degrees, right side down.
     pub roll_deg: f64,

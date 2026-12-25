@@ -7,6 +7,8 @@
 //! NAVES_3D_PROJECT=<copy of the project> NAVES_3D_OUT=<folder for the pictures> XDG_CACHE_HOME=<folder> \
 //!   cargo test -p naves --release boxes_of_a_real_project -- --ignored --nocapture
 //! ```
+//!
+//! `examples/berchtesgaden/images/3d-view.png` is its picture `far`, scaled down from 1920 x 1080 to 1600 x 900.
 
 #![expect(
     clippy::print_stdout,

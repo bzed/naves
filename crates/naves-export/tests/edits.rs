@@ -1452,6 +1452,29 @@ fn a_turned_road_part_stays_upright_on_a_map_without_roads() {
 }
 
 #[test]
+fn a_turned_house_stays_upright_and_needs_no_road_catalogue() {
+    let (dir, env, proj) = setup();
+    // no OpenStreetMap data and no drawn way: the road stage reads no catalogue
+    let p = project(&proj, false);
+    let mut edits = ObjectEdits::default();
+    let model = r"dz\structures\residential\houses\house_1w01.p3d";
+    let mut house = new_model(model, (lat_of(750.0), lon_of(250.0)), 30.0, 1.0);
+    (house.pitch_deg, house.roll_deg) = (20.0, -10.0);
+    edits.add_model(house).unwrap();
+    edits.save(&proj).unwrap();
+    let mut tools = env.tools();
+    tools.dayz_server = dir.path().join("no server");
+
+    let g = generate_with(&proj, &p, &tools, Stages::default(), &quiet).unwrap();
+    assert_eq!(g.objects.len(), 1);
+    assert_eq!((g.pitches[0], g.rolls[0]), (0.0, 0.0));
+    let warnings: Vec<&String> = (g.warnings.iter())
+        .filter(|w| w.contains("model 1") && w.contains("built upright"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{:?}", g.warnings);
+}
+
+#[test]
 fn a_turned_road_part_without_a_server_install_is_a_warning() {
     let (dir, env, proj) = setup();
     // no OpenStreetMap data and no drawn way: nothing else needs the road models

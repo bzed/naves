@@ -39,7 +39,7 @@ const SET_DOWN_REAL_M: f64 = 0.05;
 /// The least distance from the zero of a model at which the ground under it is read, in map metres.
 const REACH_M: f64 = 0.5;
 /// Why an object cannot follow the ground.
-const UPRIGHT_STAYS: &str = "Follow the ground: road and bridge parts always stand upright, the build turns them only by the yaw.";
+const UPRIGHT_STAYS: &str = "Follow the ground: houses, road and bridge parts always stand upright, the build turns them only by the yaw.";
 const BUILT_STAYS: &str =
     "Follow the ground: what the build made has no pitch and roll of its own to change.";
 
@@ -584,7 +584,7 @@ impl NavesApp {
                 "Rotate: drag the ring. What the build made turns only around the vertical.".into()
             }
             ToolId::ROTATE => {
-                "Rotate: drag the ring. Road and bridge parts stand upright and turn only around the vertical."
+                "Rotate: drag the ring. Houses, road and bridge parts stand upright and turn only around the vertical."
                     .into()
             }
             _ if handles.is_empty() => {
