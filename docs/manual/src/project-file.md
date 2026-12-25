@@ -478,8 +478,9 @@ names the file and the line. Models of the game that the file does not tag are n
 
 ## `[forest_objects]`
 
-How many forest objects the map gets: hunting stands, feeding places, beetle traps, anthills and wood piles. Nothing is
-placed until the [vegetation](vegetation.md) is switched on: the forest objects need its forest outline.
+How many [forest objects](vegetation.md#forest-objects) the map gets: hunting stands, feeding places, beetle traps,
+anthills and wood piles. Forest objects are not switched on yet: the values are read and checked, and take effect when
+they are. They also need the [vegetation](vegetation.md), which has the forest outline.
 
 Each value is a density per km² of forest, 0 to 50, and counts the random ones; 0 places none of them. Forest is the
 forest outline without the dwarf-pine belt and the tree groups. What OpenStreetMap maps (`amenity=hunting_stand`,
@@ -513,9 +514,10 @@ density = 1.0
 big_rocks = "grey"
 ```
 
-`density` is a factor on the number of rocks, 0 to 4; 0 places none. The default is 1. `big_rocks` is the colour of the
-big rocks: `"grey"` (default) or `"bright"`, as limestone. Náves does not know the geology. The seed is
-`[vegetation] seed`.
+`density` is a factor on the number of rocks, 0 to 4; 0 places none. The default is 1. The Berchtesgaden example gets
+about 78 000 rocks at density 1; a high density on a large alpine map can reach several hundred thousand. `big_rocks`
+is the colour of the big rocks: `"grey"` (default) or `"bright"`, as limestone. Náves does not know the geology. The
+seed is `[vegetation] seed`.
 
 ## `[weather]`
 

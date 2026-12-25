@@ -14,8 +14,8 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - `naves.toml` has a table `[forest_objects]`: how many hunting stands, feeding shacks, feeding racks, beetle traps,
-  anthills and rows of wood piles the map gets per km² of forest (0 to 50). Nothing is placed until the
-  vegetation is switched on.
+  anthills and rows of wood piles the map gets per km² of forest (0 to 50). Forest objects are not switched on yet:
+  the build places none. They also need the vegetation.
 - `naves.toml` has a table `[rocks]`: `density` (0 to 4, default 1) and `big_rocks` (`"grey"` or `"bright"`). Rocks
   are not switched on yet: the build places none.
 - The build places rocks (switched off in this version): big rocks before the trees, which keep 1 m from them, and
@@ -23,7 +23,8 @@ All notable changes to this project are documented here. The format follows
   section in `build/report.json`, their addons and a check of the installed models. The Berchtesgaden example asks for
   bright big rocks.
 - The build places the forest objects (switched off in this version): hunting stands and feeding places of
-  OpenStreetMap and random ones, with the trees kept off them, edits in the editor, a `forest_objects` section in
+  OpenStreetMap and random ones, beetle traps, anthills and rows of 2 to 5 wood piles (mostly 3), with the trees kept
+  off them (dead and untagged models of a `[[fill]]` of trees too), edits in the editor, a `forest_objects` section in
   `build/report.json`, their addons, a check of the installed models and loot entries for stands and shacks.
 - Buildings placed by hand are listed for loot: every object of the map whose class the server mission knows
   (`mapgroupproto.xml` of `dayzOffline.enoch`) gets its entry in the built mission's `mapgrouppos.xml`. Loot itself
@@ -588,17 +589,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- A `[[fill]]` of trees with dead or untagged models keeps the distance of trees to forest objects, not that of bushes
-  (the forest object stage is still off).
-- Rows of wood piles are mostly 3 long, as intended (the forest object stage is still off): most were cut to 2. A row
-  may now stand up to 2.5 m from its track where something is in the way (up to 4 m on a bend), and places where the
-  whole row fits are used first.
 - A model placed by hand stands on the ground as the game draws it (two triangles per cell). At sharp edges of the
   terrain it could hang or sink by up to a few metres. The same holds for the pad under a road part placed by hand
   and for a pole model of your own.
 - Trees and bushes of the vegetation stage stand with their foot on the ground. Before, the middle of the model was put
   at ground height, so that a big spruce stood about 12 m deep in the ground. The forest is now taller. The dwarf pines
   of the belt keep their look: the default of `belt_pine_sink_m` grows by the depth they had by mistake.
+  In a project with its own `belt_pine_sink_m` the pines stand about 1.9 m higher than before; add that to both numbers
+  to keep the look.
 - With dayzmake-core 0.7.3 a chosen mod whose `addons` folder cannot be read is reported as unreadable with the reason,
   not as a mod without PBOs, and a placed MLOD model with Edit LODs, or with `autocenter` outside its Geometry LOD, stands
   where the map shows it.

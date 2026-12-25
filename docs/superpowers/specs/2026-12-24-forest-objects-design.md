@@ -107,7 +107,7 @@ items each), none for the other models. Náves copies that file and empties `map
 - **On the official maps the author's zero is on the ground** for all objects of 3.2: the lowest point lies under the ground by the "below" of the table, within 5 cm (median).
 - **The engine leans the wood piles with the ground by itself** (`placement = slopelandcontact`); in the file they are upright.
 - **The stones** lie with their zero on the ground too, which hides 25 to 50 % of their height. The big rocks lie deeper (medians): `rock_apart1` with the zero 1.8 m under the ground, `rock_apart2` 0 m, `rock_monolith3` 2.3 m, `rock_monolith4` 3.3 m.
-- **Náves gets it wrong today in two places.** Models placed by hand are written with the centre at ground height, so a hunting stand is 3.4 m too deep; `model-catalog` fixes that. Generated **plants** have the same fault: a
+- **Náves gets it wrong today in two places.** Models placed by hand are written with the centre at ground height, so a hunting stand is 3.4 m too deep; `model-catalog` fixed that, and this work took their ground from `sample_game`, as the game draws it. Generated **plants** have the same fault: a
   large spruce (`t_PiceaAbies_3f`, 29 m) stands 12 m too deep. The vegetation is switched off, so no released map shows it, but every picture of the forest so far does.
 - The dwarf pines were judged on such pictures. Their setting of 0.6 to 1.0 m was really 2.5 to 2.9 m, because the centre of the small Scots pine is 1.93 m above its zero.
 
@@ -230,7 +230,7 @@ The same holds for big rocks (5.8), also for one that the user put in the place 
   choice does not look at edits at all, so two objects may end up close together if the user puts them there. A deletion of a candidate that is not chosen does nothing. Only an edit of a mapped object that OpenStreetMap no longer has is reported as orphaned; a moved
   one is then kept as an object of its own, as for the roads.
 - A model from 3.2 gets its height by 5.4, also after a move or as a replacement. Any other model that replaces one stands with its author's zero on the ground.
-- Models placed by hand (`edits/objects.toml`) stand with their author's zero on the ground plus the user's offset. That comes with `model-catalog`; this work only checks it in the game.
+- Models placed by hand (`edits/objects.toml`) stand with their author's zero on the ground plus the user's offset. The centre came with `model-catalog`. This work changed the ground under them from the bilinear height to `Heightmap::sample_game`, the two triangles per cell that the game draws, and checked it in the game.
 - A deleted object is not replaced by another one, and an edit moves no other object. An edited object stands where the user put it, whatever the rules say.
 - `naves.toml` gets a table `[forest_objects]` with the density of each kind per km² (`hunting_stand`, `feed_shack`, `feed_rack`, `beetle_trap`, `anthill`, `wood_piles`), 0 to 50, 0 for none **of the random ones**. The seed is `[vegetation] seed`.
 - `report.json` gets a section `forest_objects`: per kind mapped, random, wanted, moved and left out. Findings only for mapped objects that were left out.
@@ -271,7 +271,7 @@ Two kinds, because one needs room and the other fits anywhere:
   up to 10 % of the height lower at random, always so deep that no corner hangs in the air. Up to 45° slope for stones, 35° for big rocks.
   `stone8` (all looks) only up to 22°: its mesh does not fill its box, and on steeper ground one end stands more than 0.15 m clear (at scale 1; worked out from the mesh). Another stone lies there.
   A place is not used where a bottom edge would stand more than 0.05 m above the ground, or where the ground in the middle rises above the model's ground plane by more than half of what the rock shows on flat
-  ground (a step, such as a road bank).
+  ground (a step, such as a road bank). On slopes over about 38° this rule also changes the mix of models: rocks lean by at most 25°, so they lie deeper there, and models that are low for their width are refused first.
 - **Plants:** stones keep 0.3 m plus their half width from a trunk, and the foot of every bush stays 0.3 m outside their leaned outline. No plant gives way.
 - **Kept free:** nothing on a road, path, rail bed, water, lot, building, runway or piste, nor on a forest object. Stones keep 1 m from a road's edge, big rocks 4 m. No big rock stands in the view of a stand, in front of a shack's ladder,
   or under a power line. Stones may lie on moved ground, big rocks not.

@@ -147,8 +147,9 @@ from 20000 to 30000 not), and zero with the property `autocenter = 0` in the Geo
 dayzmake-core (`ModelShape::binarized_center`), whose documentation has the rules in full, measured with
 `binarize.exe` 1.30.164484; animations and `model.cfg` do not change it.
 
-Náves does this for placed models and for the plants of the vegetation stage: their heights are those of the models'
-origin, and the build adds `M c` when it writes the world file (`build.rs`, `to_centre`). The example
+Náves does this for placed models, the plants of the vegetation stage, the forest objects and the rocks: their
+heights are those of the models' origin, and the build adds `M c` when it writes the world file (`build.rs`,
+`to_centre`). The example
 `ground-levels` of `naves-export` prints how far the plants of a build stand above or below the ground.
 
 The game turns the object of a model by 180 degrees when its `Land_` class has `reversed` (mods; no model of the
