@@ -306,7 +306,8 @@ nothing and the status line says why.
 ### Moving, turning and scaling in 3D
 
 While **Move** (**G**), **Rotate** (**R**) or **Scale** (**Shift+R**) is the tool, the selected object carries a gizmo:
-handles of the same size however far away the object is, drawn over everything else. Drag one:
+handles of the same size however far away the object is, drawn over everything else. Drag one by its line or by its
+letter:
 
 | Tool | Handles | What a drag does |
 |---|---|---|

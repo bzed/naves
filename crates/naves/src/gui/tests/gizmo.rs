@@ -111,6 +111,46 @@ fn a_handle_is_picked_within_eight_points() {
     }
 }
 
+/// The middles of the discs with the letters, in the order in which the handles are drawn.
+fn letters(eye: &Eye, gizmo: &Gizmo) -> Vec<Pos2> {
+    let discs = shapes(gizmo, eye, None, false);
+    let discs = discs.iter().filter_map(|shape| match shape {
+        Shape::Circle(disc) if disc.radius > 8.0 => Some(disc.center),
+        _ => None,
+    });
+    discs.collect()
+}
+
+#[test]
+fn a_letter_is_part_of_its_handle() {
+    for step in 0..36 {
+        let (sin, cos) = (f64::from(step) * 10.0 + 3.0).to_radians().sin_cos();
+        let e = eye(DVec3::new(50.0 * sin, -50.0 * cos, 30.0));
+        for handles in [MOVE, TURN] {
+            let g = gizmo(&handles);
+            let letters = letters(&e, &g);
+            assert_eq!(letters.len(), 3);
+            for (at, handle) in letters.into_iter().zip(handles) {
+                for off in [vec2(0.0, 0.0), vec2(5.5, 5.5), vec2(-8.0, 0.0)] {
+                    assert_eq!(g.pick(&e, at + off), Some(handle), "{off:?} at {step}");
+                }
+            }
+        }
+    }
+    // beyond the letter it is no more
+    let (e, g) = (slanted(), gizmo(&MOVE));
+    let up = letters(&e, &g)[2];
+    assert_eq!(g.pick(&e, up - vec2(0.0, 9.5)), None);
+    // and pulled by its letter an arrow moves as by its line
+    let by = vec2(0.0, -40.0);
+    let (letter, line) = (up, up + vec2(0.0, 40.0));
+    let pulls = [letter, line].map(|from| match drag(&e, &g, from, &[from + by]) {
+        Pull::Lift(metres) => metres,
+        other => panic!("{other:?}"),
+    });
+    assert!((pulls[0] - pulls[1]).abs() < 0.1 * pulls[1], "{pulls:?}");
+}
+
 #[test]
 fn there_is_no_gizmo_behind_the_camera_or_outside_the_view() {
     let mut e = slanted();
@@ -138,7 +178,7 @@ fn the_letter_of_a_ring_is_clear_of_the_other_rings() {
                     .min_by(f32::total_cmp)
                     .unwrap()
             };
-            let tip = g.tip(&e, handle).unwrap();
+            let tip = g.letter(&e, handle).unwrap();
             assert!(clear(tip) > 12.0, "{handle:?} at {step}: {}", clear(tip));
         }
     }

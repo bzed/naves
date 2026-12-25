@@ -10,7 +10,7 @@ use eframe::egui::{self, Color32, PointerButton, Pos2, Shape, Stroke, Vec2, vec2
 use naves_render::{DVec3, Hit, ObjectKey};
 
 use super::{DragRole, Pointed, ViewEvent, ViewKind, drag_role};
-use crate::gui::edit::gizmo::{Axis, Eye, Gizmo, Grip, Handle};
+use crate::gui::edit::gizmo::{Axis, Eye, Gizmo, Grip, Handle, TAG_PT};
 use crate::gui::theme::gizmo as colours;
 
 /// The width of a line and of its dark edge on each side, in points.
@@ -25,8 +25,7 @@ const BACK_PT: f32 = 1.5;
 const REST: f32 = 0.3;
 /// The length and half the width of the head of an arrow.
 const HEAD_PT: (f32, f32) = (13.0, 5.5);
-/// The radius of the disc of a letter, and half the height of the letter.
-const TAG_PT: f32 = 8.5;
+/// Half the height of a letter.
 const LETTER_PT: f32 = 3.8;
 /// Half the side of the square of the scale handle.
 const SQUARE_PT: f32 = 6.0;
@@ -159,19 +158,23 @@ pub fn shapes(gizmo: &Gizmo, eye: &Eye, marked: Option<Handle>, held: bool) -> V
                 1.0
             },
         };
-        let (Some(line), Some(tip)) = (gizmo.line(eye, handle), gizmo.tip(eye, handle)) else {
+        let Some(line) = gizmo.line(eye, handle) else {
             continue;
         };
         match handle {
-            Handle::Move(axis) => arrow(&mut out, &look, &line, axis),
-            Handle::Turn(axis) => {
-                ring(&mut out, &look, gizmo, eye, axis, &line);
-                tag(&mut out, &look, tip, axis);
-            }
+            Handle::Move(_) => arrow(&mut out, &look, &line),
+            Handle::Turn(axis) => ring(&mut out, &look, gizmo, eye, axis, &line),
             Handle::Scale => {
                 look.line(&mut out, &line);
-                square(&mut out, &look, tip);
+                if let Some(tip) = gizmo.tip(eye, handle) {
+                    square(&mut out, &look, tip);
+                }
             }
+        }
+        if let (Handle::Move(axis) | Handle::Turn(axis), Some(at)) =
+            (handle, gizmo.letter(eye, handle))
+        {
+            tag(&mut out, &look, at, axis);
         }
     }
     let radius = LINE_PT + EDGE_PT;
@@ -233,7 +236,7 @@ impl Look {
     }
 }
 
-fn arrow(out: &mut Vec<Shape>, look: &Look, line: &[Pos2], axis: Axis) {
+fn arrow(out: &mut Vec<Shape>, look: &Look, line: &[Pos2]) {
     let [from, to] = *line else {
         return;
     };
@@ -248,7 +251,6 @@ fn arrow(out: &mut Vec<Shape>, look: &Look, line: &[Pos2], axis: Axis) {
         out,
         &[to, base + way.rot90() * half, base - way.rot90() * half],
     );
-    tag(out, look, to + way * (TAG_PT + 4.0), axis);
 }
 
 /// The ring, its half behind the object thin and first.

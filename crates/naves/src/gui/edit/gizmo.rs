@@ -21,6 +21,10 @@ use crate::gui::viewport::terrain::{ndc, screen_of};
 pub const SIZE_PT: f32 = 90.0;
 /// How near to a handle the pointer grabs it, in points.
 pub const GRAB_PT: f32 = 8.0;
+/// The radius of the disc with the letter of a handle, in points. All of it belongs to the handle.
+pub const TAG_PT: f32 = 8.5;
+/// How far the disc of an arrow is from its tip, in points.
+const TAG_GAP_PT: f32 = 4.0;
 /// Where the arrows begin, as a share of their length: the middle is left to the object.
 const START: f64 = 0.2;
 /// An axis nearer to the line of sight than this has no arrow, and a ring this near to its edge turns by the way along
@@ -199,14 +203,30 @@ impl Gizmo {
         Some((0..=RING_PARTS).map(point).collect())
     }
 
-    /// Where the letter of `handle` goes, or the end of the scale handle; [`None`] for one that is not offered from
-    /// here. A ring has it where it is furthest from the lines of the other rings.
+    /// The end of the arrow or of the scale handle; [`None`] for a ring, and for one that is not offered from here.
     #[must_use]
     pub fn tip(&self, eye: &Eye, handle: Handle) -> Option<Pos2> {
+        match handle {
+            Handle::Turn(_) => None,
+            Handle::Move(_) | Handle::Scale => self.line(eye, handle)?.last().copied(),
+        }
+    }
+
+    /// The middle of the disc with the letter of `handle`; [`None`] for one without a letter, and for one that is not
+    /// offered from here. An arrow has it beyond its tip, a ring where it is furthest from the lines of the other rings.
+    #[must_use]
+    pub fn letter(&self, eye: &Eye, handle: Handle) -> Option<Pos2> {
         let line = self.line(eye, handle)?;
-        let Handle::Turn(_) = handle else {
-            return line.last().copied();
-        };
+        match handle {
+            Handle::Move(_) => {
+                let [from, to] = *line.as_slice() else {
+                    return None;
+                };
+                return Some(to + (to - from).normalized() * (TAG_PT + TAG_GAP_PT));
+            }
+            Handle::Turn(_) => {}
+            Handle::Scale => return None,
+        }
         let others = self.handles.iter().filter(|other| **other != handle);
         let others: Vec<_> = others.filter_map(|&other| self.line(eye, other)).collect();
         // the middle too, for a ring that is alone
@@ -221,7 +241,8 @@ impl Gizmo {
             .max_by(|a, b| clear(*a).total_cmp(&clear(*b)))
     }
 
-    /// The handle under the screen position `pos`: the nearest within [`GRAB_PT`].
+    /// The handle under the screen position `pos`: the one whose letter is there, else the nearest line within
+    /// [`GRAB_PT`].
     #[must_use]
     pub fn pick(&self, eye: &Eye, pos: Pos2) -> Option<Handle> {
         if !self.is_seen(eye) || !eye.rect.contains(pos) {
@@ -230,10 +251,15 @@ impl Gizmo {
         self.handles
             .iter()
             .filter_map(|&handle| {
-                let line = self.line(eye, handle)?;
-                Some((handle, off_the_line(pos, &line)?))
+                let line = off_the_line(pos, &self.line(eye, handle)?);
+                let line = line.filter(|near| *near <= GRAB_PT);
+                // on the disc this is less than nothing: a letter is drawn over the lines
+                let letter = self
+                    .letter(eye, handle)
+                    .map(|at| (pos - at).length() - TAG_PT);
+                let letter = letter.filter(|near| *near <= 0.0);
+                Some((handle, letter.or(line)?))
             })
-            .filter(|&(_, near)| near <= GRAB_PT)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(handle, _)| handle)
     }
@@ -261,8 +287,8 @@ fn distance(pos: Pos2, a: Pos2, b: Pos2) -> f32 {
     (pos - (a + along * share)).length()
 }
 
-/// Two unit vectors across `axis`, such that the turn from the first to the second is counter-clockwise about it. For
-/// the axes of the world they are the other two, in order.
+/// Two unit vectors across `axis`, such that the turn from the first to the second is counter-clockwise about it: for
+/// east they are north and up, for north up and east, for up north and west.
 fn across(axis: DVec3) -> (DVec3, DVec3) {
     // the axis of the world that is furthest from it
     let other = if axis.y.abs() < 0.8 && axis.y.abs() <= axis.x.abs().max(axis.z.abs()) {
