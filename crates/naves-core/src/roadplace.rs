@@ -2034,8 +2034,6 @@ impl<'a> Placer<'a> {
                 // ask for, so the search stops there and costs at most that much reported exposure against the best
                 // fit (a fit's end can sit sideways of the line, so it may show even less than the line's best)
                 let floor = searched.map_or(f64::INFINITY, |(_, shows)| shows + SHOWS_TOLERATED_M);
-                // a road that comes back to the one above may circle to reach its end there
-                let returns = comes_back(&line, most, &under, under.top_half + END_DETOUR_M);
                 let mut best: Option<(f64, Vec<FitPiece>, Pose)> = None;
                 for depth in depths {
                     let s_end = (total - depth).max(s_cur);
@@ -2045,13 +2043,9 @@ impl<'a> Placer<'a> {
                         continue;
                     }
                     let cut = line.pose_at(s_end);
-                    let length = polyline_length(&trial);
                     for goal in [EndGoal::Free, EndGoal::Fixed(cut)] {
                         let (pieces, end) =
                             self.fit_quiet(&trial, pose, goal, family, &stretch_id)?;
-                        if returns && detours(&pieces, length) {
-                            continue;
-                        }
                         let violation = exposure(end, half, &under);
                         if best.as_ref().is_none_or(|(v, _, _)| violation < *v) {
                             best = Some((violation, pieces, end));
