@@ -1322,7 +1322,7 @@ fn a_placed_model_is_in_the_world() {
     );
     assert!((object.yaw - 30.0_f64.to_radians()).abs() < 1e-9);
     assert!((object.scale - 1.5).abs() < 1e-9);
-    let ground = f64::from(g.heightmap.sample(x, y).height);
+    let ground = g.heightmap.sample_game(x, y);
     assert!(
         (f64::from(*height) - (ground + 1.0)).abs() < 0.01,
         "{height} is not {ground} plus 1 m"
@@ -1335,7 +1335,7 @@ fn a_placed_model_is_in_the_world() {
         .zip(&g.heights)
         .find(|(o, _)| o.model == STONE)
         .unwrap();
-    let ground = f64::from(g.heightmap.sample(x, y).height);
+    let ground = g.heightmap.sample_game(x, y);
     assert!(
         (f64::from(*height) - ground).abs() < 0.01,
         "{height} {ground}"

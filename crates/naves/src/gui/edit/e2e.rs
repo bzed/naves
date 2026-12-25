@@ -1359,9 +1359,9 @@ pub(crate) fn object_edits(check: &Check<'_>) -> ObjectCheck {
     for (at, model) in placed {
         let (object, height) = placed_at(&g, model, at)
             .unwrap_or_else(|| panic!("no {model} placed at ({:.1}, {:.1})", at.0, at.1));
-        let ground = g.heightmap.sample(at.0, at.1).height;
+        let ground = g.heightmap.sample_game(at.0, at.1);
         assert!(
-            (height - ground).abs() < 0.01,
+            (f64::from(height) - ground).abs() < 0.01,
             "the model at ({:.1}, {:.1}) stands at {height:.2} m, the ground at {ground:.2} m",
             at.0,
             at.1

@@ -9304,7 +9304,8 @@ fn fit_pad(id: u64, ring: Vec<(f64, f64)>, blend_m: f64, level: f64, attached: A
 /// [`FIT_PORT_LENGTH_M`] long, at the deck surface there, [`FIT_PORT_BLEND_M`] of blend. `earthwork = "none"` switches
 /// either off.
 ///
-/// The heights are read from `heightmap`, which must be the terrain the finish edits made and the fit not yet: a pad
+/// The heights are read from `heightmap` ([`Heightmap::sample_game`]), which must be the terrain the finish edits made
+/// and the fit not yet: a pad
 /// leaves the ground at the model's origin as it found it. A model's own `scale` brings its outline, which a catalog
 /// gives in the model's game metres, to map metres, as does the deck the bridge was built with: those sizes are not
 /// scaled by `project.scale.horizontal`, which says how big the map is, not how big the game's models are. The heights
@@ -9349,7 +9350,7 @@ fn fit_shapes(
             };
             ring.push(at);
         }
-        let ground = f64::from(heightmap.sample(origin.0, origin.1).height);
+        let ground = heightmap.sample_game(origin.0, origin.1);
         if ring.len() >= 3 {
             shapes.push(fit_pad(
                 id,
@@ -9409,7 +9410,8 @@ fn height_in_metres(height: f64, height_scale: f64) -> f64 {
 /// Places the models of `resolved` and replaces whole bridges by their entries, taking the objects of a replaced span
 /// out of `generated`, and returns what the world file gets.
 ///
-/// `heightmap` is the terrain the fit shapes made: a placed model stands on the ground at its position, a replaced
+/// `heightmap` is the terrain the fit shapes made: a placed model stands on the ground at its position, as the game draws
+/// it, a replaced
 /// bridge at the deck less the model's deck height. `height_scale` is the project's height multiplier: an offset in
 /// metres is that many map metres times it.
 fn apply_object_edits(
@@ -9454,7 +9456,7 @@ fn apply_object_edits(
             HeightMode::Ground => 0.0,
             HeightMode::Offset(metres) => metres * height_scale,
         };
-        let ground = f64::from(heightmap.sample(*x, *y).height);
+        let ground = heightmap.sample_game(*x, *y);
         objects.push(PlacedObject {
             id: None,
             model: entry.model.clone(),
@@ -11049,7 +11051,7 @@ fn deck_surfaces(
 /// no measured height and stands on the terrain, like any replaced object.
 fn pole_height(pole: &Pole, heightmap: &Heightmap) -> f32 {
     pole_model(&pole.model).map_or_else(
-        || heightmap.sample(pole.at.0, pole.at.1).height,
+        || narrow(heightmap.sample_game(pole.at.0, pole.at.1)),
         |model| narrow(pole.foot_m + model.half_height_m),
     )
 }
@@ -15651,5 +15653,90 @@ mod tests {
             ),
         ];
         assert!(!runs_against_its_way(stretch, &features));
+    }
+
+    /// One cell of 8 m whose south-east and north-west corners are 10 m up: in its middle the two triangles of the
+    /// game lie 10 m high, the bilinear patch 5 m.
+    fn saddle() -> Heightmap {
+        Heightmap {
+            size: 2,
+            cell_m: 8.0,
+            h: vec![0.0, 10.0, 10.0, 0.0],
+        }
+    }
+
+    fn placed_model(model: &str) -> PlacedModel {
+        PlacedModel {
+            id: 1,
+            model: model.to_owned(),
+            at: (0.0, 0.0),
+            yaw_deg: 0.0,
+            scale: 1.0,
+            height: HeightMode::Offset(2.0),
+            earthwork: None,
+            by: naves_core::edits::By::User,
+        }
+    }
+
+    #[test]
+    fn a_model_placed_by_hand_stands_on_the_ground_the_game_draws() {
+        let entry = placed_model("dz\\rocks\\a.p3d");
+        let resolved = ResolvedEdits {
+            models: vec![(1, &entry, (4.0, 4.0))],
+            bridges: Vec::new(),
+            models_outside: Vec::new(),
+            bridges_outside: Vec::new(),
+            broken: Vec::new(),
+        };
+        let placed = apply_object_edits(&mut Vec::new(), resolved, &saddle(), 0.5, None);
+        // 10 m of ground and the offset of 2 m at half the height scale
+        assert_eq!(placed.heights, vec![11.0]);
+    }
+
+    #[test]
+    fn the_pad_of_a_part_placed_by_hand_is_at_the_ground_the_game_draws() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let piece = naves_core::catalog::testing::synthetic_models()
+            .into_keys()
+            .find(|path| path.contains("\\roads\\parts\\asf"))
+            .unwrap();
+        let entry = placed_model(&piece);
+        let project = Project::new("Test", 47.55, 12.975, 1500.0);
+        let frame = MapGeo::new(&project).unwrap();
+        let (fits, _) = fit_shapes(
+            &[(1, &entry, (4.0, 4.0))],
+            &[],
+            Some(&catalog),
+            &frame,
+            &saddle(),
+            &project.scale,
+        );
+        let target = fits.shapes.first().and_then(|shape| shape.target);
+        assert_eq!(
+            target,
+            Some(naves_core::edits::Height::Level(
+                10.0 / project.scale.height
+            ))
+        );
+    }
+
+    #[test]
+    fn a_pole_model_of_the_user_stands_on_the_ground_the_game_draws() {
+        let pole = Pole {
+            id: ObjectId {
+                preset: POWER_PRESET.to_owned(),
+                feature: "way:1".to_owned(),
+                slot: 0,
+            },
+            at: (4.0, 4.0),
+            yaw: 0.0,
+            model: "dz\\rocks\\a.p3d".to_owned(),
+            class: naves_core::power::LineClass::Minor,
+            foot_m: 0.0,
+            added: false,
+            moved: false,
+            joint: false,
+        };
+        assert_eq!(pole_height(&pole, &saddle()), 10.0);
     }
 }

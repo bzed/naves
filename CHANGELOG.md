@@ -584,6 +584,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A model placed by hand stands on the ground as the game draws it (two triangles per cell). At sharp edges of the
+  terrain it could hang or sink by up to a few metres. The same holds for the pad under a road part placed by hand
+  and for a pole model of your own.
 - Trees and bushes of the vegetation stage stand with their foot on the ground. Before, the middle of the model was put
   at ground height, so that a big spruce stood about 12 m deep in the ground. The forest is now taller. The dwarf pines
   of the belt keep their look: the default of `belt_pine_sink_m` grows by the depth they had by mistake.
