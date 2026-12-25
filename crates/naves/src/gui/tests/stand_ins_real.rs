@@ -684,10 +684,9 @@ fn a_car_on_the_deck_of_a_truss_bridge_in_a_real_project() {
         let deck = truss.deck_height as f32;
         let is_one =
             |b: &&Instance| b.kind == StandInKind::Bridge && (b.bbox_max[1] - deck).abs() < 1e-3;
-        let found = boxes
+        boxes
             .find(is_one)
-            .map(|b| (b.corners().unwrap(), b.clone()));
-        found
+            .map(|b| (b.corners().unwrap(), b.clone()))
     };
     if there(h.state()).is_none() {
         place(&mut h, &truss.model, (3079.0, 5921.0), |_| {});
