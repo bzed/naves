@@ -538,6 +538,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The corridor step measures its roads, railways and reaches on all threads, with the same output for any number of them.
 - The search for a way of the streams off the spurs they are drawn over is faster, with the same output: it asks only the
   lines and lakes near a place, and gives a line up as soon as it is sure to be worse than the best one. The water stage is
   still off.

@@ -96,6 +96,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rayon::prelude::*;
+
 use crate::qp::{self, Problem, Row};
 use crate::railclear::{SHORT_TOLERANCE_M, densify, nearest};
 use crate::smooth::{radius_at, simplify_line};
@@ -241,7 +243,7 @@ pub fn solve(
     params: Params,
 ) -> Result<Solution, CorridorError> {
     posed(members)?;
-    let walks: Vec<Walked> = members.iter().map(Walked::of).collect();
+    let walks: Vec<Walked> = members.par_iter().map(Walked::of).collect();
     let pairs = neighbours(members);
     // what is short of an obstacle already: it is what the free window is grown from, and nothing else
     let short_of_an_obstacle = against(members, &walks, obstacles);

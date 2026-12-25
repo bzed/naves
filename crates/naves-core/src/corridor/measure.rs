@@ -32,13 +32,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rayon::prelude::*;
 use rstar::{AABB, PointDistance, RTree, RTreeObject};
 
 use super::{
     Cause, CrossingZone, Kind, Member, Obstacle, Pt, SLOPE_ROOM_REACH_M, STEP_M, Side, room,
 };
 use crate::railclear::{
-    Neighbour, SHORT_TOLERANCE_M, densify, distance_to, nearest, nearest_segment, zone_reach,
+    Neighbour, SHORT_TOLERANCE_M, densify, distance_to, nearest, nearest_place, nearest_segment,
+    zone_reach,
 };
 use crate::roadnet::{NO_NODE, lines_cross_at};
 
@@ -195,16 +197,54 @@ pub fn conflicts(
     obstacles: &[Obstacle],
     ground: Option<&Ground<'_>>,
 ) -> Vec<Run> {
-    let walks: Vec<Walk> = members.iter().map(|m| Walk::of(&m.line)).collect();
+    let walks = walks_of(members);
     let index = Index::of(members, obstacles);
     let reach = reach_m(members, obstacles);
     let boxes: Vec<Option<(Pt, Pt)>> = obstacles
         .iter()
         .map(|o| outline_bounds(&o.outline))
         .collect();
-    let mut zones: BTreeMap<(usize, usize), Vec<Zone>> = BTreeMap::new();
-    let mut per_pair: BTreeMap<(usize, usize), Vec<Run>> = BTreeMap::new();
-    for (i, (member, walk)) in members.iter().zip(&walks).enumerate() {
+    let all = Measured {
+        members,
+        walks: &walks,
+        obstacles,
+        boxes: &boxes,
+        index: &index,
+        reach,
+        ground,
+    };
+    // each member is walked on its own, and the runs come together in the order of the members
+    (0..members.len())
+        .into_par_iter()
+        .flat_map_iter(|i| all.runs_of(i))
+        .collect()
+}
+
+/// What [`conflicts`] measures each member against.
+struct Measured<'a> {
+    members: &'a [Member],
+    walks: &'a [Walk],
+    obstacles: &'a [Obstacle],
+    boxes: &'a [Option<(Pt, Pt)>],
+    index: &'a Index,
+    reach: f64,
+    ground: Option<&'a Ground<'a>>,
+}
+
+impl Measured<'_> {
+    /// The runs of the member `i` against the members after it and the obstacles, in their order.
+    fn runs_of(&self, i: usize) -> Vec<Run> {
+        let Self {
+            members,
+            obstacles,
+            ground,
+            ..
+        } = *self;
+        let (Some(member), Some(walk)) = (members.get(i), self.walks.get(i)) else {
+            return Vec::new();
+        };
+        let mut zones: BTreeMap<usize, Vec<Zone>> = BTreeMap::new();
+        let mut per_pair: BTreeMap<usize, Vec<Run>> = BTreeMap::new();
         // the pairs that are short at the sample being walked, and the run each of them grows
         let mut open: BTreeMap<usize, Running> = BTreeMap::new();
         for sample in &walk.samples {
@@ -214,14 +254,14 @@ pub fn conflicts(
                 .holds
                 .iter()
                 .any(|hold| hold.from_m <= sample.along_m && sample.along_m <= hold.to_m);
-            let mut found_here = index.nearest_each(sample.at, reach);
+            let mut found_here = self.index.nearest_each(sample.at, self.reach);
             // an area is the water itself or the berm beside it: the water keeps no room from it
             if member.kind == Kind::Water {
                 found_here.retain(|(owner, ..)| !matches!(owner, Owner::Obstacle(_)));
             }
             if !held && member.kind != Kind::Water {
                 // an outline further away than the reach that the sample is inside of: the R-tree radius does not find it
-                for (o, (obstacle, bounds)) in obstacles.iter().zip(&boxes).enumerate() {
+                for (o, (obstacle, bounds)) in obstacles.iter().zip(self.boxes).enumerate() {
                     if !in_box(*bounds, sample.at) {
                         continue;
                     }
@@ -242,7 +282,8 @@ pub fn conflicts(
             for (owner, foot, d, along) in found_here {
                 let found = match owner {
                     Owner::Member(j) if j > i => {
-                        let (Some(other), Some(other_walk)) = (members.get(j), walks.get(j)) else {
+                        let (Some(other), Some(other_walk)) = (members.get(j), self.walks.get(j))
+                        else {
                             continue;
                         };
                         // two stretches of track are no corridor pair (spec 4.1): see the module doc
@@ -250,7 +291,7 @@ pub fn conflicts(
                             continue;
                         }
                         // a crossing and a meet are no neighbourhoods (spec 5.2, 5.4): their zones are skipped
-                        let zone = zones.entry((i, j)).or_insert_with(|| {
+                        let zone = zones.entry(j).or_insert_with(|| {
                             zones_between(member, walk, other, other_walk, ground)
                         });
                         if zone.iter().any(|z| z.holds_a(sample.at)) {
@@ -286,21 +327,15 @@ pub fn conflicts(
                 .collect();
             for b in ended {
                 if let Some(running) = open.remove(&b) {
-                    per_pair
-                        .entry((i, b))
-                        .or_default()
-                        .push(running.finish(i, b));
+                    per_pair.entry(b).or_default().push(running.finish(i, b));
                 }
             }
         }
         for (b, running) in std::mem::take(&mut open) {
-            per_pair
-                .entry((i, b))
-                .or_default()
-                .push(running.finish(i, b));
+            per_pair.entry(b).or_default().push(running.finish(i, b));
         }
+        per_pair.into_values().flatten().collect()
     }
-    per_pair.into_values().flatten().collect()
 }
 
 /// The pairs of samples that are neighbours (spec 5.2), for the solve: the index of a member, the sample along it, the
@@ -317,69 +352,117 @@ pub fn conflicts(
 /// duplicates, so that the same group gives the same rows in the same order.
 #[must_use]
 pub fn neighbours(members: &[Member]) -> Vec<(usize, usize, usize, usize)> {
-    let walks: Vec<Walk> = members.iter().map(|m| Walk::of(&m.line)).collect();
+    let walks = walks_of(members);
     let index = Index::of(members, &[]);
     let reach = reach_m(members, &[]) + NEIGHBOUR_REACH_M;
-    let mut zones: BTreeMap<(usize, usize), Vec<Zone>> = BTreeMap::new();
-    let mut out: Vec<(usize, usize, usize, usize)> = Vec::new();
-    for (i, (member, walk)) in members.iter().zip(&walks).enumerate() {
-        for (k, sample) in walk.samples.iter().enumerate() {
-            for (owner, foot, d, along) in index.nearest_each(sample.at, reach) {
-                let Owner::Member(j) = owner else {
-                    continue;
-                };
-                if j == i {
-                    continue;
-                }
-                let (Some(other), Some(other_walk)) = (members.get(j), walks.get(j)) else {
-                    continue;
-                };
-                // two stretches of track are no corridor pair (spec 4.1): see the module doc
-                if member.kind == Kind::Rail && other.kind == Kind::Rail {
-                    continue;
-                }
-                // a trackbed asks room of roads only (spec 5.2)
-                if !super::asks_room(member, other) {
-                    continue;
-                }
-                let left = left_of(sample.dir, sample.at, foot);
-                let need = room(member, sample.along_m, other, along, left, 0.0).max(room(
-                    other,
-                    along,
-                    member,
-                    sample.along_m,
-                    !left,
-                    0.0,
-                ));
-                if d > need + NEIGHBOUR_REACH_M {
-                    continue;
-                }
-                // a zone reaches along the member the pair was given first, so it is always built for the lower index
-                let (first, first_walk, second, second_walk) = if i < j {
-                    (member, walk, other, other_walk)
-                } else {
-                    (other, other_walk, member, walk)
-                };
-                let key = (i.min(j), i.max(j));
-                let zone = zones
-                    .entry(key)
-                    .or_insert_with(|| zones_between(first, first_walk, second, second_walk, None));
+    // the samples that are near enough, member by member
+    let near: Vec<Vec<NearSample>> = members
+        .par_iter()
+        .enumerate()
+        .map(|(i, member)| near_samples(i, member, members, &walks, &index, reach))
+        .collect();
+    // a zone reaches along the member the pair was given first, so it is always built for the lower index, once for both
+    let pairs: BTreeSet<(usize, usize)> = near
+        .iter()
+        .enumerate()
+        .flat_map(|(i, found)| found.iter().map(move |n| (i.min(n.other), i.max(n.other))))
+        .collect();
+    let pairs: Vec<(usize, usize)> = pairs.into_iter().collect();
+    let zones: BTreeMap<(usize, usize), Vec<Zone>> = pairs
+        .into_par_iter()
+        .filter_map(|(i, j)| {
+            let (first, second) = (members.get(i)?, members.get(j)?);
+            let zones = zones_between(first, walks.get(i)?, second, walks.get(j)?, None);
+            Some(((i, j), zones))
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .collect();
+    let mut out: Vec<(usize, usize, usize, usize)> = near
+        .par_iter()
+        .enumerate()
+        .flat_map_iter(|(i, found)| {
+            let (walks, zones) = (&walks, &zones);
+            found.iter().filter_map(move |near| {
+                let j = near.other;
+                let zone = zones.get(&(i.min(j), i.max(j)))?;
+                let sample = walks.get(i)?.samples.get(near.sample)?;
                 if zone.iter().any(|z| z.holds_a(sample.at)) {
-                    continue;
+                    return None;
                 }
-                let Some((m, there)) = nearest_sample(other_walk, foot) else {
-                    continue;
-                };
+                let (m, there) = nearest_sample(walks.get(j)?, near.foot)?;
                 // the other member's sample at a meet or a crossing is no neighbour either
                 if zone.iter().any(|z| z.holds_b(there.at)) {
-                    continue;
+                    return None;
                 }
-                out.push(if i < j { (i, k, j, m) } else { (j, m, i, k) });
+                Some(if i < j {
+                    (i, near.sample, j, m)
+                } else {
+                    (j, m, i, near.sample)
+                })
+            })
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// A sample of a member that another member is near to ([`near_samples`]).
+struct NearSample {
+    /// The index of the sample along the member.
+    sample: usize,
+    /// The index of the other member.
+    other: usize,
+    /// The nearest point of the other member's line.
+    foot: Pt,
+}
+
+/// The samples of the member `i` within the room and [`NEIGHBOUR_REACH_M`] of another member that asks room of it.
+fn near_samples(
+    i: usize,
+    member: &Member,
+    members: &[Member],
+    walks: &[Walk],
+    index: &Index,
+    reach: f64,
+) -> Vec<NearSample> {
+    let mut out = Vec::new();
+    let samples = walks.get(i).map_or(&[][..], |walk| &walk.samples);
+    for (k, sample) in samples.iter().enumerate() {
+        for (owner, foot, d, along) in index.nearest_each(sample.at, reach) {
+            let Owner::Member(j) = owner else {
+                continue;
+            };
+            let Some(other) = members.get(j).filter(|_| j != i) else {
+                continue;
+            };
+            // two stretches of track are no corridor pair (spec 4.1): see the module doc
+            if member.kind == Kind::Rail && other.kind == Kind::Rail {
+                continue;
+            }
+            // a trackbed asks room of roads only (spec 5.2)
+            if !super::asks_room(member, other) {
+                continue;
+            }
+            let left = left_of(sample.dir, sample.at, foot);
+            let need = room(member, sample.along_m, other, along, left, 0.0).max(room(
+                other,
+                along,
+                member,
+                sample.along_m,
+                !left,
+                0.0,
+            ));
+            if d <= need + NEIGHBOUR_REACH_M {
+                out.push(NearSample {
+                    sample: k,
+                    other: j,
+                    foot,
+                });
             }
         }
     }
-    out.sort_unstable();
-    out.dedup();
     out
 }
 
@@ -388,31 +471,31 @@ pub fn neighbours(members: &[Member]) -> Vec<(usize, usize, usize, usize)> {
 /// junctions.
 #[must_use]
 pub fn crossings(members: &[Member]) -> BTreeMap<(usize, usize), usize> {
-    let walks: Vec<Walk> = members.iter().map(|m| Walk::of(&m.line)).collect();
+    let walks = walks_of(members);
     let index = Index::of(members, &[]);
-    let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
-    for (i, walk) in walks.iter().enumerate() {
-        for sample in &walk.samples {
-            for (owner, _, _, _) in index.nearest_each(sample.at, CROSSING_FIND_M) {
-                if let Owner::Member(j) = owner
-                    && j > i
-                {
-                    pairs.insert((i, j));
+    walks
+        .par_iter()
+        .enumerate()
+        .flat_map_iter(|(i, walk)| {
+            let mut others: BTreeSet<usize> = BTreeSet::new();
+            for sample in &walk.samples {
+                for (owner, ..) in index.nearest_each(sample.at, CROSSING_FIND_M) {
+                    if let Owner::Member(j) = owner
+                        && j > i
+                    {
+                        others.insert(j);
+                    }
                 }
             }
-        }
-    }
-    let mut out: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-    for (i, j) in pairs {
-        let (Some(a), Some(b)) = (members.get(i), members.get(j)) else {
-            continue;
-        };
-        let count = crossings_of(&a.line, &b.line);
-        if count > 0 {
-            out.insert((i, j), count);
-        }
-    }
-    out
+            let a = members.get(i);
+            others.into_iter().filter_map(move |j| {
+                let count = crossings_of(&a?.line, &members.get(j)?.line);
+                (count > 0).then_some(((i, j), count))
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// How often the lines `a` and `b` cross: the places where they pass through each other, and the contacts where an end of one
@@ -474,6 +557,11 @@ pub(super) struct Sample {
 #[derive(Debug, Default)]
 pub(super) struct Walk {
     pub(super) samples: Vec<Sample>,
+}
+
+/// The samples of every member's line.
+fn walks_of(members: &[Member]) -> Vec<Walk> {
+    members.par_iter().map(|m| Walk::of(&m.line)).collect()
 }
 
 impl Walk {
@@ -1237,7 +1325,7 @@ fn crossing_reach(
 /// Only the reaches of the flow network ([`Member::reach`]) are looked at. The zones are written to the members
 /// ([`Member::crossing_zones`]) and hold for every later measurement of copies of them.
 pub fn mark_crossing_zones(members: &mut [Member]) {
-    let walks: Vec<Walk> = members.iter().map(|m| Walk::of(&m.line)).collect();
+    let walks = walks_of(members);
     let mut at_node: BTreeMap<(bool, i64), Vec<usize>> = BTreeMap::new();
     for (i, member) in members.iter().enumerate() {
         for node in member.nodes.into_iter().filter(|&node| node != NO_NODE) {
@@ -1464,10 +1552,8 @@ fn meets(a: &Member, b: &Member) -> Vec<Pt> {
 
 /// The sample of `walk` nearest to `at` and its index, if the walk has any.
 fn nearest_sample(walk: &Walk, at: Pt) -> Option<(usize, &Sample)> {
-    walk.samples
-        .iter()
-        .enumerate()
-        .min_by(|a, b| dist(a.1.at, at).total_cmp(&dist(b.1.at, at)))
+    let (k, ..) = nearest_place(at, walk.samples.iter().map(|sample| sample.at))?;
+    walk.samples.get(k).map(|sample| (k, sample))
 }
 
 /// The furthest the room of a member reaches, in metres: the widest member's half width and margin twice over plus the most a
@@ -1616,7 +1702,8 @@ impl Index {
     ///
     /// A line that comes within the radius is found, because the nearest point of it is then on a segment the tree holds.
     fn nearest_each(&self, at: Pt, radius: f64) -> Vec<(Owner, Pt, f64, f64)> {
-        let mut best: BTreeMap<Owner, (Pt, f64, f64)> = BTreeMap::new();
+        // a handful of lines at most is near a place: a list is quicker than a map
+        let mut best: Vec<(Owner, Pt, f64, f64)> = Vec::new();
         for seg in self
             .tree
             .locate_within_distance([at.0, at.1], radius * radius)
@@ -1624,14 +1711,21 @@ impl Index {
             let Some((foot, d)) = nearest(at, &[seg.from, seg.to]) else {
                 continue;
             };
-            let along = seg.along_from + dist(seg.from, foot);
-            let entry = best.entry(seg.owner).or_insert((foot, d, along));
-            if d < entry.1 {
-                *entry = (foot, d, along);
+            let known = best.iter_mut().find(|(owner, ..)| *owner == seg.owner);
+            // only what is nearer for sure takes the place of what was found first
+            if known
+                .as_ref()
+                .is_some_and(|known| d.total_cmp(&known.2).is_ge())
+            {
+                continue;
+            }
+            let found = (seg.owner, foot, d, seg.along_from + dist(seg.from, foot));
+            match known {
+                Some(known) => *known = found,
+                None => best.push(found),
             }
         }
-        best.into_iter()
-            .map(|(owner, (foot, d, along))| (owner, foot, d, along))
-            .collect()
+        best.sort_unstable_by_key(|(owner, ..)| *owner);
+        best
     }
 }
