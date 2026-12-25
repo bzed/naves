@@ -26,6 +26,7 @@ class Shoot(NamedTuple):
     direction: Vec3
     length: float
     kind: int  # which rectangle of the sheet
+    turn: float = 0.0  # radians that its cards are turned around its direction
 
 
 def _add(a, b, scale=1.0):
@@ -113,7 +114,8 @@ def cards(shoots: list[Shoot], crown_centre: Vec3, sheet: dict[int, UvRect], wid
     The front of a card is the side away from the crown's centre, and the normals point away from that centre, so
     that the bush is shaded as one body. `own_share`, from 0 to 1, is how much of the direction of the card's front is
     mixed in: the game hides a card where its normals stand nearly across the view. With `both_sides` each card gets a
-    back with the same normals. Without `crossed` a shoot has only the card whose lower and upper edges are level.
+    back with the same normals. Without `crossed` a shoot has only the first card, whose lower and
+    upper edges are level if the shoot is not turned.
     """
     if not 0.0 <= own_share <= 1.0:
         raise ValueError(f"the share of a card's own normal is from 0 to 1, not {own_share}")
@@ -122,6 +124,7 @@ def cards(shoots: list[Shoot], crown_centre: Vec3, sheet: dict[int, UvRect], wid
         along = _unit(shoot.direction)
         flat = _cross(along, (0.0, 0.0, 1.0))
         first = _unit(flat) if math.hypot(*flat) > 1e-6 else (1.0, 0.0, 0.0)
+        first = _add(tuple(math.cos(shoot.turn) * c for c in first), _cross(along, first), math.sin(shoot.turn))
         tip = _add(shoot.at, along, shoot.length)
         outward = _sub(_add(shoot.at, along, shoot.length / 2.0), crown_centre)
         u0, v0, u1, v1 = sheet[shoot.kind]

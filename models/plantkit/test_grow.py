@@ -132,6 +132,16 @@ class Cards(unittest.TestCase):
             self.assertEqual(corners(single, face), corners(crossed, of_cross))
             self.assertEqual((face.normals, face.uvs), (of_cross.normals, of_cross.uvs))
 
+    def test_a_turned_shoot_has_its_cards_turned_around_its_axis(self):
+        still = cards(SHOOTS[:1], CENTRE, SHEET, width=0.1, both_sides=False)
+        for turn, cosine in ((0.6, math.cos(0.6)), (0.5 * math.pi, 0.0)):
+            turned = cards([SHOOTS[0]._replace(turn=turn)], CENTRE, SHEET, width=0.1, both_sides=False)
+            for before, after in zip(still.faces, turned.faces):
+                p, q = corners(still, before), corners(turned, after)
+                self.assertAlmostEqual(math.dist(mean(p[:2]), mean(q[:2])), 0.0)
+                self.assertAlmostEqual(math.dist(mean(p[2:]), mean(q[2:])), 0.0)
+                self.assertAlmostEqual(abs(dot(sub(p[1], p[0]), sub(q[1], q[0]))) / 0.01, cosine)
+
     def test_a_card_is_wound_as_its_normals_point(self):
         # shoots that grow away from the centre: it lies almost in the plane of both cards
         rng = random.Random(1)

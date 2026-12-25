@@ -55,16 +55,19 @@ The scratch folder is made in `/var/tmp`, or in `NAVES_MODELS_TMP`.
 - **The numbers** of both stand at the top of `pinus_mugo/bush.py`: size, outline, stems, cards, cones and the seed.
 - **`OWN_NORMAL_SHARE`** there says how much of its own direction a card has in its vertex normals; the rest points away from
   the middle of the crown. The game hides a card where its normals stand nearly across the view. It is tuned in the game.
-- **Two sheets:** `pinusmugo_ca` has the six single shoots and the cones, `pinusmugo_branch_ca` three branchlets and a mat (the
-  crown from above), made of the same needles, twigs and buds. A level has room for some 150 crosses of cards, and only
-  branchlets with 12 to 16 shoots make a closed crown of them.
+- **Two sheets:** `pinusmugo_ca` has the six single shoots and the cones, `pinusmugo_branch_ca` seven branchlets (`BRANCHES` in
+  `textures.py`: a leader and shoots that turn up, their tips apart), made of the same needles, twigs and buds. A level has room for
+  some 120 crosses of cards; behind them stand dark **thickets**, and **mats** close the crown for a view from above.
+- **No card lies flat** in the near levels, and in the far one only the picture from above, at the height where the crown begins: a
+  lying card is a dark line from the side and shades what is below it with a straight edge.
 - **The far pictures** `pinusmugo_*_far_ca` are level 0 as `bush.py` makes it, rendered by `textures.py`. Change the bush, and they
   change with the next build.
 - **Single cones:** `_cone` in `textures.py` models each kind of cone as a mesh. The solid cones of level 0 are only 15 faces with
   its picture.
-- `dayzmake model check -v` has no errors and no warnings for them. Of its notes, these stay: a card and its back enclose no
-  volume, so rounding can make such a pair "inside out"; `autocenter` is not set because the box is centred on the stem already;
-  and `pos center` is a point of items, which the game's bushes do not have.
+- `dayzmake model check -v` has no errors for them. This stays: a card and its back enclose no volume, so rounding can make such a
+  pair "inside out" (a warning for level 2 of the flat bush, where it is so for all such pairs, a note for the others);
+  `autocenter` is not set because the box is centred on the stem already; and `pos center` is a point of items, which the game's
+  bushes do not have.
 
 ## A plant folder
 

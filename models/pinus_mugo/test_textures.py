@@ -105,6 +105,42 @@ class Wind(unittest.TestCase):
         self.assertAlmostEqual(red[int(0.6 * size), int(0.8 * size)], 0.15)
 
 
+class Candles(unittest.TestCase):
+    """A branchlet is several shoots with air between their tips, not one closed fan."""
+
+    def picture(self, tips):
+        alpha = np.zeros((600, 480), np.uint8)
+        for middle, top in tips:
+            alpha[top:500, middle - 35:middle + 35] = 255
+        return alpha
+
+    def test_single_candles_pass_and_a_fan_fails(self):
+        self.assertEqual(textures.candle_problems(self.picture(((60, 200), (150, 90), (240, 20), (330, 120), (420, 230)))), [])
+        fan = np.zeros((600, 480), np.uint8)
+        for x in range(480):
+            fan[int(20 + 0.002 * (x - 240) ** 2):500, x] = 255
+        self.assertEqual(len(textures.candle_problems(fan)), 1)
+        self.assertEqual(len(textures.candle_problems(self.picture(((240, 20),)))), 1)
+
+    def test_there_are_at_least_six_different_branchlets(self):
+        self.assertGreaterEqual(textures.BRANCHLETS, 6)
+        self.assertEqual(len({b.seed for b in textures.BRANCHES}), textures.BRANCHLETS)
+
+
+class Bend(unittest.TestCase):
+    def test_a_shoot_follows_its_line_and_keeps_its_thickness(self):
+        z = np.linspace(0.0, 1.0, 50)
+        shape = textures.Shape(np.stack([np.full(50, 0.1), np.zeros(50), z], axis=-1), np.zeros((0, 4), int),
+                               np.zeros((50, 3)))
+        turn = np.linspace(0.0, 0.5 * np.pi, 200)
+        line = np.stack([2.0 * (1.0 - np.cos(turn)) / np.pi, 0.0 * turn, 2.0 * np.sin(turn) / np.pi], axis=-1)
+        bent = textures._bent(shape, line).points
+        away = np.linalg.norm(bent[:, None] - line[None], axis=2).min(axis=1)
+        np.testing.assert_allclose(away, 0.1, atol=0.004)
+        np.testing.assert_allclose(np.linalg.norm(bent[0] - line[0]), 0.1, atol=0.004)
+        np.testing.assert_allclose(np.linalg.norm(bent[-1] - line[-1]), 0.1, atol=0.004)
+
+
 class Normals(unittest.TestCase):
     """Green points down, as DirectX has it."""
 
@@ -177,8 +213,8 @@ class Folder(unittest.TestCase):
             else:
                 cones[("violet", "brown")[number - 6]] = rect
         branch_alpha, branches = np.zeros((size, size), np.uint8), {}
-        for number, name in enumerate(("0", "1", "2", "mat")):
-            left, top = 16 + 1000 * (number % 2), 16 + 1000 * (number // 2)
+        for number, name in enumerate((*map(str, range(textures.BRANCHLETS)), "thicket", "mat")):
+            left, top = 16 + 670 * (number % 3), 16 + 670 * (number // 3)
             branch_alpha[top:top + 640, left:left + 640] = np.tile(stripes(96, 160), (2, 2))
             branches[name] = [left / size, 1 - (top + 640) / size, (left + 640) / size, 1 - top / size]
         self.sheet = {"shoot_sheet_m": 0.5, "shoots": shoots, "cones": cones, "branch_sheet_m": 1.0,

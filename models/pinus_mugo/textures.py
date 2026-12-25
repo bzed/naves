@@ -64,8 +64,28 @@ def shoot_problems(alpha):
     return problems
 
 
+def candle_problems(alpha):
+    """What is wrong with the outline of one branchlet: at least three tips have to stand apart."""
+    solid = np.asarray(alpha) >= 128
+    rows = len(solid)
+    tops = np.where(solid.any(axis=0), rows - solid.argmax(axis=0), 0) / rows
+    tops = [part.max() for part in np.array_split(tops, min(96, len(tops)))]
+    tips, low, high, climbing = 0, 0.0, 0.0, True
+    for top in [*tops, 0.0]:
+        if climbing:
+            high = max(high, top)
+            if top < high - 0.08:
+                tips, low, climbing = tips + 1, top, False
+        else:
+            low = min(low, top)
+            if top > low + 0.08:
+                high, climbing = top, True
+    return [] if tips >= 3 else [f"has {tips} separate tips, not 3 or more"]
+
+
 def cone_problems(alpha):
-    """What is wrong with the alpha of one cone's rectangle. A cone is solid, so it fills most of it."""
+    """What is wrong with the alpha of one cone's rectangle. A cone is solid, so it fills most of it; and so do the
+    pictures that close the crown behind the branchlets."""
     full = cover(alpha)
     return [] if full >= 0.5 else [f"covers {100 * full:.0f} % of its rectangle, not 50 % or more"]
 
@@ -111,8 +131,11 @@ def _alpha_problems(alpha, boxes):
             continue
         left, top, right, bottom = box
         outside[top:bottom, left:right] = False
-        find = cone_problems if name.startswith("cone") else shoot_problems
-        problems += [f"{name} {p}" for p in find(alpha[top:bottom, left:right])]
+        find = cone_problems if name.startswith("cone") or name in ("branch thicket", "branch mat") else shoot_problems
+        wrong = find(alpha[top:bottom, left:right])
+        if not wrong and find is shoot_problems and name.startswith("branch"):
+            wrong = candle_problems(alpha[top:bottom, left:right])
+        problems += [f"{name} {p}" for p in wrong]
     if outside.any():
         problems.append(f"{outside.sum()} pixels with alpha lie outside all rectangles")
     return problems
@@ -155,7 +178,7 @@ def check(folder):
             ("pinusmugo_ca", _boxes(sheet, ("shoot", "shoots"), ("cone", "cones")),
              {f"shoot {k}" for k in range(6)} | {"cone violet", "cone brown"}),
             ("pinusmugo_branch_ca", _boxes(sheet, ("branch", "branches")),
-             {"branch 0", "branch 1", "branch 2", "branch mat"})):
+             {f"branch {k}" for k in (*range(BRANCHLETS), "thicket", "mat")})):
         problems += _sheet_problems(boxes, expected)
         if name in pictures:
             problems += _alpha_problems(pictures[name][..., 3], boxes)
@@ -301,6 +324,8 @@ class Spec(NamedTuple):
     bare: float  # the place of the lowest needles
     cones: tuple  # (kind, place, angle around the twig, tilt away from it)
     seed: int
+    needle: tuple = (0.040, 0.050)  # the shortest and the longest needle
+    pale: float = 0.0  # how much lighter the needles at the tip are, and darker those at the base
 
 
 def _twig_line(spec, place):
@@ -336,7 +361,7 @@ def _needles(spec, random):
     # wide open below, closing to a tuft around the bud
     open_angle = np.radians(66.0 - 14.0 * place - 34.0 * _smooth(0.80, 1.0, place))
     open_angle = open_angle + np.radians(np.clip(random.normal(0.0, 5.0, count), -9.0, 9.0))
-    length = random.uniform(0.040, 0.050, count) * (1.0 - 0.10 * _smooth(0.93, 1.0, place))
+    length = random.uniform(*spec.needle, count) * (1.0 - 0.10 * _smooth(0.93, 1.0, place))
     age = np.zeros(count)
     if spec.old:
         age = np.clip((spec.old_until - place) / 0.14 + random.normal(0.0, 0.5, count), 0.0, 1.0)
@@ -369,7 +394,7 @@ def _needles(spec, random):
             ring = (np.cos(angle)[None, :, None] * wide[:, None] + 0.62 * np.sin(angle)[None, :, None] * thick[:, None])
             rings = line[:, None] + radius[:, None, None] * ring
 
-            shade = math.exp(0.17 * tone[i] + random.normal(0.0, 0.07))
+            shade = math.exp(0.17 * tone[i] + random.normal(0.0, 0.07)) * (1.0 + spec.pale * (2.0 * place[i] - 1.0))
             hue = _mix(spec.green, spec.green * (1.30, 1.08, 0.74), np.clip(0.3 + 0.32 * random.normal(), 0, 1))
             colour = np.tile(hue * shade, (_NEEDLE_RINGS, 1))
             colour = _mix(colour, colour * (1.25, 1.18, 0.95), 0.6 * _smooth(0.45, 0.0, t))  # paler near the sheath
@@ -570,13 +595,13 @@ SHOOTS = (
 )
 
 
-def _shoot(spec, bud_grid=(340, 420)):
+def _shoot(spec, bud_grid=(340, 420), buds=3):
     random = np.random.default_rng(spec.seed)
     shapes = [_twig(spec, random), *_needles(spec, random)]
     along, side, other = (v[0] for v in _twig_frame(spec, np.array([1.0])))
     tip = _twig_line(spec, 1.0) + 0.003 * along
     bud_colours = (_rgb(92, 50, 32), _rgb(158, 90, 54), _rgb(182, 124, 88))
-    for number, (length, width) in enumerate(((0.0145, 0.0062), (0.009, 0.0042), (0.0085, 0.0040))):
+    for number, (length, width) in enumerate(((0.0145, 0.0062), (0.009, 0.0042), (0.0085, 0.0040))[:buds]):
         bud = _scaled_body(length, width, 60, spec.seed + number, bud_colours, 0.0004, 0.70, bud_grid)
         turn = spec.seed + 2.4 * number
         lean = 0.0 if number == 0 else 0.55
@@ -594,19 +619,53 @@ def _shoot(spec, bud_grid=(340, 420)):
 
 # --- branchlets: several shoots on one twig, because a bush has room for far fewer cards than it has shoots ---------
 
-SPRIGS = (
-    Spec(0.140, 0.005, 200, GREEN, (), 0.0, 0.03, (), 21),
-    Spec(0.125, -0.006, 180, GREEN * 0.92, (BROWN, ORANGE, YELLOW), 0.22, 0.05, (), 22),
-    Spec(0.115, 0.004, 170, GREEN * 1.05, (), 0.0, 0.03, (), 23),
-    Spec(0.105, -0.004, 160, GREEN * 0.96, (), 0.0, 0.03, (), 24),
-    Spec(0.095, 0.005, 150, GREEN * 1.12, (), 0.0, 0.03, (), 25),
+class Branch(NamedTuple):
+    """A branchlet: a leader, and shoots that leave it to the sides and turn up. Metres."""
+    seed: int
+    height: float
+    sides: tuple  # (right of the leader, height of its tip, towards the viewer)
+    old: tuple = ()  # which of the sides have some dead needles at their base
+
+
+# The tips stand apart, none beside another of the same height: single candles against the dark inside of the crown.
+BRANCHES = (
+    Branch(61, 0.420, ((-0.072, 0.350, 0.01), (0.082, 0.312, -0.01), (-0.142, 0.262, 0.0), (0.146, 0.205, 0.01),
+                       (-0.034, 0.215, 0.05))),
+    Branch(62, 0.405, ((0.070, 0.362, 0.0), (-0.088, 0.300, 0.01), (0.143, 0.292, -0.01), (-0.144, 0.190, 0.0),
+                       (0.040, 0.205, 0.05)), (3,)),
+    Branch(63, 0.420, ((-0.066, 0.318, 0.02), (0.074, 0.372, 0.0), (0.140, 0.240, 0.01), (-0.130, 0.232, -0.01),
+                       (0.010, 0.190, 0.05))),
+    Branch(64, 0.370, ((0.078, 0.292, 0.01), (-0.070, 0.322, 0.0), (-0.140, 0.268, 0.01), (0.142, 0.224, 0.0))),
+    Branch(65, 0.350, ((-0.080, 0.262, 0.0), (0.068, 0.300, 0.01), (0.140, 0.276, 0.0), (-0.144, 0.196, 0.01),
+                       (-0.030, 0.170, 0.05)), (4,)),
+    Branch(66, 0.375, ((0.066, 0.268, 0.02), (-0.074, 0.334, 0.0), (0.134, 0.312, -0.01), (-0.138, 0.226, 0.0))),
+    Branch(67, 0.270, ((-0.070, 0.226, 0.0), (0.074, 0.196, 0.01), (0.140, 0.160, 0.0), (-0.138, 0.164, 0.01))),
 )
+BRANCHLETS = len(BRANCHES)
+INNER_SCALE = 0.62  # thicket and mat are only seen between the others: a coarser picture of a larger piece will do
+CANDLE_NEEDLE = 0.031, 0.040  # shorter than on the single shoots: the shoots have to stay apart
+CANDLE_PAIRS_M = 1500.0  # pairs of needles for each metre
+DEAD = tuple(0.6 * c for c in (BROWN, ORANGE, BROWN))
 
 
 def _curve(start, middle, end, count):
     """Points of a bend from start to end that leaves towards the middle and arrives from there."""
     t = np.linspace(0.0, 1.0, count)[:, None]
     return (1.0 - t) ** 2 * start + 2.0 * t * (1.0 - t) * middle + t * t * end
+
+
+def _bent(shape, line):
+    """An upright shape bent along a line: what lies at height z comes to the place z metres along the line."""
+    step = np.linalg.norm(np.diff(line, axis=0), axis=1)
+    far = np.concatenate([[0.0], np.cumsum(step)])
+    along = _unit(np.gradient(line, far, axis=0))
+    z = shape.points[:, 2]
+    inside = np.clip(z, 0.0, far[-1])
+    at = np.stack([np.interp(inside, far, line[:, k]) for k in range(3)], axis=-1)
+    way = _unit(np.stack([np.interp(inside, far, along[:, k]) for k in range(3)], axis=-1))
+    side = _unit(np.cross(np.array((0.0, 1.0, 0.0)), way))
+    points = at + (z - inside)[:, None] * way + shape.points[:, :1] * side + shape.points[:, 1:2] * np.cross(way, side)
+    return shape._replace(points=points)
 
 
 def _bough(line, thick, thin, seed):
@@ -624,62 +683,80 @@ def _bough(line, thick, thin, seed):
     return _loft(line[:, None] + radius[..., None] * direction, colours)
 
 
-def _branchlet(seed, height, spread, layers, sprigs):
-    """An upright twig whose side twigs turn up, each with one shoot at its end. `layers`: how many shoots stand in each
-    layer, and how far below the top, as a share of the height."""
-    random = np.random.default_rng(seed)
-    crook = random.uniform(-0.05, 0.05, 2)
-    axis = _curve(np.zeros(3), np.array((crook[0], 0.0, 0.4 * height)), np.array((crook[1], 0.0, 0.72 * height)), 60)
-    shapes = [_bough(axis, 0.0050, 0.0028, seed)]
-    pick = 0
-    for count, below in layers:
-        places = (np.arange(count) + 0.5) / count * 2.0 - 1.0
-        for x in places + random.uniform(-0.35, 0.35, count) / count:
-            sprig, spec = sprigs[pick % len(sprigs)], SPRIGS[pick % len(SPRIGS)]
-            pick += 1
-            length = spec.twig + 0.035  # with the needles beyond the bud
-            tip = np.array((x * (spread - 0.045), random.uniform(-0.06, 0.06),
-                            height * (1.0 - below - 0.20 * x * x) - random.uniform(0.0, 0.05) * height))
-            up = _unit(np.array((0.42 * x + random.normal(0.0, 0.10), random.normal(0.0, 0.20), 1.0)))
-            foot = tip - length * up
-            start = axis[int(np.clip((foot[2] - 0.35 * abs(foot[0]) - 0.02) / (0.72 * height), 0.05, 0.95) * 59)]
-            bend = np.array((0.75 * foot[0] + 0.25 * start[0], foot[1], 0.5 * (start[2] + foot[2]) - 0.02))
-            shapes += [_bough(_curve(start, bend, foot + 0.01 * up, 30), 0.0034, 0.0024, seed + pick),
-                       _placed(sprig, foot, up, random.uniform(0.0, 2.0 * math.pi))]
+def _candle(line, bare, tone, seed, old=False, buds=3):
+    """A shoot along a line with needles all around, dark at its base and pale at its tip."""
+    length = float(np.linalg.norm(np.diff(line, axis=0), axis=1).sum())
+    spec = Spec(length, 0.0, round(CANDLE_PAIRS_M * length * (1.0 - 0.6 * bare)), GREEN * tone,
+                DEAD if old else (), bare + 0.14 if old else 0.0, bare, (), seed, CANDLE_NEEDLE, 0.42)
+    return _bent(_shoot(spec, (60, 60), buds), line)
+
+
+def _branchlet(branch):
+    random = np.random.default_rng(branch.seed)
+    overhang = 0.026  # the needles beyond the bud
+    crook = random.uniform(-0.012, 0.012)
+    axis = _curve(np.zeros(3), np.array((crook, 0.0, 0.5 * branch.height)),
+                  np.array((0.3 * crook, 0.0, branch.height - overhang)), 80)
+    shapes = [_bough(axis[:50], 0.0050, 0.0026, branch.seed), _candle(axis, 0.40, 1.0, 100 * branch.seed + 99)]
+    # shorter and darker ones behind them close the lower half
+    behind = [(x + random.uniform(-0.012, 0.012), random.uniform(0.50, 0.66) * branch.height, -0.05)
+              for x in (-0.112, -0.040, 0.044, 0.108)]
+    for number, (x, high, near) in enumerate((*branch.sides, *behind)):
+        end = np.array((x, -near, high - overhang))
+        # it leaves the leader at about 45 degrees and ends upright, leaning out a little
+        low = max(0.012, end[2] - 0.10 - 0.95 * abs(x))
+        front = number < len(branch.sides)
+        start = axis[int(np.argmin(np.abs(axis[:, 2] - low)))]
+        middle = np.array((0.86 * x, -0.9 * near, start[2] + 0.42 * (end[2] - start[2])))
+        line = _curve(start, middle, end, 60)
+        shapes += [_bough(line[:36], 0.0036, 0.0024, branch.seed + number),
+                   _candle(line, 0.36 if front else 0.12, random.uniform(0.92, 1.10) * (1.0 if front else 0.45),
+                           100 * branch.seed + number, number in branch.old, 3 if front else 0)]
     return _join(shapes)
 
 
-def _mat(seed, reach, count, sprigs):
+def _thicket(seed, reach, height):
+    """The inside of the crown from the side: shoots behind shoots, dark, with only their tips a little lighter."""
+    random = np.random.default_rng(seed)
+    shapes = []
+    for row, (high, tone, count) in enumerate(((0.93, 0.95, 5), (0.72, 0.78, 6), (0.54, 0.58, 7), (0.36, 0.44, 7))):
+        for k in range(count):
+            x = reach * (2.0 * (k + 0.5 + 0.5 * (row % 2) - 0.25) / count - 1.0) + random.uniform(-0.02, 0.02)
+            top = np.array((x, -0.06 * row, high * height * random.uniform(0.76, 1.08)))
+            foot = np.array((0.75 * x, -0.06 * row, max(0.0, top[2] - 0.24)))
+            line = _curve(foot, np.array((0.80 * x, -0.06 * row, foot[2] + 0.12)), top, 40)
+            shapes.append(_candle(line, 0.0, tone * random.uniform(0.85, 1.15), seed * 100 + 10 * row + k, buds=0))
+    shape = _join(shapes)
+    return shape._replace(points=INNER_SCALE * shape.points)
+
+
+def _mat(seed, reach, count):
     """A piece of the crown seen from above: the shoots point at the viewer, those at the edge lean outwards."""
     random = np.random.default_rng(seed)
     shapes = []
     for k in range(count):
-        far = reach * math.sqrt((k + 0.5) / count)
+        far = reach * math.sqrt((k + 0.5) / count) * random.uniform(0.9, 1.06)
         angle = k * GOLDEN + random.normal(0.0, 0.15)
         out = np.array((math.cos(angle), 0.0, math.sin(angle)))
-        up = _unit(np.array((0.0, -1.0, 0.0)) + 0.75 * far / reach * out + random.normal(0.0, 0.16, 3))
-        foot = np.array((0.0, 0.0, reach)) + (far - 0.05) * out + np.array((0.0, random.uniform(0.0, 0.05), 0.0))
-        inner = np.array((0.0, 0.16, reach)) + 0.35 * far * out
-        shapes += [_bough(_curve(inner, 0.5 * (inner + foot) + np.array((0.0, 0.04, 0.0)), foot, 24), 0.0036, 0.0024,
-                          seed + k),
-                   _placed(sprigs[(k * 2) % len(sprigs)], foot, up, random.uniform(0.0, 2.0 * math.pi))]
-    return _join(shapes)
+        middle = np.array((0.0, 0.0, reach))
+        near = random.uniform(-0.03, 0.03)
+        line = _curve(middle + 0.45 * far * out + np.array((0.0, 0.13, 0.0)), middle + (far - 0.01) * out
+                      + np.array((0.0, 0.08, 0.0)), middle + (far + 0.014) * out + np.array((0.0, near, 0.0)), 40)
+        shapes += [_bough(line[:24], 0.0036, 0.0024, seed + k), _candle(line, 0.15, random.uniform(0.60, 0.80), 700 + k, buds=0)]
+    shape = _join(shapes)
+    return shape._replace(points=INNER_SCALE * shape.points)
 
 
 def _branch_shapes():
-    """The branchlets and the mat, in the order of _BRANCH_BASES. Metres."""
-    sprigs = [_shoot(spec, bud_grid=(60, 60)) for spec in SPRIGS]
-    return [_branchlet(51, 0.47, 0.235, ((6, 0.0), (6, 0.20), (4, 0.42)), sprigs),
-            _branchlet(52, 0.47, 0.235, ((5, 0.0), (6, 0.15), (5, 0.36)), sprigs[2:] + sprigs[:2]),
-            _branchlet(53, 0.38, 0.235, ((6, 0.0), (6, 0.24)), sprigs[1:] + sprigs[:1]),
-            _mat(54, 0.205, 46, sprigs)]
+    """The branchlets, the thicket and the mat, in the order of _BRANCH_BASES. Metres."""
+    return [*(_branchlet(b) for b in BRANCHES), _thicket(53, 0.235, 0.42), _mat(54, 0.175, 44)]
 
 
 # --- the sheets ---------------------------------------------------------------------------------------------------
 
 # the second sheet: the foot of each branchlet, and the lowest point of the mat
-BRANCH_PX_M = 1950.0
-_BRANCH_BASES = ((512, 40), (1536, 40), (512, 1090), (1536, 1078))
+BRANCH_PX_M = 1800.0
+_BRANCH_BASES = (*((x, y) for y in (14, 806) for x in (344, 1024, 1704)), (344, 1514), (1024, 1514), (1704, 1562))
 
 # where the base of each shoot stands, in pixels from the left and from the bottom; the cones with their scale
 _BASES = ((234, 24), (718, 24), (1202, 24), (234, 1165), (718, 1068), (1202, 990))
@@ -896,17 +973,17 @@ def write_sheets(out):
     def depth(alpha):
         found.extend(_rectangles(alpha, shapes, [x for x, _ in _BRANCH_BASES]))
         # a branchlet stands with its foot inside the crown; the mat lies in it as a whole
-        light = 0.2 + 0.8 * _smooth(-0.1, 1.0, np.maximum(0.0, _rise(SHEET_PX, found[:-1])))
-        light[_rise(SHEET_PX, found[-1:]) >= 0.0] = 0.6
+        light = 0.2 + 0.8 * _smooth(-0.1, 1.0, np.maximum(0.0, _rise(SHEET_PX, found[:-2])))
+        light[_rise(SHEET_PX, found[-2:]) >= 0.0] = 0.7
         return light
 
     _write_pictures(out, "pinusmugo_branch", shapes, 0.05 * BRANCH_PX_M, depth)
-    branches = {**{str(n): r for n, r in enumerate(found[:-1])}, "mat": found[-1]}
+    branches = {**{str(n): r for n, r in enumerate(found[:-2])}, "thicket": found[-2], "mat": found[-1]}
     sheet = {"shoot_sheet_m": SHEET_PX / SHOOT_PX_M, "shoots": shoots, "cones": cones,
              "branch_sheet_m": SHEET_PX / BRANCH_PX_M, "branches": branches}
     (Path(out) / "sheet.json").write_text(json.dumps(sheet, indent=1) + "\n")
     _save(out, "pinusmugo_wind_co", _wind("pinusmugo_wind_co", shoots.values(), cones.values(), 0.15))
-    _save(out, "pinusmugo_branch_wind_co", _wind("pinusmugo_branch_wind_co", found[:-1], found[-1:], 0.6))
+    _save(out, "pinusmugo_branch_wind_co", _wind("pinusmugo_branch_wind_co", found[:-2], found[-2:], 0.6))
 
 
 def _wind(name, rising, level, share):
@@ -925,17 +1002,18 @@ WOOD = 0.5  # the bark against the leaves, about as the two materials of the nea
 
 
 def _add_level(scene, folder, mesh, lookup):
-    """A visual level as a Blender object. Each face lies 1 mm in front of its plane: Cycles draws a card and
-    its back black where they lie closer together."""
+    """A visual level as a Blender object, shaded with the normals of the model as in the game. Each face lies 1 mm in
+    front of its plane: Cycles draws a card and its back black where they lie closer together."""
     import bpy
 
-    points, faces, uvs, slots, names = [], [], [], [], []
+    points, faces, uvs, slots, names, normals = [], [], [], [], [], []
     for face in mesh.faces:
         corners = np.array([mesh.points[i] for i in face.points])
         normal = np.cross(corners[1] - corners[0], corners[2] - corners[0])
         faces.append(range(len(points), len(points) + len(corners)))
         points += (corners + 1e-3 * _unit(normal)).tolist()
         uvs += face.uvs
+        normals += face.normals
         if face.texture not in names:
             names.append(face.texture)
         slots.append(names.index(face.texture))
@@ -946,7 +1024,9 @@ def _add_level(scene, folder, mesh, lookup):
     for name in names:
         data.materials.append(lookup(Path(folder) / (name.rsplit("\\", 1)[-1].replace(".paa", ".png"))))
     data.polygons.foreach_set("material_index", slots)
+    data.polygons.foreach_set("use_smooth", [True] * len(faces))
     data.update()
+    data.normals_split_custom_set(normals)
     thing = bpy.data.objects.new("level", data)
     scene.collection.objects.link(thing)
     return thing
@@ -984,7 +1064,18 @@ def _leaf_material(path):
     else:
         seen.inputs[0].default_value = 1.0
     seen.use_clamp = True
-    links.new(place.outputs["Backfacing"], seen.inputs[1])
+    # a card takes light from behind too, so its own back, 2 mm away, must not shade it
+    ray, near, both_ways = nodes.new("ShaderNodeLightPath"), nodes.new("ShaderNodeMath"), nodes.new("ShaderNodeMath")
+    light = nodes.new("ShaderNodeMath")
+    near.operation, light.operation, both_ways.operation = "LESS_THAN", "SUBTRACT", "MULTIPLY_ADD"
+    light.inputs[0].default_value = 1.0
+    near.inputs[1].default_value = 0.004
+    links.new(ray.outputs["Ray Length"], near.inputs[0])
+    links.new(near.outputs[0], both_ways.inputs[0])
+    links.new(ray.outputs["Is Camera Ray"], light.inputs[1])
+    links.new(light.outputs[0], both_ways.inputs[1])
+    links.new(place.outputs["Backfacing"], both_ways.inputs[2])
+    links.new(both_ways.outputs[0], seen.inputs[1])
     mix = nodes.new("ShaderNodeMixShader")
     links.new(seen.outputs[0], mix.inputs[0])
     links.new(clear.outputs[0], mix.inputs[1])
