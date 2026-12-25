@@ -28,12 +28,13 @@ use self::explain::{Explain, blocked_of, held_causes};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
+use naves_core::boxes::{Boxes, bounds_of};
 use naves_core::catalog::PieceKind;
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{
-    Broke, Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Fold, Ground,
-    Hold, Kind, Member, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass,
-    classify_runs, conflicts, crossings, folds, mark_crossing_zones, neighbours, obstacles_near,
+    Areas, Broke, Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Fold,
+    Ground, Hold, Kind, Member, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M,
+    WaterClass, classify_runs, conflicts, crossings, folds, mark_crossing_zones, neighbours,
     solve_among, water_breaks, water_intrusions,
 };
 use naves_core::features::{Feature, FeatureKind, WaterLine};
@@ -49,6 +50,7 @@ use naves_core::roadnet::{
     NO_NODE, Rails, RoadGraph, Stretch, join_rails, over_crossings, polyline_length, rings,
     road_rail_crossings,
 };
+use naves_core::water::LAKE_SHORE_TOLERANCE_M;
 use naves_core::water::network::{FlowNetwork, Lake, Reach};
 use rayon::prelude::*;
 use tracing::warn;
@@ -105,8 +107,8 @@ fn ends_at_nodes(members: &[Member], solution: &Solution) -> Vec<Vec<Pt>> {
 /// Whether `member`'s line, drawn as `was`, may become `line` without a point of it going into a water area of `areas` that it
 /// was not in: the follow of an end under a road that moved ([`follow_moved_ends`]) is made after the solves, which cannot
 /// see it.
-fn follows_dry(member: &Member, was: &[Pt], line: &[Pt], areas: &[Obstacle]) -> bool {
-    let near = obstacles_near(std::slice::from_ref(member), areas, WATER_REACH_M);
+fn follows_dry(member: &Member, was: &[Pt], line: &[Pt], areas: &Areas<'_>) -> bool {
+    let near = areas.near(std::slice::from_ref(member), WATER_REACH_M);
     let drawn = Member {
         line: was.to_vec(),
         ..member.clone()
@@ -1811,15 +1813,10 @@ pub fn run(
         .collect();
     // the water areas each group keeps clear of: every move of a group is solved against the same ones
     let guard_log = std::sync::Mutex::new(GuardLog::default());
+    let areas = Areas::of(held.areas);
     let group_water: Vec<Vec<Obstacle>> = groups
         .iter()
-        .map(|group| {
-            obstacles_near(
-                &group_lines(group, &group_members),
-                held.areas,
-                WATER_REACH_M,
-            )
-        })
+        .map(|group| areas.near(&group_lines(group, &group_members), WATER_REACH_M))
         .collect();
     let guards: Vec<Guard<'_>> = group_water
         .iter()
@@ -2099,7 +2096,7 @@ pub fn run(
         };
         // an end that would follow its road into a water area stays where it is: the water never moves (spec 4.3), and the run
         // it is in stays reported
-        if !follows_dry(member, was, &line, held.areas) {
+        if !follows_dry(member, was, &line, &areas) {
             continue;
         }
         let entry = Moved {
@@ -2369,6 +2366,15 @@ fn water_holds(members: &mut [Member], network: &FlowNetwork) {
         .filter(|(node, _)| *node != NO_NODE)
         .collect();
     let lakes: Vec<&Lake> = network.lakes.iter().filter(|l| l.has_level()).collect();
+    // the shore of an island is a shore of the lake too
+    let shores: Vec<Vec<Pt>> = lakes
+        .iter()
+        .map(|lake| {
+            let islands = lake.holes.iter().flatten();
+            lake.outline.iter().chain(islands).copied().collect()
+        })
+        .collect();
+    let shores = Boxes::of(shores.iter().map(Vec::as_slice));
     for member in members.iter_mut().filter(|m| m.kind == Kind::Water) {
         let Some(reach) = reaches.get(member.id.as_str()) else {
             continue;
@@ -2397,7 +2403,12 @@ fn water_holds(members: &mut [Member], network: &FlowNetwork) {
             let Some(&end) = end else {
                 continue;
             };
-            if let Some(lake) = lakes.iter().find(|lake| lake.holds(end)) {
+            let near = shores.near(bounds_of(&[end], 2.0 * LAKE_SHORE_TOLERANCE_M));
+            if let Some(lake) = near
+                .into_iter()
+                .filter_map(|k| lakes.get(k))
+                .find(|lake| lake.holds(end))
+            {
                 found.push(hold(from_m, to_m, Cause::WaterArea, &lake.id));
             }
             if let Some(culvert) = culvert_nodes.get(&node) {
@@ -2418,26 +2429,10 @@ fn water_holds(members: &mut [Member], network: &FlowNetwork) {
     hold_water_crossings(members, network);
 }
 
-/// The box of a line: least x, least y, greatest x, greatest y.
-type MemberBox = (f64, f64, f64, f64);
-
-/// The box of a line, as least x, least y, greatest x, greatest y.
-fn box_of(line: &[Pt]) -> MemberBox {
-    line.iter().fold(
-        (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
-        |(a, b, c, d), p| (a.min(p.0), b.min(p.1), c.max(p.0), d.max(p.1)),
-    )
-}
-
 /// The holds where a road or a railway crosses a reach, culvert or not, [`PLAN_CROSSING_END_M`] either side on both lines,
 /// so that the crossing stands where its bridge or culvert goes.
 fn hold_water_crossings(members: &mut [Member], network: &FlowNetwork) {
-    let lines: Vec<(usize, (f64, f64, f64, f64))> = members
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| m.kind != Kind::Water)
-        .map(|(i, m)| (i, box_of(&m.line)))
-        .collect();
+    let boxes = Boxes::of(members.iter().map(|m| m.line.as_slice()));
     let water: BTreeMap<&str, usize> = members
         .iter()
         .enumerate()
@@ -2446,12 +2441,8 @@ fn hold_water_crossings(members: &mut [Member], network: &FlowNetwork) {
         .collect();
     let mut holds: Vec<(usize, Pt, String)> = Vec::new();
     for reach in &network.reaches {
-        let of = box_of(&reach.points);
-        for &(i, other) in &lines {
-            if of.0 > other.2 || other.0 > of.2 || of.1 > other.3 || other.1 > of.3 {
-                continue;
-            }
-            let Some(member) = members.get(i) else {
+        for i in boxes.near(bounds_of(&reach.points, 0.0)) {
+            let Some(member) = members.get(i).filter(|m| m.kind != Kind::Water) else {
                 continue;
             };
             for at in lines_cross_at(&member.line, &reach.points) {
@@ -3091,14 +3082,14 @@ fn whole_rails(
     for &(a, _, b, _) in pairs {
         for i in [a, b] {
             if lines.get(i).is_some_and(|member| member.kind == Kind::Rail) {
-                with_neighbour.insert(root(&mut parent, i));
+                with_neighbour.insert(root(&parent, i));
             }
         }
     }
     (0..lines.len())
         .map(|i| {
             lines.get(i).is_some_and(|member| member.kind == Kind::Rail)
-                && with_neighbour.contains(&root(&mut parent, i))
+                && with_neighbour.contains(&root(&parent, i))
         })
         .collect()
 }
@@ -3597,7 +3588,7 @@ fn rail_chains(lines: &[Member], plain: &BTreeSet<i64>) -> Vec<usize> {
             }
         }
     }
-    (0..lines.len()).map(|i| root(&mut parent, i)).collect()
+    (0..lines.len()).map(|i| root(&parent, i)).collect()
 }
 
 /// The positions in `lines` of every rail member in a chain (`chains`, [`rail_chains`]) that has a member whose id is in `broken`.
@@ -4085,41 +4076,40 @@ fn move_stretches(
 /// them may move, each in the order of the members and without the sets of a single member, which have nothing to solve.
 fn groups_of(members: &[Member]) -> Vec<Vec<usize>> {
     let mut parent: Vec<usize> = (0..members.len()).collect();
-    for (a, _, b, _) in naves_core::corridor::neighbours(members) {
+    for (a, _, b, _) in neighbours(members) {
         join(&mut parent, a, b);
     }
     // water asks water for no room, so it is no neighbour either: two reaches that can come near each other are solved in
     // one group, so that the guard sees both
-    let waters: Vec<(usize, MemberBox, f64)> = members
+    let wide = |m: &Member| m.half_m + m.max_move_m;
+    let waters: Vec<(usize, &Member)> = members
         .iter()
         .enumerate()
         .filter(|(_, m)| m.reach)
-        .map(|(i, m)| (i, box_of(&m.line), m.half_m + m.max_move_m))
         .collect();
-    for (k, &(i, of, wide)) in waters.iter().enumerate() {
-        for &(j, other, far) in waters.iter().skip(k + 1) {
-            let near = wide + far;
-            if of.0 <= other.2 + near
-                && other.0 <= of.2 + near
-                && of.1 <= other.3 + near
-                && other.1 <= of.3 + near
-                && members
-                    .get(i)
-                    .zip(members.get(j))
-                    .is_some_and(|(a, b)| lines_within(&a.line, &b.line, near))
+    let widest = waters.iter().map(|(_, m)| wide(m)).fold(0.0, f64::max);
+    let boxes = Boxes::of(waters.iter().map(|(_, m)| m.line.as_slice()));
+    for (k, &(i, a)) in waters.iter().enumerate() {
+        // a metre more than any two reach, so that rounding leaves none out: the lines themselves are asked below
+        for other in boxes.near(bounds_of(&a.line, wide(a) + widest + 1.0)) {
+            let Some(&(j, b)) = waters.get(other).filter(|_| other > k) else {
+                continue;
+            };
+            // two that are in one group already need no look
+            if root(&parent, i) != root(&parent, j)
+                && lines_within(&a.line, &b.line, wide(a) + wide(b))
             {
                 join(&mut parent, i, j);
             }
         }
     }
     // a culvert asks no room, so it is no neighbour: it joins the group of what crosses it, for the crossings to be watched
+    let boxes = Boxes::of(members.iter().map(|m| m.line.as_slice()));
     for (c, culvert) in members.iter().enumerate().filter(|(_, m)| m.culvert) {
-        let of = box_of(&culvert.line);
-        for (i, member) in members.iter().enumerate() {
-            let other = box_of(&member.line);
-            if i == c || of.0 > other.2 || other.0 > of.2 || of.1 > other.3 || other.1 > of.3 {
+        for i in boxes.near(bounds_of(&culvert.line, 0.0)) {
+            let Some(member) = members.get(i).filter(|_| i != c) else {
                 continue;
-            }
+            };
             if !lines_cross_at(&member.line, &culvert.line).is_empty() {
                 join(&mut parent, i, c);
             }
@@ -4143,7 +4133,7 @@ fn groups_of(members: &[Member]) -> Vec<Vec<usize>> {
             }
         }
     }
-    let roots: Vec<usize> = (0..members.len()).map(|i| root(&mut parent, i)).collect();
+    let roots: Vec<usize> = (0..members.len()).map(|i| root(&parent, i)).collect();
     let mut by_root: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for (i, root) in roots.into_iter().enumerate() {
         by_root.entry(root).or_default().push(i);
@@ -4164,7 +4154,7 @@ fn lines_within(a: &[Pt], b: &[Pt], near: f64) -> bool {
 }
 
 /// The root of the set `i` belongs to, with the path from `i` to it shortened.
-fn root(parent: &mut [usize], i: usize) -> usize {
+fn root(parent: &[usize], i: usize) -> usize {
     let mut current = i;
     while let Some(&next) = parent.get(current) {
         if next == current {
@@ -4977,8 +4967,9 @@ mod tests {
         let was = stub.line.clone();
         let dry = vec![(0.0, 0.0), (12.0, 2.0)];
         let wet = vec![(0.0, 0.0), (16.0, 2.0)];
-        assert!(follows_dry(&stub, &was, &dry, std::slice::from_ref(&pond)));
-        assert!(!follows_dry(&stub, &was, &wet, std::slice::from_ref(&pond)));
+        let areas = Areas::of(std::slice::from_ref(&pond));
+        assert!(follows_dry(&stub, &was, &dry, &areas));
+        assert!(!follows_dry(&stub, &was, &wet, &areas));
     }
 
     #[test]
@@ -5574,6 +5565,34 @@ mod tests {
         }
         let far = reach_along("b", &[(500.0, 80.0), (500.0, 300.0)], [3, 4]);
         assert_eq!(groups_of(&[along, far]), Vec::<Vec<usize>>::new());
+    }
+
+    /// The groups of many reaches are the ones a look at every pair of them gives.
+    #[test]
+    fn the_groups_of_many_reaches_leave_no_pair_out() {
+        let reaches: Vec<Member> = (0..80_i32)
+            .map(|k| {
+                let (x, y) = (f64::from(k * 97 % 700), f64::from(k * 61 % 600));
+                let line = [(x, y), (x + 40.0, y + f64::from(k % 7) * 9.0)];
+                reach_along(&k.to_string(), &line, [NO_NODE, NO_NODE])
+            })
+            .collect();
+        let mut parent: Vec<usize> = (0..reaches.len()).collect();
+        for (i, a) in reaches.iter().enumerate() {
+            for (j, b) in reaches.iter().enumerate().skip(i + 1) {
+                let near = a.half_m + a.max_move_m + b.half_m + b.max_move_m;
+                if lines_within(&a.line, &b.line, near) {
+                    join(&mut parent, i, j);
+                }
+            }
+        }
+        let mut every: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for i in 0..reaches.len() {
+            every.entry(root(&parent, i)).or_default().push(i);
+        }
+        let every: Vec<Vec<usize>> = every.into_values().filter(|g| g.len() > 1).collect();
+        assert!(every.len() > 3, "{every:?}");
+        assert_eq!(groups_of(&reaches), every);
     }
 
     /// What was measured is used again as long as the lines are the same, and never for other lines.

@@ -538,6 +538,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The corridor step finds the lines, lakes and water areas near a place by their boxes, with the same output: a map with
+  many streams, roads or lakes no longer pays for every pair of them.
 - The corridor step measures the lines of a group once and not again for every round, attempt and part of its second pass
   that starts from the same lines, with the same output.
 - The corridor step measures its roads, railways and reaches on all threads, with the same output for any number of them.

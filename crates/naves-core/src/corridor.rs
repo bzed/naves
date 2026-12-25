@@ -36,7 +36,7 @@ pub use bank::{
 pub use breakdown::{MOVED_M, RunClass, classify_runs};
 pub use drop::{drop_in_beds, droppable_stretch};
 pub use measure::{
-    Broke, END_CONTACT_M, Fold, Ground, NEARER_M, Run, conflicts, crossings, folds,
+    Areas, Broke, END_CONTACT_M, Fold, Ground, NEARER_M, Run, conflicts, crossings, folds,
     mark_crossing_zones, neighbours, obstacles_near, water_breaks, water_intrusions,
 };
 pub use solve::{

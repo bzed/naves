@@ -38,6 +38,7 @@ use rstar::{AABB, PointDistance, RTree, RTreeObject};
 use super::{
     Cause, CrossingZone, Kind, Member, Obstacle, Pt, SLOPE_ROOM_REACH_M, STEP_M, Side, room,
 };
+use crate::boxes::{Boxes, bounds_of};
 use crate::railclear::{
     Neighbour, SHORT_TOLERANCE_M, densify, distance_to, nearest, nearest_place, nearest_segment,
     zone_reach,
@@ -774,6 +775,20 @@ pub fn water_breaks(
             || p.0 > max.0 + NEARER_M
             || p.1 > max.1 + NEARER_M
     };
+    let near = Areas::of(areas);
+    // a line without a point is no water's to reach into
+    let waters = Boxes::of(members.iter().zip(solved).map(|(member, line)| {
+        if member.kind == Kind::Water {
+            line.as_slice()
+        } else {
+            &[]
+        }
+    }));
+    let widest = members
+        .iter()
+        .filter(|member| member.kind == Kind::Water)
+        .map(|member| length(member.half_m))
+        .fold(0.0, f64::max);
     let mut out: Vec<(usize, Vec<(Pt, Broke)>)> = Vec::new();
     for (i, (member, line)) in members.iter().zip(solved).enumerate() {
         if member.kind != Kind::Water || !member.free || *line == member.line {
@@ -790,7 +805,8 @@ pub fn water_breaks(
                     .map(|p| (p, Broke::OffMap)),
             );
         }
-        for area in areas {
+        // a metre more than any point of the line needs, so that rounding leaves no area out
+        for area in near.beside(&now, 1.0) {
             let Some(((min_x, min_y), (max_x, max_y))) = outline_bounds(&area.outline) else {
                 continue;
             };
@@ -816,7 +832,8 @@ pub fn water_breaks(
             });
             bad.extend(into.map(|p| (p, Broke::Area(area.id.clone()))));
         }
-        bad.extend(into_water(members, solved, i, &now));
+        let others = waters.near(bounds_of(&now, length(member.half_m) + widest + 1.0));
+        bad.extend(into_water(members, solved, i, &now, &others));
         let crossed = self_crossings(line);
         if crossed.len() > self_crossings(&member.line).len() {
             bad.extend(crossed.into_iter().map(|p| (p, Broke::Itself)));
@@ -831,12 +848,22 @@ pub fn water_breaks(
 /// The points `now` of the moved line of water member `i` whose channel reaches into the channel of another water member
 /// there, where the drawn lines of the two were clear of each other. The places near a node the two share are the
 /// confluence's and are not looked at.
-fn into_water(members: &[Member], solved: &[Vec<Pt>], i: usize, now: &[Pt]) -> Vec<(Pt, Broke)> {
+/// Only the members `others` are asked: the ones whose box is near enough to `now` to matter, in ascending order.
+fn into_water(
+    members: &[Member],
+    solved: &[Vec<Pt>],
+    i: usize,
+    now: &[Pt],
+    others: &[usize],
+) -> Vec<(Pt, Broke)> {
     let Some(member) = members.get(i) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for (j, (other, other_now)) in members.iter().zip(solved).enumerate() {
+    for &j in others {
+        let Some((other, other_now)) = members.get(j).zip(solved.get(j)) else {
+            continue;
+        };
         if j == i || other.kind != Kind::Water {
             continue;
         }
@@ -1012,13 +1039,19 @@ pub fn water_intrusions(
     solved: &[Vec<Pt>],
     areas: &[Obstacle],
 ) -> Vec<(usize, Vec<Pt>)> {
+    let near = Areas::of(areas);
+    let widest = areas
+        .iter()
+        .map(|area| length(area.margin_m))
+        .fold(0.0, f64::max);
     let mut out: Vec<(usize, Vec<Pt>)> = Vec::new();
     for (i, (member, line)) in members.iter().zip(solved).enumerate() {
         if member.kind == Kind::Water || *line == member.line {
             continue;
         }
         let mut wet: Vec<Pt> = Vec::new();
-        for area in areas {
+        // a metre more than any margin, so that rounding leaves no area out
+        for area in near.beside(line, widest + 1.0) {
             let now = points_in(line, area);
             if now.is_empty() {
                 continue;
@@ -1160,30 +1193,41 @@ pub fn folds(members: &[Member], solved: &[Vec<Pt>]) -> Vec<(usize, Vec<Fold>)> 
     out
 }
 
-/// The `obstacles` whose box comes within `reach` metres of the box of the lines of `members`: what a group has to test its
-/// solves against. A line that passes a pond between two far-apart vertices is inside the box all the same.
+/// Water areas (or other obstacles) with their boxes, to find the ones near a group or a line without asking every one.
+#[derive(Debug)]
+pub struct Areas<'a> {
+    all: &'a [Obstacle],
+    boxes: Boxes,
+}
+
+impl<'a> Areas<'a> {
+    /// `all`, with their boxes.
+    #[must_use]
+    pub fn of(all: &'a [Obstacle]) -> Areas<'a> {
+        let boxes = Boxes::of(all.iter().map(|obstacle| obstacle.outline.as_slice()));
+        Areas { all, boxes }
+    }
+
+    /// The obstacles whose box comes within `reach` metres of the box of the lines of `members`: what a group has to test
+    /// its solves against. A line that passes a pond between two far-apart vertices is inside the box all the same.
+    #[must_use]
+    pub fn near(&self, members: &[Member], reach: f64) -> Vec<Obstacle> {
+        let lines: Vec<Pt> = members.iter().flat_map(|m| &m.line).copied().collect();
+        self.beside(&lines, length(reach)).cloned().collect()
+    }
+
+    /// The obstacles whose box comes within `reach` metres of the box of `line`, in their order.
+    fn beside(&self, line: &[Pt], reach: f64) -> impl Iterator<Item = &'a Obstacle> + use<'a> {
+        let all = self.all;
+        let near = self.boxes.near(bounds_of(line, reach));
+        near.into_iter().filter_map(move |k| all.get(k))
+    }
+}
+
+/// The `obstacles` near `members` ([`Areas::near`]), for one look at them.
 #[must_use]
 pub fn obstacles_near(members: &[Member], obstacles: &[Obstacle], reach: f64) -> Vec<Obstacle> {
-    let reach = length(reach);
-    let mut lines: Vec<Pt> = Vec::new();
-    for member in members {
-        lines.extend(member.line.iter().copied());
-    }
-    let Some(((lo_x, lo_y), (hi_x, hi_y))) = outline_bounds(&lines) else {
-        return Vec::new();
-    };
-    obstacles
-        .iter()
-        .filter(|obstacle| {
-            outline_bounds(&obstacle.outline).is_some_and(|((min_x, min_y), (max_x, max_y))| {
-                min_x <= hi_x + reach
-                    && lo_x - reach <= max_x
-                    && min_y <= hi_y + reach
-                    && lo_y - reach <= max_y
-            })
-        })
-        .cloned()
-        .collect()
+    Areas::of(obstacles).near(members, reach)
 }
 
 /// `value` as a length of the model: a finite, non-negative number, and 0.0 for anything else.
@@ -1365,13 +1409,7 @@ pub fn mark_crossing_zones(members: &mut [Member]) {
         }
         found
     };
-    let boxes: Vec<Option<(Pt, Pt)>> = members.iter().map(|m| outline_bounds(&m.line)).collect();
-    let apart = |i: usize, j: usize| {
-        let (Some(Some((a0, a1))), Some(Some((b0, b1)))) = (boxes.get(i), boxes.get(j)) else {
-            return true;
-        };
-        a0.0 > b1.0 || b0.0 > a1.0 || a0.1 > b1.1 || b0.1 > a1.1
-    };
+    let boxes = Boxes::of(members.iter().map(|m| m.line.as_slice()));
     let mut marks: Vec<(usize, CrossingZone)> = Vec::new();
     for (w, (water, walk_w)) in members.iter().zip(&walks).enumerate() {
         if water.kind != Kind::Water || !(water.reach || water.culvert) {
@@ -1387,8 +1425,11 @@ pub fn mark_crossing_zones(members: &mut [Member]) {
             half_width: length(channel.half_m),
             ends: [false, false],
         };
-        for (i, (land, walk)) in members.iter().zip(&walks).enumerate() {
-            if land.kind == Kind::Water || land.trackbed || apart(i, w) {
+        for i in boxes.near(bounds_of(&water.line, 0.0)) {
+            let Some((land, walk)) = members.get(i).zip(walks.get(i)) else {
+                continue;
+            };
+            if land.kind == Kind::Water || land.trackbed {
                 continue;
             }
             let crossings = lines_cross_at(&land.line, &water.line);
