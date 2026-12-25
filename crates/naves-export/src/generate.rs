@@ -1377,7 +1377,7 @@ fn stayed_findings(stayed: &[naves_core::water::aside::Stayed]) -> Vec<Violation
         .collect()
 }
 
-/// The network of `input` on the lines the corridor step made (`moved`; water plan Task 5, ruling 8), and from there beside
+/// The network of `input` on the lines the corridor step made (`moved`), and from there beside
 /// the roads of `graph` as their pieces are `laid`, the tracks of `rails` and the `lots`, which all stay where they are
 /// ([`naves_core::water::aside`]): the first network has the lines of the corridor step, the second those it is built on. With
 /// them come the findings of the rivers that would have to move and may not.
@@ -1496,7 +1496,7 @@ fn river_beds(network: &FlowNetwork, cell_m: f64) -> Vec<(Vec<(f64, f64)>, f64)>
 
 /// The water of the map with the levels along it: the levels solved on `network`, the network of `input` on the lines it is
 /// built on. The beds, the water ties and the grid solve's own rule all read these
-/// levels (ruling F9). Where the water of `network` made room beside a road or a track, it stands no higher than it does on
+/// levels. Where the water of `network` made room beside a road or a track, it stands no higher than it does on
 /// the line it has in `settled` ([`naves_core::water::aside::caps_as_before`]).
 fn water_plan(
     input: WaterIn,
@@ -2461,7 +2461,7 @@ fn bridge_end_findings(
 /// The worst place of a stretch's side: how far off, and where.
 type WorstPlace = (f64, (f64, f64));
 
-/// The findings of the soft bands of the roads beside water (plan Task 19) that the solve missed, one per road stretch at its
+/// The findings of the soft bands of the roads beside water that the solve missed, one per road stretch at its
 /// worst place: `corridor_exception` where the road stands more than [`naves_core::corridor::WATER_HANG_TOLD_M`] over what
 /// the slope to the bank takes. One that stands lower than its band is none: whether it lies under water is measured on
 /// what is laid ([`wet_findings`]).
@@ -3996,7 +3996,7 @@ fn plan_roads_from(
     if let Some(track) = &rail_track {
         rails = track.rails.clone();
     }
-    // the water of the map: on the lines the corridor step made (ruling 8), and from there beside what is built
+    // the water of the map: on the lines the corridor step made, and from there beside what is built
     let mut laid: Option<PlacedNetwork> = None;
     let mut network = None;
     if let Some(input) = &water_in {
@@ -9075,7 +9075,7 @@ fn place_roads(
     let fit_memo = catalog.fits().counts();
     trim_fits(fits.as_ref());
     // the ring of a bank the water does not hold: where a track shaped it under the water's surface it is the water's
-    // finding (review finding N9)
+    // finding
     let mut water = dug.plan;
     if let (Some(plan), Some(carved)) = (water.as_mut(), dug.carved.as_ref()) {
         let rails = rail_track.as_ref().map_or(&[][..], |track| &track.strips);
@@ -10942,7 +10942,7 @@ pub(crate) fn generate_in_pool(
         &generated,
     );
     // a water piece stands with its origin below the water surface it shows, and a lake plane with its origin under the
-    // level of its lake: the game's own figures, which `surface_objects` has solved (water plan Task 6, ruling 5). A stone
+    // level of its lake: the game's own figures, which `surface_objects` has solved. A stone
     // lies as its slope asks, but one the user has moved stands on the ground of its new place
     let water_levels: BTreeMap<ObjectId, naves_core::water::pieces::Level> = water_surfaces
         .as_ref()
@@ -11411,10 +11411,9 @@ pub(crate) fn generate_in_pool(
                 progress,
             ));
         }
-        let holes = bridge_end_findings(&roads, &heightmap, progress);
-        // a map without water keeps the report it had
+        // a map without water keeps the report and the log it had
         if roads.water.is_some() {
-            tie_findings.extend(holes);
+            tie_findings.extend(bridge_end_findings(&roads, &heightmap, progress));
         }
         if !tie_findings.is_empty() {
             violations.append(&mut tie_findings);
