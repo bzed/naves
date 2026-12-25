@@ -340,6 +340,29 @@ fn share(count: usize, total: usize) -> f64 {
     share
 }
 
+/// The plants of the game, and whether they were not read: a map with a density of 0 is made without them when the
+/// install has none.
+fn game_plants(p: &VegetationParams<'_>) -> Result<(TreeCatalog, bool), BuildError> {
+    if p.project.vegetation.density <= 0.0 && missing_plants(p.tools).is_some() {
+        let none = TreeCatalog {
+            models: Vec::new(),
+            warnings: Vec::new(),
+        };
+        return Ok((none, true));
+    }
+    Ok((tree_catalog(p.tools, &p.tools.cache_dir)?, false))
+}
+
+/// The fills and where they put their plants; none at all at a density of 0.
+fn filled(input: &VegetationInput<'_>) -> (Fills, Vec<GeneratedObject>) {
+    if input.project.vegetation.density <= 0.0 {
+        return (Fills::default(), Vec::new());
+    }
+    let fills = vegetation_fills(input);
+    let placed = place_fills(input, &fills, None);
+    (fills, placed)
+}
+
 /// The trees, bushes and hedges of the map as built (design 9): the fills of the forest, the OpenStreetMap features
 /// and the tree groups, kept off everything the build placed ([`ExclusionMask`]) and put beside the roads, rails and
 /// waterways as built ([`Followers`]). A tree stands at the terrain height of its trunk, sunk by
@@ -356,16 +379,7 @@ fn share(count: usize, total: usize) -> f64 {
 /// [`BuildError::Catalog`] if `plants.pbo` is missing and the map gets plants, or if an archive cannot be read, [`BuildError::Vegetation`] if
 /// the tag file of the project is not valid.
 pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildError> {
-    let planting = p.project.vegetation.density > 0.0;
-    let unread = !planting && missing_plants(p.tools).is_some();
-    let catalog = if unread {
-        TreeCatalog {
-            models: Vec::new(),
-            warnings: Vec::new(),
-        }
-    } else {
-        tree_catalog(p.tools, &p.tools.cache_dir)?
-    };
+    let (catalog, unread) = game_plants(p)?;
     let sizes: Vec<(String, f64)> = catalog
         .models
         .iter()
@@ -410,13 +424,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         crowns: &crowns,
         measured: p.ground.measured.as_ref(),
     };
-    let (fills, placed) = if planting {
-        let fills = vegetation_fills(&input);
-        let placed = place_fills(&input, &fills, None);
-        (fills, placed)
-    } else {
-        (Fills::default(), Vec::new())
-    };
+    let (fills, placed) = filled(&input);
 
     let mut presets = project_presets(project);
     presets.extend(fills.extra_presets.clone());
