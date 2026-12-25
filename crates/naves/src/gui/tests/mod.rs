@@ -47,6 +47,7 @@ mod selection;
 mod shapes;
 mod shortcuts;
 mod stack;
+mod stand_ins;
 mod terrain;
 mod theme;
 mod trees;

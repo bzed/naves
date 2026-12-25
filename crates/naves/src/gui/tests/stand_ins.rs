@@ -1,0 +1,633 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The boxes of the 3D view: every object stands where the world file puts it, is shown and picked with its layer,
+//! and is made again only when something about it changed. The scene is read, nothing is drawn.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use egui::Key;
+use egui_kittest::Harness;
+use naves_core::edits::By;
+use naves_core::edits::objects::{HeightMode, NewModel, NewObjectEdit, ObjectAction};
+use naves_core::objects::{ObjectId, PlacedObject};
+use naves_core::render::MapLayer;
+use naves_core::vegetation::TREE_PRESET;
+use naves_export::generate::Generated;
+use naves_export::model_catalog::ModelCatalog;
+use naves_export::vegetation_stage::Tilt;
+use naves_render::{DVec3, Hit, Instance, Marks, ObjectKey, StandInKind};
+
+use super::built::{Setup, replaced_span, setup_of};
+use super::models::{model, pack, write_game};
+use super::viewport3d::{camera, click_at, finish_stroke, gpu, run_until, start_stroke};
+use super::*;
+use crate::gui::edit::hit::Target;
+use crate::gui::levels::Level;
+use crate::gui::shortcuts::ToolId;
+use crate::gui::theme::map_objects;
+use crate::gui::viewport::terrain::screen_of;
+use crate::gui::viewport::{ViewFocus, ViewportSet, WorldPoint, default_views};
+use crate::gui::worker::{ModelsError, RoadsState};
+
+const HOUSE: &str = "dz\\structures\\residential\\house.p3d";
+const OAK: &str = "dz\\plants\\tree\\t_oak.p3d";
+const TOWER: &str = "dz\\structures\\military\\tower.p3d";
+const BARREL: &str = "dz\\gear\\camping\\barrel.p3d";
+const NOBODY_HAS: &str = "some_mod\\houses\\unknown.p3d";
+
+/// The game of the tests: a house of 9 by 5 by 12 m whose zero is a corner of its floor, an oak, a military tower
+/// and a barrel.
+fn write_models(game: &Path) {
+    write_game(game);
+    let small = |name: &str| vec![(name.to_string(), model([-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]))];
+    for (pbo, prefix, name) in [
+        ("tower", "DZ\\structures\\military", "tower.p3d"),
+        ("gear", "DZ\\gear\\camping", "barrel.p3d"),
+    ] {
+        let files = small(name);
+        let files: Vec<(&str, Vec<u8>)> =
+            files.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
+        pack(game, &format!("Addons/{pbo}.pbo"), prefix, &files);
+    }
+}
+
+/// The project with its roads built and the models of [`write_models`] read, in the 3D view on the Objects level,
+/// with both layers of it on.
+fn in_3d() -> Setup {
+    let game = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    write_models(game.path());
+    let s = setup_of(false, 1.0, |app| {
+        app.with_model_loader(Arc::new(move |_, _| {
+            ModelCatalog::open(game.path(), &[], "english", cache.path())
+                .map_err(|e| ModelsError::other(e.to_string()))
+        }))
+    });
+    to_3d(s)
+}
+
+fn to_3d(mut s: Setup) -> Setup {
+    s.h.state_mut().views = ViewportSet::new(default_views(Some(gpu())));
+    s.h.run_steps(2);
+    s.h.key_press_modifiers(egui::Modifiers::CTRL, Key::Tab);
+    s.h.run_steps(2);
+    s.h.key_press(Key::Num7);
+    let on = &mut s.h.state_mut().panel.on;
+    on.extend([MapLayer::Objects, MapLayer::Trees]);
+    s.h.run_steps(3);
+    assert_eq!(s.h.state().views.active().name(), "3D view");
+    assert_eq!(s.h.state().panel.active, Level::Objects);
+    s
+}
+
+/// The boxes of the scene, set by set, with the identity and the opacity of each set.
+fn sets(h: &Harness<'_, NavesApp>) -> Vec<(u64, f32, Vec<Instance>)> {
+    let scene = h.state().views.active().scene().expect("a scene");
+    let scene = scene.read().unwrap();
+    scene
+        .objects
+        .iter()
+        .map(|set| {
+            (
+                set.objects.id(),
+                set.opacity,
+                set.objects.instances().to_vec(),
+            )
+        })
+        .collect()
+}
+
+fn boxes(h: &Harness<'_, NavesApp>) -> BTreeMap<ObjectKey, Instance> {
+    sets(h)
+        .into_iter()
+        .flat_map(|(_, _, boxes)| boxes)
+        .map(|b| (b.key.clone(), b))
+        .collect()
+}
+
+/// The set the box of `key` is in.
+fn set_of(h: &Harness<'_, NavesApp>, key: &ObjectKey) -> u64 {
+    sets(h)
+        .into_iter()
+        .find(|(_, _, boxes)| boxes.iter().any(|b| &b.key == key))
+        .map_or_else(|| panic!("no box for {key:?}"), |(id, ..)| id)
+}
+
+fn marks(h: &Harness<'_, NavesApp>) -> Marks {
+    let scene = h.state().views.active().scene().expect("a scene");
+    let scene = scene.read().unwrap();
+    scene.marks.clone()
+}
+
+fn generated(h: &Harness<'_, NavesApp>) -> Arc<Generated> {
+    h.state().generated_roads().expect("the roads are built")
+}
+
+/// Places `model` at the map position (`x`, `y`) with `change` made to it; its key.
+fn place(
+    h: &mut Harness<'_, NavesApp>,
+    model: &str,
+    (x, y): (f64, f64),
+    change: impl FnOnce(&mut NewModel),
+) -> ObjectKey {
+    let frame = h.state().edit.session().unwrap().source.frame.clone();
+    let mut new = NewModel {
+        model: model.to_string(),
+        at: frame.to_geo(x, y).unwrap(),
+        yaw_deg: 0.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
+        scale: 1.0,
+        height: HeightMode::default(),
+        earthwork: None,
+        by: By::User,
+    };
+    change(&mut new);
+    let id = h
+        .state_mut()
+        .edit_objects(|objects, _| objects.add_model(new))
+        .unwrap();
+    h.run_steps(2);
+    ObjectKey::Placed(id)
+}
+
+/// The height the game reads from the terrain the view shows.
+fn ground_at(h: &Harness<'_, NavesApp>, x: f64, y: f64) -> f64 {
+    h.state()
+        .views
+        .active()
+        .terrain_height(WorldPoint { x, y })
+        .unwrap()
+}
+
+fn assert_near(got: DVec3, want: DVec3) {
+    assert!((got - want).length() < 0.02, "{got} is not {want}");
+}
+
+#[test]
+fn a_placed_house_stands_turned_and_scaled_on_the_ground() {
+    let mut s = in_3d();
+    let (x, y) = (700.0, 640.0);
+    let key = place(&mut s.h, HOUSE, (x, y), |new| {
+        new.yaw_deg = 90.0;
+        new.scale = 2.0;
+        new.height = HeightMode::Offset(1.5);
+    });
+    let b = boxes(&s.h).remove(&key).expect("a box");
+    assert_eq!(b.kind, StandInKind::Building);
+    // the author's zero, a corner of the floor, is at the place; the length of 12 m goes east, the width of 9 m
+    // to the south, both doubled. The project doubles heights, so an offset of 1.5 m is 3 m on the map
+    let floor = ground_at(&s.h, x, y) + 3.0;
+    let corners = b.corners().unwrap();
+    assert_near(corners[0], DVec3::new(x, y, floor));
+    assert_near(corners[1], DVec3::new(x, y - 18.0, floor));
+    assert_near(corners[2], DVec3::new(x + 24.0, y - 18.0, floor));
+    assert_near(corners[7], DVec3::new(x + 24.0, y, floor + 10.0));
+}
+
+#[test]
+fn a_placed_model_is_pitched_and_rolled() {
+    let mut s = in_3d();
+    let (x, y) = (700.0, 640.0);
+    let key = place(&mut s.h, HOUSE, (x, y), |new| {
+        new.pitch_deg = 90.0;
+    });
+    let b = boxes(&s.h).remove(&key).unwrap();
+    let floor = ground_at(&s.h, x, y);
+    // nose up: its length of 12 m goes up, its height of 5 m to the south
+    assert_near(
+        b.corners().unwrap()[6],
+        DVec3::new(x + 9.0, y - 5.0, floor + 12.0),
+    );
+}
+
+#[test]
+fn every_built_object_has_a_box_where_it_was_built() {
+    let s = in_3d();
+    let generated = generated(&s.h);
+    let boxes = boxes(&s.h);
+    assert_eq!(boxes.len(), generated.objects.len());
+    for (object, height) in generated.objects.iter().zip(&generated.heights) {
+        let id = object.id.clone().unwrap();
+        let b = &boxes[&ObjectKey::Built(id.clone())];
+        let [right, up, forward, at] = b.matrix;
+        // these are all road parts: upright, and positioned by their middle
+        assert_eq!(b.kind, StandInKind::Road, "{id} {}", object.model);
+        let (sin, cos) = object.yaw.sin_cos();
+        let near = |got: f32, want: f64| (f64::from(got) - want).abs() < 1e-3;
+        assert!(
+            near(at[0], object.x) && near(at[1], object.y) && near(at[2], f64::from(*height)),
+            "{id}: {at:?}"
+        );
+        assert!(near(forward[0], sin * object.scale) && near(forward[1], cos * object.scale));
+        assert!(near(right[0], cos * object.scale) && near(right[2], 0.0));
+        assert!(near(up[2], object.scale) && near(up[0], 0.0));
+        // each corner lies on the ground below it
+        for corner in &b.corners().unwrap()[..4] {
+            let ground = ground_at(&s.h, corner.x, corner.y);
+            assert!(
+                (corner.z - ground).abs() < 0.06,
+                "{id}: {corner} over {ground}"
+            );
+        }
+        // it is as long and as wide as its outline on the map
+        let outline = s.h.state().footprint(Some("road"), &object.model).unwrap();
+        let length = outline
+            .iter()
+            .map(|p| p.0)
+            .fold(f64::NEG_INFINITY, f64::max)
+            * 2.0;
+        let width = outline
+            .iter()
+            .map(|p| p.1)
+            .fold(f64::NEG_INFINITY, f64::max)
+            * 2.0;
+        assert!(
+            near(b.bbox_max[2] - b.bbox_min[2], length),
+            "{b:?} {length}"
+        );
+        assert!(near(b.bbox_max[0] - b.bbox_min[0], width), "{b:?} {width}");
+    }
+}
+
+#[test]
+fn an_edit_of_a_placed_model_leaves_the_built_ones_alone() {
+    let mut s = in_3d();
+    let built = ObjectKey::Built(generated(&s.h).objects[0].id.clone().unwrap());
+    let before = set_of(&s.h, &built);
+    let first = place(&mut s.h, HOUSE, (700.0, 640.0), |_| {});
+    let placed = set_of(&s.h, &first);
+    assert_eq!(set_of(&s.h, &built), before, "a new model");
+    let second = place(&mut s.h, BARREL, (720.0, 640.0), |_| {});
+    assert_ne!(
+        set_of(&s.h, &second),
+        placed,
+        "the placed ones are made again"
+    );
+    assert_eq!(set_of(&s.h, &built), before, "a second one");
+    // and a frame without a change makes nothing
+    let ids = |h: &Harness<'_, NavesApp>| -> Vec<u64> { sets(h).iter().map(|s| s.0).collect() };
+    let now = ids(&s.h);
+    s.h.hover_at(egui::pos2(600.0, 300.0));
+    s.h.run_steps(5);
+    assert_eq!(ids(&s.h), now);
+}
+
+#[test]
+fn a_deleted_object_goes_at_once_and_comes_back() {
+    let mut s = in_3d();
+    let object = generated(&s.h).objects[3].clone();
+    let id = object.id.clone().unwrap();
+    let key = ObjectKey::Built(id.clone());
+    let all = boxes(&s.h).len();
+    let at = {
+        let frame = &s.h.state().edit.session().unwrap().source.frame;
+        frame.to_geo(object.x, object.y).unwrap()
+    };
+    let new = NewObjectEdit {
+        object: id.clone(),
+        generated_model: object.model.clone(),
+        generated_at: at,
+        generated_yaw_deg: object.yaw.to_degrees(),
+        edit: ObjectAction::Deleted,
+        by: By::User,
+    };
+    let app = s.h.state_mut();
+    app.edit_objects(|objects, _| objects.set_object_edit(new))
+        .unwrap();
+    s.h.run_steps(2);
+    let left = boxes(&s.h);
+    assert!(!left.contains_key(&key), "{key:?} is still there");
+    assert_eq!(left.len(), all - 1);
+    let app = s.h.state_mut();
+    app.edit_objects(|objects, _| Ok(objects.reset_object(&id)))
+        .unwrap();
+    s.h.run_steps(2);
+    assert!(boxes(&s.h).contains_key(&key));
+}
+
+#[test]
+fn the_kind_of_a_box_is_that_of_its_model() {
+    let mut s = in_3d();
+    for (model, kind) in [
+        (HOUSE, StandInKind::Building),
+        (TOWER, StandInKind::Building),
+        (OAK, StandInKind::Plant),
+        (BARREL, StandInKind::Prop),
+        (NOBODY_HAS, StandInKind::Unknown),
+    ] {
+        let key = place(&mut s.h, model, (700.0, 640.0), |_| {});
+        assert_eq!(boxes(&s.h)[&key].kind, kind, "{model}");
+    }
+    let catalog = s.h.state().catalog.clone().unwrap();
+    let bridge = catalog.bridges()[0].model.clone();
+    let panel = catalog.panels()[0].model.clone();
+    let part = catalog.junctions().next().unwrap().model.clone();
+    // where a road goes the ground is not as flat as the lake is
+    let slope = generated(&s.h).objects.first().map(|o| (o.x, o.y)).unwrap();
+    for (model, kind) in [
+        (bridge, StandInKind::Bridge),
+        (panel, StandInKind::Bridge),
+        (part, StandInKind::Road),
+    ] {
+        // with an entry that turns it: a road piece stands upright all the same, and only a part of a road lies down
+        let key = place(&mut s.h, &model, slope, |new| new.pitch_deg = 30.0);
+        let b = &boxes(&s.h)[&key];
+        assert_eq!(b.kind, kind, "{model}");
+        assert!(
+            b.matrix[1][2] > 0.999,
+            "{model} is not upright: {:?}",
+            b.matrix
+        );
+        let lifted = b.lift.iter().any(|l| l.abs() > 0.0);
+        assert_eq!(lifted, kind == StandInKind::Road, "{model}: {:?}", b.lift);
+    }
+}
+
+#[test]
+fn an_unknown_model_is_a_cube_of_a_metre_on_the_ground() {
+    let mut s = in_3d();
+    let (x, y) = (700.0, 640.0);
+    let key = place(&mut s.h, NOBODY_HAS, (x, y), |new| {
+        new.scale = 3.0;
+        new.pitch_deg = 40.0;
+    });
+    let corners = boxes(&s.h)[&key].corners().unwrap();
+    let ground = ground_at(&s.h, x, y);
+    assert_near(corners[0], DVec3::new(x - 0.5, y - 0.5, ground));
+    assert_near(corners[6], DVec3::new(x + 0.5, y + 0.5, ground + 1.0));
+}
+
+#[test]
+fn without_the_catalogues_the_road_pieces_keep_a_size_and_stand_upright() {
+    let mut s = in_3d();
+    let id = generated(&s.h).objects[0].id.clone().unwrap();
+    let built = ObjectKey::Built(id);
+    let catalog = s.h.state().catalog.clone().unwrap();
+    let bridge = catalog.bridges()[0].clone();
+    let key = place(&mut s.h, &bridge.model, (700.0, 640.0), |new| {
+        new.pitch_deg = 30.0;
+    });
+    let house = place(&mut s.h, HOUSE, (720.0, 640.0), |_| {});
+    let with_both = boxes(&s.h);
+    // the general catalogue is not there: the road catalogue has the sizes of its models, nobody has the house's
+    s.h.state_mut().browser.fail("no game");
+    s.h.run_steps(2);
+    let now = boxes(&s.h);
+    assert_eq!(now[&house].kind, StandInKind::Unknown);
+    let size = |b: &Instance, axis: usize| b.bbox_max[axis] - b.bbox_min[axis];
+    for axis in [0, 2] {
+        let (a, b) = (size(&now[&built], axis), size(&with_both[&built], axis));
+        assert!((a - b).abs() < 1e-3, "{a} {b}");
+    }
+    assert_eq!(now[&built].kind, StandInKind::Road);
+    let of_the_bridge = &now[&key];
+    #[expect(clippy::cast_possible_truncation, reason = "a few metres")]
+    let deck = bridge.deck_height as f32;
+    assert!((of_the_bridge.bbox_max[1] - deck).abs() < 1e-3);
+    assert!((f64::from(size(of_the_bridge, 2)) - bridge.length).abs() < 1e-3);
+    // and with none at all, the folder tells what is a piece of a road
+    s.h.state_mut().catalog = None;
+    s.h.run_steps(2);
+    let none = &boxes(&s.h)[&key];
+    assert_eq!(none.kind, StandInKind::Unknown);
+    assert!(none.matrix[1][2] > 0.999, "{:?}", none.matrix);
+}
+
+#[test]
+fn a_bridge_replacement_has_the_key_of_its_entry_and_is_marked_with_its_span() {
+    let (mut s, span) = replaced_span();
+    s.h.state_mut().tool = ToolId::SELECT;
+    // the build that shows the replacement
+    s.h.state_mut().reload_roads();
+    run_until(
+        &mut s.h,
+        |app| matches!(&app.roads, RoadsState::Ready(g) if !g.bridge_entries.is_empty()),
+    );
+    let entry = s.h.state().edit.session().unwrap().source.objects.bridges[0].clone();
+    let mut s = to_3d(s);
+    let key = ObjectKey::Bridge(entry.id);
+    let b = boxes(&s.h).remove(&key).expect("a box for the replacement");
+    assert_eq!(b.kind, StandInKind::Bridge);
+    assert!((f64::from(b.matrix[3][0]) - span.at.0).abs() < 1e-3);
+    let selection = s.h.state().selection.clone();
+    assert_eq!(
+        selection.and_then(|s| s.target),
+        Some(Target::Span(span.id)),
+        "the span is still selected"
+    );
+    assert!(marks(&s.h).selected.contains(&key), "{:?}", marks(&s.h));
+    s.h.state_mut().selection = None;
+    s.h.run_steps(1);
+    assert_eq!(marks(&s.h).selected, []);
+}
+
+#[test]
+fn a_hidden_layer_is_neither_drawn_nor_picked() {
+    let mut s = in_3d();
+    let (x, y) = (700.0, 640.0);
+    let key = place(&mut s.h, HOUSE, (x, y), |_| {});
+    let focus = ViewFocus {
+        center: WorldPoint { x, y },
+        span_m: 60.0,
+    };
+    s.h.state_mut().views.active_mut().set_focus(focus);
+    s.h.run_steps(2);
+    // a point on the roof
+    let corners = boxes(&s.h)[&key].corners().unwrap();
+    let roof = (corners[4] + corners[6]) / 2.0;
+    let rect = s.h.state().seen_rect;
+    let pos = screen_of(&camera(&s.h), rect, roof).unwrap();
+    let (_, on) = click_at(&mut s.h, pos);
+    assert_eq!(on.hit, Hit::Object(key.clone()));
+    assert_eq!(
+        marks(&s.h).selected,
+        std::slice::from_ref(&key),
+        "the click selected it"
+    );
+    assert_eq!(marks(&s.h).hovered, Some(key.clone()));
+    s.h.state_mut().panel.on.remove(&MapLayer::Objects);
+    s.h.run_steps(2);
+    assert_eq!(boxes(&s.h).len(), 0);
+    let (_, on) = click_at(&mut s.h, pos);
+    assert_eq!(on.hit, Hit::Terrain);
+}
+
+#[test]
+fn the_picture_of_the_objects_does_not_lie_under_their_boxes() {
+    let mut s = in_3d();
+    let pictures = |s: &Setup| {
+        let scene = s.h.state().views.active().scene().unwrap();
+        let scene = scene.read().unwrap();
+        assert_eq!(scene.layers.len(), scene.opacities.len());
+        scene.layers.len()
+    };
+    let with = pictures(&s);
+    s.h.state_mut().panel.on.remove(&MapLayer::Objects);
+    s.h.run_steps(2);
+    assert_eq!(pictures(&s), with);
+    // the ones of the other layers do
+    s.h.state_mut().panel.on.insert(MapLayer::Roads);
+    s.h.run_steps(2);
+    assert_eq!(pictures(&s), with + 1);
+}
+
+#[test]
+fn the_boxes_fade_with_their_level_and_are_hovered_only_where_a_click_picks_them() {
+    let mut s = in_3d();
+    let (x, y) = (700.0, 640.0);
+    let key = place(&mut s.h, HOUSE, (x, y), |_| {});
+    s.h.state_mut().selection = None;
+    s.h.state_mut().pointed = Some(crate::gui::viewport::Pointed {
+        at: WorldPoint { x, y },
+        z: Some(0.0),
+        hit: Hit::Object(key.clone()),
+    });
+    let marks = |s: &Setup| s.h.state().shown_objects(None).marks;
+    assert_eq!(marks(&s).hovered, Some(key));
+    s.h.key_press(Key::Num2);
+    s.h.run_steps(2);
+    assert_ne!(s.h.state().panel.active, Level::Objects);
+    let fade = f32::from(s.h.state().prefs.map.fade_percent) / 100.0;
+    let opacities: Vec<f32> = sets(&s.h).iter().map(|set| set.1).collect();
+    assert_ne!(opacities.len(), 0);
+    assert!(
+        opacities.iter().all(|o| (o - fade).abs() < 1e-6),
+        "{opacities:?}"
+    );
+    assert_eq!(marks(&s).hovered, None);
+}
+
+#[test]
+fn a_plant_leans_and_belongs_to_the_layer_of_the_trees() {
+    let mut s = in_3d();
+    let id: ObjectId = format!("{TREE_PRESET}/forest:1:1/4").parse().unwrap();
+    let mut with_a_tree = (*generated(&s.h)).clone();
+    with_a_tree.vegetation = vec![PlacedObject {
+        id: Some(id.clone()),
+        model: OAK.to_string(),
+        x: 700.0,
+        y: 640.0,
+        yaw: 0.0,
+        scale: 1.0,
+    }];
+    with_a_tree.vegetation_heights = vec![500.0];
+    with_a_tree.vegetation_tilts = vec![Tilt {
+        angle: std::f64::consts::FRAC_PI_2,
+        azimuth: std::f64::consts::FRAC_PI_2,
+    }];
+    s.h.state_mut().roads = RoadsState::Ready(Arc::new(with_a_tree));
+    s.h.run_steps(2);
+    let key = ObjectKey::Built(id);
+    let b = boxes(&s.h).remove(&key).expect("a box for the tree");
+    assert_eq!(b.kind, StandInKind::Plant);
+    // it has fallen over to the east: its 8 m lie there, from its foot at the place
+    let xs = b.corners().unwrap().map(|c| c.x);
+    let (lo, hi) = (
+        xs.iter().copied().fold(f64::MAX, f64::min),
+        xs.iter().copied().fold(0.0, f64::max),
+    );
+    assert!(
+        (lo - 700.0).abs() < 0.01 && (hi - 708.0).abs() < 0.01,
+        "{lo} to {hi}"
+    );
+    let rest = boxes(&s.h).len();
+    s.h.state_mut().panel.on.remove(&MapLayer::Trees);
+    s.h.run_steps(2);
+    assert!(!boxes(&s.h).contains_key(&key));
+    assert_eq!(boxes(&s.h).len(), rest - 1, "the objects stay");
+    s.h.state_mut().panel.on.insert(MapLayer::Trees);
+    s.h.state_mut().panel.on.remove(&MapLayer::Objects);
+    s.h.run_steps(2);
+    assert_eq!(boxes(&s.h).into_keys().collect::<Vec<_>>(), [key]);
+}
+
+#[test]
+fn a_large_list_is_made_off_the_ui_thread() {
+    let mut s = in_3d();
+    let id = generated(&s.h).objects[0].id.clone().unwrap();
+    let key = ObjectKey::Built(id);
+    let count = boxes(&s.h).len();
+    let before = set_of(&s.h, &key);
+    s.h.state_mut().views.active_mut().set_inline_objects(0);
+    let again = (*generated(&s.h)).clone();
+    s.h.state_mut().roads = RoadsState::Ready(Arc::new(again));
+    s.h.run_steps(1);
+    // the old boxes stay until the new ones are there
+    assert_eq!(boxes(&s.h).len(), count);
+    let set = |app: &NavesApp| {
+        let scene = app.views.active().scene().unwrap();
+        let scene = scene.read().unwrap();
+        scene.objects.first().map(|set| set.objects.id())
+    };
+    run_until(&mut s.h, |app| set(app) != Some(before));
+    assert_eq!(boxes(&s.h).len(), count);
+}
+
+#[test]
+fn a_placed_model_follows_a_stroke_while_it_is_dragged_and_the_built_ones_after_it() {
+    let mut s = in_3d();
+    s.h.key_press(Key::Num1);
+    s.h.run_steps(2);
+    let focus = ViewFocus {
+        center: WorldPoint { x: 700.0, y: 640.0 },
+        span_m: 200.0,
+    };
+    s.h.state_mut().views.active_mut().set_focus(focus);
+    s.h.run_steps(2);
+    let pos = s.h.state().seen_rect.center();
+    let at = click_at(&mut s.h, pos).0;
+    let key = place(&mut s.h, BARREL, (at.x, at.y), |_| {});
+    let built = ObjectKey::Built(generated(&s.h).objects[0].id.clone().unwrap());
+    let before = (boxes(&s.h)[&key].matrix[3][2], set_of(&s.h, &built));
+    s.h.state_mut().tool = ToolId::BRUSH;
+    s.h.run_steps(1);
+    let end = start_stroke(&mut s.h, egui::vec2(30.0, 0.0));
+    let raised = boxes(&s.h)[&key].matrix[3][2];
+    assert!(raised > before.0 + 0.1, "{raised} from {}", before.0);
+    assert_eq!(set_of(&s.h, &built), before.1, "not while it is dragged");
+    finish_stroke(&mut s.h, end);
+    s.h.run_steps(2);
+    assert_ne!(
+        set_of(&s.h, &built),
+        before.1,
+        "the roads lie on the new ground"
+    );
+}
+
+/// How light a colour looks, 0 to 100 (CIE L*).
+fn lightness(c: egui::Color32) -> f64 {
+    let linear = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let y = 0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b());
+    if y > 0.008_856 {
+        116.0 * y.cbrt() - 16.0
+    } else {
+        903.3 * y
+    }
+}
+
+#[test]
+fn the_kinds_differ_in_lightness() {
+    let kinds = [
+        ("road", map_objects::ROAD),
+        ("plant", map_objects::PLANT),
+        ("prop", map_objects::PROP),
+        ("bridge", map_objects::BRIDGE),
+        ("building", map_objects::BUILDING),
+    ];
+    for (i, (a, first)) in kinds.iter().enumerate() {
+        for (b, second) in &kinds[i + 1..] {
+            let apart = (lightness(*first) - lightness(*second)).abs();
+            assert!(apart >= 10.0, "{a} and {b} are {apart:.1} apart");
+        }
+    }
+}

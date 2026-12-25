@@ -16,6 +16,7 @@ use glam::DVec3;
 use naves_core::heightmap::Heightmap;
 
 use crate::camera::{Camera, Ground, Ray};
+use crate::objects::Tiling;
 
 /// Cells along one side of a tile.
 const TILE_CELLS: u32 = 64;
@@ -293,9 +294,12 @@ impl Terrain {
         }
     }
 
-    /// The side of a tile in metres and the number of tiles along one side of the map.
-    pub(crate) fn tiling(&self) -> (f64, u32) {
-        (f64::from(TILE_CELLS) * self.cell_m, self.tiles)
+    /// How the terrain is cut into tiles.
+    pub(crate) fn tiling(&self) -> Tiling {
+        Tiling {
+            tile_m: f64::from(TILE_CELLS) * self.cell_m,
+            count: self.tiles,
+        }
     }
 
     fn all_tiles(&self) -> Vec<(u32, u32)> {

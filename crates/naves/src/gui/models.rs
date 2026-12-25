@@ -440,6 +440,12 @@ impl Browser {
         }
     }
 
+    /// The read of the general catalogue failed (for tests).
+    #[cfg(test)]
+    pub(super) fn fail(&mut self, why: &str) {
+        self.state = State::Failed(ModelsError::other(why.to_string()));
+    }
+
     /// The items of the road catalogue.
     #[must_use]
     pub fn road_items(&self) -> &[PaletteItem] {

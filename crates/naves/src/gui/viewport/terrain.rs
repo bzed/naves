@@ -19,17 +19,22 @@ use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::imagery::TileImagery;
 use naves_core::render::{MapLayer, Overlay, RenderRequest, render_layer, render_topdown};
 use naves_render::{
-    Camera, CameraInput, DEPTH_CLEAR, DVec2, DVec3, Drape, Ground, Hit, MAX_LAYERS, Objects,
-    Renderer, Scene, Terrain, ViewPreset,
+    Camera, CameraInput, DEPTH_CLEAR, DVec2, DVec3, Drape, Ground, Hit, MAX_LAYERS, Marks,
+    ObjectLook, ObjectSet, Objects, Renderer, Scene, Terrain, Tiling, ViewPreset,
 };
 
 use super::map::{OverlayScreen, layer_data, paint_overlay};
+use super::stand_ins::{self, StandIns};
 use super::{
     DragRole, GpuInfo, Pointed, ViewEvent, ViewFocus, ViewFrame, ViewKind, Viewport, WorldPoint,
     drag_role, zoom_factor,
 };
 use crate::gui::shortcuts::{Movement, PAN_VIEWS_PER_S, ZOOM_PER_S};
 
+/// The depth buffer of the view's own picture. The window's format has 24 bits for a whole number: with the near plane
+/// at the front of all of them that leaves steps of some centimetres at 500 m and of half a metre at 2 km, too coarse
+/// for a road that lies on the ground. A float keeps the steps small far away (reverse-Z).
+const SCENE_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The widest picture of the whole map that the 3D view drapes over the terrain.
 const MAX_DRAPE_PX: u32 = 4096;
 /// The colour of the sky: light, a little blue, so that the horizon reads against the ground.
@@ -76,6 +81,11 @@ pub struct TerrainViewport {
     base: Option<((Overlay, u64), Drape)>,
     /// One picture per layer, and the generation it was made for.
     layers: BTreeMap<MapLayer, (u64, Drape)>,
+    /// The boxes that stand for the objects.
+    stand_ins: StandIns,
+    /// Boxes to show in place of them.
+    #[cfg(test)]
+    fixed_objects: Option<Arc<Objects>>,
     /// Gives every picture its own number, so that the renderer sees a slot change its content.
     drape_clock: u64,
     /// The point an Alt drag turns round.
@@ -107,6 +117,9 @@ impl TerrainViewport {
             last_stroke: None,
             base: None,
             layers: BTreeMap::new(),
+            stand_ins: StandIns::default(),
+            #[cfg(test)]
+            fixed_objects: None,
             drape_clock: 0,
             pivot: None,
             orbiting: false,
@@ -126,7 +139,7 @@ impl TerrainViewport {
 
     /// Brings the scene up to date with `frame`: the terrain when the heights are new, the pictures when their
     /// generation is, and the opacities always. `None` while the map cannot be shown.
-    fn sync(&mut self, frame: &ViewFrame<'_>) -> Option<Arc<RwLock<Scene>>> {
+    fn sync(&mut self, ctx: &egui::Context, frame: &ViewFrame<'_>) -> Option<Arc<RwLock<Scene>>> {
         let shown = self.choose_heights(frame);
         let heights = &shown;
         let fresh_heights = self
@@ -148,7 +161,9 @@ impl TerrainViewport {
                 layers: Vec::new(),
                 opacities: Vec::new(),
                 sky: SKY,
-                objects: Objects::default(),
+                objects: Vec::new(),
+                look: ObjectLook::default(),
+                marks: Marks::default(),
             };
             self.scene = Some(Arc::new(RwLock::new(scene)));
         } else if fresh_heights && let Some(Ok(mut scene)) = self.scene.as_ref().map(|s| s.write())
@@ -158,7 +173,10 @@ impl TerrainViewport {
         }
         self.heights = Some(Arc::clone(heights));
         let scene = Arc::clone(self.scene.as_ref()?);
-        let extent = scene.read().ok()?.terrain.extent_m();
+        let (extent, tiling) = {
+            let scene = scene.read().ok()?;
+            (scene.terrain.extent_m(), Tiling::from(&scene.terrain))
+        };
         if extent <= 0.0 {
             return None;
         }
@@ -191,14 +209,38 @@ impl TerrainViewport {
             self.base = Some((key, drape));
             self.renders += 1;
         }
+        let (drapes, opacities) = self.layer_drapes(frame, &request);
+        let objects = self.boxes(ctx, frame, heights, tiling);
+        let mut guard = scene.write().ok()?;
+        guard.objects = objects;
+        guard.look = stand_ins::look(ctx.pixels_per_point());
+        guard.marks.clone_from(&frame.objects.shown.marks);
+        if let Some((_, base)) = &self.base {
+            guard.base = base.clone();
+        }
+        guard.layers = drapes;
+        guard.opacities = opacities;
+        drop(guard);
+        Some(scene)
+    }
+
+    /// The pictures of the layers over the base map, drawn again when their generation is new, and their opacities.
+    fn layer_drapes(
+        &mut self,
+        frame: &ViewFrame<'_>,
+        request: &RenderRequest,
+    ) -> (Vec<Drape>, Vec<f32>) {
         let mut drapes = Vec::new();
         let mut opacities = Vec::new();
-        for visible in frame.layers.iter().take(MAX_LAYERS) {
+        // the objects stand on the ground as boxes; their outlines on it would only be a dark blur beside them
+        let layers = frame.layers.iter();
+        let layers = layers.filter(|l| l.layer != MapLayer::Objects);
+        for visible in layers.take(MAX_LAYERS) {
             let stale = self
                 .layers
                 .get(&visible.layer)
                 .is_none_or(|(g, _)| *g != frame.generation);
-            if stale && let Ok(image) = render_layer(visible.layer, &layer_data(frame), &request) {
+            if stale && let Ok(image) = render_layer(visible.layer, &layer_data(frame), request) {
                 let drape = self.next_drape(image);
                 self.layers.insert(visible.layer, (frame.generation, drape));
                 self.renders += 1;
@@ -208,14 +250,31 @@ impl TerrainViewport {
                 opacities.push(visible.opacity);
             }
         }
-        let mut guard = scene.write().ok()?;
-        if let Some((_, base)) = &self.base {
-            guard.base = base.clone();
+        (drapes, opacities)
+    }
+
+    /// The boxes of the objects on the terrain `heights`, which is cut as `tiling` says.
+    fn boxes(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &ViewFrame<'_>,
+        heights: &Arc<Heightmap>,
+        tiling: Tiling,
+    ) -> Vec<ObjectSet> {
+        #[cfg(test)]
+        if let Some(fixed) = &self.fixed_objects {
+            return vec![ObjectSet {
+                objects: Arc::clone(fixed),
+                opacity: 1.0,
+            }];
         }
-        guard.layers = drapes;
-        guard.opacities = opacities;
-        drop(guard);
-        Some(scene)
+        let ground = stand_ins::Ground {
+            shown: heights,
+            dragging: frame.stroke.is_some(),
+            tiling,
+            height_scale: frame.project.scale.height,
+        };
+        self.stand_ins.update(ctx, &frame.objects, &ground)
     }
 
     /// The terrain to show: the newest of what the roads shaped, what the map data holds and what a stroke in
@@ -486,7 +545,7 @@ struct Lens<'a> {
     rect: egui::Rect,
     aspect: f64,
     ground: &'a Terrain,
-    objects: &'a Objects,
+    objects: Vec<&'a Objects>,
 }
 
 impl Lens<'_> {
@@ -500,7 +559,7 @@ impl Lens<'_> {
     /// there.
     fn pointed(&self, camera: &Camera, pos: egui::Pos2) -> Option<(Option<WorldPoint>, Pointed)> {
         let ray = camera.ray(ndc(self.rect, pos), self.aspect);
-        let picked = naves_render::pick(&ray, self.ground, self.objects)?;
+        let picked = naves_render::pick(&ray, self.ground, &self.objects)?;
         let on = Pointed {
             at: TerrainViewport::point(picked.at),
             z: Some(picked.at.z),
@@ -674,7 +733,7 @@ impl Viewport for TerrainViewport {
         if w < 1.0 || h < 1.0 {
             return Vec::new();
         }
-        let Some(scene) = self.sync(frame) else {
+        let Some(scene) = self.sync(ui.ctx(), frame) else {
             return Vec::new();
         };
         let Ok(guard) = scene.read() else {
@@ -710,7 +769,7 @@ impl Viewport for TerrainViewport {
             rect,
             aspect: w / h,
             ground,
-            objects: &guard.objects,
+            objects: guard.objects.iter().map(|set| &*set.objects).collect(),
         };
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         self.navigate(ui, &response, &mut camera, &lens, frame.invert_zoom);
@@ -802,6 +861,7 @@ impl Viewport for TerrainViewport {
         self.drag_at = None;
         self.scene = None;
         self.heights = None;
+        self.stand_ins = StandIns::default();
         self.invalidate();
     }
 
@@ -838,9 +898,18 @@ impl Viewport for TerrainViewport {
 
     #[cfg(test)]
     fn set_objects(&mut self, instances: Vec<naves_render::Instance>) {
-        if let Some(mut scene) = self.scene.as_ref().and_then(|s| s.write().ok()) {
-            scene.objects = Objects::new(instances, &scene.terrain);
-        }
+        let objects = self.with_ground(|ground| Objects::new(instances, ground));
+        self.fixed_objects = objects.map(Arc::new);
+    }
+
+    #[cfg(test)]
+    fn scene(&self) -> Option<Arc<RwLock<Scene>>> {
+        self.scene.clone()
+    }
+
+    #[cfg(test)]
+    fn set_inline_objects(&mut self, count: usize) {
+        self.stand_ins.inline = count;
     }
 }
 
@@ -952,7 +1021,7 @@ impl GpuState {
             ..wgpu::SamplerDescriptor::default()
         });
         Self {
-            renderer: Renderer::new(device, queue, gpu.format, gpu.depth),
+            renderer: Renderer::new(device, queue, gpu.format, SCENE_DEPTH),
             blit,
             layout,
             sampler,
@@ -993,7 +1062,7 @@ impl GpuState {
                 gpu.format,
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             );
-            let depth = texture(gpu.depth, wgpu::TextureUsages::RENDER_ATTACHMENT);
+            let depth = texture(SCENE_DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT);
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("naves 3d blit"),
                 layout: &self.layout,
@@ -1171,7 +1240,9 @@ mod gpu_callback {
             layers: Vec::new(),
             opacities: Vec::new(),
             sky: SKY,
-            objects: Objects::default(),
+            objects: Vec::new(),
+            look: ObjectLook::default(),
+            marks: Marks::default(),
         }))
     }
 
@@ -1365,6 +1436,49 @@ mod gpu_callback {
             near(r, SKY[0] * 255.0) && near(g, SKY[1] * 255.0) && near(b, SKY[2] * 255.0),
             "looking up shows the sky colour: {:?}",
             centre(&sky)
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a Vulkan device"]
+    fn gpu_callback_draws_the_boxes_of_the_objects() {
+        let Some(gpu) = device() else { return };
+        let scene = scene([200, 100, 50, 255]);
+        let house = naves_render::Instance {
+            key: naves_render::ObjectKey::Placed(1),
+            matrix: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [32.0, 32.0, 10.0, 1.0],
+            ],
+            bbox_min: [-10.0, 0.0, -10.0],
+            bbox_max: [10.0, 4.0, 10.0],
+            kind: naves_render::StandInKind::Building,
+            lift: [0.0; 4],
+        };
+        {
+            let mut scene = scene.write().unwrap();
+            let objects = Objects::new(vec![house], &scene.terrain);
+            scene.look = stand_ins::look(1.0);
+            scene.objects = vec![ObjectSet {
+                objects: Arc::new(objects),
+                opacity: 1.0,
+            }];
+        }
+        let mut resources = egui_wgpu::CallbackResources::default();
+        let picture = frame(
+            &gpu,
+            &mut resources,
+            &callback(&scene, from_above(), SIZE),
+            SIZE,
+        );
+        let [r, g, b, _] = crate::gui::theme::map_objects::BUILDING.to_array();
+        let want = [r, g, b].map(|v| f32::from(v) * light());
+        let got = centre(&picture);
+        assert!(
+            got.iter().zip(want).all(|(&got, want)| near(got, want)),
+            "{got:?} is not {want:?}"
         );
     }
 

@@ -10,9 +10,14 @@ use std::sync::Arc;
 use image::{Rgba, RgbaImage};
 use naves_core::heightmap::Heightmap;
 use naves_render::{
-    AMBIENT, Camera, Drape, Objects, OffscreenRenderer, RenderError, SUN_ELEVATION_DEG, Scene,
-    Terrain, render_offscreen,
+    AMBIENT, Camera, Drape, Marks, ObjectLook, OffscreenRenderer, RenderError, SUN_ELEVATION_DEG,
+    Scene, Terrain, render_offscreen,
 };
+
+/// The boxes that stand for the objects. In this target, not one of its own, because `make test` runs the drawing
+/// tests with `--test gpu`.
+#[path = "gpu/objects.rs"]
+mod objects;
 
 const SIZE: (u32, u32) = (64, 64);
 
@@ -31,7 +36,9 @@ fn flat_scene(base: [u8; 4]) -> Scene {
         layers: Vec::new(),
         opacities: Vec::new(),
         sky: [0.0, 0.0, 0.0],
-        objects: Objects::default(),
+        objects: Vec::new(),
+        look: ObjectLook::default(),
+        marks: Marks::default(),
     }
 }
 

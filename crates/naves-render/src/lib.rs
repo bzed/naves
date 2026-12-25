@@ -5,6 +5,7 @@
 mod camera;
 mod gpu;
 mod objects;
+mod objects_gpu;
 mod terrain;
 pub use camera::{Camera, CameraInput, Ground, Ray, ViewPreset};
 /// The vector types of the camera, so that users need no `glam` of their own.
@@ -14,6 +15,8 @@ pub use gpu::{
     SUN_ELEVATION_DEG, Scene, render_offscreen,
 };
 pub use objects::{
-    Hit, Instance, ObjectKey, Objects, Picked, StandInKind, Tile, pick, visible_tiles,
+    Hit, Instance, Marks, ObjectKey, ObjectSet, Objects, Picked, StandInKind, Tile, Tiling, pick,
+    visible_tiles,
 };
+pub use objects_gpu::ObjectLook;
 pub use terrain::{Terrain, TileDraw, TileMesh};

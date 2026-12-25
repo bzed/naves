@@ -8,6 +8,8 @@
 //! used is left out, nothing panics.
 
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::{DMat3, DVec3};
 use naves_core::objects::ObjectId;
@@ -86,6 +88,37 @@ impl Instance {
         let b = ModelBox::new(self)?;
         Some(b.corners.map(|c| b.linear * c + b.position))
     }
+
+    /// The box as a corner and three sides, for the GPU.
+    pub(crate) fn frame(&self) -> Option<Frame> {
+        let ModelBox {
+            linear,
+            position,
+            lo,
+            hi,
+            ..
+        } = ModelBox::new(self)?;
+        let size = hi - lo;
+        Some(Frame {
+            origin: linear * lo + position,
+            sides: [
+                linear.x_axis * size.x,
+                linear.y_axis * size.y,
+                linear.z_axis * size.z,
+            ],
+            mirrored: linear.determinant() < 0.0,
+        })
+    }
+}
+
+/// A box on the map before it is lifted.
+pub(crate) struct Frame {
+    /// The corner at the lowest model x, y and z.
+    pub(crate) origin: DVec3,
+    /// The sides from there along model x, y and z.
+    pub(crate) sides: [DVec3; 3],
+    /// The matrix swaps left and right: what turns counter-clockwise in the model turns clockwise on the map.
+    pub(crate) mirrored: bool,
 }
 
 /// The box of an instance in its model space.
@@ -95,6 +128,9 @@ struct ModelBox {
     /// Its position on the map.
     position: DVec3,
     inverse: DMat3,
+    /// Its lowest and highest corner in model space, without the lifts.
+    lo: DVec3,
+    hi: DVec3,
     /// The corners in model space, lifted, in the order of [`Instance::corners`].
     corners: [DVec3; 8],
 }
@@ -132,6 +168,8 @@ impl ModelBox {
             linear,
             position,
             inverse,
+            lo,
+            hi,
             corners,
         })
     }
@@ -178,8 +216,7 @@ impl ModelBox {
     /// Whether the map point `at` is inside the footprint of the box: its sides in model x and z.
     fn covers(&self, at: DVec3) -> bool {
         let at = self.inverse * (at - self.position);
-        let [first, _, third, ..] = self.corners;
-        let (lo, hi) = (first.min(third), first.max(third));
+        let (lo, hi) = (self.lo, self.hi);
         (lo.x..=hi.x).contains(&at.x) && (lo.z..=hi.z).contains(&at.z)
     }
 }
@@ -218,10 +255,32 @@ pub struct Tile {
     pub range: Range<usize>,
 }
 
-/// The instances, sorted into the tiles of a terrain.
+/// How a terrain is cut into tiles, without the terrain itself: enough to make [`Objects`] on another thread.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tiling {
+    /// The side of a tile in metres.
+    pub tile_m: f64,
+    /// The number of tiles along one side of the map.
+    pub count: u32,
+}
+
+impl From<&Terrain> for Tiling {
+    fn from(terrain: &Terrain) -> Tiling {
+        terrain.tiling()
+    }
+}
+
+/// The number the next [`Objects`] get as their identity (a counter, nothing else is shared). 0 is the empty ones.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The instances, sorted into the tiles of a terrain. They do not change once made.
 #[derive(Clone, Debug, Default)]
 pub struct Objects {
+    /// Unique in the process among what differs: a clone has the same instances and keeps it.
+    id: u64,
     instances: Vec<Instance>,
+    /// The indexes of `instances` in the order of their keys, for [`Objects::find`].
+    by_key: Vec<usize>,
     /// The box of each instance on the map, in the order of `instances`.
     bounds: Vec<(DVec3, DVec3)>,
     tiles: Vec<Tile>,
@@ -230,10 +289,10 @@ pub struct Objects {
 impl Objects {
     /// Sorts `instances` into the tiles of `terrain`, by the middle of their boxes; one outside the map belongs to
     /// the nearest tile. Instances that cannot be used (see [`Instance::corners`]) are left out. The order within a
-    /// tile is that of `instances`.
+    /// tile is that of `instances`. `tiles` is a `&Terrain` or its [`Tiling`].
     #[must_use]
-    pub fn new(instances: Vec<Instance>, terrain: &Terrain) -> Objects {
-        let (tile_m, count) = terrain.tiling();
+    pub fn new(instances: Vec<Instance>, tiles: impl Into<Tiling>) -> Objects {
+        let Tiling { tile_m, count } = tiles.into();
         let last = f64::from(count.max(1) - 1);
         let index = |v: f64| (v / tile_m).floor().clamp(0.0, last);
         let mut sorted: Vec<_> = instances
@@ -245,7 +304,10 @@ impl Objects {
             })
             .collect();
         sorted.sort_by(|a, b| a.0.0.total_cmp(&b.0.0).then(a.0.1.total_cmp(&b.0.1)));
-        let mut objects = Objects::default();
+        let mut objects = Objects {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            ..Objects::default()
+        };
         let mut tile = None;
         for (at, (lo, hi), instance) in sorted {
             let start = objects.instances.len();
@@ -265,7 +327,31 @@ impl Objects {
             objects.bounds.push((lo, hi));
             objects.instances.push(instance);
         }
+        let key = |&i: &usize| objects.instances.get(i).map(|instance| &instance.key);
+        let mut by_key: Vec<usize> = (0..objects.instances.len()).collect();
+        // stable: the instances of one key stay in their order
+        by_key.sort_by(|a, b| key(a).cmp(&key(b)));
+        objects.by_key = by_key;
         objects
+    }
+
+    /// The identity of these instances: two with the same one hold the same.
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Where the instances of the object `key` are in [`Objects::instances`].
+    pub fn find(&self, key: &ObjectKey) -> impl Iterator<Item = usize> {
+        let order = |&i: &usize| self.instances.get(i).map(|instance| instance.key.cmp(key));
+        let start = self
+            .by_key
+            .partition_point(|i| order(i) == Some(std::cmp::Ordering::Less));
+        self.by_key
+            .iter()
+            .skip(start)
+            .take_while(move |i| order(i) == Some(std::cmp::Ordering::Equal))
+            .copied()
     }
 
     /// The instances that can be used, tile by tile.
@@ -358,6 +444,24 @@ pub fn visible_tiles(camera: &Camera, aspect: f64, tiles: &[Tile]) -> Vec<usize>
         .collect()
 }
 
+/// Instances that are drawn and picked together, with one opacity.
+#[derive(Clone, Debug)]
+pub struct ObjectSet {
+    /// The instances.
+    pub objects: Arc<Objects>,
+    /// How strongly they are drawn, 0 (not at all) to 1.
+    pub opacity: f32,
+}
+
+/// The objects to draw in another way.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Marks {
+    /// The selected ones.
+    pub selected: Vec<ObjectKey>,
+    /// The one under the pointer.
+    pub hovered: Option<ObjectKey>,
+}
+
 /// What is under a ray.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
@@ -385,9 +489,9 @@ pub struct Picked {
 /// The nearest of the terrain and the boxes under `ray`; [`None`] when it meets neither. A box hit up to 5 cm behind
 /// the terrain wins over it (a road lies on the ground), and a box the ray starts in is not hit (the camera may fly
 /// through a house). A road part is also hit where the ground point of the ray is inside its footprint: the ground
-/// between its corners may rise above its box.
+/// between its corners may rise above its box. Of the same place in several `sets` the first one wins.
 #[must_use]
-pub fn pick(ray: &Ray, terrain: &Terrain, objects: &Objects) -> Option<Picked> {
+pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[&Objects]) -> Option<Picked> {
     let dir = ray.dir.normalize_or_zero();
     if !ray.origin.is_finite() || dir == DVec3::ZERO {
         return None;
@@ -395,7 +499,16 @@ pub fn pick(ray: &Ray, terrain: &Terrain, objects: &Objects) -> Option<Picked> {
     let ground = terrain.pick(ray);
     let ground_t = ground.map(|at| (at - ray.origin).dot(dir));
     let limit = ground_t.map_or(MAX_PICK_M, |t| t + ON_GROUND_M);
-    if let Some((t, instance)) = objects.nearest(ray.origin, dir, limit) {
+    let mut nearest: Option<(f64, &Instance)> = None;
+    for objects in sets {
+        let reach = nearest.map_or(limit, |(t, _)| t);
+        if let Some(hit) = objects.nearest(ray.origin, dir, reach)
+            && nearest.is_none_or(|(t, _)| hit.0 < t)
+        {
+            nearest = Some(hit);
+        }
+    }
+    if let Some((t, instance)) = nearest {
         return Some(Picked {
             t,
             at: ray.origin + dir * t,
@@ -404,8 +517,9 @@ pub fn pick(ray: &Ray, terrain: &Terrain, objects: &Objects) -> Option<Picked> {
         });
     }
     let at = ground?;
-    let hit = objects
-        .road_at(at)
+    let hit = sets
+        .iter()
+        .find_map(|objects| objects.road_at(at))
         .map_or(Hit::Terrain, |road| Hit::Object(road.key.clone()));
     Some(Picked {
         t: ground_t?,

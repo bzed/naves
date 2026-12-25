@@ -56,7 +56,7 @@ fn ray(from: [f64; 3], to: [f64; 3]) -> Ray {
 }
 
 fn picked(ray: &Ray, terrain: &Terrain, instances: Vec<Instance>) -> Option<Picked> {
-    pick(ray, terrain, &Objects::new(instances, terrain))
+    pick(ray, terrain, &[&Objects::new(instances, terrain)])
 }
 
 fn placed(id: u64) -> Hit {
@@ -205,12 +205,12 @@ fn boxes_that_cannot_be_used_are_left_out() {
     let objects = Objects::new(vec![singular, nan, unbounded, lifted], &t);
     assert_eq!(objects.instances(), []);
     let down = ray([100.0, 100.0, 40.0], [100.0, 100.0, 10.0]);
-    assert_eq!(pick(&down, &t, &objects).unwrap().hit, Hit::Terrain);
+    assert_eq!(pick(&down, &t, &[&objects]).unwrap().hit, Hit::Terrain);
     let not_a_ray = Ray {
         origin: DVec3::new(f64::NAN, 0.0, 0.0),
         dir: DVec3::X,
     };
-    assert_eq!(pick(&not_a_ray, &t, &Objects::new(vec![good], &t)), None);
+    assert_eq!(pick(&not_a_ray, &t, &[&Objects::new(vec![good], &t)]), None);
 }
 
 #[test]
@@ -280,7 +280,7 @@ fn many_boxes_are_all_in_the_index_and_picked() {
     assert_eq!(total, 100_000);
     // grazing the whole map, over the roofs until the box at the end
     let r = ray([0.0, 10.0, 30.0], [7990.0, 10.0, 7.0]);
-    let got = pick(&r, &t, &objects).unwrap();
+    let got = pick(&r, &t, &[&objects]).unwrap();
     assert!(matches!(got.hit, Hit::Object(_)), "{got:?}");
 }
 
@@ -339,7 +339,7 @@ fn an_object_outside_the_map_is_in_the_nearest_tile_and_picked() {
     assert_eq!(objects.instances().len(), 2);
     for (id, x, y) in [(1, -40.0, 100.0), (2, 600.0, 600.0)] {
         let down = ray([x, y, 40.0], [x, y, 0.0]);
-        let got = pick(&down, &t, &objects).unwrap();
+        let got = pick(&down, &t, &[&objects]).unwrap();
         assert_eq!((got.hit, got.ground), (placed(id), None));
     }
 }
@@ -359,4 +359,47 @@ fn a_tile_is_seen_when_only_the_reach_of_an_instance_is_in_view() {
         ..Camera::default()
     };
     assert_eq!(visible_tiles(&camera, 1.0, objects.tiles()), [0]);
+}
+
+#[test]
+fn the_nearest_of_several_sets_is_picked() {
+    let t = flat();
+    let low = Objects::new(vec![block(1, [100.0, 100.0, 10.0], 2.0, 2.0)], &t);
+    let tall = Objects::new(vec![block(2, [100.0, 100.0, 10.0], 2.0, 5.0)], &t);
+    let down = ray([100.0, 100.0, 40.0], [100.0, 100.0, 10.0]);
+    for sets in [[&low, &tall], [&tall, &low]] {
+        assert_eq!(pick(&down, &t, &sets).unwrap().hit, placed(2));
+    }
+    // a road part under the ground point is found in a later set too
+    let (bump, road) = bump_and_road();
+    let road = Objects::new(vec![road], &bump);
+    let over = ray([200.0, 100.0, 40.0], [200.0, 100.0, 10.0]);
+    let alone = pick(&over, &bump, &[&road]).unwrap().hit;
+    assert_eq!(
+        pick(&over, &bump, &[&Objects::default(), &road])
+            .unwrap()
+            .hit,
+        alone
+    );
+    assert_ne!(alone, Hit::Terrain);
+}
+
+#[test]
+fn the_instances_of_an_object_are_found_by_its_key() {
+    let t = flat();
+    let at = |id, x| block(id, [x, 100.0, 10.0], 2.0, 5.0);
+    // two instances of one object, in different tiles
+    let objects = Objects::new(
+        vec![at(5, 400.0), at(9, 20.0), at(5, 30.0), at(1, 200.0)],
+        &t,
+    );
+    let of = |id| -> Vec<f32> {
+        objects
+            .find(&ObjectKey::Placed(id))
+            .map(|i| objects.instances()[i].matrix[3][0])
+            .collect()
+    };
+    assert_eq!(of(5), [30.0, 400.0]);
+    assert_eq!(of(9), [20.0]);
+    assert_eq!(of(2), [0.0; 0]);
 }

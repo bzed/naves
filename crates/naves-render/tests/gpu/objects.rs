@@ -1,0 +1,516 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The objects as boxes, drawn on a real device.
+
+use std::sync::Arc;
+
+use image::RgbaImage;
+use naves_render::{
+    AMBIENT, Camera, DVec3, Instance, ObjectKey, ObjectLook, ObjectSet, Objects, OffscreenRenderer,
+    SUN_ELEVATION_DEG, Scene, StandInKind,
+};
+
+use super::{flat_scene, gpu, near};
+
+const SIZE: (u32, u32) = (200, 200);
+const GROUND: f32 = 10.0;
+
+/// A look with one plain colour per kind.
+fn look() -> ObjectLook {
+    ObjectLook {
+        road: [0.2, 0.2, 0.2],
+        bridge: [0.9, 0.9, 0.1],
+        building: [0.8, 0.3, 0.1],
+        plant: [0.1, 0.6, 0.1],
+        prop: [0.1, 0.3, 0.8],
+        unknown: [0.6, 0.6, 0.6],
+        edge: [0.0, 0.0, 0.0],
+        selected: [0.0, 1.0, 1.0],
+        hovered: [1.0, 1.0, 0.0],
+        marker: [1.0, 0.0, 0.0],
+        marker_edge: [1.0, 1.0, 1.0],
+        scale: 1.0,
+    }
+}
+
+/// A box of `kind`, `half` metres to each side and `tall` high, at `at`, turned by `heading` degrees clockwise.
+fn block(
+    id: u64,
+    kind: StandInKind,
+    at: [f32; 3],
+    heading: f32,
+    half: [f32; 2],
+    tall: f32,
+) -> Instance {
+    let (s, c) = heading.to_radians().sin_cos();
+    Instance {
+        key: ObjectKey::Placed(id),
+        matrix: [
+            [c, -s, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [s, c, 0.0, 0.0],
+            [at[0], at[1], at[2], 1.0],
+        ],
+        bbox_min: [-half[0], 0.0, -half[1]],
+        bbox_max: [half[0], tall, half[1]],
+        kind,
+        lift: [0.0; 4],
+    }
+}
+
+fn scene_with(instances: Vec<Instance>) -> Scene {
+    let mut scene = flat_scene([40, 90, 40, 255]);
+    let objects = Objects::new(instances, &scene.terrain);
+    scene.objects = vec![ObjectSet {
+        objects: Arc::new(objects),
+        opacity: 1.0,
+    }];
+    scene.look = look();
+    scene
+}
+
+/// From the south and above, looking at the middle of the 64 m map.
+fn from_the_south() -> Camera {
+    Camera {
+        eye: DVec3::new(32.0, 2.0, 30.0),
+        pitch: -30.0_f64.to_radians(),
+        ..Camera::default()
+    }
+}
+
+/// The pixel a point of the map is drawn at.
+fn pixel(img: &RgbaImage, camera: &Camera, at: DVec3) -> [u8; 4] {
+    let aspect = f64::from(img.width()) / f64::from(img.height());
+    let clip = camera.view_proj(aspect, 0.5, 1000.0) * (at - camera.eye).as_vec3().extend(1.0);
+    let (x, y) = (clip.x / clip.w, clip.y / clip.w);
+    assert!(
+        x.abs() < 1.0 && y.abs() < 1.0 && clip.w > 0.0,
+        "{at} is not in view"
+    );
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "a small picture"
+    )]
+    let (x, y) = (
+        (f32::midpoint(x, 1.0) * img.width() as f32) as u32,
+        ((1.0 - y) / 2.0 * img.height() as f32) as u32,
+    );
+    img.get_pixel(x, y).0
+}
+
+/// `colour` as a surface facing `normal` shows it in the sun.
+fn lit(colour: [f32; 3], normal: [f32; 3]) -> [f32; 3] {
+    let el = SUN_ELEVATION_DEG.to_radians();
+    let dot = (normal[2] * el.sin() - normal[1] * el.cos()).max(0.0);
+    colour.map(|c| c * 255.0 * (AMBIENT + (1.0 - AMBIENT) * dot))
+}
+
+fn is(got: [u8; 4], want: [f32; 3]) -> bool {
+    got.iter().zip(want).all(|(&g, w)| near(g, w))
+}
+
+fn is_ground(p: [u8; 4]) -> bool {
+    is(
+        p,
+        lit([40.0 / 255.0, 90.0 / 255.0, 40.0 / 255.0], [0.0, 0.0, 1.0]),
+    )
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_box_renders_at_its_transform() {
+    // not square and turned: a wrong heading or swapped axes puts its colour elsewhere
+    let house = block(
+        1,
+        StandInKind::Building,
+        [32.0, 32.0, GROUND],
+        30.0,
+        [2.0, 9.0],
+        4.0,
+    );
+    let scene = scene_with(vec![house.clone()]);
+    let camera = from_the_south();
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let img = r.render(&scene, &camera, SIZE).unwrap();
+    let corners = house.corners().unwrap();
+    let mid = |a: usize, b: usize| (corners[a] + corners[b]) / 2.0;
+    let roof = pixel(&img, &camera, mid(4, 6));
+    assert!(
+        is(roof, lit(look().building, [0.0, 0.0, 1.0])),
+        "roof {roof:?}"
+    );
+    // along the ridge, 3/4 of the way to the far end
+    let far = mid(4, 6) + (mid(6, 7) - mid(4, 6)) * 0.75;
+    let far = pixel(&img, &camera, far);
+    assert!(
+        is(far, lit(look().building, [0.0, 0.0, 1.0])),
+        "far end {far:?}"
+    );
+    // the short wall towards the south: its outside faces the sun
+    let wall = pixel(&img, &camera, mid(0, 5));
+    let turn = 30.0_f32.to_radians();
+    let normal = [-turn.sin(), -turn.cos(), 0.0];
+    assert!(is(wall, lit(look().building, normal)), "wall {wall:?}");
+    // where it would reach without the turn, or turned the other way, there is ground
+    for (x, y) in [(33.5, 24.5), (36.0, 25.0)] {
+        let p = pixel(&img, &camera, DVec3::new(x, y, 10.0));
+        assert!(is_ground(p), "({x}, {y}) {p:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_mirrored_box_shows_its_outside() {
+    let mut house = block(
+        1,
+        StandInKind::Prop,
+        [32.0, 32.0, GROUND],
+        0.0,
+        [6.0, 6.0],
+        4.0,
+    );
+    house.matrix[0] = house.matrix[0].map(|v| -v);
+    let camera = from_the_south();
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let img = r.render(&scene_with(vec![house]), &camera, SIZE).unwrap();
+    let roof = pixel(&img, &camera, DVec3::new(32.0, 32.0, 14.0));
+    assert!(is(roof, lit(look().prop, [0.0, 0.0, 1.0])), "{roof:?}");
+    let wall = pixel(&img, &camera, DVec3::new(32.0, 26.0, 12.0));
+    assert!(is(wall, lit(look().prop, [0.0, -1.0, 0.0])), "{wall:?}");
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn the_ground_hides_a_box_and_a_box_hides_the_one_behind_it() {
+    let below = block(
+        1,
+        StandInKind::Prop,
+        [20.0, 32.0, 2.0],
+        0.0,
+        [4.0, 4.0],
+        6.0,
+    );
+    let front = block(
+        2,
+        StandInKind::Building,
+        [40.0, 28.0, GROUND],
+        0.0,
+        [5.0, 2.0],
+        8.0,
+    );
+    let behind = block(
+        3,
+        StandInKind::Bridge,
+        [40.0, 36.0, GROUND],
+        0.0,
+        [5.0, 2.0],
+        2.0,
+    );
+    let camera = from_the_south();
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let img = r
+        .render(&scene_with(vec![behind, front, below]), &camera, SIZE)
+        .unwrap();
+    let sunk = pixel(&img, &camera, DVec3::new(20.0, 32.0, 10.0));
+    assert!(is_ground(sunk), "{sunk:?}");
+    let hidden = pixel(&img, &camera, DVec3::new(40.0, 34.0, 11.0));
+    assert!(
+        is(hidden, lit(look().building, [0.0, -1.0, 0.0])),
+        "{hidden:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_road_on_the_ground_is_not_swallowed_by_it() {
+    // a flat sheet at the height of the ground, seen from close by and at a flat angle from far away
+    let mut road = block(
+        1,
+        StandInKind::Road,
+        [32.0, 32.0, GROUND],
+        0.0,
+        [5.0, 28.0],
+        0.0,
+    );
+    road.bbox_max[1] = 0.0;
+    let mut scene = scene_with(vec![road]);
+    scene.look.edge = scene.look.road;
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let want = lit(look().road, [0.0, 0.0, 1.0]);
+    let far = Camera {
+        eye: DVec3::new(32.0, -470.0, 60.0),
+        pitch: (-50.0_f64 / 500.0).atan(),
+        fov_y: 6.0_f64.to_radians(),
+        ..Camera::default()
+    };
+    for camera in [from_the_south(), far] {
+        let img = r.render(&scene, &camera, SIZE).unwrap();
+        for y in [16.0, 24.0, 32.0, 45.0, 55.0] {
+            let p = pixel(&img, &camera, DVec3::new(32.0, y, 10.0));
+            assert!(is(p, want), "{} at y {y}: {p:?}", camera.eye);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_lifted_road_part_follows_its_corners() {
+    let mut road = block(
+        1,
+        StandInKind::Road,
+        [32.0, 32.0, GROUND],
+        0.0,
+        [6.0, 10.0],
+        0.0,
+    );
+    // the north end 8 m up
+    road.lift = [0.0, 0.0, 8.0, 8.0];
+    let camera = from_the_south();
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let img = r.render(&scene_with(vec![road]), &camera, SIZE).unwrap();
+    let p = pixel(&img, &camera, DVec3::new(32.0, 40.0, 10.0 + 8.0 * 0.9));
+    let length = 20.0_f32.hypot(8.0);
+    let normal = [0.0, -8.0 / length, 20.0 / length];
+    assert!(is(p, lit(look().road, normal)), "{p:?}");
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn an_unknown_model_draws_a_marked_unit_box() {
+    let cube = block(
+        1,
+        StandInKind::Unknown,
+        [32.0, 14.0, GROUND],
+        0.0,
+        [0.5, 0.5],
+        1.0,
+    );
+    let known = block(
+        2,
+        StandInKind::Prop,
+        [40.0, 14.0, GROUND],
+        0.0,
+        [0.5, 0.5],
+        1.0,
+    );
+    let camera = Camera {
+        eye: DVec3::new(36.0, 2.0, 14.0),
+        pitch: -14.0_f64.to_radians(),
+        ..Camera::default()
+    };
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let img = r
+        .render(&scene_with(vec![cube, known]), &camera, SIZE)
+        .unwrap();
+    let wall = pixel(&img, &camera, DVec3::new(32.0, 13.5, 10.5));
+    assert!(is(wall, lit(look().unknown, [0.0, -1.0, 0.0])), "{wall:?}");
+    // the marker is a diamond of a fixed size over the box: red inside, white at its rim, and nothing of it over
+    // the box that is known
+    let count = |half: std::ops::Range<u32>, colour: [u8; 3]| {
+        half.flat_map(|x| (0..SIZE.1).map(move |y| (x, y)))
+            .filter(|&(x, y)| img.get_pixel(x, y).0[..3] == colour)
+            .count()
+    };
+    let (red, white) = (count(0..100, [255, 0, 0]), count(0..100, [255; 3]));
+    assert!((40..200).contains(&red), "{red} red pixels");
+    assert!((20..200).contains(&white), "{white} white pixels");
+    assert_eq!(count(100..200, [255, 0, 0]) + count(100..200, [255; 3]), 0);
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_selected_box_and_a_hovered_one_stand_out_and_only_they() {
+    let boxes: Vec<Instance> = [(1, 20.0), (2, 32.0), (3, 44.0)]
+        .map(|(id, x)| {
+            block(
+                id,
+                StandInKind::Prop,
+                [x, 32.0, GROUND],
+                0.0,
+                [4.0, 4.0],
+                4.0,
+            )
+        })
+        .into();
+    let mut scene = scene_with(boxes);
+    let camera = from_the_south();
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let roofs = |img: &RgbaImage| {
+        [20.0, 32.0, 44.0].map(|x| pixel(img, &camera, DVec3::new(x, 32.0, 14.0)))
+    };
+    let plain = r.render(&scene, &camera, SIZE).unwrap();
+    let uploads = r.uploads();
+    scene.marks.selected = vec![ObjectKey::Placed(1)];
+    scene.marks.hovered = Some(ObjectKey::Placed(3));
+    let marked = r.render(&scene, &camera, SIZE).unwrap();
+    let [before, after] = [roofs(&plain), roofs(&marked)];
+    assert_ne!(before[0], after[0], "the selected one");
+    assert_eq!(before[1], after[1], "the one between them");
+    assert_ne!(before[2], after[2], "the hovered one");
+    assert_ne!(after[0], after[2], "selected and hovered look different");
+    scene.marks = naves_render::Marks::default();
+    let again = r.render(&scene, &camera, SIZE).unwrap();
+    assert_eq!(plain.as_raw(), again.as_raw(), "nothing of the marks stays");
+    assert_eq!(
+        r.uploads(),
+        uploads,
+        "the boxes are not sent again for a mark"
+    );
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_faded_set_lets_the_ground_through_but_not_its_own_inside() {
+    let front = block(
+        1,
+        StandInKind::Building,
+        [32.0, 28.0, GROUND],
+        0.0,
+        [8.0, 2.0],
+        8.0,
+    );
+    let behind = block(
+        2,
+        StandInKind::Bridge,
+        [32.0, 36.0, GROUND],
+        0.0,
+        [8.0, 2.0],
+        2.0,
+    );
+    let camera = from_the_south();
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let mut scene = scene_with(vec![front.clone()]);
+    scene.objects[0].opacity = 0.5;
+    let alone = r.render(&scene, &camera, SIZE).unwrap();
+    let mut scene = scene_with(vec![behind, front]);
+    scene.objects[0].opacity = 0.5;
+    let both = r.render(&scene, &camera, SIZE).unwrap();
+    let wall = DVec3::new(32.0, 26.0, 14.5);
+    let p = pixel(&alone, &camera, wall);
+    let solid = lit(look().building, [0.0, -1.0, 0.0]);
+    let ground = lit([40.0 / 255.0, 90.0 / 255.0, 40.0 / 255.0], [0.0, 0.0, 1.0]);
+    let half = [0, 1, 2].map(|i| f32::midpoint(solid[i], ground[i]));
+    assert!(is(p, half), "{p:?} for {half:?}");
+    assert_eq!(
+        p,
+        pixel(&both, &camera, wall),
+        "the box behind shows through"
+    );
+    scene.objects[0].opacity = 0.0;
+    let none = r.render(&scene, &camera, SIZE).unwrap();
+    assert!(is_ground(pixel(&none, &camera, wall)));
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_set_is_sent_once_and_only_its_tiles_in_view_are_drawn() {
+    let near_by = block(
+        1,
+        StandInKind::Prop,
+        [32.0, 32.0, GROUND],
+        0.0,
+        [2.0, 2.0],
+        2.0,
+    );
+    let mut scene = scene_with(vec![near_by]);
+    // the box of the second set is behind the camera
+    let behind = block(
+        2,
+        StandInKind::Prop,
+        [32.0, -40.0, GROUND],
+        0.0,
+        [2.0, 2.0],
+        2.0,
+    );
+    scene.objects.push(ObjectSet {
+        objects: Arc::new(Objects::new(vec![behind], &scene.terrain)),
+        opacity: 1.0,
+    });
+    let camera = from_the_south();
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    r.render(&scene, &camera, SIZE).unwrap();
+    assert_eq!(r.boxes_drawn(), 1);
+    let uploads = r.uploads();
+    let turned = Camera {
+        yaw: std::f64::consts::PI,
+        ..camera
+    };
+    r.render(&scene, &turned, SIZE).unwrap();
+    assert_eq!(r.boxes_drawn(), 1, "now the other one");
+    assert_eq!(r.uploads(), uploads, "turning the camera sends nothing");
+    // one set is replaced: the other is kept
+    let other = block(
+        3,
+        StandInKind::Prop,
+        [30.0, 30.0, GROUND],
+        0.0,
+        [2.0, 2.0],
+        2.0,
+    );
+    scene.objects[1].objects = Arc::new(Objects::new(vec![other], &scene.terrain));
+    r.render(&scene, &camera, SIZE).unwrap();
+    assert_eq!(r.boxes_drawn(), 2);
+    assert_eq!(r.uploads(), uploads + 1);
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_box_far_from_the_corner_of_the_map_does_not_shake() {
+    // 8 km out, the camera a few metres from the box: a move of 1 mm must not move a face by a pixel
+    let hm = Arc::new(naves_core::heightmap::Heightmap {
+        size: 1025,
+        cell_m: 8.0,
+        h: vec![10.0; 1025 * 1025],
+    });
+    let mut scene = scene_with(vec![block(
+        1,
+        StandInKind::Building,
+        [8000.3, 8000.7, GROUND],
+        0.0,
+        [1.0, 1.0],
+        2.0,
+    )]);
+    scene.terrain = naves_render::Terrain::new(hm);
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let mut left_edge = Vec::new();
+    for step in 0..12_u8 {
+        let camera = Camera {
+            eye: DVec3::new(8000.3 + f64::from(step) * 1e-4, 7996.0, 11.0),
+            ..Camera::default()
+        };
+        let img = r.render(&scene, &camera, SIZE).unwrap();
+        let first = (0..SIZE.0).find(|&x| {
+            let p = img.get_pixel(x, 95).0;
+            p[0] < 150 && p[2] < 100
+        });
+        left_edge.push(first.unwrap());
+    }
+    let (lo, hi) = (
+        left_edge.iter().min().unwrap(),
+        left_edge.iter().max().unwrap(),
+    );
+    assert!(hi - lo <= 1, "{left_edge:?}");
+}

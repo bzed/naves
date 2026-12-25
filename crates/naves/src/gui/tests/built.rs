@@ -77,8 +77,8 @@ fn wait_for_the_catalog(app: &mut NavesApp) {
     assert!(app.catalog.is_some(), "the models of the fake tools");
 }
 
-struct Setup {
-    h: Harness<'static, NavesApp>,
+pub(super) struct Setup {
+    pub(super) h: Harness<'static, NavesApp>,
     fake: FakeHandle,
     dir: PathBuf,
     _root: tempfile::TempDir,
@@ -190,7 +190,11 @@ fn setup_at(bridge: bool, horizontal: f64) -> Setup {
 }
 
 /// The same with `change` applied to the app before the window.
-fn setup_of(bridge: bool, horizontal: f64, change: impl FnOnce(NavesApp) -> NavesApp) -> Setup {
+pub(super) fn setup_of(
+    bridge: bool,
+    horizontal: f64,
+    change: impl FnOnce(NavesApp) -> NavesApp,
+) -> Setup {
     let root = tempfile::tempdir().unwrap();
     let dir = with_roads_at(root.path(), horizontal);
     let mut app = app(root.path(), &dir);
@@ -404,7 +408,7 @@ fn far_end(h: &Harness<'_, NavesApp>, piece: &GeneratedObject) -> (f64, f64) {
 }
 
 /// The setup with a bridge of the last build picked on the Roads level and replaced by a bridge model.
-fn replaced_span() -> (Setup, BuiltSpan) {
+pub(super) fn replaced_span() -> (Setup, BuiltSpan) {
     let mut s = setup_with_a_bridge();
     let span = span(&s.h);
     let model = bridge_model(&s.h);

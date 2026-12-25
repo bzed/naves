@@ -5,6 +5,7 @@
 //! the markers work the same on the top-down map and on a view that looks at the ground from the side.
 
 pub mod map;
+pub mod stand_ins;
 pub mod terrain;
 
 use std::collections::VecDeque;
@@ -201,6 +202,8 @@ pub struct ViewFrame<'a> {
     pub layers: &'a [VisibleLayer],
     /// The generated roads, once they are there; the road layers draw nothing before.
     pub roads: Option<&'a naves_export::generate::Generated>,
+    /// What the 3D view draws the objects from.
+    pub objects: stand_ins::ObjectInputs<'a>,
     /// The wheel zooms the other way.
     pub invert_zoom: bool,
     /// The editing overlay, over the layers, in map metres.
@@ -289,10 +292,20 @@ pub trait Viewport {
         let _ = tile;
         None
     }
-    /// Puts `instances` into the scene of a view that draws objects (for tests).
+    /// Shows `instances` in place of the objects of the project in a view that draws objects (for tests).
     #[cfg(test)]
     fn set_objects(&mut self, instances: Vec<naves_render::Instance>) {
         let _ = instances;
+    }
+    /// The scene of a view that has one (for tests).
+    #[cfg(test)]
+    fn scene(&self) -> Option<Arc<std::sync::RwLock<naves_render::Scene>>> {
+        None
+    }
+    /// Makes a list of more than `count` objects on a thread of its own (for tests).
+    #[cfg(test)]
+    fn set_inline_objects(&mut self, count: usize) {
+        let _ = count;
     }
     /// The camera of a view that has one (for tests).
     #[cfg(test)]

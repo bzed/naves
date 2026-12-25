@@ -38,6 +38,25 @@ pub mod tokens {
     pub const ACTIVE_LIGHT: Color32 = Color32::from_rgb(0x00, 0x72, 0xb2);
 }
 
+/// The boxes that stand for the objects in the 3D view, before the sun shines on them. The kinds are told apart by
+/// how light they are, not by the hue alone; the colours are quiet, like the things they stand for.
+pub mod map_objects {
+    use eframe::egui::Color32;
+
+    /// Road parts and junctions: asphalt.
+    pub const ROAD: Color32 = Color32::from_rgb(0x3a, 0x3d, 0x42);
+    /// Trees, bushes and clutter: spruce.
+    pub const PLANT: Color32 = Color32::from_rgb(0x3d, 0x6b, 0x3f);
+    /// Everything that is no other kind: a dull blue.
+    pub const PROP: Color32 = Color32::from_rgb(0x5d, 0x7f, 0xa8);
+    /// Bridges and panels: weathered concrete.
+    pub const BRIDGE: Color32 = Color32::from_rgb(0xa6, 0xb0, 0xb6);
+    /// Buildings: plaster.
+    pub const BUILDING: Color32 = Color32::from_rgb(0xe6, 0xe2, 0xd6);
+    /// A model nothing is known about: grey, always with a marker over it.
+    pub const UNKNOWN: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
+}
+
 /// The accent for what is on, selected or focused, for the theme the visuals belong to.
 #[must_use]
 pub fn active(visuals: &egui::Visuals) -> Color32 {

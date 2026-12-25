@@ -61,8 +61,8 @@ Level 7, **Objects**, has **Objects**: every object the generation placed (road 
 models you placed) as its outline in the dark road ink over a light fill, the way the game's map draws buildings,
 and the deck of every bridge. An object the game's catalogue does not know is a small square. **Trees** shows the
 generated trees, bushes and hedge plants as a small dark green mark each, once the view shows less than 2 m in a
-pixel (zoomed out there is none), in the map view only. It shows something only once the vegetation stage is switched on, which it is not
-yet; see [Vegetation](vegetation.md). The trees are not in the list of objects. In a close view of the map (not in the 3D view), a click on a tree
+pixel (zoomed out there is none); in the 3D view each is a box. It shows something only once the vegetation stage is switched on, which it is not
+yet; see [Vegetation](vegetation.md). The trees are not in the list of objects. In a close view of the map, or in the 3D view, a click on a tree
 selects it (its id begins with `veg/`), **G** moves it and **X** takes it away, like any generated object; **Reset**
 in its properties brings it back. The layer is listed in Settings, Map, with the other layers you can start with.
 
@@ -241,6 +241,34 @@ terrain the new roads shaped.
 
 The whole map is draped as one picture of up to 4096 pixels on a side; layers and the base map are drawn again when
 the map changes (an edit, a new build), not when you fade a layer.
+
+### Objects as boxes
+
+Every object the build places and every model you placed stands in the 3D view as a plain box: as large as the model,
+turned, leaned and scaled as the game will show it, at the height it gets there. The colour says what it is:
+
+| Box | Object |
+|---|---|
+| Light sand | Buildings and military structures |
+| Dark green | Trees, bushes and other plants |
+| Blue | Props: furniture, gear, vehicles, signs, tracks and all the rest |
+| Light grey-blue | Bridges and bridge panels |
+| Almost black, flat on the ground | Road pieces and junctions |
+| Grey, 1 m, with an orange diamond over it | A model that neither the game nor the chosen mods have |
+
+Road pieces and junctions lie on the ground by their four corners. In the game they follow the ground everywhere, so
+where it bulges in the middle of a large piece the ground covers a part of the box; that is a flaw of the picture, not
+of the road.
+
+The boxes belong to the layers **Objects** and **Trees** of level 7: switch a layer off and its boxes are gone, and on
+another level they fade with it. The outlines that the Objects layer draws on the map are left out in 3D. With the Select
+tool, the box under the pointer gets a blue outline when a click would select it, and a selected one is blue all over; a
+bridge is marked as a whole. A click takes the box in front, not the ground behind it.
+
+A placed model shows at once when you place, move or change it, and moves with the ground while you brush. A deleted
+object goes at once; other changes to generated objects show when the roads are built again, as on the map. While the
+models of the game are still being read, road pieces and bridges have their size already and
+everything else is a grey cube.
 
 ## Finding your way back
 

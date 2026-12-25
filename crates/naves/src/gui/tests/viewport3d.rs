@@ -10,14 +10,14 @@ use naves_render::ViewPreset;
 use super::*;
 use crate::gui::viewport::{GpuInfo, Pointed, ViewEvent, WorldPoint, default_views};
 
-fn gpu() -> GpuInfo {
+pub(super) fn gpu() -> GpuInfo {
     GpuInfo {
         format: eframe::wgpu::TextureFormat::Rgba8Unorm,
         depth: eframe::wgpu::TextureFormat::Depth24Plus,
     }
 }
 
-fn run_until(harness: &mut Harness<'_, NavesApp>, done: impl Fn(&NavesApp) -> bool) {
+pub(super) fn run_until(harness: &mut Harness<'_, NavesApp>, done: impl Fn(&NavesApp) -> bool) {
     let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
     while !done(harness.state()) {
         assert!(Instant::now() < deadline, "timed out waiting for the GUI");
@@ -40,11 +40,11 @@ fn in_3d(root: &Path, invert: bool) -> Harness<'static, NavesApp> {
     h
 }
 
-fn camera(h: &Harness<'_, NavesApp>) -> naves_render::Camera {
+pub(super) fn camera(h: &Harness<'_, NavesApp>) -> naves_render::Camera {
     h.state().views.active().camera().expect("a camera")
 }
 
-fn press(
+pub(super) fn press(
     h: &mut Harness<'_, NavesApp>,
     button: egui::PointerButton,
     pos: egui::Pos2,
@@ -457,7 +457,7 @@ fn drag_points(h: &Harness<'_, NavesApp>) -> Vec<WorldPoint> {
 }
 
 /// Starts a stroke at the centre of the view and drags it by `by` pixels, without letting go.
-fn start_stroke(h: &mut Harness<'_, NavesApp>, by: egui::Vec2) -> egui::Pos2 {
+pub(super) fn start_stroke(h: &mut Harness<'_, NavesApp>, by: egui::Vec2) -> egui::Pos2 {
     let from = h.state().seen_rect.center();
     h.state_mut().seen_events.clear();
     h.hover_at(from);
@@ -475,7 +475,7 @@ fn start_stroke(h: &mut Harness<'_, NavesApp>, by: egui::Vec2) -> egui::Pos2 {
     from + by
 }
 
-fn finish_stroke(h: &mut Harness<'_, NavesApp>, at: egui::Pos2) {
+pub(super) fn finish_stroke(h: &mut Harness<'_, NavesApp>, at: egui::Pos2) {
     press(
         h,
         egui::PointerButton::Primary,
@@ -924,7 +924,7 @@ fn box_round(middle: naves_render::DVec3) -> naves_render::Instance {
 }
 
 /// Clicks at `pos` and returns the point and what was pointed at.
-fn click_at(h: &mut Harness<'_, NavesApp>, pos: egui::Pos2) -> (WorldPoint, Pointed) {
+pub(super) fn click_at(h: &mut Harness<'_, NavesApp>, pos: egui::Pos2) -> (WorldPoint, Pointed) {
     h.state_mut().seen_events.clear();
     h.hover_at(pos);
     h.run_steps(1);

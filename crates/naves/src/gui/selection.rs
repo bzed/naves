@@ -63,9 +63,7 @@ pub fn pick_hit(app: &NavesApp, hit: &Hit, modifiers: Modifiers) -> Option<Selec
     let Hit::Object(key) = hit else {
         return None;
     };
-    let allowed = |level: Level| {
-        !app.panel.hidden.contains(&level) && (modifiers.alt || app.panel.active == level)
-    };
+    let allowed = |level| is_allowed(app, level, modifiers);
     match key {
         ObjectKey::Placed(id) => allowed(Level::Objects).then(|| place::selection(app, *id))?,
         ObjectKey::Built(id) => allowed(Level::Objects)
@@ -77,6 +75,25 @@ pub fn pick_hit(app: &NavesApp, hit: &Hit, modifiers: Modifiers) -> Option<Selec
                     .flatten()
             }),
         ObjectKey::Bridge(id) => allowed(Level::Roads).then(|| built::span_of_entry(app, *id))?,
+    }
+}
+
+/// Whether objects of `level` are picked: it is the active one, or any with Alt, and it is not hidden.
+fn is_allowed(app: &NavesApp, level: Level, modifiers: Modifiers) -> bool {
+    !app.panel.hidden.contains(&level) && (modifiers.alt || app.panel.active == level)
+}
+
+/// Whether a click on the object `key` picks something on the levels [`pick_hit`] looks at. Asked every frame: it does
+/// not look the object up.
+#[must_use]
+pub fn may_pick(app: &NavesApp, key: &ObjectKey, modifiers: Modifiers) -> bool {
+    let allowed = |level| is_allowed(app, level, modifiers);
+    match key {
+        ObjectKey::Placed(_) => allowed(Level::Objects),
+        ObjectKey::Built(id) => {
+            allowed(Level::Objects) || (is_piece_preset(&id.preset) && allowed(Level::Roads))
+        }
+        ObjectKey::Bridge(_) => allowed(Level::Roads),
     }
 }
 

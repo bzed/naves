@@ -271,6 +271,9 @@ pub struct NavesApp {
     /// What the pointer is on, with `hover`.
     pointed: Option<viewport::Pointed>,
     source_job: Option<SourceJob>,
+    /// How many edit sessions were started: with the session's own count it says which state of the edits something
+    /// was made from.
+    sources_read: u64,
     /// The last edit error, or why the map data for editing could not be read.
     edit_problems: Vec<problems::Problem>,
     /// What is wrong with the roads, with positions.
@@ -478,6 +481,7 @@ impl NavesApp {
             hover: None,
             pointed: None,
             source_job: None,
+            sources_read: 0,
             edit_problems: Vec::new(),
             road_problems: Vec::new(),
             job: None,
@@ -1078,6 +1082,7 @@ impl NavesApp {
                     self.start_roads(Some(source.clone()));
                 }
                 let mut session = edit::EditSession::new(source);
+                self.sources_read += 1;
                 session.watch(self.form.dir());
                 self.mods.forget_problems();
                 edit::EditState::Ready(Box::new(session))
@@ -2104,12 +2109,23 @@ impl NavesApp {
         let overlay = self.overlay_shapes();
         let stroke = self.stroke_preview();
         self.map_rect = rect;
+        let models = self.browser.shared().ok();
         let frame = ViewFrame {
             data: &data,
             project: &self.form.project,
             base: self.panel.base,
             layers: &layers,
             roads: roads.as_deref(),
+            objects: viewport::stand_ins::ObjectInputs {
+                generated: roads.as_ref(),
+                roads: self.catalog.as_ref(),
+                models: models.as_ref(),
+                source: self
+                    .edit
+                    .session()
+                    .map(|s| (&*s.source, (self.sources_read, s.revision()))),
+                shown: self.shown_objects(roads.as_deref()),
+            },
             invert_zoom: self.prefs.map.invert_zoom,
             overlay: &overlay,
             generation: self.generation,

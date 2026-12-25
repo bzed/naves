@@ -12,7 +12,8 @@ use std::task::{Context, Poll, Waker};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::{Camera, Objects, Terrain};
+use crate::objects_gpu::{ObjectLook, ObjectsGpu};
+use crate::{Camera, Marks, ObjectSet, Terrain};
 
 /// The most layers one scene can carry.
 pub const MAX_LAYERS: usize = 8;
@@ -53,8 +54,12 @@ pub struct Scene {
     pub opacities: Vec<f32>,
     /// The colour of the sky (the clear colour), each 0 to 1.
     pub sky: [f32; 3],
-    /// The objects on the terrain; [`crate::pick`] looks for them.
-    pub objects: Objects,
+    /// The objects on the terrain, in sets that change apart from each other.
+    pub objects: Vec<ObjectSet>,
+    /// The colours of the objects.
+    pub look: ObjectLook,
+    /// The objects that are selected or under the pointer.
+    pub marks: Marks,
 }
 
 /// Why an offscreen render failed.
@@ -94,7 +99,7 @@ struct DrapeGpu {
     view: wgpu::TextureView,
 }
 
-/// Draws a [`Scene`]; owns the GPU copies of tiles and drapes.
+/// Draws a [`Scene`]; owns the GPU copies of tiles, drapes and objects.
 pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -112,6 +117,7 @@ pub struct Renderer {
     draws: Vec<(u32, u32, u8)>,
     instances: Option<wgpu::Buffer>,
     uploads: u64,
+    objects: ObjectsGpu,
 }
 
 impl Renderer {
@@ -153,14 +159,21 @@ impl Renderer {
             draws: Vec::new(),
             instances: None,
             uploads: 0,
+            objects: ObjectsGpu::new(device, format, depth),
         }
     }
 
-    /// How many tile meshes and drapes have been sent to the GPU so far (for tests: changing only opacities or the
-    /// camera adds nothing).
+    /// How many tile meshes, drapes and sets of objects have been sent to the GPU so far (for tests: changing only
+    /// opacities, marks or the camera adds nothing).
     #[must_use]
     pub fn uploads(&self) -> u64 {
-        self.uploads
+        self.uploads + self.objects.uploads()
+    }
+
+    /// How many boxes the last frame drew: those of the tiles in view (for tests and measurements).
+    #[must_use]
+    pub fn boxes_drawn(&self) -> u64 {
+        self.objects.boxes_drawn()
     }
 
     /// Brings the GPU up to date for this frame: uploads the tiles in view and the drapes whose generation changed,
@@ -243,6 +256,8 @@ impl Renderer {
             sun,
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        self.objects
+            .prepare(device, queue, scene, camera, view_proj, size);
     }
 
     /// Draws what `prepare` set up. The pass needs a colour target and a depth buffer cleared to [`DEPTH_CLEAR`].
@@ -262,6 +277,7 @@ impl Renderer {
             pass.set_index_buffer(tile.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..tile.count, 0, i..i + 1);
         }
+        self.objects.paint(pass);
     }
 
     /// Uploads `drape` into its slot when its generation is new; true when something was uploaded.
@@ -600,6 +616,12 @@ impl OffscreenRenderer {
     #[must_use]
     pub fn uploads(&self) -> u64 {
         self.renderer.uploads()
+    }
+
+    /// See [`Renderer::boxes_drawn`].
+    #[must_use]
+    pub fn boxes_drawn(&self) -> u64 {
+        self.renderer.boxes_drawn()
     }
 
     /// Draws the scene into an RGBA picture of `size` (width, height).

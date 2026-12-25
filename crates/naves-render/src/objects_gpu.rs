@@ -1,0 +1,552 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The objects of a scene on the GPU: one instance per box, sent once per [`Objects`] and drawn tile by tile.
+
+use std::ops::Range;
+
+use bytemuck::{Pod, Zeroable};
+use glam::{DVec3, Mat4};
+use wgpu::util::DeviceExt;
+
+use crate::gpu::{AMBIENT, SUN_ELEVATION_DEG};
+use crate::objects::{Instance, Marks, ObjectSet, Objects, StandInKind, visible_tiles};
+use crate::{Camera, Scene};
+
+/// A road part is drawn this far above the ground it lies on.
+const ROAD_LIFT_M: f64 = 0.05;
+/// Vertices of a box: six faces of two triangles.
+const BOX_VERTICES: u32 = 36;
+/// Vertices of the marker over an unknown model: two triangles.
+const MARKER_VERTICES: u32 = 6;
+/// See `objects.wgsl`.
+const MIRRORED: u32 = 0x100;
+/// See `objects.wgsl`.
+const SELECTED: u32 = 1;
+/// See `objects.wgsl`.
+const HOVERED: u32 = 2;
+
+/// The colours of the boxes, red, green and blue from 0 to 1, and the size of their lines. Those of the kinds are
+/// lit by the sun, the others are drawn as they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectLook {
+    /// [`StandInKind::Road`].
+    pub road: [f32; 3],
+    /// [`StandInKind::Bridge`].
+    pub bridge: [f32; 3],
+    /// [`StandInKind::Building`].
+    pub building: [f32; 3],
+    /// [`StandInKind::Plant`].
+    pub plant: [f32; 3],
+    /// [`StandInKind::Prop`].
+    pub prop: [f32; 3],
+    /// [`StandInKind::Unknown`].
+    pub unknown: [f32; 3],
+    /// The thin lines along the edges.
+    pub edge: [f32; 3],
+    /// The lines and the tint of a selected object.
+    pub selected: [f32; 3],
+    /// The lines and the tint of the object under the pointer.
+    pub hovered: [f32; 3],
+    /// The diamond over an unknown model.
+    pub marker: [f32; 3],
+    /// The rim of the diamond.
+    pub marker_edge: [f32; 3],
+    /// Pixels per point: lines and markers keep their size on a screen with small pixels.
+    pub scale: f32,
+}
+
+impl Default for ObjectLook {
+    /// Greys, for a scene without objects.
+    fn default() -> Self {
+        let grey = [0.5; 3];
+        ObjectLook {
+            road: grey,
+            bridge: grey,
+            building: grey,
+            plant: grey,
+            prop: grey,
+            unknown: grey,
+            edge: [0.0; 3],
+            selected: [1.0; 3],
+            hovered: [1.0; 3],
+            marker: [0.0; 3],
+            marker_edge: [1.0; 3],
+            scale: 1.0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Globals {
+    view_proj: [[f32; 4]; 4],
+    eye_hi: [f32; 4],
+    eye_lo: [f32; 4],
+    sun: [f32; 4],
+    screen: [f32; 4],
+    kinds: [[f32; 4]; 6],
+    edge: [f32; 4],
+    selected: [f32; 4],
+    hovered: [f32; 4],
+    marker: [f32; 4],
+    marker_edge: [f32; 4],
+}
+
+/// What the shader gets per box.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Packed {
+    origin: [f32; 3],
+    flags: u32,
+    sides: [[f32; 3]; 3],
+    lift: [f32; 4],
+}
+
+impl Packed {
+    fn new(instance: &Instance) -> Option<Packed> {
+        let frame = instance.frame()?;
+        let (kind, lift) = match instance.kind {
+            StandInKind::Road => (0, ROAD_LIFT_M),
+            StandInKind::Bridge => (1, 0.0),
+            StandInKind::Building => (2, 0.0),
+            StandInKind::Plant => (3, 0.0),
+            StandInKind::Prop => (4, 0.0),
+            StandInKind::Unknown => (5, 0.0),
+        };
+        Some(Packed {
+            origin: narrow(frame.origin + DVec3::Z * lift),
+            flags: kind | if frame.mirrored { MIRRORED } else { 0 },
+            sides: frame.sides.map(narrow),
+            lift: instance.lift,
+        })
+    }
+}
+
+/// The GPU copy of one [`Objects`].
+struct SetGpu {
+    id: u64,
+    boxes: wgpu::Buffer,
+    /// The marks per box, in the order of `boxes`.
+    marks: wgpu::Buffer,
+    /// The boxes whose mark is not 0.
+    marked: Vec<usize>,
+    /// The places of the markers and how many there are.
+    markers: Option<(wgpu::Buffer, u32)>,
+}
+
+/// What one frame draws of a set.
+struct Draw {
+    /// Its index in [`ObjectsGpu::sets`].
+    set: usize,
+    opacity: f32,
+    ranges: Vec<Range<u32>>,
+}
+
+/// Draws the boxes of a scene; owns their GPU copies.
+pub(crate) struct ObjectsGpu {
+    globals: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    /// Writes the depth only: a faded set hides its own back.
+    depth_only: wgpu::RenderPipeline,
+    colour: wgpu::RenderPipeline,
+    marker: wgpu::RenderPipeline,
+    sets: Vec<SetGpu>,
+    marks: Marks,
+    draws: Vec<Draw>,
+    uploads: u64,
+}
+
+impl ObjectsGpu {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        depth: wgpu::TextureFormat,
+    ) -> ObjectsGpu {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("naves object bindings"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let globals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("naves object globals"),
+            size: size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("naves object bindings"),
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: globals.as_entire_binding(),
+            }],
+        });
+        let make = Pipelines::new(device, &layout, format, depth);
+        ObjectsGpu {
+            globals,
+            bind_group,
+            depth_only: make.boxes(device, wgpu::ColorWrites::empty()),
+            colour: make.boxes(device, wgpu::ColorWrites::ALL),
+            marker: make.markers(device),
+            sets: Vec::new(),
+            marks: Marks::default(),
+            draws: Vec::new(),
+            uploads: 0,
+        }
+    }
+
+    /// How many sets have been sent to the GPU so far.
+    pub(crate) fn uploads(&self) -> u64 {
+        self.uploads
+    }
+
+    /// How many boxes the last frame drew: those of the tiles in view.
+    pub(crate) fn boxes_drawn(&self) -> u64 {
+        self.draws
+            .iter()
+            .flat_map(|draw| &draw.ranges)
+            .map(|range| u64::from(range.end - range.start))
+            .sum()
+    }
+
+    /// Sends the sets that are new, the marks when they changed, and what the frame is seen with.
+    pub(crate) fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        camera: &Camera,
+        view_proj: Mat4,
+        size: (u32, u32),
+    ) {
+        self.sets
+            .retain(|gpu| scene.objects.iter().any(|set| set.objects.id() == gpu.id));
+        self.draws.clear();
+        let changed = self.marks != scene.marks;
+        if changed {
+            self.marks.clone_from(&scene.marks);
+            // also of a set that is not drawn: its marks must not be old when it comes back
+            for ObjectSet { objects, .. } in &scene.objects {
+                if let Some(gpu) = self.sets.iter_mut().find(|gpu| gpu.id == objects.id()) {
+                    gpu.mark(queue, objects, &self.marks);
+                }
+            }
+        }
+        let aspect = f64::from(size.0.max(1)) / f64::from(size.1.max(1));
+        for ObjectSet { objects, opacity } in &scene.objects {
+            if objects.instances().is_empty() || opacity.is_nan() || *opacity <= 0.0 {
+                continue;
+            }
+            let known = self.sets.iter().position(|gpu| gpu.id == objects.id());
+            let index = known.unwrap_or_else(|| {
+                let mut gpu = SetGpu::new(device, objects);
+                gpu.mark(queue, objects, &self.marks);
+                self.sets.push(gpu);
+                self.uploads += 1;
+                self.sets.len() - 1
+            });
+            self.draws.push(Draw {
+                set: index,
+                opacity: opacity.min(1.0),
+                ranges: in_view(camera, aspect, objects),
+            });
+        }
+        if self.draws.is_empty() {
+            return;
+        }
+        // the faded ones last, over what is behind them
+        self.draws.sort_by_key(|draw| draw.opacity < 1.0);
+        let globals = globals(&scene.look, camera.eye, view_proj, size);
+        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+    }
+
+    pub(crate) fn paint(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.draws.is_empty() {
+            return;
+        }
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        for draw in &self.draws {
+            let Some(gpu) = self.sets.get(draw.set) else {
+                continue;
+            };
+            let opacity = f64::from(draw.opacity);
+            pass.set_blend_constant(wgpu::Color {
+                r: opacity,
+                g: opacity,
+                b: opacity,
+                a: 1.0,
+            });
+            pass.set_vertex_buffer(0, gpu.boxes.slice(..));
+            pass.set_vertex_buffer(1, gpu.marks.slice(..));
+            if draw.opacity < 1.0 {
+                pass.set_pipeline(&self.depth_only);
+                for range in &draw.ranges {
+                    pass.draw(0..BOX_VERTICES, range.clone());
+                }
+            }
+            pass.set_pipeline(&self.colour);
+            for range in &draw.ranges {
+                pass.draw(0..BOX_VERTICES, range.clone());
+            }
+            if let Some((places, count)) = &gpu.markers {
+                pass.set_pipeline(&self.marker);
+                pass.set_vertex_buffer(0, places.slice(..));
+                pass.draw(0..MARKER_VERTICES, 0..*count);
+            }
+        }
+    }
+}
+
+impl SetGpu {
+    fn new(device: &wgpu::Device, objects: &Objects) -> SetGpu {
+        // a buffer holds some millions of boxes; what does not fit is not drawn
+        let limit = device.limits().max_buffer_size / size_of::<Packed>() as u64;
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let boxes: Vec<Packed> = objects
+            .instances()
+            .iter()
+            .take(limit)
+            .map(|instance| Packed::new(instance).unwrap_or_else(Packed::zeroed))
+            .collect();
+        let markers: Vec<[f32; 3]> = objects
+            .instances()
+            .iter()
+            .filter(|instance| instance.kind == StandInKind::Unknown)
+            .filter_map(|instance| {
+                let [.., a, b, c, d] = instance.corners()?;
+                Some(narrow((a + b + c + d) / 4.0))
+            })
+            .take(limit)
+            .collect();
+        let vertices = |label, contents: &[u8]| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        };
+        SetGpu {
+            id: objects.id(),
+            boxes: vertices("naves boxes", bytemuck::cast_slice(&boxes)),
+            // wgpu clears a new buffer: nothing is marked
+            marks: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("naves box marks"),
+                size: (boxes.len() * size_of::<u32>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            marked: Vec::new(),
+            markers: u32::try_from(markers.len())
+                .ok()
+                .filter(|&count| count > 0)
+                .map(|count| {
+                    let places = bytemuck::cast_slice(&markers);
+                    (vertices("naves box markers", places), count)
+                }),
+        }
+    }
+
+    /// Writes the marks of the boxes that have one now or had one before.
+    fn mark(&mut self, queue: &wgpu::Queue, objects: &Objects, marks: &Marks) {
+        let write = |index: usize, mark: u32| {
+            let offset = (index * size_of::<u32>()) as u64;
+            if offset < self.marks.size() {
+                queue.write_buffer(&self.marks, offset, &mark.to_ne_bytes());
+            }
+        };
+        for index in self.marked.drain(..) {
+            write(index, 0);
+        }
+        let hovered = marks.hovered.iter().map(|key| (key, HOVERED));
+        let selected = marks.selected.iter().map(|key| (key, SELECTED));
+        // the selected ones last: an object that is both is drawn as selected
+        for (key, mark) in hovered.chain(selected) {
+            for index in objects.find(key) {
+                write(index, mark);
+                self.marked.push(index);
+            }
+        }
+    }
+}
+
+/// The boxes of the tiles in view, as few ranges as there can be.
+fn in_view(camera: &Camera, aspect: f64, objects: &Objects) -> Vec<Range<u32>> {
+    let mut ranges: Vec<Range<u32>> = Vec::new();
+    for index in visible_tiles(camera, aspect, objects.tiles()) {
+        let Some(tile) = objects.tiles().get(index) else {
+            continue;
+        };
+        let (Ok(start), Ok(end)) = (
+            u32::try_from(tile.range.start),
+            u32::try_from(tile.range.end),
+        ) else {
+            break;
+        };
+        match ranges.last_mut().filter(|last| last.end == start) {
+            Some(last) => last.end = end,
+            None => ranges.push(start..end),
+        }
+    }
+    ranges
+}
+
+fn globals(look: &ObjectLook, eye: DVec3, view_proj: Mat4, size: (u32, u32)) -> Globals {
+    let colour = |[r, g, b]: [f32; 3]| [r, g, b, 1.0];
+    let point = |[x, y, z]: [f32; 3]| [x, y, z, 0.0];
+    let eye_hi = eye.as_vec3();
+    let sun = SUN_ELEVATION_DEG.to_radians();
+    let scale = if look.scale.is_finite() && look.scale > 0.0 {
+        look.scale
+    } else {
+        1.0
+    };
+    let pixels = |v: u32| f32::from(u16::try_from(v.max(1)).unwrap_or(u16::MAX));
+    Globals {
+        view_proj: view_proj.to_cols_array_2d(),
+        eye_hi: point(eye_hi.to_array()),
+        eye_lo: point(narrow(eye - eye_hi.as_dvec3())),
+        // from the south, as the terrain
+        sun: [0.0, -sun.cos(), sun.sin(), AMBIENT],
+        screen: [pixels(size.0), pixels(size.1), scale, 0.0],
+        kinds: [
+            look.road,
+            look.bridge,
+            look.building,
+            look.plant,
+            look.prop,
+            look.unknown,
+        ]
+        .map(colour),
+        edge: colour(look.edge),
+        selected: colour(look.selected),
+        hovered: colour(look.hovered),
+        marker: colour(look.marker),
+        marker_edge: colour(look.marker_edge),
+    }
+}
+
+fn narrow(v: DVec3) -> [f32; 3] {
+    v.as_vec3().to_array()
+}
+
+/// What the pipelines have in common.
+struct Pipelines {
+    module: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    depth: wgpu::TextureFormat,
+}
+
+impl Pipelines {
+    fn new(
+        device: &wgpu::Device,
+        bindings: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+        depth: wgpu::TextureFormat,
+    ) -> Pipelines {
+        Pipelines {
+            module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("naves objects"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("objects.wgsl").into()),
+            }),
+            layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("naves objects"),
+                bind_group_layouts: &[Some(bindings)],
+                immediate_size: 0,
+            }),
+            format,
+            depth,
+        }
+    }
+
+    fn boxes(&self, device: &wgpu::Device, writes: wgpu::ColorWrites) -> wgpu::RenderPipeline {
+        let buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<Packed>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x3, 1 => Uint32, 2 => Float32x3, 3 => Float32x3, 4 => Float32x3,
+                    5 => Float32x4
+                ],
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<u32>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![6 => Uint32],
+            }),
+        ];
+        self.make(device, ("vs_box", "fs_box"), &buffers, (true, writes))
+    }
+
+    fn markers(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
+        let buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<[f32; 3]>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+        })];
+        let writes = (false, wgpu::ColorWrites::ALL);
+        self.make(device, ("vs_marker", "fs_marker"), &buffers, writes)
+    }
+
+    fn make(
+        &self,
+        device: &wgpu::Device,
+        (vertex, fragment): (&str, &str),
+        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+        (depth_write, colour_writes): (bool, wgpu::ColorWrites),
+    ) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("naves objects"),
+            layout: Some(&self.layout),
+            vertex: wgpu::VertexState {
+                module: &self.module,
+                entry_point: Some(vertex),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers,
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                // the vertex shader drops the faces seen from behind: it knows which matrices mirror
+                cull_mode: None,
+                ..wgpu::PrimitiveState::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: self.depth,
+                depth_write_enabled: Some(depth_write),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &self.module,
+                entry_point: Some(fragment),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: self.format,
+                    // the opacity of the set is the blend constant
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Constant,
+                            dst_factor: wgpu::BlendFactor::OneMinusConstant,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::REPLACE,
+                    }),
+                    write_mask: colour_writes,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+}
