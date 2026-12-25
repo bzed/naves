@@ -31,7 +31,7 @@ use dayzmake_core::index::find::{Query, find};
 use dayzmake_core::index::mods::{ModSpec, resolve_mod};
 use dayzmake_core::index::steam::Branch;
 use dayzmake_core::index::stringtable::{self, Stringtable};
-use dayzmake_core::measure::Bounds;
+use dayzmake_core::measure::{Bounds, reversed_point};
 
 use crate::catalog_read::{CatalogReadError, core, io};
 use crate::game_files::GameFiles;
@@ -130,11 +130,12 @@ pub struct ModelInfo {
     pub source: ModelSource,
     /// The group it belongs to.
     pub category: Category,
-    /// The visible box of an object of a world file, in model space; see [`ModelCatalog::map_entry`].
+    /// The visible box of an object of a world file, in model space: around the bounding centre, for an ODOL and
+    /// an MLOD model alike; see [`ModelCatalog::map_entry`].
     pub bounds: Bounds,
     /// The bounding centre, the point of the model that a world file positions, in the coordinates of its author:
-    /// add it to a point of `bounds` to measure it from the author's zero. Zero for an MLOD model, whose `bounds`
-    /// are in the coordinates of its author.
+    /// add it to a point of `bounds` to measure it from the author's zero. An ODOL model stores it; for an MLOD
+    /// model it is the one that `binarize` computes. Zero for a model without one.
     pub centre: [f32; 3],
     /// The classes that use the model, the placeable ones first.
     pub classes: Vec<String>,
@@ -202,7 +203,8 @@ fn read_source(
 ) -> Result<ReadSource, CatalogReadError> {
     let root = source.root.as_path();
     let walk = walk_of(source);
-    let mut read = ShapeOptions::default();
+    // the warnings about folders come from `file_list`, which is not cached
+    let mut read = ShapeOptions::default().without_folder_warnings();
     if source.skip_mod_folders {
         read = read.without_mod_folders();
     }
@@ -629,11 +631,15 @@ impl ModelCatalog {
             else {
                 continue;
             };
-            let centre = self
-                .catalogue
-                .shape(key)
-                .and_then(|shape| shape.center)
-                .unwrap_or_default();
+            let shape = self.catalogue.shape(key);
+            let stored = shape.and_then(|shape| shape.center);
+            let computed = shape.and_then(|shape| shape.binarized_center);
+            // an ODOL box is around the stored centre already, an MLOD box is in the author's coordinates
+            let bounds = match (stored, computed) {
+                (None, Some(centre)) => around(bounds, centre, entry.reversed),
+                _ => bounds,
+            };
+            let centre = stored.or(computed).unwrap_or_default();
             models.push(info(key, (*source).clone(), bounds, centre, entries));
         }
         self.models = models;
@@ -695,7 +701,9 @@ impl ModelCatalog {
             .collect()
     }
 
-    /// The entry of the core that a world-file object of the model at `path` has.
+    /// The entry of the core that a world-file object of the model at `path` has. Its boxes are those of the
+    /// file: for an MLOD model they are in the author's coordinates, not around the centre as
+    /// [`ModelInfo::bounds`].
     ///
     /// The game gives such an object the class `Land_<file name>` when the model has a `class` property and
     /// the config has that class; then it is the entry of the class. Else it is the model file itself. The
@@ -759,6 +767,18 @@ impl ModelCatalog {
     pub fn problems(&self) -> (&[String], usize) {
         (&self.problems.0, self.problems.1)
     }
+}
+
+/// `bounds`, in the author's coordinates, around the bounding centre `centre`. The box of a class with
+/// `reversed` is turned about the author's zero already; the game turns the binarized model about its centre.
+fn around(bounds: Bounds, centre: [f32; 3], reversed: bool) -> Bounds {
+    let [x, y, z] = if reversed {
+        reversed_point(centre)
+    } else {
+        centre
+    };
+    let moved = |[px, py, pz]: [f32; 3]| [px - x, py - y, pz - z];
+    Bounds::new(moved(bounds.min), moved(bounds.max))
 }
 
 /// The [`ModelInfo`] of the model `key` with the entries of its classes.

@@ -267,7 +267,7 @@ fn format_height(value: f64) -> String {
 /// Press starts a stroke, Drag extends it, Release saves it; a click is a stroke of one point.
 pub fn brush_event(app: &mut NavesApp, event: &ViewEvent) {
     match *event {
-        ViewEvent::Press { at, modifiers } => {
+        ViewEvent::Press { at, modifiers, .. } => {
             app.brush_drag = Some(BrushDrag {
                 points: vec![at],
                 lower: modifiers.shift,
@@ -286,7 +286,7 @@ pub fn brush_event(app: &mut NavesApp, event: &ViewEvent) {
                 add_stroke(app, &drag.points, drag.lower);
             }
         }
-        ViewEvent::Click { at, modifiers } => add_stroke(app, &[at], modifiers.shift),
+        ViewEvent::Click { at, modifiers, .. } => add_stroke(app, &[at], modifiers.shift),
         _ => {}
     }
 }

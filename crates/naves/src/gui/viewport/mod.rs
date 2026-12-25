@@ -4,7 +4,9 @@
 //! Views of the map. Everything outside a view speaks map metres, never pixels, so that the shell, the tools and
 //! the markers work the same on the top-down map and on a view that looks at the ground from the side.
 
+pub mod gizmo;
 pub mod map;
+pub mod stand_ins;
 pub mod terrain;
 
 use std::collections::VecDeque;
@@ -15,7 +17,9 @@ use naves_core::edits::Stroke;
 use naves_core::heightmap::Heightmap;
 use naves_core::project::Project;
 use naves_core::render::{MapLayer, Overlay};
+use naves_render::Hit;
 
+use super::edit::gizmo::Pull;
 use super::edit::overlay::OverlayShape;
 use super::worker::MapData;
 
@@ -37,11 +41,64 @@ pub struct ViewFocus {
     pub span_m: f64,
 }
 
-/// What happened in a view, in map metres.
+/// What the pointer of a view is on: the nearest thing under it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pointed {
+    /// Where on the map.
+    pub at: WorldPoint,
+    /// How high, in metres; [`None`] on the map, which has no heights.
+    pub z: Option<f64>,
+    /// What it is.
+    pub hit: Hit,
+    /// What a model put down at the pointer stands on.
+    pub footing: Footing,
+    /// There is ground under the pointer, be it behind an object. Without it the `at` of a hover or a click is the
+    /// point on the object, and a click is nothing for a tool that works on the ground.
+    pub has_ground: bool,
+}
+
+/// What a model put down at the pointer stands on.
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Footing {
+    /// The ground, or a road that lies on it: it goes to [`Pointed::at`].
+    Here,
+    /// The top of a building, bridge or prop, at [`Pointed::at`] and [`Pointed::z`]; the value is the height of the
+    /// ground under it, in metres.
+    Top(f64),
+    /// A wall or a plant: it goes on the ground behind, at the `at` of the event.
+    Behind,
+    /// A wall or a plant with no ground behind it: nowhere.
+    Nowhere,
+}
+
+impl Pointed {
+    /// The ground at `at`, without a height: what a view from above points at.
+    #[must_use]
+    pub fn flat(at: WorldPoint) -> Self {
+        Self {
+            at,
+            z: None,
+            hit: Hit::Terrain,
+            footing: Footing::Here,
+            has_ground: true,
+        }
+    }
+}
+
+/// What happened in a view, in map metres. `at` is the point of the ground under the pointer, which the tools
+/// work with, so that a building does not get in the way of a brush. `on` is the nearest thing under the pointer.
+/// Where there is no ground behind an object, `at` of a hover or a click is the point on the object, and
+/// [`Pointed::has_ground`] says so: a click is then for selecting and placing objects only. A press and a drag are not
+/// sent there, and a release is at the last ground point.
+#[derive(Debug, Clone, PartialEq)]
 pub enum ViewEvent {
     /// The pointer moved over the map.
-    Hover(WorldPoint),
+    Hover {
+        /// Where.
+        at: WorldPoint,
+        /// What is under the pointer.
+        on: Pointed,
+    },
     /// The pointer left the view.
     Left,
     /// A button went down.
@@ -50,6 +107,8 @@ pub enum ViewEvent {
         at: WorldPoint,
         /// The modifier keys.
         modifiers: Modifiers,
+        /// What is under the pointer.
+        on: Pointed,
     },
     /// The pointer moved with the button down.
     Drag {
@@ -57,6 +116,8 @@ pub enum ViewEvent {
         at: WorldPoint,
         /// The modifier keys.
         modifiers: Modifiers,
+        /// What is under the pointer.
+        on: Pointed,
     },
     /// The button went up after a drag.
     Release {
@@ -64,6 +125,8 @@ pub enum ViewEvent {
         at: WorldPoint,
         /// The modifier keys.
         modifiers: Modifiers,
+        /// What is under the pointer.
+        on: Pointed,
     },
     /// A click.
     Click {
@@ -71,6 +134,8 @@ pub enum ViewEvent {
         at: WorldPoint,
         /// The modifier keys.
         modifiers: Modifiers,
+        /// What is under the pointer.
+        on: Pointed,
     },
     /// A click with the secondary (right) button.
     SecondaryClick {
@@ -78,6 +143,8 @@ pub enum ViewEvent {
         at: WorldPoint,
         /// The modifier keys.
         modifiers: Modifiers,
+        /// What is under the pointer.
+        on: Pointed,
     },
     /// A double click (it comes after the two clicks).
     DoubleClick {
@@ -85,7 +152,16 @@ pub enum ViewEvent {
         at: WorldPoint,
         /// The modifier keys.
         modifiers: Modifiers,
+        /// What is under the pointer.
+        on: Pointed,
     },
+    /// A handle of the gizmo, or the object it is at, was taken hold of. What the pointer does until [`ViewEvent::LetGo`]
+    /// is for the gizmo alone: nothing else is sent of it.
+    Grab,
+    /// What the drag of it asks for now, measured from the grab.
+    Pull(Pull),
+    /// It was let go.
+    LetGo,
 }
 
 /// A layer to draw over the base map, and how strongly.
@@ -157,6 +233,8 @@ pub struct ViewFrame<'a> {
     pub layers: &'a [VisibleLayer],
     /// The generated roads, once they are there; the road layers draw nothing before.
     pub roads: Option<&'a naves_export::generate::Generated>,
+    /// What the 3D view draws the objects from.
+    pub objects: stand_ins::ObjectInputs<'a>,
     /// The wheel zooms the other way.
     pub invert_zoom: bool,
     /// The editing overlay, over the layers, in map metres.
@@ -172,6 +250,8 @@ pub struct ViewFrame<'a> {
     pub edits_gen: u64,
     /// The terrain stroke being dragged, if any.
     pub stroke: Option<&'a StrokePreview>,
+    /// The gizmo of the selected object; only the 3D view is given one.
+    pub gizmo: Option<&'a super::edit::gizmo_tool::Offer>,
 }
 
 /// A terrain stroke that is being dragged and not saved yet.
@@ -233,6 +313,11 @@ pub trait Viewport {
         let _ = preset;
         false
     }
+    /// The terrain the view shows, where that is one of its own; [`None`] (the default) for a view that draws the map
+    /// data.
+    fn shown_heights(&self) -> Option<Arc<Heightmap>> {
+        None
+    }
     /// The height of the terrain the view shows at `at` (for tests).
     #[cfg(test)]
     fn terrain_height(&self, at: WorldPoint) -> Option<f64> {
@@ -245,10 +330,30 @@ pub trait Viewport {
         let _ = tile;
         None
     }
+    /// Shows `instances` in place of the objects of the project in a view that draws objects (for tests).
+    #[cfg(test)]
+    fn set_objects(&mut self, instances: Vec<naves_render::Instance>) {
+        let _ = instances;
+    }
+    /// The scene of a view that has one (for tests).
+    #[cfg(test)]
+    fn scene(&self) -> Option<Arc<std::sync::RwLock<naves_render::Scene>>> {
+        None
+    }
+    /// Makes a list of more than `count` objects on a thread of its own (for tests).
+    #[cfg(test)]
+    fn set_inline_objects(&mut self, count: usize) {
+        let _ = count;
+    }
     /// The camera of a view that has one (for tests).
     #[cfg(test)]
     fn camera(&self) -> Option<naves_render::Camera> {
         None
+    }
+    /// Puts the camera of a view that has one (for tests).
+    #[cfg(test)]
+    fn set_camera(&mut self, camera: naves_render::Camera) {
+        let _ = camera;
     }
 }
 

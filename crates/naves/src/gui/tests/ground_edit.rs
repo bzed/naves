@@ -22,7 +22,7 @@ use crate::gui::edit::properties::{GroundAreaChange, ground_area_properties};
 use crate::gui::levels::Level;
 use crate::gui::shortcuts::{Action, ToolId, action_exists};
 use crate::gui::testing::{FakeHandle, FakeViewport};
-use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
+use crate::gui::viewport::{Pointed, ViewEvent, ViewFocus, Viewport, WorldPoint};
 use crate::gui::worker::HeightmapState;
 
 fn at(x: f64, y: f64) -> WorldPoint {
@@ -58,14 +58,17 @@ impl Setup {
             ViewEvent::Press {
                 at: at(from.0, from.1),
                 modifiers,
+                on: Pointed::flat(at(from.0, from.1)),
             },
             ViewEvent::Drag {
                 at: at(to.0, to.1),
                 modifiers,
+                on: Pointed::flat(at(to.0, to.1)),
             },
             ViewEvent::Release {
                 at: at(to.0, to.1),
                 modifiers,
+                on: Pointed::flat(at(to.0, to.1)),
             },
         ]);
     }
@@ -151,6 +154,7 @@ impl Setup {
         self.send(&[ViewEvent::Click {
             at: at(x, y),
             modifiers: Modifiers::NONE,
+            on: Pointed::flat(at(x, y)),
         }]);
     }
 
@@ -334,7 +338,10 @@ fn radius_keys_change_ground_radius_only() {
     }
     assert!((s.app().prefs.map.ground_brush.radius_m - 0.5).abs() < 1e-9);
     // the wheel with Alt does the same, over the map
-    s.send(&[ViewEvent::Hover(at(640.0, 580.0))]);
+    s.send(&[ViewEvent::Hover {
+        at: at(640.0, 580.0),
+        on: Pointed::flat(at(640.0, 580.0)),
+    }]);
     s.h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
     s.h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -388,7 +395,10 @@ fn the_ring_and_the_swept_line_follow_the_pointer() {
     let mut s = setup();
     assert_eq!(s.circles().len(), 0, "no brush is the tool");
     s.key(Key::B);
-    s.send(&[ViewEvent::Hover(at(640.0, 580.0))]);
+    s.send(&[ViewEvent::Hover {
+        at: at(640.0, 580.0),
+        on: Pointed::flat(at(640.0, 580.0)),
+    }]);
     let circles = s.circles();
     assert_eq!(circles.len(), 1, "the ground brush has no strength ring");
     assert!((circles[0].1 - 4.0 * s.scale()).abs() < 1e-9);
@@ -399,10 +409,12 @@ fn the_ring_and_the_swept_line_follow_the_pointer() {
         ViewEvent::Press {
             at: at(600.0, 600.0),
             modifiers: Modifiers::SHIFT,
+            on: Pointed::flat(at(600.0, 600.0)),
         },
         ViewEvent::Drag {
             at: at(620.0, 600.0),
             modifiers: Modifiers::SHIFT,
+            on: Pointed::flat(at(620.0, 600.0)),
         },
     ]);
     assert!(s.lines() >= 1, "the stroke is drawn while it is dragged");
@@ -410,6 +422,7 @@ fn the_ring_and_the_swept_line_follow_the_pointer() {
     s.send(&[ViewEvent::Release {
         at: at(620.0, 600.0),
         modifiers: Modifiers::SHIFT,
+        on: Pointed::flat(at(620.0, 600.0)),
     }]);
     assert_eq!(s.saved().strokes.len(), 1);
 }
@@ -1013,6 +1026,7 @@ fn shift_area_erases() {
     s.send(&[ViewEvent::Click {
         at: at(700.0, 600.0),
         modifiers: Modifiers::SHIFT,
+        on: Pointed::flat(at(700.0, 600.0)),
     }]);
     s.click(760.0, 600.0);
     s.click(700.0, 660.0);

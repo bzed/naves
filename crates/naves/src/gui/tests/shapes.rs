@@ -19,7 +19,7 @@ use crate::gui::edit::properties::{ShapeChange, ShapeGround, WayChange, shape_pr
 use crate::gui::levels::Level;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::testing::{FakeHandle, FakeViewport};
-use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
+use crate::gui::viewport::{Pointed, ViewEvent, ViewFocus, Viewport, WorldPoint};
 use crate::gui::worker::HeightmapState;
 
 fn at(x: f64, y: f64) -> WorldPoint {
@@ -84,6 +84,7 @@ impl Setup {
         self.send(&[ViewEvent::Click {
             at: at(x, y),
             modifiers: Modifiers::NONE,
+            on: Pointed::flat(at(x, y)),
         }]);
     }
 
@@ -93,14 +94,17 @@ impl Setup {
             ViewEvent::Press {
                 at: at(from.0, from.1),
                 modifiers,
+                on: Pointed::flat(at(from.0, from.1)),
             },
             ViewEvent::Drag {
                 at: at(to.0, to.1),
                 modifiers,
+                on: Pointed::flat(at(to.0, to.1)),
             },
             ViewEvent::Release {
                 at: at(to.0, to.1),
                 modifiers,
+                on: Pointed::flat(at(to.0, to.1)),
             },
         ]);
     }

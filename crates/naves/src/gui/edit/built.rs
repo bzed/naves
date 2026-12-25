@@ -21,17 +21,19 @@ use naves_core::objects::{GeneratedObject, ObjectId, PlacedObject};
 use naves_core::power::POWER_PRESET;
 use naves_core::power::models::{HV_TOWER, pole_model};
 use naves_core::vegetation::TREE_PRESET;
-use naves_export::build::has_own_origin;
+use naves_export::build::{has_own_origin, is_piece_preset};
 use naves_export::generate::{BRIDGE_MATCH_M, BuiltSpan};
+use naves_render::{Hit, ObjectKey};
 
 use super::EditSession;
+use super::gizmo_tool::Subject;
 use super::hit::Target;
 use super::overlay::OverlayShape;
 use super::place;
 use super::properties::{Number, gesture_value};
 use crate::gui::NavesApp;
 use crate::gui::levels::Level;
-use crate::gui::levels::roads::model_name;
+use crate::gui::levels::roads::{self, model_name};
 use crate::gui::selection::Selection;
 use crate::gui::theme::{checkbox, tokens};
 use crate::gui::viewport::{ViewEvent, WorldPoint};
@@ -70,6 +72,8 @@ pub enum SpanChange {
 pub struct Drag {
     /// The object.
     pub object: GeneratedObject,
+    /// Its edit at the press.
+    pub edit: Option<ObjectEdit>,
     /// Where it stands, in map metres.
     pub origin: WorldPoint,
     /// Where the pointer went down.
@@ -289,6 +293,45 @@ pub fn pick(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
     Some(selection_of(&object))
 }
 
+/// The generated object `id` of the last build, a tree too, as a selection of the Objects level.
+#[must_use]
+pub fn selection_by_id(app: &NavesApp, id: &ObjectId) -> Option<Selection> {
+    Some(selection_of(&app.built_object(id)?))
+}
+
+/// The road, track or water object `id` of the last build, as a selection of the Roads level. [`None`] for an object
+/// of another kind.
+#[must_use]
+pub fn road_selection(app: &NavesApp, id: &ObjectId) -> Option<Selection> {
+    if !is_piece_preset(&id.preset) {
+        return None;
+    }
+    let object = app.built_object(id)?;
+    let generated = app.generated_roads()?;
+    Some(roads::object_selection(&generated.pieces, &object))
+}
+
+/// The span of the last build that the generated object `id` is a part of, as a selection of the Roads level.
+#[must_use]
+pub fn span_of_object(app: &NavesApp, id: &ObjectId) -> Option<Selection> {
+    let generated = app.generated_roads()?;
+    let span = generated.spans.iter().find(|s| s.objects.contains(id))?;
+    Some(span_selection(span))
+}
+
+/// The span that the bridge replacement `entry` replaces, as a selection of the Roads level.
+#[must_use]
+pub fn span_of_entry(app: &NavesApp, entry: u64) -> Option<Selection> {
+    let session = app.edit.session()?;
+    let (objects, frame) = (&session.source.objects, &session.source.frame);
+    let generated = app.generated_roads()?;
+    generated
+        .spans
+        .iter()
+        .find(|span| replacement_of(objects, frame, span).is_some_and(|b| b.id == entry))
+        .map(span_selection)
+}
+
 /// The tree of the last build that a click at `at` picks: the nearest within the hit tolerance, while the trees are
 /// shown (the layer is on and the view is close).
 #[must_use]
@@ -302,7 +345,7 @@ pub fn pick_tree(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
 }
 
 /// A generated object of the build as the editor knows it; `None` for one without an id.
-fn generated_of(object: &PlacedObject) -> Option<GeneratedObject> {
+pub(super) fn generated_of(object: &PlacedObject) -> Option<GeneratedObject> {
     Some(GeneratedObject {
         id: object.id.clone()?,
         model: object.model.clone(),
@@ -488,10 +531,13 @@ fn pinned(session: &EditSession, object: &GeneratedObject) -> Option<(String, (f
 }
 
 /// Move: press on the selected generated object, drag and release where it should stand. `true` when the event was for
-/// the object, so that a level's own Move does not also see it.
+/// the object, so that a level's own Move does not also see it. On the map only.
 pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
+    if app.is_in_3d() {
+        return false; // the gizmo's (see `gizmo_tool`)
+    }
     match *event {
-        ViewEvent::Press { at, .. } => {
+        ViewEvent::Press { at, ref on, .. } => {
             let object = app.selected_built().and_then(|id| app.built_object(&id));
             let Some(object) = object else {
                 return false;
@@ -501,10 +547,18 @@ pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
                 y: object.y,
             };
             let unit = object.scale;
-            if !app.piece_hit(&object.model, origin, object.yaw.to_degrees(), unit, at) {
+            let under_pointer =
+                matches!(&on.hit, Hit::Object(ObjectKey::Built(id)) if *id == object.id);
+            if !under_pointer
+                && !app.piece_hit(&object.model, origin, object.yaw.to_degrees(), unit, at)
+            {
                 return false;
             }
+            if app.is_replaced(&object.id) {
+                return true; // the status line says why
+            }
             app.built_drag = Some(Drag {
+                edit: app.object_edit(&object.id),
                 origin,
                 from: at,
                 yaw_deg: object.yaw.to_degrees(),
@@ -524,40 +578,23 @@ pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
     }
 }
 
-/// Puts the object where the drag let go: by as much as the pointer moved, one edit.
+/// Puts the object where the drag let go: by as much as the pointer moved, one edit. An edit that somebody else made of it
+/// during the drag stays.
 fn moved(app: &mut NavesApp, drag: &Drag, to: WorldPoint) {
     let (dx, dy) = (to.x - drag.from.x, to.y - drag.from.y);
-    if dx.hypot(dy) < 0.01 {
+    if dx.hypot(dy) < place::MOVED_M {
         return; // not moved
     }
-    let geo = app.edit.session().map(|session| {
-        session
-            .source
-            .frame
-            .to_geo(drag.origin.x + dx, drag.origin.y + dy)
-    });
-    let at = match geo {
-        Some(Ok(at)) => at,
-        Some(Err(error)) => {
-            app.set_edit_problem(format!("The edit cannot be made: {error}"));
-            return;
-        }
-        None => return,
+    if app.object_edit(&drag.object.id) != drag.edit {
+        return;
+    }
+    let to = WorldPoint {
+        x: drag.origin.x + dx,
+        y: drag.origin.y + dy,
     };
-    // a pole that was only moved goes on facing its lines: the heading it has in the last build is not saved
-    let kept = app
-        .edit
-        .session()
-        .filter(|_| drag.object.id.preset == POWER_PRESET)
-        .and_then(|session| session.source.objects.kept_yaw_deg(&drag.object.id));
-    app.edit_built(
-        &drag.object,
-        ObjectAction::Moved {
-            at,
-            yaw_deg: kept.unwrap_or(drag.yaw_deg),
-        },
-    )
-    .ok(); // an error is a problem already
+    if let Some(action) = app.moved_built(&drag.object, to, drag.yaw_deg) {
+        app.edit_built(&drag.object, action).ok(); // an error is a problem already
+    }
 }
 
 impl NavesApp {
@@ -578,6 +615,62 @@ impl NavesApp {
             return self.tree(id).as_ref().and_then(generated_of);
         }
         self.built_objects().into_iter().find(|o| &o.id == id)
+    }
+
+    /// Whether another model is in the place of the generated object `id`. It is neither moved nor turned: there is one edit
+    /// of an object, and a move would take the place of the replacement.
+    pub(super) fn is_replaced(&self, id: &ObjectId) -> bool {
+        let edit = self.object_edit(id).map(|edit| edit.edit);
+        matches!(edit, Some(ObjectAction::Replaced { .. }))
+    }
+
+    /// The edit that puts `object`, which is turned to `yaw_deg` in the last build, at `to`. The turn of a move there is
+    /// stays: the last build may be from before it. A pole keeps that of any edit, because it goes on facing its lines and
+    /// has a heading in the build that nobody gave it.
+    pub(super) fn moved_built(
+        &mut self,
+        object: &GeneratedObject,
+        to: WorldPoint,
+        yaw_deg: f64,
+    ) -> Option<ObjectAction> {
+        let at = self.geo_of(to)?;
+        let session = self.edit.session()?;
+        let edits = &session.source.objects;
+        let edit = edits.objects.iter().find(|edit| edit.object == object.id);
+        let was_moved = edit.is_some_and(|edit| matches!(edit.edit, ObjectAction::Moved { .. }));
+        let is_a_pole = object.id.preset == POWER_PRESET;
+        let kept = (was_moved || is_a_pole).then(|| edits.kept_yaw_deg(&object.id));
+        Some(ObjectAction::Moved {
+            at,
+            yaw_deg: kept.flatten().unwrap_or(yaw_deg),
+        })
+    }
+
+    /// The edit that turns `object` to `yaw_deg` where it is: where an edit there is puts it, else where the build did.
+    pub(super) fn turned_built(
+        &mut self,
+        object: &GeneratedObject,
+        yaw_deg: f64,
+    ) -> Option<ObjectAction> {
+        let at = match self.object_edit(&object.id).map(|edit| edit.edit) {
+            Some(ObjectAction::Moved { at, .. }) => at,
+            _ => self.geo_of(WorldPoint {
+                x: object.x,
+                y: object.y,
+            })?,
+        };
+        Some(ObjectAction::Moved { at, yaw_deg })
+    }
+
+    /// The latitude and longitude of `at`; a place that has none is a problem of the edit.
+    fn geo_of(&mut self, at: WorldPoint) -> Option<(f64, f64)> {
+        match self.edit.session()?.source.frame.to_geo(at.x, at.y) {
+            Ok(at) => Some(at),
+            Err(error) => {
+                self.set_edit_problem(format!("The edit cannot be made: {error}"));
+                None
+            }
+        }
     }
 
     /// The generated object that is selected, when one is.
@@ -630,6 +723,11 @@ impl NavesApp {
         let edits = &session.source.objects;
         let selected_built = self.selected_built();
         let selected_span = self.selected_span();
+        // one that the gizmo drags is drawn as it is now
+        let dragged = match self.gizmo.dragged() {
+            Some(Subject::Built(dragged)) => Some(&dragged.object),
+            _ => None,
+        };
         let mut shapes = Vec::new();
         for object in &generated.objects {
             let Some(id) = object.id.as_ref() else {
@@ -644,6 +742,7 @@ impl NavesApp {
             if matches!(edit.map(|edit| &edit.edit), Some(ObjectAction::Deleted)) {
                 continue;
             }
+            let object = dragged.filter(|d| d.id == object.id).unwrap_or(object);
             let at = WorldPoint {
                 x: object.x,
                 y: object.y,
@@ -684,7 +783,8 @@ impl NavesApp {
             self.tree_view().is_some(),
         ));
         // the selected tree: the marks are drawn from the build, so it needs its own outline
-        if let Some(tree) = selected_built.as_ref().and_then(|id| self.tree(id)) {
+        let tree = selected_built.as_ref().and_then(|id| self.tree(id));
+        if let Some(tree) = tree.map(|tree| dragged.cloned().unwrap_or(tree)) {
             let at = WorldPoint {
                 x: tree.x,
                 y: tree.y,

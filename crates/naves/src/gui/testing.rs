@@ -141,7 +141,7 @@ thread_local! {
 }
 
 fn fake_tool_event(_app: &mut NavesApp, event: &ViewEvent) {
-    TOOL_EVENTS.with(|e| e.borrow_mut().push(*event));
+    TOOL_EVENTS.with(|e| e.borrow_mut().push(event.clone()));
 }
 
 /// What the fake tools were told since the last call (on this thread, so tests do not meet).

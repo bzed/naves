@@ -38,6 +38,10 @@ pub struct PlaceParams {
     pub point: [f64; 2],
     /// The rotation in degrees clockwise from north (default 0).
     pub yaw_deg: Option<f64>,
+    /// The pitch in degrees, nose up, -180 to 180 (default 0); only 0 for a road part, junction, bridge or panel.
+    pub pitch_deg: Option<f64>,
+    /// The roll in degrees, right side down, -180 to 180 (default 0); only 0 for a road part, junction, bridge or panel.
+    pub roll_deg: Option<f64>,
     /// The uniform scale (0.1 to 10, default 1).
     pub scale: Option<f64>,
     /// How high it stands above the ground, in real metres (default: on the ground).
@@ -55,6 +59,10 @@ pub struct ChangeParams {
     pub point: Option<[f64; 2]>,
     /// The new rotation in degrees clockwise from north.
     pub yaw_deg: Option<f64>,
+    /// The new pitch in degrees, nose up, -180 to 180; only 0 for a road part, junction, bridge or panel.
+    pub pitch_deg: Option<f64>,
+    /// The new roll in degrees, right side down, -180 to 180; only 0 for a road part, junction, bridge or panel.
+    pub roll_deg: Option<f64>,
     /// The new uniform scale (0.1 to 10).
     pub scale: Option<f64>,
     /// The new height above the ground, in real metres; 0 puts it on the ground.
@@ -129,7 +137,8 @@ fn action_json(source: &Source, action: &ObjectAction) -> Value {
     }
 }
 
-/// The JSON of a placed model as the tools show it: `{id, model, point, yaw_deg, scale, height, earthwork, by}`.
+/// The JSON of a placed model as the tools show it: `{id, model, point, yaw_deg, pitch_deg, roll_deg, scale, height,
+/// earthwork, by}`.
 #[must_use]
 pub fn model_json(source: &Source, model: &PlacedModel) -> Value {
     json!({
@@ -137,6 +146,8 @@ pub fn model_json(source: &Source, model: &PlacedModel) -> Value {
         "model": model.model,
         "point": point_json(source, model.at),
         "yaw_deg": centimetres(model.yaw_deg),
+        "pitch_deg": centimetres(model.pitch_deg),
+        "roll_deg": centimetres(model.roll_deg),
         "scale": model.scale,
         "height": height_json(model.height),
         "earthwork": model.earthwork,

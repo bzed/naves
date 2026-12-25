@@ -181,6 +181,8 @@ pub struct NavesApp {
     shaped: Option<(Arc<naves_core::heightmap::Heightmap>, u64)>,
     /// The roads behind the road layers.
     roads: RoadsState,
+    /// The roads there were before the ones that are being generated: the 3D view keeps their boxes until then.
+    old_roads: Option<Arc<naves_export::generate::Generated>>,
     /// The trees of the roads' build by tile, made with the build.
     tree_index: trees::TreeIndex,
     roads_job: Option<RoadJob>,
@@ -235,6 +237,8 @@ pub struct NavesApp {
     model_drag: Option<edit::place::Drag>,
     /// The generated object being moved, between the press and the release.
     built_drag: Option<edit::built::Drag>,
+    /// The gizmo of the 3D view: its axes and what it drags.
+    gizmo: edit::gizmo_tool::GizmoState,
     /// The kind of the earthwork shape picked last, for Shift+V.
     last_shape: Option<naves_core::edits::ShapeKind>,
     /// The area shape used last, which V picks when the level has no Area of its own. Not saved.
@@ -268,7 +272,12 @@ pub struct NavesApp {
     pending: edit::tools::Pending,
     /// Where the pointer is over the map, in map metres.
     hover: Option<viewport::WorldPoint>,
+    /// What the pointer is on, with `hover`.
+    pointed: Option<viewport::Pointed>,
     source_job: Option<SourceJob>,
+    /// How many edit sessions were started: with the session's own count it says which state of the edits something
+    /// was made from.
+    sources_read: u64,
     /// The last edit error, or why the map data for editing could not be read.
     edit_problems: Vec<problems::Problem>,
     /// What is wrong with the roads, with positions.
@@ -429,6 +438,7 @@ impl NavesApp {
             merge_problems: Vec::new(),
             heightmap: HeightmapState::NoDem,
             roads: RoadsState::NoOsm,
+            old_roads: None,
             tree_index: trees::TreeIndex::default(),
             roads_job: None,
             roads_progress: progress::RoadProgress::default(),
@@ -457,6 +467,7 @@ impl NavesApp {
             place_yaw: 0.0,
             model_drag: None,
             built_drag: None,
+            gizmo: edit::gizmo_tool::GizmoState::default(),
             last_shape: None,
             last_area_shape: None,
             last_line_shape: None,
@@ -474,7 +485,9 @@ impl NavesApp {
             agent_error: None,
             pending: edit::tools::Pending::default(),
             hover: None,
+            pointed: None,
             source_job: None,
+            sources_read: 0,
             edit_problems: Vec::new(),
             road_problems: Vec::new(),
             job: None,
@@ -665,6 +678,8 @@ impl NavesApp {
     fn reload_roads(&mut self) {
         self.roads_job = None;
         self.road_problems.clear();
+        let old = self.boxed_roads();
+        self.old_roads = None;
         let project = &self.form.project;
         if project.sources.dem.is_empty() {
             self.roads = RoadsState::NoDem;
@@ -677,6 +692,7 @@ impl NavesApp {
             return;
         }
         self.roads = RoadsState::Generating;
+        self.old_roads = old;
         match &self.edit {
             // the source is being read: the roads start with it (see `poll_source`), so the extract is read once
             edit::EditState::Loading => {}
@@ -945,6 +961,8 @@ impl NavesApp {
         self.selection = None;
         self.reload_source();
         self.reload_roads();
+        // the map may have another size or another place now
+        self.old_roads = None;
         if self.form.project.sources.dem.is_empty() {
             self.heightmap = HeightmapState::NoDem;
             self.job = None;
@@ -1058,6 +1076,7 @@ impl NavesApp {
                 }
             };
             self.roads_job = None;
+            self.old_roads = None;
             self.generation += 1;
         }
     }
@@ -1075,6 +1094,7 @@ impl NavesApp {
                     self.start_roads(Some(source.clone()));
                 }
                 let mut session = edit::EditSession::new(source);
+                self.sources_read += 1;
                 session.watch(self.form.dir());
                 self.mods.forget_problems();
                 edit::EditState::Ready(Box::new(session))
@@ -1653,6 +1673,8 @@ impl NavesApp {
             Action::Finish => edit::tools::finish_drawing(self),
             Action::Delete => self.delete_selection(),
             Action::Duplicate => self.duplicate_selection(),
+            Action::WorldAxes => self.switch_axes(),
+            Action::FollowGround => self.follow_ground(),
             Action::Redo => self.redo(),
             Action::Regenerate => self.regenerate(),
             Action::Help => self.help_open = !self.help_open,
@@ -1867,11 +1889,13 @@ impl NavesApp {
         let place_text = (brush_text.is_none() && ground_text.is_none() && self.notice.is_none())
             .then(|| self.place_status())
             .flatten();
+        let gizmo_text = self.notice.is_none().then(|| self.gizmo_status()).flatten();
         let no_3d = self.no_3d_notice.clone().map(std::borrow::Cow::Owned);
         let text = no_3d
             .or(brush_text.clone())
             .or(ground_text)
             .or(place_text)
+            .or(gizmo_text)
             .unwrap_or(std::borrow::Cow::Borrowed(self.status_text()));
         let staged = brush_text.is_some() || self.active_shape().is_some();
         let edited = self.edit.session().is_some_and(|s| s.dirty);
@@ -2038,6 +2062,30 @@ impl NavesApp {
         }
     }
 
+    /// The terrain the view shows. The 3D view knows its own, with the strokes the roads are not fitted to yet; for the
+    /// map it is the newest there is: what the roads shaped, unless the map data has later edits.
+    fn shown_heights(&self) -> Option<Arc<naves_core::heightmap::Heightmap>> {
+        let HeightmapState::Ready(data) = &self.heightmap else {
+            return None;
+        };
+        let of_the_view = self.views.active().shown_heights();
+        of_the_view.or_else(|| {
+            let shaped = self.shaped.as_ref();
+            let newest = shaped.filter(|(_, generation)| *generation >= self.map_serial);
+            let newest = newest.map(|(shaped, _)| shaped);
+            Some(viewport::terrain::shaped_or(newest, &data.heightmap))
+        })
+    }
+
+    /// The roads whose objects the 3D view shows: the generated ones, and those of the last build while they are
+    /// generated again.
+    fn boxed_roads(&self) -> Option<Arc<naves_export::generate::Generated>> {
+        match &self.roads {
+            RoadsState::Generating => self.old_roads.clone(),
+            _ => self.generated_roads(),
+        }
+    }
+
     /// The layers to draw over the base map: the ones that are on, without those that need roads that are not
     /// there yet (they wait while the roads are being placed).
     fn drawn_layers(&self) -> Vec<viewport::VisibleLayer> {
@@ -2054,28 +2102,33 @@ impl NavesApp {
         .collect()
     }
 
-    fn map_ui(&mut self, ui: &mut egui::Ui) {
-        let data = match &self.heightmap {
-            HeightmapState::Ready(data) => Arc::clone(data),
+    /// The map to show; [`None`] while there is none, and `ui` says why.
+    fn map_data(&self, ui: &mut egui::Ui) -> Option<Arc<worker::MapData>> {
+        match &self.heightmap {
+            HeightmapState::Ready(data) => return Some(Arc::clone(data)),
             HeightmapState::NoDem => {
                 ui.centered_and_justified(|ui| {
                     ui.label("Add elevation files to see the map.");
                 });
-                return;
             }
             HeightmapState::Loading => {
                 ui.centered_and_justified(|ui| {
                     ui.spinner();
                 });
-                return;
             }
             HeightmapState::Failed(error) => {
                 ui.colored_label(
                     problem(ui.visuals()),
                     format!("▲ The map cannot be drawn: {error}"),
                 );
-                return;
             }
+        }
+        None
+    }
+
+    fn map_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(data) = self.map_data(ui) else {
+            return;
         };
         if let Some(why) = &data.copy_problem {
             self.osm_copy_banner(ui, why);
@@ -2093,6 +2146,7 @@ impl NavesApp {
         }
         let rect = ui.available_rect_before_wrap();
         let roads = self.generated_roads();
+        let boxed = self.boxed_roads();
         let layers = self.drawn_layers();
         edit::tools::sync(self);
         self.held = ui.input(|i| i.modifiers);
@@ -2101,12 +2155,25 @@ impl NavesApp {
         let overlay = self.overlay_shapes();
         let stroke = self.stroke_preview();
         self.map_rect = rect;
+        let models = self.browser.shared().ok();
+        let gizmo = self.gizmo_offer();
         let frame = ViewFrame {
             data: &data,
             project: &self.form.project,
             base: self.panel.base,
             layers: &layers,
             roads: roads.as_deref(),
+            objects: viewport::stand_ins::ObjectInputs {
+                generated: boxed.as_ref(),
+                roads: self.catalog.as_ref(),
+                models: models.as_ref(),
+                source: self
+                    .edit
+                    .session()
+                    .map(|s| (&*s.source, (self.sources_read, s.revision()))),
+                ghost: self.ghost(),
+                shown: self.shown_objects(boxed.as_deref()),
+            },
             invert_zoom: self.prefs.map.invert_zoom,
             overlay: &overlay,
             generation: self.generation,
@@ -2114,17 +2181,36 @@ impl NavesApp {
             terrain_gen: self.map_serial,
             edits_gen: self.terrain_serial,
             stroke: stroke.as_ref(),
+            gizmo: gizmo.as_ref(),
         };
         let events = self.views.active_mut().show(ui, rect, &frame);
         self.draw_markers(ui, rect);
-        self.draw_selection(ui, rect);
+        if gizmo.is_none() {
+            // the gizmo marks the place itself
+            self.draw_selection(ui, rect);
+        }
+        let pointed = self.pointed.clone();
         for event in &events {
             match *event {
-                ViewEvent::Hover(at) => self.hover = Some(at),
-                ViewEvent::Left => self.hover = None,
+                ViewEvent::Hover { at, ref on } => {
+                    self.hover = Some(at);
+                    self.pointed = Some(on.clone());
+                }
+                ViewEvent::Left => {
+                    self.hover = None;
+                    self.pointed = None;
+                }
                 _ => {}
             }
             self.route(event);
+        }
+        // what hangs at the pointer was drawn from where the pointer was: draw again where it is
+        if self.tool == shortcuts::ToolId::ADD && self.pointed != pointed {
+            ui.ctx().request_repaint();
+            // why nothing could be placed is said of where the pointer was
+            if self.picked_model().is_some() {
+                self.notice = None;
+            }
         }
         #[cfg(test)]
         {
@@ -2136,10 +2222,27 @@ impl NavesApp {
 
     /// An event of the view goes to the tool in use; Select picks.
     fn route(&mut self, event: &ViewEvent) {
+        if edit::gizmo_tool::event(self, event) {
+            return;
+        }
         if self.tool == shortcuts::ToolId::SELECT {
-            if let ViewEvent::Click { at, modifiers } = *event {
-                self.select(at, modifiers);
+            if let ViewEvent::Click {
+                at,
+                modifiers,
+                ref on,
+            } = *event
+            {
+                self.select(at, on, modifiers);
             }
+            return;
+        }
+        // against the sky there is only the object, which is something for Place alone
+        if let ViewEvent::Click { on, .. }
+        | ViewEvent::SecondaryClick { on, .. }
+        | ViewEvent::DoubleClick { on, .. } = event
+            && !on.has_ground
+            && self.tool != shortcuts::ToolId::ADD
+        {
             return;
         }
         // a picked earthwork shape wins over the level's own tool of the same name
@@ -2327,18 +2430,42 @@ impl NavesApp {
         edit::hit::tolerance_m(span, shorter)
     }
 
-    /// A click: picks in the active level, or with Alt in the highest level that has something there. On the
-    /// Roads level a source way or node comes first, with the built piece under the click listed after it.
-    fn select(&mut self, at: viewport::WorldPoint, modifiers: egui::Modifiers) {
-        let piece = selection::pick_at(self, at, modifiers);
-        // Alt on the Roads level picks the bridge span under the click, before the piece the road layer shows
+    /// A click: picks in the active level, or with Alt in the highest level that has something there. The object
+    /// the pointer is on comes before what is at the ground point `at` behind it. On the Roads level a source way or
+    /// node comes first, with the built piece under the click listed after it. A click on a box whose object is not
+    /// there any more selects nothing: neither the object nor what is behind it.
+    fn select(
+        &mut self,
+        at: viewport::WorldPoint,
+        on: &viewport::Pointed,
+        modifiers: egui::Modifiers,
+    ) {
+        let object = selection::pick_hit(self, &on.hit, modifiers);
+        if object.is_none() && selection::is_of_a_picked_level(self, &on.hit, modifiers) {
+            self.selection = None;
+            return;
+        }
+        // Alt on the Roads level picks the bridge span under the click, before the piece the road layer shows: the
+        // one of the object under the pointer, which may stand high above the ground point. The object of no span
+        // hides the span behind it
         let span = (self.panel.active == levels::Level::Roads && modifiers.alt)
-            .then(|| edit::built::pick_span(self, at))
+            .then(|| {
+                selection::span_hit(self, &on.hit).or_else(|| match object {
+                    Some(_) => None,
+                    None => edit::built::pick_span(self, at),
+                })
+            })
             .flatten();
+        let piece = object.or_else(|| selection::pick_at(self, at, modifiers));
+        let way_at = if selection::is_on_a_way(&on.hit) {
+            on.at
+        } else {
+            at
+        };
         let source = (self.panel.active == levels::Level::Roads && !modifiers.alt)
             .then(|| {
                 let session = self.edit.session()?;
-                edit::hit::pick_source(session, at, self.hit_tolerance_m())
+                edit::hit::pick_source(session, way_at, self.hit_tolerance_m())
             })
             .flatten();
         // on the Terrain level a shape comes before the point of the ground; on the others a shape is picked by
@@ -2589,9 +2716,10 @@ impl NavesApp {
             // without the road catalogue it is not known which models it has an outline for
             let can_fit =
                 catalog.is_none_or(|catalog| catalog.placed_footprint(&model.model).is_some());
+            let can_tilt = !viewport::stand_ins::is_upright(catalog, None, &model.model);
             let name = self.listed_name(&model.model);
             if let Some(change) =
-                edit::place::model_properties(ui, &model, &name, is_road_part, can_fit)
+                edit::place::model_properties(ui, &model, &name, is_road_part, can_fit, can_tilt)
             {
                 // a failure is a problem and in the log already
                 self.change_model(model.id, &change).ok();

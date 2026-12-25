@@ -21,7 +21,7 @@ use crate::gui::edit::hit::Target;
 use crate::gui::edit::overlay::OverlayShape;
 use crate::gui::testing::{FakeHandle, FakeViewport};
 use crate::gui::trees::TreeIndex;
-use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
+use crate::gui::viewport::{Pointed, ViewEvent, ViewFocus, Viewport, WorldPoint};
 use crate::gui::worker::{HeightmapState, RoadsState};
 
 const MODEL: &str = "dz\\plants_bliss\\tree\\t_example.p3d";
@@ -143,6 +143,7 @@ impl Forest {
         self.send(&[ViewEvent::Click {
             at: at(x, y),
             modifiers: Modifiers::NONE,
+            on: Pointed::flat(at(x, y)),
         }]);
     }
 
@@ -299,14 +300,17 @@ fn g_moves_a_picked_tree() {
         ViewEvent::Press {
             at: at(x, y),
             modifiers: Modifiers::NONE,
+            on: Pointed::flat(at(x, y)),
         },
         ViewEvent::Drag {
             at: at(x + 6.0, y + 6.0),
             modifiers: Modifiers::NONE,
+            on: Pointed::flat(at(x + 6.0, y + 6.0)),
         },
         ViewEvent::Release {
             at: at(x + 6.0, y + 6.0),
             modifiers: Modifiers::NONE,
+            on: Pointed::flat(at(x + 6.0, y + 6.0)),
         },
     ]);
     let edits = s.saved().objects;

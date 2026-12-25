@@ -13,6 +13,25 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The 3D view shows the objects of the map as boxes: road pieces, junctions, bridges, rails, trees and the models you
+  placed (not the wires of power lines), each with the size of its model and standing, turned, leaned and scaled as in
+  the built map. The colour tells buildings, plants, props, bridges and roads apart; a model that neither the game nor
+  the chosen mods have is a grey cube with an orange mark over it, and the box of a bridge ends at its deck. The boxes
+  come and go with the layers *Objects* and *Trees*, and the one under the pointer and the selected ones are
+  highlighted. They stay while the roads are built again with **Ctrl+R**.
+- Models can be placed in the 3D view: the picked model hangs at the pointer as a see-through box, turned with
+  **Alt+wheel**, and a click puts it exactly there, on the ground or on top of a building, bridge, panel or prop, with
+  the height above the ground that this takes. A road piece or junction goes on the ground below such a top, where the
+  game lays it.
+- Objects can be moved, turned and scaled in the 3D view: with **Move**, **Rotate** or **Scale** the selected object has
+  arrows, rings or a handle to drag, along the axes of the world or, after **Shift+X**, its own. A placed model can also be
+  raised, pitched and rolled; an object of the build can be moved and turned around the vertical. The box follows the
+  drag, one drag is one undo step.
+- **Shift+G** lays the selected model along the ground under it, on the map and in the 3D view, and the properties of a
+  model have **Pitch** and **Roll**.
+- A placed model can be pitched and rolled: `pitch_deg` and `roll_deg` in `edits/objects.toml` and in the MCP tools
+  `model_place` and `model_change`. Road pieces, junctions, bridges and panels stay upright. Older versions of Náves
+  do not read a file that has these fields.
 - Buildings placed by hand are listed for loot: every object of the map whose class the server mission knows
   (`mapgroupproto.xml` of `dayzOffline.enoch`) gets its entry in the built mission's `mapgrouppos.xml`. Loot itself
   also needs economy files made for the map, which Náves does not write yet.
@@ -574,6 +593,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A click beyond the edge of the map places no model and says why. Before, it stored one that the build left out.
+- Moving an object of the build that is replaced by another model no longer drops the replacement: such an object stays
+  where it is and the status line says why.
+- An edit that the agent makes of an object of the build while you drag it on the map stays; the drag no longer
+  overwrites it.
+- A placed model stands on the height the game reads at its place, from the two triangles of the terrain cell, not on a
+  bilinear one; in a cell that is not flat the two can differ by most of a metre.
 - With dayzmake-core 0.7.3 a chosen mod whose `addons` folder cannot be read is reported as unreadable with the reason,
   not as a mod without PBOs, and a placed MLOD model with Edit LODs, or with `autocenter` outside its Geometry LOD, stands
   where the map shows it.

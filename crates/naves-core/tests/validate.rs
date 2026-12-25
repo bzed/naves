@@ -65,6 +65,7 @@ fn road(index: u32, kind: PlacedKind, at: (f64, f64)) -> PlacedRoad {
 
 fn check(slot: usize, state: DriveState, grade: f64, miss: f64) -> PieceCheck {
     PieceCheck {
+        id: "road/test/0".parse().unwrap(),
         slot,
         family: Family::Asf3,
         start: (100.0, 100.0 + 25.0 * slot as f64),

@@ -38,6 +38,8 @@ pub const MODEL_SCALE: RangeInclusive<f64> = 0.1..=10.0;
 const LEGACY_BRIDGE_SCALE: RangeInclusive<f64> = 0.5..=2.0;
 /// The rotation of a placed model or a bridge replacement, in degrees.
 const YAW_DEG: RangeInclusive<f64> = -360.0..=720.0;
+/// The pitch and the roll of a placed model, in degrees.
+const TILT_DEG: RangeInclusive<f64> = -180.0..=180.0;
 /// How far a placed model or a bridge replacement may sit above or below the ground it is put on.
 const OFFSET_M: RangeInclusive<f64> = -100.0..=100.0;
 /// Two bridge replacements closer than this are the same span.
@@ -109,6 +111,14 @@ fn one() -> f64 {
     1.0
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde's skip_serializing_if asks for"
+)]
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
 /// A model the user placed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -121,6 +131,12 @@ pub struct PlacedModel {
     pub at: (f64, f64),
     /// Rotation in degrees clockwise from north.
     pub yaw_deg: f64,
+    /// Pitch in degrees, nose up; 0 for upright. Road parts, junctions, bridges and panels are built upright.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pitch_deg: f64,
+    /// Roll in degrees, right side down.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub roll_deg: f64,
     /// Uniform scale of the model.
     #[serde(default = "one")]
     pub scale: f64,
@@ -144,6 +160,10 @@ pub struct NewModel {
     pub at: (f64, f64),
     /// Rotation in degrees clockwise from north; the operations store it in `0..360`.
     pub yaw_deg: f64,
+    /// Pitch in degrees, nose up; 0 for upright. Road parts, junctions, bridges and panels are built upright.
+    pub pitch_deg: f64,
+    /// Roll in degrees, right side down.
+    pub roll_deg: f64,
     /// Uniform scale of the model.
     pub scale: f64,
     /// How high it stands.
@@ -163,6 +183,8 @@ impl PlacedModel {
             model: new.model,
             at: new.at,
             yaw_deg: normalise_yaw(new.yaw_deg),
+            pitch_deg: new.pitch_deg,
+            roll_deg: new.roll_deg,
             scale: new.scale,
             height: new.height,
             earthwork: new.earthwork,
@@ -407,6 +429,18 @@ fn check_model_fields(what: &str, m: &NewModel) -> Result<(), EditsError> {
     check_path(what, &m.model)?;
     check_position_at(what, m.at)?;
     check_yaw(what, m.yaw_deg)?;
+    check_range(
+        what,
+        m.pitch_deg,
+        &TILT_DEG,
+        "pitch_deg is outside -180..180 degrees",
+    )?;
+    check_range(
+        what,
+        m.roll_deg,
+        &TILT_DEG,
+        "roll_deg is outside -180..180 degrees",
+    )?;
     check_range(what, m.scale, &MODEL_SCALE, "the scale is outside 0.1..10")?;
     if let HeightMode::Offset(metres) = m.height {
         check_range(
@@ -464,6 +498,8 @@ fn new_model_of(m: &PlacedModel) -> NewModel {
         model: m.model.clone(),
         at: m.at,
         yaw_deg: m.yaw_deg,
+        pitch_deg: m.pitch_deg,
+        roll_deg: m.roll_deg,
         scale: m.scale,
         height: m.height,
         earthwork: m.earthwork,

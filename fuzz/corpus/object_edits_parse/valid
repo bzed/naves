@@ -6,6 +6,8 @@ id = 1
 model = "dz\\structures\\roads\\parts\\asf1_6.p3d"
 at = [47.5500, 12.9700]
 yaw_deg = 90.0
+pitch_deg = 12.5
+roll_deg = -180.0
 scale = 1.5
 height = { offset = 2.0 }
 earthwork = "none"

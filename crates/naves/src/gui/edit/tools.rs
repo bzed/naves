@@ -106,6 +106,7 @@ impl Pending {
 
 /// Forgets what a tool holds when another tool is in use. Called every frame.
 pub fn sync(app: &mut NavesApp) {
+    super::gizmo_tool::sync(app);
     if app.tool != ToolId::LINE && app.tool != ToolId::AREA {
         app.drawing.points.clear();
     }
@@ -140,6 +141,7 @@ pub fn cancel(app: &mut NavesApp) -> bool {
         || app.ground_drag.take().is_some()
         || app.model_drag.take().is_some()
         || app.built_drag.take().is_some()
+        || app.gizmo.cancel()
         || !app.drawing.points.is_empty()
         || app.pending.drag.is_some()
         || app.pending.shape_drag.is_some()

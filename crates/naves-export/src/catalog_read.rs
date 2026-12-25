@@ -290,9 +290,10 @@ const ARCHIVES: [Archive; 7] = [
 /// The folder of the models of the road archive, lower case.
 pub(crate) const ROADS_FOLDER: &str = "dz\\structures\\roads\\";
 
-/// Whether the model `key` (lower case, with backslashes) lies in a folder of an archive the road catalogue reads:
-/// the folders of [`ARCHIVES`], which [`EXTRA_ARCHIVES`] has for all but the road one.
-pub(crate) fn in_road_catalog_folder(key: &str) -> bool {
+/// Whether the model `key` (lower case, with backslashes, as [`model_key`] makes it) lies in a folder of an archive
+/// the road catalogue reads: only such a model can be one of the catalogue.
+#[must_use]
+pub fn in_road_catalog_folder(key: &str) -> bool {
     ARCHIVES.iter().any(|archive| {
         if archive.required {
             key.starts_with(ROADS_FOLDER)
