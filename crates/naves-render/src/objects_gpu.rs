@@ -107,6 +107,7 @@ struct Packed {
     flags: u32,
     sides: [[f32; 3]; 3],
     lift: [f32; 4],
+    over_ground: [f32; 3],
 }
 
 impl Packed {
@@ -125,6 +126,10 @@ impl Packed {
             flags: kind | if frame.mirrored { MIRRORED } else { 0 },
             sides: frame.sides.map(narrow),
             lift: instance.lift,
+            over_ground: instance.on_ground().map_or([0.0, 0.0, f32::MAX], |over| {
+                let [east, north] = over.slope;
+                [east, north, over.top_m]
+            }),
         })
     }
 }
@@ -508,7 +513,7 @@ impl Pipelines {
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &wgpu::vertex_attr_array![
                     0 => Float32x3, 1 => Uint32, 2 => Float32x3, 3 => Float32x3, 4 => Float32x3,
-                    5 => Float32x4
+                    5 => Float32x4, 7 => Float32x3
                 ],
             }),
             Some(wgpu::VertexBufferLayout {
@@ -612,6 +617,7 @@ mod tests {
             bbox_max: [1.0; 3],
             kind: StandInKind::Prop,
             lift: [0.0; 4],
+            over_ground: None,
         });
         let objects = Objects::new(boxes.collect(), &terrain);
         let camera = Camera {

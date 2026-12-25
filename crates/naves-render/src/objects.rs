@@ -83,9 +83,38 @@ pub struct Instance {
     /// (max x, min z), (max x, max z), (min x, max z) of model space: a road part lies on the ground. 0 for what is
     /// rigid. The top and bottom faces are two triangles each, split between the first and third edge.
     pub lift: [f32; 4],
+    /// How a rigid box stands on the ground, for one that is no higher than the road parts are lifted in the depth test:
+    /// it is lifted with them, or a road would hide it. [`None`] for a road part and for what does not stand there.
+    pub over_ground: Option<OverGround>,
+}
+
+/// How a box stands on the ground.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverGround {
+    /// Metres from the ground under the middle of the box up to its highest corner.
+    pub top_m: f32,
+    /// Metres the ground rises there per metre to the east and to the north.
+    pub slope: [f32; 2],
 }
 
 impl Instance {
+    /// How the box stands on the ground, when it is one that the lift of the road parts may be for: not under the ground,
+    /// and with numbers that can be used. Whether it is low enough depends on the lift.
+    pub(crate) fn on_ground(&self) -> Option<OverGround> {
+        self.over_ground.filter(|over| {
+            self.kind != StandInKind::Road
+                && over.slope.iter().all(|v| v.is_finite())
+                && f64::from(over.top_m) >= -ON_GROUND_M
+        })
+    }
+
+    /// Whether the box counts as nearer than it is in the pick: a road part, and a box no higher than what a road part is
+    /// lifted.
+    fn is_raised(&self) -> bool {
+        let low = |over: OverGround| f64::from(over.top_m) < ROAD_LIFT_M;
+        self.kind == StandInKind::Road || self.on_ground().is_some_and(low)
+    }
+
     /// The eight corners of the box on the map, lifted: the four at the bottom (model y lowest) in the order of
     /// `lift`, then the four above them in the same order. [`None`] for an instance that cannot be used: a value that
     /// is not finite, or a matrix without an inverse.
@@ -222,18 +251,33 @@ impl ModelBox {
         front.filter(|&(t, _)| back >= t - SAME_M)
     }
 
-    /// Where the ray meets the plane of `triangle` (as [`ModelBox::hit`] gives it, met at `t`) when that is
-    /// [`ROAD_LIFT_M`] higher: the depth a road part is drawn with nearby. The shader does the same.
-    fn raised(&self, dir: DVec3, (t, [p0, p1, p2]): (f64, [DVec3; 3])) -> f64 {
-        let normal = (self.linear * (p1 - p0)).cross(self.linear * (p2 - p0));
-        let normal = normal.normalize_or_zero();
-        // the side the ray comes from, whichever way the matrix turns the triangle
-        let normal = if normal.dot(dir) > 0.0 {
-            -normal
+    /// How far the ray from `origin` along `dir` counts to go to this box, which it meets as [`ModelBox::hit`] says: the
+    /// share of the way at which it meets a plane that is [`ROAD_LIFT_M`] higher than it is, and all of the way for what is
+    /// not raised. For a road part it is the plane of the face it meets; for a low box the one of the ground laid through its
+    /// highest corner, so that all its faces are raised by one share, and by no less than the road under it. The shader does
+    /// the same.
+    fn order(&self, instance: &Instance, origin: DVec3, dir: DVec3, hit: (f64, [DVec3; 3])) -> f64 {
+        let (t, [p0, p1, p2]) = hit;
+        if !instance.is_raised() {
+            return t;
+        }
+        let (normal, above) = if let Some(over) = instance.on_ground() {
+            let [east, north] = over.slope.map(f64::from);
+            let normal = DVec3::new(-east, -north, 1.0).normalize();
+            let (lo, hi) = self.bounds();
+            let top = ((lo + hi) / 2.0).with_z(hi.z);
+            (normal, normal.dot(origin - top))
         } else {
-            normal
+            let normal = (self.linear * (p1 - p0)).cross(self.linear * (p2 - p0));
+            let normal = normal.normalize_or_zero();
+            // the side the ray comes from, whichever way the matrix turns the triangle
+            let normal = if normal.dot(dir) > 0.0 {
+                -normal
+            } else {
+                normal
+            };
+            (normal, -normal.dot(dir) * t)
         };
-        let above = -normal.dot(dir) * t;
         let lift = ROAD_LIFT_M * normal.z.max(0.0);
         if above <= 0.0 || lift <= 0.0 {
             return t;
@@ -406,7 +450,7 @@ impl Objects {
 
     /// The nearest box that the ray from `origin` along `dir` enters no later than `limit`, by [`Met::order`].
     fn nearest(&self, origin: DVec3, dir: DVec3, limit: f64) -> Option<Met<'_>> {
-        // a road part may count as nearer than it is
+        // a raised box may count as nearer than it is
         let nearer = |enter: f64| enter * ROAD_NEAREST;
         let mut crossed: Vec<(f64, &Tile)> = self
             .tiles
@@ -425,8 +469,8 @@ impl Objects {
             let bounds = self.bounds.get(tile.range.clone()).unwrap_or_default();
             for (instance, &bounds) in instances.iter().zip(bounds) {
                 let reach = best.as_ref().map_or(limit, |met| met.order);
-                let road = instance.kind == StandInKind::Road;
-                let early = |enter: f64| if road { nearer(enter) } else { enter };
+                let raised = instance.is_raised();
+                let early = |enter: f64| if raised { nearer(enter) } else { enter };
                 if slab(origin, dir, bounds).is_none_or(|enter| early(enter) > reach) {
                     continue;
                 }
@@ -436,7 +480,7 @@ impl Objects {
                 let Some(hit) = b.hit(origin, dir) else {
                     continue;
                 };
-                let order = if road { b.raised(dir, hit) } else { hit.0 };
+                let order = b.order(instance, origin, dir, hit);
                 if order <= limit && best.as_ref().is_none_or(|met| order < met.order) {
                     best = Some(Met {
                         order,
@@ -476,8 +520,8 @@ impl Objects {
 
 /// A box that a ray enters.
 struct Met<'a> {
-    /// What it is compared with other things by: the metres along the ray, less for a road part (see
-    /// [`ROAD_LIFT_M`]).
+    /// What it is compared with other things by: the metres along the ray, less for a raised box (see
+    /// [`ModelBox::order`]).
     order: f64,
     /// Metres along the ray.
     t: f64,
@@ -585,7 +629,8 @@ pub struct Picked {
 /// A road part lies on the ground by its corners, and the ground between them may rise over it. It is picked where it is
 /// drawn, which is over ground up to 43 cm higher (`ROAD_LIFT_M`), and also where the ground point of the ray is
 /// inside its footprint, however high the ground is; of several there the highest. Where the ray meets the ground first,
-/// the point is the one of the ground. Of the same place in several `sets` the first one wins.
+/// the point is the one of the ground. A box that is not as high as those 43 cm ([`Instance::over_ground`]) is lifted with
+/// the road parts, so that it is picked on a road. Of the same place in several `sets` the first one wins.
 #[must_use]
 pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[&Objects]) -> Option<Picked> {
     let dir = ray.dir.normalize_or_zero();
@@ -610,7 +655,7 @@ pub fn pick(ray: &Ray, terrain: &Terrain, sets: &[&Objects]) -> Option<Picked> {
         let hit = Hit::Object(instance.key.clone());
         let on_ground = ground.zip(ground_t);
         let (at, t) = on_ground
-            .filter(|&(_, ground_t)| instance.kind == StandInKind::Road && ground_t < t)
+            .filter(|&(_, ground_t)| instance.is_raised() && ground_t < t)
             .unwrap_or((ray.origin + dir * t, t));
         let kind = Some(instance.kind);
         return Some(Picked {

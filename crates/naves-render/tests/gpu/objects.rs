@@ -8,7 +8,7 @@ use std::sync::Arc;
 use image::RgbaImage;
 use naves_render::{
     AMBIENT, Camera, DVec3, Instance, ObjectKey, ObjectLook, ObjectSet, Objects, OffscreenRenderer,
-    SUN_ELEVATION_DEG, Scene, StandInKind,
+    OverGround, SUN_ELEVATION_DEG, Scene, StandInKind,
 };
 
 use super::{flat_scene, gpu, near};
@@ -56,6 +56,7 @@ fn block(
         bbox_max: [half[0], tall, half[1]],
         kind,
         lift: [0.0; 4],
+        over_ground: None,
     }
 }
 
@@ -711,5 +712,77 @@ fn the_marker_of_one_set_is_over_the_boxes_of_the_next() {
         let img = r.render(&scene, &camera, SIZE).unwrap();
         let red = img.pixels().filter(|p| p.0[..3] == [255, 0, 0]).count();
         assert!(red >= 40, "{red} red pixels");
+    }
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_low_box_on_a_road_is_drawn_over_it() {
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    // level, and rising and falling to the north
+    for slope in [0.0_f32, 0.1, -0.1] {
+        let mut road = block(
+            1,
+            StandInKind::Road,
+            [32.0, 32.0, GROUND],
+            0.0,
+            [20.0, 28.0],
+            0.0,
+        );
+        road.lift = [-28.0, -28.0, 28.0, 28.0].map(|y| y * slope);
+        let mut plate = block(
+            2,
+            StandInKind::Prop,
+            [32.0, 32.0, GROUND],
+            0.0,
+            [1.0, 1.0],
+            0.05,
+        );
+        plate.over_ground = Some(OverGround {
+            top_m: 0.05,
+            slope: [0.0, slope],
+        });
+        let wall = block(
+            3,
+            StandInKind::Building,
+            [32.0, 40.0, GROUND + 8.0 * slope],
+            0.0,
+            [4.0, 1.0],
+            4.0,
+        );
+        let mut hidden = plate.clone();
+        hidden.key = ObjectKey::Placed(4);
+        hidden.matrix[3][1] = 45.0;
+        hidden.matrix[3][2] = GROUND + 13.0 * slope;
+        let mut scene = scene_with(vec![road, plate, wall, hidden]);
+        scene.look.edge = scene.look.prop;
+        on_terrain(&mut scene, 65, 1.0, |_, row| {
+            let row = f32::from(u16::try_from(row).unwrap());
+            GROUND + (row - 32.0) * slope
+        });
+        let prop = lit(look().prop, [0.0, 0.0, 1.0]);
+        let from = |y: f64, z: f64| Camera {
+            eye: DVec3::new(32.0, y, z),
+            pitch: ((10.0 - z) / (32.0 - y)).atan(),
+            fov_y: 20.0_f64.to_radians(),
+            ..Camera::default()
+        };
+        // from above, at half a right angle and flat over the ground
+        for camera in [from(31.0, 40.0), from(2.0, 40.0), from(2.0, 16.0)] {
+            let img = r.render(&scene, &camera, SIZE).unwrap();
+            let p = pixel(&img, &camera, DVec3::new(32.0, 32.0, 10.05));
+            assert!(is(p, prop), "slope {slope} from {}: {p:?}", camera.eye);
+        }
+        // the way to the one behind the wall meets the wall higher up than what is raised shows through
+        let camera = from(2.0, 18.0);
+        let img = r.render(&scene, &camera, SIZE).unwrap();
+        let behind = DVec3::new(32.0, 45.0, 10.05 + 13.0 * f64::from(slope));
+        let p = pixel(&img, &camera, behind);
+        assert!(
+            is(p, lit(look().building, [0.0, -1.0, 0.0])),
+            "slope {slope}: {p:?}"
+        );
     }
 }

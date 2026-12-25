@@ -53,6 +53,9 @@ struct BoxIn {
     // Metres added to the height at each upright edge.
     @location(5) lift: vec4<f32>,
     @location(6) marks: u32,
+    // How a rigid box stands on the ground: x, y: metres the ground rises per metre to the east and north, z: metres from
+    // the ground to its highest corner, far more than any lift for a box that is never raised.
+    @location(7) over_ground: vec3<f32>,
 }
 
 struct BoxOut {
@@ -97,17 +100,22 @@ fn corner_at(in: BoxIn, base: vec3<f32>, corner: u32) -> vec3<f32> {
     return at;
 }
 
-// How much of its distance a road face counts as in the depth test. The ground bulges over the parts, which are flat between
-// their corners, so the face is compared as if it lay higher: `p0` is a corner of it and `normal` its unit normal. The
-// view ray meets the plane of the higher face at the same share of the distance everywhere on it, and what stands on the
-// ground before the road is covered to that height at most. `ModelBox::raised` in objects.rs picks by the same rule.
-fn raised_share(p0: vec3<f32>, normal: vec3<f32>) -> f32 {
+// How many metres higher than it is a road part at `p0` counts in the depth test.
+fn road_lift(p0: vec3<f32>) -> f32 {
     // the level of detail of the ground there, see `Terrain::coarsening`
     let coarse = clamp(ceil(log2(length(p0) * globals.road.z)), 0.0, 4.0);
     var lift = globals.road.x;
     if coarse > 0.0 {
         lift = max(lift, globals.road.w * exp2(coarse));
     }
+    return lift;
+}
+
+// How much of its distance a road face counts as in the depth test. The ground bulges over the parts, which are flat between
+// their corners, so the face is compared as if it lay `lift` higher: `p0` is a corner of it and `normal` its unit normal.
+// The view ray meets the plane of the higher face at the same share of the distance everywhere on it, and what stands on
+// the ground before the road is covered to that height at most. `ModelBox::order` in objects.rs picks by the same rule.
+fn raised_share(p0: vec3<f32>, normal: vec3<f32>, lift: f32) -> f32 {
     let above = -dot(normal, p0);
     let share = 1.0 - lift * max(normal.z, 0.0) / above;
     // nothing moves before the near plane
@@ -153,11 +161,22 @@ fn vs_box(in: BoxIn) -> BoxOut {
     );
     out.normal = normalize(normal);
     out.clip = globals.view_proj * vec4<f32>(at, 1.0);
+    var share = 1.0;
     if (in.flags & KIND_MASK) == KIND_ROAD {
-        // the depth is a + b / w, with b in the last column
-        let share = raised_share(p0, out.normal);
-        out.clip.z += globals.view_proj[3].z * (1.0 / share - 1.0);
+        share = raised_share(p0, out.normal, road_lift(p0));
+    } else {
+        // a box that is not as high as that would be hidden by the road it stands on: all its faces are raised by the share
+        // of the ground laid through its highest corner, which is no less than what the road is raised by
+        var top = base + (in.side_x + in.side_y + in.side_z) / 2.0;
+        top.z += (abs(in.side_x.z) + abs(in.side_y.z) + abs(in.side_z.z)) / 2.0;
+        let lift = road_lift(top);
+        if in.over_ground.z < lift {
+            let ground = normalize(vec3<f32>(-in.over_ground.xy, 1.0));
+            share = raised_share(top, ground, lift);
+        }
     }
+    // the depth is a + b / w, with b in the last column
+    out.clip.z += globals.view_proj[3].z * (1.0 / share - 1.0);
     return out;
 }
 

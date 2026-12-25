@@ -123,6 +123,7 @@ fn scattered(count: u32, extent: f64, ground: impl Fn(f64, f64) -> f64) -> Vec<I
                 bbox_max: [4.0, 6.0, 5.0],
                 kind: kinds[i as usize % kinds.len()],
                 lift: [0.0; 4],
+                over_ground: None,
             }
         })
         .collect()

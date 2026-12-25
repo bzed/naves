@@ -8,8 +8,8 @@ use std::sync::Arc;
 use naves_core::heightmap::Heightmap;
 use naves_core::objects::ObjectId;
 use naves_render::{
-    Camera, DVec3, Ground, Hit, Instance, ObjectKey, Objects, Picked, Ray, StandInKind, Terrain,
-    pick, visible_tiles,
+    Camera, DVec3, Ground, Hit, Instance, ObjectKey, Objects, OverGround, Picked, Ray, StandInKind,
+    Terrain, pick, visible_tiles,
 };
 
 fn terrain(size: u32, cell_m: f32, f: impl Fn(f32, f32) -> f32) -> Terrain {
@@ -44,6 +44,7 @@ fn block(id: u64, at: [f32; 3], half: f32, tall: f32) -> Instance {
         bbox_max: [half, tall, half],
         kind: StandInKind::Building,
         lift: [0.0; 4],
+        over_ground: None,
     }
 }
 
@@ -497,4 +498,71 @@ fn a_pick_says_the_kind_of_the_box_and_whether_the_face_looks_up() {
     let found = picked(&down, &t, vec![road]).unwrap();
     assert_eq!(found.hit, placed(2));
     assert_eq!(found.kind, Some(StandInKind::Road));
+}
+
+/// A road part of 40 m to each side and a box of 1 m by 1 m by 5 cm on it, at (200, 200) on the ground `t` that rises
+/// `slope` metres per metre to the east.
+fn road_and_low_box(t: &Terrain, slope: f32) -> Vec<Instance> {
+    let z = |x: f32| DVec3::splat(t.height(f64::from(x), 200.0)).as_vec3().x;
+    let mut road = block(1, [200.0, 200.0, z(200.0)], 40.0, 0.0);
+    road.kind = StandInKind::Road;
+    road.lift = [-40.0, 40.0, 40.0, -40.0].map(|x| x * slope);
+    let mut plate = block(2, [200.0, 200.0, z(200.0)], 0.5, 0.05);
+    plate.kind = StandInKind::Prop;
+    plate.over_ground = Some(OverGround {
+        top_m: 0.05,
+        slope: [slope, 0.0],
+    });
+    vec![road, plate]
+}
+
+#[test]
+fn a_low_box_on_a_road_is_picked() {
+    for slope in [0.0, 0.1, -0.1] {
+        let t = terrain(257, 2.0, |x, _| 100.0 + x * slope);
+        let ground = |x: f64| t.height(x, 200.0);
+        let parts = road_and_low_box(&t, slope);
+        let on = [200.0, 200.0, ground(200.0) + 0.05];
+        // from above, at half a right angle, and flat over the ground from both sides
+        for (from, up) in [(199.0, 30.0), (170.0, 30.0), (150.0, 4.0), (250.0, 4.0)] {
+            let r = ray([from, 200.0, ground(from) + up], on);
+            let got = picked(&r, &t, parts.clone()).unwrap();
+            assert_eq!(got.hit, placed(2), "slope {slope} from {from}: {got:?}");
+            assert_eq!(got.kind, Some(StandInKind::Prop));
+            // beside it the road is the road
+            let beside = [on[0], 203.0, on[2] - 0.05];
+            let r = ray([from, 200.0, ground(from) + up], beside);
+            assert_eq!(picked(&r, &t, parts.clone()).unwrap().hit, placed(1));
+        }
+    }
+}
+
+#[test]
+fn a_low_box_behind_a_building_is_not_picked() {
+    let t = flat();
+    let mut boxes = road_and_low_box(&t, 0.0);
+    boxes.push(block(3, [190.0, 200.0, 10.0], 3.0, 5.0));
+    let r = ray([150.0, 200.0, 14.0], [200.0, 200.0, 10.05]);
+    assert_eq!(picked(&r, &t, boxes).unwrap().hit, placed(3));
+}
+
+#[test]
+fn a_box_well_under_the_ground_does_not_count_as_low() {
+    let t = flat();
+    let mut sunk = block(1, [200.0, 200.0, 9.8], 0.5, 0.05);
+    sunk.over_ground = Some(OverGround {
+        top_m: -0.15,
+        slope: [0.0; 2],
+    });
+    let down = ray([200.0, 200.0, 30.0], [200.0, 200.0, 10.0]);
+    assert_eq!(
+        picked(&down, &t, vec![sunk.clone()]).unwrap().hit,
+        Hit::Terrain
+    );
+    // nor one whose numbers are none
+    sunk.over_ground = Some(OverGround {
+        top_m: 0.0,
+        slope: [f32::NAN, 0.0],
+    });
+    assert_eq!(picked(&down, &t, vec![sunk]).unwrap().hit, Hit::Terrain);
 }
