@@ -10,7 +10,7 @@
 
 use super::bands::{horizontal, unit_of, value_noise};
 use super::forest::Wood;
-use crate::fill::rng::hash_of;
+use crate::fill::rng::{HashPrefix, hash_of};
 use crate::project::Scale;
 
 /// A connected wood under this area (real hectares) is one stand.
@@ -185,22 +185,31 @@ impl Grid {
         // nearest of the jittered points of the 5 x 5 cells; a cell whose points cannot be nearer than the best so far
         // is skipped before its hash is made
         let mut best: Option<(f64, i32, i32)> = None;
-        for dy in [0_i32, -1, 1, -2, 2] {
-            for dx in [0_i32, -1, 1, -2, 2] {
-                let (cx, cy) = (ci.saturating_add(dx), cj.saturating_add(dy));
-                let near = |c: i32, v: f64| -> f64 {
-                    let lo = (f64::from(c) + 0.5 - JITTER) * cell;
-                    let hi = (f64::from(c) + 0.5 + JITTER) * cell;
-                    (lo - v).max(v - hi).max(0.0)
-                };
-                let (lbx, lby) = (near(cx, p.0), near(cy, p.1));
-                let lower = lbx * lbx + lby * lby;
+        let points = HashPrefix::new(seed, &[self.part, "point"]);
+        // the square of the least distance along one axis to the points of the cells around `c`
+        let near = |c: i32, v: f64| {
+            [0_i32, -1, 1, -2, 2].map(|d| {
+                let c = c.saturating_add(d);
+                let lo = (f64::from(c) + 0.5 - JITTER) * cell;
+                let hi = (f64::from(c) + 0.5 + JITTER) * cell;
+                let distance = (lo - v).max(v - hi).max(0.0);
+                (c, distance * distance)
+            })
+        };
+        let columns = near(ci, p.0);
+        for (cy, lby2) in near(cj, p.1) {
+            // (a whole row at once)
+            if best.is_some_and(|(d, _, _)| lby2 >= d) {
+                continue;
+            }
+            for (cx, lbx2) in columns {
+                let lower = lbx2 + lby2;
                 if let Some((d, _, _)) = best
                     && lower >= d
                 {
                     continue;
                 }
-                let hash = hash_of(seed, &[self.part, "point"], (cx, cy), 0);
+                let hash = points.hash((cx, cy), 0);
                 let jx = unit_of(hash);
                 let jy = unit_of(hash << 32);
                 let px = (f64::from(cx) + 0.5 + (jx - 0.5) * 2.0 * JITTER) * cell;
