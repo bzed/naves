@@ -65,8 +65,8 @@ The scratch folder is made in `/var/tmp`, or in `NAVES_MODELS_TMP`.
   change with the next build.
 - **Single cones:** `_cone` in `textures.py` models each kind of cone as a mesh. The solid cones of level 0 are only 15 faces with
   its picture.
-- `dayzmake model check -v` has no errors for them. This stays: a card and its back enclose no volume, so rounding can make such a
-  pair "inside out" (a warning for level 2 of the flat bush, where it is so for all such pairs, a note for the others);
+- `dayzmake model check -v` has no errors and no warnings for them. These notes stay: a card and its back enclose no volume, so
+  rounding can make such a pair "inside out" (if it is so for all pairs of a level, it is a warning);
   `autocenter` is not set because the box is centred on the stem already; and `pos center` is a point of items, which the game's
   bushes do not have.
 
@@ -95,4 +95,6 @@ The name of the folder is part of the path in the game: `naves\plants\<folder>\<
   `dayzmake img2paa` writes the colour and alpha tags that the textures of the game have.
 - `built/SOURCES.sha256` has the checksums of all that `built/` was made from: `source/`, the materials, the scripts, and
   those of plantkit for a plant beside it (not the tests). Check it in the plant folder with
-  `sha256sum -c built/SOURCES.sha256`. After a change to a script, also to a comment, build again.
+  `sha256sum -c built/SOURCES.sha256`. `test_build.py` does so too: after a change to a script, also to a comment, build again.
+- `test_pinus_mugo.py` measures the crown with a small mask of the branch picture. When a test says that the picture changed,
+  `opaque_mask.py` prints the new mask.

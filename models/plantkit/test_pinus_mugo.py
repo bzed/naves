@@ -3,8 +3,10 @@
 """The levels of the two Pinus mugo bushes, with a made-up sheet. No Blender."""
 import base64
 import collections
+import hashlib
 import json
 import math
+import pathlib
 import unittest
 import zlib
 
@@ -32,7 +34,8 @@ SHEET = {
     },
 }
 # Where pinusmugo_branch_ca is opaque: 128 x 128 squares from the top left corner, one bit for each, set where half of it or
-# more is. Make it again (numpy.packbits, zlib, base64.b85encode) when the pictures of the branches change.
+# more is. OPAQUE_OF is the SHA-256 of the texture; models/opaque_mask.py prints both anew when the pictures change.
+OPAQUE_OF = "884179d027fbe1bbab3a6532853a26bbf5c2317e0821301596321c47179b67a2"
 OPAQUE = numpy.unpackbits(numpy.frombuffer(zlib.decompress(base64.b85decode(
     "c-ocJL5|}@6b9h39NL?aiygy)t~me_St21YH(<j72F(SsjD}2XXhiSG4aOHhnk8aG+zL`QNWQ_uC@r##N10YT>WUx#U*&eX2aQB~Vfj;4JtuyD"
     "l~NDA9=+rEzYem{J)ZDpydU3ArHe589FNlx${jsyYs{gm@aN}BO$65T{_K~jQmIt*K&it54n!_d&Y-F+UbZR}Y2ln+!$D__m9(N`Jx76b^U`v@"
@@ -65,6 +68,26 @@ def is_branch(face, *kinds):
     u, v = (sum(c) / len(face.uvs) for c in zip(*face.uvs))
     return any(r[0] < u < r[2] and r[1] < v < r[3] for k, r in SHEET["branches"].items() if k in kinds or
                not kinds and k.isdigit())
+
+
+def tubes(mesh):
+    """The stems and boughs of a level: for each its points, from the foot to the tip, and how many sides it has."""
+    found = []
+    for face in filter(is_wood, mesh.faces):
+        # the points of a tube follow each other, and its faces too, those around the tip last
+        if not found or found[-1][2] and len(face.points) == 4 or min(face.points) > max(found[-1][0]):
+            found.append([set(), 0, False])
+        tube = found[-1]
+        tube[0].update(face.points)
+        tube[1] += len(face.points) == 3
+        tube[2] = tube[2] or len(face.points) == 3
+    return [([mesh.points[i] for i in sorted(points)], sides) for points, sides, _ in found]
+
+
+def from_line(point, a, b):
+    """How far a point is from the straight line between two others."""
+    t = numpy.dot(point - a, b - a) / numpy.dot(b - a, b - a)
+    return float(numpy.linalg.norm(point - a - min(1.0, max(0.0, t)) * (b - a)))
 
 
 def minus(a, b):
@@ -254,7 +277,8 @@ class Bush(unittest.TestCase):
 
     def test_the_far_level_does_not_shade_itself(self):
         """The lying picture, which fills the view from a slope, throws no straight shadow across the crown on the upright
-        ones, wherever the sun stands: only the lowest sixth, stems and the edge of the crown, may lie below it."""
+        ones, wherever the sun stands: only the lowest sixth, stems and the edge of the crown, may lie below it. The sixth
+        guards the present look, in which the picture lies where the crown begins; it is not a requirement."""
         for shape, lods in self.each():
             pictures = [[lods[4.0].mesh.points[i] for i in f.points] for f in lods[4.0].mesh.faces[::2]]
             upright = [c for c in pictures if tilt(c) > 80.0]
@@ -305,17 +329,25 @@ class Bush(unittest.TestCase):
                         corners = [mesh.points[i] for i in face.points]
                         self.assertGreater(tilt(corners), 25.0, (shape.name, resolution))
                         if is_branch(face, "mat"):
+                            # this width guards the present look: larger mats looked like slabs
                             self.assertLess(math.dist(corners[0], corners[1]), 0.25 * shape.width)
                             self.assertLess(max(c[2] for c in corners), 0.93 * shape.height)
+
+    def test_the_mask_is_that_of_the_shipped_picture(self):
+        texture = pathlib.Path(__file__).parent.parent / "pinus_mugo/built/pinusmugo_branch_ca.paa"
+        self.assertEqual(hashlib.sha256(texture.read_bytes()).hexdigest(), OPAQUE_OF,
+                         "the pictures changed: check SHEET against sheet.json and run models/opaque_mask.py")
 
     def test_the_crown_is_closed_from_above_and_from_a_slope(self):
         for shape, lods in self.each():
             for resolution in VISUAL:
                 mesh = lods[resolution].mesh
                 with self.subTest(shape.name, level=resolution):
+                    # nothing asks for just these numbers: they keep the crown as closed as it was approved. Level 2 has
+                    # triangles for no more; it is seen from 100 m on
                     limit = 0.08 if resolution == 3.0 else 0.03
                     self.assertLess(seen_through(mesh, 0, 90), limit)
-                    slopes = [seen_through(mesh, turn, 45) for turn in range(0, 360, 45)]
+                    slopes = [seen_through(mesh, turn, 45) for turn in range(0, 360, 15)]
                     self.assertLess(max(slopes), limit)
 
     def test_no_mat_sticks_out_between_the_tips(self):
@@ -343,18 +375,49 @@ class Bush(unittest.TestCase):
                                     and math.hypot(*tip[:2]) > math.hypot(*corner[:2]) - 0.12]
                             self.assertGreater(max(near, default=0.0), corner[2] + 0.02, (shape.name, resolution, corner))
 
-    def test_no_branchlet_stands_on_the_ground_like_a_seedling(self):
+    def test_the_low_branchlets_hang_on_stems_that_are_drawn(self):
+        """Levels 0 and 1 have boughs from the stems to the low branchlets at the edge, which else stand there like
+        seedlings. Level 2 has none: there one does not see their feet any more, and the triangles go into the branchlets."""
         for shape, lods in self.each():
-            for resolution in VISUAL:
+            for resolution, has_boughs in ((1.0, True), (2.0, True), (3.0, False)):
                 mesh = lods[resolution].mesh
-                wood = used(mesh, is_wood)
+                stems, others = [], []
+                for points, sides in tubes(mesh):
+                    rings = [numpy.mean(points[k:k + sides], axis=0) for k in range(0, len(points) - 1, sides)]
+                    (stems if min(p[2] for p in points) < -0.2 else others).append([*rings, numpy.array(points[-1])])
+                self.assertGreaterEqual(len(stems), 2)
+                self.assertEqual(bool(others), has_boughs, (shape.name, resolution))
+                for line in others:
+                    away = min(from_line(line[0], a, b) for stem in stems for a, b in zip(stem, stem[1:]))
+                    self.assertLess(away, 0.05, (shape.name, resolution, line[0]))
+                if not has_boughs:
+                    continue
+                low = 0
                 for face in mesh.faces[::2]:
                     if is_branch(face):
                         a, b, *_ = (mesh.points[i] for i in face.points)
                         foot = tuple(0.5 * (x + y) for x, y in zip(a, b))
                         if foot[2] < 0.15 and math.hypot(foot[0], foot[1]) > 0.3 * shape.width:
-                            away = min(math.dist(foot, p) for p in wood)
+                            low += 1
+                            away = min(math.dist(foot, line[-1]) for line in others)
                             self.assertLess(away, 0.06, (shape.name, resolution, foot))
+                self.assertGreater(low, 5)
+
+    def test_the_farther_levels_have_fewer_and_larger_branchlets(self):
+        """Two thirds at 1.22 times the size and one third at 1.73 times, so that the bush does not change when the level
+        does."""
+        for shape, lods in self.each():
+            areas = []
+            for resolution in VISUAL:
+                mesh = lods[resolution].mesh
+                quads = [[mesh.points[i] for i in f.points] for f in mesh.faces[::2] if is_branch(f)]
+                areas.append([math.dist(c[0], c[1]) * math.dist(c[1], c[2]) for c in quads])
+            count, area = len(areas[0]), sum(areas[0])
+            for cards, share, size in ((areas[1], 0.60, 1.22), (areas[2], 0.30, 1.73)):
+                with self.subTest(shape.name, size=size):
+                    self.assertGreaterEqual(len(cards), share * count)
+                    self.assertAlmostEqual(sum(cards), area, delta=0.10 * area)
+                    self.assertAlmostEqual(math.sqrt(sum(cards) / len(cards) / (area / count)), size, delta=0.05 * size)
 
     def test_cones_hang_in_groups_at_the_outside_of_the_crown(self):
         for shape, lods in self.each():

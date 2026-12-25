@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 # SPDX-License-Identifier: CC0-1.0
 """models/build.sh with stub programs: no Blender, no dayzmake, no Wine."""
+import hashlib
 import os
 import shutil
 import subprocess
@@ -346,6 +347,21 @@ class Build(unittest.TestCase):
         done = self.build(plant="no_such_plant")
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("no_such_plant", done.stderr)
+
+
+class Shipped(unittest.TestCase):
+    def test_what_is_built_is_made_from_the_scripts_as_they_are(self):
+        """A failure here means: run models/build.sh again and commit source/ and built/."""
+        plants = [bush.parent for bush in BUILD.parent.glob("*/bush.py")]
+        self.assertTrue(plants)
+        for plant in plants:
+            lines = (plant / "built/SOURCES.sha256").read_text().splitlines()
+            listed = dict(line.split("  ")[::-1] for line in lines)
+            inputs = [p for folder in (plant, BUILD.parent / "plantkit") for p in folder.glob("*.py")
+                      if not p.name.startswith("test_")]
+            inputs += [*plant.glob("*.rvmat"), *plant.glob("source/*")]
+            names = {os.path.relpath(p, plant): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
+            self.assertEqual(listed, names, plant.name)
 
 
 if __name__ == "__main__":
