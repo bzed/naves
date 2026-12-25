@@ -1200,3 +1200,87 @@ fn alt_click_on_a_deck_selects_its_span_whatever_the_ground_behind() {
         s.target()
     );
 }
+
+#[test]
+fn alt_click_on_an_object_over_a_deck_selects_the_object() {
+    let mut s = setup_with_a_bridge();
+    let span = span(&s.h);
+    let new = super::models::placed(0, s.frame().to_geo(650.0, 550.0).unwrap(), "house.p3d");
+    let id = {
+        let new = naves_core::edits::objects::NewModel {
+            model: new.model,
+            at: new.at,
+            yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+            scale: 1.0,
+            height: new.height,
+            earthwork: None,
+            by: By::User,
+        };
+        let app = s.h.state_mut();
+        app.edit_objects(|objects, _| objects.add_model(new))
+            .unwrap()
+    };
+    let piece = piece(&s.h);
+    // the ray goes on through the object to the ground under the deck
+    let behind = at(span.at.0, span.at.1);
+    for (key, target) in [
+        (ObjectKey::Placed(id), Target::Model(id)),
+        (
+            ObjectKey::Built(piece.id.clone()),
+            Target::Built(piece.id.clone()),
+        ),
+    ] {
+        s.level(Key::Num4);
+        s.h.state_mut().selection = None;
+        s.click_through(behind, key, Modifiers::ALT);
+        assert_eq!(s.target(), Some(target));
+    }
+}
+
+#[test]
+fn a_click_on_a_box_whose_object_is_gone_selects_nothing_behind_it() {
+    let mut s = setup_with_a_bridge();
+    let span = span(&s.h);
+    let piece = piece(&s.h);
+    let gone = ObjectId {
+        slot: 4_000_000,
+        ..piece.id.clone()
+    };
+    let (on_piece, on_span) = (at(piece.x, piece.y), at(span.at.0, span.at.1));
+    for (level, key, behind, modifiers) in [
+        (
+            Key::Num7,
+            ObjectKey::Built(gone.clone()),
+            on_piece,
+            Modifiers::NONE,
+        ),
+        (Key::Num7, ObjectKey::Placed(99), on_piece, Modifiers::NONE),
+        // the way under it is not taken either
+        (
+            Key::Num4,
+            ObjectKey::Built(gone.clone()),
+            on_piece,
+            Modifiers::NONE,
+        ),
+        (
+            Key::Num4,
+            ObjectKey::Built(gone.clone()),
+            on_span,
+            Modifiers::ALT,
+        ),
+        (Key::Num4, ObjectKey::Bridge(99), on_span, Modifiers::ALT),
+    ] {
+        s.level(level);
+        s.click(behind.x, behind.y);
+        assert!(s.h.state().selection.is_some(), "there is something behind");
+        s.click_through(behind, key.clone(), modifiers);
+        assert_eq!(s.h.state().selection, None, "{key:?}");
+    }
+    // the Terrain level looks through the objects
+    s.level(Key::Num1);
+    s.click_through(on_piece, ObjectKey::Built(gone), Modifiers::NONE);
+    let level = s.h.state().selection.as_ref().map(|s| s.level);
+    assert_eq!(level, Some(Level::Terrain));
+}

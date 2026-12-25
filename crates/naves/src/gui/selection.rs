@@ -83,17 +83,18 @@ fn is_allowed(app: &NavesApp, level: Level, modifiers: Modifiers) -> bool {
     !app.panel.hidden.contains(&level) && (modifiers.alt || app.panel.active == level)
 }
 
-/// Whether a click on the object `key` picks something on the levels [`pick_hit`] looks at. Asked every frame: it does
-/// not look the object up.
+/// Whether [`pick_hit`] looks for `hit`: it is an object, and of a level whose objects are picked. When there is nothing
+/// for it all the same, its box is still drawn but the object is gone. Asked every frame: it does not look it up.
 #[must_use]
-pub fn may_pick(app: &NavesApp, key: &ObjectKey, modifiers: Modifiers) -> bool {
+pub fn is_of_a_picked_level(app: &NavesApp, hit: &Hit, modifiers: Modifiers) -> bool {
     let allowed = |level| is_allowed(app, level, modifiers);
-    match key {
-        ObjectKey::Placed(_) => allowed(Level::Objects),
-        ObjectKey::Built(id) => {
+    match hit {
+        Hit::Object(ObjectKey::Placed(_)) => allowed(Level::Objects),
+        Hit::Object(ObjectKey::Built(id)) => {
             allowed(Level::Objects) || (is_piece_preset(&id.preset) && allowed(Level::Roads))
         }
-        ObjectKey::Bridge(_) => allowed(Level::Roads),
+        Hit::Object(ObjectKey::Bridge(_)) => allowed(Level::Roads),
+        _ => false,
     }
 }
 

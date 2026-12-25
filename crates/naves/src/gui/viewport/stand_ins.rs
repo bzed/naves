@@ -749,9 +749,9 @@ impl NavesApp {
             _ => Vec::new(),
         };
         let hovered = match self.pointed.as_ref().map(|pointed| &pointed.hit) {
-            Some(Hit::Object(key))
+            Some(hit @ Hit::Object(key))
                 if self.tool == shortcuts::ToolId::SELECT
-                    && selection::may_pick(self, key, self.held) =>
+                    && selection::is_of_a_picked_level(self, hit, self.held) =>
             {
                 Some(key.clone())
             }
