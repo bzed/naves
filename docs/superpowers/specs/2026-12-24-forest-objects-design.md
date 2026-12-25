@@ -253,6 +253,9 @@ Two kinds, because one needs room and the other fits anywhere:
 | Open grass below the tree line, steeper than 25° | 3 | 0 |
 | Fields, meadows, lots, settlements, water, other open ground | 0 | 0 |
 
+- **Grass above the belt** goes by height. `natural=grassland` in OpenStreetMap, which the ground classes paint as a meadow, counts as grass there (and as the belt within it).
+  Farmed ground (`landuse=meadow` or `farmland`, village greens, lots, settlements) gets none at any height. Below the tree line a grassland is as a meadow: none.
+- **Only the ground they can stand on counts:** the number of a tile takes points that are too steep for the kind as 0.
 - **With the height:** in the forest the number rises linearly from the lowest forest of the map to the tree line. The heights are the effective ones of the
   vegetation design (9.5), so the change wanders with the tree line instead of following a contour. A map without a tree line keeps the low number.
 - **In fields, not evenly:** a seeded noise (wavelength about 60 m) gives patches with up to three times the number and patches with none; the mean stays.
@@ -262,7 +265,11 @@ Two kinds, because one needs room and the other fits anywhere:
   geology; default grey, the Berchtesgaden example gets bright.
 - **How they lie:** turned at random, scale 0.7 to 1.3, leaning with the ground up to 25°. The author's zero lies on the ground; for the big rocks it lies lower: 1.8 m for `rock_apart1`, 0 m for
   `rock_apart2`, 1.5 m for the monoliths (deeper than that, as on Chernarus' slopes, little of them would show on open ground), and
-  up to 10 % of the height lower at random, always so deep that no edge hangs in the air. Up to 45° slope for stones, 35° for big rocks.
+  up to 10 % of the height lower at random, always so deep that no corner hangs in the air. Up to 45° slope for stones, 35° for big rocks.
+  `stone8` (all looks) only up to 22°: its mesh does not fill its box, and on steeper ground one end stands more than 0.15 m clear (at scale 1; worked out from the mesh). Another stone lies there.
+  A place is not used where a bottom edge would stand more than 0.05 m above the ground, or where the ground in the middle rises above the model's ground plane by more than half of what the rock shows on flat
+  ground (a step, such as a road bank).
+- **Plants:** stones keep 0.3 m plus their half width from a trunk, and the foot of every bush stays 0.3 m outside their leaned outline. No plant gives way.
 - **Kept free:** nothing on a road, path, rail bed, water, lot, building, runway or piste, nor on a forest object. Stones keep 1 m from a road's edge, big rocks 4 m. No big rock stands in the view of a stand, in front of a shack's ladder,
   or under a power line. Stones may lie on moved ground, big rocks not.
 - **Objects and edits:** ids have the preset `rock` and are named by tile and slot. Edits work as for trees (by place), and like trees the editor shows them only when zoomed in.

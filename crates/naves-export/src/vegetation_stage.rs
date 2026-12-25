@@ -189,9 +189,8 @@ pub struct VegetationBuilt {
     pub objects: Vec<PlacedObject>,
     /// The height at which each stands, in the order of `objects`.
     pub heights: Vec<f32>,
-    /// Where the trunks are that the stones keep off: of every plant that is no bush ([`plant_form`]), and of those
-    /// that [`VegetationParams::under_rocks`] took away, so that no stone moves for them.
-    pub trunks: Vec<(f64, f64)>,
+    /// Where the plants stand that the stones keep off.
+    pub feet: Feet,
     /// The lean of each, in the order of `objects` (no lean for a tree).
     pub tilts: Vec<Tilt>,
     /// The edits that found no tree (see [`apply_tree_edits_to`]).
@@ -369,18 +368,18 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     let mut presets = project_presets(project);
     presets.extend(fills.extra_presets.clone());
     let preset_of = preset_by_fill(&fills);
-    let trunks = Trunks {
+    let forms = Forms {
         tags: &tags,
         presets: &presets,
         preset_of: &preset_of,
     };
-    let removed_trunks = trunks.clear_under(&mut placed, p);
+    let removed = forms.clear_under(&mut placed, p);
     let seed = project.vegetation.seed;
     let mut built = VegetationBuilt {
         objects: Vec::with_capacity(placed.len()),
         heights: Vec::with_capacity(placed.len()),
         tilts: Vec::with_capacity(placed.len()),
-        trunks: Vec::new(),
+        feet: Feet::default(),
         report: VegetationReport::default(),
         orphans: Vec::new(),
         applied: Vec::new(),
@@ -411,7 +410,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     }
     let belt_sink = |o: &PlacedObject| belt_pine_sink_for(&input, &o.model, (o.x, o.y));
     apply_tree_edits_to(&mut built, p.edits, &tags, p.heightmap, &belt_sink);
-    built.trunks = trunks.of(&built.objects, removed_trunks);
+    built.feet = forms.feet_of(&built.objects, removed);
     // the numbers of the report count the plants as they stand after the edits
     let typed_by_osm = count_plants(&mut built.report, p, &preset_of, &built.objects);
     fill_report(&mut built, p, &fills, typed_by_osm);
@@ -427,6 +426,26 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     Ok(built)
 }
 
+/// The feet of the plants: the trunks, of every plant that is no bush ([`plant_form`]), and the bushes. Those that
+/// [`VegetationParams::under_rocks`] took away are among them, so that no stone moves for them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Feet {
+    /// Of the trees.
+    pub trunks: Vec<(f64, f64)>,
+    /// Of the bushes.
+    pub bushes: Vec<(f64, f64)>,
+}
+
+impl Feet {
+    fn add(&mut self, at: (f64, f64), trunk: bool) {
+        if trunk {
+            self.trunks.push(at);
+        } else {
+            self.bushes.push(at);
+        }
+    }
+}
+
 /// The ground that the shapes `kept` keep free.
 fn mask_of(kept: Vec<KeptShape>, map_size_m: f64) -> ExclusionMask {
     let shapes = Surroundings {
@@ -437,13 +456,13 @@ fn mask_of(kept: Vec<KeptShape>, map_size_m: f64) -> ExclusionMask {
 }
 
 /// Which plants are trunks: all that are no bush ([`plant_form`]).
-struct Trunks<'a> {
+struct Forms<'a> {
     tags: &'a BTreeMap<String, TreeTags>,
     presets: &'a BTreeMap<String, FillPreset>,
     preset_of: &'a BTreeMap<&'a str, &'a str>,
 }
 
-impl Trunks<'_> {
+impl Forms<'_> {
     fn is_trunk(&self, model: &str, feature: Option<&str>) -> bool {
         let bush_preset = feature
             .and_then(split_fill_id)
@@ -453,14 +472,9 @@ impl Trunks<'_> {
         plant_form(self.tags, model, bush_preset) == Form::Tree
     }
 
-    /// Takes away the plants where [`VegetationParams::under_rocks`] keeps free and returns where the trunks among
-    /// them stood.
-    fn clear_under(
-        &self,
-        placed: &mut Vec<GeneratedObject>,
-        p: &VegetationParams<'_>,
-    ) -> Vec<(f64, f64)> {
-        let mut removed = Vec::new();
+    /// Takes away the plants where [`VegetationParams::under_rocks`] keeps free and returns their feet.
+    fn clear_under(&self, placed: &mut Vec<GeneratedObject>, p: &VegetationParams<'_>) -> Feet {
+        let mut removed = Feet::default();
         if p.under_rocks.is_empty() {
             return removed;
         }
@@ -469,21 +483,21 @@ impl Trunks<'_> {
             let trunk = self.is_trunk(&o.model, Some(&o.id.feature));
             let form = if trunk { Form::Tree } else { Form::Bush };
             let gone = under.blocked((o.x, o.y), form);
-            if gone && trunk {
-                removed.push((o.x, o.y));
+            if gone {
+                removed.add((o.x, o.y), trunk);
             }
             !gone
         });
         removed
     }
 
-    /// The trunks of `objects`, and those in `removed`.
-    fn of(&self, objects: &[PlacedObject], removed: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
-        (objects.iter())
-            .filter(|o| self.is_trunk(&o.model, o.id.as_ref().map(|id| id.feature.as_str())))
-            .map(|o| (o.x, o.y))
-            .chain(removed)
-            .collect()
+    /// The feet of `objects`, added to those in `feet`.
+    fn feet_of(&self, objects: &[PlacedObject], mut feet: Feet) -> Feet {
+        for o in objects {
+            let feature = o.id.as_ref().map(|id| id.feature.as_str());
+            feet.add((o.x, o.y), self.is_trunk(&o.model, feature));
+        }
+        feet
     }
 }
 

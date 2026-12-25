@@ -95,7 +95,8 @@ use naves_core::roadplace::{
     place_network_over, rail_chains, rail_levels,
 };
 use naves_core::rocks::{
-    EditedRocks, ROCK_PRESET, ROCKS_ENABLED, RockReport, big_rock_shapes, under_replaced_stones,
+    EditedRocks, NaturalGrass, ROCK_PRESET, ROCKS_ENABLED, RockReport, big_rock_shapes,
+    under_replaced_stones,
 };
 use naves_core::sideslope::side_slopes;
 use naves_core::smooth::{
@@ -10624,6 +10625,15 @@ pub(crate) fn generate_in_pool(
                     surfaces: &surfaces,
                     heightmap: &heightmap,
                     edits: &rock_edits,
+                    grass: match sources.osm.as_ref().filter(|_| rock_stage) {
+                        Some(land) => Some(NaturalGrass::new(
+                            project,
+                            land,
+                            heightmap.size,
+                            f64::from(heightmap.cell_m),
+                        )?),
+                        None => None,
+                    },
                 };
                 let big = rock_stage.then(|| {
                     progress("Placing the big rocks");
@@ -10660,7 +10670,7 @@ pub(crate) fn generate_in_pool(
                 // the stones after the trees, between their trunks
                 if let Some(big) = big {
                     progress("Placing the stones");
-                    let small = stage.stones(&around, &built.trunks);
+                    let small = stage.stones(&around, &built.feet);
                     let all = rock_stage::join(big, small);
                     orphans.extend(all.orphans.iter().cloned());
                     edited += all.applied.iter().filter(|id| new_ids.contains(id)).count();

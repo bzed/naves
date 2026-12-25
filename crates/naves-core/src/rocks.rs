@@ -17,7 +17,7 @@ use crate::objects::ObjectId;
 use crate::seat::{ModelBox, Seat};
 use crate::vegetation::bands::Wander;
 
-pub use amount::{RockGround, amount, ground_at, patch_factor, table};
+pub use amount::{NaturalGrass, RockGround, amount, ground_at, patch_factor, table};
 pub use edits::{
     EditedRocks, apply_rock_edits, big_rock_shapes, is_big_rock, under_replaced_stones,
 };
@@ -47,6 +47,8 @@ pub struct RockInput<'a> {
     pub ground: &'a ForestryInput<'a>,
     /// How the tree line of the map wanders.
     pub wander: Wander,
+    /// Where the grass is natural, for the ground above the tree line.
+    natural_grass: Option<&'a NaturalGrass>,
     /// The real height of the lowest forest, found once.
     lowest_forest_m: OnceLock<f64>,
 }
@@ -58,8 +60,18 @@ impl<'a> RockInput<'a> {
         RockInput {
             ground,
             wander,
+            natural_grass: None,
             lowest_forest_m: OnceLock::new(),
         }
+    }
+}
+
+impl<'a> RockInput<'a> {
+    /// The same input, with the natural grass of the map.
+    #[must_use]
+    pub fn with_natural_grass(mut self, grass: &'a NaturalGrass) -> RockInput<'a> {
+        self.natural_grass = Some(grass);
+        self
     }
 }
 
@@ -89,6 +101,8 @@ pub struct RockModel {
     pub zero_sink_m: f64,
     /// How it looks.
     pub look: Look,
+    /// The steepest ground it is put on, degrees: its mesh stands clear of a steeper one.
+    pub steepest_deg: f32,
 }
 
 /// One rock of the map.
@@ -120,8 +134,19 @@ const fn model(
         shape: ModelBox { min, max },
         zero_sink_m,
         look,
+        steepest_deg: 45.0,
     }
 }
+
+/// `model` on ground of at most `degrees`.
+const fn up_to(mut model: RockModel, degrees: f32) -> RockModel {
+    model.steepest_deg = degrees;
+    model
+}
+
+/// The greatest slope of `stone8`: on a steeper one an end of its mesh stands more than 0.15 m clear of the
+/// ground at scale 1.
+const STONE8_DEG: f32 = 22.0;
 
 /// The stones, 1 to 4 m, their boxes measured on the installed game.
 pub static STONE_MODELS: [RockModel; 20] = [
@@ -139,12 +164,15 @@ pub static STONE_MODELS: [RockModel; 20] = [
         0.0,
         Look::Mossy,
     ),
-    model(
-        "dz\\rocks_bliss\\stone8_moss.p3d",
-        [-0.794, -0.311, -1.019],
-        [0.645, 0.589, 1.038],
-        0.0,
-        Look::Mossy,
+    up_to(
+        model(
+            "dz\\rocks_bliss\\stone8_moss.p3d",
+            [-0.794, -0.311, -1.019],
+            [0.645, 0.589, 1.038],
+            0.0,
+            Look::Mossy,
+        ),
+        STONE8_DEG,
     ),
     model(
         "dz\\rocks_bliss\\stone9_moss.p3d",
@@ -209,12 +237,15 @@ pub static STONE_MODELS: [RockModel; 20] = [
         0.0,
         Look::Bare,
     ),
-    model(
-        "dz\\rocks_bliss\\stone8.p3d",
-        [-0.794, -0.311, -1.019],
-        [0.645, 0.589, 1.038],
-        0.0,
-        Look::Bare,
+    up_to(
+        model(
+            "dz\\rocks_bliss\\stone8.p3d",
+            [-0.794, -0.311, -1.019],
+            [0.645, 0.589, 1.038],
+            0.0,
+            Look::Bare,
+        ),
+        STONE8_DEG,
     ),
     model(
         "dz\\rocks_bliss\\stone9.p3d",

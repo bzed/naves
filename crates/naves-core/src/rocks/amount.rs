@@ -9,8 +9,9 @@ use std::sync::OnceLock;
 use super::RockInput;
 use crate::climate::Climate;
 use crate::heightmap::Heightmap;
+use crate::osm::{LandPolygon, OsmLand};
 use crate::project::Project;
-use crate::surface::{SurfaceClass, SurfaceGrid};
+use crate::surface::{GroundLayer, SurfaceClass, SurfaceError, SurfaceGrid, osm_ground_class};
 use crate::vegetation::bands::{
     Band, Wander, effective_height_m, is_belt, tree_line_m, value_noise,
 };
@@ -53,6 +54,63 @@ pub enum RockGround {
     HighSnow,
     /// Open grass below the tree line, steeper than 25 degrees.
     SteepGrass,
+}
+
+/// Where OpenStreetMap has natural grassland (`natural=grassland`), as against ground that is farmed. The ground
+/// classes do not tell: a grassland is painted as a meadow.
+pub struct NaturalGrass {
+    areas: Option<GroundLayer<bool>>,
+    cell_m: f64,
+}
+
+impl NaturalGrass {
+    /// The natural grass of `land` on a grid of `cells` x `cells` cells of `cell_m`. As for the ground classes,
+    /// the smallest area that covers a cell decides.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::Projection`] if a position cannot be converted.
+    pub fn new(
+        project: &Project,
+        land: &OsmLand,
+        cells: u32,
+        cell_m: f64,
+    ) -> Result<NaturalGrass, SurfaceError> {
+        let areas: Vec<(LandPolygon, bool)> = land
+            .ground
+            .iter()
+            .filter_map(|area| {
+                let class = osm_ground_class(&area.tags, project.climate)?;
+                let get = |key: &str| area.tags.get(key).map_or("", String::as_str);
+                let natural = get("natural") == "grassland"
+                    && !matches!(get("landuse"), "meadow" | "village_green" | "farmland");
+                let polygon = LandPolygon {
+                    class,
+                    priority: 0,
+                    outer: area.outer.clone(),
+                    holes: area.holes.clone(),
+                };
+                Some((polygon, natural))
+            })
+            .collect();
+        Ok(NaturalGrass {
+            areas: GroundLayer::new(project, &areas, cells, cell_m, false)?,
+            cell_m,
+        })
+    }
+
+    fn at(&self, at: Point) -> bool {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 0 and above; a map is far smaller than u32"
+        )]
+        let cell = |v: f64| (v / self.cell_m).floor().clamp(0.0, 1.0e9) as u32;
+        self.areas
+            .as_ref()
+            .and_then(|areas| areas.at(cell(at.0), cell(at.1)))
+            .unwrap_or(false)
+    }
 }
 
 /// Stones and big rocks per hectare of map at density 1. The forest rows are the ends of the rise with the height.
@@ -104,6 +162,7 @@ pub(super) struct Land<'a> {
     bands: &'a [Band],
     heightmap: &'a Heightmap,
     wander: Wander,
+    natural_grass: Option<&'a NaturalGrass>,
     lowest_forest_m: f64,
 }
 
@@ -141,8 +200,13 @@ impl<'a> Land<'a> {
             bands: ground.bands,
             heightmap: ground.heightmap,
             wander: input.wander,
+            natural_grass: input.natural_grass,
             lowest_forest_m: *input.lowest_forest_m.get_or_init(|| lowest_forest_m(input)),
         }
+    }
+
+    pub(super) fn heightmap(&self) -> &'a Heightmap {
+        self.heightmap
     }
 
     /// The top of the belt above the tree line at `line`; the line itself without a belt.
@@ -169,8 +233,10 @@ impl<'a> Land<'a> {
         if let (Some(line), Some(h)) = (line, effective)
             && h >= line
         {
+            // a meadow that nobody farms is grass
+            let grass = class == C::Meadow && self.natural_grass.is_some_and(|g| g.at(at));
             let ground = match class {
-                C::Farmland | C::Meadow | C::Soil | C::Orchard | C::Sand => return None,
+                C::Farmland | C::Meadow | C::Soil | C::Orchard | C::Sand if !grass => return None,
                 _ if h < self.belt_top_m(line) => G::Belt,
                 C::Snow => G::HighSnow,
                 C::Rock => G::HighRock,

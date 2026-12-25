@@ -14,11 +14,12 @@ use naves_core::climate::Climate;
 use naves_core::forestry::ForestryInput;
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::objects::{Override, PinnedEdit, leaned_axes};
+use naves_core::osm::{GroundArea, OsmLand};
 use naves_core::project::{BigRocks, Project};
 use naves_core::rocks::{
-    BIG_ROCK_MODELS, Look, ROCK_PRESET, Rock, RockGround, RockInput, RockModel, STONE_MODELS,
-    amount, apply_rock_edits, big_rock_shapes, big_rocks, ground_at, patch_factor, rock_report,
-    stones, table, under_replaced_stones,
+    BIG_ROCK_MODELS, Look, NaturalGrass, ROCK_PRESET, Rock, RockGround, RockInput, RockModel,
+    STONE_MODELS, amount, apply_rock_edits, big_rock_shapes, big_rocks, ground_at, patch_factor,
+    rock_report, stones, table, under_replaced_stones,
 };
 use naves_core::seat::{Seat, seat_lying};
 use naves_core::surface::{SurfaceClass, SurfaceGrid};
@@ -67,6 +68,7 @@ struct World {
     heightmap: Heightmap,
     earth_base: Heightmap,
     bands: Vec<Band>,
+    grass: Option<NaturalGrass>,
 }
 
 impl World {
@@ -83,6 +85,7 @@ impl World {
             surroundings: Surroundings::default(),
             heightmap: flat.clone(),
             earth_base: flat,
+            grass: None,
             bands: vec![
                 band(1000.0, &[("picea", 1.0)], &[]),
                 band(1300.0, &[], &[("picea", 1.0)]),
@@ -126,7 +129,11 @@ impl World {
             heightmap: &self.heightmap,
             conifer_share: &conifer,
         };
-        f(&RockInput::new(&ground, Wander::of(&self.project)))
+        let input = RockInput::new(&ground, Wander::of(&self.project));
+        match &self.grass {
+            Some(grass) => f(&input.with_natural_grass(grass)),
+            None => f(&input),
+        }
     }
 
     /// The amount without the patches at `at`.
@@ -169,7 +176,7 @@ impl World {
     }
 
     fn stones(&self, trunks: &[(f64, f64)]) -> Vec<Rock> {
-        self.with(|i| stones(i, trunks))
+        self.with(|i| stones(i, trunks, &[]))
     }
 }
 
@@ -862,7 +869,7 @@ fn pinned(id: &str, model: &str, at: (f64, f64), edit: Override) -> PinnedEdit {
 
 fn open_rocks() -> (World, Vec<Rock>) {
     let world = World::new(ABOVE, SurfaceClass::Rock);
-    let rocks = world.with(|input| stones(input, &[]));
+    let rocks = world.with(|input| stones(input, &[], &[]));
     assert!(rocks.len() > 100);
     (world, rocks)
 }
@@ -935,4 +942,178 @@ fn an_edit_keeps_its_kind_of_rock() {
     // and what it covers is known from the edit alone, before the stones are placed
     let under = under_replaced_stones(&[replaced], &world.heightmap);
     assert_eq!(under, big_rock_shapes(&edited));
+}
+
+/// Whether `p` lies in the rectangle `outline`, grown by `margin`.
+fn in_outline(outline: [(f64, f64); 4], p: (f64, f64), margin: f64) -> bool {
+    let [start, along_end, _, side_end] = outline;
+    [along_end, side_end].into_iter().all(|to| {
+        let side = (to.0 - start.0, to.1 - start.1);
+        let length = side.0.hypot(side.1);
+        let along = ((p.0 - start.0) * side.0 + (p.1 - start.1) * side.1) / length;
+        (-margin..=length + margin).contains(&along)
+    })
+}
+
+/// The rectangle along the yaw of a rock that holds its leaned box.
+fn leaned_outline_of(r: &Rock) -> [(f64, f64); 4] {
+    let (sin, cos) = r.yaw.sin_cos();
+    let (mut x, mut z) = (
+        (f64::INFINITY, f64::NEG_INFINITY),
+        (f64::INFINITY, f64::NEG_INFINITY),
+    );
+    for c in corners(r.model) {
+        let p = world(&r.seat, r.at, r.yaw, r.scale, c);
+        let (east, north) = (p[0] - r.at.0, p[2] - r.at.1);
+        let (across, ahead) = (east * cos - north * sin, east * sin + north * cos);
+        x = (x.0.min(across), x.1.max(across));
+        z = (z.0.min(ahead), z.1.max(ahead));
+    }
+    [(x.0, z.0), (x.1, z.0), (x.1, z.1), (x.0, z.1)]
+        .map(|(x, z)| (r.at.0 + x * cos + z * sin, r.at.1 + z * cos - x * sin))
+}
+
+#[test]
+fn stones_keep_off_the_feet_of_bushes() {
+    let mut w = World::new(ABOVE, SurfaceClass::Rock);
+    w.project.rocks.density = 2.0;
+    let bushes: Vec<(f64, f64)> = (0..256)
+        .flat_map(|i| (0..256).map(move |j| (f64::from(i) * 4.0, f64::from(j) * 4.0)))
+        .collect();
+    let small = w.with(|i| stones(i, &[], &bushes));
+    assert!(small.len() > 100, "{}", small.len());
+    assert!(w.stones(&[]).len() > small.len());
+    for r in &small {
+        let outline = leaned_outline_of(r);
+        let near = bushes.iter().find(|&&b| in_outline(outline, b, 0.3 - 1e-9));
+        assert_eq!(near, None, "{r:?}");
+    }
+}
+
+#[test]
+fn a_ledge_in_a_face_gets_the_ledges_share() {
+    let flat = World::new(BELOW, SurfaceClass::Rock);
+    let mut face = World::new(BELOW, SurfaceClass::Rock);
+    // no tree line: the face climbs high
+    face.bands = Vec::new();
+    // in every tile of 32 m, 8 m of ledge and 24 m of a face of 60 degrees
+    let rise = 60_f64.to_radians().tan();
+    face.set_terrain(|x, _| {
+        let along = x % 32.0;
+        100.0 + rise * (24.0 * (x / 32.0).floor() + (along - 8.0).max(0.0))
+    });
+    let (on_flat, on_ledges) = (flat.stones(&[]).len(), face.stones(&[]).len());
+    // the ledges are a quarter of the ground, and lie below a face, which doubles the number
+    assert!(
+        on_ledges * 10 < on_flat * 7 && on_ledges * 10 > on_flat,
+        "{on_ledges} of {on_flat}"
+    );
+}
+
+#[test]
+fn stone8_stays_off_ground_that_its_mesh_stands_clear_of() {
+    let is_stone8 = |r: &&Rock| r.model.path.contains("stone8");
+    let mut w = World::new(BELOW, SurfaceClass::Rock);
+    let flat = w.stones(&[]);
+    assert!(flat.iter().filter(is_stone8).count() > 100);
+    w.set_terrain(|x, _| 200.0 + x * 30_f64.to_radians().tan());
+    let steep = w.stones(&[]);
+    let inside: Vec<&Rock> = steep
+        .iter()
+        .filter(|r| (10.0..1010.0).contains(&r.at.0))
+        .collect();
+    assert_eq!(inside.iter().filter(|r| is_stone8(r)).count(), 0);
+    // another stone is drawn there
+    assert!(
+        steep.len() * 10 > flat.len() * 9,
+        "{} {}",
+        steep.len(),
+        flat.len()
+    );
+}
+
+/// How far the lowest edge point of the bottom stands above the ground, and how far the ground rises above the
+/// ground plane of the author in the middle, as a share of what the rock shows on flat ground.
+fn edges_and_middle(r: &Rock, hm: &Heightmap) -> (f64, f64) {
+    let (lo, hi) = (r.model.shape.min, r.model.shape.max);
+    let mix = |i: usize, t: f64| lo[i] + t * (hi[i] - lo[i]);
+    let above = |p: [f64; 3]| {
+        let q = world(&r.seat, r.at, r.yaw, r.scale, p);
+        q[1] - hm.sample_game(q[0], q[2])
+    };
+    let steps = 0..=16;
+    let hangs = steps
+        .flat_map(|k| {
+            let t = f64::from(k) / 16.0;
+            [(t, 0.0), (t, 1.0), (0.0, t), (1.0, t)]
+        })
+        .map(|(x, z)| above([mix(0, x), lo[1], mix(2, z)]))
+        .fold(f64::NEG_INFINITY, f64::max);
+    let shown = (hi[1] - r.model.zero_sink_m) * r.scale;
+    let rises = [
+        (0.5, 0.5),
+        (0.25, 0.25),
+        (0.75, 0.25),
+        (0.75, 0.75),
+        (0.25, 0.75),
+    ]
+    .into_iter()
+    .map(|(x, z)| -above([mix(0, x), 0.0, mix(2, z)]))
+    .fold(f64::NEG_INFINITY, f64::max);
+    // the zero of the design lies this deep already
+    (hangs, (rises - r.model.zero_sink_m * r.scale) / shown)
+}
+
+#[test]
+fn no_rock_on_a_sharp_step() {
+    let mut w = World::new(ABOVE, SurfaceClass::Rock);
+    w.project.rocks.density = 2.0;
+    // banks of 1.4 m, one cell wide, every 16 m
+    w.set_terrain(|x, _| 1600.0 + 1.4 * (x / 16.0).floor());
+    let rocks: Vec<Rock> = w.stones(&[]).into_iter().chain(w.big()).collect();
+    assert!(rocks.len() > 500, "{}", rocks.len());
+    for r in rocks.iter().filter(|r| (20.0..1000.0).contains(&r.at.0)) {
+        let (hangs, rises) = edges_and_middle(r, &w.heightmap);
+        assert!(hangs <= 0.05 + 1e-6, "{hangs} {r:?}");
+        assert!(rises <= 0.5 + 1e-6, "{rises} {r:?}");
+    }
+}
+
+/// A ground area of the tags `tags` between the latitudes and longitudes.
+fn area(tags: (&str, &str), south_west: (f64, f64), north_east: (f64, f64)) -> GroundArea {
+    let (s, w, n, e) = (south_west.0, south_west.1, north_east.0, north_east.1);
+    GroundArea {
+        tags: std::iter::once((tags.0.to_owned(), tags.1.to_owned())).collect(),
+        outer: vec![(s, w), (s, e), (n, e), (n, w), (s, w)],
+        holes: Vec::new(),
+    }
+}
+
+#[test]
+fn natural_grass_counts_by_height_and_a_drawn_meadow_does_not() {
+    let grass = |w: &World, areas: Vec<GroundArea>| {
+        let land = OsmLand {
+            ground: areas,
+            ..OsmLand::default()
+        };
+        NaturalGrass::new(&w.project, &land, CELLS, CELL).expect("a mask")
+    };
+    let everywhere = |tags| area(tags, (47.0, 12.0), (48.0, 14.0));
+    let at = (500.0, 500.0);
+    for (height, ground) in [
+        (ABOVE, Some(RockGround::HighGrass)),
+        (BELT, Some(RockGround::Belt)),
+        (BELOW, None),
+    ] {
+        let mut w = World::new(height, SurfaceClass::Meadow);
+        w.grass = Some(grass(&w, vec![everywhere(("natural", "grassland"))]));
+        assert_eq!(w.with(|i| ground_at(i, at)), ground, "{height}");
+        // a meadow drawn inside the grassland is cultivated
+        let meadow = area(("landuse", "meadow"), (47.549, 12.974), (47.551, 12.976));
+        let natural = everywhere(("natural", "grassland"));
+        w.grass = Some(grass(&w, vec![natural, meadow]));
+        assert_eq!(w.with(|i| ground_at(i, (512.0, 512.0))), None, "{height}");
+    }
+    let w = World::new(ABOVE, SurfaceClass::Meadow);
+    assert_eq!(w.with(|i| ground_at(i, at)), None, "without OpenStreetMap");
 }

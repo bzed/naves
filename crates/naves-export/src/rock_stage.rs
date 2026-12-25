@@ -9,15 +9,15 @@ use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::objects::PinnedEdit;
 use naves_core::project::Project;
 use naves_core::rocks::{
-    EditedRocks, RockInput, RockReport, apply_rock_edits, big_rocks, is_big_rock, rock_report,
-    stones,
+    EditedRocks, NaturalGrass, RockInput, RockReport, apply_rock_edits, big_rocks, is_big_rock,
+    rock_report, stones,
 };
 use naves_core::surface::SurfaceGrid;
 use naves_core::surround::Surroundings;
 use naves_core::vegetation::bands::Wander;
 use naves_formats::osm::OsmData;
 
-use crate::vegetation_stage::VegetationGround;
+use crate::vegetation_stage::{Feet, VegetationGround};
 
 /// What both rock steps read.
 pub(crate) struct RockStage<'a> {
@@ -29,6 +29,8 @@ pub(crate) struct RockStage<'a> {
     pub heightmap: &'a Heightmap,
     /// The edits of the preset `rock`.
     pub edits: &'a [PinnedEdit],
+    /// Where the grass is natural, for the ground above the tree line.
+    pub grass: Option<NaturalGrass>,
 }
 
 impl RockStage<'_> {
@@ -47,7 +49,11 @@ impl RockStage<'_> {
             // the rocks ask for no species
             conifer_share: &|_| 0.0,
         };
-        f(&RockInput::new(&input, Wander::of(self.project)))
+        let input = RockInput::new(&input, Wander::of(self.project));
+        match &self.grass {
+            Some(grass) => f(&input.with_natural_grass(grass)),
+            None => f(&input),
+        }
     }
 
     /// The edits of the big rocks, or those of the stones.
@@ -66,10 +72,12 @@ impl RockStage<'_> {
         apply_rock_edits(&rocks, &self.edits_of(true), self.heightmap)
     }
 
-    /// The stones between the `trunks`. `surroundings` holds what the big rocks keep free.
-    pub fn stones(&self, surroundings: &Surroundings, trunks: &[(f64, f64)]) -> EditedRocks {
+    /// The stones between the plants of `feet`. `surroundings` holds what the big rocks keep free.
+    pub fn stones(&self, surroundings: &Surroundings, feet: &Feet) -> EditedRocks {
         let _span = tracing::debug_span!("stage.stones").entered();
-        let rocks = self.with(surroundings, |input| stones(input, trunks));
+        let rocks = self.with(surroundings, |input| {
+            stones(input, &feet.trunks, &feet.bushes)
+        });
         apply_rock_edits(&rocks, &self.edits_of(false), self.heightmap)
     }
 

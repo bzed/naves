@@ -68,6 +68,12 @@ fn project(proj: &Path) {
     area(60, (80.0, 80.0, 920.0, 440.0), forest());
     area(61, (80.0, 660.0, 920.0, 920.0), forest());
     area(62, (80.0, 460.0, 920.0, 640.0), vec![("natural", "scree")]);
+    // grass that nobody farms, at the high end of the map
+    area(
+        63,
+        (700.0, 930.0, 990.0, 995.0),
+        vec![("natural", "grassland")],
+    );
     id += 2;
     nodes.push((id - 1, lat_of(300.0), lon_of(20.0)));
     nodes.push((id, lat_of(300.0), lon_of(980.0)));
@@ -689,9 +695,9 @@ fn a_stone_replaced_by_a_big_rock_keeps_the_trees_off_and_moves_no_stone() {
     );
 }
 
-/// Plants of a bush preset are no trunks, whatever their tag says, as long as it does not say `tree`.
+/// Stones give way to every plant, to a bush as to a tree.
 #[test]
-fn stones_may_lie_on_plants_of_a_bush_preset() {
+fn stones_keep_off_the_bushes() {
     let map = Map::new();
     let dead = read_tags(SHIPPED_TAGS)
         .unwrap()
@@ -713,17 +719,32 @@ fn stones_may_lie_on_plants_of_a_bush_preset() {
     });
     p.save(&map.proj).unwrap();
     let generated = map.generate(on());
-    let plants: Vec<_> = generated
+    let bushes = generated
         .vegetation
         .iter()
         .filter(|o| o.model.eq_ignore_ascii_case(&dead))
-        .collect();
-    assert!(plants.len() > 1000, "{}", plants.len());
-    assert!(
-        of_kind(&generated, false)
+        .count();
+    assert!(bushes > 1000, "{bushes}");
+    let stones = of_kind(&generated, false);
+    assert_ne!(stones.len(), 0);
+    let near = stones.iter().find(|s| {
+        generated
+            .vegetation
             .iter()
-            .any(|s| { plants.iter().any(|o| (o.x - s.x).hypot(o.y - s.y) < 0.3) })
-    );
+            .any(|o| (o.x - s.x).hypot(o.y - s.y) < 0.3)
+    });
+    assert_eq!(near, None);
+}
+
+#[test]
+fn natural_grass_high_up_gets_stones() {
+    let map = Map::new();
+    let generated = map.generate(on());
+    let on_grass = of_kind(&generated, false)
+        .iter()
+        .filter(|s| (800.0..960.0).contains(&s.x) && (940.0..975.0).contains(&s.y))
+        .count();
+    assert!(on_grass > 0);
 }
 
 #[test]

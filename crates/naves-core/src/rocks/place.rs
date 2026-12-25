@@ -45,10 +45,17 @@ const STONE_WAY_M: f64 = 1.0;
 const BIG_WAY_M: f64 = 4.0;
 /// What they keep from everything else: they may not touch it.
 const TOUCH_M: f64 = 0.01;
-/// What a stone keeps from a trunk beside its own half width.
-const TRUNK_M: f64 = 0.3;
-/// The side of a cell of the grid of trunks.
-const TRUNK_CELL_M: f64 = 8.0;
+/// What a stone keeps from a trunk beside its own half width, and from the foot of a bush beside its outline.
+const FOOT_M: f64 = 0.3;
+/// The side of a cell of the grid of feet.
+const FOOT_CELL_M: f64 = 8.0;
+/// The most a bottom edge of a rock may stand above the ground.
+const HANG_M: f64 = 0.05;
+/// The most the ground in the middle of a rock may rise above its ground plane, as a share of what the rock shows
+/// on flat ground.
+const RISE_SHARE: f64 = 0.5;
+/// The parts an edge is looked at in.
+const EDGE_STEPS: u32 = 16;
 
 type Point = (f64, f64);
 
@@ -70,6 +77,14 @@ impl Kind {
         match self {
             Kind::Stone => stones,
             Kind::Big => big,
+        }
+    }
+
+    /// The steepest ground a rock of this kind stands on, degrees.
+    fn steepest_deg(self) -> f32 {
+        match self {
+            Kind::Stone => STONE_SLOPE_DEG,
+            Kind::Big => BIG_SLOPE_DEG,
         }
     }
 
@@ -101,39 +116,124 @@ impl Kind {
     }
 }
 
-/// The trunks, in cells.
-struct Trunks(BTreeMap<(i64, i64), Vec<Point>>);
+/// The feet of plants, in cells.
+struct Feet(BTreeMap<(i64, i64), Vec<Point>>);
 
-fn trunk_cell(v: f64) -> i64 {
+fn foot_cell(v: f64) -> i64 {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "clamped; a map is far smaller"
     )]
-    let i = (v / TRUNK_CELL_M).floor().clamp(-1.0e9, 1.0e9) as i64;
+    let i = (v / FOOT_CELL_M).floor().clamp(-1.0e9, 1.0e9) as i64;
     i
 }
 
-impl Trunks {
-    fn new(trunks: &[Point]) -> Trunks {
+impl Feet {
+    fn new(feet: &[Point]) -> Feet {
         let mut cells: BTreeMap<(i64, i64), Vec<Point>> = BTreeMap::new();
-        for &p in trunks {
+        for &p in feet {
             cells
-                .entry((trunk_cell(p.0), trunk_cell(p.1)))
+                .entry((foot_cell(p.0), foot_cell(p.1)))
                 .or_default()
                 .push(p);
         }
-        Trunks(cells)
+        Feet(cells)
     }
 
-    fn any_within(&self, at: Point, metres: f64) -> bool {
-        (trunk_cell(at.0 - metres)..=trunk_cell(at.0 + metres)).any(|i| {
-            (trunk_cell(at.1 - metres)..=trunk_cell(at.1 + metres)).any(|j| {
-                self.0.get(&(i, j)).is_some_and(|cell| {
-                    cell.iter().any(|p| (p.0 - at.0).hypot(p.1 - at.1) < metres)
-                })
+    /// Whether `found` holds for a foot between `low` and `high`, or just beside.
+    fn any(&self, low: Point, high: Point, found: impl Fn(Point) -> bool) -> bool {
+        (foot_cell(low.0)..=foot_cell(high.0)).any(|i| {
+            (foot_cell(low.1)..=foot_cell(high.1)).any(|j| {
+                self.0
+                    .get(&(i, j))
+                    .is_some_and(|cell| cell.iter().any(|&p| found(p)))
             })
         })
     }
+
+    fn any_within(&self, at: Point, metres: f64) -> bool {
+        self.any(
+            (at.0 - metres, at.1 - metres),
+            (at.0 + metres, at.1 + metres),
+            |p| (p.0 - at.0).hypot(p.1 - at.1) < metres,
+        )
+    }
+
+    /// Whether a foot lies in the rectangle `outline`, grown by `metres`.
+    fn any_in(&self, outline: &[Point; 4], metres: f64) -> bool {
+        let [start, along_end, _, side_end] = *outline;
+        let reach = |pick: fn(Point) -> f64| {
+            outline
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), &c| {
+                    // a corner of the grown rectangle lies further than `metres` along an axis
+                    (
+                        low.min(pick(c) - 2.0 * metres),
+                        high.max(pick(c) + 2.0 * metres),
+                    )
+                })
+        };
+        let (east, north) = (reach(|p| p.0), reach(|p| p.1));
+        self.any((east.0, north.0), (east.1, north.1), |p| {
+            [along_end, side_end].into_iter().all(|to| {
+                let side = (to.0 - start.0, to.1 - start.1);
+                let length = side.0.hypot(side.1);
+                let along = ((p.0 - start.0) * side.0 + (p.1 - start.1) * side.1) / length;
+                (-metres..=length + metres).contains(&along)
+            })
+        })
+    }
+}
+
+/// What the stones keep off: the trunks and the feet of the bushes.
+struct Plants {
+    trunks: Feet,
+    bushes: Feet,
+}
+
+/// Whether the ground under a seated rock is even enough for it: no bottom edge stands clear of it, and in the
+/// middle it does not rise far above the ground plane of the author. The corners alone do not tell at a step.
+fn lies_well(
+    model: &RockModel,
+    at: Point,
+    yaw: f64,
+    scale: f64,
+    seat: &crate::seat::Seat,
+    hm: &crate::heightmap::Heightmap,
+) -> bool {
+    let axes = leaned_axes(yaw, scale, seat.tilt);
+    let (low, high) = (model.shape.min, model.shape.max);
+    let ([x0, bottom, z0], [x1, top, z1]) = (low, high);
+    // how far the model point stands above the ground
+    let above = |x: f64, y: f64, z: f64| {
+        let part = |i: usize| -> f64 {
+            axes.iter()
+                .zip([x, y, z])
+                .map(|(axis, value)| axis.get(i).copied().unwrap_or(0.0) * value)
+                .sum()
+        };
+        seat.zero_m + part(1) - hm.sample_game(at.0 + part(0), at.1 + part(2))
+    };
+    let across = |t: f64| x0 + t * (x1 - x0);
+    let ahead = |t: f64| z0 + t * (z1 - z0);
+    let edges_down = (0..=EDGE_STEPS).all(|k| {
+        let t = f64::from(k) / f64::from(EDGE_STEPS);
+        [(t, 0.0), (t, 1.0), (0.0, t), (1.0, t)]
+            .iter()
+            .all(|&(x, z)| above(across(x), bottom, ahead(z)) <= HANG_M)
+    });
+    let sink_m = model.zero_sink_m * scale;
+    let most_m = sink_m + RISE_SHARE * (top * scale - sink_m);
+    edges_down
+        && [
+            (0.5, 0.5),
+            (0.25, 0.25),
+            (0.75, 0.25),
+            (0.75, 0.75),
+            (0.25, 0.75),
+        ]
+        .iter()
+        .all(|&(x, z)| -above(across(x), 0.0, ahead(z)) <= most_m)
 }
 
 /// A tile with the number of rocks it gets.
@@ -146,6 +246,7 @@ struct Tile {
 
 /// The tiles of the map with their numbers of rocks of `kind`.
 fn tiles(land: Land<'_>, seed: u64, density: f64, map_m: f64, kind: Kind) -> Vec<Tile> {
+    let steepest = kind.steepest_deg();
     let mut n = 0_i32;
     while f64::from(n) * TILE_M < map_m {
         n += 1;
@@ -161,7 +262,12 @@ fn tiles(land: Land<'_>, seed: u64, density: f64, map_m: f64, kind: Kind) -> Vec
                     .flat_map(|i| (0..SAMPLES).map(move |j| (i, j)))
                     .map(|(i, j)| {
                         let at = (low.0 + part(i) * size.0, low.1 + part(j) * size.1);
-                        kind.of(land.amount(at))
+                        // no rock stands on the rest of the tile, so it gets none for it
+                        if land.heightmap().sample(at.0, at.1).slope_deg() > steepest {
+                            0.0
+                        } else {
+                            kind.of(land.amount(at))
+                        }
                     })
                     .sum();
                 let mean = sum / f64::from(SAMPLES * SAMPLES);
@@ -275,7 +381,7 @@ fn attempt(
     input: &RockInput<'_>,
     land: Land<'_>,
     space: &Space<'_>,
-    trunks: &Trunks,
+    plants: &Plants,
     kind: Kind,
     tile: &Tile,
     rng: &mut crate::fill::rng::FillRng,
@@ -294,14 +400,12 @@ fn attempt(
         return None;
     }
     let hm = input.ground.heightmap;
-    let steepest = match kind {
-        Kind::Stone => STONE_SLOPE_DEG,
-        Kind::Big => BIG_SLOPE_DEG,
-    };
-    if hm.sample(at.0, at.1).slope_deg() > steepest {
+    let slope = hm.sample(at.0, at.1).slope_deg();
+    if slope > kind.steepest_deg() {
         return None;
     }
-    let choice = models(input, kind, ground, at);
+    let mut choice = models(input, kind, ground, at);
+    choice.retain(|m| slope <= m.steepest_deg);
     let len = u64::try_from(choice.len()).ok().filter(|&n| n > 0)?;
     let model = *choice.get(usize::try_from(pick % len).ok()?)?;
     let [_, bottom, _] = model.shape.min;
@@ -322,13 +426,18 @@ fn attempt(
     seat.buried_m += extra_m;
     // the ground the rock covers, leaned as it lies
     let outline = leaned_outline(model, at, yaw, scale, seat.tilt);
+    if !lies_well(model, at, yaw, scale, &seat, hm) {
+        return None;
+    }
     if !outline.iter().all(|&c| space.on_map(c)) || space.blocked_by(&outline, |k| kind.margin(k)) {
         return None;
     }
     let (middle, half) = footprint(model, &model.shape.outline(at, yaw, scale), scale);
     match kind {
         Kind::Stone => {
-            if trunks.any_within(middle, half + TRUNK_M) {
+            if plants.trunks.any_within(middle, half + FOOT_M)
+                || plants.bushes.any_in(&outline, FOOT_M)
+            {
                 return None;
             }
         }
@@ -342,7 +451,7 @@ fn attempt(
     Some((model, at, yaw, scale, seat))
 }
 
-fn place(input: &RockInput<'_>, kind: Kind, trunks: &[Point]) -> Vec<Rock> {
+fn place(input: &RockInput<'_>, kind: Kind, trunks: &[Point], bushes: &[Point]) -> Vec<Rock> {
     let project = input.ground.project;
     let density = project.rocks.density;
     if !(density.is_finite() && density > 0.0) {
@@ -351,7 +460,10 @@ fn place(input: &RockInput<'_>, kind: Kind, trunks: &[Point]) -> Vec<Rock> {
     let seed = project.vegetation.seed;
     let land = Land::of(input);
     let space = Space::new(input.ground);
-    let trunks = Trunks::new(trunks);
+    let plants = Plants {
+        trunks: Feet::new(trunks),
+        bushes: Feet::new(bushes),
+    };
     let mut rocks = Vec::new();
     for tile in tiles(land, seed, density, project.map_size_m(), kind) {
         let feature = format!("{}:{}:{}", kind.name(), tile.at.0, tile.at.1);
@@ -359,7 +471,7 @@ fn place(input: &RockInput<'_>, kind: Kind, trunks: &[Point]) -> Vec<Rock> {
             let number = slot.to_string();
             let mut rng = rng_for(seed, &["rock", kind.name(), &number], tile.at);
             let found = (0..TRIES)
-                .find_map(|_| attempt(input, land, &space, &trunks, kind, &tile, &mut rng));
+                .find_map(|_| attempt(input, land, &space, &plants, kind, &tile, &mut rng));
             if let Some((model, at, yaw, scale, seat)) = found {
                 rocks.push(Rock {
                     id: ObjectId {
@@ -382,11 +494,11 @@ fn place(input: &RockInput<'_>, kind: Kind, trunks: &[Point]) -> Vec<Rock> {
 /// The big rocks of the map. They are placed before the trees and depend on none of them.
 #[must_use]
 pub fn big_rocks(input: &RockInput<'_>) -> Vec<Rock> {
-    place(input, Kind::Big, &[])
+    place(input, Kind::Big, &[], &[])
 }
 
-/// The stones of the map, between the `trunks` of its trees.
+/// The stones of the map, between the `trunks` of its trees and clear of the feet of its `bushes`.
 #[must_use]
-pub fn stones(input: &RockInput<'_>, trunks: &[(f64, f64)]) -> Vec<Rock> {
-    place(input, Kind::Stone, trunks)
+pub fn stones(input: &RockInput<'_>, trunks: &[(f64, f64)], bushes: &[(f64, f64)]) -> Vec<Rock> {
+    place(input, Kind::Stone, trunks, bushes)
 }
