@@ -83,6 +83,27 @@ def candle_problems(alpha):
     return [] if tips >= 3 else [f"has {tips} separate tips, not 3 or more"]
 
 
+def tip_problems(alpha, px_m, half):
+    """What is wrong with the end of the highest shoot of a rectangle: 16 mm below its tip it has to be nearly as wide as
+    anywhere in its upper 60 mm, a round tuft and not a spear. `px_m`: pixels for one metre; `half`: how far to each side
+    of the tip the shoot reaches at most, in metres, so that its neighbours do not count."""
+    solid = np.asarray(alpha) >= 128
+    rows, columns = np.nonzero(solid)
+    top = rows.min()
+    middle = int(np.median(columns[rows < top + 0.012 * px_m]))
+    reach = round(half * px_m)
+
+    def width(below):
+        """Of the shoot between 4 mm above and below this place, without the last needles at both sides, in metres."""
+        low = max(0.0, below - 0.004)
+        here = solid[top + int(low * px_m):top + int((below + 0.004) * px_m), max(0, middle - reach):middle + reach]
+        found = np.nonzero(here)[1]
+        return (np.percentile(found, 97) - np.percentile(found, 3)) / px_m if len(found) else 0.0
+
+    share = width(0.016) / max(width(0.001 * k) for k in range(4, 61, 4))
+    return [] if share >= 0.70 else [f"has {100 * share:.0f} % of its width 16 mm below its tip, not 70 % or more"]
+
+
 def cone_problems(alpha):
     """What is wrong with the alpha of one cone's rectangle. A cone is solid, so it fills most of it; and so do the
     pictures that close the crown behind the branchlets."""
@@ -123,8 +144,9 @@ def both_sides(size):
     return size if isinstance(size, tuple) else (size, size)
 
 
-def _alpha_problems(alpha, boxes):
-    """What is wrong with the alpha of the whole sheet. A rectangle that leaves the picture is not looked at."""
+def _alpha_problems(alpha, boxes, px_m):
+    """What is wrong with the alpha of the whole sheet, `px_m` pixels for one metre. A rectangle that leaves the picture
+    is not looked at."""
     problems, outside = [], alpha > 0
     for name, box in boxes.items():
         if not _inside(box):
@@ -133,8 +155,10 @@ def _alpha_problems(alpha, boxes):
         outside[top:bottom, left:right] = False
         find = cone_problems if name.startswith("cone") or name in ("branch thicket", "branch mat") else shoot_problems
         wrong = find(alpha[top:bottom, left:right])
-        if not wrong and find is shoot_problems and name.startswith("branch"):
-            wrong = candle_problems(alpha[top:bottom, left:right])
+        if not wrong and find is shoot_problems:
+            branch = name.startswith("branch")
+            wrong = tip_problems(alpha[top:bottom, left:right], px_m, 0.033 if branch else 0.050)
+            wrong += candle_problems(alpha[top:bottom, left:right]) if branch else []
         problems += [f"{name} {p}" for p in wrong]
     if outside.any():
         problems.append(f"{outside.sum()} pixels with alpha lie outside all rectangles")
@@ -174,14 +198,14 @@ def check(folder):
     if not (folder / "sheet.json").is_file():
         return [*problems, "sheet.json is missing"]
     sheet = json.loads((folder / "sheet.json").read_text())
-    for name, boxes, expected in (
-            ("pinusmugo_ca", _boxes(sheet, ("shoot", "shoots"), ("cone", "cones")),
+    for name, px_m, boxes, expected in (
+            ("pinusmugo_ca", SHOOT_PX_M, _boxes(sheet, ("shoot", "shoots"), ("cone", "cones")),
              {f"shoot {k}" for k in range(6)} | {"cone violet", "cone brown"}),
-            ("pinusmugo_branch_ca", _boxes(sheet, ("branch", "branches")),
+            ("pinusmugo_branch_ca", BRANCH_PX_M, _boxes(sheet, ("branch", "branches")),
              {f"branch {k}" for k in (*range(BRANCHLETS), "thicket", "mat")})):
         problems += _sheet_problems(boxes, expected)
         if name in pictures:
-            problems += _alpha_problems(pictures[name][..., 3], boxes)
+            problems += _alpha_problems(pictures[name][..., 3], boxes, px_m)
     for name in ("pinusmugo_flat_far_ca", "pinusmugo_full_far_ca"):
         if name in pictures:
             solid = pictures[name][..., 3] >= 128
@@ -324,7 +348,7 @@ class Spec(NamedTuple):
     bare: float  # the place of the lowest needles
     cones: tuple  # (kind, place, angle around the twig, tilt away from it)
     seed: int
-    needle: tuple = (0.040, 0.050)  # the shortest and the longest needle
+    needle: tuple = (0.036, 0.045)  # the shortest and the longest needle
     pale: float = 0.0  # how much lighter the needles at the tip are, and darker those at the base
 
 
@@ -350,7 +374,7 @@ def _needles(spec, random):
     """All needles of a shoot, two and two from one sheath, and the papery scales between the sheaths."""
     count = spec.pairs
     # closer together towards the tip
-    place = spec.bare + (1.0 - spec.bare) * (np.linspace(0.0, 1.0, count) ** 0.78)
+    place = spec.bare + (1.0 - spec.bare) * (np.linspace(0.0, 1.0, count) ** 0.66)
     place = np.clip(place + random.normal(0.0, 0.004, count), 0.0, 1.0)
     turn = np.arange(count) * GOLDEN + random.normal(0.0, 0.16, count)
     along, side, other = _twig_frame(spec, place)
@@ -358,17 +382,19 @@ def _needles(spec, random):
     around = np.cross(along, out)
     root = _twig_line(spec, place) + 0.0022 * out
 
-    # wide open below, closing to a tuft around the bud
-    open_angle = np.radians(66.0 - 14.0 * place - 34.0 * _smooth(0.80, 1.0, place))
-    open_angle = open_angle + np.radians(np.clip(random.normal(0.0, 5.0, count), -9.0, 9.0))
-    length = random.uniform(*spec.needle, count) * (1.0 - 0.10 * _smooth(0.93, 1.0, place))
+    # measured on photos from the sheath to the point: 55 to 60 degrees along the twig, and around the bud 10 to 45, a round
+    # tuft. The needle begins some 10 degrees wider
+    tuft = _smooth(0.80, 0.97, place)
+    open_angle = np.radians(66.0 - 3.0 * place - 23.0 * tuft)
+    open_angle = open_angle + np.radians(np.clip(random.normal(0.0, 5.0 + 6.0 * tuft), -20.0, 12.0))
+    length = random.uniform(*spec.needle, count) * (1.0 + 0.08 * tuft)
     age = np.zeros(count)
     if spec.old:
         age = np.clip((spec.old_until - place) / 0.14 + random.normal(0.0, 0.5, count), 0.0, 1.0)
     # some of the old ones are gone
     stays = (age < 0.4) | (random.random(count) < 0.78)
     # the bud shows between the needles in front of it
-    stays &= ~((place > 0.90) & (out[:, 1] < -0.35))
+    stays &= ~((place > 0.93) & (out[:, 1] < -0.80))
     tone = random.normal(0.0, 1.0, count)
     pick = random.random(count)
 
@@ -377,8 +403,8 @@ def _needles(spec, random):
     for i in np.flatnonzero(stays):
         for twin in (-1.0, 1.0):
             # the needle turns towards the tip as it goes on
-            closing = math.radians(random.normal(34.0, 7.0))
-            theta = open_angle[i] + 0.10 - closing * t ** 0.8
+            closing = math.radians(random.normal(17.0, 5.0))
+            theta = open_angle[i] - closing * t ** 0.8
             sway = twin * math.radians(random.normal(6.5, 2.0)) + math.radians(random.normal(0.0, 3.0)) * t
             step = (np.cos(theta)[:, None] * along[i] + np.sin(theta)[:, None] * out[i]
                     + np.tan(sway)[:, None] * around[i])
@@ -439,7 +465,7 @@ def _twig(spec, random):
                    * np.sin(4.0 * angle[None] - 210.0 * spec.twig * place[:, None] * 2.0))
     radius = (0.0033 - 0.0010 * place)[:, None] + 0.0007 * ridge + random.normal(0.0, 0.00012, (rings, around))
     points = _twig_line(spec, place)[:, None] + radius[..., None] * direction
-    colours = _mix(_mix(_rgb(76, 64, 54), _rgb(112, 76, 50), _smooth(0.1, 0.7, place)[:, None]),
+    colours = _mix(_mix(_rgb(92, 86, 78), _rgb(112, 76, 50), _smooth(0.1, 0.7, place)[:, None]),
                    _rgb(138, 110, 84), 0.32 * ridge ** 1.5)
     return _loft(points, colours)
 
@@ -586,7 +612,7 @@ GREEN = _rgb(60, 81, 42)
 YELLOW, ORANGE, BROWN = _rgb(164, 124, 46), _rgb(148, 92, 40), _rgb(104, 68, 42)
 SHOOTS = (
     Spec(0.208, 0.007, 290, GREEN, (), 0.0, 0.02, (), 11),
-    Spec(0.190, -0.014, 250, GREEN * 0.90, (YELLOW, YELLOW, ORANGE), 0.26, 0.04, (), 12),
+    Spec(0.190, -0.014, 275, GREEN * 0.90, (YELLOW, YELLOW, ORANGE), 0.26, 0.04, (), 12),
     Spec(0.170, 0.008, 232, GREEN * 1.04, (), 0.0, 0.03,
          (("violet", 0.60, -0.35, 62.0), ("violet", 0.55, 2.95, 66.0)), 13),
     Spec(0.140, -0.006, 196, GREEN * 0.94, (), 0.0, 0.03, (("brown", 0.34, -0.5, 74.0),), 14),
@@ -643,7 +669,7 @@ BRANCHES = (
 )
 BRANCHLETS = len(BRANCHES)
 INNER_SCALE = 0.62  # thicket and mat are only seen between the others: a coarser picture of a larger piece will do
-CANDLE_NEEDLE = 0.031, 0.040  # shorter than on the single shoots: the shoots have to stay apart
+CANDLE_NEEDLE = 0.027, 0.035  # shorter than on the single shoots: the shoots have to stay apart
 CANDLE_PAIRS_M = 1500.0  # pairs of needles for each metre
 DEAD = tuple(0.6 * c for c in (BROWN, ORANGE, BROWN))
 
@@ -679,7 +705,8 @@ def _bough(line, thick, thin, seed):
     angle = 2.0 * math.pi * np.arange(around) / around
     direction = np.cos(angle)[None, :, None] * side[:, None] + np.sin(angle)[None, :, None] * other[:, None]
     radius = np.linspace(thick, thin, len(line))[:, None] * (1.0 + random.normal(0.0, 0.10, (len(line), around)))
-    colours = _mix(_rgb(58, 51, 45), _rgb(98, 87, 76), random.random((len(line), around)))
+    # at its foot the picture shows the same grey as the bark of the wood that it grows from
+    colours = _mix(_rgb(72, 69, 65), _rgb(119, 116, 109), random.random((len(line), around)))
     return _loft(line[:, None] + radius[..., None] * direction, colours)
 
 
@@ -759,7 +786,7 @@ BRANCH_PX_M = 1800.0
 _BRANCH_BASES = (*((x, y) for y in (14, 806) for x in (344, 1024, 1704)), (344, 1514), (1024, 1514), (1704, 1562))
 
 # where the base of each shoot stands, in pixels from the left and from the bottom; the cones with their scale
-_BASES = ((234, 24), (718, 24), (1202, 24), (234, 1165), (718, 1068), (1202, 990))
+_BASES = ((232, 24), (708, 24), (1184, 24), (232, 1165), (708, 1068), (1184, 990))
 _CONES = {"violet": (1742, 40, 20000.0), "brown": (1742, 960, 15800.0)}
 
 

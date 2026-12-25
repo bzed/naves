@@ -22,32 +22,32 @@ SHEET = {
     "cones": {"violet": [0.7, 0.02, 0.95, 0.40], "brown": [0.7, 0.5, 0.95, 0.8]},
     "branch_sheet_m": 1.1378,
     "branches": {
-        "0": [0.0186, 0.0063, 0.3174, 0.3813],
-        "1": [0.3516, 0.0063, 0.6484, 0.3706],
-        "2": [0.688, 0.0063, 0.9761, 0.3853],
-        "3": [0.022, 0.3931, 0.314, 0.7241],
-        "4": [0.3516, 0.3926, 0.6484, 0.7075],
-        "5": [0.689, 0.3931, 0.9751, 0.7305],
-        "6": [0.0229, 0.7388, 0.313, 0.9839],
-        "thicket": [0.3608, 0.7388, 0.6392, 0.9673],
-        "mat": [0.7212, 0.749, 0.9429, 0.9639],
+        "0": [0.0146, 0.0063, 0.3213, 0.3804],
+        "1": [0.3481, 0.0063, 0.6519, 0.3691],
+        "2": [0.6821, 0.0063, 0.9819, 0.3843],
+        "3": [0.0181, 0.3931, 0.3179, 0.7222],
+        "4": [0.3457, 0.3926, 0.6543, 0.707],
+        "5": [0.686, 0.3931, 0.978, 0.73],
+        "6": [0.019, 0.7388, 0.3169, 0.9868],
+        "thicket": [0.3569, 0.7388, 0.6431, 0.9702],
+        "mat": [0.7178, 0.7471, 0.9463, 0.9658],
     },
 }
 # Where pinusmugo_branch_ca is opaque: 128 x 128 squares from the top left corner, one bit for each, set where half of it or
 # more is. OPAQUE_OF is the SHA-256 of the texture; models/opaque_mask.py prints both anew when the pictures change.
-OPAQUE_OF = "884179d027fbe1bbab3a6532853a26bbf5c2317e0821301596321c47179b67a2"
+OPAQUE_OF = "9d7e6b301d6724473a945b7ee817ec49128b2ccd973491c342f070d8902535d3"
 OPAQUE = numpy.unpackbits(numpy.frombuffer(zlib.decompress(base64.b85decode(
-    "c-ocJL5|}@6b9h39NL?aiygy)t~me_St21YH(<j72F(SsjD}2XXhiSG4aOHhnk8aG+zL`QNWQ_uC@r##N10YT>WUx#U*&eX2aQB~Vfj;4JtuyD"
-    "l~NDA9=+rEzYem{J)ZDpydU3ArHe589FNlx${jsyYs{gm@aN}BO$65T{_K~jQmIt*K&it54n!_d&Y-F+UbZR}Y2ln+!$D__m9(N`Jx76b^U`v@"
-    "ReB~#jLL8%(kNZ7<P^?(i%ffC{)SaxS0BFio?E(x4{#!LQMgxFbk$p=z)P>ND&Zo`ulOVImRr}Hgu7vBwZaHpb=FJEkANzMi<B-Ve2HYe@lCb+"
-    ")6Rwt-H3PQ`cpgOK5$JMxJBRB>fzV0Z}J`A$-{^@&0FAJJ$|o4`YAm)x~5}q{*`*7zP{_mstS4F)aWAXZ1g$3zyxap*wA`$f$>RD56o=F@g){m"
-    "`&||5e3q$DFBh2_+h=s1sYsXb)UGRyfMEK0xh&Mg?%<MMmP?GkkV>D6oS@5PS$z1_!8?XmvtpFIkmBfUtPk))kgtzK3@qN$@HbhRYzk-5TG}Z>"
-    "u}ZSEvlVCM9KMl#3%^DvXWlznL?yFpQQ=<xrsoJ<>AkjaYLzKBq5><6Ch*=|BPv#w^t^#La4Thv&?OC{O;2_0LmBPp^c1m5U3704s^l+IF@%h^"
-    "^G}J(W7Xx^{Mov^p+9ND{reA$t%N2dbaaVOD^^x!j;4ignZz$?J;$QpimgsKDf+$7m&=FG*Wj3^C%ygk<bmhe(_?;*_2Xmx_uJ*s=lS&LX6Vm5"
-    "I=k-+=dnNU;Drlx(|dj2(dO2sGd|sL?;PHakDc=<Qzzj&j<$H=_=a0Q*O}7c_5ykK#s<>S_J^W7Z}WtfGw=AD6@4ZV=T|D;3j4bg95&ONLd6?N"
-    "dERU_Q}N>vBi^QXoXE)tmLc-7GQ}5(#3Q|z);Y<NTxK;rWqzD<+NSh8OIDpF%n`uO2Wh0sdkIH!*gK=h7RKWn=a!yVNZPKmq4DVVi)Bbtdfoa%"
-    "7$KDcp^e(0cZOs}Ht_lPw%V%R2(>j0?efn<-<n#bdpM9CQX5&MJh50A$OaBAQVyeODVrEv;?dX@L;ea)3*Nd#e=sSp7?N+%MD>iDLVw2Af6B*?"
-    "-BJH5{Rt<1;PTk~pZ#(F`WLgj<!J")), numpy.uint8)).reshape(128, 128).astype(bool)
+    "c-ocKF^}U!7zW_aGI!o$wNrzRos*zMT1pyju7e*ybq&Sw1GbEWFSc|irMpygK$??i_yH7%Sftoyk^celYEPs=#8I@0qd5L}-?5V%t3$9UEI;`^"
+    "Pm-B;CL(uzy>rW_w`@hiH1xOk4^AK8_M~%=h3O}_ZO%oagFkLcl<6XT8H+sA&a$1n?29B?z@wc5)jwz>qLc3%300NG1Iaavdh@1*4vpF)x@LbZ"
+    "HdkvfG90N^Vscdrk7_aAGu2<{hIPC-YcNWp-}&+3)z*9LT}rgPfgO!&A<^arUCw_s)l9;jeSd*3af46UxnvWrmO}^pe7c}<Yc6UIicvcMib*mY"
+    "*|g4%FrWO<t!;*>3OK0oL)%okMQDAzU(fr~CxzVob;Qf@!M$#M|IHOIhL<pVn|;6Gw~XjA=HtHZUDdSz6~4c$0!&rgKk;?%7v5;7Vxb2qr!L#o"
+    "heJ5Jn50tIL1E2kDBc<BOPKX&kmG@vj)n-FX&o;MW2TtzD5v|+v@nA?J<SK%(WA~5i;xeq-f5!Q!D-K|;fZ=r4LsHqZW<(OWYaZPC5^5-f0-sj"
+    "`buj>Qb&n+hYKxPpVBMuMT0u>=3s%Zny^s^=WtNzq((hq)Gy##Csm*cJ)0paaEYXitDTc!h0r-ff5j;EADL3{af~)XDanZ~koN@9-7;kE7%_8g"
+    "lzr%4V1X<{Dow)Zz3O)%mA<22!{Lf{4o%@}yeVHdTw2Ga{EA8ZluI2s=Jy-g@e=&B%P&q8UeEXEQQ-aX*7@}C|AhFx!|nO4^Q_wYjl9}B`0?I;"
+    "dsV%iqiZ(w;M2A~@d3vGr|wXvZQDP4o7c3v$LE>vp0|xs34Fcv2phzNb8pUn=jVmQ8*kSd`SwQzlDPAxkQ1W`{CsX&+aDDDXBU5A)#EizqNOH0"
+    "nRBLKE00?{{mo_{IyIGDsD2JlZ5EGpSeb=3J?6!w$w)^P_Cyo6c4HltaIKy5)|CcR1Xx;cb*<5O?`XSSaDQmOvv$THb9Du_%9Vz5f7H*BT9hW-"
+    "FEj=z5dDF7#gHZ${8@c)D%zMj@P{&nQn)tQA1mg4vqg&Cw-)<j<MY4f|IMFpviA93BE``q_KU0Vq%==4zu{$qS^GI>sGlMg0r!J>@H>6RMSaES"
+    "Uoz_EjH&*D`{RScn@j%@Z{KBS_#^#3o9?Ci{QcMd_~+|y@tN3+")), numpy.uint8)).reshape(128, 128).astype(bool)
 LIMITS = {1.0: 2000, 2.0: 1000, 3.0: 450, 4.0: 12, 1e13: 60, 1e15: 0, 6e15: 30, 7e15: 60}
 VISUAL = 1.0, 2.0, 3.0
 
@@ -70,24 +70,68 @@ def is_branch(face, *kinds):
                not kinds and k.isdigit())
 
 
-def tubes(mesh):
-    """The stems and boughs of a level: for each its points, from the foot to the tip, and how many sides it has."""
+def fronts(mesh):
+    """The flat pictures of a level, without the backs that most of them have."""
+    found = {}
+    for face in mesh.faces:
+        if len(face.points) == 4 and not is_wood(face):
+            found.setdefault(frozenset(face.points), face)
+    return list(found.values())
+
+
+def wood_pieces(mesh):
+    """The bark of a level as separate pieces, each an array of triangles: faces that share a point are one piece."""
+    owner = {}
+
+    def root(i):
+        while owner.setdefault(i, i) != i:
+            i = owner[i]
+        return i
+
+    faces = [f.points for f in mesh.faces if is_wood(f)]
+    for points in faces:
+        for other in points[1:]:
+            owner[root(other)] = root(points[0])
+    found = collections.defaultdict(list)
+    for points in faces:
+        for k in range(1, len(points) - 1):
+            found[root(points[0])].append([mesh.points[i] for i in (points[0], points[k], points[k + 1])])
+    return [numpy.array(triangles_) for triangles_ in found.values()]
+
+
+def places_on(triangles_, step=0.02):
+    """Places on the triangles, `step` metres apart or less."""
     found = []
-    for face in filter(is_wood, mesh.faces):
-        # the points of a tube follow each other, and its faces too, those around the tip last
-        if not found or found[-1][2] and len(face.points) == 4 or min(face.points) > max(found[-1][0]):
-            found.append([set(), 0, False])
-        tube = found[-1]
-        tube[0].update(face.points)
-        tube[1] += len(face.points) == 3
-        tube[2] = tube[2] or len(face.points) == 3
-    return [([mesh.points[i] for i in sorted(points)], sides) for points, sides, _ in found]
+    for corners in triangles_:
+        # from the corner opposite the shortest edge
+        lengths = [numpy.linalg.norm(corners[(k + 1) % 3] - corners[(k + 2) % 3]) for k in range(3)]
+        first = int(numpy.argmin(lengths))
+        a, b, c = (corners[(first + k) % 3] for k in range(3))
+        rows, across_ = max(1, math.ceil(max(lengths) / step)), max(1, math.ceil(min(lengths) / step))
+        down = (numpy.arange(rows + 1) / rows)[:, None, None]
+        side = (numpy.arange(across_ + 1) / across_)[None, :, None]
+        found.append((a + down * ((1.0 - side) * (b - a) + side * (c - a))).reshape(-1, 3))
+    return numpy.concatenate(found)
 
 
-def from_line(point, a, b):
-    """How far a point is from the straight line between two others."""
-    t = numpy.dot(point - a, b - a) / numpy.dot(b - a, b - a)
-    return float(numpy.linalg.norm(point - a - min(1.0, max(0.0, t)) * (b - a)))
+def growing(mesh, gap=0.015):
+    """Places on the wood that can be followed to a stem in the ground: pieces that touch, or nearly, belong together."""
+    pieces = [places_on(piece) for piece in wood_pieces(mesh)]
+    held = [piece for piece in pieces if piece[:, 2].min() < -0.2]
+    loose = [piece for piece in pieces if piece[:, 2].min() >= -0.2]
+    number = 0
+    while number < len(held):
+        near = [numpy.linalg.norm(piece[:, None] - held[number][None], axis=2).min() < gap for piece in loose]
+        held += [piece for piece, touches in zip(loose, near) if touches]
+        loose = [piece for piece, touches in zip(loose, near) if not touches]
+        number += 1
+    return numpy.concatenate(held), loose
+
+
+def feet(mesh, picture):
+    """The middle of the lower edge of each upright card with a picture that `picture` picks."""
+    found = [numpy.mean([mesh.points[i] for i in f.points[:2]], axis=0) for f in fronts(mesh) if picture(f)]
+    return list({tuple(numpy.round(p, 6)): p for p in found}.values())
 
 
 def minus(a, b):
@@ -236,7 +280,7 @@ class Bush(unittest.TestCase):
     def test_cones_are_solid_in_level_0_only(self):
         for shape, lods in self.each():
             self.assertEqual(shape.cones, {"flat": 8, "full": 16}[shape.name])
-            self.assertEqual(len(cone_faces(lods[1.0].mesh)), 15 * shape.cones)
+            self.assertEqual(len(cone_faces(lods[1.0].mesh)), 10 * shape.cones)
             with_cones = [SHEET["shoots"][k][0] for k in ("2", "3")]
             for resolution, some in ((2.0, True), (3.0, False)):
                 mesh = lods[resolution].mesh
@@ -246,16 +290,25 @@ class Bush(unittest.TestCase):
                 for face in shoots:
                     self.assertIn(min(u for u, _ in face.uvs), with_cones)
 
-    def test_every_card_has_a_back_with_the_same_normals(self):
-        for _, lods in self.each():
+    def test_every_card_but_the_mats_has_a_back_with_the_same_normals(self):
+        """The game does not draw a face from behind. A mat needs no back: its front looks up and outwards, and from behind
+        it is hidden."""
+        for shape, lods in self.each():
             for resolution in VISUAL:
                 mesh = lods[resolution].mesh
+                solid = {id(f) for f in cone_faces(mesh)}
                 found = collections.defaultdict(list)
                 for face in mesh.faces:
-                    if not is_wood(face) and len(face.points) == 4 and face not in cone_faces(mesh):
+                    if not is_wood(face) and id(face) not in solid:
                         found[frozenset(face.points)].append(face)
                 self.assertGreater(len(found), 50)
-                for front, back in found.values():
+                for sides in found.values():
+                    if is_branch(sides[0], "mat"):
+                        self.assertEqual(len(sides), 1)
+                        a, b, _, d = (mesh.points[i] for i in sides[0].points)
+                        self.assertGreater(across(minus(b, a), minus(d, a))[2], 0.0, (shape.name, resolution))
+                        continue
+                    front, back = sides
                     self.assertEqual(dict(zip(front.points, front.normals)), dict(zip(back.points, back.normals)))
                     turn = front.points[::-1]
                     self.assertIn(back.points, [turn[k:] + turn[:k] for k in range(4)])
@@ -299,7 +352,7 @@ class Bush(unittest.TestCase):
             for resolution in VISUAL:
                 mesh = lods[resolution].mesh
                 leans, turns = [], []
-                for face in mesh.faces[::2]:
+                for face in fronts(mesh):
                     if is_branch(face):
                         a, b, _, d = (mesh.points[i] for i in face.points)
                         up = minus(d, a)
@@ -355,7 +408,7 @@ class Bush(unittest.TestCase):
         for shape, lods in self.each():
             for resolution in VISUAL:
                 mesh = lods[resolution].mesh
-                quads = [(f, [mesh.points[i] for i in f.points]) for f in mesh.faces[::2]]
+                quads = [(f, [mesh.points[i] for i in f.points]) for f in fronts(mesh)]
                 tips = [(tuple(0.5 * (a + b) for a, b in zip(c[2], c[3])), 0.30 + 0.5 * math.dist(c[2], c[3]))
                         for f, c in quads if is_branch(f)]
                 reach = [0.0] * 12
@@ -375,33 +428,48 @@ class Bush(unittest.TestCase):
                                     and math.hypot(*tip[:2]) > math.hypot(*corner[:2]) - 0.12]
                             self.assertGreater(max(near, default=0.0), corner[2] + 0.02, (shape.name, resolution, corner))
 
-    def test_the_low_branchlets_hang_on_stems_that_are_drawn(self):
-        """Levels 0 and 1 have boughs from the stems to the low branchlets at the edge, which else stand there like
-        seedlings. Level 2 has none: there one does not see their feet any more, and the triangles go into the branchlets."""
+    def test_every_branchlet_can_be_followed_to_the_root(self):
+        """Each branchlet, and each shoot with cones, begins at the end of a twig, and the twig hangs on limbs and stems down
+        to the ground. Else it floats. Level 2 has stems only: at 100 m a twig is far thinner than a pixel, and the
+        triangles go into the branchlets."""
+        shoots = [rect for rect in SHEET["shoots"].values()]
+
+        def is_cone_shoot(face):
+            return face.texture.endswith("pinusmugo_ca.paa") and [*face.uvs[0], *face.uvs[2]] in shoots
+
         for shape, lods in self.each():
-            for resolution, has_boughs in ((1.0, True), (2.0, True), (3.0, False)):
+            for resolution in (1.0, 2.0):
                 mesh = lods[resolution].mesh
-                stems, others = [], []
-                for points, sides in tubes(mesh):
-                    rings = [numpy.mean(points[k:k + sides], axis=0) for k in range(0, len(points) - 1, sides)]
-                    (stems if min(p[2] for p in points) < -0.2 else others).append([*rings, numpy.array(points[-1])])
-                self.assertGreaterEqual(len(stems), 2)
-                self.assertEqual(bool(others), has_boughs, (shape.name, resolution))
-                for line in others:
-                    away = min(from_line(line[0], a, b) for stem in stems for a, b in zip(stem, stem[1:]))
-                    self.assertLess(away, 0.05, (shape.name, resolution, line[0]))
-                if not has_boughs:
-                    continue
-                low = 0
-                for face in mesh.faces[::2]:
-                    if is_branch(face):
-                        a, b, *_ = (mesh.points[i] for i in face.points)
-                        foot = tuple(0.5 * (x + y) for x, y in zip(a, b))
-                        if foot[2] < 0.15 and math.hypot(foot[0], foot[1]) > 0.3 * shape.width:
-                            low += 1
-                            away = min(math.dist(foot, line[-1]) for line in others)
-                            self.assertLess(away, 0.06, (shape.name, resolution, foot))
-                self.assertGreater(low, 5)
+                wood, loose = growing(mesh)
+                for picture in (is_branch, is_cone_shoot):
+                    with self.subTest(shape.name, level=resolution, picture=picture.__name__):
+                        away = [numpy.linalg.norm(wood - foot, axis=1).min() for foot in feet(mesh, picture)]
+                        self.assertGreater(len(away), 2)
+                        floating = sum(d > 0.02 for d in away)
+                        self.assertEqual(floating, 0, f"of {len(away)} float, the farthest {max(away):.2f} m from any wood")
+                self.assertEqual(len(loose), 0, (shape.name, resolution))
+            self.assertEqual({len(piece) for piece in wood_pieces(lods[3.0].mesh)}, {9}, shape.name)
+
+    def test_a_twig_is_as_thick_as_the_picture_that_it_ends_in(self):
+        for shape, lods in self.each():
+            mesh = lods[1.0].mesh
+            points = numpy.array(used(mesh, is_wood))
+            for foot in feet(mesh, is_branch):
+                near = points[numpy.linalg.norm(points - foot, axis=1) < 0.03]
+                wide = max((numpy.linalg.norm(near - p, axis=1).max() for p in near), default=0.0)
+                # the twig in the picture is 10 mm thick
+                self.assertGreater(wide, 0.008, (shape.name, foot))
+
+    def test_the_wood_rises_and_forks(self):
+        """Limbs that carry several branchlets, not a spoke for each."""
+        for shape, lods in self.each():
+            pieces = [places_on(piece) for piece in wood_pieces(lods[1.0].mesh)]
+            stems = [piece for piece in pieces if piece[:, 2].min() < -0.2]
+            twigs = [piece for piece in pieces if piece[:, 2].min() >= -0.2]
+            on_stems = sum(min(numpy.linalg.norm(stem[:, None] - twig[None], axis=2).min() for stem in stems) < 0.01
+                           for twig in twigs)
+            self.assertLess(on_stems, 0.6 * len(twigs), shape.name)
+            self.assertGreater(min(twig[:, 2].min() for twig in twigs), -0.02, shape.name)
 
     def test_the_farther_levels_have_fewer_and_larger_branchlets(self):
         """Two thirds at 1.22 times the size and one third at 1.73 times, so that the bush does not change when the level
@@ -410,7 +478,7 @@ class Bush(unittest.TestCase):
             areas = []
             for resolution in VISUAL:
                 mesh = lods[resolution].mesh
-                quads = [[mesh.points[i] for i in f.points] for f in mesh.faces[::2] if is_branch(f)]
+                quads = [[mesh.points[i] for i in f.points] for f in fronts(mesh) if is_branch(f)]
                 areas.append([math.dist(c[0], c[1]) * math.dist(c[1], c[2]) for c in quads])
             count, area = len(areas[0]), sum(areas[0])
             for cards, share, size in ((areas[1], 0.60, 1.22), (areas[2], 0.30, 1.73)):
@@ -424,13 +492,13 @@ class Bush(unittest.TestCase):
             mesh = lods[1.0].mesh
             faces = cone_faces(mesh)
             middles = []
-            for k in range(0, len(faces), 15):
-                points = {mesh.points[i] for f in faces[k:k + 15] for i in f.points}
+            for k in range(0, len(faces), 10):
+                points = {mesh.points[i] for f in faces[k:k + 10] for i in f.points}
                 middles.append(tuple(sum(c) / len(points) for c in zip(*points)))
             near = [sum(math.dist(a, b) < 0.16 for b in middles) for a in middles]
             self.assertGreaterEqual(min(near), 2)
             self.assertLessEqual(max(near), 3)
-            cards = [[mesh.points[i] for i in f.points] for f in mesh.faces[::2] if is_branch(f)]
+            cards = [[mesh.points[i] for i in f.points] for f in fronts(mesh) if is_branch(f)]
             for at in middles:
                 flat = math.hypot(at[0], at[1])
                 out = (at[0] / flat, at[1] / flat, 0.5)

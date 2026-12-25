@@ -107,11 +107,148 @@ def tube(stem: Stem, sides: int, uv_m: float) -> Mesh:
     return Mesh(points, faces)
 
 
+class Twig(NamedTuple):
+    line: list[Vec3]  # from inside the wood that it leaves to its end
+    radii: list[float]  # one for each point of the line
+    carries: int  # how many ends lie beyond it
+
+
+class _Place(NamedTuple):
+    """A place on the wood where a twig can leave it."""
+    at: Vec3
+    way: Vec3  # how the wood goes on there
+    far: float  # metres along the wood to the root
+    twig: int  # the number of the twig, or -1 on a stem
+    along: float  # where on its twig, 0 to 1
+
+
+_THINNEST_LEAVE = 0.25  # a twig does not leave another one nearer to its start than this share
+
+
+def _bow(start, way, end, end_way, count):
+    """Points of a bend from start to end that begins between `way` and straight and arrives nearly along `end_way`. It
+    hardly sags."""
+    far = math.dist(start, end)
+    x, y, z = (0.5 * (a + b) + 0.16 * far * (w - v) for a, b, w, v in zip(start, end, way, end_way))
+    middle = x, y, max(z, 0.5 * (start[2] + end[2]) - 0.05 * far)
+    return [tuple((1.0 - t) ** 2 * a + 2.0 * t * (1.0 - t) * m + t * t * b for a, m, b in zip(start, middle, end))
+            for t in (k / count for k in range(count + 1))]
+
+
+def branching(stems: list[Stem], ends: list[tuple[Vec3, Vec3]], thin: float, bend: float,
+              lowest: float = 0.0) -> list[Twig]:
+    """Twigs from the stems to all the ends, given as (place, way in which the shoot there goes on).
+
+    One after the other, the farthest first, each end gets a twig from the stems or from a twig that is there already: so
+    there are limbs that fork, thicker the more they carry, and nothing hangs in the air. A twig rather goes on in the way
+    of the wood that it leaves, rises, and leads away from the middle. It is `thin` metres in radius at its end, and bent
+    where it is longer than `bend`. None leaves a stem below the height `lowest`."""
+    places = []
+    for stem in stems:
+        far = 0.0
+        # the first part is below the ground, the last one runs out into a point
+        for number, (a, b) in enumerate(zip(stem.line, stem.line[1:])):
+            long, way = math.dist(a, b), unit(_sub(b, a))
+            last = number == len(stem.line) - 2
+            count = max(2, round(long / 0.05))
+            if number:
+                places += [_Place(_add(a, way, long * k / count), way, far + long * k / count, -1, 0.0)
+                           for k in range(count) if not (last and k > 0.8 * count)
+                           and a[2] + way[2] * long * k / count >= lowest]
+            far += long if number else 0.0
+
+    def cost(place, end):
+        step = _sub(end, place.at)
+        long = math.hypot(*step)
+        if long < 1e-6:
+            return 0.0
+        step = tuple(c / long for c in step)
+        flat = math.hypot(*end[:2])
+        out = (step[0] * end[0] + step[1] * end[1]) / flat if flat > 0.0 else 0.0
+        turn = _dot(step, place.way)
+        return long * (1.0 + 3.0 * max(0.0, 0.45 - step[2]) + 2.0 * max(0.0, 0.35 - out)
+                       + 1.5 * max(0.0, 0.5 - turn)) + 0.25 * place.far
+
+    best = [min((cost(p, end), n) for n, p in enumerate(places)) for end, _ in ends]
+    waiting, lines, parents = sorted(range(len(ends)), key=lambda k: -best[k][0]), [], []
+    while waiting:
+        chosen = waiting.pop(0)
+        end, way = ends[chosen]
+        start = places[best[chosen][1]]
+        long = math.dist(start.at, end)
+        line = _bow(start.at, start.way, end, way, 2 if long > bend else 1)
+        number, first = len(lines), len(places)
+        lines.append(line)
+        parents.append((start.twig, start.along))
+        walked, whole = 0.0, sum(math.dist(a, b) for a, b in zip(line, line[1:]))
+        for a, b in zip(line, line[1:]):
+            part = math.dist(a, b)
+            if part > 1e-6:
+                count = max(1, round(part / 0.05))
+                for k in range(count):
+                    along = (walked + part * (k + 1) / count) / whole
+                    if along >= _THINNEST_LEAVE:
+                        places.append(_Place(_add(a, _sub(b, a), (k + 1) / count), unit(_sub(b, a)),
+                                             start.far + along * whole, number, along))
+            walked += part
+        for k in waiting:
+            best[k] = min(best[k], min(((cost(p, ends[k][0]), first + n) for n, p in enumerate(places[first:])),
+                                       default=best[k]))
+
+    # what each twig carries at its start, and at its end
+    whole, beyond = [1] * len(lines), [1] * len(lines)
+    for number in reversed(range(len(lines))):
+        parent, along = parents[number]
+        if parent >= 0:
+            whole[parent] += whole[number]
+            if along > 0.75:
+                beyond[parent] += whole[number]
+    twigs = []
+    for line, start, end in zip(lines, whole, beyond):
+        radii = [thin * count ** 0.45 for count in (start, end)]
+        steps = len(line) - 1
+        twigs.append(Twig(line, [radii[0] + (radii[1] - radii[0]) * k / steps for k in range(steps + 1)], start))
+    return twigs
+
+
+def strip(twig: Twig, faces: int, uv_m: float) -> Mesh:
+    """A twig, open at both ends. With 3 faces it is closed around; with 2 a ridge that looks like a round twig from all but
+    the directions behind it; with 1 a band for the view from afar. Behind is towards the stem, where the crown hides it."""
+    if faces not in (1, 2, 3):
+        raise ValueError(f"a strip has 1 to 3 faces around, not {faces}")
+    half = math.radians((90.0, 120.0, 180.0)[faces - 1])
+    line = twig.line
+    segments = [unit(_sub(b, a)) for a, b in zip(line, line[1:])]
+    tangents = [segments[0], *(unit(_add(a, b)) for a, b in zip(segments, segments[1:])), segments[-1]]
+    points, normals, uvs, far = [], [], [], 0.0
+    for number, (at, radius, tangent) in enumerate(zip(line, twig.radii, tangents)):
+        if number:
+            far += math.dist(line[number - 1], at)
+        # away from the stem, and a little up
+        away = (at[0], at[1], 0.35 * math.hypot(at[0], at[1]) + 1e-3)
+        out = _add(away, tangent, -_dot(away, tangent))
+        out = unit(out) if math.hypot(*out) > 1e-6 else _perpendicular(tangent)
+        side = cross(tangent, out)
+        for k in range(faces + 1):
+            angle = (2.0 * k / faces - 1.0) * half
+            normal = _add(tuple(math.cos(angle) * c for c in out), side, math.sin(angle))
+            points.append(_add(at, normal, radius))
+            normals.append(normal)
+            uvs.append((k / 3.0, far / uv_m))
+    row = faces + 1
+    found = []
+    for ring in range(len(line) - 1):
+        for k in range(faces):
+            index = (ring * row + k, ring * row + k + 1, (ring + 1) * row + k + 1, (ring + 1) * row + k)
+            found.append(Face(index, tuple(normals[i] for i in index), tuple(uvs[i] for i in index), "", ""))
+    return Mesh(points, found)
+
+
 def cards(shoots: list[Shoot], crown_centre: Vec3, sheet: dict[int, UvRect], width: float,
-          both_sides: bool, own_share: float = 0.0, crossed: bool = True) -> Mesh:
+          both_sides: bool, own_share: float = 0.0, crossed: bool = True, front: Vec3 | None = None) -> Mesh:
     """Two crossed cards for each shoot, its picture upright from the shoot's base to its tip.
 
-    The front of a card is the side away from the crown's centre, and the normals point away from that centre, so
+    The front of a card is the side away from the crown's centre, or the one that looks towards `front`, and the normals point away from that centre, so
     that the bush is shaded as one body. `own_share`, from 0 to 1, is how much of the direction of the card's front is
     mixed in: the game hides a card where its normals stand nearly across the view. With `both_sides` each card gets a
     back with the same normals. Without `crossed` a shoot has only the first card, whose lower and
@@ -130,7 +267,7 @@ def cards(shoots: list[Shoot], crown_centre: Vec3, sheet: dict[int, UvRect], wid
         u0, v0, u1, v1 = sheet[shoot.kind]
         for right in (first, cross(along, first)) if crossed else (first,):
             # not 0: with the centre in the plane of the card, rounding must not choose the side
-            if _dot(cross(right, along), outward) < -1e-9:
+            if _dot(cross(right, along), front or outward) < -1e-9:
                 right = tuple(-c for c in right)
             corners = [_add(shoot.at, right, -width / 2.0), _add(shoot.at, right, width / 2.0),
                        _add(tip, right, width / 2.0), _add(tip, right, -width / 2.0)]
@@ -139,17 +276,17 @@ def cards(shoots: list[Shoot], crown_centre: Vec3, sheet: dict[int, UvRect], wid
             own = cross(right, along)
             away = (unit(_sub(p, crown_centre)) if math.dist(p, crown_centre) > 0.0 else along for p in corners)
             normals = tuple(unit(_add(tuple((1.0 - own_share) * c for c in n), own, own_share)) for n in away)
-            front = Face(points=index, normals=normals, uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)),
-                         texture="", material="")
-            faces.append(front)
+            face = Face(points=index, normals=normals, uvs=((u0, v0), (u1, v0), (u1, v1), (u0, v1)),
+                        texture="", material="")
+            faces.append(face)
             if both_sides:
-                faces.append(Face(points=index[::-1], normals=normals[::-1], uvs=front.uvs[::-1],
+                faces.append(Face(points=index[::-1], normals=normals[::-1], uvs=face.uvs[::-1],
                                   texture="", material=""))
     return Mesh(points, faces)
 
 
 def cone(at: Vec3, way: Vec3, rect: UvRect, length: float) -> Mesh:
-    """A solid cone of a conifer, 20 triangles, that grows from `at`. Its skin is the picture of the cone from the front, on
+    """A solid cone of a conifer, 15 triangles, that grows from `at`, open where it sits on its twig. Its skin is the picture of the cone from the front, on
     both halves."""
     way = unit(way)
     side = unit((way[1], -way[0], 0.0)) if math.hypot(way[0], way[1]) > 1e-3 else (1.0, 0.0, 0.0)
@@ -164,35 +301,43 @@ def cone(at: Vec3, way: Vec3, rect: UvRect, length: float) -> Mesh:
         # the edges of the picture are clear, so it stays a little inside
         return point, around, (0.5 * (u0 + u1) + 0.42 * (u1 - u0) * out * c, v0 + (0.04 + 0.92 * up) * (v1 - v0))
 
-    corners = [place(0.0, 0.0, 0), *(place(0.26, 1.0, k) for k in range(5)), *(place(0.66, 0.74, k) for k in range(5)),
+    corners = [*(place(0.10, 0.90, k) for k in range(5)), *(place(0.62, 0.80, k) for k in range(5)),
                place(1.0, 0.0, 0)]
     faces = []
     for k in range(5):
         after = (k + 1) % 5
-        low, next_low, high, next_high = 1 + k, 1 + after, 6 + k, 6 + after
-        for corner in ((0, next_low, low), (low, next_low, next_high, high), (high, next_high, 11)):
-            normals = tuple(tuple(-c for c in way) if i == 0 else way if i == 11 else corners[i][1] for i in corner)
+        low, next_low, high, next_high = k, after, 5 + k, 5 + after
+        for corner in ((low, next_low, next_high, high), (high, next_high, 10)):
+            normals = tuple(way if i == 10 else corners[i][1] for i in corner)
             faces.append(Face(corner, normals, tuple(corners[i][2] for i in corner), "", ""))
     return Mesh([c[0] for c in corners], faces)
 
 
-def fitted(crown: Mesh, wood: Mesh, width: float, height: float, stiff: float = 0.6) -> Mesh:
-    """Crown and wood in one mesh whose box is `width` wide both ways and `height` high, with the foot of the stems in the
-    middle.
+class Fit(NamedTuple):
+    """How a crown is stretched and moved a little, so that its box is as wide both ways and as high as wanted, with the
+    foot of the stems in its middle."""
+    stretch: tuple[float, float, float]
+    move: tuple[float, float]
+    stiff: float
 
-    The crown is stretched and moved a little. The wood bends after it, from the stem outwards more and more until
-    `stiff` metres away; its heights, and what is below the ground, stay."""
+    def crown(self, p: Vec3) -> Vec3:
+        """Where a place of the crown comes to lie."""
+        (a, b, c), (x, y) = self.stretch, self.move
+        return p[0] * a + x, p[1] * b + y, p[2] * c
+
+    def stem(self, p: Vec3) -> Vec3:
+        """Where a place of a stem comes to lie: it bends after the crown, from the root outwards more and more until `stiff`
+        metres away. Its height stays, and so does what is below the ground."""
+        follow = min(1.0, math.hypot(p[0], p[1]) / self.stiff)
+        x, y, _ = self.crown(p)
+        return p[0] + follow * (x - p[0]), p[1] + follow * (y - p[1]), p[2]
+
+
+def fit(crown: Mesh, width: float, height: float, stiff: float = 0.6) -> Fit:
+    """What makes the box of the crown `width` wide both ways and `height` high."""
     low, high = ([f(p[i] for p in crown.points) for i in range(3)] for f in (min, max))
     stretch = [width / (b - a) for a, b in zip(low[:2], high[:2])]
-    move = [-0.5 * f * (a + b) for f, a, b in zip(stretch, low, high)]
-    up = height / high[2]
-
-    def bent(x, y, z):
-        follow = min(1.0, math.hypot(x, y) / stiff)
-        return x + follow * ((stretch[0] - 1.0) * x + move[0]), y + follow * ((stretch[1] - 1.0) * y + move[1]), z
-
-    leaves = [(x * stretch[0] + move[0], y * stretch[1] + move[1], z * up) for x, y, z in crown.points]
-    return join(Mesh(leaves, crown.faces), Mesh([bent(*p) for p in wood.points], wood.faces))
+    return Fit((*stretch, height / high[2]), tuple(-0.5 * f * (a + b) for f, a, b in zip(stretch, low, high)), stiff)
 
 
 def pictures(quads: list[tuple[Vec3, Vec3, Vec3, Vec3]], rects: list[UvRect]) -> Mesh:

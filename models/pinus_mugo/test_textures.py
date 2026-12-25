@@ -127,6 +127,30 @@ class Candles(unittest.TestCase):
         self.assertEqual(len({b.seed for b in textures.BRANCHES}), textures.BRANCHLETS)
 
 
+class Tips(unittest.TestCase):
+    """A shoot ends in a round tuft around its bud, not in a point."""
+
+    def shoot(self, half_width):
+        """A shoot 150 mm long, one pixel for each mm, that is `half_width(mm below the tip)` wide to each side."""
+        alpha = np.zeros((160, 120), np.uint8)
+        for row in range(150):
+            half = round(half_width(row))
+            alpha[10 + row, 60 - half:60 + half + 1] = 255
+        return alpha
+
+    def test_a_round_tuft_passes_and_a_spear_fails(self):
+        self.assertEqual(textures.tip_problems(self.shoot(lambda d: 28.0 * min(1.0, (d / 16.0) ** 0.5)), 1000.0, 0.05), [])
+        wrong = textures.tip_problems(self.shoot(lambda d: 28.0 * min(1.0, 0.25 + 0.75 * d / 60.0)), 1000.0, 0.05)
+        self.assertEqual(len(wrong), 1)
+        self.assertIn("16 mm below its tip", wrong[0])
+
+    def test_the_lower_shoots_beside_the_leader_do_not_count(self):
+        alpha = np.zeros((160, 300), np.uint8)
+        alpha[10:, 125:176] = 255
+        alpha[60:, :] = 255
+        self.assertEqual(textures.tip_problems(alpha, 1000.0, 0.033), [])
+
+
 class Bend(unittest.TestCase):
     def test_a_shoot_follows_its_line_and_keeps_its_thickness(self):
         z = np.linspace(0.0, 1.0, 50)

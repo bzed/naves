@@ -7,7 +7,7 @@ import math
 import random
 import unittest
 
-from plantkit.grow import Shoot, Stem, cards, cone, fitted, hull, pictures, stem_hull, tube
+from plantkit.grow import Shoot, Stem, Twig, branching, cards, cone, fit, hull, pictures, stem_hull, strip, tube
 
 # A stem that lies, turns up and ends upright, as a mountain pine branch does.
 STEM = Stem(line=[(0.0, 0.0, -0.3), (0.0, 0.0, 0.1), (0.5, 0.1, 0.2), (1.0, 0.3, 0.3), (1.2, 0.4, 0.8)],
@@ -231,11 +231,59 @@ class Hull(unittest.TestCase):
             hull([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 1.0, 0.0)], "component01", "wood.rvmat")
 
 
+class Branching(unittest.TestCase):
+    STEM = Stem([(0.0, 0.0, -0.3), (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, 1.5)], [0.04, 0.04, 0.03, 0.02])
+    ENDS = [((0.5 + 0.1 * k, 0.05 * k, 0.9 + 0.1 * (k % 3)), (0.0, 0.0, 1.0)) for k in range(6)]
+
+    def test_each_end_gets_a_twig_that_begins_on_other_wood(self):
+        twigs = branching([self.STEM], self.ENDS, thin=0.005, bend=9.0)
+        self.assertEqual(sorted(twig.line[-1] for twig in twigs), sorted(end for end, _ in self.ENDS))
+        lines = [self.STEM.line, *(twig.line for twig in twigs)]
+        for number, twig in enumerate(twigs):
+            start = twig.line[0]
+            # it lies on the straight line between two points of an earlier piece
+            gaps = [math.dist(a, start) + math.dist(start, b) - math.dist(a, b)
+                    for line in lines[:number + 1] for a, b in zip(line, line[1:])]
+            self.assertLess(min(gaps), 1e-9)
+            self.assertGreaterEqual(start[2], 0.0)
+
+    def test_limbs_fork_and_are_thicker_the_more_they_carry(self):
+        twigs = branching([self.STEM], self.ENDS, thin=0.005, bend=9.0)
+        on_the_stem = [twig for twig in twigs if twig.line[0][:2] == (0.0, 0.0)]
+        self.assertLess(len(on_the_stem), len(twigs))
+        self.assertEqual(sum(twig.carries for twig in on_the_stem), len(self.ENDS))
+        for twig in twigs:
+            self.assertAlmostEqual(twig.radii[0], 0.005 * twig.carries ** 0.45)
+            self.assertGreaterEqual(twig.radii[0], twig.radii[-1])
+            self.assertGreaterEqual(twig.radii[-1], 0.005)
+
+    def test_long_twigs_are_bent_and_low_places_left_out(self):
+        (twig,) = branching([self.STEM], [((1.0, 0.0, 0.3), (0.0, 0.0, 1.0))], thin=0.005, bend=0.5, lowest=0.2)
+        self.assertEqual(len(twig.line), 3)
+        self.assertGreaterEqual(twig.line[0][2], 0.2)
+
+    def test_a_strip_faces_outward_and_is_as_wide_as_a_twig(self):
+        twig = Twig([(0.5, 0.0, 0.5), (0.8, 0.0, 0.8), (1.0, 0.0, 1.2)], [0.01, 0.008, 0.005], 1)
+        for faces, wide in ((1, 0.02), (2, 0.02 * math.sin(math.radians(60.0))), (3, 0.02 * math.sin(math.radians(60.0)))):
+            mesh = strip(twig, faces, 0.25)
+            self.assertEqual(sum(len(f.points) - 2 for f in mesh.faces), 4 * faces)
+            ring = mesh.points[:faces + 1]
+            self.assertAlmostEqual(max(math.dist(a, b) for a in ring for b in ring), wide)
+            for face in mesh.faces:
+                a, b, _, d = (mesh.points[i] for i in face.points)
+                u, v = ([q - p for p, q in zip(a, other)] for other in (b, d))
+                normal = u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]
+                for corner in face.normals:
+                    self.assertGreaterEqual(sum(n * c for n, c in zip(normal, corner)), -1e-9)
+        with self.assertRaises(ValueError):
+            strip(twig, 4, 0.25)
+
+
 class OtherShapes(unittest.TestCase):
     def test_a_cone_grows_along_its_way_and_faces_outward(self):
         mesh = cone((1.0, 2.0, 3.0), (0.0, 0.0, 1.0), (0.2, 0.1, 0.4, 0.9), 0.05)
-        self.assertEqual(sum(len(f.points) - 2 for f in mesh.faces), 20)
-        self.assertAlmostEqual(min(p[2] for p in mesh.points), 3.0)
+        self.assertEqual(sum(len(f.points) - 2 for f in mesh.faces), 15)  # open at its foot
+        self.assertAlmostEqual(min(p[2] for p in mesh.points), 3.005)
         self.assertAlmostEqual(max(p[2] for p in mesh.points), 3.05)
         for face in mesh.faces:
             a, b, c = (mesh.points[i] for i in face.points[:3])
@@ -248,15 +296,15 @@ class OtherShapes(unittest.TestCase):
 
     def test_a_fitted_bush_has_the_wanted_box_and_keeps_its_foot(self):
         crown = cards([Shoot((0.1, 0.05, 0.0), (0.0, 0.0, 1.0), 1.0, 0)], CENTRE, SHEET, width=2.6, both_sides=False)
-        wood = tube(Stem([(0.0, 0.0, -0.3), (0.0, 0.0, 0.0), (0.9, 0.2, 0.5)], [0.02, 0.02, 0.01]), 3, 0.25)
-        mesh = fitted(crown, wood, 3.0, 2.0)
-        low, high = ([f(c) for c in zip(*mesh.points[:len(crown.points)])] for f in (min, max))
+        fitted = fit(crown, 3.0, 2.0)
+        low, high = ([f(c) for c in zip(*(fitted.crown(p) for p in crown.points))] for f in (min, max))
         for value, wanted in zip(low + high, (-1.5, -1.5, 0.0, 1.5, 1.5, 2.0)):
             self.assertAlmostEqual(value, wanted)
-        self.assertEqual(len(mesh.faces), len(crown.faces) + len(wood.faces))
-        for before, after in zip(wood.points[:3], mesh.points[len(crown.points):]):
-            self.assertLess(math.dist(before, after), 0.01)  # the lowest ring hardly moves
-            self.assertEqual(before[2], after[2])
+        self.assertEqual(fitted.stem((0.0, 0.0, -0.3)), (0.0, 0.0, -0.3))
+        far = fitted.stem((0.9, 0.2, 0.5))
+        self.assertEqual(far[2], 0.5)  # its height stays
+        for value, wanted in zip(far[:2], fitted.crown((0.9, 0.2, 0.5))):
+            self.assertAlmostEqual(value, wanted)
 
     def test_a_picture_is_seen_from_both_sides(self):
         quad = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 0.0, 2.0), (0.0, 0.0, 2.0))

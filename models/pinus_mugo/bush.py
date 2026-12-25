@@ -7,8 +7,9 @@
 The crown is a skin of cards. Branchlets, pictures of several shoots on one twig, stand upright on crossed cards with
 their tips on the outline. Below the tips lie mats, pictures of the crown from above, which close it from there, and
 behind them stands a fill of single cards, so that one does not look through the bush. Large mats low inside hide the
-ground. All cards have a back, because the game does not draw faces seen from behind. Metres, Z up; the stem stands at
-the origin.
+ground. The cards have a back, because the game does not draw faces seen from behind; only the mats need none. Twigs lead
+from the stems to the foot of each branchlet (`plantkit.grow.branching`), so that none floats. Metres, Z up; the stem
+stands at the origin.
 """
 import argparse
 import json
@@ -17,7 +18,7 @@ import random
 from pathlib import Path
 from typing import NamedTuple
 
-from plantkit.grow import Shoot, Stem, cards, cone, fitted, hull, pictures, stem_hull, tube, unit
+from plantkit.grow import Shoot, Stem, branching, cards, cone, fit, hull, pictures, stem_hull, strip, tube, unit
 from plantkit.mlod import Lod, Mesh, dressed, join, to_json
 
 PATH = "naves\\plants\\pinus_mugo\\"
@@ -32,8 +33,10 @@ CONE_M = 0.048
 # a card where its normals stand nearly across the view, and pure outward normals thin out the edge of the bush.
 OWN_NORMAL_SHARE = 0.5
 
+TWIG = 0.0055  # half as thick as the twig at the foot of a branchlet's picture
+LIMB = 4  # a twig that carries as many shoots is closed around, others have no face towards the stem
 STUB = 0.3  # how far the stems go on below the ground
-MAT_GROWS = 1.15  # a mat does not get larger than this in the levels farther away
+INNER_GROWS = 1.15  # mats and thickets do not get larger than this in the levels farther away
 # the names in sheet.json of the crown from above and of its inside from the side; the branchlets are "0", "1", ...
 MAT, THICKET = "mat", "thicket"
 
@@ -41,7 +44,7 @@ MAT, THICKET = "mat", "thicket"
 class Level(NamedTuple):
     """What a near level has of the whole bush."""
     share: float  # of the branchlets
-    size: float  # how many times wider and longer branchlets and thickets are
+    size: float  # how many times wider and longer the branchlets are
     swing: float  # radians that they are turned further, for cards into all directions in a small share too
     widest: float  # how many times wider a branchlet gets at most when the ground makes it shorter
     thickets: float  # share of the thickets
@@ -50,24 +53,24 @@ class Level(NamedTuple):
     stems: float  # share of the stems
     sides: int  # of a stem
     places: tuple  # of stem_lines that the stems keep: the first two always, so that the lowest ring lies level
-    boughs: bool  # from the stems to the lowest branchlets
+    twigs: int  # faces around the twigs that carry the branchlets, 0 for none
 
 
-_NEAREST = Level(share=1.0, size=1.0, swing=0.0, widest=1.5, thickets=1.0, mats=1.0, floor=1.0, stems=1.0, sides=4,
-                 places=(0, 1, 2, 3, 4, 5), boughs=True)
+_NEAREST = Level(share=1.0, size=1.0, swing=0.0, widest=1.5, thickets=1.0, mats=1.0, floor=1.0, stems=1.0, sides=3,
+                 places=(0, 1, 2, 4, 5), twigs=2)
 # The sizes are nominal: what comes out is about 1.22 and 1.73 times, because the ground shortens the low branchlets and
-# `fitted` brings the crown back to its box.
+# `fit` brings the crown back to its box.
 _LEVELS = {
     "flat": {1: _NEAREST,
-             2: Level(share=0.605, size=1.29, swing=0.0, widest=1.85, thickets=0.5, mats=0.3, floor=1.0, stems=0.5,
-                      sides=3, places=(0, 1, 5), boughs=True),
-             3: Level(share=0.315, size=1.89, swing=0.1, widest=1.85, thickets=0.05, mats=0.0, floor=0.88, stems=0.34,
-                      sides=3, places=(0, 1, 5), boughs=False)},
+             2: Level(share=0.605, size=1.27, swing=0.27, widest=2.04, thickets=0.71, mats=0.61, floor=1.95, stems=0.5,
+                      sides=3, places=(0, 1, 5), twigs=1),
+             3: Level(share=0.315, size=1.89, swing=0.48, widest=1.73, thickets=0.07, mats=0.57, floor=1.20, stems=0.34,
+                      sides=3, places=(0, 1, 5), twigs=0)},
     "full": {1: _NEAREST,
-             2: Level(share=0.605, size=1.25, swing=0.0, widest=1.85, thickets=0.5, mats=0.6, floor=1.0, stems=0.5,
-                      sides=3, places=(0, 1, 5), boughs=True),
-             3: Level(share=0.315, size=1.84, swing=0.0, widest=1.85, thickets=0.1, mats=0.0, floor=1.1, stems=0.34,
-                      sides=3, places=(0, 1, 5), boughs=False)}}
+             2: Level(share=0.605, size=1.26, swing=0.32, widest=2.13, thickets=0.94, mats=0.86, floor=1.60, stems=0.5,
+                      sides=3, places=(0, 1, 5), twigs=1),
+             3: Level(share=0.315, size=1.83, swing=0.57, widest=1.70, thickets=0.72, mats=0.22, floor=1.75, stems=0.34,
+                      sides=3, places=(0, 1, 5), twigs=0)}}
 
 # where the pictures of the whole bush are in the far texture, twice as wide as high: front, side, from above
 FAR_RECTS = ((0.01, 0.52, 0.49, 0.98), (0.01, 0.02, 0.49, 0.48), (0.51, 0.02, 0.99, 0.98))
@@ -87,11 +90,14 @@ class Shape(NamedTuple):
     branchlets: int
     size: tuple  # from the smallest to the largest branchlet, 1 is as on the sheet
     mats: int
+    mat_size: tuple  # from the smallest to the largest, as above
     depth: float  # how far below the outline the mats lie, in metres
-    fill: int
+    fill: int  # thickets behind the branchlets
+    fill_size: tuple
     stems: int
     creeping: float  # the share of a stem's length that lies on the ground
-    twigs: int  # bare side branches in the nearest level
+    bend: float  # longer twigs are bent, in metres
+    lowest: float  # above the ground, where twigs leave the stems, in metres
     cones: int
     floor: int  # large mats low inside
     floor_size: float
@@ -103,16 +109,16 @@ FLAT = Shape(
     name="flat", height=1.0, width=3.0, seed=13,
     profile=((0.0, 0.86), (0.40, 0.92), (0.72, 0.84), (0.92, 0.62), (1.0, 0.36), (0.97, 0.20)),
     lean=(0.10, 0.36), lobes=0.64, bumps=0.20, centre=-0.9,
-    branchlets=124, size=(0.78, 1.18), mats=40, depth=0.22, fill=18,
-    stems=7, creeping=0.7, twigs=3, cones=8,
-    floor=33, floor_size=2.95, floor_out=0.86, skirt=0.08)
+    branchlets=116, size=(0.78, 1.18), mats=45, mat_size=(1.93, 2.23), depth=0.29, fill=16, fill_size=(2.29, 2.64),
+    stems=7, creeping=0.7, bend=0.6, lowest=0.0, cones=8,
+    floor=33, floor_size=2.95, floor_out=0.79, skirt=0.08)
 FULL = Shape(
     name="full", height=2.5, width=3.5, seed=1,
     profile=((0.0, 0.92), (0.30, 0.95), (0.60, 0.84), (0.85, 0.64), (1.0, 0.46), (0.98, 0.37), (0.90, 0.27)),
     lean=(0.08, 0.36), lobes=0.18, bumps=0.09, centre=0.05,
-    branchlets=110, size=(0.87, 1.37), mats=44, depth=0.32, fill=49,
-    stems=6, creeping=0.0, twigs=2, cones=16,
-    floor=28, floor_size=3.3, floor_out=0.74, skirt=0.11)
+    branchlets=98, size=(0.87, 1.37), mats=59, mat_size=(2.25, 2.58), depth=0.31, fill=32, fill_size=(3.01, 3.46),
+    stems=6, creeping=0.0, bend=0.89, lowest=0.12, cones=16,
+    floor=20, floor_size=3.3, floor_out=0.83, skirt=0.11)
 SHAPES = FLAT, FULL
 
 
@@ -222,7 +228,7 @@ def _mats(shape, crown):
         way = math.cos(slope) * math.cos(turn), math.cos(slope) * math.sin(turn), -math.sin(slope)
         inside = 0.90 - 0.40 * edge
         found.append(((inside * x, inside * y, max(0.18, z - rng.uniform(0.7, 1.3) * shape.depth)), way,
-                      rng.uniform(1.5, 1.7) * shape.size[1]))
+                      rng.uniform(*shape.mat_size)))
     return found
 
 
@@ -234,7 +240,7 @@ def _fill(shape, crown):
         x, y, z = crown.point(angle, t)
         inside = 1.0 - rng.uniform(0.6, 1.2) * shape.depth / math.hypot(x, y)
         way = unit((0.55 * math.cos(angle) + rng.gauss(0.0, 0.1), 0.55 * math.sin(angle) + rng.gauss(0.0, 0.1), 1.0))
-        found.append(((inside * x, inside * y, z - 0.25 * shape.depth), way, rng.uniform(1.6, 2.0) * shape.size[1],
+        found.append(((inside * x, inside * y, z - 0.25 * shape.depth), way, rng.uniform(*shape.fill_size),
                       rng.uniform(-0.45, 0.45)))
     return found
 
@@ -326,54 +332,33 @@ def stem_lines(shape):
     return lines
 
 
-def _drawn(shape, level):
-    """The stems that a level has, as (number, line), with only the places that it keeps."""
+def _stems(shape, level, place):
+    """The stems that a level has, with only the places that it keeps, and each of these where `place` puts it."""
     lines = stem_lines(shape)
-    count = int(level.stems * len(lines))
-    return [(n, [lines[n][k] for k in level.places]) for n in (k * len(lines) // count for k in range(count))]
-
-
-def _stems(shape, level):
-    meshes = []
-    last = len(stem_lines(shape)[0]) - 1
-    for number, line in _drawn(shape, level):
+    count, last = int(level.stems * len(lines)), len(lines[0]) - 1
+    found = []
+    for number in (k * len(lines) // count for k in range(count)):
         thick = (0.040 if shape.creeping else 0.050) * (1.0 - 0.08 * (number % 3))
-        radii = [thick * (1.0 - 0.75 * k / last) for k in level.places]
-        meshes.append(tube(Stem(line, radii), level.sides, BARK_M))
-    return join(*meshes)
+        found.append(Stem([place(lines[number][k]) for k in level.places],
+                          [thick * (1.0 - 0.75 * k / last) for k in level.places]))
+    return found
 
 
-def _twigs(shape, feet):
-    """Bare side branches from the stems up to some of the branchlets."""
-    lines = stem_lines(shape)
-    meshes = []
-    for foot in feet[:shape.twigs]:
-        start = min((_along(a, b, t) for line in lines for a, b in zip(line[2:], line[3:]) for t in (0.0, 0.33, 0.67)),
-                    key=lambda p: math.dist(p, foot) + (0.0 if p[2] < foot[2] else 1.0))
-        middle = _along(start, foot, 0.55)
-        middle = (middle[0], middle[1], max(0.03, middle[2] - 0.15 * math.dist(start, foot)))
-        meshes.append(tube(Stem([start, middle, foot], [0.016, 0.011, 0.005]), 3, BARK_M))
-    return join(*meshes)
+def _wood(shape, level, stems, shoots):
+    """The stems, and the twigs from them to the feet of the shoots."""
+    twigs = []
+    if level.twigs:
+        # a little into the shoot, so that no gap shows
+        ends = [(tuple(a + 0.01 * w for a, w in zip(s.at, s.direction)), s.direction) for s in shoots]
+        twigs = [strip(twig, level.twigs + (level.twigs > 1 and twig.carries >= LIMB), BARK_M)
+                 for twig in branching(stems, ends, TWIG, shape.bend, shape.lowest)]
+    return dressed(join(*(tube(stem, level.sides, BARK_M) for stem in stems), *twigs), *BARK)
 
 
-def _boughs(shape, level, feet):
-    """A straight bough from the stems of the level to each of the lowest branchlets at the edge, whose feet can be seen:
-    without it they stand there like seedlings."""
-    places = [_along(a, b, t / 6.0) for _, line in _drawn(shape, level) for a, b in zip(line[1:], line[2:])
-              for t in range(7)]
-    meshes = [Mesh([], [])]
-    for foot in feet:
-        if foot[2] < 0.10 * shape.height + 0.10 and math.hypot(foot[0], foot[1]) > 0.27 * shape.width:
-            start = min((p for p in places if p[2] <= max(foot[2], 0.15)), key=lambda p: math.dist(p, foot))
-            start = start[0], start[1], max(start[2], 0.03)
-            meshes.append(tube(Stem([start, foot], [0.014, 0.005]), 3, BARK_M))
-    return join(*meshes)
-
-
-def _card(shape, shoot, rect, width, look, crossed=False):
-    """The card or the crossed cards of one shoot, with the picture at `rect`."""
+def _card(shape, shoot, rect, width, look, crossed=False, back=True):
+    """The card or the crossed cards of one shoot, with the picture at `rect`. Without a back it looks up."""
     return dressed(cards([shoot], crown_centre=(0.0, 0.0, shape.centre * shape.height), sheet={0: rect}, width=width,
-                         both_sides=True, own_share=OWN_NORMAL_SHARE, crossed=crossed), *look)
+                         both_sides=back, own_share=OWN_NORMAL_SHARE, crossed=crossed, front=None if back else (0.0, 0.0, 1.0)), *look)
 
 
 def _branchlet_cards(shape, crown, sheet, level):
@@ -393,10 +378,11 @@ def _branchlet_cards(shape, crown, sheet, level):
 def _thicket_cards(shape, crown, sheet, level):
     fill = _fill(shape, crown)
     rect = sheet["branches"][THICKET]
+    grown = min(level.size, INNER_GROWS)
     meshes = []
     for tip, way, own, turn in fill[:round(level.thickets * len(fill))]:
         width, length = _size(rect, sheet["branch_sheet_m"])
-        shoot, width = _shoot_to(tip, way, own * level.size * length, own * level.size * width, turn)
+        shoot, width = _shoot_to(tip, way, own * grown * length, own * grown * width, turn)
         meshes.append(_card(shape, shoot, rect, width, BRANCHES))
     return meshes
 
@@ -406,25 +392,26 @@ def _mat_cards(shape, crown, sheet, level, tips):
     mats = _mats(shape, crown)
     rect = sheet["branches"][MAT]
     width, length = _size(rect, sheet["branch_sheet_m"])
-    grown = min(level.size, MAT_GROWS)
+    grown = min(level.size, INNER_GROWS)
     upper = [(middle, way, grown * own) for middle, way, own in mats[:round(level.mats * len(mats))]]
     meshes = []
     for middle, way, own in upper + _floor(shape, crown, round(level.floor * shape.floor)):
         long, wide = own * length, own * width
         foot = _below_the_tips(middle, way, long, wide, tips, 0.25 + 0.17 * level.size, crown)
         if foot is not None:
-            meshes.append(_card(shape, Shoot(foot, way, long, 0), rect, wide, BRANCHES))
+            meshes.append(_card(shape, Shoot(foot, way, long, 0), rect, wide, BRANCHES, back=False))
     return meshes
 
 
 def _cone_cards(shape, crown, sheet, solid):
-    """The shoots with cones: solid ones on a shoot without, or the pictures 2 and 3, which have some."""
-    meshes = []
+    """The shoots with cones, solid ones on a shoot without or the pictures 2 and 3, which have some, and where they stand."""
+    meshes, stand = [], []
     for tip, way, colour, count in _cone_groups(shape, crown):
         rect = sheet["shoots"]["0" if solid else {"violet": "2", "brown": "3"}[colour]]
         width, length = _size(rect, sheet["shoot_sheet_m"])
         shoot, width = _shoot_to(tip, way, 1.25 * length, 1.25 * width, 0.0)
         meshes.append(_card(shape, shoot, rect, width, SHOOTS, crossed=True))
+        stand.append(shoot)
         if solid:
             outward = math.atan2(tip[1], tip[0])
             at = _along(shoot.at, tip, 0.72 if colour == "violet" else 0.52)
@@ -434,17 +421,21 @@ def _cone_cards(shape, crown, sheet, solid):
                 flat = math.cos(angle), math.sin(angle)
                 foot = (at[0] + 0.022 * flat[0], at[1] + 0.022 * flat[1], at[2] + 0.012 * (k % 2))
                 meshes.append(dressed(cone(foot, (*flat, 0.55), sheet["cones"][colour], CONE_M), *SHOOTS))
-    return meshes
+    return meshes, stand
 
 
-def _crown_mesh(shape, sheet, number):
-    """The cards of a level and its cones, in the size that they come out, and the feet of the branchlets."""
+def _near_level(shape, sheet, number):
+    """The cards, the cones and the wood of a level."""
     crown, level = _Crown(shape), _LEVELS[shape.name][number]
-    branchlets, stand = _branchlet_cards(shape, crown, sheet, level)
-    tips = [_along(s.at, tuple(a + w for a, w in zip(s.at, s.direction)), s.length) for s in stand]
-    cones = _cone_cards(shape, crown, sheet, solid=number == 1) if number < 3 else []
-    return join(*branchlets, *_thicket_cards(shape, crown, sheet, level), *_mat_cards(shape, crown, sheet, level, tips),
-                *cones), [s.at for s in stand]
+    branchlets, shoots = _branchlet_cards(shape, crown, sheet, level)
+    tips = [_along(s.at, tuple(a + w for a, w in zip(s.at, s.direction)), s.length) for s in shoots]
+    cones, with_cones = _cone_cards(shape, crown, sheet, solid=number == 1) if number < 3 else ([], [])
+    leaves = join(*branchlets, *_thicket_cards(shape, crown, sheet, level),
+                  *_mat_cards(shape, crown, sheet, level, tips), *cones)
+    fitted = fit(leaves, shape.width, shape.height)
+    shoots = [s._replace(at=fitted.crown(s.at)) for s in shoots + with_cones]
+    return join(Mesh([fitted.crown(p) for p in leaves.points], leaves.faces),
+                _wood(shape, level, _stems(shape, level, fitted.stem), shoots))
 
 
 def far_cards(shape):
@@ -484,11 +475,8 @@ def levels(shape: Shape, sheet: dict) -> list[Lod]:
     """The LODs of a bush; `sheet` is what sheet.json holds."""
     quiet = {"lodnoshadow": "1"}
     visual = []
-    for number, level in _LEVELS[shape.name].items():
-        crown, feet = _crown_mesh(shape, sheet, number)
-        wood = join(_stems(shape, level), *([_boughs(shape, level, feet)] if level.boughs else []),
-                    *([_twigs(shape, feet)] if number == 1 else []))
-        visual.append(Lod(float(number), fitted(crown, dressed(wood, *BARK), shape.width, shape.height), dict(quiet)))
+    for number in _LEVELS[shape.name]:
+        visual.append(Lod(float(number), _near_level(shape, sheet, number), dict(quiet)))
     last = _far(shape)
     everything = {"lod4": (list(range(len(last.points))), list(range(len(last.faces))))}
     middle = 0.5 * shape.height

@@ -63,7 +63,10 @@ The scratch folder is made in `/var/tmp`, or in `NAVES_MODELS_TMP`.
   lying card is a dark line from the side and shades what is below it with a straight edge.
 - **The far pictures** `pinusmugo_*_far_ca` are level 0 as `bush.py` makes it, rendered by `textures.py`. Change the bush, and they
   change with the next build.
-- **Single cones:** `_cone` in `textures.py` models each kind of cone as a mesh. The solid cones of level 0 are only 15 faces with
+- **Wood:** `branching` in `plantkit/grow.py` leads twigs from the stems to the foot of every branchlet, first to the farthest;
+  the others leave these, so there are limbs that fork. Level 0 draws them as ridges without a side towards the stem (closed
+  around where they carry four branchlets or more), level 1 as bands, level 2 not at all.
+- **Single cones:** `_cone` in `textures.py` models each kind of cone as a mesh. The solid cones of level 0 are only 10 faces with
   its picture.
 - `dayzmake model check -v` has no errors and no warnings for them. These notes stay: a card and its back enclose no volume, so
   rounding can make such a pair "inside out" (if it is so for all pairs of a level, it is a warning);
