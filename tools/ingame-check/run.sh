@@ -14,9 +14,10 @@
 # /var/tmp or /tmp and gets the shots, index.md, contact sheets (sheet1.png ...), the server tree and logs.
 # The same sites.json gives the same sites, so a later run is comparable with an earlier one.
 #
-# What it never does: edit, replace or delete a file of the player's settings (it only compares
-# Documents/DayZ/steamuser_settings.DayZProfile before and after and fails on any difference but the
-# lastMP* lines the game writes by itself); pass -name= or -profiles= to the client; start a game
+# What it never does: edit, replace or delete a file of the player's settings, with one exception: a key
+# preset (*.dayz_preset_*.xml) that the run's own client rewrote is put back from the copy made at the start
+# (see presets.sh). It only compares Documents/DayZ/steamuser_settings.DayZProfile before and after and fails
+# on any difference but the lastMP* lines the game writes by itself. It never does this either: pass -name= or -profiles= to the client; start a game
 # while one is running; use the default ports. Its own files in the client's profile folder (nc_*.txt)
 # are removed again, and so is every symlink it made in the DayZ install. Client, server and sway are
 # stopped when it ends, also on failure.
@@ -52,6 +53,8 @@ HERE=$(cd "$(dirname "$0")" && pwd -P)
 . "$HERE/client_env.sh"
 # shellcheck source=tools/ingame-check/mods.sh
 . "$HERE/mods.sh"
+# shellcheck source=tools/ingame-check/presets.sh
+. "$HERE/presets.sh"
 STEAM_ROOT=${STEAM_ROOT:-$HOME/.steam/debian-installation}
 SCRIPTS=${DAYZ_DEV_SCRIPTS:-$HOME/.claude/skills/dayz-dev/scripts}
 INSTALL=$STEAM_ROOT/steamapps/common/DayZ
@@ -108,9 +111,7 @@ START_OUTCOME=
 START_TIME=
 
 # --- the player's settings: copy before, compare after -------------------------------------------------
-rm -rf "$OUT/documents-before"
-mkdir -p "$OUT/documents-before"
-for f in "$DOCS"/*; do [ -f "$f" ] && cp -p "$f" "$OUT/documents-before/"; done
+copy_documents "$DOCS" "$OUT"
 
 check_settings() {
   local changed=0 f
@@ -123,6 +124,7 @@ check_settings() {
   fi
   for f in "$OUT"/documents-before/*; do
     [ "$(basename "$f")" = "$SETTINGS" ] && continue
+    case $f in *.dayz_preset_*.xml) continue ;; esac # restore_presets
     cmp -s "$f" "$DOCS/$(basename "$f")" || echo "note: the game itself rewrote $(basename "$f")" >&2
   done
   return $changed
@@ -164,10 +166,15 @@ cleanup() {
   unlink_ours
   rm -f "$CLIENT_PROFILE/nc_cam.txt" "$CLIENT_PROFILE/nc_cam.txt.tmp" "$CLIENT_PROFILE/nc_ack.txt" \
     "$CLIENT_PROFILE/nc_client.txt"
+  stop_preset_watch "$OUT"
   check_settings || status=1
+  # after check_settings: it may rename the copy
+  restore_presets "$DOCS" "$OUT" "$STATE" || status=1
   exit $status
 }
 trap cleanup EXIT INT TERM
+rm -f "$STATE/wayland-display" # of an earlier run: until our client runs, every client is a foreign one
+start_preset_watch "$DOCS" "$OUT" "$STATE"
 
 # --- the helper mod, signed with a key made here -------------------------------------------------------
 rm -rf "$CAM"

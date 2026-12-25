@@ -98,9 +98,19 @@ loaded: a mod that they require, but that no model of the map comes from, is not
 
 - It refuses to start while a DayZ client runs, with less than 20 GB of free memory, or if it would overwrite
   a file it did not make.
-- It copies the player's files in `Documents/DayZ/` before and compares `steamuser_settings.DayZProfile` after:
-  any difference apart from the `lastMP*` lines that the game writes when it connects fails the run. It never
-  edits, replaces or deletes those files.
+- It copies the player's files in `Documents/DayZ/` to `documents-before/` in the out folder before and compares
+  `steamuser_settings.DayZProfile` after: any difference apart from the `lastMP*` lines that the game writes when it
+  connects fails the run. It never edits, replaces or deletes those files, apart from the key presets below.
+- The key presets (`*.dayz_preset_*.xml`) hold the player's key bindings. The run starts the client without the
+  player's mods, and the game then rewrites such a file without the mods' keys. After the run's client has ended,
+  every preset that differs from the copy, or is gone, is put back from it, byte for byte and with its time, with one
+  line of output (`presets.sh`). Presets that did not exist before stay.
+- A preset is **not** put back when a version of the player's could be lost: a DayZ client that is not the run's was
+  seen at any time during the run or runs at its end, the file changed after the run's client ended, the run's client
+  was never seen or is still running, or the watch of the clients did not run to the end. The run then fails and names
+  the player's version, moved to `documents-kept.*/` in the out folder. No run removes such a folder; delete it by
+  hand. A copy that differs from the player's presets when the next run starts (e.g. after a killed run) is kept the
+  same way. After a run that was killed hard, nothing is put back: copy the preset from `documents-before/` yourself.
 - Its only files in the client's profile folder are `nc_cam.txt`, `nc_ack.txt` and `nc_client.txt`, removed
   at the end.
 - A run that was killed hard leaves its `@naves_<world>` and `@NavesCam` symlinks in the install. A new run removes
