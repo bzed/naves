@@ -182,7 +182,7 @@ The method is that of the study (section 3); its values:
 3. A grid of 0.15 m (0.25 m when the box with 3 m margin is 4000 m² or more). Blocked at height `h`: the slices of all parts, **doors shut**, at `h + 0.6` and `h + 1.2`. *Outside* is what a flood from the grid's corner reaches.
 4. **Door**: a door selection at least 1.4 m high and 0.5 m wide. Sample both sides at 0.5, 0.75 and 1.0 m, in the middle and at ±0.3 of the width. More than 60 % outside on exactly one side: an entrance towards that side. On both sides: a gate, no entrance. On neither: an inner door.
 5. **Opening**: floor (roadway triangles, |normal.y| > 0.7, height −0.4 to 1.6 m) with a roof above (slices 2.4 to 6.5 m over the floor), reached by the flood with all doors shut, and the edge to the open at least 0.8 m wide. `dir` points to the open side.
-6. `stairs`: roadway outside the outline within 2 m of the entrance, at least 0.15 m above the zero and lower than the sill. `enterable`: an entrance whose inner side has floor within 1.5 m.
+6. `stairs`: roadway on the outer side of the entrance that the flood reaches (the outline holds the steps too) within 2 m of it, at least 0.15 m above the zero and lower than the sill. `enterable`: an entrance whose inner side has floor within 1.5 m.
 
 - [ ] **Step 1: Failing tests** with synthetic models (a helper `house(walls, doors, floor)` that builds meshes from boxes): `a_door_faces_out`; `two_doors_on_two_sides`; `an_inner_door_is_no_entrance`; `an_open_side_is_an_opening`; `a_porch_is_no_opening_into_the_house`; `a_locked_block_has_no_entrance`;
   `stairs_are_seen` (sill 0.9 m); `the_foundation_is_depth_not_height`; `an_auto_centred_model_is_lifted`; `a_garden_gate_is_no_entrance`; `a_mesh_with_a_bad_index_is_an_error`; `not_a_number_is_an_error`.
@@ -200,7 +200,7 @@ The method is that of the study (section 3); its values:
 pub enum Category { House, RowHouse, Apartment, Shop, Office, Hotel, Church, Chapel, School, Hospital, FireStation, Police, Barn, Stable, Greenhouse,
     Workshop, Warehouse, Industrial, Garage, Shed, Hut, Station, Special }
 pub enum Style { City, Village, Rural, Any }
-pub struct BuildingModel { pub path: String /* lower case, `\` */, pub shape: Shape, pub category: Category, pub style: Style, pub weight: f64, pub storeys: u8, pub usage: Vec<String>, pub loot: bool }
+pub struct BuildingModel { pub path: String /* lower case, `\` */, pub shape: Shape, pub category: Category, pub style: Style, pub weight: f64, pub storeys: u8, pub usage: Vec<String>, pub loot: bool, pub archive: String /* file name, for messages */ }
 // naves-export
 pub struct BuildingCatalog { /* sorted by path */ }
 impl BuildingCatalog {
@@ -214,7 +214,7 @@ pub fn parse_tags(text: &str) -> Result<Tags, BuildingCatalogError>;
 ```
 
 - **Which models**: `dz\structures…` of the base game's archives, through `GameFiles::open(server, &[])`; `structures_bliss` (Livonia) included, Sakhal and Nasdara left out; not `_dam` or `_snow` names; no walls, roads, rail, ruins, signs, wrecks, furniture, bridges, lamps, poles, tanks, containers (the study's filter `BAD` of folder and name parts, as a table in the code), rectangle side at most 150 m.
-- **Tag file**: `[model."<path>"]` with optional `category`, `style`, `weight` (0 to 10, default 1), `storeys`, `exclude`, `entrances` (replace the found ones). Unknown key, unknown category, a path not lower case or refused by `check_model_path`: an error with the line. A tagged model the install lacks: a warning. At most 5000 entries.
+- **Tag file**: `[model."<path>"]` with optional `category`, `style`, `weight` (0 to 10, default 1), `storeys`, `exclude`, `entrances` (replace the found ones), `enterable` (wins over what follows from the entrances), `floor` (-5 to 5 m, replaces the found one). Unknown key, unknown category, a path not lower case or refused by `check_model_path`: an error with the line. A tagged model the install lacks: a warning. At most 5000 entries.
 - **Category without a tag**, first that fits: model property `map` (`house`, `church`, `chapel`, `hospital`, `busstop` → Special…), then folder and name (`church`, `chapel`, `barn`, `cowshed`/`stable`, `greenhouse`, `garage`, `shed`, `hut`, `school`, `hospital`/`health`, `police`, `firestation`, `hotel`, `shop`/`store`/`market`/`pub`, `office`, `warehouse`,
   `workshop`, `industrial`, `rail`+`station`), then folder `residential\houses`: `House`, over 250 m² or 4 storeys `Apartment`. Else `Special`. `storeys = max(1, round((height − 1.5) / 2.9))`.
 - **Cache**: `<cache>/buildings/catalog.json`, with `cached`/`write_cache`; key = file list of the archives with size and time, the hash of `mapgroupproto.xml`, the hash of the tag file, `EPOCH: u32`. A damaged cache is rebuilt.
@@ -318,19 +318,19 @@ pub fn provisional<'a>(site: &Site, category: Category, set: &ModelSet<'a>, seed
 /// Rule 5, over the chosen sites in the order of their ids.
 pub fn vary<'a>(chosen: &[(usize, &'a BuildingModel)], sites: &[Site], set: &ModelSet<'a>, seed: u64,
     fits: &mut dyn FnMut(usize /* site */, &BuildingModel /* now */, &BuildingModel /* instead */) -> bool) -> Vec<&'a BuildingModel>;
-/// The next smaller model of the category (area), for a landmark that does not fit; or the next with fewer storeys, for a site without a height.
+/// The next smaller model of the category (area), for a landmark that does not fit; or the next lower one by `shape.height` (halls all have one storey), for a site without a height.
 pub fn smaller<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel>;
 pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel>;
 ```
 
 - Category in the order: own tags (`building`, `amenity`, `shop`, `tourism`, `historic`, `man_made`), `inside`, `around`, then group and size (6.5 rule 1). `farm_auxiliary` and `cowshed`: Stable from 150 m², `barn`: Barn. On a farm the others are Barn from 120 m², Stable never by size, Shed below 60 m², Workshop between.
-- Score, higher wins: size match `1 − (|ln(L/l)| + |ln(W/w)|)`, weight 4; storeys equal to `building:levels` 1, one off 0.5; enterable 1; loot 0.5; the whole times the tag's `weight`. Difference under 1e-9 is a tie: smaller `hash_of(seed, ["building", id, path])`.
+- Score, higher wins: size match `1 / (1 + |ln(L/l)| + |ln(W/w)|)` (never negative, as factors follow), weight 4; storeys equal to `building:levels` 1, one off 0.5; enterable 1; loot 0.5; the whole times the tag's `weight`, and times 0.5 when the style does not fit (city: town; village: village and single; rural: farm and single; any: everywhere). Difference under 1e-9 is a tie: smaller `hash_of(seed, ["building", id, path])`.
 - Fit 0.7 to 1.25 for both sides; long with long. None fits: nearest size of the category; empty category: this table, then None. RowHouse→House, Apartment→House, Office→Shop→House, Hotel→Apartment, Chapel→Church→Hut, School→Office, Hospital→School, FireStation→Garage, Police→Office, Stable→Barn, Greenhouse→Shed, Workshop→Warehouse→Barn,
   Industrial→Warehouse, Garage→Shed, Hut→Shed, Station→None.
 - `vary`: a model of one of the three nearest already done sites is taken only if no other scores and is within 10 % of the provisional length and width and `fits`. RowHouse and landmarks are left alone.
 
 - [ ] **Step 1: Failing tests:** `each_tag_of_the_table`; `yes_in_a_village_is_a_house_and_above_250_m2_an_apartment_house`; `the_first_building_of_a_farm_is_the_house`; `touching_town_houses_are_row_houses`; `a_shop_inside_makes_a_shop`; `a_long_house_gets_a_long_model`; `nothing_fits_takes_the_nearest_size`;
-  `an_empty_category_uses_its_neighbour_and_then_none`; `special_is_never_chosen`; `the_choice_does_not_depend_on_the_order`; `another_seed_gives_other_ties`; `neighbours_differ_when_a_similar_model_exists`; `vary_keeps_the_size_within_10_percent`.
+  `an_empty_category_uses_its_neighbour_and_then_none` (the install test of Task 6 then uses this table, not its copy); `special_is_never_chosen`; `a_city_model_goes_to_the_town_when_both_fit`; `a_lower_barn_is_found_although_both_have_one_storey`; `the_choice_does_not_depend_on_the_order`; `another_seed_gives_other_ties`; `neighbours_differ_when_a_similar_model_exists`; `vary_keeps_the_size_within_10_percent`.
 - [ ] **Step 2–5:** as before; commit `feat: choose a model for a building`.
 
 ### Task 10: Roads that change with the buildings
@@ -397,10 +397,12 @@ pub fn check(hm: &Heightmap, m: &BuildingModel, at: Point, yaw: f64, zero_m: f64
 The bounds are the part the signatures do not settle. With the outline turned to its place, `d(v)` the distance of vertex `v` from the outline and `S` = `SLOPE`:
 
 ```text
-up    = 0.3, or floor − clear when the model has a floor and that is less     (no ground or grass inside; may be negative: the zero over the ground)
+up    = 0.3, or floor − clear when that is less     (no ground or grass inside; may be negative: the zero over the ground)
+        floor: the model's; None: the lowest sill at or under 2 m; none of both: up = 0.3
         clear = 0.2; Barn, Stable, Garage, Shed, Workshop, Warehouse, Industrial: 0.02
 down  = depth − 0.2                                                           (foundation reaches the ground)
-near an entrance without stairs (2 m in front, over its width): down = min(down, 0.4 − sill)
+near an entrance without stairs (2 m in front, over its width; sill at most 2 m, higher ones are upper floors): down = min(down, max(0.4 − sill, 0.1 − up))
+        (the floor wins where the two contradict each other, about 50 of 808 models; `step_m` tells the step that is left)
 wanted range of v for a zero z:  [ z − down − S·e(v),  z + up + S·e(v) ],  e(v) = max(0, d(v) − PAD_M)
 
 1. As it is: from the ground sampled every 0.5 m inside and on the outline (`sample_game`):
@@ -416,7 +418,7 @@ wanted range of v for a zero z:  [ z − down − S·e(v),  z + up + S·e(v) ], 
 - In step 2 a neighbour's vertices take part only where the pads touch the same cell. A shape with `depth < 0.2` uses `down = 0` (it stands on the ground, `up` as above).
 
 - [ ] **Step 1: Failing tests** (cells of 4 m and 16 m each): `flat_ground_stays`; `a_gentle_slope_stays_and_the_foundation_covers_it`; `a_steep_slope_gets_a_pad_within_the_slope_limit`; `a_house_beside_a_street_that_climbs_8_percent_stands` (street 7 m, house 10 × 8 m, 4 m from the edge, depth 1.8 m); `at_15_percent_it_has_no_height`;
-  `no_fixed_vertex_moves`; `a_cut_of_3_m_is_refused_and_allowed_for_a_landmark`; `the_step_at_a_door_is_at_most_0_4_m` and `stairs_allow_more`; `two_neighbours_on_a_slope_share_the_ground_between_them`; `no_ground_above_a_low_floor`; `a_house_with_a_floor_of_0_08_m_stands_0_12_m_over_the_highest_ground` and `a_barn_with_the_same_floor_stands_level`; `a_users_house_at_15_percent_stands_and_tells_its_step`; `a_house_at_the_map_edge_does_not_panic`;
+  `no_fixed_vertex_moves`; `a_cut_of_3_m_is_refused_and_allowed_for_a_landmark`; `the_step_at_a_door_is_at_most_0_4_m` and `stairs_allow_more`; `a_door_on_an_upper_floor_does_not_count`; `a_house_without_a_known_floor_uses_its_lowest_sill`; `a_low_floor_wins_over_a_high_sill` (floor 0.1 m, sill 1.0 m, flat ground: stands unshaped, floor 0.2 m clear, `step_m` over 0.4); `two_neighbours_on_a_slope_share_the_ground_between_them`; `no_ground_above_a_low_floor`; `a_house_with_a_floor_of_0_08_m_stands_0_12_m_over_the_highest_ground` and `a_barn_with_the_same_floor_stands_level`; `a_users_house_at_15_percent_stands_and_tells_its_step`; `a_house_at_the_map_edge_does_not_panic`;
   property test `after_finish_check_is_clean` (random terrain, random places: every accepted seat passes `check` with 5 cm tolerance).
 - [ ] **Step 2–5:** as before; commit `feat: the height of a building and the ground under it`.
 
@@ -447,12 +449,13 @@ pub fn spread(items: &[Item], space: &Space) -> Vec<Fate>;
 
 - Distances (6.7): small road 1.5, main road 3, rail bed 6, water 3, lot 1, building 4 (row houses among themselves 0), placed model 1. They are a table in `space.rs`. `BuiltLine` of a road tells main from small by its half width before Task 7's rule, so `BuiltLine` gets `pub main: bool` (family `Asf1` or `Asf2`), set by `road_surroundings`.
 - `best_yaw`: score of 6.7; ties go to the entrance nearest to the road, then the smaller yaw. Front is within 45° of the way to the road, back within 45° of the opposite.
+  Entrances with a sill over 2 m do not count (upper floors). An opening over 6 m wide is an open side: it counts for the facing only when the model has no other entrance, and `take` keeps 2 m in front of its middle 3 m only.
 - `spread` (the study's): 60 steps, then 25 per round; in a step every item moves by 1.3 × the mean of its pushes, half of each push between two items; then back into `reach_m` around its wish and never across a road. After each round, of the conflicts over 0.3 m left, the item with the least `worth / (1 + sum of pushes)` in each goes unless the one it lost to goes
   too; at most 60 rounds, after that every item still in conflict goes. `worth`: landmark 1e6, else min(area, 400), farm houses × 3. A dropped item tries its wish again once, on the final state.
 - Reach: farm and single 30 m.
 
 - [ ] **Step 1: Failing tests:** `two_houses_on_each_other_move_apart`; `a_house_on_a_road_moves_to_its_side`; `nobody_crosses_a_road`; `nobody_moves_over_30_m`; `the_shed_goes_before_the_house`; `a_farm_at_1_to_2_keeps_its_five_buildings`; `a_house_pushed_over_the_edge_of_the_map_comes_back_or_goes` (Review Focus 2);
-  `the_door_faces_the_road_not_the_back`; `a_long_barn_keeps_its_direction`; `an_entrance_is_not_put_against_a_wall`; `on_a_farm_the_door_faces_the_yard`; `a_house_keeps_3_m_from_water_and_6_from_a_rail_bed`; property test `no_overlap_is_left` (random groups and roads).
+  `the_door_faces_the_road_not_the_back`; `a_long_barn_keeps_its_direction`; `an_entrance_is_not_put_against_a_wall`; `an_upper_door_does_not_turn_the_house`; `an_open_side_is_no_door`; `on_a_farm_the_door_faces_the_yard`; `a_house_keeps_3_m_from_water_and_6_from_a_rail_bed`; property test `no_overlap_is_left` (random groups and roads).
 - [ ] **Step 2–5:** as before; commit `feat: spread buildings where there is room`.
 
 ### Task 13: The user's edits and wanted buildings

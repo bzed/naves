@@ -638,7 +638,8 @@ fn choosing_a_model_changes_the_agents_model() {
     let mut c = with_the_agent(vibe());
     open_the_picker(&mut c.h);
     c.h.get_by_label("GLM 5.3").click();
-    c.h.run_steps(3);
+    // the agent answers on a thread of its own
+    step_until(&mut c.h, |_| !c.fake.sets.lock().unwrap().is_empty());
     let sent = c.fake.sets.lock().unwrap().clone();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].0, "model");
@@ -652,8 +653,10 @@ fn choosing_a_model_changes_the_agents_model() {
         agent.chosen.get("model"),
         Some(&ChosenValue::Value("zai-glm-5-3".into()))
     );
-    let shown = picker_text(&c.h).expect("the picker");
-    assert!(shown.contains("GLM 5.3"), "the header follows: {shown}");
+    // the header follows
+    step_until(&mut c.h, |h| {
+        picker_text(h).is_some_and(|shown| shown.contains("GLM 5.3"))
+    });
 }
 
 #[test]
@@ -665,7 +668,8 @@ fn choosing_a_thinking_level_changes_it() {
         .click();
     c.h.run_steps(2);
     c.h.get_by_label("Low").click();
-    c.h.run_steps(3);
+    // the agent answers on a thread of its own
+    step_until(&mut c.h, |_| !c.fake.sets.lock().unwrap().is_empty());
     let sent = c.fake.sets.lock().unwrap().clone();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].0, "thinking");
@@ -724,7 +728,8 @@ fn a_boolean_setting_is_a_checkbox() {
     )]);
     let checkbox = c.h.get_by_role_and_label(Role::CheckBox, "Answer fast");
     checkbox.click();
-    c.h.run_steps(3);
+    // the agent answers on a thread of its own
+    step_until(&mut c.h, |_| !c.fake.sets.lock().unwrap().is_empty());
     let sent = c.fake.sets.lock().unwrap().clone();
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(sent[0].0, "fast");

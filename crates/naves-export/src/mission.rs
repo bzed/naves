@@ -11,6 +11,7 @@
 //! `mapgroupproto.xml`, so the objects of the world with such a class get one.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -24,6 +25,9 @@ const SOURCE_MISSION: &str = "dayzOffline.enoch";
 
 /// The file of the mission that names the classes with loot.
 const PROTO: &str = "mapgroupproto.xml";
+
+/// Where that file is below the server install.
+pub(crate) const PROTO_PATH: [&str; 3] = ["mpmissions", SOURCE_MISSION, PROTO];
 
 /// The file of the mission with the loot groups of the map.
 const GROUP_POS: &str = "mapgrouppos.xml";
@@ -152,51 +156,100 @@ pub fn loot_classes(server_mpmissions: &Path) -> Result<BTreeMap<String, String>
 ///
 /// What is wrong with the text: it is not well-formed XML, or has no element at all.
 pub fn parse_loot_classes(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let groups = parse_groups(text)?;
+    Ok(groups
+        .into_iter()
+        .map(|(key, group)| (key, group.name))
+        .collect())
+}
+
+/// Lower-case class name to the names of its `<usage>`s, in the order of the file and each once.
+///
+/// # Errors
+///
+/// Those of [`parse_loot_classes`].
+pub(crate) fn parse_loot_usage(text: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let groups = parse_groups(text)?;
+    Ok(groups
+        .into_iter()
+        .map(|(key, group)| (key, group.usage))
+        .collect())
+}
+
+/// A group of `mapgroupproto.xml`.
+struct Group {
+    name: String,
+    usage: Vec<String>,
+}
+
+/// The value of the attribute `name`. All attributes are read, so that a damaged one behind it is seen too.
+fn name_of(element: &BytesStart<'_>) -> Result<Option<String>, String> {
+    let mut name = None;
+    for attribute in element.attributes() {
+        let attribute = attribute.map_err(|e| e.to_string())?;
+        if attribute.key.into_inner() == "name" {
+            name = Some(attribute);
+        }
+    }
+    name.map(|name| {
+        name.normalized_value(XmlVersion::Implicit1_0)
+            .map(std::borrow::Cow::into_owned)
+            .map_err(|e| e.to_string())
+    })
+    .transpose()
+}
+
+fn parse_groups(text: &str) -> Result<BTreeMap<String, Group>, String> {
     let mut reader = Reader::from_str(text);
-    let mut classes = BTreeMap::new();
+    let mut groups: BTreeMap<String, Group> = BTreeMap::new();
+    // the group that the reader is in, and its depth
+    let mut inside: Option<(String, usize)> = None;
     let mut depth = 0_usize;
     let mut elements = false;
     loop {
-        let element = match reader.read_event().map_err(|e| e.to_string())? {
+        let (element, empty) = match reader.read_event().map_err(|e| e.to_string())? {
             Event::Start(e) => {
                 depth += 1;
-                e
+                (e, false)
             }
-            Event::Empty(e) => e,
+            Event::Empty(e) => (e, true),
             Event::End(_) => {
                 depth = depth.saturating_sub(1);
+                if inside.as_ref().is_some_and(|(_, at)| depth < *at) {
+                    inside = None;
+                }
                 continue;
             }
             Event::Eof => break,
             _ => continue,
         };
         elements = true;
-        if !has_name(&element, &["group"]) {
-            continue;
-        }
-        // all attributes are read, so that a damaged one behind the name is seen too
-        let mut name = None;
-        for attribute in element.attributes() {
-            let attribute = attribute.map_err(|e| e.to_string())?;
-            if attribute.key.into_inner() == "name" {
-                name = Some(attribute);
+        if has_name(&element, &["group"]) {
+            let Some(name) = name_of(&element)? else {
+                continue;
+            };
+            let key = name.to_ascii_lowercase();
+            if let Entry::Vacant(slot) = groups.entry(key) {
+                if !empty {
+                    inside = Some((slot.key().clone(), depth));
+                }
+                let usage = Vec::new();
+                slot.insert(Group { name, usage });
             }
+        } else if has_name(&element, &["usage"])
+            && let Some((key, _)) = &inside
+            && let Some(usage) = name_of(&element)?
+            && let Some(group) = groups.get_mut(key)
+            && !group.usage.contains(&usage)
+        {
+            group.usage.push(usage);
         }
-        let Some(name) = name else {
-            continue;
-        };
-        let name = name
-            .normalized_value(XmlVersion::Implicit1_0)
-            .map_err(|e| e.to_string())?;
-        classes
-            .entry(name.to_ascii_lowercase())
-            .or_insert_with(|| name.into_owned());
     }
     // the reader itself accepts a file that ends inside an element
     if depth > 0 || !elements {
         return Err("the file is incomplete".to_string());
     }
-    Ok(classes)
+    Ok(groups)
 }
 
 /// An angle for `mapgrouppos.xml`: wrapped to (-180, 180], six decimals.

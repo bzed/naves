@@ -1,0 +1,7 @@
+[model.'dz\structures\a.p3d']
+category = "house"
+weight = 2
+storeys = 2
+enterable = false
+floor = -0.25
+entrances = [{ at = [1.0, 2.0], dir = [0.0, 1.0], width = 1.0, kind = "opening" }]
