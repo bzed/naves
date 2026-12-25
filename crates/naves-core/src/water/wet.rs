@@ -196,7 +196,7 @@ pub(super) fn carriageway_level(road: f64, ground: f64) -> f64 {
 
 /// The stretches of `strips` whose carriageway lies more than [`WET_MIN_M`] under water: `ground` is the finished ground as
 /// the game reads it, and the carriageway is read over [`WET_WIDTH_SHARE`] of its width. A bridge is no ground, a road that
-/// is carried more than [`CARRIED_M`] over the ground is wet where the water stands over the road, and
+/// is carried more than a metre over the ground is wet where the water stands over the road, and
 /// `spared` says where a road is in the water on purpose, with the depth it is given there.
 #[must_use]
 pub fn wet_runs(
