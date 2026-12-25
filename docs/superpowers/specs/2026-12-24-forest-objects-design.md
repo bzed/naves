@@ -172,7 +172,8 @@ The number of a kind is its density times the forest area of the map (cells of t
 Places at a clearing inside a wood count double against places at the outer line, and places 50 to 170 m from a road or track count double against others.
 
 **The shack's ladder** points to the nearest road or path. Racks and traps get a random direction. A **row** has 2 to 5 piles (mostly 3), 2.5 m
-apart along the model's x axis, parallel to the road, the near side 1 m beyond the road's edge; a row that does not fit in full is shortened to what fits, at least 2.
+apart along the model's x axis, parallel to the road, the near side 1 m beyond the road's edge. Where the whole row does not fit there it is set out by 0.5, 1 or 1.5 m (bends, the outlines of road pieces). Places
+where the whole row fits come first; only while rows are missing is a row shortened to its longest part that fits, at least 2.
 
 **How a place is chosen.** The map is divided into tiles. Each tile draws a fixed number of candidates per kind from the project's vegetation
 seed, the kind and the tile, drops the ones that break a rule, and keeps the best one. The kept candidates of the map are taken in the order of a seeded hash, skipping any that is too near

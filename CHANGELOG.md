@@ -584,6 +584,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Rows of wood piles are mostly 3 long, as intended (the forest object stage is still off): most were cut to 2. A row
+  may now stand up to 2.5 m from its track where a bend or the road piece is in the way, and places where the whole row
+  fits are used first.
 - A model placed by hand stands on the ground as the game draws it (two triangles per cell). At sharp edges of the
   terrain it could hang or sink by up to a few metres. The same holds for the pad under a road part placed by hand
   and for a pole model of your own.

@@ -110,11 +110,29 @@ A script gave the character the order to walk or to climb. The game did the move
 1. **Models placed by hand use another ground.** They take the smooth (bilinear) height, not the triangles of the game.
    The three stands were off by 6, 4 and -9 mm. On this map the two heights differ by 5 mm in the median, by 5 cm at
    95 % and by up to 1.9 m at steep edges. So a model placed by hand on a sharp edge can hang or sink. The forest objects
-   are not affected.
+   are not affected. Fixed after this check: they use the triangles of the game now.
 2. **A stand placed by hand is not lowered on a slope.** Its zero is put on the ground, as design 5.7 says. Model 1
    reaches only 15 cm below its zero, so a corner can hang.
-3. **Most rows of wood piles are short.** 37 of 61 rows have 2 piles, 19 have 3, 4 have 4 and 1 has 5. The design wants
-   mostly 3. The draw gives 2 piles for one row in five; the others are cut because the later piles do not fit.
+3. **Most rows of wood piles were short (fixed after this check).** 37 of 61 rows had 2 piles, 19 had 3, 4 had 4 and
+   1 had 5. The design wants mostly 3. A row was cut at the first pile that did not fit. 34 rows lost piles this way,
+   30 of them at the third pile (a row whose second pile did not fit was dropped). What was in the way of that pile
+   (several can apply):
+
+   | Cause | Rows |
+   |---|---:|
+   | the outline of a placed road or rail piece within 1 m | 21 |
+   | ground that the build moved by more than 1 m | 13 |
+   | the road itself within 1 m (a bend) | 5 |
+   | a path | 2 |
+
+   Bridge decks, slope, buried corners and "more than 4 m from the track" cut no row. The piles stood at exactly 1 m
+   from the road, so the outline of a road piece or a slight bend easily reached into that metre.
+
+   Now a row that does not fit is set out by 0.5, 1 or 1.5 m, and the places where the whole row fits are used first.
+   On the same project: **15 rows of 2, 33 of 3, 7 of 4 and 6 of 5** (187 piles instead of 152), still 61 rows, at
+   least 150 m apart, no row cut, all other forest objects unchanged. Neither change was enough alone (setting out:
+   26 / 23 / 8 / 4; whole rows first: 34 / 21 / 4 / 2). Piles that each follow the track gave 42 / 14 / 4 / 1. The
+   game was not started again for this. The pile step takes 0.55 s instead of 0.1 s.
 
 ## Not verified
 

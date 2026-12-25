@@ -58,6 +58,9 @@ const HILL_M: (f64, f64) = (4.5, 12.5);
 const PILE_STEP_M: f64 = 2.5;
 /// The near side of a row from the road's edge, and the most a pile may stand from it.
 const PILE_ROAD_M: (f64, f64) = (1.0, 4.0);
+/// Where the whole row does not fit, it is tried this much further from the track, all its piles alike. At the least
+/// distance a bend of the track or what stands for its road piece is in the way of the end piles.
+const PILE_OUT_M: [f64; 4] = [0.0, 0.5, 1.0, 1.5];
 /// How far on both sides of a track there has to be forest.
 const BESIDE_M: u32 = 20;
 /// A point this near the forest edge is moved to the foot of a stand ...
@@ -637,9 +640,20 @@ struct Pile {
     /// The point of the track beside its zero, and the direction of the track, which is its model x.
     track: Point,
     along: Point,
+    /// The direction from the track to the pile.
+    out: Point,
 }
 
 impl Pile {
+    /// The same pile `metres` further from the track.
+    fn set_out(mut self, metres: f64) -> Pile {
+        self.at = (
+            self.at.0 + self.out.0 * metres,
+            self.at.1 + self.out.1 * metres,
+        );
+        self
+    }
+
     /// Whether the track beside it, over its length, is on a bridge.
     fn beside_deck(&self, space: &Space<'_>) -> bool {
         let ([x0, _, _], [x1, _, _]) = (self.model.shape.min, self.model.shape.max);
@@ -693,27 +707,51 @@ fn row_of(seed: u64, c: &Candidate, left: bool, at: Point, along: Point, half_m:
                 yaw,
                 track,
                 along,
+                out: (-along.1 * side, along.0 * side),
             })
         })
         .collect()
 }
 
-/// The row as far as it fits, from its start; empty when not even 2 piles do. All are looked at before any is taken,
-/// as the piles of a row stand closer together than other objects may.
-fn fitting(space: &Space<'_>, tracks: &Tracks, mut row: Vec<Pile>) -> Vec<Pile> {
-    let fit = row
-        .iter()
-        .take_while(|p| {
-            !p.beside_deck(space)
-                && space.fits(p.model, p.at, p.yaw, false).is_some()
-                && tracks.keeps_beside(
-                    &p.model.shape.outline(p.at, p.yaw, 1.0),
-                    (tile_of(p.at.0, tracks.n), tile_of(p.at.1, tracks.n)),
-                )
-        })
-        .count();
-    row.truncate(if fit < 2 { 0 } else { fit });
-    row
+/// The first of the longest runs of piles that fit.
+fn longest_run(fits: &[bool]) -> std::ops::Range<usize> {
+    let (mut best, mut start) = (0..0, 0);
+    for (i, &fit) in fits.iter().enumerate() {
+        if !fit {
+            start = i + 1;
+        } else if i + 1 - start > best.len() {
+            best = start..i + 1;
+        }
+    }
+    best
+}
+
+/// The longest part of the row that fits, at the first distance from the track that gives it; empty when not even 2
+/// piles do. All are looked at before any is taken, as the piles of a row stand closer together than other objects may.
+fn fitting(space: &Space<'_>, tracks: &Tracks, row: &[Pile]) -> Vec<Pile> {
+    let fits = |p: &Pile| {
+        !p.beside_deck(space)
+            && space.fits(p.model, p.at, p.yaw, false).is_some()
+            && tracks.keeps_beside(
+                &p.model.shape.outline(p.at, p.yaw, 1.0),
+                (tile_of(p.at.0, tracks.n), tile_of(p.at.1, tracks.n)),
+            )
+    };
+    let mut best = Vec::new();
+    for out in PILE_OUT_M {
+        let moved: Vec<Pile> = row.iter().map(|p| p.set_out(out)).collect();
+        let run = longest_run(&moved.iter().map(&fits).collect::<Vec<_>>());
+        if run.len() > best.len() {
+            best = moved.get(run).map_or_else(Vec::new, <[Pile]>::to_vec);
+        }
+        if best.len() == row.len() {
+            break;
+        }
+    }
+    if best.len() < 2 {
+        best.clear();
+    }
+    best
 }
 
 /// Places rows of wood piles until there are `wanted` rows; returns their piles and the number of rows.
@@ -728,54 +766,60 @@ fn piles(
     }
     let tracks = Tracks::new(input, space);
     let seed = input.project.vegetation.seed;
-    let kept = choose(input, ObjectKind::WoodPile, |tile, draw| {
-        let (at, along, half_m) = anchor(input, space, &tracks, tile, draw.at)?;
-        let c = Candidate {
-            tile,
-            number: draw.number,
-            at,
-            yaw: 0.0,
-            model: model_of(ObjectKind::WoodPile, draw.pick)?,
-            weight: 1.0,
-        };
-        let row = row_of(seed, &c, draw.pick % 2 == 0, at, along, half_m);
-        let fits = !fitting(space, &tracks, row.clone()).is_empty();
-        fits.then_some((c, row))
-    });
-    for (c, row) in kept {
+    // first the places where the whole row fits, then, while rows are missing, those where a part of it does
+    for whole in [true, false] {
         if rows >= wanted {
             break;
         }
-        let row = fitting(space, &tracks, row);
-        let near = row
-            .iter()
-            .any(|p| space.has_within(ObjectKind::WoodPile, p.at, ROW_APART_M));
-        if row.is_empty() || near {
-            continue;
-        }
-        // seated first: a pile would be in the way of the next
-        let built: Vec<ForestObject> = row
-            .iter()
-            .zip(0..)
-            .filter_map(|(&Pile { model, at, yaw, .. }, index)| {
-                Some(ForestObject {
-                    id: ObjectId {
-                        preset: FOREST_PRESET.to_owned(),
-                        feature: feature(ObjectKind::WoodPile, c.tile),
-                        slot: c.number * 8 + index,
-                    },
-                    model,
-                    at,
-                    yaw,
-                    seat: space.fits(model, at, yaw, false)?,
+        let kept = choose(input, ObjectKind::WoodPile, |tile, draw| {
+            let (at, along, half_m) = anchor(input, space, &tracks, tile, draw.at)?;
+            let c = Candidate {
+                tile,
+                number: draw.number,
+                at,
+                yaw: 0.0,
+                model: model_of(ObjectKind::WoodPile, draw.pick)?,
+                weight: 1.0,
+            };
+            let row = row_of(seed, &c, draw.pick % 2 == 0, at, along, half_m);
+            let fit = fitting(space, &tracks, &row).len();
+            (fit > 0 && (!whole || fit == row.len())).then_some((c, row))
+        });
+        for (c, row) in kept {
+            if rows >= wanted {
+                break;
+            }
+            let row = fitting(space, &tracks, &row);
+            let near = row
+                .iter()
+                .any(|p| space.has_within(ObjectKind::WoodPile, p.at, ROW_APART_M));
+            if row.is_empty() || near {
+                continue;
+            }
+            // seated first: a pile would be in the way of the next
+            let built: Vec<ForestObject> = row
+                .iter()
+                .zip(0..)
+                .filter_map(|(&Pile { model, at, yaw, .. }, index)| {
+                    Some(ForestObject {
+                        id: ObjectId {
+                            preset: FOREST_PRESET.to_owned(),
+                            feature: feature(ObjectKind::WoodPile, c.tile),
+                            slot: c.number * 8 + index,
+                        },
+                        model,
+                        at,
+                        yaw,
+                        seat: space.fits(model, at, yaw, false)?,
+                    })
                 })
-            })
-            .collect();
-        for object in &built {
-            space.take(object);
+                .collect();
+            for object in &built {
+                space.take(object);
+            }
+            objects.extend(built);
+            rows += 1;
         }
-        objects.extend(built);
-        rows += 1;
     }
     (objects, rows)
 }
@@ -1062,5 +1106,14 @@ mod tests {
             assert!(key(4.0) >= key(2.0) && key(2.0) >= key(1.0));
             assert!((0.0..=1.0).contains(&key(1.0)));
         }
+    }
+
+    #[test]
+    fn a_blocked_first_pile_leaves_the_piles_behind_it() {
+        assert_eq!(longest_run(&[false, true, true]), 1..3);
+        assert_eq!(longest_run(&[true, true, false, true, true, true]), 3..6);
+        assert_eq!(longest_run(&[true, false, true]), 0..1);
+        assert_eq!(longest_run(&[false, false]), 0..0);
+        assert_eq!(longest_run(&[]), 0..0);
     }
 }

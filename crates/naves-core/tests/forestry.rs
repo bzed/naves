@@ -1199,8 +1199,8 @@ fn a_row_on_a_bent_road_stays_within_1_to_4_m() {
 fn a_row_that_does_not_fit_is_shorter_never_1() {
     let mut w = World::big();
     w.track((0.0, 1000.0), (2048.0, 1000.0));
-    // lots that leave 6 m of every 40 m: room for 2 piles, not for 3
-    for i in 0..52 {
+    // lots that leave 6 m of every 40 m: room for 2 piles, not for 3; also at the map's west edge
+    for i in -1..52 {
         let x = f64::from(i) * 40.0;
         for (low, high) in [(975.0, 997.0), (1003.0, 1025.0)] {
             w.keep(
@@ -1311,6 +1311,104 @@ fn racks_keep_off_roads_and_decks_and_so_do_stands() {
     let mut w = forest_line();
     w.keep(KeepKind::Deck, deck(MID.0 + 1.0, MID.0 + 5.0));
     assert_eq!(w.stands(50.0).objects.len(), 0);
+}
+
+/// The rows of 2 piles and the longer ones.
+fn short_and_long(rows: &BTreeMap<(String, u32), Vec<&ForestObject>>) -> (usize, usize) {
+    let short = rows.values().filter(|r| r.len() == 2).count();
+    (short, rows.len() - short)
+}
+
+#[test]
+fn rows_on_curved_tracks_stand_on_both_sides_and_are_mostly_3_or_longer() {
+    let mut w = World::big();
+    let centre = (1024.0, 1024.0);
+    // rings, as a track that bends the whole way: a straight row on the inner side comes nearer at its ends
+    let radii = [100.0, 250.0, 400.0, 550.0, 700.0, 850.0];
+    let rings: Vec<Vec<(f64, f64)>> = radii
+        .iter()
+        .map(|&r| {
+            #[expect(clippy::cast_sign_loss, reason = "a small positive number")]
+            let n = (std::f64::consts::TAU * r / 5.0).ceil() as u32;
+            (0..=n)
+                .map(|i| {
+                    let a = f64::from(i) / f64::from(n) * std::f64::consts::TAU;
+                    (centre.0 + r * a.cos(), centre.1 + r * a.sin())
+                })
+                .collect()
+        })
+        .collect();
+    for ring in &rings {
+        w.built_road(ring, 2.0, true);
+    }
+    w.densities(only(PILES));
+    let built = w.build();
+    let rows = rows(&built);
+    let (mut inside, mut outside) = (0, 0);
+    for row in rows.values() {
+        let from_centre = dist(row[0].at, centre);
+        let r = radii
+            .into_iter()
+            .min_by(|a, b| (a - from_centre).abs().total_cmp(&(b - from_centre).abs()))
+            .expect("a ring");
+        if from_centre < r {
+            inside += 1;
+        } else {
+            outside += 1;
+        }
+        for o in row {
+            let gap = outline(o)
+                .iter()
+                .flat_map(|&p| {
+                    rings
+                        .iter()
+                        .flat_map(move |l| l.windows(2).map(move |s| from_segment(p, s[0], s[1])))
+                })
+                .fold(f64::MAX, f64::min)
+                - 2.0;
+            assert!((1.0 - 1e-6..=4.0 + 1e-6).contains(&gap), "{gap}");
+        }
+        for pair in row.windows(2) {
+            assert!((dist(pair[0].at, pair[1].at) - 2.5).abs() < 0.1);
+        }
+    }
+    assert!(inside * 3 >= outside, "{inside} inside, {outside} outside");
+    let (short, long) = short_and_long(&rows);
+    assert!(long >= 2 * short, "{short} of 2, {long} longer");
+}
+
+#[test]
+fn a_place_with_room_for_the_whole_row_comes_first() {
+    let mut w = World::big();
+    let tracks: Vec<f64> = (1..10).map(|i| f64::from(i) * 200.0).collect();
+    // lots that leave 16 m of every 40 m: many places hold 2 piles only, many hold the whole row
+    for &y in &tracks {
+        w.track((0.0, y), (2048.0, y));
+        for i in -1..52 {
+            let x = f64::from(i) * 40.0;
+            for (low, high) in [(y - 25.0, y - 3.0), (y + 3.0, y + 25.0)] {
+                w.keep(
+                    KeepKind::Lot,
+                    Outline::Ring {
+                        outer: vec![
+                            (x + 16.0, low),
+                            (x + 40.0, low),
+                            (x + 40.0, high),
+                            (x + 16.0, high),
+                        ],
+                        holes: Vec::new(),
+                    },
+                );
+            }
+        }
+    }
+    w.densities(only(PILES));
+    w.project.forest_objects.wood_piles = 10.0;
+    let built = w.build();
+    let rows = rows(&built);
+    assert_eq!(rows.len(), built.report.wood_piles.wanted);
+    let (short, long) = short_and_long(&rows);
+    assert!(long >= 2 * short, "{short} of 2, {long} longer");
 }
 
 #[test]
