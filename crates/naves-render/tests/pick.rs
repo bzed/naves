@@ -783,8 +783,9 @@ fn of_boxes_with_one_front_the_one_drawn_last_is_picked() {
     let (short, other, long) = (of(1, 2.0), of(2, 3.0), of(3, 40.0));
     // reaches far to the west, so that the way enters the second tile first
     let mut far = of(4, 30.0);
+    far.bbox_min[0] = -60.0;
     far.matrix[3][0] = 160.0;
-    far.matrix[3][1] = 130.0;
+    far.matrix[3][1] = 120.0;
     let south = ray([120.0, 60.0, 30.0], [120.0, 99.0, 12.0]);
     let west = ray([60.0, 100.0, 30.0], [119.0, 100.0, 12.0]);
     for r in [south, west] {
