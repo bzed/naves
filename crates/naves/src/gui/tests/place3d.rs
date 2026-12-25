@@ -456,3 +456,46 @@ fn a_top_beyond_the_edge_of_the_map_takes_nothing() {
     assert_eq!(models(h).len(), 1);
     assert!(says(h, "edge of the map"));
 }
+
+#[test]
+fn the_rest_of_a_wheel_notch_does_not_move_the_camera_when_alt_goes_up() {
+    let mut s = in_3d();
+    let h = &mut s.h;
+    hang(h, HOUSE);
+    let pos = centre(h);
+    hover(h, pos);
+    let before = camera(h);
+    // egui spreads a notch of a mouse over the next 0.1 s; the pictures come 60 times a second
+    let mut time = h.ctx.input(|i| i.time);
+    let mut steps = |h: &mut Harness<'_, NavesApp>, count: usize| {
+        for _ in 0..count {
+            time += 1.0 / 60.0;
+            h.input_mut().time = Some(time);
+            h.step();
+        }
+    };
+    let notch = |h: &mut Harness<'_, NavesApp>, modifiers| {
+        // into the very next picture, whose time is set (a queued event gets one of its own)
+        let events = &mut h.input_mut().events;
+        events.push(egui::Event::ModifiersChanged(modifiers));
+        events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers,
+        });
+    };
+    notch(h, Modifiers::ALT);
+    steps(h, 1);
+    let up = egui::Event::ModifiersChanged(Modifiers::NONE);
+    h.input_mut().events.push(up);
+    steps(h, 1);
+    let left = h.ctx.input(|i| i.smooth_scroll_delta.y);
+    assert!(left > 0.0, "the notch still runs");
+    steps(h, 20);
+    assert_eq!(camera(h), before, "the camera stays");
+    notch(h, Modifiers::NONE);
+    steps(h, 20);
+    assert_ne!(camera(h), before, "the next notch moves it again");
+}

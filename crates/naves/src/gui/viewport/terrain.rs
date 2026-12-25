@@ -99,6 +99,9 @@ pub struct TerrainViewport {
     drag_at: Option<WorldPoint>,
     /// Whether the press that began the left drag in progress was sent: the tools see none of a drag otherwise.
     press_sent: bool,
+    /// Whether the wheel's scroll in progress began with Alt: it turns something and does not move the camera, also what
+    /// egui has left of it once Alt is up.
+    wheel_turns: bool,
     /// How fast the movement keys fly, 1 is normal; the wheel changes it while the right button is down.
     fly_speed: f64,
     /// How many pictures were rendered so far.
@@ -130,6 +133,7 @@ impl TerrainViewport {
             orbiting: false,
             drag_at: None,
             press_sent: false,
+            wheel_turns: false,
             fly_speed: 1.0,
             renders: 0,
         }
@@ -651,7 +655,14 @@ impl TerrainViewport {
         }
         if let Some(pos) = response.hover_pos() {
             let scroll = f64::from(ui.input(|i| i.smooth_scroll_delta.y));
-            if scroll != 0.0 && !modifiers.alt {
+            let notch = |event: &egui::Event| match event {
+                egui::Event::MouseWheel { modifiers, .. } => Some(modifiers.alt),
+                _ => None,
+            };
+            if let Some(alt) = ui.input(|i| i.events.iter().rev().find_map(notch)) {
+                self.wheel_turns = alt;
+            }
+            if scroll != 0.0 && !modifiers.alt && !self.wheel_turns {
                 let factor = zoom_factor(scroll, invert_zoom);
                 if ui.input(|i| i.pointer.secondary_down()) {
                     self.fly_speed =
