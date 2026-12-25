@@ -616,6 +616,8 @@ struct Read {
     /// The ids of the road ways tagged `ford` other than `no`; empty with the water stage off (the road ways do not keep
     /// the tag).
     ford_ways: BTreeSet<i64>,
+    /// The bridges for cars that are only painted: the way and where it is.
+    painted_bridges: Vec<(i64, (f64, f64))>,
     /// What the edits of `edits/ways.toml` did.
     edits: EditReport,
     /// The added or modified ways none of whose nodes lies on the map, with the `(lat, lon)` of their first node.
@@ -811,6 +813,7 @@ fn read_features(
     };
     let map_size = project.map_size_m();
     let mut features = road_features(&source.ways, frame, map_size);
+    let painted_bridges = naves_core::features::painted_bridges(&source.ways.ways, &features);
     // with the rail stage off no rail-derived feature, not even the path of an abandoned trackbed, is made
     if rail {
         features.extend(rail_features(&source.rails, frame, map_size));
@@ -844,6 +847,7 @@ fn read_features(
         features,
         water_features,
         water_areas,
+        painted_bridges,
         ford_ways: ford_ways(data, water),
         water: water_lines(&source.ways, frame, map_size),
         bridge_water: bridge_water_lines(&source.ways, frame, map_size),
@@ -11327,8 +11331,12 @@ pub(crate) fn generate_in_pool(
             violations.extend(built.violations.iter().cloned());
             sort_violations(&mut violations);
         }
-        // what no real bridge can be: a deck end far above its ground, a road far below a deck (both only reported)
+        // what no real bridge can be: a deck end far above its ground, a road far below a deck, and a bridge that
+        // is no road here (all only reported)
         let mut implausible = plausibility_findings(&roads, &rail_track.rails, &base);
+        implausible.extend(naves_core::validate::painted_bridge_violations(
+            &read.painted_bridges,
+        ));
         if !implausible.is_empty() {
             violations.append(&mut implausible);
             sort_violations(&mut violations);

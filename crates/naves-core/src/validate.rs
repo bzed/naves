@@ -285,6 +285,9 @@ pub enum Rule {
     /// [`crate::bridgekind::FILL_MAX_M`] and the clearance over a road or line under it (see
     /// [`crate::bridgeground::decks_far_from_ground`]). The bridge, the place, the height and the limit.
     BridgeDeckFarFromGround,
+    /// A bridge that a car takes in OpenStreetMap is only painted on the ground here, because its way is a driveway to a
+    /// yard or a hiking trail (information, see [`crate::features::painted_bridges`]). The way and the middle of it.
+    BridgePainted,
     /// A bridge clears the road or line below it by more than it should plus the smallest earthwork allowance
     /// ([`crate::profile::Clearance::plausible_max_m`], warning): no road lies that far under a real deck. The place, the
     /// clearance and the limit.
@@ -364,7 +367,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 111] = [
+    pub const ALL: [Rule; 112] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -450,6 +453,7 @@ impl Rule {
         Rule::RoadWaterConflict,
         Rule::RailWaterConflict,
         Rule::BridgeDeckFarFromGround,
+        Rule::BridgePainted,
         Rule::BridgeClearanceImplausible,
         Rule::VegetationModelMissing,
         Rule::VegetationModelUntagged,
@@ -510,6 +514,7 @@ impl Rule {
                 | Rule::RoadWaterConflict
                 | Rule::RailWaterConflict
                 | Rule::BridgeDeckFarFromGround
+                | Rule::BridgePainted
                 | Rule::BridgeClearanceImplausible
                 | Rule::VegetationModelMissing
                 | Rule::VegetationModelUntagged
@@ -629,6 +634,7 @@ impl Rule {
             Rule::RoadWaterConflict => "road_water_conflict",
             Rule::RailWaterConflict => "rail_water_conflict",
             Rule::BridgeDeckFarFromGround => "bridge_deck_far_from_ground",
+            Rule::BridgePainted => "bridge_painted",
             Rule::BridgeClearanceImplausible => "bridge_clearance_implausible",
             Rule::VegetationModelMissing => "vegetation_model_missing",
             Rule::VegetationModelUntagged => "vegetation_model_untagged",
@@ -1214,6 +1220,24 @@ pub fn deck_far_violations(decks: &[crate::bridgeground::DeckAboveGround]) -> Ve
                 format!(
                     "The deck of bridge {} ends {:.1} m above the ground; {:.1} m is the most it can stand there: look at the bridge and the roads around it",
                     d.stretch, d.above_m, d.limit_m
+                ),
+            )
+        })
+        .collect()
+}
+
+/// The `bridge_painted` findings of `bridges` (see [`crate::features::painted_bridges`]). The build reports them; they
+/// change nothing.
+#[must_use]
+pub fn painted_bridge_violations(bridges: &[(i64, (f64, f64))]) -> Vec<Violation> {
+    bridges
+        .iter()
+        .map(|&(way, at)| {
+            violation(
+                Rule::BridgePainted,
+                at,
+                format!(
+                    "Bridge {way} is not built: its way is a driveway to a yard or a hiking trail, which is only painted on the ground. For a road with a bridge draw it in the editor, or take the tag service or sac_scale off the way in edits/ways.toml"
                 ),
             )
         })

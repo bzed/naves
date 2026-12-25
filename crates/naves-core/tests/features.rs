@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use naves_core::catalog::Family;
 use naves_core::features::{
     Feature, FeatureKind, Oneway, Source, WaterKind, WaterLine, bridge_water_lines, classify,
-    rail_features, road_features, water_lines,
+    painted_bridges, rail_features, road_features, water_lines,
 };
 use naves_core::heightmap::MapGeo;
 use naves_core::landcover::GeoWindow;
@@ -609,6 +609,28 @@ fn a_driveway_bridge_to_a_yard_stays_paint() {
         service(3, &[3, 4, 2], &[DRIVEWAY]),
     ];
     assert_eq!(roads_and_bridges(round), (vec![1], vec![]));
+}
+
+#[test]
+fn a_bridge_for_cars_that_is_only_painted_is_told() {
+    let mut trail = service(3, &[2, 8], &[("sac_scale", "hiking"), BRIDGE]);
+    trail.tags.insert("highway".into(), "track".into());
+    let mut footbridge = service(4, &[2, 9], &[BRIDGE]);
+    footbridge.tags.insert("highway".into(), "footway".into());
+    let ways = vec![
+        service(1, &[1, 2], &[]),
+        // to a yard, and with no road beyond it
+        service(2, &[2, 4], &[DRIVEWAY, BRIDGE]),
+        trail,
+        footbridge,
+        // a bridge that is built, and a driveway on the ground
+        service(5, &[2, 10], &[BRIDGE]),
+        service(6, &[2, 11], &[DRIVEWAY]),
+    ];
+    let told = painted_bridges(&ways, &features_of(ways.clone()));
+    assert_eq!(told.iter().map(|t| t.0).collect::<Vec<_>>(), vec![2, 3]);
+    let (x, y) = told[0].1;
+    assert!(near(x, 620.0) && near(y, 1000.0), "{x} {y}");
 }
 
 #[test]

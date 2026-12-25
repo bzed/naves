@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **The new finding `bridge_painted`** (information, build only) tells the bridges for cars that are only painted on the
+  ground: driveways to a yard and tracks tagged as hiking trails.
+
 - **Streams lie in the ground** (with the water stage, which is still off): a stream or creek with a bed under 8 m is a narrow V cut into
   the ground, with no banks built up, and carries the stony streambed pieces of the game as on Chernarus, in sand, moss or
   leaves like the land around. The pieces lie in the plane of their ground, sideways too, so that a stream keeps its water down slopes

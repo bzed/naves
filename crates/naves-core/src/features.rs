@@ -26,7 +26,7 @@ use crate::water::{MAX_STEP_M, WaterArea, WaterAreaKind};
 
 mod streets;
 
-pub use streets::{LINK_WAYS_MAX, streets_over_bridges};
+pub use streets::{LINK_WAYS_MAX, painted_bridges, streets_over_bridges};
 
 /// How far inside the map's edge ways are cut, in metres: half the longest straight piece (12.5 m)
 /// and a little more.

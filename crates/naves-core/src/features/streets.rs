@@ -9,8 +9,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::{FeatureKind, classify, flagged};
+use super::{Feature, FeatureKind, classify, flagged};
 use crate::osm::OsmWay;
+use crate::roadnet::{polyline_length, slice_points};
 
 /// How many streets may lie between a bridge and the road it leads to, on each side of it.
 pub const LINK_WAYS_MAX: usize = 4;
@@ -65,6 +66,33 @@ pub fn streets_over_bridges(ways: &[OsmWay]) -> BTreeSet<i64> {
         }
     }
     linked
+}
+
+/// The bridges of `ways` that are only painted on the ground although a car drives over them in OpenStreetMap, as the way
+/// and the middle of each stretch of it on the map: a driveway that leads to a yard, a track tagged as a hiking trail
+/// (`sac_scale`). `features` are those [`super::road_features`] made of the ways. A footbridge is no such bridge.
+#[must_use]
+pub fn painted_bridges(ways: &[OsmWay], features: &[Feature]) -> Vec<(i64, (f64, f64))> {
+    let for_cars: BTreeSet<i64> = ways
+        .iter()
+        .filter(|way| flagged(&way.tags, "bridge"))
+        .filter(|way| {
+            let mut tags = way.tags.clone();
+            tags.remove("service");
+            tags.remove("sac_scale");
+            matches!(classify(&tags), Some(FeatureKind::Road { .. }))
+        })
+        .map(|way| way.id)
+        .collect();
+    features
+        .iter()
+        .filter(|f| matches!(f.kind, FeatureKind::Path { .. }) && for_cars.contains(&f.way_id))
+        .filter_map(|f| {
+            let half = polyline_length(&f.points) / 2.0;
+            let middle = slice_points(&f.points, half, half * 2.0).first().copied()?;
+            Some((f.way_id, middle))
+        })
+        .collect()
 }
 
 /// The streets of the map and the nodes of its roads.

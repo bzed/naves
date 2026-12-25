@@ -228,7 +228,8 @@ What is built, from the `highway` tag:
 
 **A driveway with a bridge is a road** where the bridge leads from one road to another: OpenStreetMap often tags the short
 bridge in the middle of a road as a driveway. The driveways that lead to it (up to four on each side) become
-streets with it. A driveway bridge that leads only to a yard, and a track with a bridge tagged as a hiking trail, stay painted.
+streets with it. A driveway bridge that leads only to a yard, and a track with a bridge tagged as a hiking trail, stay painted; the build
+tells them as `bridge_painted`.
 
 The terrain is **held to a slope limit around every road**: a road on a valley side gets a bench, a road across a
 valley an embankment, a road through a ridge a cutting. On gentle ground a cutting is 45° and an embankment 34°; on a

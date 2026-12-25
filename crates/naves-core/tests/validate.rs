@@ -643,6 +643,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RoadWaterConflict,
         Rule::RailWaterConflict,
         Rule::BridgeDeckFarFromGround,
+        Rule::BridgePainted,
         Rule::BridgeClearanceImplausible,
         Rule::VegetationModelMissing,
         Rule::VegetationModelUntagged,
@@ -702,6 +703,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::BridgeDeckFarFromGround.id(),
         "bridge_deck_far_from_ground"
     );
+    assert_eq!(Rule::BridgePainted.id(), "bridge_painted");
+    assert!(Rule::BridgePainted.is_build_only());
     assert_eq!(
         Rule::BridgeClearanceImplausible.id(),
         "bridge_clearance_implausible"
