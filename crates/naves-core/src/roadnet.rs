@@ -82,7 +82,8 @@ pub struct Stretch {
     /// Tagged `highway=*_link`: the ramp or slip road of the class it is held as (`motorway_link` is a motorway piece,
     /// not a class of its own). The ramp of a levelled crossing may be dropped (see [`drop_levelled_ramps`]).
     pub link: bool,
-    /// Tagged `highway=unclassified` (held as the tertiary family) all along: no barriers at a level crossing. Not one
+    /// Tagged `highway=unclassified` (held as the tertiary family), or a town street made small
+    /// ([`crate::features::small_streets`]), all along: no barriers at a level crossing. Not one
     /// of the attributes that cut a stretch: a tertiary road that goes on as an unclassified one is one stretch, and
     /// that stretch is not unclassified (a level crossing on it keeps its barriers, the higher class wins).
     pub unclassified: bool,

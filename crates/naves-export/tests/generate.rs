@@ -15,7 +15,8 @@ use common::{
     MAP_M, Ways, assert_golden, copy_dir, golden_text, project, project_full, project_water,
     project_with, quiet, setup, stages, tree,
 };
-use naves_core::features::FeatureKind;
+use naves_core::catalog::Family;
+use naves_core::features::{FeatureKind, SMALL_STREETS_ENABLED};
 use naves_core::project::Project;
 use naves_core::rail::RAIL_ENABLED;
 use naves_export::build::build_with;
@@ -26,6 +27,86 @@ fn the_default_follows_the_constant() {
     assert_eq!(Stages::DEFAULT.rail, RAIL_ENABLED);
     // railways are built: the maintainer switched the stage on (spec 5.9, 2026-12-13)
     assert_eq!(format!("{RAIL_ENABLED}"), "true");
+}
+
+/// The families of the roads of way `way_id` in the features of a build.
+fn families(out: &naves_export::generate::Generated, way_id: i64) -> Vec<Family> {
+    out.features
+        .iter()
+        .filter(|f| f.way_id == way_id)
+        .filter_map(|f| match f.kind {
+            FeatureKind::Road { family, .. } => Some(family),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn small_streets_are_made_by_the_build_only_where_their_switch_is_on() {
+    assert_eq!(Stages::DEFAULT.small_streets, SMALL_STREETS_ENABLED);
+    let (_dir, env, proj) = setup();
+    // way 41 is a residential street across the track and way 40 a tertiary road across it, way 10 a service road
+    let p = project_full(
+        &proj,
+        Ways {
+            rail: true,
+            short: false,
+            beside: false,
+            road: true,
+            crossing: true,
+            bridges: false,
+            grade: false,
+            lake: false,
+            tunnel: false,
+            edge: None,
+            deep: false,
+            kinked: false,
+            trackbed_crossed: false,
+            hillside: None,
+            station: None,
+            tilt: None,
+            corridor: false,
+            water: false,
+        },
+    );
+    let build = |small_streets: bool| {
+        let stages = Stages {
+            small_streets,
+            ..stages(true)
+        };
+        generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap()
+    };
+    let (off, on) = (build(false), build(true));
+    for street in [41, 10] {
+        assert!(families(&off, street).iter().all(|&f| f == Family::City));
+        assert_ne!(families(&on, street).len(), 0);
+        assert!(families(&on, street).iter().all(|&f| f == Family::Asf3));
+    }
+    assert_eq!(families(&off, 40), families(&on, 40));
+    assert!(off.stats.km_by_family.contains_key("city"));
+    assert!(!on.stats.km_by_family.contains_key("city"));
+    let length =
+        |out: &naves_export::generate::Generated| -> f64 { out.stats.km_by_family.values().sum() };
+    assert!((length(&off) - length(&on)).abs() < 0.05);
+    // a street made small still has no barriers where it crosses the track
+    let barriers = |out: &naves_export::generate::Generated| {
+        out.objects
+            .iter()
+            .filter(|o| o.model.to_ascii_lowercase().contains("barrier"))
+            .map(|o| (format!("{:.0}", o.x), format!("{:.0}", o.y)))
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(barriers(&off).len(), 0, "the tertiary road has barriers");
+    assert_eq!(barriers(&off), barriers(&on));
+    // and the junction pieces are told by their models: none of them is one of a wide street any more
+    assert!(
+        on.junctions
+            .pieces
+            .keys()
+            .all(|name| !name.contains("city")),
+        "{:?}",
+        on.junctions
+    );
 }
 
 #[test]

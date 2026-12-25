@@ -35,7 +35,8 @@ use naves_core::edits::{
     apply_ground_edits, apply_lot_edits, apply_terrain_edits, apply_way_edits,
 };
 use naves_core::features::{
-    Feature, FeatureKind, WaterLine, bridge_water_lines, rail_features, road_features, water_lines,
+    Feature, FeatureKind, SMALL_STREETS_ENABLED, WaterLine, bridge_water_lines, rail_features,
+    road_features, small_streets, water_lines,
 };
 use naves_core::gridsolve::{GridCrossing, GridInput, solve_grid, violations as grid_violations};
 use naves_core::heightmap::{Heightmap, HeightmapError, MapGeo, build_heightmap};
@@ -481,6 +482,35 @@ pub struct ObjectsReport {
     pub broken: Vec<u64>,
 }
 
+/// The crossings of a placed road network: see [`Generated::junctions`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JunctionCounts {
+    /// How many junction pieces were placed, by the file name of their model in lower case, without folder and
+    /// extension.
+    pub pieces: BTreeMap<String, usize>,
+    /// Crossings without a junction piece where one road lies on top of the others.
+    pub overlays: usize,
+    /// Crossings without a junction piece where no road lies on top: all end there.
+    pub joins: usize,
+}
+
+impl JunctionCounts {
+    fn of(net: &PlacedNetwork) -> JunctionCounts {
+        let mut pieces = BTreeMap::new();
+        for road in net.roads.iter().filter(|r| r.kind == PlacedKind::Junction) {
+            let file = road.model.rsplit(['\\', '/']).next().unwrap_or(&road.model);
+            let file = file.to_ascii_lowercase();
+            let name = file.strip_suffix(".p3d").unwrap_or(&file);
+            *pieces.entry(name.to_string()).or_insert(0) += 1;
+        }
+        JunctionCounts {
+            pieces,
+            overlays: net.overlays.len(),
+            joins: net.joins_without_junction.len(),
+        }
+    }
+}
+
 /// Everything the build needs, and the editor shows.
 #[derive(Debug, Clone)]
 pub struct Generated {
@@ -511,6 +541,9 @@ pub struct Generated {
     pub violations: Vec<Violation>,
     /// The numbers.
     pub stats: RoadStats,
+    /// The junction pieces of the placed roads and the crossings without one: what a change of the road widths is
+    /// measured with (not part of `build/report.json`).
+    pub junctions: JunctionCounts,
     /// Things worth knowing about the ground and the roads that are not violations.
     pub warnings: Vec<String>,
     /// The land cover was used.
@@ -928,7 +961,8 @@ impl BuildRead {
 }
 
 /// Reads the project like the build does (`edits/ways.toml` applied; the railways only with `rail`, the water only with
-/// `water`), for [`plan_roads_as_built`].
+/// `water`), for [`plan_roads_as_built`]. The town streets are made small where the build's switch is on
+/// (`SMALL_STREETS_ENABLED`).
 ///
 /// # Errors
 /// [`BuildError`] as the build's own read: a damaged edits file, a projection that cannot be made.
@@ -951,7 +985,12 @@ pub fn read_as_built(
         data,
         progress,
     )
-    .map(|read| BuildRead { read })
+    .map(|mut read| {
+        if SMALL_STREETS_ENABLED {
+            small_streets(&mut read.features);
+        }
+        BuildRead { read }
+    })
 }
 
 /// [`plan_roads_with`] with exactly the inputs the build gives its placement: the water under bridges, the railways and
@@ -2408,6 +2447,10 @@ pub struct Stages {
     pub vegetation: bool,
     /// The power line stage: poles and wires (`POWER_ENABLED`).
     pub power: bool,
+    /// The small streets: `residential`, `living_street` and `service` roads are built 7 m wide
+    /// ([`naves_core::features::small_streets`], `SMALL_STREETS_ENABLED`). The build applies it where it reads the
+    /// features, so the planning functions that take features ([`plan_roads`], [`fitted_graph`]) do not look at it.
+    pub small_streets: bool,
 }
 
 impl Stages {
@@ -2425,6 +2468,7 @@ impl Stages {
         cache: true,
         vegetation: VEGETATION_ENABLED,
         power: POWER_ENABLED,
+        small_streets: SMALL_STREETS_ENABLED,
     };
 }
 
@@ -10007,6 +10051,10 @@ pub(crate) fn generate_in_pool(
         osm_data.as_deref(),
         progress,
     )?;
+    // the town streets are made small before anything reads them: the roads, the lots, the ground and the plants
+    if stages.small_streets {
+        small_streets(&mut read.features);
+    }
     // `edits/objects.toml` is where an edit of a generated object lives now; `edits/overrides.toml` is the old file,
     // still read for a project that was not migrated, and what `objects.toml` has wins
     let old_overrides = Overrides::load(project_dir)?;
@@ -10857,6 +10905,7 @@ pub(crate) fn generate_in_pool(
         pieces,
         violations,
         stats,
+        junctions: JunctionCounts::of(&roads.net),
         warnings,
         used_land_cover: sources.land_cover.is_some(),
         used_osm: sources.osm.is_some(),

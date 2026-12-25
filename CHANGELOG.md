@@ -13,6 +13,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Small streets are in the code and switched off in this release (`SMALL_STREETS_ENABLED`): with it, `residential`,
+  `living_street` and `service` roads are built 7 m wide (asphalt 3) instead of 10 m, so that houses fit beside them.
+  A road with `naves:keep=yes` keeps its width, and such a street still has no barriers at a level crossing. A build of
+  this version makes the same map as before.
 - Buildings placed by hand are listed for loot: every object of the map whose class the server mission knows
   (`mapgroupproto.xml` of `dayzOffline.enoch`) gets its entry in the built mission's `mapgrouppos.xml`. Loot itself
   also needs economy files made for the map, which Náves does not write yet.

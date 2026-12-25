@@ -260,7 +260,8 @@ impl RailCrossing {
 /// Whether a road of `family` has barriers at a level crossing: tertiary and above, which is the families `Asf1`
 /// (motorway to primary), `Asf2` (secondary) and `Asf3` (tertiary) unless the way is `highway=unclassified`
 /// (`unclassified`, see [`crate::roadnet::Stretch::unclassified`], also held as `Asf3`); town streets (residential,
-/// service), gravel roads and dirt tracks have none (spec 5.2, a design choice).
+/// service; [`Family::City`](crate::catalog::Family::City), or `Asf3` and `unclassified` when made small), gravel
+/// roads and dirt tracks have none (spec 5.2, a design choice).
 #[must_use]
 pub fn has_barriers(family: crate::catalog::Family, unclassified: bool) -> bool {
     use crate::catalog::Family;
