@@ -16,7 +16,9 @@ use dayzmake_core::index::files::{
 };
 use dayzmake_core::warning::Warnings;
 use naves_core::buildings::{Entrance, EntranceKind, Shape};
-use naves_export::building_catalog::shape::{Mesh, Meshes, Selection, meshes, shape_of};
+use naves_export::building_catalog::shape::{
+    Mesh, Meshes, Selection, TooMuchWork, checked_shape_of, meshes, shape_of,
+};
 use naves_export::tools::Tools;
 use naves_formats::odol::synthetic::{SyntheticMesh, SyntheticSelection, model_bytes_with_meshes};
 
@@ -572,6 +574,539 @@ fn hostile_meshes_give_none_and_no_panic() {
     assert_eq!(shape_of(&empty), None);
 }
 
+/// A small generator with a fixed seed, for models that lie anyhow.
+struct Random(u64);
+
+impl Random {
+    /// A number from `low` to `high`.
+    fn within(&mut self, low: f64, high: f64) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let part = f64::from(u32::try_from(z >> 32).unwrap()) / f64::from(u32::MAX);
+        low + part * (high - low)
+    }
+}
+
+/// How a model lies: mirrored in x or not, then turned, then moved.
+struct Place {
+    mirrored: bool,
+    turn: f64,
+    by: (f64, f64),
+}
+
+impl Place {
+    fn dir(&self, (x, z): (f64, f64)) -> (f64, f64) {
+        let x = if self.mirrored { -x } else { x };
+        let (sin, cos) = self.turn.to_radians().sin_cos();
+        (x * cos - z * sin, x * sin + z * cos)
+    }
+
+    fn at(&self, p: (f64, f64)) -> (f64, f64) {
+        let (x, z) = self.dir(p);
+        (x + self.by.0, z + self.by.1)
+    }
+
+    /// The model in this place, with each coordinate up to `noise` off.
+    fn put(&self, model: &Meshes, noise: f64, random: &mut Random) -> Meshes {
+        let mut model = model.clone();
+        let road = model.roadway.iter_mut().flat_map(|r| &mut r.positions);
+        for p in model.collision.positions.iter_mut().chain(road) {
+            let (x, z) = self.at((f64::from(p[0]), f64::from(p[2])));
+            *p = [x, f64::from(p[1]), z].map(|v| {
+                let v = v + random.within(-noise, noise);
+                #[expect(clippy::cast_possible_truncation, reason = "some metres")]
+                let v = v as f32;
+                v
+            });
+        }
+        model
+    }
+}
+
+/// Every place gives the same entrances: as many, within 0.3 m and 5 degrees.
+fn assert_the_place_does_not_matter(name: &str, model: &Meshes, entrances: usize) {
+    let as_built = shape_of(model).unwrap();
+    assert_eq!(as_built.entrances.len(), entrances, "{name}: {as_built:?}");
+    let mut random = Random(42);
+    for round in 0..120 {
+        let place = Place {
+            mirrored: round % 2 == 1,
+            turn: match round % 4 {
+                // a little off an axis is the hardest for a raster
+                0 | 1 => random.within(3.0, 12.0),
+                2 => random.within(0.0, 360.0),
+                _ => 90.0 * f64::from(round / 4),
+            },
+            by: (random.within(-5.0, 5.0), random.within(-5.0, 5.0)),
+        };
+        let noise = if round % 3 == 0 { 0.0 } else { 0.002 };
+        let shape = shape_of(&place.put(model, noise, &mut random)).unwrap();
+
+        let context = || {
+            format!(
+                "{name}, round {round}, turned {}: {:#?}",
+                place.turn, shape.entrances
+            )
+        };
+        assert_eq!(shape.entrances.len(), entrances, "{}", context());
+        assert_eq!(shape.enterable, as_built.enterable, "{}", context());
+        for e in &as_built.entrances {
+            let (at, dir) = (place.at(e.at), place.dir(e.dir));
+            let same = shape.entrances.iter().any(|other| {
+                (other.at.0 - at.0).hypot(other.at.1 - at.1) <= 0.3
+                    && other.dir.0 * dir.0 + other.dir.1 * dir.1 >= 5.0_f64.to_radians().cos()
+                    && close(other.width, e.width, 0.3)
+                    && close(other.sill, e.sill, 0.01)
+                    && other.stairs == e.stairs
+                    && other.kind == e.kind
+            });
+            assert!(same, "{e:?} at {at:?} to {dir:?} in {}", context());
+        }
+    }
+}
+
+/// Adds an upright prism over the counter-clockwise `plan` as a component.
+fn add_prism(meshes: &mut Meshes, plan: &[(f32, f32)], low: f32, high: f32) {
+    let mesh = &mut meshes.collision;
+    let first = u32::try_from(mesh.positions.len()).unwrap();
+    let first_triangle = u32::try_from(mesh.triangles.len()).unwrap();
+    let n = u32::try_from(plan.len()).unwrap();
+    for y in [low, high] {
+        mesh.positions.extend(plan.iter().map(|(x, z)| [*x, y, *z]));
+    }
+    for i in 0..n {
+        let next = (i + 1) % n;
+        mesh.triangles.extend([
+            [first + i, first + next, first + n + next],
+            [first + i, first + n + next, first + n + i],
+            [first, first + i, first + next],
+            [first + n, first + n + i, first + n + next],
+        ]);
+    }
+    let last = u32::try_from(mesh.triangles.len()).unwrap();
+    mesh.selections.push(Selection {
+        name: format!("Component{first}"),
+        vertices: Vec::new(),
+        triangles: (first_triangle..last).collect(),
+    });
+}
+
+/// Adds a level floor over the convex `plan`.
+fn add_floor(meshes: &mut Meshes, plan: &[(f32, f32)], y: f32) {
+    let mesh = meshes.roadway.get_or_insert_default();
+    let first = u32::try_from(mesh.positions.len()).unwrap();
+    mesh.positions.extend(plan.iter().map(|(x, z)| [*x, y, *z]));
+    let n = u32::try_from(plan.len()).unwrap();
+    mesh.triangles
+        .extend((1..n - 1).map(|i| [first, first + i, first + i + 1]));
+}
+
+/// The house of [`walls`] without its south wall.
+fn shed_walls() -> Vec<Block> {
+    let mut walls = walls(false);
+    walls.drain(2..4);
+    walls
+}
+
+/// A house of 10 m x 6 m whose south-east corner is cut off: there it is open, 2.8 m wide.
+fn open_corner() -> Meshes {
+    let mut model = house(
+        &[
+            wall(-5.0, -3.0, -5.0, 3.0),
+            wall(-5.0, 3.0, 5.0, 3.0),
+            wall(-5.0, -3.0, 2.9, -3.0),
+            wall(5.0, -0.9, 5.0, 3.0),
+        ],
+        &[],
+        &[],
+    );
+    let plan = [
+        (-5.0, -3.0),
+        (3.0, -3.0),
+        (5.0, -1.0),
+        (5.0, 3.0),
+        (-5.0, 3.0),
+    ];
+    add_prism(&mut model, &plan, 2.8, 3.2);
+    add_floor(&mut model, &plan, 0.1);
+    model
+}
+
+/// A cowshed of 24 m x 8 m, open to the south, with a post every 4 m.
+fn cowshed() -> Vec<Block> {
+    let mut walls = vec![
+        wall(-12.0, -4.0, -12.0, 4.0),
+        wall(12.0, -4.0, 12.0, 4.0),
+        wall(-12.0, 4.0, 12.0, 4.0),
+        roof(-12.4, -4.4, 12.4, 4.4),
+    ];
+    walls.extend([-8.0, -4.0, 0.0, 4.0, 8.0].map(|x| wall(x, -4.0, x, -4.0)));
+    walls
+}
+
+const COWSHED_FLOOR: [f32; 5] = [-11.9, -4.0, 11.9, 3.9, 0.1];
+
+#[test]
+fn the_place_of_a_shed_does_not_matter() {
+    let shed = house(&shed_walls(), &[], &[FLOOR]);
+    assert_the_place_does_not_matter("shed", &shed, 1);
+}
+
+#[test]
+fn the_place_of_an_open_corner_does_not_matter() {
+    let model = open_corner();
+    assert_the_place_does_not_matter("corner", &model, 1);
+
+    let entrance = &shape_of(&model).unwrap().entrances[0];
+    let half = 0.5_f64.sqrt();
+    assert!(
+        is_at(entrance, (4.0, -2.0), (half, -half), 0.3),
+        "{entrance:?}"
+    );
+    assert!(close(entrance.width, 2.8, 0.35), "{entrance:?}");
+}
+
+#[test]
+fn the_place_of_a_roof_on_posts_does_not_matter() {
+    let post = |x: f32, z: f32| wall(x, z, x, z);
+    let posts = [
+        post(-5.0, -3.0),
+        post(5.0, -3.0),
+        post(-5.0, 3.0),
+        post(5.0, 3.0),
+        roof(-5.1, -3.1, 5.1, 3.1),
+    ];
+    let model = house(&posts, &[], &[[-5.0, -3.0, 5.0, 3.0, 0.1]]);
+    assert_the_place_does_not_matter("posts", &model, 4);
+}
+
+#[test]
+fn the_place_of_a_house_with_doors_does_not_matter() {
+    let doors = [
+        ("doors1", door(0.0, -3.0, 0.1)),
+        ("doors2", door(0.0, 3.0, 0.1)),
+    ];
+    let model = house(&walls(true), &doors, &[FLOOR]);
+    assert_the_place_does_not_matter("doors", &model, 2);
+    let model = house(&walls(true), &[], &[FLOOR]);
+    assert_the_place_does_not_matter("doorways", &model, 2);
+}
+
+#[test]
+fn a_side_with_posts_is_one_opening() {
+    let model = house(&cowshed(), &[], &[COWSHED_FLOOR]);
+    assert_the_place_does_not_matter("cowshed", &model, 1);
+
+    let entrance = &shape_of(&model).unwrap().entrances[0];
+    assert!(
+        is_at(entrance, (0.0, -4.0), (0.0, -1.0), 0.3),
+        "{entrance:?}"
+    );
+    assert!(close(entrance.width, 23.8, 0.4), "{entrance:?}");
+}
+
+#[test]
+fn bays_with_walls_between_them_are_an_opening_each() {
+    let mut walls = cowshed();
+    walls.extend([-4.0, 4.0].map(|x| wall(x, -4.0, x, 4.0)));
+    let model = house(&walls, &[], &[COWSHED_FLOOR]);
+    assert_the_place_does_not_matter("bays", &model, 3);
+}
+
+#[test]
+fn a_door_upstairs_is_no_door_of_the_carport_under_it() {
+    // a house of two storeys; under the upper one is a covered place of 4 m x 3 m with a floor, open to the south
+    let storey = [
+        Block([-5.0, -1.0, 0.0], [5.0, 2.9, 5.0]),
+        Block([-2.2, -1.0, -3.0], [-2.0, 2.9, 0.0]),
+        Block([2.0, -1.0, -3.0], [2.2, 2.9, 0.0]),
+        Block([-2.2, 2.7, -3.0], [2.2, 3.0, 0.0]),
+        Block([-5.0, 2.9, 0.0], [-0.5, 6.0, 0.2]),
+        Block([0.5, 2.9, 0.0], [5.0, 6.0, 0.2]),
+        Block([-5.0, 2.9, 4.8], [5.0, 6.0, 5.0]),
+        Block([-5.0, 2.9, 0.0], [-4.8, 6.0, 5.0]),
+        Block([4.8, 2.9, 0.0], [5.0, 6.0, 5.0]),
+    ];
+    // rooms at the back, larger than the carport and closed at its height
+    let mut walls = storey.to_vec();
+    walls[0] = Block([-5.0, -1.0, 0.0], [5.0, 2.9, 0.2]);
+    walls.extend([
+        Block([-5.0, -1.0, 4.8], [5.0, 2.9, 5.0]),
+        Block([-5.0, -1.0, 0.0], [-4.8, 2.9, 5.0]),
+        Block([4.8, -1.0, 0.0], [5.0, 2.9, 5.0]),
+        Block([-5.0, 2.7, 0.0], [5.0, 3.0, 5.0]),
+    ]);
+    let floors = [[-2.0, -3.0, 2.0, 0.0, 0.1], [-4.8, 0.2, 4.8, 4.8, 3.0]];
+    let shape = shape(&walls, &[("doors1", door(0.0, 0.1, 3.0))], &floors);
+
+    let kinds: Vec<EntranceKind> = shape.entrances.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [EntranceKind::Door, EntranceKind::Opening]);
+    assert!(close(shape.entrances[1].sill, 0.1, 1e-3), "{shape:?}");
+    assert!(shape.enterable);
+}
+
+#[test]
+fn a_slab_in_front_of_the_door_is_no_stairs() {
+    let of = |slab: f32| {
+        let mut walls = walls(false);
+        walls.push(Block([-1.0, -1.0, -5.0], [1.0, slab, -3.1]));
+        let floors = [[-4.9, -2.9, 4.9, 2.9, 0.91], [-1.0, -5.0, 1.0, -3.1, slab]];
+        let shape = shape(&walls, &[("doors1", door(0.0, -3.0, 0.91))], &floors);
+        assert_eq!(shape.entrances.len(), 1, "{:?}", shape.entrances);
+        shape.entrances[0].stairs
+    };
+    assert!(!of(0.9));
+    assert!(!of(0.8));
+    // a step of 0.2 m and more under the sill, but not one just over the ground
+    assert!(of(0.7));
+    assert!(of(0.2));
+    assert!(!of(0.1));
+}
+
+#[test]
+fn a_floor_that_is_not_quite_level_has_no_stairs() {
+    let model = house(&shed_walls(), &[], &[[-4.9, -2.9, 4.9, 2.9, 0.5]]);
+    let still = Place {
+        mirrored: false,
+        turn: 0.0,
+        by: (0.0, 0.0),
+    };
+    let mut random = Random(7);
+    for _ in 0..20 {
+        let shape = shape_of(&still.put(&model, 0.002, &mut random)).unwrap();
+        assert!(!shape.entrances[0].stairs, "{shape:?}");
+    }
+}
+
+#[test]
+fn a_post_or_a_partition_behind_an_opening_leaves_it_an_opening() {
+    // each stands about 1 m behind the middle of the open side
+    let post = wall(0.0, -2.0, 0.0, -2.0);
+    let partition = wall(-1.5, -1.9, 1.5, -1.9);
+    let along = wall(0.0, -2.1, 0.0, 3.0);
+    for inside in [post, partition, along] {
+        let mut walls = shed_walls();
+        walls.push(inside);
+        let shape = shape(&walls, &[], &[FLOOR]);
+        assert_eq!(shape.entrances.len(), 1, "{:?}", shape.entrances);
+        assert!(shape.enterable);
+    }
+}
+
+#[test]
+fn a_gap_of_a_metre_is_wide_enough_wherever_it_is() {
+    for i in 0..60_u8 {
+        let by = f32::from(i) * 0.005;
+        // the gap moves along the wall, and the gable moves the raster
+        let walls = [
+            wall(-5.0, -3.0, -5.0, 3.0),
+            wall(5.0, -3.0, 5.0, 3.0),
+            wall(-5.0, 3.0, 5.0, 3.0),
+            wall(-5.0, -3.0, -0.6 + by, -3.0),
+            wall(0.6 + by, -3.0, 5.0, -3.0),
+            roof(-5.1, -3.1, 5.1 + 2.0 * by, 3.1),
+        ];
+        let shape = shape(&walls, &[], &[FLOOR]);
+        let [entrance] = &shape.entrances[..] else {
+            panic!("{by}: {:?}", shape.entrances);
+        };
+        assert!(close(entrance.width, 1.0, 0.05), "{by}: {entrance:?}");
+        assert!(
+            is_at(entrance, (f64::from(by), -3.0), (0.0, -1.0), 0.2),
+            "{by}: {entrance:?}"
+        );
+    }
+}
+
+#[test]
+fn a_gap_too_narrow_to_walk_through_is_no_opening() {
+    let mut walls = walls(false);
+    walls[2] = wall(-5.0, -3.0, -0.45, -3.0);
+    walls[3] = wall(0.45, -3.0, 5.0, -3.0);
+    let shape = shape(&walls, &[], &[FLOOR]);
+    assert_eq!(shape.entrances, []);
+}
+
+#[test]
+fn a_door_that_is_a_sheet_shuts_the_house() {
+    let sheet = Block([-0.5, 0.1, -3.0], [0.5, 2.1, -3.0]);
+    let shape = shape(&walls(false), &[("doors1", sheet)], &[FLOOR]);
+    let [entrance] = &shape.entrances[..] else {
+        panic!("{:?}", shape.entrances);
+    };
+    assert_eq!(entrance.kind, EntranceKind::Door);
+    assert!(close(entrance.width, 1.0, 0.01), "{entrance:?}");
+}
+
+#[test]
+fn a_long_hall_has_a_shape() {
+    for length in [290.0_f32, 299.0] {
+        let half = length / 2.0;
+        let walls = [
+            wall(-half, -3.0, half, -3.0),
+            wall(-half, 3.0, half, 3.0),
+            wall(-half, -3.0, -half, 3.0),
+            roof(-half, -3.0, half, 3.0),
+        ];
+        let shape = shape(&walls, &[], &[[-half, -2.9, half, 2.9, 0.1]]);
+        assert_eq!(shape.entrances.len(), 1, "{:?}", shape.entrances);
+    }
+}
+
+#[test]
+fn a_vertex_too_far_out_with_the_centre_is_an_error() {
+    let read = |vertex: f32, centre: [f32; 3], axis: usize| {
+        let mut mesh = collision(&walls(false), &[]);
+        mesh.vertices[0][axis] = vertex;
+        meshes(&model_bytes_with_meshes(Some(&mesh), None, centre, true))
+    };
+    for axis in 0..3 {
+        let mut centre = [0.0; 3];
+        centre[axis] = 600.0;
+        assert!(read(600.0, centre, axis).is_err(), "axis {axis}");
+        assert!(read(300.0, centre, axis).is_ok(), "axis {axis}");
+    }
+}
+
+#[test]
+fn a_niche_is_left_out_when_there_is_a_door() {
+    // the house with a door in the south, and a block in the north with a niche of 0.6 m under the same roof
+    let mut walls = walls(false);
+    walls.extend([
+        Block([-5.0, -1.0, 3.1], [-0.8, 3.0, 3.7]),
+        Block([0.8, -1.0, 3.1], [5.0, 3.0, 3.7]),
+        roof(-5.1, 3.0, 5.1, 3.7),
+    ]);
+    let floors = [FLOOR, [-0.8, 3.1, 0.8, 3.7, 0.1]];
+    let with_door = shape(&walls, &[("doors1", door(0.0, -3.0, 0.1))], &floors);
+    let kinds: Vec<EntranceKind> = with_door.entrances.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [EntranceKind::Door]);
+
+    // without a door the niche is all there is
+    walls.push(wall(-0.6, -3.0, 0.6, -3.0));
+    let without = shape(&walls, &[], &floors);
+    assert_eq!(without.entrances.len(), 1, "{:?}", without.entrances);
+    assert!(close(without.entrances[0].dir.1, 1.0, 1e-6));
+    assert!(!without.enterable);
+}
+
+#[test]
+fn a_floor_far_under_the_sill_does_not_make_a_house_enterable() {
+    let of = |floor: f32| {
+        let floor = [-4.9, -2.9, 4.9, 2.9, floor];
+        shape(&walls(false), &[("doors1", door(0.0, -3.0, 0.9))], &[floor]).enterable
+    };
+    assert!(of(0.9));
+    assert!(of(0.35));
+    assert!(!of(0.25));
+    assert!(of(1.45));
+    assert!(!of(1.55));
+}
+
+#[test]
+fn a_crack_in_a_wall_lets_nobody_in() {
+    // the north wall has a gap of 0.3 m
+    let mut walls = walls(false);
+    walls.pop();
+    walls.extend([wall(-5.0, 3.0, 1.9, 3.0), wall(2.4, 3.0, 5.0, 3.0)]);
+    let shape = shape(&walls, &[("doors1", door(0.0, -3.0, 0.1))], &[FLOOR]);
+    let kinds: Vec<EntranceKind> = shape.entrances.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [EntranceKind::Door], "{:?}", shape.entrances);
+}
+
+#[test]
+fn a_low_shop_window_is_no_way_in() {
+    let mut walls = walls(false);
+    walls.pop();
+    walls.extend([
+        wall(-5.0, 3.0, -2.1, 3.0),
+        wall(2.1, 3.0, 5.0, 3.0),
+        Block([-2.1, -1.0, 2.9], [2.1, 0.65, 3.1]),
+    ]);
+    let shape = shape(&walls, &[("doors1", door(0.0, -3.0, 0.1))], &[FLOOR]);
+    let kinds: Vec<EntranceKind> = shape.entrances.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [EntranceKind::Door], "{:?}", shape.entrances);
+}
+
+#[test]
+fn a_landing_open_at_its_sides_leads_in() {
+    // in front of the gap in the south wall is a roofed landing with a wall ahead: one comes from the sides
+    let mut walls = walls(false);
+    walls.extend([wall(-0.8, -4.6, 0.8, -4.6), roof(-0.8, -4.7, 0.8, -3.0)]);
+    let floors = [FLOOR, [-0.7, -4.5, 0.7, -2.9, 0.1]];
+    let shape = shape(&walls, &[], &floors);
+    assert!(shape.enterable, "{shape:?}");
+    let mut sides: Vec<bool> = shape.entrances.iter().map(|e| e.dir.0 > 0.9).collect();
+    sides.sort_unstable();
+    assert_eq!(sides, [false, true], "{:?}", shape.entrances);
+}
+
+#[test]
+fn a_strip_of_floor_under_a_beam_is_no_niche() {
+    let gate = [
+        wall(-5.0, 0.0, -5.0, 0.0),
+        wall(5.0, 0.0, 5.0, 0.0),
+        wall(-5.0, 3.0, 5.0, 3.0),
+        Block([-5.0, 3.0, -0.2], [5.0, 3.3, 0.2]),
+    ];
+    let shape = shape(&gate, &[], &[[-5.0, -2.0, 5.0, 2.0, 0.1]]);
+    assert_eq!(shape.entrances, []);
+}
+
+#[test]
+fn a_model_with_many_large_parts_is_given_up() {
+    // 2000 plates over 280 m x 280 m, one over the other: each covers the whole raster
+    let mut model = house(&walls(false), &[], &[FLOOR]);
+    let plate = [
+        (-140.0, -140.0),
+        (140.0, -140.0),
+        (140.0, 140.0),
+        (-140.0, 140.0),
+    ];
+    for _ in 0..2000 {
+        add_prism(&mut model, &plate, 0.0, 5.0);
+    }
+    assert_eq!(checked_shape_of(&model), Err(TooMuchWork));
+    assert_eq!(shape_of(&model), None);
+}
+
+#[test]
+fn many_small_floors_cost_no_more_than_their_area() {
+    // 1000 patches of 0.6 m under one roof of 60 m: a place each, but no limit is hit
+    let mut model = house(&[roof(-30.0, -30.0, 30.0, 30.0)], &[], &[]);
+    add_prism(
+        &mut model,
+        &[(-30.0, 29.0), (30.0, 29.0), (30.0, 30.0), (-30.0, 30.0)],
+        0.0,
+        3.0,
+    );
+    for i in 0..1000_u16 {
+        let (x, z) = (
+            f32::from(i % 40) * 1.4 - 28.0,
+            f32::from(i / 40) * 1.4 - 28.0,
+        );
+        let plan = [(x, z), (x + 0.6, z), (x + 0.6, z + 0.6), (x, z + 0.6)];
+        add_floor(&mut model, &plan, 0.1);
+    }
+    let shape = checked_shape_of(&model).unwrap().unwrap();
+    assert!(shape.entrances.len() < 10, "{}", shape.entrances.len());
+}
+
+#[test]
+fn a_part_with_very_many_corners_is_given_up() {
+    let circle: Vec<(f32, f32)> = (0..60_000_u16)
+        .map(|i| (f32::from(i) / 60_000.0 * std::f32::consts::TAU).sin_cos())
+        .map(|(sin, cos)| (140.0 * cos, 140.0 * sin))
+        .collect();
+    let mut model = house(&walls(false), &[], &[FLOOR]);
+    for _ in 0..4 {
+        add_prism(&mut model, &circle, 0.0, 5.0);
+    }
+    assert_eq!(checked_shape_of(&model), Err(TooMuchWork));
+}
+
 /// Whether the study's filter takes the model with this path, in lower case, for a building.
 fn is_building(path: &str) -> bool {
     const FOLDERS: [&str; 14] = [
@@ -627,10 +1162,6 @@ fn is_building(path: &str) -> bool {
     reason = "a measurement on the real install, run by hand"
 )]
 fn the_install_has_the_studys_entrances() {
-    /// The study's program also asked for a least number of cells at the edge of an opening, and an edge of a
-    /// single row did not reach it at 1.2 m. We find these; so many models have no other way in.
-    const SINGLE_ROW: usize = 17;
-
     let server = Tools::locate().unwrap().dayz_server;
     let options = FileIndexOptions::new(5_000_000)
         .with_extensions(["p3d"])
@@ -668,9 +1199,16 @@ fn the_install_has_the_studys_entrances() {
     times.sort();
     println!("{buildings} buildings, {with_door} with a door, {only_opening} with only an opening");
     println!("time: {:?}, {:?}", times[times.len() / 2], times.last());
-    assert!((309..=319).contains(&with_door), "{with_door}");
-    let as_the_study = only_opening - SINGLE_ROW;
-    assert!((172..=192).contains(&as_the_study), "{as_the_study}");
+    // The study has 314 with a door and 182 with only an opening. The differences, each looked at in a drawing:
+    // - We find the front door of 23 more models. The study let the flood in through a crack of 0.3 m or a low
+    //   window, took the inside for outside, and then a door inside for an entrance or none at all.
+    // - 5 with a door there have none here: open garages, and towers and houses with a door on the first floor only.
+    // - 44 have an opening here and nothing there. Most are tents, bunkers, guard houses and roofs of fuel stations,
+    //   whose floor ends before the roof or is narrow at its edge; the study's program passed over those.
+    // - 19 of its openings are none: a strip under a beam, a ruin, a locked door without a niche.
+    // - 21 of the 23 had only an opening there.
+    assert!((327..=337).contains(&with_door), "{with_door}");
+    assert!((184..=194).contains(&only_opening), "{only_opening}");
 }
 
 #[test]

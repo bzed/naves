@@ -12,10 +12,12 @@ use dayzmake_core::odol::{
     MeshLods, Odol, OdolMesh, RESOLUTION_GEOMETRY, RESOLUTION_ROADWAY, ReadOptions,
 };
 use naves_core::buildings::Shape;
-use naves_core::catalog::shape::MAX_COORDINATE_M;
+use naves_core::catalog::shape::{MAX_COORDINATE_M, sane};
 use naves_core::flat::{Point, hull, smallest_rect};
+use thiserror::Error;
 
-use super::entrances::{self, Building};
+use super::entrances::{self, Building, Turn};
+use super::grid::Budget;
 
 /// The body of a building is what stands between these heights over the zero.
 const BODY_M: (f64, f64) = (0.3, 2.5);
@@ -24,7 +26,11 @@ const MIN_AREA_M2: f64 = 9.0;
 /// A lower model is no building.
 const MIN_HEIGHT_M: f64 = 1.8;
 /// A model that is longer, wider or higher is no building, and no grid is made for it.
-const MAX_EXTENT_M: f64 = 300.0;
+pub(super) const MAX_EXTENT_M: f64 = 300.0;
+/// The sides of the walls show a direction when at least this part of their length agrees on it.
+const CLEAR_DIRECTION: f64 = 0.1;
+/// The work for one model, see [`Budget`]. The largest model of the game needs 24 million, a tenth of it.
+const MAX_WORK: u64 = 250_000_000;
 /// A triangle whose normal has at least this part upwards is level enough for a floor.
 const LEVEL_NORMAL: f64 = 0.7;
 
@@ -79,11 +85,6 @@ pub fn meshes(bytes: &[u8]) -> Result<Option<Meshes>, String> {
     } else {
         [0.0; 3]
     };
-    if !in_bounds(&centre) {
-        return Err(format!(
-            "its bounding centre is not a number or lies more than {MAX_COORDINATE_M} m out"
-        ));
-    }
     let Some(collision) = odol.geometry() else {
         return Ok(None);
     };
@@ -100,7 +101,13 @@ pub fn meshes(bytes: &[u8]) -> Result<Option<Meshes>, String> {
 
 /// The part of `from` that is needed, checked, and moved by the x and z of `centre`.
 fn mesh(from: &OdolMesh, centre: [f32; 3]) -> Result<Mesh, String> {
-    if !from.positions.iter().all(in_bounds) {
+    let [cx, cy, cz] = centre;
+    let moved = |lift: f32| -> Vec<[f32; 3]> {
+        let points = from.positions.iter();
+        points.map(|[x, y, z]| [x + cx, y + lift, z + cz]).collect()
+    };
+    let positions = moved(0.0);
+    if !(sane(&positions) && sane(&moved(cy))) {
         return Err(format!(
             "a vertex is not a number or lies more than {MAX_COORDINATE_M} m out"
         ));
@@ -127,75 +134,127 @@ fn mesh(from: &OdolMesh, centre: [f32; 3]) -> Result<Mesh, String> {
             triangles: s.triangles.clone(),
         });
     }
-    let [cx, _, cz] = centre;
     Ok(Mesh {
-        positions: from
-            .positions
-            .iter()
-            .map(|[x, y, z]| [x + cx, *y, z + cz])
-            .collect(),
+        positions,
         triangles: from.triangles.clone(),
         selections,
     })
 }
 
-fn in_bounds(point: &[f32; 3]) -> bool {
-    point
-        .iter()
-        .all(|c| c.is_finite() && f64::from(*c).abs() <= MAX_COORDINATE_M)
+/// The model has so many large parts, floors or doors that reading its shape is given up. No model of the game
+/// comes near that: the largest needs a tenth of the limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("the model has too many large parts to read its shape")]
+pub struct TooMuchWork;
+
+/// [`checked_shape_of`], with None also for [`TooMuchWork`].
+#[must_use]
+pub fn shape_of(m: &Meshes) -> Option<Shape> {
+    checked_shape_of(m).unwrap_or_default()
 }
 
 /// The outline, the foundation and the entrances of a model; None when it is no building: it has no body
 /// between 0.3 and 2.5 m, is under 9 m² or 1.8 m, or is larger than any building.
 ///
 /// Indices that point past the mesh are passed over.
-#[must_use]
-pub fn shape_of(m: &Meshes) -> Option<Shape> {
-    let points = lifted(&m.collision, m.lift)?;
+///
+/// # Errors
+/// [`TooMuchWork`], so that the time for a hostile model is bounded.
+pub fn checked_shape_of(m: &Meshes) -> Result<Option<Shape>, TooMuchWork> {
+    let budget = Budget::new(MAX_WORK);
+    let Some(points) = lifted(&m.collision, m.lift) else {
+        return Ok(None);
+    };
     let road = match &m.roadway {
-        Some(mesh) => road(mesh, &lifted(mesh, m.lift)?),
+        Some(mesh) => match lifted(mesh, m.lift) {
+            Some(points) => road(mesh, &points),
+            None => return Ok(None),
+        },
         None => Vec::new(),
     };
-    let (low, high) = extent(points.iter())?;
-    if (0..3).any(|axis| at(&high, axis) - at(&low, axis) > MAX_EXTENT_M) {
-        return None;
-    }
-
     let doors = doors(&m.collision);
-    let parts = parts(&m.collision, &points, &doors);
+    for door in doors.values() {
+        // so does the smallest rectangle around it
+        budget.spend(door.len().saturating_mul(door.len()))?;
+    }
+    let parts = parts(&m.collision, &points, &doors, &budget)?;
     let body: Vec<Vec<Point>> = parts
         .iter()
         .filter(|part| !part.door && part.high > BODY_M.0 && part.low < BODY_M.1)
-        .map(|part| hull(&part.plan()))
+        .map(|part| solid(&part.plan()))
         .collect();
     let outline = hull(&body.concat());
-    let rect = smallest_rect(&outline)?;
-    if area(&outline) < MIN_AREA_M2 || at(&high, 1) < MIN_HEIGHT_M {
-        return None;
+    // the smallest rectangle compares every side with every corner
+    budget.spend(outline.len().saturating_mul(outline.len()))?;
+    let (Some(rect), Some((low, high))) = (smallest_rect(&outline), extent(points.iter())) else {
+        return Ok(None);
+    };
+    let (low, high) = (at(&low, 1), at(&high, 1));
+    if area(&outline) < MIN_AREA_M2 || high < MIN_HEIGHT_M || high - low > MAX_EXTENT_M {
+        return Ok(None);
     }
 
-    let found = entrances::find(Building {
-        bounds: (low, high),
-        body: &body,
+    let building = Building {
+        turn: Turn::to(main_direction(&body, rect.along)),
         parts,
         road,
         doors: &doors,
-        points: &points,
-    })?;
-    Some(Shape {
+        points,
+    };
+    let Some(found) = entrances::find(building, &budget)? else {
+        return Ok(None);
+    };
+    Ok(Some(Shape {
         rect,
         outline,
-        height: at(&high, 1),
-        depth: (-at(&low, 1)).max(0.0),
+        height: high,
+        depth: (-low).max(0.0),
         floor: found.floor,
         entrances: found.entrances,
         enterable: found.enterable,
-    })
+    }))
+}
+
+/// The direction that most sides of `polygons` run along or square to, by their length; `else_to` when there is
+/// none, as for a round building.
+fn main_direction(polygons: &[Vec<Point>], else_to: Point) -> Point {
+    // Four times the angle is the same for a side, its reverse and what is square to it.
+    let mut sum = (0.0, 0.0);
+    let mut whole = 0.0;
+    for polygon in polygons {
+        for (a, b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+            let (x, z) = (b.0 - a.0, b.1 - a.1);
+            let length = x.hypot(z);
+            let (sin, cos) = (4.0 * z.atan2(x)).sin_cos();
+            sum = (sum.0 + length * cos, sum.1 + length * sin);
+            whole += length;
+        }
+    }
+    if sum.0.hypot(sum.1) < CLEAR_DIRECTION * whole {
+        return else_to;
+    }
+    let (sin, cos) = (sum.1.atan2(sum.0) / 4.0).sin_cos();
+    (cos, sin)
+}
+
+/// The hull of `points`; a sheet without thickness gets one, so that it stands in the way like a thin wall.
+pub(super) fn solid(points: &[Point]) -> Vec<Point> {
+    const THIN_M: f64 = 0.001;
+    let flat = hull(points);
+    if !flat.is_empty() {
+        return flat;
+    }
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let thick: Vec<Point> = points
+        .iter()
+        .flat_map(|p| corners.map(|(x, z)| (p.0 + x * THIN_M, p.1 + z * THIN_M)))
+        .collect();
+    hull(&thick)
 }
 
 /// The points of a mesh over the author's zero; None when one is not a number or too far out.
 fn lifted(mesh: &Mesh, lift: f32) -> Option<Vec<[f64; 3]>> {
-    let ok = lift.is_finite() && mesh.positions.iter().all(in_bounds);
+    let ok = lift.is_finite() && sane(&mesh.positions);
     ok.then(|| {
         mesh.positions
             .iter()
@@ -279,33 +338,61 @@ pub(super) struct Part {
 impl Part {
     /// All its corners, seen from above.
     fn plan(&self) -> Vec<Point> {
-        let corners = self.triangles.iter().flatten();
-        corners.map(|[x, _, z]| (*x, *z)).collect()
+        self.corners().map(|[x, _, z]| (*x, *z)).collect()
     }
 
-    /// The outline of the part cut at the height `y`, empty where it does not reach.
-    pub(super) fn cut(&self, y: f64) -> Vec<Point> {
-        if self.low >= y || self.high <= y {
+    /// The outline of what the part has between two heights, empty when that is nothing.
+    pub(super) fn between(&self, low: f64, high: f64) -> Vec<Point> {
+        if self.low >= high || self.high <= low {
             return Vec::new();
         }
         let mut points = Vec::new();
         for [a, b, c] in &self.triangles {
             for (from, to) in [(a, b), (b, c), (c, a)] {
-                // a corner at `y` counts as under it, so that it is met by the edge that goes up from it
-                if (at(from, 1) <= y) != (at(to, 1) <= y) {
-                    let part = (y - at(from, 1)) / (at(to, 1) - at(from, 1));
-                    let on = |axis| at(from, axis) + part * (at(to, axis) - at(from, axis));
-                    points.push((on(0), on(2)));
+                if (low..=high).contains(&at(from, 1)) {
+                    points.push((at(from, 0), at(from, 2)));
                 }
+                points.extend([low, high].iter().filter_map(|y| crossing(from, to, *y)));
             }
         }
-        hull(&points)
+        solid(&points)
     }
+
+    pub(super) fn turned(&mut self, turn: Turn) {
+        for corner in self.triangles.iter_mut().flatten() {
+            *corner = turn.space(*corner);
+        }
+    }
+
+    /// How much work a cut is.
+    pub(super) fn size(&self) -> usize {
+        self.triangles.len() * 3
+    }
+
+    /// All corners.
+    pub(super) fn corners(&self) -> impl Iterator<Item = &[f64; 3]> {
+        self.triangles.iter().flatten()
+    }
+}
+
+/// Where the edge between two corners crosses the height `y`. A corner at `y` counts as under it, so that it is
+/// met by the edge that goes up from it.
+fn crossing(from: &[f64; 3], to: &[f64; 3], y: f64) -> Option<Point> {
+    ((at(from, 1) <= y) != (at(to, 1) <= y)).then(|| {
+        let part = (y - at(from, 1)) / (at(to, 1) - at(from, 1));
+        let on = |axis| at(from, axis) + part * (at(to, axis) - at(from, axis));
+        (on(0), on(2))
+    })
 }
 
 /// The parts of the collision mesh: the selections `Component…`. A part with over half of its points in one
 /// door selection is a door.
-fn parts(mesh: &Mesh, points: &[[f64; 3]], doors: &BTreeMap<String, BTreeSet<u32>>) -> Vec<Part> {
+fn parts(
+    mesh: &Mesh,
+    points: &[[f64; 3]],
+    doors: &BTreeMap<String, BTreeSet<u32>>,
+    budget: &Budget,
+) -> Result<Vec<Part>, TooMuchWork> {
     let mut parts = Vec::new();
     for s in &mesh.selections {
         let is_part = s
@@ -322,18 +409,19 @@ fn parts(mesh: &Mesh, points: &[[f64; 3]], doors: &BTreeMap<String, BTreeSet<u32
                 Some([point(a)?, point(b)?, point(c)?])
             })
             .collect();
+        budget.spend(used.len() * doors.len())?;
         if let Some((low, high)) = extent(triangles.iter().flatten()) {
             parts.push(Part {
                 low: at(&low, 1),
                 high: at(&high, 1),
                 door: doors
                     .values()
-                    .any(|door| 2 * used.intersection(door).count() > used.len()),
+                    .any(|door| 2 * used.iter().filter(|i| door.contains(i)).count() > used.len()),
                 triangles,
             });
         }
     }
-    parts
+    Ok(parts)
 }
 
 /// A triangle of the floors.
@@ -352,6 +440,14 @@ impl Tread {
         let [x, y, z] = self.corner;
         let [nx, ny, nz] = self.normal;
         (y - (nx * (p.0 - x) + nz * (p.1 - z)) / ny).clamp(self.low, self.high)
+    }
+
+    pub(super) fn turned(&mut self, turn: Turn) {
+        for p in &mut self.plan {
+            *p = turn.plane(*p);
+        }
+        self.corner = turn.space(self.corner);
+        self.normal = turn.space(self.normal);
     }
 
     pub(super) fn is_level(&self) -> bool {

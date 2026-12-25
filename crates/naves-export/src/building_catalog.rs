@@ -5,4 +5,5 @@
 
 mod entrances;
 mod grid;
+mod openings;
 pub mod shape;

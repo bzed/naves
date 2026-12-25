@@ -30,7 +30,8 @@ pub struct Entrance {
     pub width: f64,
     /// Height of the lower edge of the door, or of the floor in an opening.
     pub sill: f64,
-    /// Whether the model has steps or a ramp of its own in front.
+    /// Whether the model has steps or a ramp of its own in front: a place to stand on that is at least 0.15 m over the
+    /// zero and under the sill. Not for a level slab, however high its edge is.
     pub stairs: bool,
     /// Door or opening.
     pub kind: EntranceKind,

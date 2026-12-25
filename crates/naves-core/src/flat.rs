@@ -138,7 +138,9 @@ fn in_range(v: f64) -> bool {
     v.abs() <= LIMIT
 }
 
-fn dot(a: Point, b: Point) -> f64 {
+/// The dot product.
+#[must_use]
+pub fn dot(a: Point, b: Point) -> f64 {
     a.0 * b.0 + a.1 * b.1
 }
 
@@ -321,7 +323,8 @@ fn without_flat_corners(ring: &[Point]) -> Vec<Point> {
 }
 
 /// Distance of `p` from the line piece from `a` to `b`.
-fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
+#[must_use]
+pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
     let way = (b.0 - a.0, b.1 - a.1);
     let to = (p.0 - a.0, p.1 - a.1);
     let length = dot(way, way);
