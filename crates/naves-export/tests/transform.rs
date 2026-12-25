@@ -303,6 +303,14 @@ fn road_parts_and_bridges_are_upright_and_profile_pieces_keep_their_pitch() {
         orientation_of(None, "dz\\rocks\\rock.p3d", c, 0.1, 0.2),
         rock
     );
+    // a house needs no catalogue, and nothing but a profile turns it
+    let house = r"DZ\structures\residential\houses\house_1w01.p3d";
+    for (preset, catalog) in [(None, c), (None, None), (Some("road"), None)] {
+        assert_eq!(
+            orientation_of(preset, house, catalog, 0.1, 0.2),
+            Orientation::Upright
+        );
+    }
     // without a catalogue no model is a part of it
     assert_eq!(orientation_of(None, &part, None, 0.1, 0.2), rock);
 }

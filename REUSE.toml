@@ -111,6 +111,16 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved"
 SPDX-License-Identifier = "LicenseRef-Copernicus-DEM"
 
+# A render of the example map: Copernicus elevation and OpenStreetMap roads (examples/berchtesgaden/README.md).
+[[annotations]]
+path = "examples/*/images/*.png"
+precedence = "aggregate"
+SPDX-FileCopyrightText = [
+  "© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved",
+  "© OpenStreetMap contributors",
+]
+SPDX-License-Identifier = "LicenseRef-Copernicus-DEM AND ODbL-1.0"
+
 # Example projects: files that `naves new` and `naves build` generate (build output, keys and downloaded DEM
 # tiles are git-ignored and only present after a build).
 [[annotations]]

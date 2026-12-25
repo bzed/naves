@@ -9481,10 +9481,10 @@ fn apply_object_edits(
     for (id, entry, (x, y)) in &resolved.models {
         let mut tilt = (entry.pitch_deg.to_radians(), entry.roll_deg.to_radians());
         let tilted = entry.pitch_deg != 0.0 || entry.roll_deg != 0.0;
-        if tilted && catalog.is_some_and(|c| built_upright(c, &entry.model)) {
+        if tilted && built_upright(catalog, &entry.model) {
             warnings.push(format!(
-                "edits/objects.toml, model {id} ({}): pitch_deg and roll_deg are ignored; a road part, junction, \
-                 bridge or panel is built upright",
+                "edits/objects.toml, model {id} ({}): pitch_deg and roll_deg are ignored; a house, road part, \
+                 junction, bridge or panel is built upright",
                 entry.model
             ));
             tilt = (0.0, 0.0);

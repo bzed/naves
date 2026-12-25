@@ -287,15 +287,18 @@ fn check_tilt(
     model: &str,
     tilt: (f64, f64),
 ) -> Result<(), EditsError> {
+    let known = catalog.and_then(|catalog| catalog.as_deref().ok());
+    if tilt != (0.0, 0.0) && built_upright(known, model) {
+        return Err(invalid(
+            what,
+            "pitch_deg and roll_deg: a house, road part, junction, bridge or panel is built upright; leave them out or \
+             set them to 0",
+        ));
+    }
     if !needs_catalog(model, tilt) {
         return Ok(());
     }
     match catalog {
-        Some(Ok(catalog)) if built_upright(catalog, model) => Err(invalid(
-            what,
-            "pitch_deg and roll_deg: a road part, junction, bridge or panel is built upright; leave them out or set \
-             them to 0",
-        )),
         Some(Ok(_)) => Ok(()),
         Some(Err(error)) => Err(invalid(
             &format!("{what}: {error}"),
@@ -1315,7 +1318,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Places a model of the game's files, as catalog_search gives its path: `point` is [x, y] in map metres, `yaw_deg` the rotation in degrees clockwise from north (default 0), `pitch_deg` (nose up) and `roll_deg` (right side down) from -180 to 180 (default 0; only 0 for a road part, junction, bridge or panel), `scale` the uniform scale (0.1 to 10, default 1), `height` how high it stands above the ground in real metres (default: on the ground). Written to edits/objects.toml at once; there is no undo here. Returns the model as objects_list shows it."
+        description = "Places a model of the game's files, as catalog_search gives its path: `point` is [x, y] in map metres, `yaw_deg` the rotation in degrees clockwise from north (default 0), `pitch_deg` (nose up) and `roll_deg` (right side down) from -180 to 180 (default 0; only 0 for a house, road part, junction, bridge or panel), `scale` the uniform scale (0.1 to 10, default 1), `height` how high it stands above the ground in real metres (default: on the ground). Written to edits/objects.toml at once; there is no undo here. Returns the model as objects_list shows it."
     )]
     async fn model_place(
         &self,
@@ -1359,13 +1362,14 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Changes a placed model, by the id objects_list gives. What is left out stays as it is: `model` (as catalog_search gives its path), `point` ([x, y] in map metres), `yaw_deg`, `pitch_deg`, `roll_deg` (only 0 for a road part, junction, bridge or panel), `scale` and `height` (0 puts it on the ground). Returns the model as objects_list shows it."
+        description = "Changes a placed model, by the id objects_list gives. What is left out stays as it is: `model` (as catalog_search gives its path), `point` ([x, y] in map metres), `yaw_deg`, `pitch_deg`, `roll_deg` (only 0 for a house, road part, junction, bridge or panel), `scale` and `height` (0 puts it on the ground). Returns the model as objects_list shows it."
     )]
     async fn model_change(
         &self,
         Parameters(params): Parameters<objects::ChangeParams>,
     ) -> Result<CallToolResult, McpError> {
-        // only a new tilt or a new model can turn a road part, and only the entry says what the call results in
+        // only a new tilt or a new model can turn what is built upright, and only the entry says what the call
+        // results in
         let turns =
             params.pitch_deg.is_some() || params.roll_deg.is_some() || params.model.is_some();
         let stored = if turns {

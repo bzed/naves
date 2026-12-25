@@ -42,6 +42,8 @@ use crate::gui::viewport::{Pointed, ViewFocus, ViewportSet, WorldPoint, default_
 use crate::gui::worker::{ModelsError, RoadsState};
 
 pub(super) const HOUSE: &str = "dz\\structures\\residential\\house.p3d";
+/// As large as the house, and no house: it can be pitched and rolled.
+pub(super) const STACK: &str = "dz\\structures\\industrial\\timber\\misc_stack.p3d";
 pub(super) const OAK: &str = "dz\\plants\\tree\\t_oak.p3d";
 pub(super) const TOWER: &str = "dz\\structures\\military\\tower.p3d";
 pub(super) const BARREL: &str = "dz\\gear\\camping\\barrel.p3d";
@@ -51,8 +53,8 @@ const PIPE: &str = "dz\\structures\\industrial\\misc\\misc_concretepipe.p3d";
 const STAGE_SIZE: [f32; 3] = [2.0, 3.0, 8.0];
 pub(super) const NOBODY_HAS: &str = "some_mod\\houses\\unknown.p3d";
 
-/// The game of the tests: a house of 9 by 5 by 12 m whose zero is a corner of its floor, an oak, a military tower
-/// and a barrel.
+/// The game of the tests: a house of 9 by 5 by 12 m whose zero is a corner of its floor, a stack as large, an
+/// oak, a military tower and a barrel.
 fn write_models(game: &Path) {
     write_game(game);
     let small = |name: &str| vec![(name.to_string(), model([-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]))];
@@ -71,6 +73,9 @@ fn write_models(game: &Path) {
             &[(name, model([0.0; 3], STAGE_SIZE))],
         );
     }
+    let (folder, name) = STACK.rsplit_once('\\').unwrap();
+    let stack = model([0.0; 3], [9.0, 5.0, 12.0]);
+    pack(game, "Addons/stack.pbo", folder, &[(name, stack)]);
     for (pbo, prefix, name) in [
         ("tower", "DZ\\structures\\military", "tower.p3d"),
         ("gear", "DZ\\gear\\camping", "barrel.p3d"),
@@ -231,7 +236,7 @@ fn a_placed_house_stands_turned_and_scaled_on_the_ground() {
 fn a_placed_model_is_pitched_and_rolled() {
     let mut s = in_3d();
     let (x, y) = (700.0, 640.0);
-    let key = place(&mut s.h, HOUSE, (x, y), |new| {
+    let key = place(&mut s.h, STACK, (x, y), |new| {
         new.pitch_deg = 90.0;
     });
     let b = boxes(&s.h).remove(&key).unwrap();
@@ -486,6 +491,20 @@ fn the_kind_of_a_box_is_that_of_its_model() {
         let lifted = b.lift.iter().any(|l| l.abs() > 0.0);
         assert_eq!(lifted, kind == StandInKind::Road, "{model}: {:?}", b.lift);
     }
+}
+
+#[test]
+fn a_house_stands_upright_whatever_its_entry_says() {
+    let mut s = in_3d();
+    let turn = |new: &mut NewModel| (new.pitch_deg, new.roll_deg) = (30.0, -20.0);
+    let key = place(&mut s.h, HOUSE, (700.0, 640.0), turn);
+    let of = |s: &Setup| boxes(&s.h)[&key].clone();
+    assert_eq!(of(&s).kind, StandInKind::Building);
+    assert!(of(&s).matrix[1][2] > 0.999, "{:?}", of(&s).matrix);
+    // it needs no catalogue for that
+    s.h.state_mut().catalog = None;
+    s.h.run_steps(2);
+    assert!(of(&s).matrix[1][2] > 0.999, "{:?}", of(&s).matrix);
 }
 
 #[test]
