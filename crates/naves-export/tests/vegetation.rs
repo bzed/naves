@@ -2141,6 +2141,44 @@ fn the_stage_plants_the_alpine_belt_with_our_own_models() {
     );
 }
 
+/// The belt takes both of our models or neither: with one line of the project's tag file replaced, the whole belt has
+/// the game's plants and the world gets no second archive.
+#[test]
+fn one_model_taken_out_of_the_tags_leaves_the_whole_belt_to_the_game() {
+    let (_dir, env, proj, p) = setup_alpine();
+    // as the manual says (an empty climate), and with the mark `belt` taken away
+    for (model, size) in [(flat_mugo(), 1), (full_mugo(), 2)] {
+        for (climate, belt) in [("[]", true), ("['temperate']", false)] {
+            let line = format!(
+                "'{model}' = {{ species = 'pinusmugo', leaf = 'needleleaved', kind = 'bush', size = {size}, \
+                 stand = 'solitary', climate = {climate}, belt = {belt} }}\n"
+            );
+            std::fs::write(proj.join("vegetation-tags.toml"), &line).unwrap();
+            let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+            let plants = belt_of(&g);
+            assert!(plants.len() > 100, "{line}: {} plants", plants.len());
+            // the stand-ins in the thickets and in the patches
+            for preset in ["dwarf_pine/thicket", "dwarf_pine/patch"] {
+                assert!(
+                    plants.iter().any(|o| {
+                        o.id.as_ref().unwrap().feature.starts_with(preset)
+                            && o.model.contains("b_piceaabies")
+                    }),
+                    "{line}: {preset}"
+                );
+            }
+            let ours: Vec<&PlacedObject> = g
+                .vegetation
+                .iter()
+                .filter(|o| library_model(&o.model).is_some())
+                .collect();
+            assert_eq!(ours, Vec::<&PlacedObject>::new(), "{line}");
+            build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+            assert_no_library(&proj);
+        }
+    }
+}
+
 #[test]
 fn a_belt_fill_whose_models_are_all_missing_gets_the_belts_plants() {
     const GAME: &str = "dz\\plants\\tree\\b_piceaabies_1f.p3d";
