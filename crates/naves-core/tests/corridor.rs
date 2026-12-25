@@ -38,19 +38,19 @@ fn a_track_needs_six_metres_to_the_edge_of_a_road() {
 #[test]
 fn channels_have_the_design_s_top_widths() {
     assert_close(Channel::of(WaterClass::River, None).top_m(), 21.0);
-    assert_close(Channel::of(WaterClass::Stream, None).top_m(), 4.2);
-    assert_close(Channel::of(WaterClass::Creek, None).top_m(), 2.3);
-    assert_close(Channel::of(WaterClass::Stream, Some(5.0)).top_m(), 6.2);
+    assert_close(Channel::of(WaterClass::Stream, None).top_m(), 4.5);
+    assert_close(Channel::of(WaterClass::Creek, None).top_m(), 2.8);
+    assert_close(Channel::of(WaterClass::Stream, Some(5.0)).top_m(), 6.5);
 }
 
 #[test]
 fn unbelievable_widths_fall_back_to_the_class_default() {
     for width in [Some(0.0), Some(-1.0), Some(f64::NAN), Some(1e9)] {
-        assert_close(Channel::of(WaterClass::Stream, width).top_m(), 4.2);
+        assert_close(Channel::of(WaterClass::Stream, width).top_m(), 4.5);
         assert_close(Channel::of(WaterClass::River, width).top_m(), 21.0);
     }
     // a width above 200 m is not believed
-    assert_close(Channel::of(WaterClass::Stream, Some(201.0)).top_m(), 4.2);
+    assert_close(Channel::of(WaterClass::Stream, Some(201.0)).top_m(), 4.5);
     assert_close(
         Channel::of(WaterClass::River, Some(f64::INFINITY)).top_m(),
         21.0,
@@ -59,7 +59,7 @@ fn unbelievable_widths_fall_back_to_the_class_default() {
     assert_close(Channel::of(WaterClass::River, Some(200.0)).top_m(), 206.0);
     // and a narrow one is believed too: a stream of half a metre is half a metre wide, not 3 m (ruling F15)
     assert_close(Channel::of(WaterClass::Stream, Some(0.5)).bed_m, 0.5);
-    assert_close(Channel::of(WaterClass::Stream, Some(0.5)).top_m(), 1.7);
+    assert_close(Channel::of(WaterClass::Stream, Some(0.5)).top_m(), 2.0);
 }
 
 #[test]
@@ -99,13 +99,13 @@ fn odd_input_never_makes_the_room_nan() {
 }
 
 #[test]
-fn a_stream_needs_four_point_six_metres_to_a_road_s_edge_and_seven_point_six_to_a_track() {
+fn a_channel_needs_its_room_to_a_road_s_edge_and_to_a_track() {
     let road = Member::road("a", line(), NONE, 6.0, 12.0);
     let rail = Member::rail("r", line(), NONE, 5.0, 115.0);
     for (class, to_road_edge, to_track) in [
-        (WaterClass::Stream, 4.6, 7.6),
+        (WaterClass::Stream, 4.75, 7.75),
         (WaterClass::River, 13.0, 16.0),
-        (WaterClass::Creek, 3.65, 6.65),
+        (WaterClass::Creek, 3.9, 6.9),
     ] {
         let water = Member::water("w", line(), NONE, Channel::of(class, None), class);
         assert_close(
@@ -451,7 +451,7 @@ fn a_fork_on_a_slope_is_held_longer_than_the_same_fork_on_level_ground() {
 
 #[test]
 fn a_stream_beside_a_road_is_measured() {
-    // the stream's centre 2 m from the edge of a 6 m road: its room is 4.6 m from the edge
+    // the stream's centre 2 m from the edge of a 6 m road: its room is 4.75 m from the edge
     let members = vec![
         Member::road("road", across(0.0, 200.0, 0.0), NONE, 6.0, 12.0),
         Member::water(
@@ -464,7 +464,7 @@ fn a_stream_beside_a_road_is_measured() {
     ];
     let runs = conflicts(&members, &[], None);
     assert_eq!(runs.len(), 1, "{runs:?}");
-    assert_close(runs[0].short_m, 2.6);
+    assert_close(runs[0].short_m, 2.75);
     assert_eq!((runs[0].a, runs[0].b), (0, 1));
 }
 
@@ -539,8 +539,8 @@ fn a_pair_gives_the_same_run_whichever_member_comes_first() {
     assert_close(a.short_m, b.short_m);
     assert_close(a.length_m, b.length_m);
     assert_close(a.gap_m, b.gap_m);
-    // 10.5 + 1.0 + 1.0 + 2.1 = 14.6 of level ground, + 2.0 / (1 / 1.5) = 3.0 of slope (the river's fill), less 6.0
-    assert_close(a.short_m, 14.6 + 3.0 - 6.0);
+    // 10.5 + 1.0 + 1.0 + 2.25 = 14.75 of level ground, + 2.0 / (1 / 1.5) = 3.0 of slope (the river's fill), less 6.0
+    assert_close(a.short_m, 14.75 + 3.0 - 6.0);
     assert_eq!((a.a, a.b), (0, 1));
     assert_eq!((b.a, b.b), (0, 1));
 }
@@ -2678,7 +2678,7 @@ mod earthwork {
         Member::road(id, vec![(0.0, y), (200.0, y)], NONE, 6.0, 12.0)
     }
 
-    /// A stream along `y` from x = 0 to x = 200: its bed 3 m, its banks 1:1, its top 4.2 m wide (half of it 2.1 m).
+    /// A stream along `y` from x = 0 to x = 200: its bed 3 m, its banks 1:1, its top 4.5 m wide (half of it 2.25 m).
     fn stream(id: &str, y: f64) -> Member {
         Member::water(
             id,
@@ -2719,8 +2719,8 @@ mod earthwork {
 
     #[test]
     fn a_road_beside_water_is_held_to_the_band_over_its_bank_top() {
-        // the edges are 10 - 3 - 2.1 = 4.9 m apart, 2.4 m between the margins (1.5 and 1.0), and the stream's banks take
-        // 1 in 1: at or above the bank top, at most 2.4 m above it
+        // the edges are 10 - 3 - 2.25 = 4.75 m apart, 2.25 m between the margins (1.5 and 1.0), and the stream's banks take
+        // 1 in 1: at or above the bank top, at most 2.25 m above it
         let lines = [lane("a", 0.0), stream("w", 10.0)];
         let ties = water_bank_ties(&lines, &|_, _| Some(100.0), &dry, Vec::new());
         assert!(ties.len() >= 20, "one every 8 m of 200 m: {}", ties.len());
@@ -2729,7 +2729,7 @@ mod earthwork {
             assert!(tie.water, "{tie:?}");
             let (low, high) = band(tie);
             assert!((low - 100.0).abs() < 1e-9, "{tie:?}");
-            assert!((high - 102.4).abs() < 1e-9, "{tie:?}");
+            assert!((high - 102.25).abs() < 1e-9, "{tie:?}");
         }
         for pair in ties.windows(2) {
             assert!(pair[1].at_a.0 - pair[0].at_a.0 >= 7.999, "{pair:?}");

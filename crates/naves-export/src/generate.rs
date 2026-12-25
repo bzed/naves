@@ -501,6 +501,9 @@ pub struct Generated {
     /// zero for everything but a piece of track on a grade, and for that only while
     /// [`naves_core::rail::PITCH_PIECES`] is on.
     pub pitches: Vec<f64>,
+    /// How much the plane of each object rises for every metre to the right of its heading, in the order of `objects`: zero
+    /// for everything but a streambed on a steep slope.
+    pub banks: Vec<f64>,
     /// The outline of every object on the map in map metres, in the order of `objects`, then the deck of every
     /// span in the order of `spans`: what the map's Objects layer draws.
     pub footprints: Vec<Vec<(f64, f64)>>,
@@ -10299,6 +10302,12 @@ pub(crate) fn generate_in_pool(
                 SurfaceClass::Rock | SurfaceClass::Snow
             )
         };
+        // moss under conifers, leaves under deciduous trees, sand elsewhere
+        let bed_ground = |p: (f64, f64)| match surfaces.at(p.0, p.1) {
+            SurfaceClass::ForestConifer => naves_core::catalog::BedGround::Moss,
+            SurfaceClass::ForestDeciduous => naves_core::catalog::BedGround::Leaf,
+            _ => naves_core::catalog::BedGround::Sand,
+        };
         Some(naves_core::water::pieces::surface_objects_beside(
             &heightmap,
             &plan.network,
@@ -10310,6 +10319,7 @@ pub(crate) fn generate_in_pool(
             &naves_core::water::pieces::Beside {
                 roads: &built,
                 bare: &rocky,
+                bed: &bed_ground,
             },
         ))
     });
@@ -10553,6 +10563,13 @@ pub(crate) fn generate_in_pool(
         None
     };
 
+    let banks: Vec<f64> = objects
+        .iter()
+        .map(|object| {
+            let level = object.id.as_ref().and_then(|id| water_levels.get(id));
+            level.map_or(0.0, |level| level.bank)
+        })
+        .collect();
     // of all objects, the poles too (they stand upright)
     // track that is pitched (see `PITCH_PIECES`) is tilted by the grade of its profile
     let pitches: Vec<f64> = objects
@@ -10968,6 +10985,7 @@ pub(crate) fn generate_in_pool(
         objects,
         heights,
         pitches,
+        banks,
         footprints,
         features,
         pieces,

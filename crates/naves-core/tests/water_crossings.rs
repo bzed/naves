@@ -29,7 +29,7 @@ use naves_core::roadnet::{
 };
 use naves_core::validate::{Rule, Violation};
 use naves_core::water::BANK_FREEBOARD_M;
-use naves_core::water::beds::{Water, carve};
+use naves_core::water::beds::{STREAM_SUNK_M, Water, carve};
 use naves_core::water::bridges::{
     Added, Deck, OverWater, Planned, Refused, RoadCuts, added_bridges, choose_over_water,
     continued, crossing_covered, cut_roads, join_rail_spans, road_cuts, roads_without_opening,
@@ -983,8 +983,8 @@ fn the_bed_beside_a_culvert_is_never_dug_out_of_all_proportion() {
         }
     }
     assert!(
-        // the slope up where the stream ends in nothing takes a few centimetres more
-        worst.0 <= depth + 0.15,
+        // the stream lies in the ground, and one vertex beside its line may go 0.4 m deeper to bring the line down
+        worst.0 <= depth + STREAM_SUNK_M + 0.4 + 0.05,
         "dug {:.1} m on {} m cells at {} degrees, shift {}",
         worst.0,
         worst.1,
@@ -1210,7 +1210,7 @@ fn node_faces_of(first: Feature, drop_m: f32, beside: Vec<Feature>) -> Vec<Viola
 
 #[test]
 fn water_that_ends_at_the_node_of_a_culvert_way_is_told() {
-    let found = node_faces(2.0, Vec::new());
+    let found = node_faces(3.0, Vec::new());
     assert!(
         found
             .iter()

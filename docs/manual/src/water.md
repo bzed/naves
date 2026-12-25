@@ -16,8 +16,8 @@ have been checked in the game. This page describes what the stage does with the 
 | Tags | What is built |
 |---|---|
 | `waterway=river`, `waterway=canal` | a river: a bed 15 m wide and 2 m deep below the bank top, banks of 1:1.5, about 1.7 m of water |
-| `waterway=stream`, `waterway=brook` | a stream: 3 m wide, 0.6 m deep, banks of 1:1, about 0.3 m of water |
-| the same with `intermittent` or `seasonal` set to any value but `no` (`yes`, `spring`, ...), `waterway=ditch`, `waterway=drain` | a creek: 1.5 m wide, 0.4 m deep, banks of 1:1, dry except on flat stretches |
+| `waterway=stream`, `waterway=brook` | a stream: a V cut into the ground, bed 3 m wide, 0.75 m deep below its bank top, with about 0.45 m of water |
+| the same with `intermittent` or `seasonal` set to any value but `no` (`yes`, `spring`, ...), `waterway=ditch`, `waterway=drain` | a creek: the same V, bed 1.5 m wide and 0.65 m deep, dry except on flat stretches |
 | `width` on a waterway (`4.5`, `3m`, `3 m`) | the width of the bed, up to 200 m |
 | `tunnel=culvert` | the water runs under what crosses it |
 | any other `tunnel=*` | left out (`waterway_tunnel_omitted`) |
@@ -48,7 +48,9 @@ no water.
 - **Levels.** The water follows the ground of the line and never rises downstream. A lake takes its level from the
   ground along its outline and from the water that arrives at it.
 - **Beds.** Every reach and lake is dug into the terrain, also where that takes a deep cutting; banks are built up by at
-  most 1 m, except where a lake backs the water up. Roads and railways are shaped on top and may not fill a bed again, but no bed is dug under them.
+  most 1 m, except where a lake backs the water up. The water of a river or a stream 8 m wide or more stands no higher than
+  the ground on its lower side. A **narrower stream or a creek lies in the ground**: its bed is a V, the water at least 0.6 m
+  below the lowest ground within 6 m of its line, and no bank is built up for it (but where a lake backs it up). Roads and railways are shaped on top and may not fill a bed again, but no bed is dug under them.
   A stream or creek that simply stops does not end in a wall: its bed runs out over 12 m for each metre of its depth, at
   most over half its length, and its water ends under the ground there.
   Where a waterway starts (no other one leads into it) or simply stops, outside any lake, no bank is cut behind that
@@ -60,11 +62,16 @@ no water.
   ([below](#beside-roads-tracks-and-lots)); a road that is still under water is reported, and so is one that hangs more
   than 2 m above its slope. A railway is never moved: where one stands under or far above the bank it is reported. A `tunnel=culvert` run has no water beside
   the road or the railway, so none of this holds along it; along the open rest of the same waterway it does.
-- **Water.** Rivers and streams are laid with the straight water pieces of the game (`river_24`, `stream_14`), lakes with
-  its square planes (`lake_50x50`). The pieces are tilted with the bed, a stream up to 35°. Ahead
+- **Water.** Streams and creeks with a bed under 8 m get the straight streambed pieces of the game: stones with shallow water
+  over them, about 3 to 7 m of it to be seen, with the sides and ends of the pieces in the banks. They are of moss under conifers, of
+  leaves under broadleaved trees and of sand elsewhere, one kind for each 96 m. On steep ground they lie in the plane of the
+  ground, along the stream and sideways, down slopes of up to 60°. Only a wall has none: the water ends at its lip and goes on at its foot.
+  Where a streambed would lie on a road, or its sides would show, a plain sheet of water takes its place, and nothing where its end would stand more than half a metre in the air.
+- Rivers and wide streams are laid with the straight water pieces (`river_24`, `stream_14`), lakes with
+  the square planes (`lake_50x50`). The pieces are tilted with the bed, a wide stream up to 35°. Ahead
   of a fall or weir the water of a river comes down before it, so that it runs no steeper than 8° or, for a higher one,
   15°; where that does not do, it is a rapid of up to 30°. **A
-  steeper bed has no water**: it is a dry rocky gully with groups of boulders, and the water above and below ends under
+  steeper bed of a river or wide stream has no water**: it is a dry rocky gully with groups of boulders, and the water above and below ends under
   the bed. A step over 0.3 m between two pieces is a `water_step`. Creeks get stone groups, and water only where their bed falls less than 2 % over
   more than 20 m. A dry creek is the normal case: on the Berchtesgaden example 55 of 57 km of creeks have no water, and
   a stretch with stone groups only counts as dry bed.
@@ -122,12 +129,13 @@ All are explained in [Troubleshooting](troubleshooting.md).
 | `river_wider_than_pieces` | part of a wide river has no water piece |
 | `water_leak` | a water surface can be seen hanging over dry ground, or ending in the air |
 | `water_step` | a step over 0.3 m between two pieces of a river or stream |
+| `water_corner` | a corner of a water piece stands more than 5 cm over the ground |
 | `water_clearance` | a bridge deck is less than 2 m over the water |
 | `road_in_water`, `rail_in_water` | water lies on a road, lot or track (more than 5 cm over the finished ground), or a track is below the bank beside it |
 | `road_over_water`, `rail_bridge_not_built` | a causeway, with the reason no bridge was built |
 | `road_water_conflict`, `rail_water_conflict` | a road or track still lacks room to a channel and the corridor step has no cause for it |
 
-The waterway, lake, river, leak, step and clearance findings come from the build alone. The GUI and the MCP tools, which do
+The waterway, lake, river, leak, step, corner and clearance findings come from the build alone. The GUI and the MCP tools, which do
 not dig the beds, also list `road_in_water` and `road_over_water`: there the first means a road in a water area of
 OpenStreetMap, and the second a road left standing over water in a low spot without a bridge.
 

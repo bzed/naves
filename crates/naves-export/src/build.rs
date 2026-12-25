@@ -33,7 +33,7 @@ use naves_core::heightmap::{Heightmap, HeightmapError};
 use naves_core::imagery::{ImageryError, TileImagery, load_imagery};
 use naves_core::lot::{LotReport, SurfaceSource, centre};
 use naves_core::netclean::CleanReport;
-use naves_core::objects::{OverridesError, PlacedObject, piece_transform_pitched};
+use naves_core::objects::{OverridesError, PlacedObject, piece_transform_tilted};
 use naves_core::profile::ProfileError;
 use naves_core::project::{ImageryFile, Project, ProjectError, TreeCoverFile};
 use naves_core::reroute::{Candidate, RerouteReport, ZoneOutcome};
@@ -928,18 +928,18 @@ fn world_parts(generated: &Generated) -> WorldParts {
 fn world_objects(
     objects: &[PlacedObject],
     heights: &[f32],
-    pitches: &[f64],
+    (pitches, banks): (&[f64], &[f64]),
     (trees, tree_heights, tilts): (Vec<PlacedObject>, Vec<f32>, Vec<Tilt>),
     wires: &[WirePiece],
 ) -> Vec<WorldObject> {
     let roads = objects
         .iter()
         .zip(heights)
-        .zip(pitches)
-        .map(|((object, height), pitch)| {
+        .zip(pitches.iter().zip(banks))
+        .map(|((object, height), (pitch, bank))| {
             (
                 object.model.clone(),
-                piece_transform_pitched(object, *height, *pitch),
+                piece_transform_tilted(object, *height, *pitch, *bank),
             )
         });
     let plants = trees
@@ -1848,7 +1848,7 @@ fn build_with_in_pool(
     let objects = world_objects(
         &generated.objects,
         &generated.heights,
-        &generated.pitches,
+        (&generated.pitches, &generated.banks),
         trees,
         &generated.wires,
     );

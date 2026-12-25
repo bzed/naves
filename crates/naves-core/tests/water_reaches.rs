@@ -475,7 +475,7 @@ fn no_piece_is_pitched_beyond_the_limit_of_its_class() {
             if class == WaterClass::River {
                 20.0
             } else {
-                3.0
+                8.0
             },
             bent_line((300.0, 100.0), &[0.0], 150.0),
         );

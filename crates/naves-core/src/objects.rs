@@ -551,6 +551,43 @@ pub fn piece_transform_pitched(object: &PlacedObject, ground_height: f32, pitch:
     transform
 }
 
+/// [`piece_transform_pitched`] of a piece that also lies on ground that falls sideways: `bank` is how much its plane rises for
+/// every metre to the right of its heading. Its heading on the map stays as it is. With a bank of zero it is
+/// [`piece_transform_pitched`], bit for bit.
+#[must_use]
+pub fn piece_transform_tilted(
+    object: &PlacedObject,
+    ground_height: f32,
+    pitch: f64,
+    bank: f64,
+) -> [f32; 12] {
+    let mut transform = piece_transform_pitched(object, ground_height, pitch);
+    if !bank.is_finite() || bank.abs() <= f64::EPSILON {
+        return transform;
+    }
+    let (sin, cos) = object.yaw.sin_cos();
+    let (p_sin, p_cos) = pitch.sin_cos();
+    let forward = [p_cos * sin, p_sin, p_cos * cos];
+    // the direction in the plane to the right of the heading, square to the heading in the plane
+    let along = bank * p_sin;
+    let right = [
+        cos - along * forward[0],
+        bank - along * forward[1],
+        -sin - along * forward[2],
+    ];
+    let length = right.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let right = right.map(|v| v / length);
+    let up = [
+        forward[1] * right[2] - forward[2] * right[1],
+        forward[2] * right[0] - forward[0] * right[2],
+        forward[0] * right[1] - forward[1] * right[0],
+    ];
+    for (slot, value) in transform[..6].iter_mut().zip(right.into_iter().chain(up)) {
+        *slot = narrow(value * object.scale);
+    }
+    transform
+}
+
 /// How far below the deck level the origin of a concrete panel stands, per unit of scale, in metres. Measured in
 /// the game with `panel_concrete_1` and `_2` (a 6.0 x 3.0 x 0.25 m slab): an origin that low sits flush with the
 /// deck; the catalog's own figure for the top of the slab is 0.14 m. The panels were verified flush and carrying at

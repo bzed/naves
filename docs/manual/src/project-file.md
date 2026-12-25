@@ -340,7 +340,8 @@ once it is turned on. A project without the section has the defaults.
 | `lake_depth_m` | 3.0 | 1.5 to 30, finite; how far a lake's bed lies below its level, in metres |
 
 A reach's level follows the ground it runs on, and it follows the **lower** of its two bank tops as well as its centre
-line: a stream on a hillside therefore comes down the slope instead of a bank being built up beside it, and a bank that is
+line: a stream on a hillside therefore comes down the slope instead of a bank being built up beside it (a stream or creek under 8 m
+wide lies wholly in the ground, see [water](water.md#what-is-built)), and a bank that is
 still built is at most a metre above the ground it stands on, wherever its crest really stands on the terrain grid, and falls
 away outside at its class's slope; only where a lake backs the reach up may a bank stand higher. A level can come down this
 way, never up. The limit has a price on steep ground: the bank on the

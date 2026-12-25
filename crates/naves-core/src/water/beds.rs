@@ -96,6 +96,45 @@ pub const SHORE_RUN_DEEP: f64 = 2.0;
 /// is low, and a low bank is allowed. Beyond the top of the banks a bank falls away at the class's slope to the ground.
 pub const BANK_BUILD_MAX_M: f64 = 1.0;
 
+/// The widest bed of a small stream, in metres: the narrowest `stream_14` of Chernarus covers 8.8 m, and what is narrower gets
+/// the streambed pieces and a channel that is a V ([`is_small`]).
+pub const SMALL_BED_MAX_M: f64 = 8.0;
+
+/// How far the bank top of a small stream lies under the lowest ground beside it, in metres: the water lies in the ground, and
+/// no bank is built up for it.
+pub const STREAM_SUNK_M: f64 = 0.3;
+
+/// How far from its line the ground beside a small stream holds its water down, in metres: the half width of the narrower
+/// streambed pieces, whose edges have to lie in the ground.
+pub const STREAM_BESIDE_M: f64 = 6.0;
+
+/// The rise over run of the V of a small stream from its bed up to [`V_TOP_M`] over the bank top; above that the class's own
+/// slope goes on.
+pub const V_SLOPE: f64 = 0.45;
+
+/// How far over the bank top the V goes on, in metres.
+pub const V_TOP_M: f64 = 0.7;
+
+/// The least share of a reading the vertices of the bed must carry for a small stream to be dug deeper there: less would dig
+/// them out of all proportion.
+const NARROW_SHARE_MIN: f64 = 0.5;
+
+/// Half the width of the floor of the V, in metres.
+pub const V_FLOOR_M: f64 = 0.5;
+
+/// Whether `reach` is a small stream: a stream or a creek whose bed is narrower than [`SMALL_BED_MAX_M`].
+#[must_use]
+pub fn is_small(reach: &Reach) -> bool {
+    reach.class != WaterClass::River && figures(reach.channel).0 < SMALL_BED_MAX_M
+}
+
+/// The height of the V of a small stream `distance` metres from its line, over a bed at `bed` and a bank top at `bank_top`.
+fn v_height(distance: f64, bed: f64, bank_top: f64, slope: f64) -> f64 {
+    let out = (distance - V_FLOOR_M).max(0.0);
+    let gentle = ((bank_top + V_TOP_M - bed) / V_SLOPE).max(0.0);
+    bed + out.min(gentle) * V_SLOPE + (out - gentle).max(0.0) * slope
+}
+
 /// How much a vertex must change, in metres, before the bed holds it: a vertex the carve leaves within this of its own
 /// ground is the ground's and not the bed's.
 pub const HELD_TOL_M: f64 = 0.05;
@@ -930,6 +969,30 @@ impl Bed<'_> {
         }
     }
 
+    /// Notes that `vertex` lies in the ring of the crest beside water at `surface`; the lowest water counts.
+    fn ring_at(&mut self, vertex: usize, surface: f64) {
+        self.ring
+            .entry(vertex)
+            .and_modify(|have| *have = have.min(surface))
+            .or_insert(surface);
+    }
+
+    /// Cuts `vertex`, `distance` metres from the line of a small stream, to its V ([`v_height`]), and counts it to the
+    /// water's own (`own`) where it lies inside the banks.
+    fn cut_v(
+        &mut self,
+        vertex: usize,
+        (distance, ground): (f64, f64),
+        (floor, bank_top, slope): (f64, f64, f64),
+        own: bool,
+    ) {
+        let target = v_height(distance, floor, bank_top, slope);
+        self.cut(vertex, target, ground);
+        if own && target <= bank_top {
+            self.inside.insert(vertex);
+        }
+    }
+
     /// Claims `vertex` at `height` only where that lies above its own ground: the apron a built bank falls away in, which
     /// is never a cut. A cut claimed for the same vertex wins, because [`Bed::claim`] keeps the lowest (ruling 4).
     fn fill(&mut self, vertex: usize, height: f64, ground: f64) {
@@ -1054,16 +1117,26 @@ pub(crate) fn bed_and_crest(
 /// The ground of every vertex of the crest of the reach `points` of `channel` over `base`, with how far along the line
 /// each lies, sorted by that: where the water of the reach must stay inside its banks (review finding N8).
 #[must_use]
-pub(crate) fn crest_ground(base: &Heightmap, points: &[Pt], channel: Channel) -> Vec<(f64, f64)> {
+pub(crate) fn crest_ground(base: &Heightmap, reach: &Reach) -> Vec<(f64, f64)> {
+    let (points, channel) = (reach.points.as_slice(), reach.channel);
     let cell = f64::from(base.cell_m);
     let (bed_m, _, _) = figures(channel);
     let narrow = bed_m < 2.0 * cell;
     let bed_half = if narrow { cell / 2.0 } else { bed_m / 2.0 };
     // the bed lies within half a cell and a cell of the line for a narrow one, the crest one cell beyond it
     let nearest = nearest_by_vertex(base, points, cell, bed_half + 3.0 * cell);
-    let shape = bed_and_crest(base, points, channel, &nearest, &|_| false);
-    let mut out: Vec<(f64, f64)> = shape
-        .crest
+    let beside: BTreeSet<usize> = if is_small(reach) {
+        // the ground on both sides as far as the edges of its pieces reach
+        let far = STREAM_BESIDE_M.max(cell);
+        nearest
+            .iter()
+            .filter(|(_, (distance, _))| *distance <= far)
+            .map(|(&vertex, _)| vertex)
+            .collect()
+    } else {
+        bed_and_crest(base, points, channel, &nearest, &|_| false).crest
+    };
+    let mut out: Vec<(f64, f64)> = beside
         .iter()
         .filter_map(|vertex| {
             let &(_, along) = nearest.get(vertex)?;
@@ -1073,6 +1146,23 @@ pub(crate) fn crest_ground(base: &Heightmap, points: &[Pt], channel: Channel) ->
         .collect();
     out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     out
+}
+
+/// Whether `vertex` is nearer to the line of a culvert than to the reach of `nearest`.
+fn is_the_culverts(
+    vertex: usize,
+    culverts: &BTreeMap<usize, f64>,
+    nearest: &BTreeMap<usize, (f64, f64)>,
+) -> bool {
+    culverts
+        .get(&vertex)
+        .is_some_and(|&theirs| nearest.get(&vertex).is_none_or(|&(own, _)| theirs < own))
+}
+
+/// Where the vertex `vertex` of `base` lies on the map.
+fn place_of(base: &Heightmap, vertex: usize, cell: f64) -> Pt {
+    let (col, row) = vertex_column_and_row(base.size, vertex);
+    (f64::from(col) * cell, f64::from(row) * cell)
 }
 
 /// Digs the channel of `reach` into the terrain of `base` from the bank top of `levels`, over its whole length less the
@@ -1115,13 +1205,9 @@ fn dig_reach(
         .running_out((open[1] && reach.class != WaterClass::River).then(|| reach.length_m()));
     let roads = bed.kept_of(&nearest, &taken);
     // a vertex that is nearer to the line of a culvert than to this reach's own is the culvert's: no bed of this one
-    let apart = |vertex: usize| {
-        narrow
-            && culverts
-                .get(&vertex)
-                .is_some_and(|&theirs| nearest.get(&vertex).is_none_or(|&(own, _)| theirs < own))
-    };
+    let apart = |vertex: usize| narrow && is_the_culverts(vertex, culverts, &nearest);
     let left_out = |along: f64| taken.left_out(along);
+    let behind = Behind::of(&reach.points, reach.length_m(), open);
     // the vertices in the bed, and the ones just outside it: the crest of the banks stands on those, at the bank top
     // (review finding N4)
     let BedShape { mut in_bed, crest } =
@@ -1133,7 +1219,6 @@ fn dig_reach(
                 .get(&vertex)
                 .is_none_or(|&(_, along)| !taken.clears(vertex, along, SpanKind::LeftOut))
     });
-    let behind = Behind::of(&reach.points, reach.length_m(), open);
     for (&vertex, &(distance, along)) in &nearest {
         if left_out(along) || roads.contains(&vertex) {
             continue;
@@ -1156,6 +1241,17 @@ fn dig_reach(
         {
             continue;
         }
+        let p = place_of(base, vertex, cell);
+        // behind a source the bank is built where it has to be and never cut
+        let uncut = !held && behind.holds(p, along);
+        if is_small(reach) && !levels.is_backed_up(&reach.id, along) {
+            if !uncut && !apart(vertex) {
+                let floor = bank_top - depth_m + taken.lift(along);
+                let own = !taken.clears(vertex, along, SpanKind::Ford);
+                bed.cut_v(vertex, (distance, ground), (floor, bank_top, slope), own);
+            }
+            continue;
+        }
         if in_bed.contains(&vertex) {
             // the bed of a narrow channel is the V of the cells its line crosses, at the bed depth, held
             bed.claim(vertex, (bank_top - depth_m + taken.lift(along)).min(cap));
@@ -1165,10 +1261,6 @@ fn dig_reach(
             }
             continue;
         }
-        let (col, row) = vertex_column_and_row(base.size, vertex);
-        let p = (f64::from(col) * cell, f64::from(row) * cell);
-        // behind a source the bank is built where it has to be and never cut
-        let uncut = !held && behind.holds(p, along);
         if crest.contains(&vertex) {
             // the crest of the bank, on the first vertices outside the bed
             if uncut {
@@ -1179,11 +1271,7 @@ fn dig_reach(
             if held {
                 bed.inside.insert(vertex);
             } else if !matches!(reach.class, WaterClass::Creek) {
-                let surface = bank_top - BANK_FREEBOARD_M;
-                bed.ring
-                    .entry(vertex)
-                    .and_modify(|have| *have = have.min(surface))
-                    .or_insert(surface);
+                bed.ring_at(vertex, bank_top - BANK_FREEBOARD_M);
             }
             continue;
         }
@@ -1342,6 +1430,10 @@ const CENTRE_TOL_M: f64 = 1e-6;
 /// place that needs more has its corners at a share of the reading too small to make up for.
 const CENTRE_UNDER_M: f64 = 1.0;
 
+/// The most the correction lowers a vertex of a small stream below the bed it wants at the place, in metres: its trough is
+/// only a cell or two wide, and one deep vertex in it is a hole.
+const NARROW_UNDER_M: f64 = 0.4;
+
 /// How many times the bed under one place of the line is dug deeper before it is left as it is: each time takes the whole
 /// excess of what the vertices that may be lowered carry, so a place whose other corners are not the bed's converges
 /// quickly.
@@ -1357,6 +1449,7 @@ fn centre_claims(
     heights: &[f64; 4],
     weights: &[f64; 4],
     lowered: [bool; 4],
+    narrow: bool,
 ) -> Option<[Option<f64>; 4]> {
     // what the vertices of the bed among the corners carry of the reading
     let lowerable: f64 = weights
@@ -1365,17 +1458,34 @@ fn centre_claims(
         .filter(|(_, lowered)| *lowered)
         .map(|(weight, _)| *weight)
         .sum();
-    if lowerable < 1e-9 {
+    if lowerable < if narrow { NARROW_SHARE_MIN } else { 1e-9 } {
         return None;
     }
-    let drop = excess / lowerable;
+    // a small stream digs the vertices nearest the place the most, so that its trough stays narrow
+    let squares: f64 = weights
+        .iter()
+        .zip(lowered)
+        .filter(|(_, lowered)| *lowered)
+        .map(|(weight, _)| weight * weight)
+        .sum();
     let mut claims = [None; 4];
     for (claim, (&height, (&weight, lowered))) in claims
         .iter_mut()
         .zip(heights.iter().zip(weights.iter().zip(lowered)))
     {
         if weight > 1e-9 && lowered {
-            *claim = Some(height - drop);
+            let drop = if narrow {
+                excess * weight / squares
+            } else {
+                excess / lowerable
+            };
+            // a small stream takes what it gets within the limit: a place left as it is would stand over its water
+            let limit = if narrow {
+                height.min(surface - NARROW_UNDER_M)
+            } else {
+                f64::NEG_INFINITY
+            };
+            *claim = Some((height - drop).max(limit));
         }
     }
     let floor = surface - CENTRE_UNDER_M;
@@ -1501,6 +1611,14 @@ fn centre_places(points: &[Pt], cell: f64, extent: f64, knots: &[(f64, f64)]) ->
     out
 }
 
+/// Whether `place` lies on a row or a column of the grid.
+fn on_a_grid_line(place: Pt, cell: f64) -> bool {
+    [place.0, place.1].iter().any(|v| {
+        let cells = v / cell;
+        (cells - cells.round()).abs() < 1e-6
+    })
+}
+
 /// Digs the bed of `reach` deeper where the ground a mesh reads on its centre line would stand over its water: the bank top
 /// of a steep reach falls fast along the line, and a vertex of the bed upstream of a step keeps the height of the bank top
 /// where it lies, so the ground between it and the next vertex lies over the water below it (re-review round 3, finding R1).
@@ -1530,7 +1648,14 @@ fn dig_centre(
         .reach_bank_top
         .get(&reach.id)
         .map_or(&[][..], Vec::as_slice);
-    for (along, place) in centre_places(&reach.points, cell, extent, knots) {
+    let small = is_small(reach);
+    let mut places = centre_places(&reach.points, cell, extent, knots);
+    if small {
+        // first where the line crosses the lines of the grid, which two vertices decide: what lies between is then low
+        // enough for the most part, and the bed is not dug twice
+        places.sort_by_key(|&(_, place)| !on_a_grid_line(place, cell));
+    }
+    for (along, place) in places {
         if taken.left_out(along) {
             continue;
         }
@@ -1578,7 +1703,13 @@ fn dig_centre(
                     .or_else(|| base.h.get(vertex).map(|h| f64::from(*h)))
                     .unwrap_or(f64::NAN);
             }
-            let worst = weights
+            // the slab of a small stream lies on the ground of the game, which is cut along one diagonal only
+            let readings = if small {
+                weights.get(1..2).unwrap_or(&[])
+            } else {
+                &weights[..]
+            };
+            let worst = readings
                 .iter()
                 .map(|w| {
                     let read: f64 = w.iter().zip(&heights).map(|(w, h)| w * h).sum();
@@ -1590,7 +1721,7 @@ fn dig_centre(
                 break;
             };
             let lowered: [bool; 4] = corners.map(|vertex| in_bed.contains(&vertex));
-            let Some(claims) = centre_claims(wanted, excess, &heights, w, lowered) else {
+            let Some(claims) = centre_claims(wanted, excess, &heights, w, lowered, small) else {
                 break;
             };
             for (&vertex, claim) in corners.iter().zip(claims) {
@@ -2236,12 +2367,12 @@ mod tests {
         let weights = [0.49, 0.01, 0.25, 0.25];
         let lowered = [false, true, false, false];
         assert_eq!(
-            super::centre_claims(10.0, 1.98, &heights, &weights, lowered),
+            super::centre_claims(10.0, 1.98, &heights, &weights, lowered, false),
             None
         );
         // half of the reading digs it no further than the bound
         let weights = [0.2, 0.5, 0.15, 0.15];
-        let claims = super::centre_claims(10.0, 0.3, &heights, &weights, lowered).unwrap();
+        let claims = super::centre_claims(10.0, 0.3, &heights, &weights, lowered, false).unwrap();
         assert_eq!(claims, [None, Some(9.4), None, None]);
     }
 }

@@ -1387,19 +1387,19 @@ fn an_edit_on_a_water_object_survives_a_rebuild() {
             .cloned()
     };
     let piece = find("streams").expect("a piece of a reach");
-    let stone = before
+    let bed = before
         .objects
         .iter()
-        .find(|object| object.model.contains("stones"))
+        .rfind(|object| object.model.contains("_straight"))
         .cloned()
-        .expect("a stone");
-    let other_stone = before
+        .expect("a streambed");
+    let stone = before
         .objects
         .iter()
         .rfind(|object| object.model.contains("stones"))
         .cloned()
-        .expect("another stone");
-    assert_ne!(stone.id, other_stone.id);
+        .expect("a stone");
+    assert_ne!(bed.id, piece.id);
     let plane = find("lake_").expect("a lake plane");
     let made = before.objects.iter().filter(|o| is_water_object(o)).count();
     let mut edits = ObjectEdits::default();
@@ -1415,28 +1415,26 @@ fn an_edit_on_a_water_object_survives_a_rebuild() {
             by: By::User,
         })
         .unwrap();
+    let (lat, lon) = frame.to_geo(bed.x, bed.y).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: bed.id.clone().expect("the streambed has an id"),
+            generated_model: bed.model.clone(),
+            generated_at: (lat, lon),
+            generated_yaw_deg: bed.yaw.to_degrees(),
+            edit: ObjectAction::Deleted,
+            by: By::User,
+        })
+        .unwrap();
+    // a stone moved off its bed, up the slope
     let (lat, lon) = frame.to_geo(stone.x, stone.y).unwrap();
+    let stone_at = frame.to_geo(stone.x + 25.0, stone.y + 25.0).unwrap();
     edits
         .set_object_edit(NewObjectEdit {
             object: stone.id.clone().expect("the stone has an id"),
             generated_model: stone.model.clone(),
             generated_at: (lat, lon),
             generated_yaw_deg: stone.yaw.to_degrees(),
-            edit: ObjectAction::Deleted,
-            by: By::User,
-        })
-        .unwrap();
-    // a stone moved off its bed, up the slope
-    let (lat, lon) = frame.to_geo(other_stone.x, other_stone.y).unwrap();
-    let stone_at = frame
-        .to_geo(other_stone.x + 25.0, other_stone.y + 25.0)
-        .unwrap();
-    edits
-        .set_object_edit(NewObjectEdit {
-            object: other_stone.id.clone().expect("the stone has an id"),
-            generated_model: other_stone.model.clone(),
-            generated_at: (lat, lon),
-            generated_yaw_deg: other_stone.yaw.to_degrees(),
             edit: ObjectAction::Moved {
                 at: stone_at,
                 yaw_deg: 0.0,
@@ -1485,7 +1483,7 @@ fn an_edit_on_a_water_object_survives_a_rebuild() {
     let index = after
         .objects
         .iter()
-        .position(|object| object.id.as_ref() == other_stone.id.as_ref())
+        .position(|object| object.id.as_ref() == stone.id.as_ref())
         .expect("the moved stone is still there");
     let ground = after
         .heightmap
@@ -1501,8 +1499,8 @@ fn an_edit_on_a_water_object_survives_a_rebuild() {
         after
             .objects
             .iter()
-            .all(|object| object.id.as_ref() != stone.id.as_ref()),
-        "the deleted stone is back"
+            .all(|object| object.id.as_ref() != bed.id.as_ref()),
+        "the deleted streambed is back"
     );
     // the replaced one has the model the edit gave it
     let replaced = after
@@ -2198,12 +2196,12 @@ fn a_run_against_water_that_the_step_cannot_explain_is_a_finding_of_the_build() 
 
 #[test]
 fn a_road_beside_a_stream_never_stands_below_the_bank() {
-    // A road 9 m downhill of a stream on a gentle hillside, its ground about a metre under the bank top: it is no
+    // A road 9 m downhill of a stream on a hillside, its ground more than half a metre under the bank top: it is no
     // crossing and it lies outside the channel, so only the tie of the pair holds it (corridor plan Task 19). The grid
     // solve gets the same ties and holds them only where a joint is near, with its ground weighing more than they do, so
     // it is not asked here.
     let (_dir, env, proj) = setup();
-    let p = common::project_water_beside(&proj, 0.1, true);
+    let p = common::project_water_beside(&proj, 0.3, true);
     let water_on = Stages {
         water: true,
         rail: false,
@@ -2260,7 +2258,7 @@ fn a_tie_to_water_never_moves_the_level() {
     };
     let levels = |roads: bool| {
         let (_dir, env, proj) = setup();
-        let p = common::project_water_beside(&proj, 0.1, roads);
+        let p = common::project_water_beside(&proj, 0.3, roads);
         let off = generate_with(
             &proj,
             &p,
@@ -2288,7 +2286,13 @@ fn a_tie_to_water_never_moves_the_level() {
     let (without, none) = levels(false);
     assert!(tied > 20, "the road beside the stream has {tied} ties");
     assert_eq!(none, 0);
-    assert_eq!(with_road, without);
+    // the corridor step may shift the line by a few centimetres on the hillside; a tie that moved the level would take it
+    // to the road, half a metre and more
+    assert_eq!(with_road.len(), without.len());
+    for (with, without) in with_road.iter().zip(&without) {
+        let moved = with.zip(*without).map(|(a, b)| (a - b).abs());
+        assert!(moved.is_some_and(|m| m < 0.02), "{with:?} {without:?}");
+    }
 }
 
 #[test]

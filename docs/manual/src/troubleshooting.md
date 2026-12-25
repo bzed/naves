@@ -559,6 +559,13 @@ place of the finding, and how many there are. It mostly happens at a sharp bend 
 than the end of its stream. Draw the bend or the mouth more closely in OpenStreetMap, or put rocks there in the editor.
 Only the build reports it, not the GUI or the MCP tools.
 
+**`water_corner` (warning)**
+A corner of a water piece of a river, stream or creek stands more than 5 cm over the ground, and no other water covers it (water less
+than 0.1 m lower counts as cover), so that the water shows as a sheet. One finding per reach gives the number of its corners that show and
+the worst height, which is the place of the finding. It mostly happens at sharp bends, beside a road that lies lower than
+the water and where the ground beside a river falls away. Put rocks or bushes there in the editor, or draw the waterway where the
+ground is lower. Only the build reports it, not the GUI or the MCP tools.
+
 ## Vegetation
 
 The vegetation stage is not switched on yet (see [Vegetation](vegetation.md)); these findings and errors are those it

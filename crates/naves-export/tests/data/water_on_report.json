@@ -76,9 +76,9 @@
       "level_blocks": 0,
       "separated": 0
     },
-    "cut_m3": 1617.8635445774487,
-    "fill_m3": 1528.642109712427,
-    "max_grade": 0.020822817205382236,
+    "cut_m3": 1617.863544576963,
+    "fill_m3": 1528.642109711927,
+    "max_grade": 0.020822817205353814,
     "max_grade_change": 0.004999999999455435,
     "pieces": 65,
     "pieces_per_km": 40.536884919235796,
@@ -129,7 +129,7 @@
     },
     "max_cut_m": 0.81817626953125,
     "max_fill_m": 1.471099853515625,
-    "max_grade": 0.0019061748798076931,
+    "max_grade": 0.0018146221454326931,
     "median_deviation_m": 4.412378852824695e-14,
     "not_drivable_m": 0.0,
     "open": 0,
@@ -168,40 +168,40 @@
       "y": 789.9048832313277
     },
     {
-      "message": "the railway 20:60-61 lies 0.57 m below the bank top of the water beside it at (629, 797): a track's height is not changed for water",
+      "message": "the railway 20:60-61 lies 0.27 m below the bank top of the water beside it at (629, 797): a track's height is not changed for water",
       "rule": "rail_in_water",
       "x": 629.4449825068135,
       "y": 797.1947389439546
     },
     {
-      "message": "the water of 402#0 stands up to 1.72 m over the ground at the edge of its pieces along 14 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
+      "message": "the water of 402#0 stands up to 1.42 m over the ground at the edge of its pieces along 15 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
       "rule": "water_leak",
-      "x": 653.6094262449128,
-      "y": 881.9047250103831
+      "x": 658.5043733002198,
+      "y": 882.0307876738889
     },
     {
-      "message": "the water of 403#0 stands up to 1.72 m over the ground at the edge of its pieces along 15 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
+      "message": "the water of 403#0 stands up to 1.42 m over the ground at the edge of its pieces along 15 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
       "rule": "water_leak",
-      "x": 703.2352500629117,
-      "y": 881.9804175794068
+      "x": 692.2453324924023,
+      "y": 882.1267452712694
     },
     {
       "message": "the water of 400#0 stands up to 1.68 m over the ground at the edge of its pieces along 60 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
       "rule": "water_leak",
-      "x": 720.904159264857,
-      "y": 885.751127740422
-    },
-    {
-      "message": "the water of 410#0 stands up to 1.71 m over the ground at the edge of its pieces along 25 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
-      "rule": "water_leak",
-      "x": 760.5236415622794,
-      "y": 866.2941684003493
+      "x": 720.958686230736,
+      "y": 885.7497076687389
     },
     {
       "message": "the water of 404#0 stands up to 1.72 m over the ground at the edge of its pieces along 13 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
       "rule": "water_leak",
       "x": 782.4677141692533,
       "y": 878.3757359412807
+    },
+    {
+      "message": "2 corners of the water of 400#0 show over the ground, 0.16 m at the worst",
+      "rule": "water_corner",
+      "x": 698.657157186167,
+      "y": 886.3305169871222
     }
   ],
   "water": {
@@ -234,14 +234,14 @@
     "deepest_cuts": [],
     "hidden": [
       {
-        "length_m": 3.9668590218747353,
+        "length_m": 2.9751442664060512,
         "river": false,
         "water": "407#0",
         "x": 248.2715822208594,
         "y": 457.9622295594793
       },
       {
-        "length_m": 3.9077190975960066,
+        "length_m": 2.930789323197005,
         "river": false,
         "water": "402#0",
         "x": 648.6474029536773,
@@ -252,7 +252,7 @@
     "lakes_with_plane": 1,
     "moved_m3": {
       "creek": {
-        "cut_m3": 103.28343018838545,
+        "cut_m3": 209.30674252291237,
         "fill_m3": 0.0
       },
       "lake": {
@@ -260,11 +260,11 @@
         "fill_m3": 29.373168945319133
       },
       "river": {
-        "cut_m3": 20642.365315948096,
+        "cut_m3": 20641.667406093744,
         "fill_m3": 10.621501132845879
       },
       "stream": {
-        "cut_m3": 437.6361166659471,
+        "cut_m3": 701.2737880898641,
         "fill_m3": 0.0
       }
     },
@@ -284,9 +284,9 @@
     },
     "streams": {
       "culvert_km": 0.014,
-      "hidden_km": 0.007874578119470742,
-      "streambed_km": 0.0,
-      "water_km": 0.2163896721091741
+      "hidden_km": 0.005905933589603056,
+      "streambed_km": 0.02710712105307605,
+      "water_km": 0.18928255105609804
     }
   }
 }

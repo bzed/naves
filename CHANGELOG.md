@@ -13,8 +13,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Streams lie in the ground** (with the water stage, which is still off): a stream or creek with a bed under 8 m is a narrow V cut into
+  the ground, with no banks built up, and carries the stony streambed pieces of the game as on Chernarus, in sand, moss or
+  leaves like the land around. The pieces lie in the plane of their ground, sideways too, so that a stream keeps its water down slopes
+  of up to 60°. Rivers and wide streams stand no higher than the ground on their lower side, or where a lake backs them up. The new finding
+  `water_corner` tells the corners of water pieces that are left over the ground.
+
 - **Streams and rivers without steps** (with the water stage, which is still off): the water follows its bed without a
-  ladder of strips, a stream up to 35° and a river up to 30°, mostly under 15°. A steeper bed is a dry gully with boulders, and the water
+  ladder of strips, a wide stream up to 35° and a river up to 30°, mostly under 15°. A river's steeper bed is a dry gully with boulders, and the water
   ends under the bed there. A stream that simply stops runs out smoothly. No water is laid over the carriageway of a
   road that is no ford and no bridge, nor over a track or lot. Stones are tilted with their ground, keep off roads, and
   flat slabs no longer lie on slopes, rock or snow. The new finding `water_step` tells steps over 0.3 m that are left.

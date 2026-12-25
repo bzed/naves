@@ -12,7 +12,7 @@
 //! model lengths, over a few spans from the full usable length down to a short one, **scaled to the width its own span
 //! needs**, laid on the chord from *i* to *j*, centred on it, so that it reaches past both joints by an overlap of at
 //! least [`OVERLAP_MIN_M`] and more at a bend. Its surface runs through the profile at both nodes, so neighbours meet at
-//! the node without a step. Where the fall is steeper than the class's pitch limit no piece is laid at all: the bed stays
+//! the node without a step. Where the fall is steeper than the class's pitch limit no sheet is laid at all: the bed stays
 //! dry there, with boulders in it, and the water above and below ends under the bed. A piece that would stand over a
 //! steeper neighbour with its overlap slides back along its own plane. What step is left is told
 //! ([`crate::validate::Rule::WaterStep`], over [`STEP_JOINT_M`]). The cost of a candidate is one
@@ -27,6 +27,16 @@
 //! scaled from [`STREAM_MIN_SCALE`] to [`STREAM_MAX_SCALE`], a river piece from [`RIVER_MIN_SCALE`] to
 //! [`RIVER_MAX_SCALE`], and its length shrinks with its width.
 //!
+//! **A small stream takes streambeds** ([`crate::water::beds::is_small`], water fixes Task 8): slabs with stones and shallow
+//! water, as Chernarus lays them in every stream (section 9.7). Only the middle is seen; the sides and the ends lie in the
+//! banks of the V the stream is dug as. A streambed lies in the plane of its ground, tilted along the flow and, where it is
+//! steep, sideways as well, so a stream carries its water down slopes of up to 60 degrees; only a wall is left dry. A plain
+//! sheet lies in a small stream only where no streambed can (a ford, a road close by). Its ground (sand, moss, leaf) is
+//! that of the land around, one for a stretch of the reach.
+//!
+//! **No corner is to be seen.** An edge over the ground costs a piece dearly, and what corners are left over
+//! [`CORNER_OVER_M`] with no other water over them are told ([`crate::validate::Rule::WaterCorner`], [`shown_corners`]).
+//!
 //! **The width comes from the carved ground** (ruling 3, fix round 1): at every node the trough is measured on the final
 //! ground, on each side the distance to where the ground rises over the surface, plus [`WIDTH_SURPLUS_M`] that hides in
 //! the bank. A side that does not close within the channel's top half width and one cell is open and gives no width of its
@@ -40,8 +50,6 @@
 //! [`PLANE_ORIGIN_BELOW_SURFACE_M`] for a plane. **The pitch** follows the profile up to the pitch the class's pieces
 //! take in the game ([`crate::water::levels::RIVER_RAPID_PITCH_DEG`], [`crate::water::levels::STREAM_MAX_PITCH_DEG`], section 9.1);
 //! a river's level comes down ahead of a drop so that its water stays within the pitch, and what is still steeper is dry.
-//! Two variants of the steep beds were built in the game (Task 5 of the water fixes, 2026-12-24): one closed sheet of up
-//! to 55 degrees looked like tilted panes of glass, the dry bed with boulders like a gully.
 //!
 //! **Roads and stones.** No sheet lies over the carriageway of a road that is no ford and no bridge, nor over a track or a
 //! lot ([`Beside`], [`carriageways`]); the water ends under the bank there. Stones keep [`STONES_OFF_ROAD_M`] off them and
@@ -58,23 +66,24 @@
 //! **Creeks carry no water of their own** (ruling 7): their channel is dry, with stone groups along the bed
 //! ([`STONES_EVERY_M`], on steep beds [`STEEP_STONES_EVERY_M`], seeded from the project's seed and the reach's id). Water is laid only where the bed is flat and
 //! long — a grade under [`CREEK_WATER_MAX_GRADE`] over more than [`CREEK_WATER_MIN_RUN_M`] metres — and there with the
-//! stream pieces of the class. No streambed model is used in this task: every one of them carries a sheet of water of
-//! its own, so a bed cannot be dry, and a 14 m slab does not fit a 1.5 m creek (section 9.5); the game check decides
-//! about them.
+//! pieces of the class, which are streambeds for a small one.
 //!
 //! **Every object has a stable identity** `water/<feature>/<slot>`: the reach or the lake it belongs to and its place
 //! along it, so that an edit of the user's survives a rebuild of the rest of the map. The work is bounded per reach and
 //! per lake — the chords of one line, the squares of one outline — and the output is the same for the same input.
 
 mod clamp;
+mod corners;
 mod keep;
 mod lakes;
 mod reaches;
 mod stones;
+mod streambeds;
 
 pub use clamp::{
     LOWER_MIN_M, LOWER_STATION_M, LOWER_STATIONS_MAX, lowered_levels, lowered_surface,
 };
+pub use corners::{CORNER_COVER_M, CORNER_OVER_M, Corner, shown_corners};
 pub use keep::{Beside, Carriageway, STONES_OFF_ROAD_M, carriageways};
 pub(crate) use lakes::lake_leaks;
 pub use lakes::{Frame, LAKE_LEAK_MIN_AREA_M2, LakePlanes, Plane, lake_planes, lake_planes_beside};
@@ -218,6 +227,8 @@ pub struct Level {
     pub height: f64,
     /// How far it is tilted nose up about the axis across its heading, in radians.
     pub pitch: f64,
+    /// How much its plane rises for every metre to the right of its heading: a streambed on a steep slope lies as its ground does.
+    pub bank: f64,
 }
 
 /// The metres of the reaches of one class, by what is on them: they add up to the length of those reaches.
@@ -383,12 +394,14 @@ fn lay_planes(
                 half_width_m: plane.side_m / 2.0,
                 surface_m: level,
                 slope: 0.0,
+                bank: 0.0,
             });
             out.levels.insert(
                 id.clone(),
                 Level {
                     height: level - PLANE_ORIGIN_BELOW_SURFACE_M,
                     pitch: 0.0,
+                    bank: 0.0,
                 },
             );
             out.objects.push(GeneratedObject {
@@ -443,7 +456,7 @@ fn shut_ends<'a>(net: &'a FlowNetwork, spans: &Spans) -> BTreeMap<&'a String, [b
 /// One warning for each class of `net` that has no model among `models`: its reaches get no water.
 fn without_models(
     net: &FlowNetwork,
-    models: &BTreeMap<WaterClass, Vec<(String, f64, f64)>>,
+    models: &BTreeMap<WaterClass, Vec<reaches::LineModel>>,
 ) -> Vec<String> {
     [(WaterClass::River, "river"), (WaterClass::Stream, "stream")]
         .into_iter()
@@ -490,6 +503,26 @@ pub fn surface_objects(
     )
 }
 
+/// The sheets of each class of running water.
+fn sheets_of_classes(catalog: &PieceCatalog) -> BTreeMap<WaterClass, Vec<reaches::LineModel>> {
+    [WaterClass::River, WaterClass::Stream, WaterClass::Creek]
+        .into_iter()
+        .map(|class| (class, reaches::line_pieces(catalog, class)))
+        .collect()
+}
+
+/// The pieces of a small stream of each class: the streambeds before the sheets `models` holds.
+fn with_streambeds(
+    models: &BTreeMap<WaterClass, Vec<reaches::LineModel>>,
+    catalog: &PieceCatalog,
+) -> BTreeMap<WaterClass, Vec<reaches::LineModel>> {
+    let beds = reaches::bed_pieces(catalog);
+    models
+        .iter()
+        .map(|(&class, sheets)| (class, beds.iter().chain(sheets).cloned().collect()))
+        .collect()
+}
+
 /// [`surface_objects`] beside the roads, tracks and lots that are built (`beside`): no sheet of a reach shows on one of them,
 /// but for the road of a ford, and no stone stands on one or within [`STONES_OFF_ROAD_M`] of it.
 #[expect(
@@ -513,12 +546,9 @@ pub fn surface_objects_beside(
     let lowered = lowered_levels(base, net, levels);
     let levels = &lowered;
     let mut out = Surfaces::default();
-    // the models of each class, once; a class the catalog holds none of is reported once and its reaches get no water
-    let models: BTreeMap<WaterClass, Vec<(String, f64, f64)>> =
-        [WaterClass::River, WaterClass::Stream, WaterClass::Creek]
-            .into_iter()
-            .map(|class| (class, reaches::line_pieces(catalog, class)))
-            .collect();
+    // a class the catalog holds none of is reported once and its reaches get no water
+    let models = sheets_of_classes(catalog);
+    let small = with_streambeds(&models, catalog);
     let keep = keep::Keep::of(beside.roads);
     let stone_models = reaches::stone_pieces(catalog);
     let stones = stones::Stones {
@@ -528,7 +558,7 @@ pub fn surface_objects_beside(
         keep: &keep,
         beside,
     };
-    let none: Vec<(String, f64, f64)> = Vec::new();
+    let none: Vec<reaches::LineModel> = Vec::new();
     out.warnings.extend(without_models(net, &models));
     // the ends of a reach where the water goes on: a confluence or a lake
     let joined: BTreeSet<i64> = net
@@ -557,7 +587,9 @@ pub fn surface_objects_beside(
             let mut part = Surfaces::default();
             let mut sheet = reaches::Sheet::default();
             let leave_out = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
-            let here = models.get(&reach.class).unwrap_or(&none);
+            let is_small = crate::water::beds::is_small(reach);
+            let of_class = if is_small { &small } else { &models };
+            let here = of_class.get(&reach.class).unwrap_or(&none);
             reaches::lay_reach(
                 base,
                 reach,
@@ -605,6 +637,8 @@ pub fn surface_objects_beside(
         out.counts.steps = out.counts.steps.saturating_add(steps.len());
         out.findings.extend(reaches::step_finding(reach, steps));
     }
+    out.findings
+        .extend(corners::corner_findings(&net.reaches, &out.sheets, base));
     out.counts.findings = out.findings.len();
     out
 }

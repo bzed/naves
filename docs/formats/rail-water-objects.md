@@ -490,7 +490,38 @@ water it is to hold.
 - **Shore:** the ground under a plane's edge is faded into the water with a soft line wherever it lies under the
   surface (photographs 12 and 13): no extra shore models were needed to look right.
 
-### 9.7 What is left open
+### 9.7 How Chernarus lays its streambeds (read from the placements and in the game, 2026-12-25)
+
+Figures over the 1 496 `streambed_*` pieces and 572 stone groups of `chernarusplus` that were matched with the terrain; the ground
+figures are for `long_straight`. Percentiles unless it says otherwise.
+
+| What | Figure |
+|---|---|
+| scale (uniform) p1 / 10 / 50 / 90 / 99 | 0.64 / 0.76 / 1.0 / 1.08 / 1.26 |
+| pitch, without its sign, p50 / 75 / 90 / 99 / most | 1.9 / 4.8 / 7.9 / 16.5 / 23.7 degrees |
+| sideways lean p50 / 75 / 90 / 99 / most | 0 / 0.2 / 0.6 / 3.2 / 7.0 degrees |
+| ground over the piece's origin, median, on the line | -0.12 m |
+| the same 2, 4, 7 and 10 m to the sides | +0.5, +1.3, +2.3 and +2.9 m |
+| width of the water at the middle p10 / 50 / 90 | 2.1 / 3.0 / 3.9 m |
+| overlap of a straight with the next straight p10 / 50 / 90 | 1.9 / 2.7 / 3.7 m |
+| turn between them p50 / 75 / 90 | 1.3 / 10.5 / 41.9 degrees |
+| height difference where they meet p50 / 90 | 0.12 / 0.31 m |
+| ends with no next piece | 8 % |
+| corners of a slab in the air | 0.3 % |
+| ground | leaf 642, sand 458, moss 396 |
+
+- **The stream is a V in the ground**, about 0.5 m of rise in the first 2 m to each side and 2.3 m at the slab's edge. Only the middle
+  3 m of the 14 m slab are seen, the rest lies in the banks. Stones are piled where two pieces meet.
+- **The tilt is in the world file.** A streambed has no `slopelandcontact`; the file's pitch is that of the ground (ground of 3 to 8 degrees: 4.9
+  against 4.8, 8 to 15 degrees: 10.0 against 10.0), so the game adds none of its own.
+- **There is no example for steep ground**: nothing over 24 degrees. (The 40 degrees given elsewhere for a p90 are wrong.) In
+  Náves's own maps streambeds of up to 60 degrees, tilted sideways too, were looked at in the game: they lie in the slope like a
+  mountain stream.
+- **The model:** the box centre, which the world file places, is 0.46 m (long) and 0.42 m (short) below the author's zero. The slab's flat top lies
+  0.2 m over the centre, its water 0.34 m. The last 2 m at each end bend down by about 0.6 m, and the water is flat over about 20 m of the long
+  piece; 8 m for the short one is assumed. The stones lie within 2.5 m of the middle.
+
+### 9.8 What is left open
 
 - Whether a non-uniform WRP matrix (across-only scale) is honoured in a world: **not determined**, no WRP spike was made.
 - The exit points and angles of the curved water pieces (item 6 of section 7): **not determined**, this spike

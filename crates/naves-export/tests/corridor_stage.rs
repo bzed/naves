@@ -218,9 +218,9 @@ fn a_waterway_is_a_river_a_stream_or_a_creek() {
 fn the_channel_takes_the_raw_width_tag_and_not_the_lines_default() {
     let (graph, rails) = graph_of(&[]);
     let water = vec![
-        // a stream without a width: the class's 3 m of bed, 4.2 m at the top
+        // a stream without a width: the class's 3 m of bed, 4.5 m at the top
         water_line(1, WaterKind::Stream, None, false),
-        // a ditch is a creek (1.5 m of bed, 2.3 m at the top), its `width` tag the bed
+        // a ditch is a creek (1.5 m of bed, 2.8 m at the top), its `width` tag the bed
         water_line(2, WaterKind::Ditch, Some(2.0), false),
         // a width that is no width is not believed either
         water_line(3, WaterKind::Stream, Some(0.0), false),
@@ -231,7 +231,7 @@ fn the_channel_takes_the_raw_width_tag_and_not_the_lines_default() {
     let ids: Vec<&str> = got.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, vec!["1#0", "2#0", "3#0", "1#1"]);
     let halves: Vec<f64> = got.iter().map(|m| m.half_m).collect();
-    for (got, want) in halves.iter().zip([2.1, 1.4, 2.1, 2.1]) {
+    for (got, want) in halves.iter().zip([2.25, 1.65, 2.25, 2.25]) {
         assert!((got - want).abs() < 1e-9, "{halves:?}");
     }
     // the water stage is off: nothing of it moves

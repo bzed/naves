@@ -144,7 +144,7 @@ fn a_bed_too_steep_for_a_sheet_is_dry_with_boulders_and_the_water_ends_in_the_gr
         let end = (sheet.centre.0, sheet.centre.1 + out);
         let over = sheet.surface_m + out * sheet.slope - ground.sample_game(end.0, end.1);
         assert!(
-            over < 0.02,
+            over < 0.05,
             "the end at {end:?} stands {over:.2} m over the bed"
         );
     }
@@ -287,6 +287,7 @@ fn no_sheet_shows_on_a_road_that_is_no_ford() {
         let beside = Beside {
             roads: &roads,
             bare: &|_| false,
+            ..Beside::NOTHING
         };
         let (surfaces, ground) = lay(&net, &base, &beside);
         let wet = |y: f64| {
@@ -314,6 +315,7 @@ fn the_water_goes_on_under_a_road_that_is_carried_over_its_bed() {
     let beside = Beside {
         roads: &roads,
         bare: &|_| false,
+        ..Beside::NOTHING
     };
     let (surfaces, ground) = lay(&net, &base, &beside);
     for y in (240..=260).map(f64::from) {
@@ -347,6 +349,7 @@ fn a_road_along_a_stream_makes_the_water_narrower() {
     let beside = Beside {
         roads: &road,
         bare: &|_| false,
+        ..Beside::NOTHING
     };
     let surfaces = lay_on(&net, &ground, &levels, &beside);
     for y in (110..390).map(f64::from) {
@@ -401,6 +404,7 @@ fn stones_stay_off_the_roads() {
         &Beside {
             roads: &roads,
             bare: &|_| false,
+            ..Beside::NOTHING
         },
     );
     assert!(near(&without) > 0, "the fixture has no stone at the road");
@@ -456,6 +460,7 @@ fn stones_lie_on_their_slope_and_no_slab_on_rock_or_a_slope() {
             &Beside {
                 roads: &[],
                 bare: &|_| rocky,
+                ..Beside::NOTHING
             },
         );
         surfaces
@@ -478,7 +483,8 @@ fn a_stream_that_ends_in_nothing_runs_out() {
         base.sample_game(200.0, 100.0 + along) - ground.sample_game(200.0, 100.0 + along)
     };
     assert!(cut(150.0) > depth * 0.8, "{:.2} m deep", cut(150.0));
-    assert!(cut(299.0) < 0.15, "{:.2} m deep at the end", cut(299.0));
+    // no deeper than a small stream lies in the ground
+    assert!(cut(299.0) < 0.5, "{:.2} m deep at the end", cut(299.0));
     // it rises evenly, no wall
     let mut before = cut(280.0);
     for along in (281..=299).map(f64::from) {

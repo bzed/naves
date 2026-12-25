@@ -62,6 +62,8 @@ pub struct WaterSheet {
     pub surface_m: f64,
     /// How much the surface rises for every metre along its length.
     pub slope: f64,
+    /// How much it rises for every metre to the right of that.
+    pub bank: f64,
 }
 
 impl WaterSheet {
@@ -72,7 +74,7 @@ impl WaterSheet {
         let along = rx * self.along.0 + ry * self.along.1;
         let across = ry * self.along.0 - rx * self.along.1;
         (along.abs() <= self.half_length_m && across.abs() <= self.half_width_m)
-            .then_some(self.surface_m + along * self.slope)
+            .then_some(self.surface_m + along * self.slope - across * self.bank)
             .filter(|surface| surface.is_finite())
     }
 }
@@ -134,6 +136,15 @@ impl<'a> Sheets<'a> {
             .filter_map(|found| self.sheets.get(found.data))
             .filter(|sheet| sheet.water != own)
             .filter_map(|sheet| sheet.surface_at(p))
+            .max_by(f64::total_cmp)
+    }
+
+    /// The highest water at `p` of any sheet but the one at place `own` of the list.
+    pub(crate) fn other_than(&self, p: Pt, own: usize) -> Option<f64> {
+        self.tree
+            .locate_all_at_point([p.0, p.1])
+            .filter(|found| found.data != own)
+            .filter_map(|found| self.sheets.get(found.data)?.surface_at(p))
             .max_by(f64::total_cmp)
     }
 

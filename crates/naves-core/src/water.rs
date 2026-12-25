@@ -61,8 +61,8 @@ pub const LAKE_MIN_INSIDE_M: f64 = 2.0;
 ///
 /// It is defined here once and read by [`levels::Levels::bank_top`], by the carved beds (water plan Task 5) and by the
 /// corridor plan's bank ties (Task 19). The water a reach carries is therefore
-/// `Channel::depth_m - BANK_FREEBOARD_M` deep: 1.7 m for a river, 0.3 m for a stream, and a creek, whose channel is
-/// 0.4 m deep, has no water surface at all (ruling F2).
+/// `Channel::depth_m - BANK_FREEBOARD_M` deep: 1.7 m for a river, 0.45 m for a stream, and a creek
+/// has no water surface at all, by its class (ruling F2).
 pub const BANK_FREEBOARD_M: f64 = 0.3;
 
 /// The depth of water a car fords, in metres (spec 2026-11-28, 5.6): the bed of a ford is raised to this far below the

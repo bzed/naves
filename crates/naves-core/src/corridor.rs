@@ -92,8 +92,8 @@ impl WaterClass {
     fn figures(self) -> (f64, f64, f64) {
         match self {
             WaterClass::River => (15.0, 2.0, 1.0 / 1.5),
-            WaterClass::Stream => (3.0, 0.6, 1.0),
-            WaterClass::Creek => (1.5, 0.4, 1.0),
+            WaterClass::Stream => (3.0, 0.75, 1.0),
+            WaterClass::Creek => (1.5, 0.65, 1.0),
         }
     }
 

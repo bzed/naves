@@ -6,8 +6,8 @@
 //!
 //! **One model with the corridor** (ruling F2, corridor design 4.3). The fit is made on the **bank top**, and the water
 //! follows from it: the surface of a reach is its bank top less [`BANK_FREEBOARD_M`], and its bed is the bank top less
-//! `Channel::depth_m`. A river therefore carries 1.7 m of water and a stream 0.3 m, and a creek, whose channel is 0.4 m
-//! deep, none at all — which is why it has no surface. The bank top is what the corridor plan's bank ties hold roads and
+//! `Channel::depth_m`. A river therefore carries 1.7 m of water and a stream 0.45 m, and a creek none at all, by its class —
+//! which is why it has no surface. The bank top is what the corridor plan's bank ties hold roads and
 //! tracks to, [`Levels::bank_top`].
 //!
 //! **A level never rises going downstream.** The reaches and the lakes are solved in one topological order, from the
@@ -17,9 +17,10 @@
 //! and taken out again, because it let the water stand above ground the terrain does report, and on real data it left
 //! the deep cuts where they were (fix round 3, ruling R2). Crests are cut, never filled, and the drops of a profile are
 //! the ground's own drops. What a knot is held to is the lower of the ground at the centre line and the ground at the
-//! lower of the reach's two bank tops plus [`crate::water::beds::BANK_BUILD_MAX_M`], the most a bank may be built up: a
+//! lower of the reach's two bank tops plus the freeboard, so that the water stands no higher than the ground on its lower
+//! side; a small stream ([`crate::water::beds::is_small`]) lies [`STREAM_SUNK_M`] deeper than that ground. A
 //! reach on a cross slope therefore comes down the slope instead of a wall going up beside it (fix round 1, ruling I5),
-//! which only ever lowers a level. The
+//! which only ever lowers a level. That does not lower the lake it flows into. The
 //! pieces the water is laid with (water plan Task 6) follow the profile within the pitch of their class
 //! ([`RIVER_RAPID_PITCH_DEG`], [`STREAM_MAX_PITCH_DEG`]) and leave a steeper bed dry; the solve does not shape the
 //! profile to them, and a tagged step — a waterfall, a weir, a dam, a lock gate, a ford — changes nothing about the
@@ -69,7 +70,7 @@ use crate::heightmap::Heightmap;
 use crate::roadnet::NO_NODE;
 use crate::validate::{Rule, Violation};
 use crate::water::BANK_FREEBOARD_M;
-use crate::water::beds::BANK_BUILD_MAX_M;
+use crate::water::beds::STREAM_SUNK_M;
 use crate::water::network::{FlowNetwork, NodeRef, Reach};
 use crate::water::stands::Caps;
 
@@ -264,7 +265,7 @@ pub fn water_levels_under(
                 let lowest = ups
                     .iter()
                     .filter(|up| start_lake.get(**up).copied().flatten() != Some(index))
-                    .filter_map(|&up| fits.get(up).and_then(Option::as_ref).and_then(Fit::end))
+                    .filter_map(|&up| fits.get(up).and_then(Option::as_ref).and_then(Fit::arrives))
                     .reduce(f64::min);
                 let level = lowest
                     .map_or(shore, |lowest| shore.min(lowest - BANK_FREEBOARD_M))
@@ -841,6 +842,8 @@ struct Fit {
     /// The ground at each knot, filled where the terrain model had no height for it; empty for a reach it has no height
     /// along at all.
     ground: Vec<f64>,
+    /// How much deeper the end lies for being the end of a small stream, which is sunk into the ground, in metres.
+    sunk_m: f64,
     /// The highest bank top at each knot for the roads that are built ([`Caps`]); empty where nothing caps the reach.
     caps: Vec<f64>,
     /// The bank top as the solve makes it, once [`Fit::solve`] has run.
@@ -858,7 +861,21 @@ impl Fit {
         }
         // the bank of a reach on a cross slope: the lower of its two bank tops holds the level down, so the water comes
         // down the slope instead of a wall going up beside it (water plan Task 5, ruling I5)
-        lower_to_the_crest(&along, reach, base, &mut ground);
+        let sunk_m = if crate::water::beds::is_small(reach) {
+            let mut plain = ground.clone();
+            lower_to_the_crest(&along, reach, base, 0.0, &mut plain);
+            lower_to_the_crest(&along, reach, base, -STREAM_SUNK_M, &mut ground);
+            match (plain.last(), ground.last()) {
+                (Some(plain), Some(sunk)) if (plain - sunk).is_finite() => {
+                    (plain - sunk).clamp(0.0, STREAM_SUNK_M)
+                }
+                _ => 0.0,
+            }
+        } else {
+            // the water of a wide one stands no higher than the ground on its lower side
+            lower_to_the_crest(&along, reach, base, BANK_FREEBOARD_M, &mut ground);
+            0.0
+        };
         // a reach the terrain model has no height along at all has no ground to follow; its neighbours' gaps it fills
         if ground.iter().any(|height| height.is_finite()) {
             fill_gaps(&mut ground);
@@ -868,6 +885,7 @@ impl Fit {
         Some(Fit {
             along,
             ground,
+            sunk_m,
             caps: Vec::new(),
             bank: Vec::new(),
         })
@@ -886,6 +904,12 @@ impl Fit {
     /// The bank top the reach ends at, once it is solved.
     fn end(&self) -> Option<f64> {
         self.bank.last().copied()
+    }
+
+    /// The bank top a lake takes the reach to end at: a small stream lies in the ground for its looks, and that does not
+    /// lower a lake.
+    fn arrives(&self) -> Option<f64> {
+        self.end().map(|end| end + self.sunk_m)
     }
 
     /// The ground where the reach starts: what a source starts at.
@@ -988,7 +1012,7 @@ fn backed_up(bank: &mut [f64], top: f64) -> Option<usize> {
     Some(from)
 }
 
-/// Brings the ground of the knots down so that the bank top stays within [`BANK_BUILD_MAX_M`] of the ground of every vertex of
+/// Brings the ground of the knots down so that the bank top stands at most `over` metres over the ground of every vertex of
 /// the crest of the banks, where that vertex lies: the crest stands on the first vertices outside the bed on this grid
 /// ([`crest_ground`], the same place the carve builds it), and no bank stands more than that above its own ground, so a
 /// reach on a cross slope comes down the slope instead of a wall going up beside it (water plan Task 5, ruling I5, review
@@ -1003,12 +1027,18 @@ fn backed_up(bank: &mut [f64], top: f64) -> Option<usize> {
 ///
 /// This only ever lowers a sample, and so only ever lowers a level: where a lake backs a reach up the bank may still be
 /// higher ([`Levels::backed`]), and the levels of a flat reach do not move at all.
-fn lower_to_the_crest(along: &[f64], reach: &Reach, base: &Heightmap, ground: &mut [f64]) {
-    let crest = crate::water::beds::crest_ground(base, &reach.points, reach.channel);
+fn lower_to_the_crest(
+    along: &[f64],
+    reach: &Reach,
+    base: &Heightmap,
+    over: f64,
+    ground: &mut [f64],
+) {
+    let crest = crate::water::beds::crest_ground(base, reach);
     if crest.is_empty() || along.len() != ground.len() {
         return;
     }
-    let limit = |height: f64| height + BANK_BUILD_MAX_M;
+    let limit = |height: f64| height + over;
     // the vertices past the last knot limit the last one, and the ones before the first limit the first
     let last = along.len().saturating_sub(1);
     let last_at = along.get(last).copied().unwrap_or(0.0);

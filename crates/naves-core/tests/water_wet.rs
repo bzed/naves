@@ -41,6 +41,7 @@ fn sheet(water: &str, centre: Pt, half: Pt, surface_m: f64) -> WaterSheet {
         half_width_m: half.1,
         surface_m,
         slope: 0.0,
+        bank: 0.0,
     }
 }
 

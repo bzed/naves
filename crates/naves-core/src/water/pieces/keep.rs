@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rstar::primitives::GeomWithData;
 use rstar::{AABB, RTree};
 
+use crate::catalog::BedGround;
 use crate::conform::AreaPatch;
 use crate::corridor::Pt;
 use crate::heightmap::Heightmap;
@@ -47,6 +48,8 @@ pub struct Beside<'a> {
     pub roads: &'a [Carriageway],
     /// Whether the ground at a place is rock or snow, where the slabs of soil among the stone models do not suit.
     pub bare: &'a (dyn Fn(Pt) -> bool + Sync),
+    /// The ground of the streambed that suits a place.
+    pub bed: &'a (dyn Fn(Pt) -> BedGround + Sync),
 }
 
 impl Beside<'_> {
@@ -54,6 +57,7 @@ impl Beside<'_> {
     pub const NOTHING: Beside<'static> = Beside {
         roads: &[],
         bare: &|_| false,
+        bed: &|_| BedGround::Sand,
     };
 }
 

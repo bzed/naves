@@ -163,6 +163,7 @@ fn lie(base: &Heightmap, p: Pt, size: Size, turn: f64, rocky: bool) -> Option<Li
         level: Level {
             height: middle - sink + size.middle_m,
             pitch: tan.atan(),
+            bank: 0.0,
         },
     })
 }
@@ -205,6 +206,7 @@ impl Stones<'_> {
         reach: &Reach,
         spans: &[ReachSpan],
         steep: &[(f64, f64)],
+        beds: &[(f64, f64)],
         total: f64,
         out: &mut Surfaces,
     ) {
@@ -213,10 +215,12 @@ impl Stones<'_> {
         }
         let most = u32::try_from(MAX_LAID).unwrap_or(u32::MAX);
         let in_steep = |at: f64| steep.iter().any(|&(from, to)| at >= from && at <= to);
+        // a streambed has stones of its own
+        let in_bed = |at: f64| beds.iter().any(|&(from, to)| at >= from && at <= to);
         let mut slot = 0_u32;
         let mut at = STONES_EVERY_M / 2.0;
         while at < total && slot < most {
-            if !span_holds(spans, at) && !in_steep(at) {
+            if !span_holds(spans, at) && !in_steep(at) && !in_bed(at) {
                 self.group(reach, ALONG, at, slot, false, out);
             }
             slot = slot.saturating_add(1);
