@@ -225,3 +225,73 @@ Nothing was changed because of these findings.
 - Grey big rocks and the dry and cold climates.
 - Rocks against buildings.
 - The script of the game does not list the rocks. Their places were judged by picture and world file.
+
+## Fixed afterwards
+
+The findings 1 to 5 above are fixed. Finding 6 (the colour of the stones) is not. The same project was generated
+again with the same three switches on, without `binarize` and without the game. Heights are against the finished
+terrain, triangulated as the game does it.
+
+### What changed
+
+1. Stones keep the foot of every bush 0.3 m outside their leaned outline, as they keep their half width plus 0.3 m
+   from trunks. Stones give way; no plant changes.
+2. A point that is too steep for the kind counts as 0 in the number of its tile.
+3. `natural=grassland` counts as grass above the tree line. In the height of the belt it counts as the belt, above it
+   as grass above the belt. `landuse=meadow` and other farmed ground get nothing; below the tree line nothing
+   changed. The ground classes paint a grassland and a meadow alike, so the rock stage reads the areas again.
+4. A rock model has its own greatest slope. The rule: on a plane of the slope, at scale 1, no side of the real mesh
+   stands more than 0.15 m clear of the ground (the measure of the game check, worked out for every model and every
+   turn). Only `stone8` fails it below 45°: its limit is 22°. Another stone is drawn there.
+5. A place is not used where a bottom edge of the box stands more than 0.05 m above the ground, or where the ground
+   in the middle rises above the model's ground plane by more than half of what the rock shows on flat ground.
+   "Above the model's ground plane" and not above the bottom of the box: many boxes reach more than half their height
+   below the ground on flat ground, so that rule would refuse flat places.
+
+### Numbers
+
+| | before | after |
+|---|---:|---:|
+| stones / big rocks | 91 626 / 1 615 | 77 353 / 1 126 |
+| forest, lower half (stones / big) | 20 669 / 153 | 18 822 / 116 |
+| forest, upper half | 16 470 / 159 | 14 528 / 117 |
+| dwarf-pine belt | 14 539 / 269 | 13 993 / 228 |
+| rock above the belt | 3 848 / 122 | 2 811 / 69 |
+| snow above the belt | 768 / 53 | 544 / 24 |
+| grass above the belt | 0 / 0 | 78 / 6 |
+| rock below the tree line | 33 800 / 859 | 25 460 / 566 |
+| steep grass | 1 532 / 0 | 1 117 / 0 |
+| seconds, big rocks and stones | 0.5 and 1.0 | 0.4 and 1.2 |
+| plants taken away by the big rocks | 1 649 | 1 260 |
+| stones on a bush | 430 | 0 |
+| stones with a bottom edge more than 2 cm above the ground | 23 | 3 |
+| the same by more than 5 cm | 14 | 0 |
+| stones with the middle of their top below the ground | 23 | 0 |
+| stones that show less than 35 % | 576 | 1 |
+| `stone8` with a side more than 0.3 m clear of the ground | 1 321 | 9 |
+| the same, greatest gap | 0.8 m | 0.45 m |
+
+- The rocks on meadows between 1 900 and 2 400 m real went from 0 to 2 330. Most lie in the height of the belt and
+  are counted as belt; the 84 above it are the row "grass".
+- There are 16 % fewer stones and 30 % fewer big rocks. Refusing steps (5) accounts for about 700 of the 14 800
+  rocks fewer. Most of the rest is the ledges (2) and the bushes (1).
+- `stone8`: 280 of 3 314 still have a side more than 0.15 m clear, 9 more than 0.3 m. On flat ground the mesh
+  leaves up to 0.2 m at scale 1.3, and the real ground is not a plane.
+
+Stones per hectare of the usable part (45° or less) of tiles that are rock only:
+
+| Usable share of the tile | before | after |
+|---|---:|---:|
+| all | 33 | 33 |
+| 75 to 100 % | 50 | 45 |
+| 50 to 75 % | 76 | 47 |
+| 25 to 50 % | 116 | 40 |
+| 10 to 25 % | 200 | 30 |
+| under 10 % | 284 | 14 |
+| tiles with 10 % or more: median / 99th percentile / most | 30 / 530 / 1 081 | 23 / 156 / 268 |
+
+The table allows up to 150 per hectare on rock below the tree line and 240 above the belt (the patches give up to 3
+times the number, a rock face above doubles it). Single tiles lie above that: a tile's number is taken from 16 points,
+which can miss how little of it is usable.
+
+Not verified: none of this was seen in the game.
