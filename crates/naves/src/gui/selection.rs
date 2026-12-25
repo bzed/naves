@@ -4,6 +4,7 @@
 //! What a click on the map picks: the active level only, or with Alt every level from the top down.
 
 use eframe::egui::Modifiers;
+use naves_export::build::is_piece_preset;
 use naves_render::{Hit, ObjectKey};
 
 use super::NavesApp;
@@ -55,16 +56,13 @@ pub fn pick_at(app: &NavesApp, at: WorldPoint, modifiers: Modifiers) -> Option<S
 
 /// What a click on the object `hit` picks, when its level is the active one, or with Alt whatever its level: a
 /// placed model and a built object belong to Objects, a road, track or water piece also to Roads, and a bridge
-/// replacement to Roads. [`None`] on the Terrain level, when the pointer is on no object, on a hidden level and for
-/// an object that is not there any more.
+/// replacement to Roads. So on the Terrain level an object is only picked with Alt. [`None`] when the pointer is on
+/// no object, on a hidden level and for an object that is not there any more.
 #[must_use]
 pub fn pick_hit(app: &NavesApp, hit: &Hit, modifiers: Modifiers) -> Option<Selection> {
     let Hit::Object(key) = hit else {
         return None;
     };
-    if app.panel.active == Level::Terrain {
-        return None;
-    }
     let allowed = |level: Level| {
         !app.panel.hidden.contains(&level) && (modifiers.alt || app.panel.active == level)
     };
@@ -79,5 +77,25 @@ pub fn pick_hit(app: &NavesApp, hit: &Hit, modifiers: Modifiers) -> Option<Selec
                     .flatten()
             }),
         ObjectKey::Bridge(id) => allowed(Level::Roads).then(|| built::span_of_entry(app, *id))?,
+    }
+}
+
+/// The bridge span that the object `hit` is a part of, or is the replacement of.
+#[must_use]
+pub fn span_hit(app: &NavesApp, hit: &Hit) -> Option<Selection> {
+    match hit {
+        Hit::Object(ObjectKey::Built(id)) => built::span_of_object(app, id),
+        Hit::Object(ObjectKey::Bridge(id)) => built::span_of_entry(app, *id),
+        _ => None,
+    }
+}
+
+/// Whether `hit` is an object that lies along a way: a road, track or water object, or a bridge replacement.
+#[must_use]
+pub fn is_on_a_way(hit: &Hit) -> bool {
+    match hit {
+        Hit::Object(ObjectKey::Built(id)) => is_piece_preset(&id.preset),
+        Hit::Object(ObjectKey::Bridge(_)) => true,
+        _ => false,
     }
 }

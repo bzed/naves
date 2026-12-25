@@ -2152,7 +2152,7 @@ impl NavesApp {
                 ref on,
             } = *event
             {
-                self.select(at, &on.hit, modifiers);
+                self.select(at, on, modifiers);
             }
             return;
         }
@@ -2342,24 +2342,32 @@ impl NavesApp {
     }
 
     /// A click: picks in the active level, or with Alt in the highest level that has something there. The object
-    /// the pointer is on (`hit`) comes before what is at the point behind it. On the Roads level a source way or node
-    /// comes first, with the built piece under the click listed after it.
+    /// the pointer is on comes before what is at the ground point `at` behind it. On the Roads level a source way or
+    /// node comes first, with the built piece under the click listed after it.
     fn select(
         &mut self,
         at: viewport::WorldPoint,
-        hit: &naves_render::Hit,
+        on: &viewport::Pointed,
         modifiers: egui::Modifiers,
     ) {
-        let piece = selection::pick_hit(self, hit, modifiers)
+        let piece = selection::pick_hit(self, &on.hit, modifiers)
             .or_else(|| selection::pick_at(self, at, modifiers));
-        // Alt on the Roads level picks the bridge span under the click, before the piece the road layer shows
+        // Alt on the Roads level picks the bridge span under the click, before the piece the road layer shows: the
+        // one of the object under the pointer, which may stand high above the ground point
         let span = (self.panel.active == levels::Level::Roads && modifiers.alt)
-            .then(|| edit::built::pick_span(self, at))
+            .then(|| {
+                selection::span_hit(self, &on.hit).or_else(|| edit::built::pick_span(self, at))
+            })
             .flatten();
+        let way_at = if selection::is_on_a_way(&on.hit) {
+            on.at
+        } else {
+            at
+        };
         let source = (self.panel.active == levels::Level::Roads && !modifiers.alt)
             .then(|| {
                 let session = self.edit.session()?;
-                edit::hit::pick_source(session, at, self.hit_tolerance_m())
+                edit::hit::pick_source(session, way_at, self.hit_tolerance_m())
             })
             .flatten();
         // on the Terrain level a shape comes before the point of the ground; on the others a shape is picked by

@@ -12,6 +12,7 @@ use crate::catalog::Family;
 use crate::features::{Feature, FeatureKind};
 use crate::heightmap::Heightmap;
 use crate::limits::{CROSS_FALL_AIM, CROSS_FALL_LIMIT, drive_grade, grade_aim};
+use crate::objects::{ObjectId, road_object_id};
 use crate::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad};
 
 /// The steepest ground a player walks up, in degrees. **Provisional**: the roads plan measures it in the game
@@ -48,6 +49,8 @@ pub enum DriveState {
 /// The measurements of one road piece on the final terrain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PieceCheck {
+    /// The object of the piece (the first of a panel grid's row; the others have its feature and slot).
+    pub id: ObjectId,
     /// The piece, as an index into [`PlacedNetwork::roads`].
     pub slot: usize,
     /// The surface.
@@ -316,6 +319,7 @@ pub fn check_roads_on_terrain(
                 DriveState::WalkOnly
             };
             PieceCheck {
+                id: road_object_id(road, 0),
                 slot,
                 family: road.family,
                 start: (road.start.x, road.start.y),

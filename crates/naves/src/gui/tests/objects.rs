@@ -605,7 +605,7 @@ pub(super) fn inject_pole(app: &mut NavesApp, id: &ObjectId, at: (f64, f64), yaw
 }
 
 /// [`inject_pole`] with a model of its own.
-fn inject(app: &mut NavesApp, id: &ObjectId, model: &str, (x, y): (f64, f64), yaw: f64) {
+pub(super) fn inject(app: &mut NavesApp, id: &ObjectId, model: &str, (x, y): (f64, f64), yaw: f64) {
     let mut changed = (*app.generated_roads().expect("the roads are built")).clone();
     changed.objects.retain(|o| o.id.as_ref() != Some(id));
     changed.objects.push(PlacedObject {

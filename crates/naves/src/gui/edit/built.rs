@@ -32,7 +32,7 @@ use super::place;
 use super::properties::{Number, gesture_value};
 use crate::gui::NavesApp;
 use crate::gui::levels::Level;
-use crate::gui::levels::roads::model_name;
+use crate::gui::levels::roads::{self, model_name};
 use crate::gui::selection::Selection;
 use crate::gui::theme::{checkbox, tokens};
 use crate::gui::viewport::{ViewEvent, WorldPoint};
@@ -296,22 +296,24 @@ pub fn selection_by_id(app: &NavesApp, id: &ObjectId) -> Option<Selection> {
     Some(selection_of(&app.built_object(id)?))
 }
 
-/// The road, track or water piece that the generated object `id` is, as the Roads level picks it: the piece where
-/// the object stands. [`None`] for an object that is no such piece.
+/// The road, track or water object `id` of the last build, as a selection of the Roads level. [`None`] for an object
+/// of another kind.
 #[must_use]
 pub fn road_selection(app: &NavesApp, id: &ObjectId) -> Option<Selection> {
     if !is_piece_preset(&id.preset) {
         return None;
     }
     let object = app.built_object(id)?;
-    let roads = app.levels.iter().find(|def| def.level == Level::Roads)?;
-    (roads.pick?)(
-        app,
-        WorldPoint {
-            x: object.x,
-            y: object.y,
-        },
-    )
+    let generated = app.generated_roads()?;
+    Some(roads::object_selection(&generated.pieces, &object))
+}
+
+/// The span of the last build that the generated object `id` is a part of, as a selection of the Roads level.
+#[must_use]
+pub fn span_of_object(app: &NavesApp, id: &ObjectId) -> Option<Selection> {
+    let generated = app.generated_roads()?;
+    let span = generated.spans.iter().find(|s| s.objects.contains(id))?;
+    Some(span_selection(span))
 }
 
 /// The span that the bridge replacement `entry` replaces, as a selection of the Roads level.

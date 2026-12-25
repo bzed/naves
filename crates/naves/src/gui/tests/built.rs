@@ -28,6 +28,7 @@ use crate::gui::edit::hit::Target;
 use crate::gui::edit::overlay::OverlayShape;
 use crate::gui::levels::{Level, roads};
 use crate::gui::palette::ItemKind;
+use crate::gui::selection::Selection;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::testing::{FakeHandle, FakeViewport};
 use naves_render::{Hit, ObjectKey};
@@ -1017,9 +1018,10 @@ fn a_click_on_the_box_of_a_built_object_selects_it() {
         Modifiers::NONE,
     );
     let selection = s.h.state().selection.clone().expect("the piece is picked");
+    assert_eq!(selection.level, Level::Roads);
     assert_eq!(
-        (selection.level, selection.title.as_str()),
-        (Level::Roads, "Road piece")
+        selection.origin,
+        Some(format!("Generated from {}.", piece.id))
     );
 }
 
@@ -1089,10 +1091,108 @@ fn a_click_on_the_box_of_a_bridge_replacement_selects_its_span() {
     s.h.state_mut().selection = None;
     s.level(Key::Num4);
     s.click_through(nowhere(), ObjectKey::Bridge(id), Modifiers::NONE);
-    let target = s.target();
+    assert_eq!(s.target(), Some(Target::Span(span.id)));
+}
+
+/// The piece of the last build whose id and data are checked: what the Roads level shows for `object` is its own.
+fn roads_selection_of(s: &mut Setup, object: &GeneratedObject) -> Selection {
+    s.h.state_mut().selection = None;
+    s.click_through(
+        nowhere(),
+        ObjectKey::Built(object.id.clone()),
+        Modifiers::NONE,
+    );
+    s.h.state()
+        .selection
+        .clone()
+        .unwrap_or_else(|| panic!("{} is not picked", object.id))
+}
+
+fn row<'a>(selection: &'a Selection, name: &str) -> Option<&'a str> {
+    selection
+        .rows
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v.as_str())
+}
+
+#[test]
+fn every_road_object_shows_its_own_data_on_the_roads_level() {
+    let mut s = setup_with_a_bridge();
+    s.level(Key::Num4);
+    let generated = s.h.state().generated_roads().unwrap();
+    let objects = s.h.state().built_objects();
+    let checked = |id: &ObjectId| {
+        generated
+            .pieces
+            .iter()
+            .find(|p| p.id.feature == id.feature && p.id.slot == id.slot)
+    };
+    let (mut measured, mut unmeasured) = (Vec::new(), 0);
+    for object in objects.iter().filter(|o| o.id.preset == "road") {
+        let selection = roads_selection_of(&mut s, object);
+        assert_eq!(selection.level, Level::Roads);
+        assert_eq!(
+            selection.origin,
+            Some(format!("Generated from {}.", object.id))
+        );
+        let model = object.model.rsplit('\\').next().unwrap();
+        assert_eq!(row(&selection, "Model"), Some(model), "{}", object.id);
+        assert!((selection.at.x - object.x).abs() < 1e-9);
+        if let Some(piece) = checked(&object.id) {
+            let shown = format!("{:.0} m", piece.width);
+            assert_eq!(row(&selection, "Width"), Some(shown.as_str()));
+            measured.push(object);
+        } else {
+            // a bridge part or an end cap borrows no neighbour's numbers
+            assert_eq!(row(&selection, "Width"), None, "{}", object.id);
+            unmeasured += 1;
+        }
+    }
+    assert!(unmeasured > 0, "bridge parts and end caps");
+    // another row of a panel grid: its own object, the measurements of the first row
+    let first = measured.first().expect("measured pieces");
+    let row_id = ObjectId {
+        preset: "road-1".to_string(),
+        ..first.id.clone()
+    };
+    let at = (first.x + 3.0, first.y);
+    super::objects::inject(s.h.state_mut(), &row_id, &first.model, at, 0.0);
+    let second = s.h.state().built_object(&row_id).expect("injected");
+    let selection = roads_selection_of(&mut s, &second);
+    assert_eq!(selection.origin, Some(format!("Generated from {row_id}.")));
+    let shown = format!("{:.0} m", checked(&row_id).expect("shared").width);
+    assert_eq!(row(&selection, "Width"), Some(shown.as_str()));
+}
+
+#[test]
+fn alt_click_on_a_deck_selects_its_span_whatever_the_ground_behind() {
+    let mut s = setup_with_a_bridge();
+    s.level(Key::Num4);
+    let span = span(&s.h);
+    let on = |key| Pointed {
+        at: at(span.at.0, span.at.1),
+        z: Some(100.0),
+        hit: Hit::Object(key),
+    };
+    let key = ObjectKey::Built(span.objects[0].clone());
+    s.send(&[ViewEvent::Click {
+        at: nowhere(),
+        modifiers: Modifiers::ALT,
+        on: on(key.clone()),
+    }]);
+    assert_eq!(s.target(), Some(Target::Span(span.id.clone())));
+    // without Alt the way under the deck, not one at the ground point behind it
+    s.level(Key::Num4);
+    s.h.state_mut().selection = None;
+    s.send(&[ViewEvent::Click {
+        at: nowhere(),
+        modifiers: Modifiers::NONE,
+        on: on(key),
+    }]);
     assert!(
-        matches!(target, Some(Target::Span(_))),
-        "{target:?}, the span was {}",
-        span.id
+        matches!(s.target(), Some(Target::Way(_) | Target::Node { .. })),
+        "{:?}",
+        s.target()
     );
 }

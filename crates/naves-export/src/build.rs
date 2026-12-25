@@ -946,7 +946,18 @@ pub(crate) fn is_water_preset(preset: &str) -> bool {
 /// track and water.
 #[must_use]
 pub fn is_piece_preset(preset: &str) -> bool {
-    preset == "road" || preset == RAIL_PRESET || is_water_preset(preset)
+    is_road_preset(preset) || preset == RAIL_PRESET || is_water_preset(preset)
+}
+
+/// Whether `preset` is one of the road objects: `road`, and `road-1` and on for the other rows of a panel grid.
+#[must_use]
+pub fn is_road_preset(preset: &str) -> bool {
+    preset.strip_prefix("road").is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .strip_prefix('-')
+                .is_some_and(|row| row.parse::<u32>().is_ok())
+    })
 }
 
 /// Whether the build positions a `model` it generated with `preset` ([`None`]: the user placed it) itself, so that its

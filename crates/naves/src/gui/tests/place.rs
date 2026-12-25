@@ -734,15 +734,17 @@ fn another_level_selects_an_object_only_with_alt() {
 }
 
 #[test]
-fn the_terrain_level_picks_the_ground_behind_an_object() {
+fn the_terrain_level_picks_an_object_only_with_alt() {
     let mut s = setup();
     let id = s.one_model();
-    for modifiers in [Modifiers::NONE, Modifiers::ALT] {
-        s.level(Key::Num1);
-        assert_eq!(s.h.state().panel.active, Level::Terrain);
-        s.click_through(400.0, 800.0, id, modifiers);
-        assert_ne!(s.selected(), Some(Target::Model(id)), "{modifiers:?}");
-    }
+    s.level(Key::Num1);
+    assert_eq!(s.h.state().panel.active, Level::Terrain);
+    s.click_through(400.0, 800.0, id, Modifiers::NONE);
+    assert_ne!(s.selected(), Some(Target::Model(id)));
+    assert_eq!(s.h.state().panel.active, Level::Terrain);
+    s.click_through(400.0, 800.0, id, Modifiers::ALT);
+    assert_eq!(s.selected(), Some(Target::Model(id)));
+    assert_eq!(s.h.state().panel.active, Level::Objects);
 }
 
 #[test]
@@ -771,4 +773,40 @@ fn move_takes_the_model_the_pointer_is_on() {
         (after.0 - before.0 - 10.0).abs() < 0.05 && (after.1 - before.1 - 20.0).abs() < 0.05,
         "{before:?} {after:?}"
     );
+}
+
+impl Setup {
+    /// A drag from `from` to `to` whose press is on the box of the model `id`.
+    fn drag_on(&mut self, id: u64, from: WorldPoint, to: WorldPoint) {
+        let none = Modifiers::NONE;
+        self.send(&[
+            ViewEvent::Press {
+                at: from,
+                modifiers: none,
+                on: on_object(from, ObjectKey::Placed(id)),
+            },
+            ViewEvent::Release {
+                at: to,
+                modifiers: none,
+                on: Pointed::flat(to),
+            },
+        ]);
+    }
+}
+
+#[test]
+fn rotate_and_scale_take_the_model_the_pointer_is_on() {
+    let mut s = setup();
+    let id = s.one_model();
+    s.click_through(400.0, 800.0, id, Modifiers::NONE);
+    let (x, y) = s.position(&s.models()[0]);
+    // far off the footprint: a quarter turn about the model, then twice as far from it
+    s.h.state_mut().tool = ToolId::ROTATE;
+    s.drag_on(id, at(x + 100.0, y), at(x, y - 100.0));
+    let yaw = s.models()[0].yaw_deg;
+    assert!((yaw - 90.0).abs() < 0.01, "{yaw}");
+    s.h.state_mut().tool = ToolId::SCALE;
+    s.drag_on(id, at(x + 100.0, y), at(x + 200.0, y));
+    let scale = s.models()[0].scale;
+    assert!((scale - 2.0).abs() < 0.01, "{scale}");
 }
