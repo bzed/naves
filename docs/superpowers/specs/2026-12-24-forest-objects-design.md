@@ -107,8 +107,8 @@ items each), none for the other models. Náves copies that file and empties `map
 - **On the official maps the author's zero is on the ground** for all objects of 3.2: the lowest point lies under the ground by the "below" of the table, within 5 cm (median).
 - **The engine leans the wood piles with the ground by itself** (`placement = slopelandcontact`); in the file they are upright.
 - **The stones** lie with their zero on the ground too, which hides 25 to 50 % of their height. The big rocks lie deeper (medians): `rock_apart1` with the zero 1.8 m under the ground, `rock_apart2` 0 m, `rock_monolith3` 2.3 m, `rock_monolith4` 3.3 m.
-- **Náves gets it wrong today in two places.** Models placed by hand are written with the centre at ground height, so a hunting stand is 3.4 m too deep; `model-catalog` fixed that, and this work took their ground from `sample_game`, as the game draws it. Generated **plants** have the same fault: a
-  large spruce (`t_PiceaAbies_3f`, 29 m) stands 12 m too deep. The vegetation is switched off, so no released map shows it, but every picture of the forest so far does.
+- **Náves gets it wrong today in two places.** Models placed by hand are written with the centre at ground height, so a hunting stand is 3.4 m too deep; `model-catalog` fixed that, and this work took their ground from `sample_game`, as the game draws it. Generated **plants** had the same fault: a
+  large spruce (`t_PiceaAbies_3f`, 29 m) stood 12 m too deep. This was fixed before the vegetation was switched on; every picture of the forest taken before shows it.
 - The dwarf pines were judged on such pictures. Their setting of 0.6 to 1.0 m was really 2.5 to 2.9 m, because the centre of the small Scots pine is 1.93 m above its zero.
 
 ## 4. Approaches
@@ -133,9 +133,9 @@ It does, in this order:
 4. add what each object keeps free to the `Surroundings` (5.5), from which the vegetation makes its mask.
 
 The user's trees and models of `edits/objects.toml` are already known then and are avoided like anything else in the way. The stage changes no terrain, ground
-class or forest outline. It is switched off by a constant (`FOREST_OBJECTS_ENABLED`) and needs the vegetation stage: without it there is no outline, and nothing is
-placed. While it is off, the world and the mission are byte for byte the ones of today (only the count of OpenStreetMap elements in the report
-may grow by the feeding places). It is meant to be switched on together with the vegetation, after the joint game check.
+class or forest outline. Its switch is a constant (`FOREST_OBJECTS_ENABLED`), on since 2026-12-25 together with the vegetation and the rocks. It needs the vegetation stage: without it there is no outline, and nothing is
+placed. With it off, the world and the mission are byte for byte the ones of before (only the count of OpenStreetMap elements in the report
+may grow by the feeding places).
 
 ### 5.2 Mapped objects
 
@@ -239,7 +239,7 @@ The same holds for big rocks (5.8), also for one that the user put in the place 
 
 Two kinds, because one needs room and the other fits anywhere:
 
-- **Big rocks** (`rock_apart1`, `rock_apart2`, `rock_monolith3`, `rock_monolith4`; on bright maps `rock_wallh4`, `rock_wallh6`; 6 to 20 m) are placed after the forest objects and **before the trees**, which keep 1 m from their outline.
+- **Big rocks** (`rock_apart1`, `rock_apart2`, `rock_monolith3`, `rock_monolith4`; on bright maps `rock_wallh4`, `rock_wallh6`; 6 to about 18 m) are placed after the forest objects and **before the trees**, which keep 1 m from their outline.
 - **Stones** (1 to 4 m) are placed **after the trees**, in the gaps between the trunks. So they change no tree.
 
 **How many**, per hectare of map, at density 1:
@@ -272,13 +272,22 @@ Two kinds, because one needs room and the other fits anywhere:
   | Big rocks | Models | Size at scale 1 | Zero below ground (m) |
   |---|---|---|---|
   | grey | `rock_apart1`, `rock_apart2`, `rock_monolith3`, `rock_monolith4` | 8 to 14 m | 1.8, 0, 1.5, 1.5 |
-  | bright | `rocks_bliss\rock_wallh4`, `rocks_bliss\rock_wallh6` | 13.4 x 13.3 x 8.3 m, 19.7 x 15.5 x 8.9 m | 0 |
+  | bright | `rocks_bliss\rock_wallh4`, `rocks_bliss\rock_wallh6` | 13.4 x 13.3 x 8.3 m, 19.7 x 15.5 x 8.9 m | 1.0, 0.89 |
   | snow | the snow models of the set, as before | | |
 
   The wall rocks are parts of cliff walls, but they are closed from every side (checked on the meshes: no back face is seen). Their zero is
-  at about half height, where they are widest, so with the zero on the ground they stand as boulders, about 4.5 m high. Livonia buries them about
-  3 m deeper (median) as parts of cliffs; here they stand on open ground.
-- **How they lie:** turned at random, scale 0.7 to 1.3 (`rock_wallh6`: 0.7 to 0.9, that is 13.8 to 17.7 m), leaning with the ground up to 25°. The author's zero lies on the ground; for the grey big rocks and the snow rocks it lies lower: 1.8 m for `rock_apart1`, 0 m for
+  at about half height, where they are widest. With the zero on the ground one end of `rock_wallh6` leaned out by up to 2.1 m in the game.
+  So both are sunk, by one rule: the smallest depth at which the mesh above flat ground reaches at most about 0.5 m beyond its own section
+  at the ground (at scale 1), but never so deep that less than 2.5 m shows at the smallest scale (0.7). Where the two conflict, the height wins, and it does for both:
+
+  | Model | Depth for 0.5 m of overhang | Depth used | Overhang at scale 1, before and after | Shows at scale 0.7 |
+  |---|---|---|---|---|
+  | `rock_wallh4` | 1.2 m | 1.0 m | 0.56 and 0.60 m | 2.5 m |
+  | `rock_wallh6` | 2.05 m | 0.89 m | 2.05 and 1.31 m | 2.5 m |
+
+  So `rock_wallh6` keeps an overhang. The random extra depth (below) can hide up to 0.6 m more. Livonia buries them about 3 m (median), as parts of cliffs;
+  here they stand on open ground.
+- **How they lie:** turned at random, scale 0.7 to 1.3 (`rock_wallh6`: 0.7 to 0.9, that is 13.8 to 17.7 m), leaning with the ground up to 25°. The author's zero lies on the ground; for the big rocks it lies lower: 1.0 m for `rock_wallh4`, 0.89 m for `rock_wallh6`, 1.8 m for `rock_apart1`, 0 m for
   `rock_apart2`, 1.5 m for the monoliths (the snow versions, grey and brown, alike) (deeper than that, as on Chernarus' slopes, little of them would show on open ground), and
   up to 10 % of the height lower at random, always so deep that no corner hangs in the air. Up to 45° slope for stones, 35° for big rocks.
   `stone8` (all looks) only up to 22°: its mesh does not fill its box, and on steeper ground one end stands more than 0.15 m clear (at scale 1; worked out from the mesh). Another stone lies there.

@@ -392,6 +392,7 @@ Release build of Náves, 4 threads, load of the machine 14 to 25, cache of the r
   (2572/2956), and 1.2 m at 1.5 m above the ground on a meadow (7472/1007). Its lower side is closed and has a texture. It
   looks like a boulder that leans out, not like an error, but from close by it is the oddest view of the two models.
   `rock_wallh4` has less of it (0.8 m at the place measured).
+- **Fixed afterwards, not seen in the game:** `rock_wallh4` is now sunk by 1.0 m and `rock_wallh6` by 0.89 m (design 5.8); on flat ground the overhang of `rock_wallh6` falls from 2.05 to 1.31 m, and the map keeps 1 096 of 1 100 big rocks.
 
 ### What was seen
 

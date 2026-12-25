@@ -839,6 +839,32 @@ fn wall_rocks_stand_on_a_plain_35_degree_slope() {
     }
 }
 
+/// The wall rocks overhang at their widest section: they are sunk as far as leaves 2.5 m of the smallest one in sight
+/// on flat ground.
+#[test]
+fn wall_rocks_are_sunk_and_still_show_2_5_m() {
+    let mut w = World::new(ABOVE, SurfaceClass::Rock);
+    w.project.rocks.density = 4.0;
+    w.project.rocks.colour = RockColour::Bright;
+    let big = w.big();
+    for (name, sink) in [("rock_wallh4", 1.0), ("rock_wallh6", 0.89)] {
+        let rocks: Vec<&Rock> = big
+            .iter()
+            .filter(|r| r.model.path.contains(name))
+            .collect();
+        assert!(rocks.len() > 20, "{name}: {}", rocks.len());
+        for r in rocks {
+            let [_, bottom, _] = r.model.shape.min;
+            let [_, top, _] = r.model.shape.max;
+            let deep = (w.heightmap.sample_game(r.at.0, r.at.1) - r.seat.zero_m) / r.scale;
+            // and up to a tenth of the height at random
+            let most = sink + 0.1 * (top - bottom);
+            assert!((sink - 1e-3..=most + 1e-3).contains(&deep), "{name} {deep}");
+            assert!((top - r.model.zero_sink_m) * 0.7 >= 2.5, "{name}");
+        }
+    }
+}
+
 #[test]
 fn each_model_has_a_greatest_scale() {
     let mut w = World::new(ABOVE, SurfaceClass::Rock);
