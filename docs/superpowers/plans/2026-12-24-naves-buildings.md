@@ -150,10 +150,10 @@ pub fn hull(points: &[Point]) -> Vec<Point>;                     // counter-cloc
 pub fn smallest_rect(points: &[Point]) -> Option<Rect>;          // smallest area; None for no area
 ```
 
-- `push` tests the four side directions of both rectangles and takes the smallest penetration (separating axes), as in the study's prototype.
+- `push`: the nearest points `gap` or more apart: None. Apart, but nearer: along the line of the nearest points, by what is missing. Touching or overlapping: the side direction of either rectangle with the smallest penetration (separating axes, as in the study's prototype), by that and the gap.
 - **Crate first:** review `geo` (hull, `MinimumRotatedRect`, boolean operations) and `parry2d` as `AGENTS.md` asks. `push` is ours either way. The commit message has the result; if one passes, `hull` and `smallest_rect` wrap it.
 
-- [ ] **Step 1: Failing tests:** `two_rects_10_apart_need_no_push`; `an_overlap_is_pushed_along_the_shorter_way` (two 10 × 4 rectangles, 3 m overlap: 3 + gap); `a_turned_rect_is_pushed_square_to_its_side`; `the_smallest_rect_of_a_turned_house`; `a_line_has_no_rect`; `not_a_number_gives_none`;
+- [ ] **Step 1: Failing tests:** `two_rects_10_apart_need_no_push`; `an_overlap_is_pushed_along_the_shorter_way` (two 10 × 4 rectangles, 3 m overlap: 3 + gap); `squares_far_enough_apart_corner_to_corner_need_no_push` (10 m squares at (0, 0) and (13, 13), gap 4); `a_corner_too_near_is_pushed_along_the_shortest_way`; `a_turned_rect_is_pushed_square_to_its_side`; `the_smallest_rect_of_a_turned_house`; `a_line_has_no_rect`; `not_a_number_gives_none`;
   property test `after_the_push_they_are_the_gap_apart` (tolerance 1e-6) on random pairs.
 - [ ] **Step 2–5:** fails to compile; implement; passes; `make fastcheck`; commit `feat: turned rectangles in the plane`.
 
@@ -295,11 +295,11 @@ pub fn roles(sites: &[Site], groups: &[Group], scale: &Scale) -> Vec<Role>;
 ```
 
 - Skipped: under 12 m², `building` = `roof`, `ruins`, `carport`, `service`, `construction`, `no`; rings without area or that cross themselves; centre outside the map. The rectangle is `smallest_rect` of the ring, both sides multiplied by √(area / rectangle area).
-- **Double**: of two sites where one's rectangle holds the other's centre and they overlap by 60 % of the smaller one, the smaller goes; equal areas: the higher id. `building:part` without `building` is no site.
+- **Double**, judged with the real sizes at the real, unscaled places (at 1:3 two real neighbours overlap): of two sites where one's rectangle holds the other's centre and they overlap by 60 % of the smaller one, the smaller goes; equal areas: the higher id. `building:part` without `building` is no site.
 - `inside`: tags of nodes and areas with `shop`, `office`, `amenity`, `tourism`, `craft` in the ring. `around`: the smallest landuse area that holds the centre.
 - Groups: centres within 55 m **real**, directly or through others (`rstar`, union-find). 1 or 2 single, 3 to 8 farm, 9 to 60 village, over 60 town. Roles by 6.3 point 3; "larger building beside" is within 25 m real in the same group.
 
-- [ ] **Step 1: Failing tests:** `the_borders_of_the_group_sizes` (2, 3, 8, 9, 60, 61); `the_group_does_not_depend_on_the_scale`; `an_l_shaped_house_keeps_its_area`; `a_roof_and_a_shed_of_11_m2_are_left_out`; `broken_rings_are_counted_and_the_rest_is_read` (Review Focus 3); `a_house_and_its_part_are_one` and `a_way_and_a_relation_on_each_other_are_one`
+- [ ] **Step 1: Failing tests:** `the_borders_of_the_group_sizes` (2, 3, 8, 9, 60, 61); `the_group_does_not_depend_on_the_scale`; `an_l_shaped_house_keeps_its_area`; `a_roof_and_a_shed_of_11_m2_are_left_out`; `broken_rings_are_counted_and_the_rest_is_read` (Review Focus 3); `a_house_and_its_part_are_one` and `a_way_and_a_relation_on_each_other_are_one`, `two_neighbours_at_1_to_3_stay_two`
   (Review Focus 4); `a_house_across_the_map_edge` (Review Focus 2: centre inside is read, centre outside not); `a_way_and_a_relation_with_one_number_differ`; `a_church_is_a_landmark`; `a_garage_and_a_small_house_beside_a_larger_one_are_outbuildings`; `a_lone_hut_of_30_m2_is_a_main_building`; `the_order_of_the_input_does_not_count`; `density_over_0_4_is_an_error`.
 - [ ] **Step 2–5:** `cargo test -p naves-core --test buildings_plan`: does not compile; implement; passes; `make fastcheck`; commit `feat: read and group the buildings of OpenStreetMap`.
 
@@ -316,7 +316,8 @@ pub fn category(site: &Site, group: GroupKind, role: Role, first_on_farm: bool, 
 /// Rules 1 to 4 and 6 of 6.5, looking only at the site itself. None: no category has a model.
 pub fn provisional<'a>(site: &Site, category: Category, set: &ModelSet<'a>, seed: u64) -> Option<&'a BuildingModel>;
 /// Rule 5, over the chosen sites in the order of their ids.
-pub fn vary<'a>(chosen: &[(usize, &'a BuildingModel)], sites: &[Site], set: &ModelSet<'a>, seed: u64) -> Vec<&'a BuildingModel>;
+pub fn vary<'a>(chosen: &[(usize, &'a BuildingModel)], sites: &[Site], set: &ModelSet<'a>, seed: u64,
+    fits: &mut dyn FnMut(usize /* site */, &BuildingModel /* now */, &BuildingModel /* instead */) -> bool) -> Vec<&'a BuildingModel>;
 /// The next smaller model of the category (area), for a landmark that does not fit; or the next with fewer storeys, for a site without a height.
 pub fn smaller<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel>;
 pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel>;
@@ -326,7 +327,7 @@ pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a Build
 - Score, higher wins: size match `1 − (|ln(L/l)| + |ln(W/w)|)`, weight 4; storeys equal to `building:levels` 1, one off 0.5; enterable 1; loot 0.5; the whole times the tag's `weight`. Difference under 1e-9 is a tie: smaller `hash_of(seed, ["building", id, path])`.
 - Fit 0.7 to 1.25 for both sides; long with long. None fits: nearest size of the category; empty category: this table, then None. RowHouse→House, Apartment→House, Office→Shop→House, Hotel→Apartment, Chapel→Church→Hut, School→Office, Hospital→School, FireStation→Garage, Police→Office, Stable→Barn, Greenhouse→Shed, Workshop→Warehouse→Barn,
   Industrial→Warehouse, Garage→Shed, Hut→Shed, Station→None.
-- `vary`: a model of one of the three nearest already done sites is taken only if no other scores and is within 10 % of the provisional length and width. RowHouse and landmarks are left alone.
+- `vary`: a model of one of the three nearest already done sites is taken only if no other scores and is within 10 % of the provisional length and width and `fits`. RowHouse and landmarks are left alone.
 
 - [ ] **Step 1: Failing tests:** `each_tag_of_the_table`; `yes_in_a_village_is_a_house_and_above_250_m2_an_apartment_house`; `the_first_building_of_a_farm_is_the_house`; `touching_town_houses_are_row_houses`; `a_shop_inside_makes_a_shop`; `a_long_house_gets_a_long_model`; `nothing_fits_takes_the_nearest_size`;
   `an_empty_category_uses_its_neighbour_and_then_none`; `special_is_never_chosen`; `the_choice_does_not_depend_on_the_order`; `another_seed_gives_other_ties`; `neighbours_differ_when_a_similar_model_exists`; `vary_keeps_the_size_within_10_percent`.
@@ -624,10 +625,10 @@ pub fn landmark(wish: &Rect, m: &Shape, side: Option<&SideId>, reach_m: f64 /* 4
 **Files:** modify `buildings.rs` (`plan`, `place`: `NotYet` goes), `spread.rs`; test `buildings_place.rs`, `naves-export/tests/buildings.rs`.
 
 - `place` per group: landmarks, rows in the order of `SideId`, then yards: main buildings without a street, then outbuildings, `spread` with 15 m reach. An item stays in its block (`crosses_road`) and an outbuilding behind the front line of its row: its wish starts 2 m behind the back wall of its main building, on the side it really is on.
-- `vary` runs after `settle`, before the placing. Wires over a road with rows keep their finding.
+- `vary` runs after `settle`, before the placing. Its `fits` keeps account of the free length of each side and the free budget of the group: a larger model is taken only when both still hold it. Wires over a road with rows keep their finding.
 
 - [ ] **Step 1: Failing tests:** `a_village_of_30_is_two_rows_and_yards`; `a_shed_stands_behind_its_house`; `a_town_has_the_density_of_the_setting` (synthetic grid town at 1:2, density 0.155: covered 0.14 to 0.17 of `built_up_m2`); `at_1_to_1_and_1_to_3_the_same_code_places_a_town_without_overlap`; `a_street_that_changes_moves_no_group_out_of_reach`;
-  `a_wanted_house_comes_back`; `a_car_park_in_town_keeps_its_surface`; `the_model_choice_does_not_depend_on_the_order_of_work`; in export: `a_town_builds_twice_the_same` with 1 and 8 threads; `every_placed_outline_is_free` (section 6.10 checks on the built world).
+  `a_wanted_house_comes_back`; `variety_never_overfills_a_side_or_the_budget` (two 10 m houses on a side of 24 m); `a_car_park_in_town_keeps_its_surface`; `the_model_choice_does_not_depend_on_the_order_of_work`; in export: `a_town_builds_twice_the_same` with 1 and 8 threads; `every_placed_outline_is_free` (section 6.10 checks on the built world).
 - [ ] **Step 2–5:** as before; manual page: density, why a town has fewer houses; `CHANGELOG.md`; commit `feat: villages and towns (switched off)`.
 
 ### Task 21: The town of Berchtesgaden

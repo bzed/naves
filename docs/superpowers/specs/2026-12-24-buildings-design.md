@@ -152,7 +152,7 @@ If all buildings are within the budget, all are chosen.
 ### 6.5 Which model
 
 Chosen in two rounds, as size decides how much fits and variety depends on who stays. **Before** the choice of 6.4 every building gets its provisional model, by rules 1 to 4 and 6, looking only at itself. **After** it the buildings that
-stay are gone through in the order of their OpenStreetMap ids, and rule 5 may replace the model by another whose outline differs by at most 10 % in length and width. So neither budget nor row length changes any more.
+stay are gone through in the order of their OpenStreetMap ids, and rule 5 may replace the model by another whose outline differs by at most 10 % in length and width, if the length of its street side and the budget of its group still hold it. So neither is exceeded.
 
 1. **Category** from the building's own tags; else from a shop, office or similar inside it; else from the area around it (`farmyard`, `industrial`,
    `commercial`, `retail`, `residential`); else from group and size. In a village or town a plain `yes` is a house up to 250 m² and an apartment

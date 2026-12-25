@@ -454,6 +454,8 @@ fn a_damaged_proto_file_is_an_error_that_names_it() {
         "<prototype><group name=\"Land_A\"></prototype>",
         "<prototype><group name=\"&nope;\"/></prototype>",
         "<prototype><group name=Land_A/></prototype>",
+        "<prototype><group lootmax=4 name=\"Land_A\"/></prototype>",
+        "<prototype><group name=\"Land_A\" lootmax=4/></prototype>",
     ] {
         std::fs::write(&proto, damaged).unwrap();
         let err = loot_classes(&src).unwrap_err();
