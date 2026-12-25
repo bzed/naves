@@ -8,9 +8,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 > Every build plants the vegetation, the [forest objects](#forest-objects) and the [rocks](#rocks). They need the
 > plant archives of the DayZ Server install (`addons/plants.pbo`, and `plants_bliss.pbo` and the DLC archives where
-> installed). Without `plants.pbo` a build stops and names it; the editor still makes the map, without plants, and says
-> so in a warning. See [Turning them off](#turning-them-off). They make the map slower to build: on the Berchtesgaden
-> example, generating it takes about two minutes instead of 50 seconds, also when the editor builds the roads again.
+> installed). Without `plants.pbo`, or when a listed [tree cover file](#measured-tree-cover) cannot be read, a build stops
+> and names the file; the editor and the MCP server still make the map, without all three, and say so in a warning. See
+> [Turning them off](#turning-them-off). They make the map slower to build: on the Berchtesgaden example, generating it
+> takes about 92 seconds instead of 50, also each time the editor builds the roads again.
 
 Náves plants forests, scrub, orchards, hedges, tree rows and single trees from land cover and OpenStreetMap, on the map
 **as built**: after the roads, rails, waterways, buildings, lots and your own objects are placed. Nothing is placed
@@ -271,7 +272,7 @@ below): it is not spaced by crowns, and the climate does not thin it.
 - **Young growth and rock on earthwork.** Where the build moved the ground by 1 m or more, only small trees (size
   classes 1 and 2) stand, not full-grown ones. *This rule is provisional: it is an open question with the maintainer
   and may change.* From 0.5 m of earthwork the ground itself changes, and on steep earthwork it is rock. See
-  [Ground](ground.md#ground-under-the-vegetation-not-yet-switched-on).
+  [Ground](ground.md#ground-under-the-vegetation).
 
 ## Power lines and the crown rule
 
@@ -351,8 +352,9 @@ density = 0.0
 ```
 
 `[vegetation] density = 0` plants no trees or bushes, also none of mapped hedges, rows and single trees. The mapped
-hunting stands and feeding places of OpenStreetMap are still built. The forest floor is still painted on the ground,
-and the plant archives are still needed.
+hunting stands and feeding places of OpenStreetMap are still built. The ground stays as with plants: the forest floor is
+painted, and [steep earthwork is rock](ground.md#ground-under-the-vegetation). `plants.pbo` is not needed then. With all
+the densities above at 0, a listed tree cover file that cannot be read is no error either, only a warning.
 
 ## Hedges and roadside trees move with the road
 

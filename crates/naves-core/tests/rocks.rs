@@ -848,10 +848,7 @@ fn wall_rocks_are_sunk_and_still_show_2_5_m() {
     w.project.rocks.colour = RockColour::Bright;
     let big = w.big();
     for (name, sink) in [("rock_wallh4", 1.0), ("rock_wallh6", 0.89)] {
-        let rocks: Vec<&Rock> = big
-            .iter()
-            .filter(|r| r.model.path.contains(name))
-            .collect();
+        let rocks: Vec<&Rock> = big.iter().filter(|r| r.model.path.contains(name)).collect();
         assert!(rocks.len() > 20, "{name}: {}", rocks.len());
         for r in rocks {
             let [_, bottom, _] = r.model.shape.min;

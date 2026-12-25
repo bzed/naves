@@ -55,7 +55,7 @@ use crate::catalog_read::{
     unpack_used,
 };
 use crate::config::{navmesh_seed, prefix, world_config_declaring};
-use crate::generate::{Generated, Stages};
+use crate::generate::{Generated, Stages, missing_plants};
 use crate::layers::{LayerSet, build_layers, climate_materials, missing_world_pack};
 use crate::mission::{MissionError, loot_classes, loot_groups, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
@@ -66,7 +66,7 @@ use crate::staged_models::{
 use crate::tools::{ToolError, Tools};
 use crate::transform::{Orientation, object_transform, orientation_of};
 use crate::tree_catalog::{plant_archives_of, unpack_plants};
-use crate::vegetation_stage::Tilt;
+use crate::vegetation_stage::{Tilt, unreadable_tree_cover};
 use crate::weather_fetch::SOURCE as WEATHER_SOURCE;
 use naves_core::edits::{EditIssue, TerrainIssue};
 use naves_core::forestry::FOREST_PRESET;
@@ -2151,12 +2151,28 @@ pub fn build_with(
     })?
 }
 
-/// A build with the vegetation needs the plant archive of the game.
-fn check_plants(stages: Stages, tools: &Tools) -> Result<(), BuildError> {
-    match crate::generate::missing_plants(tools) {
-        Some(plants) if stages.vegetation => Err(BuildError::NoPlants(plants)),
-        _ => Ok(()),
+/// A build that plants something needs the plant archive of the game and every listed tree cover file. The editor makes
+/// the map without the plants instead ([`crate::generate::generate`]).
+fn check_plants(
+    project_dir: &Path,
+    project: &Project,
+    stages: Stages,
+    tools: &Tools,
+) -> Result<(), BuildError> {
+    if !stages.vegetation {
+        return Ok(());
     }
+    if project.vegetation.density > 0.0
+        && let Some(plants) = missing_plants(tools)
+    {
+        return Err(BuildError::NoPlants(plants));
+    }
+    if !project.plants_nothing()
+        && let Some(error) = unreadable_tree_cover(project_dir, project)?
+    {
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 fn build_with_in_pool(
@@ -2166,7 +2182,7 @@ fn build_with_in_pool(
     stages: Stages,
     progress: &dyn Fn(&str),
 ) -> Result<BuildOutput, BuildError> {
-    check_plants(stages, tools)?;
+    check_plants(project_dir, project, stages, tools)?;
     // All sources are read before anything is cleaned or any tool runs, so a bad file costs nothing.
     let mut chosen = Chosen::open(project, tools)?;
     chosen.check_edits(project, project_dir)?;

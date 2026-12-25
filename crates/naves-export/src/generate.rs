@@ -108,7 +108,6 @@ use naves_core::surround::{
     area_surroundings, osm_surroundings, power_surroundings, rail_bed_surroundings, rail_lines,
     road_surroundings,
 };
-use naves_core::treecover::TreeCover;
 use naves_core::validate::{
     Rule, Violation, check_roads, edit_violations, lot_violations, object_violations,
     rail_in_water_violations, rail_join_violations, rail_switch_violations, rail_tunnel_violations,
@@ -135,7 +134,8 @@ use crate::tools::Tools;
 use crate::transform::{built_upright, placed_height};
 use crate::tree_catalog::plant_archive;
 use crate::vegetation_stage::{
-    GroundInput, Tilt, VegetationGround, VegetationParams, ground_for_vegetation, vegetation,
+    GroundInput, Tilt, VegetationGround, VegetationParams, ground_for_vegetation,
+    unreadable_tree_cover, vegetation,
 };
 
 /// Share of the map that the land cover may leave undecided before the build says so.
@@ -789,6 +789,58 @@ pub(crate) fn missing_plants(tools: &Tools) -> Option<PathBuf> {
     plant_archive(&tools.dayz_server, "plants.pbo")
         .is_none()
         .then(|| tools.dayz_server.join("addons/plants.pbo"))
+}
+
+/// What the vegetation can be made from.
+struct PlantInputs {
+    /// Whether the vegetation stage runs, and with it the forest objects and the rocks.
+    vegetation: bool,
+    /// The project without its tree cover files, when one cannot be read and nothing is planted by them.
+    without_cover: Option<Project>,
+    /// What is missing.
+    warning: Option<String>,
+}
+
+/// Looks for the game's plants and the tree cover files before anything is made. Without one that the map needs, it is
+/// made without the vegetation and all that stands on it (a build refuses it first, see `build`).
+fn plant_inputs(
+    project_dir: &Path,
+    project: &Project,
+    tools: &Tools,
+    stages: Stages,
+) -> Result<PlantInputs, BuildError> {
+    let mut found = PlantInputs {
+        vegetation: stages.vegetation,
+        without_cover: None,
+        warning: None,
+    };
+    if !stages.vegetation {
+        return Ok(found);
+    }
+    let left_out = "the vegetation, the forest objects and the rocks are left out";
+    if project.vegetation.density > 0.0
+        && let Some(plants) = missing_plants(tools)
+    {
+        found.vegetation = false;
+        found.warning = Some(format!(
+            "{left_out}: {} is not in the DayZ Server install (set DAYZ_SERVER or Settings, External tools)",
+            plants.display()
+        ));
+    } else if let Some(error) = unreadable_tree_cover(project_dir, project)? {
+        if project.plants_nothing() {
+            let mut without = project.clone();
+            without.sources.tree_cover.clear();
+            found.without_cover = Some(without);
+            found.warning = Some(format!("the tree cover files are not used: {error}"));
+        } else {
+            found.vegetation = false;
+            found.warning = Some(format!(
+                "{left_out}: {error} (restore the file, fetch it with `naves treecover fetch --refresh`, or take its \
+                 entry out of sources.tree_cover in naves.toml)"
+            ));
+        }
+    }
+    Ok(found)
 }
 
 /// `stages` as `project` lets them run: `[rail] build = false` takes the rail stage out.
@@ -10038,16 +10090,12 @@ pub(crate) fn generate_in_pool(
     // `[rail] build = false` is the rail stage off, for the whole build
     let rail_turned_off = stages.rail && !project.rail.build;
     let stages = built_stages(stages, project);
-    // without the plants of the game there is nothing to plant: the map is made without them (a build refuses it first)
-    let no_plants = stages.vegetation.then(|| missing_plants(tools)).flatten();
+    let plant_inputs = plant_inputs(project_dir, project, tools, stages)?;
     let stages = Stages {
-        vegetation: stages.vegetation && no_plants.is_none(),
+        vegetation: plant_inputs.vegetation,
         ..stages
     };
-    // the stage reads the tree cover only after the roads and the terrain: a file that is gone is found now
-    if stages.vegetation {
-        TreeCover::check_readable(project_dir, &project.sources.tree_cover)?;
-    }
+    let project = plant_inputs.without_cover.as_ref().unwrap_or(project);
     progress("Reading the elevation data");
     let dem = {
         let _span = tracing::debug_span!("stage.dem_open").entered();
@@ -10598,13 +10646,7 @@ pub(crate) fn generate_in_pool(
             rock_edits.len()
         ));
     }
-    if let Some(plants) = no_plants {
-        warnings.push(format!(
-            "the vegetation, the forest objects and the rocks are left out: {} is not in the DayZ Server install (set \
-             DAYZ_SERVER or Settings, External tools)",
-            plants.display()
-        ));
-    }
+    warnings.extend(plant_inputs.warning);
     let skipped = skipped_lots + skipped_lot_rings;
     if skipped > 0 {
         warnings.push(format!(
@@ -10644,7 +10686,10 @@ pub(crate) fn generate_in_pool(
                 },
                 &mut surfaces,
             )?;
-            if project.sources.tree_cover.is_empty() && ground.forest.has_forest() {
+            if project.sources.tree_cover.is_empty()
+                && project.vegetation.density > 0.0
+                && ground.forest.has_forest()
+            {
                 progress(
                     "No tree cover file is listed: the forest density is random (`naves treecover fetch` gets the data)",
                 );

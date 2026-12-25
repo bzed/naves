@@ -22,7 +22,7 @@ use naves_core::forestry::space::kept_free;
 use naves_core::forestry::{FOREST_PRESET, ForestObject};
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{ObjectId, PlacedObject, Tilt};
-use naves_core::project::{FillForm, FillSetting, Project};
+use naves_core::project::{FillForm, FillSetting, ForestObjectSettings, Project, TreeCoverFile};
 use naves_core::seat::Seat;
 use naves_core::surround::{KeepKind, Outline};
 use naves_core::validate::Rule;
@@ -430,6 +430,93 @@ fn without_the_plants_it_generates_and_the_build_says_why_it_fails() {
         "{error}"
     );
     assert!(!map.proj.join("build").exists());
+}
+
+/// Lists the tree cover file `name`, which is `bytes`, or is not there.
+fn list_cover(map: &Map, name: &str, bytes: Option<&[u8]>) {
+    let mut project = map.load();
+    let path = PathBuf::from("treecover").join(name);
+    if let Some(bytes) = bytes {
+        std::fs::create_dir_all(map.proj.join("treecover")).unwrap();
+        std::fs::write(map.proj.join(&path), bytes).unwrap();
+    }
+    project.sources.tree_cover = vec![TreeCoverFile {
+        path,
+        attribution: "Test".to_string(),
+        licence: "CC0".to_string(),
+        non_commercial: false,
+        low_growth: false,
+    }];
+    project.save(&map.proj).unwrap();
+}
+
+/// A project with a listed tree cover file that is gone or damaged still generates, without the vegetation; a build
+/// names the file and stops.
+#[test]
+fn without_a_listed_tree_cover_file_it_generates_and_the_build_names_it() {
+    let map = Map::new(ALL);
+    for (name, bytes) in [("gone.tif", None), ("broken.tif", Some(&b"no tiff"[..]))] {
+        list_cover(&map, name, bytes);
+        let generated = map.generate(Stages::default());
+        assert!(!generated.objects.is_empty(), "the roads are there");
+        assert_eq!(generated.vegetation, []);
+        assert_eq!(generated.forestry.objects, []);
+        assert_eq!(generated.rocks.objects, []);
+        assert_eq!(generated.used_tree_cover, []);
+        let warning = generated
+            .warnings
+            .iter()
+            .find(|w| w.contains(name))
+            .unwrap();
+        assert!(warning.contains("left out"), "{warning}");
+        let error = build_with(&map.proj, &map.env.tools(), Stages::default(), &|_| {})
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(name), "{error}");
+        assert!(!map.proj.join("build").exists());
+    }
+}
+
+/// With every density at 0 nothing of the game's plants is needed: neither their archive nor the tree cover file.
+/// The mapped stand and feeding place are still built.
+#[test]
+fn a_map_without_plants_needs_no_plant_archive_and_no_tree_cover() {
+    let map = Map::new(ALL);
+    std::fs::remove_file(map.env.server.join("addons/plants.pbo")).unwrap();
+    list_cover(&map, "gone.tif", None);
+    let mut project = map.load();
+    project.vegetation.density = 0.0;
+    project.rocks.density = 0.0;
+    project.forest_objects = ForestObjectSettings {
+        hunting_stand: 0.0,
+        feed_shack: 0.0,
+        feed_rack: 0.0,
+        beetle_trap: 0.0,
+        anthill: 0.0,
+        wood_piles: 0.0,
+    };
+    project.save(&map.proj).unwrap();
+    let out = build_with(&map.proj, &map.env.tools(), Stages::default(), &|_| {}).unwrap();
+    assert!(
+        out.warnings.iter().any(|w| w.contains("gone.tif")),
+        "{:?}",
+        out.warnings
+    );
+    assert!(
+        !out.warnings.iter().any(|w| w.contains("left out")),
+        "{:?}",
+        out.warnings
+    );
+    let report = map.report();
+    assert_eq!(report["vegetation"]["trees"], 0);
+    assert!(!report["violations"].to_string().contains("vegetation_"));
+    let generated = map.generate(Stages::default());
+    assert_eq!(generated.forestry.objects.len(), 2);
+    // rocks still go by the tree cover
+    project.rocks.density = 1.0;
+    project.save(&map.proj).unwrap();
+    let error = build_with(&map.proj, &map.env.tools(), Stages::default(), &|_| {}).unwrap_err();
+    assert!(error.to_string().contains("gone.tif"), "{error}");
 }
 
 #[test]

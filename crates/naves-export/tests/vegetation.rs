@@ -1409,6 +1409,23 @@ fn a_density_of_0_plants_nothing() {
     assert_eq!(g.vegetation, []);
 }
 
+/// Without plants no hedge or row follows a line or loses a part, so nothing is counted and no finding is made.
+#[test]
+fn a_density_of_0_counts_no_followers() {
+    let followers = |density: f64| {
+        let (_dir, env, proj, p) = setup_with(Opts {
+            density,
+            extras: Extras::RailCorner,
+            ..Opts::default()
+        });
+        let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+        let report = g.vegetation_report.unwrap();
+        (report.followers_moved, report.followers_dropped)
+    };
+    assert_ne!(followers(1.0), (0, 0));
+    assert_eq!(followers(0.0), (0, 0));
+}
+
 #[test]
 fn the_report_counts_the_plants_as_they_stand_after_the_edits() {
     let (_dir, env, proj, p) = setup_with(Opts {
@@ -2268,15 +2285,19 @@ fn a_missing_tree_cover_file_stops_the_build() {
         .tree_cover
         .push(listed("gone.tif", "CC BY 4.0", false));
     p.save(&proj).unwrap();
-    let steps = std::cell::Cell::new(0);
-    let progress = |_: &str| steps.set(steps.get() + 1);
-    let error = generate_with(&proj, &p, &env.tools(), on(), &progress).unwrap_err();
+    let steps = std::sync::Mutex::new(Vec::new());
+    let progress = |line: &str| steps.lock().unwrap().push(line.to_owned());
+    let error = build_with(&proj, &env.tools(), on(), &progress).unwrap_err();
     assert!(error.to_string().contains("treecover/gone.tif"), "{error}");
     assert!(
         error.to_string().contains("cannot read the file"),
         "{error}"
     );
-    assert_eq!(steps.get(), 0, "found before any work");
+    assert_eq!(
+        *steps.lock().unwrap(),
+        ["Loading the project"],
+        "found before any work"
+    );
     // one that is no GeoTIFF
     p.sources.tree_cover.clear();
     list_cover(
