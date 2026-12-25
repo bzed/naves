@@ -2794,8 +2794,8 @@ fn a_conflict_with_hand_shaped_ground_says_so() {
 
 #[test]
 fn a_conflict_with_the_water_s_bed_says_so_and_is_the_water_s_finding() {
-    // A railway that parts from the bed the water dug is the water's finding, never "ground you shaped by hand" (water plan
-    // Task 5, ruling I1). A road is none by its design height: the build measures the water that lies on it.
+    // A railway that parts from the bed the water dug is the water's finding, never "ground you shaped by hand".
+    // A road is none by its design height: the build measures the water that lies on it.
     let mut c = conformed();
     c.conflicts.push(RoadConflict {
         at: (10.0, 20.0),

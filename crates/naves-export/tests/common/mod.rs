@@ -1208,8 +1208,8 @@ pub fn project_water_lake(proj: &Path) -> Project {
     write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
 }
 
-/// A lake 700 m long and 80 m across over a hollow 4 m deep and 60 m across, with a road along y = 500 through it (fix round
-/// 3, item C): most of the lake's shore is on the 500 m beside the hollow, so its level lies metres above the road in it.
+/// A lake 700 m long and 80 m across over a hollow 4 m deep and 60 m across, with a road along y = 500 through it:
+/// most of the lake's shore is on the 500 m beside the hollow, so its level lies metres above the road in it.
 pub fn project_water_lake_pit(proj: &Path) -> Project {
     let nodes: Vec<(i64, f64, f64)> = vec![
         (200, 250.0, 500.0),

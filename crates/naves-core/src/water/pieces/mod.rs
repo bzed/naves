@@ -28,7 +28,7 @@
 //! scaled from [`STREAM_MIN_SCALE`] to [`STREAM_MAX_SCALE`], a river piece from [`RIVER_MIN_SCALE`] to
 //! [`RIVER_MAX_SCALE`], and its length shrinks with its width.
 //!
-//! **A small stream takes streambeds** ([`crate::water::beds::is_small`], water fixes Task 8): slabs with stones and shallow
+//! **A small stream takes streambeds** ([`crate::water::beds::is_small`]): slabs with stones and shallow
 //! water, as Chernarus lays them in every stream (section 9.7). Only the middle is seen; the sides and the ends lie in the
 //! banks of the V the stream is dug as. A streambed lies in the plane of its ground, tilted along the flow and, where it is
 //! steep, sideways as well, so a stream carries its water down slopes of up to 66 degrees; only a wall is left dry. A plain
@@ -66,7 +66,7 @@
 //! lie as their ground is tilted (boulders are tilted by the game itself), and a slab lies only on ground flatter than [`SLAB_MAX_SLOPE`] that is neither rock nor
 //! snow.
 //!
-//! **A lake is covered with planes** (ruling 9): squares of [`LAKE_PLANE_SIDE_M`] metres times a uniform scale, on the
+//! **A lake is covered with planes**: squares of [`LAKE_PLANE_SIDE_M`] metres times a uniform scale, on the
 //! terrain's grid and all at one level, overlapping [`LAKE_PLANE_OVERLAP_M`]. Their edges run along ground above the water, so
 //! that the shore one sees is the ground's. Ground of up to [`LAKE_RAISE_MAX_M`] under that is raised to
 //! [`LAKE_GROUND_ABOVE_M`] over the water by the carve, which is why the plan of the planes is made here **before** the
@@ -216,7 +216,7 @@ pub const STEP_JOINT_M: f64 = 0.3;
 /// The side of a lake plane's square at scale 1, in metres (section 6: `lake_50x50` is a 52 m square).
 pub const LAKE_PLANE_SIDE_M: f64 = 52.0;
 
-/// How far two lake planes overlap, in metres (ruling 9): the game shows one seamless surface over an overlap. Half of it is
+/// How far two lake planes overlap, in metres: the game shows one seamless surface over an overlap. Half of it is
 /// how far the outer edge of a plane reaches past the line of the shore, so it is small.
 pub const LAKE_PLANE_OVERLAP_M: f64 = 0.1;
 
@@ -239,7 +239,7 @@ pub const LAKE_KEPT_MIN: f64 = 0.5;
 /// none.
 pub const LAKE_AGREEMENT_MIN: f64 = 0.5;
 
-/// How far above the water the ground beside a lake is left, in metres (ruling 9).
+/// How far above the water the ground beside a lake is left, in metres.
 pub const LAKE_GROUND_ABOVE_M: f64 = 0.1;
 
 /// How many pieces and stones a single reach is laid with at most, so that a line of no sense cannot buy unbounded

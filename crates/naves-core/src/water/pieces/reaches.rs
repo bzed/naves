@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The pieces of the reaches: the chain of pieces along a line as a shortest path over nodes, the dry stretches in it, its
-//! width, its leaks and its steps (water plan Task 6, fix round 1, parts C to E). The module documentation of [`super`] says what the
+//! width, its leaks and its steps. The module documentation of [`super`] says what the
 //! path is made of.
 
 use std::collections::BTreeSet;
@@ -2301,7 +2301,7 @@ pub(super) fn finish_reach(
     // before the others: the last piece is the one that meets the mouth
     closing.append(&mut sheet.pieces);
     sheet.pieces = closing;
-    // the stones along a stream's and a creek's bed (ruling 8)
+    // the stones along a stream's and a creek's bed
     if reach.class != WaterClass::River {
         let beds: Vec<(f64, f64)> = sheet
             .pieces

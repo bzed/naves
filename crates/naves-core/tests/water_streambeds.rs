@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Small streams lie in the ground as on Chernarus (water fixes, Task 8): a narrow V cut into the ground and never built
+//! Small streams lie in the ground as on Chernarus: a narrow V cut into the ground and never built
 //! up, streambed pieces in the plane of their ground, water on steep slopes too, and no corner of a sheet to be seen.
 
 mod waterfix;

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! No edge and no end of the water hangs in the air (water fixes, Task 7a): the sheets of a river reach into both of its banks
+//! No edge and no end of the water hangs in the air: the sheets of a river reach into both of its banks
 //! and round its bends, water that stops ends in the ground, and a stream does not cut the shore of the lake it flows into.
 
 mod waterfix;

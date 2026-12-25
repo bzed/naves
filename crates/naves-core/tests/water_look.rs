@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What a player sees of the streams and rivers (water fixes, Task 5): no ladder of pieces down a steep bed, no sheet on a
+//! What a player sees of the streams and rivers: no ladder of pieces down a steep bed, no sheet on a
 //! road, stones that lie on their ground, a river that comes down to its falls, a stream that runs out where it ends, and the
 //! steps that are left told.
 

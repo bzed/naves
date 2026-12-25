@@ -98,7 +98,7 @@ pub const RIVER_RAPID_PITCH_DEG: f64 = 30.0;
 
 /// The steepest a stream's water surface may run, in degrees: Chernarus tilts its `stream_14` pieces up to 39° on the
 /// steepest stretch and up to about 15° in a steep reach, so a stream follows its profile up to 35° and a steeper bed
-/// gets no water (section 9.1, ruling 6). A creek lays the same pieces and keeps the same pitch.
+/// gets no water (section 9.1). A creek lays the same pieces and keeps the same pitch.
 pub const STREAM_MAX_PITCH_DEG: f64 = 35.0;
 
 /// How far the water of a reach may give way before the solve says so, in metres (fix round 1, ruling 6): a lake backs a
@@ -116,7 +116,7 @@ pub const BED_CUT_REPORT_M: f64 = 0.1;
 /// outline it would hang over the ground below it. The lowest place of all would be a ditch or a hole in the terrain model.
 pub const SHORE_LOW_SHARE: f64 = 0.1;
 
-/// How far below its shore a lake's level may be taken, in metres (ruling N1).
+/// How far below its shore a lake's level may be taken, in metres.
 ///
 /// The shore is measured on the elevation data, which is a surface model: a shore with trees on it stands above the
 /// water, and so does a bridge or a house drawn over the shore. The water that arrives at a lake is the better measure

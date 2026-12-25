@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The planes of the lakes: which lakes get their water and how high it stands, the squares it is laid with, and the ground
-//! they raise (water plan Task 6, ruling 9).
+//! they raise.
 //!
 //! **No edge of a plane shows.** What one sees of a lake is where the ground meets its water, never the edge of a square: the
 //! [`shore`](super::shore) of the plan sees to it that the ground stands over the water all around, and lays the squares on
@@ -514,7 +514,7 @@ pub fn natural_levels(
     out
 }
 
-/// The planes of the lakes of `net` at their `levels`, and the ground they raise out of the water (ruling 9).
+/// The planes of the lakes of `net` at their `levels`, and the ground they raise out of the water.
 ///
 /// A lake OpenStreetMap draws intermittent, and an area of a river, which has no level of its own, get no plane, and a
 /// catalog with no plane model gets no plane and no raise. The plan is made on `base`, the ground before the beds are dug,

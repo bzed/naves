@@ -189,7 +189,7 @@ fn model(name: &str) -> String {
 
 #[test]
 fn water_names_classify() {
-    // The table of `docs/formats/rail-water-objects.md` section 6, as it stands (ruling F18). A curve, a snake and
+    // The table of `docs/formats/rail-water-objects.md` section 6, as it stands. A curve, a snake and
     // a slanted bed are not pieces: they are wide for their water and turn by one fixed angle, so the short straight arrow
     // follows a small stream better. A proxy belongs to the bed it is drawn with, and Livonia's own models (`enoch_*`, `enoch_50x50`
     // among them) are not used at all.
@@ -2775,7 +2775,7 @@ fn the_switch_is_off() {
 /// The pitch the pieces of a class may run at and the lattice they meet on, in degrees and metres: the game's own
 /// figures (section 9.1 of `docs/formats/rail-water-objects.md`: Chernarus tilts its river pieces up to 8.3° and its
 /// stream pieces up to 39°), which the fitting of the pieces reads (water plan Task 6, ruling 6) though the level solve
-/// no longer shapes the profile to them (fix round 1, ruling 4). A river's pieces are tilted steeper than that where it
+/// no longer shapes the profile to them. A river's pieces are tilted steeper than that where it
 /// comes down to a fall, which a step would show more.
 #[test]
 fn the_pitches_of_the_pieces_are_the_specs() {
@@ -3570,7 +3570,7 @@ fn a_two_piece_mill_race_keeps_the_chain_below_it_in_flow_order() {
 #[test]
 fn a_stall_releases_the_lake_on_the_loop_not_one_downstream_of_it() {
     // A loop through a lake stalls the pass, and the lake that has to be released is one **on** the loop. A lake that
-    // only lies downstream of it waits on the loop from outside: releasing it instead keeps it at its own shore, so the water that runs into it ends up to two metres under its surface (review finding m1).
+    // only lies downstream of it waits on the loop from outside: releasing it instead keeps it at its own shore, so the water that runs into it ends up to two metres under its surface.
     //
     // Here the downstream lake comes first in id order (89 against 90), which is what the old rule took.
     let base = grid(2.0, MAP_M, |_, y| 100.0 + y * 0.02);
@@ -3902,7 +3902,7 @@ fn a_backwater_inflow_is_reported_above_half_a_metre_and_not_below() {
 fn an_inflow_below_the_lake_lowers_the_lake() {
     // An inflow that arrives under the lake's level would climb into the lake. The lake is solved after the reaches that
     // flow into it, and it takes the lowest surface that arrives at its shore where that lies below its
-    // shore, so the water meets it instead of climbing into it (ruling N1). The outflow then starts at that level, and
+    // shore, so the water meets it instead of climbing into it. The outflow then starts at that level, and
     // a drop the lake can take is no finding.
     let base = grid(2.0, MAP_M, |x, y| {
         100.0 + y * 0.02
@@ -4289,7 +4289,7 @@ fn a_tributary_that_arrives_high_drops_at_its_own_scarp() {
 #[test]
 fn a_river_into_a_lake_meets_the_lake_level() {
     // A river ending in a lake takes the lake's level at its end, and the lake's level is the ground the lowest tenth
-    // of its outline lies under (spec 2026-11-28, 5.5, ruling 5).
+    // of its outline lies under (spec 2026-11-28, 5.5).
     let base = grid(2.0, MAP_M, |_, y| 100.0 + y * 0.02);
     let (lake, lake_refs) = square(5, (100.0, 200.0), 100.0);
     let mut nodes = lake;
@@ -6110,8 +6110,8 @@ fn only_the_bed_and_its_banks_are_held_not_the_cutting_above_them() {
     assert!(carved.held.get(index(60, 50)).copied().unwrap_or(false));
     // the edge of the bed, 4 m out
     assert!(carved.held.get(index(60, 54)).copied().unwrap_or(false));
-    // the crest of the bank stands on the first vertices outside the bed (review finding N4), here 4.8 m from the line, beyond
-    // the channel's own top width of 4.75 m: it is dug, but not held, and a road may shape it (review finding N9); the
+    // the crest of the bank stands on the first vertices outside the bed, here 4.8 m from the line, beyond
+    // the channel's own top width of 4.75 m: it is dug, but not held, and a road may shape it; the
     // water's surface it keeps in is told for the build to check
     assert!(!carved.held.get(index(60, 55)).copied().unwrap_or(false));
     assert!(
@@ -7246,7 +7246,7 @@ fn stones_are_seeded_and_stable() {
 #[test]
 fn an_island_stays_dry() {
     // A lake with an island half a metre lower than the shore: the lake comes down until the island is land, its ground is
-    // raised out of the water (review ruling R2), and no leak is reported for it.
+    // raised out of the water, and no leak is reported for it.
     let base = grid(2.0, 400.0, |x, y| {
         if (134.0..166.0).contains(&x) && (134.0..166.0).contains(&y) {
             99.5

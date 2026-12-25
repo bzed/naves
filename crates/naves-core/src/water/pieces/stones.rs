@@ -179,7 +179,7 @@ fn seeded(seed: u64, name: &str) -> u64 {
     hash
 }
 
-/// Whether the place `at` metres along a reach lies in one of the spans a crossing leaves out (ruling 11).
+/// Whether the place `at` metres along a reach lies in one of the spans a crossing leaves out.
 fn span_holds(spans: &[ReachSpan], at: f64) -> bool {
     spans.iter().any(|s| {
         let (start, end) = (s.from_m.min(s.to_m), s.from_m.max(s.to_m));
@@ -199,7 +199,7 @@ pub(super) struct Stones<'a> {
 
 impl Stones<'_> {
     /// Lays the stones of `reach`, `total` metres long: a group every [`STONES_EVERY_M`] metres at a place across the bed
-    /// that the seed and the reach's id pick (ruling 8), and boulders along the stretches `steep` (metres along the reach)
+    /// that the seed and the reach's id pick, and boulders along the stretches `steep` (metres along the reach)
     /// that are too steep for water. None stands on a crossing of `spans`, on a road or beside one.
     pub(super) fn lay(
         &self,
