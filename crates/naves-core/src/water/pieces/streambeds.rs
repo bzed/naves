@@ -31,7 +31,8 @@ pub(super) const BED_MAX_SCALE: f64 = 1.2;
 const VISIBLE_HALF_M: f64 = 2.0;
 
 /// The steepest a streambed is tilted, in degrees: a bed that falls faster is a wall, and the water goes on at its foot.
-pub(super) const BED_MAX_PITCH_DEG: f64 = 60.0;
+/// At 60 degrees the rough bed of a slope of about that much was left bare in patches.
+pub(super) const BED_MAX_PITCH_DEG: f64 = 66.0;
 
 /// The pitches, as rise over run, between which a bed starts to lean with ground that falls sideways, and leans all the way:
 /// the water of a gentle stream is level across.

@@ -66,7 +66,7 @@ no water.
 - **Water.** Streams and creeks with a bed under 8 m get the streambed pieces of the game, straight ones and in bends a short, narrow one: stones with shallow water
   over them, about 3 to 7 m of it to be seen, with the sides and ends of the pieces in the banks. They are of moss under conifers, of
   leaves under broadleaved trees and of sand elsewhere, one kind for each 96 m. On steep ground they lie in the plane of the
-  ground, along the stream and sideways, down slopes of up to 60°. Only a wall has none: the water ends at its lip and goes on at its foot.
+  ground, along the stream and sideways, down slopes of up to 66°. Only a wall has none: the water ends at its lip and goes on at its foot.
   Where a streambed would lie on a road there is none, and plain sheets of water lie in small streams only at fords. Where the
   water stops, at a wall, a culvert or a road, its last piece is tilted into the ground; if its end would still stand more
   than 30 cm in the air it is left out. Only where a stream falls into other water does its end stay, as a small cascade.

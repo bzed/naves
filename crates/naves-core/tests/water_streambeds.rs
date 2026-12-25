@@ -231,6 +231,20 @@ fn only_a_wall_is_left_out_and_the_water_goes_on_at_its_foot() {
 }
 
 #[test]
+fn a_rough_slope_of_about_sixty_degrees_carries_its_water_all_the_way() {
+    // 60 degrees on the whole over 80 m, and steeper and flatter by turns
+    let height =
+        |_: f64, y: f64| 900.0 - 1.75 * (y - 120.0).clamp(0.0, 80.0) + 0.5 * (y * 0.3).sin();
+    let (net, base) = water(WaterClass::Stream, 3.0, height);
+    let (surfaces, _) = lay(&net, &base, &Beside::NOTHING);
+    // but for the lip itself, over which the first piece is tilted into the ground
+    let dry: Vec<i32> = (124..210)
+        .filter(|&along| water_at(&surfaces.sheets, on_the_line(f64::from(along))).is_none())
+        .collect();
+    assert!(dry.is_empty(), "no water at {dry:?} m");
+}
+
+#[test]
 fn a_wide_stream_keeps_the_plain_sheets() {
     let (net, base) = water(WaterClass::Stream, 10.0, |_, y| 500.0 - 0.02 * y);
     let (surfaces, _) = lay(&net, &base, &Beside::NOTHING);

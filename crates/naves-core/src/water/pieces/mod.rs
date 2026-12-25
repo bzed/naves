@@ -30,7 +30,7 @@
 //! **A small stream takes streambeds** ([`crate::water::beds::is_small`], water fixes Task 8): slabs with stones and shallow
 //! water, as Chernarus lays them in every stream (section 9.7). Only the middle is seen; the sides and the ends lie in the
 //! banks of the V the stream is dug as. A streambed lies in the plane of its ground, tilted along the flow and, where it is
-//! steep, sideways as well, so a stream carries its water down slopes of up to 60 degrees; only a wall is left dry. A plain
+//! steep, sideways as well, so a stream carries its water down slopes of up to 66 degrees; only a wall is left dry. A plain
 //! sheet lies in a small stream only at a ford. Its ground (sand, moss, leaf) is that of the land around, one for a stretch
 //! of the reach. In bends the short `arrow` comes in, 6 m wide where the other slabs are 14 m, so that no corner lies over
 //! the bank.

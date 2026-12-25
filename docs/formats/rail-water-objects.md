@@ -515,7 +515,7 @@ figures are for `long_straight`. Percentiles unless it says otherwise.
 - **The tilt is in the world file.** A streambed has no `slopelandcontact`; the file's pitch is that of the ground (ground of 3 to 8 degrees: 4.9
   against 4.8, 8 to 15 degrees: 10.0 against 10.0), so the game adds none of its own.
 - **There is no example for steep ground**: nothing over 24 degrees. (The 40 degrees given elsewhere for a p90 are wrong.) In
-  Náves's own maps streambeds of up to 60 degrees, tilted sideways too, were looked at in the game: they lie in the slope like a
+  Náves's own maps streambeds of up to 60 degrees (now up to 66), tilted sideways too, were looked at in the game: they lie in the slope like a
   mountain stream.
 - **The model:** the box centre, which the world file places, is 0.46 m (long) and 0.42 m (short) below the author's zero. The slab's flat top lies
   0.2 m over the centre, its water 0.34 m. The last 2 m at each end bend down by about 0.6 m, and the water is flat over about 20 m of the long
