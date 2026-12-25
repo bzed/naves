@@ -229,7 +229,8 @@ Where several entrances exist, the widest door on the ground floor is the main o
 house in a row stands on ground the road owns. Ground held by a road, rail, water or lot and ground the user shaped is **fixed**: it is an input for the building and is never changed. Only the rest is free. The build has to
 keep a mask of what the user shaped; today it does not.
 
-1. A building's zero may lie between two bounds: high enough that the ground is at most 0.3 m above it anywhere at the wall, and low enough that the foundation reaches 0.2 m into the ground everywhere
+1. A building's zero may lie between two bounds: high enough that the ground is at most 0.3 m above it anywhere at the wall and the lowest floor is at least 0.2 m above the highest ground under the outline
+   (barns, stables, garages, sheds, workshops, warehouses and industrial halls: 0.02 m), as on the official maps (`docs/research/2026-12-25-buildings-proof.md`), and low enough that the foundation reaches 0.2 m into the ground everywhere
    and no entrance has a step of more than 0.4 m that the model's own stairs do not cover. The bounds are first taken from the fixed ground alone, as the free ground can follow. With a foundation of 1.5 to 2 m a house can so
    stand along a street that climbs about 8 to 10 %.
 2. If the bounds from all the ground leave room, the zero is the mean ground, held to them, and the terrain stays as it is. Official maps do the same: the ground differs by 0.4 m under a typical house.
@@ -248,8 +249,7 @@ keep a mask of what the user shaped; today it does not.
 - **Bringing one back**: a dropped building is listed in the report. A new edit, "wanted", names its id and makes it count like a landmark. It needs a new form in `edits/objects.toml`, as the edits of today all belong to an object that was built.
 - **Power lines** run after the buildings: poles avoid the placed outlines, and a wire keeps 1 m above a roof, as one more row in the table of that design (5.5).
 - **Vegetation** keeps off the placed outlines instead of the OpenStreetMap ones, and off the 2 m in front of entrances. The ground of a dropped building is ordinary ground of its area.
-- **Ground**: under a placed building and 1 m around it the ground is one without tall grass, because blades come through low floors, also on levelled ground
-  (`docs/research/2026-12-25-buildings-proof.md`). Else settlement ground stays as it is.
+- **Ground**: unchanged. Settlement ground stays as it is.
 - **Loot**: `mapgrouppos.xml` gets one entry per placed building whose class is in the mission's `mapgroupproto.xml`, with its final position and rotation. Livonia's file knows all classes placed on Chernarus too. The other economy files
   stay Livonia's for now: its `areaflags.map`, whose effect on loot is not known (`docs/formats/areaflags.md`), and its item totals. Loot that works needs economy files for the map: a task of its own, much later (maintainer, 2026-12-25). Until then loot in the game is neither expected nor tested.
 - **Navigation mesh**: `naves navmesh` reads the finished world and needs no change; its result is checked in the game.

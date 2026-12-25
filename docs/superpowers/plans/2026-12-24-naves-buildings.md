@@ -383,20 +383,21 @@ pub enum NoHeight { Fixed /* held ground or a neighbour */, TooMuchEarth }
 impl<'a> Ground<'a> {
     /// `fixed`: one flag per vertex, in the order of `Heightmap::h`: road, rail, water, lot, or shaped by the user.
     pub fn new(base: &'a Heightmap, fixed: &[bool]) -> Ground<'a>;
-    pub fn seat(&self, m: &Shape, at: Point, yaw: f64, max_move_m: f64) -> Result<Seat, NoHeight>;
+    pub fn seat(&self, m: &BuildingModel, at: Point, yaw: f64, max_move_m: f64) -> Result<Seat, NoHeight>;
     /// For what the user put there: never fails; just high enough that no ground shows inside.
-    pub fn seat_anyway(&self, m: &Shape, at: Point, yaw: f64) -> Seat;
+    pub fn seat_anyway(&self, m: &BuildingModel, at: Point, yaw: f64) -> Seat;
     pub fn take(&mut self, seat: &Seat);
     pub fn finish(self) -> (Heightmap, EarthReport { pub pads: usize, pub cut_m3: f64, pub fill_m3: f64, pub worst_m: f64 });
 }
 /// On the finished terrain, over every cell the outline touches: ground above the floor, foundation in the air. None: fine.
-pub fn check(hm: &Heightmap, m: &Shape, at: Point, yaw: f64, zero_m: f64) -> Option<GroundFault>;
+pub fn check(hm: &Heightmap, m: &BuildingModel, at: Point, yaw: f64, zero_m: f64) -> Option<GroundFault>;
 ```
 
 The bounds are the part the signatures do not settle. With the outline turned to its place, `d(v)` the distance of vertex `v` from the outline and `S` = `SLOPE`:
 
 ```text
-up    = 0.3, or floor − 0.02 when the model has a floor and that is less      (no ground inside)
+up    = 0.3, or floor − clear when the model has a floor and that is less     (no ground or grass inside; may be negative: the zero over the ground)
+        clear = 0.2; Barn, Stable, Garage, Shed, Workshop, Warehouse, Industrial: 0.02
 down  = depth − 0.2                                                           (foundation reaches the ground)
 near an entrance without stairs (2 m in front, over its width): down = min(down, 0.4 − sill)
 wanted range of v for a zero z:  [ z − down − S·e(v),  z + up + S·e(v) ],  e(v) = max(0, d(v) − PAD_M)
@@ -414,7 +415,7 @@ wanted range of v for a zero z:  [ z − down − S·e(v),  z + up + S·e(v) ], 
 - In step 2 a neighbour's vertices take part only where the pads touch the same cell. A shape with `depth < 0.2` uses `down = 0` (it stands on the ground, `up` as above).
 
 - [ ] **Step 1: Failing tests** (cells of 4 m and 16 m each): `flat_ground_stays`; `a_gentle_slope_stays_and_the_foundation_covers_it`; `a_steep_slope_gets_a_pad_within_the_slope_limit`; `a_house_beside_a_street_that_climbs_8_percent_stands` (street 7 m, house 10 × 8 m, 4 m from the edge, depth 1.8 m); `at_15_percent_it_has_no_height`;
-  `no_fixed_vertex_moves`; `a_cut_of_3_m_is_refused_and_allowed_for_a_landmark`; `the_step_at_a_door_is_at_most_0_4_m` and `stairs_allow_more`; `two_neighbours_on_a_slope_share_the_ground_between_them`; `no_ground_above_a_low_floor`; `a_users_house_at_15_percent_stands_and_tells_its_step`; `a_house_at_the_map_edge_does_not_panic`;
+  `no_fixed_vertex_moves`; `a_cut_of_3_m_is_refused_and_allowed_for_a_landmark`; `the_step_at_a_door_is_at_most_0_4_m` and `stairs_allow_more`; `two_neighbours_on_a_slope_share_the_ground_between_them`; `no_ground_above_a_low_floor`; `a_house_with_a_floor_of_0_08_m_stands_0_12_m_over_the_highest_ground` and `a_barn_with_the_same_floor_stands_level`; `a_users_house_at_15_percent_stands_and_tells_its_step`; `a_house_at_the_map_edge_does_not_panic`;
   property test `after_finish_check_is_clean` (random terrain, random places: every accepted seat passes `check` with 5 cm tolerance).
 - [ ] **Step 2–5:** as before; commit `feat: the height of a building and the ground under it`.
 
@@ -505,7 +506,7 @@ Where in `generate_in_pool`:
 2. `overrides.edits` of the preset `building` are taken out where those of `power` are; with the stage off they wait in the file with a warning.
 3. `around` is also made for this stage, without the `KeepKind::Building` rings of OpenStreetMap. `place` runs right after it, before the power lines. Its heightmap replaces `heightmap`; no earlier object stands on ground it may change, as roads, rails, water, lots and the outlines of placed models are fixed.
 4. **Fixed ground**: vertices within `conform::core_reach_m` of a road or rail strip, `Dug::water`, lot areas with their shoulder, the held masks of both `apply_terrain_edits` stages and of the fit pads, footprints of placed models. A function `fixed_ground(...) -> Vec<bool>` in `building_stage.rs`.
-5. Placed outlines go into `around` as `KeepKind::Building`, the 2 m in front of entrances as the new `KeepKind::Entrance` (trees and bushes 0 m from its edge), and driveways are cut at the wall before the paths are painted. The ground under the outline and 1 m around it gets the climate's class with short or no grass; which one, and how fine the masks are, is looked up first (the official maps have `en_grass1`/`en_grass2` under houses, ours had `en_flowers1`).
+5. Placed outlines go into `around` as `KeepKind::Building`, the 2 m in front of entrances as the new `KeepKind::Entrance` (trees and bushes 0 m from its edge), and driveways are cut at the wall before the paths are painted.
 6. Objects: `PlacedObject { id: Some(id.object()), scale: 1.0, … }`, sorted into `objects`, height `zero_m`, pitch 0. `Chosen::general_archives` takes their models too, so the world requires the addons of their archives. Roofs (outline, zero + height) join the power stage as a new input `roofs: &[DeckSurface]` that a wire keeps 1 m above.
 
 - In this part `plan` chooses only singles and farms; bigger groups are `NotYet`, and their roads do not change. `place`: user's buildings, then groups in the order of their lowest id: landmarks of the group as items with their worth, `spread`, `best_yaw`, `Ground::seat`. No height: the nearest free place within reach, tried on rings of 2 m and 16 directions, then
@@ -515,7 +516,7 @@ Where in `generate_in_pool`:
 - Report section `buildings`: the fields of 6.10; `dropped` lists id, kind and reason, sorted.
 
 - [ ] **Step 1: Failing tests** (synthetic map, install and fake tools as in `tests/power.rs`): `switched_off_world_mission_and_report_are_unchanged`; `without_osm_or_without_buildings_no_catalogue_is_read` (Review Focus 1: the install has no building archive, the build passes, zeros in the report); `disabled_in_the_project_is_like_switched_off`; `the_changes_find_their_stretches_with_small_streets_on_and_off`;
-  `a_farm_stands_on_the_map` (positions = zero plus centre, turned); `a_house_has_its_loot_and_its_addon`; `the_lane_of_the_farm_is_gravel`; `no_tree_in_a_house_and_a_tree_where_a_dropped_one_was`; `no_tall_grass_under_a_house`; `no_pole_in_a_house_and_a_wire_1_m_above_a_roof`; `no_road_vertex_and_no_shaped_vertex_moves` (terrain edits of both stages);
+  `a_farm_stands_on_the_map` (positions = zero plus centre, turned); `a_house_has_its_loot_and_its_addon`; `the_lane_of_the_farm_is_gravel`; `no_tree_in_a_house_and_a_tree_where_a_dropped_one_was`; `no_pole_in_a_house_and_a_wire_1_m_above_a_roof`; `no_road_vertex_and_no_shaped_vertex_moves` (terrain edits of both stages);
   `a_moved_house_gets_its_ground_and_its_neighbour_makes_room`; `a_house_moved_to_a_street_of_15_percent_stands_and_is_reported`; `edits_wait_while_the_stage_is_off`; `the_report_counts_add_up` (read = placed + dropped); `two_builds_are_equal` and `with_1_and_8_threads`; `a_house_added_2_km_away_changes_nothing_here`; `a_catalogue_model_missing_from_the_install_names_the_archive`.
 - [ ] **Step 2–5:** as before; manual page: what is built, why some are missing, settings, edits; commit `feat: farms and single houses (switched off)`.
 

@@ -33,11 +33,20 @@ The player's own action opened and closed the door of nine buildings; the barn d
 - **Rotation and position: yes.** Also for models whose centre is far off the author's zero (church: 3.4 m to the side, 13.7 m up).
 - **Doors: yes.** They are there and open.
 - **Foundations: yes.** On levelled ground, on the uneven meadow and on the slope nothing hangs free, and no edge of a levelled place is seen.
-- **Low floors: no, they need a levelled place.** The floor of house 1 is 8 cm above the model's zero, and the ground under it varies from -19 to +12 cm.
-  The calculation had put 2.1 m² of ground up to 2.8 cm above the floor in this room, and the photo shows it there. The rule of 6.8 (ground at least
-  2 cm below the lowest floor) covers this.
-- **Tall grass comes through low floors**, also on levelled ground (church). All eleven stood on `en_flowers1`, the tall meadow. Of the 297 Livonia
-  sites of the same ten classes 244 stand on `en_grass1` or `en_grass2` and only 2 on `en_flowers1`. So the ground under a building must be one without tall grass.
+- **Low floors: no.** The floor of house 1 is 8 cm above the model's zero, and the ground under it varies from -19 to +12 cm.
+  The calculation had put 2.1 m² of ground up to 2.8 cm above the floor in this room, and the photo shows it there. See the next point.
+- **Models with a low floor stood too deep** (seen by the maintainer). They were set with their zero on the ground. The official maps set them higher, which is
+  also why no grass comes through there. Height of the zero over the ground under the outline on Livonia and Chernarus, median:
+
+  | Model | Sites | Floor over the zero | Zero over the mean ground | Zero over the highest ground |
+  |---|---|---|---|---|
+  | house 1 | 164 | 0.08 m | **0.35 m** | **0.17 m** |
+  | church | 1 | 0.06 m | **0.20 m** | **0.16 m** |
+  | barn | 109 | 0.08 m | 0.01 m | -0.07 m |
+  | garage | 241 | 0.04 m | 0.04 m | -0.01 m |
+  | the seven others | 343 | 0.4 m and more | -0.01 to 0.02 m | -0.31 to -0.07 m |
+
+  So a house or church needs its floor about 0.2 m over the highest ground under it; barns and garages stand level with the ground, and some grass at their walls is normal there too.
 - The maintainer looked at the photos: the buildings look right.
 
 Not tested, on the maintainer's word: loot (needs economy files, a later task) and infected and the navigation mesh.
