@@ -584,6 +584,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A `[[fill]]` of trees with dead or untagged models keeps the distance of trees to forest objects, not that of bushes
+  (the forest object stage is still off).
 - Rows of wood piles are mostly 3 long, as intended (the forest object stage is still off): most were cut to 2. A row
   may now stand up to 2.5 m from its track where a bend or the road piece is in the way, and places where the whole row
   fits are used first.

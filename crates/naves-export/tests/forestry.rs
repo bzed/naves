@@ -24,7 +24,7 @@ use naves_core::heightmap::MapGeo;
 use naves_core::objects::{ObjectId, PlacedObject, Tilt};
 use naves_core::project::Project;
 use naves_core::seat::Seat;
-use naves_core::surround::Outline;
+use naves_core::surround::{KeepKind, Outline};
 use naves_core::validate::Rule;
 use naves_core::vegetation::tags::{SHIPPED_TAGS, read_tags};
 use naves_export::build::{build_with, has_own_origin};
@@ -667,6 +667,52 @@ fn the_objects_only_take_plants_away_where_they_keep_free() {
         });
         assert!(kept, "{plant:?} is missing outside every kept shape");
     }
+}
+
+/// The user's edits of trees come after the plants are taken away: a tree moved into the view of a stand stays, and
+/// the report counts the plants that stand.
+#[test]
+fn a_tree_moved_into_the_view_of_a_stand_stays() {
+    let map = Map::new(ALL);
+    let built = map.generate(on());
+    let stand = stand_of_map(&built);
+    let view = kept_free(&as_forest_object(&stand))
+        .into_iter()
+        .find(|shape| shape.kind == KeepKind::StandView)
+        .unwrap();
+    let Outline::Ring { outer, .. } = view.outline else {
+        panic!("{view:?}");
+    };
+    // the middle of the view: its points go from the stand along the arc
+    let n = f64::from(u32::try_from(outer.len()).unwrap());
+    let to = outer
+        .iter()
+        .fold((0.0, 0.0), |sum, p| (sum.0 + p.0 / n, sum.1 + p.1 / n));
+    let tree = built
+        .vegetation
+        .iter()
+        .find(|o| o.model.contains("\\t_") && (o.x - to.0).hypot(o.y - to.1) > 50.0)
+        .unwrap();
+    edit(
+        &map,
+        tree,
+        ObjectAction::Moved {
+            at: geo(&map, to.0, to.1),
+            yaw_deg: 0.0,
+        },
+    );
+    let edited = map.generate(on());
+    assert!(
+        edited
+            .vegetation
+            .iter()
+            .any(|o| o.id == tree.id && (o.x - to.0).hypot(o.y - to.1) < 0.05),
+        "the moved tree is gone"
+    );
+    let report = edited.vegetation_report.unwrap();
+    assert_eq!(report.trees, edited.vegetation.len());
+    assert_eq!(report.by_fill.values().sum::<usize>(), report.trees);
+    assert_eq!(report.by_band.values().sum::<usize>(), report.trees);
 }
 
 #[test]

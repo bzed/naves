@@ -4799,6 +4799,55 @@ fn a_fill_of_the_project_keeps_its_spacing() {
     assert!(thinned < trees.len(), "{thinned} against {}", trees.len());
 }
 
+/// A model of a `[[fill]]` with `form = "tree"` keeps the distance of a tree to a forest object, also when its tag is
+/// not `tree` (dead wood, or no tag at all).
+#[test]
+fn a_custom_tree_fill_keeps_the_tree_distance_to_a_forest_object() {
+    let dead = read_tags(SHIPPED_TAGS)
+        .unwrap()
+        .into_iter()
+        .find(|(_, t)| t.kind == ModelKind::Dead)
+        .unwrap()
+        .0;
+    let mut p = stand_project(0.0);
+    let mut fill = override_fill("forest", 4.0, 400.0);
+    fill.models = BTreeMap::from([(dead.clone(), 1.0)]);
+    p.fills.push(fill);
+    let v = plain(p, Some(&forest_cover));
+    let kept = [(350.0, 350.0), (400.0, 450.0), (450.0, 380.0)];
+    let shapes = Surroundings {
+        kept: kept
+            .iter()
+            .map(|&at| KeptShape {
+                kind: KeepKind::ForestObject,
+                outline: Outline::Strip {
+                    line: vec![at],
+                    half_m: 0.0,
+                },
+                trees_m: 8.0,
+                bushes_m: 0.5,
+                crown_air_m: None,
+                way: None,
+            })
+            .collect(),
+        ..Surroundings::default()
+    };
+    let mask = ExclusionMask::new(&shapes, v.frame.map_size_m());
+    let near = |objects: &[GeneratedObject]| {
+        objects
+            .iter()
+            .filter(|o| o.model == dead)
+            .filter(|o| kept.iter().any(|k| (o.x - k.0).hypot(o.y - k.1) < 7.9))
+            .count()
+    };
+    let mut input = v.input();
+    let fills = vegetation_fills(&input);
+    let without = near(&place_fills(&input, &fills, Some(&[(1, 1)])));
+    assert!(without > 0, "no dead tree near the places");
+    input.cleared = Some(&mask);
+    assert_eq!(near(&place_fills(&input, &fills, Some(&[(1, 1)]))), 0);
+}
+
 #[test]
 fn a_forest_tile_is_the_same_alone() {
     let v = plain(stand_project(0.5), Some(&forest_cover));

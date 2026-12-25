@@ -655,8 +655,8 @@ of a generated one, with their height above the ground; check that they clear it
 
 ## Forest objects
 
-The forest object stage is not switched on yet; this finding and this error are ones it will give. Only the build
-reports them, not the GUI or the MCP tools.
+The forest object stage is not switched on yet; this finding and this error are ones it will give. The error comes
+from the build only. The finding also comes when the roads are generated, so the editor lists it too.
 
 **`the model ... of a forest object cannot be read from the DayZ install: ...`** or
 **`the installed model ... is ..., Náves knows it with ...; its box has to be measured again`**

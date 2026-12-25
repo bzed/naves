@@ -1551,17 +1551,46 @@ pub fn place_fills(
                 .crown_blocked((o.x, o.y), radius(&o.model) * o.scale))
     });
     // last, so that no other plant depends on it
-    if let Some(cleared) = input.cleared {
-        objects.retain(|o| {
-            let form = if is_tree(&o.model) {
-                Form::Tree
-            } else {
-                Form::Bush
-            };
-            !cleared.blocked((o.x, o.y), form)
-        });
-    }
+    drop_cleared(input, fills, &all, &mut objects);
     objects
+}
+
+/// Takes away the plants that stand where [`VegetationInput::cleared`] keeps free.
+fn drop_cleared(
+    input: &VegetationInput<'_>,
+    fills: &Fills,
+    all: &BTreeMap<String, FillPreset>,
+    objects: &mut Vec<GeneratedObject>,
+) {
+    let Some(cleared) = input.cleared else {
+        return;
+    };
+    let presets: BTreeMap<&str, &str> = (fills.areas.iter())
+        .map(|a| (a.id.as_str(), a.preset.as_str()))
+        .chain((fills.lines.iter()).map(|l| (l.id.as_str(), l.preset.as_str())))
+        .chain((fills.points.iter()).map(|q| (q.id.as_str(), q.preset.as_str())))
+        .collect();
+    objects.retain(|o| {
+        // `<fill id>:<tile x>:<tile y>`
+        let fill = o.id.feature.rsplitn(3, ':').nth(2).unwrap_or_default();
+        let bush_preset = presets
+            .get(fill)
+            .and_then(|key| all.get(*key))
+            .is_some_and(|p| p.form == Form::Bush);
+        !cleared.blocked((o.x, o.y), form_of(input, &o.model, bush_preset))
+    });
+}
+
+/// What a plant of `model` is to the distances kept free: a bush when its model is tagged as one, or when its preset
+/// places bushes and the model is not tagged as a tree. So a dead or untagged model of a preset of trees keeps the
+/// distance of a tree.
+fn form_of(input: &VegetationInput<'_>, model: &str, bush_preset: bool) -> Form {
+    match input.tags.get(&model.to_lowercase()).map(|t| t.kind) {
+        Some(PlantKind::Bush) => Form::Bush,
+        Some(PlantKind::Tree) => Form::Tree,
+        _ if bush_preset => Form::Bush,
+        _ => Form::Tree,
+    }
 }
 
 /// The forest model (`1f`) of the same variant as the small Scots pine `model`, when `model` is not one and the
