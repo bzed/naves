@@ -621,6 +621,9 @@ impl TerrainViewport {
         let delta = response.drag_delta();
         let (dx, dy) = (f64::from(delta.x), f64::from(delta.y));
         if response.drag_started_by(primary) {
+            // the end of the drag before may have gone to another view
+            self.press_sent = false;
+            self.drag_at = None;
             self.orbiting = drag_role(primary, modifiers, ViewKind::ThreeD) == DragRole::Orbit;
             self.pivot = if self.orbiting {
                 let down = ui.input(|i| i.pointer.press_origin());
@@ -907,6 +910,7 @@ impl Viewport for TerrainViewport {
         self.pending = None;
         self.pending_preset = None;
         self.drag_at = None;
+        self.press_sent = false;
         self.scene = None;
         self.heights = None;
         self.stand_ins = StandIns::default();

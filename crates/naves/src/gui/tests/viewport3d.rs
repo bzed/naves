@@ -8,7 +8,7 @@ use egui_kittest::Harness;
 use naves_render::ViewPreset;
 
 use super::*;
-use crate::gui::viewport::{GpuInfo, Pointed, ViewEvent, WorldPoint, default_views};
+use crate::gui::viewport::{GpuInfo, Pointed, ViewEvent, ViewKind, WorldPoint, default_views};
 
 pub(super) fn gpu() -> GpuInfo {
     GpuInfo {
@@ -248,6 +248,42 @@ fn alt_left_drag_orbits() {
             .iter()
             .any(|e| matches!(e, ViewEvent::Press { .. } | ViewEvent::Drag { .. })),
         "the tools get nothing"
+    );
+}
+
+#[test]
+fn an_orbit_after_a_drag_that_ended_on_the_map_sends_no_release() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d(root.path(), false);
+    let at = start_stroke(&mut h, egui::vec2(40.0, 0.0));
+    let events = &h.state().seen_events;
+    assert!(
+        events.iter().any(|e| matches!(e, ViewEvent::Press { .. })),
+        "{events:?}"
+    );
+    // to the map with the button down, where it is let go, and back
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(h.state().views.active().kind(), ViewKind::Map);
+    finish_stroke(&mut h, at);
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(h.state().views.active().kind(), ViewKind::ThreeD);
+    let before = camera(&h);
+    h.state_mut().seen_events.clear();
+    drag_by(
+        &mut h,
+        egui::PointerButton::Primary,
+        egui::vec2(80.0, 0.0),
+        egui::Modifiers::ALT,
+    );
+    assert_ne!(camera(&h), before, "it orbits");
+    let events = &h.state().seen_events;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, ViewEvent::Release { .. })),
+        "{events:?}"
     );
 }
 
