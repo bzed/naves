@@ -15,7 +15,7 @@
 //! ends at is where the lowered surface of that one begins, so that a tributary meets the main water; [`lowered_levels`] works
 //! from the mouth upstream for it. The level solve, the carve and the ties of roads
 //! and rails are not changed. A river is taken down further: ahead of a drop, so that it runs no steeper than its pieces are
-//! tilted, and by [`RIVER_DRAWN_M`] all along, but at a ford, with [`RIVER_WATER_MIN_M`] of water left over its bed.
+//! tilted, and by `RIVER_DRAWN_M` all along, but at a ford, with [`RIVER_WATER_MIN_M`] of water left over its bed.
 //! Only what the pieces, the wet stretches of a creek and the leak measurement read is.
 
 use std::collections::BTreeMap;

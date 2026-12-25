@@ -39,7 +39,7 @@
 //! is tilted about its inner end until its outer one is under the ground, and a streambed that would have to be tilted too
 //! far is left out. An end over other water stays: it falls into it.
 //!
-//! **A river lies low in its trough** ([`RIVER_DRAWN_M`] under the level its channel is planned for), so that the banks hide
+//! **A river lies low in its trough** (`RIVER_DRAWN_M` under the level its channel is planned for), so that the banks hide
 //! the edges of its flat sheets, and a sheet lies beside its line where the trough does. What a bend of a falling river still
 //! opens on its outside is closed with a small sheet.
 //!

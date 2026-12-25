@@ -42,7 +42,7 @@
 //! **An open end runs out**: where a reach starts from nothing or stops, its bed comes up to the ground, so that the last piece
 //! of water can end in the ground (Task 7a).
 //!
-//! **A sill keeps the shore of a lake whole** where a small stream meets it: over the last [`SILL_M`] metres the bed of the
+//! **A sill keeps the shore of a lake whole** where a small stream meets it: over the last `SILL_M` metres the bed of the
 //! stream rises to just over the lake, and what the lake's planes still need there is raised as far as `sill_allowed` lets it.
 //!
 //! **The lowest claim wins a vertex** (ruling 4): where two reaches meet, the lower of their beds is the ground at the
