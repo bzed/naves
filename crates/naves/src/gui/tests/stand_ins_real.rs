@@ -1,0 +1,392 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The boxes of a real project with the models of the game: pictures to look at, and how long a picture takes.
+//!
+//! ```text
+//! NAVES_3D_PROJECT=<copy of the project> NAVES_3D_OUT=<folder for the pictures> XDG_CACHE_HOME=<folder> \
+//!   cargo test -p naves --release boxes_of_a_real_project -- --ignored --nocapture
+//! ```
+
+#![expect(
+    clippy::print_stdout,
+    reason = "a developer check on real data: it reports what it measured"
+)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use egui::Key;
+use egui_kittest::Harness;
+use naves_core::edits::By;
+use naves_core::edits::objects::{HeightMode, NewModel};
+use naves_core::render::MapLayer;
+use naves_render::{
+    Camera, DVec3, Ground, Instance, Marks, ObjectKey, ObjectSet, Objects, OffscreenRenderer,
+    Scene, StandInKind, Tiling,
+};
+
+use super::viewport3d::gpu;
+use super::*;
+use crate::gui::edit::EditState;
+use crate::gui::viewport::default_views;
+use crate::gui::worker::{ModelsError, RoadsState};
+
+const SIZE: (u32, u32) = (1920, 1080);
+
+fn env_path(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("set {name}")))
+}
+
+/// Steps until `done`; a real project takes longer than the ones of the other tests.
+fn wait(h: &mut Harness<'_, NavesApp>, what: &str, done: impl Fn(&NavesApp) -> bool) {
+    let start = Instant::now();
+    while !done(h.state()) {
+        assert!(
+            start.elapsed() < 6 * crate::gui::testing::HANG_GUARD,
+            "timed out: {what}"
+        );
+        h.step();
+        std::thread::yield_now();
+    }
+    println!("{what}: {:.1} s", start.elapsed().as_secs_f64());
+}
+
+/// A camera at `eye` that looks at `target`.
+fn look_at(eye: DVec3, target: DVec3) -> Camera {
+    let d = (target - eye).normalize();
+    Camera {
+        eye,
+        yaw: d.x.atan2(d.y),
+        pitch: d.z.asin(),
+        ..Camera::default()
+    }
+}
+
+struct Shots {
+    renderer: OffscreenRenderer,
+    out: PathBuf,
+}
+
+impl Shots {
+    fn save(&mut self, scene: &Scene, camera: &Camera, name: &str) {
+        let picture = self.renderer.render(scene, camera, SIZE).unwrap();
+        picture.save(self.out.join(format!("{name}.png"))).unwrap();
+        println!("{name}: {} boxes drawn", self.renderer.boxes_drawn());
+    }
+
+    /// The median time of a picture in milliseconds, with the copy back to the CPU; the first ones upload.
+    fn time(&mut self, scene: &Scene, camera: &Camera) -> f64 {
+        let mut times: Vec<f64> = (0..45)
+            .map(|_| {
+                let start = Instant::now();
+                self.renderer.render(scene, camera, SIZE).unwrap();
+                start.elapsed().as_secs_f64() * 1e3
+            })
+            .skip(5)
+            .collect();
+        times.sort_by(f64::total_cmp);
+        times[times.len() / 2]
+    }
+}
+
+/// `count` boxes of the size of houses, spread evenly over the map.
+fn scattered(count: u32, extent: f64, ground: impl Fn(f64, f64) -> f64) -> Vec<Instance> {
+    let kinds = [
+        StandInKind::Building,
+        StandInKind::Plant,
+        StandInKind::Prop,
+        StandInKind::Bridge,
+    ];
+    (0..count)
+        .map(|i| {
+            // the additive recurrence of the plastic number covers a square evenly
+            let at = |step: f64| (0.5 + f64::from(i) * step).fract() * extent;
+            let (x, y) = (at(0.754_877_666_246_693), at(0.569_840_290_998_053));
+            let (sin, cos) = f64::from(i).sin_cos();
+            #[expect(clippy::cast_possible_truncation, reason = "metres of a map")]
+            let row = |v: [f64; 4]| v.map(|v| v as f32);
+            Instance {
+                key: ObjectKey::Placed(u64::from(i) + 1),
+                matrix: [
+                    row([cos, -sin, 0.0, 0.0]),
+                    row([0.0, 0.0, 1.0, 0.0]),
+                    row([sin, cos, 0.0, 0.0]),
+                    row([x, y, ground(x, y), 1.0]),
+                ],
+                bbox_min: [-4.0, 0.0, -5.0],
+                bbox_max: [4.0, 6.0, 5.0],
+                kind: kinds[i as usize % kinds.len()],
+                lift: [0.0; 4],
+            }
+        })
+        .collect()
+}
+
+/// How much of the road parts of `scene` the ground hides, 0 to 1, by 81 points of each: they lie on it by their
+/// corners only.
+fn hidden_share(scene: &Scene) -> f64 {
+    let (mut hidden, mut all) = (0_u32, 0_u32);
+    let boxes = scene.objects.iter().flat_map(|s| s.objects.instances());
+    for part in boxes.filter(|b| b.kind == StandInKind::Road) {
+        let corners = part.corners().unwrap();
+        for i in 0..81_u32 {
+            let (u, v) = (f64::from(i % 9) / 8.0, f64::from(i / 9) / 8.0);
+            let south = corners[0].lerp(corners[1], u);
+            let at = south.lerp(corners[3].lerp(corners[2], u), v);
+            // drawn 5 cm higher
+            hidden += u32::from(scene.terrain.height(at.x, at.y) > at.z + 0.05);
+            all += 1;
+        }
+    }
+    f64::from(hidden) / f64::from(all.max(1))
+}
+
+#[test]
+#[ignore = "needs DayZ"]
+#[expect(clippy::too_many_lines, reason = "one walk through a real project")]
+fn boxes_of_a_real_project() {
+    let dir = env_path("NAVES_3D_PROJECT");
+    let app = NavesApp::open_locating(
+        &dir,
+        Box::new(|| crate::user_prefs::locate_tools().map_err(|e| e.to_string())),
+        Box::new(|| crate::user_prefs::locate_game().map_err(ModelsError::from)),
+    )
+    .unwrap()
+    .with_views(default_views(Some(gpu())));
+    let mut h = state_harness(app);
+    wait(&mut h, "the map", |a| {
+        matches!(a.heightmap, HeightmapState::Ready(_))
+    });
+    wait(&mut h, "the edits", |a| {
+        !matches!(a.edit, EditState::Loading)
+    });
+    wait(&mut h, "the models", |a| {
+        a.catalog_job.is_none() && !a.browser.is_loading()
+    });
+    wait(&mut h, "the roads", |a| {
+        !matches!(a.roads, RoadsState::Generating)
+    });
+    h.key_press_modifiers(egui::Modifiers::CTRL, Key::Tab);
+    h.run_steps(3);
+    h.key_press(Key::Num7);
+    h.run_steps(3);
+    let on = &mut h.state_mut().panel.on;
+    on.clear();
+    on.extend([MapLayer::Objects, MapLayer::Trees]);
+    let generated = h.state().generated_roads().expect("the roads are built");
+    let count = generated.objects.len() + generated.vegetation.len();
+    println!("{count} objects of the build, with the placed ones of an earlier run");
+
+    // the busiest place of the network that is well inside the map
+    let extent = h.state().form.project.map_size_m();
+    let inside = |v: f64| (0.2 * extent..0.8 * extent).contains(&v);
+    let near = |x: f64, y: f64, r: f64| {
+        let of = generated.objects.iter();
+        of.filter(|o| (o.x - x).hypot(o.y - y) < r).count()
+    };
+    let candidates = generated.objects.iter().step_by(7);
+    let centre = candidates
+        .filter(|o| inside(o.x) && inside(o.y))
+        .max_by_key(|o| near(o.x, o.y, 60.0))
+        .map(|o| (o.x, o.y))
+        .unwrap();
+    println!("the busiest place: {centre:?}");
+    let models = {
+        let read = h.state().browser.shared().expect("the models");
+        let of = |part: &str| {
+            let all = read.catalog.models();
+            let found: Vec<String> = all
+                .iter()
+                .filter(|m| m.path.contains(part))
+                .map(|m| m.path.clone())
+                .collect();
+            assert!(!found.is_empty(), "no model of {part}");
+            found
+        };
+        [
+            of("dz\\structures\\residential\\houses\\"),
+            of("dz\\plants\\tree\\"),
+            of("dz\\structures\\military\\"),
+            of("dz\\structures\\furniture\\"),
+        ]
+    };
+    // a spiral of things to see where the roads leave room
+    let mut placed = 0_usize;
+    for i in 0..400_u32 {
+        let turn = f64::from(i) * 2.4;
+        let r = 9.0 * f64::from(i).sqrt() + 8.0;
+        let (x, y) = (centre.0 + r * turn.sin(), centre.1 + r * turn.cos());
+        if near(x, y, 16.0) > 0 {
+            continue;
+        }
+        let group = [0, 1, 1, 0, 1, 3, 2][placed % 7];
+        let of = &models[group];
+        let mut model = of[placed * 37 % of.len()].clone();
+        if placed % 19 == 18 {
+            model = "some_mod\\nobody\\has.p3d".to_string();
+        }
+        let session = h.state().edit.session().unwrap();
+        let new = NewModel {
+            model,
+            at: session.source.frame.to_geo(x, y).unwrap(),
+            yaw_deg: turn.to_degrees().rem_euclid(360.0),
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+            scale: 1.0,
+            height: HeightMode::default(),
+            earthwork: None,
+            by: By::User,
+        };
+        let app = h.state_mut();
+        app.edit_objects(|objects, _| objects.add_model(new))
+            .unwrap();
+        placed += 1;
+    }
+    println!("{placed} placed models");
+    h.run_steps(3);
+    wait(&mut h, "the boxes", |a| {
+        let scene = a.views.active().scene().unwrap();
+        let scene = scene.read().unwrap();
+        let boxes = scene.objects.iter().map(|s| s.objects.instances().len());
+        boxes.sum::<usize>() + 5 >= count + placed
+    });
+    let scene = h.state().views.active().scene().unwrap();
+    let mut scene = scene.write().unwrap();
+    let mut shots = Shots {
+        renderer: OffscreenRenderer::new().unwrap(),
+        out: env_path("NAVES_3D_OUT"),
+    };
+    println!("adapter: {}", shots.renderer.adapter_name());
+    for set in &scene.objects {
+        let mut kinds = [0; 6];
+        for instance in set.objects.instances() {
+            kinds[instance.kind as usize] += 1;
+        }
+        println!(
+            "a set of {} boxes, by kind {kinds:?}",
+            set.objects.instances().len()
+        );
+    }
+
+    let share = hidden_share(&scene) * 100.0;
+    println!("the ground hides {share:.1} % of the road parts");
+    let ground = |x: f64, y: f64| scene.terrain.height(x, y);
+    let point = |x: f64, y: f64| DVec3::new(x, y, ground(x, y));
+    let eye = |x: f64, y: f64, up: f64| point(x, y) + DVec3::Z * up;
+    let (cx, cy) = centre;
+    let target = point(cx, cy);
+    let overview = look_at(eye(cx - 260.0, cy - 260.0, 200.0), target);
+    let close = look_at(eye(cx - 40.0, cy - 40.0, 28.0), target);
+    let street = look_at(eye(cx - 22.0, cy - 14.0, 2.5), target + DVec3::Z);
+    // a road half a kilometre away, seen from as low as the ground between allows
+    let far = (0..36_u32)
+        .map(|i| f64::from(i) * 10.0_f64.to_radians())
+        .map(|a| {
+            let (x, y) = (cx + 500.0 * a.sin(), cy + 500.0 * a.cos());
+            let over = (1..50_u32).map(|k| {
+                let t = f64::from(k) / 50.0;
+                let (px, py) = (cx + (x - cx) * t, cy + (y - cy) * t);
+                (ground(px, py) + 5.0 - target.z) / t
+            });
+            (x, y, over.fold(0.0, f64::max))
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(x, y, up)| look_at(DVec3::new(x, y, target.z + up), target))
+        .unwrap();
+    println!("far: {:.1} degrees down", -far.pitch.to_degrees());
+    let zoomed = Camera {
+        fov_y: 12.0_f64.to_radians(),
+        ..far
+    };
+    let tiling = Tiling::from(&scene.terrain);
+    let many = scattered(100_000, scene.terrain.extent_m(), ground);
+    let many = vec![ObjectSet {
+        objects: Arc::new(Objects::new(many, tiling)),
+        opacity: 1.0,
+    }];
+    let cameras = [
+        ("overview", overview),
+        ("close", close),
+        ("street", street),
+        ("far", far),
+        ("far-zoomed", zoomed),
+    ];
+    for (name, camera) in &cameras {
+        shots.save(&scene, camera, name);
+    }
+    let bridges: Vec<DVec3> = scene
+        .objects
+        .iter()
+        .flat_map(|set| set.objects.instances())
+        .filter(|b| b.kind == StandInKind::Bridge)
+        .map(|b| {
+            DVec3::new(
+                b.matrix[3][0].into(),
+                b.matrix[3][1].into(),
+                b.matrix[3][2].into(),
+            )
+        })
+        .collect();
+    if let Some(&at) = bridges.first() {
+        let camera = look_at(at + DVec3::new(35.0, -35.0, 22.0), at);
+        shots.save(&scene, &camera, "bridge");
+    }
+    // the nearest two things of those that were placed
+    let mut nearest: Vec<(f64, ObjectKey)> = scene
+        .objects
+        .iter()
+        .flat_map(|set| set.objects.instances())
+        .filter(|b| matches!(b.key, ObjectKey::Placed(_)) && b.kind == StandInKind::Building)
+        .map(|b| {
+            (
+                f64::from(b.matrix[3][0]) - cx,
+                f64::from(b.matrix[3][1]) - cy,
+                &b.key,
+            )
+        })
+        .map(|(x, y, key)| (x.hypot(y), key.clone()))
+        .collect();
+    nearest.sort_by(|a, b| a.0.total_cmp(&b.0));
+    scene.marks = Marks {
+        selected: vec![nearest[0].1.clone()],
+        hovered: Some(nearest[1].1.clone()),
+    };
+    shots.save(&scene, &close, "marks");
+    scene.marks = Marks::default();
+    let sets = scene.objects.clone();
+    for set in &mut scene.objects {
+        set.opacity = 0.4;
+    }
+    shots.save(&scene, &close, "faded");
+
+    // the times
+    scene.objects = sets.clone();
+    let above = Camera {
+        eye: DVec3::new(extent / 2.0, extent / 2.0, target.z + extent),
+        yaw: 0.0,
+        pitch: -89.0_f64.to_radians(),
+        ..Camera::default()
+    };
+    scene.objects.clone_from(&many);
+    shots.save(&scene, &overview, "many");
+    for (name, camera) in [
+        ("overview", overview),
+        ("close", close),
+        ("whole map", above),
+    ] {
+        let mut row = Vec::new();
+        for objects in [Vec::new(), sets.clone(), many.clone()] {
+            scene.objects = objects;
+            let ms = shots.time(&scene, &camera);
+            row.push(format!(
+                "{ms:.2} ms ({} drawn)",
+                shots.renderer.boxes_drawn()
+            ));
+        }
+        println!(
+            "{name}: terrain only {}, the project {}, 100 000 {}",
+            row[0], row[1], row[2]
+        );
+    }
+}
