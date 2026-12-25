@@ -8,6 +8,7 @@
 //! the build turns it, with a short tick towards its heading; a model the catalogue has no size for is a small square
 //! at its origin.
 
+use naves_core::forestry::models::forest_model;
 use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
@@ -19,7 +20,7 @@ use naves_core::projection::ProjectionError;
 use naves_render::{Hit, ObjectKey};
 
 use super::EditSession;
-use super::gizmo_tool::Subject;
+use super::gizmo_tool::{Subject, leaning_of};
 use super::hit::Target;
 use super::overlay::OverlayShape;
 use super::properties::{Number, gesture_value};
@@ -623,7 +624,14 @@ impl NavesApp {
         if (at.x - origin.x).hypot(at.y - origin.y) <= self.hit_tolerance_m() {
             return true;
         }
-        outline_of(self.footprint(None, model), origin, yaw_deg, unit)
+        // without a catalogue a forest object has the box the build takes (along the model: z, across: x)
+        let footprint = self.footprint(None, model).or_else(|| {
+            forest_model(model).map(|m| {
+                let corners = m.shape.outline((0.0, 0.0), 0.0, 1.0);
+                corners.iter().map(|&(x, z)| (z, x)).collect()
+            })
+        });
+        outline_of(footprint, origin, yaw_deg, unit)
             .is_some_and(|points| points.len() >= 3 && super::shapes::inside(at, &points))
     }
 
@@ -730,8 +738,11 @@ impl NavesApp {
             }
             ObjectKey::Built(id) => {
                 let built = self.boxed_roads()?;
-                let mut objects = built.objects.iter();
-                Some(objects.find(|o| o.id.as_ref() == Some(id))?.model.clone())
+                // only the list that has it: this is asked every frame. A plant has no top to stand on
+                let objects = leaning_of(&built, &id.preset)
+                    .map_or(&built.objects, |leaning| &leaning.objects);
+                let object = objects.iter().find(|o| o.id.as_ref() == Some(id))?;
+                Some(object.model.clone())
             }
             ObjectKey::Bridge(entry) => {
                 let built = self.boxed_roads()?;

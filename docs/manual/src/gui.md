@@ -247,14 +247,15 @@ the map changes (an edit, a new build), not when you fade a layer.
 ### Objects as boxes
 
 Every object the build places, except the wires of power lines, and every model you placed stands in the 3D view as a
-plain box: as large as the model, turned, leaned and scaled as the game will show it, at the height it gets there. The
-colour says what it is:
+plain box: as large as the model, turned, leaned and scaled as the game will show it, at the height it gets there. Not shown is
+an object that an edit keeps after the build stopped making it (the finding
+[`orphaned_edit`](troubleshooting.md#roads)): it is in the built map, but has no box. The colour says what it is:
 
 | Box | Object |
 |---|---|
 | Light sand | Buildings and military structures |
 | Dark green | Trees, bushes and other plants |
-| Blue | Props: furniture, gear, vehicles, signs, tracks and all the rest |
+| Blue | Props: furniture, gear, vehicles, signs, tracks, rocks and all the rest |
 | Light grey-blue | Bridges and bridge panels |
 | Almost black, flat on the ground | Road pieces and junctions |
 | Grey, 1 m, with an orange diamond over it | A model that neither the game nor the chosen mods have |
@@ -271,7 +272,8 @@ The box of a bridge ends at its deck, so that you see the deck and what stands o
 What a bridge has above the deck, such as the truss of the metal bridge or a railing, is not shown until the view draws real models.
 
 The boxes belong to the layers **Objects** and **Trees** of level 7: switch a layer off and its boxes are gone, and on
-another level they fade with it. The outlines that the Objects layer draws on the map are left out in 3D. With the Select
+another level they fade with it. The [forest objects](vegetation.md#forest-objects) go with **Objects** and the
+[rocks](vegetation.md#rocks) with **Trees**, once those stages are switched on. The outlines that the Objects layer draws on the map are left out in 3D. With the Select
 tool, the box under the pointer gets a blue outline when a click would select it, and a selected one is blue all over; a
 bridge is marked as a whole. A click takes the box in front, not the ground behind it.
 
@@ -338,7 +340,8 @@ An object has only the handles for what it can do, and the status line says why:
   on the ground, so they have no arrow Z either;
 - what the build made (see [Changing what the build made](#changing-what-the-build-made)) can be moved and turned around Z. The
   edit is saved at once, but its box goes back until the roads are built again with **Ctrl+R**, and the next drag starts
-  from there: a second move replaces the first one. A move keeps the turn you gave it, and a turn the place;
+  from there: a second move replaces the first one. A move keeps the turn you gave it, and a turn the place. A rock or
+  a forest object keeps its lean during the drag; the next build lays it on the ground of its new place;
 - in a project whose height scale is 0 there is no arrow Z.
 
 ## Finding your way back
@@ -624,7 +627,8 @@ model then turns with **Alt+wheel** or in its properties.
 ## Changing what the build made
 
 The objects the build placed — road pieces, junctions, bridge parts, and the poles and towers of the
-[power lines](power-lines.md#editing-poles-and-towers) once that stage is switched on — are the build's, not yours, so they are
+[power lines](power-lines.md#editing-poles-and-towers) and the [forest objects](vegetation.md#forest-objects) once those
+stages are switched on — are the build's, not yours, so they are
 edited where they are instead of being deleted: an edit follows its object when the roads are placed again. They are there
 once the roads are built; until then the Objects level has only the models you placed and says so.
 
@@ -634,6 +638,9 @@ once the roads are built; until then the Objects level has only the models you p
   [Moving, turning and scaling in 3D](#moving-turning-and-scaling-in-3d)); a power pole you turned no longer turns with
   its lines. **X** (or **Delete**) takes it away. Each gesture is one edit, saved at once to `edits/objects.toml`, and
   one undo step.
+- A forest object says *Placed in the forest*, or *From OpenStreetMap way/70* (the element it was mapped as).
+- A [rock](vegetation.md#rocks), once rocks are switched on, is not on the Objects list: it has a mark like a tree
+  (a box in the 3D view), drawn and picked only where the trees are shown, and says *Placed as a big rock* or *Placed as a stone*.
 - The properties name the model, the road stretch the build made it for, and **Replace with the picked model**: pick a
   model in the list and press it. **Reset** drops the edit and the build generates the object again. An object has one
   edit, so a replaced one is neither moved nor turned; the status line says so.

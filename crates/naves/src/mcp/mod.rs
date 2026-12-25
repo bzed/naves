@@ -1452,7 +1452,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Edits an object of the last build, by the id the build gave it (`road/123:1-5/4`, as the editor shows it): `action` is moved (needs `point`, [x, y] in map metres, and takes `yaw_deg`, default: as generated), deleted or replaced (needs `model`, as catalog_search gives its path). One entry per object: an edit of the same object again replaces it. The objects are the last build's, so build the roads first. Returns the entry as objects_list shows it."
+        description = "Edits an object of the last build, by the id the build gave it (`road/123:1-5/4`, as the editor shows it; a forest object is `forest/way/70/0` or `forest/beetle_trap:1:2/3`, a rock `rock/stone:3:4/0`): `action` is moved (needs `point`, [x, y] in map metres, and takes `yaw_deg`, default: as generated), deleted or replaced (needs `model`, as catalog_search gives its path). One entry per object: an edit of the same object again replaces it. The objects are the last build's, so build the roads first. Returns the entry as objects_list shows it."
     )]
     async fn object_edit(
         &self,
@@ -1470,6 +1470,8 @@ impl NavesMcp {
         let placed = built
             .objects
             .iter()
+            .chain(&built.forestry.objects)
+            .chain(&built.rocks.objects)
             .find(|placed| placed.id.as_ref() == Some(&object))
             .cloned();
         let Some(placed) = placed else {
@@ -1729,7 +1731,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "What is wrong with the generated roads: a list of violations, each with its rule, a position in map metres and a message. Optional rule (road_not_drivable, road_misses_terrain, path_too_steep, road_grade, road_gap, road_kink, road_in_water, road_conflict, earthworks_capped, bank_too_steep, orphaned_edit, join_without_junction, junction_angle_overlaid, overlay_end_shows, overlay_end_above, tunnel_omitted, tunnel_made_underpass, bridge_levelled, bridge_culverted, ramp_dropped, junction_too_steep, road_far_from_ground, road_over_water, road_duplicate_dropped, bridge_clearance, bridge_blocks_road, bridge_not_built, bridge_buried, bridge_post_floats, bridge_end_step, road_roundabout_collapsed, road_loop_collapsed, road_sidepath_dropped, road_stub_dropped, road_island_collapsed, road_island_kept, road_bypass_dropped, road_bypass_kept, road_carriageways_merged, road_carriageways_kept, road_join_squared, road_join_not_squared, road_junctions_merged, road_junctions_not_merged, bridge_approach_made, bridge_end_at_junction, road_curve_widened, road_curve_too_tight, road_curve_planned, road_curve_not_planned, lot_smoothed, lot_surface_only, lot_excluded, lot_steep, lot_move_limited, road_in_lot_dropped, edit_broken, edit_original_changed, edit_outside_map) keeps only that rule. Generates the roads. The findings that only a build makes (power_*, vegetation_*, tree_*, osm_source*) are not listed here; `build` writes them to build/report.json."
+        description = "What is wrong with the generated roads: a list of violations, each with its rule, a position in map metres and a message. Optional rule (road_not_drivable, road_misses_terrain, path_too_steep, road_grade, road_gap, road_kink, road_in_water, road_conflict, earthworks_capped, bank_too_steep, orphaned_edit, join_without_junction, junction_angle_overlaid, overlay_end_shows, overlay_end_above, tunnel_omitted, tunnel_made_underpass, bridge_levelled, bridge_culverted, ramp_dropped, junction_too_steep, road_far_from_ground, road_over_water, road_duplicate_dropped, bridge_clearance, bridge_blocks_road, bridge_not_built, bridge_buried, bridge_post_floats, bridge_end_step, road_roundabout_collapsed, road_loop_collapsed, road_sidepath_dropped, road_stub_dropped, road_island_collapsed, road_island_kept, road_bypass_dropped, road_bypass_kept, road_carriageways_merged, road_carriageways_kept, road_join_squared, road_join_not_squared, road_junctions_merged, road_junctions_not_merged, bridge_approach_made, bridge_end_at_junction, road_curve_widened, road_curve_too_tight, road_curve_planned, road_curve_not_planned, lot_smoothed, lot_surface_only, lot_excluded, lot_steep, lot_move_limited, road_in_lot_dropped, edit_broken, edit_original_changed, edit_outside_map) keeps only that rule. Generates the roads. The findings that only a build makes (power_*, forest_object_*, vegetation_*, tree_*, osm_source*) are not listed here; `build` writes them to build/report.json."
     )]
     async fn validation_list(
         &self,

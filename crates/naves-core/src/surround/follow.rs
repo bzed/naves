@@ -614,6 +614,7 @@ mod tests {
                 built: vec![original.clone()],
                 original,
                 half_width_m: 3.0,
+                unpaved: false,
             });
         }
         let followers = Followers::new(&Surroundings {

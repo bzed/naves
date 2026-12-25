@@ -37,6 +37,12 @@ use naves_core::edits::{
 use naves_core::features::{
     Feature, FeatureKind, WaterLine, bridge_water_lines, rail_features, road_features, water_lines,
 };
+use naves_core::forestry::edits::{EditedForest, apply_forest_edits};
+use naves_core::forestry::mapped::LeftOut;
+use naves_core::forestry::models::forest_model;
+use naves_core::forestry::{
+    self, FOREST_OBJECTS_ENABLED, FOREST_PRESET, ForestryInput, ForestryReport,
+};
 use naves_core::gridsolve::{GridCrossing, GridInput, solve_grid, violations as grid_violations};
 use naves_core::heightmap::{Heightmap, HeightmapError, MapGeo, build_heightmap};
 use naves_core::junctions::{
@@ -47,6 +53,7 @@ use naves_core::lot::{
     contains, edge_distance,
 };
 use naves_core::netclean::{self, CleanReport, CutAccess, surviving_entries};
+use naves_core::objects::Leaning;
 use naves_core::objects::{
     GeneratedObject, ObjectId, Override, Overrides, PinnedEdit, PlacedObject, apply_overrides,
     bridge_object_height, panel_object_height, road_object_id, road_objects,
@@ -87,11 +94,16 @@ use naves_core::roadplace::{
     PlacedKind, PlacedNetwork, PlacedRoad, RailLevel, Underpass, longest_bridge,
     place_network_over, rail_chains, rail_levels,
 };
+use naves_core::rocks::{
+    EditedRocks, NaturalGrass, ROCK_PRESET, ROCKS_ENABLED, RockReport, big_rock_shapes,
+    under_replaced_stones,
+};
 use naves_core::sideslope::side_slopes;
 use naves_core::smooth::{
     SMOOTH_ENABLED, SmoothParams, SmoothReport, WaterTest, min_radius, smooth_graph_in_water,
 };
 use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
+use naves_core::surround::Surroundings;
 use naves_core::surround::{
     area_surroundings, osm_surroundings, power_surroundings, rail_bed_surroundings, rail_lines,
     road_surroundings,
@@ -102,7 +114,9 @@ use naves_core::validate::{
     rail_in_water_violations, rail_join_violations, rail_switch_violations, rail_tunnel_violations,
     sort_violations, water_test,
 };
+use naves_core::vegetation::floor::{FloorInput, conifer_shares};
 use naves_core::vegetation::region::map_warnings;
+use naves_core::vegetation::tags::project_tags;
 use naves_core::vegetation::{VEGETATION_ENABLED, VegetationReport};
 use naves_core::water::WATER_CLEARANCE_M;
 use naves_core::water::beds::{BedKind, DeepCut, Moved};
@@ -116,10 +130,11 @@ use crate::build::{BuildError, has_own_origin, preset_of};
 use crate::catalog_read::{check_power_models, in_road_catalog_folder, road_catalog};
 use crate::fitcache::FitCache;
 use crate::osm_report::{OsmSummary, summarize};
+use crate::rock_stage::{self, RockStage};
 use crate::tools::Tools;
 use crate::transform::{built_upright, placed_height};
 use crate::vegetation_stage::{
-    GroundInput, Tilt, VegetationParams, ground_for_vegetation, vegetation,
+    GroundInput, Tilt, VegetationGround, VegetationParams, ground_for_vegetation, vegetation,
 };
 
 /// Share of the map that the land cover may leave undecided before the build says so.
@@ -564,6 +579,16 @@ pub struct Generated {
     /// The trees, bushes and hedge plants of the vegetation stage: not part of `objects`, written to the world after
     /// every other object. Empty when the stage is off.
     pub vegetation: Vec<PlacedObject>,
+    /// The forest objects, after their edits: not part of `objects`, written to the world like the plants, after
+    /// `objects` and before `vegetation`. Their footprints follow those of the spans. Empty when the stage is off.
+    pub forestry: Leaning,
+    /// The numbers of the forest objects; `None` when the stage is off.
+    pub forestry_report: Option<ForestryReport>,
+    /// The big rocks, then the stones, after their edits: written to the world after `forestry`. Their footprints are
+    /// not among `footprints`: they are shown only where the trees are. Empty when the stage is off.
+    pub rocks: Leaning,
+    /// The numbers of the rocks; `None` when the stage is off.
+    pub rock_report: Option<RockReport>,
     /// The height at which each of `vegetation` stands, in the same order.
     pub vegetation_heights: Vec<f32>,
     /// How far each of `vegetation` leans (bushes only), in the same order.
@@ -2415,6 +2440,12 @@ pub struct Stages {
     pub vegetation: bool,
     /// The power line stage: poles and wires (`POWER_ENABLED`).
     pub power: bool,
+    /// The forest object stage: hunting stands, feeding places, wood piles, beetle traps and anthills
+    /// (`FOREST_OBJECTS_ENABLED`). It needs the forest outline: without `vegetation` it has no effect.
+    pub forest_objects: bool,
+    /// The rock stage: big rocks before the trees and stones between them (`ROCKS_ENABLED`). It needs the forest
+    /// outline: without `vegetation` it has no effect.
+    pub rocks: bool,
 }
 
 impl Stages {
@@ -2432,6 +2463,8 @@ impl Stages {
         cache: true,
         vegetation: VEGETATION_ENABLED,
         power: POWER_ENABLED,
+        forest_objects: FOREST_OBJECTS_ENABLED,
+        rocks: ROCKS_ENABLED,
     };
 }
 
@@ -9292,16 +9325,16 @@ fn fit_pad(id: u64, ring: Vec<(f64, f64)>, blend_m: f64, level: f64, attached: A
 /// A placed road part (a piece, a junction or a panel) gets a pad under its catalog outline at the ground at its
 /// origin, [`FIT_PAD_BLEND_M`] of blend. A placed model's earthwork that is left out follows
 /// [`default_earthwork`]; with `fit` the ground is shaped to the outline the catalog has for it, and a model without
-/// an outline in the catalog gets no shape and a warning, one per model, which is the second value. A replaced bridge gets a pad at each port, as wide as the deck and
-/// [`FIT_PORT_LENGTH_M`] long, at the deck surface there, [`FIT_PORT_BLEND_M`] of blend. `earthwork = "none"` switches
-/// either off.
+/// an outline in the catalog gets no shape and a warning, one per model, which is the second value. A replaced bridge
+/// gets a pad at each port, as wide as the deck and [`FIT_PORT_LENGTH_M`] long, at the deck surface there,
+/// [`FIT_PORT_BLEND_M`] of blend. `earthwork = "none"` switches either off.
 ///
-/// The heights are read from `heightmap`, which must be the terrain the finish edits made and the fit not yet: a pad
-/// leaves the ground at the model's origin as it found it. A model's own `scale` brings its outline, which a catalog
-/// gives in the model's game metres, to map metres, as does the deck the bridge was built with: those sizes are not
-/// scaled by `project.scale.horizontal`, which says how big the map is, not how big the game's models are. The heights
-/// are given back in real metres, which [`apply_terrain_edits`] scales once; a ring's points are map metres, as they
-/// are.
+/// The heights are read from `heightmap` ([`Heightmap::sample_game`]), which must be the terrain the finish edits made
+/// and the fit not yet: a pad leaves the ground at the model's origin as it found it. A model's own `scale` brings its
+/// outline, which a catalog gives in the model's game metres, to map metres, as does the deck the bridge was built
+/// with: those sizes are not scaled by `project.scale.horizontal`, which says how big the map is, not how big the
+/// game's models are. The heights are given back in real metres, which [`apply_terrain_edits`] scales once; a ring's
+/// points are map metres, as they are.
 fn fit_shapes(
     models: &[(u64, &PlacedModel, (f64, f64))],
     bridges: &[(u64, &BridgeReplacement, &BuiltSpan)],
@@ -9341,7 +9374,7 @@ fn fit_shapes(
             };
             ring.push(at);
         }
-        let ground = f64::from(heightmap.sample(origin.0, origin.1).height);
+        let ground = heightmap.sample_game(origin.0, origin.1);
         if ring.len() >= 3 {
             shapes.push(fit_pad(
                 id,
@@ -9401,10 +9434,9 @@ fn height_in_metres(height: f64, height_scale: f64) -> f64 {
 /// Places the models of `resolved` and replaces whole bridges by their entries, taking the objects of a replaced span
 /// out of `generated`, and returns what the world file gets.
 ///
-/// `heightmap` is the terrain the fit shapes made: a placed model stands on the ground at its position (see
-/// [`placed_height`]), a replaced
-/// bridge at the deck less the model's deck height. `height_scale` is the project's height multiplier: an offset in
-/// metres is that many map metres times it.
+/// `heightmap` is the terrain the fit shapes made: a placed model stands on the ground at its position, as the game
+/// draws it (see [`placed_height`]), a replaced bridge at the deck less the model's deck height. `height_scale` is the
+/// project's height multiplier: an offset in metres is that many map metres times it.
 fn apply_object_edits(
     generated: &mut Vec<GeneratedObject>,
     resolved: ResolvedEdits,
@@ -10255,6 +10287,16 @@ pub(crate) fn generate_in_pool(
         .into_iter()
         .partition(|edit: &PinnedEdit| edit.id.preset == POWER_PRESET);
     overrides.edits = rest;
+    // and those of the forest objects to their stage, which matches them by id; with it off they wait in their file
+    let (forest_edits, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut overrides.edits)
+        .into_iter()
+        .partition(|edit: &PinnedEdit| edit.id.preset == FOREST_PRESET);
+    overrides.edits = rest;
+    // and those of the rocks to theirs, which follows them by place
+    let (rock_edits, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut overrides.edits)
+        .into_iter()
+        .partition(|edit: &PinnedEdit| edit.id.preset == ROCK_PRESET);
+    overrides.edits = rest;
     // the edits of trees go to the vegetation stage, which follows them by place (design 9.3); with the stage off
     // nothing changes
     let tree_edits: Vec<PinnedEdit> = if stages.vegetation {
@@ -10517,6 +10559,20 @@ pub(crate) fn generate_in_pool(
             power_edits.len()
         ));
     }
+    let forest_stage = stages.vegetation && stages.forest_objects;
+    if !forest_stage && !forest_edits.is_empty() {
+        warnings.push(format!(
+            "{} edit(s) of forest objects wait until forest objects are built",
+            forest_edits.len()
+        ));
+    }
+    let rock_stage = stages.vegetation && stages.rocks;
+    if !rock_stage && !rock_edits.is_empty() {
+        warnings.push(format!(
+            "{} edit(s) of rocks wait until rocks are built",
+            rock_edits.len()
+        ));
+    }
     let skipped = skipped_lots + skipped_lot_rings;
     if skipped > 0 {
         warnings.push(format!(
@@ -10524,6 +10580,8 @@ pub(crate) fn generate_in_pool(
              than three corners or a point that cannot be projected; they get no surface"
         ));
     }
+    let mut forest_objects: Option<ForestObjects> = None;
+    let mut rocks: Option<(EditedRocks, RockReport)> = None;
     let (ground, planted) = {
         let _span = tracing::debug_span!("stage.paint_surfaces").entered();
         // the vegetation stage: the ground under the trees, before the lots, the paths, the user's ground edits and the
@@ -10600,7 +10658,56 @@ pub(crate) fn generate_in_pool(
         );
 
         let planted = match planted {
-            Some((around, ground)) => {
+            Some((mut around, ground)) => {
+                // on the finished ground and before the trees, which keep off what each object keeps free
+                if forest_stage {
+                    progress("Placing the forest objects");
+                    let mut found = place_forest_objects(&ForestObjectsInput {
+                        project,
+                        project_dir,
+                        osm: osm_data.as_deref(),
+                        frame: &frame,
+                        ground: &ground,
+                        surfaces: &surfaces,
+                        surroundings: &around,
+                        heightmap: &heightmap,
+                        edits: &forest_edits,
+                    })?;
+                    around.kept.append(&mut found.edited.kept);
+                    orphans.extend(found.edited.orphans.iter().cloned());
+                    edited += found
+                        .edited
+                        .applied
+                        .iter()
+                        .filter(|id| new_ids.contains(id))
+                        .count();
+                    forest_objects = Some(found);
+                }
+                // the big rocks before the trees, which keep off them
+                let stage = RockStage {
+                    project,
+                    osm: osm_data.as_deref(),
+                    frame: &frame,
+                    ground: &ground,
+                    surfaces: &surfaces,
+                    heightmap: &heightmap,
+                    edits: &rock_edits,
+                    grass: match sources.osm.as_ref().filter(|_| rock_stage) {
+                        Some(land) => Some(NaturalGrass::new(
+                            project,
+                            land,
+                            heightmap.size,
+                            f64::from(heightmap.cell_m),
+                        )?),
+                        None => None,
+                    },
+                };
+                let big = rock_stage.then(|| {
+                    progress("Placing the big rocks");
+                    let big = stage.big(&around);
+                    around.kept.extend(big_rock_shapes(&big));
+                    big
+                });
                 progress("Planting the vegetation");
                 let built = vegetation(&VegetationParams {
                     project,
@@ -10613,6 +10720,11 @@ pub(crate) fn generate_in_pool(
                     surroundings: &around,
                     heightmap: &heightmap,
                     edits: &tree_edits,
+                    under_rocks: &if rock_stage {
+                        under_replaced_stones(&rock_edits, &heightmap)
+                    } else {
+                        Vec::new()
+                    },
                 })?;
                 // the edits that found no tree are reported like those of the road objects
                 orphans.extend(built.orphans.iter().cloned());
@@ -10622,6 +10734,16 @@ pub(crate) fn generate_in_pool(
                     .iter()
                     .filter(|id| new_ids.contains(id))
                     .count();
+                // the stones after the trees, between their trunks
+                if let Some(big) = big {
+                    progress("Placing the stones");
+                    let small = stage.stones(&around, &built.feet);
+                    let all = rock_stage::join(big, small);
+                    orphans.extend(all.orphans.iter().cloned());
+                    edited += all.applied.iter().filter(|id| new_ids.contains(id)).count();
+                    let report = stage.report(&around, &all);
+                    rocks = Some((all, report));
+                }
                 Some(built)
             }
             None => None,
@@ -10687,6 +10809,10 @@ pub(crate) fn generate_in_pool(
         // water wider than the pieces may cover within its own banks (water plan Task 6, ruling 13)
         if !water_findings.is_empty() {
             violations.append(&mut water_findings);
+            sort_violations(&mut violations);
+        }
+        if let Some(found) = forest_objects.as_mut().filter(|f| !f.violations.is_empty()) {
+            violations.append(&mut found.violations);
             sort_violations(&mut violations);
         }
         if let Some(built) = planted.as_ref().filter(|b| !b.violations.is_empty()) {
@@ -10895,7 +11021,16 @@ pub(crate) fn generate_in_pool(
         outside,
         broken,
     };
-    let footprints = footprints(&objects, &spans, roads.catalog.as_ref());
+    let mut footprints = footprints(&objects, &spans, roads.catalog.as_ref());
+    let (forestry, forestry_report) = match forest_objects {
+        Some(found) => (found.edited.objects, Some(found.report)),
+        None => (Leaning::default(), None),
+    };
+    footprints.extend(forest_footprints(&forestry, roads.catalog.as_ref()));
+    let (rocks, rock_report) = match rocks {
+        Some((found, report)) => (found.objects, Some(report)),
+        None => (Leaning::default(), None),
+    };
     let used_tree_cover = planted
         .as_ref()
         .map_or_else(Vec::new, |_| project.sources.tree_cover.clone());
@@ -10947,6 +11082,10 @@ pub(crate) fn generate_in_pool(
         rail,
         corridor,
         fit_memo: roads.fit_memo,
+        forestry,
+        forestry_report,
+        rocks,
+        rock_report,
         vegetation,
         vegetation_heights,
         vegetation_tilts,
@@ -10955,6 +11094,79 @@ pub(crate) fn generate_in_pool(
         wires,
         power_report,
     })
+}
+
+/// What [`place_forest_objects`] reads.
+struct ForestObjectsInput<'a> {
+    project: &'a Project,
+    project_dir: &'a Path,
+    osm: Option<&'a OsmData>,
+    frame: &'a MapGeo,
+    ground: &'a VegetationGround,
+    surfaces: &'a SurfaceGrid,
+    surroundings: &'a Surroundings,
+    heightmap: &'a Heightmap,
+    edits: &'a [PinnedEdit],
+}
+
+/// What the forest object stage and the user's edits of its objects came to.
+struct ForestObjects {
+    edited: EditedForest,
+    report: ForestryReport,
+    violations: Vec<Violation>,
+}
+
+/// The forest objects of the map with the user's edits (forest objects design 5.1). The conifer stands are those of
+/// the species the vegetation draws from.
+fn place_forest_objects(input: &ForestObjectsInput<'_>) -> Result<ForestObjects, BuildError> {
+    let _span = tracing::debug_span!("stage.forest_objects").entered();
+    let tags = project_tags(input.project_dir)?;
+    let floor = FloorInput {
+        project: input.project,
+        forest: &input.ground.forest,
+        bands: &input.ground.bands,
+        heightmap: input.heightmap,
+        tags: &tags,
+    };
+    let share = conifer_shares(&floor);
+    let mut built = forestry::build(&ForestryInput {
+        project: input.project,
+        osm: input.osm,
+        frame: input.frame,
+        forest: &input.ground.forest,
+        bands: &input.ground.bands,
+        earth: &input.ground.earth,
+        surfaces: input.surfaces,
+        surroundings: input.surroundings,
+        heightmap: input.heightmap,
+        conifer_share: &share,
+    });
+    let edited = apply_forest_edits(&mut built, input.edits, input.heightmap);
+    // after the edits: a left out object that has one is built and no finding
+    let violations = built.left_out.iter().map(LeftOut::violation).collect();
+    Ok(ForestObjects {
+        edited,
+        report: built.report,
+        violations,
+    })
+}
+
+/// The outline of every forest object in map metres, in their order: the box of its model, else (a model in place of
+/// one) what [`footprints`] gives.
+fn forest_footprints(forestry: &Leaning, catalog: Option<&PieceCatalog>) -> Vec<Vec<(f64, f64)>> {
+    forestry
+        .objects
+        .iter()
+        .flat_map(|object| match forest_model(&object.model) {
+            Some(model) => vec![
+                model
+                    .shape
+                    .outline((object.x, object.y), object.yaw, object.scale)
+                    .to_vec(),
+            ],
+            None => footprints(std::slice::from_ref(object), &[], catalog),
+        })
+        .collect()
 }
 
 /// The decks the wires have to keep clear of: the outline of every span, as high as its higher port, plus what a
@@ -10979,7 +11191,7 @@ fn deck_surfaces(
 /// no measured height and stands on the terrain, like any replaced object.
 fn pole_height(pole: &Pole, heightmap: &Heightmap) -> f32 {
     pole_model(&pole.model).map_or_else(
-        || heightmap.sample(pole.at.0, pole.at.1).height,
+        || narrow(heightmap.sample_game(pole.at.0, pole.at.1)),
         |model| narrow(pole.foot_m + model.half_height_m),
     )
 }
@@ -15581,5 +15793,92 @@ mod tests {
             ),
         ];
         assert!(!runs_against_its_way(stretch, &features));
+    }
+
+    /// One cell of 8 m whose south-east and north-west corners are 10 m up: in its middle the two triangles of the
+    /// game lie 10 m high, the bilinear patch 5 m.
+    fn saddle() -> Heightmap {
+        Heightmap {
+            size: 2,
+            cell_m: 8.0,
+            h: vec![0.0, 10.0, 10.0, 0.0],
+        }
+    }
+
+    fn placed_model(model: &str) -> PlacedModel {
+        PlacedModel {
+            id: 1,
+            model: model.to_owned(),
+            at: (0.0, 0.0),
+            yaw_deg: 0.0,
+            scale: 1.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+            height: naves_core::edits::HeightMode::Offset(2.0),
+            earthwork: None,
+            by: naves_core::edits::By::User,
+        }
+    }
+
+    #[test]
+    fn a_model_placed_by_hand_stands_on_the_ground_the_game_draws() {
+        let entry = placed_model("dz\\rocks\\a.p3d");
+        let resolved = ResolvedEdits {
+            models: vec![(1, &entry, (4.0, 4.0))],
+            bridges: Vec::new(),
+            models_outside: Vec::new(),
+            bridges_outside: Vec::new(),
+            broken: Vec::new(),
+        };
+        let placed = apply_object_edits(&mut Vec::new(), resolved, &saddle(), 0.5, None);
+        // 10 m of ground and the offset of 2 m at half the height scale
+        assert_eq!(placed.heights, vec![11.0]);
+    }
+
+    #[test]
+    fn the_pad_of_a_part_placed_by_hand_is_at_the_ground_the_game_draws() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let piece = naves_core::catalog::testing::synthetic_models()
+            .into_keys()
+            .find(|path| path.contains("\\roads\\parts\\asf"))
+            .unwrap();
+        let entry = placed_model(&piece);
+        let project = Project::new("Test", 47.55, 12.975, 1500.0);
+        let frame = MapGeo::new(&project).unwrap();
+        let (fits, _) = fit_shapes(
+            &[(1, &entry, (4.0, 4.0))],
+            &[],
+            Some(&catalog),
+            &frame,
+            &saddle(),
+            &project.scale,
+        );
+        let target = fits.shapes.first().and_then(|shape| shape.target);
+        assert_eq!(
+            target,
+            Some(naves_core::edits::Height::Level(
+                10.0 / project.scale.height
+            ))
+        );
+    }
+
+    #[test]
+    fn a_pole_model_of_the_user_stands_on_the_ground_the_game_draws() {
+        let pole = Pole {
+            id: ObjectId {
+                preset: POWER_PRESET.to_owned(),
+                feature: "way:1".to_owned(),
+                slot: 0,
+            },
+            at: (4.0, 4.0),
+            yaw: 0.0,
+            model: "dz\\rocks\\a.p3d".to_owned(),
+            class: naves_core::power::LineClass::Minor,
+            foot_m: 0.0,
+            added: false,
+            moved: false,
+            joint: false,
+        };
+        assert_eq!(pole_height(&pole, &saddle()), 10.0);
     }
 }

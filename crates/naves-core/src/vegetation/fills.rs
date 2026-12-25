@@ -830,7 +830,7 @@ pub fn vegetation_fills(input: &VegetationInput<'_>) -> Fills {
 /// Where a plant stands for the altitude bands: its effective height (design 9.5) and the band it picks there. A pure
 /// function of the project seed and the place, so that the share of a fill and its choice of model agree.
 #[derive(Clone, Copy)]
-pub(super) struct Site {
+pub(crate) struct Site {
     /// The effective height in real metres.
     pub effective_m: f64,
     /// The index of the band; `None` above the last band.
@@ -842,7 +842,7 @@ pub(super) fn site(input: &VegetationInput<'_>, at: (f64, f64)) -> Site {
 }
 
 /// [`site`] without a [`VegetationInput`], for the forest floor.
-pub(super) fn site_of(p: &Project, hm: &Heightmap, bands: &[Band], at: (f64, f64)) -> Site {
+pub(crate) fn site_of(p: &Project, hm: &Heightmap, bands: &[Band], at: (f64, f64)) -> Site {
     let wander = Wander::of(p);
     let effective_m = effective_height_m(hm, &p.scale, at, wander);
     Site {
@@ -1548,6 +1548,42 @@ pub fn place_fills(
                 .crown_blocked((o.x, o.y), radius(&o.model) * o.scale))
     });
     objects
+}
+
+/// The preset key of every fill id of `fills`.
+#[must_use]
+pub fn preset_by_fill(fills: &Fills) -> BTreeMap<&str, &str> {
+    let mut out = BTreeMap::new();
+    for (id, preset) in (fills.areas.iter())
+        .map(|a| (a.id.as_str(), a.preset.as_str()))
+        .chain((fills.lines.iter()).map(|l| (l.id.as_str(), l.preset.as_str())))
+        .chain((fills.points.iter()).map(|q| (q.id.as_str(), q.preset.as_str())))
+    {
+        out.entry(id).or_insert(preset);
+    }
+    out
+}
+
+/// The fill id and the tile of an id of an object that a fill made: `<fill id>:<tile x>:<tile y>`.
+#[must_use]
+pub fn split_fill_id(feature: &str) -> Option<(&str, (i32, i32))> {
+    let mut parts = feature.rsplitn(3, ':');
+    let ty = parts.next()?.parse().ok()?;
+    let tx = parts.next()?.parse().ok()?;
+    Some((parts.next()?, (tx, ty)))
+}
+
+/// What a plant of `model` is to the distances kept free: a bush when its model is tagged as one, or when its preset
+/// places bushes and the model is not tagged as a tree. So a dead or untagged model of a preset of trees keeps the
+/// distance of a tree.
+#[must_use]
+pub fn plant_form(tags: &BTreeMap<String, TreeTags>, model: &str, bush_preset: bool) -> Form {
+    match tags.get(&model.to_lowercase()).map(|t| t.kind) {
+        Some(PlantKind::Bush) => Form::Bush,
+        Some(PlantKind::Tree) => Form::Tree,
+        _ if bush_preset => Form::Bush,
+        _ => Form::Tree,
+    }
 }
 
 /// The forest model (`1f`) of the same variant as the small Scots pine `model`, when `model` is not one and the

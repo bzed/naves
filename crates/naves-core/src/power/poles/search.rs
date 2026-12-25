@@ -122,7 +122,10 @@ fn keep(kind: KeepKind) -> Option<f64> {
         | KeepKind::Aerialway
         | KeepKind::Piste
         | KeepKind::Cutline
-        | KeepKind::PowerPole => None,
+        | KeepKind::PowerPole
+        | KeepKind::ForestObject
+        | KeepKind::Rock
+        | KeepKind::StandView => None,
     }
 }
 

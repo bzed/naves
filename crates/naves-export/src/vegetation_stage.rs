@@ -15,10 +15,15 @@ use std::path::Path;
 use naves_core::fill::{FillPreset, Form, hash_of};
 use naves_core::heightmap::{Heightmap, HeightmapError, MapGeo};
 use naves_core::lot::LotArea;
-use naves_core::objects::{GeneratedObject, ObjectId, OrphanedEdit, PinnedEdit, PlacedObject};
+pub use naves_core::objects::Tilt;
+use naves_core::objects::{
+    GeneratedObject, ObjectId, OrphanedEdit, PinnedEdit, PlacedObject, leaned_axes,
+};
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, SurfaceSources};
-use naves_core::surround::{Earthwork, ExclusionMask, Followers, Surroundings, earthwork_ground};
+use naves_core::surround::{
+    Earthwork, ExclusionMask, Followers, KeepKind, KeptShape, Surroundings, earthwork_ground,
+};
 use naves_core::treecover::TreeCover;
 use naves_core::validate::{Rule, VegetationChecks, Violation, check_vegetation};
 use naves_core::vegetation::VegetationReport;
@@ -28,8 +33,8 @@ use naves_core::vegetation::bands::{
 };
 use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
 use naves_core::vegetation::fills::{
-    Fills, VegetationInput, belt_pine_sink_for, belt_pine_sink_m, place_fills, project_presets,
-    stand_bands, vegetation_fills,
+    Fills, VegetationInput, belt_pine_sink_for, belt_pine_sink_m, place_fills, plant_form,
+    preset_by_fill, project_presets, split_fill_id, stand_bands, vegetation_fills,
 };
 use naves_core::vegetation::floor::{FloorInput, paint_forest_floor};
 use naves_core::vegetation::forest::{Forest, close_line_gaps, forest};
@@ -177,15 +182,6 @@ pub fn ground_for_vegetation(
     })
 }
 
-/// A tilt of a bush away from the vertical: the angle and the compass direction it leans to, both in radians.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Tilt {
-    /// The angle from the vertical.
-    pub angle: f64,
-    /// The direction it leans to, clockwise from north.
-    pub azimuth: f64,
-}
-
 /// The trees of a map and what was found out placing them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VegetationBuilt {
@@ -193,6 +189,8 @@ pub struct VegetationBuilt {
     pub objects: Vec<PlacedObject>,
     /// The height at which each stands, in the order of `objects`.
     pub heights: Vec<f32>,
+    /// Where the plants stand that the stones keep off.
+    pub feet: Feet,
     /// The lean of each, in the order of `objects` (no lean for a tree).
     pub tilts: Vec<Tilt>,
     /// The edits that found no tree (see [`apply_tree_edits_to`]).
@@ -229,6 +227,8 @@ pub struct VegetationParams<'a> {
     pub heightmap: &'a Heightmap,
     /// The user's edits of trees (the edits whose id has the preset `veg`).
     pub edits: &'a [PinnedEdit],
+    /// What big rocks that are placed after the plants keep free: the generated plants there are taken away.
+    pub under_rocks: &'a [KeptShape],
 }
 
 /// The crown radius of a model in map metres: half the larger horizontal extent of its bounding box (the y axis
@@ -248,14 +248,6 @@ fn crowns_of(sizes: &[(String, f64)]) -> BTreeMap<String, f64> {
         .iter()
         .map(|(path, radius)| (path.to_lowercase(), *radius))
         .collect()
-}
-
-/// The fill id and the tile of an id of an object that a fill made: `<fill id>:<tile x>:<tile y>`.
-fn split_fill_id(feature: &str) -> Option<(&str, (i32, i32))> {
-    let mut parts = feature.rsplitn(3, ':');
-    let ty = parts.next()?.parse().ok()?;
-    let tx = parts.next()?.parse().ok()?;
-    Some((parts.next()?, (tx, ty)))
 }
 
 /// `hash` as a number in `0..1`.
@@ -287,28 +279,10 @@ pub fn plant_transform(object: &PlacedObject, height: f32, tilt: Tilt) -> [f32; 
     if tilt.angle == 0.0 {
         return naves_core::objects::piece_transform(object, height);
     }
-    // the world's axes are east, up, north. Rodrigues' rotation by `angle` about the horizontal axis
-    // (lean_z, 0, -lean_x), which turns the up axis towards (lean_x, 0, lean_z)
-    let (lean_x, lean_z) = tilt.azimuth.sin_cos();
-    let (ax, az) = (lean_z, -lean_x);
-    let (s, c) = tilt.angle.sin_cos();
-    let k = 1.0 - c;
-    let lean = [
-        [c + ax * ax * k, -az * s, ax * az * k],
-        [az * s, c, -ax * s],
-        [ax * az * k, ax * s, c + az * az * k],
-    ];
-    let (sin_y, cos_y) = object.yaw.sin_cos();
-    // the images of the model's x, y and z axes under the yaw
-    let yaw = [[cos_y, 0.0, -sin_y], [0.0, 1.0, 0.0], [sin_y, 0.0, cos_y]];
     let mut out = [0.0_f32; 12];
-    for (column, axis) in yaw.iter().enumerate() {
-        for (row, line) in lean.iter().enumerate() {
-            let value: f64 = line.iter().zip(axis).map(|(l, a)| l * a).sum();
-            if let Some(slot) = out.get_mut(column * 3 + row) {
-                *slot = narrow(value * object.scale);
-            }
-        }
+    let axes = leaned_axes(object.yaw, object.scale, tilt);
+    for (slot, value) in out.iter_mut().zip(axes.into_iter().flatten()) {
+        *slot = narrow(value);
     }
     if let Some(p) = out.get_mut(9..12) {
         p.copy_from_slice(&[narrow(object.x), height, narrow(object.y)]);
@@ -339,10 +313,8 @@ fn share(count: usize, total: usize) -> f64 {
 /// and the tree groups, kept off everything the build placed ([`ExclusionMask`]) and put beside the roads, rails and
 /// waterways as built ([`Followers`]). A tree stands at the terrain height of its trunk, sunk by
 /// [`SINK_PER_SLOPE_M`] times the slope; the origin of a plant model is its foot. A bush leans by a few degrees,
-/// from its id.
-///
-/// Known to be wrong while the stage is off: the height is written as the position of the object, which is the
-/// bounding centre of the model, so a plant is sunk by `scale * centre.y` (see `docs/formats/binarize-world.md`).
+/// from its id. The heights are those of the models' zero; the build writes each plant at its model's bounding centre
+/// (see `docs/formats/binarize-world.md`).
 ///
 /// The plant models are read from the game's server install; the tag file ([`project_tags`]) says what each is.
 ///
@@ -359,7 +331,18 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     let (tags, mut violations) = usable(&project_tags(p.project_dir)?, &sizes);
     let project = fills_with_game_models(p.project, &sizes, &mut violations);
     let project = &project;
-    let mask = ExclusionMask::new(p.surroundings, p.frame.map_size_m());
+    // the fills place as if nothing were kept free for the forest objects and big rocks: `Forms::clear` takes the
+    // plants there away at the end, so that no other plant moves and none fills in (forest objects design 7)
+    let (cleared, kept): (Vec<_>, Vec<_>) =
+        p.surroundings.kept.iter().cloned().partition(|shape| {
+            matches!(
+                shape.kind,
+                KeepKind::ForestObject | KeepKind::StandView | KeepKind::Rock
+            )
+        });
+    let mask = mask_of(kept, p.frame.map_size_m());
+    let cleared = clearing_of(cleared, p.frame.map_size_m());
+    let under = clearing_of(p.under_rocks.to_vec(), p.frame.map_size_m());
     let followers = Followers::new(p.surroundings);
     let stands = stand_bands(project, &p.ground.bands, &tags);
     let crowns = crowns_of(&sizes);
@@ -386,11 +369,17 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     let mut presets = project_presets(project);
     presets.extend(fills.extra_presets.clone());
     let preset_of = preset_by_fill(&fills);
+    let forms = Forms {
+        tags: &tags,
+        presets: &presets,
+        preset_of: &preset_of,
+    };
     let seed = project.vegetation.seed;
     let mut built = VegetationBuilt {
         objects: Vec::with_capacity(placed.len()),
         heights: Vec::with_capacity(placed.len()),
         tilts: Vec::with_capacity(placed.len()),
+        feet: Feet::default(),
         report: VegetationReport::default(),
         orphans: Vec::new(),
         applied: Vec::new(),
@@ -400,7 +389,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     for object in placed {
         let at = (object.x, object.y);
         let fill = split_fill_id(&object.id.feature).map(|(fill, _)| fill);
-        let preset_key = fill.and_then(|f| preset_of.get(f)).map(String::as_str);
+        let preset_key = fill.and_then(|f| preset_of.get(f)).copied();
         let tilt = preset_key
             .and_then(|key| presets.get(key))
             .map_or_else(Tilt::default, |preset| bush_tilt(seed, &object, preset));
@@ -420,7 +409,9 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         });
     }
     let belt_sink = |o: &PlacedObject| belt_pine_sink_for(&input, &o.model, (o.x, o.y));
-    apply_tree_edits_to(&mut built, p.edits, &tags, p.heightmap, &belt_sink);
+    let origins = apply_tree_edits_to(&mut built, p.edits, &tags, p.heightmap, &belt_sink);
+    // after the edits, so that they find every tree
+    forms.clear(&mut built, &origins, cleared.as_ref(), under.as_ref());
     // the numbers of the report count the plants as they stand after the edits
     let typed_by_osm = count_plants(&mut built.report, p, &preset_of, &built.objects);
     fill_report(&mut built, p, &fills, typed_by_osm);
@@ -434,6 +425,101 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     let found = check_vegetation(&built.objects, &mask, &ground, &built.report);
     built.violations.extend(found);
     Ok(built)
+}
+
+/// The feet of the plants after the user's edits: the trunks, of every plant that is no bush ([`plant_form`]), and
+/// the bushes. Those that [`VegetationParams::under_rocks`] took away are among them, so that no stone moves when
+/// the user puts a big rock in the place of another.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Feet {
+    /// Of the trees.
+    pub trunks: Vec<(f64, f64)>,
+    /// Of the bushes.
+    pub bushes: Vec<(f64, f64)>,
+}
+
+impl Feet {
+    fn add(&mut self, at: (f64, f64), trunk: bool) {
+        if trunk {
+            self.trunks.push(at);
+        } else {
+            self.bushes.push(at);
+        }
+    }
+}
+
+/// The ground that the shapes `kept` keep free.
+fn mask_of(kept: Vec<KeptShape>, map_size_m: f64) -> ExclusionMask {
+    let shapes = Surroundings {
+        kept,
+        ..Surroundings::default()
+    };
+    ExclusionMask::new(&shapes, map_size_m)
+}
+
+/// [`mask_of`], `None` without shapes.
+fn clearing_of(kept: Vec<KeptShape>, map_size_m: f64) -> Option<ExclusionMask> {
+    (!kept.is_empty()).then(|| mask_of(kept, map_size_m))
+}
+
+/// Which plants are trunks: all that are no bush ([`plant_form`]).
+struct Forms<'a> {
+    tags: &'a BTreeMap<String, TreeTags>,
+    presets: &'a BTreeMap<String, FillPreset>,
+    preset_of: &'a BTreeMap<&'a str, &'a str>,
+}
+
+impl Forms<'_> {
+    fn is_trunk(&self, model: &str, feature: Option<&str>) -> bool {
+        let bush_preset = feature
+            .and_then(split_fill_id)
+            .and_then(|(fill, _)| self.preset_of.get(fill))
+            .and_then(|key| self.presets.get(*key))
+            .is_some_and(|p| p.form == Form::Bush);
+        plant_form(self.tags, model, bush_preset) == Form::Tree
+    }
+
+    /// Takes away the generated plants where `cleared` (forest objects, views, big rocks) and `under`
+    /// ([`VegetationParams::under_rocks`]) keep free, and notes the feet that the stones keep off. A plant that an
+    /// edit of the user touched stays (`origins`, of every plant of `built`).
+    fn clear(
+        &self,
+        built: &mut VegetationBuilt,
+        origins: &[TreeOrigin],
+        cleared: Option<&ExclusionMask>,
+        under: Option<&ExclusionMask>,
+    ) {
+        let mut feet = Feet::default();
+        let mut stays = Vec::with_capacity(built.objects.len());
+        for (object, origin) in built.objects.iter().zip(origins) {
+            let at = (object.x, object.y);
+            let feature = object.id.as_ref().map(|id| id.feature.as_str());
+            let trunk = self.is_trunk(&object.model, feature);
+            let form = if trunk { Form::Tree } else { Form::Bush };
+            let taken = |mask: Option<&ExclusionMask>| {
+                matches!(origin, TreeOrigin::Generated(_))
+                    && mask.is_some_and(|m| m.blocked(at, form))
+            };
+            let gone = taken(cleared);
+            if !gone {
+                feet.add(at, trunk);
+            }
+            stays.push(!gone && !taken(under));
+        }
+        built.feet = feet;
+        if stays.iter().all(|&stay| stay) {
+            return;
+        }
+        keep_where(&mut built.objects, &stays);
+        keep_where(&mut built.heights, &stays);
+        keep_where(&mut built.tilts, &stays);
+    }
+}
+
+/// Keeps the entries of `list` whose entry in `stays` is true.
+fn keep_where<T>(list: &mut Vec<T>, stays: &[bool]) {
+    let mut stays = stays.iter();
+    list.retain(|_| stays.next().copied().unwrap_or(true));
 }
 
 /// `project` with every `[[fill]]` model that the game's plant archives lack taken out (a model of a mod would
@@ -479,7 +565,7 @@ const FOREST_PRESETS: [&str; 4] = ["forest", "forest_edge", "undergrowth", "tree
 fn count_plants(
     report: &mut VegetationReport,
     p: &VegetationParams<'_>,
-    preset_of: &BTreeMap<&str, String>,
+    preset_of: &BTreeMap<&str, &str>,
     objects: &[PlacedObject],
 ) -> usize {
     let mut typed_by_osm = 0;
@@ -490,7 +576,7 @@ fn count_plants(
             .as_ref()
             .and_then(|id| split_fill_id(&id.feature))
             .map(|(fill, _)| fill);
-        let key = fill.and_then(|f| preset_of.get(f)).map(String::as_str);
+        let key = fill.and_then(|f| preset_of.get(f)).copied();
         let base = key
             .or(fill)
             .map_or("unknown", |k| k.split('/').next().unwrap_or(k));
@@ -563,7 +649,8 @@ fn plant_height(heightmap: &Heightmap, at: (f64, f64), extra_sink_m: f64) -> f32
 /// Applies the user's edits to the plants of `built` (see [`naves_core::vegetation::edits`]) and keeps the heights
 /// and tilts in step. A moved plant stands at the terrain of its new place and keeps its lean; a replaced one keeps
 /// its place and lean when the new model is a bush (`tags`) and stands upright otherwise; a plant of an edit that
-/// found none is upright at the terrain. The edits that found no plant go to `built.orphans`.
+/// found none is upright at the terrain. The edits that found no plant go to `built.orphans`. Gives back where each
+/// plant of `built` comes from.
 ///
 /// A moved or replaced plant gets its height from the terrain at its place, the slope sink and `belt_sink_m` of
 /// the plant as it is now (a belt pine is sunk by the belt's depth, a bush that replaced one is not).
@@ -573,9 +660,11 @@ pub fn apply_tree_edits_to(
     tags: &BTreeMap<String, TreeTags>,
     heightmap: &Heightmap,
     belt_sink_m: &dyn Fn(&PlacedObject) -> f64,
-) {
+) -> Vec<TreeOrigin> {
     if edits.is_empty() {
-        return;
+        return (0..built.objects.len())
+            .map(TreeOrigin::Generated)
+            .collect();
     }
     let edited = edit_trees(&built.objects, edits);
     let heights = std::mem::take(&mut built.heights);
@@ -604,21 +693,7 @@ pub fn apply_tree_edits_to(
     built.tilts = new_tilts;
     built.orphans = edited.orphans;
     built.applied = edited.applied;
-}
-
-/// The preset key of every fill id of `fills`.
-fn preset_by_fill(fills: &Fills) -> BTreeMap<&str, String> {
-    let mut out = BTreeMap::new();
-    for (id, preset) in fills
-        .areas
-        .iter()
-        .map(|a| (a.id.as_str(), &a.preset))
-        .chain(fills.lines.iter().map(|l| (l.id.as_str(), &l.preset)))
-        .chain(fills.points.iter().map(|q| (q.id.as_str(), &q.preset)))
-    {
-        out.entry(id).or_insert_with(|| preset.clone());
-    }
-    out
+    edited.origins
 }
 
 /// The share of the cells of the ground grid that are forest.

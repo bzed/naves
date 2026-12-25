@@ -4,14 +4,20 @@
 //! Place in the 3D view: the model hangs at the pointer as a box and a click puts it exactly there, on the ground or
 //! on the top of what is pointed at. The real 3D view is driven by the pointer; the scene is read, nothing is drawn.
 
+use std::sync::Arc;
+
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use naves_core::edits::objects::{Earthwork, HeightMode, PlacedModel};
+use naves_core::forestry::FOREST_PRESET;
+use naves_core::objects::{Leaning, ObjectId, PlacedObject, Tilt};
+use naves_core::rocks::ROCK_PRESET;
 use naves_render::{DVec3, Hit, Instance, ObjectKey, StandInKind, ViewPreset};
 
 use super::built::Setup;
 use super::stand_ins::{
-    BARREL, HOUSE, NOBODY_HAS, OAK, boxes, ground_at, in_3d, place, sets, with_trusses,
+    BARREL, HOUSE, NOBODY_HAS, OAK, TOWER, boxes, generated, ground_at, in_3d, place, sets,
+    with_trusses,
 };
 use super::viewport3d::{box_round, camera, press};
 use super::*;
@@ -21,6 +27,7 @@ use crate::gui::shortcuts::ToolId;
 use crate::gui::viewport::WorldPoint;
 use crate::gui::viewport::stand_ins::GHOST;
 use crate::gui::viewport::terrain::screen_of;
+use crate::gui::worker::RoadsState;
 
 /// Puts Place on the model `model`.
 fn hang(h: &mut Harness<'_, NavesApp>, model: &str) {
@@ -189,6 +196,47 @@ fn place_on_a_deck_uses_the_hit_height() {
     assert!((at.x - pointed.at.x).hypot(at.y - pointed.at.y) < 0.01);
     let key = ObjectKey::Placed(barrel.id);
     assert_eq!(boxes(h).remove(&key).unwrap().matrix, hanging.matrix);
+}
+
+#[test]
+fn the_status_line_names_the_rock_or_the_forest_object_below() {
+    let mut s = in_3d();
+    let h = &mut s.h;
+    let under = h.state().views.active().focus().unwrap().center;
+    for preset in [FOREST_PRESET, ROCK_PRESET] {
+        let id: ObjectId = format!("{preset}/big:1:1/0").parse().unwrap();
+        #[expect(clippy::cast_possible_truncation, reason = "metres of a map")]
+        let zero = ground_at(h, under.x, under.y) as f32;
+        let leaning = Leaning {
+            objects: vec![PlacedObject {
+                id: Some(id.clone()),
+                model: TOWER.to_string(),
+                x: under.x,
+                y: under.y,
+                yaw: 0.0,
+                scale: 4.0,
+            }],
+            zeros_m: vec![zero],
+            tilts: vec![Tilt::default()],
+        };
+        let mut changed = (*generated(h)).clone();
+        (changed.forestry, changed.rocks) = if preset == ROCK_PRESET {
+            (Leaning::default(), leaning)
+        } else {
+            (leaning, Leaning::default())
+        };
+        h.state_mut().roads = RoadsState::Ready(Arc::new(changed));
+        h.run_steps(2);
+        let key = ObjectKey::Built(id);
+        let top = top_of(&boxes(h)[&key]);
+        hang(h, BARREL);
+        let pos = screen(h, top);
+        hover(h, pos);
+        assert_eq!(h.state().pointed.clone().unwrap().hit, Hit::Object(key));
+        let status = h.state().place_status().unwrap();
+        let on = format!(" on {}", model_name(TOWER));
+        assert!(status.contains(&on), "{preset}: {status}");
+    }
 }
 
 #[test]

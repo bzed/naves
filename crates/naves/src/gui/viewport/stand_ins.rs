@@ -4,7 +4,7 @@
 //! The objects of the 3D view as boxes: which there are, where each stands and what kind of thing it is.
 //!
 //! What the last build made and what the user placed since are separate parts, so that an edit of one placed model
-//! leaves the others alone; the plants are a third one, because they are a layer of their own. Each part is made
+//! leaves the others alone; the plants and the rocks are a third one, because they are a layer of their own. Each part is made
 //! again only when something it depends on changed, on a thread of its own when it is large. The transform is the one
 //! of the world file ([`object_transform`]).
 //!
@@ -21,10 +21,10 @@ use naves_core::catalog::{
 };
 use naves_core::edits::objects::{ObjectAction, PlacedModel};
 use naves_core::heightmap::{Heightmap, MapGeo};
-use naves_core::objects::{ObjectId, PlacedObject};
+use naves_core::objects::{Leaning, ObjectId, PlacedObject, Tilt};
 use naves_core::render::MapLayer;
 use naves_core::vegetation::TREE_PRESET;
-use naves_export::build::{has_own_origin, is_piece_preset, is_road_preset};
+use naves_export::build::{has_own_origin, is_piece_preset, is_road_preset, leans};
 use naves_export::catalog_read::in_road_catalog_folder;
 use naves_export::generate::{Generated, Source};
 use naves_export::model_catalog::{Category, ModelInfo};
@@ -80,8 +80,8 @@ pub enum Ghost {
 pub struct Shown {
     /// How strongly the objects are drawn; [`None`] while their layer is hidden.
     pub objects: Option<f32>,
-    /// How strongly the plants are drawn; [`None`] while their layer is hidden.
-    pub plants: Option<f32>,
+    /// How strongly the plants and the rocks are drawn; [`None`] while their layer is hidden.
+    pub trees: Option<f32>,
     /// What is selected and under the pointer.
     pub marks: Marks,
 }
@@ -148,8 +148,8 @@ fn shape_of(catalogues: &Catalogues, preset: Option<&str>, model: &str) -> Shape
         .and_then(|read| read.catalog.model(model));
     let kind = kind_of(roads, info, preset, &key);
     let upright = is_upright(roads, preset, model);
-    let own_origin =
-        has_own_origin(roads, preset, model) || (roads.is_none() && road_folder(&key).is_some());
+    let own_origin = has_own_origin(roads, preset, model)
+        || (roads.is_none() && road_folder(&key).is_some() && !leans(preset));
     if let Some(info) = info {
         let mut max = info.bounds.max;
         let deck = roads.and_then(|roads| deck_of(roads, model));
@@ -188,7 +188,7 @@ fn deck_of(roads: &PieceCatalog, model: &str) -> Option<f32> {
 /// Whether the build puts `model`, made by `preset` or placed by the user, upright whatever its entry says.
 #[must_use]
 pub fn is_upright(roads: Option<&PieceCatalog>, preset: Option<&str>, model: &str) -> bool {
-    // it does not depend on how the entry turns the model, and the plants lean whatever their model. Without the road
+    // it does not depend on how the entry turns the model, and some lean whatever their model. Without the road
     // catalogue its models are told by their folder, so that they do not stand askew meanwhile
     let by_the_build = matches!(
         orientation_of(preset, model, roads, 0.0, 0.0),
@@ -196,7 +196,7 @@ pub fn is_upright(roads: Option<&PieceCatalog>, preset: Option<&str>, model: &st
     );
     let by_its_folder =
         roads.is_none() && in_road_catalog_folder(&model_key(model)) && !by_a_profile(preset);
-    preset != Some(TREE_PRESET) && (by_the_build || by_its_folder)
+    !leans(preset) && (by_the_build || by_its_folder)
 }
 
 /// Whether the engine lays a placed `model` on the ground whatever its height: a road piece or a junction, not a panel.
@@ -373,8 +373,8 @@ fn instance(
     instance
 }
 
-/// The boxes of what `generated` has besides the plants, without the `deleted` ones and without the placed models,
-/// which come from the edits.
+/// The boxes of the layer Objects that `generated` has, the forest objects among them, without the `deleted` ones and
+/// without the placed models, which come from the edits.
 pub(in crate::gui) fn built(
     generated: &Generated,
     deleted: &BTreeSet<ObjectId>,
@@ -385,7 +385,8 @@ pub(in crate::gui) fn built(
     let mut shapes = Shapes::new(catalogues);
     let of = generated.objects.iter().zip(&generated.heights);
     let turns = generated.pitches.iter().zip(&generated.rolls);
-    of.zip(turns)
+    let mut boxes: Vec<Instance> = of
+        .zip(turns)
         .enumerate()
         .filter_map(|(index, ((object, &height), (&pitch, &roll)))| {
             let key = match (&object.id, bridges.get(&index)) {
@@ -399,30 +400,53 @@ pub(in crate::gui) fn built(
             let turned = free(pitch, roll);
             Some(instance(key, object, height, shape, turned, ground))
         })
-        .collect()
+        .collect();
+    boxes.extend(leaning(
+        all_of(&generated.forestry),
+        deleted,
+        ground,
+        &mut shapes,
+    ));
+    boxes
 }
 
-/// The boxes of the plants of `generated`, without the `deleted` ones.
-fn plants(
+/// The boxes of the layer Trees: the plants and the rocks of `generated`, without the `deleted` ones.
+fn trees(
     generated: &Generated,
     deleted: &BTreeSet<ObjectId>,
     ground: &Heightmap,
     catalogues: &Catalogues,
 ) -> Vec<Instance> {
-    let mut shapes = Shapes::new(catalogues);
-    generated
-        .vegetation
-        .iter()
+    let plants = (generated.vegetation.iter())
         .zip(&generated.vegetation_heights)
-        .zip(&generated.vegetation_tilts)
-        .filter_map(|((object, &height), &tilt)| {
-            let id = object.id.as_ref().filter(|id| !deleted.contains(id))?;
-            let shape = shapes.of(Some(TREE_PRESET), &object.model);
-            let key = ObjectKey::Built(id.clone());
-            let leaning = Orientation::Leaning(tilt);
-            Some(instance(key, object, height, shape, leaning, ground))
-        })
-        .collect()
+        .zip(&generated.vegetation_tilts);
+    let objects = plants.chain(all_of(&generated.rocks));
+    leaning(objects, deleted, ground, &mut Shapes::new(catalogues)).collect()
+}
+
+/// An object, the height of its author's zero and its lean.
+type Standing<'a> = ((&'a PlacedObject, &'a f32), &'a Tilt);
+
+fn all_of(leaning: &Leaning) -> impl Iterator<Item = Standing<'_>> {
+    (leaning.objects.iter())
+        .zip(&leaning.zeros_m)
+        .zip(&leaning.tilts)
+}
+
+/// The boxes of `objects` that lean, without the `deleted` ones.
+fn leaning<'a>(
+    objects: impl Iterator<Item = Standing<'a>>,
+    deleted: &BTreeSet<ObjectId>,
+    ground: &Heightmap,
+    shapes: &mut Shapes<'a>,
+) -> impl Iterator<Item = Instance> {
+    objects.filter_map(move |((object, &height), &tilt)| {
+        let id = object.id.as_ref().filter(|id| !deleted.contains(id))?;
+        let shape = shapes.of(Some(id.preset.as_str()), &object.model);
+        let key = ObjectKey::Built(id.clone());
+        let turned = Orientation::Leaning(tilt);
+        Some(instance(key, object, height, shape, turned, ground))
+    })
 }
 
 /// Where the placed models stand: the parts of the project that matter for them.
@@ -662,7 +686,7 @@ struct Kept {
 pub struct StandIns {
     built: Part,
     placed: Part,
-    plants: Part,
+    trees: Part,
     ghost: Option<Kept>,
     /// The generated objects the edits delete, and the state of the edits they were read from.
     deleted: Arc<BTreeSet<ObjectId>>,
@@ -676,7 +700,7 @@ impl Default for StandIns {
         Self {
             built: Part::default(),
             placed: Part::default(),
-            plants: Part::default(),
+            trees: Part::default(),
             ghost: None,
             deleted: Arc::default(),
             deleted_of: None,
@@ -699,7 +723,7 @@ pub struct Ground<'a> {
 
 impl StandIns {
     /// The boxes to draw and pick this frame, brought up to date with `inputs`: the built objects, the placed models
-    /// and the plants, each only while its layer shows.
+    /// and the trees, each only while its layer shows.
     pub fn update(
         &mut self,
         ctx: &egui::Context,
@@ -731,10 +755,10 @@ impl StandIns {
             });
             sets.extend([of_the_build, placed]);
         }
-        if let Some(opacity) = inputs.shown.plants {
-            self.update_plants(ctx, inputs, &catalogues, ground);
+        if let Some(opacity) = inputs.shown.trees {
+            self.update_trees(ctx, inputs, &catalogues, ground);
             let gone = deleted_of(&self.deleted);
-            sets.push(self.plants.set(opacity, state, gone));
+            sets.push(self.trees.set(opacity, state, gone));
         }
         // what is not seen is not picked either
         sets.retain(|set| set.opacity > 0.0 && !set.objects.instances().is_empty());
@@ -795,8 +819,8 @@ impl StandIns {
             Ghost::Hanging(_) => GHOST_OPACITY,
             // as strong as the box it is taken from; one of a hidden layer is seen while it moves
             Ghost::Dragged(subject) => {
-                let layer = if subject.is_a_plant() {
-                    inputs.shown.plants
+                let layer = if subject.is_a_mark() {
+                    inputs.shown.trees
                 } else {
                     inputs.shown.objects
                 };
@@ -858,7 +882,9 @@ impl StandIns {
             deleted: Same::of(Some(&self.deleted)),
             edits: None,
         };
-        let count = inputs.generated.map_or(0, |g| g.objects.len());
+        let count = inputs
+            .generated
+            .map_or(0, |g| g.objects.len() + g.forestry.objects.len());
         let (generated, catalogues) = (inputs.generated.cloned(), catalogues.clone());
         let (deleted, heights) = (Arc::clone(&self.deleted), Arc::clone(ground.shown));
         let tiling = ground.tiling;
@@ -868,7 +894,7 @@ impl StandIns {
         });
     }
 
-    fn update_plants(
+    fn update_trees(
         &mut self,
         ctx: &egui::Context,
         inputs: &ObjectInputs<'_>,
@@ -877,19 +903,23 @@ impl StandIns {
     ) {
         let key = Key {
             generated: Same::of(inputs.generated),
-            // a plant stands where the build put it, whatever the terrain of the view
+            // A plant or a rock stands where the build put it, whatever the terrain of the view. Only a road piece in the
+            // place of one lies on the ground, as in the game; its corners follow a changed terrain with the next build,
+            // so that a stroke of a brush does not make the boxes of all plants again.
             ground: Same::of(None),
             roads: Same::of(None),
             models: Same::of(inputs.models),
             deleted: Same::of(Some(&self.deleted)),
             edits: None,
         };
-        let count = inputs.generated.map_or(0, |g| g.vegetation.len());
+        let count = inputs
+            .generated
+            .map_or(0, |g| g.vegetation.len() + g.rocks.objects.len());
         let (generated, catalogues) = (inputs.generated.cloned(), catalogues.clone());
         let (deleted, heights) = (Arc::clone(&self.deleted), Arc::clone(ground.shown));
         let tiling = ground.tiling;
-        self.plants.update(ctx, key, (count, self.inline), move || {
-            let boxes = generated.map(|g| plants(&g, &deleted, &heights, &catalogues));
+        self.trees.update(ctx, key, (count, self.inline), move || {
+            let boxes = generated.map(|g| trees(&g, &deleted, &heights, &catalogues));
             Objects::new(boxes.unwrap_or_default(), tiling)
         });
     }
@@ -975,7 +1005,7 @@ impl NavesApp {
     pub(in crate::gui) fn shown_objects(&self, generated: Option<&Generated>) -> Shown {
         Shown {
             objects: self.layer_opacity(MapLayer::Objects),
-            plants: self.layer_opacity(MapLayer::Trees),
+            trees: self.layer_opacity(MapLayer::Trees),
             marks: self.object_marks(generated),
         }
     }

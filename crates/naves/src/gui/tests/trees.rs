@@ -12,7 +12,8 @@ use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use naves_core::edits::objects::{ObjectAction, ObjectEdits};
-use naves_core::objects::{ObjectId, PlacedObject};
+use naves_core::objects::{ObjectId, PlacedObject, Tilt};
+use naves_core::rocks::ROCK_PRESET;
 use naves_core::vegetation::TREE_PRESET;
 
 use super::edit::wait_for_the_session;
@@ -421,4 +422,85 @@ fn a_tree_that_moved_far_is_looked_for_in_the_whole_list_once() {
         "{} walks over the whole list",
         index.whole_list_walks()
     );
+}
+
+const ROCK: &str = "dz\\rocks\\stone1.p3d";
+
+/// A stone and a big rock beside the trees, 20 and 40 m north of the first; their ids name the 32 m tiles they are in.
+fn add_rocks(s: &mut Forest) -> [ObjectId; 2] {
+    let (x, y) = s.clear;
+    #[expect(clippy::cast_possible_truncation, reason = "small test coordinates")]
+    let tile = |v: f64| (v / 32.0).floor() as i32;
+    let id = |kind: &str, (x, y): (f64, f64)| ObjectId {
+        preset: ROCK_PRESET.to_string(),
+        feature: format!("{kind}:{}:{}", tile(x), tile(y)),
+        slot: 0,
+    };
+    let places = [("stone", (x, y + 20.0)), ("big", (x, y + 40.0))];
+    let mut changed = (*s.h.state().generated_roads().unwrap()).clone();
+    for (kind, at) in places {
+        changed.rocks.objects.push(PlacedObject {
+            id: Some(id(kind, at)),
+            model: ROCK.to_string(),
+            x: at.0,
+            y: at.1,
+            yaw: 0.0,
+            scale: 1.0,
+        });
+        changed.rocks.zeros_m.push(0.0);
+        changed.rocks.tilts.push(Tilt::default());
+    }
+    let state = s.h.state_mut();
+    state.rock_index = TreeIndex::rocks(&changed.rocks.objects);
+    state.roads = RoadsState::Ready(Arc::new(changed));
+    s.h.run_steps(2);
+    places.map(|(kind, at)| id(kind, at))
+}
+
+#[test]
+fn rocks_are_shown_and_picked_like_trees() {
+    let mut s = forest();
+    let [stone, big] = add_rocks(&mut s);
+    s.h.key_press(Key::Num7);
+    s.h.run_steps(3);
+    s.look(5.0);
+    assert_eq!(s.marks(), 0, "zoomed out there are none");
+    s.click(s.clear.0, s.clear.1 + 20.0);
+    assert_eq!(s.target(), None);
+    s.look(0.5);
+    assert_eq!(s.marks(), 7, "five trees and two rocks");
+    s.click(s.clear.0, s.clear.1 + 40.0);
+    assert_eq!(s.target(), Some(Target::Built(big.clone())));
+    let origin = s.h.state().selection.as_ref().unwrap().origin.clone();
+    assert_eq!(origin.as_deref(), Some("Placed as a big rock."));
+    s.click(s.clear.0, s.clear.1 + 20.0);
+    assert_eq!(s.target(), Some(Target::Built(stone.clone())));
+    let origin = s.h.state().selection.as_ref().unwrap().origin.clone();
+    assert_eq!(origin.as_deref(), Some("Placed as a stone."));
+    // found by the tile its id names, without a walk over all rocks
+    assert!(s.h.state().built_object(&stone).is_some());
+    assert_eq!(s.h.state().rock_index.whole_list_walks(), 0);
+    assert!(
+        s.h.state()
+            .built_shapes()
+            .iter()
+            .any(|shape| matches!(shape, OverlayShape::Handle(_)))
+    );
+    s.h.key_press(Key::X);
+    s.h.run_steps(3);
+    let edits = s.saved().objects;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(edits[0].object, stone);
+    assert_eq!(edits[0].edit, ObjectAction::Deleted);
+    assert_eq!(edits[0].generated_model, ROCK);
+    // the outline of what was taken away is shown with the rocks only
+    let removed = |s: &Forest| {
+        s.h.state()
+            .built_shapes()
+            .iter()
+            .any(|shape| matches!(shape, OverlayShape::Outline { removed: true, .. }))
+    };
+    assert!(removed(&s));
+    s.look(5.0);
+    assert!(!removed(&s));
 }

@@ -34,7 +34,7 @@ pub enum Orientation {
         /// Right side down.
         roll_rad: f64,
     },
-    /// Leaning from the vertical: the plants.
+    /// Leaning from the vertical: the plants, the forest objects and the rocks (see [`crate::build::leans`]).
     Leaning(Tilt),
 }
 
@@ -42,7 +42,7 @@ pub enum Orientation {
 /// part, a junction, a panel or a bridge of the road catalogue (see [`built_upright`]). The pieces the rail and water
 /// stages made keep their pitch whatever their model, because it is that of their profile. `preset` is the one that
 /// generated the object, [`None`] for a model the user placed; `catalog` is [`None`] where no object can be a part of
-/// it. The plants are not asked for here: they lean.
+/// it. The plants, the forest objects and the rocks are not asked for here: they lean.
 #[must_use]
 pub fn orientation_of(
     preset: Option<&str>,

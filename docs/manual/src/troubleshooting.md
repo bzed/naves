@@ -653,6 +653,22 @@ over the ground, 1 m over another line) or, on a small line, is longer than the 
 look at it and decide. The finding also tells of wires that pass over a model you placed, or one you put in the place
 of a generated one, with their height above the ground; check that they clear it. Nothing is changed there.
 
+## Forest objects and rocks
+
+Forest objects and rocks are not switched on yet; this finding and this error are ones they will give. The error comes
+from the build only. The finding also comes when the roads are generated, so the editor lists it too.
+
+**`the model ... of a forest object or a rock cannot be read from the DayZ install: ...`** or
+**`the installed model ... is ..., Náves knows it with ...; its box has to be measured again`**
+The build stands the forest objects and rocks on the ground by the measured boxes of the game's models. A model that
+the DayZ install lacks, cannot be read, or has a box more than 5 cm off (a game update, or a mod that overrides it)
+stops the build. Verify the game files in Steam, take the overriding mod out of the project, or report it to Náves.
+
+**`forest_object_left_out` (warning)**
+A hunting stand or feeding place of OpenStreetMap (`amenity=hunting_stand`, `amenity=game_feeding`) has no free
+place within 25 m of where it is mapped: a road, water, a building, a lot or the like is in the way, or, for a stand,
+the wires of a power line or an aerialway. It is left out. The finding names the OpenStreetMap element.
+
 ## Roads
 
 **`.../structures_roads.pbo not found; the road pieces are read from the DayZ Server install`**

@@ -13,10 +13,12 @@ use naves_core::catalog::{BridgeModel, PieceCatalog};
 use naves_core::culvert::PIPE_PRESET;
 use naves_core::edits::By;
 use naves_core::edits::objects::{HeightMode, NewModel, NewObjectEdit, ObjectAction};
+use naves_core::forestry::FOREST_PRESET;
 use naves_core::objects::{ObjectId, PlacedObject};
 use naves_core::power::POWER_PRESET;
 use naves_core::power::models::WOOD5;
 use naves_core::render::MapLayer;
+use naves_core::rocks::ROCK_PRESET;
 use naves_core::vegetation::TREE_PRESET;
 use naves_export::build::has_own_origin;
 use naves_export::generate::Generated;
@@ -33,6 +35,7 @@ use crate::gui::edit::hit::Target;
 use crate::gui::levels::Level;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::theme::map_objects;
+use crate::gui::trees::TreeIndex;
 use crate::gui::viewport::terrain::screen_of;
 use crate::gui::viewport::{Pointed, ViewFocus, ViewportSet, WorldPoint, default_views};
 use crate::gui::worker::{ModelsError, RoadsState};
@@ -759,6 +762,135 @@ fn a_plant_leans_and_belongs_to_the_layer_of_the_trees() {
     s.h.state_mut().panel.on.remove(&MapLayer::Objects);
     s.h.run_steps(2);
     assert_eq!(boxes(&s.h).into_keys().collect::<Vec<_>>(), [key]);
+}
+
+/// The heights of the plants are those of their author's zero, not of the middle of the model: the build adds the
+/// centre once, and so does the view.
+#[test]
+fn a_plant_stands_with_the_zero_of_its_author_on_its_height() {
+    let mut s = in_3d();
+    let mut changed = (*generated(&s.h)).clone();
+    // an oak grown to double size and another model, both with their zero at a corner of their floor
+    for (slot, model, scale) in [(4, OAK, 2.0), (5, HOUSE, 1.0)] {
+        changed.vegetation.push(PlacedObject {
+            id: Some(format!("{TREE_PRESET}/forest:1:1/{slot}").parse().unwrap()),
+            model: model.to_string(),
+            x: 700.0,
+            y: 640.0,
+            yaw: 0.0,
+            scale,
+        });
+        changed.vegetation_heights.push(500.0);
+        changed.vegetation_tilts.push(Tilt::default());
+    }
+    let keys: Vec<ObjectKey> = (changed.vegetation.iter())
+        .map(|o| ObjectKey::Built(o.id.clone().unwrap()))
+        .collect();
+    s.h.state_mut().roads = RoadsState::Ready(Arc::new(changed));
+    s.h.run_steps(2);
+    let boxes = boxes(&s.h);
+    let oak = boxes[&keys[0]].corners().unwrap();
+    assert_near(oak[0], DVec3::new(700.0, 640.0, 500.0));
+    assert!((oak[4].z - 516.0).abs() < 0.02, "8 m doubled: {}", oak[4]);
+    let house = boxes[&keys[1]].corners().unwrap();
+    assert_near(house[0], DVec3::new(700.0, 640.0, 500.0));
+}
+
+/// The stages of the forest objects and the rocks are off in a real build, so the test puts one of each into the build
+/// the editor holds: a hunting stand (the house of the tests) and a rock (its barrel), both leaning.
+fn with_a_stand_and_a_rock(s: &mut Setup) -> [PlacedObject; 2] {
+    let object = |id: String, model: &str, x: f64| PlacedObject {
+        id: Some(id.parse().unwrap()),
+        model: model.to_string(),
+        x,
+        y: 640.0,
+        yaw: 0.7,
+        scale: 1.5,
+    };
+    let stand = object(format!("{FOREST_PRESET}/way/70/0"), HOUSE, 700.0);
+    let rock = object(format!("{ROCK_PRESET}/big:21:20/0"), BARREL, 760.0);
+    let mut changed = (*generated(&s.h)).clone();
+    for (leaning, object) in [(&mut changed.forestry, &stand), (&mut changed.rocks, &rock)] {
+        leaning.objects.push(object.clone());
+        leaning.zeros_m.push(500.0);
+        leaning.tilts.push(LEAN);
+    }
+    let app = s.h.state_mut();
+    app.rock_index = TreeIndex::rocks(&changed.rocks.objects);
+    app.roads = RoadsState::Ready(Arc::new(changed));
+    s.h.run_steps(2);
+    [stand, rock]
+}
+
+const LEAN: Tilt = Tilt {
+    angle: 0.3,
+    azimuth: 2.0,
+};
+
+fn built_key(object: &PlacedObject) -> ObjectKey {
+    ObjectKey::Built(object.id.clone().unwrap())
+}
+
+#[test]
+fn forest_objects_and_rocks_stand_as_the_world_file_has_them() {
+    let mut s = in_3d();
+    let objects = with_a_stand_and_a_rock(&mut s);
+    let kinds = [StandInKind::Building, StandInKind::Prop];
+    for (object, kind) in objects.iter().zip(kinds) {
+        let b = boxes(&s.h).remove(&built_key(object)).expect("a box");
+        assert_eq!(b.kind, kind);
+        let centre = {
+            let read = s.h.state().browser.shared().unwrap();
+            read.catalog.model(&object.model).unwrap().centre
+        };
+        assert!(centre.iter().any(|c| c.abs() > 0.5), "{centre:?}");
+        let turned = Orientation::Leaning(LEAN);
+        let want = object_matrix(&object_transform(object, 500.0, turned, Some(centre)));
+        for (got, want) in b.matrix.iter().flatten().zip(want.iter().flatten()) {
+            assert!((got - want).abs() < 1e-3, "{}: {got} {want}", object.model);
+        }
+    }
+}
+
+#[test]
+fn forest_objects_go_with_the_objects_and_rocks_with_the_trees() {
+    let mut s = in_3d();
+    let [stand, rock] = with_a_stand_and_a_rock(&mut s).map(|o| built_key(&o));
+    let there = |s: &Setup| {
+        let boxes = boxes(&s.h);
+        (boxes.contains_key(&stand), boxes.contains_key(&rock))
+    };
+    assert_eq!(there(&s), (true, true));
+    s.h.state_mut().panel.on.remove(&MapLayer::Trees);
+    s.h.run_steps(2);
+    assert_eq!(there(&s), (true, false));
+    s.h.state_mut().panel.on.insert(MapLayer::Trees);
+    s.h.state_mut().panel.on.remove(&MapLayer::Objects);
+    s.h.run_steps(2);
+    assert_eq!(there(&s), (false, true));
+}
+
+#[test]
+fn a_forest_object_and_a_rock_are_selected_and_taken_away_in_3d() {
+    let mut s = in_3d();
+    let objects = with_a_stand_and_a_rock(&mut s);
+    for object in objects {
+        let key = built_key(&object);
+        let hit = Hit::Object(key.clone());
+        let picked =
+            crate::gui::selection::pick_hit(s.h.state(), &hit, egui::Modifiers::NONE).unwrap();
+        assert_eq!(
+            picked.target,
+            Some(Target::Built(object.id.clone().unwrap()))
+        );
+        s.h.state_mut().selection = Some(picked);
+        s.h.run_steps(2);
+        assert_eq!(marks(&s.h).selected, std::slice::from_ref(&key));
+        assert!(boxes(&s.h).contains_key(&key), "{key:?}");
+        s.h.key_press(Key::X);
+        s.h.run_steps(2);
+        assert!(!boxes(&s.h).contains_key(&key), "{key:?}");
+    }
 }
 
 #[test]

@@ -13,7 +13,9 @@ use naves_core::edits::objects::ObjectAction;
 use naves_core::edits::{
     Attached, By, Height, HeightMode, NewModel, NewShape, ObjectEdits, ShapeKind, Stage,
 };
+use naves_core::forestry::FOREST_PRESET;
 use naves_core::heightmap::MapGeo;
+use naves_core::objects::Tilt;
 use naves_core::objects::{ObjectId, Override, Overrides, PinnedEdit, PlacedObject};
 use naves_core::power::POWER_PRESET;
 use naves_core::power::models::{HV_TOWER, WOOD5};
@@ -517,6 +519,135 @@ fn a_tower_says_that_it_is_a_tower() {
         selection.origin.as_deref(),
         Some("Tower of the power line node/7.")
     );
+}
+
+/// Puts a forest object into the build the editor holds.
+pub(super) fn inject_forest(app: &mut NavesApp, id: &ObjectId, (x, y): (f64, f64)) {
+    let mut changed = (*app.generated_roads().expect("the roads are built")).clone();
+    changed.forestry.objects.push(PlacedObject {
+        id: Some(id.clone()),
+        model: STAND.to_string(),
+        x,
+        y,
+        yaw: 0.0,
+        scale: 1.0,
+    });
+    changed.forestry.zeros_m.push(0.0);
+    changed.forestry.tilts.push(Tilt::default());
+    app.roads = RoadsState::Ready(std::sync::Arc::new(changed));
+}
+
+pub(super) const STAND: &str = "dz\\structures\\residential\\misc\\misc_deerstand1.p3d";
+
+/// The hunting stands and the other forest objects are objects like the poles: picked, told where they come from,
+/// moved, taken away and reset. The stage is off in a real build, so the test puts them into the build the editor
+/// holds.
+#[test]
+fn a_forest_object_can_be_selected_and_moved() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let app = app(root.path(), &dir);
+    let (fake, handle) = FakeViewport::new();
+    let views: Vec<Box<dyn Viewport>> = vec![Box::new(fake)];
+    let mut h = state_harness(app.with_views(views));
+    step_until(&mut h, |h| {
+        matches!(h.state().heightmap, HeightmapState::Ready(_))
+            && !matches!(h.state().roads, RoadsState::Generating)
+    });
+    let id_of = |feature: &str, slot: u32| ObjectId {
+        preset: FOREST_PRESET.to_string(),
+        feature: feature.to_string(),
+        slot,
+    };
+    let mapped = id_of("way/70", 0);
+    let random = id_of("beetle_trap:1:2", 3);
+    inject_forest(h.state_mut(), &mapped, (750.0, 750.0));
+    inject_forest(h.state_mut(), &random, (850.0, 750.0));
+    h.key_press(Key::Num7);
+    h.run_steps(3);
+    let send = |h: &mut egui_kittest::Harness<'static, NavesApp>, events: &[ViewEvent]| {
+        handle.borrow_mut().queued.extend_from_slice(events);
+        h.run_steps(3);
+    };
+    let modifiers = Modifiers::NONE;
+    let click = |x: f64| ViewEvent::Click {
+        at: WorldPoint { x, y: 750.0 },
+        modifiers,
+        on: Pointed::flat(WorldPoint { x, y: 750.0 }),
+    };
+    send(&mut h, &[click(850.0)]);
+    let selection = h.state().selection.clone().expect("the trap is picked");
+    assert_eq!(selection.target, Some(Target::Built(random.clone())));
+    assert_eq!(selection.origin.as_deref(), Some("Placed in the forest."));
+    send(&mut h, &[click(750.0)]);
+    let selection = h.state().selection.clone().expect("the stand is picked");
+    assert_eq!(selection.target, Some(Target::Built(mapped.clone())));
+    assert_eq!(
+        selection.origin.as_deref(),
+        Some("From OpenStreetMap way/70.")
+    );
+    h.key_press(Key::G);
+    h.run_steps(3);
+    let at = WorldPoint { x: 750.0, y: 750.0 };
+    let to = WorldPoint { x: 756.0, y: 756.0 };
+    send(
+        &mut h,
+        &[
+            ViewEvent::Press {
+                at,
+                modifiers,
+                on: Pointed::flat(at),
+            },
+            ViewEvent::Drag {
+                at: to,
+                modifiers,
+                on: Pointed::flat(to),
+            },
+            ViewEvent::Release {
+                at: to,
+                modifiers,
+                on: Pointed::flat(to),
+            },
+        ],
+    );
+    let saved = ObjectEdits::load(&dir).unwrap();
+    assert_eq!(saved.objects.len(), 1, "{:?}", saved.objects);
+    assert_eq!(saved.objects[0].object, mapped);
+    assert_eq!(saved.objects[0].generated_model, STAND);
+    assert!(matches!(saved.objects[0].edit, ObjectAction::Moved { .. }));
+    // the edited object is outlined
+    assert_ne!(h.state().built_shapes().len(), 0);
+    h.key_press(Key::X);
+    h.run_steps(3);
+    let saved = ObjectEdits::load(&dir).unwrap();
+    assert!(matches!(saved.objects[0].edit, ObjectAction::Deleted));
+    h.get_by_role_and_label(Role::Button, "Reset")
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Reset").click();
+    h.run_steps(3);
+    assert_eq!(ObjectEdits::load(&dir).unwrap().objects.len(), 0);
+}
+
+/// A forest object is hit by its box also when no catalogue gives its footprint, as the build takes it.
+#[test]
+fn a_forest_object_is_hit_by_its_box_without_a_catalogue() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let app = app(root.path(), &dir);
+    let origin = WorldPoint { x: 500.0, y: 500.0 };
+    // so many map metres per model metre that the stand, under 3 m wide, is far larger than the hit tolerance
+    let far = app.hit_tolerance_m();
+    let hit = |x: f64| {
+        let at = WorldPoint {
+            x: origin.x + x,
+            y: origin.y,
+        };
+        app.piece_hit(STAND, origin, 0.0, 10.0 * far, at)
+    };
+    // the author's zero is east of the middle: the box reaches 2.3 m west of it and 0.27 m east
+    assert!(hit(-5.0 * far));
+    assert!(!hit(5.0 * far));
 }
 
 /// The next build has a moved pole where it was put, turned to face its lines; a second drag turns nothing.
