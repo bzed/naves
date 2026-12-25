@@ -11,6 +11,7 @@ function filter() {
   const wanted = {
     in: (d) => d.in === "1", out: (d) => d.in === "0",
     tag: (d) => d.tag === "1", rule: (d) => d.tag === "0",
+    apart: (d) => d.apart === "1",
   }[show] ?? (() => true);
   let count = 0;
   for (const f of figures) {
@@ -30,7 +31,7 @@ scale();
 filter();
 
 document.addEventListener("pointermove", (event) => {
-  const svg = event.target.closest?.("figure > svg");
+  const svg = event.target.closest?.("figure svg");
   if (!svg) {
     by("place").textContent = "";
     return;

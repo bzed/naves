@@ -3,8 +3,8 @@
 
 //! The contact sheet of the building models: a page to check their entrances, categories and tags by eye.
 //!
-//! The page is one file that loads nothing, and shows shapes of the game: it is for the developer who made it and is
-//! never committed or published. The example `building-sheet` writes it.
+//! The page loads nothing but its own pictures, which lie in a folder beside it, and shows shapes of the game: it is
+//! for the developer who made it and is never committed or published. The example `building-sheet` writes it.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -23,6 +23,47 @@ const CUT_M: f64 = 1.2;
 const ARROW_M: f64 = 1.6;
 /// Free ground around a drawing, for the arrows and their heights.
 const MARGIN_M: f64 = 2.5;
+
+/// The visible mesh and the outline differ in size when it is by more than this, and by more than this part.
+const APART_M: f64 = 2.0;
+const APART_PART: f64 = 0.15;
+
+/// A model of the sheet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    /// What the catalogue knows about it.
+    pub model: BuildingModel,
+    /// What its drawing is made of.
+    pub meshes: Meshes,
+    /// Pictures of it, as paths from the page.
+    pub pictures: Vec<String>,
+    /// Width (x), height (y) and length (z) of its visible mesh, if known.
+    pub size: Option<[f64; 3]>,
+}
+
+/// Width (x), height with the foundation (y) and length (z) of what the catalogue knows.
+fn known_size(model: &BuildingModel) -> [f64; 3] {
+    let extent = |of: fn(&Point) -> f64| {
+        let values = || model.shape.outline.iter().map(of);
+        let (low, high) = (
+            values().fold(f64::INFINITY, f64::min),
+            values().fold(f64::NEG_INFINITY, f64::max),
+        );
+        (high - low).max(0.0)
+    };
+    [
+        extent(|p| p.0),
+        model.shape.height + model.shape.depth,
+        extent(|p| p.1),
+    ]
+}
+
+/// Whether the visible mesh is so much larger or smaller that one should look why.
+fn is_apart(seen: [f64; 3], known: [f64; 3]) -> bool {
+    seen.iter()
+        .zip(known)
+        .any(|(a, b)| (a - b).abs() > APART_M && (a - b).abs() > APART_PART * a.max(b))
+}
 
 /// All categories in the order of the page; what is never chosen comes last.
 const CATEGORIES: [Category; 23] = [
@@ -267,62 +308,8 @@ fn set_by(tag: &Tag) -> String {
     set.join(", ")
 }
 
-fn figure(out: &mut String, model: &BuildingModel, meshes: &Meshes, tag: Option<&Tag>) {
-    let shape = &model.shape;
-    let file = model.path.rsplit('\\').next().unwrap_or(&model.path);
-    let name = file.strip_suffix(".p3d").unwrap_or(file);
-    push(
-        out,
-        format_args!(
-            "<figure data-text=\"{}\" data-in=\"{}\" data-tag=\"{}\">{}<figcaption><h3>{}</h3>",
-            escape(&model.path),
-            u8::from(shape.enterable),
-            u8::from(tag.is_some()),
-            drawing(model, meshes),
-            escape(name),
-        ),
-    );
-    let (l, w) = shape.rect.half;
-    push(
-        out,
-        format_args!(
-            "<p>{:.1} × {:.1} m, {:.1} m high, {} {}</p><p>Style {}, {}{}</p>",
-            2.0 * l,
-            2.0 * w,
-            shape.height,
-            model.storeys,
-            if model.storeys == 1 {
-                "storey"
-            } else {
-                "storeys"
-            },
-            word(model.style),
-            if shape.enterable {
-                "can be entered"
-            } else {
-                "<strong>cannot be entered</strong>"
-            },
-            if model.loot { ", has loot" } else { "" },
-        ),
-    );
-    if !model.usage.is_empty() {
-        push(
-            out,
-            format_args!("<p>Used in {}</p>", escape(model.usage.join(", "))),
-        );
-    }
-    if let Some(tag) = tag {
-        push(
-            out,
-            format_args!(
-                "<p class=\"tagged\">Tag file sets {}{}</p>",
-                set_by(tag),
-                tag.weight
-                    .map_or_else(String::new, |weight| format!(" (weight {weight})"))
-            ),
-        );
-    }
-    let entrances = &shape.entrances;
+/// How many entrances there are, and what is known of each when opened.
+fn entrance_list(out: &mut String, entrances: &[Entrance]) {
     if entrances.is_empty() {
         out.push_str("<p>No entrance</p>");
     } else {
@@ -349,6 +336,92 @@ fn figure(out: &mut String, model: &BuildingModel, meshes: &Meshes, tag: Option<
         }
         out.push_str("</ul></details>");
     }
+}
+
+fn figure(out: &mut String, entry: &Entry, tag: Option<&Tag>) {
+    let model = &entry.model;
+    let known = known_size(model);
+    let apart = entry.size.is_some_and(|seen| is_apart(seen, known));
+    let shape = &model.shape;
+    let file = model.path.rsplit('\\').next().unwrap_or(&model.path);
+    let name = file.strip_suffix(".p3d").unwrap_or(file);
+    push(
+        out,
+        format_args!(
+            "<figure data-text=\"{}\" data-in=\"{}\" data-tag=\"{}\" data-apart=\"{}\"><div class=\"views\">{}",
+            escape(&model.path),
+            u8::from(shape.enterable),
+            u8::from(tag.is_some()),
+            u8::from(apart),
+            drawing(model, &entry.meshes),
+        ),
+    );
+    for picture in &entry.pictures {
+        push(
+            out,
+            format_args!(
+                "<a href=\"{0}\"><img src=\"{0}\" loading=\"lazy\" alt=\"Picture of {1}\"></a>",
+                escape(picture),
+                escape(name)
+            ),
+        );
+    }
+    push(
+        out,
+        format_args!("</div><figcaption><h3>{}</h3>", escape(name)),
+    );
+    let (l, w) = shape.rect.half;
+    push(
+        out,
+        format_args!(
+            "<p>{:.1} × {:.1} m, {:.1} m high, {} {}</p><p>Style {}, {}{}</p>",
+            2.0 * l,
+            2.0 * w,
+            shape.height,
+            model.storeys,
+            if model.storeys == 1 {
+                "storey"
+            } else {
+                "storeys"
+            },
+            word(model.style),
+            if shape.enterable {
+                "can be entered"
+            } else {
+                "<strong>cannot be entered</strong>"
+            },
+            if model.loot { ", has loot" } else { "" },
+        ),
+    );
+    if let Some([x, y, z]) = entry.size {
+        let [known_x, known_y, known_z] = known;
+        push(
+            out,
+            format_args!(
+                "<p{}>Visible: x {x:.1}, z {z:.1}, y {y:.1} m<br>Outline: x {known_x:.1}, z {known_z:.1}, y {known_y:.1} m{}</p>",
+                if apart { " class=\"apart\"" } else { "" },
+                if apart { "<br>These differ much" } else { "" },
+            ),
+        );
+    }
+    if !model.usage.is_empty() {
+        push(
+            out,
+            format_args!("<p>Used in {}</p>", escape(model.usage.join(", "))),
+        );
+    }
+    if let Some(tag) = tag {
+        push(
+            out,
+            format_args!(
+                "<p class=\"tagged\">Tag file sets {}{}</p>",
+                set_by(tag),
+                tag.weight
+                    .map_or_else(String::new, |weight| format!(" (weight {weight})"))
+            ),
+        );
+    }
+    entrance_list(out, &shape.entrances);
     push(
         out,
         format_args!(
@@ -358,17 +431,50 @@ fn figure(out: &mut String, model: &BuildingModel, meshes: &Meshes, tag: Option<
     );
 }
 
+/// The section of what the tag file leaves out, and its line in the list of categories.
+fn excluded(nav: &mut String, body: &mut String, tags: &Tags) {
+    let left_out: Vec<&String> = tags
+        .models
+        .iter()
+        .filter(|(_, tag)| tag.exclude)
+        .map(|(path, _)| path)
+        .collect();
+    push(
+        nav,
+        format_args!(
+            "<li class=\"apart\"><a href=\"#excluded\">excluded</a> <b>{}</b></li>",
+            left_out.len()
+        ),
+    );
+    body.push_str(
+        "<section id=\"excluded\"><h2>excluded</h2><p class=\"about\">The tag file leaves these out of the \
+         catalogue: <code>exclude = true</code></p><ul class=\"paths\">",
+    );
+    for path in left_out {
+        push(
+            body,
+            format_args!(
+                "<li><code title=\"Click to copy\">{}</code></li>",
+                escape(path)
+            ),
+        );
+    }
+    body.push_str("</ul></section>");
+}
+
 /// The whole page: the models by category, the smallest first, then the special ones and what the tag file leaves out.
+/// `notes` stand at the top, `warnings` at the end.
 #[must_use]
-pub fn page(models: &[(BuildingModel, Meshes)], tags: &Tags, warnings: &[String]) -> String {
+pub fn page(models: &[Entry], tags: &Tags, notes: &[String], warnings: &[String]) -> String {
     let area = |m: &BuildingModel| m.shape.rect.half.0 * m.shape.rect.half.1;
     let (mut nav, mut body) = (String::new(), String::new());
     for category in CATEGORIES {
-        let mut some: Vec<&(BuildingModel, Meshes)> = models
+        let mut some: Vec<&Entry> = models
             .iter()
-            .filter(|(m, _)| m.category == category)
+            .filter(|entry| entry.model.category == category)
             .collect();
-        some.sort_by(|(a, _), (b, _)| {
+        some.sort_by(|a, b| {
+            let (a, b) = (&a.model, &b.model);
             area(a)
                 .total_cmp(&area(b))
                 .then_with(|| a.path.cmp(&b.path))
@@ -389,7 +495,10 @@ pub fn page(models: &[(BuildingModel, Meshes)], tags: &Tags, warnings: &[String]
                 some.len()
             ),
         );
-        let inside = some.iter().filter(|(m, _)| m.shape.enterable).count();
+        let inside = some
+            .iter()
+            .filter(|entry| entry.model.shape.enterable)
+            .count();
         push(
             &mut body,
             format_args!(
@@ -403,38 +512,12 @@ pub fn page(models: &[(BuildingModel, Meshes)], tags: &Tags, warnings: &[String]
                 }
             ),
         );
-        for (model, meshes) in some {
-            figure(&mut body, model, meshes, tags.models.get(&model.path));
+        for entry in some {
+            figure(&mut body, entry, tags.models.get(&entry.model.path));
         }
         body.push_str("</div></section>");
     }
-    let left_out: Vec<&String> = tags
-        .models
-        .iter()
-        .filter(|(_, tag)| tag.exclude)
-        .map(|(path, _)| path)
-        .collect();
-    push(
-        &mut nav,
-        format_args!(
-            "<li class=\"apart\"><a href=\"#excluded\">excluded</a> <b>{}</b></li>",
-            left_out.len()
-        ),
-    );
-    body.push_str(
-        "<section id=\"excluded\"><h2>excluded</h2><p class=\"about\">The tag file leaves these out of the \
-         catalogue: <code>exclude = true</code></p><ul class=\"paths\">",
-    );
-    for path in left_out {
-        push(
-            &mut body,
-            format_args!(
-                "<li><code title=\"Click to copy\">{}</code></li>",
-                escape(path)
-            ),
-        );
-    }
-    body.push_str("</ul></section>");
+    excluded(&mut nav, &mut body, tags);
     if !warnings.is_empty() {
         body.push_str("<section id=\"warnings\"><h2>warnings</h2><ul class=\"paths\">");
         for warning in warnings {
@@ -443,11 +526,21 @@ pub fn page(models: &[(BuildingModel, Meshes)], tags: &Tags, warnings: &[String]
         body.push_str("</ul></section>");
         nav.push_str("<li><a href=\"#warnings\">warnings</a></li>");
     }
-    include_str!("building_sheet/page.html")
+    let mut said = String::new();
+    for note in notes {
+        push(
+            &mut said,
+            format_args!("<p class=\"note\">{}</p>", escape(note)),
+        );
+    }
+    // the texts of the game files and of other programs go in last, so that nothing in them is replaced
+    let page = include_str!("building_sheet/page.html")
         .replace("{{style}}", include_str!("building_sheet/page.css"))
         .replace("{{script}}", include_str!("building_sheet/page.js"))
         .replace("{{count}}", &models.len().to_string())
-        .replace("{{nav}}", &nav)
-        // last, as it holds texts of the game files
-        .replace("{{body}}", &body)
+        .replace("{{nav}}", &nav);
+    match page.split_once("{{body}}") {
+        Some((before, after)) => [before, &said, &body, after].concat(),
+        None => page,
+    }
 }

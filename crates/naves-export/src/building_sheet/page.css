@@ -54,7 +54,7 @@ nav ul { list-style: none; margin: 0; padding: 0; }
 nav li { display: flex; justify-content: space-between; padding: .14rem 0; }
 nav b { font-weight: normal; color: var(--quiet); font-variant-numeric: tabular-nums; }
 nav span { color: var(--quiet); }
-nav .apart { margin-top: .8rem; }
+nav li.apart { margin-top: .8rem; }
 a { color: var(--door); }
 nav a { flex: 1; text-decoration: none; text-transform: capitalize; }
 nav span { text-transform: capitalize; }
@@ -74,7 +74,12 @@ figure {
 figure[hidden], section[hidden] { display: none; }
 .plans svg { overflow: visible; max-width: none; }
 svg { width: calc(var(--w) * var(--m) * 1px); height: calc(var(--h) * var(--m) * 1px); display: inline-block; }
-figure > svg { display: block; }
+.views { display: flex; align-items: end; gap: .5rem; }
+.views svg { display: block; flex: none; }
+.views img { display: block; width: 13rem; height: 13rem; object-fit: contain; background: #ecedf2; }
+p.apart { font-weight: 600; }
+p.apart::before { content: "\25B2 "; }
+.note { max-width: 75ch; border-left: 4px solid var(--opening); padding-left: .8rem; }
 .ground { fill: var(--plan); }
 path { fill: none; vector-effect: non-scaling-stroke; }
 .edges { stroke: var(--edge); stroke-width: .6; }

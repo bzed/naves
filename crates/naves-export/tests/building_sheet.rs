@@ -7,7 +7,7 @@ use naves_core::buildings::{BuildingModel, Category, Entrance, EntranceKind, Sha
 use naves_core::flat::Rect;
 use naves_export::building_catalog::shape::{Mesh, Meshes};
 use naves_export::building_catalog::{Tags, parse_tags};
-use naves_export::building_sheet::{drawing, page};
+use naves_export::building_sheet::{Entry, drawing, page};
 
 /// A wall in the plane x = 1, from z 0 to 4, 3 m high, whose zero is `lift` over the origin of the mesh.
 fn wall(lift: f32) -> Meshes {
@@ -67,6 +67,15 @@ fn model(path: &str, category: Category) -> BuildingModel {
     }
 }
 
+fn entry(path: &str, category: Category) -> Entry {
+    Entry {
+        model: model(path, category),
+        meshes: wall(0.0),
+        pictures: Vec::new(),
+        size: None,
+    }
+}
+
 fn paths_of<'a>(svg: &'a str, class: &str) -> Option<&'a str> {
     let start = format!("class=\"{class}\" d=\"");
     let (_, rest) = svg.split_once(&start)?;
@@ -119,13 +128,13 @@ fn an_entrance_points_out_with_the_height_of_its_sill() {
 #[test]
 fn the_page_has_the_special_models_last_and_names_the_excluded() {
     let models = [
-        (model(r"a\tower.p3d", Category::Special), wall(0.0)),
-        (model(r"a\hut.p3d", Category::Hut), wall(0.0)),
+        entry(r"a\tower.p3d", Category::Special),
+        entry(r"a\hut.p3d", Category::Hut),
     ];
     let tags =
         parse_tags("[model.'a\\hut.p3d']\nweight = 0.5\n[model.'a\\wreck.p3d']\nexclude = true\n")
             .unwrap();
-    let page = page(&models, &tags, &[]);
+    let page = page(&models, &tags, &[], &[]);
     let at = |text: &str| {
         page.find(text)
             .unwrap_or_else(|| panic!("no {text} in {page}"))
@@ -146,10 +155,11 @@ fn the_page_has_the_special_models_last_and_names_the_excluded() {
 #[test]
 fn texts_of_the_files_cannot_add_markup() {
     let bad = "a\\<script>\"&{{nav}}.p3d";
-    let mut hostile = model(bad, Category::Shed);
-    hostile.usage = vec!["<b>".to_string()];
+    let mut hostile = entry(bad, Category::Shed);
+    hostile.model.usage = vec!["<b>".to_string()];
     let warnings = ["<img src=x>".to_string()];
-    let page = page(&[(hostile, wall(0.0))], &Tags::default(), &warnings);
+    let notes = ["<img src=y>{{body}}".to_string()];
+    let page = page(&[hostile], &Tags::default(), &notes, &warnings);
     assert_eq!(page.matches("<script>").count(), 1);
     assert!(page.contains("a\\&lt;script&gt;&quot;&amp;{{nav}}.p3d"));
     assert!(!page.contains("<b>,") && page.contains("Used in &lt;b&gt;"));
@@ -157,13 +167,31 @@ fn texts_of_the_files_cannot_add_markup() {
 }
 
 #[test]
-fn the_page_loads_nothing() {
-    let page = page(
-        &[(model("a.p3d", Category::House), wall(0.0))],
-        &Tags::default(),
-        &[],
-    );
-    for sign in ["http:", "https:", "src=", "url(", "<link", "@import"] {
+fn the_page_loads_nothing_but_its_pictures() {
+    let mut shown = entry("a.p3d", Category::House);
+    shown.pictures = vec!["pictures/a-front.png".to_string()];
+    let page = page(&[shown], &Tags::default(), &[], &[]);
+    for sign in ["http:", "https:", "url(", "<link", "@import"] {
         assert!(!page.contains(sign), "{sign}");
+    }
+    assert_eq!(page.matches("src=").count(), 1);
+    assert!(page.contains("<img src=\"pictures/a-front.png\" loading=\"lazy\""));
+}
+
+#[test]
+fn a_visible_mesh_much_larger_than_the_outline_stands_out() {
+    let with = |size| {
+        let mut shown = entry("a.p3d", Category::House);
+        shown.model.shape.outline = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 6.0), (0.0, 6.0)];
+        shown.model.shape.depth = 1.0;
+        shown.size = Some(size);
+        page(&[shown], &Tags::default(), &[], &[])
+    };
+    // the outline is 10 m x 6 m, 3 m high with 1 m of foundation
+    let roof = with([11.0, 4.5, 7.5]);
+    assert!(roof.contains("data-apart=\"0\""));
+    assert!(roof.contains("Visible: x 11.0, z 7.5, y 4.5 m<br>Outline: x 10.0, z 6.0, y 4.0 m"));
+    for ramp in [[10.0, 4.0, 9.0], [7.0, 4.0, 6.0], [10.0, 7.0, 6.0]] {
+        assert!(with(ramp).contains("data-apart=\"1\""), "{ramp:?}");
     }
 }
