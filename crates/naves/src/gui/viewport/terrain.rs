@@ -19,14 +19,14 @@ use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::imagery::TileImagery;
 use naves_core::render::{MapLayer, Overlay, RenderRequest, render_layer, render_topdown};
 use naves_render::{
-    Camera, CameraInput, DEPTH_CLEAR, DVec2, DVec3, Drape, Ground, MAX_LAYERS, Renderer, Scene,
-    Terrain, ViewPreset,
+    Camera, CameraInput, DEPTH_CLEAR, DVec2, DVec3, Drape, Ground, Hit, MAX_LAYERS, Objects,
+    Renderer, Scene, Terrain, ViewPreset,
 };
 
 use super::map::{OverlayScreen, layer_data, paint_overlay};
 use super::{
-    DragRole, GpuInfo, ViewEvent, ViewFocus, ViewFrame, ViewKind, Viewport, WorldPoint, drag_role,
-    zoom_factor,
+    DragRole, GpuInfo, Pointed, ViewEvent, ViewFocus, ViewFrame, ViewKind, Viewport, WorldPoint,
+    drag_role, zoom_factor,
 };
 use crate::gui::shortcuts::{Movement, PAN_VIEWS_PER_S, ZOOM_PER_S};
 
@@ -148,6 +148,7 @@ impl TerrainViewport {
                 layers: Vec::new(),
                 opacities: Vec::new(),
                 sky: SKY,
+                objects: Objects::default(),
             };
             self.scene = Some(Arc::new(RwLock::new(scene)));
         } else if fresh_heights && let Some(Ok(mut scene)) = self.scene.as_ref().map(|s| s.write())
@@ -480,11 +481,12 @@ fn fly_input(movement: &Movement, fly_speed: f64) -> CameraInput {
     }
 }
 
-/// Where the view is on the screen and what it looks at: enough to turn a pointer position into a ground point.
+/// Where the view is on the screen and what it looks at: enough to turn a pointer position into what is under it.
 struct Lens<'a> {
     rect: egui::Rect,
     aspect: f64,
     ground: &'a Terrain,
+    objects: &'a Objects,
 }
 
 impl Lens<'_> {
@@ -492,6 +494,20 @@ impl Lens<'_> {
     fn pick(&self, camera: &Camera, pos: egui::Pos2) -> Option<DVec3> {
         self.ground
             .pick(&camera.ray(ndc(self.rect, pos), self.aspect))
+    }
+
+    /// The point the tools work with under `pos`, and the nearest thing there: the point is the ground, also behind
+    /// an object, and the object's where there is no ground.
+    fn pointed(&self, camera: &Camera, pos: egui::Pos2) -> Option<(WorldPoint, Pointed)> {
+        let ray = camera.ray(ndc(self.rect, pos), self.aspect);
+        let picked = naves_render::pick(&ray, self.ground, self.objects)?;
+        let on = Pointed {
+            at: TerrainViewport::point(picked.at),
+            z: Some(picked.at.z),
+            hit: picked.hit,
+        };
+        let at = picked.ground.map_or(on.at, TerrainViewport::point);
+        Some((at, on))
     }
 }
 
@@ -552,8 +568,8 @@ impl TerrainViewport {
         }
     }
 
-    /// What the tools see: the ground point under the pointer, for every kind of click and for the left drag
-    /// (unless it orbits).
+    /// What the tools see: the ground point under the pointer and what is on it, for every kind of click and for the
+    /// left drag (unless it orbits).
     fn events(
         &mut self,
         ui: &egui::Ui,
@@ -563,10 +579,13 @@ impl TerrainViewport {
     ) -> Vec<ViewEvent> {
         let modifiers = ui.input(|i| i.modifiers);
         let primary = PointerButton::Primary;
-        let at = |pos: egui::Pos2| lens.pick(camera, pos).map(Self::point);
+        let at = |pos: egui::Pos2| lens.pointed(camera, pos);
         let mut events = Vec::new();
         match response.hover_pos() {
-            Some(pos) => events.push(at(pos).map_or(ViewEvent::Left, ViewEvent::Hover)),
+            Some(pos) => {
+                let hover = at(pos).map(|(at, on)| ViewEvent::Hover { at, on });
+                events.push(hover.unwrap_or(ViewEvent::Left));
+            }
             None if !response.hovered() => events.push(ViewEvent::Left),
             None => {}
         }
@@ -574,33 +593,47 @@ impl TerrainViewport {
             let tool = !self.orbiting;
             if tool && response.drag_started_by(primary) {
                 let down = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
-                self.drag_at = at(down);
-                events.extend(self.drag_at.map(|at| ViewEvent::Press { at, modifiers }));
+                let down = at(down);
+                self.drag_at = down.as_ref().map(|(at, _)| *at);
+                events.extend(down.map(|(at, on)| ViewEvent::Press { at, modifiers, on }));
             }
             if tool
                 && response.dragged_by(primary)
-                && let Some(at) = at(pos)
+                && let Some((at, on)) = at(pos)
             {
                 self.drag_at = Some(at);
-                events.push(ViewEvent::Drag { at, modifiers });
+                events.push(ViewEvent::Drag { at, modifiers, on });
             }
             if response.clicked() {
-                events.extend(at(pos).map(|at| ViewEvent::Click { at, modifiers }));
+                events.extend(at(pos).map(|(at, on)| ViewEvent::Click { at, modifiers, on }));
             }
             if response.secondary_clicked() {
-                events.extend(at(pos).map(|at| ViewEvent::SecondaryClick { at, modifiers }));
+                events.extend(at(pos).map(|(at, on)| ViewEvent::SecondaryClick {
+                    at,
+                    modifiers,
+                    on,
+                }));
             }
             if response.double_clicked() {
-                events.extend(at(pos).map(|at| ViewEvent::DoubleClick { at, modifiers }));
+                events.extend(at(pos).map(|(at, on)| ViewEvent::DoubleClick { at, modifiers, on }));
             }
         }
         if response.drag_stopped_by(primary) {
             // a release must end the tool's drag, also over the horizon
             let here = response.interact_pointer_pos().and_then(at);
+            let release = here.or_else(|| {
+                let at = self.drag_at?;
+                let on = Pointed {
+                    at,
+                    z: None,
+                    hit: Hit::None,
+                };
+                Some((at, on))
+            });
             if !self.orbiting
-                && let Some(at) = here.or(self.drag_at)
+                && let Some((at, on)) = release
             {
-                events.push(ViewEvent::Release { at, modifiers });
+                events.push(ViewEvent::Release { at, modifiers, on });
             }
             self.drag_at = None;
             self.orbiting = false;
@@ -665,6 +698,7 @@ impl Viewport for TerrainViewport {
             rect,
             aspect: w / h,
             ground,
+            objects: &guard.objects,
         };
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         self.navigate(ui, &response, &mut camera, &lens, frame.invert_zoom);
@@ -788,6 +822,13 @@ impl Viewport for TerrainViewport {
     #[cfg(test)]
     fn camera(&self) -> Option<Camera> {
         self.camera
+    }
+
+    #[cfg(test)]
+    fn set_objects(&mut self, instances: Vec<naves_render::Instance>) {
+        if let Some(mut scene) = self.scene.as_ref().and_then(|s| s.write().ok()) {
+            scene.objects = Objects::new(instances, &scene.terrain);
+        }
     }
 }
 
@@ -1118,6 +1159,7 @@ mod gpu_callback {
             layers: Vec::new(),
             opacities: Vec::new(),
             sky: SKY,
+            objects: Objects::default(),
         }))
     }
 

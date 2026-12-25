@@ -576,7 +576,6 @@ All notable changes to this project are documented here. The format follows
 
 - In the 3D view, a tool's drag that ends with the pointer over the sky or outside the map now ends at the last point on
   the ground; before, the tool never got the release and its drag stayed open.
-
 - A placed model stands on the height the game reads at its place, from the two triangles of the terrain cell, not on a
   bilinear one; in a cell that is not flat the two can differ by most of a metre.
 - The 3D view splits a terrain cell as the game does, from north-west to south-east. It split it the other way, so

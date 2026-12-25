@@ -268,6 +268,8 @@ pub struct NavesApp {
     pending: edit::tools::Pending,
     /// Where the pointer is over the map, in map metres.
     hover: Option<viewport::WorldPoint>,
+    /// What the pointer is on, with `hover`.
+    pointed: Option<viewport::Pointed>,
     source_job: Option<SourceJob>,
     /// The last edit error, or why the map data for editing could not be read.
     edit_problems: Vec<problems::Problem>,
@@ -474,6 +476,7 @@ impl NavesApp {
             agent_error: None,
             pending: edit::tools::Pending::default(),
             hover: None,
+            pointed: None,
             source_job: None,
             edit_problems: Vec::new(),
             road_problems: Vec::new(),
@@ -2120,8 +2123,14 @@ impl NavesApp {
         self.draw_selection(ui, rect);
         for event in &events {
             match *event {
-                ViewEvent::Hover(at) => self.hover = Some(at),
-                ViewEvent::Left => self.hover = None,
+                ViewEvent::Hover { at, ref on } => {
+                    self.hover = Some(at);
+                    self.pointed = Some(on.clone());
+                }
+                ViewEvent::Left => {
+                    self.hover = None;
+                    self.pointed = None;
+                }
                 _ => {}
             }
             self.route(event);
@@ -2137,8 +2146,13 @@ impl NavesApp {
     /// An event of the view goes to the tool in use; Select picks.
     fn route(&mut self, event: &ViewEvent) {
         if self.tool == shortcuts::ToolId::SELECT {
-            if let ViewEvent::Click { at, modifiers } = *event {
-                self.select(at, modifiers);
+            if let ViewEvent::Click {
+                at,
+                modifiers,
+                ref on,
+            } = *event
+            {
+                self.select(at, &on.hit, modifiers);
             }
             return;
         }
@@ -2327,10 +2341,17 @@ impl NavesApp {
         edit::hit::tolerance_m(span, shorter)
     }
 
-    /// A click: picks in the active level, or with Alt in the highest level that has something there. On the
-    /// Roads level a source way or node comes first, with the built piece under the click listed after it.
-    fn select(&mut self, at: viewport::WorldPoint, modifiers: egui::Modifiers) {
-        let piece = selection::pick_at(self, at, modifiers);
+    /// A click: picks in the active level, or with Alt in the highest level that has something there. The object
+    /// the pointer is on (`hit`) comes before what is at the point behind it. On the Roads level a source way or node
+    /// comes first, with the built piece under the click listed after it.
+    fn select(
+        &mut self,
+        at: viewport::WorldPoint,
+        hit: &naves_render::Hit,
+        modifiers: egui::Modifiers,
+    ) {
+        let piece = selection::pick_hit(self, hit, modifiers)
+            .or_else(|| selection::pick_at(self, at, modifiers));
         // Alt on the Roads level picks the bridge span under the click, before the piece the road layer shows
         let span = (self.panel.active == levels::Level::Roads && modifiers.alt)
             .then(|| edit::built::pick_span(self, at))

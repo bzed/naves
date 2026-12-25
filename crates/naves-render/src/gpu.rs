@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Waker};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::{Camera, Terrain};
+use crate::{Camera, Objects, Terrain};
 
 /// The most layers one scene can carry.
 pub const MAX_LAYERS: usize = 8;
@@ -53,6 +53,8 @@ pub struct Scene {
     pub opacities: Vec<f32>,
     /// The colour of the sky (the clear colour), each 0 to 1.
     pub sky: [f32; 3],
+    /// The objects on the terrain; [`crate::pick`] looks for them.
+    pub objects: Objects,
 }
 
 /// Why an offscreen render failed.

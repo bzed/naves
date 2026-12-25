@@ -10,8 +10,8 @@ use std::sync::Arc;
 use image::{Rgba, RgbaImage};
 use naves_core::heightmap::Heightmap;
 use naves_render::{
-    AMBIENT, Camera, Drape, OffscreenRenderer, RenderError, SUN_ELEVATION_DEG, Scene, Terrain,
-    render_offscreen,
+    AMBIENT, Camera, Drape, Objects, OffscreenRenderer, RenderError, SUN_ELEVATION_DEG, Scene,
+    Terrain, render_offscreen,
 };
 
 const SIZE: (u32, u32) = (64, 64);
@@ -31,6 +31,7 @@ fn flat_scene(base: [u8; 4]) -> Scene {
         layers: Vec::new(),
         opacities: Vec::new(),
         sky: [0.0, 0.0, 0.0],
+        objects: Objects::default(),
     }
 }
 

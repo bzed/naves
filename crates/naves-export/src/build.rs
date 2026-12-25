@@ -942,6 +942,13 @@ pub(crate) fn is_water_preset(preset: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
 }
 
+/// Whether `preset` generates the pieces of a line, the ones [`crate::generate::Generated::pieces`] checks: road,
+/// track and water.
+#[must_use]
+pub fn is_piece_preset(preset: &str) -> bool {
+    preset == "road" || preset == RAIL_PRESET || is_water_preset(preset)
+}
+
 /// Whether the build positions a `model` it generated with `preset` ([`None`]: the user placed it) itself, so that its
 /// position, the one of its bounding centre, stays: a road part, a junction, a bridge or a panel of the road catalogue,
 /// however it got there, and a pole, tower, culvert pipe, rail part or piece of water that the build generated at its

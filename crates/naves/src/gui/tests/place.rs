@@ -19,7 +19,9 @@ use crate::gui::levels::{Level, roads};
 use crate::gui::palette::ItemKind;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::testing::{FakeHandle, FakeViewport};
-use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
+use naves_render::{Hit, ObjectKey};
+
+use crate::gui::viewport::{Pointed, ViewEvent, ViewFocus, Viewport, WorldPoint};
 use crate::gui::worker::HeightmapState;
 
 fn at(x: f64, y: f64) -> WorldPoint {
@@ -143,6 +145,7 @@ impl Setup {
         self.send(&[ViewEvent::Click {
             at: at(x, y),
             modifiers: Modifiers::NONE,
+            on: Pointed::flat(at(x, y)),
         }]);
     }
 
@@ -151,21 +154,27 @@ impl Setup {
             ViewEvent::Press {
                 at: at(from.0, from.1),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(from.0, from.1)),
             },
             ViewEvent::Drag {
                 at: at(to.0, to.1),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(to.0, to.1)),
             },
             ViewEvent::Release {
                 at: at(to.0, to.1),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(to.0, to.1)),
             },
         ]);
     }
 
     /// Where the pointer is, so that the Place ghost is drawn.
     fn hover(&mut self, x: f64, y: f64) {
-        self.send(&[ViewEvent::Hover(at(x, y))]);
+        self.send(&[ViewEvent::Hover {
+            at: at(x, y),
+            on: Pointed::flat(at(x, y)),
+        }]);
     }
 
     fn saved(&self) -> ObjectEdits {
@@ -665,4 +674,101 @@ fn a_model_without_an_outline_cannot_be_shaped_to() {
         );
         assert!(h.query_by_label(why).is_some());
     }
+}
+
+/// What a view reports when the pointer is on the object `key` in front of the ground point `at`.
+fn on_object(at: WorldPoint, key: ObjectKey) -> Pointed {
+    Pointed {
+        at,
+        z: Some(3.0),
+        hit: Hit::Object(key),
+    }
+}
+
+impl Setup {
+    /// A click at the ground point `(x, y)` with the placed model `id` in front of it.
+    fn click_through(&mut self, x: f64, y: f64, id: u64, modifiers: Modifiers) {
+        self.send(&[ViewEvent::Click {
+            at: at(x, y),
+            modifiers,
+            on: on_object(at(x, y), ObjectKey::Placed(id)),
+        }]);
+    }
+
+    fn selected(&self) -> Option<Target> {
+        self.h.state().selection.as_ref()?.target.clone()
+    }
+
+    /// Places a bridge at (700, 550) and goes back to Select with nothing selected; returns its id.
+    fn one_model(&mut self) -> u64 {
+        let model = bridge(&self.h);
+        self.place(&model, 700.0, 550.0);
+        self.h.state_mut().tool = ToolId::SELECT;
+        self.h.state_mut().selection = None;
+        self.models()[0].id
+    }
+}
+
+#[test]
+fn a_click_on_an_object_selects_it_whatever_is_behind_it() {
+    let mut s = setup();
+    let id = s.one_model();
+    // the ground behind it is far from the model
+    s.click_through(400.0, 800.0, id, Modifiers::NONE);
+    assert_eq!(s.selected(), Some(Target::Model(id)));
+    // an object that is not there any more: the click works with the ground point
+    s.click_through(400.0, 800.0, id + 100, Modifiers::NONE);
+    assert_eq!(s.selected(), None);
+}
+
+#[test]
+fn another_level_selects_an_object_only_with_alt() {
+    let mut s = setup();
+    let id = s.one_model();
+    s.level(Key::Num4);
+    s.click_through(400.0, 800.0, id, Modifiers::NONE);
+    assert_ne!(s.selected(), Some(Target::Model(id)));
+    s.click_through(400.0, 800.0, id, Modifiers::ALT);
+    assert_eq!(s.selected(), Some(Target::Model(id)));
+    assert_eq!(s.h.state().panel.active, Level::Objects);
+}
+
+#[test]
+fn the_terrain_level_picks_the_ground_behind_an_object() {
+    let mut s = setup();
+    let id = s.one_model();
+    for modifiers in [Modifiers::NONE, Modifiers::ALT] {
+        s.level(Key::Num1);
+        assert_eq!(s.h.state().panel.active, Level::Terrain);
+        s.click_through(400.0, 800.0, id, modifiers);
+        assert_ne!(s.selected(), Some(Target::Model(id)), "{modifiers:?}");
+    }
+}
+
+#[test]
+fn move_takes_the_model_the_pointer_is_on() {
+    let mut s = setup();
+    let id = s.one_model();
+    s.click_through(400.0, 800.0, id, Modifiers::NONE);
+    s.h.state_mut().tool = ToolId::MOVE;
+    let before = s.position(&s.models()[0]);
+    let none = Modifiers::NONE;
+    // the press is on the model's box, its ground point far off the footprint
+    s.send(&[
+        ViewEvent::Press {
+            at: at(400.0, 800.0),
+            modifiers: none,
+            on: on_object(at(400.0, 800.0), ObjectKey::Placed(id)),
+        },
+        ViewEvent::Release {
+            at: at(410.0, 820.0),
+            modifiers: none,
+            on: Pointed::flat(at(410.0, 820.0)),
+        },
+    ]);
+    let after = s.position(&s.models()[0]);
+    assert!(
+        (after.0 - before.0 - 10.0).abs() < 0.05 && (after.1 - before.1 - 20.0).abs() < 0.05,
+        "{before:?} {after:?}"
+    );
 }

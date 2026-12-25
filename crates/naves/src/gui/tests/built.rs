@@ -30,7 +30,9 @@ use crate::gui::levels::{Level, roads};
 use crate::gui::palette::ItemKind;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::testing::{FakeHandle, FakeViewport};
-use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
+use naves_render::{Hit, ObjectKey};
+
+use crate::gui::viewport::{Pointed, ViewEvent, ViewFocus, Viewport, WorldPoint};
 use crate::gui::worker::{HeightmapState, ModelsError, RoadsState};
 
 fn at(x: f64, y: f64) -> WorldPoint {
@@ -270,6 +272,7 @@ impl Setup {
         self.send(&[ViewEvent::Click {
             at: at(x, y),
             modifiers: Modifiers::NONE,
+            on: Pointed::flat(at(x, y)),
         }]);
     }
 
@@ -277,6 +280,7 @@ impl Setup {
         self.send(&[ViewEvent::Click {
             at: at(x, y),
             modifiers: Modifiers::ALT,
+            on: Pointed::flat(at(x, y)),
         }]);
     }
 
@@ -285,14 +289,17 @@ impl Setup {
             ViewEvent::Press {
                 at: at(from.0, from.1),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(from.0, from.1)),
             },
             ViewEvent::Drag {
                 at: at(to.0, to.1),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(to.0, to.1)),
             },
             ViewEvent::Release {
                 at: at(to.0, to.1),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(to.0, to.1)),
             },
         ]);
     }
@@ -970,5 +977,122 @@ fn a_span_without_a_replacement_only_says_what_to_do() {
         h.query_all_by_label("Reset").count(),
         0,
         "there is nothing to reset"
+    );
+}
+
+impl Setup {
+    /// A click at the ground point `at` with the object `key` in front of it.
+    fn click_through(&mut self, at: WorldPoint, key: ObjectKey, modifiers: Modifiers) {
+        let on = Pointed {
+            at,
+            z: Some(3.0),
+            hit: Hit::Object(key),
+        };
+        self.send(&[ViewEvent::Click { at, modifiers, on }]);
+    }
+}
+
+/// A point of the map with nothing built near it.
+fn nowhere() -> WorldPoint {
+    at(30.0, 30.0)
+}
+
+#[test]
+fn a_click_on_the_box_of_a_built_object_selects_it() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    s.level(Key::Num7);
+    s.click_through(
+        nowhere(),
+        ObjectKey::Built(piece.id.clone()),
+        Modifiers::NONE,
+    );
+    assert_eq!(s.target(), Some(Target::Built(piece.id.clone())));
+    // on the Roads level it is the road piece there
+    s.level(Key::Num4);
+    s.h.state_mut().selection = None;
+    s.click_through(
+        nowhere(),
+        ObjectKey::Built(piece.id.clone()),
+        Modifiers::NONE,
+    );
+    let selection = s.h.state().selection.clone().expect("the piece is picked");
+    assert_eq!(
+        (selection.level, selection.title.as_str()),
+        (Level::Roads, "Road piece")
+    );
+}
+
+#[test]
+fn on_the_roads_level_the_source_way_comes_before_the_box() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    let way = bridge_candidates(s.h.state()).pop().expect("a road");
+    let session = s.h.state().edit.session().unwrap();
+    let projected = session
+        .projected()
+        .iter()
+        .find(|w| w.id == way.id)
+        .expect("the way is on the map");
+    let point = projected.points[0].1;
+    s.level(Key::Num4);
+    s.click_through(point, ObjectKey::Built(piece.id.clone()), Modifiers::NONE);
+    assert!(
+        matches!(s.target(), Some(Target::Way(_) | Target::Node { .. })),
+        "{:?}",
+        s.target()
+    );
+}
+
+#[test]
+fn move_takes_the_built_object_the_pointer_is_on() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    s.key(Key::G);
+    let from = nowhere();
+    let to = at(from.x + 10.0, from.y + 20.0);
+    s.send(&[
+        ViewEvent::Press {
+            at: from,
+            modifiers: Modifiers::NONE,
+            on: Pointed {
+                at: from,
+                z: Some(3.0),
+                hit: Hit::Object(ObjectKey::Built(piece.id.clone())),
+            },
+        },
+        ViewEvent::Release {
+            at: to,
+            modifiers: Modifiers::NONE,
+            on: Pointed::flat(to),
+        },
+    ]);
+    let edits = s.saved().objects;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    let ObjectAction::Moved { at, .. } = edits[0].edit else {
+        panic!("not moved: {:?}", edits[0].edit);
+    };
+    let (x, y) = s.position(at);
+    assert!(
+        (x - piece.x - 10.0).abs() < 0.05 && (y - piece.y - 20.0).abs() < 0.05,
+        "{x} {y} from {piece:?}"
+    );
+}
+
+#[test]
+fn a_click_on_the_box_of_a_bridge_replacement_selects_its_span() {
+    let (mut s, span) = replaced_span();
+    let id = s.saved().bridges[0].id;
+    s.h.state_mut().tool = ToolId::SELECT;
+    s.h.state_mut().selection = None;
+    s.level(Key::Num4);
+    s.click_through(nowhere(), ObjectKey::Bridge(id), Modifiers::NONE);
+    let target = s.target();
+    assert!(
+        matches!(target, Some(Target::Span(_))),
+        "{target:?}, the span was {}",
+        span.id
     );
 }

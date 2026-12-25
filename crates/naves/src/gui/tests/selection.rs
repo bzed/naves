@@ -13,7 +13,7 @@ use super::*;
 use crate::gui::levels::Level;
 use crate::gui::testing::{FAKE_LEVEL, FakeHandle, FakeViewport};
 use crate::gui::viewport::map::MapViewport;
-use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
+use crate::gui::viewport::{Pointed, ViewEvent, ViewFocus, Viewport, WorldPoint};
 
 fn run_until(harness: &mut Harness<'_, NavesApp>, done: impl Fn(&NavesApp) -> bool) {
     let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
@@ -243,6 +243,7 @@ fn the_fake_view_can_select_too() {
     fake.borrow_mut().queued.push(ViewEvent::Click {
         at: WorldPoint { x: 400.0, y: 500.0 },
         modifiers: Modifiers::NONE,
+        on: Pointed::flat(WorldPoint { x: 400.0, y: 500.0 }),
     });
     h.run_steps(3);
     let selection = h.state().selection.as_ref().unwrap();
@@ -332,6 +333,7 @@ fn the_marker_uses_project_of_the_view() {
     fake.borrow_mut().queued.push(ViewEvent::Click {
         at: WorldPoint { x: 400.0, y: 500.0 },
         modifiers: Modifiers::NONE,
+        on: Pointed::flat(WorldPoint { x: 400.0, y: 500.0 }),
     });
     h.run_steps(3);
     // the view says the point is not visible: nothing is drawn and nothing breaks
@@ -429,4 +431,27 @@ fn a_hidden_active_level_selects_nothing() {
     go(&mut h, egui::Key::H);
     click_centre(&mut h, Modifiers::NONE);
     assert!(h.state().selection.is_none());
+}
+
+#[test]
+fn events_of_the_2d_view_are_terrain_hits_without_height() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = started(root.path(), false);
+    h.state_mut().seen_events.clear();
+    click_centre(&mut h, Modifiers::NONE);
+    drag_centre(&mut h, egui::vec2(40.0, 20.0), PointerButton::Primary);
+    let mut kinds = std::collections::BTreeSet::new();
+    for event in &h.state().seen_events {
+        let (kind, at, on) = match event {
+            ViewEvent::Hover { at, on } => ("hover", at, on),
+            ViewEvent::Press { at, on, .. } => ("press", at, on),
+            ViewEvent::Drag { at, on, .. } => ("drag", at, on),
+            ViewEvent::Release { at, on, .. } => ("release", at, on),
+            ViewEvent::Click { at, on, .. } => ("click", at, on),
+            _ => continue,
+        };
+        assert_eq!(on, &Pointed::flat(*at), "{kind}");
+        kinds.insert(kind);
+    }
+    assert_eq!(kinds.len(), 5, "{kinds:?}");
 }

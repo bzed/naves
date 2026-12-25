@@ -25,7 +25,7 @@ use crate::gui::edit::overlay::OverlayShape;
 use crate::gui::edit::place::outline_of;
 use crate::gui::levels::Level;
 use crate::gui::testing::FakeViewport;
-use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
+use crate::gui::viewport::{Pointed, ViewEvent, ViewFocus, Viewport, WorldPoint};
 use crate::gui::worker::{LoadModels, ModelsError};
 
 const HOUSE: &str = "dz\\structures\\residential\\house.p3d";
@@ -812,12 +812,16 @@ fn a_picked_model_of_the_catalog_is_placed_from_the_list() {
             .expect("a footprint")
     };
     let at = WorldPoint { x: 650.0, y: 550.0 };
-    handle.borrow_mut().queued.push(ViewEvent::Hover(at));
+    handle.borrow_mut().queued.push(ViewEvent::Hover {
+        at,
+        on: Pointed::flat(at),
+    });
     h.run_steps(3);
     assert!(!footprint(&h, true).is_empty(), "the ghost has its outline");
     handle.borrow_mut().queued.push(ViewEvent::Click {
         at,
         modifiers: Modifiers::NONE,
+        on: Pointed::flat(at),
     });
     h.run_steps(3);
     let saved = ObjectEdits::load(&dir).unwrap().models;

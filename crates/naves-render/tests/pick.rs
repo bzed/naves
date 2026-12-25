@@ -1,0 +1,283 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The pick over the terrain and the objects, and the tiles of the objects. No GPU.
+
+use std::sync::Arc;
+
+use naves_core::heightmap::Heightmap;
+use naves_core::objects::ObjectId;
+use naves_render::{
+    Camera, DVec3, Hit, Instance, ObjectKey, Objects, Picked, Ray, StandInKind, Terrain, pick,
+    visible_tiles,
+};
+
+fn terrain(size: u32, cell_m: f32, f: impl Fn(f32, f32) -> f32) -> Terrain {
+    let h = (0..size)
+        .flat_map(|row| (0..size).map(move |col| (col, row)))
+        .map(|(col, row)| f(coord(col) * cell_m, coord(row) * cell_m))
+        .collect();
+    Terrain::new(Arc::new(Heightmap { size, cell_m, h }))
+}
+
+/// `v` as a coordinate; the test grids are small.
+fn coord(v: u32) -> f32 {
+    f32::from(u16::try_from(v).unwrap_or(u16::MAX))
+}
+
+fn flat() -> Terrain {
+    terrain(257, 2.0, |_, _| 10.0)
+}
+
+/// A box of `half` metres to the east and north and from 0 to `tall` up, standing at `at`, not turned: model x is
+/// east, model y up, model z north.
+fn block(id: u64, at: [f32; 3], half: f32, tall: f32) -> Instance {
+    Instance {
+        key: ObjectKey::Placed(id),
+        matrix: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [at[0], at[1], at[2], 1.0],
+        ],
+        bbox_min: [-half, 0.0, -half],
+        bbox_max: [half, tall, half],
+        kind: StandInKind::Building,
+        lift: [0.0; 4],
+    }
+}
+
+fn ray(from: [f64; 3], to: [f64; 3]) -> Ray {
+    let origin = DVec3::from_array(from);
+    Ray {
+        origin,
+        dir: (DVec3::from_array(to) - origin).normalize(),
+    }
+}
+
+fn picked(ray: &Ray, terrain: &Terrain, instances: Vec<Instance>) -> Option<Picked> {
+    pick(ray, terrain, &Objects::new(instances, terrain))
+}
+
+fn placed(id: u64) -> Hit {
+    Hit::Object(ObjectKey::Placed(id))
+}
+
+#[test]
+fn a_ray_hits_a_box_before_the_terrain_behind_it() {
+    let t = flat();
+    let r = ray([100.0, 100.0, 40.0], [130.0, 100.0, 10.0]);
+    let got = picked(&r, &t, vec![block(1, [115.0, 100.0, 10.0], 2.0, 30.0)]).unwrap();
+    assert_eq!(got.hit, placed(1));
+    assert!((got.at.x - 113.0).abs() < 1e-6, "{got:?}");
+    assert!((got.t - (got.at - r.origin).length()).abs() < 1e-9);
+    let ground = got.ground.expect("the terrain behind the box");
+    assert!((ground.x - 130.0).abs() < 1e-6, "{ground:?}");
+}
+
+#[test]
+fn the_nearest_hit_wins() {
+    let t = flat();
+    let r = ray([100.0, 100.0, 40.0], [160.0, 100.0, 10.0]);
+    // the farther one first in the list, and in another tile
+    let got = picked(
+        &r,
+        &t,
+        vec![
+            block(2, [145.0, 100.0, 10.0], 2.0, 30.0),
+            block(1, [120.0, 100.0, 10.0], 2.0, 30.0),
+        ],
+    )
+    .unwrap();
+    assert_eq!(got.hit, placed(1));
+    // the terrain before a box wins too
+    let down = ray([100.0, 100.0, 40.0], [100.0, 100.0, 10.0]);
+    let got = picked(&down, &t, vec![block(1, [100.0, 100.0, -20.0], 2.0, 5.0)]).unwrap();
+    assert_eq!(got.hit, Hit::Terrain);
+    assert!((got.at.z - 10.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_ray_over_the_horizon_hits_nothing() {
+    let t = flat();
+    let r = ray([100.0, 100.0, 40.0], [130.0, 100.0, 50.0]);
+    assert_eq!(
+        picked(&r, &t, vec![block(1, [115.0, 100.0, 10.0], 2.0, 5.0)]),
+        None
+    );
+}
+
+#[test]
+fn a_box_is_hit_also_with_no_terrain_behind_it() {
+    let t = flat();
+    let r = ray([100.0, 100.0, 40.0], [130.0, 100.0, 50.0]);
+    let got = picked(&r, &t, vec![block(1, [115.0, 100.0, 40.0], 2.0, 20.0)]).unwrap();
+    assert_eq!((got.hit, got.ground), (placed(1), None));
+}
+
+#[test]
+fn a_ray_from_inside_a_box_does_not_hit_it() {
+    let t = flat();
+    let r = ray([100.0, 100.0, 15.0], [130.0, 100.0, 10.0]);
+    let house = block(1, [100.0, 100.0, 10.0], 8.0, 12.0);
+    let behind = block(2, [120.0, 100.0, 10.0], 1.0, 20.0);
+    let got = picked(&r, &t, vec![house, behind]).unwrap();
+    assert_eq!(got.hit, placed(2), "{got:?}");
+}
+
+#[test]
+fn a_box_on_the_ground_wins_over_the_ground() {
+    let t = flat();
+    let down = ray([100.0, 100.0, 40.0], [101.0, 100.0, 10.0]);
+    // flat, and a little under the ground
+    let mut road = block(1, [101.0, 100.0, 9.97], 5.0, 0.0);
+    road.kind = StandInKind::Road;
+    let got = picked(&down, &t, vec![road.clone()]).unwrap();
+    assert_eq!(got.hit, placed(1), "{got:?}");
+    road.matrix[3][2] = 9.0;
+    assert_eq!(picked(&down, &t, vec![road]).unwrap().hit, Hit::Terrain);
+}
+
+#[test]
+fn a_lifted_road_part_is_hit_where_it_follows_the_slope() {
+    // a slope that rises 1 m in 4 m to the east, a road part 20 m long along it
+    let t = terrain(257, 2.0, |x, _| x / 4.0);
+    let mut road = block(1, [200.0, 100.0, 50.0], 3.0, 0.2);
+    road.bbox_min = [-10.0, 0.0, -3.0];
+    road.bbox_max = [10.0, 0.2, 3.0];
+    // the corners in the order (min x, min z), (max x, min z), (max x, max z), (min x, max z)
+    road.lift = [-2.5, 2.5, 2.5, -2.5];
+    for x in [191.0_f64, 200.0, 209.0] {
+        let z = x / 4.0;
+        let down = ray([x, 100.0, 90.0], [x, 100.0, z]);
+        let got = picked(&down, &t, vec![road.clone()]).unwrap();
+        assert_eq!(got.hit, placed(1), "at {x}: {got:?}");
+        assert!((got.at.z - (z + 0.2)).abs() < 1e-4, "at {x}: {got:?}");
+    }
+    // level, above the low end and below the high one: a box over the lowest and highest corner would be hit
+    let over = ray([150.0, 100.0, 50.0], [195.0, 100.0, 50.0]);
+    let got = picked(&over, &t, vec![road]).unwrap();
+    assert_eq!(got.hit, placed(1));
+    assert!(
+        got.at.x > 199.0,
+        "it is hit where it rises to the ray: {got:?}"
+    );
+}
+
+#[test]
+fn a_turned_and_scaled_box_is_hit_where_it_is() {
+    let t = flat();
+    // yawed 90 degrees (model z is east) and twice the size: 8 m east-west, 2 m north-south
+    let mut b = block(1, [100.0, 100.0, 10.0], 1.0, 5.0);
+    b.bbox_min = [-0.5, 0.0, -2.0];
+    b.bbox_max = [0.5, 5.0, 2.0];
+    b.matrix = [
+        [0.0, -2.0, 0.0, 0.0],
+        [0.0, 0.0, 2.0, 0.0],
+        [2.0, 0.0, 0.0, 0.0],
+        [100.0, 100.0, 10.0, 1.0],
+    ];
+    let at = |x: f64, y: f64| ray([x, y, 60.0], [x, y, 0.0]);
+    assert_eq!(
+        picked(&at(103.5, 100.0), &t, vec![b.clone()]).unwrap().hit,
+        placed(1)
+    );
+    assert_eq!(
+        picked(&at(100.0, 101.5), &t, vec![b]).unwrap().hit,
+        Hit::Terrain
+    );
+}
+
+#[test]
+fn boxes_that_cannot_be_used_are_left_out() {
+    let t = flat();
+    let good = block(1, [100.0, 100.0, 10.0], 2.0, 5.0);
+    let mut singular = good.clone();
+    singular.matrix[1] = [0.0; 4];
+    let mut nan = good.clone();
+    nan.matrix[3][0] = f32::NAN;
+    let mut unbounded = good.clone();
+    unbounded.bbox_max[1] = f32::INFINITY;
+    let mut lifted = good.clone();
+    lifted.lift[2] = f32::NAN;
+    let objects = Objects::new(vec![singular, nan, unbounded, lifted], &t);
+    assert_eq!(objects.instances(), []);
+    let down = ray([100.0, 100.0, 40.0], [100.0, 100.0, 10.0]);
+    assert_eq!(pick(&down, &t, &objects).unwrap().hit, Hit::Terrain);
+    let not_a_ray = Ray {
+        origin: DVec3::new(f64::NAN, 0.0, 0.0),
+        dir: DVec3::X,
+    };
+    assert_eq!(pick(&not_a_ray, &t, &Objects::new(vec![good], &t)), None);
+}
+
+#[test]
+fn a_box_that_reaches_out_of_its_tile_is_found() {
+    // tiles of 128 m; a long box in the western tile reaching far into the next ones
+    let t = flat();
+    let mut long = block(1, [100.0, 100.0, 10.0], 1.0, 5.0);
+    long.bbox_min = [-90.0, 0.0, -1.0];
+    long.bbox_max = [200.0, 5.0, 1.0];
+    let down = ray([290.0, 100.0, 40.0], [290.0, 100.0, 10.0]);
+    assert_eq!(picked(&down, &t, vec![long]).unwrap().hit, placed(1));
+}
+
+#[test]
+fn a_built_object_is_named_by_its_id() {
+    let t = flat();
+    let id: ObjectId = "road/12:1-5/4".parse().unwrap();
+    let mut b = block(0, [100.0, 100.0, 10.0], 2.0, 5.0);
+    b.key = ObjectKey::Built(id.clone());
+    let down = ray([100.0, 100.0, 40.0], [100.0, 100.0, 10.0]);
+    let got = picked(&down, &t, vec![b]).unwrap();
+    assert_eq!(got.hit, Hit::Object(ObjectKey::Built(id)));
+}
+
+#[test]
+fn culling_drops_tiles_outside_the_frustum() {
+    let t = flat();
+    let objects = Objects::new(
+        vec![
+            block(1, [100.0, 400.0, 10.0], 2.0, 5.0),
+            block(2, [101.0, 401.0, 10.0], 2.0, 5.0),
+            block(3, [100.0, 20.0, 10.0], 2.0, 5.0),
+        ],
+        &t,
+    );
+    assert_eq!(objects.tiles().len(), 2);
+    // standing between the two groups, looking north
+    let camera = Camera {
+        eye: DVec3::new(100.0, 200.0, 20.0),
+        ..Camera::default()
+    };
+    let seen: Vec<&ObjectKey> = visible_tiles(&camera, 1.5, objects.tiles())
+        .into_iter()
+        .flat_map(|i| &objects.instances()[objects.tiles()[i].range.clone()])
+        .map(|instance| &instance.key)
+        .collect();
+    assert_eq!(seen, [&ObjectKey::Placed(1), &ObjectKey::Placed(2)]);
+}
+
+#[test]
+fn many_boxes_are_all_in_the_index_and_picked() {
+    let t = terrain(2049, 4.0, |_, _| 0.0);
+    let boxes: Vec<Instance> = (0..100_000_u32)
+        .map(|i| {
+            let (col, row) = (coord(i % 400), coord(i / 400));
+            block(
+                u64::from(i),
+                [col * 20.0 + 10.0, row * 30.0 + 10.0, 0.0],
+                3.0,
+                8.0,
+            )
+        })
+        .collect();
+    let objects = Objects::new(boxes, &t);
+    assert_eq!(objects.instances().len(), 100_000);
+    let total: usize = objects.tiles().iter().map(|tile| tile.range.len()).sum();
+    assert_eq!(total, 100_000);
+    // grazing the whole map, over the roofs until the box at the end
+    let r = ray([0.0, 10.0, 30.0], [7990.0, 10.0, 7.0]);
+    let got = pick(&r, &t, &objects).unwrap();
+    assert!(matches!(got.hit, Hit::Object(_)), "{got:?}");
+}

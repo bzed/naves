@@ -4,9 +4,11 @@
 //! What a click on the map picks: the active level only, or with Alt every level from the top down.
 
 use eframe::egui::Modifiers;
+use naves_render::{Hit, ObjectKey};
 
 use super::NavesApp;
 use super::edit::hit::Target;
+use super::edit::{built, place};
 use super::levels::Level;
 use super::viewport::WorldPoint;
 
@@ -48,5 +50,34 @@ pub fn pick_at(app: &NavesApp, at: WorldPoint, modifiers: Modifiers) -> Option<S
             .iter()
             .filter(|d| d.level == app.panel.active)
             .find_map(pick)
+    }
+}
+
+/// What a click on the object `hit` picks, when its level is the active one, or with Alt whatever its level: a
+/// placed model and a built object belong to Objects, a road, track or water piece also to Roads, and a bridge
+/// replacement to Roads. [`None`] on the Terrain level, when the pointer is on no object, on a hidden level and for
+/// an object that is not there any more.
+#[must_use]
+pub fn pick_hit(app: &NavesApp, hit: &Hit, modifiers: Modifiers) -> Option<Selection> {
+    let Hit::Object(key) = hit else {
+        return None;
+    };
+    if app.panel.active == Level::Terrain {
+        return None;
+    }
+    let allowed = |level: Level| {
+        !app.panel.hidden.contains(&level) && (modifiers.alt || app.panel.active == level)
+    };
+    match key {
+        ObjectKey::Placed(id) => allowed(Level::Objects).then(|| place::selection(app, *id))?,
+        ObjectKey::Built(id) => allowed(Level::Objects)
+            .then(|| built::selection_by_id(app, id))
+            .flatten()
+            .or_else(|| {
+                allowed(Level::Roads)
+                    .then(|| built::road_selection(app, id))
+                    .flatten()
+            }),
+        ObjectKey::Bridge(id) => allowed(Level::Roads).then(|| built::span_of_entry(app, *id))?,
     }
 }

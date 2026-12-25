@@ -15,6 +15,7 @@ use naves_core::edits::Stroke;
 use naves_core::heightmap::Heightmap;
 use naves_core::project::Project;
 use naves_core::render::{MapLayer, Overlay};
+use naves_render::Hit;
 
 use super::edit::overlay::OverlayShape;
 use super::worker::MapData;
@@ -37,11 +38,41 @@ pub struct ViewFocus {
     pub span_m: f64,
 }
 
-/// What happened in a view, in map metres.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What the pointer of a view is on: the nearest thing under it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pointed {
+    /// Where on the map.
+    pub at: WorldPoint,
+    /// How high, in metres; [`None`] on the map, which has no heights.
+    pub z: Option<f64>,
+    /// What it is.
+    pub hit: Hit,
+}
+
+impl Pointed {
+    /// The ground at `at`, without a height: what a view from above points at.
+    #[must_use]
+    pub fn flat(at: WorldPoint) -> Self {
+        Self {
+            at,
+            z: None,
+            hit: Hit::Terrain,
+        }
+    }
+}
+
+/// What happened in a view, in map metres. `at` is the point of the ground under the pointer, which the tools
+/// work with, so that a building does not get in the way of a brush; where there is no ground behind an object it
+/// is the point on the object. `on` is the nearest thing under the pointer.
+#[derive(Debug, Clone, PartialEq)]
 pub enum ViewEvent {
     /// The pointer moved over the map.
-    Hover(WorldPoint),
+    Hover {
+        /// Where.
+        at: WorldPoint,
+        /// What is under the pointer.
+        on: Pointed,
+    },
     /// The pointer left the view.
     Left,
     /// A button went down.
@@ -50,6 +81,8 @@ pub enum ViewEvent {
         at: WorldPoint,
         /// The modifier keys.
         modifiers: Modifiers,
+        /// What is under the pointer.
+        on: Pointed,
     },
     /// The pointer moved with the button down.
     Drag {
@@ -57,6 +90,8 @@ pub enum ViewEvent {
         at: WorldPoint,
         /// The modifier keys.
         modifiers: Modifiers,
+        /// What is under the pointer.
+        on: Pointed,
     },
     /// The button went up after a drag.
     Release {
@@ -64,6 +99,8 @@ pub enum ViewEvent {
         at: WorldPoint,
         /// The modifier keys.
         modifiers: Modifiers,
+        /// What is under the pointer.
+        on: Pointed,
     },
     /// A click.
     Click {
@@ -71,6 +108,8 @@ pub enum ViewEvent {
         at: WorldPoint,
         /// The modifier keys.
         modifiers: Modifiers,
+        /// What is under the pointer.
+        on: Pointed,
     },
     /// A click with the secondary (right) button.
     SecondaryClick {
@@ -78,6 +117,8 @@ pub enum ViewEvent {
         at: WorldPoint,
         /// The modifier keys.
         modifiers: Modifiers,
+        /// What is under the pointer.
+        on: Pointed,
     },
     /// A double click (it comes after the two clicks).
     DoubleClick {
@@ -85,6 +126,8 @@ pub enum ViewEvent {
         at: WorldPoint,
         /// The modifier keys.
         modifiers: Modifiers,
+        /// What is under the pointer.
+        on: Pointed,
     },
 }
 
@@ -244,6 +287,11 @@ pub trait Viewport {
     fn tile_revision(&self, tile: (u32, u32)) -> Option<u64> {
         let _ = tile;
         None
+    }
+    /// Puts `instances` into the scene of a view that draws objects (for tests).
+    #[cfg(test)]
+    fn set_objects(&mut self, instances: Vec<naves_render::Instance>) {
+        let _ = instances;
     }
     /// The camera of a view that has one (for tests).
     #[cfg(test)]

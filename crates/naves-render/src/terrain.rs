@@ -293,6 +293,11 @@ impl Terrain {
         }
     }
 
+    /// The side of a tile in metres and the number of tiles along one side of the map.
+    pub(crate) fn tiling(&self) -> (f64, u32) {
+        (f64::from(TILE_CELLS) * self.cell_m, self.tiles)
+    }
+
     fn all_tiles(&self) -> Vec<(u32, u32)> {
         (0..self.tiles)
             .flat_map(|x| (0..self.tiles).map(move |y| (x, y)))
@@ -391,7 +396,13 @@ impl Terrain {
 }
 
 /// True when the box is entirely outside one of the four side planes of the view.
-fn outside(lo: DVec3, hi: DVec3, eye: DVec3, basis: [DVec3; 3], half: (f64, f64)) -> bool {
+pub(crate) fn outside(
+    lo: DVec3,
+    hi: DVec3,
+    eye: DVec3,
+    basis: [DVec3; 3],
+    half: (f64, f64),
+) -> bool {
     let [right, up, dir] = basis;
     let mut corners = [(0.0, 0.0, 0.0); 8];
     for (i, c) in corners.iter_mut().enumerate() {
@@ -512,7 +523,7 @@ impl Ground for Terrain {
 }
 
 /// How far a pick looks along its ray, in metres.
-const MAX_PICK_M: f64 = 50_000.0;
+pub(crate) const MAX_PICK_M: f64 = 50_000.0;
 
 /// The part of the ray inside the map square `0..=extent` in x and y and within `MAX_PICK_M`, as (enter, leave).
 fn clip_to_map(o: DVec3, d: DVec3, extent: f64) -> Option<(f64, f64)> {
@@ -582,7 +593,7 @@ impl Terrain {
 }
 
 /// Moeller-Trumbore, two-sided, with a tiny tolerance so that a hit exactly on a shared edge is found in both cells.
-fn hit_triangle(origin: DVec3, dir: DVec3, [p0, p1, p2]: [DVec3; 3]) -> Option<f64> {
+pub(crate) fn hit_triangle(origin: DVec3, dir: DVec3, [p0, p1, p2]: [DVec3; 3]) -> Option<f64> {
     const EDGE_TOL: f64 = 1e-9;
     let (edge1, edge2) = (p1 - p0, p2 - p0);
     let pvec = dir.cross(edge2);

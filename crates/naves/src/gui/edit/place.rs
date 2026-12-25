@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use eframe::egui::{self, RichText};
 use naves_core::edits::objects::MODEL_SCALE;
 use naves_core::edits::{By, Earthwork, HeightMode, NewModel, PlacedModel};
+use naves_render::{Hit, ObjectKey};
 
 use super::EditSession;
 use super::hit::Target;
@@ -185,7 +186,7 @@ fn selection_of(session: &EditSession, id: u64) -> Option<Selection> {
 
 /// What a click on the placed model `id` selects, once the map is read.
 #[must_use]
-fn selection(app: &NavesApp, id: u64) -> Option<Selection> {
+pub fn selection(app: &NavesApp, id: u64) -> Option<Selection> {
     selection_of(app.edit.session()?, id)
 }
 
@@ -271,7 +272,7 @@ pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
 /// The press, drag and release of one gesture of a model; `true` while one is in progress or ends here.
 fn drag_event(app: &mut NavesApp, event: &ViewEvent, gesture: Gesture) -> bool {
     match *event {
-        ViewEvent::Press { at, .. } => {
+        ViewEvent::Press { at, ref on, .. } => {
             let model = app.selected_model().and_then(|id| {
                 app.edit.session().and_then(|session| {
                     session
@@ -289,7 +290,8 @@ fn drag_event(app: &mut NavesApp, event: &ViewEvent, gesture: Gesture) -> bool {
             let Some(origin) = app.model_origin(&model) else {
                 return false;
             };
-            if !app.model_hit(&model, origin, at) {
+            let under_pointer = on.hit == Hit::Object(ObjectKey::Placed(model.id));
+            if !under_pointer && !app.model_hit(&model, origin, at) {
                 return false;
             }
             app.model_drag = Some(Drag {

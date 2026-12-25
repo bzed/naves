@@ -21,8 +21,9 @@ use naves_core::objects::{GeneratedObject, ObjectId, PlacedObject};
 use naves_core::power::POWER_PRESET;
 use naves_core::power::models::{HV_TOWER, pole_model};
 use naves_core::vegetation::TREE_PRESET;
-use naves_export::build::has_own_origin;
+use naves_export::build::{has_own_origin, is_piece_preset};
 use naves_export::generate::{BRIDGE_MATCH_M, BuiltSpan};
+use naves_render::{Hit, ObjectKey};
 
 use super::EditSession;
 use super::hit::Target;
@@ -289,6 +290,43 @@ pub fn pick(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
     Some(selection_of(&object))
 }
 
+/// The generated object `id` of the last build, a tree too, as a selection of the Objects level.
+#[must_use]
+pub fn selection_by_id(app: &NavesApp, id: &ObjectId) -> Option<Selection> {
+    Some(selection_of(&app.built_object(id)?))
+}
+
+/// The road, track or water piece that the generated object `id` is, as the Roads level picks it: the piece where
+/// the object stands. [`None`] for an object that is no such piece.
+#[must_use]
+pub fn road_selection(app: &NavesApp, id: &ObjectId) -> Option<Selection> {
+    if !is_piece_preset(&id.preset) {
+        return None;
+    }
+    let object = app.built_object(id)?;
+    let roads = app.levels.iter().find(|def| def.level == Level::Roads)?;
+    (roads.pick?)(
+        app,
+        WorldPoint {
+            x: object.x,
+            y: object.y,
+        },
+    )
+}
+
+/// The span that the bridge replacement `entry` replaces, as a selection of the Roads level.
+#[must_use]
+pub fn span_of_entry(app: &NavesApp, entry: u64) -> Option<Selection> {
+    let session = app.edit.session()?;
+    let (objects, frame) = (&session.source.objects, &session.source.frame);
+    let generated = app.generated_roads()?;
+    generated
+        .spans
+        .iter()
+        .find(|span| replacement_of(objects, frame, span).is_some_and(|b| b.id == entry))
+        .map(span_selection)
+}
+
 /// The tree of the last build that a click at `at` picks: the nearest within the hit tolerance, while the trees are
 /// shown (the layer is on and the view is close).
 #[must_use]
@@ -491,7 +529,7 @@ fn pinned(session: &EditSession, object: &GeneratedObject) -> Option<(String, (f
 /// the object, so that a level's own Move does not also see it.
 pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
     match *event {
-        ViewEvent::Press { at, .. } => {
+        ViewEvent::Press { at, ref on, .. } => {
             let object = app.selected_built().and_then(|id| app.built_object(&id));
             let Some(object) = object else {
                 return false;
@@ -501,7 +539,11 @@ pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
                 y: object.y,
             };
             let unit = object.scale;
-            if !app.piece_hit(&object.model, origin, object.yaw.to_degrees(), unit, at) {
+            let under_pointer =
+                matches!(&on.hit, Hit::Object(ObjectKey::Built(id)) if *id == object.id);
+            if !under_pointer
+                && !app.piece_hit(&object.model, origin, object.yaw.to_degrees(), unit, at)
+            {
                 return false;
             }
             app.built_drag = Some(Drag {
