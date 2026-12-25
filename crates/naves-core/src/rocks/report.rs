@@ -5,9 +5,7 @@
 
 use serde::Serialize;
 
-use super::edits::is_big;
-use super::{RockGround, RockInput, ground_at};
-use crate::objects::PlacedObject;
+use super::{EditedRocks, RockGround, RockInput, ground_at};
 
 /// The rocks of one kind per ground (the rows of the table of design 5.8).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -43,13 +41,12 @@ pub struct RockReport {
     pub big_rocks: GroundCounts,
 }
 
-/// The counts of `rocks` on the ground of `input`. A rock is of the kind of its id; one of an edit that found no
-/// rock is of the kind of its model.
+/// The counts of `edited` on the ground of `input`, by kind as [`EditedRocks::big`] has it.
 #[must_use]
-pub fn rock_report(input: &RockInput<'_>, rocks: &[PlacedObject]) -> RockReport {
+pub fn rock_report(input: &RockInput<'_>, edited: &EditedRocks) -> RockReport {
     let mut report = RockReport::default();
-    for rock in rocks {
-        let counts = if is_big(rock) {
+    for (rock, &big) in edited.objects.objects.iter().zip(&edited.big) {
+        let counts = if big {
             &mut report.big_rocks
         } else {
             &mut report.stones

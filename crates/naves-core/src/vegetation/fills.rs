@@ -1565,27 +1565,45 @@ fn drop_cleared(
     let Some(cleared) = input.cleared else {
         return;
     };
-    let presets: BTreeMap<&str, &str> = (fills.areas.iter())
+    let presets = preset_by_fill(fills);
+    objects.retain(|o| {
+        let bush_preset = split_fill_id(&o.id.feature)
+            .and_then(|(fill, _)| presets.get(fill))
+            .and_then(|key| all.get(*key))
+            .is_some_and(|p| p.form == Form::Bush);
+        !cleared.blocked((o.x, o.y), plant_form(input.tags, &o.model, bush_preset))
+    });
+}
+
+/// The preset key of every fill id of `fills`.
+#[must_use]
+pub fn preset_by_fill(fills: &Fills) -> BTreeMap<&str, &str> {
+    let mut out = BTreeMap::new();
+    for (id, preset) in (fills.areas.iter())
         .map(|a| (a.id.as_str(), a.preset.as_str()))
         .chain((fills.lines.iter()).map(|l| (l.id.as_str(), l.preset.as_str())))
         .chain((fills.points.iter()).map(|q| (q.id.as_str(), q.preset.as_str())))
-        .collect();
-    objects.retain(|o| {
-        // `<fill id>:<tile x>:<tile y>`
-        let fill = o.id.feature.rsplitn(3, ':').nth(2).unwrap_or_default();
-        let bush_preset = presets
-            .get(fill)
-            .and_then(|key| all.get(*key))
-            .is_some_and(|p| p.form == Form::Bush);
-        !cleared.blocked((o.x, o.y), form_of(input, &o.model, bush_preset))
-    });
+    {
+        out.entry(id).or_insert(preset);
+    }
+    out
+}
+
+/// The fill id and the tile of an id of an object that a fill made: `<fill id>:<tile x>:<tile y>`.
+#[must_use]
+pub fn split_fill_id(feature: &str) -> Option<(&str, (i32, i32))> {
+    let mut parts = feature.rsplitn(3, ':');
+    let ty = parts.next()?.parse().ok()?;
+    let tx = parts.next()?.parse().ok()?;
+    Some((parts.next()?, (tx, ty)))
 }
 
 /// What a plant of `model` is to the distances kept free: a bush when its model is tagged as one, or when its preset
 /// places bushes and the model is not tagged as a tree. So a dead or untagged model of a preset of trees keeps the
 /// distance of a tree.
-fn form_of(input: &VegetationInput<'_>, model: &str, bush_preset: bool) -> Form {
-    match input.tags.get(&model.to_lowercase()).map(|t| t.kind) {
+#[must_use]
+pub fn plant_form(tags: &BTreeMap<String, TreeTags>, model: &str, bush_preset: bool) -> Form {
+    match tags.get(&model.to_lowercase()).map(|t| t.kind) {
         Some(PlantKind::Bush) => Form::Bush,
         Some(PlantKind::Tree) => Form::Tree,
         _ if bush_preset => Form::Bush,

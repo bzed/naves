@@ -18,7 +18,9 @@ use crate::seat::{ModelBox, Seat};
 use crate::vegetation::bands::Wander;
 
 pub use amount::{RockGround, amount, ground_at, patch_factor, table};
-pub use edits::{EditedRocks, apply_rock_edits, big_rock_shapes, is_big_rock};
+pub use edits::{
+    EditedRocks, apply_rock_edits, big_rock_shapes, is_big_rock, under_replaced_stones,
+};
 pub use place::{big_rocks, stones};
 pub use report::{GroundCounts, RockReport, rock_report};
 

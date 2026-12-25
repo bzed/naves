@@ -19,10 +19,14 @@ use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{ObjectId, PlacedObject, Tilt};
 use naves_core::project::{BandSetting, Project};
-use naves_core::rocks::{BIG_ROCK_MODELS, STONE_MODELS, big_rock_shapes, is_big_rock, rock_model};
+use naves_core::project::{FillForm, FillSetting};
+use naves_core::rocks::{
+    BIG_ROCK_MODELS, EditedRocks, STONE_MODELS, big_rock_shapes, is_big_rock, rock_model,
+};
 use naves_core::seat::seat_lying;
-use naves_core::surround::Outline;
+use naves_core::surround::{KeptShape, Outline};
 use naves_core::validate::Rule;
+use naves_core::vegetation::tags::{Kind, SHIPPED_TAGS, read_tags};
 use naves_export::build::build_with;
 use naves_export::generate::{Generated, Stages, generate_with};
 use naves_export::testing::FakeEnv;
@@ -100,8 +104,9 @@ fn project(proj: &Path) {
     naves_export::osm_import::import(proj, &p, false).unwrap();
 }
 
-/// The archives of the rocks, on the client and the server; `grow` widens every model.
-fn write_models(env: &FakeEnv, grow: f64) {
+/// The archives of the rocks, on the client and the server; `grow` widens every model, and the model `without` is
+/// left out.
+fn write_models(env: &FakeEnv, grow: f64, without: &str) {
     let client = env.steam.join("steamapps/common/DayZ");
     for (pbo, prefix, addon) in [
         ("rocks", "DZ\\rocks", "DZ_Rocks"),
@@ -111,6 +116,7 @@ fn write_models(env: &FakeEnv, grow: f64) {
         let mut files: Vec<(String, Vec<u8>)> = STONE_MODELS
             .iter()
             .chain(&BIG_ROCK_MODELS)
+            .filter(|m| m.path != without)
             .filter_map(|m| {
                 let inside = m.path.strip_prefix(&below)?;
                 let local = |p: [f64; 3], extra: f64| {
@@ -154,7 +160,7 @@ impl Map {
         let proj = dir.path().join("proj");
         std::fs::create_dir_all(&proj).unwrap();
         project(&proj);
-        write_models(&env, 0.0);
+        write_models(&env, 0.0, "");
         write_plants(&env.server);
         Map {
             _dir: dir,
@@ -223,6 +229,19 @@ fn rocks(generated: &Generated) -> Vec<(&PlacedObject, f32, Tilt)> {
         .zip(&r.tilts)
         .map(|((o, &z), &t)| (o, z, t))
         .collect()
+}
+
+/// What the big rocks of the build keep free.
+fn shapes_of(generated: &Generated) -> Vec<KeptShape> {
+    let big = generated.rocks.objects.iter().map(|o| {
+        o.id.as_ref().is_some_and(is_big_rock)
+            || rock_model(&o.model).is_some_and(|m| BIG_ROCK_MODELS.contains(m))
+    });
+    big_rock_shapes(&EditedRocks {
+        big: big.collect(),
+        objects: generated.rocks.clone(),
+        ..EditedRocks::default()
+    })
 }
 
 /// The rocks of one kind.
@@ -370,7 +389,7 @@ fn rocks_only_take_plants_away_around_big_rocks() {
     let all: BTreeSet<_> = without.vegetation.iter().map(&key).collect();
     let left: BTreeSet<_> = with.vegetation.iter().map(&key).collect();
     assert_eq!(left.difference(&all).count(), 0, "plants are new");
-    let shapes = big_rock_shapes(&with.rocks);
+    let shapes = shapes_of(&with);
     let gone: Vec<_> = without
         .vegetation
         .iter()
@@ -416,7 +435,7 @@ fn trees_keep_1_m_from_a_big_rock() {
     let generated = map.generate(on());
     let trunks = trunks(&generated);
     assert!(trunks.len() > 1000, "{}", trunks.len());
-    let shapes = big_rock_shapes(&generated.rocks);
+    let shapes = shapes_of(&generated);
     assert_eq!(shapes.len(), of_kind(&generated, true).len());
     for shape in &shapes {
         assert_eq!((shape.trees_m, shape.bushes_m), (1.0, 0.5));
@@ -500,7 +519,7 @@ fn a_moved_rock_is_seated_anew() {
     assert!((f64::from(zero) - seat.zero_m).abs() < 1e-3);
     assert!((tilt.angle - seat.tilt.angle).abs() < 1e-9);
     // the trees keep off it where it is now
-    let shape = big_rock_shapes(&edited.rocks)
+    let shape = shapes_of(&edited)
         .into_iter()
         .find_map(|s| match s.outline {
             Outline::Ring { outer, .. } if distance_to(&outer, (moved.x, moved.y)) <= 0.0 => {
@@ -585,7 +604,7 @@ fn the_report_counts_rocks_by_ground() {
 #[test]
 fn a_rock_model_of_another_size_is_an_error() {
     let map = Map::new();
-    write_models(&map.env, 0.2);
+    write_models(&map.env, 0.2, "");
     let error = build_with(&map.proj, &map.env.tools(), on(), &|_| {})
         .unwrap_err()
         .to_string();
@@ -614,4 +633,145 @@ fn two_builds_are_equal() {
             .contains("\"dz_rocks\"")
     );
     assert_eq!(first, read(&map));
+}
+
+#[test]
+fn a_stone_replaced_by_a_big_rock_keeps_the_trees_off_and_moves_no_stone() {
+    let map = Map::new();
+    let before = map.generate(on());
+    let big = BIG_ROCK_MODELS[0].path;
+    // a stone in the forest with trunks near it
+    let near = trunks(&before);
+    let stone = of_kind(&before, false)
+        .into_iter()
+        .find(|s| near.iter().any(|t| (t.0 - s.x).hypot(t.1 - s.y) < 3.0))
+        .unwrap();
+    edit(
+        &map,
+        &stone,
+        ObjectAction::Replaced {
+            model: big.to_string(),
+        },
+    );
+    let after = map.generate(on());
+    let others = |g: &Generated| -> Vec<PlacedObject> {
+        of_kind(g, false)
+            .into_iter()
+            .filter(|s| s.id != stone.id)
+            .collect()
+    };
+    assert_eq!(others(&after), others(&before));
+    assert!(
+        after
+            .violations
+            .iter()
+            .all(|v| v.rule != Rule::OrphanedEdit)
+    );
+    let shape = shapes_of(&after)
+        .into_iter()
+        .find_map(|s| match s.outline {
+            Outline::Ring { outer, .. } if distance_to(&outer, (stone.x, stone.y)) <= 0.0 => {
+                Some(outer)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        trunks(&after)
+            .iter()
+            .all(|&t| distance_to(&shape, t) >= 0.99)
+    );
+    let report = after.vegetation_report.unwrap();
+    assert_eq!(report.trees, after.vegetation.len());
+    assert_eq!(
+        after.rock_report.unwrap().big_rocks.total,
+        of_kind(&before, true).len() + 1
+    );
+}
+
+/// Plants of a bush preset are no trunks, whatever their tag says, as long as it does not say `tree`.
+#[test]
+fn stones_may_lie_on_plants_of_a_bush_preset() {
+    let map = Map::new();
+    let dead = read_tags(SHIPPED_TAGS)
+        .unwrap()
+        .into_iter()
+        .find(|(path, t)| t.kind == Kind::Dead && path.starts_with("dz\\plants\\"))
+        .unwrap()
+        .0;
+    let mut p = map.load();
+    p.fills.push(FillSetting {
+        id: "undergrowth".into(),
+        form: FillForm::Bush,
+        spacing_m: 1.0,
+        density_per_ha: 2000.0,
+        max_slope_deg: 45.0,
+        half_density_from_deg: 35.0,
+        scale: (1.0, 1.0),
+        tilt_deg: 0.0,
+        models: BTreeMap::from([(dead.clone(), 1.0)]),
+    });
+    p.save(&map.proj).unwrap();
+    let generated = map.generate(on());
+    let plants: Vec<_> = generated
+        .vegetation
+        .iter()
+        .filter(|o| o.model.eq_ignore_ascii_case(&dead))
+        .collect();
+    assert!(plants.len() > 1000, "{}", plants.len());
+    assert!(
+        of_kind(&generated, false)
+            .iter()
+            .any(|s| { plants.iter().any(|o| (o.x - s.x).hypot(o.y - s.y) < 0.3) })
+    );
+}
+
+#[test]
+fn a_rock_replaced_by_another_rock_lies_on_the_ground() {
+    let map = Map::new();
+    let stone = of_kind(&map.generate(on()), false).swap_remove(0);
+    let other = STONE_MODELS.iter().find(|m| m.path != stone.model).unwrap();
+    edit(
+        &map,
+        &stone,
+        ObjectAction::Replaced {
+            model: other.path.to_string(),
+        },
+    );
+    let edited = map.generate(on());
+    let (object, zero, tilt) = rocks(&edited)
+        .into_iter()
+        .find(|(o, ..)| o.id == stone.id)
+        .unwrap();
+    assert_eq!(object.model, other.path);
+    let seat = seat_lying(
+        &other.shape,
+        (object.x, object.y),
+        object.yaw,
+        object.scale,
+        25.0_f64.to_radians(),
+        other.zero_sink_m * object.scale,
+        &edited.heightmap,
+    );
+    assert!((f64::from(zero) - seat.zero_m).abs() < 1e-3);
+    assert!((tilt.angle - seat.tilt.angle).abs() < 1e-9);
+    map.build(on());
+    let expected = kept::to_centre(plant_transform(object, zero, tilt), CENTRE_OF);
+    assert!(
+        map.world()
+            .iter()
+            .any(|r| r.model == object.model && kept::same(r.transform, expected))
+    );
+}
+
+#[test]
+fn a_missing_rock_model_stops_the_build_and_is_named() {
+    let map = Map::new();
+    let used = of_kind(&map.generate(on()), false).swap_remove(0).model;
+    write_models(&map.env, 0.0, &used);
+    let error = build_with(&map.proj, &map.env.tools(), on(), &|_| {})
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(&used), "{error}");
+    assert!(!map.proj.join("build/staging").exists());
 }

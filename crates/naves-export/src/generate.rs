@@ -94,7 +94,9 @@ use naves_core::roadplace::{
     PlacedKind, PlacedNetwork, PlacedRoad, RailLevel, Underpass, longest_bridge,
     place_network_over, rail_chains, rail_levels,
 };
-use naves_core::rocks::{EditedRocks, ROCK_PRESET, ROCKS_ENABLED, RockReport, big_rock_shapes};
+use naves_core::rocks::{
+    EditedRocks, ROCK_PRESET, ROCKS_ENABLED, RockReport, big_rock_shapes, under_replaced_stones,
+};
 use naves_core::sideslope::side_slopes;
 use naves_core::smooth::{
     SMOOTH_ENABLED, SmoothParams, SmoothReport, WaterTest, min_radius, smooth_graph_in_water,
@@ -10626,7 +10628,7 @@ pub(crate) fn generate_in_pool(
                 let big = rock_stage.then(|| {
                     progress("Placing the big rocks");
                     let big = stage.big(&around);
-                    around.kept.extend(big_rock_shapes(&big.objects));
+                    around.kept.extend(big_rock_shapes(&big));
                     big
                 });
                 progress("Planting the vegetation");
@@ -10641,6 +10643,11 @@ pub(crate) fn generate_in_pool(
                     surroundings: &around,
                     heightmap: &heightmap,
                     edits: &tree_edits,
+                    under_rocks: &if rock_stage {
+                        under_replaced_stones(&rock_edits, &heightmap)
+                    } else {
+                        Vec::new()
+                    },
                 })?;
                 // the edits that found no tree are reported like those of the road objects
                 orphans.extend(built.orphans.iter().cloned());
@@ -10653,12 +10660,11 @@ pub(crate) fn generate_in_pool(
                 // the stones after the trees, between their trunks
                 if let Some(big) = big {
                     progress("Placing the stones");
-                    let tags = project_tags(project_dir)?;
-                    let small = stage.stones(&around, &built.objects, &tags);
+                    let small = stage.stones(&around, &built.trunks);
                     let all = rock_stage::join(big, small);
                     orphans.extend(all.orphans.iter().cloned());
                     edited += all.applied.iter().filter(|id| new_ids.contains(id)).count();
-                    let report = stage.report(&around, &all.objects.objects);
+                    let report = stage.report(&around, &all);
                     rocks = Some((all, report));
                 }
                 Some(built)

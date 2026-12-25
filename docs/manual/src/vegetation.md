@@ -326,7 +326,8 @@ the installed models against the boxes it was made for; another size stops the b
 
 In the GUI a rock has a mark like a tree, in a close view only, and is picked, moved, replaced and removed like one. An
 edit is followed by place, within 3 m. A moved or replaced rock is laid on the ground where it now is; a model that is
-not a rock stands upright with its zero on the ground. `report.json` has a `rocks` section: for `stones` and
+not a rock stands upright with its zero on the ground. A big rock put in the place of a stone takes the plants under
+it away as a big rock does; no stone moves for it, and other stones may lie in it. `report.json` has a `rocks` section: for `stones` and
 `big_rocks` the `total` and the number on each ground (`forest_low`, `forest_high`, `belt`, `high_grass`, `high_rock`,
 `low_rock`, `high_snow`, `steep_grass`, and `other` for rocks you put elsewhere).
 

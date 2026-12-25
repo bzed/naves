@@ -4,11 +4,9 @@
 //! The rock stage of the build (forest objects design 5.8): the big rocks before the trees, which keep off them,
 //! and the stones after them, between the trunks, each with the user's edits.
 
-use std::collections::BTreeMap;
-
 use naves_core::forestry::ForestryInput;
 use naves_core::heightmap::{Heightmap, MapGeo};
-use naves_core::objects::{PinnedEdit, PlacedObject};
+use naves_core::objects::PinnedEdit;
 use naves_core::project::Project;
 use naves_core::rocks::{
     EditedRocks, RockInput, RockReport, apply_rock_edits, big_rocks, is_big_rock, rock_report,
@@ -17,7 +15,6 @@ use naves_core::rocks::{
 use naves_core::surface::SurfaceGrid;
 use naves_core::surround::Surroundings;
 use naves_core::vegetation::bands::Wander;
-use naves_core::vegetation::tags::{Kind, TreeTags};
 use naves_formats::osm::OsmData;
 
 use crate::vegetation_stage::VegetationGround;
@@ -69,29 +66,15 @@ impl RockStage<'_> {
         apply_rock_edits(&rocks, &self.edits_of(true), self.heightmap)
     }
 
-    /// The stones between the trunks of `plants`: of those that `tags` does not call a bush. `surroundings` holds
-    /// what the big rocks keep free.
-    pub fn stones(
-        &self,
-        surroundings: &Surroundings,
-        plants: &[PlacedObject],
-        tags: &BTreeMap<String, TreeTags>,
-    ) -> EditedRocks {
+    /// The stones between the `trunks`. `surroundings` holds what the big rocks keep free.
+    pub fn stones(&self, surroundings: &Surroundings, trunks: &[(f64, f64)]) -> EditedRocks {
         let _span = tracing::debug_span!("stage.stones").entered();
-        let trunks: Vec<(f64, f64)> = plants
-            .iter()
-            .filter(|plant| {
-                tags.get(&plant.model.to_lowercase())
-                    .is_none_or(|t| t.kind != Kind::Bush)
-            })
-            .map(|plant| (plant.x, plant.y))
-            .collect();
-        let rocks = self.with(surroundings, |input| stones(input, &trunks));
+        let rocks = self.with(surroundings, |input| stones(input, trunks));
         apply_rock_edits(&rocks, &self.edits_of(false), self.heightmap)
     }
 
     /// The numbers of the `rocks` that stand.
-    pub fn report(&self, surroundings: &Surroundings, rocks: &[PlacedObject]) -> RockReport {
+    pub fn report(&self, surroundings: &Surroundings, rocks: &EditedRocks) -> RockReport {
         self.with(surroundings, |input| rock_report(input, rocks))
     }
 }
@@ -101,6 +84,7 @@ pub(crate) fn join(mut big: EditedRocks, stones: EditedRocks) -> EditedRocks {
     big.objects.objects.extend(stones.objects.objects);
     big.objects.zeros_m.extend(stones.objects.zeros_m);
     big.objects.tilts.extend(stones.objects.tilts);
+    big.big.extend(stones.big);
     big.orphans.extend(stones.orphans);
     big.applied.extend(stones.applied);
     big

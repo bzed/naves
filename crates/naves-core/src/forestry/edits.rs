@@ -136,7 +136,7 @@ fn edited_stance(edit: &Override, base: Stance) -> Option<Stance> {
 }
 
 /// Where to report an edit that places nothing or an object of its own.
-fn orphan_at(edit: &PinnedEdit) -> (f64, f64) {
+pub(crate) fn orphan_at(edit: &PinnedEdit) -> (f64, f64) {
     let finite = |at: (f64, f64)| at.0.is_finite() && at.1.is_finite();
     match edit.edit {
         Override::Moved { x, y, .. } if finite((x, y)) => (x, y),

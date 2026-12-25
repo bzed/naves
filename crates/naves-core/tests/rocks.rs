@@ -13,11 +13,12 @@
 use naves_core::climate::Climate;
 use naves_core::forestry::ForestryInput;
 use naves_core::heightmap::{Heightmap, MapGeo};
-use naves_core::objects::leaned_axes;
+use naves_core::objects::{Override, PinnedEdit, leaned_axes};
 use naves_core::project::{BigRocks, Project};
 use naves_core::rocks::{
     BIG_ROCK_MODELS, Look, ROCK_PRESET, Rock, RockGround, RockInput, RockModel, STONE_MODELS,
-    amount, big_rocks, ground_at, patch_factor, stones, table,
+    amount, apply_rock_edits, big_rock_shapes, big_rocks, ground_at, patch_factor, rock_report,
+    stones, table, under_replaced_stones,
 };
 use naves_core::seat::{Seat, seat_lying};
 use naves_core::surface::{SurfaceClass, SurfaceGrid};
@@ -845,4 +846,93 @@ fn density_5_is_an_error() {
         let error = text(&p).expect_err("out of range").to_string();
         assert!(error.contains("rocks.density"), "{error}");
     }
+}
+
+const FOREIGN: &str = "dz\\structures\\walls\\wall.p3d";
+
+fn pinned(id: &str, model: &str, at: (f64, f64), edit: Override) -> PinnedEdit {
+    PinnedEdit {
+        id: id.parse().expect("an id"),
+        generated_model: model.to_owned(),
+        generated_at: at,
+        generated_yaw: 0.0,
+        edit,
+    }
+}
+
+fn open_rocks() -> (World, Vec<Rock>) {
+    let world = World::new(ABOVE, SurfaceClass::Rock);
+    let rocks = world.with(|input| stones(input, &[]));
+    assert!(rocks.len() > 100);
+    (world, rocks)
+}
+
+#[test]
+fn a_rock_moved_off_the_map_is_reported_where_it_was_moved_to() {
+    let (world, rocks) = open_rocks();
+    let rock = &rocks[0];
+    let model = rock.model.path;
+    let off = Override::Moved {
+        x: -5.0,
+        y: 100.0,
+        yaw: 0.0,
+    };
+    // matched by its id, and by its place under an id that no rock has
+    for id in [rock.id.to_string(), "rock/stone:999:999/0".to_owned()] {
+        let edit = pinned(&id, model, rock.at, off.clone());
+        let edited = apply_rock_edits(&rocks, &[edit], &world.heightmap);
+        assert_eq!(edited.objects.objects.len(), rocks.len() - 1, "{id}");
+        assert_eq!(edited.applied, [], "{id}");
+        let orphans: Vec<_> = edited
+            .orphans
+            .iter()
+            .map(|o| (o.id.to_string(), o.at))
+            .collect();
+        assert_eq!(orphans, [(id.clone(), (-5.0, 100.0))]);
+    }
+}
+
+#[test]
+fn an_edit_keeps_its_kind_of_rock() {
+    let (world, rocks) = open_rocks();
+    let foreign = Override::Replaced {
+        model: FOREIGN.to_owned(),
+    };
+    // a big rock that is gone, with a model that is no rock in its place
+    let gone = pinned(
+        "rock/big:99:99/0",
+        BIG_ROCK_MODELS[0].path,
+        (500.0, 500.0),
+        foreign,
+    );
+    let edited = apply_rock_edits(&[], &[gone], &world.heightmap);
+    let shapes = big_rock_shapes(&edited);
+    assert_eq!(shapes.len(), 1);
+    assert_eq!((shapes[0].trees_m, shapes[0].bushes_m), (3.0, 3.0));
+    // a stone with a big rock in its place
+    let stone = &rocks[0];
+    let replaced = pinned(
+        &stone.id.to_string(),
+        stone.model.path,
+        stone.at,
+        Override::Replaced {
+            model: BIG_ROCK_MODELS[0].path.to_owned(),
+        },
+    );
+    let replaced = PinnedEdit {
+        generated_yaw: stone.yaw,
+        ..replaced
+    };
+    let edited = apply_rock_edits(&rocks, std::slice::from_ref(&replaced), &world.heightmap);
+    assert_eq!(big_rock_shapes(&edited).len(), 1);
+    assert_eq!(
+        world
+            .with(|input| rock_report(input, &edited))
+            .big_rocks
+            .total,
+        1
+    );
+    // and what it covers is known from the edit alone, before the stones are placed
+    let under = under_replaced_stones(&[replaced], &world.heightmap);
+    assert_eq!(under, big_rock_shapes(&edited));
 }
