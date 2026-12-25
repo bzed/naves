@@ -357,17 +357,7 @@ impl SetGpu {
             .take(limit)
             .map(|instance| Packed::new(instance).unwrap_or_else(Packed::zeroed))
             .collect();
-        let (marker_of, markers): (Vec<usize>, Vec<[f32; 3]>) = objects
-            .instances()
-            .iter()
-            .enumerate()
-            .filter(|(_, instance)| instance.kind == StandInKind::Unknown)
-            .filter_map(|(index, instance)| {
-                let [.., a, b, c, d] = instance.corners()?;
-                Some((index, narrow((a + b + c + d) / 4.0)))
-            })
-            .take(limit)
-            .unzip();
+        let (marker_of, markers) = markers(objects.instances(), limit);
         let vertices = |label, contents: &[u8]| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
@@ -432,6 +422,20 @@ impl SetGpu {
         hidden.sort_unstable();
         self.shown_markers = without(self.marker_of.len(), &hidden);
     }
+}
+
+/// Which of the first `limit` of `instances`, the ones that are drawn, get a marker, and where the markers are.
+fn markers(instances: &[Instance], limit: usize) -> (Vec<usize>, Vec<[f32; 3]>) {
+    instances
+        .iter()
+        .take(limit)
+        .enumerate()
+        .filter(|(_, instance)| instance.kind == StandInKind::Unknown)
+        .filter_map(|(index, instance)| {
+            let [.., a, b, c, d] = instance.corners()?;
+            Some((index, narrow((a + b + c + d) / 4.0)))
+        })
+        .unzip()
 }
 
 /// The numbers from 0 to `count` without the `hidden` ones, which are sorted, as ranges.
@@ -684,5 +688,34 @@ mod tests {
         assert_eq!(drawn(7), [(0, 7)]);
         assert_eq!(drawn(5), [(0, 5)]);
         assert_eq!(drawn(0), []);
+    }
+
+    #[test]
+    fn a_box_that_does_not_fit_into_the_buffer_has_no_marker() {
+        let of = |kind| Instance {
+            key: ObjectKey::Placed(1),
+            matrix: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            bbox_min: [0.0; 3],
+            bbox_max: [1.0; 3],
+            kind,
+            lift: [0.0; 4],
+        };
+        let boxes = [
+            StandInKind::Prop,
+            StandInKind::Unknown,
+            StandInKind::Prop,
+            StandInKind::Unknown,
+        ];
+        let boxes = boxes.map(of);
+        for (limit, marked) in [(0, vec![]), (1, vec![]), (3, vec![1]), (4, vec![1, 3])] {
+            let (of, places) = markers(&boxes, limit);
+            assert_eq!(of, marked, "{limit}");
+            assert_eq!(places.len(), marked.len());
+        }
     }
 }
