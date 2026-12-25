@@ -496,9 +496,9 @@ impl Lens<'_> {
             .pick(&camera.ray(ndc(self.rect, pos), self.aspect))
     }
 
-    /// The point the tools work with under `pos`, and the nearest thing there: the point is the ground, also behind
-    /// an object, and the object's where there is no ground.
-    fn pointed(&self, camera: &Camera, pos: egui::Pos2) -> Option<(WorldPoint, Pointed)> {
+    /// The ground point under `pos`, also behind an object ([`None`] where there is no ground), and the nearest thing
+    /// there.
+    fn pointed(&self, camera: &Camera, pos: egui::Pos2) -> Option<(Option<WorldPoint>, Pointed)> {
         let ray = camera.ray(ndc(self.rect, pos), self.aspect);
         let picked = naves_render::pick(&ray, self.ground, self.objects)?;
         let on = Pointed {
@@ -506,8 +506,7 @@ impl Lens<'_> {
             z: Some(picked.at.z),
             hit: picked.hit,
         };
-        let at = picked.ground.map_or(on.at, TerrainViewport::point);
-        Some((at, on))
+        Some((picked.ground.map(TerrainViewport::point), on))
     }
 }
 
@@ -579,7 +578,16 @@ impl TerrainViewport {
     ) -> Vec<ViewEvent> {
         let modifiers = ui.input(|i| i.modifiers);
         let primary = PointerButton::Primary;
-        let at = |pos: egui::Pos2| lens.pointed(camera, pos);
+        // a hover or a click without ground behind an object is at the point on the object; a press or a drag needs
+        // the ground, so that a tool's drag does not jump between the ground and what stands against the sky
+        let at = |pos: egui::Pos2| {
+            let (ground, on) = lens.pointed(camera, pos)?;
+            Some((ground.unwrap_or(on.at), on))
+        };
+        let on_ground = |pos: egui::Pos2| {
+            let (ground, on) = lens.pointed(camera, pos)?;
+            Some((ground?, on))
+        };
         let mut events = Vec::new();
         match response.hover_pos() {
             Some(pos) => {
@@ -593,13 +601,13 @@ impl TerrainViewport {
             let tool = !self.orbiting;
             if tool && response.drag_started_by(primary) {
                 let down = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
-                let down = at(down);
+                let down = on_ground(down);
                 self.drag_at = down.as_ref().map(|(at, _)| *at);
                 events.extend(down.map(|(at, on)| ViewEvent::Press { at, modifiers, on }));
             }
             if tool
                 && response.dragged_by(primary)
-                && let Some((at, on)) = at(pos)
+                && let Some((at, on)) = on_ground(pos)
             {
                 self.drag_at = Some(at);
                 events.push(ViewEvent::Drag { at, modifiers, on });
@@ -620,16 +628,20 @@ impl TerrainViewport {
         }
         if response.drag_stopped_by(primary) {
             // a release must end the tool's drag, also over the horizon
-            let here = response.interact_pointer_pos().and_then(at);
-            let release = here.or_else(|| {
-                let at = self.drag_at?;
-                let on = Pointed {
-                    at,
-                    z: None,
-                    hit: Hit::None,
-                };
-                Some((at, on))
-            });
+            let release = match response
+                .interact_pointer_pos()
+                .and_then(|pos| lens.pointed(camera, pos))
+            {
+                Some((Some(at), on)) => Some((at, on)),
+                here => self.drag_at.map(|at| {
+                    let nothing = Pointed {
+                        at,
+                        z: None,
+                        hit: Hit::None,
+                    };
+                    (at, here.map_or(nothing, |(_, on)| on))
+                }),
+            };
             if !self.orbiting
                 && let Some((at, on)) = release
             {

@@ -994,3 +994,82 @@ fn a_box_with_no_ground_behind_it_is_reported_at_its_own_point() {
     assert!(matches!(on.hit, naves_render::Hit::Object(_)), "{on:?}");
     assert_eq!(at, on.at);
 }
+
+/// The 3D view with a box against the sky near the top of the view; returns where on the screen it is.
+fn with_a_box_in_the_sky(h: &mut Harness<'_, NavesApp>) -> egui::Pos2 {
+    let rect = h.state().seen_rect;
+    let pos = egui::pos2(rect.center().x, rect.top() + 4.0);
+    let camera = camera(h);
+    let ndc = naves_render::DVec2::new(0.0, 1.0 - 8.0 / f64::from(rect.height()));
+    let ray = camera.ray(ndc, f64::from(rect.width()) / f64::from(rect.height()));
+    h.state_mut()
+        .views
+        .active_mut()
+        .set_objects(vec![box_round(ray.origin + ray.dir * 300.0)]);
+    pos
+}
+
+#[test]
+fn a_drag_over_a_box_in_the_sky_keeps_to_the_ground() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d(root.path(), false);
+    let sky = with_a_box_in_the_sky(&mut h);
+    let from = h.state().seen_rect.center();
+    let none = egui::Modifiers::NONE;
+    h.state_mut().seen_events.clear();
+    h.hover_at(from);
+    h.run_steps(1);
+    press(&mut h, egui::PointerButton::Primary, from, none, true);
+    h.run_steps(1);
+    h.hover_at(from + egui::vec2(40.0, 0.0));
+    h.run_steps(2);
+    h.hover_at(sky);
+    h.run_steps(2);
+    press(&mut h, egui::PointerButton::Primary, sky, none, false);
+    h.run_steps(2);
+    let events = &h.state().seen_events;
+    let drags: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Drag { at, on, .. } => Some((*at, on.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_ne!(drags.len(), 0);
+    for (at, on) in &drags {
+        assert_eq!(on.hit, naves_render::Hit::Terrain, "{at:?} {events:?}");
+    }
+    let last = drags.last().unwrap().0;
+    let releases: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Release { at, on, .. } => Some((*at, on.hit.clone())),
+            _ => None,
+        })
+        .collect();
+    let placed = naves_render::Hit::Object(naves_render::ObjectKey::Placed(7));
+    assert_eq!(releases, vec![(last, placed)], "{events:?}");
+}
+
+#[test]
+fn a_press_on_a_box_in_the_sky_is_not_sent() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d(root.path(), false);
+    let sky = with_a_box_in_the_sky(&mut h);
+    let ground = h.state().seen_rect.center();
+    let none = egui::Modifiers::NONE;
+    h.state_mut().seen_events.clear();
+    h.hover_at(sky);
+    h.run_steps(1);
+    press(&mut h, egui::PointerButton::Primary, sky, none, true);
+    h.run_steps(1);
+    h.hover_at(sky + egui::vec2(20.0, 0.0));
+    h.run_steps(2);
+    press(&mut h, egui::PointerButton::Primary, ground, none, false);
+    h.run_steps(2);
+    let events = &h.state().seen_events;
+    assert!(
+        !events.iter().any(|e| matches!(e, ViewEvent::Press { .. })),
+        "{events:?}"
+    );
+}

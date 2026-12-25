@@ -62,8 +62,9 @@ impl Pointed {
 }
 
 /// What happened in a view, in map metres. `at` is the point of the ground under the pointer, which the tools
-/// work with, so that a building does not get in the way of a brush; where there is no ground behind an object it
-/// is the point on the object. `on` is the nearest thing under the pointer.
+/// work with, so that a building does not get in the way of a brush. `on` is the nearest thing under the pointer.
+/// Where there is no ground behind an object, `at` of a hover or a click is the point on the object; a press and a
+/// drag are then not sent, and a release is at the last ground point.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewEvent {
     /// The pointer moved over the map.
