@@ -82,6 +82,14 @@ lake that reaches it, the water is taken down to 10 cm under it, a river or stre
 the lake keeps its level and loses its water around the road instead: the ground there is not dug. What still stands on a
 road is a `road_in_water`.
 
+Where a river or stream would then still stand more than 0.5 m above a road right beside it, with no bank between them, it
+is left out along that stretch, as in a culvert, and told as `water_above_road`: the terrain has a height every few metres
+only (4 m on the example), so there is no room for a bank between the two. The road is not changed for it. Where a stream
+would then end more than 1 m over the ground, there or at a culvert, up to 20 m more of it are left out.
+
+All this is fitted to the joint height solve. The experimental grid height solve
+([`height_solve = "grid"`](project-file.md)) is not fitted to the water yet.
+
 ## Crossings
 
 A road or railway that crosses the water gets a bridge from OpenStreetMap, a bridge that Náves adds (a river) or a
@@ -121,6 +129,7 @@ All are explained in [Troubleshooting](troubleshooting.md).
 | `river_wider_than_pieces` | part of a wide river has no water piece |
 | `water_leak` | a water surface can be seen hanging over dry ground, or ending in the air |
 | `water_clearance` | a bridge deck is less than 2 m over the water |
+| `water_above_road` | water beside a road and above it was left out, or still stands there |
 | `bridge_end_hole` | the road at the end of a bridge has neither deck nor ground under it |
 | `road_in_water`, `rail_in_water` | water lies on a road, lot or track (more than 5 cm over the finished ground), or a track is below the bank beside it |
 | `road_over_water`, `rail_bridge_not_built` | a causeway, with the reason no bridge was built |

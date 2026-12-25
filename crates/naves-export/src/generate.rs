@@ -1425,9 +1425,22 @@ fn lower_under_roads(
         catalog,
         &stands,
     );
-    plan.levels = levels;
+    let first = std::mem::replace(&mut plan.levels, levels);
     plan.findings.retain(|f| f.rule != Rule::WaterwayUphill);
     plan.findings.extend(findings);
+    // a ford keeps the bed of the first levels, which its road was brought down to
+    let dry = plan.fords.iter().filter_map(|ford| {
+        let over = ford.fallen_m(&first, &plan.levels);
+        (over > FORD_TOL_M).then(|| Violation {
+            rule: Rule::RoadInWater,
+            at: ford.at,
+            message: format!(
+                "{FORD_MISS}: the water of {} came down {over:.2} m under it for another road ({})",
+                ford.reach, ford.line
+            ),
+        })
+    });
+    plan.findings.extend(dry);
 }
 
 /// Classifies the crossings of the roads of `graph` and the rails of `rails` with the water of `plan` (water plan Task
@@ -2001,6 +2014,161 @@ fn wet_findings(
         );
     }
     out
+}
+
+/// The stretches of the roads of `roads` with the water of `sheets` standing beside and above them, over the finished
+/// `ground` ([`naves_core::water::beside::high_runs`]). The water of a ford is on its road on purpose.
+fn high_water(
+    roads: &Roads,
+    sheets: &[naves_core::water::wet::WaterSheet],
+    ground: &Heightmap,
+) -> Vec<naves_core::water::beside::HighRun> {
+    let fords = roads
+        .water
+        .as_ref()
+        .map_or(&[][..], |plan| plan.fords.as_slice());
+    naves_core::water::beside::high_runs(
+        &roads.profiles.strips,
+        &naves_core::water::wet::Sheets::of(sheets),
+        &|p| ground.sample_game(p.0, p.1),
+        &|p| fords.iter().any(|ford| ford.holds_within(p, FORD_SHORE_M)),
+        f64::from(ground.cell_m),
+    )
+}
+
+/// How many times the water is laid again without what stands high beside a road: the pieces that take its place are cut
+/// anew, and one of them may reach beside the road too.
+const HIGH_WATER_PASSES: usize = 8;
+
+/// How many times the stretches that are left out grow where the water beside them ends in the air, each time by
+/// [`naves_core::water::beside::OPEN_END_STEP_M`].
+const OPEN_END_PASSES: usize = 5;
+
+/// How near another a stretch of a road with high water lies that is told with it, in metres.
+const SAME_PLACE_M: f64 = 30.0;
+
+/// The water of `plan` as `lay` makes it for the spans it is given, without the stretches that would stand beside a road and
+/// above it with no bank between, nor what would end in the air beside a stretch that is left out, and a
+/// [`Rule::WaterAboveRoad`] finding for each stretch of a road that had such water or has it still.
+fn lay_beside_roads(
+    roads: &Roads,
+    plan: &WaterPlan,
+    ground: &Heightmap,
+    lay: &dyn Fn(&naves_core::water::crossings::Spans) -> naves_core::water::pieces::Surfaces,
+    progress: &dyn Fn(&str),
+) -> (naves_core::water::pieces::Surfaces, Vec<Violation>) {
+    let _span = tracing::debug_span!("stage.water_beside_roads").entered();
+    let mut spans = plan.spans.clone();
+    let mut surfaces = lay(&spans);
+    let mut told: Vec<naves_core::water::beside::HighRun> = Vec::new();
+    let mut open_ends = 0;
+    for _ in 0..HIGH_WATER_PASSES + OPEN_END_PASSES {
+        let runs = high_water(roads, &surfaces.sheets, ground);
+        let more = naves_core::water::beside::left_out_beside(&plan.network, &spans, &runs);
+        let more = more.or_else(|| {
+            let height = |p: naves_core::corridor::Pt| ground.sample_game(p.0, p.1);
+            open_ends += 1;
+            (open_ends <= OPEN_END_PASSES)
+                .then(|| {
+                    naves_core::water::beside::left_out_open_ends(
+                        &plan.network,
+                        &spans,
+                        &surfaces.sheets,
+                        &height,
+                    )
+                })
+                .flatten()
+        });
+        let Some(more) = more else {
+            break;
+        };
+        for run in runs {
+            // the rest of a place the pass before has told
+            let again = told.iter().any(|have| {
+                have.strip == run.strip
+                    && have.water == run.water
+                    && (have.at.0 - run.at.0).hypot(have.at.1 - run.at.1) <= SAME_PLACE_M
+            });
+            if !again && plan.network.reaches.iter().any(|r| r.id == run.water) {
+                told.push(run);
+            }
+        }
+        spans = more;
+        surfaces = lay(&spans);
+    }
+    if !told.is_empty() {
+        progress(&format!(
+            "Water left out beside a road below it: {} stretches",
+            told.len()
+        ));
+    }
+    let mut findings: Vec<Violation> = told
+        .iter()
+        .map(|run| high_water_finding(roads, run, true))
+        .collect();
+    findings.extend(high_water_findings(
+        roads,
+        &surfaces.sheets,
+        ground,
+        progress,
+    ));
+    (surfaces, findings)
+}
+
+/// The finding of the water that stands beside a road and above it: that it is `left_out` there, or that it is still there.
+fn high_water_finding(
+    roads: &Roads,
+    run: &naves_core::water::beside::HighRun,
+    left_out: bool,
+) -> Violation {
+    let road = roads
+        .profiles
+        .strips
+        .get(run.strip)
+        .and_then(|strip| strip.slots.get(run.segment))
+        .and_then(|&slot| roads.net.roads.get(slot))
+        .map_or("", |road| road.slot.stretch.as_str());
+    let (water, over, length) = (&run.water, run.over_m, run.length_m.max(1.0));
+    Violation {
+        rule: Rule::WaterAboveRoad,
+        at: run.at,
+        message: if left_out {
+            format!(
+                "The water of {water} would stand beside the road {road} and up to {over:.2} m above it over {length:.0} m, \
+                 with no room for a bank between them, and is left out there"
+            )
+        } else {
+            format!(
+                "The water of {water} stands beside the road {road} and up to {over:.2} m above it over {length:.0} m, with \
+                 no bank between them"
+            )
+        },
+    }
+}
+
+/// The [`Rule::WaterAboveRoad`] findings of the water of `sheets` that was laid.
+fn high_water_findings(
+    roads: &Roads,
+    sheets: &[naves_core::water::wet::WaterSheet],
+    ground: &Heightmap,
+    progress: &dyn Fn(&str),
+) -> Vec<Violation> {
+    let _span = tracing::debug_span!("fn.high_water_findings").entered();
+    let runs = high_water(roads, sheets, ground);
+    let metres = |over: f64| -> f64 {
+        runs.iter()
+            .filter(|run| run.over_m > over)
+            .fold(0.0, |sum, run| sum + run.length_m)
+    };
+    progress(&format!(
+        "Water above a road beside it: {} stretches, {:.0} m, of them {:.0} m in stretches over 1 m high",
+        runs.len(),
+        metres(0.0),
+        metres(1.0)
+    ));
+    runs.iter()
+        .map(|run| high_water_finding(roads, run, false))
+        .collect()
 }
 
 /// The `water_leak` findings of the edges of the lakes that hang over the finished ground
@@ -10391,17 +10559,23 @@ pub(crate) fn generate_in_pool(
     generated.extend(std::mem::take(&mut rail_track.objects));
     // the visible water of the map: the pieces of every reach, the stones and the lake planes (water plan Task 6). They
     // go in before the user's edits, so that an edit may be pinned to the identity of a water object
+    let mut left_out_water: Vec<Violation> = Vec::new();
     let water_surfaces = roads.water.as_ref().and_then(|plan| {
         let catalog = roads.catalog.as_ref()?;
-        Some(naves_core::water::pieces::surface_objects(
-            &heightmap,
-            &plan.network,
-            &plan.levels,
-            &plan.planes,
-            catalog,
-            project.vegetation.seed,
-            &plan.spans,
-        ))
+        let lay = |spans: &naves_core::water::crossings::Spans| {
+            naves_core::water::pieces::surface_objects(
+                &heightmap,
+                &plan.network,
+                &plan.levels,
+                &plan.planes,
+                catalog,
+                project.vegetation.seed,
+                spans,
+            )
+        };
+        let (surfaces, mut told) = lay_beside_roads(&roads, plan, &heightmap, &lay, progress);
+        left_out_water.append(&mut told);
+        Some(surfaces)
     });
     let water_report = roads
         .water
@@ -10881,6 +11055,7 @@ pub(crate) fn generate_in_pool(
         if let Some(surfaces) = water_surfaces.as_ref() {
             let sheets = naves_core::water::wet::Sheets::of(&surfaces.sheets);
             tie_findings.extend(wet_findings(&roads, &rail_track, &sheets, &heightmap));
+            tie_findings.append(&mut left_out_water);
             tie_findings.extend(hanging_lake_findings(
                 &roads,
                 &surfaces.sheets,

@@ -529,6 +529,15 @@ two reasons:
 
 Only the build reports it, not the GUI or the MCP tools.
 
+**`water_above_road` (warning)**
+A river, stream or lake lies right beside a road (within one terrain cell of its edge) and more than 0.5 m above it,
+with no ground between them that reaches the water: from the road one looks at the edge of the water. The finding names
+the road, the water, how high it stands and over how many metres. "... would stand beside the road ... and is left out
+there" means that this stretch of the river or stream has no water; the water has come down as far as it may before
+([water](water.md#beside-roads-tracks-and-lots)). "... stands beside the road ..." means that it is still there, as a lake
+or a remainder of a piece. Move the waterway or the road apart in OpenStreetMap, so that a bank fits between them, or
+accept the gap. Only the build reports it, not the GUI or the MCP tools.
+
 **`bridge_end_hole` (warning)**
 The road at the end of a bridge has neither the deck nor ground under it: at least 0.5 m² of the carriageway within 8 m
 of the deck lie more than 0.3 m above the ground. The build raises the ground there to the road, except where that would
@@ -556,9 +565,9 @@ Water where it should not be seen. Four cases give the finding:
   ground at the worst place (which is the place of the finding) and how long the run is. Often it is a reach on a cross
   slope or beside a lake that backs it up; the level solve's finding `waterway_uphill` then says why.
 - **An end at a culvert.** The water sheet stops where a road or a railway takes it under, or where all the other water
-  at a node runs in a culvert (a `tunnel=culvert` way of its own). Where the edge of the sheet there stands more than
+  at a node runs in a culvert (a `tunnel=culvert` way of its own), or where it is left out beside a road (`water_above_road`). Where the edge of the sheet there stands more than
   0.3 m over the ground, which is where the road or its earthwork lies lower than the water, and no other piece of
-  water lies over that place, the finding says "ends in the air at a culvert" with the worst place and how many ends of the reach
+  water lies over that place, the finding says "ends in the air at a culvert or where it is left out" with the worst place and how many ends of the reach
   are open.
 - **A lake.** Ground outside the lake's outline lies under its water: an island drawn there, or the channel of a waterway
   that flows in or out, which keeps its own ground. One finding per lake names it, how many square metres lie under the
@@ -977,11 +986,11 @@ Each finding names its rule and a position in map metres. `road_not_drivable` is
 than a vehicle manages) and `path_too_steep` is a path that is too steep to walk. `road_in_water` is a road piece
 standing in a water area of OpenStreetMap, or, in a build with the water stage on, a road or lot that a laid water surface
 covers: the water of a river, stream or lake stands more than 5 cm over the finished ground between the road's edges (its
-outermost 15 % on either side do not count, so a wet verge is no finding). It is told once for each stretch of road under
+outermost 15 % on either side count from 0.3 m of water on, so a wet verge is no finding). It is told once for each stretch of road under
 water, at its deepest place, with its length and depth ("The road ... lies under the water of ... over 12 m, 0.3 m deep at
 the worst place"); a lot with its area, from 4 m² on. A road at a ford is under the water on purpose and is reported only
 where the water over it gets more than 0.75 m deep. A road that stays more than 0.25 m above the bed of its ford is told
-as `road_in_water` too, with a message that says so.
+as `road_in_water` too, with a message that says so, and so is a ford whose water came down for another road.
 A road, a lot and a track keep the ground they stand on, with one terrain cell on either side: no bed, bank or lake is
 dug or held there, so a stream drawn close beside a road ends at the road's shoulder and gets narrower, and one drawn under
 it shows no water there. Only a ford and the ground under a bridge are the water's.

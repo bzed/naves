@@ -215,7 +215,7 @@ pub fn water_levels(net: &FlowNetwork, base: &Heightmap) -> (Levels, Vec<Violati
 }
 
 /// [`water_levels`] with the water kept under the roads that are built: no bank top stands over `caps` where they say, and
-/// no lake over its own. It is the same solve, so the water still never rises on its way, and what lies downstream of a
+/// no lake over its own, nor under its floor. It is the same solve, so the water still never rises on its way, and what lies downstream of a
 /// lowered place starts from there; a map with no cap gets the levels of [`water_levels`].
 ///
 /// `caps` are made from the levels of the same `net` on the same `base`, whose knots they name. The start of an outflow is
@@ -262,7 +262,13 @@ pub fn water_levels_under(
                 let level = lowest
                     .map_or(shore, |lowest| shore.min(lowest - BANK_FREEBOARD_M))
                     .max(shore - LAKE_LOWER_MAX_M)
-                    .min(caps.lakes.get(&lake.id).copied().unwrap_or(f64::INFINITY));
+                    .min(caps.lakes.get(&lake.id).copied().unwrap_or(f64::INFINITY))
+                    .max(
+                        caps.lake_floors
+                            .get(&lake.id)
+                            .copied()
+                            .unwrap_or(f64::NEG_INFINITY),
+                    );
                 levels.lake_level.insert(lake.id.clone(), level);
             }
             Step::Reach(index) => {

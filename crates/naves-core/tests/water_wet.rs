@@ -127,8 +127,10 @@ fn only_water_of_some_depth_on_the_carriageway_counts() {
     assert_eq!(found.len(), 1);
     assert!((found[0].length_m - 20.0).abs() < 1e-6, "{found:?}");
     assert!((found[0].depth_m - 0.1).abs() < 1e-6, "{found:?}");
-    // a strip of 30 cm along the edge of the carriageway is the shoulder's
-    assert_eq!(on((10.0, 1.0), 53.7, 12.0), []);
+    // a strip of 30 cm along the edge of the carriageway is the shoulder's, until it is deep
+    assert_eq!(on((10.0, 1.0), 53.7, 10.25), []);
+    assert_eq!(on((10.0, 1.0), 53.7, 10.35).len(), 1);
+    assert_eq!(on((10.0, 1.0), 54.1, 12.0), []);
     assert_eq!(on((10.0, 1.0), 53.0, 12.0).len(), 1);
     // a bridge lies on no ground
     let mut bridge = line.clone();

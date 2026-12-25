@@ -259,7 +259,7 @@ roads afterwards. `"grid"` is experimental and solves the heights of the terrain
 problem, so what it returns is the terrain the game gets. The findings `road_grade`, `road_not_drivable`,
 `bridge_clearance`, `bridge_end_step`, `bank_too_steep`, `bridge_buried` and `bridge_post_floats` say where a rule of
 the roads had to give way in that solve, or what its terrain leaves in a bridge's deck. It is slower and uses more
-memory than `"joints"`, and the default may change once the two solves have been compared and driven; until then
+memory than `"joints"`, it is not fitted to the water yet, and the default may change once the two solves have been compared and driven; until then
 `"joints"` stays the default.
 
 ## `[rail]`

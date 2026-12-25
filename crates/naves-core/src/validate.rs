@@ -337,6 +337,9 @@ pub enum Rule {
     /// The underside of a bridge's deck less than [`crate::water::WATER_CLEARANCE_M`] over the water under it (spec 5.6,
     /// water plan Task 7). The message names the bridge and what is left.
     WaterClearance,
+    /// Water beside a road that stands higher than it with nothing in between ([`crate::water::beside::high_runs`]). The
+    /// message names the road, the water, how high and over how many metres.
+    WaterAboveRoad,
     /// The carriageway at the end of a bridge has neither the deck nor ground under it ([`crate::bridge_ends`]). The message
     /// names the bridge, how much of the road is open and how deep.
     BridgeEndHole,
@@ -352,7 +355,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 107] = [
+    pub const ALL: [Rule; 108] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -455,6 +458,7 @@ impl Rule {
         Rule::RiverWiderThanPieces,
         Rule::WaterLeak,
         Rule::WaterClearance,
+        Rule::WaterAboveRoad,
         Rule::BridgeEndHole,
         Rule::PowerLineInterrupted,
         Rule::PowerSpanWithoutWires,
@@ -511,6 +515,7 @@ impl Rule {
                 | Rule::RiverWiderThanPieces
                 | Rule::WaterLeak
                 | Rule::WaterClearance
+                | Rule::WaterAboveRoad
                 | Rule::BridgeEndHole
                 | Rule::PowerLineInterrupted
                 | Rule::PowerSpanWithoutWires
@@ -626,6 +631,7 @@ impl Rule {
             Rule::RiverWiderThanPieces => "river_wider_than_pieces",
             Rule::WaterLeak => "water_leak",
             Rule::WaterClearance => "water_clearance",
+            Rule::WaterAboveRoad => "water_above_road",
             Rule::BridgeEndHole => "bridge_end_hole",
             Rule::PowerLineInterrupted => "power_line_interrupted",
             Rule::PowerSpanWithoutWires => "power_span_without_wires",

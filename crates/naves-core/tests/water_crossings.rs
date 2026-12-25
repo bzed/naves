@@ -37,11 +37,12 @@ use naves_core::water::bridges::{
 };
 use naves_core::water::crossings::{
     CROSSING_REACH_MAX_M, Crossed, CrossingKind, LeftOut, SpanKind, Spans, WaterCrossing, classify,
-    ford_depth, leave_out,
+    ford_depth, fords, leave_out,
 };
-use naves_core::water::levels::{Levels, water_levels};
+use naves_core::water::levels::{Levels, water_levels, water_levels_under};
 use naves_core::water::network::{FlowNetwork, Lake, flow_network};
 use naves_core::water::pieces::{LakePlanes, surface_objects};
+use naves_core::water::stands::{Caps, Stand};
 use waterfix::water_catalog;
 
 type Pt = (f64, f64);
@@ -2194,4 +2195,39 @@ fn a_bridge_counts_only_where_a_deck_stands_over_the_crossing() {
         (1, 1, 1, 1),
         "{counts:?}"
     );
+}
+
+#[test]
+fn a_ford_tells_how_far_the_water_came_down_under_it() {
+    let mut map = Map::new(vec![eastward(WaterClass::Stream), northward(2, 300.0)]);
+    map.ford_ways = BTreeSet::from([2]);
+    let crossed = Crossed {
+        graph: &map.graph,
+        rails: &map.rails,
+        net: &map.net,
+        features: &map.features,
+        tracks: &|_: &Stretch| 1,
+        cell_m: 2.0,
+    };
+    let fords = fords(&map.crossings(), &crossed);
+    assert_eq!(fords.len(), 1);
+    // another road lies a metre down in the stream 100 m above the ford
+    let first = map.levels();
+    let low = Stand {
+        at: (200.0, 200.0),
+        height_m: 98.8,
+        half_m: 3.0,
+    };
+    let caps = Caps::of(
+        &map.net,
+        &first,
+        &LakePlanes::default(),
+        &[low],
+        2.0,
+        (2.0, 1.0),
+    );
+    let (now, _) = water_levels_under(&map.net, &map.base, &caps);
+    let fallen = fords[0].fallen_m(&first, &now);
+    assert!((0.4..1.0).contains(&fallen), "{fallen}");
+    assert!(fords[0].fallen_m(&first, &first).abs() < 1e-9);
 }

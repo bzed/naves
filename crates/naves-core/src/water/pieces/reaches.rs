@@ -1453,7 +1453,7 @@ fn leak_finding(reach: &Reach, leak: &Leak, open: &[Face]) -> Option<Violation> 
         (
             at,
             format!(
-                "the water of {} ends in the air at a culvert: its end stands {over:.2} m over the ground at ({:.0}, {:.0}), \
+                "the water of {} ends in the air at a culvert or where it is left out: its end stands {over:.2} m over the ground at ({:.0}, {:.0}), \
                  which lies below the water there ({ends})",
                 reach.id, at.0, at.1
             ),

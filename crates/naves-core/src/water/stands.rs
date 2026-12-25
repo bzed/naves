@@ -102,6 +102,9 @@ pub struct Caps {
     pub reaches: BTreeMap<String, Vec<f64>>,
     /// The highest level of a lake, by its id: only where that is under the level it had.
     pub lakes: BTreeMap<String, f64>,
+    /// The lowest level of every lake, by its id: a reach that comes down for a road takes the lake at its end along no
+    /// further than the lake would go for a road of its own.
+    pub lake_floors: BTreeMap<String, f64>,
 }
 
 impl Caps {
@@ -132,7 +135,14 @@ impl Caps {
             tree.locate_in_envelope(AABB::from_corners([lo.0, lo.1], [hi.0, hi.1]))
                 .filter_map(|found| Some((found.data, stands.get(found.data)?)))
         };
-        let mut caps = Caps::default();
+        let mut caps = Caps {
+            lake_floors: first
+                .lake_level
+                .iter()
+                .map(|(lake, level)| (lake.clone(), level - lake_max_m))
+                .collect(),
+            ..Caps::default()
+        };
         for reach in &net.reaches {
             // a creek carries no water that could stand on a road
             if matches!(reach.class, WaterClass::Creek) {
@@ -192,7 +202,7 @@ impl Caps {
         caps
     }
 
-    /// Whether they ask for nothing.
+    /// Whether they ask for nothing: a floor alone lowers no water.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.reaches.is_empty() && self.lakes.is_empty()

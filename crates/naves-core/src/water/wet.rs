@@ -30,6 +30,10 @@ pub const WET_MIN_M: f64 = 0.05;
 /// shoulder begins, is no road under water.
 pub const WET_WIDTH_SHARE: f64 = 0.85;
 
+/// How deep the water must stand over the outer edge of a road, past [`WET_WIDTH_SHARE`] of its width, before it counts, in
+/// metres: so deep it is no puddle on the shoulder but the water's edge.
+pub const WET_EDGE_MIN_M: f64 = 0.3;
+
 /// How much of a lot must lie under water before it counts, in square metres.
 pub const WET_LOT_MIN_M2: f64 = 4.0;
 
@@ -171,7 +175,8 @@ pub(super) fn steps(a: Pt, b: Pt) -> (f64, impl Iterator<Item = Pt>) {
 }
 
 /// The stretches of `strips` whose carriageway lies more than [`WET_MIN_M`] under water: `ground` is the finished ground as
-/// the game reads it, and the carriageway is read over [`WET_WIDTH_SHARE`] of its width. A bridge is no ground, and
+/// the game reads it, and the carriageway is read over [`WET_WIDTH_SHARE`] of its width, its outer edge from
+/// [`WET_EDGE_MIN_M`] on. A bridge is no ground, and
 /// `spared` says where a road is in the water on purpose, with the depth it is given there.
 #[must_use]
 pub fn wet_runs(
@@ -193,13 +198,16 @@ pub fn wet_runs(
             let length = (b.0 - a.0).hypot(b.1 - a.1);
             let normal = (-(b.1 - a.1) / length, (b.0 - a.0) / length);
             for p in places {
-                let deepest = [-1.0, -0.5, 0.0, 0.5, 1.0]
-                    .iter()
-                    .filter_map(|share| {
-                        let across = share * WET_WIDTH_SHARE * strip.half_width;
+                let inner = [-1.0, -0.5, 0.0, 0.5, 1.0]
+                    .map(|share: f64| (share * WET_WIDTH_SHARE, WET_MIN_M));
+                let deepest = inner
+                    .into_iter()
+                    .chain([(-1.0, WET_EDGE_MIN_M), (1.0, WET_EDGE_MIN_M)])
+                    .filter_map(|(share, least)| {
+                        let across = share * strip.half_width;
                         let q = (p.0 + normal.0 * across, p.1 + normal.1 * across);
                         let (depth, water) = sheets.depth(q, ground)?;
-                        (depth > WET_MIN_M.max(spared(q))).then_some((depth, water))
+                        (depth > least.max(spared(q))).then_some((depth, water))
                     })
                     .max_by(|x, y| x.0.total_cmp(&y.0));
                 let Some((depth, water)) = deepest else {

@@ -1260,6 +1260,81 @@ fn a_road_across_the_pit_of_a_lake_is_dry_in_both_height_solves() {
     }
 }
 
+/// The build of `make` with the water stage on.
+fn built_with_water(
+    make: &dyn Fn(&std::path::Path) -> naves_core::project::Project,
+) -> (naves_export::generate::Generated, MapGeo) {
+    let (_dir, env, proj) = setup();
+    let p = make(&proj);
+    let stages = Stages {
+        water: true,
+        rail: true,
+        ..Stages::DEFAULT
+    };
+    let on = generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap();
+    (on, MapGeo::new(&p).unwrap())
+}
+
+/// The findings that a road, a track or a lot lies under water, as (rule, message).
+fn told_as_wet(built: &naves_export::generate::Generated) -> Vec<(Rule, String)> {
+    built
+        .violations
+        .iter()
+        .filter(|v| {
+            matches!(v.rule, Rule::RoadInWater | Rule::RailInWater)
+                && v.message.contains("under the water of")
+        })
+        .map(|v| (v.rule, v.message.clone()))
+        .collect()
+}
+
+#[test]
+fn a_track_through_the_hollow_of_a_lake_is_dry() {
+    // the lake is read against the tracks as against the roads: it comes down and is left out over the bed
+    // on a map without a road and on one with a road, which are built one way each
+    for road in [false, true] {
+        let (on, _) = built_with_water(&|proj| common::project_water_lake_pit_rail(proj, road));
+        assert_eq!(told_as_wet(&on), [], "with a road: {road}");
+    }
+}
+
+#[test]
+fn a_river_beside_a_lot_leaves_it_its_ground_and_comes_down_under_it() {
+    let (on, frame) = built_with_water(&common::project_water_lot);
+    assert_eq!(told_as_wet(&on), []);
+    // the lot is as it was, up to its edge at the river
+    for x in [507.0, 510.0, 520.0, 540.0] {
+        let ground = ground_at(&on, &frame, x, 320.0);
+        assert!((ground - 499.4).abs() < 0.05, "{ground:.2} m at x = {x}");
+    }
+}
+
+#[test]
+fn a_lot_that_the_water_covers_is_told() {
+    // the lake may come down for the lot by a metre, and that is not enough
+    let (on, _) = built_with_water(&|proj| common::project_water_backed_up(proj, false));
+    let wet = told_as_wet(&on);
+    assert_eq!(wet.len(), 1, "{wet:?}");
+    assert!(wet[0].1.contains("osm/way/610"), "{wet:?}");
+}
+
+#[test]
+fn water_that_would_stand_high_beside_a_road_is_left_out_and_told() {
+    let (on, _) = built_with_water(&|proj| common::project_water_backed_up(proj, true));
+    let told: Vec<&str> = on
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::WaterAboveRoad)
+        .map(|v| v.message.as_str())
+        .collect();
+    assert_ne!(told.len(), 0);
+    assert!(
+        told.iter().all(|m| m.contains("is left out there")),
+        "{told:?}"
+    );
+    assert_eq!(told_as_wet(&on), []);
+}
+
 #[test]
 fn the_beds_the_water_holds_are_among_the_vertices_the_grid_solve_keeps_in_a_build() {
     // The grid solve is given the vertices the beds hold as well as the hand's (review finding T1, fix round 3). The

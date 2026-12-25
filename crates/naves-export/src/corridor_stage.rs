@@ -6379,6 +6379,69 @@ mod tests {
         assert_eq!(out_rails.stretches, plain.stretches);
     }
 
+    /// The step over a track along x = 0 and a road 3 m beside it, with a water network of no water: the road as it came in,
+    /// as it went out, and the railways. `drawn` is the line of OpenStreetMap of the track, where that is another.
+    fn road_beside_a_track(drawn: Option<Vec<Pt>>) -> (Vec<Pt>, Vec<Pt>, Rails) {
+        let line = vec![(3.0, 0.0), (3.0, 600.0)];
+        let built = graph(vec![stretch(
+            "road:10-11",
+            line.clone(),
+            (10, 11),
+            false,
+            false,
+        )]);
+        let mut rails = track_beside_a_held_road().1;
+        if let Some(drawn) = drawn {
+            rails.osm_lines.insert("a:1-2".to_owned(), drawn);
+        }
+        let network = FlowNetwork {
+            reaches: Vec::new(),
+            lakes: Vec::new(),
+            confluences: Vec::new(),
+        };
+        let (moved, out_rails, _, _) = run(
+            &built,
+            &rails,
+            &[],
+            &naves_core::catalog::testing::synthetic_catalog(),
+            &flat_base(64),
+            &Holds {
+                network: Some(&network),
+                ..unheld()
+            },
+            &|_| 1,
+            &plain_spec(),
+        );
+        let road = moved.stretches.first().expect("the road").points.clone();
+        (line, road, out_rails)
+    }
+
+    #[test]
+    fn a_road_the_step_moves_keeps_its_drawn_line_for_the_level_crossings() {
+        let (line, road, rails) = road_beside_a_track(None);
+        assert!(
+            road.iter().any(|p| (p.0 - 3.0).abs() > 1.0),
+            "the road does not move: {road:?}"
+        );
+        assert_eq!(rails.drawn_roads.get("road:10-11"), Some(&line));
+    }
+
+    #[test]
+    fn the_step_takes_no_road_across_the_track_of_the_map() {
+        // OpenStreetMap draws the middle of the track 3 m beyond the road, where the widening took it to the other side:
+        // the road, which has to give way to the widened track by more than that, would go across the line of the map twice
+        let drawn = vec![(15.0, 0.0), (6.0, 150.0), (6.0, 450.0), (15.0, 600.0)];
+        let (line, free, _) = road_beside_a_track(None);
+        let before = lines_cross_at(&line, &drawn).len();
+        assert_ne!(
+            lines_cross_at(&free, &drawn).len(),
+            before,
+            "a road that is not watched keeps its side: the case shows nothing"
+        );
+        let (_, road, _) = road_beside_a_track(Some(drawn.clone()));
+        assert_eq!(lines_cross_at(&road, &drawn).len(), before, "{road:?}");
+    }
+
     #[test]
     fn a_move_the_retry_keeps_is_not_reported_as_refused() {
         // the first attempt breaks the track of "a", the retry moves it and breaks nothing: the move is used, so it is not
