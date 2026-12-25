@@ -12,10 +12,12 @@
 #   style = "village"     # city, village, rural, any
 #   weight = 1.0          # 0 to 10
 #   storeys = 2           # 1 to 100
+#   enterable = false     # whether one can get in; without it: when there is an entrance that leads in
 #   exclude = true        # never chosen: not in the catalogue
 #   entrances = [{ at = [x, z], dir = [x, z], width = 1.0, sill = 0.1, stairs = false, kind = "door" }]
 #
-# `entrances` replaces the ones found in the model; `[]` means there is no way in. `special` is never chosen by itself.
+# `entrances` replaces the ones found in the model; `[]` means there is no way in. `enterable` wins over what follows from
+# the entrances: a closed block keeps the places of its painted doors, which show its front. `special` is never chosen by itself.
 #
 # The rules of `building_catalog/category.rs` come first; look at the result on the sheet of
 # `cargo run -p naves-export --example building-sheet target/building-sheet/index.html`.
@@ -162,6 +164,10 @@ entrances = [
     { at = [-6.4, 0.15], dir = [-1, 0], width = 1.3, sill = 1.68, kind = "opening" },
 ]
 
+# Its filter plant stands on legs 8 m outside the outline, so other things could be placed into it.
+[model.'dz\structures\industrial\coalplant\coalplant_main.p3d']
+category = "special"
+
 # Landmarks that would be wrong for nearly every building of their kind.
 
 # The fire station of a base, the same shape as that of the city.
@@ -262,6 +268,7 @@ category = "warehouse"
 entrances = []
 
 [model.'dz\structures\industrial\houses\factory_lathes.p3d']
+storeys = 2
 entrances = [
     { at = [5.42, -8.43], dir = [0, -1], width = 1.3, sill = 0.61, stairs = true, kind = "door" },
     { at = [12.75, 1.1], dir = [1, 0], width = 1.6, sill = 0.56, stairs = true, kind = "door" },
@@ -272,6 +279,7 @@ entrances = [
 ]
 
 [model.'dz\structures\industrial\houses\factory_small.p3d']
+storeys = 3
 entrances = [
     { at = [-1.85, 11.48], dir = [0, 1], width = 2.0, sill = 0.01, kind = "door" },
     { at = [10.04, -4.26], dir = [1, 0], width = 3.1, sill = 1.01, stairs = true, kind = "opening" },
@@ -314,10 +322,11 @@ storeys = 2
 [model.'dz\structures\residential\offices\office2.p3d']
 storeys = 5
 
-# A town hall; the rest of the height is its spire.
+# A town hall; the rest of the height is its spire. A closed block: its openings are recesses with painted doors.
 [model.'dz\structures\residential\offices\office_municipal1.p3d']
 style = "city"
 storeys = 3
+enterable = false
 
 [model.'dz\structures\specific\radio\radio_building.p3d']
 category = "office"

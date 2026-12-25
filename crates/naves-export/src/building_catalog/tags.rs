@@ -35,6 +35,9 @@ pub struct Tag {
     pub weight: Option<f64>,
     /// The number of storeys.
     pub storeys: Option<u8>,
+    /// Whether one can get in, instead of what follows from the entrances. A closed block keeps its entrances, which
+    /// show its front.
+    pub enterable: Option<bool>,
     /// Left out of the catalogue.
     pub exclude: bool,
     /// The entrances, instead of those found in the model.
@@ -62,6 +65,7 @@ struct Entry {
     style: Option<Style>,
     weight: Option<Spanned<f64>>,
     storeys: Option<Spanned<u8>>,
+    enterable: Option<bool>,
     #[serde(default)]
     exclude: bool,
     entrances: Option<Vec<Spanned<Way>>>,
@@ -175,6 +179,7 @@ impl Entry {
             style: self.style,
             weight: self.weight.map(Spanned::into_inner),
             storeys: self.storeys.map(Spanned::into_inner),
+            enterable: self.enterable,
             exclude: self.exclude,
             entrances,
         })

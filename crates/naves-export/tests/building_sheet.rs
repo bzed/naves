@@ -109,9 +109,9 @@ fn a_wall_under_the_cut_is_only_an_edge() {
 #[test]
 fn a_drawing_says_its_size_in_metres() {
     let svg = drawing(&model("a.p3d", Category::House), &wall(0.0));
-    // the rectangle is 6 m x 4 m, with 2.5 m on each side
-    assert!(svg.contains("viewBox=\"-450 -650 1100 900\""), "{svg}");
-    assert!(svg.contains("--w:11.00;--h:9.00"), "{svg}");
+    // the rectangle is 6 m x 4 m, with 4.4 m on each side
+    assert!(svg.contains("viewBox=\"-640 -840 1480 1280\""), "{svg}");
+    assert!(svg.contains("--w:14.80;--h:12.80"), "{svg}");
 }
 
 #[test]

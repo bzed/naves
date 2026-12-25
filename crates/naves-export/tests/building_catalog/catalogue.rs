@@ -411,6 +411,28 @@ fn a_tag_wins_over_the_rule() {
 }
 
 #[test]
+fn a_closed_block_keeps_its_entrances_for_its_front() {
+    let install = Install::new(&[(r"houses\house_a.p3d", model())]);
+    let found = only(&install.open("")).shape.clone();
+    assert!(found.enterable && !found.entrances.is_empty());
+    let closed = format!("[model.'{HOUSE}']\nenterable = false\n");
+    let shape = only(&install.open(&closed)).shape.clone();
+    assert!(!shape.enterable);
+    assert_eq!(shape.entrances, found.entrances);
+    // it also wins over what the entrances of the tag say
+    for (entrances, enterable) in [
+        (
+            "[{ at = [1.0, 3.0], dir = [0.0, 1.0], width = 1.2 }]",
+            false,
+        ),
+        ("[]", true),
+    ] {
+        let tags = format!("[model.'{HOUSE}']\nenterable = {enterable}\nentrances = {entrances}\n");
+        assert_eq!(only(&install.open(&tags)).shape.enterable, enterable);
+    }
+}
+
+#[test]
 fn an_excluded_model_is_not_there() {
     let install = Install::new(&[
         (r"houses\house_a.p3d", model()),
@@ -586,6 +608,7 @@ fn bad_entries_of_the_tag_file_name_the_line() {
         ("[model.'a.p3d']\nweight = 11\n", 2),
         ("[model.'a.p3d']\nweight = nan\n", 2),
         ("[model.'a.p3d']\nstoreys = 0\n", 2),
+        ("[model.'a.p3d']\nenterable = 1\n", 2),
         (
             "[model.'a.p3d']\nentrances = [{ at = [0.0, 0.0], dir = [0.0, 0.0], width = 1.0 }]\n",
             2,

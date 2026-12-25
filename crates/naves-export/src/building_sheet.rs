@@ -21,8 +21,8 @@ use crate::building_catalog::{Tag, Tags};
 const CUT_M: f64 = 1.2;
 /// Length of the arrow of an entrance.
 const ARROW_M: f64 = 1.6;
-/// Free ground around a drawing, for the arrows and their heights.
-const MARGIN_M: f64 = 2.5;
+/// Free ground around a drawing, for the arrows and their heights: the middle of a number is up to 3 m out.
+const MARGIN_M: f64 = 4.4;
 
 /// The visible mesh and the outline differ in size when it is by more than this, and by more than this part.
 const APART_M: f64 = 2.0;
@@ -298,6 +298,7 @@ fn set_by(tag: &Tag) -> String {
         ("style", tag.style.is_some()),
         ("weight", tag.weight.is_some()),
         ("storeys", tag.storeys.is_some()),
+        ("enterable", tag.enterable.is_some()),
         ("entrances", tag.entrances.is_some()),
     ];
     let set: Vec<&str> = keys

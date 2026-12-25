@@ -18,7 +18,7 @@
 )]
 
 use std::collections::BTreeMap;
-use std::io::{Read as _, Seek as _};
+use std::io::{Read as _, Seek as _, Write as _};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -97,31 +97,26 @@ fn sizes() -> Result<BTreeMap<String, [f64; 3]>> {
     Ok(sizes)
 }
 
-/// The pictures of the model at `path` in `folder`, as paths from the page; those that are not there are made.
-fn pictures(path: &str, folder: &Path) -> Result<Vec<String>> {
+/// The picture of one side of the model at `path` in `folder`, as path from the page; it is made if it is not there.
+fn picture(path: &str, folder: &Path, (side, turn): (&str, &str)) -> Result<String> {
     let stem = path.strip_suffix(".p3d").unwrap_or(path);
     let name: String = stem
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect();
-    let mut made = Vec::with_capacity(SIDES.len());
-    for (side, turn) in SIDES {
-        let file = format!("{name}-{side}.png");
-        let target = folder.join(&file);
-        if !target.is_file() {
-            // under its name only when it is whole
-            let scratch = tempfile::tempdir_in(folder)?;
-            let part = scratch.path().join("part.png");
-            let part_name = part.to_str().ok_or("the folder is not UTF-8")?;
-            dayzmake(&[
-                "model", "render", "--view", "angled", "--turn", turn, "--size", "400", path,
-                part_name,
-            ])?;
-            std::fs::rename(&part, &target)?;
-        }
-        made.push(format!("{PICTURES}/{file}"));
+    let file = format!("{name}-{side}.png");
+    let target = folder.join(&file);
+    if !target.is_file() {
+        // under its name only when it is whole
+        let scratch = tempfile::tempdir_in(folder)?;
+        let part = scratch.path().join("part.png");
+        let part_name = part.to_str().ok_or("the folder is not UTF-8")?;
+        dayzmake(&[
+            "model", "render", "--view", "angled", "--turn", turn, "--size", "400", path, part_name,
+        ])?;
+        std::fs::rename(&part, &target)?;
     }
-    Ok(made)
+    Ok(format!("{PICTURES}/{file}"))
 }
 
 /// Adds the pictures and the sizes, and says what is missing.
@@ -141,23 +136,31 @@ fn illustrate(entries: &mut [Entry], folder: &Path) -> Result<Vec<String>> {
     let failed: Vec<String> = pool.install(|| {
         entries
             .par_iter_mut()
-            .filter_map(|entry| {
-                entry.size = sizes.get(&entry.model.path).copied();
-                match pictures(&entry.model.path, folder) {
-                    Ok(pictures) => {
-                        entry.pictures = pictures;
-                        None
+            .flat_map_iter(|entry| {
+                let path = &entry.model.path;
+                entry.size = sizes.get(path).copied();
+                let mut failed = Vec::new();
+                for side in SIDES {
+                    match picture(path, folder, side) {
+                        Ok(picture) => entry.pictures.push(picture),
+                        Err(why) => {
+                            failed.push(format!("No picture of the {} of {path}: {why}", side.0));
+                        }
                     }
-                    Err(why) => Some(format!("No pictures of {}: {why}", entry.model.path)),
                 }
+                failed
             })
             .collect()
     });
-    if failed.len() == entries.len() {
-        // one reason for all, such as no client
-        return Ok(failed.into_iter().take(1).collect());
+    match &failed[..] {
+        // most likely one reason for all
+        [first, ..] if entries.iter().all(|entry| entry.pictures.is_empty()) => Ok(vec![format!(
+            "All {} pictures of the {} models are missing. The first: {first}",
+            failed.len(),
+            entries.len()
+        )]),
+        _ => Ok(failed),
     }
-    Ok(failed)
 }
 
 fn main() -> Result<()> {
@@ -185,10 +188,12 @@ fn main() -> Result<()> {
     for note in &notes {
         eprintln!("{note}");
     }
-    if let Some(above) = folder.parent() {
-        std::fs::create_dir_all(above)?;
-    }
-    std::fs::write(&out, page(&entries, &tags, &notes, catalog.warnings()))?;
+    let above = folder.parent().ok_or("the page needs a folder")?;
+    std::fs::create_dir_all(above)?;
+    // the old page stays until the new one is whole
+    let mut new = tempfile::NamedTempFile::new_in(above)?;
+    new.write_all(page(&entries, &tags, &notes, catalog.warnings()).as_bytes())?;
+    new.persist(&out)?;
     println!("{} models: {out}", entries.len());
     Ok(())
 }

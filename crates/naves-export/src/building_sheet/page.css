@@ -58,7 +58,8 @@ nav li.apart { margin-top: .8rem; }
 a { color: var(--door); }
 nav a { flex: 1; text-decoration: none; text-transform: capitalize; }
 nav span { text-transform: capitalize; }
-nav a:hover { text-decoration: underline; }
+nav a:not([href]) { color: var(--quiet); }
+nav a[href]:hover { text-decoration: underline; }
 main { grid-area: main; padding: 1rem 1.6rem 4rem; }
 .legend { max-width: 75ch; }
 .legend ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: .4rem 2rem; }
@@ -71,7 +72,7 @@ figure {
   margin: 0;
   flex: 0 0 auto;
 }
-figure[hidden], section[hidden] { display: none; }
+figure[hidden], section[hidden], li[hidden] { display: none; }
 .plans svg { overflow: visible; max-width: none; }
 svg { width: calc(var(--w) * var(--m) * 1px); height: calc(var(--h) * var(--m) * 1px); display: inline-block; }
 .views { display: flex; align-items: end; gap: .5rem; }
