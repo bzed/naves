@@ -208,6 +208,48 @@ def seen_through(mesh, turn, high, opaque=OPAQUE, step=0.03):
     return float((within & ~hidden).sum() / within.sum())
 
 
+def looked_into(mesh, turn, away=4.2, eye=1.7, step=0.03, opaque=OPAQUE):
+    """How open the crown is to eyes at a man's height, 3 m from its edge: the largest share of a window, a flat one or a
+    square one, through which one looks past the middle of the bush. There one sees the dark inside, or stems."""
+    turn = math.radians(turn)
+    front = numpy.array((math.cos(turn), math.sin(turn), 0.0))
+    right, up = numpy.array((-front[1], front[0], 0.0)), numpy.array((0.0, 0.0, 1.0))
+    start = away * front + eye * up
+    # lines to the places of an upright plane through the middle, which they reach at 1
+    x, z = step * numpy.arange(-60, 61), step * numpy.arange(1, 80)
+    ways = x[None, :, None] * right + z[:, None, None] * up - start
+    first = numpy.full(ways.shape[:2], numpy.inf)
+    for face in mesh.faces:
+        if not is_branch(face, *SHEET["branches"]):
+            continue
+        a, b, _, d = (numpy.array(mesh.points[i]) for i in face.points)
+        u, v = b - a, d - a
+        normal = numpy.cross(u, v)
+        if normal @ (start - a) <= 1e-9:  # seen from its back
+            continue
+        slope = ways @ normal
+        far = numpy.full(slope.shape, numpy.inf)
+        numpy.divide((a - start) @ normal, slope, out=far, where=slope < -1e-9)
+        there = start + numpy.where(numpy.isfinite(far), far, 0.0)[..., None] * ways - a
+        s, t = there @ u / (u @ u), there @ v / (v @ v)
+        inside = (far < first) & (s >= 0.0) & (s < 1.0) & (t >= 0.0) & (t < 1.0)
+        low, wide, high = (numpy.array(face.uvs[k]) for k in (0, 1, 3))
+        uv = low + s[inside][:, None] * (wide - low) + t[inside][:, None] * (high - low)
+        column, row = (numpy.clip((c * len(opaque)).astype(int), 0, len(opaque) - 1) for c in (uv[:, 0], 1.0 - uv[:, 1]))
+        first[inside] = numpy.where(opaque[row, column], far[inside], first[inside])
+    # beside the bush is not inside it
+    hit = numpy.isfinite(first)
+    between = numpy.logical_or.accumulate(hit, axis=1) & numpy.logical_or.accumulate(hit[:, ::-1], axis=1)[:, ::-1]
+    sums = numpy.pad(((first > 1.0) & between).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
+    worst = 0.0
+    for high, wide in ((4, 20), (10, 10)):  # 12 cm by 60, and 30 by 30
+        share = (sums[high:, wide:] - sums[:-high, wide:] - sums[high:, :-wide] + sums[:-high, :-wide]) / (high * wide)
+        across_ = x[:share.shape[1]] + 0.5 * step * wide
+        above = z[:share.shape[0]] + 0.5 * step * high
+        worst = max(worst, share[(above > 0.4) & (above < 1.8)][:, abs(across_) < 1.0].max())
+    return float(worst)
+
+
 def box(points):
     return [(min(c), max(c)) for c in zip(*points)]
 
@@ -402,6 +444,34 @@ class Bush(unittest.TestCase):
                     self.assertLess(seen_through(mesh, 0, 90), limit)
                     slopes = [seen_through(mesh, turn, 45) for turn in range(0, 360, 15)]
                     self.assertLess(max(slopes), limit)
+
+    def test_no_dark_band_shows_at_eye_height(self):
+        """From 3 m one must not look into the full-grown bush through a gap that is wider than one between two shoots.
+        The limit guards the present look; the band that this is about had 0.95."""
+        _, lods = self.bushes["full"]
+        for resolution in (1.0, 2.0):
+            for turn in range(0, 360, 15):
+                with self.subTest(level=resolution, turn=turn):
+                    self.assertLess(looked_into(lods[resolution].mesh, turn), 0.75)
+
+    def test_no_card_at_the_ground_points_its_edge_outwards(self):
+        """Nothing hides it there: from in front it is a thin green line on the ground. The farther
+        levels are too far away for that."""
+        for shape, lods in self.each():
+            mesh = lods[1.0].mesh
+            quads = [[mesh.points[i] for i in f.points] for f in fronts(mesh) if is_branch(f)]
+            rim = [0.0] * 12
+            for x, y, _ in (p for c in quads for p in c):
+                k = int(math.atan2(y, x) / (2.0 * math.pi) % 1.0 * 12) % 12
+                rim[k] = max(rim[k], math.hypot(x, y))
+            for c in quads:
+                foot = [0.5 * (a + b) for a, b in zip(c[0], c[1])]
+                k = int(math.atan2(foot[1], foot[0]) / (2.0 * math.pi) % 1.0 * 12) % 12
+                if foot[2] > 0.10 or math.hypot(*foot[:2]) < 0.75 * rim[k]:
+                    continue
+                edge = minus(c[1], c[0])
+                outwards = abs(edge[0] * foot[0] + edge[1] * foot[1]) / math.hypot(*edge[:2]) / math.hypot(*foot[:2])
+                self.assertGreater(math.degrees(math.acos(min(1.0, outwards))), 20.0, (shape.name, foot))
 
     def test_no_mat_sticks_out_between_the_tips(self):
         """The edge of a mat against the sky is a dark slanted line."""

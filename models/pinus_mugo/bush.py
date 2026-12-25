@@ -35,6 +35,8 @@ OWN_NORMAL_SHARE = 0.5
 
 TWIG = 0.0055  # half as thick as the twig at the foot of a branchlet's picture
 LIMB = 4  # a twig that carries as many shoots is closed around, others have no face towards the stem
+LOW_LEAN = 0.5  # of the lean that a branchlet at the ground would have
+LOW_IN = 0.09  # how much further in it stands, in metres
 STUB = 0.3  # how far the stems go on below the ground
 INNER_GROWS = 1.15  # mats and thickets do not get larger than this in the levels farther away
 # the names in sheet.json of the crown from above and of its inside from the side; the branchlets are "0", "1", ...
@@ -64,12 +66,12 @@ _LEVELS = {
     "flat": {1: _NEAREST,
              2: Level(share=0.605, size=1.27, swing=0.27, widest=2.04, thickets=0.71, mats=0.61, floor=1.95, stems=0.5,
                       sides=3, places=(0, 1, 5), twigs=1),
-             3: Level(share=0.315, size=1.89, swing=0.48, widest=1.73, thickets=0.07, mats=0.57, floor=1.20, stems=0.34,
+             3: Level(share=0.315, size=1.88, swing=0.48, widest=1.73, thickets=0.07, mats=0.57, floor=1.20, stems=0.34,
                       sides=3, places=(0, 1, 5), twigs=0)},
     "full": {1: _NEAREST,
-             2: Level(share=0.605, size=1.26, swing=0.32, widest=2.13, thickets=0.94, mats=0.86, floor=1.60, stems=0.5,
+             2: Level(share=0.605, size=1.26, swing=0.32, widest=2.13, thickets=0.835, mats=0.93, floor=2.0, stems=0.5,
                       sides=3, places=(0, 1, 5), twigs=1),
-             3: Level(share=0.315, size=1.83, swing=0.57, widest=1.70, thickets=0.72, mats=0.22, floor=1.75, stems=0.34,
+             3: Level(share=0.315, size=1.83, swing=0.57, widest=1.70, thickets=0.64, mats=0.24, floor=2.19, stems=0.34,
                       sides=3, places=(0, 1, 5), twigs=0)}}
 
 # where the pictures of the whole bush are in the far texture, twice as wide as high: front, side, from above
@@ -94,6 +96,7 @@ class Shape(NamedTuple):
     depth: float  # how far below the outline the mats lie, in metres
     fill: int  # thickets behind the branchlets
     fill_size: tuple
+    fill_seed: int  # chosen so that they stand where one would look into the bush from eye height
     stems: int
     creeping: float  # the share of a stem's length that lies on the ground
     bend: float  # longer twigs are bent, in metres
@@ -110,15 +113,15 @@ FLAT = Shape(
     profile=((0.0, 0.86), (0.40, 0.92), (0.72, 0.84), (0.92, 0.62), (1.0, 0.36), (0.97, 0.20)),
     lean=(0.10, 0.36), lobes=0.64, bumps=0.20, centre=-0.9,
     branchlets=116, size=(0.78, 1.18), mats=45, mat_size=(1.93, 2.23), depth=0.29, fill=16, fill_size=(2.29, 2.64),
-    stems=7, creeping=0.7, bend=0.6, lowest=0.0, cones=8,
+    fill_seed=18, stems=7, creeping=0.7, bend=0.6, lowest=0.0, cones=8,
     floor=33, floor_size=2.95, floor_out=0.79, skirt=0.08)
 FULL = Shape(
     name="full", height=2.5, width=3.5, seed=1,
     profile=((0.0, 0.92), (0.30, 0.95), (0.60, 0.84), (0.85, 0.64), (1.0, 0.46), (0.98, 0.37), (0.90, 0.27)),
     lean=(0.08, 0.36), lobes=0.18, bumps=0.09, centre=0.05,
-    branchlets=98, size=(0.87, 1.37), mats=59, mat_size=(2.25, 2.58), depth=0.31, fill=32, fill_size=(3.01, 3.46),
-    stems=6, creeping=0.0, bend=0.89, lowest=0.12, cones=16,
-    floor=20, floor_size=3.3, floor_out=0.83, skirt=0.11)
+    branchlets=98, size=(0.87, 1.37), mats=55, mat_size=(2.25, 2.58), depth=0.31, fill=36, fill_size=(3.01, 3.46),
+    fill_seed=214, stems=6, creeping=0.0, bend=0.89, lowest=0.12, cones=16,
+    floor=16, floor_size=3.3, floor_out=0.83, skirt=0.11)
 SHAPES = FLAT, FULL
 
 
@@ -192,7 +195,7 @@ def _shoot_to(tip, way, length, width, turn, widest=1.5):
 
 
 def _branchlets(shape, crown, sheet):
-    """All branchlets of the nearest level, as (tip, way, kind, size, turn)."""
+    """All branchlets of the nearest level, as (tip, way, kind, size, turn, whether it stands at the ground)."""
     rng = random.Random(shape.seed + 1)
     kinds = sorted(k for k in sheet["branches"] if k.isdigit())
     cones = [tip for tip, *_ in _cone_groups(shape, crown)]
@@ -204,13 +207,24 @@ def _branchlets(shape, crown, sheet):
         side, far = rng.uniform(0.0, 2.0 * math.pi), 0.24 * math.sqrt(rng.random())
         way = unit((lean * math.cos(angle) + far * math.cos(side), lean * math.sin(angle) + far * math.sin(side), 1.0))
         out = rng.uniform(-0.12, 0.02)
+        highest = (0.93 + 0.05 * rng.random()) * shape.height
+        size, turn = rng.uniform(*shape.size), rng.uniform(0.0, 0.5 * math.pi)
+        low = t > 0.5 and z < 0.05 + size * _size(sheet["branches"]["0"], sheet["branch_sheet_m"])[1]
+        if low:
+            # Nothing hides its foot. A card that leans out here, with its edge to the viewer, is a green line on the ground:
+            # these stand nearly upright, and no card points outwards.
+            lean *= LOW_LEAN
+            way = unit((lean * math.cos(angle), lean * math.sin(angle), 1.0))
+            # as far in as its foot would be with the whole lean, or it stands alone like a seedling
+            x, y = x - LOW_IN * math.cos(angle), y - LOW_IN * math.sin(angle)
+            turn = 0.25 * math.pi + 0.3 * (turn / (0.5 * math.pi) - 0.5)
         # no single tuft above all others
-        tip = (x + out * way[0], y + out * way[1], min(z + out * way[2], (0.93 + 0.05 * rng.random()) * shape.height))
+        tip = (x + out * way[0], y + out * way[1], min(z + out * way[2], highest))
         # it makes room for the cones, so that these hang in the light
         back = max((0.20 * (1.0 - math.dist(tip, c) / 0.42) for c in cones), default=0.0)
         if back > 0.0:
             tip = (tip[0] - back * math.cos(angle), tip[1] - back * math.sin(angle), tip[2] - 0.5 * back)
-        found.append((tip, way, kinds[number % len(kinds)], rng.uniform(*shape.size), rng.uniform(0.0, 0.5 * math.pi)))
+        found.append((tip, way, kinds[number % len(kinds)], size, turn, low))
     return found
 
 
@@ -234,7 +248,7 @@ def _mats(shape, crown):
 
 def _fill(shape, crown):
     """The thickets that close the crown behind the branchlets, as (tip, way, size, turn)."""
-    rng = random.Random(shape.seed + 5)
+    rng = random.Random(shape.fill_seed)
     found = []
     for angle, t in crown.spread(shape.fill, rng, highest=0.25):
         x, y, z = crown.point(angle, t)
@@ -365,11 +379,11 @@ def _branchlet_cards(shape, crown, sheet, level):
     """The meshes of the branchlets, and where these came to stand."""
     everything = _branchlets(shape, crown, sheet)
     meshes, stand = [], []
-    for tip, way, kind, own, turn in everything[:round(level.share * len(everything))]:
+    for tip, way, kind, own, turn, low in everything[:round(level.share * len(everything))]:
         rect = sheet["branches"][kind]
         width, length = _size(rect, sheet["branch_sheet_m"])
         shoot, width = _shoot_to(tip, way, own * level.size * length, own * level.size * width,
-                                 turn + level.swing, level.widest)
+                                 turn + (0.0 if low else level.swing), level.widest)
         meshes.append(_card(shape, shoot, rect, width, BRANCHES, crossed=True))
         stand.append(shoot)
     return meshes, stand
