@@ -16,12 +16,13 @@ All notable changes to this project are documented here. The format follows
 - `naves.toml` has a table `[forest_objects]`: how many hunting stands, feeding shacks, feeding racks, beetle traps,
   anthills and rows of wood piles the map gets per km² of forest (0 to 50). Forest objects are not switched on yet:
   the build places none. They also need the vegetation.
-- `naves.toml` has a table `[rocks]`: `density` (0 to 4, default 1) and `big_rocks` (`"grey"` or `"bright"`). Rocks
-  are not switched on yet: the build places none.
+- `naves.toml` has a table `[rocks]`: `density` (0 to 4, default 1) and `colour` (`"grey"` or `"bright"`, as limestone).
+  Rocks are not switched on yet: the build places none. Bright maps get two of the game's wall rocks as big rocks and
+  grey bare stones.
 - The build places rocks (switched off in this version): big rocks before the trees, which keep 1 m from them, and
   stones between the trunks, with edits in the editor (shown with the trees), `object_edit` over MCP, a `rocks`
   section in `build/report.json`, their addons and a check of the installed models. The Berchtesgaden example asks for
-  bright big rocks.
+  bright rocks.
 - The build places the forest objects (switched off in this version): hunting stands and feeding places of
   OpenStreetMap and random ones, beetle traps, anthills and rows of 2 to 5 wood piles (mostly 3), with the trees kept
   off them (dead and untagged models of a `[[fill]]` of trees too), edits in the editor, a `forest_objects` section in

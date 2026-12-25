@@ -298,8 +298,10 @@ pub static STONE_MODELS: [RockModel; 20] = [
     ),
 ];
 
-/// The big rocks, 8 to 14 m: grey, bright, and both under snow.
-pub static BIG_ROCK_MODELS: [RockModel; 16] = [
+/// The big rocks, 8 to 20 m: grey, bright grey, and under snow a grey and a brown set (a bright map takes the brown
+/// one there, as the bright models have no snow version). `rock_wallh4` and `rock_wallh6` are closed piles of
+/// boulders made for cliff walls; their zero is at their widest section, so it lies on the ground.
+pub static BIG_ROCK_MODELS: [RockModel; 14] = [
     model(
         "dz\\rocks\\rock_apart1.p3d",
         [-7.028, -1.524, -6.004],
@@ -329,31 +331,17 @@ pub static BIG_ROCK_MODELS: [RockModel; 16] = [
         Look::Grey,
     ),
     model(
-        "dz\\rocks\\rock_bright_apart1.p3d",
-        [-7.028, -1.524, -6.004],
-        [5.760, 6.639, 7.735],
-        1.8,
-        Look::Bright,
-    ),
-    model(
-        "dz\\rocks\\rock_bright_apart2.p3d",
-        [-4.757, -2.645, -4.215],
-        [4.722, 2.228, 3.946],
+        "dz\\rocks_bliss\\rock_wallh4.p3d",
+        [-6.432, -3.681, -5.736],
+        [6.962, 4.573, 7.544],
         0.0,
         Look::Bright,
     ),
     model(
-        "dz\\rocks\\rock_bright_monolith3.p3d",
-        [-6.382, -1.360, -4.988],
-        [3.508, 4.028, 6.027],
-        1.5,
-        Look::Bright,
-    ),
-    model(
-        "dz\\rocks\\rock_bright_monolith4.p3d",
-        [-4.363, -1.117, -4.988],
-        [3.508, 4.028, 5.595],
-        1.5,
+        "dz\\rocks_bliss\\rock_wallh6.p3d",
+        [-9.849, -4.469, -7.730],
+        [9.849, 4.469, 7.730],
+        0.0,
         Look::Bright,
     ),
     model(

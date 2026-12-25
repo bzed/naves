@@ -15,7 +15,7 @@ use naves_core::forestry::ForestryInput;
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::objects::{Override, PinnedEdit, leaned_axes};
 use naves_core::osm::{GroundArea, OsmLand};
-use naves_core::project::{BigRocks, Project};
+use naves_core::project::{Project, RockColour};
 use naves_core::rocks::{
     BIG_ROCK_MODELS, Look, NaturalGrass, ROCK_PRESET, Rock, RockGround, RockInput, RockModel,
     STONE_MODELS, amount, apply_rock_edits, big_rock_shapes, big_rocks, ground_at, patch_factor,
@@ -713,33 +713,70 @@ fn the_look_follows_the_ground_and_the_climate() {
     forest.project.climate = Climate::Dry;
     let bare = forest.stones(&[]);
     assert!(!bare.is_empty() && bare.iter().all(|r| r.model.look == Look::Bare));
-    let mut high = World::new(ABOVE, SurfaceClass::Rock);
+    let high = World::new(ABOVE, SurfaceClass::Rock);
     assert!(high.stones(&[]).iter().all(|r| r.model.look == Look::Bare));
     let grey = high.big();
     assert!(!grey.is_empty() && grey.iter().all(|r| r.model.look == Look::Grey));
-    high.project.rocks.big_rocks = BigRocks::Bright;
-    let bright = high.big();
-    assert!(!bright.is_empty() && bright.iter().all(|r| r.model.look == Look::Bright));
-    // the same places, another colour
-    assert!(
-        grey.iter()
-            .zip(&bright)
-            .all(|(a, b)| a.id == b.id && a.at == b.at)
-    );
-    // the colour holds under snow
+}
+
+/// The number of a `stoneN` model.
+fn stone_number(r: &Rock) -> u32 {
+    let name = r.model.path.rsplit('\\').next().unwrap_or_default();
+    name.trim_start_matches("snow_")
+        .trim_start_matches("stone")
+        .trim_end_matches(".p3d")
+        .trim_end_matches("_moss")
+        .parse()
+        .expect("a stone")
+}
+
+#[test]
+fn a_bright_map_has_wall_rocks_and_the_grey_stones() {
+    let mut high = World::new(ABOVE, SurfaceClass::Rock);
+    let grey = high.stones(&[]);
+    assert!(grey.iter().any(|r| stone_number(r) <= 5));
+    high.project.rocks.colour = RockColour::Bright;
+    let big = high.big();
+    let is = |name: &str| big.iter().filter(|r| r.model.path == name).count();
+    let walls = [
+        "dz\\rocks_bliss\\rock_wallh4.p3d",
+        "dz\\rocks_bliss\\rock_wallh6.p3d",
+    ];
+    assert!(walls.iter().all(|w| is(w) > 0));
+    assert_eq!(walls.iter().map(|w| is(w)).sum::<usize>(), big.len());
+    let bare = high.stones(&[]);
+    assert!(!bare.is_empty(), "no bare placed");
+    assert!(bare.iter().all(|r| stone_number(r) >= 6), "dark stones");
+    // the forest keeps its mossy stones
+    let mut forest = World::new(BELOW, SurfaceClass::ForestConifer);
+    forest.all_forest();
+    forest.project.rocks.colour = RockColour::Bright;
+    forest.project.rocks.density = 4.0;
+    let mossy = forest.stones(&[]);
+    assert!(!mossy.is_empty() && mossy.iter().all(|r| r.model.look == Look::Mossy));
+    forest.project.climate = Climate::Dry;
+    let dry = forest.stones(&[]);
+    assert!(!dry.is_empty() && dry.iter().all(|r| stone_number(r) >= 6));
+}
+
+/// The wall rocks have no snow version: under snow a bright map keeps the snowy bright rocks and stones.
+#[test]
+fn a_bright_map_under_snow_keeps_the_snow_models() {
     let mut snow = World::new(ABOVE, SurfaceClass::Snow);
-    snow.project.rocks.big_rocks = BigRocks::Bright;
+    snow.project.rocks.colour = RockColour::Bright;
+    let big = snow.big();
+    assert!(!big.is_empty(), "no big placed");
     assert!(
-        snow.big()
-            .iter()
-            .all(|r| r.model.path.contains("snow_rock_bright_"))
+        big.iter()
+            .all(|r| r.model.path.contains("\\snow_rock_bright_"))
     );
+    assert!(snow.stones(&[]).iter().all(|r| r.model.look == Look::Snow));
 }
 
 #[test]
 fn the_table_of_models() {
     assert_eq!(STONE_MODELS.len(), 20);
-    assert_eq!(BIG_ROCK_MODELS.len(), 16);
+    assert_eq!(BIG_ROCK_MODELS.len(), 14);
 }
 
 #[test]
@@ -844,10 +881,10 @@ fn density_5_is_an_error() {
     let mut p = Project::new("r", 47.55, 12.975, MAP);
     let text = |p: &Project| p.save(dir.path()).and_then(|()| Project::load(dir.path()));
     p.rocks.density = 4.0;
-    p.rocks.big_rocks = BigRocks::Bright;
+    p.rocks.colour = RockColour::Bright;
     assert_eq!(text(&p).expect("a valid project").rocks, p.rocks);
     let written = std::fs::read_to_string(dir.path().join("naves.toml")).expect("the file");
-    assert!(written.contains("[rocks]") && written.contains("big_rocks = \"bright\""));
+    assert!(written.contains("[rocks]") && written.contains("colour = \"bright\""));
     for density in [5.0, -0.1, f64::NAN] {
         p.rocks.density = density;
         let error = text(&p).expect_err("out of range").to_string();

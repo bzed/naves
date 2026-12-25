@@ -40,6 +40,6 @@ attribution = "Bayerische Vermessungsverwaltung, https://geoservices.bayern.de (
 licence = "CC BY 4.0"
 non_commercial = false
 
-# limestone: bright big rocks
+# limestone: bright grey rocks
 [rocks]
-big_rocks = "bright"
+colour = "bright"

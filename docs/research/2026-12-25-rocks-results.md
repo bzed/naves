@@ -335,3 +335,30 @@ Open points:
 - One small grass patch at 1 950 m real (0.2 ha, the meadow of the first check) still has no stone. About 3 would be usual.
   The cause was not looked for.
 - The frame rate was not measured again: the load of the machine was about 20.
+
+## Other bright rocks
+
+The `rock_bright_*` models are brown in the game, and limestone is a bright grey. A bright map (`colour = "bright"`) now
+uses `rocks_bliss\rock_wallh4` and `rock_wallh6` as big rocks, and only the grey stones `stone6` to `stone10` as bare
+stones. Forests keep the mossy stones. The game has no snow version of the two wall rocks, so snow keeps the snow models.
+
+The wall rocks are parts of cliff walls. Both models were rendered from below, above, four sides and eight low angles,
+with back faces culled. No side is open: no back face shows (wallh6: at most 0.014 % of the pixels). The open edges of the
+visual mesh are inside, where its stones cross each other. Their zero is where they are widest (wallh4) or close to it
+(wallh6), so the zero lies on the ground and no corner overhangs much.
+
+| Model | Size at scale 1 (m) | Above flat ground (m) | Zero below ground (m) | Livonia: zero below ground, median (m) |
+|---|---|---|---|---|
+| `rock_wallh4` | 13.4 x 13.3 x 8.3 | 4.6 | 0 | 3.3 |
+| `rock_wallh6` | 19.7 x 15.5 x 8.9 | 4.5 | 0 | 2.8 |
+
+Livonia places each about 250 times, scale 0.85 to 1.9 (5 to 95 %), upright in most places, on ground of 4 to 29°. It buries
+them deeper, as parts of cliffs. By the 0.15 m rule of the mesh both could stand on up to 45°; the limit for big rocks, 35°,
+applies.
+
+The project copy of the Berchtesgaden example, `colour = "bright"`: 77 319 stones and 1 098 big rocks (forest low 110,
+forest high 115, belt 225, high grass 6, high rock 68, low rock 550, high snow 24). The big rock step takes 0.36 s, the
+stone step 1.08 s. The rocks drop 2 420 plants of 752 735; with the old bright models it was 1 260, because the new rocks
+are larger.
+
+Not seen in the game yet.

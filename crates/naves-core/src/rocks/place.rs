@@ -20,7 +20,7 @@ use crate::forestry::space::{AERIALWAY_REACH_M, MOVED_M, Space};
 use crate::objects::{ObjectId, Tilt, leaned_axes};
 use crate::power::LineClass;
 use crate::power::clearance::arm_reach_m;
-use crate::project::BigRocks;
+use crate::project::RockColour;
 use crate::seat::seat_lying;
 use crate::surround::KeepKind;
 use crate::vegetation::bands::unit_of;
@@ -301,7 +301,7 @@ fn models(
 ) -> Vec<&'static RockModel> {
     let project = input.ground.project;
     let snow = snowy(project, input.ground.surfaces, at);
-    let bright = project.rocks.big_rocks == BigRocks::Bright;
+    let bright = project.rocks.colour == RockColour::Bright;
     match kind {
         Kind::Stone => {
             let forest = matches!(ground, RockGround::ForestLow | RockGround::ForestHigh);
@@ -312,7 +312,12 @@ fn models(
             } else {
                 Look::Bare
             };
-            STONE_MODELS.iter().filter(|m| m.look == look).collect()
+            // the bare stones 1 to 5 are dark: a bright map has the grey ones only
+            let grey_only = bright && look == Look::Bare;
+            STONE_MODELS
+                .iter()
+                .filter(|m| m.look == look && (!grey_only || m.path.contains("rocks_bliss")))
+                .collect()
         }
         Kind::Big => {
             let look = if snow {
@@ -324,7 +329,11 @@ fn models(
             };
             BIG_ROCK_MODELS
                 .iter()
-                .filter(|m| m.look == look && m.path.contains("rock_bright_") == bright)
+                // of the two sets under snow, the one of the map's colour
+                .filter(|m| {
+                    m.look == look
+                        && (look != Look::Snow || m.path.contains("rock_bright_") == bright)
+                })
                 .collect()
         }
     }

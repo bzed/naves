@@ -511,13 +511,16 @@ yet: the values are read and checked, and take effect when they are. They need t
 ```toml
 [rocks]
 density = 1.0
-big_rocks = "grey"
+colour = "grey"
 ```
 
 `density` is a factor on the number of rocks, 0 to 4; 0 places none. The default is 1. The Berchtesgaden example gets
-about 78 000 rocks at density 1; a high density on a large alpine map can reach several hundred thousand. `big_rocks`
-is the colour of the big rocks: `"grey"` (default) or `"bright"`, as limestone. Náves does not know the geology. The
-seed is `[vegetation] seed`.
+about 78 000 rocks at density 1; a high density on a large alpine map can reach several hundred thousand.
+
+`colour` is the colour of the rocks: `"grey"` (default) or `"bright"`, the bright grey of limestone. Náves does not
+know the geology. On a bright map the big rocks are two of the game's wall rocks, and the bare stones are the grey ones
+only. Forests keep their mossy stones. Under snow the snow models are used, as the game has no snow version of the wall
+rocks. The seed is `[vegetation] seed`.
 
 ## `[weather]`
 

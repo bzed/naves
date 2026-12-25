@@ -135,24 +135,24 @@ impl ForestObjectSettings {
     }
 }
 
-/// How many rocks the map gets, and the colour of the big ones. The seed is that of `[vegetation]`.
+/// How many rocks the map gets, and their colour. The seed is that of `[vegetation]`.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct RockSettings {
     /// A factor on the number of rocks, 0 to 4; 0 for none.
     pub density: f64,
-    /// Which set of the game's big rocks is used.
-    pub big_rocks: BigRocks,
+    /// Which of the game's rock models are used.
+    pub colour: RockColour,
 }
 
-/// The two sets of big rocks of the game.
+/// The colour of the rocks of a map.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum BigRocks {
+pub enum RockColour {
     /// Grey rock.
     #[default]
     Grey,
-    /// Bright rock, as limestone.
+    /// Bright grey rock, as limestone.
     Bright,
 }
 
@@ -163,7 +163,7 @@ impl Default for RockSettings {
     fn default() -> Self {
         RockSettings {
             density: 1.0,
-            big_rocks: BigRocks::Grey,
+            colour: RockColour::Grey,
         }
     }
 }

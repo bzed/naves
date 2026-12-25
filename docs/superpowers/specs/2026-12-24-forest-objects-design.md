@@ -87,7 +87,7 @@ The rocks are in the base game: `dz\rocks\` (`stone1` to `stone5`, `rock_*`), `d
 - **Chernarus** has 34 500, about 4 per hectare of forest, 65 % of them among trees. Most are `stone5` and `stone4` (1.6 and 3.9 m), typically tilted by 4° and up to 29°; about 2 500 are single
   rocks of 8 m and more (`rock_apart*`, `rock_monolith*`, `rock_spike*`).
 - Neither map reaches above a tree line, so they say nothing about the high ground. The numbers for it in 5.8 are proposals.
-- The game has a grey and a bright (limestone) set of the big rocks, and snow-covered versions of both and of `stone1` to `stone5`.
+- The game has a grey and a bright set of the big rocks (the bright one looks brown, see 5.8), and snow-covered versions of both and of `stone1` to `stone5`.
 
 ### 3.4 The Berchtesgaden example (scale 1:2)
 
@@ -264,9 +264,21 @@ Two kinds, because one needs room and the other fits anywhere:
 - **In fields, not evenly:** a seeded noise (wavelength about 60 m) gives patches with up to three times the number and patches with none; the mean stays.
 - **Below rock faces:** the number is doubled where the slope above, within 40 m, is steeper than 40°. That is where blocks come to rest.
 - **Which model:** mossy stones in the forest, bare ones in the belt and above, snow-covered ones on snow and everywhere in the cold climate. In the dry climate the forest gets bare
-  ones too; the sand-coloured versions belong to a DLC and are not used. The big rocks are grey or bright by a setting, because Náves does not know the
-  geology; default grey, the Berchtesgaden example gets bright.
-- **How they lie:** turned at random, scale 0.7 to 1.3, leaning with the ground up to 25°. The author's zero lies on the ground; for the big rocks it lies lower: 1.8 m for `rock_apart1`, 0 m for
+  ones too; the sand-coloured versions belong to a DLC and are not used. Rocks are grey or bright by a setting, because Náves does not know the
+  geology; default grey, the Berchtesgaden example gets bright. Bright means limestone: the big rocks are the two wall rocks below, and the bare
+  stones are the grey `stone6` to `stone10` only (not the dark `stone1` to `stone5`). Mossy stones stay in the forest. Snow keeps the snow models,
+  because the game has no snow version of the wall rocks.
+
+  | Big rocks | Models | Size at scale 1 | Zero below ground (m) |
+  |---|---|---|---|
+  | grey | `rock_apart1`, `rock_apart2`, `rock_monolith1`, `rock_monolith2` | 8 to 14 m | 1.8, 0, 1.5, 1.5 |
+  | bright | `rocks_bliss\rock_wallh4`, `rocks_bliss\rock_wallh6` | 13.4 x 13.3 x 8.3 m, 19.7 x 15.5 x 8.9 m | 0 |
+  | snow | the snow models of the set, as before | | |
+
+  The wall rocks are parts of cliff walls, but they are closed from every side (checked on the meshes: no back face is seen). Their zero is
+  at about half height, where they are widest, so with the zero on the ground they stand as boulders, about 4.5 m high. Livonia buries them about
+  3 m deeper (median) as parts of cliffs; here they stand on open ground.
+- **How they lie:** turned at random, scale 0.7 to 1.3, leaning with the ground up to 25°. The author's zero lies on the ground; for the grey big rocks it lies lower: 1.8 m for `rock_apart1`, 0 m for
   `rock_apart2`, 1.5 m for the monoliths (deeper than that, as on Chernarus' slopes, little of them would show on open ground), and
   up to 10 % of the height lower at random, always so deep that no corner hangs in the air. Up to 45° slope for stones, 35° for big rocks.
   `stone8` (all looks) only up to 22°: its mesh does not fill its box, and on steeper ground one end stands more than 0.15 m clear (at scale 1; worked out from the mesh). Another stone lies there.
@@ -276,7 +288,7 @@ Two kinds, because one needs room and the other fits anywhere:
 - **Kept free:** nothing on a road, path, rail bed, water, lot, building, runway or piste, nor on a forest object. Stones keep 1 m from a road's edge, big rocks 4 m. No big rock stands in the view of a stand, in front of a shack's ladder,
   or under a power line. Stones may lie on moved ground, big rocks not.
 - **Objects and edits:** ids have the preset `rock` and are named by tile and slot. Edits work as for trees (by place), and like trees the editor shows them only when zoomed in.
-- **Settings:** a table `[rocks]` in `naves.toml` with `density` (0 to 4, default 1) and `big_rocks = "grey"` or `"bright"`. The seed is `[vegetation] seed`.
+- **Settings:** a table `[rocks]` in `naves.toml` with `density` (0 to 4, default 1) and `colour = "grey"` or `"bright"`. The seed is `[vegetation] seed`.
 - **Report:** `report.json` gets a section `rocks` with the counts per kind and ground.
 - **Switch:** a constant of its own (`ROCKS_ENABLED`). It needs the vegetation stage, like the forest objects.
 
@@ -329,7 +341,7 @@ These are my proposals, not decisions of the maintainer:
 11. The numbers of rocks (5.8). In low forest they follow Chernarus, not Livonia, which has nine times as many.
 12. No rocks on fields and meadows below the tree line.
 13. Stones after the trees, big rocks before them.
-14. Grey big rocks by default, bright ones for the example.
+14. Grey rocks by default, bright ones for the example.
 15. Cliffs from rock models are left for later.
 16. Mapped stands and racks are built on any slope, even if the uphill legs are deep in the ground.
 17. An edited object stays even if the build would now choose another place.

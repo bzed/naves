@@ -316,7 +316,7 @@ Big rocks (8 to 14 m) and stones (1 to 4 m) are placed in the forest, in the dwa
 scree and on steep open grass. There are more of them higher up and below rock faces. Above the tree line, grass
 goes by height, also where OpenStreetMap maps it as `natural=grassland`. Fields, farmed meadows (`landuse=meadow`),
 pastures, orchards, lots, settlements and water get none, also where the same area has `natural=grassland`, and a grassland below the tree line gets none either. Ground that is too steep
-for a rock gets none and adds none to the flatter ground beside it. The amount and the colour of the big rocks are in
+for a rock gets none and adds none to the flatter ground beside it. The amount and the colour (grey, or bright for limestone) are in
 [`[rocks]`](project-file.md#rocks); the seed is `[vegetation] seed`.
 
 The big rocks are placed after the forest objects and before the trees. Trees keep 1 m from their outline and bushes
