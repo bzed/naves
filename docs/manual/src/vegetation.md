@@ -254,8 +254,9 @@ models = { 'naves\plants\pinus_mugo\b_pinusmugo_flat.p3d' = 1.0 }
 
 With the full-grown plant alone (`b_pinusmugo_full.p3d`), whose crown is larger, use `density_per_ha = 216.0`. These
 figures hold for the default `scale` and follow from it: the plants of a thicket are then 1.4 to 1.8 times the size of
-the model, larger than those of the default belt, and fewer. The number of plants changes with the square of the
-`scale`, so a fill with another `scale` needs another density. Keep `spacing_m`: the thickets' density follows from it.
+the model, larger than those of the default belt, and fewer. With another `scale` the ground that they cover changes
+with its square, so divide the density by that square: plants of twice the size need a quarter of the density. Keep
+`spacing_m`: the thickets' density follows from it.
 
 ## Measured tree cover
 
