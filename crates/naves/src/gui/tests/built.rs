@@ -15,9 +15,12 @@ use naves_core::edits::objects::{
     BridgeReplacement, NewObjectEdit, ObjectAction, ObjectEdit, ObjectEdits,
 };
 use naves_core::edits::{By, Earthwork, ElementId};
-use naves_core::objects::{GeneratedObject, ObjectId};
+use naves_core::objects::{GeneratedObject, ObjectId, PlacedObject};
+use naves_core::render::MapLayer;
+use naves_core::vegetation::TREE_PRESET;
 use naves_export::generate::BuiltSpan;
-use naves_export::model_catalog::ModelCatalog;
+use naves_export::model_catalog::{Category, ModelCatalog};
+use naves_export::plant_library::LIBRARY;
 
 use super::edit::wait_for_the_session;
 use super::*;
@@ -27,10 +30,11 @@ use crate::gui::edit::built::{
 use crate::gui::edit::hit::Target;
 use crate::gui::edit::overlay::OverlayShape;
 use crate::gui::levels::{Level, roads};
-use crate::gui::palette::ItemKind;
+use crate::gui::palette::{ItemKind, ItemSource, Thumbnail};
 use crate::gui::selection::Selection;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::testing::{FakeHandle, FakeViewport};
+use crate::gui::trees::TreeIndex;
 use naves_render::{Hit, ObjectKey};
 
 use crate::gui::viewport::{Pointed, ViewEvent, ViewFocus, Viewport, WorldPoint};
@@ -815,6 +819,94 @@ fn a_general_model_on_a_generated_object_has_its_outline_and_no_port_ticks() {
         .unwrap();
     s.h.run_steps(3);
     assert_eq!(outline(&s, true).len(), 4, "the box of the house");
+}
+
+#[test]
+fn a_library_plant_can_replace_a_tree_and_is_not_offered_as_a_plain_object() {
+    let game = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    super::models::write_game(game.path());
+    let (from, to) = (game.path().to_path_buf(), cache.path().to_path_buf());
+    let mut s = setup_of(false, 1.0, |app| {
+        app.with_model_loader(Arc::new(move |_, _| {
+            ModelCatalog::open(&from, &[], "english", &to)
+                .map_err(|e| ModelsError::other(e.to_string()))
+        }))
+    });
+    s.level(Key::Num7);
+    // it is one of the plants, not of the props or the other models
+    let group = "Plants: Náves plants";
+    for plant in &LIBRARY {
+        let id = format!("model.{}", plant.path);
+        let item = s.h.state_mut().item_by_id(&id).expect("in the browser");
+        assert_eq!(item.group, group);
+        assert_eq!(item.source, ItemSource::Library);
+        let meta = item.meta.as_ref().unwrap();
+        assert_eq!(meta.category, Category::Plants);
+        assert_eq!(meta.mod_name, None);
+        let size = if plant.path.contains("flat") {
+            "3.0×3.0 m"
+        } else {
+            "3.5×3.5 m"
+        };
+        assert_eq!(meta.size.as_deref(), Some(size));
+        let Thumbnail::Footprint { outline } = &item.thumbnail else {
+            panic!("{:?}", item.thumbnail)
+        };
+        assert_eq!(outline.len(), 4, "the outline of its box");
+        let on_the_map = s.h.state().footprint(None, plant.path);
+        assert_eq!(on_the_map.map(|outline| outline.len()), Some(4));
+    }
+    let shown = |s: &mut Setup, chip: Category| {
+        s.h.state_mut().palette.chip = Some(chip);
+        let found = s.h.state_mut().found(Level::Objects);
+        s.h.state_mut().palette.chip = None;
+        found.items.iter().any(|i| i.group == group)
+    };
+    assert!(shown(&mut s, Category::Plants));
+    assert!(!shown(&mut s, Category::Buildings));
+
+    // the vegetation stage is off in a real build: the test puts a tree into what the editor holds
+    let tree = PlacedObject {
+        id: Some(format!("{TREE_PRESET}/forest:1:1/4").parse().unwrap()),
+        model: "dz\\plants\\tree\\t_oak.p3d".to_string(),
+        x: 20.0,
+        y: 20.0,
+        yaw: 0.0,
+        scale: 1.0,
+    };
+    let app = s.h.state_mut();
+    let mut changed = (*app.generated_roads().unwrap()).clone();
+    changed.vegetation = vec![tree.clone()];
+    app.tree_index = TreeIndex::new(&changed.vegetation);
+    app.roads = RoadsState::Ready(Arc::new(changed));
+    app.panel.on.insert(MapLayer::Trees);
+    s.fake.borrow_mut().focus = Some(ViewFocus {
+        center: at(tree.x, tree.y),
+        span_m: 100.0,
+    });
+    s.h.run_steps(3);
+    s.click(tree.x, tree.y);
+    assert_eq!(s.target(), tree.id.clone().map(Target::Built));
+    s.pick("b_pinusmugo_full");
+    let row = s.h.state_mut().item.clone();
+    assert_eq!(row, Some(format!("model.{}", LIBRARY[1].path)));
+    // the panel is low here: the button is at its lower edge
+    s.h.get_by_role_and_label(Role::Button, "Replace with the picked model")
+        .scroll_to_me();
+    s.h.run_steps(3);
+    s.h.get_by_role_and_label(Role::Button, "Replace with the picked model")
+        .click();
+    s.h.run_steps(3);
+    let edits = s.saved();
+    assert!(edits.models.is_empty(), "nothing is placed beside it");
+    assert_eq!(Some(&edits.objects[0].object), tree.id.as_ref());
+    assert_eq!(
+        edits.objects[0].edit,
+        ObjectAction::Replaced {
+            model: LIBRARY[1].path.to_string()
+        }
+    );
 }
 
 #[test]

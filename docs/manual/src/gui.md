@@ -258,7 +258,7 @@ an object that an edit keeps after the build stopped making it (the finding
 | Blue | Props: furniture, gear, vehicles, signs, tracks, rocks and all the rest |
 | Light grey-blue | Bridges and bridge panels |
 | Almost black, flat on the ground | Road pieces and junctions |
-| Grey, 1 m, with an orange diamond over it | A model that neither the game nor the chosen mods have |
+| Grey, 1 m, with an orange diamond over it | A model that neither the game nor the chosen mods have, nor the [plants of Náves](#every-model-of-the-game) |
 
 Road pieces and junctions lie on the ground by their four corners. In the game they follow the ground everywhere; the
 view draws them over the ground between the corners where that is up to 43 cm higher. Far away, where the ground is drawn
@@ -452,6 +452,10 @@ resting the pointer on it lists them. For a damaged file of the game, let Steam 
   at the top.
 - The groups are named after the category and the folder, for example *Buildings: Residential*; those of a mod are
   *Mod: name: folder*.
+- [Náves' own plant models](vegetation.md) are listed too, in the group *Plants: Náves plants* under the chip *Plants*. They
+  come with Náves and need no mod, but are read together with the models of the game, so they are listed only with a
+  DayZ install. Use them like any other plant: pick one to put it in the place of a tree or bush, or to place it.
+  The build adds their archive to the world when the world uses one.
 - A row has the in-game name (or, without one, the file name), the class name below it (or the file name) and at the
   right the size as length × width. A mod's model also shows the mod's name in a small box.
 - The **search** looks in the class names, the in-game name, the folder names, the file name, the description and the

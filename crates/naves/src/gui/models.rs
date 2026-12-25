@@ -3,8 +3,8 @@
 
 //! The general models of the browser and the list made of them.
 //!
-//! Every model of the game and the chosen mods comes from [`ModelCatalog`]; the road pieces, junctions and bridges
-//! keep the items of the road catalogue. There are more than ten thousand general models, so their items are made
+//! Every model of the game, the chosen mods and our plant library comes from [`ModelCatalog`]; the road pieces,
+//! junctions and bridges keep the items of the road catalogue. There are more than ten thousand general models, so their items are made
 //! once, when the catalogue is read ([`items_of`]), and what the list shows is kept until something it depends on
 //! changes ([`Found`], [`Rows`]).
 
@@ -15,6 +15,7 @@ use eframe::egui;
 use naves_core::catalog::{PieceCatalog, model_key, model_outline};
 use naves_export::build::has_own_origin;
 use naves_export::model_catalog::{Category, ModelCatalog, ModelInfo, ModelSource};
+use naves_export::plant_library::LIBRARY_NAME;
 
 use super::NavesApp;
 use super::edit;
@@ -107,8 +108,12 @@ pub fn category_name(category: &Category) -> String {
 
 /// The group of a model: its category (or mod) and the folder below it, so that no two categories share a group.
 /// The folder of a model of the game is the one below `structures`, `plants` or `water`, else the first below `dz`
-/// without a map's suffix; the folder of a mod model is the one the file is in.
+/// without a map's suffix; the folder of a mod model is the one the file is in. Our own plants are one group of the
+/// category Plants.
 fn group_of(model: &ModelInfo) -> String {
+    if model.source == ModelSource::Library {
+        return format!("{}: {LIBRARY_NAME}", category_name(&model.category));
+    }
     let mut folders: Vec<&str> = model.path.split('\\').collect();
     folders.pop(); // the file
     let name = category_name(&model.category);
@@ -143,7 +148,7 @@ fn meta_of(model: &ModelInfo, category: Category, size: Option<String>) -> Arc<M
         category,
         size,
         mod_name: match &model.source {
-            ModelSource::Game => None,
+            ModelSource::Game | ModelSource::Library => None,
             ModelSource::Mod { name, .. } => Some(name.clone()),
         },
         path: model.path.clone(),
@@ -179,6 +184,7 @@ fn item_of(model: &ModelInfo) -> PaletteItem {
         source: match model.source {
             ModelSource::Game => ItemSource::Game,
             ModelSource::Mod { .. } => ItemSource::Mod,
+            ModelSource::Library => ItemSource::Library,
         },
         fits: vec![Level::Objects],
         size_m: Some(f64::from(length)),

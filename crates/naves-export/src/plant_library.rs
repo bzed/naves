@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use dayzmake_core::pbo::PBO;
+
 use crate::geotiff_write::write_atomic;
 
 /// How a plant follows the slope: this share of it, up to `max_deg`.
@@ -30,6 +32,9 @@ pub struct LibraryModel {
     /// How the plant follows the slope.
     pub slope: SlopeRule,
 }
+
+/// What the library is called as a source of models.
+pub const LIBRARY_NAME: &str = "Náves plants";
 
 /// The addon of the library: its `CfgPatches` class in `config.cpp`.
 pub const LIBRARY_ADDON: &str = "Naves_Plants";
@@ -118,6 +123,24 @@ pub fn library_model(path: &str) -> Option<&'static LibraryModel> {
                 .all(|(own, b)| own.eq_ignore_ascii_case(&if b == b'/' { b'\\' } else { b }))
     };
     LIBRARY.iter().find(|m| named(m.path))
+}
+
+/// Keeps an archive of the library as `addons/`[`LIBRARY_PBO`] below `root`, for what reads models from archives. It is
+/// written only when it is not there or is not the one of this program, so that an index of it stays current. A world
+/// gets an archive of its own, which the build packs and signs.
+pub(crate) fn keep_archive(root: &Path) -> std::io::Result<()> {
+    let mut pbo = PBO::new();
+    pbo.set_header_extension("prefix", LIBRARY_PREFIX);
+    for (name, bytes) in LIBRARY_FILES {
+        pbo.insert_entry(*name, bytes.to_vec())?;
+    }
+    let mut archive = Vec::new();
+    pbo.write(&mut archive)?;
+    let path = root.join("addons").join(LIBRARY_PBO);
+    if std::fs::read(&path).is_ok_and(|there| there == archive) {
+        return Ok(());
+    }
+    write_atomic(&path, &archive).map_err(std::io::Error::other)
 }
 
 /// Writes every file of [`LIBRARY_FILES`] below `dest`, and makes the folders it needs.

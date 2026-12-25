@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
   them, with crowns that cover the ground of a thicket 1.1 times and that of a patch 0.5 to 1.0 times. The flat plant
   follows the slope up to 35 degrees, the full-grown one half of it up to 15 degrees. Cold and dry maps, the other
   profiles, `[[vegetation.band]]` entries of your own and a `dwarf_pine` fill with `models` keep their plants.
+- The model browser lists Náves' own plant models in the group *Plants: Náves plants*: they can take the place of a tree or
+  bush, or be placed, and `catalog_search` finds them. The map draws their outline and the 3D view their box, in the
+  colour of plants.
 - The vegetation tag file knows the mark `belt`, for plants that only the dwarf-pine belt chooses automatically, and
   lists Náves' own two *Pinus mugo* with it. A `[[fill]]` or a tree edit that names a marked model uses it anywhere.
 - `naves.toml` has a table `[forest_objects]`: how many hunting stands, feeding shacks, feeding racks, beetle traps,
