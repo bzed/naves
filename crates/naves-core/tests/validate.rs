@@ -656,11 +656,14 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::WaterwayLoopCut,
         Rule::WaterwayUphill,
         Rule::LakeTooShallow,
+        Rule::LakeLeftOut,
         Rule::RiverWiderThanPieces,
         Rule::WaterLeak,
         Rule::WaterStep,
         Rule::WaterCorner,
         Rule::WaterClearance,
+        Rule::WaterAboveRoad,
+        Rule::BridgeEndHole,
         Rule::PowerLineInterrupted,
         Rule::PowerSpanWithoutWires,
         Rule::PowerWireLow,
@@ -737,6 +740,9 @@ fn the_water_rules_have_their_ids_and_are_build_only() {
         (Rule::WaterStep, "water_step"),
         (Rule::WaterCorner, "water_corner"),
         (Rule::WaterClearance, "water_clearance"),
+        (Rule::LakeLeftOut, "lake_left_out"),
+        (Rule::WaterAboveRoad, "water_above_road"),
+        (Rule::BridgeEndHole, "bridge_end_hole"),
     ] {
         assert_eq!(rule.id(), id);
         assert!(rule.is_build_only(), "{id}");

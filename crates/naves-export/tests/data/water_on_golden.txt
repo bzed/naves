@@ -131,12 +131,48 @@ water/410#0/1 dz\water\streams\stream_14_24.p3d 796.203 862.964 499.310 -88.508 
 water/410#0/2 dz\water\streams\stream_14_24.p3d 790.704 863.107 499.310 -88.508 0.000 0.225
 water/410#0/3 dz\water\streams\stream_14_24.p3d 785.206 863.251 499.054 -88.508 -4.886 0.267
 water-stones/410#0/2 dz\water\streambed\misc\stones_sand_bar.p3d 772.742 864.794 497.900 21.772 0.000 1.000
-water/osm/way/405/0 dz\water\ponds\lake_50x50.p3d 872.655 355.031 499.900 1.000 0.000 1.040
-water/osm/way/405/1 dz\water\ponds\lake_50x50.p3d 902.447 354.511 499.900 1.000 0.000 1.040
-water/osm/way/405/2 dz\water\ponds\lake_50x50.p3d 932.240 353.991 499.900 1.000 0.000 1.040
-water/osm/way/405/3 dz\water\ponds\lake_50x50.p3d 873.521 404.616 499.900 1.000 0.000 1.040
-water/osm/way/405/4 dz\water\ponds\lake_50x50.p3d 903.313 404.096 499.900 1.000 0.000 1.040
-water/osm/way/405/5 dz\water\ponds\lake_50x50.p3d 933.105 403.576 499.900 1.000 0.000 1.040
+water/osm/way/405/0 dz\water\ponds\lake_50x50.p3d 950.195 333.008 499.900 0.000 0.000 0.275
+water/osm/way/405/1 dz\water\ponds\lake_50x50.p3d 894.531 353.516 499.900 0.000 0.000 1.018
+water/osm/way/405/2 dz\water\ponds\lake_50x50.p3d 931.641 339.844 499.900 0.000 0.000 0.471
+water/osm/way/405/3 dz\water\ponds\lake_50x50.p3d 857.422 341.797 499.900 0.000 0.000 0.471
+water/osm/way/405/4 dz\water\ponds\lake_50x50.p3d 951.172 347.656 499.900 0.000 0.000 0.315
+water/osm/way/405/5 dz\water\ponds\lake_50x50.p3d 931.641 363.281 499.900 0.000 0.000 0.471
+water/osm/way/405/6 dz\water\ponds\lake_50x50.p3d 857.422 365.234 499.900 0.000 0.000 0.471
+water/osm/way/405/7 dz\water\ponds\lake_50x50.p3d 951.172 363.281 499.900 0.000 0.000 0.315
+water/osm/way/405/8 dz\water\ponds\lake_50x50.p3d 951.172 378.906 499.900 0.000 0.000 0.315
+water/osm/way/405/9 dz\water\ponds\lake_50x50.p3d 931.641 386.719 499.900 0.000 0.000 0.471
+water/osm/way/405/10 dz\water\ponds\lake_50x50.p3d 858.398 387.695 499.900 0.000 0.000 0.432
+water/osm/way/405/11 dz\water\ponds\lake_50x50.p3d 894.531 404.297 499.900 0.000 0.000 1.018
+water/osm/way/405/12 dz\water\ponds\lake_50x50.p3d 951.172 394.531 499.900 0.000 0.000 0.315
+water/osm/way/405/13 dz\water\ponds\lake_50x50.p3d 858.398 409.180 499.900 0.000 0.000 0.432
+water/osm/way/405/14 dz\water\ponds\lake_50x50.p3d 931.641 410.156 499.900 0.000 0.000 0.471
+water/osm/way/405/15 dz\water\ponds\lake_50x50.p3d 951.172 410.156 499.900 0.000 0.000 0.315
+water/osm/way/405/16 dz\water\ponds\lake_50x50.p3d 959.961 416.992 499.900 0.000 0.000 0.041
+water/osm/way/405/17 dz\water\ponds\lake_50x50.p3d 949.219 423.828 499.900 0.000 0.000 0.236
+water/osm/way/405/18 dz\water\ponds\lake_50x50.p3d 958.008 420.898 499.900 0.000 0.000 0.119
+water/osm/way/405/19 dz\water\ponds\lake_50x50.p3d 853.516 425.781 499.900 0.000 0.000 0.236
+water/osm/way/405/20 dz\water\ponds\lake_50x50.p3d 864.258 424.805 499.900 0.000 0.000 0.197
+water/osm/way/405/21 dz\water\ponds\lake_50x50.p3d 923.828 425.781 499.900 0.000 0.000 0.158
+water/osm/way/405/22 dz\water\ponds\lake_50x50.p3d 931.641 425.781 499.900 0.000 0.000 0.158
+water/osm/way/405/23 dz\water\ponds\lake_50x50.p3d 939.453 425.781 499.900 0.000 0.000 0.158
+water/osm/way/405/24 dz\water\ponds\lake_50x50.p3d 958.008 426.758 499.900 0.000 0.000 0.119
+water/osm/way/405/25 dz\water\ponds\lake_50x50.p3d 860.352 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/26 dz\water\ponds\lake_50x50.p3d 862.305 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/27 dz\water\ponds\lake_50x50.p3d 864.258 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/28 dz\water\ponds\lake_50x50.p3d 866.211 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/29 dz\water\ponds\lake_50x50.p3d 868.164 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/30 dz\water\ponds\lake_50x50.p3d 870.117 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/31 dz\water\ponds\lake_50x50.p3d 872.070 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/32 dz\water\ponds\lake_50x50.p3d 874.023 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/33 dz\water\ponds\lake_50x50.p3d 875.977 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/34 dz\water\ponds\lake_50x50.p3d 877.930 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/35 dz\water\ponds\lake_50x50.p3d 879.883 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/36 dz\water\ponds\lake_50x50.p3d 881.836 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/37 dz\water\ponds\lake_50x50.p3d 883.789 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/38 dz\water\ponds\lake_50x50.p3d 885.742 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/39 dz\water\ponds\lake_50x50.p3d 887.695 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/40 dz\water\ponds\lake_50x50.p3d 889.648 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/41 dz\water\ponds\lake_50x50.p3d 891.602 430.664 499.900 0.000 0.000 0.041
 RailGap rail_gap railway stretch 22:80-81 ends 0.22 m from its line: the pieces of the small set do not add up to its length; the track is kept
 RailGap rail_gap railway stretch 20:60-61 ends 0.31 m from its line: the pieces of the standard set do not add up to its length; the track is kept
 RailInWater rail_in_water the railway 20:60-61 lies 0.27 m below the bank top of the water beside it at (629, 797): a track's height is not changed for water
@@ -238,9 +274,9 @@ heights 288 160 511705.68
 heights 320 160 512000.00
 heights 352 160 512000.00
 heights 384 160 512000.00
-heights 416 160 511352.25
-heights 448 160 510065.11
-heights 480 160 511510.04
+heights 416 160 511354.85
+heights 448 160 510067.71
+heights 480 160 511512.64
 heights 0 192 512000.00
 heights 32 192 512000.00
 heights 64 192 512000.00
@@ -254,9 +290,9 @@ heights 288 192 511677.36
 heights 320 192 512000.00
 heights 352 192 512000.00
 heights 384 192 512000.00
-heights 416 192 511186.30
-heights 448 192 509553.57
-heights 480 192 511363.47
+heights 416 192 511188.80
+heights 448 192 509555.07
+heights 480 192 511366.57
 heights 0 224 512000.00
 heights 32 224 512000.00
 heights 64 224 512000.00

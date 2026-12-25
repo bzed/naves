@@ -322,6 +322,9 @@ pub enum Rule {
     /// deepest that a player wades through instead of swimming (spec 5.5, water plan Task 5). The message names the
     /// lake, the depth its water reaches and the depth of the bed its setting asks for.
     LakeTooShallow,
+    /// A lake that gets no water and no bed: the ground around it is too low for its water to end in it, or it is so small
+    /// that the terrain's grid would make a square hole of it. The message names the lake, its size and which of the two.
+    LakeLeftOut,
     /// A reach of water wider than the rows of pieces its own banks hold: the water cannot be covered without a row
     /// reaching over the crest of its channel, or without a piece wider than its class's largest scale (spec 5.5, water
     /// plan Task 6, ruling 4 of the second round). The message names the reach, the width the water needs and the width
@@ -340,6 +343,12 @@ pub enum Rule {
     /// The underside of a bridge's deck less than [`crate::water::WATER_CLEARANCE_M`] over the water under it (spec 5.6,
     /// water plan Task 7). The message names the bridge and what is left.
     WaterClearance,
+    /// Water beside a road that stands higher than it with nothing in between ([`crate::water::beside::high_runs`]). The
+    /// message names the road, the water, how high and over how many metres.
+    WaterAboveRoad,
+    /// The carriageway at the end of a bridge has neither the deck nor ground under it ([`crate::bridge_ends`]). The message
+    /// names the bridge, how much of the road is open and how deep.
+    BridgeEndHole,
     /// A power line that is not built through at a place: a pole found no place, or an edit took one (warning).
     PowerLineInterrupted,
     /// A span of a power line that gets no wires (warning).
@@ -352,7 +361,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 107] = [
+    pub const ALL: [Rule; 110] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -451,11 +460,14 @@ impl Rule {
         Rule::WaterwayLoopCut,
         Rule::WaterwayUphill,
         Rule::LakeTooShallow,
+        Rule::LakeLeftOut,
         Rule::RiverWiderThanPieces,
         Rule::WaterLeak,
         Rule::WaterStep,
         Rule::WaterCorner,
         Rule::WaterClearance,
+        Rule::WaterAboveRoad,
+        Rule::BridgeEndHole,
         Rule::PowerLineInterrupted,
         Rule::PowerSpanWithoutWires,
         Rule::PowerWireLow,
@@ -507,11 +519,14 @@ impl Rule {
                 | Rule::WaterwayLoopCut
                 | Rule::WaterwayUphill
                 | Rule::LakeTooShallow
+                | Rule::LakeLeftOut
                 | Rule::RiverWiderThanPieces
                 | Rule::WaterLeak
                 | Rule::WaterStep
                 | Rule::WaterCorner
                 | Rule::WaterClearance
+                | Rule::WaterAboveRoad
+                | Rule::BridgeEndHole
                 | Rule::PowerLineInterrupted
                 | Rule::PowerSpanWithoutWires
                 | Rule::PowerWireLow
@@ -622,11 +637,14 @@ impl Rule {
             Rule::WaterwayLoopCut => "waterway_loop_cut",
             Rule::WaterwayUphill => "waterway_uphill",
             Rule::LakeTooShallow => "lake_too_shallow",
+            Rule::LakeLeftOut => "lake_left_out",
             Rule::RiverWiderThanPieces => "river_wider_than_pieces",
             Rule::WaterLeak => "water_leak",
             Rule::WaterStep => "water_step",
             Rule::WaterCorner => "water_corner",
             Rule::WaterClearance => "water_clearance",
+            Rule::WaterAboveRoad => "water_above_road",
+            Rule::BridgeEndHole => "bridge_end_hole",
             Rule::PowerLineInterrupted => "power_line_interrupted",
             Rule::PowerSpanWithoutWires => "power_span_without_wires",
             Rule::PowerWireLow => "power_wire_low",

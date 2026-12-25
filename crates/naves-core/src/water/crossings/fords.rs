@@ -51,6 +51,21 @@ impl FordZone {
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
+    /// How far the water at the ford lies lower with the levels `now` than with `first`, which its road was brought down to,
+    /// in metres: so much higher than meant does the road stand in it.
+    #[must_use]
+    pub fn fallen_m(
+        &self,
+        first: &crate::water::levels::Levels,
+        now: &crate::water::levels::Levels,
+    ) -> f64 {
+        self.water_at(self.at)
+            .and_then(|(_, along)| {
+                Some(first.bank_top(&self.reach, along)? - now.bank_top(&self.reach, along)?)
+            })
+            .unwrap_or(0.0)
+    }
+
     /// Whether `p` lies on the road within the zone.
     fn on_road(&self, p: Pt) -> bool {
         self.road

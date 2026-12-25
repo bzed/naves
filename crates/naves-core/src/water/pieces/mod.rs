@@ -56,12 +56,11 @@
 //! lie as their ground is tilted (boulders are tilted by the game itself), and a slab lies only on ground flatter than [`SLAB_MAX_SLOPE`] that is neither rock nor
 //! snow.
 //!
-//! **A lake is covered with planes** (ruling 9): squares of [`LAKE_PLANE_SIDE_M`] metres times a uniform scale, turned
-//! to the narrowest rectangle around the outline and all at one level, overlapping [`LAKE_PLANE_OVERLAP_M`]. The ground
-//! inside a plane but outside the outline is raised to [`LAKE_GROUND_ABOVE_M`] over the water by the carve, which is
-//! why the plan of the planes is made here **before** the heights are solved. A square that would need a raise of more
-//! than [`LAKE_RAISE_MAX_M`] is split into four, down to [`LAKE_PLANE_MIN_SIDE_M`]; what still lies under the water is
-//! reported, one finding per lake with its worst place. A lake that OpenStreetMap draws intermittent gets no plane.
+//! **A lake is covered with planes** (ruling 9): squares of [`LAKE_PLANE_SIDE_M`] metres times a uniform scale, on the
+//! terrain's grid and all at one level, overlapping [`LAKE_PLANE_OVERLAP_M`]. Their edges run along ground above the water, so
+//! that the shore one sees is the ground's. Ground of up to [`LAKE_RAISE_MAX_M`] under that is raised to
+//! [`LAKE_GROUND_ABOVE_M`] over the water by the carve, which is why the plan of the planes is made here **before** the
+//! heights are solved. A lake that OpenStreetMap draws intermittent gets no plane.
 //!
 //! **Creeks carry no water of their own** (ruling 7): their channel is dry, with stone groups along the bed
 //! ([`STONES_EVERY_M`], on steep beds [`STEEP_STONES_EVERY_M`], seeded from the project's seed and the reach's id). Water is laid only where the bed is flat and
@@ -77,6 +76,7 @@ mod corners;
 mod keep;
 mod lakes;
 mod reaches;
+mod shore;
 mod stones;
 mod streambeds;
 
@@ -86,7 +86,10 @@ pub use clamp::{
 pub use corners::{CORNER_COVER_M, CORNER_OVER_M, Corner, shown_corners};
 pub use keep::{Beside, Carriageway, STONES_OFF_ROAD_M, carriageways};
 pub(crate) use lakes::lake_leaks;
-pub use lakes::{Frame, LAKE_LEAK_MIN_AREA_M2, LakePlanes, Plane, lake_planes, lake_planes_beside};
+pub use lakes::{
+    Dropped, Frame, LAKE_LEAK_MIN_AREA_M2, LakePlanes, Plane, lake_planes, lake_planes_beside,
+    natural_levels,
+};
 pub use stones::{BOULDERS_MAX_SLOPE, SLAB_MAX_SLOPE, STEEP_STONES_EVERY_M, is_stone};
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -199,17 +202,30 @@ pub const STEP_JOINT_M: f64 = 0.3;
 /// The side of a lake plane's square at scale 1, in metres (section 6: `lake_50x50` is a 52 m square).
 pub const LAKE_PLANE_SIDE_M: f64 = 52.0;
 
-/// How far two lake planes overlap, in metres (ruling 9): the game shows one seamless surface over an overlap.
-pub const LAKE_PLANE_OVERLAP_M: f64 = 0.5;
+/// How far two lake planes overlap, in metres (ruling 9): the game shows one seamless surface over an overlap. Half of it is
+/// how far the outer edge of a plane reaches past the line of the shore, so it is small.
+pub const LAKE_PLANE_OVERLAP_M: f64 = 0.1;
 
-/// The smallest side a lake plane is split down to, in metres (ruling 9: about 6.5 m).
-pub const LAKE_PLANE_MIN_SIDE_M: f64 = 6.5;
+/// How much ground beside a lake is raised out of its water at most, in metres.
+pub const LAKE_RAISE_MAX_M: f64 = 0.3;
 
-/// How much a lake plane may raise the ground inside it and outside its outline before the square is split, in metres
-/// (ruling 9).
-pub const LAKE_RAISE_MAX_M: f64 = 1.0;
+/// How far the level of a lake comes down at most so that its shore stands over it, in metres.
+pub const LAKE_LOWER_FOR_SHORE_M: f64 = 1.0;
 
-/// How far above the water the ground inside a plane and outside the outline is left, in metres (ruling 9).
+/// How far the edge of a lake's plane may stand over the ground before it is seen, in metres.
+pub const SHEET_SHOWS_M: f64 = 0.05;
+
+/// How far another water may lie under a lake it meets and still hide the edge of the lake's planes, in metres.
+pub const OTHER_WATER_M: f64 = 0.1;
+
+/// The part of a lake that must keep its water, or it gets none.
+pub const LAKE_KEPT_MIN: f64 = 0.5;
+
+/// How well the water of a small lake must fill its outline (the ground both have, over the ground either has), or it gets
+/// none.
+pub const LAKE_AGREEMENT_MIN: f64 = 0.5;
+
+/// How far above the water the ground beside a lake is left, in metres (ruling 9).
 pub const LAKE_GROUND_ABOVE_M: f64 = 0.1;
 
 /// How many pieces and stones a single reach is laid with at most, so that a line of no sense cannot buy unbounded

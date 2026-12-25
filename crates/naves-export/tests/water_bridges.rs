@@ -10,6 +10,7 @@
 mod common;
 
 use common::{Bridges, project_water_bridges, quiet, setup};
+use naves_core::edits::{By, NewShape, ShapeKind, Stage, TerrainEdits};
 use naves_core::heightmap::MapGeo;
 use naves_core::project::{HeightSolve, Project};
 use naves_core::validate::{Rule, Violation};
@@ -256,4 +257,88 @@ fn an_added_bridge_in_a_shallow_cut_meets_the_road_at_both_ends() {
             }
         }
     }
+}
+
+/// Digs a pit 4 m deep and twice `half` wide at the map point (`x`, `y`) into the finished ground of the project.
+fn pit(proj: &std::path::Path, x: f64, y: f64, half: f64) {
+    let mut edits = TerrainEdits::default();
+    edits
+        .add_shape(NewShape {
+            kind: ShapeKind::Pit,
+            ring: [(-half, -half), (half, -half), (half, half), (-half, half)]
+                .iter()
+                .map(|(dx, dy)| (common::lat_of(y + dy), common::lon_of(x + dx)))
+                .collect(),
+            line: Vec::new(),
+            width_m: None,
+            target: None,
+            from: None,
+            to: None,
+            height_m: Some(4.0),
+            blend_m: 2.0,
+            stage: Stage::Finish,
+            attached: None,
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(proj).unwrap();
+}
+
+#[test]
+fn a_road_across_a_river_at_an_angle_has_ground_up_to_the_deck() {
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_slanting_bridge(&proj);
+    let built = generate_with(&proj, &p, &env.tools(), water_stages(true), &quiet).unwrap();
+    assert!(
+        !bridges_near(&built, at(&p, 300.0, 500.0), 15.0).is_empty(),
+        "no bridge is built"
+    );
+    assert_eq!(found(&built, Rule::BridgeEndHole), Vec::<&Violation>::new());
+}
+
+#[test]
+fn a_hole_in_the_road_beside_a_deck_is_told() {
+    let (_dir, env, proj) = setup();
+    let p = project_water_bridges(&proj, Bridges::default());
+    // the finished ground is dug away on both sides of the river, under the ends of the bridge
+    pit(&proj, 300.0, 500.0, 40.0);
+    let built = generate_with(&proj, &p, &env.tools(), water_stages(true), &quiet).unwrap();
+    assert_ne!(
+        found(&built, Rule::BridgeEndHole).len(),
+        0,
+        "{:?}",
+        bridges_near(&built, at(&p, 300.0, 500.0), 15.0)
+    );
+}
+
+#[test]
+fn a_lake_whose_shore_is_dug_away_hangs_and_is_told() {
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_lake(&proj);
+    pit(&proj, 500.0, 430.0, 60.0);
+    let built = generate_with(&proj, &p, &env.tools(), water_stages(true), &quiet).unwrap();
+    assert!(
+        found(&built, Rule::WaterLeak)
+            .iter()
+            .any(|v| v.message.contains("hangs over the ground along")),
+        "{:?}",
+        found(&built, Rule::WaterLeak)
+    );
+}
+
+#[test]
+fn a_lake_comes_down_to_the_low_end_of_its_shore() {
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_lake_low_end(&proj);
+    let built = generate_with(&proj, &p, &env.tools(), water_stages(true), &quiet).unwrap();
+    let planes: Vec<f32> = built
+        .objects
+        .iter()
+        .zip(&built.heights)
+        .filter(|(object, _)| object.model.contains("lake_"))
+        .map(|(_, height)| *height)
+        .collect();
+    assert_ne!(planes.len(), 0);
+    // most of the shore lies at 500 m
+    assert!(planes.iter().all(|height| *height < 499.6), "{planes:?}");
 }

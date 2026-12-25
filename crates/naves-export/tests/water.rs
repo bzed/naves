@@ -20,9 +20,9 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::{
-    MAP_M, assert_golden, assert_report_golden, build_digests, golden_text, height_sums,
-    project_water, project_water_end_to_end, project_water_no_roads, quiet, setup, stages,
-    without_report,
+    InTheHollow, MAP_M, assert_golden, assert_report_golden, build_digests, golden_text,
+    height_sums, project_water, project_water_end_to_end, project_water_no_roads, quiet, setup,
+    stages, without_report,
 };
 use naves_core::corridor::WaterClass;
 use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
@@ -1258,6 +1258,110 @@ fn a_road_across_the_pit_of_a_lake_is_dry_in_both_height_solves() {
             .collect();
         assert!(wet.is_empty(), "grid {grid}: {wet:?}");
     }
+}
+
+/// The build of `make` with the water stage on.
+fn built_with_water(
+    make: &dyn Fn(&std::path::Path) -> naves_core::project::Project,
+) -> (naves_export::generate::Generated, MapGeo) {
+    let (_dir, env, proj) = setup();
+    let p = make(&proj);
+    let stages = Stages {
+        water: true,
+        rail: true,
+        ..Stages::DEFAULT
+    };
+    let on = generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap();
+    (on, MapGeo::new(&p).unwrap())
+}
+
+/// The findings that a road, a track or a lot lies under water, as (rule, message).
+fn told_as_wet(built: &naves_export::generate::Generated) -> Vec<(Rule, String)> {
+    built
+        .violations
+        .iter()
+        .filter(|v| {
+            matches!(v.rule, Rule::RoadInWater | Rule::RailInWater)
+                && v.message.contains("under the water of")
+        })
+        .map(|v| (v.rule, v.message.clone()))
+        .collect()
+}
+
+#[test]
+fn a_track_through_the_hollow_of_a_lake_is_dry() {
+    // the lake is read against the tracks as against the roads: it comes down and is left out over the bed
+    // on a map without a road and on one with a road, which are built one way each
+    for road in [false, true] {
+        let (on, _) = built_with_water(&|proj| common::project_water_lake_pit_rail(proj, road));
+        assert_eq!(told_as_wet(&on), [], "with a road: {road}");
+    }
+}
+
+#[test]
+fn a_river_beside_a_lot_leaves_it_its_ground_and_comes_down_under_it() {
+    let (on, frame) = built_with_water(&common::project_water_lot);
+    assert_eq!(told_as_wet(&on), []);
+    // the lot is as it was, up to its edge at the river
+    for x in [507.0, 510.0, 520.0, 540.0] {
+        let ground = ground_at(&on, &frame, x, 320.0);
+        assert!((ground - 499.4).abs() < 0.05, "{ground:.2} m at x = {x}");
+    }
+}
+
+#[test]
+fn a_lot_that_the_water_covers_is_told() {
+    // the lake may come down for the lot by a metre, and that is not enough. No piece lies on a vertex of the lot, but the lot
+    // reaches up to a cell further than its vertices, over the edge of the river's sheets
+    let (on, _) = built_with_water(&|proj| {
+        common::project_water_backed_up(proj, InTheHollow::LotFrom(507.5), &[("waterway", "river")])
+    });
+    let wet = told_as_wet(&on);
+    assert_eq!(wet.len(), 1, "{wet:?}");
+    assert!(wet[0].1.contains("The lot osm/way/610"), "{wet:?}");
+}
+
+#[test]
+fn water_that_would_stand_high_beside_a_road_is_left_out_and_told() {
+    let (on, _) = built_with_water(&|proj| {
+        common::project_water_backed_up(proj, InTheHollow::RoadTo(508.0), &[("waterway", "river")])
+    });
+    let told: Vec<&str> = on
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::WaterAboveRoad)
+        .map(|v| v.message.as_str())
+        .collect();
+    assert_ne!(told.len(), 0);
+    assert!(
+        told.iter().all(|m| m.contains("is left out there")),
+        "{told:?}"
+    );
+    assert_eq!(told_as_wet(&on), []);
+}
+
+#[test]
+fn a_stream_left_out_beside_a_road_does_not_end_in_the_air_right_there() {
+    // a wide stream: the pieces of a small one end where the ground is, whatever lies beside it
+    let wide = [("waterway", "stream"), ("width", "9")];
+    let (on, _) = built_with_water(&|proj| {
+        common::project_water_backed_up(proj, InTheHollow::RoadTo(506.0), &wide)
+    });
+    let told: Vec<_> = on
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::WaterAboveRoad)
+        .collect();
+    assert_ne!(told.len(), 0);
+    let at = told[0].at;
+    let gap = on
+        .objects
+        .iter()
+        .filter(|object| is_water_object(object) && object.model.contains("streams"))
+        .map(|object| (object.x - at.0).hypot(object.y - at.1))
+        .fold(f64::INFINITY, f64::min);
+    // cut off right beside the road the next piece lies 11.4 m away, and its end more than a metre over the ground
+    assert!(gap > 14.0, "{gap:.1} m");
 }
 
 #[test]

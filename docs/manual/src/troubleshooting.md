@@ -517,6 +517,34 @@ should be swimmable is drawn too small in OpenStreetMap, or the project's depth 
 `lake_depth_m` (no lower than 1.5 m, the depth a player swims in) or accept the shallow water. Only the build reports it,
 not the GUI or the MCP tools.
 
+**`lake_left_out` (warning)**
+A lake gets neither water nor bed; the place is plain ground, and nothing is wrong with the map. The message gives one of
+two reasons:
+
+- "it is so small that the terrain's grid would make a square hole of it": the terrain has a height every few metres only
+  (4 m on the example), too few for a shore that follows the outline. Draw the pond larger in OpenStreetMap to get it.
+- "the ground around it is too low for its water to end in it": it lies on a slope, or beside a valley or a road, and the
+  edge of its water would hang in the air over most of it, also after the lake came down by 1 m. Level the ground around
+  it with a height edit.
+
+Only the build reports it, not the GUI or the MCP tools.
+
+**`water_above_road` (warning)**
+A river, stream or lake lies right beside a road (within one terrain cell of its edge) and more than 0.5 m above it,
+with no ground between them that reaches the water: from the road one looks at the edge of the water. The finding names
+the road, the water, how high it stands and over how many metres. "... would stand beside the road ... and is left out
+there" means that this stretch of the river or stream has no water; the water has come down as far as it may before
+([water](water.md#beside-roads-tracks-and-lots)). "... stands beside the road ..." means that it is still there, as a lake
+or a remainder of a piece. Move the waterway or the road apart in OpenStreetMap, so that a bank fits between them, or
+accept the gap. Only the build reports it, not the GUI or the MCP tools.
+
+**`bridge_end_hole` (warning)**
+The road at the end of a bridge has neither the deck nor ground under it: at least 0.5 m² of the carriageway within 8 m
+of the deck lie more than 0.3 m above the ground. The build raises the ground there to the road, except where that would
+bury another road, so this is left mostly where a second road passes close to the end of the deck. The finding names the
+bridge, how much of the road is open and how deep. Look at the place in the game, and shape the ground by hand where a
+wheel would fall in. Only a build with the water stage on reports it, not the GUI or the MCP tools.
+
 **`river_wider_than_pieces` (warning)**
 A river is wider than the rows of the game's water pieces can cover. Each piece is as wide as the trough of its own
 stretch needs (the ground's width at the water level plus 0.3 m a side); a side that does not close within the top of
@@ -528,7 +556,7 @@ OpenStreetMap (a `width` tag on the way, or a smaller area of a river), or accep
 bank. Only the build reports it, not the GUI or the MCP tools.
 
 **`water_leak` (warning)**
-Water where it should not be seen. Three cases give the finding:
+Water where it should not be seen. Four cases give the finding:
 
 - **A reach.** The visible edge of the pieces, as they are laid, stands more than 1.0 m over dry ground, along 10 m of
   the reach's length or more: the ground beside the water lies far under the water surface, so the edge of the water
@@ -537,18 +565,18 @@ Water where it should not be seen. Three cases give the finding:
   ground at the worst place (which is the place of the finding) and how long the run is. Often it is a reach on a cross
   slope or beside a lake that backs it up; the level solve's finding `waterway_uphill` then says why.
 - **An end at a culvert.** The water sheet stops where a road or a railway takes it under, or where all the other water
-  at a node runs in a culvert (a `tunnel=culvert` way of its own). Where the edge of the sheet there stands more than
+  at a node runs in a culvert (a `tunnel=culvert` way of its own), or where it is left out beside a road (`water_above_road`). Where the edge of the sheet there stands more than
   0.3 m over the ground, which is where the road or its earthwork lies lower than the water, and no other piece of
-  water lies over that place, the finding says "ends in the air at a culvert" with the worst place and how many ends of the reach
+  water lies over that place, the finding says "ends in the air at a culvert or where it is left out" with the worst place and how many ends of the reach
   are open.
-- **A lake.** A lake is covered with square planes of the game (`lake_50x50`) turned to the narrowest rectangle around its
-  outline, and only where they meet the map and touch the lake's water. The ground inside a plane but outside the lake's
-  outline is raised to 0.1 m over the water so that no water is seen on land, but only where that raises it by 1 m or
-  less. Where it would take more, a square is split into four, down to about 7 m, and what is still under the water
-  stays as it is: the water is seen over the land there. A waterway that flows in or out of the lake keeps its own
-  ground too. One finding per lake names it, how many square metres of ground outside the outline lie under its water
-  (more than 0.3 m, 16 m2 or more) and how deep the worst place is, which is the place of the finding. Draw the lake's
-  outline more closely in OpenStreetMap, or accept the water at its shore.
+- **A lake.** Ground outside the lake's outline lies under its water: an island drawn there, or the channel of a waterway
+  that flows in or out, which keeps its own ground. One finding per lake names it, how many square metres lie under the
+  water (more than 0.3 m, 16 m2 or more) and how deep the worst place is, which is the place of the finding. Draw the
+  lake's outline more closely in OpenStreetMap, or accept the water at its shore.
+- **The edge of a lake.** An edge or a corner of its planes (`lake_50x50`) stands more than 5 cm over the finished ground,
+  and no other water hides it. The planes are chosen so that none does; this is left where a road, a track or a waterway
+  took the ground away afterwards. One finding per lake that has none of the kind above, with the length and the worst
+  place.
 
 Only the build reports it, not the GUI or the MCP tools.
 
@@ -972,11 +1000,11 @@ Each finding names its rule and a position in map metres. `road_not_drivable` is
 than a vehicle manages) and `path_too_steep` is a path that is too steep to walk. `road_in_water` is a road piece
 standing in a water area of OpenStreetMap, or, in a build with the water stage on, a road or lot that a laid water surface
 covers: the water of a river, stream or lake stands more than 5 cm over the finished ground between the road's edges (its
-outermost 15 % on either side do not count, so a wet verge is no finding). It is told once for each stretch of road under
+outermost 15 % on either side count from 0.3 m of water on, so a wet verge is no finding). It is told once for each stretch of road under
 water, at its deepest place, with its length and depth ("The road ... lies under the water of ... over 12 m, 0.3 m deep at
 the worst place"); a lot with its area, from 4 m² on. A road at a ford is under the water on purpose and is reported only
 where the water over it gets more than 0.75 m deep. A road that stays more than 0.25 m above the bed of its ford is told
-as `road_in_water` too, with a message that says so.
+as `road_in_water` too, with a message that says so, and so is a ford whose water came down for another road.
 A road, a lot and a track keep the ground they stand on, with one terrain cell on either side: no bed, bank or lake is
 dug or held there, so a stream drawn close beside a road ends at the road's shoulder and gets narrower, and one drawn under
 it shows no water there. Only a ford and the ground under a bridge are the water's.

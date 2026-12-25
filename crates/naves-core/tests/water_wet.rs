@@ -99,15 +99,16 @@ fn a_dry_road_beside_a_stream_is_no_road_in_water() {
 
 #[test]
 fn the_plane_of_a_pond_over_a_road_is_a_road_in_water() {
-    // the pond's outline ends 6 m before the road, its square plane does not, and the road lies 1.5 m under it
-    let base = grid(4.0, 400.0, |_, y| if y > 223.0 { 98.5 } else { 100.0 });
+    // the road goes through the pond a metre down, under its water; where the bed is dug from under it, it is carried over
+    // the ground and wet because the water stands over the road itself
+    let base = grid(4.0, 400.0, |_, _| 100.0);
     let lake = lake_of("osm/way/9", rectangle((200.0, 200.0), 40.0, 40.0, 0.0));
     let (ground, sheets) = built(&base, &lakes_net(vec![lake]));
-    let past = road(&[(100.0, 224.0), (300.0, 224.0)], 98.5);
-    let found = wet(&[past], &sheets, &ground);
+    let across = road(&[(100.0, 204.0), (300.0, 204.0)], 99.0);
+    let found = wet(&[across], &sheets, &ground);
     assert_eq!(found.len(), 1, "one stretch, one finding: {found:?}");
     assert_eq!(found[0].water, "osm/way/9");
-    assert!((40.0..60.0).contains(&found[0].length_m), "{found:?}");
+    assert!((30.0..44.0).contains(&found[0].length_m), "{found:?}");
     assert!(found[0].depth_m > 0.5, "{found:?}");
 }
 
@@ -128,8 +129,10 @@ fn only_water_of_some_depth_on_the_carriageway_counts() {
     assert_eq!(found.len(), 1);
     assert!((found[0].length_m - 20.0).abs() < 1e-6, "{found:?}");
     assert!((found[0].depth_m - 0.1).abs() < 1e-6, "{found:?}");
-    // a strip of 30 cm along the edge of the carriageway is the shoulder's
-    assert_eq!(on((10.0, 1.0), 53.7, 12.0), []);
+    // a strip of 30 cm along the edge of the carriageway is the shoulder's, until it is deep
+    assert_eq!(on((10.0, 1.0), 53.7, 10.25), []);
+    assert_eq!(on((10.0, 1.0), 53.7, 10.35).len(), 1);
+    assert_eq!(on((10.0, 1.0), 54.1, 12.0), []);
     assert_eq!(on((10.0, 1.0), 53.0, 12.0).len(), 1);
     // a road carried over the ground, as its last piece before a bridge is, is wet only where the water reaches it
     let carried = road(&[(0.0, 50.0), (100.0, 50.0)], 13.0);

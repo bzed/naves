@@ -3,6 +3,7 @@
 
 //! Náves core: project, DEM, projection, heightmap and generation.
 
+pub mod bridge_ends;
 pub mod bridgefit;
 pub mod bridgeground;
 pub mod bridgekind;

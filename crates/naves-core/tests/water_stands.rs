@@ -12,7 +12,7 @@ use naves_core::heightmap::Heightmap;
 use naves_core::profile::RoadStrip;
 use naves_core::water::beds::carve;
 use naves_core::water::levels::{Levels, water_levels, water_levels_under};
-use naves_core::water::network::FlowNetwork;
+use naves_core::water::network::{FlowNetwork, NodeRef};
 use naves_core::water::pieces::{LakePlanes, lake_planes, lake_planes_beside};
 use naves_core::water::stands::{
     Caps, LAKE_LOWER_FOR_ROADS_M, REACH_LOWER_MAX_M, ROAD_DRY_M, Stand, stands_of_strips,
@@ -150,14 +150,20 @@ fn pond_beside(z: f64) -> (Heightmap, FlowNetwork, Levels, LakePlanes, f64) {
 fn a_lake_comes_down_a_little_for_a_road() {
     let (_, _, under, planes, _) = pond_beside(99.5);
     assert!((under.lake_level["pond"] - (99.5 - ROAD_DRY_M)).abs() < 1e-6);
-    assert_eq!(planes.left_out.len(), 0);
+    // the water goes up to the ground of the road
+    assert!(
+        planes
+            .planes
+            .iter()
+            .any(|plane| plane.holds((262.0, 200.0)))
+    );
 }
 
 #[test]
 fn a_lake_is_smaller_beside_a_road_that_lies_far_below_it() {
     let (base, net, under, planes, lowered) = pond_beside(97.0);
     assert!(lowered.abs() < 1e-9, "the lake keeps its level: {lowered}");
-    assert_ne!(planes.left_out.len(), 0);
+    assert_ne!(planes.undug["pond"].len(), 0);
     let mut y = 150.0;
     while y <= 250.0 {
         for x in [265.5, 268.0, 270.5] {
@@ -179,4 +185,41 @@ fn a_lake_is_smaller_beside_a_road_that_lies_far_below_it() {
     let ground = |x: f64| carved.heightmap.sample_game(x, 200.0);
     assert!(ground(200.0) < 97.5, "{}", ground(200.0));
     assert!((ground(268.0) - 100.0).abs() < 1e-3, "{}", ground(268.0));
+}
+
+#[test]
+fn a_lake_goes_no_lower_than_its_limit_for_a_road_across_the_stream_above_it() {
+    // the road lies 3 m down across the stream 300 m above the pond, and none lies at the pond itself
+    let base = grid(CELL_M, 800.0, |_, _| 100.0);
+    let mut net = one_reach(
+        "w",
+        WaterClass::Stream,
+        4.0,
+        vec![(20.0, 200.0), (500.0, 200.0)],
+    );
+    net.reaches[0].downstream = Some(NodeRef::Lake("pond".to_string()));
+    net.lakes = vec![lake_of("pond", rectangle((560.0, 200.0), 120.0, 80.0, 0.0))];
+    let strip = road(&[(200.0, 100.0), (200.0, 300.0)], 97.0, None);
+    let (first, under, caps) = solved(&base, &net, &stands_of_strips(&[strip]));
+    assert!(caps.lakes.is_empty(), "no road at the pond: {caps:?}");
+    let lowered = first.lake_level["pond"] - under.lake_level["pond"];
+    assert!(
+        lowered > 0.5 && lowered <= LAKE_LOWER_FOR_ROADS_M + 1e-9,
+        "{lowered}"
+    );
+}
+
+#[test]
+fn a_reach_starts_as_low_as_a_road_at_its_first_knot_asks() {
+    // the road lies 1.3 m down across the very start of the stream, whose water stands 0.6 m under the ground
+    let base = grid(CELL_M, 400.0, |_, _| 100.0);
+    let strip = road(&[(20.0, 100.0), (20.0, 300.0)], 98.7, None);
+    let (first, under, _) = solved(
+        &base,
+        &stream(WaterClass::Stream),
+        &stands_of_strips(&[strip]),
+    );
+    assert!(top(&first, 20.0) - 0.3 > 98.7 + 0.5);
+    let surface = top(&under, 20.0) - 0.3;
+    assert!((surface - (98.7 - ROAD_DRY_M)).abs() < 1e-6, "{surface}");
 }

@@ -79,7 +79,12 @@ no water.
   neither rock nor snow, elsewhere there are boulders, and none where the ground falls more than 120 %. A stone you move
   in the editor stands level on the ground of its new place.
 - **Lakes.** The bed lies `[water] lake_depth_m` (3 m by default, [project file](project-file.md#water)) below the
-  level. The shore runs 1:5 for its first 5 m and then 1:2.
+  level. The shore runs 1:5 for its first 5 m and then 1:2. The shore you see is the line where the ground meets the
+  water: the edges of the planes lie under ground everywhere, and no corner stands more than 5 cm out of it. For that the
+  lake first comes down, by at most 1 m; then ground beside it is raised, by at most 30 cm. A part of the lake beside
+  lower ground, such as a valley or a road, stays dry, and no bed is dug there. A small hollow closed in by
+  the lake is filled with water as it is. A lake that gets no shore of its own shape this way, mostly a pond of less than
+  100 m² or one on a slope, gets neither water nor bed (`lake_left_out`).
 
 ## Beside roads, tracks and lots
 
@@ -94,6 +99,14 @@ lake that reaches it, the water is taken down to 10 cm under it, a river or stre
 the lake keeps its level and loses its water around the road instead: the ground there is not dug. What still stands on a
 road is a `road_in_water`.
 
+Where a river or stream would then still stand more than 0.5 m above a road right beside it, with no bank between them, it
+is left out along that stretch, as in a culvert, and told as `water_above_road`: the terrain has a height every few metres
+only (4 m on the example), so there is no room for a bank between the two. The road is not changed for it. Where a stream
+would then end more than 1 m over the ground, there or at a culvert, up to 20 m more of it are left out.
+
+All this is fitted to the joint height solve. The experimental grid height solve
+([`height_solve = "grid"`](project-file.md)) is not fitted to the water yet.
+
 ## Crossings
 
 A road or railway that crosses the water gets a bridge from OpenStreetMap, a bridge that Náves adds (a river) or a
@@ -101,6 +114,9 @@ culvert (a stream or creek; a `tunnel=culvert` run); a road, but never a railway
 not held down to the water beside it, so that the fill stands high enough for the pipes. A river that needs a bridge and has no room for one is crossed on a
 **causeway**: the line keeps its own ground, and bed and water stop beside it. Ways and limits of each are in
 [Troubleshooting](troubleshooting.md#water), with the table that decides which one is made.
+
+The bed under a bridge goes up to its deck. Where that takes the ground from under the road at the end of the deck, the
+ground is raised to the road again, but not over another road. What stays open is a `bridge_end_hole`.
 
 ## Room for roads and railways
 
@@ -126,11 +142,14 @@ All are explained in [Troubleshooting](troubleshooting.md).
 | `waterway_tunnel_omitted` | a waterway in a tunnel was left out |
 | `waterway_uphill` | the water stands above its ground, or ends under its lake |
 | `lake_too_shallow` | no place of the lake is deep enough to swim in |
+| `lake_left_out` | a small lake, or one on a slope, got neither water nor bed |
 | `river_wider_than_pieces` | part of a wide river has no water piece |
 | `water_leak` | a water surface can be seen hanging over dry ground, or ending in the air |
 | `water_step` | a step over 0.3 m between two pieces of a river or stream |
 | `water_corner` | a corner of a water piece stands more than 5 cm over the ground |
 | `water_clearance` | a bridge deck is less than 2 m over the water |
+| `water_above_road` | water beside a road and above it was left out, or still stands there |
+| `bridge_end_hole` | the road at the end of a bridge has neither deck nor ground under it |
 | `road_in_water`, `rail_in_water` | water lies on a road, lot or track (more than 5 cm over the finished ground), or a track is below the bank beside it |
 | `road_over_water`, `rail_bridge_not_built` | a causeway, with the reason no bridge was built |
 | `road_water_conflict`, `rail_water_conflict` | a road or track still lacks room to a channel and the corridor step has no cause for it |

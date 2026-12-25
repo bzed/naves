@@ -25,6 +25,21 @@ All notable changes to this project are documented here. The format follows
   road that is no ford and no bridge, nor over a track or lot. Stones are tilted with their ground, keep off roads, and
   flat slabs no longer lie on slopes, rock or snow. The new finding `water_step` tells steps over 0.3 m that are left.
 
+- **The road at the end of a bridge has ground under it** (with the water stage, which is still off): where the bed took
+  the ground from under the road beside the deck, it is raised to the road again. `bridge_end_hole` tells what stays open.
+
+- **Lakes have a natural shore** (with the water stage, which is still off): the shore is the line where the ground meets
+  the water, no longer the edge of a square plane, and no corner of one stands more than 5 cm out of the ground. A lake
+  comes down by up to 1 m for it, and ground beside it is raised by at most 30 cm. A small lake, or one on a slope, that
+  gets no such shore gets neither water nor bed (`lake_left_out`).
+
+- **No water above a road beside it** (with the water stage, which is still off): where a river or stream would stand
+  more than 0.5 m above a road right beside it with no room for a bank, it is left out there; `water_above_road` tells it.
+  A stream that would end more than 1 m over the ground there or at a culvert is left out for up to 20 m more.
+
+- **More of the water on roads is told** (with the water stage, which is still off): `road_in_water` counts the outer edge
+  of a road from 0.3 m of water on, and tells a ford whose water came down for another road.
+
 - **Lakes stand at the low side of their shore** (with the water stage, which is still off): the level is the height a
   tenth of the outline lies under, no longer the median of it, so that a pond on a slope hangs over less dry ground.
 

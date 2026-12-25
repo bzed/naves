@@ -160,3 +160,32 @@ fn a_road_and_a_lot_in_a_lake_keep_their_ground() {
     let between = at(&carved.heightmap, 230.0, 200.0);
     assert!(between < 98.0, "the lake is dug beside them: {between}");
 }
+
+#[test]
+fn the_footprint_of_a_lot_holds_the_cell_beside_it() {
+    // a lot of 24 by 24 m whose edge lies 2 m off the vertices: the cells it reaches into are flat only with the vertices
+    // beside it
+    let base = grid(CELL_M, 200.0, |_, _| 100.0);
+    let lot = AreaPatch {
+        surface: LotSurface {
+            group: 0,
+            members: vec!["lot".to_string()],
+            polygons: vec![(
+                waterfix::closed(rectangle((100.0, 100.0), 20.0, 20.0, 0.0)),
+                Vec::new(),
+            )],
+            surface: Surface {
+                at: (0.0, 0.0),
+                coeffs: [100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                form: Form::Plane,
+                lambda: 1.0,
+            },
+        },
+        rank: 0,
+    };
+    let kept = footprint(&base, &[], &[lot], CELL_M);
+    let holds = |x: usize, y: usize| kept[y / 4 * 51 + x / 4];
+    assert!(holds(100, 100) && holds(92, 108));
+    assert!(holds(88, 100) && holds(112, 100) && holds(100, 88) && holds(100, 112));
+    assert!(!holds(84, 100) && !holds(116, 100));
+}

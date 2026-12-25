@@ -1017,6 +1017,54 @@ pub fn project_water_bridges(proj: &Path, what: Bridges) -> Project {
     write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
 }
 
+/// A river to the south at x = 300 on level ground, and a road across it at an angle, with an OpenStreetMap bridge 22 m long
+/// over it: the bed takes the ground from under the road beside the slanting ends of the deck.
+pub fn project_water_slanting_bridge(proj: &Path) -> Project {
+    let along = |id: i64, x: f64| (id, 300.0 + x, 500.0 + 0.7 * x);
+    let nodes = vec![
+        (500, 300.0, 200.0),
+        (501, 300.0, 900.0),
+        along(530, -180.0),
+        along(531, -9.0),
+        along(532, 9.0),
+        along(533, 180.0),
+    ];
+    let road = || vec![("highway", "tertiary")];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (700, vec![500, 501], vec![("waterway", "river")]),
+        (712, vec![530, 531], road()),
+        (
+            713,
+            vec![531, 532],
+            vec![("highway", "tertiary"), ("bridge", "yes"), ("layer", "1")],
+        ),
+        (714, vec![532, 533], road()),
+    ];
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
+}
+
+/// A lake 390 m long and 40 m wide on level ground whose east end lies in a hollow 80 cm deep, half a metre under the rest
+/// of its shore, and a road far off.
+pub fn project_water_lake_low_end(proj: &Path) -> Project {
+    let nodes = vec![
+        (220, 100.0, 480.0),
+        (221, 490.0, 480.0),
+        (222, 490.0, 520.0),
+        (223, 100.0, 520.0),
+        (700, 100.0, 100.0),
+        (701, 400.0, 100.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            620,
+            vec![220, 221, 222, 223, 220],
+            vec![("natural", "water")],
+        ),
+        (700, vec![700, 701], vec![("highway", "tertiary")]),
+    ];
+    write_project(proj, dem_with(0.8, 60.0), &by_place(&nodes), &[], &ways)
+}
+
 /// How deep the trench of [`project_water_dip`] is, in metres.
 pub const DIP_DEPTH_M: f64 = 4.0;
 
@@ -1104,6 +1152,131 @@ pub fn project_water_lake_pit(proj: &Path) -> Project {
         ),
     ];
     write_project(proj, dem_with(4.0, 60.0), &by_place(&nodes), &[], &ways)
+}
+
+/// [`project_water_lake_pit`] with a railway in the place of the road, and with `road` a road far from both.
+pub fn project_water_lake_pit_rail(proj: &Path, road: bool) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (700, 100.0, 100.0),
+        (701, 100.0, 900.0),
+        (200, 150.0, 500.0),
+        (201, 850.0, 500.0),
+        (220, 150.0, 460.0),
+        (221, 850.0, 460.0),
+        (222, 850.0, 540.0),
+        (223, 150.0, 540.0),
+    ];
+    let mut ways: Vec<DrawnWay<'_>> = vec![
+        (600, vec![200, 201], vec![("railway", "rail")]),
+        (
+            620,
+            vec![220, 221, 222, 223, 220],
+            vec![("natural", "water")],
+        ),
+    ];
+    if road {
+        ways.push((700, vec![700, 701], vec![("highway", "tertiary")]));
+    }
+    write_project(proj, dem_with(4.0, 200.0), &by_place(&nodes), &[], &ways)
+}
+
+/// The nodes of a car park of 40 by 40 m with its north-west corner at (`x`, `y`), from node `first` on, and its way.
+fn car_park(way: i64, x: f64, y: f64) -> (Vec<(i64, f64, f64)>, DrawnWay<'static>) {
+    let first = way * 10;
+    let nodes = vec![
+        (first, x, y),
+        (first + 1, x + 40.0, y),
+        (first + 2, x + 40.0, y + 40.0),
+        (first + 3, x, y + 40.0),
+    ];
+    let ring = vec![first, first + 1, first + 2, first + 3, first];
+    (nodes, (way, ring, vec![("amenity", "parking")]))
+}
+
+/// A river to the south at x = 500 on level ground and beside it, from x = 506 on, a car park (way 610, y = 300 to 340) on
+/// ground 60 cm lower, with a road far off.
+pub fn project_water_lot(proj: &Path) -> Project {
+    let (west, top, pixel) = (12.96, 47.56, 0.00002);
+    let (columns, rows) = (1500_u32, 1000_u32);
+    let mut data = Vec::new();
+    for r in 0..rows {
+        let lat = top - (f64::from(r) + 0.5) * pixel;
+        let y = (CENTRE.0 - lat) * 111_000.0 + MAP_M / 2.0;
+        for c in 0..columns {
+            let lon = west + (f64::from(c) + 0.5) * pixel;
+            let x = (lon - CENTRE.1) * 75_100.0 + MAP_M / 2.0;
+            let low = (503.0..=560.0).contains(&x) && (290.0..=350.0).contains(&y);
+            data.push(FLAT_M - if low { 0.6 } else { 0.0 });
+        }
+    }
+    let (mut nodes, park) = car_park(610, 506.0, 300.0);
+    nodes.extend([
+        (500, 500.0, 200.0),
+        (501, 500.0, 850.0),
+        (700, 100.0, 100.0),
+        (701, 100.0, 900.0),
+    ]);
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (600, vec![500, 501], vec![("waterway", "river")]),
+        park,
+        (700, vec![700, 701], vec![("highway", "tertiary")]),
+    ];
+    write_project(
+        proj,
+        tiff_of(&data, columns, rows, west, top, pixel),
+        &by_place(&nodes),
+        &[],
+        &ways,
+    )
+}
+
+/// What lies beside the waterway in the hollow of [`project_water_backed_up`], south of it from this y on.
+#[derive(Debug, Clone, Copy)]
+pub enum InTheHollow {
+    /// A road (way 630) that comes down from the south and ends there.
+    RoadTo(f64),
+    /// The car park (way 610).
+    LotFrom(f64),
+}
+
+/// A waterway with the tags `waterway` to the east along y = 500 through a hollow 10 m deep and 100 m wide into a lake from
+/// x = 600 on, which backs it up to its own level there, metres over the ground, with `beside` it in the hollow.
+pub fn project_water_backed_up(
+    proj: &Path,
+    beside: InTheHollow,
+    waterway: &[(&'static str, &'static str)],
+) -> Project {
+    let mut nodes = vec![
+        (500, 150.0, 500.0),
+        (501, 600.0, 500.0),
+        (220, 600.0, 420.0),
+        (221, 850.0, 420.0),
+        (222, 850.0, 580.0),
+        (223, 600.0, 580.0),
+        (700, 100.0, 100.0),
+        (701, 100.0, 900.0),
+    ];
+    let mut ways: Vec<DrawnWay<'_>> = vec![
+        (600, vec![500, 501], waterway.to_vec()),
+        (
+            620,
+            vec![220, 221, 222, 223, 501, 220],
+            vec![("natural", "water")],
+        ),
+        (700, vec![700, 701], vec![("highway", "tertiary")]),
+    ];
+    match beside {
+        InTheHollow::RoadTo(y) => {
+            nodes.extend([(630, 500.0, y), (631, 500.0, 800.0)]);
+            ways.push((630, vec![630, 631], vec![("highway", "tertiary")]));
+        }
+        InTheHollow::LotFrom(y) => {
+            let (corners, park) = car_park(610, 480.0, y);
+            nodes.extend(corners);
+            ways.push(park);
+        }
+    }
+    write_project(proj, dem_with(10.0, 100.0), &by_place(&nodes), &[], &ways)
 }
 
 /// A stream along a hillside that rises 30 % to the north, with a road 9 m south of it, downhill, and one 40 m south

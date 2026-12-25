@@ -416,16 +416,12 @@ pub fn carve_beside(
             *flag = true;
         }
     }
-    let ring: Vec<(usize, f64)> = bed
-        .ring
-        .iter()
-        .filter(|(vertex, _)| !held.get(**vertex).copied().unwrap_or(false))
-        .map(|(&vertex, &surface)| (vertex, surface))
-        .collect();
+    let ring = open_ring(&bed, &held);
     let mut found: Vec<Violation> = leaks;
     for (lake, reached_m, at) in &bed.shallow {
         found.push(too_shallow(lake, *reached_m, *at, depth, levels));
     }
+    found.extend(lakes_left_out(planes));
     (
         Carved {
             heightmap,
@@ -443,6 +439,32 @@ pub fn carve_beside(
         },
         found,
     )
+}
+
+/// The vertices of the crests that the water does not hold, with the surface they keep in.
+fn open_ring(bed: &Bed<'_>, held: &[bool]) -> Vec<(usize, f64)> {
+    bed.ring
+        .iter()
+        .filter(|(vertex, _)| !held.get(**vertex).copied().unwrap_or(false))
+        .map(|(&vertex, &surface)| (vertex, surface))
+        .collect()
+}
+
+/// The findings of the lakes no water fits.
+fn lakes_left_out(planes: &LakePlanes) -> impl Iterator<Item = Violation> + '_ {
+    planes.dropped.iter().map(|(lake, dropped)| Violation {
+        rule: Rule::LakeLeftOut,
+        at: dropped.at,
+        message: format!(
+            "the lake {lake} ({:.0} m2) gets no water: {}",
+            dropped.area_m2,
+            if dropped.small {
+                "it is so small that the terrain's grid would make a square hole of it"
+            } else {
+                "the ground around it is too low for its water to end in it"
+            }
+        ),
+    })
 }
 
 /// What the carve moved, vertex by vertex.
@@ -592,7 +614,7 @@ fn clip_to_map(a: Pt, b: Pt, extent: f64) -> Option<Pt> {
 /// How deep the water of a lake of `depth_m` is `distance_m` inside its outline, by the profile of its shore: [`SHORE_RUN`]
 /// for the first [`SHORE_SHALLOW_M`] metres — which drop 1 m — and [`SHORE_RUN_DEEP`] from there down to the bed (ruling
 /// M2). Never deeper than the bed, and no depth at all for a distance or a depth that is not a number.
-fn shore_depth(distance_m: f64, depth_m: f64) -> f64 {
+pub(super) fn shore_depth(distance_m: f64, depth_m: f64) -> f64 {
     if !distance_m.is_finite() || !depth_m.is_finite() || distance_m < 0.0 {
         return 0.0;
     }
@@ -1301,6 +1323,33 @@ fn dig_reach(
     }
 }
 
+/// The vertices within the channels of the rivers and streams of `net`, up to the top of their banks, with the height of the
+/// water there: the lowest of the waters that share one.
+pub(crate) fn channel_water(
+    base: &Heightmap,
+    net: &FlowNetwork,
+    levels: &Levels,
+) -> BTreeMap<usize, f64> {
+    let cell = f64::from(base.cell_m);
+    let mut out: BTreeMap<usize, f64> = BTreeMap::new();
+    for reach in net
+        .reaches
+        .iter()
+        .filter(|reach| !matches!(reach.class, WaterClass::Creek))
+    {
+        let (bed_m, depth_m, slope) = figures(reach.channel);
+        let half = bed_m.max(cell) / 2.0 + depth_m / slope;
+        for (vertex, (_, along)) in nearest_by_vertex(base, &reach.points, cell, half) {
+            if let Some(top) = levels.bank_top(&reach.id, along) {
+                let water = top - BANK_FREEBOARD_M;
+                let have = out.entry(vertex).or_insert(water);
+                *have = have.min(water);
+            }
+        }
+    }
+    out
+}
+
 /// The vertices within the channel of a reach where a culvert's span covers it, with the distance to the nearest such
 /// line.
 fn culvert_vertices(
@@ -1802,7 +1851,11 @@ fn dig_lake(
     let Some(&level) = levels.lake_level.get(&lake.id) else {
         return;
     };
-    if lake.intermittent || !level.is_finite() || lake.outline.len() < 4 {
+    if lake.intermittent
+        || !level.is_finite()
+        || lake.outline.len() < 4
+        || planes.dropped.contains_key(&lake.id)
+    {
         return;
     }
     let Some((lo, hi)) = line_box(&lake.outline) else {
@@ -1834,6 +1887,7 @@ fn dig_lake(
             mark_shore(base, box_, (a, b), run_m, cell, width, &inside, &mut near);
         }
     }
+    let undug = planes.undug.get(&lake.id);
     // the most water the lake holds anywhere: less than the swim depth is a lake a player wades through
     let mut deepest_m = 0.0_f64;
     for row in box_.rows.0..=box_.rows.1 {
@@ -1850,8 +1904,7 @@ fn dig_lake(
                 .get(&vertex)
                 .map_or(depth_m, |distance| shore_depth(*distance, depth_m));
             deepest_m = deepest_m.max(reached);
-            let p = (f64::from(col) * cell, f64::from(row) * cell);
-            if bed.keeps(vertex) || planes.is_left_out(&lake.id, p) {
+            if bed.keeps(vertex) || undug.is_some_and(|undug| undug.contains(&vertex)) {
                 continue;
             }
             // what the lake digs is the water's ground, held against the roads and the rails as a channel's bed is
