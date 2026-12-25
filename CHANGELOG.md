@@ -518,6 +518,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Planting is faster: the Berchtesgaden example is generated in about 92 s instead of 126 s on two threads, with the
+  same plants. This helps every build and every **Ctrl+R** in the editor.
 - The count of OpenStreetMap features (the build report's `osm.kinds` and the MCP `osm_kinds`) has feeding places
   (`amenity=game_feeding`) and hunting stands mapped as areas in `point_object`. Nothing is built from them yet.
 - The water's banks stand at most a metre above the ground at their crest on the terrain grid, whatever the grid, the cross slope or the angle of the river (a lake backing a reach up excepts); the cut beyond a bank starts at its crest so no ditch forms behind it; only the bed, the banks within the channel's top width and every lake vertex are held, and a road or track that shapes the ring outside it under the surface is reported as `road_in_water` / `rail_in_water`.
