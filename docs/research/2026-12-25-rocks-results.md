@@ -294,4 +294,44 @@ The table allows up to 150 per hectare on rock below the tree line and 240 above
 times the number, a rock face above doubles it). Single tiles lie above that: a tile's number is taken from 16 points,
 which can miss how little of it is usable.
 
-Not verified: none of this was seen in the game.
+None of this had been seen in the game when it was written; see the next section.
+
+## Second look in the game
+
+The same project, built in full at 30afd6bf with the three switches on. Two game starts, 73 pictures. The numbers of the
+world file are those of the table above (77 353 stones, 1 126 big rocks), and `binarize` keeps every rock bit for bit.
+
+| Place | Seen |
+|---|---|
+| rock slopes of 40° and 36° above the belt, from below and the side | loose groups, every stone lies on the slope, no gap |
+| `stone8` on 32° (the steepest left) and 31° | lies along the slope; the 32° one has a dark gap at its lower end, small |
+| `stone8` with 0.29 to 0.32 m clear, 3 places | right at two; at one, on the upper edge of a road bank, the lower end juts out over the bank |
+| road bank of picture 36 | the stone is gone, the bank is bare |
+| three stones at other steep road banks | two stand at the foot of the bank, one lies on a gentle part; all look right |
+| ledges of picture 46, same view | still many stones, but fewer (577 rocks within 200 m, 728 before); loose, no rows along the edge |
+| one ledge there from the side, two others from above and the side | stones spread over the ledge, none over the edge; the fullest one is dense but not a heap |
+| foot of a rock face, view of picture 10 | few blocks, natural |
+| the bush of picture 05 | the stone is gone, the bush stands free |
+| a stone 1.25 m from the nearest plant, and one on high grass | both free, nothing grows through them |
+| alpine grass at 2 250 and 2 315 m real, 4 views | single stones deep in the grass; looks natural |
+| big rock at the edge of alpine grass, 30° | no gap |
+| big rocks on 33° and 26°, from below and the side | deep in the slope, no gap |
+| rows of 3 to 5 wood piles, 7 places | straight, parallel to the road, all on the ground |
+| a row set out by 1.5 m and one by 0.5 m | look like the others; the distance to the road is not odd |
+| rows on bends, 4 places | straight rows beside the curved road; the road is free |
+
+Grey against bright: a second build with `big_rocks = "grey"` differs only in the models of the 1 126 big rocks. The same two big
+rocks were photographed in both. The bright ones are brown and stand apart from the grey stones around them. The grey ones
+have the colour of the darker stones, but are darker still. In the pictures the bright rock has about 35 to 65 % of the brightness
+of the ground beside it, the grey one 25 to 45 %. Neither looks like light limestone.
+
+Open points:
+
+- The colour (finding 6): all stones and both kinds of big rocks are much darker than this ground.
+- `stone8` at the upper edge of a bank can still jut out. The greatest gap that is left (0.45 m) was not photographed: plants stand
+  close around that stone (5496.0/7560.5).
+- On a bend the end of a row can come near the road: 0.2 m from the edge of the road piece at one place (its soft edge, not
+  the track). The row is laid along a straight line.
+- One small grass patch at 1 950 m real (0.2 ha, the meadow of the first check) still has no stone. About 3 would be usual.
+  The cause was not looked for.
+- The frame rate was not measured again: the load of the machine was about 20.
