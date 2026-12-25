@@ -903,7 +903,9 @@ impl StandIns {
     ) {
         let key = Key {
             generated: Same::of(inputs.generated),
-            // a plant or a rock stands where the build put it, whatever the terrain of the view
+            // A plant or a rock stands where the build put it, whatever the terrain of the view. Only a road piece in the
+            // place of one lies on the ground, as in the game; its corners follow a changed terrain with the next build,
+            // so that a stroke of a brush does not make the boxes of all plants again.
             ground: Same::of(None),
             roads: Same::of(None),
             models: Same::of(inputs.models),

@@ -240,7 +240,7 @@ fn pose_of(generated: &Generated, id: &ObjectId) -> Option<BuiltPose> {
 }
 
 /// The forest objects or the rocks of the build, whichever `preset` made.
-fn leaning_of<'a>(generated: &'a Generated, preset: &str) -> Option<&'a Leaning> {
+pub(super) fn leaning_of<'a>(generated: &'a Generated, preset: &str) -> Option<&'a Leaning> {
     match preset {
         FOREST_PRESET => Some(&generated.forestry),
         ROCK_PRESET => Some(&generated.rocks),

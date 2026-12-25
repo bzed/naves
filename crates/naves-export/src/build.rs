@@ -982,7 +982,9 @@ pub fn leans(preset: Option<&str>) -> bool {
 /// however it got there, and a pole, tower, culvert pipe, rail part or piece of water that the build generated at its
 /// own height. The places and heights of the rail and water stages are those of the
 /// models' bounding centres, as their catalogue has the models. The same model that the user placed, or put in the
-/// place of a road object, is positioned like any other: track is a rigid model in the game and is not draped.
+/// place of a road object, is positioned like any other: track is a rigid model in the game and is not draped. The
+/// plants, the forest objects and the rocks never have an origin of their own, whatever model they have (see [`leans`]):
+/// the build adds the bounding centre of every one.
 #[must_use]
 pub fn has_own_origin(catalog: Option<&PieceCatalog>, preset: Option<&str>, model: &str) -> bool {
     if leans(preset) {

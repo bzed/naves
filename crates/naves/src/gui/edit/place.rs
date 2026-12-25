@@ -20,7 +20,7 @@ use naves_core::projection::ProjectionError;
 use naves_render::{Hit, ObjectKey};
 
 use super::EditSession;
-use super::gizmo_tool::Subject;
+use super::gizmo_tool::{Subject, leaning_of};
 use super::hit::Target;
 use super::overlay::OverlayShape;
 use super::properties::{Number, gesture_value};
@@ -738,9 +738,11 @@ impl NavesApp {
             }
             ObjectKey::Built(id) => {
                 let built = self.boxed_roads()?;
-                // a plant has no top to stand on
-                let mut objects = super::built::all_objects(&built).chain(&built.rocks.objects);
-                Some(objects.find(|o| o.id.as_ref() == Some(id))?.model.clone())
+                // only the list that has it: this is asked every frame. A plant has no top to stand on
+                let objects = leaning_of(&built, &id.preset)
+                    .map_or(&built.objects, |leaning| &leaning.objects);
+                let object = objects.iter().find(|o| o.id.as_ref() == Some(id))?;
+                Some(object.model.clone())
             }
             ObjectKey::Bridge(entry) => {
                 let built = self.boxed_roads()?;

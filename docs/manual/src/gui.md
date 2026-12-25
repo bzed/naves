@@ -247,8 +247,9 @@ the map changes (an edit, a new build), not when you fade a layer.
 ### Objects as boxes
 
 Every object the build places, except the wires of power lines, and every model you placed stands in the 3D view as a
-plain box: as large as the model, turned, leaned and scaled as the game will show it, at the height it gets there. The
-colour says what it is:
+plain box: as large as the model, turned, leaned and scaled as the game will show it, at the height it gets there. Not shown is
+an object that an edit keeps after the build stopped making it (the finding
+[`orphaned_edit`](troubleshooting.md#roads)): it is in the built map, but has no box. The colour says what it is:
 
 | Box | Object |
 |---|---|

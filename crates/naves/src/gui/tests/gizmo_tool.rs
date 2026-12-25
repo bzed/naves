@@ -1822,15 +1822,25 @@ fn the_turns_of_the_build_are_saved_as_whole_degrees() {
 
 #[test]
 fn a_replaced_object_of_the_build_stays_where_it_is() {
+    for (preset, model) in [
+        (POWER_PRESET, WOOD5.path),
+        (FOREST_PRESET, TOWER),
+        (ROCK_PRESET, BARREL),
+    ] {
+        stays_where_it_is_once_replaced(preset, model);
+    }
+}
+
+fn stays_where_it_is_once_replaced(preset: &str, model: &str) {
     let mut s = near();
-    let id = with_built(&mut s.h, POWER_PRESET, WOOD5.path);
+    let id = with_built(&mut s.h, preset, model);
     let frame = s.h.state().edit.session().unwrap().source.frame.clone();
     let replaced = ObjectAction::Replaced {
         model: HOUSE.to_string(),
     };
     let edit = NewObjectEdit {
         object: id.clone(),
-        generated_model: WOOD5.path.to_string(),
+        generated_model: model.to_string(),
         generated_at: frame.to_geo(AT.0, AT.1).unwrap(),
         generated_yaw_deg: 0.0,
         edit: replaced.clone(),
@@ -1847,9 +1857,13 @@ fn a_replaced_object_of_the_build_stays_where_it_is() {
     let by = Pull::Level(DVec2::new(6.0, 3.0));
     for (tool, by) in [(ToolId::MOVE, by), (ToolId::ROTATE, turn)] {
         take(&mut s.h, Target::Built(id.clone()), tool);
-        assert!(s.h.state().gizmo_offer().is_none(), "{tool:?}");
+        assert!(s.h.state().gizmo_offer().is_none(), "{preset} {tool:?}");
         pull(&mut s.h, tool, by);
-        assert_eq!(saved_action(&s, &id), Some(replaced.clone()), "{tool:?}");
+        assert_eq!(
+            saved_action(&s, &id),
+            Some(replaced.clone()),
+            "{preset} {tool:?}"
+        );
         let status = s.h.state().gizmo_status().expect("it says why");
         assert!(status.contains("replaced"), "{status}");
     }

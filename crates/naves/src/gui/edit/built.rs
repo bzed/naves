@@ -208,7 +208,7 @@ pub fn span_properties(
 }
 
 /// The objects of the build that are edited like any other: the pieces, poles and models, then the forest objects.
-pub(super) fn all_objects(generated: &Generated) -> impl Iterator<Item = &PlacedObject> {
+fn all_objects(generated: &Generated) -> impl Iterator<Item = &PlacedObject> {
     generated.objects.iter().chain(&generated.forestry.objects)
 }
 
