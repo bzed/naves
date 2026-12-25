@@ -597,7 +597,8 @@ their groups. The models need the DayZ game install, the road pieces the DayZ Se
 - **Shift+G** lays the selected model along the ground under its footprint: it sets the pitch and the roll and keeps the
   yaw, on the map and in the 3D view. It takes the ground that the view shows at that moment; press it again when a
   stroke or the fitted roads change the ground later. Houses and other buildings, road pieces, junctions, bridges and
-  panels always stand upright and stay as they are.
+  panels always stand upright and stay as they are. The build does not level the ground under a house you place: on a
+  slope, do that with an [earthwork shape](#earthwork).
 - **Ctrl+G** puts a copy 5 m east of the selected model and selects the copy. **X** or **Delete** takes the selected
   model away together with the earthwork the build made for it.
 - A model is drawn as its footprint from the catalogue — the plan outline the list shows, or for a model that is not a
