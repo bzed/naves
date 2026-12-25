@@ -194,6 +194,8 @@ pub struct SurfaceGrid {
     edges: Vec<u8>,
     /// One bit per cell, in words of 64.
     edited: Vec<u64>,
+    /// The same for the cells under water; empty until the first is marked.
+    under_water: Vec<u64>,
 }
 
 impl SurfaceGrid {
@@ -226,6 +228,7 @@ impl SurfaceGrid {
             cells,
             edges: vec![0; count],
             edited: vec![0; count.div_ceil(64)],
+            under_water: Vec::new(),
         }
     }
 
@@ -327,6 +330,28 @@ impl SurfaceGrid {
     pub fn clear_edited(&mut self, index: usize) {
         if let Some((word, bit)) = self.bit_mut(index) {
             *word &= !bit;
+        }
+    }
+
+    /// Whether the cell at `index` was marked as ground under water; `false` when the index is off the grid.
+    #[must_use]
+    pub fn is_under_water(&self, index: usize) -> bool {
+        self.under_water
+            .get(index / 64)
+            .is_some_and(|word| word & (1_u64 << (index % 64)) != 0)
+    }
+
+    /// Marks the cell at `index` as ground under water, whose class has to show on its tile; an index off the grid does
+    /// nothing.
+    pub fn mark_under_water(&mut self, index: usize) {
+        if index >= self.cells.len() {
+            return;
+        }
+        if self.under_water.is_empty() {
+            self.under_water = vec![0; self.cells.len().div_ceil(64)];
+        }
+        if let Some(word) = self.under_water.get_mut(index / 64) {
+            *word |= 1_u64 << (index % 64);
         }
     }
 

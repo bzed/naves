@@ -49,7 +49,8 @@ All notable changes to this project are documented here. The format follows
   the ground from under the road beside the deck, it is raised to the road again. `bridge_end_hole` tells what stays open.
 
 - **No ferns in the water** (with the water stage, which is still off): the ground under rivers, streams and lakes is
-  the stony one, the only one without plants.
+  the stony one, the only one without plants. It takes one of the four materials of a terrain tile
+  before the ground the map data gives.
 
 - **Fewer edges and islands in the water** (with the water stage, which is still off): a streambed leans to the side until
   its corners lie in the ground, thin ridges between two waters of a river are dug under the water, and a pond whose

@@ -210,6 +210,9 @@ square metres of a tile takes a slot of that tile before the other classes, the 
 so a hand-painted patch is not merged away as a rare class. If more than four classes of a tile qualify, the ones that
 do not fit are drawn with their nearest class.
 
+With the water stage on, the rock under the water comes right after them, also from 16 square metres on: merged into
+another class it would have that class's plants, and they would stand in the water.
+
 ## Settings
 
 Two altitudes shape the ground: `[ground] grass_line_m` (2100 m by default, above which bare ground takes over from

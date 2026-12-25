@@ -1707,3 +1707,35 @@ fn five_edited_classes_report() {
     .unwrap();
     assert_eq!(set.edit_merged.len(), 0);
 }
+
+#[test]
+fn the_rock_under_water_has_a_slot_on_every_tile_it_is_seen_on() {
+    // a river of one cell of rock in every tile among four classes that are all more frequent; without a slot the rock
+    // is drawn as the most frequent of them, with its plants in the water
+    let class = |row: u32| match row % 16 {
+        0 => SurfaceClass::Rock,
+        1..=3 => SurfaceClass::Soil,
+        4..=6 => SurfaceClass::Grass,
+        7..=10 => SurfaceClass::Meadow,
+        _ => SurfaceClass::ForestConifer,
+    };
+    let rocky = |wet: bool| {
+        let mut grid = SurfaceGrid::from_fn(64, 16.0, |_, row| class(row));
+        for index in (0..64 * 64).filter(|i| wet && (i / 64) % 16 == 0) {
+            grid.mark_under_water(index);
+        }
+        let set = build_layers(
+            &flat(256, 100.0),
+            32,
+            PREFIX,
+            &grid,
+            &Materials::TEMPERATE,
+            None,
+        )
+        .unwrap();
+        assert_eq!(set.edit_merged.len(), 0);
+        set.merged.get(&SurfaceClass::Rock).copied().unwrap_or(0)
+    };
+    assert!(rocky(false) > 0);
+    assert_eq!(rocky(true), 0);
+}

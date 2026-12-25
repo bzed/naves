@@ -10381,6 +10381,7 @@ fn paint_under_water(
     for index in under {
         surfaces.set_class(index, SurfaceClass::Rock);
         surfaces.set_edge(index, 0);
+        surfaces.mark_under_water(index);
     }
 }
 
