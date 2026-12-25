@@ -9,9 +9,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 > Every build plants the vegetation, the [forest objects](#forest-objects) and the [rocks](#rocks). They need the
 > plant archives of the DayZ Server install (`addons/plants.pbo`, and `plants_bliss.pbo` and the DLC archives where
 > installed). Without `plants.pbo`, or when a listed [tree cover file](#measured-tree-cover) cannot be read, a build stops
-> and names the file; the editor and the MCP server still make the map, without all three, and say so in a warning. See
-> [Turning them off](#turning-them-off). They make the map slower to build: on the Berchtesgaden example, generating it
-> takes about 92 seconds instead of 50, also each time the editor builds the roads again.
+> and names the file; the editor and the MCP server still make the map, without all three, and say so in a warning. With
+> the densities at 0 the files are not needed, see [Turning them off](#turning-them-off). They make the map slower to
+> build: on the Berchtesgaden example, generating it takes about 92 seconds instead of 50, also each time the editor
+> builds the roads again.
 
 Náves plants forests, scrub, orchards, hedges, tree rows and single trees from land cover and OpenStreetMap, on the map
 **as built**: after the roads, rails, waterways, buildings, lots and your own objects are placed. Nothing is placed
@@ -357,7 +358,7 @@ painted, and [steep earthwork is rock](ground.md#ground-under-the-vegetation).
 
 A tree that you moved or replaced yourself stays at density 0. `plants.pbo` is needed then only for such a tree, if its
 model is in that archive. With all the densities above at 0, a listed tree cover file that cannot be read is no error
-either, only a warning.
+either, only a warning. The files are still credited.
 
 ## Hedges and roadside trees move with the road
 

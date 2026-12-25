@@ -1782,6 +1782,8 @@ impl NavesApp {
         }
         self.osm.build_needs = false;
         self.log.clear();
+        // the new log says again what the next map warns about
+        self.road_warnings.clear();
         self.build_problems.clear();
         self.build_progress.clear();
         self.log.push(Line::Info("Starting the build".to_string()));

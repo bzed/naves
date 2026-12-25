@@ -168,10 +168,26 @@ fn the_editor_says_why_the_plants_are_missing() {
         wait_for_the_roads(&mut app);
         assert_eq!(left_out(&app), 1);
     }
+    // a build starts a new log, which has to say it again
+    app.start_build().unwrap();
+    let deadline = std::time::Instant::now() + crate::gui::testing::HANG_GUARD;
+    while app.building() {
+        assert!(std::time::Instant::now() < deadline, "timed out");
+        app.poll_background();
+        std::thread::yield_now();
+    }
+    assert_eq!(left_out(&app), 0);
+    app.reload_roads();
+    app.reload_source();
+    step_the_source(&mut app);
+    wait_for_the_roads(&mut app);
+    assert_eq!(left_out(&app), 1);
     let mut h = state_harness(app);
     step_until_settled(&mut h);
     click_tab(&mut h, "Problems");
-    assert!(h.query_by_label_contains("plants.pbo").is_some());
+    // the failed build names the file too
+    let shown: Vec<_> = h.query_all_by_label_contains("plants.pbo").collect();
+    assert_eq!(shown.len(), 2);
 }
 
 /// Steps the app without a window until the map data for editing is read.

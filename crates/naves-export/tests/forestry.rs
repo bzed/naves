@@ -442,7 +442,7 @@ fn list_cover(map: &Map, name: &str, bytes: Option<&[u8]>) {
     }
     project.sources.tree_cover = vec![TreeCoverFile {
         path,
-        attribution: "Test".to_string(),
+        attribution: "Credit of the cover".to_string(),
         licence: "CC0".to_string(),
         non_commercial: false,
         low_growth: false,
@@ -608,6 +608,9 @@ fn a_map_without_plants_needs_no_plant_archive_and_no_tree_cover() {
         "{:?}",
         out.warnings
     );
+    // every listed file is credited, used or not
+    let credits = std::fs::read_to_string(out.mod_dir.join("ATTRIBUTION.txt")).unwrap();
+    assert!(credits.contains("Credit of the cover"), "{credits}");
     let report = map.report();
     assert_eq!(report["vegetation"]["trees"], 0);
     assert!(!report["violations"].to_string().contains("vegetation_"));

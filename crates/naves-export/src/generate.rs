@@ -540,8 +540,8 @@ pub struct Generated {
     pub used_land_cover: bool,
     /// OpenStreetMap was used.
     pub used_osm: bool,
-    /// The tree cover files the vegetation stage read, for the credits: all the listed ones, whether a place used
-    /// them or not. Empty when the stage is off.
+    /// The tree cover files of the vegetation stage, for the credits: all the listed ones, whether a place used them
+    /// or not, also when nothing is planted and one cannot be read. Empty when the stage is off.
     pub used_tree_cover: Vec<TreeCoverFile>,
     /// The named places of the project's OSM copy on the map, for the world config's `class Names`.
     pub place_names: Vec<PlaceName>,
@@ -867,14 +867,24 @@ struct PlantInputs {
     warning: Option<String>,
 }
 
+/// What a map is made of when a file that its plants need is missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WithoutPlants {
+    /// Everything else, with a warning: the editor and the MCP server.
+    LeaveOut,
+    /// Nothing: a build stops, also when the file went after it had looked for it (see `build`).
+    Refuse,
+}
+
 /// Looks for the game's plants and the tree cover files before anything is made. Without one that the map needs, it is
-/// made without the vegetation and all that stands on it (a build refuses it first, see `build`).
+/// made without the vegetation and all that stands on it, or refused.
 fn plant_inputs(
     project_dir: &Path,
     project: &Project,
     tools: &Tools,
     stages: Stages,
     edits: &[PinnedEdit],
+    without: WithoutPlants,
 ) -> Result<PlantInputs, BuildError> {
     let mut found = PlantInputs {
         vegetation: stages.vegetation,
@@ -886,6 +896,9 @@ fn plant_inputs(
     }
     let left_out = "the vegetation, the forest objects and the rocks are left out";
     if let Some(plants) = missing_plants(tools).filter(|_| wants_plants(project, edits)) {
+        if without == WithoutPlants::Refuse {
+            return Err(BuildError::NoPlants(plants));
+        }
         found.vegetation = false;
         found.warning = Some(format!(
             "{left_out}: {} is not in the DayZ Server install (set DAYZ_SERVER or Settings, External tools)",
@@ -893,15 +906,17 @@ fn plant_inputs(
         ));
     } else if let Some(error) = unreadable_tree_cover(project_dir, project)? {
         if project.plants_nothing() {
-            let mut without = project.clone();
-            without.sources.tree_cover.clear();
-            found.without_cover = Some(without);
+            let mut uncovered = project.clone();
+            uncovered.sources.tree_cover.clear();
+            found.without_cover = Some(uncovered);
             found.warning = Some(format!("the tree cover files are not used: {error}"));
+        } else if without == WithoutPlants::Refuse {
+            return Err(error.into());
         } else {
             found.vegetation = false;
             found.warning = Some(format!(
-                "{left_out}: {error} (restore the file, fetch it with `naves treecover fetch --refresh`, or take its \
-                 entry out of sources.tree_cover in naves.toml)"
+                "{left_out}: {error} (restore the file, fetch it again with `naves treecover fetch --refresh` if it \
+                 came from there, or take its entry out of sources.tree_cover in naves.toml)"
             ));
         }
     }
@@ -10133,7 +10148,8 @@ pub fn generate_from(
 ) -> Result<Generated, BuildError> {
     let thread_count = crate::threads::threads(stages.threads, &|key| std::env::var_os(key))?;
     crate::threads::in_pool_with_progress(thread_count, progress, |report| {
-        generate_in_pool(project_dir, project, tools, stages, source, report)
+        let without = WithoutPlants::LeaveOut;
+        generate_in_pool(project_dir, project, tools, stages, source, without, report)
     })?
 }
 
@@ -10147,6 +10163,7 @@ pub(crate) fn generate_in_pool(
     tools: &Tools,
     stages: Stages,
     source: Option<Source>,
+    without: WithoutPlants,
     progress: &dyn Fn(&str),
 ) -> Result<Generated, BuildError> {
     if project.sources.dem.is_empty() {
@@ -10196,11 +10213,19 @@ pub(crate) fn generate_in_pool(
     let (mut overrides, unprojected) = generated_edits(project_dir, &read.objects, &frame)?;
     let new_ids: BTreeSet<&ObjectId> = read.objects.objects.iter().map(|e| &e.object).collect();
     // what can be planted, before the long steps
-    let plant_inputs = plant_inputs(project_dir, project, tools, stages, &overrides.edits)?;
+    let plant_inputs = plant_inputs(
+        project_dir,
+        project,
+        tools,
+        stages,
+        &overrides.edits,
+        without,
+    )?;
     let stages = Stages {
         vegetation: plant_inputs.vegetation,
         ..stages
     };
+    let listed_tree_cover = &project.sources.tree_cover;
     let project = plant_inputs.without_cover.as_ref().unwrap_or(project);
     let lakes = sources
         .osm
@@ -11167,7 +11192,7 @@ pub(crate) fn generate_in_pool(
     };
     let used_tree_cover = planted
         .as_ref()
-        .map_or_else(Vec::new, |_| project.sources.tree_cover.clone());
+        .map_or_else(Vec::new, |_| listed_tree_cover.clone());
     let (vegetation, vegetation_heights, vegetation_tilts, vegetation_report) = match planted {
         Some(built) => (
             built.objects,

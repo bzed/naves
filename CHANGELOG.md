@@ -21,8 +21,9 @@ All notable changes to this project are documented here. The format follows
     stands and feeding places that OpenStreetMap maps are still built, and the ground keeps the forest floor and the
     rock or grass on earthwork.
   - **It needs** `addons/plants.pbo` of the DayZ Server install (with `[vegetation] density = 0` only for trees you moved
-    or replaced) and every file listed in `sources.tree_cover` (not with all densities at 0). Without one a build stops and names it. The editor and the
-    MCP server make the map without plants, forest objects and rocks and warn; the edits of these wait in their file.
+    or replaced) and every file listed in `sources.tree_cover` (not with all densities at 0). Without one a build stops
+    and names it. The editor and the MCP server make the map without plants, forest objects and rocks and warn; the edits
+    of these wait in their file.
 - The editor shows the warnings about its map, such as why the plants are left out, in the log and under **Problems**. The
   MCP tools `roads_stats` and `validation_list` have them as `warnings`. While it plants, the editor says so.
 - `naves.toml` has a table `[forest_objects]`: how many hunting stands, feeding shacks, feeding racks, beetle traps,

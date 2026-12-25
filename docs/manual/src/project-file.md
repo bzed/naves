@@ -196,7 +196,8 @@ and one from Copernicus for Europe. `naves fetch` and **Get missing data** leave
 covers the map plus 1 km of real ground on every side. The forests of
 the [vegetation stage](vegetation.md#measured-tree-cover) use these files. Every listed file is credited, used or not, a
 `non_commercial` one makes the map non-commercial as with imagery, and a listed file that is missing or cannot be read
-stops the build (see [Troubleshooting](troubleshooting.md#vegetation)).
+stops the build (see [Troubleshooting](troubleshooting.md#vegetation)). When
+[all the densities are 0](vegetation.md#turning-them-off), such a file is only a warning, and it is still credited.
 
 ```toml
 [[sources.tree_cover]]

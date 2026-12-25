@@ -55,7 +55,7 @@ use crate::catalog_read::{
     unpack_used,
 };
 use crate::config::{navmesh_seed, prefix, world_config_declaring};
-use crate::generate::{Generated, Stages, needed_plants};
+use crate::generate::{Generated, Stages, WithoutPlants, generate_in_pool, needed_plants};
 use crate::layers::{LayerSet, build_layers, climate_materials, missing_world_pack};
 use crate::mission::{MissionError, loot_classes, loot_groups, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
@@ -2173,6 +2173,21 @@ fn check_plants(
     Ok(())
 }
 
+/// The map with the notices of its sources. A file of the plants that went after [`check_plants`] stops the build here.
+fn generate_for_build(
+    project_dir: &Path,
+    project: &Project,
+    tools: &Tools,
+    stages: Stages,
+    progress: &dyn Fn(&str),
+) -> Result<Generated, BuildError> {
+    let without = WithoutPlants::Refuse;
+    let mut generated =
+        generate_in_pool(project_dir, project, tools, stages, None, without, progress)?;
+    add_source_notices(project_dir, project, &mut generated);
+    Ok(generated)
+}
+
 fn build_with_in_pool(
     project_dir: &Path,
     project: &Project,
@@ -2186,9 +2201,7 @@ fn build_with_in_pool(
     chosen.check_edits(project, project_dir)?;
     let mpmissions = tools.dayz_server.join("mpmissions");
     let with_loot = loot_classes(&mpmissions)?;
-    let mut generated =
-        crate::generate::generate_in_pool(project_dir, project, tools, stages, None, progress)?;
-    add_source_notices(project_dir, project, &mut generated);
+    let mut generated = generate_for_build(project_dir, project, tools, stages, progress)?;
     let heightmap = &generated.heightmap;
 
     let imagery = tracing::debug_span!("stage.load_imagery")

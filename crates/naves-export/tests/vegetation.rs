@@ -2313,6 +2313,31 @@ fn a_missing_tree_cover_file_stops_the_build() {
     );
 }
 
+/// A file that goes after the build has looked for it stops the build too: no map without the plants is installed.
+#[test]
+fn a_build_stops_when_the_plants_go_while_it_runs() {
+    let (_dir, env, proj, mut p) = setup();
+    let entry = listed("goes.tif", "CC BY 4.0", false);
+    let cover = proj.join(&entry.path);
+    list_cover(&proj, &mut p, entry, &cover_tiff(WEST, |_| 60));
+    let plants = env.server.join("addons/plants.pbo");
+    for path in [cover, plants] {
+        let bytes = std::fs::read(&path).unwrap();
+        let progress = |line: &str| {
+            if line == "Reading the elevation data" {
+                std::fs::remove_file(&path).unwrap();
+            }
+        };
+        let built = build_with(&proj, &env.tools(), on(), &progress);
+        assert!(!path.exists(), "the build came to the elevation data");
+        let error = built.unwrap_err().to_string();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(error.contains(name), "{error}");
+        assert!(!proj.join("build").exists());
+        std::fs::write(&path, bytes).unwrap();
+    }
+}
+
 /// The cells of the forest between `from` and `to` (map metres, west to east) with a deciduous floor.
 fn deciduous_between(g: &Generated, from: f64, to: f64) -> usize {
     let cell = g.surfaces.cell_m;
