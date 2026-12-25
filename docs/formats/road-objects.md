@@ -8,9 +8,10 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 Two parts: the binarized model files (ODOL) that the road catalog is read from, and how road objects
 behave from the world file to the game. The first part is measured and implemented in
-`crates/naves-formats/src/odol.rs`, which hands the file to `dayzmake-core` (its `odol` module parses the layout described below) and keeps what Náves uses. **The second part is not measured yet**: it needs the gate
-experiment of the roads plan (Task 1, steps 2 to 7: a test server, a client, vehicles on ramps), which
-has not been run. Every statement there is marked as open.
+`crates/naves-formats/src/odol.rs`, which hands the file to `dayzmake-core` (its `odol` module parses the layout described below) and keeps what Náves uses. **The second part is measured only in places**: the gate
+experiment of the roads plan (Task 1, steps 2 to 7: a test server, a client, vehicles on ramps) has not been
+run. How the engine lays a road piece on uneven ground was measured on the server
+([`terrain-cell.md`](terrain-cell.md)); every other statement there is marked as open.
 
 ## Part 1: ODOL version 56
 
@@ -119,23 +120,40 @@ wooden bridges lie along x** (the memory points of `Bridge_Wood_25` run from x =
 from them. The "25 m" of `Bridge_Wood_25` is not its length. The bridge catalog must therefore take length and
 orientation from the points of the model and not from its name, and leave the two 50 m models out.
 
-## Part 2: road objects in the world file and in the game (open)
+## Part 2: road objects in the world file and in the game (partly open)
 
-Open until Task 1 steps 2 to 7 of the roads plan have been run. What is known:
+### On uneven ground (measured 2026-12-05)
+
+DayZ Server 1.30, 439 road objects of `dz\structures\roads\parts` and concrete panels on the Berchtesgaden
+example; the method and the figures are in [`terrain-cell.md`](terrain-cell.md), "Road pieces follow the grid".
+
+- **Road pieces and junctions have no surface of their own.** A piece is not rigid on its origin: a car drives
+  on the terrain below it, cell by cell, also where the ground bends inside the piece (a crest, a dip, a side
+  slope). The terrain is read with the two triangles of a cell (the same document).
+- **Concrete panels are rigid**, with a surface of their own (up to 1.6 m above the terrain at bridge sites).
+  Bridge models carry their own deck (their Roadway LOD, part 1) and are rigid too.
+- What was measured is the **physics surface** (`SurfaceRoadY3D`). **Not measured: whether the visible mesh of a
+  piece is bent the same way**; the client was not started. The 3D view draws road pieces and junctions lifted to
+  the terrain; this still needs a picture from the game.
+- What the height of an object means: a world file positions the model's bounding centre, and a road part is draped
+  by it ([`binarize-world.md`](binarize-world.md), "Where a world file puts a model").
+
+### Otherwise known
 
 - The 8WVR stores the 3×3 rotation **column by column**: `transform[0..3]` is the image of the model's x
   axis, `[3..6]` of y, `[6..9]` of z, then position x, height, y. `crates/naves-formats/tests/wrp8.rs`
   (`transform_is_stored_column_by_column`) pins this.
-- Hypothesis from vanilla data, **not tested in the game**: road pieces have a vertical up axis (97.9 % of
-  Livonia's records, 100 % of the sample), so the engine probably drapes them on the terrain. See
-  `docs/research/2026-11-06-road-pieces.md`.
+- Road pieces in the vanilla worlds have a vertical up axis (97.9 % of Livonia's records, 100 % of the sample;
+  `docs/research/2026-11-06-road-pieces.md`), as the measurement above lets expect. Náves writes them with yaw only.
+  What a pitched or rolled road piece does in the game has **not been tested**.
 - Bridge models are not scaled (the concrete panels of a grid are: they carry their scale in the transform): a road gets the models of its family (`roadplace::BRIDGE_MODELS`) that are at
   most 1 m narrower than its piece. A scale other than 1 would be written into the rotation (the nine rotation
   entries of the object's transform multiplied by it); the world writer keeps that for objects that carry one.
 
-To be measured, none done: whether binarize needs the models below `P:`, what the height of an object means,
-what a piece does over a crest, whether overlapping pieces flicker, the surface under the wheels, how steep a
-vehicle can climb per surface, how steep a player can walk (`WALK_LIMIT_DEG`).
+To be measured, none done: whether binarize needs the models below `P:`, whether the visible mesh of a piece
+bends over a crest as the driven surface does, whether overlapping pieces flicker, the surface type the wheels
+report and the joins under a car, how steep a vehicle can climb per surface, how steep a player can walk
+(`WALK_LIMIT_DEG`).
 
 **The vehicle limits in `naves_core::limits` are estimates from real vehicles, not measured in the game**, until
 the ramps of Task 1 are driven. The numbers and their derivation are in
