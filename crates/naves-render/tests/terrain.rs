@@ -385,10 +385,10 @@ fn the_camera_and_the_pick_agree_with_the_drawn_surface_on_a_saddle() {
     use naves_render::CameraInput;
     // One saddle cell in flat ground: the bilinear middle is 5 m, the two drawn triangles meet at 10 m there
     let mut h = vec![0.0_f32; 65 * 65];
-    h[0] = 10.0; // south-west
-    h[1] = 0.0; // south-east
-    h[65] = 0.0; // north-west
-    h[66] = 10.0; // north-east
+    h[0] = 0.0; // south-west
+    h[1] = 10.0; // south-east
+    h[65] = 10.0; // north-west
+    h[66] = 0.0; // north-east
     let terrain = Terrain::new(Arc::new(Heightmap {
         size: 65,
         cell_m: 10.0,
@@ -468,4 +468,78 @@ fn an_empty_changed_range_touches_no_tile() {
     let mut terrain = Terrain::new(hilly(129, 2.0));
     let touched = terrain.replace(hilly(129, 2.0), Some((10..10, 0..5)));
     assert_eq!(touched.len(), 0);
+}
+
+/// The height at (`x`, `y`) of the level 0 triangles of tile (0, 0), skirts left out.
+#[expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::many_single_char_names,
+    reason = "test helper on a mesh of its own making"
+)]
+fn mesh_height(terrain: &Terrain, x: f64, y: f64) -> f64 {
+    let mesh = terrain.mesh((0, 0), 0);
+    let point = |i: u32| {
+        let p = mesh.positions[usize::try_from(i).unwrap()];
+        DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]))
+    };
+    for t in mesh.indices.as_chunks::<3>().0 {
+        let (a, b, c) = (point(t[0]), point(t[1]), point(t[2]));
+        let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        // a skirt triangle stands upright: no area seen from above
+        if area.abs() < 1e-9 {
+            continue;
+        }
+        let wb = ((x - a.x) * (c.y - a.y) - (y - a.y) * (c.x - a.x)) / area;
+        let wc = ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)) / area;
+        if wb >= -1e-9 && wc >= -1e-9 && wb + wc <= 1.0 + 1e-9 {
+            return a.z + wb * (b.z - a.z) + wc * (c.z - a.z);
+        }
+    }
+    panic!("no triangle at ({x}, {y})");
+}
+
+#[test]
+fn a_cell_is_split_as_the_game_splits_it() {
+    // Corners not on one plane: SW 3, SE 7, NW 11, NE 2 (the first cell; the rest of the map is flat).
+    let hm = grid(65, 4.0, |c, r| match (c, r) {
+        (0, 0) => 3.0,
+        (1, 0) => 7.0,
+        (0, 1) => 11.0,
+        (1, 1) => 2.0,
+        _ => 0.0,
+    });
+    let terrain = Terrain::new(hm.clone());
+    // South-west triangle, north-east triangle, the diagonal and points near it.
+    for (u, v) in [
+        (0.2, 0.3),
+        (0.6, 0.1),
+        (0.45, 0.45),
+        (0.8, 0.7),
+        (0.3, 0.9),
+        (0.55, 0.55),
+        (0.25, 0.75),
+    ] {
+        let (x, y) = (u * 4.0, v * 4.0);
+        let want = hm.sample_game(x, y);
+        let height = terrain.height(x, y);
+        assert!(
+            (height - want).abs() < 1e-6,
+            "height {height} vs {want} at {u} {v}"
+        );
+        let picked = terrain
+            .pick(&ray(DVec3::new(x, y, 100.0), DVec3::new(0.0, 0.0, -1.0)))
+            .expect("hit")
+            .z;
+        assert!(
+            (picked - want).abs() < 1e-6,
+            "pick {picked} vs {want} at {u} {v}"
+        );
+        let drawn = mesh_height(&terrain, x, y);
+        assert!(
+            (drawn - want).abs() < 1e-6,
+            "mesh {drawn} vs {want} at {u} {v}"
+        );
+    }
 }

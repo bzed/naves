@@ -216,7 +216,8 @@ impl Terrain {
                     at(ix + 1, iy + 1),
                     at(ix, iy + 1),
                 );
-                mesh.indices.extend([a, b, c, a, c, d]);
+                // split from north-west to south-east, as the game reads a cell (`Heightmap::sample_game`)
+                mesh.indices.extend([a, b, d, b, c, d]);
             }
         }
         // The rim, counter-clockwise seen from above: south, east, north (west to east reversed), west.
@@ -454,9 +455,9 @@ fn narrow(v: f64) -> f32 {
 }
 
 impl Ground for Terrain {
-    /// The height of the drawn surface (two triangles per cell, split along the south-west to north-east diagonal, as
-    /// the tile meshes and `pick` have it) at the map position; outside the map the nearest edge value, and 0 for a
-    /// position that is not finite or a terrain without tiles.
+    /// The height of the drawn surface (two triangles per cell, split from north-west to south-east as the game and
+    /// `Heightmap::sample_game` do, and as the tile meshes and `pick` have it) at the map position; outside the map
+    /// the nearest edge value, and 0 for a position that is not finite or a terrain without tiles.
     fn height(&self, x: f64, y: f64) -> f64 {
         if self.tiles == 0 || !x.is_finite() || !y.is_finite() {
             return 0.0;
@@ -465,7 +466,7 @@ impl Ground for Terrain {
     }
 
     /// The first point where the ray meets the surface that tile meshes at level of detail 0 draw: two triangles
-    /// per cell, split along the south-west to north-east diagonal (the surface `height` reports). The ray is
+    /// per cell, split from north-west to south-east (the surface `height` reports). The ray is
     /// walked cell by cell through the map, nearest first, and each cell is intersected exactly, so a grazing ray
     /// cannot step over a ridge. `None` for a ray that starts under the surface, leaves the map or travels
     /// `MAX_PICK_M` without a hit, for a terrain without tiles and for a ray that is not finite.
@@ -550,10 +551,10 @@ impl Terrain {
         let fe = (east / self.cell_m - f64::from(col)).clamp(0.0, 1.0);
         let fn_ = (north / self.cell_m - f64::from(row)).clamp(0.0, 1.0);
         let h = |dc, dr| f64::from(self.vertex(col + dc, row + dr));
-        if fe >= fn_ {
-            h(0, 0) + fe * (h(1, 0) - h(0, 0)) + fn_ * (h(1, 1) - h(1, 0))
+        if fe + fn_ <= 1.0 {
+            h(0, 0) + fe * (h(1, 0) - h(0, 0)) + fn_ * (h(0, 1) - h(0, 0))
         } else {
-            h(0, 0) + fe * (h(1, 1) - h(0, 1)) + fn_ * (h(0, 1) - h(0, 0))
+            h(1, 1) + (1.0 - fe) * (h(0, 1) - h(1, 1)) + (1.0 - fn_) * (h(1, 0) - h(1, 1))
         }
     }
 
@@ -569,8 +570,8 @@ impl Terrain {
             )
         };
         let (sw, se, ne, nw) = (corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1));
-        let first = hit_triangle(origin, dir, [sw, se, ne]);
-        let second = hit_triangle(origin, dir, [sw, ne, nw]);
+        let first = hit_triangle(origin, dir, [sw, se, nw]);
+        let second = hit_triangle(origin, dir, [se, ne, nw]);
         [first, second]
             .into_iter()
             .flatten()

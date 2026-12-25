@@ -571,6 +571,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The 3D view splits a terrain cell as the game does, from north-west to south-east. It split it the other way, so
+  the ground it drew, and the point a click hit, could be off by up to the height difference across the cell.
 - Every model that can be placed builds: a model of any archive of the game (a house, a plant, a prop) is copied from
   the DayZ game install for `binarize` and removed again. Before, such a build failed with "Cannot open object", and
   a world with only placed models failed for a road network it cannot have.
