@@ -12,6 +12,13 @@ has to cope with. Until 2026-11-14 it was a 12.8 km square (a 6.4 km map); the 2
 which crash the game client, so the area grew, about a tenth towards north and east and the rest towards south and
 west.
 
+![The 3D view of the map at Königssee: grey terrain with the roads as dark boxes, and houses and trees as plain boxes](images/3d-view.png)
+
+*The 3D view of this map, with the village of Königssee in the middle, rendered on 2026-12-25. Terrain and roads are
+what Náves makes from the project. The houses (light) and trees (green) are test objects scattered around the village to
+show placed models; they are not part of the project. Every object is a box of the size of its model, and an orange
+marker stands for a model that nobody has. Elevation: Copernicus GLO-30; roads: © OpenStreetMap contributors.*
+
 | | |
 |---|---|
 | Centre | 47.571769 °N, 12.946451 °E |
