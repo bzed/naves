@@ -587,7 +587,7 @@ fn sides_shown(
             let x = middle.0 + dir.0 * along - dir.1 * left;
             let y = middle.1 + dir.1 * along + dir.0 * left;
             let over = mid_height + tan_pitch * along - run.base.sample_game(x, y);
-            shown += (over - streambeds::EDGE_OVER_M).max(0.0);
+            shown += (over - HIDE_OVER_M).max(0.0);
         }
     }
     PENALTY_SIDE_SHOWN * shown

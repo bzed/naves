@@ -284,3 +284,33 @@ fn a_stream_is_seen_to_run_into_its_lake() {
         }
     }
 }
+
+#[test]
+fn a_stream_that_leaves_its_lake_down_a_slope_keeps_its_water() {
+    // flat to 80 m from the middle of the lake, then 30 % down
+    let centre = (300.0, 200.0);
+    let base = grid(4.0, 600.0, |x, y| {
+        let out = (x - centre.0).hypot(y - centre.1);
+        500.0 - 0.3 * (out - 80.0).max(0.0)
+    });
+    let start = (centre.0, centre.1 + 59.5);
+    let mut net = one_reach(
+        "1#0",
+        WaterClass::Stream,
+        3.0,
+        bent_line(start, &[0.0], 200.0),
+    );
+    net.lakes = vec![lake_of("osm/way/9", circle(centre, 60.0, 60))];
+    let (surfaces, ground, _) = lay(&net, &base);
+    let dry = (0..190)
+        .filter(|&along| {
+            let p = (start.0, start.1 + f64::from(along));
+            !surfaces.sheets.iter().any(|sheet| {
+                sheet
+                    .surface_at(p)
+                    .is_some_and(|water| water > ground.sample_game(p.0, p.1))
+            })
+        })
+        .count();
+    assert!(dry <= 5, "{dry} m of the stream are dry");
+}
