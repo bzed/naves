@@ -28,7 +28,7 @@ use crate::gui::levels::Level;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::theme::map_objects;
 use crate::gui::viewport::terrain::screen_of;
-use crate::gui::viewport::{ViewFocus, ViewportSet, WorldPoint, default_views};
+use crate::gui::viewport::{Pointed, ViewFocus, ViewportSet, WorldPoint, default_views};
 use crate::gui::worker::{ModelsError, RoadsState};
 
 const HOUSE: &str = "dz\\structures\\residential\\house.p3d";
@@ -564,6 +564,62 @@ fn a_large_list_is_made_off_the_ui_thread() {
     };
     run_until(&mut s.h, |app| set(app) != Some(before));
     assert_eq!(boxes(&s.h).len(), count);
+}
+
+#[test]
+fn the_old_boxes_stay_while_the_roads_are_built_again_and_select_nothing() {
+    let mut s = in_3d();
+    s.h.state_mut().tool = ToolId::SELECT;
+    let object = generated(&s.h).objects[0].clone();
+    let key = ObjectKey::Built(object.id.clone().unwrap());
+    let at = (object.x, object.y);
+    // a placed model at the same place, behind the box
+    let placed = place(&mut s.h, BARREL, at, |_| {});
+    let focus = ViewFocus {
+        center: WorldPoint { x: at.0, y: at.1 },
+        span_m: 60.0,
+    };
+    s.h.state_mut().views.active_mut().set_focus(focus);
+    s.h.run_steps(2);
+    let before = (set_of(&s.h, &key), boxes(&s.h).len());
+    // a build that never ends
+    let start = |s: &mut Setup| {
+        s.h.state_mut().regenerate();
+        s.h.state_mut().roads_job = None;
+        s.h.state_mut().selection = None;
+        s.h.run_steps(3);
+        assert!(matches!(s.h.state().roads, RoadsState::Generating));
+    };
+    start(&mut s);
+    assert_eq!((set_of(&s.h, &key), boxes(&s.h).len()), before);
+    // twice in a row is the same
+    start(&mut s);
+    assert_eq!((set_of(&s.h, &key), boxes(&s.h).len()), before);
+    let click = |s: &mut Setup, key: &ObjectKey| {
+        let app = s.h.state_mut();
+        let on = Pointed {
+            at: WorldPoint { x: at.0, y: at.1 },
+            z: Some(500.0),
+            hit: Hit::Object(key.clone()),
+        };
+        app.select(on.at, &on, egui::Modifiers::NONE);
+        app.pointed = Some(on);
+        app.shown_objects(None).marks.hovered
+    };
+    for level in [Key::Num7, Key::Num4] {
+        s.h.key_press(level);
+        s.h.run_steps(2);
+        assert_eq!(click(&mut s, &key), None, "it is not marked");
+        assert_eq!(s.h.state().selection, None);
+    }
+    s.h.key_press(Key::Num7);
+    s.h.run_steps(2);
+    assert_eq!(click(&mut s, &placed), Some(placed.clone()));
+    assert!(s.h.state().selection.is_some(), "a placed model is there");
+    // a build that fails takes the boxes away
+    s.h.state_mut().roads = RoadsState::Failed("a test".to_string());
+    s.h.run_steps(2);
+    assert_eq!(boxes(&s.h).into_keys().collect::<Vec<_>>(), [placed]);
 }
 
 #[test]

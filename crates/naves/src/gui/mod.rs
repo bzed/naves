@@ -181,6 +181,8 @@ pub struct NavesApp {
     shaped: Option<(Arc<naves_core::heightmap::Heightmap>, u64)>,
     /// The roads behind the road layers.
     roads: RoadsState,
+    /// The roads there were before the ones that are being generated: the 3D view keeps their boxes until then.
+    old_roads: Option<Arc<naves_export::generate::Generated>>,
     /// The trees of the roads' build by tile, made with the build.
     tree_index: trees::TreeIndex,
     roads_job: Option<RoadJob>,
@@ -434,6 +436,7 @@ impl NavesApp {
             merge_problems: Vec::new(),
             heightmap: HeightmapState::NoDem,
             roads: RoadsState::NoOsm,
+            old_roads: None,
             tree_index: trees::TreeIndex::default(),
             roads_job: None,
             roads_progress: progress::RoadProgress::default(),
@@ -672,6 +675,8 @@ impl NavesApp {
     fn reload_roads(&mut self) {
         self.roads_job = None;
         self.road_problems.clear();
+        let old = self.boxed_roads();
+        self.old_roads = None;
         let project = &self.form.project;
         if project.sources.dem.is_empty() {
             self.roads = RoadsState::NoDem;
@@ -684,6 +689,7 @@ impl NavesApp {
             return;
         }
         self.roads = RoadsState::Generating;
+        self.old_roads = old;
         match &self.edit {
             // the source is being read: the roads start with it (see `poll_source`), so the extract is read once
             edit::EditState::Loading => {}
@@ -952,6 +958,8 @@ impl NavesApp {
         self.selection = None;
         self.reload_source();
         self.reload_roads();
+        // the map may have another size or another place now
+        self.old_roads = None;
         if self.form.project.sources.dem.is_empty() {
             self.heightmap = HeightmapState::NoDem;
             self.job = None;
@@ -1065,6 +1073,7 @@ impl NavesApp {
                 }
             };
             self.roads_job = None;
+            self.old_roads = None;
             self.generation += 1;
         }
     }
@@ -2046,6 +2055,15 @@ impl NavesApp {
         }
     }
 
+    /// The roads whose objects the 3D view shows: the generated ones, and those of the last build while they are
+    /// generated again.
+    fn boxed_roads(&self) -> Option<Arc<naves_export::generate::Generated>> {
+        match &self.roads {
+            RoadsState::Generating => self.old_roads.clone(),
+            _ => self.generated_roads(),
+        }
+    }
+
     /// The layers to draw over the base map: the ones that are on, without those that need roads that are not
     /// there yet (they wait while the roads are being placed).
     fn drawn_layers(&self) -> Vec<viewport::VisibleLayer> {
@@ -2101,6 +2119,7 @@ impl NavesApp {
         }
         let rect = ui.available_rect_before_wrap();
         let roads = self.generated_roads();
+        let boxed = self.boxed_roads();
         let layers = self.drawn_layers();
         edit::tools::sync(self);
         self.held = ui.input(|i| i.modifiers);
@@ -2117,14 +2136,14 @@ impl NavesApp {
             layers: &layers,
             roads: roads.as_deref(),
             objects: viewport::stand_ins::ObjectInputs {
-                generated: roads.as_ref(),
+                generated: boxed.as_ref(),
                 roads: self.catalog.as_ref(),
                 models: models.as_ref(),
                 source: self
                     .edit
                     .session()
                     .map(|s| (&*s.source, (self.sources_read, s.revision()))),
-                shown: self.shown_objects(roads.as_deref()),
+                shown: self.shown_objects(boxed.as_deref()),
             },
             invert_zoom: self.prefs.map.invert_zoom,
             overlay: &overlay,

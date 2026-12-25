@@ -12,6 +12,7 @@ use super::edit::hit::Target;
 use super::edit::{built, place};
 use super::levels::Level;
 use super::viewport::WorldPoint;
+use super::worker::RoadsState;
 
 /// A thing that was picked, with what to say about it.
 ///
@@ -84,7 +85,7 @@ fn is_allowed(app: &NavesApp, level: Level, modifiers: Modifiers) -> bool {
 }
 
 /// Whether [`pick_hit`] looks for `hit`: it is an object, and of a level whose objects are picked. When there is nothing
-/// for it all the same, its box is still drawn but the object is gone. Asked every frame: it does not look it up.
+/// for it all the same, its box is still drawn but the object is gone.
 #[must_use]
 pub fn is_of_a_picked_level(app: &NavesApp, hit: &Hit, modifiers: Modifiers) -> bool {
     let allowed = |level| is_allowed(app, level, modifiers);
@@ -96,6 +97,15 @@ pub fn is_of_a_picked_level(app: &NavesApp, hit: &Hit, modifiers: Modifiers) -> 
         Hit::Object(ObjectKey::Bridge(_)) => allowed(Level::Roads),
         _ => false,
     }
+}
+
+/// Whether a click on `hit` selects it as an object. Asked every frame: it does not look the object up, but knows that
+/// there is nothing to select of the last build while the roads are generated again.
+#[must_use]
+pub fn may_pick(app: &NavesApp, hit: &Hit, modifiers: Modifiers) -> bool {
+    let there = matches!(hit, Hit::Object(ObjectKey::Placed(_)))
+        || matches!(app.roads, RoadsState::Ready(_));
+    there && is_of_a_picked_level(app, hit, modifiers)
 }
 
 /// The bridge span that the object `hit` is a part of, or is the replacement of.

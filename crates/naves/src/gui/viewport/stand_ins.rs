@@ -46,7 +46,7 @@ const INLINE: usize = 1000;
 
 /// What the shell hands to the 3D view for the objects each frame.
 pub struct ObjectInputs<'a> {
-    /// What the last build made.
+    /// What the last build made, also while the next one runs.
     pub generated: Option<&'a Arc<Generated>>,
     /// The road catalogue, once it is read.
     pub roads: Option<&'a Arc<PieceCatalog>>,
@@ -751,7 +751,7 @@ impl NavesApp {
         let hovered = match self.pointed.as_ref().map(|pointed| &pointed.hit) {
             Some(hit @ Hit::Object(key))
                 if self.tool == shortcuts::ToolId::SELECT
-                    && selection::is_of_a_picked_level(self, hit, self.held) =>
+                    && selection::may_pick(self, hit, self.held) =>
             {
                 Some(key.clone())
             }

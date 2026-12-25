@@ -271,6 +271,12 @@ object goes at once; other changes to generated objects show when the roads are 
 models of the game are still being read, road pieces and bridges have their size already and
 everything else is a grey cube.
 
+While the roads are built again from the start (**Ctrl+R**, **F5**, or new OpenStreetMap data), the map shows no roads
+and no generated objects, but the 3D view keeps the boxes of the last build until the new ones are there. Those cannot
+be selected meanwhile: a click on one selects nothing, and nothing behind it either. The models you placed can be
+selected as always. When the roads are only fitted to a terrain edit, everything stays as it is until the result is
+there.
+
 ## Finding your way back
 
 The corner of the map top right brings back a whole view of the project.

@@ -17,7 +17,7 @@ All notable changes to this project are documented here. The format follows
   with the size of its model and standing, turned, leaned and scaled as in the built map. The colour tells buildings,
   plants, props, bridges and roads apart; a model that neither the game nor the chosen mods have is a grey cube with an
   orange mark over it. The boxes come and go with the layers *Objects* and *Trees*, and the one under the pointer and the
-  selected ones are highlighted.
+  selected ones are highlighted. They stay while the roads are built again with **Ctrl+R**.
 - A placed model can be pitched and rolled: `pitch_deg` and `roll_deg` in `edits/objects.toml` and in the MCP tools
   `model_place` and `model_change`. Road pieces, junctions, bridges and panels stay upright. Older versions of Náves
   do not read a file that has these fields.
