@@ -1,24 +1,25 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The pieces of the reaches: the chain of pieces along a line as a shortest path over nodes, its width, its leaks and the
-//! stones along a bed (water plan Task 6, fix round 1, parts C to E). The module documentation of [`super`] says what the
+//! The pieces of the reaches: the chain of pieces along a line as a shortest path over nodes, the dry stretches in it, its
+//! width, its leaks and its steps (water plan Task 6, fix round 1, parts C to E). The module documentation of [`super`] says what the
 //! path is made of.
 
 use std::collections::BTreeSet;
 
 use super::clamp::on_map;
+use super::keep::{DryPlace, Keep, ROAD_WET_TOL_M};
+use super::stones::Stones;
 
 use super::{
     CHORD_SIDEWAYS_M, CREEK_WATER_MAX_GRADE, CREEK_WATER_MIN_RUN_M, END_OVERSHOOT_M, Level,
-    MAX_LAID, NODE_STEP_M, NODES_MAX, OVERLAP_MIN_M, PROFILE_ABOVE_M, PROFILE_BELOW_M,
-    REACH_LEAK_MIN_RISE_M, REACH_LEAK_MIN_RUN_M, RIVER_MAX_SCALE, RIVER_MIN_SCALE,
-    RIVER_ORIGIN_BELOW_SURFACE_M, RIVER_WIDER_MIN_RUN_M, ROW_OVERLAP_M, ROWS_MAX, SAMPLE_STEP_M,
-    STEP_JOINT_M, STONES_EVERY_M, STREAM_MAX_SCALE, STREAM_MIN_SCALE,
-    STREAM_ORIGIN_BELOW_SURFACE_M, Surfaces, WIDTH_SURPLUS_M, line_at, line_length,
+    NODE_STEP_M, NODES_MAX, OVERLAP_MIN_M, PROFILE_ABOVE_M, PROFILE_BELOW_M, REACH_LEAK_MIN_RISE_M,
+    REACH_LEAK_MIN_RUN_M, RIVER_MAX_SCALE, RIVER_MIN_SCALE, RIVER_ORIGIN_BELOW_SURFACE_M,
+    RIVER_WIDER_MIN_RUN_M, ROW_OVERLAP_M, ROWS_MAX, SAMPLE_STEP_M, STEP_JOINT_M, STREAM_MAX_SCALE,
+    STREAM_MIN_SCALE, STREAM_ORIGIN_BELOW_SURFACE_M, Surfaces, WIDTH_SURPLUS_M, line_length,
 };
-use rstar::RTree;
 use rstar::primitives::{GeomWithData, Rectangle};
+use rstar::{AABB, RTree};
 
 use crate::catalog::{PieceCatalog, WaterPart, WaterPiece};
 use crate::corridor::{Pt, WaterClass};
@@ -27,8 +28,8 @@ use crate::objects::{GeneratedObject, ObjectId};
 use crate::validate::{Rule, Violation};
 use crate::water::BANK_FREEBOARD_M;
 use crate::water::crossings::{ReachSpan, SpanKind};
-use crate::water::levels::{Levels, RIVER_MAX_PITCH_DEG, STREAM_MAX_PITCH_DEG};
-use crate::water::network::Reach;
+use crate::water::levels::{Levels, RIVER_RAPID_PITCH_DEG, STREAM_MAX_PITCH_DEG};
+use crate::water::network::{NodeRef, Reach};
 use crate::water::pieces::Lengths;
 use crate::water::wet::WaterSheet;
 
@@ -82,9 +83,40 @@ const HAIRPIN_WINDOW_M: f64 = 20.0;
 /// ends there stands on the profile, and what stands over it is a rise of the water downstream.
 const PENALTY_EDGE: f64 = 100.0;
 
+/// What a metre of the same costs past [`LIP_FREE_M`], in objects: there the edge is seen as a step.
+const PENALTY_LIP: f64 = 400.0;
+
+/// How far the edge of a piece may stand over the profile before [`PENALTY_LIP`], in metres.
+const LIP_FREE_M: f64 = 0.12;
+
 /// How many of the nodes that bend the grade or the line the most a piece is also tried to end at, besides the shares of
 /// its length.
 const BENDS_TRIED: usize = 2;
+
+/// What a stretch without water costs to begin, in objects: a gap is laid where no piece can be, or where every piece would
+/// stand far off the profile.
+const DRY_START: f64 = 60.0;
+
+/// What a metre of a stretch without water costs, in objects.
+const DRY_PER_M: f64 = 20.0;
+
+/// The shortest stretch of water left between a dry one and another end of the water, in metres: less is a puddle.
+const WET_MIN_M: f64 = 8.0;
+
+/// How far under the ground the end of a sheet is brought where the water stops or starts on the open bed, in metres.
+const END_BURIED_M: f64 = 0.08;
+
+/// How much steeper than the class's pitch the last piece may be tilted for that, as a rise over run.
+const END_EXTRA_TAN: f64 = 0.25;
+
+/// How high the edge of a piece may stand over its neighbour before it is moved, in metres ([`settle`]).
+const SETTLE_MIN_M: f64 = 0.03;
+
+/// How far to each side of a line the roads are looked at, in metres: half of what the rows of a river cover at the most.
+const ROADS_WITHIN_M: f64 = 46.0;
+
+/// How steep a stretch without water falls at the least to be given boulders, as a rise over run.
+const STEEP_DRY_MIN: f64 = 0.3;
 
 /// How much a node has to bend the grade and the line before a piece is tried to end there (a grade in metres per metre
 /// and a turn in radians added).
@@ -179,7 +211,7 @@ fn surface_of(levels: &Levels, reach: &Reach, along: f64) -> Option<f64> {
 /// The steepest pitch a piece of `class` is laid at, in radians: the limit of the class (ruling 6).
 fn max_pitch(class: WaterClass) -> f64 {
     match class {
-        WaterClass::River => RIVER_MAX_PITCH_DEG,
+        WaterClass::River => RIVER_RAPID_PITCH_DEG,
         WaterClass::Stream | WaterClass::Creek => STREAM_MAX_PITCH_DEG,
     }
     .to_radians()
@@ -271,6 +303,8 @@ struct Run {
     step: f64,
     /// Whether the water goes on past the run's start and its end: a confluence or a lake there.
     continues: [bool; 2],
+    /// The places of roads, tracks and lots near it that no sheet may lie over.
+    dry: RTree<DryPlace>,
 }
 
 impl Run {
@@ -416,6 +450,7 @@ fn build_run(
     reach: &Reach,
     levels: &Levels,
     ctx: &Ctx<'_>,
+    keep: &Keep<'_>,
     (from, to): (f64, f64),
     continues: [bool; 2],
 ) -> Option<Run> {
@@ -487,10 +522,18 @@ fn build_run(
     for (node, bend) in nodes.iter_mut().zip(bends) {
         node.bend = bend;
     }
+    let highest = nodes.iter().map(|node| node.prof).fold(f64::MIN, f64::max);
+    let dry = keep.dry_places(
+        base,
+        nodes.iter().map(|node| node.pos),
+        ROADS_WITHIN_M,
+        highest + PROFILE_ABOVE_M,
+    );
     (nodes.len() >= 2).then_some(Run {
         nodes,
         step,
         continues,
+        dry,
     })
 }
 
@@ -507,19 +550,6 @@ struct Cand {
     /// What the trough of the span needs to each side of the line, with the surplus.
     half: f64,
     cost: f64,
-}
-
-/// The surface of a piece over a span of `d` metres from profile height `start` to `end`: through both where the fall is
-/// within the limit, else at the limit through the lower one, which leaves the drop at the upstream joint.
-fn fit_span(start: f64, end: f64, d: f64, limit_tan: f64) -> (f64, f64) {
-    let slope = (end - start) / d;
-    if slope.abs() <= limit_tan {
-        (start, end)
-    } else if slope < 0.0 {
-        (end + d * limit_tan, end)
-    } else {
-        (start, start + d * limit_tan)
-    }
 }
 
 /// How much the direction `a` turns into `b`, in radians.
@@ -560,13 +590,9 @@ fn span_ends(run: &Run, ctx: &Ctx<'_>, from: usize, model: usize) -> Vec<usize> 
         (from + count_of((model_length * window_scale / run.step).ceil()).max(1)).min(last);
     let guess_d =
         (run.at(reach_to).pos.0 - start.pos.0).hypot(run.at(reach_to).pos.1 - start.pos.1);
-    let (g_up, g_down) = fit_span(
-        start.prof,
-        run.at(reach_to).prof,
-        guess_d.max(1e-6),
-        ctx.limit_tan,
-    );
-    let guess_cos = ((g_down - g_up) / guess_d.max(1e-6)).atan().cos();
+    let guess_tan = ((run.at(reach_to).prof - start.prof) / guess_d.max(1e-6))
+        .clamp(-ctx.limit_tan, ctx.limit_tan);
+    let guess_cos = guess_tan.atan().cos();
     let usable = (model_length * window_scale * guess_cos - 2.0 * OVERLAP_MIN_M).max(run.step);
     let mut ends: Vec<usize> = Vec::new();
     for &fraction in &SPAN_FRACTIONS {
@@ -589,20 +615,31 @@ fn span_ends(run: &Run, ctx: &Ctx<'_>, from: usize, model: usize) -> Vec<usize> 
     ends
 }
 
-/// The candidate piece of model `model` laid from node `from` to node `to`. `None` for a span that goes nowhere.
+/// Why a span takes no piece.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    /// It goes nowhere, falls steeper than the class's pieces are tilted, or needs no narrower piece.
+    Span,
+    /// The sheet would lie over a road, a track or a lot.
+    Road,
+}
+
+/// The candidate piece of model `model` laid from node `from` to node `to`, at `share` of the width its span needs: less than
+/// all of it only on a steep run, or where the full width is refused for a road (`beside_road`).
 fn candidate(
     run: &Run,
     ctx: &Ctx<'_>,
     (from, to): (usize, usize),
     model: usize,
     share: f64,
-) -> Option<Cand> {
-    let (_, model_length, model_width) = ctx.models.get(model)?;
+    beside_road: bool,
+) -> Result<Cand, Refused> {
+    let (_, model_length, model_width) = ctx.models.get(model).ok_or(Refused::Span)?;
     let last = run.len() - 1;
     let start = run.at(from);
     let to = to.min(last);
     if to <= from {
-        return None;
+        return Err(Refused::Span);
     }
     let end = run.at(to);
     let chord = Chord {
@@ -615,15 +652,18 @@ fn candidate(
     } else {
         (1.0, 0.0)
     };
-    // the profile through both ends, or at the limit through the lower one
-    let (up, down) = fit_span(start.prof, end.prof, d, ctx.limit_tan);
+    // the profile through both ends, so that neighbours meet at the node without a step
+    let (up, down) = (start.prof, end.prof);
     let tan_pitch = (down - up) / d;
+    if tan_pitch.abs() > ctx.limit_tan {
+        return Err(Refused::Span);
+    }
     let cos_pitch = tan_pitch.atan().cos();
     // what the span needs, and the overlap at both joints from how much the line turns past them (half the turn, at the
     // half width of the piece)
     let full_half = widest_need(run, from, to).unwrap_or(ctx.top_half);
-    if share < 1.0 && tan_pitch.abs() < NARROW_MIN_PITCH {
-        return None;
+    if share < 1.0 && !beside_road && tan_pitch.abs() < NARROW_MIN_PITCH {
+        return Err(Refused::Span);
     }
     let half = full_half * share;
     let need_scale = scale_for(half, *model_width, ctx.class);
@@ -641,8 +681,7 @@ fn candidate(
         0.0
     };
     let piece_half = need_scale * model_width / 2.0;
-    let overlap_of = |turn: f64| (piece_half * (turn.min(TURN_MAX) / 2.0).tan()).max(OVERLAP_MIN_M);
-    let overlap = overlap_of(turn_start).max(overlap_of(turn_end));
+    let overlap = overlap_at(piece_half, turn_start).max(overlap_at(piece_half, turn_end));
     // the scale covers the width and, where the model is too short for the span and its overlaps, the span
     let cover = (d + 2.0 * overlap) / (model_length * cos_pitch);
     let (min_scale, max_scale) = ctx.scale;
@@ -650,10 +689,73 @@ fn candidate(
     let plan = model_length * scale * cos_pitch;
     let shortfall = (d + 2.0 * overlap - plan).max(0.0);
     let reach_out = ((plan - d) / 2.0).max(0.0);
-    let mut cost = 1.0 + PENALTY_SHORT * shortfall;
+    let across = scale * model_width;
+    let half_across = if ctx.class == WaterClass::River {
+        rows_half(half, across)
+    } else {
+        across / 2.0
+    };
+    let mid_height = f64::midpoint(up, down);
+    if on_a_road(
+        run,
+        (chord.middle(0.0), dir),
+        (plan.max(d) / 2.0, half_across),
+        (mid_height, tan_pitch),
+    ) {
+        return Err(Refused::Road);
+    }
+    let mut cost = 1.0
+        + PENALTY_SHORT * shortfall
+        + surface_cost(run, (from, to), reach_out, (mid_height, tan_pitch));
+    cost += line_and_end_cost(run, (from, to), (start.pos, dir), reach_out);
+    // a narrower piece than the trough needs, on a steep run, where a wide one would overhang its span over the next piece:
+    // what is left uncovered at its sides costs
+    if share < 1.0 {
+        cost +=
+            PENALTY_NARROW * (full_half + WIDTH_SURPLUS_M - scale * model_width / 2.0).max(0.0) * d;
+    }
+    cost += hairpin_cost(
+        run,
+        (from, to),
+        (dir, chord.middle(0.0)),
+        (plan, scale * model_width),
+        (mid_height, tan_pitch),
+    );
+    // wider than the trough needs
+    let wide = scale * model_width / 2.0 - half - WIDE_ALLOWED_M;
+    if wide > 0.0 && scale < max_scale {
+        cost += PENALTY_WIDE * wide * d;
+    }
+    Ok(Cand {
+        from,
+        to,
+        model,
+        scale,
+        up,
+        down,
+        half,
+        cost,
+    })
+}
+
+/// How far a piece `half` metres wide to each side has to reach past a joint where the line turns by `turn` radians.
+fn overlap_at(half: f64, turn: f64) -> f64 {
+    (half * (turn.min(TURN_MAX) / 2.0).tan()).max(OVERLAP_MIN_M)
+}
+
+/// The cost of the surface of a piece on the span from node `from` to node `to` against the profile, over its whole footprint,
+/// which reaches `reach_out` metres past either end: its height at the middle and its slope.
+fn surface_cost(
+    run: &Run,
+    (from, to): (usize, usize),
+    reach_out: f64,
+    (mid_height, tan_pitch): (f64, f64),
+) -> f64 {
+    let (start, end) = (run.at(from), run.at(to));
+    let last = run.len() - 1;
+    let mut cost = 0.0;
     // the surface over the whole footprint, overlaps included, against the profile
     let mid_arc = f64::midpoint(start.arc, end.arc);
-    let mid_height = f64::midpoint(up, down);
     let first_arc = run.at(0).arc;
     let lo = ((start.arc - reach_out - first_arc) / run.step)
         .ceil()
@@ -674,37 +776,36 @@ fn candidate(
     for edge in [start.arc - reach_out, end.arc + reach_out] {
         let surface = mid_height + tan_pitch * (edge - mid_arc);
         let over = surface - run.prof_at(edge);
-        cost += PENALTY_EDGE * over.max(0.0) * run.step;
-    }
-    cost += line_and_end_cost(run, (from, to), (start.pos, dir), reach_out);
-    // a narrower piece than the trough needs, on a steep run, where a wide one would overhang its span over the next piece:
-    // what is left uncovered at its sides costs
-    if share < 1.0 {
         cost +=
-            PENALTY_NARROW * (full_half + WIDTH_SURPLUS_M - scale * model_width / 2.0).max(0.0) * d;
+            PENALTY_EDGE * over.max(0.0) * run.step + PENALTY_LIP * (over - LIP_FREE_M).max(0.0);
     }
-    cost += hairpin_cost(
-        run,
-        (from, to),
-        (dir, chord.middle(0.0)),
-        (plan, scale * model_width),
-        (mid_height, tan_pitch),
-    );
-    // wider than the trough needs
-    let wide = scale * model_width / 2.0 - half - WIDE_ALLOWED_M;
-    if wide > 0.0 && scale < max_scale {
-        cost += PENALTY_WIDE * wide * d;
+    cost
+}
+
+/// Whether the sheet of a piece shows over a carriageway: its middle and direction, half its length and width, and its surface
+/// at the middle with its slope.
+fn on_a_road(
+    run: &Run,
+    (middle, dir): (Pt, Pt),
+    (half_length, half_across): (f64, f64),
+    (mid_height, tan_pitch): (f64, f64),
+) -> bool {
+    if run.dry.size() == 0 {
+        return false;
     }
-    Some(Cand {
-        from,
-        to,
-        model,
-        scale,
-        up,
-        down,
-        half,
-        cost,
-    })
+    let out = half_length.hypot(half_across);
+    run.dry
+        .locate_in_envelope(AABB::from_corners(
+            [middle.0 - out, middle.1 - out],
+            [middle.0 + out, middle.1 + out],
+        ))
+        .any(|place| {
+            let (px, py) = (place.geom()[0] - middle.0, place.geom()[1] - middle.1);
+            let along = px * dir.0 + py * dir.1;
+            along.abs() <= half_length
+                && (px * dir.1 - py * dir.0).abs() <= half_across
+                && mid_height + tan_pitch * along > place.data + ROAD_WET_TOL_M
+        })
 }
 
 /// The cost of the line's sideways distance from the chord of a span and of a piece that reaches `reach_out` metres past the
@@ -764,51 +865,124 @@ fn hairpin_cost(
     cost
 }
 
-/// The cheapest chain of pieces over a run: a shortest path over its nodes, ties to the first candidate in the fixed
-/// order of the nodes, the models (longest first) and the spans (longest first).
-fn chain(run: &Run, ctx: &Ctx<'_>) -> Vec<Cand> {
+/// The way the cheapest chain came to a node.
+#[derive(Debug, Clone, Copy)]
+enum Link {
+    /// Over this piece, from a node the water had reached (`false`) or one a dry stretch had (`true`).
+    Piece(Cand, bool),
+    /// Over a node interval without water, from the same.
+    Dry(bool),
+}
+
+/// The best known way to a node.
+#[derive(Debug, Clone, Copy)]
+struct Best {
+    cost: f64,
+    link: Option<Link>,
+}
+
+/// The cheapest chain of pieces over a run, as the stretches of water it is made of: a shortest path over its nodes, ties to
+/// the first candidate in the fixed order of the nodes, the models (longest first) and the spans (longest first).
+///
+/// Between two pieces the chain may leave a stretch dry ([`DRY_START`], [`DRY_PER_M`]): where the bed falls steeper than the
+/// pieces of the class are tilted, or where every piece would lie on a road. A stretch of water shorter than [`WET_MIN_M`]
+/// beside a dry one is left out.
+fn chain(run: &Run, ctx: &Ctx<'_>) -> Vec<Vec<Cand>> {
     let n = run.len();
-    let mut best: Vec<f64> = vec![f64::INFINITY; n];
-    let mut via: Vec<Option<Cand>> = vec![None; n];
-    if let Some(first) = best.first_mut() {
-        *first = 0.0;
+    let far = Best {
+        cost: f64::INFINITY,
+        link: None,
+    };
+    // the best way to each node, over a piece and over a dry interval
+    let mut best: Vec<[Best; 2]> = vec![[far; 2]; n];
+    if let Some([wet, _]) = best.first_mut() {
+        wet.cost = 0.0;
     }
+    let improve = |best: &mut Vec<[Best; 2]>, to: usize, dry: usize, cost: f64, link: Link| {
+        if let Some(slot) = best.get_mut(to).and_then(|ways| ways.get_mut(dry))
+            && cost < slot.cost - 1e-9
+        {
+            *slot = Best {
+                cost,
+                link: Some(link),
+            };
+        }
+    };
     for from in 0..n.saturating_sub(1) {
-        let Some(&have) = best.get(from) else {
+        let Some(&[wet, dry]) = best.get(from) else {
             continue;
         };
+        let start = wet.cost + DRY_START;
+        let (cost, after_dry) = if dry.cost <= start {
+            (dry.cost, true)
+        } else {
+            (start, false)
+        };
+        let gap = DRY_PER_M * (run.at(from + 1).arc - run.at(from).arc);
+        improve(&mut best, from + 1, 1, cost + gap, Link::Dry(after_dry));
+        let after_dry = dry.cost < wet.cost;
+        let have = if after_dry { dry.cost } else { wet.cost };
         if !have.is_finite() {
             continue;
         }
         for model in 0..ctx.models.len() {
             for to in span_ends(run, ctx, from, model) {
+                let mut beside_road = false;
                 for share in SHARES {
-                    let Some(found) = candidate(run, ctx, (from, to), model, share) else {
-                        continue;
-                    };
-                    let total = have + found.cost;
-                    if let (Some(slot), Some(link)) =
-                        (best.get_mut(found.to), via.get_mut(found.to))
-                        && total < *slot - 1e-9
-                    {
-                        *slot = total;
-                        *link = Some(found);
+                    match candidate(run, ctx, (from, to), model, share, beside_road) {
+                        Ok(found) => {
+                            let link = Link::Piece(found, after_dry);
+                            improve(&mut best, found.to, 0, have + found.cost, link);
+                        }
+                        Err(Refused::Road) => beside_road = true,
+                        Err(Refused::Span) => {}
                     }
                 }
             }
         }
     }
-    let mut path: Vec<Cand> = Vec::new();
+    let mut stretches: Vec<Vec<Cand>> = Vec::new();
     let mut at = n.saturating_sub(1);
+    let mut dry = best.get(at).is_some_and(|[wet, dry]| dry.cost < wet.cost);
+    let mut open = false;
     while at > 0 {
-        let Some(Some(found)) = via.get(at) else {
-            return Vec::new();
-        };
-        path.push(*found);
-        at = found.from;
+        let link = best
+            .get(at)
+            .and_then(|ways| ways.get(usize::from(dry)))
+            .and_then(|way| way.link);
+        match link {
+            Some(Link::Piece(found, after_dry)) => {
+                if !open {
+                    stretches.push(Vec::new());
+                    open = true;
+                }
+                if let Some(stretch) = stretches.last_mut() {
+                    stretch.push(found);
+                }
+                at = found.from;
+                dry = after_dry;
+            }
+            Some(Link::Dry(after_dry)) => {
+                open = false;
+                at -= 1;
+                dry = after_dry;
+            }
+            None => return Vec::new(),
+        }
     }
-    path.reverse();
-    path
+    stretches.reverse();
+    for stretch in &mut stretches {
+        stretch.reverse();
+    }
+    let last = n.saturating_sub(1);
+    stretches.retain(|stretch| {
+        let (Some(first), Some(end)) = (stretch.first(), stretch.last()) else {
+            return false;
+        };
+        (first.from == 0 && end.to == last)
+            || run.at(end.to).arc - run.at(first.from).arc >= WET_MIN_M
+    });
+    stretches
 }
 
 /// One piece as it is laid.
@@ -836,9 +1010,18 @@ struct Laid {
     short_rows: bool,
     /// What the trough needs to each side, with the surplus.
     need: f64,
+    /// How far its middle lies downstream of the middle of its span, in metres ([`settle`]).
+    slide: f64,
 }
 
 impl Laid {
+    /// Its middle, `across` metres to the left of its direction.
+    fn centre(&self, across: f64) -> Pt {
+        let (dx, dy) = self.chord.direction();
+        let (x, y) = self.chord.middle(across);
+        (x + dx * self.slide, y + dy * self.slide)
+    }
+
     /// The tangent of its pitch.
     fn tan_pitch(&self) -> f64 {
         (self.down - self.up) / self.chord.length_m().max(1e-6)
@@ -846,7 +1029,7 @@ impl Laid {
 
     /// Its surface at its own middle.
     fn mid(&self) -> f64 {
-        f64::midpoint(self.up, self.down)
+        f64::midpoint(self.up, self.down) + self.slide * self.tan_pitch()
     }
 
     /// The height of its origin: its surface at the middle, less what the game puts the origin below it.
@@ -881,6 +1064,96 @@ fn rows_for(half: f64, width: f64) -> (usize, f64, bool) {
     )
 }
 
+/// Half of what the rows of pieces of `width` metres cover that it takes for `half` metres to each side.
+fn rows_half(half: f64, width: f64) -> f64 {
+    let (rows, row_step, _) = rows_for(half, width);
+    width / 2.0 + f64::from(u32::try_from(rows.saturating_sub(1)).unwrap_or(0)) * row_step / 2.0
+}
+
+/// Tilts the last piece of a stretch of water that stops on the open bed (`down`), or the first of one that starts there, so
+/// that the end of its sheet lies [`END_BURIED_M`] under the ground: the water runs out between the stones instead of ending
+/// in an edge. The start is lowered no further than the end of the piece, the water never climbs.
+fn bury_end(base: &Heightmap, piece: &mut Laid, down: bool, limit_tan: f64) {
+    let d = piece.chord.length_m().max(1e-6);
+    let out = f64::midpoint(piece.plan.max(d), d);
+    let (dx, dy) = piece.chord.direction();
+    let (from, sign) = if down {
+        (piece.chord.a, 1.0)
+    } else {
+        (piece.chord.b, -1.0)
+    };
+    let end = (from.0 + sign * dx * out, from.1 + sign * dy * out);
+    let wanted = base.sample_game(end.0, end.1) - END_BURIED_M;
+    if !wanted.is_finite() {
+        return;
+    }
+    let before = piece.tan_pitch();
+    if down {
+        let tan = ((wanted - piece.up) / out)
+            .max(-limit_tan - END_EXTRA_TAN)
+            .min(before);
+        piece.down = piece.up + tan * d;
+    } else {
+        let tan = ((piece.down - wanted) / out).max(before).min(0.0);
+        piece.up = piece.down - tan * d;
+    }
+    piece.plan *= piece.tan_pitch().atan().cos() / before.atan().cos();
+}
+
+/// Moves every piece of a stretch along itself, on its own plane, off the joints where the water falls away under its end: a
+/// short wide piece reaches metres past its span, and where the next one falls steeper its edge would stand over it as a
+/// step. It keeps the overlap each joint needs. An end of the stretch may move outwards only where it lies in the bed (`buried`),
+/// and no piece is moved onto a road.
+fn settle(run: &Run, laid: &mut [Laid], buried: [bool; 2]) {
+    let planes: Vec<(f64, Pt, f64)> = laid
+        .iter()
+        .map(|piece| {
+            let chord = piece.chord;
+            (piece.tan_pitch(), chord.direction(), chord.length_m())
+        })
+        .collect();
+    let last = laid.len().saturating_sub(1);
+    for (index, piece) in laid.iter_mut().enumerate() {
+        let before = index.checked_sub(1).and_then(|i| planes.get(i));
+        let after = planes.get(index + 1);
+        let (tan, dir, length) = (
+            piece.tan_pitch(),
+            piece.chord.direction(),
+            piece.chord.length_m(),
+        );
+        let spare = piece.plan - length;
+        if !(spare.is_finite() && spare > 2.0 * OVERLAP_MIN_M) {
+            continue;
+        }
+        // how much each end stands over its neighbour for every metre it reaches past the joint, and the least and the most
+        // it may reach
+        let side = |other: Option<&(f64, Pt, f64)>, fall: f64, open: bool| match other {
+            Some(&(slope, turned, reach)) => (
+                (fall * (tan - slope)).max(0.0),
+                overlap_at(piece.half_width, angle_between(dir, turned)).min(spare / 2.0),
+                (reach - OVERLAP_MIN_M).max(spare / 2.0),
+            ),
+            None if open => (0.0, 0.0, spare),
+            None => (0.0, 0.0, spare / 2.0),
+        };
+        let (over_up, least_up, most_up) = side(before, -1.0, index == 0 && buried[0]);
+        let (over_down, least_down, most_down) = side(after, 1.0, index == last && buried[1]);
+        if over_up.max(over_down) * spare / 2.0 <= SETTLE_MIN_M {
+            continue;
+        }
+        let up = (spare * over_down / (over_up + over_down))
+            .min(most_up)
+            .min(spare - least_down)
+            .max(least_up)
+            .max(spare - most_down);
+        piece.slide = spare / 2.0 - up;
+        let sheet = (piece.plan / 2.0, piece.half_width);
+        if on_a_road(run, (piece.centre(0.0), dir), sheet, (piece.mid(), tan)) {
+            piece.slide = 0.0;
+        }
+    }
+}
+
 /// The pieces of the cheapest chain of `run`, as they are laid (`rows` of them for a river wider than one piece).
 fn laid_of(run: &Run, ctx: &Ctx<'_>, path: &[Cand]) -> Vec<Laid> {
     path.iter()
@@ -913,6 +1186,7 @@ fn laid_of(run: &Run, ctx: &Ctx<'_>, path: &[Cand]) -> Vec<Laid> {
                         / 2.0,
                 short_rows,
                 need: c.half,
+                slide: 0.0,
             })
         })
         .collect()
@@ -944,14 +1218,98 @@ struct Face {
 pub(super) struct Sheet {
     pieces: Vec<Laid>,
     leak: Leak,
+    /// The stretches the bed falls too steeply for water along, in metres along the reach.
+    steep: Vec<(f64, f64)>,
+    /// The joints of its pieces where the water steps down more than [`STEP_JOINT_M`].
+    steps: Vec<Step>,
+}
+
+/// A step of the water at a joint.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Step {
+    /// How high it is, in metres.
+    pub(super) height_m: f64,
+    pub(super) at: Pt,
 }
 
 impl Sheet {
+    /// Notes the stretch from `from` to `to` metres of `run` that got no water, if it falls steeply: beside a road it is
+    /// only left out.
+    fn dry_stretch(&mut self, run: &Run, from: f64, to: f64) {
+        if run.prof_at(from) - run.prof_at(to) > (to - from) * STEEP_DRY_MIN {
+            self.steep.push((from, to));
+        }
+    }
+
+    /// Notes the steps at the joints of the pieces `laid` of one stretch of water.
+    fn joints(&mut self, laid: &[Laid]) {
+        for pair in laid.windows(2) {
+            if let [before, after] = pair {
+                self.joint(before, after);
+            }
+        }
+    }
+
+    /// Notes the joint of `before` and `after` if the water steps there: at the end of either sheet, how far it stands over
+    /// the other one.
+    fn joint(&mut self, before: &Laid, after: &Laid) {
+        let edge = |piece: &Laid, sign: f64| {
+            let out = sign * piece.plan / 2.0;
+            let (dx, dy) = piece.chord.direction();
+            let middle = piece.centre(0.0);
+            (
+                (middle.0 + dx * out, middle.1 + dy * out),
+                piece.mid() + out * piece.tan_pitch(),
+            )
+        };
+        let height_of = |piece: &Laid, p: Pt| {
+            let (dx, dy) = piece.chord.direction();
+            let middle = piece.centre(0.0);
+            piece.mid() + ((p.0 - middle.0) * dx + (p.1 - middle.1) * dy) * piece.tan_pitch()
+        };
+        let worst = [(before, 1.0, after), (after, -1.0, before)]
+            .into_iter()
+            .map(|(piece, sign, other)| {
+                let (at, surface) = edge(piece, sign);
+                Step {
+                    height_m: surface - height_of(other, at),
+                    at,
+                }
+            })
+            .max_by(|a, b| a.height_m.total_cmp(&b.height_m));
+        self.steps
+            .extend(worst.filter(|step| step.height_m > STEP_JOINT_M));
+    }
+
+    /// The steps of its water, with the one down to what it flows into: `below` gives the highest water of others at a
+    /// place.
+    pub(super) fn steps_to(
+        &self,
+        reach: &Reach,
+        continues: bool,
+        below: &dyn Fn(Pt) -> Option<f64>,
+    ) -> Vec<Step> {
+        let mut out = self.steps.clone();
+        if continues
+            && let Some(last) = self.pieces.last()
+            // one that stops before the mouth, at a steep place or a culvert, does not flow into it
+            && last.arc.1 > line_length(&reach.points) - NODE_STEP_M
+            && let Some(surface) = below(last.chord.b)
+            && last.down - surface > STEP_JOINT_M
+        {
+            out.push(Step {
+                height_m: last.down - surface,
+                at: last.chord.b,
+            });
+        }
+        out
+    }
+
     /// The water of the pieces as they are seen, for the reach `id`.
     pub(super) fn water<'a>(&'a self, id: &'a str) -> impl Iterator<Item = WaterSheet> + 'a {
         self.pieces.iter().map(move |piece| WaterSheet {
             water: id.to_string(),
-            centre: piece.chord.middle(0.0),
+            centre: piece.centre(0.0),
             along: piece.chord.direction(),
             half_length_m: piece.plan.max(piece.chord.length_m()) / 2.0,
             half_width_m: piece.half_width,
@@ -1019,7 +1377,7 @@ pub(super) fn leak_findings(reaches: &[Reach], sheets: &[Sheet]) -> Vec<Option<V
         .enumerate()
         .flat_map(|(i, sheet)| {
             sheet.pieces.iter().enumerate().map(move |(k, piece)| {
-                let c = piece.chord.middle(0.0);
+                let c = piece.centre(0.0);
                 let out = (piece.plan.max(piece.chord.length_m()) / 2.0).hypot(piece.half_width);
                 GeomWithData::new(
                     Rectangle::from_corners([c.0 - out, c.1 - out], [c.0 + out, c.1 + out]),
@@ -1106,7 +1464,7 @@ fn faces_of(
         };
         // the edge of the sheet: a piece reaches past the span it is centred on
         let (dx, dy) = piece.chord.direction();
-        let centre = piece.chord.middle(0.0);
+        let centre = piece.centre(0.0);
         let half_length = into * piece.plan.max(piece.chord.length_m()) / 2.0;
         let beyond = half_length + into * FACE_INSIDE_M;
         let surface = piece.mid() + half_length * piece.tan_pitch();
@@ -1132,7 +1490,7 @@ fn faces_of(
 /// The surface of `piece` at `p` when `p` lies within its footprint (its length and its half width), else `None`.
 fn surface_within(piece: &Laid, p: Pt) -> Option<f64> {
     let (dx, dy) = piece.chord.direction();
-    let centre = piece.chord.middle(0.0);
+    let centre = piece.centre(0.0);
     let (rx, ry) = (p.0 - centre.0, p.1 - centre.1);
     let along = rx * dx + ry * dy;
     let across = -rx * dy + ry * dx;
@@ -1148,7 +1506,7 @@ fn leaks_of(base: &Heightmap, laid: &[Laid], leak: &mut Leak) {
         let length = piece.plan.max(piece.chord.length_m());
         let steps = count_of((length / 1.0).ceil()).max(1);
         let tan = piece.tan_pitch();
-        let mid_arc = f64::midpoint(piece.arc.0, piece.arc.1);
+        let mid_arc = f64::midpoint(piece.arc.0, piece.arc.1) + piece.slide;
         let near = laid
             .get(index.saturating_sub(2)..laid.len().min(index.saturating_add(3)))
             .unwrap_or(&[]);
@@ -1159,7 +1517,7 @@ fn leaks_of(base: &Heightmap, laid: &[Laid], leak: &mut Leak) {
             let surface = piece.mid() + t * tan;
             for sign in [1.0_f64, -1.0] {
                 let (dx, dy) = piece.chord.direction();
-                let centre = piece.chord.middle(0.0);
+                let centre = piece.centre(0.0);
                 let across = sign * piece.half_width;
                 let p = (
                     centre.0 + dx * t - dy * across,
@@ -1199,7 +1557,7 @@ fn lay_objects(reach: &Reach, laid: &[Laid], first_slot: u32, out: &mut Surfaces
         for row in 0..piece.rows {
             let rows = f64::from(u32::try_from(piece.rows.saturating_sub(1)).unwrap_or(0));
             let across = (f64::from(u32::try_from(row).unwrap_or(0)) - rows / 2.0) * piece.row_step;
-            let at = piece.chord.middle(across);
+            let at = piece.centre(across);
             let id = ObjectId {
                 preset: if row == 0 {
                     "water".to_string()
@@ -1286,8 +1644,7 @@ pub(super) fn lay_reach(
     reach: &Reach,
     levels: &Levels,
     models: &[(String, f64, f64)],
-    stones: &[String],
-    seed: u64,
+    stones: &Stones<'_>,
     spans: &[ReachSpan],
     continues: [bool; 2],
     shut: [bool; 2],
@@ -1312,21 +1669,55 @@ pub(super) fn lay_reach(
             },
         };
         lay_chain(
-            base, reach, levels, &ctx, spans, total, continues, shut, out, sheet,
+            base,
+            reach,
+            levels,
+            &ctx,
+            stones.keep,
+            spans,
+            total,
+            continues,
+            shut,
+            out,
+            sheet,
         );
     }
     // the stones along a stream's and a creek's bed (ruling 8)
     if reach.class != WaterClass::River {
-        lay_stones(
-            reach,
-            stones,
-            seed,
-            spans,
-            total,
-            f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m),
-            out,
-        );
+        stones.lay(reach, spans, &sheet.steep, total, out);
     }
+}
+
+/// The height of the water a reach flows into, at its mouth.
+fn mouth_level(levels: &Levels, reach: &Reach) -> Option<f64> {
+    match reach.downstream.as_ref()? {
+        NodeRef::Lake(id) => levels.lake_level.get(id).copied(),
+        NodeRef::Reach(id, share) => {
+            let knots = levels.reach_surface.get(id)?;
+            profile_at(knots, share * knots.last()?.0)
+        }
+    }
+}
+
+/// Whether the water of a reach stops or starts on its open bed at `at`, the end of a run where it does not go on
+/// (`goes_on`), and not under a road.
+fn opens(spans: &[ReachSpan], shut: [bool; 2], total: f64, at: f64, goes_on: bool) -> bool {
+    let cut = spans.iter().any(|s| {
+        s.kind == SpanKind::LeftOut && ((s.from_m - at).abs() < 1e-6 || (s.to_m - at).abs() < 1e-6)
+    });
+    !(goes_on || cut || (shut[0] && at <= 0.5) || (shut[1] && at >= total - 0.5))
+}
+
+/// What is told of `reach` where `length` metres of water in one run are more than [`NODES_MAX`] nodes can follow.
+fn too_long_for_nodes(reach: &Reach, length: f64) -> Option<String> {
+    let most = NODE_STEP_M * f64::from(u32::try_from(NODES_MAX - 1).unwrap_or(u32::MAX));
+    (length > most).then(|| {
+        format!(
+            "the reach {} is longer than {most:.0} m between two ends of its water: its pieces are chained over nodes further \
+             than {NODE_STEP_M:.0} m apart, so gaps may be left",
+            reach.id,
+        )
+    })
 }
 
 /// The chain of every run of a reach, its objects, its steps and its findings.
@@ -1339,6 +1730,7 @@ fn lay_chain(
     reach: &Reach,
     levels: &Levels,
     ctx: &Ctx<'_>,
+    keep: &Keep<'_>,
     spans: &[ReachSpan],
     total: f64,
     continues: [bool; 2],
@@ -1354,31 +1746,56 @@ fn lay_chain(
     let mut short_report: Option<(f64, f64, Pt)> = None;
     let rows_cover = |piece: &Laid| 2.0 * piece.half_width;
     for ((from, to), ends) in runs_of(reach, levels, spans, total, continues) {
-        let Some(run) = build_run(base, reach, levels, ctx, (from, to), ends) else {
+        let Some(run) = build_run(base, reach, levels, ctx, keep, (from, to), ends) else {
             continue;
         };
-        if (to - from) / NODE_STEP_M > f64::from(u32::try_from(NODES_MAX - 1).unwrap_or(u32::MAX))
-            && !too_long
-        {
+        if !too_long && let Some(told) = too_long_for_nodes(reach, to - from) {
             too_long = true;
-            out.warnings.push(format!(
-                "the reach {} is longer than {:.0} m between two ends of its water: its pieces are chained over nodes further \
-                 than {NODE_STEP_M:.0} m apart, so gaps may be left",
-                reach.id,
-                NODE_STEP_M * f64::from(u32::try_from(NODES_MAX - 1).unwrap_or(u32::MAX)),
-            ));
+            out.warnings.push(told);
         }
-        let path = chain(&run, ctx);
-        let mut laid = laid_of(&run, ctx, &path);
         // no piece off the map
         let extent = f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m);
-        laid.retain(|piece| on_map(piece.chord.middle(0.0), extent));
-        for pair in laid.windows(2) {
-            if let (Some(before), Some(after)) = (pair.first(), pair.get(1))
-                && before.down - after.up > STEP_JOINT_M
-            {
-                out.counts.steps = out.counts.steps.saturating_add(1);
+        let mut laid: Vec<Laid> = Vec::new();
+        // where the water has come to, for the stretches it leaves out
+        let mut wet_to = from;
+        let mut first = true;
+        for path in chain(&run, ctx) {
+            let mut stretch = laid_of(&run, ctx, &path);
+            let (Some(start), Some(end)) = (stretch.first(), stretch.last()) else {
+                continue;
+            };
+            let (start, end) = (start.arc.0, end.arc.1);
+            if start > wet_to + 1e-6 {
+                sheet.dry_stretch(&run, wet_to, start);
             }
+            wet_to = end;
+            // the river's water is too deep to be brought under its bed
+            let mut buried = [false; 2];
+            if ctx.class != WaterClass::River {
+                let open_start =
+                    !first || start > from + 1e-6 || opens(spans, shut, total, from, ends[0]);
+                if open_start && let Some(piece) = stretch.first_mut() {
+                    bury_end(base, piece, false, ctx.limit_tan);
+                    buried[0] = true;
+                }
+                // what it flows into may stand lower than its end
+                let falls = ends[1]
+                    && mouth_level(levels, reach)
+                        .is_some_and(|level| run.prof_at(to) - level > STEP_JOINT_M);
+                let open_end = end < to - 1e-6 || falls || opens(spans, shut, total, to, ends[1]);
+                if open_end && let Some(piece) = stretch.last_mut() {
+                    bury_end(base, piece, true, ctx.limit_tan);
+                    buried[1] = true;
+                }
+            }
+            settle(&run, &mut stretch, buried);
+            first = false;
+            stretch.retain(|piece| on_map(piece.centre(0.0), extent));
+            sheet.joints(&stretch);
+            laid.append(&mut stretch);
+        }
+        if to > wet_to + 1e-6 {
+            sheet.dry_stretch(&run, wet_to, to);
         }
         leaks_of(base, &laid, &mut sheet.leak);
         faces_of(base, reach, spans, shut, (from, to), &laid, &mut sheet.leak);
@@ -1394,7 +1811,7 @@ fn lay_chain(
                 let deficit = 2.0 * piece.need - rows_cover(piece);
                 short_run += f64::from(u32::try_from(wide_m).unwrap_or(u32::MAX)) * run.step;
                 if short_worst.is_none_or(|(have, _, _)| deficit > have) {
-                    short_worst = Some((deficit, piece.need, piece.chord.middle(0.0)));
+                    short_worst = Some((deficit, piece.need, piece.centre(0.0)));
                 }
                 if short_run >= RIVER_WIDER_MIN_RUN_M
                     && short_report.is_none_or(|(have, _, _)| deficit > have)
@@ -1471,6 +1888,25 @@ fn leak_finding(reach: &Reach, leak: &Leak, open: &[Face]) -> Option<Violation> 
     })
 }
 
+/// The [`Rule::WaterStep`] finding of `reach`: how many `steps` its water has, at the highest.
+pub(super) fn step_finding(reach: &Reach, steps: &[Step]) -> Option<Violation> {
+    let worst = steps
+        .iter()
+        .max_by(|a, b| a.height_m.total_cmp(&b.height_m))?;
+    let joints = match steps.len() {
+        1 => "1 joint".to_owned(),
+        n => format!("{n} joints"),
+    };
+    Some(Violation {
+        rule: Rule::WaterStep,
+        at: worst.at,
+        message: format!(
+            "the water of {} steps down more than {STEP_JOINT_M:.1} m at {joints} of its pieces, {:.2} m at the worst",
+            reach.id, worst.height_m
+        ),
+    })
+}
+
 /// The stretches of a creek that carry water: the runs of its bed whose grade is under [`CREEK_WATER_MAX_GRADE`] and
 /// that are longer than [`CREEK_WATER_MIN_RUN_M`] metres, as (from, to) in metres from where its water enters (ruling 7).
 fn creek_runs(levels: &Levels, reach: &Reach, total: f64) -> Vec<(f64, f64)> {
@@ -1505,88 +1941,6 @@ fn creek_runs(levels: &Levels, reach: &Reach, total: f64) -> Vec<(f64, f64)> {
         runs.push((from, total));
     }
     runs
-}
-
-/// A seeded number from the project's `seed` and a name: the same input gives the same number, in every build and on
-/// every machine (FNV-1a, so that no hash map's order may leak into it).
-fn seeded(seed: u64, name: &str) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64 ^ seed;
-    for byte in name.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
-}
-
-/// Whether the stretch from `from` to `to` metres along a reach lies in one of the spans a crossing leaves out (ruling
-/// 11).
-fn span_holds(spans: &[ReachSpan], from: f64, to: f64) -> bool {
-    spans.iter().any(|s| {
-        let (start, end) = (s.from_m.min(s.to_m), s.from_m.max(s.to_m));
-        start.is_finite() && end.is_finite() && from < end && to > start
-    })
-}
-
-/// Lays the stone groups of a reach along its bed: one every [`STONES_EVERY_M`] metres, at a place across the bed that
-/// the project's `seed` and the reach's id pick (ruling 8). A stone group stands on the ground of the bed, so it gets
-/// no level of its own.
-fn lay_stones(
-    reach: &Reach,
-    stones: &[String],
-    seed: u64,
-    spans: &[ReachSpan],
-    total: f64,
-    extent: f64,
-    out: &mut Surfaces,
-) {
-    let count = u64::try_from(stones.len()).unwrap_or(0);
-    if count == 0 || !(total.is_finite() && total > 0.0) {
-        return;
-    }
-    let mut slot = 0_u32;
-    let mut at = STONES_EVERY_M / 2.0;
-    while at < total && slot < u32::try_from(MAX_LAID).unwrap_or(u32::MAX) {
-        if !span_holds(spans, at, at)
-            && let Some(p) = line_at(&reach.points, at)
-            && on_map(p, extent)
-        {
-            let pick = seeded(seed, &format!("{}:{at:.3}", reach.id));
-            // the place across the bed, and the turn of the group
-            let ahead = line_at(&reach.points, at + super::ACROSS_STEP_M).unwrap_or(p);
-            let behind = line_at(&reach.points, (at - super::ACROSS_STEP_M).max(0.0)).unwrap_or(p);
-            let (ax, ay) = (ahead.0 - behind.0, ahead.1 - behind.1);
-            let along = ax.hypot(ay);
-            let (dx, dy) = if along.is_finite() && along > 0.0 {
-                (ax / along, ay / along)
-            } else {
-                (1.0, 0.0)
-            };
-            let bound = reach.channel.bed_m.abs().max(0.0) / 2.0;
-            let fraction = f64::from(u32::try_from(pick % 1000).unwrap_or(0)) / 1000.0;
-            let across = (fraction - 0.5) * 2.0 * bound;
-            let index = usize::try_from(pick % count).unwrap_or(0);
-            let Some(model) = stones.get(index) else {
-                at += STONES_EVERY_M;
-                continue;
-            };
-            out.counts.stones = out.counts.stones.saturating_add(1);
-            out.counts.laid(model);
-            out.objects.push(GeneratedObject {
-                id: ObjectId {
-                    preset: "water-stones".to_string(),
-                    feature: reach.id.clone(),
-                    slot,
-                },
-                model: model.clone(),
-                x: p.0 - dy * across,
-                y: p.1 + dx * across,
-                yaw: f64::from(u32::try_from(pick % 628).unwrap_or(0)) / 100.0,
-                scale: 1.0,
-            });
-            slot = slot.saturating_add(1);
-        }
-        at += STONES_EVERY_M;
-    }
 }
 
 #[cfg(test)]

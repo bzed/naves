@@ -277,7 +277,21 @@ piece and adds no shape. That is 30 beds. Boxes: long straight and snake 14 × 2
 `long_curve_left/right` 21.1 / 21.5 × 26.9 / 27.3 m, short arrow 6.0 × 11.9 m, short slanted 6.7 × 11.9 m. The beds
 have **no end points**: memory points are `sound_waterstream_1`/`_2` only (and `boundingbox_offset` on
 `short_slanted`). The ends come from the bounding box (14 m wide straight pieces: centre line at x ≈ 0, ends at
-z = ±12 or ±6). The stone groups are beside them, `Streambed\misc\stones_<ground>_{bar,bar_curve,group_N}.p3d`.
+z = ±12 or ±6). The stone groups are beside them, `Streambed\misc\stones_<ground>_{bar,bar_curve,group_N}.p3d`:
+
+| Stone group | box x × y × z (m) | what it is |
+|---|---|---|
+| `_bar` | 10.61 × 0.81 × 5.87 | flat slab |
+| `_bar_curve` | 9.55 × 0.81 × 8.22 | flat slab |
+| `_group_1` | 3.87 × 0.71 × 4.37 | low boulders |
+| `_group_2` | 3.32 × 1.96 × 3.58 | boulders |
+| `_group_3` | 4.05 × 2.10 × 4.81 | boulders |
+
+The groups have the placement `slopelandcontact`, the slabs have not: **the game tilts a group to the slope itself, on top
+of the tilt in the world file** (seen in the game: groups written with the tilt of their slope stood about twice as steep,
+their upper stones in the air). A group is therefore written level, a slab with its tilt. The world file places the middle of the
+box, which lies over the author's zero (the ground line) by 0.01 m (`_group_1`), -0.05 m (`_group_2`), -0.35 m (`_group_3`)
+and -0.10 m (the slabs).
 
 **The `_water` proxies.** There is **one proxy per shape**, eight in all, under `Streambed\Proxy\`:
 `streambed_<shape>_water.p3d` (`streambed_long_straight_water`, …). Their names carry **no ground** — the moss, leaf

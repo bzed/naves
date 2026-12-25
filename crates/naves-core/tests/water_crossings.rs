@@ -983,7 +983,8 @@ fn the_bed_beside_a_culvert_is_never_dug_out_of_all_proportion() {
         }
     }
     assert!(
-        worst.0 <= depth + 0.1,
+        // the slope up where the stream ends in nothing takes a few centimetres more
+        worst.0 <= depth + 0.15,
         "dug {:.1} m on {} m cells at {} degrees, shift {}",
         worst.0,
         worst.1,

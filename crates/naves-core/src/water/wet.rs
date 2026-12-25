@@ -127,6 +127,16 @@ impl<'a> Sheets<'a> {
             .and_then(|(surface, index)| Some((surface, self.sheets.get(index)?.water.as_str())))
     }
 
+    /// The highest water at `p` that does not belong to `own`.
+    pub(crate) fn beside(&self, p: Pt, own: &str) -> Option<f64> {
+        self.tree
+            .locate_all_at_point([p.0, p.1])
+            .filter_map(|found| self.sheets.get(found.data))
+            .filter(|sheet| sheet.water != own)
+            .filter_map(|sheet| sheet.surface_at(p))
+            .max_by(f64::total_cmp)
+    }
+
     /// How deep the water stands over `ground` at `p`, and what it belongs to; negative where the ground covers it.
     fn depth(&self, p: Pt, ground: &dyn Fn(Pt) -> f64) -> Option<(f64, &'a str)> {
         let (surface, water) = self.at(p)?;
@@ -170,8 +180,23 @@ pub(super) fn steps(a: Pt, b: Pt) -> (f64, impl Iterator<Item = Pt>) {
     (length / count.max(1.0), places)
 }
 
+/// How far a road stands over the ground at a place where it is carried over it, in metres: its last piece before a bridge,
+/// which reaches over the bed.
+const CARRIED_M: f64 = 1.0;
+
+/// What water must stand over to lie on a road built at `road` where the finished ground is at `ground`: the ground, but the
+/// road itself where it is carried over the ground, as the water goes through under it there.
+pub(super) fn carriageway_level(road: f64, ground: f64) -> f64 {
+    if road - ground > CARRIED_M {
+        road
+    } else {
+        ground
+    }
+}
+
 /// The stretches of `strips` whose carriageway lies more than [`WET_MIN_M`] under water: `ground` is the finished ground as
-/// the game reads it, and the carriageway is read over [`WET_WIDTH_SHARE`] of its width. A bridge is no ground, and
+/// the game reads it, and the carriageway is read over [`WET_WIDTH_SHARE`] of its width. A bridge is no ground, a road that
+/// is carried more than [`CARRIED_M`] over the ground is wet where the water stands over the road, and
 /// `spared` says where a road is in the water on purpose, with the depth it is given there.
 #[must_use]
 pub fn wet_runs(
@@ -193,12 +218,14 @@ pub fn wet_runs(
             let length = (b.0 - a.0).hypot(b.1 - a.1);
             let normal = (-(b.1 - a.1) / length, (b.0 - a.0) / length);
             for p in places {
+                let road = a.2 + (b.2 - a.2) * (p.0 - a.0).hypot(p.1 - a.1) / length;
+                let level = |q: Pt| carriageway_level(road, ground(q));
                 let deepest = [-1.0, -0.5, 0.0, 0.5, 1.0]
                     .iter()
                     .filter_map(|share| {
                         let across = share * WET_WIDTH_SHARE * strip.half_width;
                         let q = (p.0 + normal.0 * across, p.1 + normal.1 * across);
-                        let (depth, water) = sheets.depth(q, ground)?;
+                        let (depth, water) = sheets.depth(q, &level)?;
                         (depth > WET_MIN_M.max(spared(q))).then_some((depth, water))
                     })
                     .max_by(|x, y| x.0.total_cmp(&y.0));

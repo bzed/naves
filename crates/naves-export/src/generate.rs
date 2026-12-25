@@ -9063,6 +9063,26 @@ pub fn area_patches(lots: &[LotSurface]) -> Vec<AreaPatch> {
         .collect()
 }
 
+/// The roads, the beds of the tracks and the lots as they are built on `ground`, which no water but that of the `fords` may
+/// lie on and no stone may stand on.
+fn built_beside_water(
+    roads: &Roads,
+    beds: &[RoadStrip],
+    fords: &[naves_core::water::crossings::FordZone],
+    ground: &Heightmap,
+) -> Vec<naves_core::water::pieces::Carriageway> {
+    use naves_core::water::pieces::carriageways;
+    let lots = roads
+        .net
+        .lots
+        .as_ref()
+        .map_or_else(Vec::new, |report| area_patches(&report.surfaces));
+    let ford = |p: (f64, f64)| fords.iter().any(|ford| ford.holds_within(p, FORD_SHORE_M));
+    let mut out = carriageways(&roads.profiles.strips, &lots, ground, &ford);
+    out.extend(carriageways(beds, &[], ground, &|_| false));
+    out
+}
+
 /// The deck level of every bridge object: the height of the profile at its start.
 fn deck_levels(roads: &Roads) -> BTreeMap<ObjectId, f64> {
     let mut levels = BTreeMap::new();
@@ -10266,11 +10286,20 @@ pub(crate) fn generate_in_pool(
     }
     let mut generated = road_objects(&roads.net);
     generated.extend(std::mem::take(&mut rail_track.objects));
+    // the terrain is final: what its ground is made of (the stones of the water are chosen by it)
+    let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
     // the visible water of the map: the pieces of every reach, the stones and the lake planes (water plan Task 6). They
     // go in before the user's edits, so that an edit may be pinned to the identity of a water object
     let water_surfaces = roads.water.as_ref().and_then(|plan| {
         let catalog = roads.catalog.as_ref()?;
-        Some(naves_core::water::pieces::surface_objects(
+        let built = built_beside_water(&roads, &rail_beds, &plan.fords, &heightmap);
+        let rocky = |p: (f64, f64)| {
+            matches!(
+                surfaces.at(p.0, p.1),
+                SurfaceClass::Rock | SurfaceClass::Snow
+            )
+        };
+        Some(naves_core::water::pieces::surface_objects_beside(
             &heightmap,
             &plan.network,
             &plan.levels,
@@ -10278,6 +10307,10 @@ pub(crate) fn generate_in_pool(
             catalog,
             project.vegetation.seed,
             &plan.spans,
+            &naves_core::water::pieces::Beside {
+                roads: &built,
+                bare: &rocky,
+            },
         ))
     });
     let water_report = roads
@@ -10338,12 +10371,22 @@ pub(crate) fn generate_in_pool(
         &generated,
     );
     // a water piece stands with its origin below the water surface it shows, and a lake plane with its origin under the
-    // level of its lake: the game's own figures, which `surface_objects` has solved (water plan Task 6, ruling 5)
-    if let Some(surfaces) = water_surfaces.as_ref() {
-        for (object, height) in objects.iter().zip(heights.iter_mut()) {
-            if let Some(level) = object.id.as_ref().and_then(|id| surfaces.levels.get(id)) {
-                *height = narrow(level.height);
+    // level of its lake: the game's own figures, which `surface_objects` has solved (water plan Task 6, ruling 5). A stone
+    // lies as its slope asks, but one the user has moved stands on the ground of its new place
+    let water_levels: BTreeMap<ObjectId, naves_core::water::pieces::Level> = water_surfaces
+        .as_ref()
+        .map_or_else(BTreeMap::new, |surfaces| {
+            let mut levels = surfaces.levels.clone();
+            for id in &applied {
+                if naves_core::water::pieces::is_stone(id) {
+                    levels.remove(id);
+                }
             }
+            levels
+        });
+    for (object, height) in objects.iter().zip(heights.iter_mut()) {
+        if let Some(level) = object.id.as_ref().and_then(|id| water_levels.get(id)) {
+            *height = narrow(level.height);
         }
     }
     // a rail bridge stands with its rail top where the track's rail heads are, `RAIL_HEAD_ABOVE_PROFILE_M` above the profile: its
@@ -10516,11 +10559,7 @@ pub(crate) fn generate_in_pool(
         .iter()
         .map(|object| {
             // a water piece is tilted to the water surface of its reach
-            if let Some(level) = object
-                .id
-                .as_ref()
-                .and_then(|id| water_surfaces.as_ref()?.levels.get(id))
-            {
+            if let Some(level) = object.id.as_ref().and_then(|id| water_levels.get(id)) {
                 return level.pitch;
             }
             object
@@ -10535,7 +10574,6 @@ pub(crate) fn generate_in_pool(
         })
         .collect();
 
-    let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
     warnings.extend(water_warnings);
     if rail_turned_off && has_railway(osm_data.as_deref(), &frame)? {
         warnings.push(

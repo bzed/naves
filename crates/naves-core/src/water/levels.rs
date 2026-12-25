@@ -21,7 +21,7 @@
 //! reach on a cross slope therefore comes down the slope instead of a wall going up beside it (fix round 1, ruling I5),
 //! which only ever lowers a level. The
 //! pieces the water is laid with (water plan Task 6) follow the profile within the pitch of their class
-//! ([`RIVER_MAX_PITCH_DEG`], [`STREAM_MAX_PITCH_DEG`]) and put the drops at their joints; the solve does not shape the
+//! ([`RIVER_RAPID_PITCH_DEG`], [`STREAM_MAX_PITCH_DEG`]) and leave a steeper bed dry; the solve does not shape the
 //! profile to them, and a tagged step — a waterfall, a weir, a dam, a lock gate, a ford — changes nothing about the
 //! profile (ruling 4).
 //!
@@ -81,14 +81,21 @@ pub const SAMPLE_M: f64 = 2.0;
 /// that is no line cannot buy unbounded work (the map of an 8 km terrain is far below it).
 pub const MAX_SAMPLES: usize = 40_000;
 
-/// The steepest a river's water surface may run, in degrees: Chernarus tilts its `river_24` pieces up to 8.3°, so the
-/// water pieces of a river follow their profile up to 8° (section 9.1 of `docs/formats/rail-water-objects.md`, water
-/// plan Task 6, ruling 6). A profile that falls faster is a drop at a joint of the pieces, not a surface of its own.
-pub const RIVER_MAX_PITCH_DEG: f64 = 8.0;
+/// The steepest a river's water surface runs where it can be helped, in degrees: Chernarus tilts its `river_24` pieces up to
+/// 8.3° (section 9.1 of `docs/formats/rail-water-objects.md`). Where the ground falls faster the water comes down ahead of the
+/// drop ([`crate::water::pieces::lowered_surface`]).
+pub const RIVER_EASY_PITCH_DEG: f64 = 8.0;
+
+/// The steepest a river's water surface is taken down ahead of a drop at, in degrees: where 8° would take it down too far.
+pub const RIVER_MAX_PITCH_DEG: f64 = 15.0;
+
+/// The steepest a river's water surface may run, in degrees: a rapid, where the water cannot come down ahead of the drop. A
+/// river that stops dry between two waters looks worse than one steep piece. A profile that falls faster gets no water.
+pub const RIVER_RAPID_PITCH_DEG: f64 = 30.0;
 
 /// The steepest a stream's water surface may run, in degrees: Chernarus tilts its `stream_14` pieces up to 39° on the
-/// steepest stretch and up to about 15° in a steep reach, so a stream follows its profile up to 35° and the drops beyond
-/// that are left at the joints (section 9.1, ruling 6). A creek lays the same pieces and keeps the same pitch.
+/// steepest stretch and up to about 15° in a steep reach, so a stream follows its profile up to 35° and a steeper bed
+/// gets no water (section 9.1, ruling 6). A creek lays the same pieces and keeps the same pitch.
 pub const STREAM_MAX_PITCH_DEG: f64 = 35.0;
 
 /// How far the water of a reach may give way before the solve says so, in metres (fix round 1, ruling 6): a lake backs a

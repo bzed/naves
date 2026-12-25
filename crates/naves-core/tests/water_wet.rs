@@ -130,6 +130,17 @@ fn only_water_of_some_depth_on_the_carriageway_counts() {
     // a strip of 30 cm along the edge of the carriageway is the shoulder's
     assert_eq!(on((10.0, 1.0), 53.7, 12.0), []);
     assert_eq!(on((10.0, 1.0), 53.0, 12.0).len(), 1);
+    // a road carried over the ground, as its last piece before a bridge is, is wet only where the water reaches it
+    let carried = road(&[(0.0, 50.0), (100.0, 50.0)], 13.0);
+    let under = |surface: f64| {
+        wet(
+            std::slice::from_ref(&carried),
+            &[sheet("w", (50.0, 50.0), (10.0, 5.0), surface)],
+            &ground,
+        )
+        .len()
+    };
+    assert_eq!((under(12.0), under(13.5)), (0, 1));
     // a bridge lies on no ground
     let mut bridge = line.clone();
     bridge.bridge = vec![true];
@@ -200,10 +211,13 @@ fn a_stream_the_ground_covers_shows_no_water() {
         vec![(20.0, 200.0), (380.0, 200.0)],
     );
     let (ground, sheets) = built(&base, &net);
+    // but for the last metres, where a stream that ends in nothing runs out
     let hidden = |ground: &Heightmap| {
-        hidden_runs(&net, &BTreeMap::new(), &Sheets::of(&sheets), 400.0, &|p| {
+        let mut runs = hidden_runs(&net, &BTreeMap::new(), &Sheets::of(&sheets), 400.0, &|p| {
             ground.sample_game(p.0, p.1)
-        })
+        });
+        runs.retain(|run| run.x < 370.0 || run.length_m > 8.0);
+        runs
     };
     assert_eq!(hidden(&ground), []);
     // the bed filled again over 60 m of it

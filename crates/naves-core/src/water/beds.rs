@@ -1111,7 +1111,8 @@ fn dig_reach(
         *bed.narrow.entry(reach.class).or_insert(0) += 1;
     }
     // the parts a crossing takes are its own (water plan Task 7): no bed, no bank and no cut there
-    let taken = Taken::of(spans, depth_m, base);
+    let taken = Taken::of(spans, depth_m, base)
+        .running_out((open[1] && reach.class != WaterClass::River).then(|| reach.length_m()));
     let roads = bed.kept_of(&nearest, &taken);
     // a vertex that is nearer to the line of a culvert than to this reach's own is the culvert's: no bed of this one
     let apart = |vertex: usize| {
@@ -1247,7 +1248,14 @@ struct Taken<'a> {
     rise_m: f64,
     cell: f64,
     width: u32,
+    /// The depth of the channel, in metres.
+    depth_m: f64,
+    /// The length of a reach whose water stops at its end, and over how many metres its bed runs out there.
+    runs_out: Option<(f64, f64)>,
 }
+
+/// How many metres of the reach the bed of a water that ends in nothing takes for each metre it rises to its bank top.
+const RUN_OUT_RUN: f64 = 12.0;
 
 impl<'a> Taken<'a> {
     fn of(spans: &'a [ReachSpan], depth_m: f64, base: &Heightmap) -> Taken<'a> {
@@ -1256,7 +1264,17 @@ impl<'a> Taken<'a> {
             rise_m: depth_m - ford_depth(depth_m),
             cell: f64::from(base.cell_m),
             width: base.size,
+            depth_m,
+            runs_out: None,
         }
+    }
+
+    /// With the bed of a stream or a creek running out to the top of its banks at the end of the reach, where its water stops: over
+    /// [`RUN_OUT_RUN`] metres for each metre of its depth, or half of its `length`.
+    fn running_out(mut self, length: Option<f64>) -> Taken<'a> {
+        self.runs_out =
+            length.map(|length| (length, (self.depth_m * RUN_OUT_RUN).min(length / 2.0)));
+        self
     }
 
     /// Whether the reach is not dug at all `along` metres of it.
@@ -1266,9 +1284,15 @@ impl<'a> Taken<'a> {
             .any(|s| s.kind == SpanKind::LeftOut && along >= s.from_m && along <= s.to_m)
     }
 
-    /// How far above the bed of the class a ford raises the bed `along` metres of the reach: all of the way up in the
-    /// ford, and back down at 1:3 along the water beyond it.
+    /// How far above the bed of the class the bed lies `along` metres of the reach: what a ford raises it by, all of the way
+    /// up in the ford and back down at 1:3 along the water beyond it, or what it has risen by where it runs out.
     fn lift(&self, along: f64) -> f64 {
+        let out = self
+            .runs_out
+            .filter(|&(_, run)| run > 0.0)
+            .map_or(0.0, |(length, run)| {
+                self.depth_m * (1.0 - (length - along) / run).clamp(0.0, 1.0)
+            });
         self.spans
             .iter()
             .filter(|s| s.kind == SpanKind::Ford && s.from_m <= s.to_m)
@@ -1276,7 +1300,7 @@ impl<'a> Taken<'a> {
                 let outside = (s.from_m - along).max(along - s.to_m).max(0.0);
                 (self.rise_m - outside / FORD_RAMP_RUN).max(0.0)
             })
-            .fold(0.0, f64::max)
+            .fold(out, f64::max)
     }
 
     /// Whether `vertex`, whose nearest place on the reach is `along`, lies on the road or the rail of a span of `kind`

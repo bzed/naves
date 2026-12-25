@@ -331,6 +331,9 @@ pub enum Rule {
     /// of the reach, or the ground inside a lake's plane and outside its outline lying under the surface (spec 5.5,
     /// water plan Task 6). The message names the water, how far it stands over and how long the run is.
     WaterLeak,
+    /// The water of a reach steps down at a joint of its pieces, or where it flows into other water, by more than
+    /// [`crate::water::pieces::STEP_JOINT_M`]. One finding a reach, with how many joints and the highest step.
+    WaterStep,
     /// The underside of a bridge's deck less than [`crate::water::WATER_CLEARANCE_M`] over the water under it (spec 5.6,
     /// water plan Task 7). The message names the bridge and what is left.
     WaterClearance,
@@ -346,7 +349,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 105] = [
+    pub const ALL: [Rule; 106] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -447,6 +450,7 @@ impl Rule {
         Rule::LakeTooShallow,
         Rule::RiverWiderThanPieces,
         Rule::WaterLeak,
+        Rule::WaterStep,
         Rule::WaterClearance,
         Rule::PowerLineInterrupted,
         Rule::PowerSpanWithoutWires,
@@ -501,6 +505,7 @@ impl Rule {
                 | Rule::LakeTooShallow
                 | Rule::RiverWiderThanPieces
                 | Rule::WaterLeak
+                | Rule::WaterStep
                 | Rule::WaterClearance
                 | Rule::PowerLineInterrupted
                 | Rule::PowerSpanWithoutWires
@@ -614,6 +619,7 @@ impl Rule {
             Rule::LakeTooShallow => "lake_too_shallow",
             Rule::RiverWiderThanPieces => "river_wider_than_pieces",
             Rule::WaterLeak => "water_leak",
+            Rule::WaterStep => "water_step",
             Rule::WaterClearance => "water_clearance",
             Rule::PowerLineInterrupted => "power_line_interrupted",
             Rule::PowerSpanWithoutWires => "power_span_without_wires",

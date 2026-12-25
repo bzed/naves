@@ -658,6 +658,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::LakeTooShallow,
         Rule::RiverWiderThanPieces,
         Rule::WaterLeak,
+        Rule::WaterStep,
         Rule::WaterClearance,
         Rule::PowerLineInterrupted,
         Rule::PowerSpanWithoutWires,
@@ -732,6 +733,7 @@ fn the_water_rules_have_their_ids_and_are_build_only() {
         (Rule::WaterwayUphill, "waterway_uphill"),
         (Rule::RiverWiderThanPieces, "river_wider_than_pieces"),
         (Rule::WaterLeak, "water_leak"),
+        (Rule::WaterStep, "water_step"),
         (Rule::WaterClearance, "water_clearance"),
     ] {
         assert_eq!(rule.id(), id);

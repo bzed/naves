@@ -22,11 +22,11 @@ use naves_core::corridor::{Pt, WaterClass};
 use naves_core::heightmap::Heightmap;
 use naves_core::water::beds::carve;
 use naves_core::water::crossings::{ReachSpan, Spans};
-use naves_core::water::levels::{Levels, RIVER_MAX_PITCH_DEG, STREAM_MAX_PITCH_DEG};
+use naves_core::water::levels::{Levels, RIVER_RAPID_PITCH_DEG, STREAM_MAX_PITCH_DEG};
 use naves_core::water::network::FlowNetwork;
 use naves_core::water::pieces::{
     PROFILE_ABOVE_M, RIVER_ORIGIN_BELOW_SURFACE_M, STREAM_ORIGIN_BELOW_SURFACE_M, Surfaces,
-    lake_planes, surface_objects,
+    is_stone, lake_planes, surface_objects,
 };
 use waterfix::{bent_line, dry_catalog, grid, levels_of, one_reach, water_catalog};
 
@@ -122,11 +122,7 @@ fn sheets_of(
     surfaces
         .objects
         .iter()
-        .filter(|o| {
-            o.id.feature == reach
-                && o.id.preset.starts_with("water")
-                && o.id.preset != "water-stones"
-        })
+        .filter(|o| o.id.feature == reach && o.id.preset.starts_with("water") && !is_stone(&o.id))
         .map(|o| {
             let piece = catalog
                 .water()
@@ -153,7 +149,7 @@ struct Report {
     samples: usize,
     /// Samples no piece lies over.
     uncovered: Vec<f64>,
-    /// Samples near no steep place where no covering piece has its surface within -0.20 / +0.10 m of the profile.
+    /// Samples near no steep place where no covering piece has its surface within -0.25 / +0.10 m of the profile.
     off_profile: Vec<(f64, f64)>,
     /// The largest rise of the highest visible surface from one sample to the next, in metres, and where.
     worst_rise: (f64, f64),
@@ -173,7 +169,7 @@ fn measure(net: &FlowNetwork, base: &Heightmap, class: WaterClass) -> Report {
     let sheets = sheets_of(&surfaces, &catalog, &reach.id, class);
     let knots = &levels.reach_surface[&reach.id];
     let limit = match class {
-        WaterClass::River => RIVER_MAX_PITCH_DEG,
+        WaterClass::River => RIVER_RAPID_PITCH_DEG,
         _ => STREAM_MAX_PITCH_DEG,
     }
     .to_radians()
@@ -203,13 +199,18 @@ fn measure(net: &FlowNetwork, base: &Heightmap, class: WaterClass) -> Report {
             .collect();
         report.samples += 1;
         if covering.is_empty() {
-            report.uncovered.push(a);
+            // a place too steep for the pieces is dry, with less than 8 m of water beside it
+            if !steep.iter().any(|&s| (s - a).abs() <= 9.0) {
+                report.uncovered.push(a);
+            }
         } else {
             let longest = covering.iter().map(|c| c.1).fold(0.0, f64::max);
-            let near_steep = steep.iter().any(|&s| (s - a).abs() <= longest);
+            // the ends of the water are brought into the bed
+            let near_end = a <= longest || total - a <= longest;
+            let near_steep = near_end || steep.iter().any(|&s| (s - a).abs() <= longest);
             let good = covering
                 .iter()
-                .any(|&(h, _)| h >= profile - 0.20 - 1e-4 && h <= profile + PROFILE_ABOVE_M + 1e-4);
+                .any(|&(h, _)| h >= profile - 0.25 - 1e-4 && h <= profile + PROFILE_ABOVE_M + 1e-4);
             if !good && !near_steep {
                 report.off_profile.push((a, covering[0].0 - profile));
             }
@@ -270,7 +271,7 @@ fn assert_clean(name: &str, report: &Report) {
     );
     assert!(
         report.off_profile.is_empty(),
-        "{name}: {} samples have no piece within -0.20/+0.10 m of the profile, e.g. {:?}",
+        "{name}: {} samples have no piece within -0.25/+0.10 m of the profile, e.g. {:?}",
         report.off_profile.len(),
         report.off_profile.iter().take(3).collect::<Vec<_>>()
     );
@@ -312,8 +313,8 @@ fn a_bumpy_steep_stream_is_followed_within_the_tolerance() {
 }
 
 #[test]
-fn a_waterfall_of_five_metres_is_a_drop_at_a_joint() {
-    // A drop of 5 m over 3 m in a gentle stream: the water falls at a joint of the pieces, never rises, and the stream
+fn a_waterfall_of_five_metres_is_left_dry() {
+    // A drop of 5 m over 3 m in a gentle stream: the fall gets no piece, the water never rises, and the stream
     // away from the fall is on its profile.
     let base = grid(1.0, 400.0, |_, y| {
         let y = y - 100.0;
@@ -460,12 +461,13 @@ fn lay_raw(net: &FlowNetwork, base: &Heightmap, levels: &Levels) -> Surfaces {
 
 #[test]
 fn no_piece_is_pitched_beyond_the_limit_of_its_class() {
-    // The game tilts a stream piece to 35 degrees and a river piece to 8 degrees, no more. On a slope steeper than that, the
-    // water falls at the joints; the pitch of every laid piece is asserted here, not only the shape of the result.
-    for (class, grade, limit_deg) in [
-        (WaterClass::Stream, 1.2, STREAM_MAX_PITCH_DEG),
-        (WaterClass::River, 0.3, RIVER_MAX_PITCH_DEG),
+    // A piece follows its profile up to the limit of its class. Just under the limit every piece uses it; the first and the
+    // last of a stream, which are brought into the bed, may be tilted a quarter steeper.
+    for (class, limit_deg) in [
+        (WaterClass::Stream, STREAM_MAX_PITCH_DEG),
+        (WaterClass::River, RIVER_RAPID_PITCH_DEG),
     ] {
+        let grade = limit_deg.to_radians().tan() - 0.01;
         let base = grid(2.0, 600.0, |_, y| 800.0 - grade * (y - 100.0).max(0.0));
         let net = one_reach(
             "1#0",
@@ -479,12 +481,15 @@ fn no_piece_is_pitched_beyond_the_limit_of_its_class() {
         );
         let (surfaces, _) = lay(&net, &base, &water_catalog());
         let limit = limit_deg.to_radians();
-        let pitches: Vec<f64> = surfaces
+        let mut pitches: Vec<f64> = surfaces
             .levels
             .iter()
-            .filter(|(id, _)| id.preset.starts_with("water") && id.preset != "water-stones")
+            .filter(|(id, _)| id.preset == "water")
             .map(|(_, level)| level.pitch.abs())
             .collect();
+        for end in [pitches.pop(), Some(pitches.remove(0))] {
+            assert!(end.unwrap().tan() <= limit.tan() + 0.25 + 1e-9);
+        }
         assert!(pitches.len() > 5, "{class:?}: {} pieces", pitches.len());
         let worst = pitches.iter().copied().fold(0.0, f64::max);
         assert!(

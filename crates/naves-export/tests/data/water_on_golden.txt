@@ -106,11 +106,8 @@ water/402#0/6 dz\water\streams\stream_14_24.p3d 649.368 845.832 499.610 -178.507
 water/402#0/7 dz\water\streams\stream_14_24.p3d 649.160 837.834 499.610 -178.507 0.000 0.350
 water/402#0/8 dz\water\streams\stream_14_24.p3d 648.938 829.337 499.610 -178.507 0.000 0.400
 water/402#0/9 dz\water\streams\stream_14_24.p3d 648.715 820.780 499.610 -178.507 0.000 0.400
-water-stones/402#0/0 dz\water\streambed\misc\stones_sand_bar.p3d 651.845 889.282 499.400 151.261 0.000 1.000
-water-stones/402#0/1 dz\water\streambed\misc\stones_sand_bar.p3d 650.773 874.305 497.983 85.371 0.000 1.000
-water-stones/402#0/2 dz\water\streambed\misc\stones_sand_bar.p3d 648.805 859.351 499.400 141.521 0.000 1.000
-water-stones/402#0/3 dz\water\streambed\misc\stones_sand_bar.p3d 647.883 844.370 499.570 10.313 0.000 1.000
-water-stones/402#0/4 dz\water\streambed\misc\stones_sand_bar.p3d 648.332 829.353 499.432 280.749 0.000 1.000
+water-stones/402#0/1 dz\water\streambed\misc\stones_sand_bar.p3d 650.773 874.305 497.883 85.371 0.000 1.000
+water-stones/402#0/2 dz\water\streambed\misc\stones_sand_bar.p3d 648.805 859.351 499.300 -90.000 5.344 1.000
 water/403#0/0 dz\water\streams\stream_14_24.p3d 700.683 891.510 499.610 -178.507 0.000 0.350
 water/403#0/1 dz\water\streams\stream_14_24.p3d 700.461 883.013 499.610 -178.507 0.000 0.400
 water/403#0/2 dz\water\streams\stream_14_24.p3d 700.266 875.516 499.610 -178.507 0.000 0.267
@@ -122,11 +119,10 @@ water/403#0/7 dz\water\streams\stream_14_24.p3d 699.315 839.028 499.610 -178.507
 water/403#0/8 dz\water\streams\stream_14_24.p3d 699.133 832.030 499.610 -178.507 0.000 0.329
 water/403#0/9 dz\water\streams\stream_14_24.p3d 698.950 825.033 499.610 -178.507 0.000 0.329
 water/403#0/10 dz\water\streams\stream_14_24.p3d 698.779 818.475 499.610 -178.507 0.000 0.329
-water-stones/403#0/0 dz\water\streambed\misc\stones_sand_bar.p3d 700.752 888.007 499.600 162.147 0.000 1.000
-water-stones/403#0/1 dz\water\streambed\misc\stones_sand_bar.p3d 700.848 873.000 497.983 330.024 0.000 1.000
-water-stones/403#0/2 dz\water\streambed\misc\stones_sand_bar.p3d 700.311 858.008 499.600 42.399 0.000 1.000
-water-stones/403#0/3 dz\water\streambed\misc\stones_sand_bar.p3d 699.916 843.014 499.600 224.026 0.000 1.000
-water-stones/403#0/4 dz\water\streambed\misc\stones_sand_bar.p3d 699.375 828.023 499.632 262.988 0.000 1.000
+water-stones/403#0/1 dz\water\streambed\misc\stones_sand_bar.p3d 700.848 873.000 497.883 330.024 0.000 1.000
+water-stones/403#0/2 dz\water\streambed\misc\stones_sand_bar.p3d 700.311 858.008 499.500 42.399 0.000 1.000
+water-stones/403#0/3 dz\water\streambed\misc\stones_sand_bar.p3d 699.916 843.014 499.500 224.026 0.000 1.000
+water-stones/403#0/4 dz\water\streambed\misc\stones_sand_bar.p3d 699.375 828.023 499.532 -90.000 -5.711 1.000
 water/404#0/0 dz\water\streams\river_24_24.p3d 731.285 891.213 499.530 -178.508 0.000 1.000
 water/404#0/1 dz\water\streams\river_24_24.p3d 730.433 877.731 499.530 -178.508 0.000 1.000
 water/404#0/2 dz\water\streams\river_24_24.p3d 728.807 856.230 499.530 -178.508 0.000 1.000
@@ -147,12 +143,10 @@ water/407#0/7 dz\water\streams\stream_14_24.p3d 248.992 485.549 499.610 -178.503
 water/407#0/8 dz\water\streams\stream_14_24.p3d 248.783 477.551 499.610 -178.503 0.000 0.350
 water/407#0/9 dz\water\streams\stream_14_24.p3d 248.561 469.054 499.610 -178.503 0.000 0.400
 water/407#0/10 dz\water\streams\stream_14_24.p3d 248.338 460.516 499.610 -178.503 0.000 0.400
-water-stones/407#0/0 dz\water\streambed\misc\stones_sand_bar.p3d 251.034 549.097 499.400 114.019 0.000 1.000
-water-stones/407#0/1 dz\water\streambed\misc\stones_sand_bar.p3d 249.194 534.140 499.648 256.685 0.000 1.000
-water-stones/407#0/2 dz\water\streambed\misc\stones_sand_bar.p3d 249.036 519.139 499.400 168.450 0.000 1.000
-water-stones/407#0/3 dz\water\streambed\misc\stones_sand_bar.p3d 248.327 489.147 499.400 29.221 0.000 1.000
-water-stones/407#0/4 dz\water\streambed\misc\stones_sand_bar.p3d 249.228 474.118 499.400 230.329 0.000 1.000
-water-stones/407#0/5 dz\water\streambed\misc\stones_sand_bar.p3d 249.238 459.113 499.400 119.175 0.000 1.000
+water-stones/407#0/0 dz\water\streambed\misc\stones_sand_bar.p3d 251.034 549.097 499.300 114.019 0.000 1.000
+water-stones/407#0/4 dz\water\streambed\misc\stones_sand_bar.p3d 248.327 489.147 499.300 -90.000 6.104 1.000
+water-stones/407#0/5 dz\water\streambed\misc\stones_sand_bar.p3d 249.228 474.118 499.300 230.329 0.000 1.000
+water-stones/407#0/6 dz\water\streambed\misc\stones_sand_bar.p3d 249.238 459.113 499.678 174.305 4.831 1.000
 road/409:426-427/0 dz\structures\roads\parts\mud_25.p3d 910.827 877.535 499.183 -178.509 0.000 1.000
 road/409:426-427/1 dz\structures\roads\parts\mud_12.p3d 910.339 858.791 499.183 -178.509 0.000 1.000
 road/409:426-427/4294967294 dz\structures\roads\parts\mud_6konec.p3d 911.234 893.155 499.189 -178.509 0.000 1.000
@@ -163,9 +157,7 @@ water/410#0/2 dz\water\streams\stream_14_24.p3d 788.705 863.159 499.610 -88.508 
 water/410#0/3 dz\water\streams\stream_14_24.p3d 779.708 863.394 499.610 -88.508 0.000 0.400
 water/410#0/4 dz\water\streams\stream_14_24.p3d 771.211 863.615 499.610 -88.508 0.000 0.350
 water/410#0/5 dz\water\streams\stream_14_24.p3d 763.660 863.812 499.610 -88.508 0.000 0.343
-water-stones/410#0/0 dz\water\streambed\misc\stones_sand_bar.p3d 802.717 863.422 499.442 221.735 0.000 1.000
-water-stones/410#0/1 dz\water\streambed\misc\stones_sand_bar.p3d 787.675 861.998 499.400 201.681 0.000 1.000
-water-stones/410#0/2 dz\water\streambed\misc\stones_sand_bar.p3d 772.742 864.794 498.000 21.772 0.000 1.000
+water-stones/410#0/2 dz\water\streambed\misc\stones_sand_bar.p3d 772.742 864.794 497.900 21.772 0.000 1.000
 water/osm/way/405/0 dz\water\ponds\lake_50x50.p3d 872.655 355.031 499.900 1.000 0.000 1.040
 water/osm/way/405/1 dz\water\ponds\lake_50x50.p3d 902.447 354.511 499.900 1.000 0.000 1.040
 water/osm/way/405/2 dz\water\ponds\lake_50x50.p3d 932.240 353.991 499.900 1.000 0.000 1.040
@@ -295,8 +287,8 @@ heights 480 192 511363.47
 heights 0 224 512000.00
 heights 32 224 512000.00
 heights 64 224 512000.00
-heights 96 224 511986.20
-heights 128 224 511986.32
+heights 96 224 511987.96
+heights 128 224 511988.10
 heights 160 224 511999.79
 heights 192 224 511652.25
 heights 224 224 509890.48
@@ -398,8 +390,8 @@ heights 192 416 511809.78
 heights 224 416 510189.62
 heights 256 416 509631.64
 heights 288 416 511405.41
-heights 320 416 511804.55
-heights 352 416 511048.80
+heights 320 416 511807.49
+heights 352 416 511050.53
 heights 384 416 510969.25
 heights 416 416 511676.81
 heights 448 416 511619.21

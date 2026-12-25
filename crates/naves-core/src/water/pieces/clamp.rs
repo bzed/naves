@@ -24,7 +24,7 @@ use crate::corridor::{Pt, WaterClass};
 use crate::heightmap::Heightmap;
 use crate::roadnet::NO_NODE;
 use crate::water::BANK_FREEBOARD_M;
-use crate::water::levels::Levels;
+use crate::water::levels::{Levels, RIVER_EASY_PITCH_DEG, RIVER_MAX_PITCH_DEG};
 use crate::water::network::{FlowNetwork, Reach};
 
 /// How far over the finished ground plus the water depth the surface of a reach may stand before it is taken down, in
@@ -112,7 +112,50 @@ pub fn lowered_surface(
         }
         lowered.push((along, surface));
     }
+    if reach.class == WaterClass::River {
+        changed |= ease(&mut lowered, (depth - RIVER_WATER_MIN_M).max(0.0));
+    }
     if changed { lowered } else { knots.to_vec() }
+}
+
+/// The least water a river keeps over its bed where its surface is taken down ahead of a drop, in metres.
+pub const RIVER_WATER_MIN_M: f64 = 0.5;
+
+/// How far the surface of a river is taken down ahead of a drop to run at [`RIVER_EASY_PITCH_DEG`], in metres; for more it
+/// runs steeper, at [`RIVER_MAX_PITCH_DEG`].
+const EASY_LOWER_M: f64 = 1.0;
+
+/// Takes the surface of a river, falling `knots` of (metres along, height), down ahead of its drops, so that it runs no
+/// steeper than the pieces are tilted instead of stepping down at a joint: at [`RIVER_EASY_PITCH_DEG`], and where that takes
+/// more than [`EASY_LOWER_M`], at [`RIVER_MAX_PITCH_DEG`]. It is taken down by at most `most_m`; what is left of a higher
+/// drop stays one. Whether anything changed.
+fn ease(knots: &mut [(f64, f64)], most_m: f64) -> bool {
+    let given: Vec<f64> = knots.iter().map(|knot| knot.1).collect();
+    // the highest surface under the given one that falls no faster than `tan`: from the end up, no knot stands higher over
+    // the next than that
+    let hold = |knots: &mut [(f64, f64)], degrees: f64| {
+        let tan = degrees.to_radians().tan();
+        let mut below: Option<(f64, f64)> = None;
+        for knot in knots.iter_mut().rev() {
+            if let Some((along, height)) = below {
+                knot.1 = knot.1.min(height + tan * (along - knot.0));
+            }
+            below = Some(*knot);
+        }
+    };
+    let floor = |knots: &mut [(f64, f64)], most: f64| {
+        for (knot, given) in knots.iter_mut().zip(&given) {
+            knot.1 = knot.1.max(given - most);
+        }
+    };
+    hold(knots, RIVER_EASY_PITCH_DEG);
+    floor(knots, EASY_LOWER_M.min(most_m));
+    hold(knots, RIVER_MAX_PITCH_DEG);
+    floor(knots, most_m);
+    knots
+        .iter()
+        .zip(&given)
+        .any(|(knot, given)| knot.1 < given - 1e-9)
 }
 
 /// `levels` with the surface of every reach of `net` lowered by [`lowered_surface`] to the finished ground `base`, from the

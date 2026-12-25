@@ -552,6 +552,13 @@ Water where it should not be seen. Three cases give the finding:
 
 Only the build reports it, not the GUI or the MCP tools.
 
+**`water_step` (warning)**
+Two water pieces of a river or stream that follow each other, or the last piece and the lake it runs into, meet with a
+step of more than 0.3 m, which shows as the edge of a sheet. One finding per reach names the highest step, which is the
+place of the finding, and how many there are. It mostly happens at a sharp bend on a slope, or where a lake stands lower
+than the end of its stream. Draw the bend or the mouth more closely in OpenStreetMap, or put rocks there in the editor.
+Only the build reports it, not the GUI or the MCP tools.
+
 ## Vegetation
 
 The vegetation stage is not switched on yet (see [Vegetation](vegetation.md)); these findings and errors are those it

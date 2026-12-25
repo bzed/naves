@@ -1393,6 +1393,13 @@ fn an_edit_on_a_water_object_survives_a_rebuild() {
         .find(|object| object.model.contains("stones"))
         .cloned()
         .expect("a stone");
+    let other_stone = before
+        .objects
+        .iter()
+        .rfind(|object| object.model.contains("stones"))
+        .cloned()
+        .expect("another stone");
+    assert_ne!(stone.id, other_stone.id);
     let plane = find("lake_").expect("a lake plane");
     let made = before.objects.iter().filter(|o| is_water_object(o)).count();
     let mut edits = ObjectEdits::default();
@@ -1416,6 +1423,24 @@ fn an_edit_on_a_water_object_survives_a_rebuild() {
             generated_at: (lat, lon),
             generated_yaw_deg: stone.yaw.to_degrees(),
             edit: ObjectAction::Deleted,
+            by: By::User,
+        })
+        .unwrap();
+    // a stone moved off its bed, up the slope
+    let (lat, lon) = frame.to_geo(other_stone.x, other_stone.y).unwrap();
+    let stone_at = frame
+        .to_geo(other_stone.x + 25.0, other_stone.y + 25.0)
+        .unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: other_stone.id.clone().expect("the stone has an id"),
+            generated_model: other_stone.model.clone(),
+            generated_at: (lat, lon),
+            generated_yaw_deg: other_stone.yaw.to_degrees(),
+            edit: ObjectAction::Moved {
+                at: stone_at,
+                yaw_deg: 0.0,
+            },
             by: By::User,
         })
         .unwrap();
@@ -1456,6 +1481,21 @@ fn an_edit_on_a_water_object_survives_a_rebuild() {
         "the moved piece is turned {:.1} degrees",
         moved.yaw.to_degrees()
     );
+    // the moved stone stands level on the ground of its new place, not as it lay in its bed
+    let index = after
+        .objects
+        .iter()
+        .position(|object| object.id.as_ref() == other_stone.id.as_ref())
+        .expect("the moved stone is still there");
+    let ground = after
+        .heightmap
+        .sample_game(after.objects[index].x, after.objects[index].y);
+    assert!(
+        (f64::from(after.heights[index]) - ground).abs() < 0.2,
+        "the moved stone stands at {:.2} m, the ground at {ground:.2} m",
+        after.heights[index]
+    );
+    assert!(after.pitches[index].abs() < 1e-9);
     // the deleted one is gone, and nothing of the stage makes it back
     assert!(
         after
@@ -1479,7 +1519,7 @@ fn an_edit_on_a_water_object_survives_a_rebuild() {
         "the build made {now} water objects after the edits, not the {made} before them less the deleted one"
     );
     assert_eq!(
-        after.objects_report.edited, 3,
+        after.objects_report.edited, 4,
         "the build applied the edits of {} objects",
         after.objects_report.edited
     );
@@ -1836,6 +1876,21 @@ fn wade(solve: naves_core::project::HeightSolve) {
 fn a_road_and_a_track_over_a_stream_keep_their_ground() {
     for roads in [true, false] {
         let (on, off, frame) = crossing_builds(roads, naves_core::project::HeightSolve::default());
+        // no stone on the lines or beside them: the road at y = 500 and the track at y = 800
+        for stone in on.objects.iter().filter(|o| o.model.contains("stones")) {
+            for y in if roads {
+                vec![500.0, 800.0]
+            } else {
+                vec![800.0]
+            } {
+                let line = in_the_build(&frame, 700.0, y).1;
+                assert!(
+                    (stone.y - line).abs() > 5.0,
+                    "a stone lies {:.1} m off the line at y = {y}",
+                    (stone.y - line).abs()
+                );
+            }
+        }
         let mut places = vec![(700.0, 800.0)];
         if roads {
             places.push((700.0, 500.0));

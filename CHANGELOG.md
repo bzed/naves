@@ -13,6 +13,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Streams and rivers without steps** (with the water stage, which is still off): the water follows its bed without a
+  ladder of strips, a stream up to 35° and a river up to 30°, mostly under 15°. A steeper bed is a dry gully with boulders, and the water
+  ends under the bed there. A stream that simply stops runs out smoothly. No water is laid over the carriageway of a
+  road that is no ford and no bridge, nor over a track or lot. Stones are tilted with their ground, keep off roads, and
+  flat slabs no longer lie on slopes, rock or snow. The new finding `water_step` tells steps over 0.3 m that are left.
+
 - **Lakes stand at the low side of their shore** (with the water stage, which is still off): the level is the height a
   tenth of the outline lies under, no longer the median of it, so that a pond on a slope hangs over less dry ground.
 

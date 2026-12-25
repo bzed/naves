@@ -29,8 +29,8 @@ use naves_core::validate::{Rule, Violation};
 use naves_core::water::beds::{BedKind, DEEP_CUT_M, Moved, Water, carve};
 use naves_core::water::crossings::ReachSpan;
 use naves_core::water::levels::{
-    BACKWATER_REPORT_M, LAKE_LOWER_MAX_M, Levels, RIVER_MAX_PITCH_DEG, STREAM_MAX_PITCH_DEG,
-    water_levels,
+    BACKWATER_REPORT_M, LAKE_LOWER_MAX_M, Levels, RIVER_MAX_PITCH_DEG, RIVER_RAPID_PITCH_DEG,
+    STREAM_MAX_PITCH_DEG, water_levels,
 };
 use naves_core::water::network::{
     FlowNetwork, Lake, MovedReach, NodeRef, Reach, flow_network, lines_as_built, moved_reaches,
@@ -2746,10 +2746,12 @@ fn the_switch_is_off() {
 /// The pitch the pieces of a class may run at and the lattice they meet on, in degrees and metres: the game's own
 /// figures (section 9.1 of `docs/formats/rail-water-objects.md`: Chernarus tilts its river pieces up to 8.3° and its
 /// stream pieces up to 39°), which the fitting of the pieces reads (water plan Task 6, ruling 6) though the level solve
-/// no longer shapes the profile to them (fix round 1, ruling 4).
+/// no longer shapes the profile to them (fix round 1, ruling 4). A river's pieces are tilted steeper than that where it
+/// comes down to a fall, which a step would show more.
 #[test]
 fn the_pitches_of_the_pieces_are_the_specs() {
-    assert!((RIVER_MAX_PITCH_DEG - 8.0).abs() < 1e-12);
+    assert!((RIVER_MAX_PITCH_DEG - 15.0).abs() < 1e-12);
+    assert!((RIVER_RAPID_PITCH_DEG - 30.0).abs() < 1e-12);
     assert!((STREAM_MAX_PITCH_DEG - 35.0).abs() < 1e-12);
 }
 
@@ -5219,7 +5221,8 @@ fn a_bank_on_a_cross_slope_has_its_crest_on_the_first_vertices_outside_the_bed()
             };
             let inside = |col: u32, row: u32| {
                 let along = along_of(col, row);
-                along >= 2.0 && along <= run - 2.0
+                // the bed runs out over its last metres
+                along >= 2.0 && along <= run - 10.0
             };
             // the bed the carve dug: the ground it lowered
             let mut bed: BTreeSet<(u32, u32)> = BTreeSet::new();
@@ -5486,6 +5489,9 @@ fn triangle_at(hm: &Heightmap, at: (f64, f64), flip: bool) -> f64 {
     }
 }
 
+/// Over how many metres the bed of a stream or a creek runs out where it ends in nothing, at the most, on cells of 4 m.
+const RUN_OUT_M: f64 = 12.0;
+
 #[test]
 fn a_narrow_bed_is_dug_where_its_line_runs_between_or_across_the_rows() {
     // A bed narrower than two cells is a V of one cell width, and the V takes every vertex of the cells its centre line
@@ -5517,7 +5523,7 @@ fn a_narrow_bed_is_dug_where_its_line_runs_between_or_across_the_rows() {
         let allowed = bed + 0.05;
         let length = (points[1].0 - points[0].0).hypot(points[1].1 - points[0].1);
         let mut along = 0.0_f64;
-        while along <= length {
+        while along <= length - RUN_OUT_M {
             let t = along / length;
             let at = (
                 points[0].0 + (points[1].0 - points[0].0) * t,
@@ -5588,7 +5594,13 @@ fn no_reach_is_left_undug() {
         let depth = reach.channel.depth_m;
         let length = reach.length_m();
         let mut along = 0.0_f64;
-        while along <= length {
+        // a stream and a creek run out where they end in nothing
+        let dug = if reach.class == WaterClass::River {
+            length
+        } else {
+            length - RUN_OUT_M
+        };
+        while along <= dug {
             let at = reach
                 .at(along / length)
                 .unwrap_or_else(|| panic!("{} has no place at {along} m", reach.id));
@@ -5626,7 +5638,7 @@ fn the_lower_bed_wins_at_a_confluence_and_leaves_no_wall() {
     let low = line_of(
         "down#0",
         WaterClass::Stream,
-        vec![(50.0, 50.0), (50.0, 10.0)],
+        vec![(50.0, 50.0), (50.0, 2.0)],
         [2, 3],
     );
     let net = net_of(vec![high, low]);
@@ -6381,7 +6393,7 @@ fn the_ground_on_the_centre_line_of_a_steep_reach_stays_under_its_water() {
                             // the bed's full depth under the bank top, not only the water's surface: the water keeps its depth
                             let depth = Channel::of(class, None).depth_m;
                             let mut along = 2.0 * cell;
-                            while along <= run - 2.0 * cell {
+                            while along <= run - 2.0 * cell - RUN_OUT_M {
                                 let at = (from.0 + dir.0 * along, from.1 + dir.1 * along);
                                 let surface = levels.bank_top("s#0", along).unwrap() - depth;
                                 let reads = [
@@ -6767,7 +6779,9 @@ fn pieces_in_order(
     let mut found: Vec<(f64, naves_core::objects::GeneratedObject, WaterLevel)> = surfaces
         .objects
         .iter()
-        .filter(|object| object.id.feature == reach.id && object.id.preset.starts_with("water"))
+        .filter(|object| {
+            object.id.feature == reach.id && !naves_core::water::pieces::is_stone(&object.id)
+        })
         .filter_map(|object| {
             let level = *surfaces.levels.get(&object.id)?;
             let along = arclength_of(&reach.points, (object.x, object.y));
@@ -7129,12 +7143,13 @@ fn stones_are_seeded_and_stable() {
         3.0,
         bent_line((100.0, 100.0), &[0.0], 200.0),
     );
-    let elsewhere = one_reach(
+    let mut elsewhere = one_reach(
         "2#0",
         WaterClass::Stream,
         3.0,
         bent_line((400.0, 100.0), &[0.0], 200.0),
     );
+    elsewhere.reaches[0].nodes = [3, 4];
     let stones_of = |net: &FlowNetwork, seed: u64| -> Vec<(String, f64, f64, f64, String)> {
         let (levels, _) = levels_of(net, &base);
         let planes = naves_core::water::pieces::lake_planes(&base, net, &levels, &water_catalog());
@@ -7687,13 +7702,14 @@ fn nothing_is_cut_behind_an_end_where_the_water_starts_or_stops() {
             vertex_at(&base, col, row),
         );
     }
-    // the water has its bed up to both ends
-    for col in [30, 31, 69, 70] {
+    // the water has its bed from its start on, and it runs out to its bank top at its end
+    for col in [30, 31, 60] {
         assert_close(
             vertex_at(&carved.heightmap, col, 50),
             bed_of(WaterClass::Stream, 100.0),
         );
     }
+    assert_close(vertex_at(&carved.heightmap, 70, 50), 100.0);
 }
 
 #[test]
