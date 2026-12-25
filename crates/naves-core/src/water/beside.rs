@@ -63,7 +63,7 @@ pub struct HighRun {
 
 /// The stretches of `strips` with water on them or within `beside_m` of their edge that stands more than [`HIGH_MIN_M`] above them,
 /// and no ground between the two that keeps it in. `ground` is the finished ground as the game reads it. Past the end of a
-/// strip, and past a bridge at either side of it, the water is looked for as far ahead and round the corners ([`past_the_end`]).
+/// strip, and past a bridge at either side of it, the water is looked for as far ahead and round the corners (`past_the_end`).
 /// A bridge has no water beside it, and a place `spared` holds (a ford) is left out.
 #[must_use]
 pub fn high_runs(
