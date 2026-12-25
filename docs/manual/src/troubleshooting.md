@@ -229,7 +229,9 @@ With the water stage on: a road (or a railway) still lacks room to the channel o
 corridor step, and no cause is known for it. The message names the road or railway stretch, the water, how many metres of
 room are missing and over what length. The step moves whichever of the two is cheaper to move and shares the shortfall
 with the other, so a run can stay short simply because moving further costs more than it gains; a road held by the step
-itself near that place (to keep it out of water, or from a detour) is also listed here. Move one of the two lines in the editor. Only the
+itself near that place (to keep it out of water, or from a detour) is also listed here. A river drawn as an area is never
+moved: where it lacks the room of a bed beside the finished roads, tracks and lots, `road_water_conflict` tells the river, over
+how many metres and the first place. Move one of the two lines in the editor. Only the
 build reports them, not the GUI or the MCP tools.
 
 **`corridor_road_dropped` (information)**
@@ -294,8 +296,8 @@ path, 10 m more on both sides) and the finding says so; the track of an active l
 reports it, not the GUI or the MCP tools.
 
 **`trackbed_gives_way` (information)**
-With the water stage on: an abandoned railway runs so near to a river that the river would have no bed beside it. The trackbed
-is interrupted there (no profile, no bed, no path, 10 m more on both sides) and the river has its bed. Nothing needs
+With the water stage on: an abandoned railway crosses the bed of a river without a bridge, or runs so near to a river that it
+would have no bed beside it. The trackbed is interrupted there (no profile, no bed, no path, 10 m more on both sides) and the river has its bed. Nothing needs
 fixing. Only the build reports it, not the GUI or the MCP tools.
 
 **`rail_tunnel_omitted` (warning)**

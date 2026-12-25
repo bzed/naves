@@ -13,11 +13,12 @@
 //! and the ground it climbs or falls. The search is exact over whole metres and has no randomness. A move that would add or
 //! lose a crossing with a road, a track or other water is given up around that place.
 //!
-//! The ends of a reach at a confluence or a lake stay, and so does the water under a bridge, at a weir or a fall.
+//! The ends of a reach at a confluence or a lake stay, and so does the water under a bridge, at a weir or a fall, and all of a
+//! river that is drawn as an area ([`AsideReport::stayed`]): its line would leave the area it is painted and tested by.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rstar::primitives::{GeomWithData, Line};
+use rstar::primitives::{GeomWithData, Line, Rectangle};
 use rstar::{AABB, RTree};
 
 use crate::corridor::{Pt, WaterClass};
@@ -28,7 +29,7 @@ use crate::railgraph::nearest_on_segment;
 use crate::roadnet::{distance_to_line, lines_cross_at};
 use crate::water::beds::{is_small, open_ends, segment_crossing};
 use crate::water::levels::water_levels;
-use crate::water::network::{FlowNetwork, Reach};
+use crate::water::network::{FlowNetwork, Lake, Reach};
 use crate::water::stands::Caps;
 
 /// The furthest the water moves here, in metres.
@@ -123,7 +124,7 @@ pub struct Built {
 }
 
 /// What [`step_aside`] moved.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct AsideReport {
     /// How many reaches it moved.
     pub reaches: usize,
@@ -133,6 +134,101 @@ pub struct AsideReport {
     pub furthest_m: f64,
     /// The metres of rivers and streams that lack the least room before and after.
     pub short_m: [f64; 2],
+    /// The rivers that lack it and stay because they are drawn as areas.
+    pub stayed: Vec<Stayed>,
+}
+
+/// A river drawn as an area that lacks the least room beside what is built.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stayed {
+    /// The id of the reach.
+    pub reach: String,
+    /// The middle of the first stretch without it.
+    pub at: Pt,
+    /// Over how many metres it lacks it.
+    pub metres: f64,
+}
+
+/// The lakes with a level as a lookup by place.
+struct LakesAt<'a> {
+    lakes: &'a [Lake],
+    tree: RTree<GeomWithData<Rectangle<[f64; 2]>, usize>>,
+}
+
+impl<'a> LakesAt<'a> {
+    fn of(lakes: &'a [Lake]) -> LakesAt<'a> {
+        let boxes = lakes
+            .iter()
+            .enumerate()
+            .filter(|(_, lake)| lake.has_level())
+            .filter_map(|(index, lake)| {
+                let (a, b, c, d) = box_of(&lake.outline);
+                (a <= c && b <= d)
+                    .then(|| GeomWithData::new(Rectangle::from_corners([a, b], [c, d]), index))
+            })
+            .collect();
+        LakesAt {
+            lakes,
+            tree: RTree::bulk_load(boxes),
+        }
+    }
+
+    /// The first lake with a level that `p` lies in.
+    fn at(&self, p: Pt) -> Option<usize> {
+        self.tree
+            .locate_all_at_point([p.0, p.1])
+            .map(|found| found.data)
+            .filter(|&index| self.lakes.get(index).is_some_and(|lake| lake.in_water(p)))
+            .min()
+    }
+}
+
+/// The smallest box around the points of `line`: the least x and y, then the greatest.
+fn box_of(line: &[Pt]) -> Bounds {
+    line.iter().fold(
+        (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+        |(a, b, c, d), p| (a.min(p.0), b.min(p.1), c.max(p.0), d.max(p.1)),
+    )
+}
+
+/// A line with the metres along it at each of its points.
+struct Measured<'a> {
+    line: &'a [Pt],
+    along: Vec<f64>,
+}
+
+impl<'a> Measured<'a> {
+    fn of(line: &'a [Pt]) -> Measured<'a> {
+        let mut run = 0.0;
+        let mut before: Option<Pt> = None;
+        let along = line
+            .iter()
+            .map(|&p| {
+                if let Some(a) = before.replace(p) {
+                    run += (p.0 - a.0).hypot(p.1 - a.1);
+                }
+                run
+            })
+            .collect();
+        Measured { line, along }
+    }
+
+    /// The place `s` metres along it, as [`point_along`] has it.
+    fn at(&self, s: f64) -> Pt {
+        let k = self.along.partition_point(|&along| along < s).max(1);
+        // of points at one place the last is where the line goes on
+        let from = k - 1;
+        let part = |k: usize| Some((*self.line.get(k)?, *self.along.get(k)?));
+        let (Some((a, start)), Some((b, end))) = (part(from), part(k)) else {
+            return self.line.last().copied().unwrap_or_default();
+        };
+        if end > start {
+            let t = ((s - start) / (end - start)).clamp(0.0, 1.0);
+            (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
+        } else {
+            point_along(self.line, s)
+        }
+    }
 }
 
 type Segment = GeomWithData<Line<[f64; 2]>, usize>;
@@ -214,7 +310,11 @@ struct Site<'a> {
     /// The line it had before the corridor step.
     from: Option<&'a [Pt]>,
     length: f64,
+    measured: Measured<'a>,
+    lakes: &'a LakesAt<'a>,
     built: &'a [Built],
+    /// The box of the line of each of `built`.
+    bounds: &'a [Bounds],
     near: &'a Near,
     waters: &'a Near,
     /// Its place in the network.
@@ -256,9 +356,9 @@ impl Site<'_> {
 
     /// The place `along` metres along the line and the direction square to it, to the left.
     fn frame(&self, along: f64) -> (Pt, Pt) {
-        let line = &self.reach.points;
-        let back = point_along(line, (along - NORMAL_M).max(0.0));
-        let on = point_along(line, (along + NORMAL_M).min(self.length));
+        let line = &self.measured;
+        let back = line.at((along - NORMAL_M).max(0.0));
+        let on = line.at((along + NORMAL_M).min(self.length));
         let way = (on.0 - back.0, on.1 - back.1);
         let length = way.0.hypot(way.1);
         let normal = if length > 0.0 {
@@ -266,15 +366,7 @@ impl Site<'_> {
         } else {
             (0.0, 0.0)
         };
-        (point_along(line, along), normal)
-    }
-
-    /// The lake with a level that `p` lies in.
-    fn lake_at(&self, p: Pt) -> Option<usize> {
-        self.network
-            .lakes
-            .iter()
-            .position(|lake| lake.has_level() && lake.in_water(p))
+        (line.at(along), normal)
     }
 
     /// The share of the ground at `p` that vertices of roads and tracks carry, as the game reads it: 0 to 1.
@@ -323,6 +415,26 @@ impl Site<'_> {
         }
     }
 
+    /// The reach as one that stays where it is though it lacks the least room over `metres`; none where that is nothing.
+    fn stays(&self, metres: f64) -> Option<Stayed> {
+        let line = densify(&self.reach.points);
+        let mut first = line
+            .windows(2)
+            .filter_map(|pair| match pair {
+                &[a, b] => Some((f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1))),
+                _ => None,
+            })
+            .skip_while(|&p| !self.short(p))
+            .take_while(|&p| self.short(p))
+            .collect::<Vec<_>>();
+        first.truncate(first.len() / 2 + 1);
+        Some(Stayed {
+            reach: self.reach.id.clone(),
+            at: first.pop()?,
+            metres,
+        })
+    }
+
     /// Whether `p` lies on the other side of a road, a track or other water than `at`, away from where the reach crosses
     /// one: the line would have to cross it to get there.
     fn beyond(&self, near: &[(usize, Pt, Pt)], waters: &[(usize, Pt, Pt)], at: Pt, p: Pt) -> bool {
@@ -361,7 +473,7 @@ impl Site<'_> {
         } else {
             STREAM_FAR_M
         };
-        let (own, lake, apart) = (ground(at), self.lake_at(at), others(at).min(wide));
+        let (own, lake, apart) = (ground(at), self.lakes.at(at), others(at).min(wide));
         let costs = offsets()
             .map(|offset| {
                 if offset == 0 {
@@ -372,7 +484,7 @@ impl Site<'_> {
                 let far = self
                     .from
                     .is_some_and(|from| distance_to_line(from, p) > most);
-                if far || on_map(at) != on_map(p) || lake != self.lake_at(p) {
+                if far || on_map(at) != on_map(p) || lake != self.lakes.at(p) {
                     return f64::INFINITY;
                 }
                 if self.beyond(&near, &waters, at, p) {
@@ -520,16 +632,13 @@ impl Site<'_> {
     fn changed(&self, line: &[Pt]) -> Vec<f64> {
         let mut out = Vec::new();
         let own = &self.reach.points;
-        let lines = self.built.iter().map(|built| built.line.as_slice()).chain(
-            self.network
-                .reaches
-                .iter()
-                .enumerate()
-                .filter(|(k, _)| *k != self.index)
-                .map(|(_, reach)| reach.points.as_slice()),
-        );
-        for other in lines {
-            let (before, after) = (crossed(other, own), crossed(other, line));
+        let waters = self.network.reaches.iter().enumerate();
+        let waters = waters
+            .filter(|(k, _)| *k != self.index)
+            .map(|(_, reach)| (reach.points.as_slice(), box_of(&reach.points)));
+        let (had, has) = ((own.as_slice(), box_of(own)), (line, box_of(line)));
+        for other in lines_in(self.built, self.bounds).chain(waters) {
+            let (before, after) = (crossed_in(other, had), crossed_in(other, has));
             // a line that no longer runs in and out of another at a bend of it is a gain
             if after.len() > before.len() || (before.len() - after.len()) % 2 == 1 {
                 out.extend(before.iter().chain(&after).map(|&p| along_line(own, p)));
@@ -550,6 +659,17 @@ impl Site<'_> {
         }
         out
     }
+}
+
+/// The lines of `built` with their boxes.
+fn lines_in<'a>(
+    built: &'a [Built],
+    bounds: &'a [Bounds],
+) -> impl Iterator<Item = (&'a [Pt], Bounds)> {
+    built
+        .iter()
+        .zip(bounds)
+        .map(|(one, &bounds)| (one.line.as_slice(), bounds))
 }
 
 /// The metres of `line` whose places `holds` holds.
@@ -601,13 +721,14 @@ fn kept_by(built: &[Built], base: &Heightmap) -> BTreeSet<(i64, i64)> {
 
 /// The places where two lines cross, with a look at their boxes first.
 fn crossed(a: &[Pt], b: &[Pt]) -> Vec<Pt> {
-    let box_of = |line: &[Pt]| {
-        line.iter().fold(
-            (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
-            |(a, b, c, d), p| (a.min(p.0), b.min(p.1), c.max(p.0), d.max(p.1)),
-        )
-    };
-    let (p, q) = (box_of(a), box_of(b));
+    crossed_in((a, box_of(a)), (b, box_of(b)))
+}
+
+/// The smallest box around a line: the least x and y, then the greatest.
+type Bounds = (f64, f64, f64, f64);
+
+/// [`crossed`] for two lines whose boxes are known.
+fn crossed_in((a, p): (&[Pt], Bounds), (b, q): (&[Pt], Bounds)) -> Vec<Pt> {
     if p.0 > q.2 || q.0 > p.2 || p.1 > q.3 || q.1 > p.3 {
         return Vec::new();
     }
@@ -688,8 +809,9 @@ fn cheapest(stations: &[Station]) -> Option<Vec<i32>> {
 }
 
 /// `network` with its rivers and streams beside `built` moved to where they have the room of their bed, and what moved.
-/// `from` is the network before the corridor step: no line gets further from the one it had there than [`ASIDE_MAX_M`]. A
-/// creek carries no water and stays, and so does a reach that runs in a culvert.
+/// `from` is the network before the corridor step: no river gets further from the line it had there than [`RIVER_FAR_M`] and
+/// no stream further than [`STREAM_FAR_M`]. A creek carries no water and stays, and so does a reach that runs in a culvert
+/// and a river that is drawn as an area.
 #[must_use]
 pub fn step_aside(
     network: &FlowNetwork,
@@ -720,6 +842,8 @@ pub fn step_aside(
         .into_iter()
         .map(|(id, ends)| (id.to_owned(), ends))
         .collect();
+    let lakes = LakesAt::of(&network.lakes);
+    let bounds: Vec<Bounds> = built.iter().map(|one| box_of(&one.line)).collect();
     // the rivers first, so that the streams keep clear of where they went
     for class in [WaterClass::River, WaterClass::Stream] {
         let waters = Near::of(
@@ -741,24 +865,24 @@ pub fn step_aside(
             if !sound {
                 continue;
             }
-            let crossings = built
-                .iter()
-                .map(|built| built.line.as_slice())
-                .chain(
-                    out.reaches
-                        .iter()
-                        .enumerate()
-                        .filter(|(k, _)| *k != index)
-                        .map(|(_, other)| other.points.as_slice()),
-                )
-                .flat_map(|line| crossed(line, &reach.points))
+            let others = out.reaches.iter().enumerate();
+            let others = others
+                .filter(|(k, _)| *k != index)
+                .map(|(_, other)| (other.points.as_slice(), box_of(&other.points)));
+            let own = (reach.points.as_slice(), box_of(&reach.points));
+            let crossings = lines_in(built, &bounds)
+                .chain(others)
+                .flat_map(|line| crossed_in(line, own))
                 .collect();
             let site = Site {
                 crossings,
                 reach,
                 from: drawn.get(reach.id.as_str()).copied(),
                 length,
+                measured: Measured::of(&reach.points),
+                lakes: &lakes,
                 built,
+                bounds: &bounds,
                 near: &near,
                 waters: &waters,
                 index,
@@ -769,6 +893,11 @@ pub fn step_aside(
             let short = |line: &[Pt]| metres_of(line, &|p| site.short(p));
             let before = short(&reach.points);
             report.short_m[0] += before;
+            if reach.in_area {
+                report.short_m[1] += before;
+                report.stayed.extend(site.stays(before));
+                continue;
+            }
             let ends = open.get(&reach.id).copied().unwrap_or_default();
             let line = (before > 0.0 || rooms(reach, cell).1 > rooms(reach, cell).0)
                 .then(|| site.solve(ends))

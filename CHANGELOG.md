@@ -32,7 +32,8 @@ All notable changes to this project are documented here. The format follows
 
 - **Water makes room beside the roads and tracks as they are built** (with the water stage, which is still off): a river
   or stream with no room for its bed moves up to 10 m to the side once the pieces are laid, without its level rising, and
-  an abandoned railway gives way to a river (`trackbed_gives_way`). Fewer rivers are cut into pools.
+  an abandoned railway gives way to a river (`trackbed_gives_way`). Fewer rivers are cut into pools. A river drawn as an
+  area stays and is told (`road_water_conflict`), and so does the water at the pipes of a bridge built as a culvert.
 
 - **No road is raised beside a dry creek or ditch** (with the water stage, which is still off): only a river or a stream
   holds the road beside it above its bank.

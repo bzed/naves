@@ -1338,9 +1338,49 @@ fn water_as_built(
     lines_as_built(lines, &moved_reaches(network, &built))
 }
 
+/// The bridges of the roads of `graph`, which hold the water where it crosses them. A bridge that is built as a fill over
+/// pipes is one of them: its pipes are fitted to the crossing already, and would lie beside water that moved.
+fn bridges_over_water(
+    graph: &RoadGraph,
+) -> impl Iterator<Item = naves_core::water::aside::Built> + '_ {
+    let culvert = |s: &naves_core::roadnet::Stretch| {
+        matches!(
+            s.bridge_kind,
+            Some(naves_core::bridgekind::BridgeKind::Culvert { .. })
+        )
+    };
+    graph
+        .stretches
+        .iter()
+        .filter(move |s| (s.bridge || culvert(s)) && !s.tunnel && !s.family.is_rail())
+        .map(|s| naves_core::water::aside::Built {
+            line: s.points.clone(),
+            half_m: s.family.width_m() / 2.0,
+            kind: naves_core::water::aside::BuiltKind::Bridge,
+        })
+}
+
+/// The findings of the rivers drawn as areas that lack the room of a bed beside a road or a track and stay where they are.
+fn stayed_findings(stayed: &[naves_core::water::aside::Stayed]) -> Vec<Violation> {
+    stayed
+        .iter()
+        .map(|river| Violation {
+            rule: Rule::RoadWaterConflict,
+            at: river.at,
+            message: format!(
+                "The river {} lacks the room of a bed beside the roads, tracks and lots along it over {:.0} m, first here: it \
+                 is drawn as an area and stays on its line, so its water is narrow or interrupted there",
+                river.reach,
+                river.metres.max(1.0)
+            ),
+        })
+        .collect()
+}
+
 /// The network of `input` on the lines the corridor step made (`moved`; water plan Task 5, ruling 8), and from there beside
 /// the roads of `graph` as their pieces are `laid`, the tracks of `rails` and the `lots`, which all stay where they are
-/// ([`naves_core::water::aside`]): the first network has the lines of the corridor step, the second those it is built on.
+/// ([`naves_core::water::aside`]): the first network has the lines of the corridor step, the second those it is built on. With
+/// them come the findings of the rivers that would have to move and may not.
 fn water_beside_built(
     input: &WaterIn,
     moved: WaterMoves<'_>,
@@ -1349,7 +1389,7 @@ fn water_beside_built(
     features: &[Feature],
     base: &Heightmap,
     progress: &dyn Fn(&str),
-) -> (FlowNetwork, FlowNetwork) {
+) -> (FlowNetwork, FlowNetwork, Vec<Violation>) {
     use naves_core::water::aside::{Built, BuiltKind, step_aside};
     let _span = tracing::debug_span!("stage.water_beside_built").entered();
     let (lines, nodes) = water_line_map(moved);
@@ -1367,11 +1407,7 @@ fn water_beside_built(
         .filter(|s| !s.tunnel && !s.family.is_rail())
         .map(|s| of(s.points.clone(), 0.0, BuiltKind::Drawn));
     // a bridge of the map holds the water where it crosses, and so do the pieces laid for it
-    let decks = graph
-        .stretches
-        .iter()
-        .filter(|s| s.bridge && !s.tunnel && !s.family.is_rail())
-        .map(|s| of(s.points.clone(), s.family.width_m(), BuiltKind::Bridge));
+    let decks = bridges_over_water(graph);
     let roads = laid.roads.iter().map(|piece| {
         let kind = if piece.kind == PlacedKind::Bridge {
             BuiltKind::Bridge
@@ -1421,7 +1457,7 @@ fn water_beside_built(
          {:.0} m before",
         report.reaches, report.metres, report.furthest_m, report.short_m[1], report.short_m[0]
     ));
-    (network, aside)
+    (network, aside, stayed_findings(&report.stayed))
 }
 
 /// The line a piece takes from its start to its end, with the middle of its curve: the places of an arc.
@@ -3977,7 +4013,7 @@ fn plan_roads_from(
         laid = Some(pieces);
     }
     let water_as_built = match (&water_in, &network) {
-        (Some(input), Some((_, network))) => lines_as_built(
+        (Some(input), Some((_, network, _))) => lines_as_built(
             &lines_off_spurs(bridge_water, input),
             &moved_reaches(&input.network, network),
         ),
@@ -3993,12 +4029,16 @@ fn plan_roads_from(
             .map(|line| line.points.clone())
             .collect()
     };
-    let river_beds = network.as_ref().map_or_else(Vec::new, |(_, network)| {
+    let river_beds = network.as_ref().map_or_else(Vec::new, |(_, network, _)| {
         river_beds(network, f64::from(base.cell_m))
     });
-    let mut water = water_in.zip(network).map(|(input, (settled, network))| {
-        water_plan(input, (&settled, network), base, catalog, progress)
-    });
+    let mut stayed: Vec<Violation> = Vec::new();
+    let mut water = water_in
+        .zip(network)
+        .map(|(input, (settled, network, told))| {
+            stayed = told;
+            water_plan(input, (&settled, network), base, catalog, progress)
+        });
     // an abandoned line (a path on the old line, no track) is interrupted where it stands in water, before anything is
     // solved: it has no bridge, and its bed would hold the ground of the river. Where it would need a large cut or fill is known only after the solve (below).
     let mut trackbed_cut_found: Vec<Violation> = Vec::new();
@@ -4009,25 +4049,18 @@ fn plan_roads_from(
         };
         let mut cuts: Vec<naves_core::roadnet::BridgeSpan> = Vec::new();
         let wet = water_test(lakes, frame);
-        let (in_water, mut found) = trackbed_cuts(&rails, &is_trackbed, &[], &[], base, &|p| {
-            wet(p)
-                || river_beds.iter().any(|(line, half)| {
+        let (in_water, found) = trackbed_cuts(&rails, &is_trackbed, &[], &[], base, &|p| {
+            if wet(p) {
+                return Some(UnderTrackbed::Water);
+            }
+            river_beds
+                .iter()
+                .any(|(line, half)| {
                     naves_core::railclear::distance_to(p, line).is_some_and(|d| d <= *half)
                 })
+                .then_some(UnderTrackbed::RiverBed)
         });
         cuts.extend(in_water);
-        for f in found.iter_mut().filter(|f| !wet(f.at)) {
-            let line = f
-                .message
-                .split(" stands in water")
-                .next()
-                .unwrap_or_default();
-            f.message = format!(
-                "{line} leaves the bed of a river beside it no room and gives way: its trackbed is interrupted there (no \
-                 bed, no path)"
-            );
-            f.rule = Rule::TrackbedGivesWay;
-        }
         trackbed_cut_found.extend(found);
         if !cuts.is_empty() {
             let _span = tracing::debug_span!("stage.place_rails_water").entered();
@@ -4186,7 +4219,7 @@ fn plan_roads_from(
                     &first_rails,
                     &track.piece_stretches(),
                     base,
-                    &|_| false,
+                    &|_| None,
                 );
                 rail_spans.extend(more);
                 trackbed_cut_found.extend(found);
@@ -7161,20 +7194,29 @@ fn lost_stretches(first: &BTreeSet<String>, after: &RailTrack) -> Vec<Violation>
         .collect()
 }
 
+/// What a place of an abandoned railway lies in that interrupts its trackbed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnderTrackbed {
+    /// A lake, or a river as OpenStreetMap draws its area.
+    Water,
+    /// The bed of a river as it is built.
+    RiverBed,
+}
+
 /// Where the trackbeds (abandoned lines, `trackbed` tells) of `rails` cannot be kept: the rail's profile solved over the
 /// ground (`strips`, the strips of the pieces of `ids`) holds a cut or fill of more than
 /// [`naves_core::rail::RAIL_EARTHWORK_REPORT_M`] (a valley whose bridge is gone), or the line lies in water (`in_water`).
 /// An abandoned line is a path on the old line, not track: there it is interrupted like at a bridge gap (no profile, no
 /// bed, no path), over the run and [`TRACKBED_CUT_MARGIN_M`] on both sides. Returns the spans (indexing
 /// `rails.stretches`) and a finding for each run: `rail_earthwork_large` (the line would need that cut or fill) or
-/// `rail_in_water` (the line stands in water).
+/// `rail_in_water` (the line stands in water), or `trackbed_gives_way` where that is the bed of a river.
 fn trackbed_cuts(
     rails: &naves_core::roadnet::Rails,
     trackbed: &dyn Fn(&naves_core::roadnet::Stretch) -> bool,
     strips: &[RoadStrip],
     ids: &[String],
     base: &Heightmap,
-    in_water: &dyn Fn((f64, f64)) -> bool,
+    in_water: &dyn Fn((f64, f64)) -> Option<UnderTrackbed>,
 ) -> (Vec<naves_core::roadnet::BridgeSpan>, Vec<Violation>) {
     let mut spans = Vec::new();
     let mut found = Vec::new();
@@ -7215,7 +7257,7 @@ fn trackbed_cuts(
         if !trackbed(stretch) || stretch.bridge || stretch.tunnel {
             continue;
         }
-        let mut run: Option<((f64, f64), (f64, f64))> = None;
+        let mut run: Option<((f64, f64), (f64, f64), UnderTrackbed)> = None;
         let mut wet_runs = Vec::new();
         for pair in stretch.points.windows(2) {
             let [a, b] = pair else { continue };
@@ -7230,8 +7272,8 @@ fn trackbed_cuts(
             while k <= looks {
                 let t = k / looks;
                 let at = (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
-                if in_water(at) {
-                    run = Some(run.map_or((at, at), |(first, _)| (first, at)));
+                if let Some(under) = in_water(at) {
+                    run = Some(run.map_or((at, at, under), |(first, _, under)| (first, at, under)));
                 } else {
                     wet_runs.extend(run.take());
                 }
@@ -7239,14 +7281,22 @@ fn trackbed_cuts(
             }
         }
         wet_runs.extend(run);
-        for (first, last) in wet_runs {
+        for (first, last, under) in wet_runs {
             spans.extend(span_of(index, first, last));
+            let (rule, why) = match under {
+                UnderTrackbed::Water => {
+                    (Rule::RailInWater, "stands in water with no bridge over it")
+                }
+                UnderTrackbed::RiverBed => (
+                    Rule::TrackbedGivesWay,
+                    "lies in the bed of a river and gives way to it",
+                ),
+            };
             found.push(Violation {
-                rule: Rule::RailInWater,
+                rule,
                 at: first,
                 message: format!(
-                    "abandoned railway stretch {} stands in water with no bridge over it: its trackbed is interrupted there \
-                     (no bed, no path)",
+                    "abandoned railway stretch {} {why}: its trackbed is interrupted there (no bed, no path)",
                     stretch.id
                 ),
             });
@@ -13750,34 +13800,43 @@ mod tests {
         );
     }
 
+    /// A road of 100 m at y = 0 from x = 100 to x = 200, built as a fill over a pipe at (150, 0).
+    fn culvert_fill() -> naves_core::roadnet::Stretch {
+        naves_core::roadnet::Stretch {
+            points: vec![(100.0, 0.0), (200.0, 0.0)],
+            start: 2,
+            end: 3,
+            bridge_kind: Some(naves_core::bridgekind::BridgeKind::Culvert {
+                crossings: vec![naves_core::bridgekind::CulvertCrossing {
+                    kind: naves_core::features::WaterKind::Stream,
+                    at: (150.0, 0.0),
+                    heading: (0.0, 1.0),
+                    ground: 100.0,
+                    height: 1.0,
+                    scale: 0.8,
+                    bottom: 98.5,
+                    count: 1,
+                }],
+                pipe: naves_core::catalog::testing::synthetic_catalog()
+                    .pipe()
+                    .unwrap()
+                    .clone(),
+            }),
+            ..plain_stretch("fill", true)
+        }
+    }
+
     #[test]
     fn a_bridge_built_as_a_culvert_fill_keeps_its_approaches_clear_of_the_water() {
         // the fill stands over its pipes, above the water: the road leading up to it must not be held down to the bank top
-        let stretch = |id: &str, x: f64, nodes: [i64; 2]| naves_core::roadnet::Stretch {
-            points: vec![(x, 0.0), (x + 100.0, 0.0)],
-            start: nodes[0],
-            end: nodes[1],
-            ..plain_stretch(id, true)
+        let approach = naves_core::roadnet::Stretch {
+            points: vec![(0.0, 0.0), (100.0, 0.0)],
+            start: 1,
+            end: 2,
+            ..plain_stretch("approach", true)
         };
-        let mut fill = stretch("fill", 100.0, [2, 3]);
-        fill.bridge_kind = Some(naves_core::bridgekind::BridgeKind::Culvert {
-            crossings: vec![naves_core::bridgekind::CulvertCrossing {
-                kind: naves_core::features::WaterKind::Stream,
-                at: (150.0, 0.0),
-                heading: (0.0, 1.0),
-                ground: 100.0,
-                height: 1.0,
-                scale: 0.8,
-                bottom: 98.5,
-                count: 1,
-            }],
-            pipe: naves_core::catalog::testing::synthetic_catalog()
-                .pipe()
-                .unwrap()
-                .clone(),
-        });
         let graph = RoadGraph {
-            stretches: vec![stretch("approach", 0.0, [1, 2]), fill],
+            stretches: vec![approach, culvert_fill()],
             ..RoadGraph::default()
         };
         let lines = roads_beside_water(
@@ -13795,6 +13854,55 @@ mod tests {
                 .any(|hold| hold.cause == naves_core::corridor::Cause::Bridge)),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn the_water_stays_where_the_pipes_of_a_culvert_fill_are_fitted() {
+        use naves_core::water::aside::{Built, BuiltKind, step_aside};
+        let mut fill = culvert_fill();
+        fill.points = vec![(100.0, 200.0), (200.0, 200.0)];
+        let graph = RoadGraph {
+            stretches: vec![plain_stretch("road", true), fill],
+            ..RoadGraph::default()
+        };
+        // a stream across the fill, with a road close beside it on both sides of the crossing
+        let network = FlowNetwork {
+            reaches: vec![naves_core::water::network::Reach {
+                id: "w".to_string(),
+                class: WaterClass::Stream,
+                points: vec![(150.0, 50.0), (150.0, 350.0)],
+                channel: naves_core::corridor::Channel::of(WaterClass::Stream, Some(3.0)),
+                nodes: [1, 2],
+                in_area: false,
+                downstream: None,
+                steps: Vec::new(),
+                culverts: Vec::new(),
+                cut: false,
+            }],
+            lakes: Vec::new(),
+            confluences: Vec::new(),
+        };
+        let base = Heightmap {
+            size: 128,
+            cell_m: 4.0,
+            h: vec![100.0; 128 * 128],
+        };
+        let road = |from: f64, to: f64| Built {
+            line: vec![(155.0, from), (155.0, to)],
+            half_m: 3.0,
+            kind: BuiltKind::Ground,
+        };
+        let mut built = vec![road(80.0, 195.0), road(205.0, 320.0)];
+        let across = |built: &[Built]| {
+            let (moved, _) = step_aside(&network, &network, built, &base);
+            let points = &moved.reaches[0].points;
+            naves_core::roadnet::lines_cross_at(points, &[(0.0, 200.0), (400.0, 200.0)])[0].0
+        };
+        assert!(across(&built) < 149.0, "{}", across(&built));
+        let decks: Vec<Built> = bridges_over_water(&graph).collect();
+        assert_eq!(decks.len(), 1);
+        built.extend(decks);
+        assert!((across(&built) - 150.0).abs() < 1e-6, "{}", across(&built));
     }
 
     fn placed(stretch: &str) -> naves_core::roadplace::PlacedRoad {
@@ -14443,7 +14551,7 @@ mod tests {
             cell_m: 10.0,
             h: vec![100.0; 120 * 120],
         };
-        let dry = |_: (f64, f64)| false;
+        let dry = |_: (f64, f64)| None;
         let (spans, found) = trackbed_cuts(
             &rails,
             &|_| true,
@@ -14582,8 +14690,12 @@ mod tests {
         let rails = trackbed_line();
         let ground = flat_ground(100.0);
         // a river across the line between x = 300 and x = 340
-        let river = |p: (f64, f64)| (300.0..=340.0).contains(&p.0);
-        let (spans, found) = trackbed_cuts(&rails, &|_| true, &[], &[], &ground, &river);
+        let water = |p: (f64, f64)| {
+            (300.0..=340.0)
+                .contains(&p.0)
+                .then_some(UnderTrackbed::Water)
+        };
+        let (spans, found) = trackbed_cuts(&rails, &|_| true, &[], &[], &ground, &water);
         assert_eq!(spans.len(), 1, "{spans:?}");
         // the run, from x = 300 to x = 340 (200 to 240 along the line), and 10 m more on both sides
         assert!(
@@ -14592,7 +14704,14 @@ mod tests {
         );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].rule, Rule::RailInWater);
-        let dry = |_: (f64, f64)| false;
+        // the bed of a river interrupts it the same way, and is told as what it is
+        let river = |p| water(p).map(|_| UnderTrackbed::RiverBed);
+        let (same, found) = trackbed_cuts(&rails, &|_| true, &[], &[], &ground, &river);
+        assert_eq!(same, spans);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].rule, Rule::TrackbedGivesWay);
+        assert!(found[0].message.contains("lies in the bed of a river"));
+        let dry = |_: (f64, f64)| None;
         assert_eq!(
             trackbed_cuts(&rails, &|_| true, &[], &[], &ground, &dry)
                 .0
