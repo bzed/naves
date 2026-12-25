@@ -4,6 +4,7 @@
 //! The tag file of the building models: `data/buildings.toml`.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 use naves_core::buildings::{Category, Entrance, EntranceKind, Style};
 use naves_core::edits::objects::check_model_path;
@@ -23,6 +24,8 @@ const MAX_BYTES: usize = 4 << 20;
 const MAX_ENTRANCES: usize = 32;
 /// How far from the zero of a model an entrance may be, and how wide.
 const MAX_LENGTH_M: f64 = 150.0;
+/// How far from the zero of a model its floor may be.
+const FLOOR_M: RangeInclusive<f64> = -5.0..=5.0;
 
 /// What the tag file says about one model.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -38,6 +41,9 @@ pub struct Tag {
     /// Whether one can get in, instead of what follows from the entrances. A closed block keeps its entrances, which
     /// show its front.
     pub enterable: Option<bool>,
+    /// The height of the lowest floor over the zero, instead of that found in the model: the lowest one on which
+    /// ground or grass would show, so not that of a cellar.
+    pub floor: Option<f64>,
     /// Left out of the catalogue.
     pub exclude: bool,
     /// The entrances, instead of those found in the model.
@@ -66,6 +72,7 @@ struct Entry {
     weight: Option<Spanned<f64>>,
     storeys: Option<Spanned<u8>>,
     enterable: Option<bool>,
+    floor: Option<Spanned<f64>>,
     #[serde(default)]
     exclude: bool,
     entrances: Option<Vec<Spanned<Way>>>,
@@ -155,6 +162,14 @@ impl Entry {
         {
             return Err((Some(storeys.span().start), "the storeys are 1 to 100"));
         }
+        if let Some(floor) = &self.floor
+            && !FLOOR_M.contains(floor.get_ref())
+        {
+            return Err((
+                Some(floor.span().start),
+                "the floor is at most 5 m from the zero",
+            ));
+        }
         let entrances = match self.entrances {
             Some(ways) if ways.len() > MAX_ENTRANCES => {
                 return Err((None, "more than 32 entrances"));
@@ -180,6 +195,7 @@ impl Entry {
             weight: self.weight.map(Spanned::into_inner),
             storeys: self.storeys.map(Spanned::into_inner),
             enterable: self.enterable,
+            floor: self.floor.map(Spanned::into_inner),
             exclude: self.exclude,
             entrances,
         })

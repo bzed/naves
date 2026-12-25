@@ -16,7 +16,7 @@ function filter() {
   const wanted = {
     in: (d) => d.in === "1", out: (d) => d.in === "0",
     tag: (d) => d.tag === "1", rule: (d) => d.tag === "0",
-    apart: (d) => d.apart === "1",
+    apart: (d) => d.apart === "1", floor: (d) => d.floor === "1",
   }[show] ?? (() => true);
   const found = (text) => words.every((w) => text.includes(w));
   for (const f of figures) f.hidden = !(wanted(f.dataset) && found(f.dataset.text));

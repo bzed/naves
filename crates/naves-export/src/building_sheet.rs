@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use naves_core::buildings::{BuildingModel, Category, Entrance, EntranceKind};
+use naves_core::buildings::{BuildingModel, Category, Entrance, EntranceKind, Shape};
 use naves_core::flat::Point;
 use quick_xml::escape::escape;
 use serde::Serialize;
@@ -27,6 +27,9 @@ const MARGIN_M: f64 = 4.4;
 /// The visible mesh and the outline differ in size when it is by more than this, and by more than this part.
 const APART_M: f64 = 2.0;
 const APART_PART: f64 = 0.15;
+
+/// A floor more than this over or under the lowest sill is one to look at.
+const FLOOR_OFF_M: f64 = 0.6;
 
 /// A model of the sheet.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,32 +68,35 @@ fn is_apart(seen: [f64; 3], known: [f64; 3]) -> bool {
         .any(|(a, b)| (a - b).abs() > APART_M && (a - b).abs() > APART_PART * a.max(b))
 }
 
-/// All categories in the order of the page; what is never chosen comes last.
-const CATEGORIES: [Category; 23] = [
-    Category::House,
-    Category::RowHouse,
-    Category::Apartment,
-    Category::Shop,
-    Category::Office,
-    Category::Hotel,
-    Category::Church,
-    Category::Chapel,
-    Category::School,
-    Category::Hospital,
-    Category::FireStation,
-    Category::Police,
-    Category::Barn,
-    Category::Stable,
-    Category::Greenhouse,
-    Category::Workshop,
-    Category::Warehouse,
-    Category::Industrial,
-    Category::Garage,
-    Category::Shed,
-    Category::Hut,
-    Category::Station,
-    Category::Special,
-];
+/// The category after `category` on the page; what is never chosen comes last. A match, so that a new category cannot be
+/// forgotten here.
+fn next(category: Category) -> Option<Category> {
+    Some(match category {
+        Category::House => Category::RowHouse,
+        Category::RowHouse => Category::Apartment,
+        Category::Apartment => Category::Shop,
+        Category::Shop => Category::Office,
+        Category::Office => Category::Hotel,
+        Category::Hotel => Category::Church,
+        Category::Church => Category::Chapel,
+        Category::Chapel => Category::School,
+        Category::School => Category::Hospital,
+        Category::Hospital => Category::FireStation,
+        Category::FireStation => Category::Police,
+        Category::Police => Category::Barn,
+        Category::Barn => Category::Stable,
+        Category::Stable => Category::Greenhouse,
+        Category::Greenhouse => Category::Workshop,
+        Category::Workshop => Category::Warehouse,
+        Category::Warehouse => Category::Industrial,
+        Category::Industrial => Category::Garage,
+        Category::Garage => Category::Shed,
+        Category::Shed => Category::Hut,
+        Category::Hut => Category::Station,
+        Category::Station => Category::Special,
+        Category::Special => return None,
+    })
+}
 
 /// The word of the tag file for a category or a style.
 fn word(value: impl Serialize) -> String {
@@ -299,6 +305,7 @@ fn set_by(tag: &Tag) -> String {
         ("weight", tag.weight.is_some()),
         ("storeys", tag.storeys.is_some()),
         ("enterable", tag.enterable.is_some()),
+        ("floor", tag.floor.is_some()),
         ("entrances", tag.entrances.is_some()),
     ];
     let set: Vec<&str> = keys
@@ -339,6 +346,37 @@ fn entrance_list(out: &mut String, entrances: &[Entrance]) {
     }
 }
 
+/// Whether the floor is unknown or far from the lowest sill, so that one should look why.
+fn is_floor_odd(shape: &Shape) -> bool {
+    let sills = shape.entrances.iter().map(|e| e.sill);
+    match (shape.floor, sills.min_by(f64::total_cmp)) {
+        (None, _) => true,
+        (Some(floor), Some(sill)) => (floor - sill).abs() > FLOOR_OFF_M,
+        (Some(_), None) => false,
+    }
+}
+
+/// The height of the floor and the depth of the foundation.
+fn heights(out: &mut String, shape: &Shape) {
+    let is_odd = is_floor_odd(shape);
+    push(
+        out,
+        format_args!(
+            "<p{}>Floor {}, foundation {:.2} m deep{}</p>",
+            if is_odd { " class=\"apart\"" } else { "" },
+            shape.floor.map_or_else(
+                || "unknown".to_string(),
+                |floor| format!("{:.2} m", floor + 0.0)
+            ),
+            shape.depth,
+            match shape.floor {
+                Some(_) if is_odd => "<br>The floor is far from the lowest sill",
+                _ => "",
+            },
+        ),
+    );
+}
+
 fn figure(out: &mut String, entry: &Entry, tag: Option<&Tag>) {
     let model = &entry.model;
     let known = known_size(model);
@@ -349,11 +387,12 @@ fn figure(out: &mut String, entry: &Entry, tag: Option<&Tag>) {
     push(
         out,
         format_args!(
-            "<figure data-text=\"{}\" data-in=\"{}\" data-tag=\"{}\" data-apart=\"{}\"><div class=\"views\">{}",
+            "<figure data-text=\"{}\" data-in=\"{}\" data-tag=\"{}\" data-apart=\"{}\" data-floor=\"{}\"><div class=\"views\">{}",
             escape(&model.path),
             u8::from(shape.enterable),
             u8::from(tag.is_some()),
             u8::from(apart),
+            u8::from(is_floor_odd(shape)),
             drawing(model, &entry.meshes),
         ),
     );
@@ -394,6 +433,7 @@ fn figure(out: &mut String, entry: &Entry, tag: Option<&Tag>) {
             if model.loot { ", has loot" } else { "" },
         ),
     );
+    heights(out, shape);
     if let Some([x, y, z]) = entry.size {
         let [known_x, known_y, known_z] = known;
         push(
@@ -469,7 +509,7 @@ fn excluded(nav: &mut String, body: &mut String, tags: &Tags) {
 pub fn page(models: &[Entry], tags: &Tags, notes: &[String], warnings: &[String]) -> String {
     let area = |m: &BuildingModel| m.shape.rect.half.0 * m.shape.rect.half.1;
     let (mut nav, mut body) = (String::new(), String::new());
-    for category in CATEGORIES {
+    for category in std::iter::successors(Some(Category::House), |c| next(*c)) {
         let mut some: Vec<&Entry> = models
             .iter()
             .filter(|entry| entry.model.category == category)

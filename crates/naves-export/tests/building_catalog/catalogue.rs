@@ -112,6 +112,7 @@ fn a_model_is_read_with_its_loot_and_category() {
     let catalog = install.open("");
     let model = only(&catalog);
     assert_eq!(model.path, HOUSE);
+    assert_eq!(model.archive, "structures_residential.pbo");
     assert_eq!(model.category, Category::House);
     assert_eq!(model.storeys, 1);
     assert!((model.weight - 1.0).abs() < 1e-12);
@@ -411,6 +412,28 @@ fn a_tag_wins_over_the_rule() {
 }
 
 #[test]
+fn a_tag_gives_the_floor() {
+    let install = Install::new(&[(r"houses\house_a.p3d", model())]);
+    let found = only(&install.open("")).shape.clone();
+    assert!(
+        found
+            .floor
+            .is_some_and(|floor| super::close(floor, 0.1, 1e-3)),
+        "{found:?}"
+    );
+    let tagged = only(&install.open(&format!("[model.'{HOUSE}']\nfloor = -0.4\n")))
+        .shape
+        .clone();
+    assert!(
+        tagged
+            .floor
+            .is_some_and(|floor| super::close(floor, -0.4, 1e-9)),
+        "{tagged:?}"
+    );
+    assert_eq!(tagged.entrances, found.entrances);
+}
+
+#[test]
 fn a_closed_block_keeps_its_entrances_for_its_front() {
     let install = Install::new(&[(r"houses\house_a.p3d", model())]);
     let found = only(&install.open("")).shape.clone();
@@ -609,6 +632,9 @@ fn bad_entries_of_the_tag_file_name_the_line() {
         ("[model.'a.p3d']\nweight = nan\n", 2),
         ("[model.'a.p3d']\nstoreys = 0\n", 2),
         ("[model.'a.p3d']\nenterable = 1\n", 2),
+        ("[model.'a.p3d']\nweight = 1\nfloor = 5.1\n", 3),
+        ("[model.'a.p3d']\nfloor = nan\n", 2),
+        ("[model.'a.p3d']\nfloor = -inf\n", 2),
         (
             "[model.'a.p3d']\nentrances = [{ at = [0.0, 0.0], dir = [0.0, 0.0], width = 1.0 }]\n",
             2,

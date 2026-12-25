@@ -13,6 +13,7 @@ fuzz_target!(|data: &[u8]| {
     {
         for tag in tags.models.values() {
             assert!(tag.weight.is_none_or(|w| (0.0..=10.0).contains(&w)));
+            assert!(tag.floor.is_none_or(|y| (-5.0..=5.0).contains(&y)));
             for entrance in tag.entrances.iter().flatten() {
                 assert!((entrance.dir.0.hypot(entrance.dir.1) - 1.0).abs() < 1e-6);
                 assert!(entrance.at.0.is_finite() && entrance.at.1.is_finite());

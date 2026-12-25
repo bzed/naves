@@ -64,6 +64,7 @@ fn model(path: &str, category: Category) -> BuildingModel {
         storeys: 1,
         usage: Vec::new(),
         loot: false,
+        archive: String::new(),
     }
 }
 
@@ -176,6 +177,28 @@ fn the_page_loads_nothing_but_its_pictures() {
     }
     assert_eq!(page.matches("src=").count(), 1);
     assert!(page.contains("<img src=\"pictures/a-front.png\" loading=\"lazy\""));
+}
+
+#[test]
+fn a_floor_that_is_missing_or_far_from_the_lowest_sill_stands_out() {
+    // the lowest sill is at 0.25 m
+    for (floor, says, marked) in [
+        (Some(0.25), "Floor 0.25 m, foundation 1.50 m deep", 0),
+        (Some(-0.3), "Floor -0.30 m, foundation 1.50 m deep", 0),
+        (Some(-0.4), "Floor -0.40 m, foundation 1.50 m deep", 1),
+        (Some(0.9), "Floor 0.90 m, foundation 1.50 m deep", 1),
+        (None, "Floor unknown, foundation 1.50 m deep", 1),
+    ] {
+        let mut shown = entry("a.p3d", Category::House);
+        shown.model.shape.floor = floor;
+        shown.model.shape.depth = 1.5;
+        let page = page(&[shown], &Tags::default(), &[], &[]);
+        assert!(page.contains(says), "{floor:?}");
+        assert!(
+            page.contains(&format!("data-floor=\"{marked}\"")),
+            "{floor:?}"
+        );
+    }
 }
 
 #[test]

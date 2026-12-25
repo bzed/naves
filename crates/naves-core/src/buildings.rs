@@ -142,4 +142,6 @@ pub struct BuildingModel {
     pub usage: Vec<String>,
     /// Whether the mission spawns loot in it: its class is a group of `mapgroupproto.xml`.
     pub loot: bool,
+    /// The file name of the archive it was read from, for messages.
+    pub archive: String,
 }

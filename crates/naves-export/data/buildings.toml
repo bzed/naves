@@ -13,14 +13,19 @@
 #   weight = 1.0          # 0 to 10
 #   storeys = 2           # 1 to 100
 #   enterable = false     # whether one can get in; without it: when there is an entrance that leads in
+#   floor = 0.1           # height of the lowest floor over the zero, -5 to 5 m
 #   exclude = true        # never chosen: not in the catalogue
 #   entrances = [{ at = [x, z], dir = [x, z], width = 1.0, sill = 0.1, stairs = false, kind = "door" }]
 #
 # `entrances` replaces the ones found in the model; `[]` means there is no way in. `enterable` wins over what follows from
 # the entrances: a closed block keeps the places of its painted doors, which show its front. `special` is never chosen by itself.
 #
+# `floor` replaces the one found in the model. Ground is kept under it, so it is the lowest floor on which ground or grass
+# would show: not that of a cellar, which is enclosed below the ground, and not a ramp outside.
+#
 # The rules of `building_catalog/category.rs` come first; look at the result on the sheet of
-# `cargo run -p naves-export --example building-sheet target/building-sheet/index.html`.
+# `cargo run --release -p naves-export --example building-sheet target/building-sheet/index.html`. The sheet shows shapes and
+# pictures of the game: keep it on your machine, it must never be committed or published.
 
 # Left out: rubble, wrecks and heaps.
 
@@ -205,16 +210,27 @@ entrances = [
     { at = [0, 7.35], dir = [0, 1], width = 2.4, sill = 2.0, kind = "opening" },
 ]
 
+# Houses.
+
+# One floor, up the steps of a porch.
+[model.'dz\structures\residential\houses\house_1w05.p3d']
+floor = 2.18
+
+[model.'dz\structures\residential\houses\house_1w05_yellow.p3d']
+floor = 2.18
+
 # Barns and stables.
 
 # A gate over a ramp on each long side.
 [model.'dz\structures\industrial\farms\barn_metal_big.p3d']
+floor = 0.0
 entrances = [
     { at = [11.0, -2.65], dir = [1, 0], width = 5.4, sill = 0.0, kind = "door" },
     { at = [-11.0, -2.65], dir = [-1, 0], width = 5.4, sill = 0.0, kind = "door" },
 ]
 
 [model.'dz\structures\industrial\farms\barn_metal_big_grey.p3d']
+floor = 0.0
 entrances = [
     { at = [11.0, -2.65], dir = [1, 0], width = 5.4, sill = 0.0, kind = "door" },
     { at = [-11.0, -2.65], dir = [-1, 0], width = 5.4, sill = 0.0, kind = "door" },
@@ -291,6 +307,10 @@ entrances = [
     { at = [-5.27, -2.8], dir = [-1, 0], width = 1.1, sill = 0.1, kind = "door" },
 ]
 
+# The floor of the room at the side; the hall is higher. What was found is the end of the ramps outside.
+[model.'dz\structures\industrial\sawmills\sawmill_building.p3d']
+floor = 0.08
+
 # Shops, offices and public buildings.
 
 [model.'dz\structures\residential\houses\village_pub.p3d']
@@ -332,8 +352,10 @@ enterable = false
 category = "office"
 storeys = 1
 
-# The main entrance under its roof, not the broken windows and the doors behind them.
+# The main entrance under its roof, not the broken windows and the doors behind them. The floor is that of the rooms, not the
+# end of the ramp along the front.
 [model.'dz\structures\residential\medical\city_hospital.p3d']
+floor = 0.15
 storeys = 3
 entrances = [
     { at = [-2.0, -3.05], dir = [0, -1], width = 4.0, sill = 0.16, kind = "opening" },

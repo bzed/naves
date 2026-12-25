@@ -38,7 +38,7 @@ use crate::game_files::GameFiles;
 use crate::mission::{PROTO_PATH, parse_loot_usage};
 
 /// Bumped when the models are read or judged differently, so that caches are rebuilt.
-const EPOCH: u32 = 5;
+const EPOCH: u32 = 6;
 /// How many models are read at a time.
 const CHUNK: usize = 60;
 /// A building is at most this long and wide.
@@ -299,7 +299,11 @@ fn read_chunk(
             }
         };
         match read {
-            Ok(Ok(model)) => {
+            Ok(Ok(mut model)) => {
+                if let Some(entry) = files.get(&path) {
+                    let archive = &entry.pbo.pbo;
+                    model.archive = archive.rsplit('/').next().unwrap_or(archive).to_string();
+                }
                 if !tag.is_some_and(|tag| tag.exclude) {
                     chunk.models.push(model);
                 }
@@ -358,6 +362,7 @@ fn read_model(
     if let Some(enterable) = tag.enterable {
         shape.enterable = enterable;
     }
+    shape.floor = tag.floor.or(shape.floor);
     let by_height = category::storeys(stem, shape.height);
     let area = shape::area(&shape.outline);
     let category = tag
@@ -373,6 +378,7 @@ fn read_model(
         storeys,
         usage,
         loot: group.is_some(),
+        archive: String::new(),
         shape,
     }))
 }
