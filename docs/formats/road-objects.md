@@ -131,7 +131,8 @@ example; the method and the figures are in [`terrain-cell.md`](terrain-cell.md),
   on the terrain below it, cell by cell, also where the ground bends inside the piece (a crest, a dip, a side
   slope). The terrain is read with the two triangles of a cell (the same document).
 - **Concrete panels are rigid**, with a surface of their own (up to 1.6 m above the terrain at bridge sites).
-  Bridge models carry their own deck (their Roadway LOD, part 1) and are rigid too.
+- Bridge models were not among the measured objects. That they are rigid too is **inferred**: they carry their own
+  deck (their Roadway LOD, part 1).
 - What was measured is the **physics surface** (`SurfaceRoadY3D`). **Not measured: whether the visible mesh of a
   piece is bent the same way**; the client was not started. The 3D view draws road pieces and junctions lifted to
   the terrain; this still needs a picture from the game.
