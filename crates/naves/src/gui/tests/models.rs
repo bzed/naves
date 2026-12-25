@@ -688,6 +688,54 @@ fn the_footprint_stands_around_the_author_zero() {
     assert_eq!(model.bounds.size(), [6.0, 2.0, 8.0]);
 }
 
+/// An MLOD box from x 4 to 6 and z -9 to -3; its bounding centre, which `binarize` computes, is (5, 3, -6).
+fn mlod_off_centre() -> Vec<u8> {
+    use dayzmake_core::p3d::{Face, LOD, P3D, Point, Vertex};
+    let mut lod = LOD::new(1.0);
+    for at in [(4.0, 1.0, -9.0), (6.0, 5.0, -3.0), (6.0, 1.0, -9.0)] {
+        let mut point = Point::new();
+        point.coords = at;
+        lod.points.push(point);
+    }
+    lod.face_normals = vec![(0.0, 1.0, 0.0)];
+    let mut face = Face::new();
+    for index in 0..3 {
+        let mut vertex = Vertex::new();
+        vertex.point_index = index;
+        face.vertices.push(vertex);
+    }
+    lod.faces = vec![face];
+    let mut p3d = P3D::new(0x101);
+    p3d.lods = vec![lod];
+    let mut bytes = Vec::new();
+    p3d.write(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn the_outline_of_an_mlod_model_stands_around_the_author_zero() {
+    let root = tempfile::tempdir().unwrap();
+    let app = open_with(root.path(), |game| {
+        pack(
+            game,
+            "Addons/mlod.pbo",
+            "DZ\\structures\\residential",
+            &[("mlod.p3d", mlod_off_centre())],
+        );
+    });
+    let path = "dz\\structures\\residential\\mlod.p3d";
+    let origin = WorldPoint { x: 100.0, y: 200.0 };
+    let outline = outline_of(app.footprint(None, path), origin, 0.0, 1.0).expect("an outline");
+    for (x, z) in [(4.0, -9.0), (6.0, -9.0), (6.0, -3.0), (4.0, -3.0)] {
+        assert!(
+            outline
+                .iter()
+                .any(|p| (p.x - (origin.x + x)).hypot(p.y - (origin.y + z)) < 1e-3),
+            "({x}, {z}) is a corner of {outline:?}"
+        );
+    }
+}
+
 #[test]
 fn a_rail_model_is_outlined_where_the_build_puts_it() {
     let root = tempfile::tempdir().unwrap();

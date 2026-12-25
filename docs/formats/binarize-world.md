@@ -142,10 +142,10 @@ for ODOL and MLOD models, houses, bridges and plants, at yaw 0, 30 and 90 degree
 (`binarize_keeps_the_written_position`).
 
 The centre of an ODOL model is stored in it. For an MLOD model `binarize` computes it, and it has no other source:
-the middle of the box of the points of **all** LODs (memory, geometry and shadow LODs included), and zero with the
-property `autocenter = 0`. Measured by binarizing six small synthetic MLOD models (visual only, with geometry, with
-a memory point far off, with a taller shadow LOD, with a second visual LOD, with `autocenter = 0`); proxies,
-animations and `model.cfg` were not part of them.
+the middle of the box of the points of all LODs (memory, geometry and shadow LODs and proxies included, the Edit LODs
+from 20000 to 30000 not), and zero with the property `autocenter = 0` in the Geometry LOD. Náves takes it from
+dayzmake-core (`ModelShape::binarized_center`), whose documentation has the rules in full, measured with
+`binarize.exe` 1.30.164484; animations and `model.cfg` do not change it.
 
 The game turns the object of a model by 180 degrees when its `Land_` class has `reversed` (mods; no model of the
 vanilla game has it).

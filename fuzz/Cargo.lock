@@ -344,9 +344,9 @@ dependencies = [
 
 [[package]]
 name = "dayzmake-core"
-version = "0.7.2"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "045dea5e89ca9f54ff42ac94334003e11ed12ed82f3027c803bbc3417f9caf71"
+checksum = "1930b6338e5189ed7df7a55bfceef424d93401d2a0e37a75f4310e997e1812a5"
 dependencies = [
  "byteorder",
  "csv",
@@ -365,6 +365,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1",
+ "tempfile",
  "texpresso",
  "winreg",
  "zeroize",

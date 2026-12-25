@@ -356,11 +356,12 @@ fn the_land_class_gives_the_box() {
 
     let entry = catalog.map_entry(HOUSE).unwrap();
     assert_eq!(entry.class.as_deref(), Some("CfgVehicles/Land_House"));
-    let bounds = catalog.models()[0].bounds;
-    assert_eq!(bounds, entry.whole.measurement.visual.unwrap());
-    assert!((bounds.min[0] + 3.0).abs() < 1e-3, "{bounds:?}");
-    assert!((bounds.max[0] + 1.0).abs() < 1e-3, "{bounds:?}");
-    assert!((bounds.min[2] + 5.0).abs() < 1e-3, "{bounds:?}");
+    // the core's box is that of the file turned about the author's zero; the game turns the binarized model about
+    // its bounding centre, here (1.5, 0.5, 2.5), so the box of the catalogue is turned about that
+    let model = &catalog.models()[0];
+    close(model.centre, [1.5, 0.5, 2.5]);
+    close(model.bounds.min, [-1.5, -0.5, -2.5]);
+    close(model.bounds.max, [0.5, 0.5, 0.5]);
 }
 
 #[test]
@@ -370,10 +371,35 @@ fn another_reversed_class_does_not_turn_the_box() {
 
     let entry = catalog.map_entry(HOUSE).unwrap();
     assert_eq!(entry.class, None);
-    let bounds = catalog.models()[0].bounds;
-    assert!((bounds.min[0] - 1.0).abs() < 1e-3, "{bounds:?}");
-    assert!((bounds.min[2] - 2.0).abs() < 1e-3, "{bounds:?}");
+    let model = &catalog.models()[0];
+    close(model.bounds.min, [-0.5, -0.5, -0.5]);
+    close(model.bounds.max, [1.5, 0.5, 2.5]);
     assert_eq!(catalog.models()[0].classes, ["Other_Thing"]);
+}
+
+fn close(got: [f32; 3], want: [f32; 3]) {
+    assert!(
+        got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-3),
+        "{got:?} != {want:?}"
+    );
+}
+
+#[test]
+fn the_box_of_an_mlod_model_is_around_the_centre_binarize_gives_it() {
+    let install = Install::new();
+    // the Geometry LOD has no point, which counts as one at the author's zero
+    pack(
+        &install.game,
+        "addons/a.pbo",
+        "DZ\\a",
+        &[("a.p3d", model([4.0, 1.0, -9.0], [6.0, 5.0, -3.0]))],
+    );
+    let catalog = install.open(&[]);
+
+    let found = &catalog.models()[0];
+    close(found.centre, [3.0, 2.5, -4.5]);
+    close(found.bounds.min, [1.0, -1.5, -4.5]);
+    close(found.bounds.max, [3.0, 2.5, 1.5]);
 }
 
 #[test]
@@ -1150,4 +1176,97 @@ fn a_mod_whose_pbos_are_all_damaged_is_unusable() {
         matches!(unusable.why, Unusable::Unreadable(_)),
         "{unusable:?}"
     );
+}
+
+/// A cache file as Náves wrote it with dayzmake-core 0.7.2: the warnings inside, beside the index.
+#[test]
+fn a_cache_file_of_the_old_form_is_built_again() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    let first = install.open(&[]);
+    for name in names(&install.cache) {
+        let file = install.cache.join(name);
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let old = serde_json::json!({
+            "index": stored["index"],
+            "notes": {"lines": [[null, "from the old cache"]], "past": {}},
+        });
+        std::fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
+    }
+
+    let second = install.open(&[]);
+
+    assert_eq!(first.models(), second.models());
+    assert!(second.warnings().is_empty(), "{:?}", second.warnings());
+    for name in names(&install.cache) {
+        let stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(install.cache.join(&name)).unwrap()).unwrap();
+        assert!(stored.get("warnings").is_some(), "{name}: {stored}");
+    }
+}
+
+/// Takes all rights from `folder`. [`None`] when it can still be read, as for root.
+#[cfg(unix)]
+fn lock(folder: &Path) -> Option<impl Drop> {
+    use std::os::unix::fs::PermissionsExt;
+    struct Unlock(PathBuf);
+    impl Drop for Unlock {
+        fn drop(&mut self) {
+            // the temporary folder could not be removed otherwise
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unlock = Unlock(folder.to_path_buf());
+    std::fs::read_dir(folder).is_err().then_some(unlock)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mod_whose_addons_folder_cannot_be_read_is_unusable_with_the_reason() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    let tent = install.add_mod("Tent", None, "Tent", &[("tent.p3d", unit())]);
+    let addons = tent.dir.join("addons");
+    let Some(_unlock) = lock(&addons) else {
+        return;
+    };
+
+    let catalog = install.open(std::slice::from_ref(&tent));
+
+    let [unusable] = catalog.unusable() else {
+        panic!("{:?}", catalog.unusable());
+    };
+    let Unusable::Unreadable(why) = &unusable.why else {
+        panic!("{unusable:?}");
+    };
+    assert!(
+        why.contains("cannot read") && why.contains("addons"),
+        "{why}"
+    );
+    assert!(why.contains("denied"), "{why}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_read_is_told_once() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    let tent = install.add_mod("Tent", None, "Tent", &[("tent.p3d", unit())]);
+    let locked = tent.dir.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    let Some(_unlock) = lock(&locked) else {
+        return;
+    };
+
+    let (first, second) = cold_and_warm(&install, std::slice::from_ref(&tent));
+
+    let told: Vec<&String> = first
+        .iter()
+        .filter(|line| line.contains("not listed"))
+        .collect();
+    assert_eq!(told.len(), 1, "{first:?}");
+    assert!(told[0].contains("locked"), "{told:?}");
+    assert_eq!(first, second);
 }

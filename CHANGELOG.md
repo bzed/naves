@@ -578,6 +578,11 @@ All notable changes to this project are documented here. The format follows
   bilinear one; in a cell that is not flat the two can differ by most of a metre.
 - The 3D view splits a terrain cell as the game does, from north-west to south-east. It split it the other way, so
   the ground it drew, and the point a click hit, could be off by up to the height difference across the cell.
+- With dayzmake-core 0.7.3 a chosen mod whose `addons` folder cannot be read is reported as unreadable with the reason,
+  not as a mod without PBOs, and a placed MLOD model with Edit LODs, or with `autocenter` outside its Geometry LOD, stands
+  where the map shows it.
+- A folder of a mod that cannot be read is told once, not once for its files and once for its models.
+- The outline of a placed MLOD model of a mod whose `Land_` class has `reversed` is where the game puts it.
 - Every model that can be placed builds: a model of any archive of the game (a house, a plant, a prop) is copied from
   the DayZ game install for `binarize` and removed again. Before, such a build failed with "Cannot open object", and
   a world with only placed models failed for a road network it cannot have.
