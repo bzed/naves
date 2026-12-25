@@ -22,7 +22,7 @@ Goals:
 - Villages and towns look like streets of houses, in the order they have in reality; farms keep their group of buildings.
 - Every entrance can be reached on foot.
 - Works at any horizontal scale, with the same code.
-- Buildings have loot, and their doors work.
+- Their doors work, and the mission lists them for loot (the loot itself is a later task).
 - Same input, same output. A change does not rearrange places out of its reach (6.7).
 
 Non-goals, for later work: fences, walls, gardens and yard props; street lamps; buildings where OpenStreetMap has none; whole industrial or
@@ -250,7 +250,7 @@ keep a mask of what the user shaped; today it does not.
 - **Vegetation** keeps off the placed outlines instead of the OpenStreetMap ones, and off the 2 m in front of entrances. The ground of a dropped building is ordinary ground of its area.
 - **Ground**: unchanged. Settlement ground stays as it is.
 - **Loot**: `mapgrouppos.xml` gets one entry per placed building whose class is in the mission's `mapgroupproto.xml`, with its final position and rotation. Livonia's file knows all classes placed on Chernarus too. The other economy files
-  stay Livonia's for now: its `areaflags.map`, whose effect on loot is not known (`docs/formats/areaflags.md`), and its item totals. Part 1 counts the loot of a longer run. If it is thin or wrong, economy files for the map become a task of their own **before** the buildings are switched on.
+  stay Livonia's for now: its `areaflags.map`, whose effect on loot is not known (`docs/formats/areaflags.md`), and its item totals. Loot that works needs economy files for the map: a task of its own, much later (maintainer, 2026-12-25). Until then loot in the game is neither expected nor tested.
 - **Navigation mesh**: `naves navmesh` reads the finished world and needs no change; its result is checked in the game.
 - **In-game map**: comes with the models.
 - **Attribution** of OpenStreetMap is already in the mod.
@@ -268,7 +268,7 @@ keep a mask of what the user shaped; today it does not.
 
 Each part is useful and can be merged by itself.
 
-1. **Proof in the game, before anything else**: a hand-written map with about ten models. Do doors open, does loot appear, is the rotation right, does a pad look right, does the navigation mesh go through a door, how much loot is there after a longer run? The
+1. **Proof in the game, before anything else**: a hand-written map with about ten models. Do doors open, is the rotation right, does a pad look right, does the navigation mesh go through a door? The
    object format says nothing of classes, so this is the largest unknown. A "no" changes the plan. The unpacking and `requiredAddons` of 6.2 are needed here already.
 2. **Catalogue** with tag file and contact sheet. Does not wait for the railways.
 3. **Small streets** (6.6, rule 1). After the railways merge.
@@ -293,7 +293,7 @@ buildings find a height beside their street (6.8), and pictures from above for t
 - A street the clean-up drops, merges or moves after the plan; a car park keeps its surface class with and without the stage, also at a farm with untagged `service` aisles.
 - Same output twice and with 1 and 8 threads; an added building changes no group that is out of reach.
 - Switched off: byte for byte as before.
-- In the game: a town street, a farm, a church, a steep site, a mountain hut; walk in, find loot, drive through the town with a truck.
+- In the game: a town street, a farm, a church, a steep site, a mountain hut; walk in, drive through the town with a truck.
 
 **How it is judged** on the example at 1:2: no overlaps; farms and hamlets keep at least 80 % of their buildings; at least 75 of 116 landmarks placed; half of the towns or more cover 14 to 17 % of their ground, measured with the formula of 6.4; in villages and towns at least 80 % of the
 main buildings within 25 m of a small street are square to it within 10° and 90 % do not turn their back to it. The maintainer's look at the town of Berchtesgaden decides.
@@ -317,4 +317,4 @@ These are proposals, not decisions of the maintainer:
 8. Stations wait for the railway work.
 9. A landmark that does not fit gets a smaller model before it is dropped.
 10. A house that finds no possible height beside a steep street is dropped, not shown with a hanging foundation, and the road never changes for it. Full alpine streets may get gaps; the pictures of part 5 show how many.
-11. The economy files of Livonia are used until the loot count of part 1 says otherwise.
+11. The economy files of Livonia are used until the later loot task.

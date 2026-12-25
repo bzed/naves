@@ -39,6 +39,7 @@ Each part is a branch and a pull request of its own. A "no" in Task 2 stops the 
 - `BUILDINGS_ENABLED` and `SMALL_STREETS_ENABLED` are `false` until the maintainer switches them on. While both are off, world, mission and report are byte for byte those of before.
 - `railways` (PR #60) and `model-catalog` (PR #92) are merged. Names of existing code were written down before that: look them up in `main`; where they differ, the code wins and the report says so.
 - No game data in the repository, also not in fixtures or pictures. The tag file holds model paths and our own numbers only. The game install is only read.
+- **Loot in the game is not tested or judged in this plan** (maintainer, 2026-12-25): it needs economy configuration, a task of its own much later. The build writes the entries of `mapgrouppos.xml`; that no loot appears is no finding and does not hold up the switch.
 - Main roads (`motorway`, `trunk`, `primary`, `secondary`), railways and water are never moved, narrowed or removed for a building.
 - Lengths are map metres unless "real" is said; real = map / `scale.horizontal`. Buildings and roads are never scaled.
 - **Heights** are of the author's zero. Only `build.rs` (`to_centre`) adds the model's centre. A yaw is clockwise from north; model x points to (cos, −sin), model z to (sin, cos) in (east, north).
@@ -117,10 +118,9 @@ Nothing here is merged except the note. The project is a copy of `examples/berch
 
 - [ ] **Step 1:** Write `edits/objects.toml` with `[[model]]` entries on a flat meadow near the spawn: two houses, a row house, a church, a barn, a garage, a police station, a shop, a hut and a school, at yaws 0, 30, 90, 180, 270; and one house on a slope of about 10 %. Put
   a flat terrain shape under half of them. Build, run `naves navmesh`.
-- [ ] **Step 2:** Server and headless client as in `AGENTS.md`, "Testing a built map". For every building answer, with a picture: does it stand at its yaw; does no ground show inside; does a door open and close (the player in front of it, `NavesCam` teleport); is there loot; does an infected walk through the door (navmesh).
-- [ ] **Step 3: Loot over time.** Let the server run 4 h with the player in place, count the loot items within 30 m of each building every 30 min from the server's object list. Do the same with the same models on vanilla Livonia (stock mission, the nearest building of the same class).
-- [ ] **Step 4:** Note `docs/research/<date>-buildings-proof.md`: a table building × question, the two loot curves, and one verdict each for doors, loot, rotation, pad, navmesh. Commit `docs: proof of ten buildings in the game`.
-- [ ] **Step 5: Decide.** Doors, rotation or loot "no": stop, tell the maintainer. Loot under half of Livonia's: economy files for the map become a task of their own before Task 22.
+- [ ] **Step 2:** Server and headless client as in `AGENTS.md`, "Testing a built map". For every building answer, with a picture: does it stand at its yaw; does no ground show inside; does a door open and close (the player in front of it, `NavesCam` teleport); does an infected walk through the door (navmesh).
+- [ ] **Step 3:** Note `docs/research/<date>-buildings-proof.md`: a table building × question and one verdict each for doors, rotation, pad, navmesh. Commit `docs: proof of ten buildings in the game`.
+- [ ] **Step 4: Decide.** Doors or rotation "no": stop, tell the maintainer.
 
 ---
 
@@ -527,7 +527,7 @@ Where in `generate_in_pool`:
   build's `dropped`, nothing is computed in the GUI.
 - [ ] **Step 2: Failing tests:** `a_building_can_be_moved_and_deleted`; `a_dropped_building_can_be_brought_back_and_undone`; `the_list_says_why`. Implement; pass; `make fastcheck`; commit `feat: buildings in the editor`.
 - [ ] **Step 3: Real build** of Berchtesgaden (1:2, 2048) with the stage on, and `building-check summary <project>` (new subcommand): counts by group and reason, moved distance (median, 90 %), pads, earth, time of the stage, `check` over all. Expected: farms and hamlets keep at least 80 %, no `building_check` finding, plan and place under 10 s.
-- [ ] **Step 4: Game check** with `tools/ingame-check`: three farms (flat, slope, beside a main road), a mountain hut, a lone house on a steep site, a chapel. Per site: from the road, the front door, inside. Walk in, see loot. A fault is fixed in its rule with a test. Note `docs/research/<date>-buildings-farms.md`; show the maintainer the pictures. Commit
+- [ ] **Step 4: Game check** with `tools/ingame-check`: three farms (flat, slope, beside a main road), a mountain hut, a lone house on a steep site, a chapel. Per site: from the road, the front door, inside. Walk in. A fault is fixed in its rule with a test. Note `docs/research/<date>-buildings-farms.md`; show the maintainer the pictures. Commit
   `docs: farms and single houses in the game`.
 
 ---
@@ -642,7 +642,7 @@ pub fn landmark(wish: &Rect, m: &Shape, side: Option<&SideId>, reach_m: f64 /* 4
 ### Task 22: Game check and the switch
 
 - [ ] **Step 1:** Full build with buildings and small streets on, navmesh, server, headless client. Sites: a town street with row houses, the church, the main road through the town, a village street on a slope, a farm, a steep site, a mountain hut, a school. Per site: along the street, a front door, inside, the back.
-- [ ] **Step 2:** Drive through the town with a truck, main road and two small streets: no wall touched. Walk into ten houses; count loot over 4 h at three places as in Task 2 and compare. Infected come through doors.
+- [ ] **Step 2:** Drive through the town with a truck, main road and two small streets: no wall touched. Walk into ten houses. Infected come through doors.
 - [ ] **Step 3:** Frame rate and server frame time in the middle of the town against Zielona Góra or Topolin on Livonia, on a quiet machine. Under two thirds of it: tell the maintainer before switching on.
 - [ ] **Step 4:** Results note with the figures of Task 21. The maintainer decides, together with what else waits. If yes: both constants `true`, goldens renewed in the same commit, `CHANGELOG.md`, manual without "switched off"; commit `feat: buildings on the map`.
 
