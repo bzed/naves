@@ -17,25 +17,28 @@ pub mod shape;
 mod tags;
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
+use dayzmake_core::index::files::{FileIndexOptions, pbo_files_with};
 use dayzmake_core::odol::{Odol, ReadOptions};
+use dayzmake_core::warning::Warnings;
 use naves_core::buildings::BuildingModel;
+use naves_core::osmcopy::sha256_hex_of;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 pub use filter::is_building;
 pub use tags::{Tag, Tags, parse_tags};
 
-use crate::catalog_read::{CatalogReadError, Stamp, cached, find_path_ci, io, stamp, write_cache};
+use crate::catalog_read::{
+    CatalogReadError, Stamp, cached, core, find_path_ci, io, stamp, write_cache,
+};
 use crate::game_files::GameFiles;
 use crate::mission::{PROTO_PATH, parse_loot_usage};
 
 /// Bumped when the models are read or judged differently, so that caches are rebuilt.
-const EPOCH: u32 = 1;
+const EPOCH: u32 = 2;
 /// How many models are read at a time.
 const CHUNK: usize = 60;
 /// A building is at most this long and wide.
@@ -118,17 +121,17 @@ impl BuildingCatalog {
         tag_text: &str,
     ) -> Result<BuildingCatalog, BuildingCatalogError> {
         let tags = parse_tags(tag_text)?;
-        let (mut stamps, addons) = archive_stamps(server)?;
+        let mut stamps = archive_stamps(server)?;
         let (proto_path, proto) = read_proto(server)?;
         stamps.push((
             format!(
                 "mapgroupproto.xml:{}",
-                proto.as_deref().map_or_else(String::new, hash)
+                proto.as_deref().map_or_else(String::new, sha256_hex_of)
             ),
             None,
         ));
         stamps.push((
-            format!("buildings.toml:{}", hash(tag_text.as_bytes())),
+            format!("buildings.toml:{}", sha256_hex_of(tag_text.as_bytes())),
             None,
         ));
 
@@ -153,14 +156,9 @@ impl BuildingCatalog {
             BTreeMap::new()
         };
         let (files, listing) = GameFiles::open(server, &[])?;
+        // what could not be listed or read may be there again next time
+        let mut complete = listing.is_empty();
         warnings.extend(listing);
-        for path in tags.models.keys() {
-            if files.get(path).is_none() {
-                warnings.push(format!(
-                    "the tag file of the buildings names {path}, which the install does not have"
-                ));
-            }
-        }
 
         let mut names: Vec<String> = files
             .lookup()
@@ -170,24 +168,38 @@ impl BuildingCatalog {
             .collect();
         names.sort_unstable();
         if names.is_empty() {
-            return Err(BuildingCatalogError::NoModels(addons));
+            return Err(BuildingCatalogError::NoModels(server.join("addons")));
         }
-        names.retain(|name| !tags.models.get(name).is_some_and(|tag| tag.exclude));
+        for path in tags.models.keys() {
+            if names.binary_search(path).is_ok() {
+                continue;
+            }
+            warnings.push(if files.get(path).is_none() {
+                format!(
+                    "the tag file of the buildings names {path}, which the install does not have"
+                )
+            } else {
+                without_effect(path, "its path says it is no building")
+            });
+        }
 
-        let chunks: Vec<(Vec<BuildingModel>, Vec<String>)> = names
+        let chunks: Vec<Chunk> = names
             .par_chunks(CHUNK)
             .map(|chunk| read_chunk(&files, chunk, &tags, &usage))
             .collect();
         let mut models = Vec::new();
-        for (some, notes) in chunks {
-            models.extend(some);
-            warnings.extend(notes);
+        for chunk in chunks {
+            models.extend(chunk.models);
+            warnings.extend(chunk.warnings);
+            complete &= chunk.complete;
         }
         for warning in &warnings {
             tracing::warn!("{warning}");
         }
         let content = Content { models, warnings };
-        write_cache(&cache_file, EPOCH, &stamps, &content)?;
+        if complete {
+            write_cache(&cache_file, EPOCH, &stamps, &content)?;
+        }
         Ok(BuildingCatalog { content })
     }
 
@@ -213,46 +225,26 @@ impl BuildingCatalog {
     }
 }
 
-fn hash(bytes: &[u8]) -> String {
-    let mut hex = String::new();
-    for byte in Sha256::digest(bytes) {
-        // writing into a String cannot fail
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
-}
-
-/// Name, size and time of every archive of the server's `addons`, and that folder.
-#[expect(clippy::type_complexity, reason = "the stamps as the cache takes them")]
-fn archive_stamps(
-    server: &Path,
-) -> Result<(Vec<(String, Option<Stamp>)>, PathBuf), BuildingCatalogError> {
+/// Path below the install, size and time of every archive that [`GameFiles::open`] reads.
+fn archive_stamps(server: &Path) -> Result<Vec<(String, Option<Stamp>)>, BuildingCatalogError> {
     let missing = || BuildingCatalogError::NoModels(server.join("addons"));
-    let addons = find_path_ci(server, &["addons"])
-        .filter(|path| path.is_dir())
-        .ok_or_else(missing)?;
-    let mut archives = Vec::new();
-    for entry in std::fs::read_dir(&addons).map_err(io(&addons))? {
-        let path = entry.map_err(io(&addons))?.path();
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("pbo"))
-        {
-            archives.push(path);
-        }
+    if !server.is_dir() {
+        return Err(missing());
     }
+    let options = FileIndexOptions::default().without_mod_folders();
+    // what the walk cannot list is told by the listing of `GameFiles::open`
+    let archives = pbo_files_with(server, &options, &mut Warnings::new())
+        .map_err(core("cannot list the archives in", server))?;
     if archives.is_empty() {
         return Err(missing());
     }
-    archives.sort_unstable();
     let mut stamps = Vec::with_capacity(archives.len());
     for archive in archives {
-        let name = archive
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        stamps.push((name, Some(stamp(&archive)?)));
+        let below = archive.strip_prefix(server).unwrap_or(&archive);
+        let label: Vec<_> = below.iter().map(|part| part.to_string_lossy()).collect();
+        stamps.push((label.join("/"), Some(stamp(&archive)?)));
     }
-    Ok((stamps, addons))
+    Ok(stamps)
 }
 
 /// Where the mission's `mapgroupproto.xml` is (or should be), and its bytes if it is there.
@@ -264,46 +256,77 @@ fn read_proto(server: &Path) -> Result<(PathBuf, Option<Vec<u8>>), BuildingCatal
     Ok((path, Some(bytes)))
 }
 
+/// What came of the models that were read together.
+struct Chunk {
+    models: Vec<BuildingModel>,
+    warnings: Vec<String>,
+    /// Whether the bytes of every model were there.
+    complete: bool,
+}
+
+/// The warning of a tag that changes nothing.
+fn without_effect(path: &str, why: &str) -> String {
+    format!("the tag file of the buildings names {path} without effect: {why}")
+}
+
 /// The building models of `names` (paths in lower case), and what could not be read.
 fn read_chunk(
     files: &GameFiles,
     names: &[String],
     tags: &Tags,
     usage: &BTreeMap<String, Vec<String>>,
-) -> (Vec<BuildingModel>, Vec<String>) {
+) -> Chunk {
     let paths: Vec<&str> = names.iter().map(String::as_str).collect();
-    let mut models = Vec::new();
-    let mut warnings = Vec::new();
+    let mut chunk = Chunk {
+        models: Vec::new(),
+        warnings: Vec::new(),
+        complete: true,
+    };
     for (path, bytes) in files.read_many(&paths) {
-        let read = bytes
-            .map_err(|e| e.to_string())
-            .and_then(|bytes| read_model(&path, &bytes, tags.models.get(&path), usage));
+        let tag = tags.models.get(&path);
+        let read = match bytes {
+            Ok(bytes) => read_model(&path, &bytes, tag, usage),
+            Err(why) => {
+                chunk.complete = false;
+                Err(why.to_string())
+            }
+        };
         match read {
-            Ok(Some(model)) => models.push(model),
-            // no building: no collision mesh, or too small or too large
-            Ok(None) => {}
-            Err(why) => warnings.push(format!("the model {path} is not used: {why}")),
+            Ok(Ok(model)) => {
+                if !tag.is_some_and(|tag| tag.exclude) {
+                    chunk.models.push(model);
+                }
+            }
+            Ok(Err(why)) => {
+                tracing::debug!("the model {path} is no building: {why}");
+                if tag.is_some() {
+                    chunk.warnings.push(without_effect(&path, why));
+                }
+            }
+            Err(why) => chunk
+                .warnings
+                .push(format!("the model {path} is not used: {why}")),
         }
     }
-    (models, warnings)
+    chunk
 }
 
-/// The catalogue entry of one model, None when it is no building.
+/// The catalogue entry of one model, or why it is no building.
 fn read_model(
     path: &str,
     bytes: &[u8],
     tag: Option<&Tag>,
     usage: &BTreeMap<String, Vec<String>>,
-) -> Result<Option<BuildingModel>, String> {
+) -> Result<Result<BuildingModel, &'static str>, String> {
     let Some(meshes) = shape::meshes(bytes)? else {
-        return Ok(None);
+        return Ok(Err("it has no collision mesh, so no shape"));
     };
     let Some(mut shape) = shape::checked_shape_of(&meshes).map_err(|e| e.to_string())? else {
-        return Ok(None);
+        return Ok(Err("its shape is that of no building"));
     };
     let (long, wide) = shape.rect.half;
     if 2.0 * long.max(wide) > MAX_SIDE_M {
-        return Ok(None);
+        return Ok(Err("it is longer or wider than 150 m"));
     }
     let listing =
         Odol::read_with(&mut Cursor::new(bytes), &ReadOptions::new()).map_err(|e| e.to_string())?;
@@ -314,7 +337,8 @@ fn read_model(
         .map(|(_, value)| value.as_str());
 
     let file = path.rsplit('\\').next().unwrap_or(path);
-    let class = format!("land_{}", file.strip_suffix(".p3d").unwrap_or(file));
+    let stem = file.strip_suffix(".p3d").unwrap_or(file);
+    let class = format!("land_{stem}");
     let group = usage.get(&class);
     let usage = group.cloned().unwrap_or_default();
 
@@ -326,9 +350,9 @@ fn read_model(
     }
     let storeys = tag
         .storeys
-        .unwrap_or_else(|| category::storeys(shape.height));
+        .unwrap_or_else(|| category::storeys(stem, shape.height));
     let area = shape::area(&shape.outline);
-    Ok(Some(BuildingModel {
+    Ok(Ok(BuildingModel {
         path: path.to_string(),
         category: tag
             .category

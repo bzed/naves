@@ -60,11 +60,11 @@ struct File {
 struct Entry {
     category: Option<Category>,
     style: Option<Style>,
-    weight: Option<f64>,
-    storeys: Option<u8>,
+    weight: Option<Spanned<f64>>,
+    storeys: Option<Spanned<u8>>,
     #[serde(default)]
     exclude: bool,
-    entrances: Option<Vec<Way>>,
+    entrances: Option<Vec<Spanned<Way>>>,
 }
 
 #[derive(Deserialize)]
@@ -123,30 +123,45 @@ impl Way {
     }
 }
 
+/// What is wrong with an entry, and the byte of the value that is wrong, when one value is.
+type Wrong = (Option<usize>, &'static str);
+
 impl Entry {
-    fn tag(self) -> Result<Tag, &'static str> {
-        if self.weight.is_some_and(|w| !(0.0..=10.0).contains(&w)) {
-            return Err("the weight is 0 to 10");
+    fn tag(self) -> Result<Tag, Wrong> {
+        if let Some(weight) = &self.weight
+            && !(0.0..=10.0).contains(weight.get_ref())
+        {
+            return Err((Some(weight.span().start), "the weight is 0 to 10"));
         }
-        if self.storeys.is_some_and(|s| !(1..=100).contains(&s)) {
-            return Err("the storeys are 1 to 100");
+        if let Some(storeys) = &self.storeys
+            && !(1..=100).contains(storeys.get_ref())
+        {
+            return Err((Some(storeys.span().start), "the storeys are 1 to 100"));
         }
         let entrances = match self.entrances {
             Some(ways) if ways.len() > MAX_ENTRANCES => {
-                return Err("more than 32 entrances");
+                return Err((None, "more than 32 entrances"));
             }
-            Some(ways) => Some(
-                ways.iter()
-                    .map(Way::entrance)
-                    .collect::<Result<Vec<_>, _>>()?,
-            ),
+            Some(ways) => {
+                let mut entrances = ways
+                    .iter()
+                    .map(|way| {
+                        way.get_ref()
+                            .entrance()
+                            .map_err(|why| (Some(way.span().start), why))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                // the order of `Shape::entrances`: the doors, then the openings
+                entrances.sort_by_key(|entrance| entrance.kind != EntranceKind::Door);
+                Some(entrances)
+            }
             None => None,
         };
         Ok(Tag {
             category: self.category,
             style: self.style,
-            weight: self.weight,
-            storeys: self.storeys,
+            weight: self.weight.map(Spanned::into_inner),
+            storeys: self.storeys.map(Spanned::into_inner),
             exclude: self.exclude,
             entrances,
         })
@@ -179,13 +194,16 @@ pub fn parse_tags(text: &str) -> Result<Tags, BuildingCatalogError> {
     for (key, entry) in entries {
         let at = key.span().start;
         let path = key.into_inner();
-        check_model_path(&path).map_err(|why| bad(at, why))?;
+        let wrong = |at: usize, why: &str| bad(at, &format!("{}: {why}", path.escape_debug()));
+        check_model_path(&path).map_err(|why| wrong(at, why))?;
         if path.bytes().any(|b| b.is_ascii_uppercase()) {
-            return Err(bad(at, "a model path is written in lower case"));
+            return Err(wrong(at, "a model path is written in lower case"));
         }
-        let tag = entry.tag().map_err(|why| bad(at, why))?;
+        let tag = entry
+            .tag()
+            .map_err(|(value, why)| wrong(value.unwrap_or(at), why))?;
         if models.insert(path.replace('/', r"\"), tag).is_some() {
-            return Err(bad(at, "this model is listed twice"));
+            return Err(wrong(at, "this model is listed twice"));
         }
     }
     Ok(Tags { models })

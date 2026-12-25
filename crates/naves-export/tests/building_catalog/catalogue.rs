@@ -172,6 +172,143 @@ fn a_changed_tag_file_rebuilds_it() {
 }
 
 #[test]
+fn a_new_archive_in_a_nested_folder_rebuilds_it() {
+    let install = Install::new(&[(r"houses\house_a.p3d", model())]);
+    assert_eq!(install.open("").models().len(), 1);
+    pbo_pack::pack(
+        &install.server(),
+        "sakhal/addons/extra.pbo",
+        r"DZ\structures\extra",
+        &[(r"houses\house_c.p3d", model())],
+    );
+    assert_eq!(install.open("").models().len(), 2);
+}
+
+#[test]
+fn a_catalogue_with_an_unlisted_archive_is_not_cached() {
+    let install = Install::new(&[(r"houses\house_a.p3d", model())]);
+    let broken = install.server().join("addons/broken.pbo");
+    std::fs::write(&broken, b"no archive").unwrap();
+    let catalog = install.open("");
+    assert_eq!(paths(&catalog), [HOUSE]);
+    assert!(
+        catalog.warnings().iter().any(|w| w.contains("broken.pbo")),
+        "{:?}",
+        catalog.warnings()
+    );
+    assert!(!install.cache_file().exists());
+}
+
+#[test]
+fn a_catalogue_with_an_unread_model_is_not_cached() {
+    let install = Install::new(&[(r"houses\house_a.p3d", model())]);
+    let archive = install.server().join(ARCHIVE);
+    let whole = std::fs::read(&archive).unwrap();
+    // the header stays, the data of the model is cut off
+    std::fs::write(&archive, &whole[..whole.len() - model().len() / 2]).unwrap();
+    let catalog = install.open("");
+    assert_eq!(paths(&catalog), Vec::<&str>::new());
+    assert_ne!(catalog.warnings(), Vec::<String>::new());
+    assert!(!install.cache_file().exists());
+    std::fs::write(&archive, whole).unwrap();
+    assert_eq!(paths(&install.open("")), [HOUSE]);
+}
+
+#[test]
+fn a_tag_without_effect_is_a_warning() {
+    let small = model_bytes_with_meshes(
+        Some(&collision(&[super::Block([0.0; 3], [1.0; 3])], &[])),
+        None,
+        [0.0; 3],
+        false,
+    );
+    let wide = model_bytes_with_meshes(
+        Some(&collision(
+            &[
+                super::roof(-80.0, -5.0, 80.0, 5.0),
+                super::wall(-80.0, 0.0, 80.0, 0.0),
+            ],
+            &[],
+        )),
+        None,
+        [0.0; 3],
+        false,
+    );
+    let install = Install::new(&[
+        (r"houses\house_a.p3d", model()),
+        (r"houses\house_dam.p3d", model()),
+        (r"houses\small.p3d", small),
+        (r"houses\wide.p3d", wide),
+    ]);
+    let at = r"dz\structures\residential\houses";
+    for (file, entry, reason) in [
+        ("house_dam", "weight = 2", "path"),
+        ("house_dam", "exclude = true", "path"),
+        ("small", "category = \"hut\"", "shape"),
+        ("small", "exclude = true", "shape"),
+        ("wide", "weight = 2", "150 m"),
+    ] {
+        let catalog = install.open(&format!("[model.'{at}\\{file}.p3d']\n{entry}\n"));
+        let [warning] = catalog.warnings() else {
+            panic!("{file} {entry}: {:?}", catalog.warnings());
+        };
+        assert!(
+            warning.contains(&format!("{file}.p3d")) && warning.contains(reason),
+            "{warning}"
+        );
+    }
+    let excluded = install.open(&format!("[model.'{HOUSE}']\nexclude = true\n"));
+    assert_eq!(excluded.warnings(), Vec::<String>::new());
+}
+
+#[test]
+fn the_number_in_the_name_gives_the_storeys() {
+    let install = Install::new(&[(r"houses\house_2w03.p3d", model())]);
+    let model = only(&install.open("")).clone();
+    assert_eq!((model.storeys, model.category), (2, Category::House));
+    let tags = format!("[model.'{}']\nstoreys = 5\n", model.path);
+    assert_eq!(only(&install.open(&tags)).storeys, 5);
+}
+
+#[test]
+fn the_entrances_of_a_tag_are_doors_then_openings() {
+    let install = Install::new(&[(r"houses\house_a.p3d", model())]);
+    let way = |x: f64, kind: &str| {
+        format!("{{ at = [{x:.1}, 0.0], dir = [0.0, 1.0], width = 1.0, kind = \"{kind}\" }}")
+    };
+    let tags = format!(
+        "[model.'{HOUSE}']\nentrances = [{}, {}, {}]\n",
+        way(1.0, "opening"),
+        way(2.0, "door"),
+        way(3.0, "door")
+    );
+    let catalog = install.open(&tags);
+    let at: Vec<f64> = only(&catalog)
+        .shape
+        .entrances
+        .iter()
+        .map(|e| e.at.0)
+        .collect();
+    assert!(at == [2.0, 3.0, 1.0], "{at:?}");
+}
+
+#[test]
+fn a_value_out_of_range_names_the_model_and_its_line() {
+    for (entry, line) in [
+        ("weight = 11", 3),
+        ("storeys = 0", 3),
+        (
+            "entrances = [\n  { at = [0.0, 0.0], dir = [1.0, 0.0], width = 1.0 },\n  { at = [0.0, 0.0], dir = [1.0, 0.0], width = 0.0 },\n]",
+            5,
+        ),
+    ] {
+        let (at, why) = tag_error(&format!("[model.'a.p3d']\nexclude = false\n{entry}\n"));
+        assert_eq!(at, line, "{entry}: {why}");
+        assert!(why.contains("a.p3d"), "{why}");
+    }
+}
+
+#[test]
 fn a_missing_proto_is_a_warning() {
     let install = Install::new(&[(r"houses\house_a.p3d", model())]);
     std::fs::remove_dir_all(install.server().join("mpmissions")).unwrap();
@@ -373,16 +510,16 @@ fn bad_entries_of_the_tag_file_name_the_line() {
         ("[model.'a.p3d']\ncolour = \"red\"\n", 2),
         ("\n[model.'A.p3d']\n", 2),
         ("[model.'../a.p3d']\n", 1),
-        ("[model.'a.p3d']\nweight = 11\n", 1),
-        ("[model.'a.p3d']\nweight = nan\n", 1),
-        ("[model.'a.p3d']\nstoreys = 0\n", 1),
+        ("[model.'a.p3d']\nweight = 11\n", 2),
+        ("[model.'a.p3d']\nweight = nan\n", 2),
+        ("[model.'a.p3d']\nstoreys = 0\n", 2),
         (
             "[model.'a.p3d']\nentrances = [{ at = [0.0, 0.0], dir = [0.0, 0.0], width = 1.0 }]\n",
-            1,
+            2,
         ),
         (
             "[model.'a.p3d']\nentrances = [{ at = [inf, 0.0], dir = [1.0, 0.0], width = 1.0 }]\n",
-            1,
+            2,
         ),
         ("[model.'a\\b.p3d']\n[model.\"a/b.p3d\"]\n", 2),
         ("[models]\n", 1),
@@ -455,6 +592,13 @@ fn the_install_has_a_catalogue() {
         );
     }
     for model in cold.models() {
-        println!("M {:?} {}", model.category, model.path);
+        println!(
+            "M {:?} {} {} {:.1} {:.0}",
+            model.category,
+            model.path,
+            model.storeys,
+            model.shape.height,
+            area(model)
+        );
     }
 }

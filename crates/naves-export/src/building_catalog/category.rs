@@ -113,8 +113,24 @@ pub(super) fn style(path: &str, usage: &[String]) -> Style {
     }
 }
 
+/// The number in the name of a house (`house_2w03` has 2, `houseblock_3f1` has 3): `house_` or `houseblock_`, a
+/// digit from 1 to 9 and a letter.
+fn storeys_in_name(stem: &str) -> Option<u8> {
+    let rest = stem
+        .strip_prefix("house_")
+        .or_else(|| stem.strip_prefix("houseblock_"))?;
+    let mut chars = rest.chars();
+    let digit = chars.next()?.to_digit(10).filter(|digit| *digit > 0)?;
+    chars.next()?.is_ascii_alphabetic().then_some(())?;
+    u8::try_from(digit).ok()
+}
+
+/// The number of storeys of the model with this file name: that in the name of a house, else
 /// `round((height - 1.5) / 2.9)`, at least 1.
-pub(super) fn storeys(height: f64) -> u8 {
+pub(super) fn storeys(stem: &str, height: f64) -> u8 {
+    if let Some(storeys) = storeys_in_name(stem) {
+        return storeys;
+    }
     let storeys = (height - ROOF_M) / STOREY_M;
     (2..=u8::MAX)
         .take_while(|n| f64::from(*n) - 0.5 <= storeys)
@@ -174,7 +190,24 @@ mod tests {
     #[test]
     fn storeys_are_rounded_and_at_least_one() {
         for (height, expected) in [(2.0, 1), (5.8, 1), (5.9, 2), (10.2, 3), (1e9, 255)] {
-            assert_eq!(storeys(height), expected, "{height}");
+            assert_eq!(storeys("shed", height), expected, "{height}");
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_house_counts_before_its_height() {
+        for (stem, expected) in [
+            ("house_1w01", 1),
+            ("house_2w03_brown", 2),
+            ("houseblock_3f_corner1", 3),
+            ("houseblock_5f", 5),
+            ("house_0w1", 3),
+            ("house_2", 3),
+            ("house_22w", 3),
+            ("greenhouse_2w", 3),
+            ("shed_2w", 3),
+        ] {
+            assert_eq!(storeys(stem, 10.2), expected, "{stem}");
         }
     }
 
