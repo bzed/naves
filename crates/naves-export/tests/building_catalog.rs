@@ -859,9 +859,10 @@ fn a_slab_in_front_of_the_door_is_no_stairs() {
     };
     assert!(!of(0.9));
     assert!(!of(0.8));
-    // a step of 0.2 m and more under the sill, but not one just over the ground
+    // a step of 0.2 m under the sill, but not one too low to get in from
     assert!(of(0.7));
-    assert!(of(0.2));
+    assert!(of(0.45));
+    assert!(!of(0.35));
     assert!(!of(0.1));
 }
 
@@ -1297,6 +1298,77 @@ fn steps_at_the_side_of_a_landing_are_its_stairs() {
         "{:?}",
         shape.entrances
     );
+}
+
+/// A house with a door at 0.7 m behind a porch 3 m deep and under a roof, and `steps` (x0, z0, x1, z1, height).
+fn house_with_a_porch(steps: &[[f32; 5]]) -> Shape {
+    let mut walls = tall_walls(4.0, Some(0.7), false);
+    walls.extend([
+        Block([-2.0, -1.0, -6.1], [2.0, 0.7, -3.1]),
+        Block([-2.0, 4.0, -6.1], [2.0, 4.2, -3.0]),
+    ]);
+    walls.extend(
+        steps
+            .iter()
+            .map(|[x0, z0, x1, z1, y]| Block([*x0, -1.0, *z0], [*x1, *y, *z1])),
+    );
+    let mut floors = vec![[-4.9, -2.9, 4.9, 2.9, 0.7], [-2.0, -6.1, 2.0, -3.1, 0.7]];
+    floors.extend(steps);
+    shape(&walls, &[("doors1", door(0.0, -3.0, 0.7))], &floors)
+}
+
+#[test]
+fn the_steps_of_a_deep_porch_are_the_stairs_of_its_door() {
+    let front = [[-0.8, -6.5, 0.8, -6.1, 0.4], [-0.8, -6.9, 0.8, -6.5, 0.2]];
+    let side = [[2.0, -5.9, 2.4, -4.9, 0.4], [2.4, -5.9, 2.8, -4.9, 0.2]];
+    for (steps, stairs) in [(&front[..], true), (&side[..], true), (&[], false)] {
+        let shape = house_with_a_porch(steps);
+        let [door] = &shape.entrances[..] else {
+            panic!("{:?}", shape.entrances);
+        };
+        assert_eq!(door.kind, EntranceKind::Door);
+        assert_eq!(door.stairs, stairs, "{steps:?}");
+    }
+}
+
+#[test]
+fn steps_at_the_back_door_are_not_those_of_the_front_door() {
+    let mut walls = tall_walls(4.0, Some(0.7), true);
+    let steps = [[-0.8, 3.1, 0.8, 3.5, 0.4], [-0.8, 3.5, 0.8, 3.9, 0.2]];
+    walls.extend([
+        Block([-0.6, -1.0, 2.9], [0.6, 0.7, 3.1]),
+        Block([-2.0, -1.0, -6.1], [2.0, 0.7, -3.1]),
+        Block([-0.8, -1.0, 3.1], [0.8, 0.4, 3.5]),
+        Block([-0.8, -1.0, 3.5], [0.8, 0.2, 3.9]),
+    ]);
+    let doors = [
+        ("doors1", door(0.0, -3.0, 0.7)),
+        ("doors2", door(0.0, 3.0, 0.7)),
+    ];
+    let floors = [
+        [-4.9, -3.1, 4.9, 3.1, 0.7],
+        [-2.0, -6.1, 2.0, -3.1, 0.7],
+        steps[0],
+        steps[1],
+    ];
+    let shape = shape(&walls, &doors, &floors);
+    let [front, back] = &shape.entrances[..] else {
+        panic!("{:?}", shape.entrances);
+    };
+    assert!(front.dir.1 < 0.0 && !front.stairs, "{front:?}");
+    assert!(back.dir.1 > 0.0 && back.stairs, "{back:?}");
+}
+
+#[test]
+fn a_low_floor_under_an_upper_door_is_no_stairs() {
+    let mut walls = tall_walls(6.0, Some(3.0), false);
+    walls.push(Block([-2.0, -1.0, -6.1], [2.0, 0.5, -3.1]));
+    let floors = [[-4.9, -2.9, 4.9, 2.9, 3.0], [-2.0, -6.1, 2.0, -3.1, 0.5]];
+    let shape = shape(&walls, &[("doors1", door(0.0, -3.0, 3.0))], &floors);
+    let [door] = &shape.entrances[..] else {
+        panic!("{:?}", shape.entrances);
+    };
+    assert!(!door.stairs, "{door:?}");
 }
 
 #[test]

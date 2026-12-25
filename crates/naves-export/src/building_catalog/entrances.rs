@@ -8,6 +8,7 @@
 //! not matter.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 
 use naves_core::buildings::{Entrance, EntranceKind};
 use naves_core::flat::{Point, dot, segment_distance, smallest_rect};
@@ -65,6 +66,9 @@ const INSIDE_M: f64 = 1.5;
 const FLOOR_AT_SILL_M: f64 = 0.6;
 /// Stairs are looked for this near to an entrance.
 const STAIRS_WITHIN_M: f64 = 2.0;
+/// So far the floor before a door is followed to its steps, as over a porch. The game needs up to 7.5 m, at a shop
+/// with a gallery along its front.
+const PORCH_M: f64 = 8.0;
 /// Stairs have a place to stand on that is at least this far over the zero and under the sill. Less is a slab.
 const MIN_STEP_M: f64 = 0.15;
 
@@ -378,7 +382,8 @@ impl Model<'_> {
                 _ => continue,
             };
             let mut entrance = leaf.entrance(side);
-            entrance.stairs = self.has_stairs(&entrance, &level.outside)?;
+            entrance.stairs = self.has_stairs(&entrance, &level.outside)?
+                || self.has_steps_beyond(&entrance, &level.outside)?;
             entrances.push((order, entrance, leaf.places(side)));
         }
         entrances.sort_by_key(|(order, ..)| *order);
@@ -513,11 +518,11 @@ impl Model<'_> {
         })
     }
 
-    /// Whether the model has something to stand on in front of the entrance, clearly over the zero and under the
+    /// Whether the model has something to stand on in front of the entrance, at the height of a step under the
     /// sill: on the outer side and `outside` the shut building. The outline does not tell, as steps with a
     /// collision part of their own are inside it.
     fn has_stairs(&self, entrance: &Entrance, outside: &[bool]) -> Result<bool, TooMuchWork> {
-        let steps = MIN_STEP_M..=entrance.sill - MIN_STEP_M;
+        let steps = step_heights(entrance.sill);
         let near = self.near(entrance.at, STAIRS_WITHIN_M)?;
         self.budget.spend(near.len() * 17 * 17 * 3)?;
         let offsets = || (-8..=8).map(|i| f64::from(i) * STAIRS_WITHIN_M / 8.0);
@@ -558,6 +563,63 @@ impl Model<'_> {
         }))
     }
 
+    /// Whether there are steps beside the floor before a door, as at the edge of a porch. The floor is followed over
+    /// what is `outside` the shut building, so steps that are reached through the house do not count.
+    fn has_steps_beyond(&self, door: &Entrance, outside: &[bool]) -> Result<bool, TooMuchWork> {
+        let steps = step_heights(door.sill);
+        if steps.is_empty() {
+            return Ok(false);
+        }
+        let floor = door.sill - MIN_STEP_M..=door.sill + MIN_STEP_M;
+        let (mut landing, mut step) = (BTreeSet::new(), BTreeSet::new());
+        for tread in self.near(door.at, PORCH_M)? {
+            let has = |heights: &RangeInclusive<f64>| {
+                tread.low <= *heights.end() && tread.high >= *heights.start()
+            };
+            if has(&floor) || has(&steps) {
+                self.grid.paint(&tread.plan, |cell, p| {
+                    let height = tread.height(p);
+                    if is_set(outside, cell) && floor.contains(&height) {
+                        landing.insert(cell);
+                    } else if is_set(outside, cell) && steps.contains(&height) {
+                        step.insert(cell);
+                    }
+                })?;
+            }
+        }
+        // What is under the porch is no step.
+        step.retain(|cell| !landing.contains(cell));
+
+        let mut edge: Vec<usize> = landing
+            .iter()
+            .copied()
+            .filter(|cell| {
+                let at = self.grid.centre(*cell);
+                let way = (at.0 - door.at.0, at.1 - door.at.1);
+                let beside = dot(way, (-door.dir.1, door.dir.0)).abs();
+                beside <= door.width / 2.0 && (0.0..=INSIDE_M).contains(&dot(way, door.dir))
+            })
+            .collect();
+        let mut way = 0.0;
+        while !edge.is_empty() && way <= PORCH_M {
+            self.budget.spend(edge.len() * 9)?;
+            let mut next = Vec::new();
+            for cell in edge {
+                for beside in self.grid.around(cell) {
+                    if step.contains(&beside) {
+                        return Ok(true);
+                    }
+                    if landing.remove(&beside) {
+                        next.push(beside);
+                    }
+                }
+            }
+            edge = next;
+            way += self.grid.step;
+        }
+        Ok(false)
+    }
+
     /// Whether there are steps in the open air on any side of the landing of an opening: near the opening, or
     /// beside the floor that goes on from it at the same height. `open` is what lies in the open air, and `heights`
     /// has the height of the floor for each cell.
@@ -572,8 +634,7 @@ impl Model<'_> {
         let end = |by: f64| (at.0 + by * along.0, at.1 + by * along.1);
         let height = |cell: usize| heights.get(cell).copied().flatten();
         // Ramps too, which are steep or go far down.
-        let lowest = MIN_STEP_M.max(entrance.sill - HIGH_EDGE_M);
-        let steps = lowest..=entrance.sill - MIN_STEP_M;
+        let steps = step_heights(entrance.sill);
         let mut step = vec![false; self.grid.cells()];
         for tread in &self.road {
             if tread.low <= *steps.end() && tread.high >= *steps.start() {
@@ -650,6 +711,11 @@ impl Model<'_> {
         let near = |t: &&Tread| is_near(&t.plan, p, within);
         Ok(self.road.iter().filter(near).collect())
     }
+}
+
+/// The heights of a step up to a sill: clearly over the zero, and one can step from it to the sill.
+fn step_heights(sill: f64) -> RangeInclusive<f64> {
+    MIN_STEP_M.max(sill - HIGH_EDGE_M)..=sill - MIN_STEP_M
 }
 
 /// A door selection.
