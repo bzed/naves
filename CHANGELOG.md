@@ -52,7 +52,7 @@ All notable changes to this project are documented here. The format follows
   gets no such shore gets neither water nor bed (`lake_left_out`).
 
 - **No water above a road beside it** (with the water stage, which is still off): where a river or stream would stand
-  more than 0.5 m above a road right beside it with no room for a bank, it is left out there; `water_above_road` tells it.
+  more than 0.5 m above a road right beside it or past its end with no room for a bank, it is left out there; `water_above_road` tells it.
   A stream that would end more than 1 m over the ground there or at a culvert is left out for up to 20 m more.
 
 - **More of the water on roads is told** (with the water stage, which is still off): `road_in_water` counts the outer edge

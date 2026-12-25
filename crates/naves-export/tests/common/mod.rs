@@ -1322,6 +1322,8 @@ pub enum InTheHollow {
     /// The car park (way 610), with an abandoned railway along the other side of the waterway: it gives way to a river, which
     /// does not get across it and so cannot go aside.
     LotFrom(f64),
+    /// The car park (way 610) and another as far to the north of the waterway (way 611): between them it cannot go aside.
+    BetweenLotsFrom(f64),
 }
 
 /// A waterway with the tags `waterway` to the east along y = 500 through a hollow 10 m deep and 100 m wide into a lake from
@@ -1361,6 +1363,13 @@ pub fn project_water_backed_up(
             ways.push(park);
             nodes.extend([(640, 420.0, 499.0), (641, 580.0, 499.0)]);
             ways.push((640, vec![640, 641], vec![("railway", "abandoned")]));
+        }
+        InTheHollow::BetweenLotsFrom(y) => {
+            for (way, y) in [(610, y), (611, 960.0 - y)] {
+                let (corners, park) = car_park(way, 480.0, y);
+                nodes.extend(corners);
+                ways.push(park);
+            }
         }
     }
     write_project(proj, dem_with(10.0, 100.0), &by_place(&nodes), &[], &ways)

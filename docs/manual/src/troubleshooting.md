@@ -535,7 +535,7 @@ two reasons:
 Only the build reports it, not the GUI or the MCP tools.
 
 **`water_above_road` (warning)**
-A river, stream or lake lies right beside a road (within one terrain cell of its edge) and more than 0.5 m above it,
+A river, stream or lake lies right beside a road (within one terrain cell of its edge or past its end) and more than 0.5 m above it,
 with no ground between them that reaches the water: from the road one looks at the edge of the water. The finding names
 the road, the water, how high it stands and over how many metres. "... would stand beside the road ... and is left out
 there" means that this stretch of the river or stream has no water; the water has come down as far as it may before

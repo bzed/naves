@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! What looks wrong beside the water that is laid, measured on what was built like [`crate::water::wet`]: water that stands
-//! beside a road and higher than it with nothing between them ([`high_runs`]), and the edges of the lakes that hang over the
+//! beside a road or past its end and higher than it with nothing between them ([`high_runs`]), and the edges of the lakes that hang over the
 //! ground ([`hanging_edges`]).
 
 use std::collections::BTreeMap;
@@ -65,8 +65,9 @@ pub struct HighRun {
 }
 
 /// The stretches of `strips` with water on them or within `beside_m` of their edge that stands more than [`HIGH_MIN_M`] above them,
-/// and no ground between the two that keeps it in. `ground` is the finished ground as the game reads it. A bridge has no
-/// water beside it, and a place `spared` holds (a ford) is left out.
+/// and no ground between the two that keeps it in. `ground` is the finished ground as the game reads it. Past the end of a
+/// strip, and past a bridge at either side of it, the water is looked for as far ahead and round the corners ([`past_the_end`]).
+/// A bridge has no water beside it, and a place `spared` holds (a ford) is left out.
 #[must_use]
 pub fn high_runs(
     strips: &[RoadStrip],
@@ -77,15 +78,56 @@ pub fn high_runs(
 ) -> Vec<HighRun> {
     let mut out = Vec::new();
     for (index, strip) in strips.iter().enumerate() {
+        let on_a_bridge = |segment: Option<usize>| {
+            segment.is_some_and(|segment| strip.bridge.get(segment).copied().unwrap_or(false))
+        };
+        let last = strip.joints.len().saturating_sub(2);
         let mut run: Option<HighRun> = None;
         for (segment, pair) in strip.joints.windows(2).enumerate() {
             let &[a, b] = pair else { continue };
-            if strip.bridge.get(segment).copied().unwrap_or(false) {
+            if on_a_bridge(Some(segment)) {
                 out.extend(run.take());
                 continue;
             }
             let length = (b.0 - a.0).hypot(b.1 - a.1);
             let normal = (-(b.1 - a.1) / length, (b.0 - a.0) / length);
+            // the highest water past the end `at` of the road, to which it runs in the direction `out`
+            let past = |at: (f64, f64, f64), out: Pt| {
+                let p = (at.0, at.1);
+                (length > 0.0 && !spared(p))
+                    .then(|| past_the_end(sheets, ground, (p, out), strip.half_width, beside_m))
+                    .into_iter()
+                    .flatten()
+                    .map(|(surface, water, place)| (surface - at.2, water, place))
+                    .filter(|(over, ..)| *over > HIGH_MIN_M)
+                    .collect::<Vec<_>>()
+            };
+            let note =
+                |run: &mut Option<HighRun>, p: Pt, step: f64, (over, water, place): Found<'_>| {
+                    let run = run.get_or_insert_with(|| HighRun {
+                        strip: index,
+                        segment,
+                        at: p,
+                        length_m: 0.0,
+                        over_m: 0.0,
+                        water: String::new(),
+                        places: BTreeMap::new(),
+                    });
+                    run.length_m += step;
+                    run.places.entry(water.to_string()).or_default().push(place);
+                    if over > run.over_m {
+                        run.over_m = over;
+                        run.at = p;
+                        run.segment = segment;
+                        run.water.clear();
+                        run.water.push_str(water);
+                    }
+                };
+            if segment == 0 || on_a_bridge(segment.checked_sub(1)) {
+                for found in past(a, (-normal.1, normal.0)) {
+                    note(&mut run, (a.0, a.1), 0.0, found);
+                }
+            }
             let (step, places) = steps((a.0, a.1), (b.0, b.1));
             for p in places {
                 let share = (p.0 - a.0).hypot(p.1 - a.1) / length;
@@ -103,33 +145,66 @@ pub fn high_runs(
                     .map(|(surface, water, at)| (surface - road, water, at))
                     .filter(|(over, ..)| *over > HIGH_MIN_M)
                     .max_by(|x, y| x.0.total_cmp(&y.0));
-                let Some((over, water, place)) = highest else {
+                if let Some(found) = highest {
+                    note(&mut run, p, step, found);
+                } else {
                     out.extend(run.take());
-                    continue;
-                };
-                let run = run.get_or_insert_with(|| HighRun {
-                    strip: index,
-                    segment,
-                    at: p,
-                    length_m: 0.0,
-                    over_m: 0.0,
-                    water: String::new(),
-                    places: BTreeMap::new(),
-                });
-                run.length_m += step;
-                run.places.entry(water.to_string()).or_default().push(place);
-                if over > run.over_m {
-                    run.over_m = over;
-                    run.at = p;
-                    run.segment = segment;
-                    run.water.clear();
-                    run.water.push_str(water);
+                }
+            }
+            if segment == last || on_a_bridge(segment.checked_add(1)) {
+                for found in past(b, (normal.1, -normal.0)) {
+                    note(&mut run, (b.0, b.1), 0.0, found);
                 }
             }
         }
         out.extend(run.take());
     }
     out
+}
+
+/// Water that stands high: how far above the road, what water it is and where.
+type Found<'a> = (f64, &'a str, Pt);
+
+/// How many ways out are read round each corner of the end of a road, 15 degrees apart.
+const CORNER_WAYS: i32 = 6;
+
+/// How far the last piece of a road may reach past the end of its line, in metres.
+const PIECE_PAST_M: f64 = 0.5;
+
+/// The highest water on every way out past the end of a road ([`beside`]): straight on from places across its width, which is
+/// `half_width` to each side, and fanned out from its two corners, `beside_m` metres far and [`PIECE_PAST_M`] more. `end` is the middle of the end and
+/// the direction the road runs there.
+fn past_the_end<'a>(
+    sheets: &Sheets<'a>,
+    ground: &dyn Fn(Pt) -> f64,
+    ((x, y), (dx, dy)): (Pt, Pt),
+    half_width: f64,
+    beside_m: f64,
+) -> Vec<Found<'a>> {
+    let count = (2.0 * half_width / STEP_M).ceil().clamp(1.0, STEPS_MAX);
+    let straight = std::iter::successors(Some(0.0), |k| Some(k + 1.0))
+        .take_while(|k| *k <= count)
+        .map(|k| (half_width * (2.0 * k / count - 1.0), 0.0));
+    let corners = [-1.0, 1.0].into_iter().flat_map(|side| {
+        (1..=CORNER_WAYS).map(move |k| {
+            let turn = side * f64::from(k) * std::f64::consts::FRAC_PI_2 / f64::from(CORNER_WAYS);
+            (side * half_width, turn)
+        })
+    });
+    straight
+        .chain(corners)
+        .filter_map(|(across, turn)| {
+            let from = (x - dy * across, y + dx * across);
+            let (sin, cos) = turn.sin_cos();
+            let way = (dx * cos - dy * sin, dy * cos + dx * sin);
+            beside(
+                sheets,
+                ground,
+                &|out| (from.0 + way.0 * out, from.1 + way.1 * out),
+                beside_m + PIECE_PAST_M,
+            )
+        })
+        .collect()
 }
 
 /// The highest water that shows on the way out of a road, from its middle to `end` metres from it, and that no ground
@@ -142,9 +217,10 @@ fn beside<'a>(
 ) -> Option<(f64, &'a str, Pt)> {
     let mut bank = f64::NEG_INFINITY;
     let mut highest: Option<(f64, &'a str, Pt)> = None;
-    let mut across = 0.0;
-    while across <= end {
-        let q = to(across);
+    let count = (end / STEP_M).ceil().clamp(0.0, STEPS_MAX);
+    let mut k = 0.0;
+    while k <= count {
+        let q = to((k * STEP_M).min(end));
         let own = ground(q);
         if let Some((surface, water)) = sheets.at(q)
             && surface > own + SEEN_M
@@ -154,7 +230,7 @@ fn beside<'a>(
             highest = Some((surface, water, q));
         }
         bank = bank.max(own);
-        across += STEP_M;
+        k += 1.0;
     }
     highest
 }

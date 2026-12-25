@@ -1311,19 +1311,22 @@ fn a_river_beside_a_lot_leaves_it_its_ground_and_comes_down_under_it() {
 
 #[test]
 fn a_lot_that_the_water_covers_is_told() {
-    // the lake may come down for the lot by a metre, and that is not enough. No piece lies on a vertex of the lot, but the lot
-    // reaches up to a cell further than its vertices, over the edge of the straight sheets of a wide stream
-    let beside = |from: f64, tags: &'static [(&'static str, &'static str)]| {
-        let (on, _) = built_with_water(&|proj| {
-            common::project_water_backed_up(proj, InTheHollow::LotFrom(from), tags)
-        });
+    // the lake may come down for the lots by a metre, and that is not enough. No piece lies on a vertex of a lot, but a lot
+    // reaches up to a cell further than its vertices, over the edge of the straight sheets of a wide stream that has no room
+    // to go aside
+    let told = |beside, tags: &'static [(&'static str, &'static str)]| {
+        let (on, _) = built_with_water(&|proj| common::project_water_backed_up(proj, beside, tags));
         told_as_wet(&on)
     };
-    let wet = beside(501.0, &[("waterway", "stream"), ("width", "10")]);
-    assert_eq!(wet.len(), 1, "{wet:?}");
+    let wide = &[("waterway", "stream"), ("width", "10")];
+    let wet = told(InTheHollow::BetweenLotsFrom(503.6), wide);
+    assert_eq!(wet.len(), 2, "{wet:?}");
     assert!(wet[0].1.contains("The lot osm/way/610"), "{wet:?}");
+    assert!(wet[1].1.contains("The lot osm/way/611"), "{wet:?}");
     // a river's sheets are narrowed on the side of the lot
-    assert_eq!(beside(507.5, &[("waterway", "river")]), []);
+    let river = &[("waterway", "river")];
+    assert_eq!(told(InTheHollow::LotFrom(507.5), river), []);
+    assert_eq!(told(InTheHollow::BetweenLotsFrom(503.6), river), []);
 }
 
 #[test]
@@ -1345,6 +1348,101 @@ fn water_that_would_stand_high_beside_a_road_is_left_out_and_told() {
         "{told:?}"
     );
     assert_eq!(told_as_wet(&on), []);
+}
+
+/// The laid pieces of the rivers and streams of a build, as the middle, the direction, the half length and width on the map,
+/// the height of the water in the middle and its rise along and to the right.
+fn laid_water(on: &naves_export::generate::Generated) -> Vec<naves_core::water::wet::WaterSheet> {
+    let tilts = on.pitches.iter().zip(&on.banks);
+    on.objects
+        .iter()
+        .zip(&on.heights)
+        .zip(tilts)
+        .filter_map(|((object, height), (pitch, bank))| {
+            // the models are named after their class, their width and their length
+            let name = object.model.strip_suffix(".p3d").unwrap_or(&object.model);
+            let name = name.rsplit('\\').next()?;
+            let (class, size) = name.split_once('_')?;
+            let below = match class {
+                "river" => 0.17,
+                "stream" => 0.09,
+                _ => return None,
+            };
+            let (width, length) = size.split_once('_')?;
+            let (width, length): (f64, f64) = (width.parse().ok()?, length.parse().ok()?);
+            let (sin, cos) = object.yaw.sin_cos();
+            Some(naves_core::water::wet::WaterSheet {
+                water: String::new(),
+                centre: (object.x, object.y),
+                along: (sin, cos),
+                half_length_m: length * object.scale * pitch.cos() / 2.0,
+                half_width_m: width * object.scale / 2.0,
+                surface_m: f64::from(*height) + below * object.scale,
+                slope: pitch.tan(),
+                bank: *bank,
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn no_water_stands_high_past_the_end_of_a_road_without_being_told() {
+    // the end of the road moves by a metre at a time: wherever it is, and wherever the water has gone aside to, water more
+    // than half a metre above the built end of the road and within a cell of it is left out or told
+    let stream = [("waterway", "stream"), ("width", "9")];
+    let river = [("waterway", "river")];
+    let mut silent = Vec::new();
+    let mut told_at = 0;
+    for tags in [&stream[..], &river[..]] {
+        for end in 502..=514 {
+            let end = f64::from(end);
+            let (on, frame) = built_with_water(&|proj| {
+                common::project_water_backed_up(proj, InTheHollow::RoadTo(end), tags)
+            });
+            let drawn = in_the_build(&frame, 500.0, end);
+            let near = |p: (f64, f64), by: f64| (p.0 - drawn.0).hypot(p.1 - drawn.1) <= by;
+            let told = on
+                .violations
+                .iter()
+                .any(|v| v.rule == Rule::WaterAboveRoad && near(v.at, 25.0));
+            told_at += i32::from(told);
+            // the end of the road's last piece: it comes from low y, as the map counts from the south
+            let built = on
+                .objects
+                .iter()
+                .zip(&on.footprints)
+                .filter(|(object, _)| object.id.as_ref().is_some_and(|id| id.preset == "road"))
+                .flat_map(|(_, outline)| outline)
+                .filter(|&&p| near(p, 25.0))
+                .map(|p| p.1)
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(built.is_finite(), "no road near ({}, {})", drawn.0, drawn.1);
+            let ground = |x: f64, y: f64| on.heightmap.sample_game(x, y);
+            let road = ground(drawn.0, built);
+            let sheets = laid_water(&on);
+            assert!(!sheets.is_empty());
+            let cell = f64::from(on.heightmap.cell_m);
+            for across in -5..=5 {
+                let x = drawn.0 + f64::from(across) * 0.5;
+                let mut bank = f64::NEG_INFINITY;
+                for out in 0..=8 {
+                    let y = built + f64::from(out) / 8.0 * cell;
+                    let water = sheets
+                        .iter()
+                        .filter_map(|sheet| sheet.surface_at((x, y)))
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let shows = water > ground(x, y) + 0.02 && water > bank;
+                    if shows && water > road + 0.5 && !told {
+                        silent.push((tags[0].1, end, water - road));
+                    }
+                    bank = bank.max(ground(x, y));
+                }
+            }
+        }
+    }
+    silent.dedup_by_key(|place| (place.0, place.1.to_bits()));
+    assert_eq!(silent, []);
+    assert!(told_at > 0, "the scene has no such water any more");
 }
 
 #[test]

@@ -105,8 +105,8 @@ lake that reaches it, the water is taken down to 10 cm under it, a river or stre
 the lake keeps its level and loses its water around the road instead: the ground there is not dug. What still stands on a
 road is a `road_in_water`.
 
-Where a river or stream would then still stand more than 0.5 m above a road right beside it, with no bank between them, it
-is left out along that stretch, as in a culvert, and told as `water_above_road`: the terrain has a height every few metres
+Where a river or stream would then still stand more than 0.5 m above a road right beside it or past its end, with no bank
+between them, it is left out along that stretch, as in a culvert, and told as `water_above_road`: the terrain has a height every few metres
 only (4 m on the example), so there is no room for a bank between the two. The road is not changed for it. Where a stream
 would then end more than 1 m over the ground, there or at a culvert, up to 20 m more of it are left out.
 

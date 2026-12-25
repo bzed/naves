@@ -97,6 +97,42 @@ fn water_beside_a_road_and_above_it_is_told_where_no_bank_keeps_it_in() {
 }
 
 #[test]
+fn water_past_the_end_of_a_road_and_above_it_is_told() {
+    let flat = |_: Pt| 100.0;
+    // straight on past the end at x = 200, before the start at x = 0, and round a corner
+    for centre in [(202.5, 100.0), (-2.5, 100.0), (202.0, 105.0)] {
+        let water = |surface| [sheet(centre, (1.0, 1.0), surface)];
+        let found = runs(road(), &water(101.2), &flat);
+        assert_eq!(found.len(), 1, "{centre:?}: {found:?}");
+        assert!((found[0].over_m - 1.2).abs() < 1e-6, "{found:?}");
+        let end = if centre.0 > 100.0 { 200.0 } else { 0.0 };
+        assert!((found[0].at.0 - end).abs() < 1e-6, "{found:?}");
+        assert_eq!(runs(road(), &water(100.4), &flat), [], "{centre:?}");
+    }
+    // further off than a cell, behind a bank and at a ford it is none
+    let ahead = [sheet((202.5, 100.0), (1.0, 1.0), 101.2)];
+    let far = [sheet((206.0, 100.0), (1.0, 1.0), 101.2)];
+    assert_eq!(runs(road(), &far, &flat), []);
+    let bank = |p: Pt| if p.0 > 200.4 { 101.3 } else { 100.0 };
+    assert_eq!(runs(road(), &ahead, &bank), []);
+    let spared = high_runs(&[road()], &Sheets::of(&ahead), &flat, &|_| true, 4.0);
+    assert_eq!(spared, []);
+    // a bridge is a gap in the road, and water stands past the road at either side of it
+    let mut gap = road();
+    gap.slots = vec![0, 0, 0];
+    gap.joints = [0.0, 80.0, 120.0, 200.0]
+        .map(|x| (x, 100.0, 100.0))
+        .to_vec();
+    gap.bridge = vec![false, true, false];
+    for x in [82.0, 118.0] {
+        let found = runs(gap.clone(), &[sheet((x, 100.0), (1.0, 1.0), 101.2)], &flat);
+        assert_eq!(found.len(), 1, "{x}: {found:?}");
+    }
+    let middle = [sheet((100.0, 100.0), (1.0, 1.0), 101.2)];
+    assert_eq!(runs(gap, &middle, &flat), []);
+}
+
+#[test]
 fn the_reach_is_left_out_where_its_water_stands_high_beside_a_road() {
     let net = one_reach(
         "w",
