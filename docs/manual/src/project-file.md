@@ -746,6 +746,12 @@ pipes, wires, rails and water that the build generates; one that you place from 
 object, stands at its origin like any other model. A
 generated pole that you replace by another pole model keeps the generated rule.
 
+A placed building is listed for loot. The server spawns loot in a building only when the mission's `mapgrouppos.xml` lists it,
+so `naves build` writes an entry for every object of the map whose class (`Land_` and the model's file name) is a group
+of `mapgroupproto.xml` in the server's `dayzOffline.enoch`. A model the file does not know, such as a building of a
+mod, gets none, and without the file no entry is written. The entry alone is not enough: how much loot appears, and
+which, comes from the mission's economy files. Those are still Livonia's, so do not count on loot yet.
+
 Any model of the game can be placed. `naves build` takes the models that `binarize` needs from the DayZ game install
 (`DAYZ`; the road, pole and plant archives from the DayZ Server as before), only the `.p3d` files it uses, and
 removes them again after `binarize`. A model that no archive holds stops the build with its name.

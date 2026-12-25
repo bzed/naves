@@ -10,6 +10,24 @@ use naves_export::imagery_fetch::search_scene_count;
 use naves_export::staged_models::bounding_centre;
 
 include!("../../../fuzz/case/fit_cache_read.rs");
+include!("../../../fuzz/case/loot_proto.rs");
+
+#[test]
+fn loot_proto_seeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/loot_proto");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let found = loot_proto_case::run(&std::fs::read(&path).unwrap());
+        match name.as_str() {
+            "valid" => assert_eq!(found, Some(2)),
+            _ => assert_eq!(found, None, "seed {name}"),
+        }
+        seen += 1;
+    }
+    assert!(seen >= 4, "seeds in {}", dir.display());
+}
 
 #[test]
 fn stac_response_seeds() {
