@@ -67,6 +67,8 @@ Maintainer's decisions (2026-12-24):
 - Plants that can be cut down. They behave as the game's bushes do.
 - Plugging in models of other mods.
 - Library plants as ordinary hand-placed objects. They come from fills and tree edits, as game plants do today.
+  (Changed 2026-12-25, ruling R12: a library plant can now be placed by hand, listed among the plants, because the
+  build ships it. It is not leaned with the slope.)
 - Switching the vegetation stage on.
 
 **Anti-goals**
@@ -185,6 +187,8 @@ models/
 - `ATTRIBUTION.txt` needs no entry for CC0. The manual says that the models may be taken and used elsewhere.
 - Two Náves worlds loaded at the same time would both bring `naves_plants.pbo`. That is not a supported setup: a server
   runs one world.
+- Note, 2026-12-25 (ruling R12): besides fills and tree edits, a library plant can now be placed by hand; a world with
+  such a placed plant gets the archive too. See section 3.
 
 ### 5.6 The belt
 

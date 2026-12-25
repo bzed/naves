@@ -188,7 +188,8 @@ the game's trees.
 - *Slope*: the flat plant follows the ground under it up to 35 degrees, the full-grown one half of the slope up to
   15 degrees, both with the small random lean of a bush on top. They are sunk only for the part of the slope that they
   do not follow. A plant that you move or replace takes the slope of the place where it stands afterwards. The game's
-  plants do not follow the slope.
+  plants do not follow the slope. A plant that you [place by hand](gui.md#placing-models) is not leaned with the slope
+  either: it stands upright until you give it a pitch and a roll (**Shift+G** lays it along the ground).
 
 A `[[fill]]` with the id `dwarf_pine` and without `models` changes them in proportion: its `density_per_ha` against
 400, its `scale` against `[0.9, 1.1]`. Its `spacing_m` is not used in patches and thickets, the spacing follows from
@@ -196,9 +197,9 @@ the number of plants (it is at least 0.5 m, which is less than any `[vegetation]
 default fill). Larger plants are fewer, so that the crowns cover the same ground.
 
 The belt has the game's plants, as described in the next paragraph, on a cold or dry map, with another profile, with
-`[[vegetation.band]]` entries of your own, with a `dwarf_pine` fill that names `models` (that belt has those models), and
-when your `vegetation-tags.toml` takes one of the two models away. A `dwarf_pine` fill none of whose models is in the
-game counts as one without `models`.
+`[[vegetation.band]]` entries of your own, with a `dwarf_pine` fill that names `models` (that belt has those models),
+and when your `vegetation-tags.toml` [takes one of the two models away](#taking-the-two-models-out-of-the-belt). A
+`dwarf_pine` fill none of whose models is in the game counts as one without `models`.
 
 *The models* are part of Náves: `naves\plants\pinus_mugo\b_pinusmugo_flat.p3d` and
 `naves\plants\pinus_mugo\b_pinusmugo_full.p3d`, the same paths in every world. The tag file marks both with `belt`, so
@@ -220,6 +221,41 @@ profile is the alpine one, and only its bushes on the other two. A tree of the b
 roads, buildings and the like, not those of a bush. The other candidates to judge in the game, the dwarf birches
 `betulanana` and `betulahumilis` (Sakhal), are not part of the default: a boreal belt takes the cold climate's bushes
 of the tag file, and Sakhal's dwarf birch only once the tag file says every install has it.
+
+### Taking the two models out of the belt
+
+Your [`vegetation-tags.toml`](project-file.md#vegetation-tagstoml) only replaces or adds lines, so leaving a model out
+of it changes nothing. To get the game's plants back in the belt, replace both lines with an empty `climate` and keep
+`belt = true`, so that nothing chooses the models automatically:
+
+```toml
+'naves\plants\pinus_mugo\b_pinusmugo_flat.p3d' = { species = 'pinusmugo', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'solitary', climate = [], belt = true }
+'naves\plants\pinus_mugo\b_pinusmugo_full.p3d' = { species = 'pinusmugo', leaf = 'needleleaved', kind = 'bush', size = 2, stand = 'solitary', climate = [], belt = true }
+```
+
+One of the two lines is enough to end their use in the belt, as the belt takes both models or neither. A `[[fill]]` or a
+tree edit that names a model still plants it.
+
+### A fill with these models
+
+A `dwarf_pine` fill that names `models` gets the figures of the game's plants, not the ones above: it keeps its own
+`spacing_m`, `density_per_ha` and `scale` (thickets use 1.4 to 1.8 for the default `scale`). To cover the ground about
+as the default belt does (a thicket 1.1 times, a patch 0.5 to 1.0 times) with the flat plant alone:
+
+```toml
+[[fill]]
+id = "dwarf_pine"
+form = "bush"
+spacing_m = 1.73
+density_per_ha = 294.0
+tilt_deg = 8.0
+models = { 'naves\plants\pinus_mugo\b_pinusmugo_flat.p3d' = 1.0 }
+```
+
+With the full-grown plant alone (`b_pinusmugo_full.p3d`), whose crown is larger, use `density_per_ha = 216.0`. These
+figures hold for the default `scale` and follow from it: the plants of a thicket are then 1.4 to 1.8 times the size of
+the model, larger than those of the default belt, and fewer. The number of plants changes with the square of the
+`scale`, so a fill with another `scale` needs another density. Keep `spacing_m`: the thickets' density follows from it.
 
 ## Measured tree cover
 

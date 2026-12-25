@@ -451,9 +451,12 @@ suits a hedge, an orchard or a river bank) from a tag file shipped with it. A `v
 game's own plant archives (`plants.pbo` and the Bliss, Sakhal and Nasdara ones) and Náves' own can be used: the trees of a mod are
 not placed, because the world file would need the mod's addon. It is optional.
 
-One line is one model. The key is the model's path in the game, in lower case, with the archive prefix and
-backslashes, as a TOML literal string (single quotes, so the backslashes need no escaping). Names that differ only in
-case are the same model; listing a model twice is an error that names both lines.
+One line is one model. A line replaces the whole line of the same model in the shipped file, and there is no way to
+remove one: a model that your file does not list keeps its shipped tags (for Náves' own *Pinus mugo* see
+[Taking the two models out of the belt](vegetation.md#taking-the-two-models-out-of-the-belt)). The key is the model's
+path in the game, in lower case, with the archive prefix and backslashes, as a TOML literal string (single quotes, so
+the backslashes need no escaping). Names that differ only in case are the same model; listing a model twice is an error
+that names both lines.
 
 ```toml
 'dz\plants\tree\t_piceaabies_2f.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }

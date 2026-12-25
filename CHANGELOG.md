@@ -14,7 +14,8 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - Two plant models of our own for the dwarf-pine belt, in `models/pinus_mugo/`: a flat, creeping *Pinus mugo* of 1.0 x 3.0 m
-  and a full-grown one of 2.5 x 3.5 m, with textures and scripts, all CC0.
+  and a full-grown one of 2.5 x 3.5 m, with textures and scripts, all CC0. They are part of the program, which grows
+  by about 11.5 MB.
 - Worlds can hold plant models of Náves (`naves\plants\...`), planted by the belt, named by a `[[fill]]` or placed by an
   edit. A world with one of them gets a second archive, `addons/naves_plants.pbo`, signed with the key of the project,
   and requires its addon `Naves_Plants`; a world without them is built as before. A world named `plants` cannot use them.
