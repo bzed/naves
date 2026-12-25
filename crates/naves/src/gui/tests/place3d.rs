@@ -10,7 +10,9 @@ use naves_core::edits::objects::{Earthwork, HeightMode, PlacedModel};
 use naves_render::{DVec3, Hit, Instance, ObjectKey, StandInKind, ViewPreset};
 
 use super::built::Setup;
-use super::stand_ins::{BARREL, HOUSE, NOBODY_HAS, OAK, boxes, ground_at, in_3d, place, sets};
+use super::stand_ins::{
+    BARREL, HOUSE, NOBODY_HAS, OAK, boxes, ground_at, in_3d, place, sets, with_trusses,
+};
 use super::viewport3d::{box_round, camera, press};
 use super::*;
 use crate::gui::edit::overlay::OverlayShape;
@@ -400,6 +402,34 @@ fn what_stands_on_a_top_shapes_no_ground() {
         (on_ground.height, on_ground.earthwork),
         (HeightMode::Ground, None)
     );
+}
+
+#[test]
+fn a_model_on_a_truss_bridge_stands_on_the_deck() {
+    let (mut s, [truss, ..]) = with_trusses();
+    let h = &mut s.h;
+    let under = h.state().views.active().focus().unwrap().center;
+    let bridge = place(h, &truss.model, (under.x, under.y), |new| {
+        new.height = HeightMode::Offset(2.0);
+    });
+    let ground = ground_at(h, under.x, under.y);
+    // the project doubles heights
+    let deck = DVec3::new(under.x, under.y, ground + 4.0 + truss.deck_height);
+    hang(h, BARREL);
+    let pos = screen(h, deck);
+    hover(h, pos);
+    let pointed = h.state().pointed.clone().unwrap();
+    assert_eq!(pointed.hit, Hit::Object(bridge));
+    assert!((pointed.z.unwrap() - deck.z).abs() < 0.01, "{pointed:?}");
+    click(h, pos);
+    let placed = models(h).pop().unwrap();
+    assert_eq!(placed.model, BARREL);
+    let HeightMode::Offset(metres) = placed.height else {
+        panic!("{placed:?}")
+    };
+    let here = map_at(h, &placed);
+    let zero = ground_at(h, here.x, here.y) + 2.0 * metres;
+    assert!((zero - deck.z).abs() < 0.02, "{zero} is not {deck}");
 }
 
 #[test]

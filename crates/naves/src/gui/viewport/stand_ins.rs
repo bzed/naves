@@ -152,10 +152,15 @@ fn shape_of(catalogues: &Catalogues, preset: Option<&str>, model: &str) -> Shape
     let own_origin =
         has_own_origin(roads, preset, model) || (roads.is_none() && road_folder(&key).is_some());
     if let Some(info) = info {
+        let mut max = info.bounds.max;
+        let deck = roads.and_then(|roads| deck_of(roads, model));
+        if let Some(deck) = deck.filter(|deck| (info.bounds.min[1]..max[1]).contains(deck)) {
+            max[1] = deck;
+        }
         return Shape {
             kind,
             min: info.bounds.min,
-            max: info.bounds.max,
+            max,
             centre: Some(info.centre)
                 .filter(|centre| !own_origin && centre.iter().any(|c| c.abs() > 0.0)),
             upright,
@@ -171,6 +176,14 @@ fn shape_of(catalogues: &Catalogues, preset: Option<&str>, model: &str) -> Shape
         },
         None => UNKNOWN,
     }
+}
+
+/// The height of the deck of a bridge of the road catalogue, in model space. Its box ends there: a box as high as a truss
+/// would hide the deck, and what is placed on it would hang over the deck.
+fn deck_of(roads: &PieceCatalog, model: &str) -> Option<f32> {
+    let mut bridges = roads.bridges().iter();
+    let bridge = bridges.find(|b| same_model(&b.model, model))?;
+    Some(narrow(bridge.deck_height))
 }
 
 /// Whether the build puts `model`, made by `preset` or placed by the user, upright whatever its entry says.

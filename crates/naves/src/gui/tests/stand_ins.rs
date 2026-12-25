@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use egui::Key;
 use egui_kittest::Harness;
-use naves_core::catalog::PieceCatalog;
+use naves_core::catalog::{BridgeModel, PieceCatalog};
 use naves_core::culvert::PIPE_PRESET;
 use naves_core::edits::By;
 use naves_core::edits::objects::{HeightMode, NewModel, NewObjectEdit, ObjectAction};
@@ -81,10 +81,16 @@ fn write_models(game: &Path) {
 /// The project with its roads built and the models of [`write_models`] read, in the 3D view on the Objects level,
 /// with both layers of it on.
 pub(super) fn in_3d() -> Setup {
+    in_3d_with(|_, _| {})
+}
+
+/// The same, with what `write` adds to the game: it is given its folder and the road catalogue.
+fn in_3d_with(write: impl FnOnce(&Path, &PieceCatalog)) -> Setup {
     let game = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     write_models(game.path());
     let s = setup_of(false, 1.0, |app| {
+        write(game.path(), app.catalog.as_ref().unwrap());
         app.with_model_loader(Arc::new(move |_, _| {
             ModelCatalog::open(game.path(), &[], "english", cache.path())
                 .map_err(|e| ModelsError::other(e.to_string()))
@@ -557,6 +563,83 @@ fn without_the_catalogues_the_road_pieces_keep_a_size_and_stand_upright() {
     let none = &boxes(&s.h)[&key];
     assert_eq!(none.kind, StandInKind::Unknown);
     assert!(none.matrix[1][2] > 0.999, "{:?}", none.matrix);
+}
+
+/// The 3D view with models for two bridges of the road catalogue, 6 m wide and 20 m long: a truss 3 m higher than its deck,
+/// and one that ends 0.5 m below the deck the catalogue has for it. Both are as deep as they are high.
+pub(super) fn with_trusses() -> (Setup, [BridgeModel; 2]) {
+    let mut bridges = Vec::new();
+    let s = in_3d_with(|game, catalog| {
+        let with_a_deck = catalog.bridges().iter().filter(|b| b.deck_height > 2.0);
+        // one archive for each folder: two with the same prefix hide each other
+        let mut folders: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (bridge, over) in with_a_deck.zip([3.0, -0.5]) {
+            #[expect(clippy::cast_possible_truncation, reason = "a few metres")]
+            let top = bridge.deck_height as f32 + over;
+            let (folder, name) = bridge.model.rsplit_once('\\').unwrap();
+            let file = (name, model([-3.0, -top, -10.0], [3.0, top, 10.0]));
+            folders.entry(folder).or_default().push(file);
+            bridges.push(bridge.clone());
+        }
+        for (i, (folder, files)) in folders.iter().enumerate() {
+            pack(game, &format!("Addons/bridges{i}.pbo"), folder, files);
+        }
+    });
+    (s, bridges.try_into().unwrap())
+}
+
+#[test]
+fn the_box_of_a_bridge_ends_at_its_deck() {
+    let (mut s, [truss, low]) = with_trusses();
+    let (x, y) = (700.0, 640.0);
+    // placed by the user, scaled and turned; the project doubles heights
+    let placed = place(&mut s.h, &truss.model, (x, y), |new| {
+        new.scale = 1.5;
+        new.yaw_deg = 40.0;
+        new.height = HeightMode::Offset(3.0);
+    });
+    let zero = ground_at(&s.h, x, y) + 6.0;
+    // built by the roads, and a replacement of a span
+    let mut changed = (*generated(&s.h)).clone();
+    let id: ObjectId = "road/way:1:1/7".parse().unwrap();
+    changed.bridge_entries = vec![(changed.objects.len() + 1, 5)];
+    for id in [Some(id.clone()), None] {
+        changed.objects.push(PlacedObject {
+            id,
+            model: truss.model.clone(),
+            x,
+            y,
+            yaw: 0.7,
+            scale: 1.25,
+        });
+        changed.heights.push(500.0);
+        changed.pitches.push(0.0);
+        changed.rolls.push(0.0);
+    }
+    s.h.state_mut().roads = RoadsState::Ready(Arc::new(changed));
+    s.h.run_steps(2);
+    let now = boxes(&s.h);
+    for (key, zero, scale) in [
+        (placed, zero, 1.5),
+        (ObjectKey::Built(id), 500.0, 1.25),
+        (ObjectKey::Bridge(5), 500.0, 1.25),
+    ] {
+        let b = &now[&key];
+        assert_eq!(b.kind, StandInKind::Bridge);
+        let corners = b.corners().unwrap();
+        for corner in &corners[4..] {
+            let deck = zero + truss.deck_height * scale;
+            assert!((corner.z - deck).abs() < 0.01, "{key:?}: {corner} {deck}");
+        }
+        // below the deck it is as deep as its model
+        let floor = zero - (truss.deck_height + 3.0) * scale;
+        assert!((corners[0].z - floor).abs() < 0.01, "{key:?}: {corners:?}");
+    }
+    // a deck over the top of the model cannot be right: the box stays whole
+    let key = place(&mut s.h, &low.model, (x, y), |_| {});
+    let got = boxes(&s.h)[&key].corners().unwrap()[4].z;
+    let top = ground_at(&s.h, x, y) + low.deck_height - 0.5;
+    assert!((got - top).abs() < 0.01, "{got} is not {top}");
 }
 
 #[test]

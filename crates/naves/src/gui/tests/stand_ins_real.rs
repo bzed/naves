@@ -30,6 +30,7 @@ use naves_render::{
 };
 
 use super::gizmo_tool::{gizmo, take};
+use super::place3d::{click, models};
 use super::stand_ins::place;
 use super::viewport3d::gpu;
 use super::*;
@@ -654,6 +655,73 @@ fn a_crate_on_a_pallet_on_a_road_in_a_real_project() {
     );
     let flat = look_at(at + DVec3::new(-5.0, -8.0, 1.2), at);
     shots.save(&scene, &flat, "stack-flat");
+}
+
+/// A car put on the deck of the metal bridge with a click of Place.
+#[test]
+#[ignore = "needs DayZ"]
+fn a_car_on_the_deck_of_a_truss_bridge_in_a_real_project() {
+    let mut h = open_in_3d();
+    let out = env_path("NAVES_3D_OUT");
+    wait(&mut h, "the boxes", |a| has_boxes(a, StandInKind::Bridge));
+    let truss = {
+        let bridges = h.state().catalog.as_ref().unwrap().bridges();
+        let metal = bridges.iter().find(|b| b.model.contains("bridge_metal_25"));
+        metal.expect("the metal bridge").clone()
+    };
+    let car = {
+        let read = h.state().browser.shared().expect("the models");
+        let mut models = read.catalog.models().iter();
+        let car = models.find(|m| m.path.ends_with("\\wreck_hb02_aban2_red.p3d"));
+        car.expect("the car").path.clone()
+    };
+    // one the build or the user of the project has, else one in a meadow
+    let there = |app: &NavesApp| {
+        let scene = app.views.active().scene().unwrap();
+        let scene = scene.read().unwrap();
+        let mut boxes = scene.objects.iter().flat_map(|s| s.objects.instances());
+        #[expect(clippy::cast_possible_truncation, reason = "a few metres")]
+        let deck = truss.deck_height as f32;
+        let is_one =
+            |b: &&Instance| b.kind == StandInKind::Bridge && (b.bbox_max[1] - deck).abs() < 1e-3;
+        let found = boxes
+            .find(is_one)
+            .map(|b| (b.corners().unwrap(), b.clone()));
+        found
+    };
+    if there(h.state()).is_none() {
+        place(&mut h, &truss.model, (3079.0, 5921.0), |_| {});
+    }
+    let (corners, bridge) = there(h.state()).expect("a metal bridge");
+    println!("{:?}: {:?}", bridge.key, bridge.bbox_max);
+    let deck = corners[4..].iter().sum::<DVec3>() / 4.0;
+    println!("the deck: {deck}");
+    h.state_mut().views.active_mut().set_focus(ViewFocus {
+        center: WorldPoint {
+            x: deck.x,
+            y: deck.y,
+        },
+        span_m: 60.0,
+    });
+    h.run_steps(3);
+    let camera = h.state().views.active().camera().expect("a camera");
+    let pos = screen_of(&camera, h.state().seen_rect, deck).expect("in view");
+    let app = h.state_mut();
+    app.item = Some(format!("model.{car}"));
+    app.tool = ToolId::ADD;
+    app.place_yaw = f64::from(bridge.matrix[2][0].atan2(bridge.matrix[2][1])).to_degrees();
+    click(&mut h, pos);
+    let placed = models(&h).pop().expect("the car");
+    println!("{}: {:?}", placed.model, placed.height);
+    h.state_mut().tool = ToolId::SELECT;
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_steps(3);
+    let renderer = OffscreenRenderer::new().unwrap();
+    let mut shots = Shots { renderer, out };
+    let scene = h.state().views.active().scene().unwrap();
+    let scene = scene.read().unwrap();
+    let eye = deck + DVec3::new(-16.0, -20.0, 9.0);
+    shots.save(&scene, &look_at(eye, deck), "bridge-deck");
 }
 
 /// Draws `shapes` over `picture`, whose points are its pixels.

@@ -264,6 +264,9 @@ the ground is brought forward with the roads, most at its foot, so that you see 
 stands on another object stays in front of it. Seen very flat over uneven ground, a road or the foot of an object can still
 show through a low rise of the ground before it.
 
+The box of a bridge ends at its deck, so that you see the deck and what stands on it, and **Place** puts a model on the deck.
+What a bridge has above the deck, such as the truss of the metal bridge or a railing, is not shown until the view draws real models.
+
 The boxes belong to the layers **Objects** and **Trees** of level 7: switch a layer off and its boxes are gone, and on
 another level they fade with it. The outlines that the Objects layer draws on the map are left out in 3D. With the Select
 tool, the box under the pointer gets a blue outline when a click would select it, and a selected one is blue all over; a

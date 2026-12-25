@@ -16,7 +16,7 @@ All notable changes to this project are documented here. The format follows
 - The 3D view shows every object as a box: road pieces, junctions, bridges, rails, trees and the models you placed, each
   with the size of its model and standing, turned, leaned and scaled as in the built map. The colour tells buildings,
   plants, props, bridges and roads apart; a model that neither the game nor the chosen mods have is a grey cube with an
-  orange mark over it. The boxes come and go with the layers *Objects* and *Trees*, and the one under the pointer and the
+  orange mark over it, and the box of a bridge ends at its deck. The boxes come and go with the layers *Objects* and *Trees*, and the one under the pointer and the
   selected ones are highlighted. They stay while the roads are built again with **Ctrl+R**.
 - Models can be placed in the 3D view: the picked model hangs at the pointer as a see-through box, turned with
   **Alt+wheel**, and a click puts it exactly there, on the ground or on top of a building, bridge, panel or prop, with
