@@ -540,6 +540,9 @@ pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
             let Some(object) = object else {
                 return false;
             };
+            if app.is_replaced(&object.id) {
+                return true; // the status line says why
+            }
             let origin = WorldPoint {
                 x: object.x,
                 y: object.y,
@@ -605,6 +608,13 @@ impl NavesApp {
             return self.tree(id).as_ref().and_then(generated_of);
         }
         self.built_objects().into_iter().find(|o| &o.id == id)
+    }
+
+    /// Whether another model is in the place of the generated object `id`. It is neither moved nor turned: there is one edit
+    /// of an object, and a move would take the place of the replacement.
+    pub(super) fn is_replaced(&self, id: &ObjectId) -> bool {
+        let edit = self.object_edit(id).map(|edit| edit.edit);
+        matches!(edit, Some(ObjectAction::Replaced { .. }))
     }
 
     /// The edit that puts `object`, which is turned to `yaw_deg` in the last build, at `to`. The turn of a move there is

@@ -478,6 +478,34 @@ fn g_moves_a_built_piece() {
 }
 
 #[test]
+fn a_replaced_piece_is_not_moved() {
+    let mut s = setup();
+    let piece = piece(&s.h);
+    let model = bridge_model(&s.h);
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    s.pick(&model.name);
+    s.h.get_by_role_and_label(Role::Button, "Replace with the picked model")
+        .click();
+    s.h.run_steps(3);
+    let before = s.saved().objects;
+    assert!(matches!(before[0].edit, ObjectAction::Replaced { .. }));
+    s.key(Key::G);
+    s.drag((piece.x, piece.y), (piece.x + 10.0, piece.y + 20.0));
+    assert_eq!(s.saved().objects, before, "the replacement stays");
+    assert!(
+        s.h.query_by_label_contains("is replaced by another model")
+            .is_some(),
+        "the status line says why"
+    );
+    // without the replacement it goes on
+    s.key_with(Modifiers::CTRL, Key::Z);
+    s.drag((piece.x, piece.y), (piece.x + 10.0, piece.y + 20.0));
+    let edits = s.saved().objects;
+    assert!(matches!(edits[0].edit, ObjectAction::Moved { .. }));
+}
+
+#[test]
 fn x_deletes_a_built_piece() {
     let mut s = setup();
     let piece = piece(&s.h);

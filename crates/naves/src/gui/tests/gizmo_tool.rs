@@ -793,8 +793,8 @@ fn an_edit_of_the_agent_to_the_dragged_object_of_the_build_drops_the_drag() {
         model: WOOD5.path.to_string(),
     };
     take(&mut s.h, Target::Built(id.clone()), ToolId::MOVE);
-    // each comes while the object is being dragged: the first edit, another one, another action and none any more
-    for edit in [Some(moved(20.0)), Some(moved(-9.0)), Some(replaced), None] {
+    // each comes while the object is being dragged: the first edit, another one, none any more and another action
+    for edit in [Some(moved(20.0)), Some(moved(-9.0)), None, Some(replaced)] {
         let (from, to) = along(&s.h, Axis::X, 6.0);
         hold(&mut s.h, from, to);
         // another object: the drag goes on
@@ -808,6 +808,7 @@ fn an_edit_of_the_agent_to_the_dragged_object_of_the_build_drops_the_drag() {
         assert_eq!(saved_action(&s, &id), edit);
     }
     // the next drag is one again
+    agents(&mut s.h, &id, None);
     let (from, to) = along(&s.h, Axis::X, 6.0);
     drag(&mut s.h, from, to);
     assert!(matches!(
@@ -1734,31 +1735,44 @@ fn the_turns_of_the_build_are_saved_as_whole_degrees() {
 }
 
 #[test]
-fn a_replaced_object_is_moved_with_the_turn_it_has() {
+fn a_replaced_object_of_the_build_stays_where_it_is() {
     let mut s = near();
-    let h = &mut s.h;
-    let object = generated(h).objects[0].clone();
-    let id = object.id.clone().unwrap();
-    let frame = h.state().edit.session().unwrap().source.frame.clone();
-    // the road was changed since the replacement: the object is turned otherwise now
-    let replaced = NewObjectEdit {
+    let id = with_built(&mut s.h, POWER_PRESET, WOOD5.path);
+    let frame = s.h.state().edit.session().unwrap().source.frame.clone();
+    let replaced = ObjectAction::Replaced {
+        model: HOUSE.to_string(),
+    };
+    let edit = NewObjectEdit {
         object: id.clone(),
-        generated_model: object.model.clone(),
-        generated_at: frame.to_geo(object.x, object.y).unwrap(),
-        generated_yaw_deg: object.yaw.to_degrees() + 20.0,
-        edit: ObjectAction::Replaced {
-            model: object.model.clone(),
-        },
+        generated_model: WOOD5.path.to_string(),
+        generated_at: frame.to_geo(AT.0, AT.1).unwrap(),
+        generated_yaw_deg: 0.0,
+        edit: replaced.clone(),
         by: naves_core::edits::By::User,
     };
-    h.state_mut()
-        .edit_objects(|objects, _| objects.set_object_edit(replaced))
+    let app = s.h.state_mut();
+    app.edit_objects(|objects, _| objects.set_object_edit(edit))
         .unwrap();
-    take(h, Target::Built(id), ToolId::MOVE);
-    pull(h, ToolId::MOVE, Pull::Level(DVec2::new(6.0, 3.0)));
-    let (_, yaw) = built_edit(&s).unwrap();
-    let turned = object.yaw.to_degrees().rem_euclid(360.0);
-    assert!((yaw - turned).abs() < 1e-9, "{yaw} is not {turned}");
+    // there is one edit of an object: a move or a turn would be in the place of the replacement
+    let turn = Pull::Around {
+        axis: DVec3::Z,
+        deg: 90.0,
+    };
+    let by = Pull::Level(DVec2::new(6.0, 3.0));
+    for (tool, by) in [(ToolId::MOVE, by), (ToolId::ROTATE, turn)] {
+        take(&mut s.h, Target::Built(id.clone()), tool);
+        assert!(s.h.state().gizmo_offer().is_none(), "{tool:?}");
+        pull(&mut s.h, tool, by);
+        assert_eq!(saved_action(&s, &id), Some(replaced.clone()), "{tool:?}");
+        let status = s.h.state().gizmo_status().expect("it says why");
+        assert!(status.contains("replaced"), "{status}");
+    }
+    // without the replacement it goes on
+    let app = s.h.state_mut();
+    app.edit_objects(|objects, _| Ok(objects.reset_object(&id)))
+        .unwrap();
+    pull(&mut s.h, ToolId::MOVE, by);
+    assert!(built_edit(&s).is_some());
 }
 
 #[test]

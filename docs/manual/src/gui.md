@@ -634,7 +634,8 @@ once the roads are built; until then the Objects level has only the models you p
   its lines. **X** (or **Delete**) takes it away. Each gesture is one edit, saved at once to `edits/objects.toml`, and
   one undo step.
 - The properties name the model, the road stretch the build made it for, and **Replace with the picked model**: pick a
-  model in the list and press it. **Reset** drops the edit and the build generates the object again.
+  model in the list and press it. **Reset** drops the edit and the build generates the object again. An object has one
+  edit, so a replaced one is neither moved nor turned; the status line says so.
 - On the map a piece you changed carries the same tick across both of its ends as a road you changed, and one you took
   away stays visible as a dashed grey outline where it was, so that you can see what you took away. The selected one is
   drawn in the accent colour with a small square at its middle.

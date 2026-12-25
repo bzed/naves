@@ -41,6 +41,9 @@ const UPRIGHT_STAYS: &str = "Follow the ground: road and bridge parts always sta
 const BUILT_STAYS: &str =
     "Follow the ground: what the build made has no pitch and roll of its own to change.";
 
+const REPLACED_STAYS: &str = "What the build made is replaced by another model here and cannot be moved or turned as well. \
+     Reset it first, or delete it and place the model yourself.";
+
 /// An object of the last build, as it stands or as a drag has it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuiltPose {
@@ -410,14 +413,14 @@ impl NavesApp {
         self.views.active().kind() == ViewKind::ThreeD
     }
 
-    /// The selected object as it stands: a placed model, or an object of the build unless it is taken away.
+    /// The selected object as it stands: a placed model, or an object of the build unless it is taken away or replaced.
     fn subject(&self) -> Option<Subject> {
         if let Some(id) = self.selected_model() {
             return placed_model(self, id).map(Subject::Model);
         }
         let pose = self.gizmo.built.as_ref()?.pose.as_ref()?;
-        let edit = self.object_edit(&pose.id);
-        if matches!(edit.map(|edit| edit.edit), Some(ObjectAction::Deleted)) {
+        let edit = self.object_edit(&pose.id).map(|edit| edit.edit);
+        if matches!(edit, Some(ObjectAction::Deleted)) || self.is_replaced(&pose.id) {
             return None;
         }
         Some(Subject::Built(pose.clone()))
@@ -505,9 +508,18 @@ impl NavesApp {
         }
     }
 
-    /// The status line while the gizmo's tools are used in the 3D view: what can be dragged, and why not more.
+    /// The status line while the gizmo's tools are used in the 3D view: what can be dragged, and why not more. On the map
+    /// it says only why a replaced object of the build is not moved.
     #[must_use]
     pub(in crate::gui) fn gizmo_status(&self) -> Option<Cow<'static, str>> {
+        let moves = self.tool == ToolId::MOVE || (self.tool == ToolId::ROTATE && self.is_in_3d());
+        if moves
+            && self
+                .selected_built()
+                .is_some_and(|id| self.is_replaced(&id))
+        {
+            return Some(Cow::Borrowed(REPLACED_STAYS));
+        }
         if !self.is_in_3d() || !has_gizmo(self.tool) {
             return None;
         }
