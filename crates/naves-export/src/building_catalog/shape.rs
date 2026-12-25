@@ -29,8 +29,10 @@ const MIN_HEIGHT_M: f64 = 1.8;
 pub(super) const MAX_EXTENT_M: f64 = 300.0;
 /// The sides of the walls show a direction when at least this part of their length agrees on it.
 const CLEAR_DIRECTION: f64 = 0.1;
-/// The work for one model, see [`Budget`]. The largest model of the game needs 24 million, a tenth of it.
+/// The work for one model, see [`Budget`]. The largest model of the game needs 25 million, a tenth of it.
 const MAX_WORK: u64 = 250_000_000;
+/// The work for one triangle of a selection.
+const TRIANGLE_WORK: usize = 10;
 /// A triangle whose normal has at least this part upwards is level enough for a floor.
 const LEVEL_NORMAL: f64 = 0.7;
 
@@ -172,7 +174,7 @@ pub fn checked_shape_of(m: &Meshes) -> Result<Option<Shape>, TooMuchWork> {
         },
         None => Vec::new(),
     };
-    let doors = doors(&m.collision);
+    let doors = doors(&m.collision, &budget)?;
     for door in doors.values() {
         // so does the smallest rectangle around it
         budget.spend(door.len().saturating_mul(door.len()))?;
@@ -314,9 +316,10 @@ fn corners<'a>(mesh: &'a Mesh, triangles: &'a [u32]) -> impl Iterator<Item = [u3
 }
 
 /// The vertices of each door selection, by its name in lower case.
-fn doors(mesh: &Mesh) -> BTreeMap<String, BTreeSet<u32>> {
+fn doors(mesh: &Mesh, budget: &Budget) -> Result<BTreeMap<String, BTreeSet<u32>>, TooMuchWork> {
     let mut doors: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
     for s in mesh.selections.iter().filter(|s| is_door_name(&s.name)) {
+        budget.spend(s.triangles.len().saturating_mul(TRIANGLE_WORK))?;
         let door = doors.entry(s.name.to_ascii_lowercase()).or_default();
         if s.triangles.is_empty() {
             door.extend(&s.vertices);
@@ -324,7 +327,7 @@ fn doors(mesh: &Mesh) -> BTreeMap<String, BTreeSet<u32>> {
             door.extend(corners(mesh, &s.triangles).flatten());
         }
     }
-    doors
+    Ok(doors)
 }
 
 /// One convex part of the collision mesh.
@@ -402,6 +405,8 @@ fn parts(
         if !is_part {
             continue;
         }
+        // Before the copy: many parts can name the same triangles.
+        budget.spend(s.triangles.len().saturating_mul(TRIANGLE_WORK))?;
         let used: BTreeSet<u32> = corners(mesh, &s.triangles).flatten().collect();
         let triangles: Vec<[[f64; 3]; 3]> = corners(mesh, &s.triangles)
             .filter_map(|[a, b, c]| {

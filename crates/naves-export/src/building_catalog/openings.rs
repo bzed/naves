@@ -14,8 +14,7 @@ use std::collections::{BTreeSet, BinaryHeap};
 use naves_core::buildings::{Entrance, EntranceKind};
 use naves_core::flat::{Point, dot, segment_distance};
 
-use super::entrances::is_set;
-use super::grid::{Budget, Grid};
+use super::grid::{Budget, Grid, count, is_set};
 use super::shape::TooMuchWork;
 
 /// A narrower opening is none.
@@ -24,8 +23,6 @@ const MIN_OPENING_M: f64 = 0.8;
 const MIN_DEPTH_M: f64 = 1.0;
 /// So much floor is enough on a part of an opening, as in front of a partition.
 const MIN_PARTLY_M: f64 = 0.6;
-/// A niche is at least this deep.
-const MIN_NICHE_M: f64 = 0.0;
 /// The floor may begin this far behind the edge of the roof.
 const MAX_BARE_M: f64 = 2.0;
 /// The exits of one opening are at most this far apart: so wide is a post.
@@ -61,6 +58,9 @@ pub(super) struct Opening {
     pub(super) leads_in: bool,
 }
 
+/// The outlines of the walls over the floors from this height on.
+pub(super) type WallsOver = (f64, Vec<Vec<Point>>);
+
 /// A cell where the floor begins.
 struct Exit {
     cell: usize,
@@ -75,7 +75,7 @@ struct Exit {
 pub(super) struct Exits<'a> {
     grid: &'a Grid<'a>,
     budget: &'a Budget,
-    walls: &'a [Vec<Point>],
+    walls: &'a [WallsOver],
     is_wall: &'a [bool],
     heights: &'a [Option<f64>],
     /// By cell.
@@ -96,12 +96,13 @@ struct Way {
 }
 
 impl<'a> Exits<'a> {
-    /// `walls` are the outlines of the walls and their cells, `outside` what is reached with all doors shut, `covered` what is
-    /// under a roof, and `heights` the heights of the floors; the last three have a value for each cell.
+    /// `walls` are the outlines of the walls, by the height of the floor they stand on, and their cells, `outside`
+    /// what is reached with all doors shut, `covered` what is under a roof, and `heights` the heights of the floors;
+    /// all but the outlines have a value for each cell.
     pub(super) fn new(
         grid: &'a Grid<'a>,
         budget: &'a Budget,
-        (walls, is_wall): (&'a [Vec<Point>], &'a [bool]),
+        (walls, is_wall): (&'a [WallsOver], &'a [bool]),
         outside: &[bool],
         covered: &[bool],
         heights: &'a [Option<f64>],
@@ -187,9 +188,9 @@ impl<'a> Exits<'a> {
         self.openings(places, (MIN_PARTLY_M, MIN_DEPTH_M), true)
     }
 
-    /// The openings of `places` that have at least a little floor behind them.
+    /// The openings of `places` that end at a wall, however shallow they are.
     pub(super) fn niches(&self, places: &[Vec<usize>]) -> Result<Vec<Opening>, TooMuchWork> {
-        self.openings(places, (MIN_NICHE_M, MIN_NICHE_M), false)
+        self.openings(places, (0.0, 0.0), false)
     }
 
     /// All exits of an opening have the first of the two depths behind them, and one has the second.
@@ -314,15 +315,20 @@ impl<'a> Exits<'a> {
         let along = (-dir.1, dir.0);
         let on: Vec<f64> = line.exits.iter().map(|e| dot(e.at, along)).collect();
         let depth = line.exits.iter().map(|e| dot(e.at, dir)).sum::<f64>() / count(on.len());
-        let low = self.jamb(&on, -1.0, depth, dir)?;
-        let high = self.jamb(&on, 1.0, depth, dir)?;
-        let middle = f64::midpoint(low, high);
         let mut sills: Vec<f64> = line
             .exits
             .iter()
             .filter_map(|e| self.heights.get(e.cell).copied().flatten())
             .collect();
         sills.sort_by(f64::total_cmp);
+        let sill = sills.get(sills.len() / 2).copied().unwrap_or_default();
+        // The walls over the floor of the opening.
+        let over = self.walls.partition_point(|(height, _)| *height <= sill);
+        let walls = self.walls.get(over.saturating_sub(1));
+        let walls = walls.map_or(&[][..], |(_, walls)| walls);
+        let low = self.jamb(&on, -1.0, (depth, dir), walls)?;
+        let high = self.jamb(&on, 1.0, (depth, dir), walls)?;
+        let middle = f64::midpoint(low, high);
         Ok(Entrance {
             at: (
                 middle * along.0 + depth * dir.0,
@@ -330,7 +336,7 @@ impl<'a> Exits<'a> {
             ),
             dir,
             width: high - low,
-            sill: sills.get(sills.len() / 2).copied().unwrap_or_default(),
+            sill,
             stairs: false,
             kind: EntranceKind::Opening,
         })
@@ -338,8 +344,14 @@ impl<'a> Exits<'a> {
 
     /// Where an opening ends on one `side` (-1 or 1): at the wall that leaves the least room, or half a cell after
     /// the last exit. The cells alone do not tell, as walls are painted half a cell too thick. `on` are the places
-    /// of the exits along the wall, ascending.
-    fn jamb(&self, on: &[f64], side: f64, depth: f64, dir: Point) -> Result<f64, TooMuchWork> {
+    /// of the exits along the wall, ascending; `depth` is where they are in the direction `dir`.
+    fn jamb(
+        &self,
+        on: &[f64],
+        side: f64,
+        (depth, dir): (f64, Point),
+        walls: &[Vec<Point>],
+    ) -> Result<f64, TooMuchWork> {
         let step = self.grid.step;
         // From here on in units towards the side: the last exits without a post between them.
         let mut last: Vec<f64> = on.iter().map(|v| v * side).collect();
@@ -353,13 +365,13 @@ impl<'a> Exits<'a> {
         let from = f64::midpoint(start, end);
 
         let along = (-dir.1 * side, dir.0 * side);
-        let corners: usize = self.walls.iter().map(Vec::len).sum();
+        let corners: usize = walls.iter().map(Vec::len).sum();
         self.budget.spend(corners * JAMB_ROWS.len())?;
         let mut nearest = f64::INFINITY;
         for row in JAMB_ROWS {
             let out = depth + row * step;
             let p = (from * along.0 + out * dir.0, from * along.1 + out * dir.1);
-            for wall in self.walls {
+            for wall in walls {
                 let at = way_to(wall, p, along).map_or(f64::INFINITY, |way| from + way);
                 if (at - end).abs() <= JAMB_M {
                     nearest = nearest.min(at);
@@ -425,10 +437,6 @@ fn way_to(polygon: &[Point], p: Point, dir: Point) -> Option<f64> {
         }
     }
     (enter <= leave).then_some(enter)
-}
-
-pub(super) fn count(n: usize) -> f64 {
-    u32::try_from(n).map_or(f64::from(u32::MAX), f64::from)
 }
 
 /// The length of the shortest ways to a cell; None when there is none.

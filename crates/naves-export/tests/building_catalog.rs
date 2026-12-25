@@ -1056,6 +1056,142 @@ fn a_strip_of_floor_under_a_beam_is_no_niche() {
 }
 
 #[test]
+fn a_raised_floor_beside_a_low_yard_is_no_wall() {
+    // the house stands on a slab of 0.6 m; a yard of 200 m2 at the zero belongs to the model
+    for (slab, yard) in [(0.6, 0.0), (1.0, 0.0), (1.5, 0.1)] {
+        let mut walls = walls(false);
+        walls.push(Block([-5.1, -1.0, -3.1], [5.1, slab, 3.1]));
+        walls[4] = Block([-5.1, slab + 2.7, -3.1], [5.1, slab + 3.0, 3.1]);
+        for wall in &mut walls[..4] {
+            wall.1[1] = slab + 2.7;
+        }
+        walls[5].1[1] = slab + 2.7;
+        let floors = [[-4.9, -2.9, 4.9, 2.9, slab], [-5.0, -23.0, 5.0, -3.1, yard]];
+        let shape = shape(&walls, &[], &floors);
+
+        let slab = f64::from(slab);
+        assert!(
+            shape.floor.is_some_and(|floor| close(floor, slab, 1e-3)),
+            "{slab}: {:?}",
+            shape.floor
+        );
+        let [entrance] = &shape.entrances[..] else {
+            panic!("{slab}: {:?}", shape.entrances);
+        };
+        assert!(
+            is_at(entrance, (0.0, -3.0), (0.0, -1.0), 0.2),
+            "{entrance:?}"
+        );
+        assert!(close(entrance.width, 1.0, 0.05), "{entrance:?}");
+        assert!(close(entrance.sill, slab, 1e-3), "{entrance:?}");
+        assert!(shape.enterable);
+    }
+}
+
+#[test]
+fn a_doorway_over_a_high_threshold_leads_in() {
+    // outside a landing at 0.85 m, inside a floor at the zero, and the wall goes on under the gap up to 0.85 m
+    let mut walls = walls(false);
+    walls.extend([
+        Block([-0.6, -1.0, -3.1], [0.6, 0.85, -2.9]),
+        Block([-0.8, -1.0, -4.5], [0.8, 0.85, -3.1]),
+    ]);
+    let floors = [
+        [-4.9, -2.8, 4.9, 2.9, 0.0],
+        [-0.5, -3.1, 0.5, -2.8, 0.86],
+        [-0.8, -4.5, 0.8, -3.1, 0.85],
+        [-0.8, -4.9, 0.8, -4.5, 0.4],
+    ];
+    let shape = shape(&walls, &[], &floors);
+    let [entrance] = &shape.entrances[..] else {
+        panic!("{:?}", shape.entrances);
+    };
+    assert!(
+        is_at(entrance, (0.0, -3.0), (0.0, -1.0), 0.2),
+        "{entrance:?}"
+    );
+    assert!(entrance.stairs, "{entrance:?}");
+    assert!(shape.enterable);
+}
+
+#[test]
+fn a_window_over_a_raised_floor_is_no_way_in() {
+    let mut walls = walls(false);
+    walls.extend([
+        Block([-5.1, -1.0, -3.1], [5.1, 0.6, 3.1]),
+        Block([-0.6, 0.6, -3.1], [0.6, 1.3, -2.9]),
+    ]);
+    let floors = [[-4.9, -2.9, 4.9, 2.9, 0.6], [-5.0, -23.0, 5.0, -3.1, 0.0]];
+    let shape = shape(&walls, &[], &floors);
+    assert!(!shape.enterable, "{shape:?}");
+    assert!(shape.floor.is_some_and(|floor| close(floor, 0.6, 1e-3)));
+}
+
+#[test]
+fn a_thick_window_sill_and_rubble_are_no_raised_floor() {
+    // a wall 0.5 m thick with a window over 1 m, and a heap of rubble that slopes, both with a floor on top
+    let mut walls = walls(true);
+    walls.extend([
+        Block([-0.6, -1.0, -3.3], [0.6, 1.0, -2.8]),
+        Block([-0.7, -1.0, 2.7], [0.7, 1.0, 5.5]),
+    ]);
+    let mut model = house(
+        &walls,
+        &[],
+        &[[-4.9, -2.8, 4.9, 2.7, 0.0], [-0.5, -3.3, 0.5, -2.8, 1.0]],
+    );
+    let road = model.roadway.as_mut().unwrap();
+    let first = u32::try_from(road.positions.len()).unwrap();
+    let corners = [
+        [-0.7, 0.9, 2.7],
+        [0.7, 1.2, 2.7],
+        [0.7, 0.9, 5.5],
+        [-0.7, 1.2, 5.5],
+    ];
+    road.positions.extend(corners);
+    road.triangles
+        .extend([[0, 2, 1], [0, 3, 2]].map(|face| face.map(|corner| first + corner)));
+    let shape = shape_of(&model).unwrap();
+    assert!(!shape.enterable, "{:?}", shape.entrances);
+}
+
+#[test]
+fn the_floor_behind_a_door_counts_under_a_low_roof() {
+    let mut walls = walls(false);
+    for wall in &mut walls {
+        wall.1[1] = 2.2;
+    }
+    walls[4] = Block([-5.1, 2.1, -3.1], [5.1, 2.3, 3.1]);
+    let shape = shape(&walls, &[("Doors1", door(0.0, -3.0, 0.1))], &[FLOOR]);
+    assert!(shape.enterable);
+    let floor = f64::from(FLOOR[4]);
+    assert!(
+        shape.floor.is_some_and(|it| close(it, floor, 1e-3)),
+        "{:?}",
+        shape.floor
+    );
+}
+
+#[test]
+fn a_part_named_very_often_is_given_up() {
+    // 500 parts share the same 60,000 triangles: a small file, 30 million triangles
+    let mut model = house(&walls(false), &[], &[FLOOR]);
+    let first = u32::try_from(model.collision.triangles.len()).unwrap();
+    model
+        .collision
+        .triangles
+        .extend(std::iter::repeat_n([0, 1, 2], 60_000));
+    for i in 0..500 {
+        model.collision.selections.push(Selection {
+            name: format!("Component{}", 100 + i),
+            vertices: Vec::new(),
+            triangles: (first..first + 60_000).collect(),
+        });
+    }
+    assert_eq!(checked_shape_of(&model), Err(TooMuchWork));
+}
+
+#[test]
 fn a_model_with_many_large_parts_is_given_up() {
     // 2000 plates over 280 m x 280 m, one over the other: each covers the whole raster
     let mut model = house(&walls(false), &[], &[FLOOR]);
@@ -1203,12 +1339,13 @@ fn the_install_has_the_studys_entrances() {
     // - We find the front door of 23 more models. The study let the flood in through a crack of 0.3 m or a low
     //   window, took the inside for outside, and then a door inside for an entrance or none at all.
     // - 5 with a door there have none here: open garages, and towers and houses with a door on the first floor only.
-    // - 44 have an opening here and nothing there. Most are tents, bunkers, guard houses and roofs of fuel stations,
+    //   Two of them, the control towers, have their open doorway over a threshold of 0.8 m instead.
+    // - 45 have an opening here and nothing there. Most are tents, bunkers, guard houses and roofs of fuel stations,
     //   whose floor ends before the roof or is narrow at its edge; the study's program passed over those.
-    // - 19 of its openings are none: a strip under a beam, a ruin, a locked door without a niche.
+    // - 18 of its openings are none: a strip under a beam, a ruin, a locked door without a niche.
     // - 21 of the 23 had only an opening there.
     assert!((327..=337).contains(&with_door), "{with_door}");
-    assert!((184..=194).contains(&only_opening), "{only_opening}");
+    assert!((188..=198).contains(&only_opening), "{only_opening}");
 }
 
 #[test]

@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use naves_core::buildings::{Entrance, EntranceKind};
 use naves_core::flat::{Point, dot, smallest_rect};
 
-use super::grid::{Budget, Grid, is_near};
-use super::openings::{Exits, Opening, count};
+use super::grid::{Budget, Grid, count, is_near, is_set, set};
+use super::openings::{Exits, Opening, WallsOver};
 use super::shape::{MAX_EXTENT_M, Part, TooMuchWork, Tread, area, at, extent, solid};
 
 /// Free cells around the model, so that the flood gets around it.
@@ -24,6 +24,16 @@ const COARSE_M: f64 = 0.25;
 const COARSE_FROM_M2: f64 = 4000.0;
 /// What is between these heights over a floor or a sill is a wall. One steps over less; a window is no way in.
 const WALL_M: (f64, f64) = (0.4, 1.2);
+/// A floor this far over the mean one has walls of its own, between [`WALL_M`] over itself: what it lies on is none.
+const RAISED_M: f64 = 0.3;
+/// It is flat, or it is rubble: the heights of one of its faces differ at most this much.
+const FLAT_M: f64 = 0.05;
+/// It has room for a square of this size, or it is the sill of a window.
+const ROOM_M: f64 = 0.9;
+/// Raised floors whose heights differ less than this share one cut.
+const SAME_RAISED_M: f64 = 0.2;
+/// What a raised floor lies on may reach this far beyond it, as under a doorway.
+const THRESHOLD_M: f64 = 0.45;
 /// Doors whose sills differ less than this share one cut.
 const SAME_LEVEL_M: f64 = 0.1;
 /// What is between these heights over the floor is a roof.
@@ -128,12 +138,16 @@ pub(super) fn find(building: Building, budget: &Budget) -> Result<Option<Found>,
     };
 
     let (mut entrances, before_doors) = model.doors(doors, &points)?;
-    let mut enterable = false;
+    let mut behind_doors = Vec::new();
     for door in &entrances {
-        enterable |= model.leads_to_a_floor(door)?;
+        behind_doors.extend(model.floor_behind(door)?);
     }
+    let mut enterable = !behind_doors.is_empty();
     let (openings, floor) = model.openings(&before_doors, entrances.is_empty())?;
     enterable |= openings.iter().any(|o| o.leads_in);
+    // Under a roof lower than ROOF_M no floor is found above, but a door may lead to one.
+    behind_doors.retain(|height| (FLOOR_M.0..=FLOOR_M.1).contains(height));
+    let floor = floor.or_else(|| behind_doors.into_iter().min_by(f64::total_cmp));
     entrances.extend(openings.into_iter().map(|o| o.entrance));
     for entrance in &mut entrances {
         entrance.at = turn.back().plane(entrance.at);
@@ -157,9 +171,11 @@ struct Model<'a> {
 /// The cells at one height, with all doors shut.
 struct Level {
     y: f64,
-    /// The walls as they were cut.
-    cuts: Vec<Vec<Point>>,
+    /// The walls as they were cut, over `y` and then over each height of raised floors, ascending.
+    cuts: Vec<WallsOver>,
     walls: Vec<bool>,
+    /// The heights of the raised floors by cell, also where only what they lie on is.
+    raised: BTreeMap<usize, f64>,
     /// What a flood from outside reaches.
     outside: Vec<bool>,
 }
@@ -185,16 +201,100 @@ impl Model<'_> {
         Ok(cuts)
     }
 
-    fn level(&self, y: f64) -> Result<Level, TooMuchWork> {
-        let cuts = self.between(y + WALL_M.0, y + WALL_M.1)?;
-        let walls = self.painted(&cuts)?;
+    /// The walls over the height `y`, but over the height of the floor on the cells of the `raised` floors.
+    fn level(&self, y: f64, raised: &BTreeMap<usize, f64>) -> Result<Level, TooMuchWork> {
+        let base = self.between(y + WALL_M.0, y + WALL_M.1)?;
+        let mut walls = self.painted(&base)?;
+        let mut cuts = vec![(y, base)];
+        let raised = self.with_edges(raised, &walls)?;
+        let mut cells: Vec<(f64, usize)> = raised.iter().map(|(cell, h)| (*h, *cell)).collect();
+        cells.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut rest = cells.as_slice();
+        while let Some((height, _)) = rest.first() {
+            let same = rest.partition_point(|(h, _)| h - height < SAME_RAISED_M);
+            let (here, higher) = rest.split_at(same);
+            let cut = self.between(height + WALL_M.0, height + WALL_M.1)?;
+            let mask = self.painted(&cut)?;
+            for (_, cell) in here {
+                if let Some(wall) = walls.get_mut(*cell) {
+                    *wall = is_set(&mask, *cell);
+                }
+            }
+            cuts.push((*height, cut));
+            rest = higher;
+        }
         let outside = self.grid.walk(&walls)?;
         Ok(Level {
             y,
             cuts,
             walls,
+            raised,
             outside,
         })
+    }
+
+    /// The cells whose floor is clearly over `y`, with its height. Only flat floors with room to stand:
+    /// a square of [`ROOM_M`] fits in.
+    fn raised_floors(
+        &self,
+        y: f64,
+        heights: &[Option<f64>],
+        is_flat: &[bool],
+    ) -> Result<BTreeMap<usize, f64>, TooMuchWork> {
+        let is_raised: Vec<bool> = heights
+            .iter()
+            .zip(is_flat)
+            .map(|(height, flat)| *flat && height.is_some_and(|height| height - y > RAISED_M))
+            .collect();
+        let mut floors = self.grid.groups(&is_raised)?;
+        // The middles of the squares: what is left without the edges, taken off half a square wide.
+        let mut inner = floors.concat();
+        let mut left = is_raised;
+        let mut way = self.grid.step / 2.0;
+        while way <= ROOM_M / 2.0 {
+            self.budget.spend(inner.len() * 9 + left.len())?;
+            inner.retain(|cell| {
+                let mut square = self.grid.around(*cell);
+                square.all(|beside| is_set(&left, beside))
+            });
+            left.fill(false);
+            for cell in &inner {
+                set(&mut left, *cell);
+            }
+            way += self.grid.step;
+        }
+        floors.retain(|floor| floor.iter().any(|cell| is_set(&left, *cell)));
+        let cells = floors.into_iter().flatten();
+        Ok(cells
+            .filter_map(|cell| Some((cell, heights.get(cell).copied().flatten()?)))
+            .collect())
+    }
+
+    /// The `floors` and the cells of `walls` beside them: a floor ends before what it lies on does.
+    fn with_edges(
+        &self,
+        floors: &BTreeMap<usize, f64>,
+        walls: &[bool],
+    ) -> Result<BTreeMap<usize, f64>, TooMuchWork> {
+        let mut raised = floors.clone();
+        let mut edge = raised.clone();
+        let mut way = self.grid.step;
+        while way <= THRESHOLD_M + 1e-6 && !edge.is_empty() {
+            self.budget.spend(edge.len() * 9)?;
+            let mut next: BTreeMap<usize, f64> = BTreeMap::new();
+            for (cell, height) in &edge {
+                for beside in self.grid.around(*cell) {
+                    if is_set(walls, beside) && !raised.contains_key(&beside) {
+                        let highest = next.entry(beside).or_insert(*height);
+                        *highest = highest.max(*height);
+                    }
+                }
+            }
+            raised.extend(&next);
+            edge = next;
+            way += self.grid.step;
+        }
+        Ok(raised)
     }
 
     /// Whether the cell of `p` is in `mask`.
@@ -225,7 +325,7 @@ impl Model<'_> {
         for (order, leaf) in found {
             let level = match level.take() {
                 Some(same) if leaf.sill - same.y < SAME_LEVEL_M => level.insert(same),
-                _ => level.insert(self.level(leaf.sill)?),
+                _ => level.insert(self.level(leaf.sill, &BTreeMap::new())?),
             };
             // Places in the wall beside a narrow recess tell nothing.
             let is_outside = |side: f64| {
@@ -281,7 +381,28 @@ impl Model<'_> {
             .sum::<f64>()
             / whole;
 
-        let level = self.level(mean)?;
+        // The highest floor of each cell: some models have a second one just under it.
+        let mut heights: Vec<Option<f64>> = vec![None; self.grid.cells()];
+        let mut is_flat = vec![false; self.grid.cells()];
+        for tread in floors {
+            self.grid.paint(&tread.plan, |cell, p| {
+                let here = tread.height(p);
+                if let Some(height) = heights.get_mut(cell)
+                    && height.is_none_or(|other| here > other)
+                {
+                    *height = Some(here);
+                    if let Some(flat) = is_flat.get_mut(cell) {
+                        *flat = tread.high - tread.low <= FLAT_M;
+                    }
+                }
+            })?;
+        }
+        let level = self.level(mean, &self.raised_floors(mean, &heights, &is_flat)?)?;
+        for (cell, raised) in &level.raised {
+            if let Some(height) = heights.get_mut(*cell) {
+                *height = Some(*raised);
+            }
+        }
         let roof = self.between(mean + ROOF_M.0, mean + ROOF_M.1)?;
         let sky = self.grid.flood(&self.painted(&roof)?)?;
         // Under a roof is also what a ring of walls or roof encloses.
@@ -290,16 +411,6 @@ impl Model<'_> {
             .zip(&level.walls)
             .map(|(sky, wall)| !sky && !wall)
             .collect();
-        // The highest floor of each cell: some models have a second one just under it.
-        let mut heights: Vec<Option<f64>> = vec![None; self.grid.cells()];
-        for tread in floors {
-            self.grid.paint(&tread.plan, |cell, p| {
-                if let Some(height) = heights.get_mut(cell) {
-                    let here = tread.height(p);
-                    *height = Some(height.map_or(here, |other| other.max(here)));
-                }
-            })?;
-        }
         let height = |cell: usize| heights.get(cell).copied().flatten();
 
         let rooms: Vec<usize> = (0..self.grid.cells())
@@ -381,25 +492,32 @@ impl Model<'_> {
         }))
     }
 
-    /// Whether there is a floor at the height of the sill just inside the door.
-    fn leads_to_a_floor(&self, door: &Entrance) -> Result<bool, TooMuchWork> {
+    /// The height of the floor just inside the door, where it is nearest to the height of the sill.
+    fn floor_behind(&self, door: &Entrance) -> Result<Option<f64>, TooMuchWork> {
         let near = self.near(door.at, INSIDE_M + door.width)?;
         self.budget.spend(near.len() * 7 * 3 * 3)?;
         let along = (-door.dir.1, door.dir.0);
-        Ok(DOOR_PARTS.iter().any(|part| {
-            (0..=6).map(|i| f64::from(i) * INSIDE_M / 6.0).any(|way| {
+        let places = DOOR_PARTS.iter().flat_map(|part| {
+            (0..=6).map(move |i| {
+                let way = f64::from(i) * INSIDE_M / 6.0;
                 let beside = part * door.width;
-                let p = (
+                (
                     door.at.0 - way * door.dir.0 + beside * along.0,
                     door.at.1 - way * door.dir.1 + beside * along.1,
-                );
-                near.iter().any(|tread| {
-                    tread.is_level()
-                        && is_near(&tread.plan, p, 0.0)
-                        && (tread.height(p) - door.sill).abs() <= FLOOR_AT_SILL_M
-                })
+                )
             })
-        }))
+        });
+        let floors = places.flat_map(|p| {
+            near.iter()
+                .filter(move |tread| tread.is_level() && is_near(&tread.plan, p, 0.0))
+                .map(move |tread| tread.height(p))
+        });
+        Ok(floors
+            .filter(|height| (height - door.sill).abs() <= FLOOR_AT_SILL_M)
+            .min_by(|a, b| {
+                let off = |height: &f64| (height - door.sill).abs();
+                off(a).total_cmp(&off(b))
+            }))
     }
 
     fn near(&self, p: Point, within: f64) -> Result<Vec<&Tread>, TooMuchWork> {
@@ -506,16 +624,6 @@ fn one_door(a: &Entrance, b: &Entrance) -> Entrance {
         sill: wide.sill.min(other.sill),
         stairs: a.stairs || b.stairs,
         ..wide.clone()
-    }
-}
-
-pub(super) fn is_set(mask: &[bool], cell: usize) -> bool {
-    mask.get(cell) == Some(&true)
-}
-
-fn set(mask: &mut [bool], cell: usize) {
-    if let Some(cell) = mask.get_mut(cell) {
-        *cell = true;
     }
 }
 

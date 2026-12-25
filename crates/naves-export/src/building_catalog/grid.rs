@@ -97,6 +97,12 @@ impl<'a> Grid<'a> {
         (column < columns && row < self.zs.len()).then_some(row * columns + column)
     }
 
+    /// The cell and the up to eight around it.
+    pub(super) fn around(&self, cell: usize) -> impl Iterator<Item = usize> {
+        let rows = (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)));
+        rows.filter_map(move |(dx, dz)| self.offset(cell, dx, dz))
+    }
+
     /// Calls `paint` with every cell whose centre is within half a cell of the convex `polygon`
     /// (counter-clockwise), and with that centre. So a wall thinner than a cell leaves no gap.
     pub(super) fn paint(
@@ -152,14 +158,10 @@ impl<'a> Grid<'a> {
     /// [`flood`](Self::flood) of someone who needs three free cells side by side to get through: a crack between two
     /// boards lets nobody in.
     pub(super) fn walk(&self, walls: &[bool]) -> Result<Vec<bool>, TooMuchWork> {
-        let around = |cell: usize| {
-            let rows = (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)));
-            rows.filter_map(move |(dx, dz)| self.offset(cell, dx, dz))
-        };
         self.budget.spend(self.cells() * 9 * 2)?;
         let mut tight = walls.to_vec();
         for (cell, _) in walls.iter().enumerate().filter(|(_, wall)| **wall) {
-            for beside in around(cell) {
+            for beside in self.around(cell) {
                 if let Some(beside) = tight.get_mut(beside) {
                     *beside = true;
                 }
@@ -168,7 +170,7 @@ impl<'a> Grid<'a> {
         let middle = self.flood(&tight)?;
         let mut reached = middle.clone();
         for (cell, _) in middle.iter().enumerate().filter(|(_, reached)| **reached) {
-            for beside in around(cell) {
+            for beside in self.around(cell) {
                 if let Some(beside) = reached.get_mut(beside) {
                     *beside = true;
                 }
@@ -231,4 +233,18 @@ pub(super) fn is_near(polygon: &[Point], p: Point, within: f64) -> bool {
         nearest = nearest.min(segment_distance(p, *a, *b));
     }
     inside || nearest <= within
+}
+
+pub(super) fn is_set(mask: &[bool], cell: usize) -> bool {
+    mask.get(cell) == Some(&true)
+}
+
+pub(super) fn set(mask: &mut [bool], cell: usize) {
+    if let Some(cell) = mask.get_mut(cell) {
+        *cell = true;
+    }
+}
+
+pub(super) fn count(n: usize) -> f64 {
+    u32::try_from(n).map_or(f64::from(u32::MAX), f64::from)
 }
