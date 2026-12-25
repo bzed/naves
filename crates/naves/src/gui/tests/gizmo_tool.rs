@@ -26,7 +26,7 @@ use naves_render::{DVec2, DVec3, Hit, ObjectKey};
 use super::built::Setup;
 use super::place3d::{ghost, hover, map_at, models, others, says, screen, top_of};
 use super::stand_ins::{
-    BARREL, HOUSE, OAK, TOWER, boxes, generated, ground_at, in_3d, marks, place,
+    BARREL, HOUSE, OAK, STACK, TOWER, boxes, generated, ground_at, in_3d, marks, place,
 };
 use super::viewport3d::{camera, finish_stroke, press, run_until, start_stroke};
 use super::*;
@@ -297,7 +297,8 @@ fn the_pitch_ring_is_absent_for_road_pieces() {
         (road.as_str(), &flat[..], &rings[2..]),
         (panel.as_str(), &all[..], &rings[2..]),
         (bridge.as_str(), &all[..], &rings[2..]),
-        (HOUSE, &all[..], &rings[..]),
+        (HOUSE, &all[..], &rings[2..]),
+        (STACK, &all[..], &rings[..]),
     ] {
         let key = with_model(h, model, ToolId::MOVE, |new| new.yaw_deg = 40.0);
         // the axes of the object change nothing about it
@@ -372,7 +373,7 @@ fn the_gizmo_is_there_only_in_3d_with_its_tools_and_one_object() {
 fn a_ring_turns_the_model_about_its_axis() {
     let mut s = near();
     let h = &mut s.h;
-    with_model(h, HOUSE, ToolId::ROTATE, |_| {});
+    with_model(h, STACK, ToolId::ROTATE, |_| {});
     // from the south-west, where the ring around X is not seen from its edge
     let zero = gizmo(h).0.anchor;
     look(h, zero + DVec3::new(-60.0, -30.0, 25.0), zero);
@@ -400,7 +401,7 @@ fn the_ring_around_z_gives_the_yaw_of_the_map() {
     let yaws = [(true, 0), (false, 0)].map(|(in_the_view, _)| {
         let mut s = near();
         let h = &mut s.h;
-        with_model(h, HOUSE, ToolId::ROTATE, |new| {
+        with_model(h, STACK, ToolId::ROTATE, |new| {
             new.yaw_deg = 12.3;
             new.pitch_deg = 20.0;
             new.roll_deg = -7.0;
@@ -1048,7 +1049,7 @@ fn the_other_handles_step_back_while_one_is_held() {
     use crate::gui::theme::gizmo::{X, Y};
     let mut s = near();
     let h = &mut s.h;
-    with_model(h, HOUSE, ToolId::MOVE, |_| {});
+    with_model(h, STACK, ToolId::MOVE, |_| {});
     assert!(is_drawn(h, X) && is_drawn(h, Y));
     let from = grab_point(h, Handle::Move(Axis::X));
     hold(h, from, from + vec2(30.0, 0.0));
@@ -1281,7 +1282,7 @@ fn escape_and_a_change_of_tool_or_object_drop_the_drag() {
 fn shift_x_switches_between_the_axes_of_the_world_and_the_object() {
     let mut s = near();
     let h = &mut s.h;
-    with_model(h, HOUSE, ToolId::MOVE, |new| {
+    with_model(h, STACK, ToolId::MOVE, |new| {
         new.yaw_deg = 90.0;
         new.roll_deg = 90.0;
     });
@@ -1364,7 +1365,7 @@ fn shift_g_takes_pitch_and_roll_from_the_ground() {
     assert!((east.abs() - 3.0).abs() < 0.01 && (north.abs() - 4.5).abs() < 0.01);
     let normal = DVec3::new(-east, -north, 10.0).normalize();
     for yaw in [0.0, 37.123_4, 90.0, 200.0, 341.25] {
-        let key = with_model(h, HOUSE, ToolId::SELECT, |new| {
+        let key = with_model(h, STACK, ToolId::SELECT, |new| {
             new.yaw_deg = yaw;
             new.pitch_deg = 77.0;
             new.scale = 1.5;
@@ -1412,7 +1413,7 @@ fn at_the_edge_of_the_map_a_model_follows_the_same_ground() {
         slope(h, ground);
         let normal = DVec3::new(-f64::from(ground.0), -f64::from(ground.1), 1.0).normalize();
         for yaw in [0.0, 45.0, 180.0, 290.0] {
-            let ObjectKey::Placed(id) = place(h, HOUSE, at, |new| new.yaw_deg = yaw) else {
+            let ObjectKey::Placed(id) = place(h, STACK, at, |new| new.yaw_deg = yaw) else {
                 panic!("a placed model")
             };
             take(h, Target::Model(id), ToolId::SELECT);
@@ -1425,9 +1426,9 @@ fn at_the_edge_of_the_map_a_model_follows_the_same_ground() {
     }
 }
 
-/// The pitch and the roll that lay [`HOUSE`], turned to the north at `at`, on `ground`: its zero is a corner, and it is
+/// The pitch and the roll that lay [`STACK`], turned to the north at `at`, on `ground`: its zero is a corner, and it is
 /// read half a metre behind and beside that.
-fn laid_house(at: (f64, f64), ground: impl Fn(f64, f64) -> f64) -> (f64, f64) {
+fn laid_stack(at: (f64, f64), ground: impl Fn(f64, f64) -> f64) -> (f64, f64) {
     let north = (ground(at.0, at.1 + 12.0) - ground(at.0, at.1 - 0.5)) / 12.5;
     let east = (ground(at.0 + 9.0, at.1) - ground(at.0 - 0.5, at.1)) / 9.5;
     let forward = DVec3::new(0.0, 1.0, north).normalize();
@@ -1442,7 +1443,7 @@ fn shift_g_takes_the_ground_that_is_shown() {
         let mut s = near();
         let h = &mut s.h;
         let at = (AT.0 + 4.0, AT.1 - 6.0);
-        let ObjectKey::Placed(id) = place(h, HOUSE, at, |_| {}) else {
+        let ObjectKey::Placed(id) = place(h, STACK, at, |_| {}) else {
             panic!("a placed model")
         };
         if !in_3d {
@@ -1470,11 +1471,11 @@ fn shift_g_takes_the_ground_that_is_shown() {
         // the roads are not fitted to the stroke yet
         h.state_mut().shaped = Some((Arc::clone(&old), serial));
         let (pitch, roll) = if in_3d {
-            laid_house(at, |x, y| ground_at(h, x, y))
+            laid_stack(at, |x, y| ground_at(h, x, y))
         } else {
-            laid_house(at, |x, y| of_the_map.sample_game(x, y))
+            laid_stack(at, |x, y| of_the_map.sample_game(x, y))
         };
-        let (was, _) = laid_house(at, |x, y| old.sample_game(x, y));
+        let (was, _) = laid_stack(at, |x, y| old.sample_game(x, y));
         assert!((pitch - was).abs() > 0.5, "the stroke tilts it: {pitch}");
         // at once: with the next frame the roads may be there
         h.state_mut().follow_ground();
@@ -1497,7 +1498,7 @@ fn shift_g_takes_the_ground_that_is_shown() {
 fn a_long_model_follows_the_ground_it_covers() {
     let mut s = near();
     let h = &mut s.h;
-    // a step of the ground to the north of the zero, which only the far end of the house reaches
+    // a step of the ground to the north of the zero, which only the far end of the stack reaches
     let flat = h.state().shown_heights().unwrap();
     let side = usize::try_from(flat.size).unwrap();
     let mut stepped = (*flat).clone();
@@ -1508,12 +1509,12 @@ fn a_long_model_follows_the_ground_it_covers() {
     }
     h.state_mut().shaped = Some((Arc::new(stepped), 0));
     h.run_steps(2);
-    with_model(h, HOUSE, ToolId::SELECT, |new| new.scale = 3.0);
+    with_model(h, STACK, ToolId::SELECT, |new| new.scale = 3.0);
     let far = ground_at(h, AT.0, AT.1 + 36.0) - ground_at(h, AT.0, AT.1);
     assert!(far.abs() > 3.9, "{far}");
     h.key_press_modifiers(Modifiers::SHIFT, Key::G);
     h.run_steps(2);
-    // 36 m of house and the half metre behind its zero
+    // 36 m of stack and the half metre behind its zero
     let want = (far / 36.5).atan().to_degrees();
     assert!(
         (only(h).pitch_deg - want).abs() < 0.02,
@@ -1529,12 +1530,15 @@ fn what_cannot_follow_the_ground_says_why() {
     let bridge = h.state().catalog.as_ref().unwrap().bridges()[0]
         .model
         .clone();
-    with_model(h, &bridge, ToolId::SELECT, |_| {});
-    let before = only(h);
-    h.key_press_modifiers(Modifiers::SHIFT, Key::G);
-    h.run_steps(2);
-    assert_eq!(only(h), before);
-    assert!(says(h, "always stand upright"));
+    for model in [bridge.as_str(), HOUSE] {
+        with_model(h, model, ToolId::SELECT, |_| {});
+        let before = models(h);
+        h.key_press_modifiers(Modifiers::SHIFT, Key::G);
+        h.run_steps(2);
+        assert_eq!(models(h), before);
+        assert!(says(h, "always stand upright"), "{model}");
+        assert!(h.query_by_label("Pitch").is_none(), "{model}");
+    }
     let id = generated(h).objects[0].id.clone().unwrap();
     take(h, Target::Built(id), ToolId::SELECT);
     h.key_press_modifiers(Modifiers::SHIFT, Key::G);
@@ -1555,7 +1559,7 @@ fn why_something_cannot_follow_the_ground_goes_with_it() {
         other => panic!("{other:?}"),
     };
     let bridge = with_model(h, &bridge, ToolId::SELECT, |_| {});
-    let house = place(h, HOUSE, (AT.0 + 30.0, AT.1), |_| {});
+    let stack = place(h, STACK, (AT.0 + 30.0, AT.1), |_| {});
     let refused = |h: &mut Harness<'_, NavesApp>| {
         take(h, of(&bridge), ToolId::SELECT);
         h.key_press_modifiers(Modifiers::SHIFT, Key::G);
@@ -1564,7 +1568,7 @@ fn why_something_cannot_follow_the_ground_goes_with_it() {
     };
     // another object, no object, another tool
     refused(h);
-    take(h, of(&house), ToolId::SELECT);
+    take(h, of(&stack), ToolId::SELECT);
     assert!(!says(h, "always stand upright"));
     refused(h);
     h.state_mut().selection = None;
@@ -1577,7 +1581,7 @@ fn why_something_cannot_follow_the_ground_goes_with_it() {
     // and it ends what was said before when it works, in the same frame
     let app = h.state_mut();
     app.notice = Some("Click at least three points.");
-    app.selection.as_mut().unwrap().target = Some(of(&house));
+    app.selection.as_mut().unwrap().target = Some(of(&stack));
     app.follow_ground();
     assert_eq!(app.notice, None);
 }
@@ -1945,7 +1949,7 @@ fn a_model_does_not_leave_the_map() {
 fn pitch_and_roll_are_properties_of_a_model_that_has_them() {
     let mut s = near();
     let h = &mut s.h;
-    with_model(h, HOUSE, ToolId::SELECT, |_| {});
+    with_model(h, STACK, ToolId::SELECT, |_| {});
     for (name, value) in [("Pitch", "12.5"), ("Roll", "-200")] {
         h.get_by_label(name).focus();
         h.run_steps(2);

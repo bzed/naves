@@ -336,8 +336,8 @@ you is not shown; turn the camera a little. During a drag the axes do not switch
 
 An object has only the handles for what it can do, and the status line says why:
 
-- road pieces, junctions, bridges and panels always stand upright, so they have only the ring around Z; road pieces and junctions lie
-  on the ground, so they have no arrow Z either;
+- houses and other buildings, road pieces, junctions, bridges and panels always stand upright, so they have only the
+  ring around Z; road pieces and junctions lie on the ground, so they have no arrow Z either;
 - what the build made (see [Changing what the build made](#changing-what-the-build-made)) can be moved and turned around Z. The
   edit is saved at once, but its box goes back until the roads are built again with **Ctrl+R**, and the next drag starts
   from there: a second move replaces the first one. A move keeps the turn you gave it, and a turn the place. A rock or
@@ -596,8 +596,8 @@ their groups. The models need the DayZ game install, the road pieces the DayZ Se
   [Moving, turning and scaling in 3D](#moving-turning-and-scaling-in-3d)).
 - **Shift+G** lays the selected model along the ground under its footprint: it sets the pitch and the roll and keeps the
   yaw, on the map and in the 3D view. It takes the ground that the view shows at that moment; press it again when a
-  stroke or the fitted roads change the ground later. Road pieces, junctions, bridges and panels always stand upright
-  and stay as they are.
+  stroke or the fitted roads change the ground later. Houses and other buildings, road pieces, junctions, bridges and
+  panels always stand upright and stay as they are.
 - **Ctrl+G** puts a copy 5 m east of the selected model and selects the copy. **X** or **Delete** takes the selected
   model away together with the earthwork the build made for it.
 - A model is drawn as its footprint from the catalogue — the plan outline the list shows, or for a model that is not a
@@ -613,12 +613,12 @@ saved at once to `edits/objects.toml` in latitude and longitude, and every gestu
 [Edits, undo and redo](#edits-undo-and-redo)).
 
 Under the stack, the properties of a selected model have its name, the model path, **Yaw**, **Pitch** (positive is
-nose up), **Roll** (positive is right side down), **Scale**, **Height** (*On the ground*, or *Above the ground by* so many
-metres), **Shape the ground to fit** and **Delete**. What always stands upright has no pitch and roll. The switch is
-on for a road piece until you turn it off: the build levels a pad under its footprint. Other models stand on the ground
-as it is; the switch can be turned on for a bridge or a rail part. For a house, a prop and any other model without an
-outline in the road catalogue it is off and cannot be used: shape the ground under such a model with an
-[earthwork shape](#earthwork).
+nose up), **Roll** (positive is right side down), **Scale**, **Height** (*On the ground*, or *Above the ground by* so
+many metres), **Shape the ground to fit** and **Delete**. What always stands upright, such as a house, has no pitch
+and roll. The switch is on for a road piece until you turn it off: the build levels a pad under its footprint. Other
+models stand on the ground as it is; the switch can be turned on for a bridge or a rail part. For a house, a prop and
+any other model without an outline in the road catalogue it is off and cannot be used: shape the ground under such a
+model with an [earthwork shape](#earthwork).
 
 Road pieces, junctions, bridges and panels fit the Objects level and the Roads level; other models fit Objects.
 Picking one on the Roads level puts **Place** on the rail and keeps the level's own keys (**T** stays *Join*); the

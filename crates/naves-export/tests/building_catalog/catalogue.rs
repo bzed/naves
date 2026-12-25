@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use naves_core::buildings::{BuildingModel, Category, Style};
 use naves_export::building_catalog::{
-    BuildingCatalog, BuildingCatalogError, is_building, parse_tags,
+    BuildingCatalog, BuildingCatalogError, is_building, is_house, parse_tags,
 };
 use naves_export::tools::Tools;
 use naves_formats::odol::synthetic::model_bytes_with_meshes;
@@ -550,6 +550,46 @@ fn hospitals_and_stores_with_stairs_are_buildings() {
     assert!(is_building(
         r"dz\structures\industrial\dams\dam_concrete_20.p3d"
     ));
+}
+
+#[test]
+fn houses_of_every_map_and_of_mods_are_told_by_their_path() {
+    for path in [
+        r"DZ\structures\residential\houses\house_1w01.p3d",
+        r"\dz/structures_bliss/residential/houses/house_1w13_dam.p3d",
+        r"dz\structures_sakhal\residential\tenements\tenement_medium.p3d",
+        r"dz\structures_takistan\specific\palace\tajbegpalace_left.p3d",
+        r"dz\structures\industrial\farms\farm_cowsheda.p3d",
+        r"dz\structures\industrial\farms\barn_wood1.p3d",
+        r"dz\structures\rail\houses\rail_warehouse_small.p3d",
+        r"dz\structures\military\houses\mil_guardtower.p3d",
+        r"dz\structures\military\airfield\airfield_servicehangar_l.p3d",
+        r"dz\structures_sakhal\industrial\powerplant\geoplant_mainhall_left.p3d",
+        r"dz\structures_bliss\ruins\ruin_house_1w01.p3d",
+        r"some_mod\data\houses\villa_a.p3d",
+        r"some_mod\big_barn.p3d",
+    ] {
+        assert!(is_house(path), "{path}");
+    }
+    for path in [
+        "",
+        r"dz\rocks\rock_big.p3d",
+        r"dz\gear\camping\hut.p3d",
+        r"dz\structures\wrecks\ships\garage_boat.p3d",
+        r"dz\structures\walls\wall_barn_4.p3d",
+        r"dz\structures\signs\shop\sign_shop.p3d",
+        r"dz\structures\furniture\store_shelf.p3d",
+        r"dz\structures\industrial\misc\misc_pallets1.p3d",
+        r"dz\structures\industrial\containers\container_1a.p3d",
+        r"dz\structures\industrial\power\power_transformerstation_big.p3d",
+        r"dz\structures\residential\misc\misc_bench1.p3d",
+        r"dz\structures\specific\hotel\hotel_damaged_rubble.p3d",
+        r"dz\structures\roads\parts\asf1_25.p3d",
+        r"some_mod\house_things\chair.p3d",
+        r"some_mod\crushed_car.p3d",
+    ] {
+        assert!(!is_house(path), "{path}");
+    }
 }
 
 #[test]

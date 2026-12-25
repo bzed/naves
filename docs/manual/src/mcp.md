@@ -285,8 +285,8 @@ server reads the other models in the background when it is first asked, and agai
 settings change. A mod that Steam updates while the server runs is not noticed: restart the server. While that runs, or when it fails or a mod is not there, the road items still come and `missing`
 says why: ask again. The road pieces need the DayZ Server install, the other models the DayZ game.
 
-`pitch_deg` (nose up) and `roll_deg` (right side down), from -180 to 180 and 0 when left out, turn a placed model
-out of the upright, as in [`objects.toml`](project-file.md#what-the-build-does-with-the-models-and-bridges). A road
+`pitch_deg` (nose up) and `roll_deg` (right side down), from -180 to 180 and 0 when left out, turn a placed model out
+of the upright, as in [`objects.toml`](project-file.md#what-the-build-does-with-the-models-and-bridges). A house, road
 piece, junction, bridge or panel takes only 0: any other value is an error, and so is making a turned model into one.
 To turn a model that lies in the folders of the road models, both calls need the road pieces of the DayZ Server
 install, to tell which models those are; without it they say why they cannot be read.

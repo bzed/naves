@@ -2077,6 +2077,37 @@ async fn without_a_road_catalogue_only_models_of_its_folders_cannot_be_turned() 
 }
 
 #[tokio::test]
+async fn a_house_cannot_be_pitched_or_rolled() {
+    // no DayZ Server install: a house needs no road catalogue
+    let f = start_roads(false).await;
+    let rock = "dz\\rocks\\rock_big.p3d";
+    let house = "dz\\structures\\residential\\houses\\house_1w01.p3d";
+    let turned = json!({"model": rock, "point": [700, 700], "roll_deg": 10.0});
+    let turned = json_of(&call(&f, "model_place", turned).await);
+    let straight = json!({"model": house, "point": [750, 700], "yaw_deg": 45.0});
+    let straight = json_of(&call(&f, "model_place", straight).await);
+    assert_eq!(straight["yaw_deg"], 45.0);
+    let saved = object_edits(&f);
+    for (tool, args) in [
+        (
+            "model_place",
+            json!({"model": house, "point": [800, 800], "pitch_deg": 5.0}),
+        ),
+        (
+            "model_change",
+            json!({"id": straight["id"], "roll_deg": 5.0}),
+        ),
+        ("model_change", json!({"id": turned["id"], "model": house})),
+    ] {
+        let refused = call(&f, tool, args.clone()).await;
+        assert_eq!(refused.is_error, Some(true), "{tool} {args}");
+        let message = text(&refused);
+        assert!(message.contains("a house"), "{tool} {args}: {message}");
+    }
+    assert_eq!(object_edits(&f), saved);
+}
+
+#[tokio::test]
 async fn a_bad_model_path_is_refused_and_nothing_is_saved() {
     let f = start_roads(false).await;
     let result = call(

@@ -39,15 +39,15 @@ All notable changes to this project are documented here. The format follows
   **Alt+wheel**, and a click puts it exactly there, on the ground or on top of a building, bridge, panel or prop, with
   the height above the ground that this takes. A road piece or junction goes on the ground below such a top, where the
   game lays it.
-- Objects can be moved, turned and scaled in the 3D view: with **Move**, **Rotate** or **Scale** the selected object has
-  arrows, rings or a handle to drag, along the axes of the world or, after **Shift+X**, its own. A placed model can also be
-  raised, pitched and rolled; an object of the build can be moved and turned around the vertical. The box follows the
-  drag, one drag is one undo step.
+- Objects can be moved, turned and scaled in the 3D view: with **Move**, **Rotate** or **Scale** the selected object
+  has arrows, rings or a handle to drag, along the axes of the world or, after **Shift+X**, its own. A placed model
+  can also be raised, pitched and rolled, but not a house, which always stands upright; an object of the build can be
+  moved and turned around the vertical. The box follows the drag, one drag is one undo step.
 - **Shift+G** lays the selected model along the ground under it, on the map and in the 3D view, and the properties of a
   model have **Pitch** and **Roll**.
 - A placed model can be pitched and rolled: `pitch_deg` and `roll_deg` in `edits/objects.toml` and in the MCP tools
-  `model_place` and `model_change`. Road pieces, junctions, bridges and panels stay upright. Older versions of Náves
-  do not read a file that has these fields.
+  `model_place` and `model_change`. Houses and other buildings, road pieces, junctions, bridges and panels stay
+  upright. Older versions of Náves do not read a file that has these fields.
 - Buildings placed by hand are listed for loot: every object of the map whose class the server mission knows
   (`mapgroupproto.xml` of `dayzOffline.enoch`) gets its entry in the built mission's `mapgrouppos.xml`. Loot itself
   also needs economy files made for the map, which Náves does not write yet.

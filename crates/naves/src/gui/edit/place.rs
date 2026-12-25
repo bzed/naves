@@ -415,8 +415,8 @@ fn finish(app: &mut NavesApp, drag: &Drag, to: WorldPoint) {
 /// The properties of the placed model `model`: its name, the model path in the quiet ink, the turn, the scale, how
 /// high it stands, the switch that shapes the ground to it, and Delete. `is_road_part` says whether its kind has the
 /// earthwork on while the file says nothing (a road piece does), `can_fit` whether the build can shape the ground to
-/// it at all, `can_tilt` whether it can be pitched and rolled (a road piece cannot). Every widget's label is its
-/// accessible name. Returns the change the person made, if any.
+/// it at all, `can_tilt` whether it can be pitched and rolled (a house or a road piece cannot). Every widget's label
+/// is its accessible name. Returns the change the person made, if any.
 pub fn model_properties(
     ui: &mut egui::Ui,
     model: &PlacedModel,
