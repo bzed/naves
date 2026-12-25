@@ -589,8 +589,8 @@ their groups. The models need the DayZ game install, the road pieces the DayZ Se
 - In the 3D view these three have handles, and a model can be raised, pitched and rolled too (see
   [Moving, turning and scaling in 3D](#moving-turning-and-scaling-in-3d)).
 - **Shift+G** lays the selected model along the ground under its footprint: it sets the pitch and the roll and keeps the
-  yaw, on the map and in the 3D view. Road pieces, junctions, bridges and panels always stand upright and stay as they
-  are.
+  yaw, on the map and in the 3D view. It takes the ground with your last strokes, also before the roads are fitted to
+  them. Road pieces, junctions, bridges and panels always stand upright and stay as they are.
 - **Ctrl+G** puts a copy 5 m east of the selected model and selects the copy. **X** or **Delete** takes the selected
   model away together with the earthwork the build made for it.
 - A model is drawn as its footprint from the catalogue — the plan outline the list shows, or for a model that is not a

@@ -308,6 +308,11 @@ pub trait Viewport {
         let _ = preset;
         false
     }
+    /// The terrain the view shows, where that is one of its own; [`None`] (the default) for a view that draws the map
+    /// data.
+    fn shown_heights(&self) -> Option<Arc<Heightmap>> {
+        None
+    }
     /// The height of the terrain the view shows at `at` (for tests).
     #[cfg(test)]
     fn terrain_height(&self, at: WorldPoint) -> Option<f64> {

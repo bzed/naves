@@ -356,14 +356,31 @@ fn laid_on(
 ) -> PlacedModel {
     let [right, forward, _] = level_axes(model.yaw_deg);
     let zero = DVec3::new(at.x, at.y, 0.0);
-    // how much the ground rises per metre along `way`, read `ahead` and `back` metres from the zero; on the map
+    // how far the map goes from the zero along `way`
+    let room = |way: DVec3| {
+        let to_the_edge = |from: f64, step: f64| {
+            if step.abs() < 1e-9 {
+                f64::INFINITY // along this edge
+            } else if step > 0.0 {
+                (size_m - from) / step
+            } else {
+                from / -step
+            }
+        };
+        to_the_edge(zero.x, way.x)
+            .min(to_the_edge(zero.y, way.y))
+            .max(0.0)
+    };
+    // how much the ground rises per metre along `way`, read `ahead` and `back` metres from the zero, or at the edge of
+    // the map before that
     let rise = |way: DVec3, ahead: f64, back: f64| {
         let end = |metres: f64| {
             let to = zero + way * metres;
+            // the last digits may still be beyond it
             let (x, y) = (to.x.clamp(0.0, size_m), to.y.clamp(0.0, size_m));
             (DVec3::new(x, y, 0.0).dot(way), heights.sample_game(x, y))
         };
-        let ((to, high), (from, low)) = (end(ahead), end(-back));
+        let ((to, high), (from, low)) = (end(ahead.min(room(way))), end(-back.min(room(-way))));
         let run = to - from;
         if run > f64::EPSILON {
             (high - low) / run

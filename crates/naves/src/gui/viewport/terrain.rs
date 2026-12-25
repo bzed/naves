@@ -928,6 +928,10 @@ impl Viewport for TerrainViewport {
         events
     }
 
+    fn shown_heights(&self) -> Option<Arc<Heightmap>> {
+        self.heights.clone()
+    }
+
     #[cfg(test)]
     fn terrain_height(&self, at: WorldPoint) -> Option<f64> {
         self.with_ground(|ground| naves_render::Ground::height(ground, at.x, at.y))

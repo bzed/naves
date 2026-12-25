@@ -26,7 +26,7 @@ use super::place3d::{ghost, hover, map_at, models, others, says, screen, top_of}
 use super::stand_ins::{
     BARREL, HOUSE, OAK, TOWER, boxes, generated, ground_at, in_3d, marks, place,
 };
-use super::viewport3d::{camera, press};
+use super::viewport3d::{camera, finish_stroke, press, run_until, start_stroke};
 use super::*;
 use crate::gui::edit::gizmo::{Axis, Eye, Gizmo, Handle, Pull, SIZE_PT};
 use crate::gui::edit::hit::Target;
@@ -1375,6 +1375,106 @@ fn shift_g_takes_pitch_and_roll_from_the_ground() {
             panic!("{key:?}")
         };
         h.state_mut().delete_object(id).unwrap();
+    }
+}
+
+#[test]
+fn at_the_edge_of_the_map_a_model_follows_the_same_ground() {
+    let mut s = near();
+    let h = &mut s.h;
+    let size = h.state().form.project.map_size_m();
+    // the ground is level beyond the last vertices, which are a cell before the edge in the east and in the north
+    let (east, north) = (0.3, -0.45);
+    for (at, ground) in [
+        ((0.1, 640.0), (east, north)),
+        ((0.0, 640.0), (east, north)),
+        ((700.0, 0.1), (east, north)),
+        ((0.2, 0.1), (east, north)),
+        ((size - 0.1, 640.0), (0.0, north)),
+        ((700.0, size - 0.1), (east, 0.0)),
+        ((0.1, size - 0.2), (east, 0.0)),
+    ] {
+        slope(h, ground);
+        let normal = DVec3::new(-f64::from(ground.0), -f64::from(ground.1), 1.0).normalize();
+        for yaw in [0.0, 45.0, 180.0, 290.0] {
+            let ObjectKey::Placed(id) = place(h, HOUSE, at, |new| new.yaw_deg = yaw) else {
+                panic!("a placed model")
+            };
+            take(h, Target::Model(id), ToolId::SELECT);
+            h.key_press_modifiers(Modifiers::SHIFT, Key::G);
+            h.run_steps(2);
+            let [_, up, _] = axes_of(&only(h));
+            assert!((up - normal).length() < 3e-3, "{at:?}, yaw {yaw}: {up}");
+            h.state_mut().delete_object(id).unwrap();
+        }
+    }
+}
+
+/// The pitch and the roll that lay [`HOUSE`], turned to the north at `at`, on `ground`: its zero is a corner, and it is
+/// read half a metre behind and beside that.
+fn laid_house(at: (f64, f64), ground: impl Fn(f64, f64) -> f64) -> (f64, f64) {
+    let north = (ground(at.0, at.1 + 12.0) - ground(at.0, at.1 - 0.5)) / 12.5;
+    let east = (ground(at.0 + 9.0, at.1) - ground(at.0 - 0.5, at.1)) / 9.5;
+    let forward = DVec3::new(0.0, 1.0, north).normalize();
+    let up = DVec3::new(1.0, 0.0, east).cross(forward).normalize();
+    let right = forward.cross(up);
+    (north.atan().to_degrees(), -right.z.atan2(up.z).to_degrees())
+}
+
+#[test]
+fn shift_g_takes_the_ground_that_is_shown() {
+    for in_3d in [true, false] {
+        let mut s = near();
+        let h = &mut s.h;
+        let at = (AT.0 + 4.0, AT.1 - 6.0);
+        let ObjectKey::Placed(id) = place(h, HOUSE, at, |_| {}) else {
+            panic!("a placed model")
+        };
+        if !in_3d {
+            h.key_press_modifiers(Modifiers::CTRL, Key::Tab);
+            h.run_steps(2);
+            assert_eq!(h.state().views.active().kind(), ViewKind::Map);
+        }
+        let old = h.state().shown_heights().unwrap();
+        let serial = h.state().terrain_serial;
+        h.key_press(Key::Num1);
+        h.run_steps(2);
+        h.state_mut().tool = ToolId::BRUSH;
+        h.run_steps(1);
+        let end = start_stroke(h, vec2(20.0, 0.0));
+        finish_stroke(h, end);
+        if !in_3d {
+            // the map has the stroke once its heights are made again
+            run_until(h, |app| app.map_serial == app.terrain_serial);
+        }
+        take(h, Target::Model(id), ToolId::SELECT);
+        let HeightmapState::Ready(data) = &h.state().heightmap else {
+            panic!("the map is ready")
+        };
+        let of_the_map = Arc::clone(&data.heightmap);
+        // the roads are not fitted to the stroke yet
+        h.state_mut().shaped = Some((Arc::clone(&old), serial));
+        let (pitch, roll) = if in_3d {
+            laid_house(at, |x, y| ground_at(h, x, y))
+        } else {
+            laid_house(at, |x, y| of_the_map.sample_game(x, y))
+        };
+        let (was, _) = laid_house(at, |x, y| old.sample_game(x, y));
+        assert!((pitch - was).abs() > 0.5, "the stroke tilts it: {pitch}");
+        // at once: with the next frame the roads may be there
+        h.state_mut().follow_ground();
+        let model = only(h);
+        assert!(
+            (model.pitch_deg - pitch).abs() < 0.02 && (model.roll_deg - roll).abs() < 0.02,
+            "in 3D: {in_3d}: {model:?} for {pitch}, {roll}"
+        );
+        // the roads that are fitted to it are newer than the map
+        if !in_3d {
+            let newer = h.state().terrain_serial;
+            h.state_mut().shaped = Some((Arc::clone(&old), newer));
+            h.state_mut().follow_ground();
+            assert!((only(h).pitch_deg - was).abs() < 0.02);
+        }
     }
 }
 

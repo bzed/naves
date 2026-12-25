@@ -2062,13 +2062,19 @@ impl NavesApp {
         }
     }
 
-    /// The terrain the views show: what the roads shaped, else that of the map data.
+    /// The terrain the view shows. The 3D view knows its own, with the strokes the roads are not fitted to yet; for the
+    /// map it is the newest there is: what the roads shaped, unless the map data has later edits.
     fn shown_heights(&self) -> Option<Arc<naves_core::heightmap::Heightmap>> {
         let HeightmapState::Ready(data) = &self.heightmap else {
             return None;
         };
-        let shaped = self.shaped.as_ref().map(|(shaped, _)| shaped);
-        Some(viewport::terrain::shaped_or(shaped, &data.heightmap))
+        let of_the_view = self.views.active().shown_heights();
+        of_the_view.or_else(|| {
+            let shaped = self.shaped.as_ref();
+            let newest = shaped.filter(|(_, generation)| *generation >= self.map_serial);
+            let newest = newest.map(|(shaped, _)| shaped);
+            Some(viewport::terrain::shaped_or(newest, &data.heightmap))
+        })
     }
 
     /// The roads whose objects the 3D view shows: the generated ones, and those of the last build while they are
