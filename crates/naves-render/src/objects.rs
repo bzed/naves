@@ -561,7 +561,7 @@ pub struct Picked {
 /// the terrain wins over it, and a box the ray starts in is not hit (the camera may fly through a house).
 ///
 /// A road part lies on the ground by its corners, and the ground between them may rise over it. It is picked where it is
-/// drawn, which is over ground up to 43 cm higher ([`ROAD_LIFT_M`]), and also where the ground point of the ray is
+/// drawn, which is over ground up to 43 cm higher (`ROAD_LIFT_M`), and also where the ground point of the ray is
 /// inside its footprint, however high the ground is; of several there the highest. Where the ray meets the ground first,
 /// the point is the one of the ground. Of the same place in several `sets` the first one wins.
 #[must_use]
