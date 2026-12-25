@@ -1065,11 +1065,34 @@ fn a_press_on_a_box_in_the_sky_is_not_sent() {
     h.run_steps(1);
     h.hover_at(sky + egui::vec2(20.0, 0.0));
     h.run_steps(2);
+    // over the ground too the drag stays unsent, and so does its end
+    h.hover_at(ground);
+    h.run_steps(2);
     press(&mut h, egui::PointerButton::Primary, ground, none, false);
     h.run_steps(2);
-    let events = &h.state().seen_events;
-    assert!(
-        !events.iter().any(|e| matches!(e, ViewEvent::Press { .. })),
-        "{events:?}"
+    let of_a_drag = |h: &Harness<'_, NavesApp>| -> Vec<&'static str> {
+        let events = h.state().seen_events.iter();
+        events
+            .filter_map(|e| match e {
+                ViewEvent::Press { .. } => Some("press"),
+                ViewEvent::Drag { .. } => Some("drag"),
+                ViewEvent::Release { .. } => Some("release"),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(of_a_drag(&h), Vec::<&str>::new());
+    // the next one, from the ground, is sent
+    press(&mut h, egui::PointerButton::Primary, ground, none, true);
+    h.run_steps(1);
+    h.hover_at(ground + egui::vec2(20.0, 0.0));
+    h.run_steps(1);
+    press(&mut h, egui::PointerButton::Primary, ground, none, false);
+    h.run_steps(1);
+    let sent = of_a_drag(&h);
+    assert_eq!(
+        (sent.first(), sent.last()),
+        (Some(&"press"), Some(&"release"))
     );
+    assert!(sent.contains(&"drag"), "{sent:?}");
 }

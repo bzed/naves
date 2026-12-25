@@ -95,6 +95,8 @@ pub struct TerrainViewport {
     /// The last ground point a press or drag of the tools reported: where the release goes when the pointer
     /// is over nothing by then.
     drag_at: Option<WorldPoint>,
+    /// Whether the press that began the left drag in progress was sent: the tools see none of a drag otherwise.
+    press_sent: bool,
     /// How fast the movement keys fly, 1 is normal; the wheel changes it while the right button is down.
     fly_speed: f64,
     /// How many pictures were rendered so far.
@@ -124,6 +126,7 @@ impl TerrainViewport {
             pivot: None,
             orbiting: false,
             drag_at: None,
+            press_sent: false,
             fly_speed: 1.0,
             renders: 0,
         }
@@ -627,7 +630,7 @@ impl TerrainViewport {
     }
 
     /// What the tools see: the ground point under the pointer and what is on it, for every kind of click and for the
-    /// left drag (unless it orbits).
+    /// left drag (unless it orbits, or began where there is no ground).
     fn events(
         &mut self,
         ui: &egui::Ui,
@@ -662,9 +665,11 @@ impl TerrainViewport {
                 let down = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
                 let down = on_ground(down);
                 self.drag_at = down.as_ref().map(|(at, _)| *at);
+                self.press_sent = down.is_some();
                 events.extend(down.map(|(at, on)| ViewEvent::Press { at, modifiers, on }));
             }
             if tool
+                && self.press_sent
                 && response.dragged_by(primary)
                 && let Some((at, on)) = on_ground(pos)
             {
@@ -701,12 +706,13 @@ impl TerrainViewport {
                     (at, here.map_or(nothing, |(_, on)| on))
                 }),
             };
-            if !self.orbiting
+            if self.press_sent
                 && let Some((at, on)) = release
             {
                 events.push(ViewEvent::Release { at, modifiers, on });
             }
             self.drag_at = None;
+            self.press_sent = false;
             self.orbiting = false;
             self.pivot = None;
         }
