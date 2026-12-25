@@ -152,7 +152,7 @@ If all buildings are within the budget, all are chosen.
 ### 6.5 Which model
 
 Chosen in two rounds, as size decides how much fits and variety depends on who stays. **Before** the choice of 6.4 every building gets its provisional model, by rules 1 to 4 and 6, looking only at itself. **After** it the buildings that
-stay are gone through in the order of their OpenStreetMap ids, and rule 5 may replace the model by another whose outline differs by at most 10 % in length and width. So neither budget nor row length changes any more.
+stay are gone through in the order of their OpenStreetMap ids, and rule 5 may replace the model by another whose outline differs by at most 10 % in length and width, if the length of its street side and the budget of its group still hold it. So neither is exceeded.
 
 1. **Category** from the building's own tags; else from a shop, office or similar inside it; else from the area around it (`farmyard`, `industrial`,
    `commercial`, `retail`, `residential`); else from group and size. In a village or town a plain `yes` is a house up to 250 m² and an apartment
@@ -229,7 +229,8 @@ Where several entrances exist, the widest door on the ground floor is the main o
 house in a row stands on ground the road owns. Ground held by a road, rail, water or lot and ground the user shaped is **fixed**: it is an input for the building and is never changed. Only the rest is free. The build has to
 keep a mask of what the user shaped; today it does not.
 
-1. A building's zero may lie between two bounds: high enough that the ground is at most 0.3 m above it anywhere at the wall, and low enough that the foundation reaches 0.2 m into the ground everywhere
+1. A building's zero may lie between two bounds: high enough that the ground is at most 0.3 m above it anywhere at the wall and the lowest floor is at least 0.2 m above the highest ground under the outline
+   (barns, stables, garages, sheds, workshops, warehouses and industrial halls: 0.02 m), as on the official maps (`docs/research/2026-12-25-buildings-proof.md`), and low enough that the foundation reaches 0.2 m into the ground everywhere
    and no entrance has a step of more than 0.4 m that the model's own stairs do not cover. The bounds are first taken from the fixed ground alone, as the free ground can follow. With a foundation of 1.5 to 2 m a house can so
    stand along a street that climbs about 8 to 10 %.
 2. If the bounds from all the ground leave room, the zero is the mean ground, held to them, and the terrain stays as it is. Official maps do the same: the ground differs by 0.4 m under a typical house.

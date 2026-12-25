@@ -174,10 +174,15 @@ pub fn parse_loot_classes(text: &str) -> Result<BTreeMap<String, String>, String
         if !has_name(&element, &["group"]) {
             continue;
         }
-        let Some(name) = element
-            .try_get_attribute("name")
-            .map_err(|e| e.to_string())?
-        else {
+        // all attributes are read, so that a damaged one behind the name is seen too
+        let mut name = None;
+        for attribute in element.attributes() {
+            let attribute = attribute.map_err(|e| e.to_string())?;
+            if attribute.key.into_inner() == "name" {
+                name = Some(attribute);
+            }
+        }
+        let Some(name) = name else {
             continue;
         };
         let name = name
