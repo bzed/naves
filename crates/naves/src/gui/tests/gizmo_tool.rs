@@ -1067,6 +1067,45 @@ fn what_cannot_follow_the_ground_says_why() {
     assert_eq!(ObjectEdits::load(&s.dir).unwrap().objects, []);
 }
 
+#[test]
+fn why_something_cannot_follow_the_ground_goes_with_it() {
+    let mut s = near();
+    let h = &mut s.h;
+    let bridge = h.state().catalog.as_ref().unwrap().bridges()[0]
+        .model
+        .clone();
+    let of = |key: &ObjectKey| match key {
+        ObjectKey::Placed(id) => Target::Model(*id),
+        other => panic!("{other:?}"),
+    };
+    let bridge = with_model(h, &bridge, ToolId::SELECT, |_| {});
+    let house = place(h, HOUSE, (AT.0 + 30.0, AT.1), |_| {});
+    let refused = |h: &mut Harness<'_, NavesApp>| {
+        take(h, of(&bridge), ToolId::SELECT);
+        h.key_press_modifiers(Modifiers::SHIFT, Key::G);
+        h.run_steps(3);
+        assert!(says(h, "always stand upright"), "it stays while it is true");
+    };
+    // another object, no object, another tool
+    refused(h);
+    take(h, of(&house), ToolId::SELECT);
+    assert!(!says(h, "always stand upright"));
+    refused(h);
+    h.state_mut().selection = None;
+    h.run_steps(2);
+    assert!(!says(h, "always stand upright"));
+    refused(h);
+    h.state_mut().tool = ToolId::MOVE;
+    h.run_steps(2);
+    assert!(says(h, "drag an arrow"));
+    // and it ends what was said before when it works, in the same frame
+    let app = h.state_mut();
+    app.notice = Some("Click at least three points.");
+    app.selection.as_mut().unwrap().target = Some(of(&house));
+    app.follow_ground();
+    assert_eq!(app.notice, None);
+}
+
 /// Adds an object of the build at [`AT`]: a power pole, or a tree that leans.
 fn with_built(h: &mut Harness<'_, NavesApp>, preset: &str, model: &str) -> ObjectId {
     let id: ObjectId = format!("{preset}/forest:1:1/4").parse().unwrap();

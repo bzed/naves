@@ -22,6 +22,7 @@ use naves_export::transform::Orientation;
 use naves_render::{DVec3, ObjectKey};
 
 use super::gizmo::{Axis, Handle, Pull, Turn, WORLD_AXES, axes_of, hundredths, level_axes};
+use super::hit::Target;
 use super::place::{
     self, MOVED_M, OFFSET_M, moved_by, placed_model, scaled, turned_yaw, with_height,
 };
@@ -106,6 +107,8 @@ pub struct GizmoState {
     drag: Option<Drag>,
     /// The selected object of the build, and the build it was looked up in.
     built: Option<LookedUp>,
+    /// What the status line says why it cannot follow the ground, and the tool that was in use.
+    refused: Option<(Target, ToolId)>,
     /// How often an object of the build was looked up.
     #[cfg(test)]
     pub lookups: usize,
@@ -146,6 +149,7 @@ fn has_gizmo(tool: ToolId) -> bool {
 
 /// Looks up the selected object of the build and forgets a drag whose tool, view or object is gone. Called every frame.
 pub fn sync(app: &mut NavesApp) {
+    app.forget_the_refusal();
     if !app.is_in_3d() || !has_gizmo(app.tool) {
         app.gizmo.drag = None;
         app.gizmo.built = None;
@@ -524,12 +528,33 @@ impl NavesApp {
         self.gizmo.local = !self.gizmo.local;
     }
 
+    /// Says why the selected object cannot follow the ground, until another object or another tool is chosen.
+    fn refuse(&mut self, why: &'static str) {
+        self.notice = Some(why);
+        let target = self.selection.as_ref().and_then(|s| s.target.clone());
+        self.gizmo.refused = target.map(|target| (target, self.tool));
+    }
+
+    fn forget_the_refusal(&mut self) {
+        let target = self.selection.as_ref().and_then(|s| s.target.as_ref());
+        let is_still = |(of, tool): &(Target, ToolId)| Some(of) == target && *tool == self.tool;
+        if self.gizmo.refused.as_ref().is_none_or(is_still) {
+            return;
+        }
+        self.gizmo.refused = None;
+        // something else may have been said since
+        if matches!(self.notice, Some(UPRIGHT_STAYS | BUILT_STAYS)) {
+            self.notice = None;
+        }
+    }
+
     /// Shift+G: the pitch and the roll of the selected placed model follow the ground under it, one edit. What has no
     /// pitch and roll stays, and the status line says why.
     pub(in crate::gui) fn follow_ground(&mut self) {
+        self.notice = None;
         let Some(id) = self.selected_model() else {
             if self.selected_built().is_some() {
-                self.notice = Some(BUILT_STAYS);
+                self.refuse(BUILT_STAYS);
             }
             return;
         };
@@ -537,7 +562,7 @@ impl NavesApp {
             return;
         };
         if is_upright(self.catalog.as_deref(), None, &model.model) {
-            self.notice = Some(UPRIGHT_STAYS);
+            self.refuse(UPRIGHT_STAYS);
             return;
         }
         let (Some(at), Some(heights)) = (self.model_origin(&model), self.shown_heights()) else {
