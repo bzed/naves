@@ -302,6 +302,34 @@ foundation reaches below it in both cases. In the sky, on a wall or a plant with
 sky behind it, beyond the edge of the map and on a top more than 100 m from the ground no box hangs, a click places
 nothing and the status line says why.
 
+### Moving, turning and scaling in 3D
+
+While **Move** (**G**), **Rotate** (**R**) or **Scale** (**Shift+R**) is the tool, the selected object carries a gizmo:
+handles of the same size however far away the object is, drawn over everything else. Drag one:
+
+| Tool | Handles | What a drag does |
+|---|---|---|
+| **Move** | Arrows **X** (east), **Y** (north) and **Z** (up) | X and Y move the object over the map and it follows the ground there. Z changes its **Height** in real metres, from 100 m under to 100 m over the ground; nearer than 5 cm it stands on the ground again |
+| **Rotate** | A ring around each axis | Turns the object by whole degrees. The ring around Z changes the **Yaw** as on the map; the others change **Pitch** and **Roll**, and may change the yaw with them |
+| **Scale** | One square | Away from the object grows it, towards it shrinks it, between 0.1 and 10 |
+
+With **Move** you can also drag the object itself: it keeps to the level plane through the point you took, also with
+only the sky behind it. A handle under the pointer lights up and wins over everything behind it: the click selects nothing
+and the camera stays still until you let go. The box follows the drag, and the model stands afterwards exactly where the box was. One
+drag is one edit and one undo step; **Esc** during the drag leaves the object as it was.
+
+**Shift+X** switches the axes between those of the world and the object's own: **Move** then goes to the right of the
+object and forward, still level, and **Rotate** turns about the tilted axes of the object. An arrow that points almost at
+you is not shown; turn the camera a little.
+
+An object has only the handles for what it can do, and the status line says why:
+
+- road pieces, junctions, bridges and panels always stand upright, so they have only the ring around Z; road pieces and junctions lie
+  on the ground, so they have no arrow Z either;
+- what the build made (see [Changing what the build made](#changing-what-the-build-made)) can be moved and turned around Z. The
+  edit is saved at once, but its box goes back until the roads are built again with **Ctrl+R**;
+- in a project whose height scale is 0 there is no arrow Z.
+
 ## Finding your way back
 
 The corner of the map top right brings back a whole view of the project.
@@ -550,6 +578,11 @@ their groups. The models need the DayZ game install, the road pieces the DayZ Se
   step. **Shift+R** (**Scale**): drag away from the model to grow it, towards it to shrink; the scale stays between
   0.1 and 10, and one drag is one step.
 - **G** (**Move**): with a model selected, drag it where it should stand.
+- In the 3D view these three have handles, and a model can be raised, pitched and rolled too (see
+  [Moving, turning and scaling in 3D](#moving-turning-and-scaling-in-3d)).
+- **Shift+G** lays the selected model along the ground under its footprint: it sets the pitch and the roll and keeps the
+  yaw, on the map and in the 3D view. Road pieces, junctions, bridges and panels always stand upright and stay as they
+  are.
 - **Ctrl+G** puts a copy 5 m east of the selected model and selects the copy. **X** or **Delete** takes the selected
   model away together with the earthwork the build made for it.
 - A model is drawn as its footprint from the catalogue — the plan outline the list shows, or for a model that is not a
@@ -564,8 +597,9 @@ A click picks a placed model inside its footprint, or within the usual 8 screen 
 saved at once to `edits/objects.toml` in latitude and longitude, and every gesture is one undo step (see
 [Edits, undo and redo](#edits-undo-and-redo)).
 
-Under the stack, the properties of a selected model have its name, the model path, **Yaw**, **Scale**, **Height**
-(*On the ground*, or *Above the ground by* so many metres), **Shape the ground to fit** and **Delete**. The switch is
+Under the stack, the properties of a selected model have its name, the model path, **Yaw**, **Pitch** (positive is
+nose up), **Roll** (positive is right side down), **Scale**, **Height** (*On the ground*, or *Above the ground by* so many
+metres), **Shape the ground to fit** and **Delete**. What always stands upright has no pitch and roll. The switch is
 on for a road piece until you turn it off: the build levels a pad under its footprint. Other models stand on the ground
 as it is; the switch can be turned on for a bridge or a rail part. For a house, a prop and any other model without an
 outline in the road catalogue it is off and cannot be used: shape the ground under such a model with an
@@ -584,8 +618,10 @@ once the roads are built; until then the Objects level has only the models you p
 
 - A click on the Objects level picks a model you placed first, then a piece the build placed: the nearest one whose
   footprint is under the pointer, or whose origin is within the usual 8 screen pixels.
-- **G** moves it: press on it, drag, let go. **X** (or **Delete**) takes it away. Each gesture is one edit, saved at
-  once to `edits/objects.toml`, and one undo step.
+- **G** moves it: press on it, drag, let go. In the 3D view **R** turns it around the vertical too, where it stands (see
+  [Moving, turning and scaling in 3D](#moving-turning-and-scaling-in-3d)); a power pole you turned no longer turns with
+  its lines. **X** (or **Delete**) takes it away. Each gesture is one edit, saved at once to `edits/objects.toml`, and
+  one undo step.
 - The properties name the model, the road stretch the build made it for, and **Replace with the picked model**: pick a
   model in the list and press it. **Reset** drops the edit and the build generates the object again.
 - On the map a piece you changed carries the same tick across both of its ends as a road you changed, and one you took

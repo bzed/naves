@@ -26,6 +26,7 @@ use naves_export::generate::{BRIDGE_MATCH_M, BuiltSpan};
 use naves_render::{Hit, ObjectKey};
 
 use super::EditSession;
+use super::gizmo_tool::Subject;
 use super::hit::Target;
 use super::overlay::OverlayShape;
 use super::place;
@@ -342,7 +343,7 @@ pub fn pick_tree(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
 }
 
 /// A generated object of the build as the editor knows it; `None` for one without an id.
-fn generated_of(object: &PlacedObject) -> Option<GeneratedObject> {
+pub(super) fn generated_of(object: &PlacedObject) -> Option<GeneratedObject> {
     Some(GeneratedObject {
         id: object.id.clone()?,
         model: object.model.clone(),
@@ -528,8 +529,11 @@ fn pinned(session: &EditSession, object: &GeneratedObject) -> Option<(String, (f
 }
 
 /// Move: press on the selected generated object, drag and release where it should stand. `true` when the event was for
-/// the object, so that a level's own Move does not also see it.
+/// the object, so that a level's own Move does not also see it. On the map only.
 pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
+    if app.is_in_3d() {
+        return false; // the gizmo's (see `gizmo_tool`)
+    }
     match *event {
         ViewEvent::Press { at, ref on, .. } => {
             let object = app.selected_built().and_then(|id| app.built_object(&id));
@@ -571,37 +575,16 @@ pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
 /// Puts the object where the drag let go: by as much as the pointer moved, one edit.
 fn moved(app: &mut NavesApp, drag: &Drag, to: WorldPoint) {
     let (dx, dy) = (to.x - drag.from.x, to.y - drag.from.y);
-    if dx.hypot(dy) < 0.01 {
+    if dx.hypot(dy) < place::MOVED_M {
         return; // not moved
     }
-    let geo = app.edit.session().map(|session| {
-        session
-            .source
-            .frame
-            .to_geo(drag.origin.x + dx, drag.origin.y + dy)
-    });
-    let at = match geo {
-        Some(Ok(at)) => at,
-        Some(Err(error)) => {
-            app.set_edit_problem(format!("The edit cannot be made: {error}"));
-            return;
-        }
-        None => return,
+    let to = WorldPoint {
+        x: drag.origin.x + dx,
+        y: drag.origin.y + dy,
     };
-    // a pole that was only moved goes on facing its lines: the heading it has in the last build is not saved
-    let kept = app
-        .edit
-        .session()
-        .filter(|_| drag.object.id.preset == POWER_PRESET)
-        .and_then(|session| session.source.objects.kept_yaw_deg(&drag.object.id));
-    app.edit_built(
-        &drag.object,
-        ObjectAction::Moved {
-            at,
-            yaw_deg: kept.unwrap_or(drag.yaw_deg),
-        },
-    )
-    .ok(); // an error is a problem already
+    if let Some(action) = app.moved_built(&drag.object, to, drag.yaw_deg) {
+        app.edit_built(&drag.object, action).ok(); // an error is a problem already
+    }
 }
 
 impl NavesApp {
@@ -622,6 +605,51 @@ impl NavesApp {
             return self.tree(id).as_ref().and_then(generated_of);
         }
         self.built_objects().into_iter().find(|o| &o.id == id)
+    }
+
+    /// The edit that puts `object` at `to`. It keeps the turn of an edit there is, which the last build may not have yet;
+    /// a pole that was only moved goes on facing its lines: the heading it has in that build is not saved. Otherwise it
+    /// has the turn `yaw_deg`.
+    pub(super) fn moved_built(
+        &mut self,
+        object: &GeneratedObject,
+        to: WorldPoint,
+        yaw_deg: f64,
+    ) -> Option<ObjectAction> {
+        let at = self.geo_of(to)?;
+        let session = self.edit.session()?;
+        let kept = session.source.objects.kept_yaw_deg(&object.id);
+        Some(ObjectAction::Moved {
+            at,
+            yaw_deg: kept.unwrap_or(yaw_deg),
+        })
+    }
+
+    /// The edit that turns `object` to `yaw_deg` where it is: where an edit there is puts it, else where the build did.
+    pub(super) fn turned_built(
+        &mut self,
+        object: &GeneratedObject,
+        yaw_deg: f64,
+    ) -> Option<ObjectAction> {
+        let at = match self.object_edit(&object.id).map(|edit| edit.edit) {
+            Some(ObjectAction::Moved { at, .. }) => at,
+            _ => self.geo_of(WorldPoint {
+                x: object.x,
+                y: object.y,
+            })?,
+        };
+        Some(ObjectAction::Moved { at, yaw_deg })
+    }
+
+    /// The latitude and longitude of `at`; a place that has none is a problem of the edit.
+    fn geo_of(&mut self, at: WorldPoint) -> Option<(f64, f64)> {
+        match self.edit.session()?.source.frame.to_geo(at.x, at.y) {
+            Ok(at) => Some(at),
+            Err(error) => {
+                self.set_edit_problem(format!("The edit cannot be made: {error}"));
+                None
+            }
+        }
     }
 
     /// The generated object that is selected, when one is.
@@ -674,6 +702,11 @@ impl NavesApp {
         let edits = &session.source.objects;
         let selected_built = self.selected_built();
         let selected_span = self.selected_span();
+        // one that the gizmo drags is drawn as it is now
+        let dragged = match self.gizmo.dragged() {
+            Some(Subject::Built(dragged)) => Some(&dragged.object),
+            _ => None,
+        };
         let mut shapes = Vec::new();
         for object in &generated.objects {
             let Some(id) = object.id.as_ref() else {
@@ -688,6 +721,7 @@ impl NavesApp {
             if matches!(edit.map(|edit| &edit.edit), Some(ObjectAction::Deleted)) {
                 continue;
             }
+            let object = dragged.filter(|d| d.id == object.id).unwrap_or(object);
             let at = WorldPoint {
                 x: object.x,
                 y: object.y,
@@ -728,7 +762,8 @@ impl NavesApp {
             self.tree_view().is_some(),
         ));
         // the selected tree: the marks are drawn from the build, so it needs its own outline
-        if let Some(tree) = selected_built.as_ref().and_then(|id| self.tree(id)) {
+        let tree = selected_built.as_ref().and_then(|id| self.tree(id));
+        if let Some(tree) = tree.map(|tree| dragged.cloned().unwrap_or(tree)) {
             let at = WorldPoint {
                 x: tree.x,
                 y: tree.y,

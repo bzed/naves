@@ -80,7 +80,7 @@ fn wait_for_the_catalog(app: &mut NavesApp) {
 pub(super) struct Setup {
     pub(super) h: Harness<'static, NavesApp>,
     fake: FakeHandle,
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     _root: tempfile::TempDir,
 }
 

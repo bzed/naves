@@ -39,7 +39,7 @@ use crate::gui::worker::{ModelsError, RoadsState};
 
 pub(super) const HOUSE: &str = "dz\\structures\\residential\\house.p3d";
 pub(super) const OAK: &str = "dz\\plants\\tree\\t_oak.p3d";
-const TOWER: &str = "dz\\structures\\military\\tower.p3d";
+pub(super) const TOWER: &str = "dz\\structures\\military\\tower.p3d";
 pub(super) const BARREL: &str = "dz\\gear\\camping\\barrel.p3d";
 const TRACK: &str = "dz\\structures\\rail\\tracks\\rail_tracke_25.p3d";
 const STREAM: &str = "dz\\water\\streams\\stream_14_24.p3d";
@@ -140,7 +140,7 @@ fn set_of(h: &Harness<'_, NavesApp>, key: &ObjectKey) -> u64 {
         .map_or_else(|| panic!("no box for {key:?}"), |(id, ..)| id)
 }
 
-fn marks(h: &Harness<'_, NavesApp>) -> Marks {
+pub(super) fn marks(h: &Harness<'_, NavesApp>) -> Marks {
     let scene = h.state().views.active().scene().expect("a scene");
     let scene = scene.read().unwrap();
     scene.marks.clone()
@@ -819,7 +819,7 @@ fn a_placed_model_follows_a_stroke_while_it_is_dragged_and_the_built_ones_after_
 }
 
 /// How light a colour looks, 0 to 100 (CIE L*).
-fn lightness(c: egui::Color32) -> f64 {
+pub(super) fn lightness(c: egui::Color32) -> f64 {
     let linear = |v: u8| {
         let v = f64::from(v) / 255.0;
         if v <= 0.04045 {

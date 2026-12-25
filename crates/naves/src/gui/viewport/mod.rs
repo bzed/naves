@@ -4,6 +4,7 @@
 //! Views of the map. Everything outside a view speaks map metres, never pixels, so that the shell, the tools and
 //! the markers work the same on the top-down map and on a view that looks at the ground from the side.
 
+pub mod gizmo;
 pub mod map;
 pub mod stand_ins;
 pub mod terrain;
@@ -18,6 +19,7 @@ use naves_core::project::Project;
 use naves_core::render::{MapLayer, Overlay};
 use naves_render::Hit;
 
+use super::edit::gizmo::Pull;
 use super::edit::overlay::OverlayShape;
 use super::worker::MapData;
 
@@ -148,6 +150,13 @@ pub enum ViewEvent {
         /// What is under the pointer.
         on: Pointed,
     },
+    /// A handle of the gizmo, or the object it is at, was taken hold of. What the pointer does until [`ViewEvent::LetGo`]
+    /// is for the gizmo alone: nothing else is sent of it.
+    Grab,
+    /// What the drag of it asks for now, measured from the grab.
+    Pull(Pull),
+    /// It was let go.
+    LetGo,
 }
 
 /// A layer to draw over the base map, and how strongly.
@@ -236,6 +245,8 @@ pub struct ViewFrame<'a> {
     pub edits_gen: u64,
     /// The terrain stroke being dragged, if any.
     pub stroke: Option<&'a StrokePreview>,
+    /// The gizmo of the selected object; only the 3D view is given one.
+    pub gizmo: Option<&'a super::edit::gizmo_tool::Offer>,
 }
 
 /// A terrain stroke that is being dragged and not saved yet.
@@ -328,6 +339,11 @@ pub trait Viewport {
     #[cfg(test)]
     fn camera(&self) -> Option<naves_render::Camera> {
         None
+    }
+    /// Puts the camera of a view that has one (for tests).
+    #[cfg(test)]
+    fn set_camera(&mut self, camera: naves_render::Camera) {
+        let _ = camera;
     }
 }
 

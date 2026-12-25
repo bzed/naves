@@ -580,9 +580,11 @@ fn the_model_properties_have_names() {
     };
     let mut h = Harness::builder().with_size((320.0, 600.0)).build_ui_state(
         |ui, model: &mut PlacedModel| {
-            if let Some(change) = model_properties(ui, model, "naves_bridge", true, true) {
+            if let Some(change) = model_properties(ui, model, "naves_bridge", true, true, false) {
                 match change {
                     ModelChange::Yaw(v) => model.yaw_deg = v,
+                    ModelChange::Pitch(v) => model.pitch_deg = v,
+                    ModelChange::Roll(v) => model.roll_deg = v,
                     ModelChange::Scale(v) => model.scale = v,
                     ModelChange::Height(height) => model.height = height,
                     ModelChange::Earthwork(earthwork) => model.earthwork = Some(earthwork),
@@ -605,6 +607,9 @@ fn the_model_properties_have_names() {
             1,
             "{name} names exactly one widget"
         );
+    }
+    for name in ["Pitch", "Roll"] {
+        assert!(h.query_by_label(name).is_none(), "a bridge has no {name}");
     }
     assert!(h.query_by_label("naves_bridge").is_some(), "its name");
     assert!(
@@ -661,7 +666,7 @@ fn a_model_without_an_outline_cannot_be_shaped_to() {
         model.earthwork = earthwork;
         let mut h = Harness::builder().with_size((320.0, 600.0)).build_ui_state(
             |ui, model: &mut PlacedModel| {
-                let _ = model_properties(ui, model, "house", false, false);
+                let _ = model_properties(ui, model, "house", false, false, true);
             },
             model.clone(),
         );

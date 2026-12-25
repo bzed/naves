@@ -57,6 +57,25 @@ pub mod map_objects {
     pub const UNKNOWN: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
 }
 
+/// The gizmo of the 3D view. The order is the usual one (red, green, blue for x, y, z), but the axes are told apart by
+/// how light they are; each line has a dark edge, so that it reads on a pale field and on a dark box.
+pub mod gizmo {
+    use eframe::egui::Color32;
+
+    /// X, east: a deep rose.
+    pub const X: Color32 = Color32::from_rgb(0xc2, 0x18, 0x5b);
+    /// Y, north: a very light mint.
+    pub const Y: Color32 = Color32::from_rgb(0xcf, 0xf7, 0xdf);
+    /// Z, up: a clear blue.
+    pub const Z: Color32 = Color32::from_rgb(0x4a, 0x9d, 0xff);
+    /// The scale handle and the middle, which belong to no axis.
+    pub const NEUTRAL: Color32 = super::tokens::INK;
+    /// The edge of every line.
+    pub const EDGE: Color32 = super::tokens::GROUND;
+    /// The ring of light round the handle under the pointer.
+    pub const MARK: Color32 = Color32::WHITE;
+}
+
 /// The accent for what is on, selected or focused, for the theme the visuals belong to.
 #[must_use]
 pub fn active(visuals: &egui::Visuals) -> Color32 {

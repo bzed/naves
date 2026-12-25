@@ -23,12 +23,14 @@ use naves_render::{
     ObjectLook, ObjectSet, Objects, Renderer, Scene, StandInKind, Terrain, Tiling, ViewPreset,
 };
 
+use super::gizmo::GizmoPointer;
 use super::map::{OverlayScreen, layer_data, paint_overlay};
-use super::stand_ins::{self, StandIns};
+use super::stand_ins::{self, Ghost, Site, StandIns};
 use super::{
     DragRole, Footing, GpuInfo, Pointed, ViewEvent, ViewFocus, ViewFrame, ViewKind, Viewport,
     WorldPoint, drag_role, zoom_factor,
 };
+use crate::gui::edit::gizmo::{Eye, Gizmo};
 use crate::gui::shortcuts::{Movement, PAN_VIEWS_PER_S, ZOOM_PER_S};
 
 /// The depth buffer of the view's own picture. The window's format has 24 bits for a whole number: with the near plane
@@ -83,7 +85,7 @@ pub struct TerrainViewport {
     layers: BTreeMap<MapLayer, (u64, Drape)>,
     /// The boxes that stand for the objects.
     stand_ins: StandIns,
-    /// The identity of the box of the model that hangs at the pointer, which is drawn and not picked.
+    /// The identity of the box of what is acted on, which is drawn and not picked.
     ghost_set: Option<u64>,
     /// Boxes to show in place of them.
     #[cfg(test)]
@@ -99,6 +101,8 @@ pub struct TerrainViewport {
     drag_at: Option<WorldPoint>,
     /// Whether the press that began the left drag in progress was sent: the tools see none of a drag otherwise.
     press_sent: bool,
+    /// What the pointer does with the gizmo.
+    gizmo: GizmoPointer,
     /// Whether the wheel's scroll in progress began with Alt: it turns something and does not move the camera, also what
     /// egui has left of it once Alt is up.
     wheel_turns: bool,
@@ -133,6 +137,7 @@ impl TerrainViewport {
             orbiting: false,
             drag_at: None,
             press_sent: false,
+            gizmo: GizmoPointer::default(),
             wheel_turns: false,
             fly_speed: 1.0,
             renders: 0,
@@ -230,7 +235,7 @@ impl TerrainViewport {
         guard.objects = objects;
         guard.look = stand_ins::look(ctx.pixels_per_point());
         guard.marks.clone_from(&frame.objects.shown.marks);
-        if self.ghost_set.is_some() {
+        if matches!(frame.objects.ghost, Some(Ghost::Hanging(_))) {
             // the outline of a box that is being acted on
             guard.marks.hovered = Some(stand_ins::GHOST);
         }
@@ -363,15 +368,39 @@ struct Preview {
 /// roads shaped, however old its edits (a refit in progress must not drop the cuts and embankments; a stroke is kept
 /// on top until the refit has caught up with it), and the map data's only when there are no roads.
 fn real_terrain(frame: &ViewFrame<'_>) -> (Arc<Heightmap>, u64) {
-    let data = &frame.data.heightmap;
-    match &frame.shaped {
-        Some((shaped, generation))
-            if shaped.size == data.size && shaped.cell_m.to_bits() == data.cell_m.to_bits() =>
-        {
-            (Arc::clone(shaped), *generation)
-        }
-        _ => (Arc::clone(data), frame.terrain_gen),
-    }
+    let shaped = frame.shaped.as_ref();
+    let shown = shaped_or(shaped.map(|(shaped, _)| shaped), &frame.data.heightmap);
+    let generation = shaped
+        .filter(|(shaped, _)| Arc::ptr_eq(shaped, &shown))
+        .map_or(frame.terrain_gen, |(_, generation)| *generation);
+    (shown, generation)
+}
+
+/// The terrain the roads `shaped`, where it is of the grid of the map `data`, else that.
+pub(in crate::gui) fn shaped_or(
+    shaped: Option<&Arc<Heightmap>>,
+    data: &Arc<Heightmap>,
+) -> Arc<Heightmap> {
+    let shaped = shaped.filter(|shaped| {
+        shaped.size == data.size && shaped.cell_m.to_bits() == data.cell_m.to_bits()
+    });
+    Arc::clone(shaped.unwrap_or(data))
+}
+
+/// The gizmo the editor offers, at the zero of the object on the shown `heights`.
+fn gizmo_of(frame: &ViewFrame<'_>, heights: &Heightmap) -> Option<Gizmo> {
+    let offer = frame.gizmo?;
+    let (source, _) = frame.objects.source?;
+    let site = Site {
+        frame: &source.frame,
+        map_size_m: source.map_size_m,
+        height_scale: frame.project.scale.height,
+    };
+    Some(Gizmo {
+        anchor: stand_ins::zero_of(&offer.subject, &site, heights)?,
+        axes: offer.axes,
+        handles: offer.handles.clone(),
+    })
 }
 
 /// `base` with `stroke` applied, as the build applies it.
@@ -535,7 +564,7 @@ impl OverlayScreen for GroundScreen<'_> {
 }
 
 /// The screen position `pos` inside `rect` as normalised device coordinates: x right, y up, both -1 to 1.
-fn ndc(rect: egui::Rect, pos: egui::Pos2) -> DVec2 {
+pub(in crate::gui) fn ndc(rect: egui::Rect, pos: egui::Pos2) -> DVec2 {
     let (w, h) = (f64::from(rect.width()), f64::from(rect.height()));
     DVec2::new(
         f64::from(pos.x - rect.left()) / w * 2.0 - 1.0,
@@ -675,14 +704,26 @@ impl TerrainViewport {
         }
     }
 
+    /// The drag in progress is one of the gizmo: neither the tools nor the camera get anything of it.
+    fn leave_the_drag(&mut self, ui: &egui::Ui) {
+        self.press_sent = false;
+        self.drag_at = None;
+        self.orbiting = false;
+        self.pivot = None;
+        // nor does what is left of a turn of the wheel move the camera after it
+        let is_wheel = |event: &egui::Event| matches!(event, egui::Event::MouseWheel { .. });
+        self.wheel_turns |= ui.input(|i| i.events.iter().any(is_wheel));
+    }
+
     /// What the tools see: the ground point under the pointer and what is on it, for every kind of click and for the
-    /// left drag (unless it orbits, or began where there is no ground).
+    /// left drag (unless it orbits, is one of the gizmo, or began where there is no ground).
     fn events(
         &mut self,
         ui: &egui::Ui,
         response: &egui::Response,
         camera: &Camera,
         lens: &Lens<'_>,
+        is_the_gizmos: bool,
     ) -> Vec<ViewEvent> {
         let modifiers = ui.input(|i| i.modifiers);
         let primary = PointerButton::Primary;
@@ -706,7 +747,7 @@ impl TerrainViewport {
             None => {}
         }
         if let Some(pos) = response.interact_pointer_pos() {
-            let tool = !self.orbiting;
+            let tool = !self.orbiting && !is_the_gizmos;
             if tool && response.drag_started_by(primary) {
                 let down = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
                 let down = on_ground(down);
@@ -722,7 +763,9 @@ impl TerrainViewport {
                 self.drag_at = Some(at);
                 events.push(ViewEvent::Drag { at, modifiers, on });
             }
-            if response.clicked() {
+            // a click on the gizmo is for nothing behind it
+            let through = !self.gizmo.is_on_a_handle();
+            if through && response.clicked() {
                 events.extend(at(pos).map(|(at, on)| ViewEvent::Click { at, modifiers, on }));
             }
             if response.secondary_clicked() {
@@ -732,7 +775,7 @@ impl TerrainViewport {
                     on,
                 }));
             }
-            if response.double_clicked() {
+            if through && response.double_clicked() {
                 events.extend(at(pos).map(|(at, on)| ViewEvent::DoubleClick { at, modifiers, on }));
             }
         }
@@ -834,8 +877,23 @@ impl Viewport for TerrainViewport {
                 .collect(),
         };
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
-        self.navigate(ui, &response, &mut camera, &lens, frame.invert_zoom);
-        let events = self.events(ui, &response, &camera, &lens);
+        let gizmo = gizmo_of(frame, &heights);
+        let body = frame.gizmo.and_then(|offer| offer.body.as_ref());
+        let of_the_gizmo = self.gizmo.events(
+            ui,
+            &response,
+            &Eye { camera, rect },
+            (gizmo.as_ref(), body),
+            |pos| Some(lens.pointed(&camera, pos)?.1),
+        );
+        let is_its_drag = self.gizmo.holds() || !of_the_gizmo.is_empty();
+        if is_its_drag {
+            self.leave_the_drag(ui);
+        } else {
+            self.navigate(ui, &response, &mut camera, &lens, frame.invert_zoom);
+        }
+        let mut events = self.events(ui, &response, &camera, &lens, is_its_drag);
+        events.extend(of_the_gizmo);
         let overlay = GroundScreen {
             camera: &camera,
             rect,
@@ -853,6 +911,11 @@ impl Viewport for TerrainViewport {
             .add(egui_wgpu::Callback::new_paint_callback(rect, callback));
         paint_overlay(ui, rect, frame.overlay, &overlay);
         drop(guard);
+        if let Some(gizmo) = gizmo {
+            let dragging = frame.gizmo.is_some_and(|offer| offer.dragging);
+            let shapes = self.gizmo.shapes(&gizmo, &Eye { camera, rect }, dragging);
+            ui.painter().with_clip_rect(rect).extend(shapes);
+        }
 
         self.camera = Some(camera);
         events
@@ -922,6 +985,7 @@ impl Viewport for TerrainViewport {
         self.pending_preset = None;
         self.drag_at = None;
         self.press_sent = false;
+        self.gizmo.reset();
         self.scene = None;
         self.heights = None;
         self.stand_ins = StandIns::default();
@@ -957,6 +1021,11 @@ impl Viewport for TerrainViewport {
     #[cfg(test)]
     fn camera(&self) -> Option<Camera> {
         self.camera
+    }
+
+    #[cfg(test)]
+    fn set_camera(&mut self, camera: Camera) {
+        self.camera = Some(camera);
     }
 
     #[cfg(test)]

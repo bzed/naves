@@ -21,6 +21,7 @@ use egui::Key;
 use egui_kittest::Harness;
 use naves_core::edits::By;
 use naves_core::edits::objects::{HeightMode, NewModel};
+use naves_core::objects::PlacedObject;
 use naves_core::render::MapLayer;
 use naves_export::generate::Generated;
 use naves_render::{
@@ -28,11 +29,16 @@ use naves_render::{
     Scene, StandInKind, Terrain, Tiling,
 };
 
+use super::gizmo_tool::{gizmo, take};
+use super::stand_ins::place;
 use super::viewport3d::gpu;
 use super::*;
 use crate::gui::edit::EditState;
+use crate::gui::edit::gizmo::{Axis, Eye, Handle};
+use crate::gui::edit::hit::Target;
 use crate::gui::shortcuts::ToolId;
-use crate::gui::viewport::stand_ins::{Catalogues, built};
+use crate::gui::viewport::gizmo::shapes;
+use crate::gui::viewport::stand_ins::{Catalogues, built, is_laid_on_the_ground};
 use crate::gui::viewport::terrain::screen_of;
 use crate::gui::viewport::{ViewFocus, WorldPoint, default_views};
 use crate::gui::worker::{ModelsError, RoadsState};
@@ -500,28 +506,32 @@ fn boxes_of_a_real_project() {
     }
 }
 
+/// The path of a small house of the game.
+fn a_house(app: &NavesApp) -> String {
+    let read = app.browser.shared().expect("the models");
+    let is_one = "dz\\structures\\residential\\houses\\house_1w";
+    let mut houses = read.catalog.models().iter();
+    let house = houses.find(|m| m.path.contains(is_one));
+    house.expect("a house").path.clone()
+}
+
+/// Whether the 3D view has a box of `kind`: those of a large map are made on a thread.
+fn has_boxes(app: &NavesApp, kind: StandInKind) -> bool {
+    app.views.active().scene().is_some_and(|scene| {
+        let scene = scene.read().unwrap();
+        let mut boxes = scene.objects.iter().flat_map(|s| s.objects.instances());
+        boxes.any(|b| b.kind == kind)
+    })
+}
+
 #[test]
 #[ignore = "needs DayZ"]
 fn the_hanging_model_in_a_real_project() {
     let mut h = open_in_3d();
     let out = env_path("NAVES_3D_OUT");
-    let house = {
-        let read = h.state().browser.shared().expect("the models");
-        let all = read.catalog.models();
-        let mut houses = all.iter().filter(|m| {
-            m.path
-                .contains("dz\\structures\\residential\\houses\\house_1w")
-        });
-        houses.next().expect("a house").path.clone()
-    };
+    let house = a_house(h.state());
     // a bridge deck with room round it, and the ground 30 m beside it
-    wait(&mut h, "the boxes", |a| {
-        a.views.active().scene().is_some_and(|scene| {
-            let scene = scene.read().unwrap();
-            let mut boxes = scene.objects.iter().flat_map(|s| s.objects.instances());
-            boxes.any(|b| b.kind == StandInKind::Bridge)
-        })
-    });
+    wait(&mut h, "the boxes", |a| has_boxes(a, StandInKind::Bridge));
     let deck = {
         let scene = h.state().views.active().scene().unwrap();
         let scene = scene.read().unwrap();
@@ -573,5 +583,187 @@ fn the_hanging_model_in_a_real_project() {
         let scene = scene.read().unwrap();
         let eye = at + DVec3::new(-22.0, -28.0, 18.0);
         shots.save(&scene, &look_at(eye, at + DVec3::Z * 2.0), name);
+    }
+}
+
+/// Draws `shapes` over `picture`, whose points are its pixels.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::many_single_char_names,
+    reason = "places and colours of a small picture"
+)]
+fn draw_over(ctx: &egui::Context, picture: &mut image::RgbaImage, shapes: Vec<egui::Shape>) {
+    let whole = egui::Rect::EVERYTHING;
+    // circles as triangles, not as pictures of the font atlas
+    ctx.tessellation_options_mut(|options| options.prerasterized_discs = false);
+    let clipped = shapes.into_iter().map(|shape| egui::epaint::ClippedShape {
+        clip_rect: whole,
+        shape,
+        transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
+    });
+    for primitive in ctx.tessellate(clipped.collect(), 1.0) {
+        let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive else {
+            continue;
+        };
+        for corners in mesh.triangles() {
+            let [a, b, c] = corners.map(|i| mesh.vertices[i as usize]);
+            let area = (b.pos - a.pos).rot90().dot(c.pos - a.pos);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let bounds = egui::Rect::from_points(&[a.pos, b.pos, c.pos]);
+            for y in bounds.top().floor().max(0.0) as u32..=bounds.bottom().ceil() as u32 {
+                for x in bounds.left().floor().max(0.0) as u32..=bounds.right().ceil() as u32 {
+                    let at = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
+                    let share = |p: egui::Pos2, q: egui::Pos2| (q - p).rot90().dot(at - p) / area;
+                    let (u, v) = (share(c.pos, a.pos), share(a.pos, b.pos));
+                    let w = 1.0 - u - v;
+                    // a pixel on the edge of two triangles belongs to one of them
+                    if u < 0.0 || v < 0.0 || w <= 0.0 {
+                        continue;
+                    }
+                    let Some(pixel) = picture.get_pixel_mut_checked(x, y) else {
+                        continue;
+                    };
+                    let mix = |i: usize| {
+                        let of = |vertex: &egui::epaint::Vertex| f32::from(vertex.color[i]);
+                        of(&a) * w + of(&b) * u + of(&c) * v
+                    };
+                    let through = 1.0 - mix(3) / 255.0;
+                    for i in 0..3 {
+                        let under = f32::from(pixel.0[i]);
+                        pixel.0[i] = (mix(i) + under * through).round() as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `picture` in grey, as someone sees it who tells no colours apart.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a mean of colours is a colour"
+)]
+fn in_grey(mut picture: image::RgbaImage) -> image::RgbaImage {
+    for pixel in picture.pixels_mut() {
+        let [red, green, blue, _] = pixel.0.map(f32::from);
+        let grey = (0.2126 * red + 0.7152 * green + 0.0722 * blue).round() as u8;
+        pixel.0[..3].fill(grey);
+    }
+    picture
+}
+
+/// A model with a gizmo, for a picture.
+struct Posed {
+    model: String,
+    /// Its yaw, pitch and roll, and how high it stands.
+    turn: (f64, f64, f64),
+    height: HeightMode,
+    tool: ToolId,
+    /// The axes are its own.
+    local: bool,
+    /// The handle under the pointer, and whether it is being dragged.
+    marked: Option<Handle>,
+    held: bool,
+}
+
+#[test]
+#[ignore = "needs DayZ"]
+fn the_gizmo_in_a_real_project() {
+    let mut h = open_in_3d();
+    let out = env_path("NAVES_3D_OUT");
+    let house = a_house(h.state());
+    wait(&mut h, "the boxes", |a| has_boxes(a, StandInKind::Road));
+    let (road, spot) = {
+        let app = h.state();
+        let generated = app.generated_roads().unwrap();
+        let is_a_road = |o: &&PlacedObject| is_laid_on_the_ground(app.catalog.as_deref(), &o.model);
+        let part = generated.objects.iter().find(is_a_road).unwrap();
+        // open ground beside a bridge
+        let mut objects = generated.objects.iter();
+        let bridge = objects.find(|o| o.model.contains("bridge")).unwrap();
+        (part.model.clone(), (bridge.x + 30.0, bridge.y + 30.0))
+    };
+    let renderer = OffscreenRenderer::new().unwrap();
+    let mut shots = Shots { renderer, out };
+    let straight = || Posed {
+        model: house.clone(),
+        turn: (35.0, 0.0, 0.0),
+        height: HeightMode::Ground,
+        tool: ToolId::MOVE,
+        local: false,
+        marked: None,
+        held: false,
+    };
+    let tilted = Posed {
+        turn: (35.0, 20.0, -15.0),
+        height: HeightMode::Offset(4.0),
+        tool: ToolId::ROTATE,
+        local: true,
+        marked: Some(Handle::Turn(Axis::X)),
+        ..straight()
+    };
+    let held = Posed {
+        tool: ToolId::ROTATE,
+        marked: Some(Handle::Turn(Axis::X)),
+        held: true,
+        ..straight()
+    };
+    let scaled = Posed {
+        tool: ToolId::SCALE,
+        marked: Some(Handle::Scale),
+        ..straight()
+    };
+    let road = Posed {
+        model: road,
+        tool: ToolId::ROTATE,
+        ..straight()
+    };
+    for (name, posed) in [
+        ("gizmo-move", straight()),
+        ("gizmo-rotate", tilted),
+        ("gizmo-rotate-held", held),
+        ("gizmo-scale", scaled),
+        ("gizmo-road", road),
+    ] {
+        let key = place(&mut h, &posed.model, spot, |new| {
+            (new.yaw_deg, new.pitch_deg, new.roll_deg) = posed.turn;
+            new.height = posed.height;
+        });
+        let ObjectKey::Placed(id) = key else {
+            panic!("{key:?}")
+        };
+        h.state_mut().gizmo.local = posed.local;
+        let center = WorldPoint {
+            x: spot.0,
+            y: spot.1,
+        };
+        h.state_mut().views.active_mut().set_focus(ViewFocus {
+            center,
+            span_m: 70.0,
+        });
+        take(&mut h, Target::Model(id), posed.tool);
+        println!("{name}: {:?}", h.state().gizmo_status());
+        let (gizmo, _) = gizmo(&h);
+        let from = gizmo.anchor + DVec3::new(-16.0, -22.0, 15.0);
+        let camera = look_at(from, gizmo.anchor + DVec3::Z * 2.0);
+        let mut picture = {
+            let scene = h.state().views.active().scene().unwrap();
+            let scene = scene.read().unwrap();
+            shots.renderer.render(&scene, &camera, (1280, 800)).unwrap()
+        };
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let drawn = shapes(&gizmo, &Eye { camera, rect }, posed.marked, posed.held);
+        draw_over(&h.ctx, &mut picture, drawn);
+        picture.save(shots.out.join(format!("{name}.png"))).unwrap();
+        let grey = in_grey(picture);
+        grey.save(shots.out.join(format!("{name}-grey.png")))
+            .unwrap();
+        h.state_mut().delete_object(id).unwrap();
+        h.run_steps(3);
     }
 }

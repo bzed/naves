@@ -11,6 +11,8 @@ pub(crate) mod e2e;
 pub mod earthwork;
 #[cfg(test)]
 pub mod fixture;
+pub mod gizmo;
+pub mod gizmo_tool;
 pub mod ground;
 pub mod hit;
 pub mod overlay;

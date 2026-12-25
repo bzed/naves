@@ -9,13 +9,17 @@
 //! at its origin.
 
 use std::borrow::Cow;
+use std::ops::RangeInclusive;
 
 use eframe::egui::{self, RichText};
 use naves_core::edits::objects::MODEL_SCALE;
 use naves_core::edits::{By, Earthwork, HeightMode, NewModel, PlacedModel};
+use naves_core::heightmap::MapGeo;
+use naves_core::projection::ProjectionError;
 use naves_render::{Hit, ObjectKey};
 
 use super::EditSession;
+use super::gizmo_tool::Subject;
 use super::hit::Target;
 use super::overlay::OverlayShape;
 use super::properties::{Number, gesture_value};
@@ -40,6 +44,12 @@ pub const TURN_FINE_DEG: f64 = 1.0;
 pub const SNAP_DEG: f64 = 1.0;
 /// The shortest arm a Scale drag measures from, in map metres: a press on the origin would divide by zero.
 const SCALE_ARM_M: f64 = 0.5;
+/// A drag shorter than this, in map metres, moves nothing.
+pub(super) const MOVED_M: f64 = 0.01;
+/// How far above or under the ground a model can stand, in real metres.
+pub(super) const OFFSET_M: RangeInclusive<f64> = -100.0..=100.0;
+/// How far a model can be pitched and rolled, in degrees.
+const TILT_DEG: RangeInclusive<f64> = -180.0..=180.0;
 /// The choices of the height of a placed model, and the row of the metres above the ground.
 const ON_THE_GROUND: &str = "On the ground";
 const ABOVE_THE_GROUND: &str = "Above the ground";
@@ -87,10 +97,6 @@ pub struct Drag {
     pub origin: WorldPoint,
     /// Where the pointer went down.
     pub from: WorldPoint,
-    /// The turn it had when the press was.
-    pub yaw_deg: f64,
-    /// The scale it had when the press was.
-    pub scale: f64,
 }
 
 /// The footprint of `model` in map metres: the catalogue's outline (in the model's game metres, centred on its origin,
@@ -117,9 +123,15 @@ pub(in crate::gui) fn outline_of(
 }
 
 /// `deg` in `0..360`, the way the edit files store a turn.
-fn wrap_yaw(deg: f64) -> f64 {
+pub(super) fn wrap_yaw(deg: f64) -> f64 {
     let turned = deg.rem_euclid(360.0);
     if turned >= 360.0 { 0.0 } else { turned }
+}
+
+/// The yaw a model of the yaw `yaw_deg` has when it is dragged round by `turned` degrees counter-clockwise: it snaps to
+/// [`SNAP_DEG`].
+pub(super) fn turned_yaw(yaw_deg: f64, turned: f64) -> f64 {
+    wrap_yaw(((yaw_deg - turned) / SNAP_DEG).round() * SNAP_DEG)
 }
 
 /// The angle of `at` around `origin`, in degrees counter-clockwise from east.
@@ -147,8 +159,47 @@ fn to_new(model: &PlacedModel) -> NewModel {
     }
 }
 
+/// The placed model `id`, while it is there.
+pub(super) fn placed_model(app: &NavesApp, id: u64) -> Option<PlacedModel> {
+    let models = &app.edit.session()?.source.objects.models;
+    models.iter().find(|model| model.id == id).cloned()
+}
+
+/// `model` put `east` and `north` map metres from where it stands; as it is for less than [`MOVED_M`].
+pub(super) fn moved_by(
+    frame: &MapGeo,
+    model: &PlacedModel,
+    (east, north): (f64, f64),
+) -> Result<PlacedModel, ProjectionError> {
+    if east.hypot(north) < MOVED_M {
+        return Ok(model.clone());
+    }
+    let (x, y) = frame.to_map(model.at.0, model.at.1)?;
+    let at = frame.to_geo(x + east, y + north)?;
+    Ok(PlacedModel {
+        at,
+        ..model.clone()
+    })
+}
+
+/// `model` grown to `ratio` times its size, within the limits of a model.
+pub(super) fn scaled(model: &PlacedModel, ratio: f64) -> PlacedModel {
+    PlacedModel {
+        scale: (model.scale * ratio).clamp(*MODEL_SCALE.start(), *MODEL_SCALE.end()),
+        ..model.clone()
+    }
+}
+
+/// `model` at the height `height`.
+pub(super) fn with_height(model: &PlacedModel, height: HeightMode) -> PlacedModel {
+    PlacedModel {
+        height,
+        ..model.clone()
+    }
+}
+
 /// The metres a model stands above the ground; 0 for one on it.
-fn offset_of(height: HeightMode) -> f64 {
+pub(super) fn offset_of(height: HeightMode) -> f64 {
     match height {
         HeightMode::Offset(metres) => metres,
         HeightMode::Ground => 0.0,
@@ -160,6 +211,10 @@ fn offset_of(height: HeightMode) -> f64 {
 pub enum ModelChange {
     /// The turn, in degrees clockwise from north.
     Yaw(f64),
+    /// How far the nose is up, in degrees.
+    Pitch(f64),
+    /// How far the right side is down, in degrees.
+    Roll(f64),
     /// The uniform scale of the model.
     Scale(f64),
     /// How high it stands.
@@ -175,6 +230,10 @@ fn changed(model: &PlacedModel, change: &ModelChange) -> Option<NewModel> {
     let mut new = to_new(model);
     match *change {
         ModelChange::Yaw(yaw) => new.yaw_deg = wrap_yaw(yaw),
+        ModelChange::Pitch(pitch) => {
+            new.pitch_deg = pitch.clamp(*TILT_DEG.start(), *TILT_DEG.end());
+        }
+        ModelChange::Roll(roll) => new.roll_deg = roll.clamp(*TILT_DEG.start(), *TILT_DEG.end()),
         ModelChange::Scale(scale) => {
             new.scale = scale.clamp(*MODEL_SCALE.start(), *MODEL_SCALE.end());
         }
@@ -279,22 +338,16 @@ pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
     app.tool == ToolId::MOVE && drag_event(app, event, Gesture::Move)
 }
 
-/// The press, drag and release of one gesture of a model; `true` while one is in progress or ends here.
+/// The press, drag and release of one gesture of a model on the map; `true` while one is in progress or ends here. In
+/// the 3D view the gizmo does this (see [`super::gizmo_tool`]).
 fn drag_event(app: &mut NavesApp, event: &ViewEvent, gesture: Gesture) -> bool {
+    if app.is_in_3d() {
+        return false;
+    }
     match *event {
         ViewEvent::Press { at, ref on, .. } => {
-            let model = app.selected_model().and_then(|id| {
-                app.edit.session().and_then(|session| {
-                    session
-                        .source
-                        .objects
-                        .models
-                        .iter()
-                        .find(|model| model.id == id)
-                        .cloned()
-                })
-            });
-            let Some(model) = model else {
+            let selected = app.selected_model();
+            let Some(model) = selected.and_then(|id| placed_model(app, id)) else {
                 return false;
             };
             let Some(origin) = app.model_origin(&model) else {
@@ -309,8 +362,6 @@ fn drag_event(app: &mut NavesApp, event: &ViewEvent, gesture: Gesture) -> bool {
                 gesture,
                 origin,
                 from: at,
-                yaw_deg: model.yaw_deg,
-                scale: model.scale,
             });
             true
         }
@@ -328,77 +379,54 @@ fn drag_event(app: &mut NavesApp, event: &ViewEvent, gesture: Gesture) -> bool {
 
 /// The one edit the drag makes when it lets go at `to`.
 fn finish(app: &mut NavesApp, drag: &Drag, to: WorldPoint) {
-    match drag.gesture {
-        Gesture::Rotate => {
-            let turned = angle_deg(drag.origin, to) - angle_deg(drag.origin, drag.from);
-            let yaw = wrap_yaw(((drag.yaw_deg - turned) / SNAP_DEG).round() * SNAP_DEG);
-            app.change_model(drag.id, &ModelChange::Yaw(yaw)).ok(); // an error is a problem already
-        }
-        Gesture::Scale => {
-            let ratio = arm(drag.origin, to) / arm(drag.origin, drag.from);
-            let scale = (drag.scale * ratio).clamp(*MODEL_SCALE.start(), *MODEL_SCALE.end());
-            app.change_model(drag.id, &ModelChange::Scale(scale)).ok(); // an error is a problem already
-        }
-        Gesture::Move => move_model(app, drag, to),
-    }
-}
-
-/// Puts the model where the drag let go: by as much as the pointer moved.
-fn move_model(app: &mut NavesApp, drag: &Drag, to: WorldPoint) {
-    let (dx, dy) = (to.x - drag.from.x, to.y - drag.from.y);
-    if dx.hypot(dy) < 0.01 {
-        return; // not moved
-    }
-    let geo = app.edit.session().map(|session| {
-        session
-            .source
-            .frame
-            .to_geo(drag.origin.x + dx, drag.origin.y + dy)
-    });
-    let at = match geo {
-        Some(Ok(at)) => at,
-        Some(Err(error)) => {
-            app.set_edit_problem(format!("The edit cannot be made: {error}"));
-            return;
-        }
-        None => return,
-    };
-    let model = app.edit.session().and_then(|session| {
-        session
-            .source
-            .objects
-            .models
-            .iter()
-            .find(|model| model.id == drag.id)
-            .cloned()
-    });
-    let Some(model) = model else {
+    let Some(model) = placed_model(app, drag.id) else {
         return;
     };
-    let new = NewModel {
-        at,
-        ..to_new(&model)
+    let new = match drag.gesture {
+        Gesture::Rotate => {
+            let turned = angle_deg(drag.origin, to) - angle_deg(drag.origin, drag.from);
+            PlacedModel {
+                yaw_deg: turned_yaw(model.yaw_deg, turned),
+                ..model
+            }
+        }
+        Gesture::Scale => scaled(&model, arm(drag.origin, to) / arm(drag.origin, drag.from)),
+        Gesture::Move => {
+            let by = (to.x - drag.from.x, to.y - drag.from.y);
+            let moved = app
+                .edit
+                .session()
+                .map(|session| moved_by(&session.source.frame, &model, by));
+            match moved {
+                Some(Ok(moved)) => moved,
+                Some(Err(error)) => {
+                    app.set_edit_problem(format!("The edit cannot be made: {error}"));
+                    return;
+                }
+                None => return,
+            }
+        }
     };
-    app.edit_objects(|objects, _| objects.replace_model(drag.id, new))
-        .ok(); // an error is a problem already
+    app.replace_model(&new).ok(); // an error is a problem already
 }
 
 /// The properties of the placed model `model`: its name, the model path in the quiet ink, the turn, the scale, how
 /// high it stands, the switch that shapes the ground to it, and Delete. `is_road_part` says whether its kind has the
 /// earthwork on while the file says nothing (a road piece does), `can_fit` whether the build can shape the ground to
-/// it at all. Every widget's label is its accessible name. Returns
-/// the change the person made, if any.
+/// it at all, `can_tilt` whether it can be pitched and rolled (a road piece cannot). Every widget's label is its
+/// accessible name. Returns the change the person made, if any.
 pub fn model_properties(
     ui: &mut egui::Ui,
     model: &PlacedModel,
     name: &str,
     is_road_part: bool,
     can_fit: bool,
+    can_tilt: bool,
 ) -> Option<ModelChange> {
     ui.label(RichText::new(name).strong());
     ui.label(RichText::new(&model.model).small().color(tokens::INK_QUIET));
     ui.add_space(6.0);
-    let mut change = property_rows(ui, model);
+    let mut change = property_rows(ui, model, can_tilt);
     let mut fit = model.earthwork.unwrap_or(if is_road_part {
         Earthwork::Fit
     } else {
@@ -430,8 +458,26 @@ pub fn model_properties(
     change
 }
 
-/// The rows of the properties grid: the turn, the scale and the height, under the name and over the path of the model.
-fn property_rows(ui: &mut egui::Ui, model: &PlacedModel) -> Option<ModelChange> {
+/// A row of the properties grid for one of the two angles a model is tilted by; the new one, once it is changed.
+fn tilt_row(
+    ui: &mut egui::Ui,
+    model: u64,
+    (label, field): (&str, &'static str),
+    degrees: f64,
+) -> Option<f64> {
+    let label = ui.label(label);
+    let number = Number {
+        range: TILT_DEG,
+        speed: 0.5,
+        suffix: "°",
+    };
+    let new = gesture_value(ui, model, field, &label, degrees, number);
+    ui.end_row();
+    new
+}
+
+/// The rows of the properties grid: the turns, the scale and the height, under the name and over the path of the model.
+fn property_rows(ui: &mut egui::Ui, model: &PlacedModel, can_tilt: bool) -> Option<ModelChange> {
     let mut change = None;
     egui::Grid::new(("model-properties", model.id))
         .num_columns(2)
@@ -453,6 +499,15 @@ fn property_rows(ui: &mut egui::Ui, model: &PlacedModel) -> Option<ModelChange> 
                 change = Some(ModelChange::Yaw(yaw));
             }
             ui.end_row();
+
+            if can_tilt {
+                if let Some(v) = tilt_row(ui, model.id, ("Pitch", "pitch"), model.pitch_deg) {
+                    change = Some(ModelChange::Pitch(v));
+                }
+                if let Some(v) = tilt_row(ui, model.id, ("Roll", "roll"), model.roll_deg) {
+                    change = Some(ModelChange::Roll(v));
+                }
+            }
 
             let label = ui.label("Scale");
             let scale = gesture_value(
@@ -502,7 +557,7 @@ fn property_rows(ui: &mut egui::Ui, model: &PlacedModel) -> Option<ModelChange> 
                     &label,
                     metres,
                     Number {
-                        range: -100.0..=100.0,
+                        range: OFFSET_M,
                         speed: 0.05,
                         suffix: " m",
                     },
@@ -572,7 +627,7 @@ impl NavesApp {
     }
 
     /// Selects the placed model `id`, as a click on it would.
-    fn select_model(&mut self, id: u64) {
+    pub(super) fn select_model(&mut self, id: u64) {
         let selected = self
             .edit
             .session()
@@ -618,7 +673,7 @@ impl NavesApp {
                 }
                 // real metres, to the millimetre
                 let metres = (above / scale * 1000.0).round() / 1000.0;
-                if (-100.0..=100.0).contains(&metres) {
+                if OFFSET_M.contains(&metres) {
                     Ok(Spot {
                         height: HeightMode::Offset(metres),
                         ..ground
@@ -696,7 +751,7 @@ impl NavesApp {
         if let Some((at, on)) = self.hover.zip(self.pointed.as_ref()) {
             match (self.spot(model, at, on), &on.hit) {
                 (Err(why), _) => return Some(Cow::Borrowed(why)),
-                (Ok(Spot { below: true, .. }), _) => on_what = " on the ground below".to_owned(),
+                (Ok(Spot { below: true, .. }), _) => on_what.push_str(" on the ground below"),
                 (
                     Ok(Spot {
                         height: HeightMode::Offset(_),
@@ -756,17 +811,8 @@ impl NavesApp {
     /// Ctrl+G: the selected placed model, copied as it is, [`DUPLICATE_OFFSET_M`] map metres east; the copy is
     /// selected. One edit.
     pub(in crate::gui) fn duplicate_selection(&mut self) {
-        let model = self.selected_model().and_then(|id| {
-            self.edit
-                .session()?
-                .source
-                .objects
-                .models
-                .iter()
-                .find(|model| model.id == id)
-                .cloned()
-        });
-        let Some(model) = model else {
+        let selected = self.selected_model();
+        let Some(model) = selected.and_then(|id| placed_model(self, id)) else {
             return;
         };
         let Some(origin) = self.model_origin(&model) else {
@@ -803,32 +849,29 @@ impl NavesApp {
         id: u64,
         change: &ModelChange,
     ) -> Result<(), String> {
-        let model = self.edit.session().and_then(|session| {
-            session
-                .source
-                .objects
-                .models
-                .iter()
-                .find(|model| model.id == id)
-                .cloned()
-        });
-        let Some(model) = model else {
+        let Some(model) = placed_model(self, id) else {
             return Err("The edit cannot be made: the model is not there any more".to_string());
         };
         if *change == ModelChange::Delete {
             return self.delete_object(id);
         }
-        let Some(new) = changed(&model, change) else {
-            return Ok(());
-        };
-        if PlacedModel::from_new(id, new.clone()) == model {
-            return Ok(());
+        match changed(&model, change) {
+            Some(new) => self.replace_model(&PlacedModel::from_new(id, new)),
+            None => Ok(()),
         }
-        self.edit_objects(|objects, _| objects.replace_model(id, new))
     }
 
-    /// The footprints of the placed models, the selected one with a handle at its origin, and on the map the ghost of
-    /// the model Place would put down at the pointer. The 3D view shows that one as a box.
+    /// Stores `model` in place of the entry with its id: one edit, one undo step. One that is the same is not an edit.
+    pub(super) fn replace_model(&mut self, model: &PlacedModel) -> Result<(), String> {
+        if placed_model(self, model.id).as_ref() == Some(model) {
+            return Ok(());
+        }
+        self.edit_objects(|objects, _| objects.replace_model(model.id, to_new(model)))
+    }
+
+    /// The footprints of the placed models, one that the gizmo drags as it is now, the selected one with a handle at its
+    /// origin, and on the map the ghost of the model Place would put down at the pointer. The 3D view shows that one as
+    /// a box.
     #[must_use]
     pub(in crate::gui) fn model_shapes(&self) -> Vec<OverlayShape> {
         let Some(session) = self.edit.session() else {
@@ -836,7 +879,11 @@ impl NavesApp {
         };
         let selected = self.selected_model();
         let mut shapes = Vec::new();
-        for model in &session.source.objects.models {
+        for entry in &session.source.objects.models {
+            let model = match self.gizmo.dragged() {
+                Some(Subject::Model(dragged)) if dragged.id == entry.id => dragged,
+                _ => entry,
+            };
             let Some(origin) = self.model_origin(model) else {
                 continue;
             };

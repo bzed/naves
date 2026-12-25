@@ -28,11 +28,11 @@ fn hang(h: &mut Harness<'_, NavesApp>, model: &str) {
     h.run_steps(2);
 }
 
-fn ghost(h: &Harness<'_, NavesApp>) -> Option<Instance> {
+pub(super) fn ghost(h: &Harness<'_, NavesApp>) -> Option<Instance> {
     boxes(h).remove(&GHOST)
 }
 
-fn models(h: &Harness<'_, NavesApp>) -> Vec<PlacedModel> {
+pub(super) fn models(h: &Harness<'_, NavesApp>) -> Vec<PlacedModel> {
     h.state()
         .edit
         .session()
@@ -43,20 +43,20 @@ fn models(h: &Harness<'_, NavesApp>) -> Vec<PlacedModel> {
         .clone()
 }
 
-fn map_at(h: &Harness<'_, NavesApp>, model: &PlacedModel) -> WorldPoint {
+pub(super) fn map_at(h: &Harness<'_, NavesApp>, model: &PlacedModel) -> WorldPoint {
     h.state().model_origin(model).expect("on the map")
 }
 
-fn screen(h: &Harness<'_, NavesApp>, at: DVec3) -> egui::Pos2 {
+pub(super) fn screen(h: &Harness<'_, NavesApp>, at: DVec3) -> egui::Pos2 {
     screen_of(&camera(h), h.state().seen_rect, at).expect("in front of the camera")
 }
 
-fn hover(h: &mut Harness<'_, NavesApp>, pos: egui::Pos2) {
+pub(super) fn hover(h: &mut Harness<'_, NavesApp>, pos: egui::Pos2) {
     h.hover_at(pos);
     h.run_steps(3);
 }
 
-fn click(h: &mut Harness<'_, NavesApp>, pos: egui::Pos2) {
+pub(super) fn click(h: &mut Harness<'_, NavesApp>, pos: egui::Pos2) {
     hover(h, pos);
     press(h, egui::PointerButton::Primary, pos, Modifiers::NONE, true);
     h.run_steps(1);
@@ -65,18 +65,18 @@ fn click(h: &mut Harness<'_, NavesApp>, pos: egui::Pos2) {
 }
 
 /// The centre of the ground under the camera's view, a free place of the test map.
-fn centre(h: &Harness<'_, NavesApp>) -> egui::Pos2 {
+pub(super) fn centre(h: &Harness<'_, NavesApp>) -> egui::Pos2 {
     h.state().seen_rect.center()
 }
 
 /// The middle of the top of `b`.
-fn top_of(b: &Instance) -> DVec3 {
+pub(super) fn top_of(b: &Instance) -> DVec3 {
     let corners = b.corners().unwrap();
     corners[4..].iter().sum::<DVec3>() / 4.0
 }
 
 /// The sets of boxes without the one of the ghost: their identities.
-fn others(h: &Harness<'_, NavesApp>) -> Vec<u64> {
+pub(super) fn others(h: &Harness<'_, NavesApp>) -> Vec<u64> {
     sets(h)
         .into_iter()
         .filter(|(_, _, boxes)| boxes.iter().all(|b| b.key != GHOST))
@@ -339,7 +339,7 @@ fn a_deck(h: &mut Harness<'_, NavesApp>) -> (ObjectKey, DVec3) {
 }
 
 /// Whether the status line of the window has `text` in it.
-fn says(h: &Harness<'_, NavesApp>, text: &str) -> bool {
+pub(super) fn says(h: &Harness<'_, NavesApp>, text: &str) -> bool {
     h.query_by_label_contains(text).is_some()
 }
 

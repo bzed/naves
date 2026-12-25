@@ -37,6 +37,7 @@ use naves_render::{
 };
 
 use super::VisibleLayer;
+use crate::gui::edit::gizmo_tool::{BuiltPose, Subject};
 use crate::gui::edit::hit::Target;
 use crate::gui::models::Read;
 use crate::gui::theme::{map_objects, tokens};
@@ -44,11 +45,11 @@ use crate::gui::{NavesApp, layers, selection, shortcuts};
 
 /// A part with more objects than this is made on a thread of its own.
 const INLINE: usize = 1000;
-/// The id of the model that hangs at the pointer: one no entry of a file has.
+/// The id of what is acted on and not saved yet: one no entry of a file has.
 pub const GHOST_ID: u64 = u64::MAX;
 /// The key of its box.
 pub const GHOST: ObjectKey = ObjectKey::Placed(GHOST_ID);
-/// How strongly that box is drawn: it is not there yet.
+/// How strongly that box is drawn while the model hangs at the pointer: it is not there yet.
 const GHOST_OPACITY: f32 = 0.6;
 
 /// What the shell hands to the 3D view for the objects each frame.
@@ -61,10 +62,19 @@ pub struct ObjectInputs<'a> {
     pub models: Option<&'a Arc<Read>>,
     /// The project's data with the edits of the session, and a number that changes with every edit and every read.
     pub source: Option<(&'a Source, (u64, u64))>,
-    /// The model that Place would put down now, as the entry a click would make, with [`GHOST_ID`].
-    pub ghost: Option<PlacedModel>,
+    /// What is acted on now and not saved yet.
+    pub ghost: Option<Ghost>,
     /// Which of them are drawn, and how.
     pub shown: Shown,
+}
+
+/// An object that is drawn by itself, because it changes with every move of the pointer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ghost {
+    /// The model that Place would put down now, as the entry a click would make, with [`GHOST_ID`].
+    Hanging(PlacedModel),
+    /// An object that is being moved, turned or scaled, as it is now; its box of before is not drawn.
+    Dragged(Subject),
 }
 
 /// Which objects the 3D view draws.
@@ -138,15 +148,7 @@ fn shape_of(catalogues: &Catalogues, preset: Option<&str>, model: &str) -> Shape
         .as_ref()
         .and_then(|read| read.catalog.model(model));
     let kind = kind_of(roads, info, preset, &key);
-    // whether the build puts a model upright does not depend on how its entry turns it, and the plants lean whatever
-    // their model. Without the road catalogue its models are told by their folder, so that they do not stand askew
-    // meanwhile
-    let by_the_build = matches!(
-        orientation_of(preset, model, roads, 0.0, 0.0),
-        Orientation::Upright
-    );
-    let by_its_folder = roads.is_none() && in_road_catalog_folder(&key) && !by_a_profile(preset);
-    let upright = preset != Some(TREE_PRESET) && (by_the_build || by_its_folder);
+    let upright = is_upright(roads, preset, model);
     let own_origin =
         has_own_origin(roads, preset, model) || (roads.is_none() && road_folder(&key).is_some());
     if let Some(info) = info {
@@ -169,6 +171,20 @@ fn shape_of(catalogues: &Catalogues, preset: Option<&str>, model: &str) -> Shape
         },
         None => UNKNOWN,
     }
+}
+
+/// Whether the build puts `model`, made by `preset` or placed by the user, upright whatever its entry says.
+#[must_use]
+pub fn is_upright(roads: Option<&PieceCatalog>, preset: Option<&str>, model: &str) -> bool {
+    // it does not depend on how the entry turns the model, and the plants lean whatever their model. Without the road
+    // catalogue its models are told by their folder, so that they do not stand askew meanwhile
+    let by_the_build = matches!(
+        orientation_of(preset, model, roads, 0.0, 0.0),
+        Orientation::Upright
+    );
+    let by_its_folder =
+        roads.is_none() && in_road_catalog_folder(&model_key(model)) && !by_a_profile(preset);
+    preset != Some(TREE_PRESET) && (by_the_build || by_its_folder)
 }
 
 /// Whether the engine lays a placed `model` on the ground whatever its height: a road piece or a junction, not a panel.
@@ -417,10 +433,86 @@ fn plants(
 }
 
 /// Where the placed models stand: the parts of the project that matter for them.
-struct Site<'a> {
-    frame: &'a MapGeo,
-    map_size_m: f64,
-    height_scale: f64,
+#[derive(Clone, Copy)]
+pub struct Site<'a> {
+    /// Between the globe and the map.
+    pub frame: &'a MapGeo,
+    /// The side of the map in metres.
+    pub map_size_m: f64,
+    /// Map metres per real metre of height.
+    pub height_scale: f64,
+}
+
+/// The placed model `entry` as an object of the world and the height of its zero on the terrain `ground`; [`None`] for
+/// one that is not on the map, which the build leaves out.
+fn standing(
+    entry: &PlacedModel,
+    site: &Site<'_>,
+    ground: &Heightmap,
+) -> Option<(PlacedObject, f32)> {
+    let (x, y) = site.frame.to_map(entry.at.0, entry.at.1).ok()?;
+    if !is_on_the_map(site.map_size_m, x, y) {
+        return None;
+    }
+    let object = PlacedObject {
+        id: None,
+        model: entry.model.clone(),
+        x,
+        y,
+        yaw: entry.yaw_deg.to_radians(),
+        scale: entry.scale,
+    };
+    let height = placed_height(ground, x, y, entry.height, site.height_scale);
+    Some((object, height))
+}
+
+/// The height of the zero of the object `built` where it is now: as far over the ground as where the build put it.
+fn built_height(built: &BuiltPose, ground: &Heightmap) -> f32 {
+    let under = |x: f64, y: f64| ground.sample_game(x, y);
+    let climb = under(built.object.x, built.object.y) - under(built.built_at.x, built.built_at.y);
+    built.height + narrow(climb)
+}
+
+/// The zero of `subject` on the map, on the terrain `ground`: what a gizmo is about.
+#[must_use]
+pub fn zero_of(subject: &Subject, site: &Site<'_>, ground: &Heightmap) -> Option<DVec3> {
+    let (object, height) = match subject {
+        Subject::Model(entry) => standing(entry, site, ground)?,
+        Subject::Built(built) => (built.object.clone(), built_height(built, ground)),
+    };
+    Some(DVec3::new(object.x, object.y, f64::from(height)))
+}
+
+/// The box of an object that is being dragged.
+fn dragged(
+    subject: &Subject,
+    site: &Site<'_>,
+    ground: &Heightmap,
+    catalogues: &Catalogues,
+) -> Vec<Instance> {
+    match subject {
+        Subject::Model(entry) => {
+            let mut boxes = placed(std::slice::from_ref(entry), site, ground, catalogues);
+            for b in &mut boxes {
+                b.key = GHOST;
+            }
+            boxes
+        }
+        Subject::Built(built) => {
+            let object = &built.object;
+            let preset = object.id.as_ref().map(|id| id.preset.as_str());
+            let shape = shape_of(catalogues, preset, &object.model);
+            let height = built_height(built, ground);
+            vec![instance(
+                GHOST,
+                object,
+                height,
+                shape,
+                built.orientation,
+                ground,
+            )]
+        }
+    }
 }
 
 /// The boxes of the placed `models` that are on the map, on the terrain `ground`.
@@ -434,20 +526,7 @@ fn placed(
     models
         .iter()
         .filter_map(|entry| {
-            // the build leaves out what is not on the map
-            let (x, y) = site.frame.to_map(entry.at.0, entry.at.1).ok()?;
-            if !is_on_the_map(site.map_size_m, x, y) {
-                return None;
-            }
-            let object = PlacedObject {
-                id: None,
-                model: entry.model.clone(),
-                x,
-                y,
-                yaw: entry.yaw_deg.to_radians(),
-                scale: entry.scale,
-            };
-            let height = placed_height(ground, x, y, entry.height, site.height_scale);
+            let (object, height) = standing(entry, site, ground)?;
             let shape = shapes.of(None, &entry.model);
             let turned = free(entry.pitch_deg.to_radians(), entry.roll_deg.to_radians());
             let key = ObjectKey::Placed(entry.id);
@@ -553,9 +632,9 @@ impl Part {
     }
 }
 
-/// The box of the model that hangs at the pointer, kept while nothing about it changes.
-struct Hanging {
-    model: PlacedModel,
+/// The box of a [`Ghost`], kept while nothing about it changes.
+struct Kept {
+    ghost: Ghost,
     key: Key,
     objects: Arc<Objects>,
 }
@@ -565,7 +644,7 @@ pub struct StandIns {
     built: Part,
     placed: Part,
     plants: Part,
-    hanging: Option<Hanging>,
+    ghost: Option<Kept>,
     /// The generated objects the edits delete, and the state of the edits they were read from.
     deleted: Arc<BTreeSet<ObjectId>>,
     deleted_of: Option<(u64, u64)>,
@@ -579,7 +658,7 @@ impl Default for StandIns {
             built: Part::default(),
             placed: Part::default(),
             plants: Part::default(),
-            hanging: None,
+            ghost: None,
             deleted: Arc::default(),
             deleted_of: None,
             inline: INLINE,
@@ -632,11 +711,11 @@ impl StandIns {
         sets
     }
 
-    /// The box of the model that hangs at the pointer, apart from the others, so that they stay as they are while it
-    /// moves: the box its entry would have, whatever the layers show.
+    /// The box of what is acted on, apart from the others, so that they stay as they are while it moves: the box its
+    /// entry would have, whatever the layers show.
     pub fn ghost(&mut self, inputs: &ObjectInputs<'_>, ground: &Ground<'_>) -> Option<ObjectSet> {
-        let Some((model, (source, state))) = inputs.ghost.as_ref().zip(inputs.source) else {
-            self.hanging = None;
+        let Some((ghost, (source, state))) = inputs.ghost.as_ref().zip(inputs.source) else {
+            self.ghost = None;
             return None;
         };
         let scale = ground.height_scale;
@@ -648,8 +727,8 @@ impl StandIns {
             deleted: Same::of(None),
             edits: Some((state, scale.to_bits())),
         };
-        let same = |h: &Hanging| h.model == *model && h.key == key;
-        if !self.hanging.as_ref().is_some_and(same) {
+        let same = |kept: &Kept| kept.ghost == *ghost && kept.key == key;
+        if !self.ghost.as_ref().is_some_and(same) {
             let catalogues = Catalogues {
                 roads: inputs.roads.cloned(),
                 models: inputs.models.cloned(),
@@ -659,24 +738,30 @@ impl StandIns {
                 map_size_m: source.map_size_m,
                 height_scale: scale,
             };
-            let boxes = placed(
-                std::slice::from_ref(model),
-                &site,
-                ground.shown,
-                &catalogues,
-            );
-            self.hanging = Some(Hanging {
-                model: model.clone(),
+            let boxes = match ghost {
+                Ghost::Hanging(model) => placed(
+                    std::slice::from_ref(model),
+                    &site,
+                    ground.shown,
+                    &catalogues,
+                ),
+                Ghost::Dragged(subject) => dragged(subject, &site, ground.shown, &catalogues),
+            };
+            self.ghost = Some(Kept {
+                ghost: ghost.clone(),
                 key,
                 objects: Arc::new(Objects::new(boxes, ground.tiling)),
             });
         }
-        self.hanging
+        self.ghost
             .as_ref()
-            .filter(|h| !h.objects.instances().is_empty())
-            .map(|h| ObjectSet {
-                objects: Arc::clone(&h.objects),
-                opacity: GHOST_OPACITY,
+            .filter(|kept| !kept.objects.instances().is_empty())
+            .map(|kept| ObjectSet {
+                objects: Arc::clone(&kept.objects),
+                opacity: match kept.ghost {
+                    Ghost::Hanging(_) => GHOST_OPACITY,
+                    Ghost::Dragged(_) => 1.0,
+                },
             })
     }
 
@@ -858,6 +943,11 @@ impl NavesApp {
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
+        let dragged = self.gizmo.dragged().map(Subject::key);
+        let selected = match &dragged {
+            Some(_) => vec![GHOST],
+            None => selected,
+        };
         let hovered = match self.pointed.as_ref().map(|pointed| &pointed.hit) {
             Some(hit @ Hit::Object(key))
                 if self.tool == shortcuts::ToolId::SELECT
@@ -870,7 +960,7 @@ impl NavesApp {
         Marks {
             selected,
             hovered,
-            hidden: None,
+            hidden: dragged,
         }
     }
 }
