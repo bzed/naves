@@ -1312,7 +1312,7 @@ fn a_river_beside_a_lot_leaves_it_its_ground_and_comes_down_under_it() {
 #[test]
 fn a_lot_that_the_water_covers_is_told() {
     // the lake may come down for the lot by a metre, and that is not enough
-    let (on, _) = built_with_water(&|proj| common::project_water_backed_up(proj, false));
+    let (on, _) = built_with_water(&|proj| common::project_water_backed_up(proj, false, "river"));
     let wet = told_as_wet(&on);
     assert_eq!(wet.len(), 1, "{wet:?}");
     assert!(wet[0].1.contains("osm/way/610"), "{wet:?}");
@@ -1320,7 +1320,7 @@ fn a_lot_that_the_water_covers_is_told() {
 
 #[test]
 fn water_that_would_stand_high_beside_a_road_is_left_out_and_told() {
-    let (on, _) = built_with_water(&|proj| common::project_water_backed_up(proj, true));
+    let (on, _) = built_with_water(&|proj| common::project_water_backed_up(proj, true, "river"));
     let told: Vec<&str> = on
         .violations
         .iter()
@@ -1333,6 +1333,26 @@ fn water_that_would_stand_high_beside_a_road_is_left_out_and_told() {
         "{told:?}"
     );
     assert_eq!(told_as_wet(&on), []);
+}
+
+#[test]
+fn a_stream_left_out_beside_a_road_does_not_end_in_the_air_right_there() {
+    let (on, _) = built_with_water(&|proj| common::project_water_backed_up(proj, true, "stream"));
+    let told: Vec<_> = on
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::WaterAboveRoad)
+        .collect();
+    assert_ne!(told.len(), 0);
+    let at = told[0].at;
+    let gap = on
+        .objects
+        .iter()
+        .filter(|object| is_water_object(object) && object.model.contains("streams"))
+        .map(|object| (object.x - at.0).hypot(object.y - at.1))
+        .fold(f64::INFINITY, f64::min);
+    // cut off right beside the road the next piece lies 11.6 m away, and its end more than a metre over the ground
+    assert!(gap > 14.0, "{gap:.1} m");
 }
 
 #[test]

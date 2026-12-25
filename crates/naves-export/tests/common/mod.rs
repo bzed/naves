@@ -1230,10 +1230,10 @@ pub fn project_water_lot(proj: &Path) -> Project {
     )
 }
 
-/// A river to the east along y = 500 through a hollow 10 m deep and 100 m wide into a lake from x = 600 on, which backs it up
+/// A waterway of `class` to the east along y = 500 through a hollow 10 m deep and 100 m wide into a lake from x = 600 on, which backs it up
 /// to its own level there, metres over the ground. In the hollow lies a car park beside the river (way 610), or with `road`
 /// a road (way 630) that comes down to the river from the south and ends beside it.
-pub fn project_water_backed_up(proj: &Path, road: bool) -> Project {
+pub fn project_water_backed_up(proj: &Path, road: bool, class: &'static str) -> Project {
     let mut nodes = vec![
         (500, 150.0, 500.0),
         (501, 600.0, 500.0),
@@ -1247,7 +1247,7 @@ pub fn project_water_backed_up(proj: &Path, road: bool) -> Project {
         (631, 500.0, 800.0),
     ];
     let mut ways: Vec<DrawnWay<'_>> = vec![
-        (600, vec![500, 501], vec![("waterway", "river")]),
+        (600, vec![500, 501], vec![("waterway", class)]),
         (
             620,
             vec![220, 221, 222, 223, 501, 220],
