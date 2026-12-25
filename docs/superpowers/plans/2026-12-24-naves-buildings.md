@@ -182,7 +182,7 @@ The method is that of the study (section 3); its values:
 3. A grid of 0.15 m (0.25 m when the box with 3 m margin is 4000 m² or more). Blocked at height `h`: the slices of all parts, **doors shut**, at `h + 0.6` and `h + 1.2`. *Outside* is what a flood from the grid's corner reaches.
 4. **Door**: a door selection at least 1.4 m high and 0.5 m wide. Sample both sides at 0.5, 0.75 and 1.0 m, in the middle and at ±0.3 of the width. More than 60 % outside on exactly one side: an entrance towards that side. On both sides: a gate, no entrance. On neither: an inner door.
 5. **Opening**: floor (roadway triangles, |normal.y| > 0.7, height −0.4 to 1.6 m) with a roof above (slices 2.4 to 6.5 m over the floor), reached by the flood with all doors shut, and the edge to the open at least 0.8 m wide. `dir` points to the open side.
-6. `stairs`: roadway outside the outline within 2 m of the entrance, at least 0.15 m above the zero and lower than the sill. `enterable`: an entrance whose inner side has floor within 1.5 m.
+6. `stairs`: roadway on the outer side of the entrance that the flood reaches (the outline holds the steps too) within 2 m of it, at least 0.15 m above the zero and lower than the sill. `enterable`: an entrance whose inner side has floor within 1.5 m.
 
 - [ ] **Step 1: Failing tests** with synthetic models (a helper `house(walls, doors, floor)` that builds meshes from boxes): `a_door_faces_out`; `two_doors_on_two_sides`; `an_inner_door_is_no_entrance`; `an_open_side_is_an_opening`; `a_porch_is_no_opening_into_the_house`; `a_locked_block_has_no_entrance`;
   `stairs_are_seen` (sill 0.9 m); `the_foundation_is_depth_not_height`; `an_auto_centred_model_is_lifted`; `a_garden_gate_is_no_entrance`; `a_mesh_with_a_bad_index_is_an_error`; `not_a_number_is_an_error`.
@@ -400,7 +400,7 @@ The bounds are the part the signatures do not settle. With the outline turned to
 up    = 0.3, or floor − clear when the model has a floor and that is less     (no ground or grass inside; may be negative: the zero over the ground)
         clear = 0.2; Barn, Stable, Garage, Shed, Workshop, Warehouse, Industrial: 0.02
 down  = depth − 0.2                                                           (foundation reaches the ground)
-near an entrance without stairs (2 m in front, over its width): down = min(down, 0.4 − sill)
+near an entrance without stairs (2 m in front, over its width; sill at most 2 m, higher ones are upper floors): down = min(down, 0.4 − sill)
 wanted range of v for a zero z:  [ z − down − S·e(v),  z + up + S·e(v) ],  e(v) = max(0, d(v) − PAD_M)
 
 1. As it is: from the ground sampled every 0.5 m inside and on the outline (`sample_game`):
@@ -416,7 +416,7 @@ wanted range of v for a zero z:  [ z − down − S·e(v),  z + up + S·e(v) ], 
 - In step 2 a neighbour's vertices take part only where the pads touch the same cell. A shape with `depth < 0.2` uses `down = 0` (it stands on the ground, `up` as above).
 
 - [ ] **Step 1: Failing tests** (cells of 4 m and 16 m each): `flat_ground_stays`; `a_gentle_slope_stays_and_the_foundation_covers_it`; `a_steep_slope_gets_a_pad_within_the_slope_limit`; `a_house_beside_a_street_that_climbs_8_percent_stands` (street 7 m, house 10 × 8 m, 4 m from the edge, depth 1.8 m); `at_15_percent_it_has_no_height`;
-  `no_fixed_vertex_moves`; `a_cut_of_3_m_is_refused_and_allowed_for_a_landmark`; `the_step_at_a_door_is_at_most_0_4_m` and `stairs_allow_more`; `two_neighbours_on_a_slope_share_the_ground_between_them`; `no_ground_above_a_low_floor`; `a_house_with_a_floor_of_0_08_m_stands_0_12_m_over_the_highest_ground` and `a_barn_with_the_same_floor_stands_level`; `a_users_house_at_15_percent_stands_and_tells_its_step`; `a_house_at_the_map_edge_does_not_panic`;
+  `no_fixed_vertex_moves`; `a_cut_of_3_m_is_refused_and_allowed_for_a_landmark`; `the_step_at_a_door_is_at_most_0_4_m` and `stairs_allow_more`; `a_door_on_an_upper_floor_does_not_count`; `two_neighbours_on_a_slope_share_the_ground_between_them`; `no_ground_above_a_low_floor`; `a_house_with_a_floor_of_0_08_m_stands_0_12_m_over_the_highest_ground` and `a_barn_with_the_same_floor_stands_level`; `a_users_house_at_15_percent_stands_and_tells_its_step`; `a_house_at_the_map_edge_does_not_panic`;
   property test `after_finish_check_is_clean` (random terrain, random places: every accepted seat passes `check` with 5 cm tolerance).
 - [ ] **Step 2–5:** as before; commit `feat: the height of a building and the ground under it`.
 
