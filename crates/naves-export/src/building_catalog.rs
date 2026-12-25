@@ -193,6 +193,13 @@ impl BuildingCatalog {
             warnings.extend(chunk.warnings);
             complete &= chunk.complete;
         }
+        if !complete {
+            warnings.push(
+                "the catalogue of the buildings is not cached, as some files could not be read; \
+                 it is made again each time"
+                    .to_string(),
+            );
+        }
         for warning in &warnings {
             tracing::warn!("{warning}");
         }

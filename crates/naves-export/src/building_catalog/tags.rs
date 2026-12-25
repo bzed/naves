@@ -94,6 +94,19 @@ fn line_of(text: &str, at: usize) -> usize {
     1 + text.bytes().take(at).filter(|b| *b == b'\n').count()
 }
 
+/// `path` as it is written, with the control characters escaped.
+fn printable(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        if c.is_control() {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 impl Way {
     fn entrance(&self) -> Result<Entrance, &'static str> {
         let near = |v: f64| v.abs() <= MAX_LENGTH_M;
@@ -194,7 +207,7 @@ pub fn parse_tags(text: &str) -> Result<Tags, BuildingCatalogError> {
     for (key, entry) in entries {
         let at = key.span().start;
         let path = key.into_inner();
-        let wrong = |at: usize, why: &str| bad(at, &format!("{}: {why}", path.escape_debug()));
+        let wrong = |at: usize, why: &str| bad(at, &format!("{}: {why}", printable(&path)));
         check_model_path(&path).map_err(|why| wrong(at, why))?;
         if path.bytes().any(|b| b.is_ascii_uppercase()) {
             return Err(wrong(at, "a model path is written in lower case"));

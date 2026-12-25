@@ -197,6 +197,10 @@ fn a_catalogue_with_an_unlisted_archive_is_not_cached() {
         catalog.warnings()
     );
     assert!(!install.cache_file().exists());
+    let said = |c: &BuildingCatalog| c.warnings().iter().any(|w| w.contains("not cached"));
+    assert!(said(&catalog), "{:?}", catalog.warnings());
+    std::fs::remove_file(&broken).unwrap();
+    assert!(!said(&install.open("")));
 }
 
 #[test]
@@ -527,6 +531,15 @@ fn bad_entries_of_the_tag_file_name_the_line() {
         let (line, why) = tag_error(text);
         assert_eq!(line, expected, "{text:?}: {why}");
     }
+}
+
+#[test]
+fn an_error_prints_the_path_as_it_is_written() {
+    let (_, why) = tag_error("[model.'a\\b.p3d']\nweight = 11\n");
+    assert!(why.contains(r"a\b.p3d"), "{why}");
+    // but nothing that moves the cursor of a terminal
+    let (_, why) = tag_error("[model.\"a\\u001Bb.p3d\"]\nweight = 11\n");
+    assert!(why.contains(r"a\u{1b}b.p3d"), "{why}");
 }
 
 #[test]
