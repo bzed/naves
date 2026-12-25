@@ -13,11 +13,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- The 3D view shows every object as a box: road pieces, junctions, bridges, rails, trees and the models you placed, each
-  with the size of its model and standing, turned, leaned and scaled as in the built map. The colour tells buildings,
-  plants, props, bridges and roads apart; a model that neither the game nor the chosen mods have is a grey cube with an
-  orange mark over it, and the box of a bridge ends at its deck. The boxes come and go with the layers *Objects* and *Trees*, and the one under the pointer and the
-  selected ones are highlighted. They stay while the roads are built again with **Ctrl+R**.
+- The 3D view shows the objects of the map as boxes: road pieces, junctions, bridges, rails, trees and the models you
+  placed (not the wires of power lines), each with the size of its model and standing, turned, leaned and scaled as in
+  the built map. The colour tells buildings, plants, props, bridges and roads apart; a model that neither the game nor
+  the chosen mods have is a grey cube with an orange mark over it, and the box of a bridge ends at its deck. The boxes
+  come and go with the layers *Objects* and *Trees*, and the one under the pointer and the selected ones are
+  highlighted. They stay while the roads are built again with **Ctrl+R**.
 - Models can be placed in the 3D view: the picked model hangs at the pointer as a see-through box, turned with
   **Alt+wheel**, and a click puts it exactly there, on the ground or on top of a building, bridge, panel or prop, with
   the height above the ground that this takes. A road piece or junction goes on the ground below such a top, where the
@@ -593,17 +594,11 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - A click beyond the edge of the map places no model and says why. Before, it stored one that the build left out.
-- In the 3D view, a tool's drag that ends with the pointer over the sky or outside the map now ends at the last point on
-  the ground; before, the tool never got the release and its drag stayed open.
 - A placed model stands on the height the game reads at its place, from the two triangles of the terrain cell, not on a
   bilinear one; in a cell that is not flat the two can differ by most of a metre.
-- The 3D view splits a terrain cell as the game does, from north-west to south-east. It split it the other way, so
-  the ground it drew, and the point a click hit, could be off by up to the height difference across the cell.
 - With dayzmake-core 0.7.3 a chosen mod whose `addons` folder cannot be read is reported as unreadable with the reason,
   not as a mod without PBOs, and a placed MLOD model with Edit LODs, or with `autocenter` outside its Geometry LOD, stands
   where the map shows it.
-- A folder of a mod that cannot be read is told once, not once for its files and once for its models.
-- The outline of a placed MLOD model of a mod whose `Land_` class has `reversed` is where the game puts it.
 - Every model that can be placed builds: a model of any archive of the game (a house, a plant, a prop) is copied from
   the DayZ game install for `binarize` and removed again. Before, such a build failed with "Cannot open object", and
   a world with only placed models failed for a road network it cannot have.

@@ -133,9 +133,13 @@ example; the method and the figures are in [`terrain-cell.md`](terrain-cell.md),
 - **Concrete panels are rigid**, with a surface of their own (up to 1.6 m above the terrain at bridge sites).
 - Bridge models were not among the measured objects. That they are rigid too is **inferred**: they carry their own
   deck (their Roadway LOD, part 1).
-- What was measured is the **physics surface** (`SurfaceRoadY3D`). **Not measured: whether the visible mesh of a
-  piece is bent the same way**; the client was not started. The 3D view draws road pieces and junctions lifted to
-  the terrain; this still needs a picture from the game.
+- What was measured there is the **physics surface** (`SurfaceRoadY3D`); the client was not started.
+- **The visible piece lies on the terrain too**, as far as photos of the client show
+  ([check of the 3D view](../research/2026-12-25-3d-phase3-check.md), 2026-12-25): the road lies where the 3D view has it,
+  which puts the corners of a piece on the ground, also where they stand higher or lower than the level piece. The same check asked the client
+  for the ground at 216 corners of pieces and junctions: it is that of the view to 0.3 mm, and the surface to drive on is the
+  ground at 213 of them (the others are 3 mm, 2 cm and 19 cm over it). **Still open:** the exact shape of the visible mesh
+  between its corners was only looked at, not measured.
 - What the height of an object means: a world file positions the model's bounding centre, and a road part is draped
   by it ([`binarize-world.md`](binarize-world.md), "Where a world file puts a model").
 

@@ -244,8 +244,9 @@ the map changes (an edit, a new build), not when you fade a layer.
 
 ### Objects as boxes
 
-Every object the build places and every model you placed stands in the 3D view as a plain box: as large as the model,
-turned, leaned and scaled as the game will show it, at the height it gets there. The colour says what it is:
+Every object the build places, except the wires of power lines, and every model you placed stands in the 3D view as a
+plain box: as large as the model, turned, leaned and scaled as the game will show it, at the height it gets there. The
+colour says what it is:
 
 | Box | Object |
 |---|---|

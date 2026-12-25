@@ -11,8 +11,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 **Result.** Placed models that are turned, pitched, rolled, scaled or lifted stand in the game where the 3D view draws them:
 the client reports the same matrix, and rays cast in the game hit the containers' sides on planes that are flat to 1 mm when
 they are taken back with our matrix. The transform needs no change. The view is far
-faster than 60 pictures per second. One rule of Place needs a decision: on a truss bridge it puts a model on the top of the
-bridge's box, 4.3 m above the deck.
+faster than 60 pictures per second. One rule of Place needed a decision: on a truss bridge it put a model on the top of the
+bridge's box, 4.3 m above the deck. That was decided and changed after this check: the box of a bridge ends at its deck
+now, and Place puts a model there. The text below is as it was measured.
 
 ## Setup
 
@@ -119,8 +120,10 @@ concrete panels at x 2907, y 5951.
    From the sizes in the model files the same happens on `bridge_stone_25` (0.95 m) and hardly on `bridge_wood2`
    (0.11 m) and `bridge_concrete3` (0.01 m); those three were not tried. The road catalogue has the height of each deck, so
    Place could take it as the top of a bridge. Until then the Z arrow or the height in the properties corrects it.
+   *Changed after this check:* the box of a bridge ends at its deck, so Place puts a model on the deck.
 2. **Doors of wrecks.** The hatchbacks stand with open doors in the game, which reach out of the box: rays hit them 0.47 m
    (no. 3) and 0.53 m (no. 7) beside it. On no. 8 the open tailgate and bonnet were only seen. Suspected cause: the box holds
    the doors as the model file stores them, and the animations `Doors1` to `Doors3` open them; not verified. The body stands
    right, so it is not the transform.
 3. **The box of a truss bridge hides its deck** in the 3D view, and with it what stands on the deck.
+   *Changed after this check:* the box ends at the deck, which is seen with what stands on it.
