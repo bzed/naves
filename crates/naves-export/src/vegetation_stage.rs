@@ -47,7 +47,7 @@ use crate::build::BuildError;
 use crate::generate::WAY_MARGIN_M;
 use crate::plant_library::library_model;
 use crate::tools::Tools;
-use crate::tree_catalog::tree_catalog;
+use crate::tree_catalog::plant_catalog;
 
 /// How deep a tree stands in the ground per unit of slope (rise per metre), in metres, so that the downhill side of
 /// the trunk is not in the air.
@@ -323,20 +323,21 @@ fn share(count: usize, total: usize) -> f64 {
 /// models' zero; the build writes each plant at its model's bounding centre, turned and leaned with it (see
 /// `docs/formats/binarize-world.md`).
 ///
-/// The plant models are read from the game's server install; the tag file ([`project_tags`]) says what each is.
+/// The plant models are read from the game's server install, and ours come with the program ([`plant_catalog`]); the tag
+/// file ([`project_tags`]) says what each is.
 ///
 /// # Errors
 /// [`BuildError::Catalog`] if `plants.pbo` is missing or an archive cannot be read, [`BuildError::Vegetation`] if
 /// the tag file of the project is not valid.
 pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildError> {
-    let catalog = tree_catalog(p.tools, &p.tools.cache_dir)?;
+    let catalog = plant_catalog(p.tools, &p.tools.cache_dir)?;
     let sizes: Vec<(String, f64)> = catalog
         .models
         .iter()
         .map(|m| (m.path.clone(), crown_radius(m.bbox_min, m.bbox_max)))
         .collect();
     let (tags, mut violations) = usable(&project_tags(p.project_dir)?, &sizes);
-    let project = fills_with_game_models(p.project, &sizes, &mut violations);
+    let project = fills_with_known_models(p.project, &sizes, &mut violations);
     let project = &project;
     // the fills place as if nothing were kept free for the forest objects and big rocks: `Forms::clear` takes the
     // plants there away at the end, so that no other plant moves and none fills in (forest objects design 7)
@@ -539,10 +540,10 @@ fn keep_where<T>(list: &mut Vec<T>, stays: &[bool]) {
     list.retain(|_| stays.next().copied().unwrap_or(true));
 }
 
-/// `project` with every `[[fill]]` model that the game's plant archives lack taken out (a model of a mod would
+/// `project` with every `[[fill]]` model that the plant `catalog` lacks taken out (a model of a mod would
 /// reach the world file without its addon being required or unpacked), each reported as
 /// [`Rule::VegetationModelMissing`] in `violations`. A preset left without a model picks from the tag file.
-fn fills_with_game_models(
+fn fills_with_known_models(
     project: &Project,
     catalog: &[(String, f64)],
     violations: &mut Vec<Violation>,
@@ -560,8 +561,8 @@ fn fills_with_game_models(
                     rule: Rule::VegetationModelMissing,
                     at: (0.0, 0.0),
                     message: format!(
-                        "The [[fill]] {} names the model {model}, which is not in the game's plant archives; it is \
-                         not used",
+                        "The [[fill]] {} names the model {model}, which is not in the game's plant archives nor a \
+                         plant of Náves; it is not used",
                         fill.id
                     ),
                 });

@@ -7,8 +7,10 @@
 //!
 //! ```text
 //! staging/P/naves/worlds/<world>/   what binarize reads (8WVR, config.cpp, .paa, .rvmat)
+//! staging/P/naves/plants/           our own plant models, when the world has one: binarize only looks at them
 //! staging/binarize/                 what binarize wrote (<world>.wrp, binarize.log)
 //! staging/pack/naves/worlds/<world>/ what is packed (OPRW world replaces the 8WVR)
+//! staging/pack/naves/plants/        our own plant models, packed as an archive of their own
 //! @naves_<world>/{addons,keys}/     the mod
 //! missions/dayzOffline.<world>/     the server mission
 //! logs/                             tool logs
@@ -59,6 +61,9 @@ use crate::generate::{Generated, Stages};
 use crate::layers::{LayerSet, build_layers, climate_materials, missing_world_pack};
 use crate::mission::{MissionError, loot_classes, loot_groups, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
+use crate::plant_library::{
+    LIBRARY_ADDON, LIBRARY_PBO, LIBRARY_PREFIX, library_model, write_library,
+};
 use crate::scripts::{MISSION_SCRIPT_DIR, MISSION_SCRIPT_FILE, mission_script};
 use crate::staged_models::{
     ModelError, StagedModels, bounding_centre, check_model_paths, model_file,
@@ -229,6 +234,15 @@ pub enum BuildError {
         /// The expected public key.
         public: PathBuf,
     },
+    /// The world's own archive has the file name of the archive of our plant models.
+    #[error(
+        "the world {world} needs the archive {LIBRARY_PBO} for the plants of Náves, but a world of that name is \
+         {LIBRARY_PBO} itself; give the world another name in naves.toml"
+    )]
+    WorldNameTaken {
+        /// The name of the world.
+        world: String,
+    },
     /// A `dayzmake-core` operation failed.
     #[error("{what} {}: {source}", path.display())]
     DayzmakeCore {
@@ -394,6 +408,8 @@ fn pack_and_sign(pack_dir: &Path, pbo: &Path, private: &Path) -> Result<PathBuf,
         move |source| BuildError::DayzmakeCore { what, path, source }
     };
     let mut warnings = Warnings::new();
+    // our plant models are shipped binarized; the packer says so of each and takes it as it is
+    warnings.mute("prebinarized-file");
     let packed = PBO::from_directory(pack_dir, &PackOptions::build(), None, &mut warnings)
         .map_err(core("cannot pack", pack_dir))?;
     for warning in warnings.warnings() {
@@ -588,13 +604,14 @@ fn png_to_paa(name: &Path, png: &[u8], kind: PaaKind) -> Result<Vec<u8>, BuildEr
     })
 }
 
-/// Packs the binarized world with its config, images and mission script and signs the PBO; returns nothing but
-/// writes the mod.
+/// Packs the binarized world with its config, images and mission script and signs the PBO, and with `library` the
+/// archive of our plant models beside it ([`pack_library`]); returns nothing but writes the mod.
 fn pack_mod(
     layout: &Layout,
     project: &Project,
     binarized_world: &Path,
     mission_dir: &Path,
+    library: bool,
 ) -> Result<(), BuildError> {
     let pack_dir = layout
         .staging
@@ -648,10 +665,23 @@ fn pack_mod(
     }
     let pbo = addons.join(format!("naves_{}.pbo", layout.world));
     pack_and_sign(&pack_dir, &pbo, &private)?;
+    if library {
+        pack_library(layout, &addons, &private)?;
+    }
     let bikey = keys.join(format!("naves_{}.bikey", layout.world));
     std::fs::copy(&public, &bikey).map_err(io_err(&bikey))?;
     // a public key made by an earlier version may be 0600; the copy must be readable by the server's user
     make_readable(&bikey).map_err(io_err(&bikey))?;
+    Ok(())
+}
+
+/// Packs our plant models as an archive of their own into `addons` and signs it with the key of the world at `private`.
+/// The files are those of the program, not those that `binarize` had on its drive.
+fn pack_library(layout: &Layout, addons: &Path, private: &Path) -> Result<(), BuildError> {
+    let pack_dir = layout.staging.join("pack").join("naves").join("plants");
+    write_library(&pack_dir).map_err(io_err(&pack_dir))?;
+    write_file(&pack_dir.join("$PBOPREFIX$"), LIBRARY_PREFIX.as_bytes())?;
+    pack_and_sign(&pack_dir, &addons.join(LIBRARY_PBO), private)?;
     Ok(())
 }
 
@@ -902,7 +932,7 @@ fn navmesh_warning(layout: &Layout, generated: &Generated) -> Option<String> {
     })
 }
 
-/// The plant models of the world and the addons it has to require for them.
+/// The plant models of the world and the addons of the game it has to require for them.
 fn plants_of(generated: &Generated) -> (BTreeSet<String>, Vec<&'static str>) {
     let plants: BTreeSet<String> = generated
         .vegetation
@@ -1084,12 +1114,33 @@ struct WorldParts {
     /// The models of the build's own objects and of the wires.
     models: BTreeSet<String>,
     plants: BTreeSet<String>,
+    /// An object of any kind has a model of our plant library.
+    library: bool,
     /// The addons the world requires for plants, poles and wires.
     addons: Vec<&'static str>,
 }
 
+/// Whether an object of the world, planted, placed or put in the place of another, has a model of our plant library.
+fn uses_library(generated: &Generated) -> bool {
+    world_models(generated).any(|model| library_model(model).is_some())
+}
+
+/// Fails when the world needs the archive of our plant models and its own archive has the same name.
+fn check_world_name(world: &str, generated: &Generated) -> Result<(), BuildError> {
+    if format!("naves_{world}.pbo").eq_ignore_ascii_case(LIBRARY_PBO) && uses_library(generated) {
+        return Err(BuildError::WorldNameTaken {
+            world: world.to_string(),
+        });
+    }
+    Ok(())
+}
+
 fn world_parts(generated: &Generated) -> WorldParts {
     let (plants, mut addons) = plants_of(generated);
+    let library = uses_library(generated);
+    if library {
+        addons.push(LIBRARY_ADDON);
+    }
     if !generated.wires.is_empty() || generated.objects.iter().any(is_pole) {
         addons.push(POWER_ADDON);
     }
@@ -1119,6 +1170,7 @@ fn world_parts(generated: &Generated) -> WorldParts {
                 .any(|m| model_key(m).starts_with(ROADS_FOLDER)),
         models,
         plants,
+        library,
         addons,
     }
 }
@@ -1878,12 +1930,12 @@ impl Drop for GameModels {
 }
 
 /// Puts on the `P:` drive what `binarize` opens: the road archive (when the world uses road models), the archives of
-/// [`unpack_used`] and of the plants, and every other model of the world, from the game of the client install. The
-/// second value is what was worth telling while doing so.
+/// [`unpack_used`] and of the plants, our own plant models (`library`), and every other model of the world, from the
+/// game of the client install. The second value is what was worth telling while doing so.
 fn put_models(
     layout: &Layout,
     tools: &Tools,
-    road_models: bool,
+    (road_models, library): (bool, bool),
     models: &BTreeSet<String>,
     plants: &BTreeSet<String>,
     chosen: &mut Chosen,
@@ -1912,6 +1964,12 @@ fn put_models(
     // the plant archives of the trees: binarize needs their models
     let plants: Vec<&str> = plants.iter().map(String::as_str).collect();
     unpack_plants(&tools.dayz_server, &plants, &drive)?;
+    // ours may stay there: they are no files of the game. Binarize converts the folder of the world only, so it does
+    // not binarize them again
+    if library {
+        let folder = drive.join("naves").join("plants");
+        write_library(&folder).map_err(io_err(&folder))?;
+    }
     // every other model of the world, from whichever archive holds it
     let lost = chosen.lost();
     let (staged, warnings) = StagedModels::write(&drive, models.iter().map(String::as_str), || {
@@ -1934,6 +1992,8 @@ struct ReadyWorld {
     has_roads: bool,
     /// See [`WorldParts::road_models`].
     road_models: bool,
+    /// See [`WorldParts::library`].
+    library: bool,
     /// The addons the world requires for plants, poles and wires.
     addons: Vec<&'static str>,
     objects: Vec<WorldObject>,
@@ -1955,6 +2015,7 @@ fn ready_world(
         road_models,
         models,
         plants,
+        library,
         addons,
     } = world_parts(generated);
     let trees = (
@@ -1962,7 +2023,8 @@ fn ready_world(
         std::mem::take(&mut generated.vegetation_heights),
         std::mem::take(&mut generated.vegetation_tilts),
     );
-    let (on_drive, warnings) = put_models(layout, tools, road_models, &models, &plants, chosen)?;
+    let needs = (road_models, library);
+    let (on_drive, warnings) = put_models(layout, tools, needs, &models, &plants, chosen)?;
     let drive = layout.staging.join("P");
     let (catalog, centres) = centres_of(&drive, tools, &generated.objects)?;
     let zeroed: BTreeSet<String> = generated
@@ -1986,6 +2048,7 @@ fn ready_world(
     Ok(ReadyWorld {
         has_roads,
         road_models,
+        library,
         addons,
         objects,
         on_drive,
@@ -2196,7 +2259,7 @@ fn build_with_in_pool(
     );
     warnings.extend(chosen.warnings.iter().cloned());
 
-    check_forest_objects(&generated, &mut chosen, tools, &mut warnings)?;
+    check_models(project, &generated, &mut chosen, tools, &mut warnings)?;
     layout.clean()?;
 
     let (general, listing) =
@@ -2208,6 +2271,7 @@ fn build_with_in_pool(
     let ReadyWorld {
         has_roads,
         road_models,
+        library,
         addons,
         objects,
         on_drive,
@@ -2251,7 +2315,7 @@ fn build_with_in_pool(
 
     progress("Packing and signing the mod");
     let pack_span = tracing::debug_span!("stage.pack_mod").entered();
-    pack_mod(&layout, project, &oprw, &new_mission)?;
+    pack_mod(&layout, project, &oprw, &new_mission, library)?;
     write_credits(&layout, project, &generated, used_imagery, &new_mission)?;
     layout.install()?;
     write_report(&layout, &generated, project, &layers)?;
@@ -2265,14 +2329,17 @@ fn build_with_in_pool(
     ))
 }
 
-/// Checks the installed models of the forest objects and rocks the build placed against their tables, before anything is
-/// written (see [`check_forest_models`]).
-fn check_forest_objects(
+/// Checks, before anything is written, the installed models of the forest objects and rocks the build placed against
+/// their tables (see [`check_forest_models`]), and that the world leaves our plant models their archive
+/// ([`check_world_name`]).
+fn check_models(
+    project: &Project,
     generated: &Generated,
     chosen: &mut Chosen,
     tools: &Tools,
     warnings: &mut Vec<String>,
 ) -> Result<(), BuildError> {
+    check_world_name(&project.world, generated)?;
     let used: BTreeSet<String> = generated
         .forestry
         .objects

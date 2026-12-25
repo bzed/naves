@@ -14,14 +14,17 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - Two plant models of our own for the dwarf-pine belt, in `models/pinus_mugo/`: a flat, creeping *Pinus mugo* of 1.0 x 3.0 m
-  and a full-grown one of 2.5 x 3.5 m, with textures and scripts, all CC0. Builds do not pack them yet.
+  and a full-grown one of 2.5 x 3.5 m, with textures and scripts, all CC0.
+- Worlds can hold plant models of Náves (`naves\plants\...`), planted by the belt, named by a `[[fill]]` or placed by an
+  edit. A world with one of them gets a second archive, `addons/naves_plants.pbo`, signed with the key of the project,
+  and requires its addon `Naves_Plants`; a world without them is built as before. A world named `plants` cannot use them.
 - The alpine dwarf-pine belt is planted with Náves' own *Pinus mugo* instead of spruce bushes and small Scots pines
   (the vegetation stage is not switched on yet): full-grown plants at its foot, flat ones at its top and a mix between
   them, with crowns that cover the ground of a thicket 1.1 times and that of a patch 0.5 to 1.0 times. The flat plant
   follows the slope up to 35 degrees, the full-grown one half of it up to 15 degrees. Cold and dry maps, the other
   profiles, `[[vegetation.band]]` entries of your own and a `dwarf_pine` fill with `models` keep their plants.
-- The vegetation tag file knows the mark `belt`, for plants that only the dwarf-pine belt chooses automatically. A
-  `[[fill]]` or a tree edit that names a marked model uses it anywhere.
+- The vegetation tag file knows the mark `belt`, for plants that only the dwarf-pine belt chooses automatically, and
+  lists Náves' own two *Pinus mugo* with it. A `[[fill]]` or a tree edit that names a marked model uses it anywhere.
 - `naves.toml` has a table `[forest_objects]`: how many hunting stands, feeding shacks, feeding racks, beetle traps,
   anthills and rows of wood piles the map gets per km² of forest (0 to 50). Forest objects are not switched on yet:
   the build places none. They also need the vegetation.

@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The tag file: what every game plant model is (species, leaf type, kind, size class, stand, climate, variant and
-//! the roles hedge, fruit and riparian, and the mark of the belt's own plants).
+//! The tag file: what every plant model of the game and of our own library is (species, leaf type, kind, size class,
+//! stand, climate, variant and the roles hedge, fruit and riparian, and the mark of the belt's own plants).
 //!
-//! The shipped file is `data/vegetation-tags.toml`. A project can replace entries, or add entries for the game's own models, with a `vegetation-tags.toml` beside its
-//! `naves.toml`; it has the same format. A tagged model that is not in the game's plant archives is not used. The file holds model names and our
-//! tags only, never game data.
+//! The shipped file is `data/vegetation-tags.toml`. A project can replace entries, or add entries for the game's own
+//! models, with a `vegetation-tags.toml` beside its `naves.toml`; it has the same format. A tagged model that is
+//! neither in the game's plant archives nor in our library is not used. The file holds model names and our tags only,
+//! never game data.
 //!
 //! One line is one model: the key is the model's path in the game, in lower case, with the archive prefix and
 //! backslashes (as the install's catalogue lists it, for example `dz\plants\tree\t_piceaabies_2f.p3d`; the
@@ -130,8 +131,8 @@ pub struct TreeTags {
     /// Whether the model belongs along water.
     #[serde(default)]
     pub riparian: bool,
-    /// Whether the model is one of our own that only the dwarf-pine belt chooses automatically (see
-    /// [`crate::vegetation::belt::split_belt`]).
+    /// Whether only the dwarf-pine belt chooses the model automatically, as the two of our own library (see
+    /// [`crate::vegetation::belt::split_belt`]). What names a model may use it anywhere.
     #[serde(default)]
     pub belt: bool,
 }

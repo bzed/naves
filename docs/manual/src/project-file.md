@@ -438,7 +438,7 @@ density_per_ha = 180.0
 | `half_density_from_deg` | 35 | 0 to 90; from this slope the density halves |
 | `scale` | `[0.9, 1.1]` | smallest and largest scale of a model, `0 < smallest <= largest <= 10` |
 | `tilt_deg` | 0 | 0 to 90; the largest tilt of a bush |
-| `models` | none | model names and weights; without any the preset picks from the tag file (species of the altitude band, leaf type of the forest, stand, size, climate). A model that the game's plant archives of your install lack is left out and reported (`vegetation_model_missing`). In the dwarf-pine belt any small Scots pine you name here, such as `t_pinussylvestris_1s`, is planted as `t_pinussylvestris_1f` |
+| `models` | none | model names and weights; without any the preset picks from the tag file (species of the altitude band, leaf type of the forest, stand, size, climate). A model that is neither in the game's plant archives of your install nor one of Náves' own (`naves\plants\...`, see [Vegetation](vegetation.md)) is left out and reported (`vegetation_model_missing`). In the dwarf-pine belt any small Scots pine you name here, such as `t_pinussylvestris_1s`, is planted as `t_pinussylvestris_1f` |
 
 Under a cold or dry climate the default `forest` and `tree_group` are thinner (about 80 % and 50 % of the temperate
 number of trees). Trees and bushes of the dry climate that need water (date palms, figs, oleander) stand only within 200 m of water or settlement ground.
@@ -448,7 +448,7 @@ number of trees). Trees and bushes of the dry climate that need water (date palm
 Náves knows what each of the game's plant models is (species, leaf type, size class, stand, climate, and whether it
 suits a hedge, an orchard or a river bank) from a tag file shipped with it. A `vegetation-tags.toml` beside
 `naves.toml` replaces or adds entries for the game's own models in that file, for example to call a model a different size or species. Only models of the
-game's own plant archives (`plants.pbo` and the Bliss, Sakhal and Nasdara ones) can be used: the trees of a mod are
+game's own plant archives (`plants.pbo` and the Bliss, Sakhal and Nasdara ones) and Náves' own can be used: the trees of a mod are
 not placed, because the world file would need the mod's addon. It is optional.
 
 One line is one model. The key is the model's path in the game, in lower case, with the archive prefix and
@@ -470,7 +470,7 @@ case are the same model; listing a model twice is an error that names both lines
 | `climate` | a list of `temperate`, `cold`, `dry` |
 | `variant` | optional: `winter`, `frozen`, `late_fall`, `dark`, `trail_marker`, `summer`, `spring`, `christmas`; a model with a variant is never chosen by default (winter and frozen only in a cold climate) |
 | `hedge`, `fruit`, `riparian` | optional, `false` by default: the model can be a hedge plant, is a fruit tree, belongs along water |
-| `belt` | optional, `false` by default: a plant of Náves' own, chosen automatically by the dwarf-pine belt only. The belt takes a marked bush of the species `pinusmugo` of size 1 (the flat one) and one of size 2 (the full-grown one), and only both together. A `[[fill]]` or a tree edit that names a marked model uses it anywhere |
+| `belt` | optional, `false` by default: chosen by the dwarf-pine belt only, nowhere else automatically. The shipped file marks Náves' own two *Pinus mugo* (`naves\plants\pinus_mugo\...`), which the build packs with the world. The belt takes a marked bush of the species `pinusmugo` of size 1 (the flat one) and one of size 2 (the full-grown one), and only both together. A `[[fill]]` or a tree edit that names a marked model uses it anywhere |
 
 A name longer than 256 characters, a file with more than 100 000 models or a size outside 1 to 3 is an error that
 names the file and the line. Models of the game that the file does not tag are never used (see

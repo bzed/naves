@@ -200,6 +200,15 @@ The belt has the game's plants, as described in the next paragraph, on a cold or
 when your `vegetation-tags.toml` takes one of the two models away. A `dwarf_pine` fill none of whose models is in the
 game counts as one without `models`.
 
+*The models* are part of Náves: `naves\plants\pinus_mugo\b_pinusmugo_flat.p3d` and
+`naves\plants\pinus_mugo\b_pinusmugo_full.p3d`, the same paths in every world. The tag file marks both with `belt`, so
+nothing but the belt chooses them automatically; a `[[fill]]` that names one plants it anywhere, and a tree edit may put
+one in the place of any plant. When a world has at least one of them, the build puts a second archive beside that of the
+world, `addons/naves_plants.pbo`, signed with the same key, and the world requires its addon `Naves_Plants`. A world
+without them has no second archive. A world with the name `plants` cannot use them, because its own archive has that
+file name. The models, their textures and the scripts that make them are in the folder `models/` of the source code
+under CC0: you may take, change and use them elsewhere, without naming anyone.
+
 **A belt with the game's plants.** On the alpine profile they are chosen by code from the tag file: about 35 % are small Scots pines
 (`t_pinussylvestris_1f`, size 1, at `belt_pine_scale`, 1.0 by default, and sunk 2.5 to 2.9 m; any small Scots pine
 where that model is missing) as stand-ins for the dwarf pine, the rest are the bushes of the belt's band
@@ -407,7 +416,7 @@ All of them are in `naves.toml`; see [Project file](project-file.md#vegetation) 
   `"dry"`; without it the climate decides).
 - `[[vegetation.band]]` sets which species grow at which height.
 - `[[fill]]` replaces one of the fourteen presets (spacing, density, slope limits, scale, models).
-- `vegetation-tags.toml` beside `naves.toml` says what each plant model of the game is (only the game's own plant archives are used, not the models of a mod).
+- `vegetation-tags.toml` beside `naves.toml` says what each plant model of the game is (the game's own plant archives and the models of Náves are used, not the models of a mod).
 
 ## Your edits
 

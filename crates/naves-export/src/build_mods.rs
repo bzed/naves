@@ -27,6 +27,7 @@ use crate::model_catalog::{
     Listed, MissingMod, ResolvedMod, Unusable, UnusableMod, VANILLA, files_of, patches_of,
     resolve_mods,
 };
+use crate::plant_library::library_model;
 use crate::staged_models::ModelError;
 use crate::tools::Tools;
 
@@ -265,8 +266,10 @@ impl Chosen {
             .iter()
             .filter(|entry| on_map(entry.at, &frame, project.map_size_m()).is_some());
         let nowhere = on_the_map.map(|entry| entry.model.as_str()).find(|model| {
-            // some models are taken from the server install
-            files.get(model).is_none() && !in_server_archive(&model_key(model))
+            // some models are taken from the server install, and our plants come with the program
+            files.get(model).is_none()
+                && !in_server_archive(&model_key(model))
+                && library_model(model).is_none()
         });
         match nowhere {
             Some(model) if lost.is_empty() => Err(ModelError::NotFound {

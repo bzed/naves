@@ -764,12 +764,17 @@ fn edits_of_trees_under_a_replaced_stone_are_found() {
 fn a_library_plant_among_rocks_follows_the_slope() {
     let map = Map::new();
     let with_rocks = map.generate(on());
-    // behind the plants that the rocks took away
-    let tree = with_rocks.vegetation.last().unwrap().clone();
+    // behind the plants that the rocks took away; an upright one, because a bush in its place keeps its lean
+    let (tree, _) = with_rocks
+        .vegetation
+        .iter()
+        .zip(&with_rocks.vegetation_tilts)
+        .rfind(|(_, tilt)| tilt.angle.abs() < f64::EPSILON)
+        .unwrap();
     let flat = LIBRARY.first().unwrap().path;
     edit(
         &map,
-        &tree,
+        tree,
         ObjectAction::Replaced {
             model: flat.to_string(),
         },

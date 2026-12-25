@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # The vegetation tags: what each plant model of the game's four plant archives (plants, plants_bliss, plants_sakhal,
-# plants_takistan = Nasdara) is. Only model names and our tags are here, no game data. Names, digits and letters
-# are read as the spike's name rules say (docs/research/2026-12-18-vegetation-spike.md).
+# plants_takistan = Nasdara) and of Náves' own library (naves\plants, at the end) is. Only model names and our tags
+# are here, no game data. Names, digits and letters of the game's models are read as the spike's name rules say
+# (docs/research/2026-12-18-vegetation-spike.md).
 #
 # Key: the model's path in the game in lower case, with the archive prefix and backslashes, in a TOML literal
 # string (single quotes). One line is one model. A project can replace entries or add models in a
@@ -23,9 +24,10 @@
 #   hedge      a shrub that can be a plant of a hedge (hazel, blackthorn, dog rose, hawthorn, elder, birch dwarfs)
 #   fruit      a fruit tree (apple, pear, plum, walnut)
 #   riparian   a tree or reed that belongs along water (willow, poplar, reed)
-#   belt       a plant of our own that only the dwarf-pine belt chooses automatically (a [[fill]] that names it may
-#              plant it anywhere). The belt takes marked pinusmugo bushes, size 1 the flat one and size 2 the
-#              full-grown one, and only both together
+#   belt       chosen by the dwarf-pine belt only: automatic choice uses the model there and nowhere else (a [[fill]]
+#              or a tree edit that names it may put it anywhere). The belt takes marked pinusmugo bushes, size 1 the
+#              flat one and size 2 the full-grown one, and only both together. The two are models of Náves' own
+#              (naves\plants, see models/), which the build packs with the world
 #
 # Left out on purpose (never chosen, and not reported as untagged; the list is `is_left_out` in
 # crates/naves-core/src/vegetation/tags.rs, keep the two in step):
@@ -383,3 +385,5 @@
 'dz\plants_takistan\tree\t_populus_2sb.p3d' = { species = 'populus', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['dry'], riparian = true }
 'dz\plants_takistan\tree\t_prunusdomestica_1s.p3d' = { species = 'prunusdomestica', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['dry'], fruit = true }
 'dz\plants_takistan\tree\t_prunusdomestica_2s.p3d' = { species = 'prunusdomestica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['dry'], fruit = true }
+'naves\plants\pinus_mugo\b_pinusmugo_flat.p3d' = { species = 'pinusmugo', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['temperate'], belt = true }
+'naves\plants\pinus_mugo\b_pinusmugo_full.p3d' = { species = 'pinusmugo', leaf = 'needleleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['temperate'], belt = true }
