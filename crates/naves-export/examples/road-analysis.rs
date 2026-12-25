@@ -31,7 +31,7 @@
 //! That build also takes `NAVES_VEGETATION=on|off` and `NAVES_POWER=on|off` (unset: the build's switches). With the water
 //! stage on it prints what roads and railways lack to the channels as `WATERRUN` and `WATERSUM` lines, and
 //! `NAVES_FINDINGS=1` prints every finding as `FINDING <rule> <x> <y> <message>`. `BUILD digest` is one number of the
-//! final heights and objects, to compare two builds.
+//! final heights, the objects with their tilt, the ground and the findings, to compare two builds.
 //!
 //! The road measurement below carries the railways as a build does; `NAVES_RAIL=off` measures the roads alone.
 //!
@@ -10107,8 +10107,8 @@ fn placed_crossings(
     );
 }
 
-/// One number of the final heights and of every object with its place and height: two runs with the same number built the
-/// same map.
+/// One number of the final heights, of every object with its place, height and tilt along and across, of the ground and of
+/// every finding and warning: two runs with the same number built the same map and told the same about it.
 fn build_digest(generated: &naves_export::generate::Generated) -> u64 {
     use std::hash::Hasher;
     let mut hasher = std::hash::DefaultHasher::new();
@@ -10116,6 +10116,12 @@ fn build_digest(generated: &naves_export::generate::Generated) -> u64 {
         hasher.write_u32(height.to_bits());
     }
     hasher.write(format!("{:?}", generated.objects).as_bytes());
+    for tilt in generated.pitches.iter().chain(&generated.banks) {
+        hasher.write_u64(tilt.to_bits());
+    }
+    hasher.write(format!("{:?}", generated.surfaces).as_bytes());
+    hasher.write(format!("{:?}", generated.violations).as_bytes());
+    hasher.write(format!("{:?}", generated.warnings).as_bytes());
     hasher.finish()
 }
 
