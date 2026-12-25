@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use naves_core::corridor::{Cause, Ground, Hold, Kind, Member, Obstacle, Run, STEP_M};
+use naves_core::corridor::{Cause, Ground, Hold, Kind, Member, Obstacle, Run, STEP_M, conflicts};
 use naves_core::rail::{along_line, point_along};
 use naves_core::railclear::distance_to;
 use naves_core::roadnet::{NO_NODE, lines_cross_at};
@@ -161,7 +161,7 @@ impl Explain<'_> {
                 ..member.clone()
             })
             .collect();
-        let places = shortfall_places(&drawn, Some(self.ground));
+        let places = shortfall_places(&drawn, &conflicts(&drawn, &[], Some(self.ground)));
         let bounds = Bounds {
             at_nodes: node_shortfalls(&drawn, &places),
             places,

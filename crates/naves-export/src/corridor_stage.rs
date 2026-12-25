@@ -26,14 +26,15 @@ mod explain;
 
 use self::explain::{Explain, blocked_of, held_causes};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 
 use naves_core::catalog::PieceKind;
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{
     Broke, Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Fold, Ground,
     Hold, Kind, Member, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass,
-    classify_runs, conflicts, crossings, folds, mark_crossing_zones, obstacles_near, solve,
-    water_breaks, water_intrusions,
+    classify_runs, conflicts, crossings, folds, mark_crossing_zones, neighbours, obstacles_near,
+    solve_among, water_breaks, water_intrusions,
 };
 use naves_core::features::{Feature, FeatureKind, WaterLine};
 use naves_core::heightmap::Heightmap;
@@ -133,6 +134,61 @@ struct GuardLog {
     held: BTreeMap<String, Vec<Hold>>,
 }
 
+/// What is measured on the lines of a group before a solve moves them. The rounds, attempts and sub-groups of a group start
+/// from the same lines again and again and differ only in what is held, on which none of this depends.
+struct Measures {
+    lines: Vec<Vec<Pt>>,
+    neighbours: OnceLock<Vec<(usize, usize, usize, usize)>>,
+    conflicts: OnceLock<Vec<Run>>,
+    crossings: OnceLock<BTreeMap<(usize, usize), usize>>,
+}
+
+impl Measures {
+    /// [`neighbours`] of `members`.
+    fn neighbours(&self, members: &[Member]) -> &[(usize, usize, usize, usize)] {
+        self.neighbours.get_or_init(|| neighbours(members))
+    }
+
+    /// [`conflicts`] of `members` with each other.
+    fn conflicts(&self, members: &[Member], ground: Option<&Ground<'_>>) -> &[Run] {
+        self.conflicts
+            .get_or_init(|| conflicts(members, &[], ground))
+    }
+
+    /// [`crossings`] of `members`.
+    fn crossings(&self, members: &[Member]) -> &BTreeMap<(usize, usize), usize> {
+        self.crossings.get_or_init(|| crossings(members))
+    }
+}
+
+/// The [`Measures`] of the lines one group had last.
+#[derive(Default)]
+struct Measured(std::sync::Mutex<Option<Arc<Measures>>>);
+
+impl Measured {
+    /// The measures of `members`, which are the group this is kept for: the ones made before if no line changed since.
+    fn of(&self, members: &[Member]) -> Arc<Measures> {
+        let mut last = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(last) = last.as_ref()
+            && last.lines.len() == members.len()
+            && last.lines.iter().zip(members).all(|(a, b)| *a == b.line)
+        {
+            return Arc::clone(last);
+        }
+        let new = Arc::new(Measures {
+            lines: members.iter().map(|member| member.line.clone()).collect(),
+            neighbours: OnceLock::new(),
+            conflicts: OnceLock::new(),
+            crossings: OnceLock::new(),
+        });
+        *last = Some(Arc::clone(&new));
+        new
+    }
+}
+
 /// The water areas a group keeps out of and where its guarded solves write what they refused.
 ///
 /// A solve of the step is often thrown away (a crossing round, an attempt of the second pass): what it refused counts only
@@ -150,6 +206,8 @@ struct Guard<'a> {
     /// Whether the water members are reaches that may move: then a road's move is bounded sample by sample by what it
     /// removes, so that a road is not held whole for a detour.
     reaches: bool,
+    /// What was measured on the lines of the group.
+    measured: Arc<Measured>,
 }
 
 /// One solve the guard saw: the lines it ended with, what it refused and what it held.
@@ -177,6 +235,7 @@ impl<'a> Guard<'a> {
             log,
             trials: std::sync::Mutex::new(Vec::new()),
             reaches: false,
+            measured: Arc::default(),
         }
     }
 
@@ -384,9 +443,11 @@ struct Place {
 
 /// The places each member of `members` is short of room, in the order of the members: what it is moved for. A run is
 /// measured along one member; for the other the place is the part of its line the run's ends project onto.
-fn shortfall_places(members: &[Member], ground: Option<&Ground<'_>>) -> Vec<Vec<Place>> {
+///
+/// `runs` are the [`conflicts`] of the members.
+fn shortfall_places(members: &[Member], runs: &[Run]) -> Vec<Vec<Place>> {
     let mut out: Vec<Vec<Place>> = vec![Vec::new(); members.len()];
-    for run in conflicts(members, &[], ground) {
+    for run in runs {
         if let Some(places) = out.get_mut(run.a) {
             places.push(Place {
                 from: run.from_m.min(run.to_m),
@@ -532,25 +593,34 @@ fn solve_dry_rounds(
         short_links: guard.reaches,
         ..params
     };
+    let measures = guard.measured.of(members);
+    let pairs = measures.neighbours(members);
     let mut held: Vec<Member> = members.to_vec();
     // the places each member is short are worked out when a road has moved further than the slack alone allows: no move
     // shorter than that can be a detour, and the measure is a full pass over the group
     let mut places: Option<Vec<Vec<Place>>> = None;
     let mut log = GuardLog::default();
     if guard.reaches {
-        let found = places.get_or_insert_with(|| shortfall_places(members, ground));
+        let found = places
+            .get_or_insert_with(|| shortfall_places(members, measures.conflicts(members, ground)));
         bound_moves(&mut held, members, found);
     }
     let mut solution = {
         let _solve = tracing::debug_span!("fn.corridor.solve_dry.solve").entered();
-        solve(&held, &[], ground, params)?
+        solve_among(&held, pairs, &[], ground, params)?
     };
     // what made a member of this solve stay whole, the first that did; a detour is told as one, whatever else
     let mut whole_by: BTreeMap<usize, (Cause, String)> = BTreeMap::new();
     let mut detoured: BTreeSet<usize> = BTreeSet::new();
     for round in 0..=rounds {
-        let (wet, knots, detours) =
-            guard_round(&held, &solution, guard, members, ground, &mut places);
+        let (wet, knots, detours) = guard_round(
+            &held,
+            &solution,
+            guard,
+            (members, &measures),
+            ground,
+            &mut places,
+        );
         if wet.is_empty() && knots.is_empty() && detours.is_empty() {
             break;
         }
@@ -589,7 +659,7 @@ fn solve_dry_rounds(
         }
         solution = {
             let _solve = tracing::debug_span!("fn.corridor.solve_dry.solve").entered();
-            solve(&held, &[], ground, params)?
+            solve_among(&held, pairs, &[], ground, params)?
         };
     }
     for i in detoured {
@@ -682,7 +752,7 @@ fn guard_round(
     held: &[Member],
     solution: &Solution,
     guard: &Guard<'_>,
-    members: &[Member],
+    (members, measures): (&[Member], &Measures),
     ground: Option<&Ground<'_>>,
     places: &mut Option<Vec<Vec<Place>>>,
 ) -> GuardFound {
@@ -719,7 +789,8 @@ fn guard_round(
         .zip(&solution.moved_m)
         .any(|(member, moved)| member.kind == Kind::Road && member.free && *moved > MOVE_SLACK_M);
     let detours = if far {
-        let places = places.get_or_insert_with(|| shortfall_places(members, ground));
+        let places = places
+            .get_or_insert_with(|| shortfall_places(members, measures.conflicts(members, ground)));
         long_moves(held, solution, places)
     } else {
         Vec::new()
@@ -1902,10 +1973,13 @@ pub fn run(
         // the ones before it left them; what is outside a sub-group is held there. The neighbourhoods are those of the lines
         // as they stand now: a sub-group is not worked out again after another one moved
         let at_start = group_lines(group, &group_members);
-        let pairs = naves_core::corridor::neighbours(&at_start);
-        let whole = whole_rails(&at_start, &plain, &pairs);
+        let of_group = guards.get(k).map(|guard| Arc::clone(&guard.measured));
+        let of_group = of_group.unwrap_or_default();
+        let measures = of_group.of(&at_start);
+        let pairs = measures.neighbours(&at_start);
+        let whole = whole_rails(&at_start, &plain, pairs);
         let chains = rail_chains(&at_start, &plain);
-        let subs = sub_groups(&at_start, &whole, &chains, &pairs);
+        let subs = sub_groups(&at_start, &whole, &chains, pairs);
         for positions in &subs {
             let current = group_lines(group, &group_members);
             let sub = Sub {
@@ -1914,7 +1988,7 @@ pub fn run(
                 chains: &chains,
                 before_m2: 0.0,
             };
-            let before_m2 = sub.m2_of(&conflicts(&current, &[], Some(&ground)));
+            let before_m2 = sub.m2_of(of_group.of(&current).conflicts(&current, Some(&ground)));
             let sub = Sub { before_m2, ..sub };
             let mut record = Pass2Sub {
                 rails: positions
@@ -1939,6 +2013,7 @@ pub fn run(
             };
             let sub_guard = Guard {
                 reaches: held.network.is_some(),
+                measured: Arc::clone(&of_group),
                 ..Guard::new(
                     group_water.get(k).map_or(&[][..], Vec::as_slice),
                     held.map_m,
@@ -3327,7 +3402,8 @@ fn second_pass(
     let short_m2 = sub.before_m2;
     let lines = sub_lines(group, members, sub);
     let stretches = pass.group_stretches(group, members);
-    let was = crossings(&lines);
+    let measures = guard.measured.of(&lines);
+    let was = measures.crossings(&lines);
     // what the first pass held starts held; what this pass holds comes on top of it
     let start = CrossingHolds::carried(&lines, carried);
     let mut unknowns = 0_usize;
@@ -3377,7 +3453,7 @@ fn second_pass(
             }
             // the step may neither make nor remove a crossing (spec 5.2): a sub-group whose move would gives its lines back
             match crossing_step(
-                &was,
+                was,
                 &held,
                 &solution,
                 &mut holds,
@@ -4477,6 +4553,7 @@ fn at_edge(map_m: (Pt, Pt), at: Pt) -> bool {
 mod tests {
     use super::*;
     use naves_core::catalog::Family;
+    use naves_core::corridor::solve;
     use naves_core::features::Oneway;
 
     /// A road stretch of `points` with `nodes` as its two ends, a bridge or a tunnel as the flags say and nothing else.
@@ -5497,6 +5574,27 @@ mod tests {
         }
         let far = reach_along("b", &[(500.0, 80.0), (500.0, 300.0)], [3, 4]);
         assert_eq!(groups_of(&[along, far]), Vec::<Vec<usize>>::new());
+    }
+
+    /// What was measured is used again as long as the lines are the same, and never for other lines.
+    #[test]
+    fn the_measures_of_a_group_are_kept_while_its_lines_are() {
+        let road = |y: f64| {
+            let line = along_x(0.0, 200.0, y);
+            Member::road(&y.to_string(), line, [NO_NODE, NO_NODE], 6.0, 12.0)
+        };
+        let kept = Measured::default();
+        let mut members = [road(0.0), road(4.0)];
+        let first = kept.of(&members);
+        assert_ne!(first.conflicts(&members, None), []);
+        // a hold changes no line
+        members[0].free = false;
+        assert!(Arc::ptr_eq(&first, &kept.of(&members)));
+        members[1] = road(60.0);
+        let moved = kept.of(&members);
+        assert!(!Arc::ptr_eq(&first, &moved));
+        assert_eq!(moved.conflicts(&members, None), []);
+        assert_eq!(moved.neighbours(&members), neighbours(&members));
     }
 
     #[test]
