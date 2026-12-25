@@ -540,9 +540,22 @@ fn keep_where<T>(list: &mut Vec<T>, stays: &[bool]) {
     list.retain(|_| stays.next().copied().unwrap_or(true));
 }
 
+/// `project` with the models of every `[[fill]]` named as the tag file and the catalogue name them, with backslashes: a
+/// user may write `/`. The weights of two spellings of a model add up. The case stays as it is, every lookup ignores it.
+pub(crate) fn fills_with_backslashes(project: &Project) -> Project {
+    let mut out = project.clone();
+    for fill in &mut out.fills {
+        for (model, weight) in std::mem::take(&mut fill.models) {
+            *fill.models.entry(model.replace('/', "\\")).or_insert(0.0) += weight;
+        }
+    }
+    out
+}
+
 /// `project` with every `[[fill]]` model that the plant `catalog` lacks taken out (a model of a mod would
 /// reach the world file without its addon being required or unpacked), each reported as
-/// [`Rule::VegetationModelMissing`] in `violations`. A preset left without a model picks from the tag file.
+/// [`Rule::VegetationModelMissing`] in `violations`, and the others named as in [`fills_with_backslashes`]. A preset
+/// left without a model picks from the tag file.
 fn fills_with_known_models(
     project: &Project,
     catalog: &[(String, f64)],
@@ -552,10 +565,10 @@ fn fills_with_known_models(
         .iter()
         .map(|(path, _)| path.to_lowercase())
         .collect();
-    let mut out = project.clone();
+    let mut out = fills_with_backslashes(project);
     for fill in &mut out.fills {
         fill.models.retain(|model, _| {
-            let present = known.contains(&model.to_lowercase().replace('/', "\\"));
+            let present = known.contains(&model.to_lowercase());
             if !present {
                 violations.push(Violation {
                     rule: Rule::VegetationModelMissing,

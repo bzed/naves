@@ -756,6 +756,34 @@ fn a_tree_moved_out_of_a_view_is_the_same_tree() {
     assert_eq!(report.trees, before.vegetation.len() + 1);
 }
 
+/// The stand of a trap is decided by the models of the `forest` fill, however their paths are separated.
+#[test]
+fn traps_know_the_models_of_a_fill_with_any_separator() {
+    let map = Map::new(ALL);
+    let mut p = map.load();
+    p.fills.push(FillSetting {
+        id: "forest".into(),
+        form: FillForm::Tree,
+        spacing_m: 4.0,
+        density_per_ha: 400.0,
+        max_slope_deg: 45.0,
+        half_density_from_deg: 35.0,
+        scale: (1.0, 1.0),
+        tilt_deg: 0.0,
+        models: BTreeMap::new(),
+    });
+    for birch in [
+        "dz\\plants\\tree\\t_betulapendula_2f.p3d",
+        "dz/plants/tree/t_betulapendula_2f.p3d",
+    ] {
+        p.fills[0].models = BTreeMap::from([(birch.to_owned(), 1.0)]);
+        p.save(&map.proj).unwrap();
+        let generated = map.generate(on());
+        assert_eq!(of_kind(&generated, ObjectKind::Trap), [], "{birch}");
+        assert_ne!(of_kind(&generated, ObjectKind::Stand), []);
+    }
+}
+
 /// A dead model of a preset of trees keeps the distance of a tree, not that of a bush.
 #[test]
 fn a_fill_of_dead_trees_keeps_the_distance_of_trees() {

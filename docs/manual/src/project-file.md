@@ -438,7 +438,7 @@ density_per_ha = 180.0
 | `half_density_from_deg` | 35 | 0 to 90; from this slope the density halves |
 | `scale` | `[0.9, 1.1]` | smallest and largest scale of a model, `0 < smallest <= largest <= 10` |
 | `tilt_deg` | 0 | 0 to 90; the largest tilt of a bush |
-| `models` | none | model names and weights; without any the preset picks from the tag file (species of the altitude band, leaf type of the forest, stand, size, climate). A model that is neither in the game's plant archives of your install nor one of Náves' own (`naves\plants\...`, see [Vegetation](vegetation.md)) is left out and reported (`vegetation_model_missing`). In the dwarf-pine belt any small Scots pine you name here, such as `t_pinussylvestris_1s`, is planted as `t_pinussylvestris_1f` |
+| `models` | none | model names (with `\` or `/`) and weights; without any the preset picks from the tag file (species of the altitude band, leaf type of the forest, stand, size, climate). A model that is neither in the game's plant archives of your install nor one of Náves' own (`naves\plants\...`, see [Vegetation](vegetation.md)) is left out and reported (`vegetation_model_missing`). In the dwarf-pine belt any small Scots pine you name here, such as `t_pinussylvestris_1s`, is planted as `t_pinussylvestris_1f` |
 
 Under a cold or dry climate the default `forest` and `tree_group` are thinner (about 80 % and 50 % of the temperate
 number of trees). Trees and bushes of the dry climate that need water (date palms, figs, oleander) stand only within 200 m of water or settlement ground.

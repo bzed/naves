@@ -135,7 +135,8 @@ use crate::rock_stage::{self, RockStage};
 use crate::tools::Tools;
 use crate::transform::{built_upright, placed_height};
 use crate::vegetation_stage::{
-    GroundInput, Tilt, VegetationGround, VegetationParams, ground_for_vegetation, vegetation,
+    GroundInput, Tilt, VegetationGround, VegetationParams, fills_with_backslashes,
+    ground_for_vegetation, vegetation,
 };
 
 /// Share of the map that the land cover may leave undecided before the build says so.
@@ -11124,8 +11125,10 @@ fn place_forest_objects(input: &ForestObjectsInput<'_>) -> Result<ForestObjects,
     let named_tags = project_tags(input.project_dir)?;
     // (the radii only matter for the belt's plants)
     let (tags, _) = split_belt(&named_tags, &BTreeMap::new(), input.project.climate);
+    // the share of conifers looks up the models that a `[[fill]]` names
+    let named = fills_with_backslashes(input.project);
     let floor = FloorInput {
-        project: input.project,
+        project: &named,
         forest: &input.ground.forest,
         bands: &input.ground.bands,
         heightmap: input.heightmap,

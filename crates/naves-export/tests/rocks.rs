@@ -764,7 +764,7 @@ fn edits_of_trees_under_a_replaced_stone_are_found() {
 fn a_library_plant_among_rocks_follows_the_slope() {
     let map = Map::new();
     let with_rocks = map.generate(on());
-    // behind the plants that the rocks took away; an upright one, because a bush in its place keeps its lean
+    // behind a plant that the rocks took away (see below); an upright one, because a bush in its place keeps its lean
     let (tree, _) = with_rocks
         .vegetation
         .iter()
@@ -790,8 +790,14 @@ fn a_library_plant_among_rocks_follows_the_slope() {
             .collect()
     };
     let rocky = map.generate(on());
-    let (after, without) = (stands(&rocky), stands(&map.generate(off())));
-    assert!(after.len() < without.len(), "no plant was taken away");
+    let bare = map.generate(off());
+    let (after, without) = (stands(&rocky), stands(&bare));
+    // the rocks took a plant away that comes before the chosen one, so its place in the lists is not that of the build
+    // without rocks
+    let ids = || bare.vegetation.iter().map(|o| o.id.as_ref().unwrap());
+    let removed = ids().position(|id| !after.contains_key(id)).unwrap();
+    let chosen = ids().position(|id| Some(id) == tree.id.as_ref()).unwrap();
+    assert!(removed < chosen, "{removed}, {chosen}");
     assert!(
         after
             .iter()

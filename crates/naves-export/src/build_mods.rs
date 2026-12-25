@@ -285,8 +285,9 @@ impl Chosen {
     }
 
     /// The archives that hold the general models of the world: those of `world` that the user chose in the edit
-    /// files, apart from the road parts of the game. What the stages generate is not among them. The files of the
-    /// game are listed only when there is such a model, and the second value is what went wrong then.
+    /// files, apart from the road parts of the game and our own plants, which come with the program even when a mod
+    /// has them too. What the stages generate is not among them. The files of the game are listed only when there is
+    /// such a model, and the second value is what went wrong then.
     ///
     /// # Errors
     ///
@@ -310,6 +311,7 @@ impl Chosen {
                 chosen.contains(key) || forest_model(key).is_some() || rock_model(key).is_some()
             })
             .filter(|key| !(no_mods && key.starts_with(ROADS_FOLDER)))
+            .filter(|key| library_model(key).is_none())
             .collect();
         if general.is_empty() {
             return Ok((archives, warnings));

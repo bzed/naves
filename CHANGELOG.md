@@ -626,6 +626,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The models of a `[[fill]]` may be written with `/` as well as with `\`. Before, a model with `/` was planted, but its tags
+  were not found: trees kept the distances of bushes, and beetle traps stood in forests of broadleaved models.
 - A model placed by hand stands on the ground as the game draws it (two triangles per cell). At sharp edges of the
   terrain it could hang or sink by up to a few metres. The same holds for the pad under a road part placed by hand
   and for a pole model of your own.

@@ -2746,6 +2746,35 @@ fn a_placed_plant_of_our_own_needs_no_mod() {
     assert!(out.mod_dir.join("addons/naves_plants.pbo").is_file());
 }
 
+/// A chosen mod that is a world of Náves itself has our plants too; the build takes and ships its own.
+#[test]
+fn a_mod_with_our_plants_is_not_needed_for_them() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    pbo_pack::pack(
+        &workshop_content(&env).join("7"),
+        "addons/naves_plants.pbo",
+        naves_export::plant_library::LIBRARY_PREFIX,
+        &[
+            ("pinus_mugo/b_pinusmugo_flat.p3d", house()),
+            (
+                "config.cpp",
+                b"class CfgPatches { class OtherWorld { requiredAddons[] = {}; }; };\n".to_vec(),
+            ),
+        ],
+    );
+    p.mods = vec![workshop(7, "World")];
+    p.save(&proj).unwrap();
+    let plant = "naves\\plants\\pinus_mugo\\b_pinusmugo_flat.p3d";
+    place(&proj, &p, &[Place::at(plant, (375.0, 375.0))]);
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    assert!(out.mod_dir.join("addons/naves_plants.pbo").is_file());
+    let addons = required_addons_of(&proj);
+    assert!(addons.contains(&"Naves_Plants".to_string()), "{addons:?}");
+    assert!(!addons.contains(&"otherworld".to_string()), "{addons:?}");
+    assert_eq!(mods_json(&proj)["mods"], serde_json::json!([]));
+}
+
 #[test]
 fn a_mod_without_cfg_patches_is_a_warning() {
     let (_dir, env, proj) = setup();

@@ -19,6 +19,7 @@ mod pbo_pack;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
+use dayzmake_core::config::{Config, ConfigEntry};
 use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::rvmat::Rvmat;
 use dayzmake_core::sign::{BIPublicKey, BISign};
@@ -40,7 +41,9 @@ use naves_core::vegetation::bands::TreeLineProfile;
 use naves_core::vegetation::tags::{Kind, SHIPPED_TAGS, read_tags};
 use naves_export::build::build_with;
 use naves_export::generate::{Generated, Stages, generate_with, read_source};
-use naves_export::plant_library::{LIBRARY, LIBRARY_FILES, LIBRARY_PREFIX, library_model};
+use naves_export::plant_library::{
+    LIBRARY, LIBRARY_ADDON, LIBRARY_FILES, LIBRARY_PREFIX, library_model,
+};
 use naves_export::staged_models::bounding_centre;
 use naves_export::testing::FakeEnv;
 use naves_export::vegetation_stage::{
@@ -961,6 +964,47 @@ fn a_fill_may_name_a_library_model() {
     assert_eq!(about_ours, Vec::<&str>::new());
 }
 
+/// A `[[fill]]` may write `/` for `\` in the names of its models: the build is the same, also when it has both
+/// spellings of a model.
+#[test]
+fn the_separators_in_a_fill_make_no_difference() {
+    const BIRCH: &str = "dz\\plants\\tree\\t_betulapendula_2f.p3d";
+    let (_dir, env, proj, mut p) = setup();
+    let mut generate = |models: &[(&str, f64)]| {
+        plant_forest_with(&proj, &mut p, &[]);
+        p.fills[0].models = models.iter().map(|(m, w)| ((*m).to_owned(), *w)).collect();
+        let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+        assert!(g.vegetation.len() > 100, "{models:?}");
+        g
+    };
+    let slashes = |model: &str| model.replace('\\', "/");
+    let (birch, mugo) = (slashes(BIRCH), slashes(flat_mugo()));
+    let mut different = Vec::new();
+    for (name, with_slashes, with_backslashes) in [
+        ("birch", vec![(birch.as_str(), 1.0)], vec![(BIRCH, 1.0)]),
+        ("mugo", vec![(mugo.as_str(), 1.0)], vec![(flat_mugo(), 1.0)]),
+        (
+            "both spellings",
+            vec![(birch.as_str(), 1.0), (BIRCH, 1.0), (flat_mugo(), 1.0)],
+            vec![(BIRCH, 2.0), (flat_mugo(), 1.0)],
+        ),
+    ] {
+        let (a, b) = (generate(&with_slashes), generate(&with_backslashes));
+        for (what, same) in [
+            ("plants", a.vegetation == b.vegetation),
+            ("heights", a.vegetation_heights == b.vegetation_heights),
+            ("tilts", a.vegetation_tilts == b.vegetation_tilts),
+            ("floor", a.surfaces == b.surfaces),
+            ("findings", a.violations == b.violations),
+        ] {
+            if !same {
+                different.push(format!("{name}: {what}"));
+            }
+        }
+    }
+    assert_eq!(different, Vec::<String>::new());
+}
+
 #[test]
 fn a_world_with_a_library_plant_ships_the_library() {
     let (_dir, env, proj, mut p) = setup();
@@ -994,7 +1038,13 @@ fn a_world_with_a_library_plant_ships_the_library() {
             let read = |bytes: &[u8]| Rvmat::read(&mut Cursor::new(bytes)).unwrap();
             assert_eq!(read(packed), read(shipped), "{name}");
         } else if name == "config.bin" {
-            assert!(packed.starts_with(b"\0raP"), "{name} is not rapified");
+            // the addon that the world requires is declared here
+            let config = Config::read_rapified(&mut Cursor::new(packed)).unwrap();
+            let Some(ConfigEntry::ClassEntry(patches)) = config.root().get("CfgPatches") else {
+                panic!("{name} has no CfgPatches");
+            };
+            let addons: Vec<&str> = patches.entries().map(|(name, _)| name).collect();
+            assert_eq!(addons, [LIBRARY_ADDON]);
         } else {
             assert!(packed == shipped, "{name} is not the shipped file");
         }
