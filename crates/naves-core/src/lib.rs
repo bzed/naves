@@ -6,6 +6,7 @@
 pub mod bridgefit;
 pub mod bridgeground;
 pub mod bridgekind;
+pub mod buildings;
 mod byte_raster;
 pub mod catalog;
 pub mod checks;
@@ -19,6 +20,7 @@ pub mod editor_discovery;
 pub mod edits;
 pub mod features;
 pub mod fill;
+pub mod flat;
 pub mod gridsolve;
 pub mod heightmap;
 pub mod ident;

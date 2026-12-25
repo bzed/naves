@@ -92,7 +92,8 @@ It extends the `ModelCatalog` of the `model-catalog` branch. A mod's models can 
 | can be entered | has an entrance that leads to a floor |
 | usage (Village, Town, Farm, …) and whether it has loot | `mapgroupproto.xml` of the mission the build copies |
 | category and style | our tag file, else rules on folder, name, usage and size |
-| archive, its prefix and its `CfgPatches` addon | the archive the model was read from |
+| archive | the file name of the archive the model was read from, for messages; the export finds prefix and `CfgPatches` addon from the model path |
+| lowest floor | floors inside; else the threshold behind a door |
 
 - **Source**: the DayZ Server install, whose collision, floor and memory meshes have the same shape as the client's; footprints and entrances came out the same for all 808 building models (the pictures of the contact sheet may need the client's files). It is the install which roads, plants and the mission are already read from. The hash of its `mapgroupproto.xml` is part of the cache key. No server install gives
   the same error as for the roads.
@@ -102,7 +103,7 @@ It extends the `ModelCatalog` of the `model-catalog` branch. A mod's models can 
   `fire_station`, `police`, `barn`, `stable`, `greenhouse`, `workshop`, `warehouse`, `industrial`, `garage`, `shed`, `hut`, `station`,
   `special` (never chosen by itself).
 - **Tag file**: `crates/naves-export/data/buildings.toml`, written by us, keyed by the model path in lower case. It sets the category, style and
-  weight, corrects entrances the geometry gets wrong (about ten), and excludes models. It holds names and our numbers only.
+  weight, corrects entrances, floor, storeys and "can be entered" where the geometry gets them wrong, and excludes models. It holds names and our numbers only.
 - **Damaged and snow variants** (`_dam`, `_snow`) are excluded by a rule on the name.
 - Models without a tag still work through the rules. A model whose category is unclear is `special`.
 - **Check by eye**: a developer tool renders all chosen models from above with their entrances drawn in, on one sheet. The sheet is looked at once per
@@ -231,7 +232,8 @@ keep a mask of what the user shaped; today it does not.
 
 1. A building's zero may lie between two bounds: high enough that the ground is at most 0.3 m above it anywhere at the wall and the lowest floor is at least 0.2 m above the highest ground under the outline
    (barns, stables, garages, sheds, workshops, warehouses and industrial halls: 0.02 m), as on the official maps (`docs/research/2026-12-25-buildings-proof.md`), and low enough that the foundation reaches 0.2 m into the ground everywhere
-   and no entrance has a step of more than 0.4 m that the model's own stairs do not cover. The bounds are first taken from the fixed ground alone, as the free ground can follow. With a foundation of 1.5 to 2 m a house can so
+   and no entrance has a step of more than 0.4 m that the model's own stairs do not cover. Where a low floor and a high sill contradict each other, the floor wins and the step that is left is reported.
+   A model without a known floor counts with its lowest sill. The bounds are first taken from the fixed ground alone, as the free ground can follow. With a foundation of 1.5 to 2 m a house can so
    stand along a street that climbs about 8 to 10 %.
 2. If the bounds from all the ground leave room, the zero is the mean ground, held to them, and the terrain stays as it is. Official maps do the same: the ground differs by 0.4 m under a typical house.
 3. Else the free ground under the building and 1.5 m around it is brought within the bounds, with the least earth and a slope of at most 1:1.5 back to the terrain. In a row the free ground of neighbours is solved together where it touches.

@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<!--
+SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Building models</title>
+<style>
+{{style}}
+</style>
+</head>
+<body>
+<header>
+<h1>Building models</h1>
+<label>Find <input id="find" type="search" placeholder="part of the path"></label>
+<label>Show <select id="show">
+<option value="">all</option>
+<option value="in">can be entered</option>
+<option value="out">cannot be entered</option>
+<option value="tag">tagged</option>
+<option value="rule">not tagged</option>
+<option value="apart">sizes differ much</option>
+<option value="floor">floor to check</option>
+</select></label>
+<label>Scale <select id="scale">
+<option value="6">small</option>
+<option value="12" selected>normal</option>
+<option value="24">large</option>
+</select></label>
+<span class="metres"><i></i>10 m</span>
+<output id="count" aria-live="polite">{{count}} models</output>
+<output id="place"></output>
+</header>
+<nav aria-label="Categories"><ul>{{nav}}</ul></nav>
+<main>
+<div class="legend">
+<p>Every model from above in one scale, x to the right and z up. Dark lines are the walls cut 1.2&nbsp;m over the zero, light lines all edges of the collision mesh, the dashed frame is the rectangle that has to fit, the cross is the zero. The number at an arrow is the height of the sill in metres. Point at a drawing to read coordinates for <code>entrances</code> in the bar above. A picture opens in full size when clicked.</p>
+<p>Pictures that exist are kept when the sheet is made again: delete the folder <code>pictures</code> first after an update of the game.</p>
+<p>Outline is the size of the walls up to 2.5&nbsp;m over the zero, with the foundation in y. The visible mesh also has the roof, ramps and masts, so it is often larger.</p>
+<p>The floor is the lowest one inside, the foundation what reaches below the zero. &ldquo;Floor to check&rdquo; shows the models whose floor is unknown or more than 0.6&nbsp;m from the lowest sill.</p>
+<ul>
+<li><svg viewBox="-30 -60 260 120" style="--w:2.6;--h:1.2"><g class="door"><path class="bar" d="M0 -50L0 50"/><path class="arrow" d="M0 0L80 0M160 0L80 -45L80 45Z"/></g></svg> door: filled arrow, solid bar</li>
+<li><svg viewBox="-30 -60 260 120" style="--w:2.6;--h:1.2"><g class="opening"><path class="bar" d="M0 -50L0 50"/><path class="arrow" d="M0 0L80 0M160 0L80 -45L80 45Z"/></g></svg> opening without a door: hollow arrow, broken bar</li>
+</ul>
+</div>
+<p id="none" hidden>No model matches. Clear the search or show all.</p>
+{{body}}
+</main>
+<script>
+{{script}}
+</script>
+</body>
+</html>
