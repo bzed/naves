@@ -500,7 +500,7 @@ A road counts as unpaved when its `surface` tag says so. Without that tag a grav
 | `feed_rack` | 3.0 | 0 to 50; small feeding racks, 5 m or more inside the forest, 10 m or more from a road or path, at least 150 m apart |
 | `beetle_trap` | 1.7 | 0 to 50; beetle traps, 5 m or more inside the forest, in stands that are at least half conifers, at least 100 m apart |
 | `anthill` | 10.0 | 0 to 50; anthills, in conifer stands, in groups of 1 to 3 within 25 m |
-| `wood_piles` | 2.0 | 0 to 50; rows of 2 to 5 wood piles (mostly 3), 1 to 2.5 m beside an unpaved road or a track with forest on both sides, at least 150 m apart |
+| `wood_piles` | 2.0 | 0 to 50; rows of 2 to 5 wood piles (mostly 3) beside an unpaved road or a track with forest on both sides, 1 m from it, up to 2.5 m where something is in the way and up to 4 m on a bend, at least 150 m apart |
 
 ## `[rocks]`
 

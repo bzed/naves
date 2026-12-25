@@ -642,6 +642,8 @@ struct Pile {
     along: Point,
     /// The direction from the track to the pile.
     out: Point,
+    /// Its place in the row as drawn, which its id keeps when the row is cut.
+    index: u32,
 }
 
 impl Pile {
@@ -708,6 +710,7 @@ fn row_of(seed: u64, c: &Candidate, left: bool, at: Point, along: Point, half_m:
                 track,
                 along,
                 out: (-along.1 * side, along.0 * side),
+                index,
             })
         })
         .collect()
@@ -765,42 +768,63 @@ fn piles(
         return (objects, rows);
     }
     let tracks = Tracks::new(input, space);
-    let seed = input.project.vegetation.seed;
     // first the places where the whole row fits, then, while rows are missing, those where a part of it does
     for whole in [true, false] {
-        if rows >= wanted {
+        if rows < wanted {
+            rows += pile_pass(input, space, &tracks, whole, wanted - rows, &mut objects);
+        }
+    }
+    (objects, rows)
+}
+
+/// Builds up to `missing` rows into `objects` and returns their number: the best candidate of every tile, only those
+/// whose row fits in full when `whole`.
+fn pile_pass(
+    input: &ForestryInput<'_>,
+    space: &mut Space<'_>,
+    tracks: &Tracks,
+    whole: bool,
+    missing: usize,
+    objects: &mut Vec<ForestObject>,
+) -> usize {
+    let seed = input.project.vegetation.seed;
+    let kept = choose(input, ObjectKind::WoodPile, |tile, draw| {
+        let (at, along, half_m) = anchor(input, space, tracks, tile, draw.at)?;
+        let c = Candidate {
+            tile,
+            number: draw.number,
+            at,
+            yaw: 0.0,
+            model: model_of(ObjectKind::WoodPile, draw.pick)?,
+            weight: 1.0,
+        };
+        let row = row_of(seed, &c, draw.pick % 2 == 0, at, along, half_m);
+        let fit = fitting(space, tracks, &row).len();
+        (fit > 0 && (!whole || fit == row.len())).then_some((c, row))
+    });
+    let mut rows = 0;
+    for (c, row) in kept {
+        if rows >= missing {
             break;
         }
-        let kept = choose(input, ObjectKind::WoodPile, |tile, draw| {
-            let (at, along, half_m) = anchor(input, space, &tracks, tile, draw.at)?;
-            let c = Candidate {
-                tile,
-                number: draw.number,
-                at,
-                yaw: 0.0,
-                model: model_of(ObjectKind::WoodPile, draw.pick)?,
-                weight: 1.0,
-            };
-            let row = row_of(seed, &c, draw.pick % 2 == 0, at, along, half_m);
-            let fit = fitting(space, &tracks, &row).len();
-            (fit > 0 && (!whole || fit == row.len())).then_some((c, row))
-        });
-        for (c, row) in kept {
-            if rows >= wanted {
-                break;
-            }
-            let row = fitting(space, &tracks, &row);
-            let near = row
-                .iter()
-                .any(|p| space.has_within(ObjectKind::WoodPile, p.at, ROW_APART_M));
-            if row.is_empty() || near {
-                continue;
-            }
-            // seated first: a pile would be in the way of the next
-            let built: Vec<ForestObject> = row
-                .iter()
-                .zip(0..)
-                .filter_map(|(&Pile { model, at, yaw, .. }, index)| {
+        let row = fitting(space, tracks, &row);
+        let near = row
+            .iter()
+            .any(|p| space.has_within(ObjectKind::WoodPile, p.at, ROW_APART_M));
+        if row.is_empty() || near {
+            continue;
+        }
+        // seated first: a pile would be in the way of the next
+        let built: Vec<ForestObject> = row
+            .iter()
+            .filter_map(
+                |&Pile {
+                     model,
+                     at,
+                     yaw,
+                     index,
+                     ..
+                 }| {
                     Some(ForestObject {
                         id: ObjectId {
                             preset: FOREST_PRESET.to_owned(),
@@ -812,16 +836,16 @@ fn piles(
                         yaw,
                         seat: space.fits(model, at, yaw, false)?,
                     })
-                })
-                .collect();
-            for object in &built {
-                space.take(object);
-            }
-            objects.extend(built);
-            rows += 1;
+                },
+            )
+            .collect();
+        for object in &built {
+            space.take(object);
         }
+        objects.extend(built);
+        rows += 1;
     }
-    (objects, rows)
+    rows
 }
 
 /// The foot of a stand for a drawn point: [`INSIDE_M`] inside the forest edge that is within [`EDGE_REACH_M`].

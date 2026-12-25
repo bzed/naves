@@ -9311,17 +9311,16 @@ fn fit_pad(id: u64, ring: Vec<(f64, f64)>, blend_m: f64, level: f64, attached: A
 /// A placed road part (a piece, a junction or a panel) gets a pad under its catalog outline at the ground at its
 /// origin, [`FIT_PAD_BLEND_M`] of blend. A placed model's earthwork that is left out follows
 /// [`default_earthwork`]; with `fit` the ground is shaped to the outline the catalog has for it, and a model without
-/// an outline in the catalog gets no shape and a warning, one per model, which is the second value. A replaced bridge gets a pad at each port, as wide as the deck and
-/// [`FIT_PORT_LENGTH_M`] long, at the deck surface there, [`FIT_PORT_BLEND_M`] of blend. `earthwork = "none"` switches
-/// either off.
+/// an outline in the catalog gets no shape and a warning, one per model, which is the second value. A replaced bridge
+/// gets a pad at each port, as wide as the deck and [`FIT_PORT_LENGTH_M`] long, at the deck surface there,
+/// [`FIT_PORT_BLEND_M`] of blend. `earthwork = "none"` switches either off.
 ///
 /// The heights are read from `heightmap` ([`Heightmap::sample_game`]), which must be the terrain the finish edits made
-/// and the fit not yet: a pad
-/// leaves the ground at the model's origin as it found it. A model's own `scale` brings its outline, which a catalog
-/// gives in the model's game metres, to map metres, as does the deck the bridge was built with: those sizes are not
-/// scaled by `project.scale.horizontal`, which says how big the map is, not how big the game's models are. The heights
-/// are given back in real metres, which [`apply_terrain_edits`] scales once; a ring's points are map metres, as they
-/// are.
+/// and the fit not yet: a pad leaves the ground at the model's origin as it found it. A model's own `scale` brings its
+/// outline, which a catalog gives in the model's game metres, to map metres, as does the deck the bridge was built
+/// with: those sizes are not scaled by `project.scale.horizontal`, which says how big the map is, not how big the
+/// game's models are. The heights are given back in real metres, which [`apply_terrain_edits`] scales once; a ring's
+/// points are map metres, as they are.
 fn fit_shapes(
     models: &[(u64, &PlacedModel, (f64, f64))],
     bridges: &[(u64, &BridgeReplacement, &BuiltSpan)],
@@ -9421,10 +9420,9 @@ fn height_in_metres(height: f64, height_scale: f64) -> f64 {
 /// Places the models of `resolved` and replaces whole bridges by their entries, taking the objects of a replaced span
 /// out of `generated`, and returns what the world file gets.
 ///
-/// `heightmap` is the terrain the fit shapes made: a placed model stands on the ground at its position, as the game draws
-/// it, a replaced
-/// bridge at the deck less the model's deck height. `height_scale` is the project's height multiplier: an offset in
-/// metres is that many map metres times it.
+/// `heightmap` is the terrain the fit shapes made: a placed model stands on the ground at its position, as the game
+/// draws it, a replaced bridge at the deck less the model's deck height. `height_scale` is the project's height
+/// multiplier: an offset in metres is that many map metres times it.
 fn apply_object_edits(
     generated: &mut Vec<GeneratedObject>,
     resolved: ResolvedEdits,

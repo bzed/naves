@@ -1412,6 +1412,77 @@ fn a_place_with_room_for_the_whole_row_comes_first() {
 }
 
 #[test]
+fn a_cut_row_keeps_the_slots_of_the_drawn_row() {
+    let mut w = World::big();
+    // a track of 1 cm: every row has its middle there
+    w.track((1000.0, 1000.0), (1000.01, 1000.0));
+    // what ends 3 m west of it is in the way of the first pile of every row, of the first two of 4 and 5
+    w.keep(
+        KeepKind::Lot,
+        Outline::Ring {
+            outer: vec![
+                (900.0, 970.0),
+                (997.0, 970.0),
+                (997.0, 1030.0),
+                (900.0, 1030.0),
+            ],
+            holes: Vec::new(),
+        },
+    );
+    w.densities(only(PILES));
+    let built = w.build();
+    let rows = rows(&built);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    for row in rows.values() {
+        let slots: Vec<u32> = row.iter().map(|o| o.id.slot % 8).collect();
+        assert!(slots[0] >= 1, "{slots:?}");
+        // the end of the row fits, so the last pile gives the length that was drawn
+        let length = slots.last().expect("a pile") + 1;
+        for (o, slot) in row.iter().zip(slots) {
+            let x = 1000.0 + (f64::from(slot) - f64::from(length - 1) / 2.0) * 2.5;
+            assert!((o.at.0 - x).abs() < 0.02, "slot {slot} at {:?}", o.at);
+        }
+    }
+}
+
+#[test]
+fn a_row_is_set_out_past_what_stands_beside_the_track() {
+    let piles = |beside: Option<f64>| {
+        let mut w = World::big();
+        w.track((0.0, 1000.0), (2048.0, 1000.0));
+        if let Some(width) = beside {
+            for (low, high) in [(998.0 - width, 998.0), (1002.0, 1002.0 + width)] {
+                w.keep(
+                    KeepKind::Lot,
+                    Outline::Ring {
+                        outer: vec![(0.0, low), (2048.0, low), (2048.0, high), (0.0, high)],
+                        holes: Vec::new(),
+                    },
+                );
+            }
+        }
+        w.densities(only(PILES));
+        of(&w.build(), ObjectKind::WoodPile)
+            .into_iter()
+            .map(|o| (o.id.clone(), o.at))
+            .collect::<Vec<_>>()
+    };
+    let free = piles(None);
+    assert_ne!(free, Vec::new());
+    // a strip this wide from the road's edge needs a row this much further out than 1 m
+    for (width, out) in [(0.4, 0.5), (0.9, 1.0), (1.4, 1.5)] {
+        let set = piles(Some(width));
+        assert_eq!(set.len(), free.len(), "no row is shortened");
+        for ((id, at), (free_id, free_at)) in set.iter().zip(&free) {
+            assert_eq!(id, free_id);
+            assert!((at.0 - free_at.0).abs() < 1e-9);
+            let further = (at.1 - 1000.0).abs() - (free_at.1 - 1000.0).abs();
+            assert!((further - out).abs() < 1e-9, "{width}: {further}");
+        }
+    }
+}
+
+#[test]
 fn no_two_objects_touch() {
     let mut w = clearings();
     w.road((0.0, 1000.0), (2048.0, 1000.0), 3.0);
