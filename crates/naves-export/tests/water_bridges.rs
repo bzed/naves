@@ -310,3 +310,35 @@ fn a_hole_in_the_road_beside_a_deck_is_told() {
         bridges_near(&built, at(&p, 300.0, 500.0), 15.0)
     );
 }
+
+#[test]
+fn a_lake_whose_shore_is_dug_away_hangs_and_is_told() {
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_lake(&proj);
+    pit(&proj, 500.0, 430.0, 60.0);
+    let built = generate_with(&proj, &p, &env.tools(), water_stages(true), &quiet).unwrap();
+    assert!(
+        found(&built, Rule::WaterLeak)
+            .iter()
+            .any(|v| v.message.contains("hangs over the ground along")),
+        "{:?}",
+        found(&built, Rule::WaterLeak)
+    );
+}
+
+#[test]
+fn a_lake_comes_down_to_the_low_end_of_its_shore() {
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_lake_low_end(&proj);
+    let built = generate_with(&proj, &p, &env.tools(), water_stages(true), &quiet).unwrap();
+    let planes: Vec<f32> = built
+        .objects
+        .iter()
+        .zip(&built.heights)
+        .filter(|(object, _)| object.model.contains("lake_"))
+        .map(|(_, height)| *height)
+        .collect();
+    assert_ne!(planes.len(), 0);
+    // most of the shore lies at 500 m
+    assert!(planes.iter().all(|height| *height < 499.6), "{planes:?}");
+}

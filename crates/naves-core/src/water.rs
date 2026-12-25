@@ -12,6 +12,7 @@
 //! The flow network of those waterways is the [`network`] module, and the water levels along it are [`levels`].
 
 pub mod beds;
+pub mod beside;
 pub mod bridges;
 pub mod crossings;
 pub mod levels;

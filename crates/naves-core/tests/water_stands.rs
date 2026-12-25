@@ -150,14 +150,20 @@ fn pond_beside(z: f64) -> (Heightmap, FlowNetwork, Levels, LakePlanes, f64) {
 fn a_lake_comes_down_a_little_for_a_road() {
     let (_, _, under, planes, _) = pond_beside(99.5);
     assert!((under.lake_level["pond"] - (99.5 - ROAD_DRY_M)).abs() < 1e-6);
-    assert_eq!(planes.left_out.len(), 0);
+    // the water goes up to the ground of the road
+    assert!(
+        planes
+            .planes
+            .iter()
+            .any(|plane| plane.holds((262.0, 200.0)))
+    );
 }
 
 #[test]
 fn a_lake_is_smaller_beside_a_road_that_lies_far_below_it() {
     let (base, net, under, planes, lowered) = pond_beside(97.0);
     assert!(lowered.abs() < 1e-9, "the lake keeps its level: {lowered}");
-    assert_ne!(planes.left_out.len(), 0);
+    assert_ne!(planes.undug["pond"].len(), 0);
     let mut y = 150.0;
     while y <= 250.0 {
         for x in [265.5, 268.0, 270.5] {

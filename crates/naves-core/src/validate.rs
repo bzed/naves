@@ -322,6 +322,9 @@ pub enum Rule {
     /// deepest that a player wades through instead of swimming (spec 5.5, water plan Task 5). The message names the
     /// lake, the depth its water reaches and the depth of the bed its setting asks for.
     LakeTooShallow,
+    /// A lake that gets no water and no bed: the ground around it is too low for its water to end in it, or it is so small
+    /// that the terrain's grid would make a square hole of it. The message names the lake, its size and which of the two.
+    LakeLeftOut,
     /// A reach of water wider than the rows of pieces its own banks hold: the water cannot be covered without a row
     /// reaching over the crest of its channel, or without a piece wider than its class's largest scale (spec 5.5, water
     /// plan Task 6, ruling 4 of the second round). The message names the reach, the width the water needs and the width
@@ -349,7 +352,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 106] = [
+    pub const ALL: [Rule; 107] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -448,6 +451,7 @@ impl Rule {
         Rule::WaterwayLoopCut,
         Rule::WaterwayUphill,
         Rule::LakeTooShallow,
+        Rule::LakeLeftOut,
         Rule::RiverWiderThanPieces,
         Rule::WaterLeak,
         Rule::WaterClearance,
@@ -503,6 +507,7 @@ impl Rule {
                 | Rule::WaterwayLoopCut
                 | Rule::WaterwayUphill
                 | Rule::LakeTooShallow
+                | Rule::LakeLeftOut
                 | Rule::RiverWiderThanPieces
                 | Rule::WaterLeak
                 | Rule::WaterClearance
@@ -617,6 +622,7 @@ impl Rule {
             Rule::WaterwayLoopCut => "waterway_loop_cut",
             Rule::WaterwayUphill => "waterway_uphill",
             Rule::LakeTooShallow => "lake_too_shallow",
+            Rule::LakeLeftOut => "lake_left_out",
             Rule::RiverWiderThanPieces => "river_wider_than_pieces",
             Rule::WaterLeak => "water_leak",
             Rule::WaterClearance => "water_clearance",

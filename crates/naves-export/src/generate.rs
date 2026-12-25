@@ -1396,7 +1396,7 @@ fn lower_under_roads(
             .iter()
             .any(|ford| ford.holds_within(stand.at, 2.0 * cell))
     });
-    let caps = Caps::of(
+    let mut caps = Caps::of(
         &plan.network,
         &plan.levels,
         &plan.planes,
@@ -1404,10 +1404,17 @@ fn lower_under_roads(
         cell,
         (REACH_LOWER_MAX_M, LAKE_LOWER_FOR_ROADS_M),
     );
+    // a lake comes down for its own shore as well
+    let shores =
+        naves_core::water::pieces::natural_levels(base, &plan.network, &plan.levels, &stands);
+    for (lake, level) in &shores {
+        let cap = caps.lakes.entry(lake.clone()).or_insert(*level);
+        *cap = cap.min(*level);
+    }
     let (levels, findings) =
         naves_core::water::levels::water_levels_under(&plan.network, base, &caps);
     progress(&format!(
-        "Water under the roads: {} reaches and {} lakes taken down",
+        "Water under the roads and the shores: {} reaches and {} lakes taken down",
         caps.reaches.len(),
         caps.lakes.len()
     ));
@@ -1994,6 +2001,71 @@ fn wet_findings(
         );
     }
     out
+}
+
+/// The `water_leak` findings of the edges of the lakes that hang over the finished ground
+/// ([`naves_core::water::beside::hanging_edges`]): one per lake at its worst place, for a lake `told` has none of.
+fn hanging_lake_findings(
+    roads: &Roads,
+    sheets: &[naves_core::water::wet::WaterSheet],
+    ground: &Heightmap,
+    told: &[Violation],
+    progress: &dyn Fn(&str),
+) -> Vec<Violation> {
+    let _span = tracing::debug_span!("fn.hanging_lake_findings").entered();
+    let Some(plan) = roads.water.as_ref() else {
+        return Vec::new();
+    };
+    let lakes: BTreeSet<&str> = plan.network.lakes.iter().map(|l| l.id.as_str()).collect();
+    let far = f64::from(ground.size.saturating_sub(1)) * f64::from(ground.cell_m);
+    let edges =
+        naves_core::water::beside::hanging_edges(sheets, &|water| lakes.contains(water), &|p| {
+            // a lake that goes on over the edge of the map has no ground there
+            if (0.0..=far).contains(&p.0) && (0.0..=far).contains(&p.1) {
+                ground.sample_game(p.0, p.1)
+            } else {
+                f64::NAN
+            }
+        });
+    // each lake's metres and its worst place
+    let mut worst: BTreeMap<&str, (f64, &naves_core::water::beside::HangingEdge)> = BTreeMap::new();
+    for edge in &edges {
+        let entry = worst.entry(edge.lake.as_str()).or_insert((0.0, edge));
+        entry.0 += edge.length_m;
+        if edge.hang_m > entry.1.hang_m {
+            entry.1 = edge;
+        }
+    }
+    let laid: BTreeSet<&str> = sheets
+        .iter()
+        .map(|sheet| sheet.water.as_str())
+        .filter(|water| lakes.contains(water))
+        .collect();
+    progress(&format!(
+        "Lakes: {} of {} with water, {} with an edge that hangs, over {:.0} m",
+        laid.len(),
+        lakes.len(),
+        worst.len(),
+        worst.values().fold(0.0, |sum, (metres, _)| sum + metres)
+    ));
+    worst
+        .into_iter()
+        .filter(|(lake, _)| {
+            let named = format!("the water of lake {lake} ");
+            !told
+                .iter()
+                .chain(&plan.findings)
+                .any(|v| v.rule == Rule::WaterLeak && v.message.starts_with(&named))
+        })
+        .map(|(lake, (metres, edge))| Violation {
+            rule: Rule::WaterLeak,
+            at: edge.at,
+            message: format!(
+                "the edge of lake {lake} hangs over the ground along {metres:.0} m, {:.2} m high at the worst place",
+                edge.hang_m
+            ),
+        })
+        .collect()
 }
 
 /// The `bridge_end_hole` findings: every end of a bridge where the carriageway has neither the deck nor ground under it
@@ -10809,6 +10881,13 @@ pub(crate) fn generate_in_pool(
         if let Some(surfaces) = water_surfaces.as_ref() {
             let sheets = naves_core::water::wet::Sheets::of(&surfaces.sheets);
             tie_findings.extend(wet_findings(&roads, &rail_track, &sheets, &heightmap));
+            tie_findings.extend(hanging_lake_findings(
+                &roads,
+                &surfaces.sheets,
+                &heightmap,
+                &violations,
+                progress,
+            ));
         }
         let holes = bridge_end_findings(&roads, &heightmap, progress);
         // a map without water keeps the report it had

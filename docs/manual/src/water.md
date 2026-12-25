@@ -63,7 +63,12 @@ no water.
   more than 20 m. A dry creek is the normal case: on the Berchtesgaden example 55 of 57 km of creeks have no water, and
   a stretch with stone groups only counts as dry bed.
 - **Lakes.** The bed lies `[water] lake_depth_m` (3 m by default, [project file](project-file.md#water)) below the
-  level. The shore runs 1:5 for its first 5 m and then 1:2.
+  level. The shore runs 1:5 for its first 5 m and then 1:2. The shore you see is the line where the ground meets the
+  water: the edges of the planes lie under ground everywhere, and no corner stands more than 5 cm out of it. For that the
+  lake first comes down, by at most 1 m; then ground beside it is raised, by at most 30 cm. A part of the lake beside
+  lower ground, such as a valley or a road, stays dry, and no bed is dug there. A small hollow closed in by
+  the lake is filled with water as it is. A lake that gets no shore of its own shape this way, mostly a pond of less than
+  100 m² or one on a slope, gets neither water nor bed (`lake_left_out`).
 
 ## Beside roads, tracks and lots
 
@@ -112,6 +117,7 @@ All are explained in [Troubleshooting](troubleshooting.md).
 | `waterway_tunnel_omitted` | a waterway in a tunnel was left out |
 | `waterway_uphill` | the water stands above its ground, or ends under its lake |
 | `lake_too_shallow` | no place of the lake is deep enough to swim in |
+| `lake_left_out` | a small lake, or one on a slope, got neither water nor bed |
 | `river_wider_than_pieces` | part of a wide river has no water piece |
 | `water_leak` | a water surface can be seen hanging over dry ground, or ending in the air |
 | `water_clearance` | a bridge deck is less than 2 m over the water |

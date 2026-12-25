@@ -517,6 +517,18 @@ should be swimmable is drawn too small in OpenStreetMap, or the project's depth 
 `lake_depth_m` (no lower than 1.5 m, the depth a player swims in) or accept the shallow water. Only the build reports it,
 not the GUI or the MCP tools.
 
+**`lake_left_out` (warning)**
+A lake gets neither water nor bed; the place is plain ground, and nothing is wrong with the map. The message gives one of
+two reasons:
+
+- "it is so small that the terrain's grid would make a square hole of it": the terrain has a height every few metres only
+  (4 m on the example), too few for a shore that follows the outline. Draw the pond larger in OpenStreetMap to get it.
+- "the ground around it is too low for its water to end in it": it lies on a slope, or beside a valley or a road, and the
+  edge of its water would hang in the air over most of it, also after the lake came down by 1 m. Level the ground around
+  it with a height edit.
+
+Only the build reports it, not the GUI or the MCP tools.
+
 **`bridge_end_hole` (warning)**
 The road at the end of a bridge has neither the deck nor ground under it: at least 0.5 m² of the carriageway within 8 m
 of the deck lie more than 0.3 m above the ground. The build raises the ground there to the road, except where that would
@@ -535,7 +547,7 @@ OpenStreetMap (a `width` tag on the way, or a smaller area of a river), or accep
 bank. Only the build reports it, not the GUI or the MCP tools.
 
 **`water_leak` (warning)**
-Water where it should not be seen. Three cases give the finding:
+Water where it should not be seen. Four cases give the finding:
 
 - **A reach.** The visible edge of the pieces, as they are laid, stands more than 1.0 m over dry ground, along 10 m of
   the reach's length or more: the ground beside the water lies far under the water surface, so the edge of the water
@@ -548,14 +560,14 @@ Water where it should not be seen. Three cases give the finding:
   0.3 m over the ground, which is where the road or its earthwork lies lower than the water, and no other piece of
   water lies over that place, the finding says "ends in the air at a culvert" with the worst place and how many ends of the reach
   are open.
-- **A lake.** A lake is covered with square planes of the game (`lake_50x50`) turned to the narrowest rectangle around its
-  outline, and only where they meet the map and touch the lake's water. The ground inside a plane but outside the lake's
-  outline is raised to 0.1 m over the water so that no water is seen on land, but only where that raises it by 1 m or
-  less. Where it would take more, a square is split into four, down to about 7 m, and what is still under the water
-  stays as it is: the water is seen over the land there. A waterway that flows in or out of the lake keeps its own
-  ground too. One finding per lake names it, how many square metres of ground outside the outline lie under its water
-  (more than 0.3 m, 16 m2 or more) and how deep the worst place is, which is the place of the finding. Draw the lake's
-  outline more closely in OpenStreetMap, or accept the water at its shore.
+- **A lake.** Ground outside the lake's outline lies under its water: an island drawn there, or the channel of a waterway
+  that flows in or out, which keeps its own ground. One finding per lake names it, how many square metres lie under the
+  water (more than 0.3 m, 16 m2 or more) and how deep the worst place is, which is the place of the finding. Draw the
+  lake's outline more closely in OpenStreetMap, or accept the water at its shore.
+- **The edge of a lake.** An edge or a corner of its planes (`lake_50x50`) stands more than 5 cm over the finished ground,
+  and no other water hides it. The planes are chosen so that none does; this is left where a road, a track or a waterway
+  took the ground away afterwards. One finding per lake that has none of the kind above, with the length and the worst
+  place.
 
 Only the build reports it, not the GUI or the MCP tools.
 

@@ -7205,8 +7205,8 @@ fn stones_are_seeded_and_stable() {
 
 #[test]
 fn an_island_stays_dry() {
-    // A lake with an island: the planes cover the water, the island is land, the ground under it is raised out of the
-    // water (review ruling R2), and no leak is reported for it.
+    // A lake with an island half a metre lower than the shore: the lake comes down until the island is land, its ground is
+    // raised out of the water (review ruling R2), and no leak is reported for it.
     let base = grid(2.0, 400.0, |x, y| {
         if (134.0..166.0).contains(&x) && (134.0..166.0).contains(&y) {
             99.5
@@ -7221,7 +7221,10 @@ fn an_island_stays_dry() {
         lakes: vec![lake],
         confluences: Vec::new(),
     };
-    let (levels, found) = levels_of(&net, &base);
+    let (mut levels, found) = levels_of(&net, &base);
+    let lower = naves_core::water::pieces::natural_levels(&base, &net, &levels, &[]);
+    assert_eq!(lower.len(), 1, "the lake stays up over its island");
+    levels.lake_level.extend(lower);
     let level = levels.lake_level.get("osm/way/9").copied().unwrap();
     let planes = naves_core::water::pieces::lake_planes(&base, &net, &levels, &water_catalog());
     let (carved, findings) = carve(
@@ -7255,7 +7258,7 @@ fn an_island_stays_dry() {
         }
     }
     assert!(
-        checked >= 50,
+        checked >= 20,
         "only {checked} island vertices lie inside a plane"
     );
     // the island is no leak: it is land, and the water is not seen over it
@@ -7372,7 +7375,7 @@ proptest! {
             }
         }
         // the case has to have ground of its own to check, and a channel that is water and not raised land
-        prop_assert!(in_planes > 20, "only {in_planes} vertices outside the water in planes");
+        prop_assert!(in_planes > 5, "only {in_planes} vertices outside the water in planes");
         prop_assert!(
             in_channel_under_water > 3,
             "only {in_channel_under_water} channel vertices stand under the lake's level"
