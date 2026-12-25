@@ -294,3 +294,10 @@ path = "fuzz_targets/model_centre.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "building_shape"
+path = "fuzz_targets/building_shape.rs"
+test = false
+doc = false
+bench = false

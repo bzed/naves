@@ -6,6 +6,7 @@
 pub mod bridgefit;
 pub mod bridgeground;
 pub mod bridgekind;
+pub mod buildings;
 mod byte_raster;
 pub mod catalog;
 pub mod checks;
