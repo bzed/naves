@@ -28,7 +28,8 @@ All notable changes to this project are documented here. The format follows
   `water_corner` tells the corners of water pieces that are left over the ground.
 
 - **Streams run into the fill of a road through a pipe** (with the water stage, which is still off): where the fill at a
-  culvert is high and steep enough, a concrete pipe sticks out of it on both sides with the stream in it.
+  culvert is high and steep enough, a concrete pipe sticks out of it on both sides with the stream in it. No pipe is
+  laid where no water is seen before the fill.
 
 - **Water makes room beside the roads and tracks as they are built** (with the water stage, which is still off): a river
   or stream with no room for its bed moves up to 10 m to the side once the pieces are laid, without its level rising, and

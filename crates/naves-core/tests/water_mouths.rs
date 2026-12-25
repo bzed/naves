@@ -48,7 +48,7 @@ fn a_stream_runs_into_a_high_fill_through_a_pipe_on_both_sides() {
     let (net, levels, spans) = stream(WaterClass::Stream, 3.0);
     let water = levels.reach_surface["w"][0].1;
     let ground = fill(water, 2.5, 1.0);
-    let pipes = pipe_mouths(&net, &levels, &spans, &pipe(), &ground, &[]);
+    let pipes = pipe_mouths(&net, &levels, &spans, &pipe(), &ground, &|_| true, &[]);
     assert!(pipes.len() >= 2, "{pipes:?}");
     let ids: std::collections::BTreeSet<_> = pipes.iter().map(|p| p.object.id.clone()).collect();
     assert_eq!(ids.len(), pipes.len());
@@ -86,7 +86,15 @@ fn a_low_or_a_flat_fill_gets_no_pipe_and_a_lower_one_a_narrower_pipe() {
     let (net, levels, spans) = stream(WaterClass::Stream, 3.0);
     let water = levels.reach_surface["w"][0].1;
     let of = |high: f64, run: f64| {
-        pipe_mouths(&net, &levels, &spans, &pipe(), &fill(water, high, run), &[])
+        pipe_mouths(
+            &net,
+            &levels,
+            &spans,
+            &pipe(),
+            &fill(water, high, run),
+            &|_| true,
+            &[],
+        )
     };
     assert_eq!(of(0.4, 1.0).len(), 0);
     assert_eq!(of(2.5, 8.0).len(), 0);
@@ -101,7 +109,7 @@ fn no_pipe_lies_where_one_does_or_where_no_culvert_is() {
     let water = levels.reach_surface["w"][0].1;
     let ground = fill(water, 2.5, 1.0);
     let of = |net: &FlowNetwork, spans: &Spans, laid: &[Pt]| {
-        pipe_mouths(net, &levels, spans, &pipe(), &ground, laid).len()
+        pipe_mouths(net, &levels, spans, &pipe(), &ground, &|_| true, laid).len()
     };
     let both = of(&net, &spans, &[]);
     assert!(of(&net, &spans, &[(192.5, 200.0)]) < both);
@@ -109,12 +117,36 @@ fn no_pipe_lies_where_one_does_or_where_no_culvert_is() {
     let (river, _, _) = stream(WaterClass::River, 8.0);
     assert_eq!(of(&river, &spans, &[]), 0);
     // ground with no height
-    let none = pipe_mouths(&net, &levels, &spans, &pipe(), &|_| f64::NAN, &[]);
+    let none = pipe_mouths(
+        &net,
+        &levels,
+        &spans,
+        &pipe(),
+        &|_| f64::NAN,
+        &|_| true,
+        &[],
+    );
     assert_eq!(none.len(), 0);
     let odd = Pipe {
         diameter: 0.0,
         ..pipe()
     };
-    let odd = pipe_mouths(&net, &levels, &spans, &odd, &ground, &[]);
+    let odd = pipe_mouths(&net, &levels, &spans, &odd, &ground, &|_| true, &[]);
     assert_eq!(odd.len(), 0);
+}
+
+#[test]
+fn no_pipe_lies_where_no_water_is_seen_before_the_fill() {
+    let (net, levels, spans) = stream(WaterClass::Stream, 3.0);
+    let water = levels.reach_surface["w"][0].1;
+    let ground = fill(water, 2.5, 1.0);
+    // the pieces west of the road end `short` metres before the fill comes up through the water
+    let west = |short: f64| {
+        let seen = move |p: Pt| p.0 > 200.0 || p.0 < 192.5 - short;
+        let pipes = pipe_mouths(&net, &levels, &spans, &pipe(), &ground, &seen, &[]);
+        assert!(pipes.iter().any(|p| p.object.x > 200.0));
+        pipes.iter().any(|p| p.object.x < 200.0)
+    };
+    assert!(west(1.0));
+    assert!(!west(6.0));
 }

@@ -11158,12 +11158,20 @@ pub(crate) fn generate_in_pool(
     ) {
         (Some(plan), Some(pipe)) => {
             let laid: Vec<(f64, f64)> = pipes.iter().map(|p| (p.object.x, p.object.y)).collect();
+            let sheets = water_surfaces.as_ref().map_or(&[][..], |w| &w.sheets);
+            let water = naves_core::water::wet::Sheets::of(sheets);
+            let seen = |p: (f64, f64)| {
+                water
+                    .at(p)
+                    .is_some_and(|(surface, _)| surface > heightmap.sample_game(p.0, p.1))
+            };
             naves_core::water::mouths::pipe_mouths(
                 &plan.network,
                 &plan.levels,
                 &plan.spans,
                 pipe,
                 &road_at,
+                &seen,
                 &laid,
             )
         }

@@ -8,7 +8,7 @@
 //! ground along the stream from each end of a culvert's span, finds the place where the ground comes up through the water,
 //! and lays a pipe there that sticks out of the fill with the water in its lower part and goes in until the fill covers it.
 //! The pipe is as wide as the fill has room for, between [`MOUTH_MIN_M`] and [`MOUTH_MAX_M`]. A lower or a flatter fill gets
-//! none.
+//! none, and so does a stream without water to see before the fill: its pieces may have been left out there.
 
 use std::collections::BTreeMap;
 
@@ -48,6 +48,9 @@ const PIPES_MAX: u32 = 2;
 
 /// How far two mouths, or a mouth and a pipe that is laid already, are apart, in metres.
 const APART_M: f64 = 3.0;
+
+/// How far from the outer end of a pipe the water may begin, in metres.
+const DRY_M: f64 = 3.0;
 
 /// The step the width of a pipe is tried in, in metres.
 const WIDTH_STEP_M: f64 = 0.1;
@@ -116,6 +119,8 @@ impl Way {
 struct Mouth {
     /// The outer end of the pipe on the ground plan.
     at: Pt,
+    /// Where the ground comes up through the water, in metres along the way.
+    shore: f64,
     /// The unit heading into the fill.
     into: Pt,
     /// Its outer diameter, in metres.
@@ -189,6 +194,7 @@ fn mouth(
             if covered(inner - width / 2.0, inner, top) {
                 return Some(Mouth {
                     at,
+                    shore,
                     into,
                     width,
                     bottom,
@@ -201,9 +207,16 @@ fn mouth(
     None
 }
 
+/// Whether water is seen before the `mouth`, within [`DRY_M`] of it.
+fn before_it(way: &Way, mouth: &Mouth, inward: f64, seen: &dyn Fn(Pt) -> bool) -> bool {
+    std::iter::successors(Some(0.0), |out| Some(out + STEP_M))
+        .take_while(|&out| out <= DRY_M)
+        .any(|out| seen(point_along(&way.points, mouth.shore - inward * out)))
+}
+
 /// The pipes at the mouths of the culverts of the small streams of `net`: the spans of `spans` that a road or a track takes,
-/// or OpenStreetMap draws in a culvert. `ground` is the finished terrain and `laid` where pipes lie already. The order is
-/// that of the reaches, and along each that of its spans.
+/// or OpenStreetMap draws in a culvert. `ground` is the finished terrain, `seen` whether water is seen at a place, and `laid`
+/// where pipes lie already. The order is that of the reaches, and along each that of its spans.
 #[must_use]
 pub fn pipe_mouths(
     net: &FlowNetwork,
@@ -211,6 +224,7 @@ pub fn pipe_mouths(
     spans: &Spans,
     pipe: &Pipe,
     ground: &dyn Fn(Pt) -> f64,
+    seen: &dyn Fn(Pt) -> bool,
     laid: &[Pt],
 ) -> Vec<PlacedPipe> {
     let _span = tracing::debug_span!("fn.water.pipe_mouths").entered();
@@ -261,6 +275,9 @@ pub fn pipe_mouths(
                 };
                 let near = |p: &Pt| (p.0 - mouth.at.0).hypot(p.1 - mouth.at.1) < APART_M;
                 if taken.iter().any(near) {
+                    continue;
+                }
+                if !before_it(&way, &mouth, inward, seen) {
                     continue;
                 }
                 taken.push(mouth.at);
