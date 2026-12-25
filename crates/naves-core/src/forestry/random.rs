@@ -15,7 +15,7 @@ use rand_core::Rng;
 use rayon::prelude::*;
 
 use super::mapped::{ladder_to, model_of, step, view_bearing};
-use super::models::{ForestModel, ObjectKind};
+use super::models::{FOREST_MODELS, ForestModel, ObjectKind};
 use super::space::{Space, foot_of, outline_distance};
 use super::{FOREST_PRESET, ForestObject, ForestryInput, ForestryReport, KindReport};
 use crate::fill::poisson::unit;
@@ -309,6 +309,19 @@ fn place(
 
 fn feature(kind: ObjectKind, tile: (i32, i32)) -> String {
     format!("{}:{}:{}", kind_name(kind), tile.0, tile.1)
+}
+
+/// Whether `text` is the feature of the id of a random object: a kind and two tile numbers.
+pub(super) fn is_random_feature(text: &str) -> bool {
+    let mut parts = text.split(':');
+    let kind = parts.next();
+    let number = |part: Option<&str>| part.is_some_and(|p| p.parse::<i32>().is_ok());
+    FOREST_MODELS
+        .iter()
+        .any(|m| kind == Some(kind_name(m.kind)))
+        && number(parts.next())
+        && number(parts.next())
+        && parts.next().is_none()
 }
 
 /// The candidate of a draw for an object of `model` at its drawn place, when it is free there.

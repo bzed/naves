@@ -501,6 +501,17 @@ pub struct Tilt {
     pub azimuth: f64,
 }
 
+/// Placed objects that may lean: each with the height of its author's zero and its tilt, in step.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Leaning {
+    /// The objects.
+    pub objects: Vec<PlacedObject>,
+    /// The height of the author's zero of each object, in metres.
+    pub zeros_m: Vec<f32>,
+    /// The tilt of each object.
+    pub tilts: Vec<Tilt>,
+}
+
 /// The images of a model's x, y and z axes, each as (east, up, north), of an object turned by `yaw` radians
 /// clockwise from north, then leaned by `tilt` (after the yaw, so that its up axis leans towards the compass
 /// direction of the tilt) and scaled by `scale`.

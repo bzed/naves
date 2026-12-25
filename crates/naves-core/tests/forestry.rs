@@ -13,13 +13,14 @@
 use std::collections::BTreeMap;
 
 use naves_core::fill::Form;
+use naves_core::forestry::edits::{EditedForest, apply_forest_edits};
 use naves_core::forestry::mapped::{LeftOut, mapped};
-use naves_core::forestry::models::{FOREST_MODELS, ForestModel, ObjectKind};
+use naves_core::forestry::models::{FOREST_MODELS, ForestModel, ObjectKind, seat_of};
 use naves_core::forestry::random::{Placed, TILE_M, stands};
 use naves_core::forestry::space::{Space, kept_free};
 use naves_core::forestry::{ForestObject, ForestryBuilt, ForestryInput, build};
 use naves_core::heightmap::{Heightmap, MapGeo};
-use naves_core::objects::ObjectId;
+use naves_core::objects::{ObjectId, Override, PinnedEdit, PlacedObject, Tilt};
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceClass, SurfaceGrid};
 use naves_core::surround::{
@@ -1592,4 +1593,452 @@ fn another_kinds_density_moves_nothing_that_is_chosen_again() {
         }
         assert!(both.len() > 5, "{both:?}");
     }
+}
+
+// The user's edits (design 5.7).
+
+const FOREIGN: &str = "dz\\structures\\residential\\misc\\misc_bench.p3d";
+
+/// A forest world without random objects.
+fn edit_world() -> World {
+    let mut w = World::new();
+    w.densities([0.0; 6]);
+    w
+}
+
+fn node_id(node: i64) -> ObjectId {
+    forest_id(&format!("node/{node}"), 0)
+}
+
+fn forest_id(feature: &str, slot: u32) -> ObjectId {
+    ObjectId {
+        preset: "forest".to_owned(),
+        feature: feature.to_owned(),
+        slot,
+    }
+}
+
+/// An edit of `id` that was made for `model` at `at`, unturned.
+fn pinned(id: ObjectId, model: &ForestModel, at: (f64, f64), edit: Override) -> PinnedEdit {
+    PinnedEdit {
+        id,
+        generated_model: model.path.to_owned(),
+        generated_at: at,
+        generated_yaw: 0.0,
+        edit,
+    }
+}
+
+fn moved(at: (f64, f64), yaw: f64) -> Override {
+    Override::Moved {
+        x: at.0,
+        y: at.1,
+        yaw,
+    }
+}
+
+fn replaced(model: &str) -> Override {
+    Override::Replaced {
+        model: model.to_owned(),
+    }
+}
+
+fn apply(w: &World, edits: &[PinnedEdit]) -> EditedForest {
+    let mut built = w.build();
+    apply_forest_edits(&mut built, edits, &w.heightmap)
+}
+
+/// The object, zero and tilt at `i`, after checking that the three lists are in step.
+fn at_index(edited: &EditedForest, i: usize) -> (&PlacedObject, f32, Tilt) {
+    let o = &edited.objects;
+    assert_eq!(o.zeros_m.len(), o.objects.len());
+    assert_eq!(o.tilts.len(), o.objects.len());
+    (&o.objects[i], o.zeros_m[i], o.tilts[i])
+}
+
+fn only_one(edited: &EditedForest) -> (&PlacedObject, f32, Tilt) {
+    assert_eq!(edited.objects.objects.len(), 1, "{:?}", edited.objects);
+    at_index(edited, 0)
+}
+
+fn mask_of(kept: &[KeptShape]) -> ExclusionMask {
+    ExclusionMask::new(
+        &Surroundings {
+            lines: Vec::new(),
+            kept: kept.to_vec(),
+        },
+        MAP,
+    )
+}
+
+fn close(a: (f64, f64), b: (f64, f64)) -> bool {
+    dist(a, b) < 1e-9
+}
+
+/// A world on a slope with one mapped stand in the middle.
+fn sloped_stand() -> (World, ForestObject, ObjectId) {
+    let mut w = edit_world();
+    w.base = plane(5.0);
+    w.heightmap = plane(5.0);
+    let node = w.stand(MID);
+    let built = w.build();
+    assert_eq!(built.objects.len(), 1);
+    (w, built.objects[0].clone(), node_id(node))
+}
+
+#[test]
+fn without_edits_every_object_stays_as_built() {
+    let (w, stand, id) = sloped_stand();
+    let edited = apply(&w, &[]);
+    let (o, zero, tilt) = only_one(&edited);
+    assert_eq!(o.id, Some(id));
+    assert_eq!(o.model, stand.model.path);
+    assert!(close((o.x, o.y), stand.at));
+    assert!((o.yaw - stand.yaw).abs() < 1e-9);
+    assert!((o.scale - 1.0).abs() < 1e-9);
+    assert!((f64::from(zero) - stand.seat.zero_m).abs() < 1e-4);
+    assert_eq!(tilt, stand.seat.tilt);
+    assert_eq!(edited.kept, kept_free(&stand));
+    assert!(edited.orphans.is_empty() && edited.applied.is_empty());
+}
+
+#[test]
+fn a_moved_stand_takes_the_ground_of_its_new_place() {
+    let (w, stand, id) = sloped_stand();
+    let to = (stand.at.0 + 50.0, stand.at.1);
+    let edit = pinned(id.clone(), stand.model, stand.at, moved(to, stand.yaw));
+    let edited = apply(&w, &[edit]);
+    let (o, zero, _) = only_one(&edited);
+    assert!(close((o.x, o.y), to));
+    let seat = seat_of(stand.model, to, stand.yaw, &w.heightmap);
+    assert!((f64::from(zero) - seat.zero_m).abs() < 1e-4);
+    assert!(f64::from(zero) - stand.seat.zero_m > 3.0);
+    assert_eq!(edited.applied, [id]);
+    let mask = mask_of(&edited.kept);
+    assert!(mask.blocked(to, Form::Tree));
+    assert!(!mask.blocked((stand.at.0 - 5.0, stand.at.1), Form::Bush));
+}
+
+#[test]
+fn a_moved_object_stands_where_the_user_put_it_whatever_the_rules_say() {
+    let mut w = edit_world();
+    w.road((0.0, 300.0), (MAP, 300.0), 3.0);
+    let node = w.stand(MID);
+    let stand = w.build().objects[0].clone();
+    let edit = pinned(
+        node_id(node),
+        stand.model,
+        stand.at,
+        moved((100.0, 300.0), 1.25),
+    );
+    let edited = apply(&w, &[edit]);
+    let (o, _, _) = only_one(&edited);
+    assert!(close((o.x, o.y), (100.0, 300.0)));
+    assert!((o.yaw - 1.25).abs() < 1e-12);
+}
+
+#[test]
+fn a_turned_shack_is_seated_anew() {
+    let mut w = edit_world();
+    let node = w.feeding(MID);
+    let shack = w.build().objects[0].clone();
+    assert_eq!(shack.model.kind, ObjectKind::Shack);
+    let yaw = shack.yaw + std::f64::consts::FRAC_PI_2;
+    let edit = pinned(node_id(node), shack.model, shack.at, moved(shack.at, yaw));
+    // the finished terrain is steep, so that the turn moves the corners
+    let steep = plane(20.0);
+    let edited = apply_forest_edits(&mut w.build(), &[edit], &steep);
+    let (o, zero, _) = only_one(&edited);
+    assert!((o.yaw - yaw).abs() < 1e-12);
+    let seat = seat_of(shack.model, shack.at, yaw, &steep);
+    assert!((f64::from(zero) - seat.zero_m).abs() < 1e-4);
+    let unturned = seat_of(shack.model, shack.at, shack.yaw, &steep);
+    assert!((f64::from(zero) - unturned.zero_m).abs() > 0.05);
+    let turned = ForestObject { yaw, seat, ..shack };
+    assert_eq!(edited.kept, kept_free(&turned));
+}
+
+#[test]
+fn a_deleted_one_keeps_nothing_free_and_is_not_replaced() {
+    let mut w = World::big();
+    w.densities(only(2));
+    let built = w.build();
+    let gone = built.objects[0].clone();
+    let edit = pinned(gone.id.clone(), gone.model, gone.at, Override::Deleted);
+    let edited = apply(&w, &[edit]);
+    assert_eq!(edited.objects.objects.len(), built.objects.len() - 1);
+    assert!(
+        edited
+            .objects
+            .objects
+            .iter()
+            .all(|o| o.id.as_ref() != Some(&gone.id))
+    );
+    assert!(!mask_of(&edited.kept).blocked(gone.at, Form::Tree));
+    assert_eq!(edited.applied, [gone.id]);
+    assert_eq!(edited.orphans.len(), 0);
+}
+
+#[test]
+fn a_replacement_by_a_foreign_model_stands_on_its_zero() {
+    let (w, stand, id) = sloped_stand();
+    let edit = pinned(id.clone(), stand.model, stand.at, replaced(FOREIGN));
+    let edited = apply(&w, &[edit]);
+    let (o, zero, tilt) = only_one(&edited);
+    assert_eq!(o.model, FOREIGN);
+    assert!(close((o.x, o.y), stand.at));
+    assert!((o.yaw - stand.yaw).abs() < 1e-12);
+    let ground = w.heightmap.sample_game(stand.at.0, stand.at.1);
+    assert!((f64::from(zero) - ground).abs() < 1e-4);
+    assert_eq!(tilt, Tilt::default());
+    assert_eq!(edited.applied, [id]);
+    let mask = mask_of(&edited.kept);
+    for form in [Form::Tree, Form::Bush] {
+        assert!(mask.blocked((stand.at.0 + 2.5, stand.at.1), form));
+        assert!(!mask.blocked((stand.at.0 + 4.5, stand.at.1), form));
+        // the view of the stand is gone
+        assert!(!mask.blocked((stand.at.0 - 12.0, stand.at.1), form));
+    }
+}
+
+#[test]
+fn a_replacement_by_a_model_of_the_table_gets_its_seat_and_shapes() {
+    let (w, stand, id) = sloped_stand();
+    let other = FOREST_MODELS
+        .iter()
+        .find(|m| m.kind == ObjectKind::Stand && m.path != stand.model.path)
+        .expect("there are two stands");
+    let written = other.path.to_uppercase().replace('\\', "/");
+    let edit = pinned(id, stand.model, stand.at, replaced(&written));
+    let edited = apply(&w, &[edit]);
+    let (o, zero, _) = only_one(&edited);
+    assert_eq!(o.model, written);
+    let seat = seat_of(other, stand.at, stand.yaw, &w.heightmap);
+    assert!((f64::from(zero) - seat.zero_m).abs() < 1e-4);
+    let swapped = ForestObject {
+        model: other,
+        seat,
+        ..stand
+    };
+    assert_eq!(edited.kept, kept_free(&swapped));
+}
+
+#[test]
+fn an_edited_candidate_that_lost_stays() {
+    let w = edit_world();
+    let [stand, rack] = [model("misc_deerstand1"), model("misc_feedrack")];
+    let lost = forest_id("hunting_stand:1:2", 15);
+    let other = forest_id("feed_rack:0:3", 7);
+    let mut first = pinned(
+        lost.clone(),
+        stand,
+        (150.0, 300.0),
+        moved((200.0, 210.0), 2.0),
+    );
+    first.generated_yaw = 0.5;
+    let mut second = pinned(other.clone(), rack, (50.0, 400.0), replaced(FOREIGN));
+    second.generated_yaw = 1.5;
+    let gone = pinned(
+        forest_id("anthill:2:2", 4),
+        model("forest_anthill"),
+        (300.0, 300.0),
+        Override::Deleted,
+    );
+    let edited = apply(&w, &[first, second, gone.clone()]);
+    assert_eq!(edited.objects.objects.len(), 2);
+    let (a, _, _) = at_index(&edited, 0);
+    assert_eq!(a.id.as_ref(), Some(&other));
+    assert_eq!(a.model, FOREIGN);
+    assert!(close((a.x, a.y), (50.0, 400.0)) && (a.yaw - 1.5).abs() < 1e-12);
+    let (b, _, _) = at_index(&edited, 1);
+    assert_eq!(b.id.as_ref(), Some(&lost));
+    assert_eq!(b.model, stand.path);
+    assert!(close((b.x, b.y), (200.0, 210.0)) && (b.yaw - 2.0).abs() < 1e-12);
+    assert_eq!(edited.applied, [gone.id, other, lost]);
+    assert_eq!(edited.orphans.len(), 0);
+}
+
+#[test]
+fn a_mapped_one_that_is_gone_is_an_orphan() {
+    let w = edit_world();
+    let stand = model("misc_deerstand1");
+    let moving = pinned(
+        node_id(901),
+        stand,
+        (100.0, 100.0),
+        moved((120.0, 130.0), 1.0),
+    );
+    let mut swapping = pinned(
+        forest_id("way/902", 0),
+        stand,
+        (200.0, 100.0),
+        replaced(FOREIGN),
+    );
+    swapping.generated_yaw = 0.75;
+    let deleting = pinned(
+        forest_id("relation/903", 0),
+        stand,
+        (300.0, 100.0),
+        Override::Deleted,
+    );
+    let unknown = pinned(
+        forest_id("something", 0),
+        stand,
+        (400.0, 100.0),
+        moved((400.0, 120.0), 0.0),
+    );
+    let edited = apply(&w, &[moving, swapping, deleting, unknown]);
+    assert_eq!(edited.applied.len(), 0);
+    let orphans: Vec<(&str, (f64, f64))> = edited
+        .orphans
+        .iter()
+        .map(|o| (o.id.feature.as_str(), o.at))
+        .collect();
+    assert_eq!(
+        orphans,
+        [
+            ("node/901", (120.0, 130.0)),
+            ("something", (400.0, 120.0)),
+            ("way/902", (200.0, 100.0)),
+        ]
+    );
+    // moved and replaced ones are kept as objects of their own, in the order of the edits' ids
+    assert_eq!(edited.objects.objects.len(), 3);
+    assert!(edited.objects.objects.iter().all(|o| o.id.is_none()));
+    let (first, _, _) = at_index(&edited, 0);
+    assert_eq!(first.model, stand.path);
+    assert!(close((first.x, first.y), (120.0, 130.0)) && (first.yaw - 1.0).abs() < 1e-12);
+    let (last, _, _) = at_index(&edited, 2);
+    assert_eq!(last.model, FOREIGN);
+    assert!(close((last.x, last.y), (200.0, 100.0)) && (last.yaw - 0.75).abs() < 1e-12);
+    assert!(mask_of(&edited.kept).blocked((120.0, 130.0), Form::Tree));
+}
+
+#[test]
+fn an_edit_of_a_left_out_one_is_no_orphan() {
+    let mut w = edit_world();
+    w.building((200.0, 200.0), (312.0, 312.0));
+    let node = w.stand(MID);
+    let stand = model("misc_deerstand1");
+    let mut built = w.build();
+    assert_eq!(built.left_out.len(), 1);
+    let edit = pinned(node_id(node), stand, MID, moved((100.0, 100.0), 0.0));
+    let edited = apply_forest_edits(&mut built, &[edit], &w.heightmap);
+    let (o, _, _) = only_one(&edited);
+    assert_eq!(o.id, Some(node_id(node)));
+    assert_eq!(edited.orphans.len(), 0);
+    assert_eq!(edited.applied, [node_id(node)]);
+    // it stands now, so there is no finding about it
+    assert_eq!(built.left_out.len(), 0);
+    assert_eq!(built.report.hunting_stand.left_out, 0);
+
+    let mut built = w.build();
+    let edit = pinned(node_id(node), stand, MID, Override::Deleted);
+    let edited = apply_forest_edits(&mut built, &[edit], &w.heightmap);
+    assert!(edited.objects.objects.is_empty() && edited.orphans.is_empty());
+    assert_eq!(edited.applied, [node_id(node)]);
+    assert_eq!(built.left_out.len(), 0);
+}
+
+#[test]
+fn an_edit_outside_the_map_is_not_built() {
+    let (w, stand, id) = sloped_stand();
+    let out = (MAP + 1.0, 100.0);
+    let edit = pinned(id.clone(), stand.model, stand.at, moved(out, 0.0));
+    let lost = pinned(
+        forest_id("hunting_stand:9:9", 0),
+        stand.model,
+        (-5.0, 100.0),
+        replaced(FOREIGN),
+    );
+    let gone = pinned(
+        node_id(999),
+        stand.model,
+        (50.0, 50.0),
+        moved((10.0, -1.0), 0.0),
+    );
+    let edited = apply(&w, &[edit, lost.clone(), gone]);
+    assert_eq!(edited.objects.objects.len(), 0);
+    assert!(edited.objects.zeros_m.is_empty() && edited.objects.tilts.is_empty());
+    assert!(edited.kept.is_empty() && edited.applied.is_empty());
+    let orphans: Vec<(&ObjectId, (f64, f64))> =
+        edited.orphans.iter().map(|o| (&o.id, o.at)).collect();
+    assert_eq!(
+        orphans,
+        [
+            (&lost.id, (-5.0, 100.0)),
+            (&id, out),
+            (&node_id(999), (10.0, -1.0)),
+        ]
+    );
+}
+
+#[test]
+fn numbers_that_are_not_finite_build_nothing() {
+    let (w, stand, id) = sloped_stand();
+    let nowhere = pinned(
+        id.clone(),
+        stand.model,
+        stand.at,
+        moved((f64::NAN, 1.0), 0.0),
+    );
+    let mut turned = pinned(
+        forest_id("feed_rack:0:0", 0),
+        stand.model,
+        (10.0, 10.0),
+        replaced(FOREIGN),
+    );
+    turned.generated_yaw = f64::INFINITY;
+    let lost = pinned(
+        node_id(999),
+        stand.model,
+        (f64::NAN, f64::NAN),
+        replaced(FOREIGN),
+    );
+    let edited = apply(&w, &[nowhere, turned.clone(), lost]);
+    assert!(edited.objects.objects.is_empty() && edited.applied.is_empty());
+    assert_eq!(edited.kept.len(), 0);
+    let orphans: Vec<(&ObjectId, (f64, f64))> =
+        edited.orphans.iter().map(|o| (&o.id, o.at)).collect();
+    assert_eq!(
+        orphans,
+        [
+            (&turned.id, (10.0, 10.0)),
+            (&id, stand.at),
+            (&node_id(999), (0.0, 0.0)),
+        ]
+    );
+}
+
+#[test]
+fn the_later_edit_wins_and_their_order_does_not_matter() {
+    let mut w = edit_world();
+    let (a, b) = (w.stand((100.0, 100.0)), w.stand((400.0, 400.0)));
+    let built = w.build();
+    let model = built.objects[0].model;
+    let first = pinned(node_id(a), model, (100.0, 100.0), Override::Deleted);
+    let second = pinned(
+        node_id(a),
+        model,
+        (100.0, 100.0),
+        moved((120.0, 100.0), 0.0),
+    );
+    let third = pinned(
+        node_id(b),
+        model,
+        (400.0, 400.0),
+        moved((410.0, 400.0), 0.0),
+    );
+    let mut other = third.clone();
+    other.id.preset = "tree".to_owned();
+    other.edit = Override::Deleted;
+    let one = apply(
+        &w,
+        &[first.clone(), second.clone(), third.clone(), other.clone()],
+    );
+    let two = apply(&w, &[other, third, first, second]);
+    assert_eq!(one, two);
+    let places: Vec<(f64, f64)> = one.objects.objects.iter().map(|o| (o.x, o.y)).collect();
+    assert_eq!(places, [(120.0, 100.0), (410.0, 400.0)]);
+    assert_eq!(one.applied, [node_id(a), node_id(b)]);
 }

@@ -47,6 +47,11 @@ pub struct LeftOut {
 }
 
 impl LeftOut {
+    /// The feature of the id its object would have.
+    pub(super) fn feature(&self) -> String {
+        feature(self.element)
+    }
+
     /// The finding about it.
     #[must_use]
     pub fn violation(&self) -> Violation {
@@ -72,6 +77,12 @@ fn parts(element: ElementRef) -> (&'static str, i64) {
         ElementRef::Way(id) => ("way", id),
         ElementRef::Relation(id) => ("relation", id),
     }
+}
+
+/// The feature of the id of a mapped object, as in `node/123`.
+fn feature(element: ElementRef) -> String {
+    let (name, number) = parts(element);
+    format!("{name}/{number}")
 }
 
 /// What the tags ask for: a stand or a feeding place.
@@ -286,10 +297,9 @@ pub(super) fn mapped_moved(
             continue;
         }
         seen.push((wanted, from));
-        let (name, number) = parts(element);
         let id = ObjectId {
             preset: FOREST_PRESET.to_owned(),
-            feature: format!("{name}/{number}"),
+            feature: feature(element),
             slot: 0,
         };
         match place(input, space, wanted, &id, from) {

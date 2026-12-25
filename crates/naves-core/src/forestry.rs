@@ -5,6 +5,7 @@
 //! (design `docs/superpowers/specs/2026-12-24-forest-objects-design.md`). [`build`] places the mapped and the
 //! random forest objects; the build of a map does not call it yet, and there are no rocks yet.
 
+pub mod edits;
 pub mod mapped;
 pub mod models;
 pub mod random;
