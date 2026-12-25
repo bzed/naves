@@ -230,11 +230,21 @@ impl TerrainViewport {
             .stand_ins
             .ghost(&frame.objects, &Self::ground(frame, heights, tiling));
         self.ghost_set = ghost.as_ref().map(|set| set.objects.id());
+        let let_go = self.stand_ins.let_go(&frame.objects);
         objects.extend(ghost);
         let mut guard = scene.write().ok()?;
         guard.objects = objects;
         guard.look = stand_ins::look(ctx.pixels_per_point());
         guard.marks.clone_from(&frame.objects.shown.marks);
+        if let Some(key) = let_go {
+            // as during the drag that has just ended
+            for selected in &mut guard.marks.selected {
+                if *selected == key {
+                    *selected = stand_ins::GHOST;
+                }
+            }
+            guard.marks.hidden = Some(key);
+        }
         if matches!(frame.objects.ghost, Some(Ghost::Hanging(_))) {
             // the outline of a box that is being acted on
             guard.marks.hovered = Some(stand_ins::GHOST);

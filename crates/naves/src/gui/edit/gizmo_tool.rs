@@ -75,6 +75,12 @@ impl Subject {
         }
     }
 
+    /// Whether its box is one of the plants the build made.
+    #[must_use]
+    pub fn is_a_plant(&self) -> bool {
+        matches!(self, Subject::Built(built) if built.id.preset == TREE_PRESET)
+    }
+
     fn yaw_deg(&self) -> f64 {
         match self {
             Subject::Model(model) => model.yaw_deg,

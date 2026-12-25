@@ -15,6 +15,7 @@ use naves_core::heightmap::Heightmap;
 use naves_core::objects::{ObjectId, PlacedObject};
 use naves_core::power::POWER_PRESET;
 use naves_core::power::models::WOOD5;
+use naves_core::render::MapLayer;
 use naves_core::vegetation::TREE_PRESET;
 use naves_export::transform::{Orientation, object_matrix, object_transform};
 use naves_export::vegetation_stage::Tilt;
@@ -29,6 +30,7 @@ use super::viewport3d::{camera, press};
 use super::*;
 use crate::gui::edit::gizmo::{Axis, Eye, Gizmo, Handle, Pull, SIZE_PT};
 use crate::gui::edit::hit::Target;
+use crate::gui::levels::Level;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::viewport::stand_ins::{GHOST, Site, zero_of};
 use crate::gui::viewport::{Pointed, ViewEvent, ViewFocus, ViewKind, WorldPoint};
@@ -530,6 +532,115 @@ fn what_is_shown_during_a_drag_is_what_is_saved() {
         undo(h);
         assert_eq!(only(h), before, "one step");
     }
+}
+
+#[test]
+fn a_dragged_box_is_drawn_as_strongly_as_its_layer() {
+    let mut s = near();
+    let tree = with_built(&mut s.h, TREE_PRESET, OAK);
+    let h = &mut s.h;
+    let key = with_model(h, TOWER, ToolId::MOVE, |new| new.scale = 9.0);
+    let ObjectKey::Placed(id) = key else {
+        panic!("{key:?}")
+    };
+    let opacity_of = |h: &Harness<'_, NavesApp>, key: &ObjectKey| {
+        let mut sets = super::stand_ins::sets(h).into_iter();
+        let set = sets.find(|(_, _, boxes)| boxes.iter().any(|b| b.key == *key));
+        set.map(|(_, opacity, _)| opacity)
+    };
+    for (target, key, layer) in [
+        (Target::Model(id), ObjectKey::Placed(id), MapLayer::Objects),
+        (
+            Target::Built(tree.clone()),
+            ObjectKey::Built(tree),
+            MapLayer::Trees,
+        ),
+    ] {
+        // the layers of another level are faded
+        h.state_mut().panel.active = Level::Roads;
+        take(h, target.clone(), ToolId::MOVE);
+        let before = opacity_of(h, &key).expect("its box");
+        assert!(before < 1.0, "{before}");
+        h.state_mut().route(&ViewEvent::Grab);
+        h.run_steps(1);
+        assert_eq!(opacity_of(h, &GHOST), Some(before), "{key:?}");
+        h.state_mut().gizmo.cancel();
+        // a hidden one cannot be moved without being seen
+        h.state_mut().panel.on.remove(&layer);
+        h.run_steps(1);
+        h.state_mut().route(&ViewEvent::Grab);
+        h.run_steps(1);
+        assert_eq!(opacity_of(h, &GHOST), Some(1.0), "{key:?}");
+        h.state_mut().gizmo.cancel();
+        h.state_mut().panel.on.insert(layer);
+        h.run_steps(1);
+    }
+}
+
+#[test]
+fn a_model_stays_where_it_was_let_go_while_the_list_is_made() {
+    let mut s = near();
+    let h = &mut s.h;
+    let key = with_model(h, HOUSE, ToolId::MOVE, |_| {});
+    place(h, BARREL, (AT.0 + 20.0, AT.1), |_| {});
+    // every list is made on a thread from now on
+    h.state_mut().views.active_mut().set_inline_objects(0);
+    // where the house is seen, and whether it is the one of the list
+    let seen = |h: &Harness<'_, NavesApp>| {
+        let marks = marks(h);
+        let mut seen: Vec<_> = boxes(h).into_values().collect();
+        seen.retain(|b| (b.key == key || b.key == GHOST) && marks.hidden != Some(b.key.clone()));
+        assert_eq!(seen.len(), 1, "one house: {seen:?}");
+        assert_eq!(marks.selected, [seen[0].key.clone()]);
+        (seen[0].matrix, seen[0].key == key)
+    };
+    let before = seen(h);
+    let (from, to) = along(h, Axis::X, 8.0);
+    hold(h, from, to);
+    let (there, _) = seen(h);
+    assert_ne!(there, before.0);
+    press(h, PRIMARY, to, NONE, false);
+    let deadline = std::time::Instant::now() + crate::gui::testing::HANG_GUARD;
+    let mut is_of_the_list = false;
+    while !is_of_the_list {
+        h.run_steps(1);
+        let now = seen(h);
+        assert_eq!(now.0, there, "in every picture");
+        is_of_the_list = now.1 && h.state().gizmo.dragged().is_none();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the list is never made"
+        );
+        std::thread::yield_now();
+    }
+    // a drag that is given up goes back at once, also while a list is being made
+    let (from, to) = along(h, Axis::X, 8.0);
+    hold(h, from, to);
+    assert_ne!(seen(h).0, there);
+    h.state_mut().gizmo.cancel();
+    place_later(h);
+    h.run_steps(1);
+    assert_eq!(seen(h), (there, true));
+    up(h, to, NONE);
+}
+
+/// Places a barrel without a picture after it.
+fn place_later(h: &mut Harness<'_, NavesApp>) {
+    let barrel = models(h).pop().unwrap();
+    let new = naves_core::edits::objects::NewModel {
+        model: barrel.model,
+        at: barrel.at,
+        yaw_deg: 0.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
+        scale: 2.0,
+        height: HeightMode::Ground,
+        earthwork: None,
+        by: naves_core::edits::By::User,
+    };
+    let app = h.state_mut();
+    app.edit_objects(|objects, _| objects.add_model(new))
+        .unwrap();
 }
 
 #[test]

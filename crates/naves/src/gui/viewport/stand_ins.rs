@@ -725,11 +725,14 @@ impl StandIns {
     }
 
     /// The box of what is acted on, apart from the others, so that they stay as they are while it moves: the box its
-    /// entry would have, whatever the layers show.
+    /// entry would have, whatever the layers show. That of a placed model that was let go stays until the list of the
+    /// placed models has it, too (see [`StandIns::let_go`]).
     pub fn ghost(&mut self, inputs: &ObjectInputs<'_>, ground: &Ground<'_>) -> Option<ObjectSet> {
         let Some((ghost, (source, state))) = inputs.ghost.as_ref().zip(inputs.source) else {
-            self.ghost = None;
-            return None;
+            if self.let_go(inputs).is_none() {
+                self.ghost = None;
+            }
+            return self.set_of_the_ghost(inputs);
         };
         let scale = ground.height_scale;
         let key = Key {
@@ -766,16 +769,43 @@ impl StandIns {
                 objects: Arc::new(Objects::new(boxes, ground.tiling)),
             });
         }
-        self.ghost
-            .as_ref()
-            .filter(|kept| !kept.objects.instances().is_empty())
-            .map(|kept| ObjectSet {
-                objects: Arc::clone(&kept.objects),
-                opacity: match kept.ghost {
-                    Ghost::Hanging(_) => GHOST_OPACITY,
-                    Ghost::Dragged(_) => 1.0,
-                },
-            })
+        self.set_of_the_ghost(inputs)
+    }
+
+    fn set_of_the_ghost(&self, inputs: &ObjectInputs<'_>) -> Option<ObjectSet> {
+        let kept = self.ghost.as_ref()?;
+        let opacity = match &kept.ghost {
+            Ghost::Hanging(_) => GHOST_OPACITY,
+            // as strong as the box it is taken from; one of a hidden layer is seen while it moves
+            Ghost::Dragged(subject) => {
+                let layer = if subject.is_a_plant() {
+                    inputs.shown.plants
+                } else {
+                    inputs.shown.objects
+                };
+                layer.filter(|opacity| *opacity > 0.0).unwrap_or(1.0)
+            }
+        };
+        (!kept.objects.instances().is_empty()).then(|| ObjectSet {
+            objects: Arc::clone(&kept.objects),
+            opacity,
+        })
+    }
+
+    /// The placed model whose drag was saved while the list of the placed models is still being made: its box is drawn
+    /// where it was let go, and the one of the old list is not.
+    pub fn let_go(&self, inputs: &ObjectInputs<'_>) -> Option<ObjectKey> {
+        let kept = self.ghost.as_ref()?;
+        let Ghost::Dragged(subject @ Subject::Model(model)) = &kept.ghost else {
+            return None;
+        };
+        let (source, state) = inputs.source?;
+        // given up, or edited since
+        let is_saved = || source.objects.models.contains(model);
+        let of = self.placed.key.as_ref().and_then(|key| key.edits);
+        let is_made = self.placed.job.is_none() && of.is_some_and(|(of, _)| of == state);
+        let is_waited_for = inputs.ghost.is_none() && inputs.shown.objects.is_some() && !is_made;
+        (is_waited_for && is_saved()).then(|| subject.key())
     }
 
     /// Reads which generated objects the edits delete. The same ones as before keep their handle, so that an edit of
