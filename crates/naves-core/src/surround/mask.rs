@@ -354,6 +354,16 @@ impl ExclusionMask {
     /// distance is the same for trees and bushes; ties go to the shape that was added first.
     #[must_use]
     pub fn nearest(&self, at: (f64, f64), within_m: f64) -> Option<(KeepKind, f64)> {
+        self.nearest_of(at, within_m, |_| true)
+    }
+
+    /// [`ExclusionMask::nearest`] among the shapes whose kind `wanted` takes.
+    pub(crate) fn nearest_of(
+        &self,
+        at: (f64, f64),
+        within_m: f64,
+        wanted: impl Fn(KeepKind) -> bool,
+    ) -> Option<(KeepKind, f64)> {
         if !(at.0.is_finite() && at.1.is_finite() && within_m.is_finite() && within_m >= 0.0) {
             return None;
         }
@@ -381,7 +391,7 @@ impl ExclusionMask {
         candidates
             .into_iter()
             .filter_map(|i| {
-                let s = self.shapes.get(i)?;
+                let s = self.shapes.get(i).filter(|s| wanted(s.kind))?;
                 let d = s.signed_distance(at);
                 (d <= within_m).then_some((i, s.kind, d))
             })

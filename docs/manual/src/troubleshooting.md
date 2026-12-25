@@ -660,8 +660,8 @@ the GUI or the MCP tools.
 
 **`forest_object_left_out` (warning)**
 A hunting stand or feeding place of OpenStreetMap (`amenity=hunting_stand`, `amenity=game_feeding`) has no free
-place within 25 m of where it is mapped: a road, water, a building, a lot or the like is in the way, or the ground is
-too steep for it. It is left out. The finding names the OpenStreetMap element.
+place within 25 m of where it is mapped: a road, water, a building, a lot or the like is in the way, or, for a stand,
+the wires of a power line or an aerialway. It is left out. The finding names the OpenStreetMap element.
 
 ## Roads
 

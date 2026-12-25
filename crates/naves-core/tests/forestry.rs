@@ -493,6 +493,64 @@ fn margins_depend_on_the_model_and_the_shape() {
 }
 
 #[test]
+fn stands_and_shacks_keep_beyond_the_outer_wires() {
+    // the reach of the conductors beside the line, and 1 m: 3 m, 3.76 m and, for an aerialway, 4 m
+    for (kind, refused_m, free_m) in [
+        (KeepKind::MinorPowerLine, 2.9, 3.1),
+        (KeepKind::PowerLine, 3.7, 3.82),
+        (KeepKind::Aerialway, 3.9, 4.1),
+    ] {
+        let mut w = World::new();
+        w.keep(
+            kind,
+            Outline::Strip {
+                line: vec![(0.0, 200.0), (MAP, 200.0)],
+                half_m: 0.0,
+            },
+        );
+        for name in ["misc_deerstand1", "misc_feedshack"] {
+            // the south side of the outline is this far north of the line
+            let at = |gap: f64| (100.0, 200.0 + gap - model(name).shape.min[2]);
+            for gap in [2.0, refused_m] {
+                assert!(!fits(&w, name, at(gap), true), "{kind:?} {name} {gap}");
+            }
+            assert!(fits(&w, name, at(free_m), true), "{kind:?} {name}");
+        }
+        let rack = model("misc_feedrack");
+        assert!(fits(
+            &w,
+            "misc_feedrack",
+            (100.0, 202.0 - rack.shape.min[2]),
+            false
+        ));
+    }
+}
+
+#[test]
+fn what_lies_under_the_outline_is_in_the_way() {
+    // a pole wholly inside the outline of the shack
+    let mut w = World::new();
+    w.keep(
+        KeepKind::PowerPole,
+        Outline::Strip {
+            line: vec![(MID.0 - 1.5, MID.1)],
+            half_m: 0.1,
+        },
+    );
+    assert!(!fits(&w, "misc_feedshack", MID, true));
+    // a thin path across it, with no corner of the one near the other
+    let mut w = World::new();
+    w.keep(
+        KeepKind::Path,
+        Outline::Strip {
+            line: vec![(MID.0 - 1.5, MID.1 - 40.0), (MID.0 - 1.5, MID.1 + 40.0)],
+            half_m: 0.05,
+        },
+    );
+    assert!(!fits(&w, "misc_feedshack", MID, true));
+}
+
+#[test]
 fn an_object_that_is_taken_and_its_view_are_in_the_way() {
     let w = World::new();
     w.with(|input| {

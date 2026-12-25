@@ -51,7 +51,7 @@ const NOISE_M: f64 = 1e-6;
 const CROSS_CELL_M: f64 = 128.0;
 const CROSS_CELLS_MAX: i64 = 64;
 /// How far the conductors of a span of `class` reach beside the line between its two poles.
-pub(super) fn arm_reach_m(class: LineClass) -> f64 {
+pub(crate) fn arm_reach_m(class: LineClass) -> f64 {
     match class {
         LineClass::Minor => 2.0,
         LineClass::High => HV_TOWER.half_box_m[2],

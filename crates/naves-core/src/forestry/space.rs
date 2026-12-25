@@ -9,6 +9,8 @@
 
 use super::models::{ForestModel, ObjectKind, seat_of};
 use super::{ForestObject, ForestryInput};
+use crate::power::LineClass;
+use crate::power::clearance::arm_reach_m;
 use crate::seat::Seat;
 use crate::surround::{KeepKind, KeptShape, Outline, keep_free_m, ring_contains, segment_distance};
 
@@ -16,8 +18,10 @@ use crate::surround::{KeepKind, KeptShape, Outline, keep_free_m, ring_contains, 
 const CELL_M: f64 = 32.0;
 /// The most cells along a side.
 const MAX_CELLS: usize = 2048;
-/// The largest margin of any shape, in metres.
-const MAX_MARGIN_M: f64 = 2.0;
+/// How far an aerialway reaches beside its line, in metres.
+const AERIALWAY_REACH_M: f64 = 3.0;
+/// The largest margin of any shape, in metres: no power line reaches further than an aerialway.
+const MAX_MARGIN_M: f64 = AERIALWAY_REACH_M + MARGIN_M;
 /// What an object keeps from anything in the way.
 const MARGIN_M: f64 = 1.0;
 /// From a road or a rail bed.
@@ -43,6 +47,7 @@ type Point = (f64, f64);
 
 /// What an object keeps from a shape of this kind; `None` for one it does not mind.
 fn margin(kind: KeepKind, model: ObjectKind) -> Option<f64> {
+    let tall = matches!(model, ObjectKind::Stand | ObjectKind::Shack);
     match kind {
         KeepKind::Road if model == ObjectKind::WoodPile => Some(MARGIN_M),
         KeepKind::Road | KeepKind::RailBed => Some(WAY_MARGIN_M),
@@ -56,13 +61,11 @@ fn margin(kind: KeepKind, model: ObjectKind) -> Option<f64> {
         | KeepKind::Aeroway
         | KeepKind::PowerPole
         | KeepKind::ForestObject => Some(MARGIN_M),
-        // wires in the air and views: only what is tall minds them
-        KeepKind::PowerLine
-        | KeepKind::MinorPowerLine
-        | KeepKind::Aerialway
-        | KeepKind::StandView => {
-            matches!(model, ObjectKind::Stand | ObjectKind::Shack).then_some(MARGIN_M)
-        }
+        // wires in the air and views: only what is tall minds them; the lines are drawn without their width
+        KeepKind::MinorPowerLine => tall.then(|| arm_reach_m(LineClass::Minor) + MARGIN_M),
+        KeepKind::PowerLine => tall.then(|| arm_reach_m(LineClass::High) + MARGIN_M),
+        KeepKind::Aerialway => tall.then_some(AERIALWAY_REACH_M + MARGIN_M),
+        KeepKind::StandView => tall.then_some(MARGIN_M),
         KeepKind::Cutline => None,
     }
 }
