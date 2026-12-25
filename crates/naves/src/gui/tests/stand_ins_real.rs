@@ -13,6 +13,7 @@
     reason = "a developer check on real data: it reports what it measured"
 )]
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -21,15 +22,17 @@ use egui_kittest::Harness;
 use naves_core::edits::By;
 use naves_core::edits::objects::{HeightMode, NewModel};
 use naves_core::render::MapLayer;
+use naves_export::generate::Generated;
 use naves_render::{
     Camera, DVec3, Ground, Instance, Marks, ObjectKey, ObjectSet, Objects, OffscreenRenderer,
-    Scene, StandInKind, Tiling,
+    Scene, StandInKind, Terrain, Tiling,
 };
 
 use super::viewport3d::gpu;
 use super::*;
 use crate::gui::edit::EditState;
 use crate::gui::viewport::default_views;
+use crate::gui::viewport::stand_ins::{Catalogues, built};
 use crate::gui::worker::{ModelsError, RoadsState};
 
 const SIZE: (u32, u32) = (1920, 1080);
@@ -123,23 +126,102 @@ fn scattered(count: u32, extent: f64, ground: impl Fn(f64, f64) -> f64) -> Vec<I
         .collect()
 }
 
-/// How much of the road parts of `scene` the ground hides, 0 to 1, by 81 points of each: they lie on it by their
-/// corners only.
-fn hidden_share(scene: &Scene) -> f64 {
-    let (mut hidden, mut all) = (0_u32, 0_u32);
+/// How far the ground stands over the road parts of `scene` where every `step`-th vertex of it is drawn, at 81 points of
+/// each part, sorted.
+fn over_the_roads(scene: &Scene, cell: f64, step: u32) -> Vec<f64> {
+    let side = cell * f64::from(step);
+    let last = scene.terrain.extent_m();
+    // two triangles per cell, split from north-west to south-east
+    let drawn = |x: f64, y: f64| {
+        let (u, v) = (x / side, y / side);
+        let (left, south) = (u.floor(), v.floor());
+        let (u, v) = (u - left, v - south);
+        let at = |dx: f64, dy: f64| {
+            let (x, y) = ((left + dx) * side, (south + dy) * side);
+            scene.terrain.height(x.min(last), y.min(last))
+        };
+        let (north_west, south_east) = (at(0.0, 1.0), at(1.0, 0.0));
+        if u + v <= 1.0 {
+            let corner = at(0.0, 0.0);
+            corner + (south_east - corner) * u + (north_west - corner) * v
+        } else {
+            let corner = at(1.0, 1.0);
+            corner + (north_west - corner) * (1.0 - u) + (south_east - corner) * (1.0 - v)
+        }
+    };
+    let mut over = Vec::new();
     let boxes = scene.objects.iter().flat_map(|s| s.objects.instances());
     for part in boxes.filter(|b| b.kind == StandInKind::Road) {
         let corners = part.corners().unwrap();
         for i in 0..81_u32 {
             let (u, v) = (f64::from(i % 9) / 8.0, f64::from(i / 9) / 8.0);
-            let south = corners[0].lerp(corners[1], u);
-            let at = south.lerp(corners[3].lerp(corners[2], u), v);
-            // drawn 5 cm higher
-            hidden += u32::from(scene.terrain.height(at.x, at.y) > at.z + 0.05);
-            all += 1;
+            let south = corners[4].lerp(corners[7], u);
+            let at = south.lerp(corners[5].lerp(corners[6], u), v);
+            over.push(drawn(at.x, at.y) - at.z);
         }
     }
-    f64::from(hidden) / f64::from(all.max(1))
+    over.sort_by(f64::total_cmp);
+    over
+}
+
+/// Prints how long it takes to make the list of the objects of `generated`, and one of 100 000 of them: the boxes, and
+/// with their tiles.
+fn time_the_list(app: &NavesApp, generated: &Generated, terrain: &Terrain) {
+    let ground = generated.heightmap.clone();
+    let catalogues = Catalogues {
+        roads: app.catalog.clone(),
+        models: app.browser.shared().ok(),
+    };
+    let mut many = generated.clone();
+    let count = 100_000;
+    many.objects = generated
+        .objects
+        .iter()
+        .cycle()
+        .take(count)
+        .cloned()
+        .collect();
+    many.heights = generated
+        .heights
+        .iter()
+        .cycle()
+        .take(count)
+        .copied()
+        .collect();
+    many.pitches = generated
+        .pitches
+        .iter()
+        .cycle()
+        .take(count)
+        .copied()
+        .collect();
+    many.rolls = generated
+        .rolls
+        .iter()
+        .cycle()
+        .take(count)
+        .copied()
+        .collect();
+    for list in [generated, &many] {
+        let mut times: Vec<[f64; 2]> = (0..5)
+            .map(|_| {
+                let start = Instant::now();
+                let boxes = built(list, &BTreeSet::new(), &ground, &catalogues);
+                let made = start.elapsed().as_secs_f64() * 1000.0;
+                let objects = Objects::new(boxes, terrain);
+                let all = start.elapsed().as_secs_f64() * 1000.0;
+                assert_ne!(objects.instances().len(), 0);
+                [made, all]
+            })
+            .collect();
+        times.sort_by(|a, b| a[1].total_cmp(&b[1]));
+        println!(
+            "the list of {} objects: {:.1} ms, with its tiles {:.1} ms",
+            list.objects.len(),
+            times[2][0],
+            times[2][1]
+        );
+    }
 }
 
 #[test]
@@ -269,8 +351,24 @@ fn boxes_of_a_real_project() {
         );
     }
 
-    let share = hidden_share(&scene) * 100.0;
-    println!("the ground hides {share:.1} % of the road parts");
+    time_the_list(h.state(), &generated, &scene.terrain);
+
+    let cell = h.state().form.project.terrain_cell_m();
+    for step in [1, 2, 4, 8, 16] {
+        let over = over_the_roads(&scene, cell, step);
+        let share = |lift: f64| {
+            let seen = over.partition_point(|&o| o <= lift);
+            #[expect(clippy::cast_precision_loss, reason = "some millions of points")]
+            let [hidden, all] = [over.len() - seen, over.len()].map(|count| count as f64);
+            100.0 * hidden / all
+        };
+        let least = over[over.len() * 99 / 100];
+        let lifts = [
+            0.0, 0.05, 0.1, 0.2, 0.3, 0.4, 0.43, 0.5, 0.6, 0.8, 1.0, 1.5, 2.0, 3.0, 5.0,
+        ];
+        let shares = lifts.map(|lift| format!("{lift}: {:.2}", share(lift)));
+        println!("1 in {step}: 99 % need {least:.2} m; hidden in % by lift {shares:?}");
+    }
     let ground = |x: f64, y: f64| scene.terrain.height(x, y);
     let point = |x: f64, y: f64| DVec3::new(x, y, ground(x, y));
     let eye = |x: f64, y: f64, up: f64| point(x, y) + DVec3::Z * up;

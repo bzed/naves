@@ -86,7 +86,7 @@ struct Shape {
     max: [f32; 3],
     /// See [`object_transform`].
     centre: Option<[f32; 3]>,
-    /// It stands upright whatever the entry says.
+    /// The build puts it upright whatever its entry says; it is a search in the road catalogue too.
     upright: bool,
 }
 
@@ -129,8 +129,15 @@ fn shape_of(catalogues: &Catalogues, preset: Option<&str>, model: &str) -> Shape
         .as_ref()
         .and_then(|read| read.catalog.model(model));
     let kind = kind_of(roads, info, preset, &key);
-    // without the road catalogue its models are told by their folder, so that they do not stand askew meanwhile
-    let upright = roads.is_none() && in_road_catalog_folder(&key) && !by_a_profile(preset);
+    // whether the build puts a model upright does not depend on how its entry turns it, and the plants lean whatever
+    // their model. Without the road catalogue its models are told by their folder, so that they do not stand askew
+    // meanwhile
+    let by_the_build = matches!(
+        orientation_of(preset, model, roads, 0.0, 0.0),
+        Orientation::Upright
+    );
+    let by_its_folder = roads.is_none() && in_road_catalog_folder(&key) && !by_a_profile(preset);
+    let upright = preset != Some(TREE_PRESET) && (by_the_build || by_its_folder);
     let own_origin =
         has_own_origin(roads, preset, model) || (roads.is_none() && road_folder(&key).is_some());
     if let Some(info) = info {
@@ -269,7 +276,14 @@ fn box_of_a_road_model(
     Some(([x.0, bottom, z.0].map(narrow), [x.1, top, z.1].map(narrow)))
 }
 
-/// `object` as a box: `shape` where the world file puts it.
+fn free(pitch_rad: f64, roll_rad: f64) -> Orientation {
+    Orientation::Free {
+        pitch_rad,
+        roll_rad,
+    }
+}
+
+/// `object` as a box: `shape` where the world file puts it, turned as `orientation` says unless the shape is upright.
 fn instance(
     key: ObjectKey,
     object: &PlacedObject,
@@ -311,7 +325,7 @@ fn instance(
 
 /// The boxes of what `generated` has besides the plants, without the `deleted` ones and without the placed models,
 /// which come from the edits.
-fn built(
+pub(in crate::gui) fn built(
     generated: &Generated,
     deleted: &BTreeSet<ObjectId>,
     ground: &Heightmap,
@@ -332,9 +346,8 @@ fn built(
             };
             let preset = object.id.as_ref().map(|id| id.preset.as_str());
             let shape = shapes.of(preset, &object.model);
-            let roads = catalogues.roads.as_deref();
-            let orientation = orientation_of(preset, &object.model, roads, pitch, roll);
-            Some(instance(key, object, height, shape, orientation, ground))
+            let turned = free(pitch, roll);
+            Some(instance(key, object, height, shape, turned, ground))
         })
         .collect()
 }
@@ -396,11 +409,9 @@ fn placed(
             };
             let height = placed_height(ground, x, y, entry.height, site.height_scale);
             let shape = shapes.of(None, &entry.model);
-            let (pitch, roll) = (entry.pitch_deg.to_radians(), entry.roll_deg.to_radians());
-            let roads = catalogues.roads.as_deref();
-            let orientation = orientation_of(None, &entry.model, roads, pitch, roll);
+            let turned = free(entry.pitch_deg.to_radians(), entry.roll_deg.to_radians());
             let key = ObjectKey::Placed(entry.id);
-            Some(instance(key, &object, height, shape, orientation, ground))
+            Some(instance(key, &object, height, shape, turned, ground))
         })
         .collect()
 }
@@ -659,10 +670,11 @@ impl StandIns {
             deleted: Same::of(None),
             edits: inputs.source.map(|(_, state)| (state, scale.to_bits())),
         };
-        if self.placed.key.as_ref() == Some(&key) && self.placed.job.is_none() {
+        // the models are copied out of the session, which is never shared with a thread (an edit would copy all of it),
+        // but only for a list that is made now
+        if !self.placed.poll() || self.placed.key.as_ref() == Some(&key) {
             return;
         }
-        // the models are copied out of the session, which is never shared with a thread: an edit would copy all of it
         let entries = inputs.source.map(|(source, _)| {
             (
                 source.objects.models.clone(),

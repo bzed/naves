@@ -9,13 +9,19 @@ use std::sync::Arc;
 
 use egui::Key;
 use egui_kittest::Harness;
+use naves_core::catalog::PieceCatalog;
+use naves_core::culvert::PIPE_PRESET;
 use naves_core::edits::By;
 use naves_core::edits::objects::{HeightMode, NewModel, NewObjectEdit, ObjectAction};
 use naves_core::objects::{ObjectId, PlacedObject};
+use naves_core::power::POWER_PRESET;
+use naves_core::power::models::WOOD5;
 use naves_core::render::MapLayer;
 use naves_core::vegetation::TREE_PRESET;
+use naves_export::build::has_own_origin;
 use naves_export::generate::Generated;
 use naves_export::model_catalog::ModelCatalog;
+use naves_export::transform::{Orientation, object_matrix, object_transform, orientation_of};
 use naves_export::vegetation_stage::Tilt;
 use naves_render::{DVec3, Hit, Instance, Marks, ObjectKey, StandInKind};
 
@@ -35,6 +41,10 @@ const HOUSE: &str = "dz\\structures\\residential\\house.p3d";
 const OAK: &str = "dz\\plants\\tree\\t_oak.p3d";
 const TOWER: &str = "dz\\structures\\military\\tower.p3d";
 const BARREL: &str = "dz\\gear\\camping\\barrel.p3d";
+const TRACK: &str = "dz\\structures\\rail\\tracks\\rail_tracke_25.p3d";
+const STREAM: &str = "dz\\water\\streams\\stream_14_24.p3d";
+const PIPE: &str = "dz\\structures\\industrial\\misc\\misc_concretepipe.p3d";
+const STAGE_SIZE: [f32; 3] = [2.0, 3.0, 8.0];
 const NOBODY_HAS: &str = "some_mod\\houses\\unknown.p3d";
 
 /// The game of the tests: a house of 9 by 5 by 12 m whose zero is a corner of its floor, an oak, a military tower
@@ -42,6 +52,21 @@ const NOBODY_HAS: &str = "some_mod\\houses\\unknown.p3d";
 fn write_models(game: &Path) {
     write_game(game);
     let small = |name: &str| vec![(name.to_string(), model([-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]))];
+    // what the stages of the build place, with its zero at a corner of its floor
+    for (pbo, path) in [
+        ("rail", TRACK),
+        ("water", STREAM),
+        ("power", WOOD5.path),
+        ("pipe", PIPE),
+    ] {
+        let (folder, name) = path.rsplit_once('\\').unwrap();
+        pack(
+            game,
+            &format!("Addons/{pbo}.pbo"),
+            folder,
+            &[(name, model([0.0; 3], STAGE_SIZE))],
+        );
+    }
     for (pbo, prefix, name) in [
         ("tower", "DZ\\structures\\military", "tower.p3d"),
         ("gear", "DZ\\gear\\camping", "barrel.p3d"),
@@ -249,6 +274,119 @@ fn every_built_object_has_a_box_where_it_was_built() {
             "{b:?} {length}"
         );
         assert!(near(b.bbox_max[0] - b.bbox_min[0], width), "{b:?} {width}");
+    }
+}
+
+/// What the build writes into the world for `object`: its centre and its turn as `world_objects` in
+/// `naves_export::build` finds them, for a model of [`STAGE_SIZE`].
+fn as_built(
+    catalog: &PieceCatalog,
+    preset: Option<&str>,
+    object: &PlacedObject,
+    height: f32,
+    (pitch, roll): (f64, f64),
+) -> [[f32; 4]; 4] {
+    let model = object.model.as_str();
+    let centre =
+        (!has_own_origin(Some(catalog), preset, model)).then(|| STAGE_SIZE.map(|v| v / 2.0));
+    let orientation = orientation_of(preset, model, Some(catalog), pitch, roll);
+    object_matrix(&object_transform(object, height, orientation, centre))
+}
+
+#[test]
+fn the_objects_of_every_stage_stand_as_the_world_file_has_them() {
+    let mut s = in_3d();
+    let catalog = s.h.state().catalog.clone().unwrap();
+    assert_eq!(catalog.pipe().map(|pipe| pipe.model.as_str()), Some(PIPE));
+    let bridge = catalog.bridges()[0].model.clone();
+    let mut changed = (*generated(&s.h)).clone();
+    let mut want = Vec::new();
+    // the turns differ in every row: a list that is mixed up or taken for the other one shows
+    for (i, preset, model, turn, own_origin, upright) in [
+        (0_u32, Some("rail"), TRACK, (0.11, 0.02), true, false),
+        // the rail stage follows its profile also with a part of a road
+        (1, Some("rail"), bridge.as_str(), (0.12, 0.03), true, false),
+        (2, Some("water"), STREAM, (-0.13, 0.04), true, false),
+        (
+            3,
+            Some(POWER_PRESET),
+            WOOD5.path,
+            (0.14, -0.05),
+            true,
+            false,
+        ),
+        (4, Some(PIPE_PRESET), PIPE, (0.15, 0.06), true, false),
+        // the same models of another stage are models like any other
+        (5, Some("lamps"), WOOD5.path, (0.16, 0.07), false, false),
+        (6, None, bridge.as_str(), (0.17, 0.08), true, true),
+    ] {
+        let id = preset.map(|preset| ObjectId {
+            feature: "stages".to_string(),
+            preset: preset.to_string(),
+            slot: i,
+        });
+        let object = PlacedObject {
+            id: id.clone(),
+            model: model.to_string(),
+            x: 700.0 + f64::from(i),
+            y: 640.0,
+            yaw: 0.3 * f64::from(i + 1),
+            scale: 1.0 + 0.1 * f64::from(i),
+        };
+        let height = 400.0 + f32::from(u8::try_from(i).unwrap());
+        let row = format!("{preset:?} {model}");
+        assert_eq!(
+            has_own_origin(Some(&catalog), preset, model),
+            own_origin,
+            "{row}"
+        );
+        let turned = orientation_of(preset, model, Some(&catalog), turn.0, turn.1);
+        assert_eq!(matches!(turned, Orientation::Upright), upright, "{row}");
+        let matrix = as_built(&catalog, preset, &object, height, turn);
+        let key = id.map_or(ObjectKey::Bridge(5), ObjectKey::Built);
+        want.push((key, matrix, row));
+        if preset.is_none() {
+            changed.bridge_entries = vec![(changed.objects.len(), 5)];
+        }
+        changed.objects.push(object);
+        changed.heights.push(height);
+        changed.pitches.push(turn.0);
+        changed.rolls.push(turn.1);
+    }
+    s.h.state_mut().roads = RoadsState::Ready(Arc::new(changed));
+    s.h.run_steps(2);
+    // and one that the user placed: a track of theirs has no rules of its own
+    let (x, y) = (720.0, 660.0);
+    let placed = place(&mut s.h, TRACK, (x, y), |new| {
+        new.yaw_deg = 20.0;
+        new.pitch_deg = 9.0;
+        new.roll_deg = -4.0;
+        new.scale = 1.5;
+        new.height = HeightMode::Offset(2.0);
+    });
+    let boxes = boxes(&s.h);
+    let object = PlacedObject {
+        id: None,
+        model: TRACK.to_string(),
+        x,
+        y,
+        yaw: 20.0_f64.to_radians(),
+        scale: 1.5,
+    };
+    let turn = (9.0_f64.to_radians(), (-4.0_f64).to_radians());
+    // the project doubles heights
+    #[expect(clippy::cast_possible_truncation, reason = "metres of a map")]
+    let floor = (ground_at(&s.h, x, y) + 4.0) as f32;
+    want.push((
+        placed,
+        as_built(&catalog, None, &object, floor, turn),
+        "placed by the user".to_string(),
+    ));
+    for (key, matrix, row) in want {
+        let got = boxes[&key].matrix;
+        for (got, want) in got.iter().flatten().zip(matrix.iter().flatten()) {
+            assert!((got - want).abs() < 1e-3, "{row}: {got} {want}");
+        }
     }
 }
 
