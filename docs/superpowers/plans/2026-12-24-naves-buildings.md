@@ -318,19 +318,19 @@ pub fn provisional<'a>(site: &Site, category: Category, set: &ModelSet<'a>, seed
 /// Rule 5, over the chosen sites in the order of their ids.
 pub fn vary<'a>(chosen: &[(usize, &'a BuildingModel)], sites: &[Site], set: &ModelSet<'a>, seed: u64,
     fits: &mut dyn FnMut(usize /* site */, &BuildingModel /* now */, &BuildingModel /* instead */) -> bool) -> Vec<&'a BuildingModel>;
-/// The next smaller model of the category (area), for a landmark that does not fit; or the next with fewer storeys, for a site without a height.
+/// The next smaller model of the category (area), for a landmark that does not fit; or the next lower one by `shape.height` (halls all have one storey), for a site without a height.
 pub fn smaller<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel>;
 pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel>;
 ```
 
 - Category in the order: own tags (`building`, `amenity`, `shop`, `tourism`, `historic`, `man_made`), `inside`, `around`, then group and size (6.5 rule 1). `farm_auxiliary` and `cowshed`: Stable from 150 m², `barn`: Barn. On a farm the others are Barn from 120 m², Stable never by size, Shed below 60 m², Workshop between.
-- Score, higher wins: size match `1 − (|ln(L/l)| + |ln(W/w)|)`, weight 4; storeys equal to `building:levels` 1, one off 0.5; enterable 1; loot 0.5; the whole times the tag's `weight`. Difference under 1e-9 is a tie: smaller `hash_of(seed, ["building", id, path])`.
+- Score, higher wins: size match `1 − (|ln(L/l)| + |ln(W/w)|)`, weight 4; storeys equal to `building:levels` 1, one off 0.5; enterable 1; loot 0.5; the whole times the tag's `weight`, and times 0.5 when the style does not fit (city: town; village: village and single; rural: farm and single; any: everywhere). Difference under 1e-9 is a tie: smaller `hash_of(seed, ["building", id, path])`.
 - Fit 0.7 to 1.25 for both sides; long with long. None fits: nearest size of the category; empty category: this table, then None. RowHouse→House, Apartment→House, Office→Shop→House, Hotel→Apartment, Chapel→Church→Hut, School→Office, Hospital→School, FireStation→Garage, Police→Office, Stable→Barn, Greenhouse→Shed, Workshop→Warehouse→Barn,
   Industrial→Warehouse, Garage→Shed, Hut→Shed, Station→None.
 - `vary`: a model of one of the three nearest already done sites is taken only if no other scores and is within 10 % of the provisional length and width and `fits`. RowHouse and landmarks are left alone.
 
 - [ ] **Step 1: Failing tests:** `each_tag_of_the_table`; `yes_in_a_village_is_a_house_and_above_250_m2_an_apartment_house`; `the_first_building_of_a_farm_is_the_house`; `touching_town_houses_are_row_houses`; `a_shop_inside_makes_a_shop`; `a_long_house_gets_a_long_model`; `nothing_fits_takes_the_nearest_size`;
-  `an_empty_category_uses_its_neighbour_and_then_none`; `special_is_never_chosen`; `the_choice_does_not_depend_on_the_order`; `another_seed_gives_other_ties`; `neighbours_differ_when_a_similar_model_exists`; `vary_keeps_the_size_within_10_percent`.
+  `an_empty_category_uses_its_neighbour_and_then_none` (the install test of Task 6 then uses this table, not its copy); `special_is_never_chosen`; `a_city_model_goes_to_the_town_when_both_fit`; `a_lower_barn_is_found_although_both_have_one_storey`; `the_choice_does_not_depend_on_the_order`; `another_seed_gives_other_ties`; `neighbours_differ_when_a_similar_model_exists`; `vary_keeps_the_size_within_10_percent`.
 - [ ] **Step 2–5:** as before; commit `feat: choose a model for a building`.
 
 ### Task 10: Roads that change with the buildings
@@ -448,12 +448,13 @@ pub fn spread(items: &[Item], space: &Space) -> Vec<Fate>;
 
 - Distances (6.7): small road 1.5, main road 3, rail bed 6, water 3, lot 1, building 4 (row houses among themselves 0), placed model 1. They are a table in `space.rs`. `BuiltLine` of a road tells main from small by its half width before Task 7's rule, so `BuiltLine` gets `pub main: bool` (family `Asf1` or `Asf2`), set by `road_surroundings`.
 - `best_yaw`: score of 6.7; ties go to the entrance nearest to the road, then the smaller yaw. Front is within 45° of the way to the road, back within 45° of the opposite.
+  Entrances with a sill over 2 m do not count (upper floors). An opening over 6 m wide is an open side: it counts for the facing only when the model has no other entrance, and `take` keeps 2 m in front of its middle 3 m only.
 - `spread` (the study's): 60 steps, then 25 per round; in a step every item moves by 1.3 × the mean of its pushes, half of each push between two items; then back into `reach_m` around its wish and never across a road. After each round, of the conflicts over 0.3 m left, the item with the least `worth / (1 + sum of pushes)` in each goes unless the one it lost to goes
   too; at most 60 rounds, after that every item still in conflict goes. `worth`: landmark 1e6, else min(area, 400), farm houses × 3. A dropped item tries its wish again once, on the final state.
 - Reach: farm and single 30 m.
 
 - [ ] **Step 1: Failing tests:** `two_houses_on_each_other_move_apart`; `a_house_on_a_road_moves_to_its_side`; `nobody_crosses_a_road`; `nobody_moves_over_30_m`; `the_shed_goes_before_the_house`; `a_farm_at_1_to_2_keeps_its_five_buildings`; `a_house_pushed_over_the_edge_of_the_map_comes_back_or_goes` (Review Focus 2);
-  `the_door_faces_the_road_not_the_back`; `a_long_barn_keeps_its_direction`; `an_entrance_is_not_put_against_a_wall`; `on_a_farm_the_door_faces_the_yard`; `a_house_keeps_3_m_from_water_and_6_from_a_rail_bed`; property test `no_overlap_is_left` (random groups and roads).
+  `the_door_faces_the_road_not_the_back`; `a_long_barn_keeps_its_direction`; `an_entrance_is_not_put_against_a_wall`; `an_upper_door_does_not_turn_the_house`; `an_open_side_is_no_door`; `on_a_farm_the_door_faces_the_yard`; `a_house_keeps_3_m_from_water_and_6_from_a_rail_bed`; property test `no_overlap_is_left` (random groups and roads).
 - [ ] **Step 2–5:** as before; commit `feat: spread buildings where there is room`.
 
 ### Task 13: The user's edits and wanted buildings
