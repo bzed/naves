@@ -64,9 +64,72 @@ pub struct Project {
     /// Vegetation presets of the project (`[[fill]]`): each replaces the default preset with the same `id`.
     #[serde(default, rename = "fill", skip_serializing_if = "Vec::is_empty")]
     pub fills: Vec<FillSetting>,
+    /// How many forest objects the map gets (`[forest_objects]`).
+    #[serde(default, skip_serializing_if = "ForestObjectSettings::is_default")]
+    pub forest_objects: ForestObjectSettings,
     /// The mods the models may come from (`[[mods]]`), in load order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mods: Vec<ModRef>,
+}
+
+/// How many forest objects of each kind the map gets, per km² of forest, each 0 to 50; 0 for none. It counts the
+/// random ones: what OpenStreetMap maps is placed anyway and taken off the number.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ForestObjectSettings {
+    /// Hunting stands.
+    pub hunting_stand: f64,
+    /// Big feeding shacks.
+    pub feed_shack: f64,
+    /// Small feeding racks.
+    pub feed_rack: f64,
+    /// Beetle traps.
+    pub beetle_trap: f64,
+    /// Groups of anthills.
+    pub anthill: f64,
+    /// Rows of wood piles.
+    pub wood_piles: f64,
+}
+
+/// The values a density of [`ForestObjectSettings`] accepts.
+pub const FOREST_OBJECT_DENSITY: RangeInclusive<f64> = 0.0..=50.0;
+
+impl Default for ForestObjectSettings {
+    fn default() -> Self {
+        ForestObjectSettings {
+            hunting_stand: 2.0,
+            feed_shack: 1.2,
+            feed_rack: 3.0,
+            beetle_trap: 1.7,
+            anthill: 10.0,
+            wood_piles: 2.0,
+        }
+    }
+}
+
+impl ForestObjectSettings {
+    fn is_default(&self) -> bool {
+        *self == ForestObjectSettings::default()
+    }
+
+    fn validate(&self) -> Result<(), ProjectError> {
+        for (name, density) in [
+            ("hunting_stand", self.hunting_stand),
+            ("feed_shack", self.feed_shack),
+            ("feed_rack", self.feed_rack),
+            ("beetle_trap", self.beetle_trap),
+            ("anthill", self.anthill),
+            ("wood_piles", self.wood_piles),
+        ] {
+            // a number that is none is in no range
+            if !FOREST_OBJECT_DENSITY.contains(&density) {
+                return invalid(format!(
+                    "forest_objects.{name} must be between 0 and 50 (per km² of forest)"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The seed every random choice of the vegetation fills starts from, and their overall density.
@@ -678,6 +741,7 @@ impl Project {
             weather: None,
             vegetation: VegetationSettings::default(),
             fills: Vec::new(),
+            forest_objects: ForestObjectSettings::default(),
             mods: Vec::new(),
         }
     }
@@ -943,6 +1007,7 @@ impl Project {
         }
         validate_vegetation(&self.vegetation)?;
         validate_fills(&self.fills)?;
+        self.forest_objects.validate()?;
         validate_mods(&self.mods)?;
         Ok(())
     }

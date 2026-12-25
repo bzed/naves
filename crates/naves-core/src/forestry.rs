@@ -3,11 +3,12 @@
 
 //! Forest objects (hunting stands, feeding places, wood piles, beetle traps and anthills) and rocks
 //! (design `docs/superpowers/specs/2026-12-24-forest-objects-design.md`). So far the models of the game, how
-//! they sit on the ground, the free places and the hunting stands and feeding places of OpenStreetMap; the build
-//! places nothing yet.
+//! they sit on the ground, the free places, the hunting stands and feeding places of OpenStreetMap and the random
+//! hunting stands; the build places nothing yet.
 
 pub mod mapped;
 pub mod models;
+pub mod random;
 pub mod space;
 
 use naves_formats::osm::OsmData;

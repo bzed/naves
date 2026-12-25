@@ -91,6 +91,8 @@ pub struct Space<'a> {
     n: usize,
     cells: Vec<Cell>,
     shapes: Vec<(KeepKind, Outline)>,
+    /// Where the objects of this stage stand.
+    taken: Vec<(ObjectKind, Point)>,
 }
 
 /// `v` as the index of a cell of `n`.
@@ -152,6 +154,7 @@ impl<'a> Space<'a> {
             n,
             cells: vec![Cell::default(); n * n],
             shapes: Vec::new(),
+            taken: Vec::new(),
         };
         for kept in &input.surroundings.kept {
             space.add(kept.kind, kept.outline.clone());
@@ -374,8 +377,43 @@ impl<'a> Space<'a> {
         (!limited || seat.buried_m <= BURIED_M).then_some(seat)
     }
 
+    /// Whether an object of `kind` that was taken stands less than `metres` from `at`.
+    pub(super) fn has_within(&self, kind: ObjectKind, at: Point, metres: f64) -> bool {
+        self.taken
+            .iter()
+            .any(|&(k, p)| k == kind && (p.0 - at.0).hypot(p.1 - at.1) < metres)
+    }
+
+    /// The pieces of the sides of the shapes of `kind` that may come within `reach_m` of `at`, each with the half
+    /// width of what stands on it; a piece may come more than once.
+    pub(super) fn edges_near(
+        &self,
+        kind: KeepKind,
+        at: Point,
+        reach_m: f64,
+    ) -> impl Iterator<Item = (Point, Point, f64)> + '_ {
+        self.cells_of(
+            (at.0 - reach_m, at.1 - reach_m),
+            (at.0 + reach_m, at.1 + reach_m),
+        )
+        .filter_map(|i| self.cells.get(i))
+        .flat_map(|c| &c.edges)
+        .filter(move |e| self.shapes.get(e.shape).is_some_and(|s| s.0 == kind))
+        .map(|e| (e.a, e.b, e.half_m))
+    }
+
+    /// The distance from `at` to the edge of the nearest shape of `kind` (from outside an area), if one is within
+    /// `reach_m`.
+    pub(super) fn distance_to(&self, kind: KeepKind, at: Point, reach_m: f64) -> Option<f64> {
+        self.edges_near(kind, at, reach_m)
+            .map(|(a, b, half_m)| (segment_distance(at, a, b) - half_m).max(0.0))
+            .filter(|&d| d <= reach_m)
+            .min_by(f64::total_cmp)
+    }
+
     /// From now on `object`, and what it keeps open, is in the way.
     pub fn take(&mut self, object: &ForestObject) {
+        self.taken.push((object.model.kind, object.at));
         for shape in kept_free(object) {
             self.add(shape.kind, shape.outline);
         }

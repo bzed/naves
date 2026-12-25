@@ -830,7 +830,7 @@ pub fn vegetation_fills(input: &VegetationInput<'_>) -> Fills {
 /// Where a plant stands for the altitude bands: its effective height (design 9.5) and the band it picks there. A pure
 /// function of the project seed and the place, so that the share of a fill and its choice of model agree.
 #[derive(Clone, Copy)]
-pub(super) struct Site {
+pub(crate) struct Site {
     /// The effective height in real metres.
     pub effective_m: f64,
     /// The index of the band; `None` above the last band.
@@ -842,7 +842,7 @@ pub(super) fn site(input: &VegetationInput<'_>, at: (f64, f64)) -> Site {
 }
 
 /// [`site`] without a [`VegetationInput`], for the forest floor.
-pub(super) fn site_of(p: &Project, hm: &Heightmap, bands: &[Band], at: (f64, f64)) -> Site {
+pub(crate) fn site_of(p: &Project, hm: &Heightmap, bands: &[Band], at: (f64, f64)) -> Site {
     let wander = Wander::of(p);
     let effective_m = effective_height_m(hm, &p.scale, at, wander);
     Site {

@@ -110,7 +110,7 @@ fn place_of(projected: &Projected<'_>, element: ElementRef) -> Option<Point> {
     }
 }
 
-fn model_of(kind: ObjectKind, pick: u64) -> Option<&'static ForestModel> {
+pub(super) fn model_of(kind: ObjectKind, pick: u64) -> Option<&'static ForestModel> {
     let mut models = FOREST_MODELS.iter().filter(|m| m.kind == kind);
     let count = u64::try_from(models.clone().count()).ok()?.max(1);
     models.nth(usize::try_from(pick % count).ok()?)
@@ -127,7 +127,7 @@ fn bearing(k: u32) -> f64 {
     f64::from(k) / f64::from(DIRECTIONS) * TAU
 }
 
-fn step(from: Point, bearing: f64, metres: f64) -> Point {
+pub(super) fn step(from: Point, bearing: f64, metres: f64) -> Point {
     (
         from.0 + metres * bearing.sin(),
         from.1 + metres * bearing.cos(),
@@ -155,7 +155,12 @@ fn open_count(space: &Space<'_>, at: Point, to: f64) -> usize {
 
 /// The bearing of the view of a stand at `at`: out of the forest at its edge, else the most open way, of equal ones
 /// the one that falls away most, then by the seed.
-fn view_bearing(input: &ForestryInput<'_>, space: &Space<'_>, feature: &str, at: Point) -> f64 {
+pub(super) fn view_bearing(
+    input: &ForestryInput<'_>,
+    space: &Space<'_>,
+    feature: &str,
+    at: Point,
+) -> f64 {
     let edge = |dx: f64, dy: f64| input.forest.signed_edge_m((at.0 + dx, at.1 + dy));
     if edge(0.0, 0.0).abs() <= AT_EDGE_M {
         let east = edge(EDGE_STEP_M, 0.0) - edge(-EDGE_STEP_M, 0.0);
@@ -180,7 +185,7 @@ fn view_bearing(input: &ForestryInput<'_>, space: &Space<'_>, feature: &str, at:
 }
 
 /// The turn of `model` that points its ladder to `to`, a bearing.
-fn ladder_to(model: &ForestModel, to: f64) -> f64 {
+pub(super) fn ladder_to(model: &ForestModel, to: f64) -> f64 {
     let (x, z) = model.ladder.unwrap_or((0.0, 1.0));
     (to - x.atan2(z)).rem_euclid(TAU)
 }

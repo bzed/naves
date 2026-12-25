@@ -476,6 +476,25 @@ names the file and the line. Models of the game that the file does not tag are n
 [`vegetation_model_untagged`](troubleshooting.md)); a tagged model that the installed game does not have is skipped
 (`vegetation_model_missing`).
 
+## `[forest_objects]`
+
+How many forest objects the map gets: hunting stands, feeding places, beetle traps, anthills and wood piles. Nothing is
+placed until the [vegetation](vegetation.md) is switched on: the forest objects need its forest outline.
+
+Each value is a density per km² of forest, 0 to 50, and counts the random ones; 0 places none of them. Forest is the
+forest outline without the dwarf-pine belt and the tree groups. What OpenStreetMap maps (`amenity=hunting_stand`,
+`amenity=game_feeding`) is placed anyway and taken off the number. A map with too few good places gets fewer. The seed is
+`[vegetation] seed`.
+
+| Field | Default | Valid values |
+|---|---|---|
+| `hunting_stand` | 2.0 | 0 to 50; hunting stands, at clearings and forest lines, at least 300 m apart |
+| `feed_shack` | 1.2 | 0 to 50; big feeding shacks |
+| `feed_rack` | 3.0 | 0 to 50; small feeding racks |
+| `beetle_trap` | 1.7 | 0 to 50; beetle traps |
+| `anthill` | 10.0 | 0 to 50; groups of anthills |
+| `wood_piles` | 2.0 | 0 to 50; rows of wood piles |
+
 ## `[weather]`
 
 The weather of the map: the temperature limits the base temperature is clamped into, and the real monthly weather of
