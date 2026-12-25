@@ -318,6 +318,25 @@ pub struct Surfaces {
 }
 
 impl Surfaces {
+    /// Takes the water of the lake `id` away again: its planes, with what is counted of them.
+    pub fn take_out_lake(&mut self, id: &str) {
+        let (planes, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.objects)
+            .into_iter()
+            .partition(|object| object.id.feature == id);
+        self.objects = rest;
+        for plane in &planes {
+            self.levels.remove(&plane.id);
+            if let Some(count) = self.counts.pieces.get_mut(&plane.model) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        self.sheets.retain(|sheet| sheet.water != id);
+        self.counts.planes = self.counts.planes.saturating_sub(planes.len());
+        if !planes.is_empty() {
+            self.counts.lakes_with_plane = self.counts.lakes_with_plane.saturating_sub(1);
+        }
+    }
+
     /// Adds what was laid of one reach.
     fn take(&mut self, part: Surfaces) {
         self.objects.extend(part.objects);
@@ -570,6 +589,21 @@ fn all_water(
 /// How often the outsides of the bends are looked at for what still hangs.
 const CLOSING_ROUNDS: usize = 2;
 
+/// The levels of the lakes with water that the start and the end of `reach` lie in, for a small stream.
+fn lakes_beyond(
+    net: &FlowNetwork,
+    levels: &Levels,
+    planes: &LakePlanes,
+    nodes: &LakeNodes,
+    reach: &Reach,
+) -> [Option<f64>; 2] {
+    [reach.points.first(), reach.points.last()].map(|end| {
+        let lake = net.lakes.get(nodes.hold(*end?)?)?;
+        let laid = is_small(reach) && planes.of_lake(&lake.id).next().is_some();
+        laid.then(|| levels.lake_level.get(&lake.id).copied())?
+    })
+}
+
 /// Closes what is open in the water once all of it is known: the ends with none beyond them go into the ground, and then the
 /// outsides of the bends of the rivers get their small sheets.
 fn close_sheets(
@@ -585,6 +619,26 @@ fn close_sheets(
     sheets
         .par_iter_mut()
         .for_each(|sheet| reaches::close_ends(base, sheet, &water));
+    // where the water of each reach starts in the list of all water
+    let firsts = |sheets: &[reaches::Sheet]| -> Vec<usize> {
+        let mut first = 0;
+        net.reaches
+            .iter()
+            .zip(sheets)
+            .map(|(reach, sheet)| {
+                let here = first;
+                first += sheet.water(&reach.id).count();
+                here
+            })
+            .collect()
+    };
+    let all = all_water(net, sheets, lakes);
+    let water = crate::water::wet::Sheets::of(&all);
+    let starts = firsts(sheets);
+    sheets
+        .par_iter_mut()
+        .zip(&starts)
+        .for_each(|(sheet, &first)| reaches::hide_corners(base, sheet, &water, first));
     let Some(shortest) = models
         .get(&WaterClass::River)
         .and_then(|found| found.last())
@@ -595,20 +649,10 @@ fn close_sheets(
     for _ in 0..CLOSING_ROUNDS {
         let all = all_water(net, sheets, lakes);
         let water = crate::water::wet::Sheets::of(&all);
-        let mut first = 0;
-        let firsts: Vec<usize> = net
-            .reaches
-            .iter()
-            .zip(sheets.iter())
-            .map(|(reach, sheet)| {
-                let here = first;
-                first += sheet.water(&reach.id).count();
-                here
-            })
-            .collect();
+        let starts = firsts(sheets);
         sheets
             .par_iter_mut()
-            .zip(&firsts)
+            .zip(&starts)
             .for_each(|(sheet, &first)| {
                 reaches::close_corners(base, sheet, keep, &water, first, shortest);
             });
@@ -684,16 +728,7 @@ pub fn surface_objects_beside(
             || (end == 1 && reach.downstream.is_some())
             || point.is_some_and(|&p| lake_index.holding(&net.lakes, p))
     };
-    // the level of the lake with water that an end of a small stream lies in
     let lake_nodes = LakeNodes::of(&net.lakes);
-    let lake_beyond = |reach: &Reach, end: usize| -> Option<f64> {
-        let ends = [reach.points.first(), reach.points.last()];
-        let lake = net
-            .lakes
-            .get(lake_nodes.hold(*ends.get(end).copied().flatten()?)?)?;
-        let laid = is_small(reach) && planes.of_lake(&lake.id).next().is_some();
-        laid.then(|| levels.lake_level.get(&lake.id).copied())?
-    };
     let shut = shut_ends(net, spans);
     let parts: Vec<(Surfaces, reaches::Sheet)> = net
         .reaches
@@ -712,7 +747,7 @@ pub fn surface_objects_beside(
                 &stones,
                 leave_out,
                 [goes_on(reach, 0), goes_on(reach, 1)],
-                [lake_beyond(reach, 0), lake_beyond(reach, 1)],
+                lakes_beyond(net, levels, planes, &lake_nodes, reach),
                 shut.get(&reach.id).copied().unwrap_or_default(),
                 &mut part,
                 &mut sheet,

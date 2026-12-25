@@ -47,6 +47,13 @@ All notable changes to this project are documented here. The format follows
 - **The road at the end of a bridge has ground under it** (with the water stage, which is still off): where the bed took
   the ground from under the road beside the deck, it is raised to the road again. `bridge_end_hole` tells what stays open.
 
+- **No ferns in the water** (with the water stage, which is still off): the ground under rivers, streams and lakes is
+  the stony one, the only one without plants.
+
+- **Fewer edges and islands in the water** (with the water stage, which is still off): a streambed leans to the side until
+  its corners lie in the ground, thin ridges between two waters of a river are dug under the water, and a pond whose
+  shore was opened by more than 50 cm stays dry (`lake_left_out`).
+
 - **A stream is seen to run into its lake** (with the water stage, which is still off): its water is led over the sill at
   the shore instead of ending under the ground some metres before it.
 

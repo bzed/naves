@@ -245,6 +245,32 @@ fn a_rough_slope_of_about_sixty_degrees_carries_its_water_all_the_way() {
 }
 
 #[test]
+fn a_streambed_leans_until_its_corners_lie_in_a_rough_slope() {
+    let mut corners = Vec::new();
+    for seed in 0..8 {
+        let turn = f64::from(seed);
+        let (net, base) = water(WaterClass::Stream, 3.0, |x, y| {
+            500.0 - 0.5 * y
+                + 1.5 * (0.31 * x + turn).sin() * (0.23 * y + 2.0 * turn).cos()
+                + 0.8 * (0.17 * x - 0.41 * y + turn).sin()
+        });
+        let (surfaces, ground) = lay(&net, &base, &Beside::NOTHING);
+        corners.extend(
+            shown_corners(&surfaces.sheets, &ground)
+                .into_iter()
+                .map(|corner| corner.over_m),
+        );
+    }
+    corners.sort_by(f64::total_cmp);
+    // 16 of them, up to 0.36 m, where every bed keeps the lean of its middle
+    let worst = corners.last().copied().unwrap_or_default();
+    assert!(
+        corners.len() <= 5 && worst <= 0.2,
+        "corners show: {corners:.2?}"
+    );
+}
+
+#[test]
 fn a_wide_stream_keeps_the_plain_sheets() {
     let (net, base) = water(WaterClass::Stream, 10.0, |_, y| 500.0 - 0.02 * y);
     let (surfaces, _) = lay(&net, &base, &Beside::NOTHING);

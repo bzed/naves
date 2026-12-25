@@ -2109,6 +2109,84 @@ pub(super) fn close_ends(base: &Heightmap, sheet: &mut Sheet, water: &Sheets<'_>
     sheet.stretches.retain(|stretch| !stretch.laid.is_empty());
 }
 
+/// How much further a streambed is leant sideways to hide a corner, as rise over run, and in how many steps to
+/// either side.
+const HIDE_LEAN_STEP: f64 = 0.03;
+const HIDE_LEAN_STEPS: i32 = 6;
+
+/// How far a side or a corner may stand over the ground after that, in metres: less than what is told as a corner that shows.
+const HIDE_OVER_M: f64 = 0.02;
+
+/// How much less of its corners and sides must show for a streambed to be moved for it, in metres summed over them.
+const HIDE_MIN_M: f64 = 0.02;
+
+/// Turns the streambeds of `sheet` whose corners show about their own length until the corners lie in the ground, or show
+/// the least: the middle of the water stays as it is. `water` is all the water of the map, that of `sheet` from the place `first` of its
+/// list on: what lies under other water is hidden already.
+pub(super) fn hide_corners(base: &Heightmap, sheet: &mut Sheet, water: &Sheets<'_>, first: usize) {
+    let extent = f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m);
+    let laid = sheet
+        .stretches
+        .iter_mut()
+        .flat_map(|stretch| &mut stretch.laid);
+    for (own, piece) in (first..).zip(laid).filter(|(_, piece)| piece.bed) {
+        let had = sides_over(base, piece, water, own, extent, 0.0);
+        if had < HIDE_MIN_M {
+            continue;
+        }
+        let mut best = (had - HIDE_MIN_M, None);
+        for step in -HIDE_LEAN_STEPS..=HIDE_LEAN_STEPS {
+            let lean = f64::from(step) * HIDE_LEAN_STEP;
+            // of two that hide as much the one that leans less
+            let shown = sides_over(base, piece, water, own, extent, lean) + 0.1 * lean.abs();
+            if shown < best.0 {
+                best = (shown, Some(lean));
+            }
+        }
+        if let (_, Some(lean)) = best {
+            piece.bank += lean;
+            piece.below = bed_below(piece.scale, piece.tan_pitch(), piece.bank);
+        }
+    }
+}
+
+/// How far the sides and corners of `piece` stand over the ground and over other water, added up over five places of each
+/// side, where it leans by `lean` more.
+fn sides_over(
+    base: &Heightmap,
+    piece: &Laid,
+    water: &Sheets<'_>,
+    own: usize,
+    extent: f64,
+    lean: f64,
+) -> f64 {
+    let (dx, dy) = piece.chord.direction();
+    let middle = piece.centre(0.0);
+    let half_length = piece.plan.max(piece.chord.length_m()) / 2.0;
+    let mut shown = 0.0;
+    for share in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+        for right in [piece.half_width, -piece.half_width] {
+            let along = share * half_length;
+            let at = (
+                middle.0 + dx * along + dy * right,
+                middle.1 + dy * along - dx * right,
+            );
+            if !on_map(at, extent) {
+                continue;
+            }
+            let side = piece.mid() + along * piece.tan_pitch() + right * (piece.bank + lean);
+            let mut over = side - base.sample_game(at.0, at.1);
+            if let Some(other) = water.other_than(at, own) {
+                over = over.min(side - other);
+            }
+            if over.is_finite() {
+                shown += (over - HIDE_OVER_M).max(0.0);
+            }
+        }
+    }
+    shown
+}
+
 /// Lays the sheets that close the outside of the bends of a river. `water` is all the water of the map as laid so far, that of
 /// `sheet` from the place `first` of its list on, and `model` the shortest river piece.
 pub(super) fn close_corners(

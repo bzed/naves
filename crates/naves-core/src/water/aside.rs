@@ -217,14 +217,16 @@ impl<'a> Measured<'a> {
     fn at(&self, s: f64) -> Pt {
         let k = self.along.partition_point(|&along| along < s).max(1);
         // of points at one place the last is where the line goes on
-        let from = k - 1;
         let part = |k: usize| Some((*self.line.get(k)?, *self.along.get(k)?));
-        let (Some((a, start)), Some((b, end))) = (part(from), part(k)) else {
+        let (Some((from, start)), Some((to, end))) = (part(k - 1), part(k)) else {
             return self.line.last().copied().unwrap_or_default();
         };
         if end > start {
-            let t = ((s - start) / (end - start)).clamp(0.0, 1.0);
-            (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
+            let share = ((s - start) / (end - start)).clamp(0.0, 1.0);
+            (
+                from.0 + share * (to.0 - from.0),
+                from.1 + share * (to.1 - from.1),
+            )
         } else {
             point_along(self.line, s)
         }

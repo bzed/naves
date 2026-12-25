@@ -2300,6 +2300,43 @@ fn lay_beside_roads(
     (surfaces, findings)
 }
 
+/// Digs the thin land between the waters of the rivers of `plan` ([`naves_core::water::islands`]), but not beside what is
+/// `built`.
+fn dig_river_islands(
+    plan: &WaterPlan,
+    laid: &naves_core::water::pieces::Surfaces,
+    built: &[naves_core::water::pieces::Carriageway],
+    ground: &mut Heightmap,
+    progress: &dyn Fn(&str),
+) {
+    let _span = tracing::debug_span!("fn.dig_river_islands").entered();
+    let rivers: BTreeSet<&str> = plan
+        .network
+        .reaches
+        .iter()
+        .filter(|reach| reach.class == naves_core::corridor::WaterClass::River)
+        .map(|reach| reach.id.as_str())
+        .collect();
+    let sheets: Vec<_> = laid
+        .sheets
+        .iter()
+        .filter(|sheet| rivers.contains(sheet.water.as_str()))
+        .cloned()
+        .collect();
+    // the vertices that shape a road, as the beds leave them to it
+    let beside = f64::from(ground.cell_m);
+    let held = |p: (f64, f64)| {
+        built
+            .iter()
+            .any(|one| (one.at.0 - p.0).hypot(one.at.1 - p.1) <= one.half_m + beside)
+    };
+    let dug = naves_core::water::islands::dig_islands(ground, &sheets, &held);
+    progress(&format!(
+        "Islands in the rivers: {} vertices dug",
+        dug.len()
+    ));
+}
+
 /// The finding of the water that stands beside a road and above it: that it is `left_out` there, or that it is still there.
 fn high_water_finding(
     roads: &Roads,
@@ -2356,6 +2393,63 @@ fn high_water_findings(
         .collect()
 }
 
+/// The stretches of the edges of the `lakes` that hang over the finished `ground`.
+fn lake_edges_in_the_air(
+    sheets: &[naves_core::water::wet::WaterSheet],
+    lakes: &BTreeSet<&str>,
+    ground: &Heightmap,
+) -> Vec<naves_core::water::beside::HangingEdge> {
+    let far = f64::from(ground.size.saturating_sub(1)) * f64::from(ground.cell_m);
+    naves_core::water::beside::hanging_edges(sheets, &|water| lakes.contains(water), &|p| {
+        // a lake that goes on over the edge of the map has no ground there
+        if (0.0..=far).contains(&p.0) && (0.0..=far).contains(&p.1) {
+            ground.sample_game(p.0, p.1)
+        } else {
+            f64::NAN
+        }
+    })
+}
+
+/// How far the edge of a pond may hang over the finished ground before the pond is left dry, in metres. Its shore was closed
+/// when it was planned, but the bed of a stream or a road that was built since can have opened it.
+const LAKE_HANGS_M: f64 = 0.5;
+
+/// What a pond is, in square metres on the map: a larger lake keeps its water, and the edge is told as a leak.
+const POND_M2: f64 = 1000.0;
+
+/// Takes the water of those `lakes` away whose edge hangs more than [`LAKE_HANGS_M`] over the finished `ground`, and tells
+/// each.
+fn leave_out_hanging_lakes(
+    surfaces: &mut naves_core::water::pieces::Surfaces,
+    lakes: &BTreeSet<&str>,
+    ground: &Heightmap,
+) -> Vec<Violation> {
+    let mut worst: BTreeMap<String, naves_core::water::beside::HangingEdge> = BTreeMap::new();
+    for edge in lake_edges_in_the_air(&surfaces.sheets, lakes, ground) {
+        if edge.hang_m > LAKE_HANGS_M
+            && worst
+                .get(&edge.lake)
+                .is_none_or(|have| edge.hang_m > have.hang_m)
+        {
+            worst.insert(edge.lake.clone(), edge);
+        }
+    }
+    worst
+        .into_iter()
+        .map(|(lake, edge)| {
+            surfaces.take_out_lake(&lake);
+            Violation {
+                rule: Rule::LakeLeftOut,
+                at: edge.at,
+                message: format!(
+                    "the lake {lake} gets no water: what is built and dug beside it leaves its edge {:.1} m in the air",
+                    edge.hang_m
+                ),
+            }
+        })
+        .collect()
+}
+
 /// The `water_leak` findings of the edges of the lakes that hang over the finished ground
 /// ([`naves_core::water::beside::hanging_edges`]): one per lake at its worst place, for a lake `told` has none of.
 fn hanging_lake_findings(
@@ -2370,16 +2464,7 @@ fn hanging_lake_findings(
         return Vec::new();
     };
     let lakes: BTreeSet<&str> = plan.network.lakes.iter().map(|l| l.id.as_str()).collect();
-    let far = f64::from(ground.size.saturating_sub(1)) * f64::from(ground.cell_m);
-    let edges =
-        naves_core::water::beside::hanging_edges(sheets, &|water| lakes.contains(water), &|p| {
-            // a lake that goes on over the edge of the map has no ground there
-            if (0.0..=far).contains(&p.0) && (0.0..=far).contains(&p.1) {
-                ground.sample_game(p.0, p.1)
-            } else {
-                f64::NAN
-            }
-        });
+    let edges = lake_edges_in_the_air(sheets, &lakes, ground);
     // each lake's metres and its worst place
     let mut worst: BTreeMap<&str, (f64, &naves_core::water::beside::HangingEdge)> = BTreeMap::new();
     for edge in &edges {
@@ -7203,6 +7288,9 @@ enum UnderTrackbed {
     RiverBed,
 }
 
+/// Where a trackbed comes into the water and where it leaves it, and which water that is.
+type TrackbedInWater = ((f64, f64), (f64, f64), UnderTrackbed);
+
 /// Where the trackbeds (abandoned lines, `trackbed` tells) of `rails` cannot be kept: the rail's profile solved over the
 /// ground (`strips`, the strips of the pieces of `ids`) holds a cut or fill of more than
 /// [`naves_core::rail::RAIL_EARTHWORK_REPORT_M`] (a valley whose bridge is gone), or the line lies in water (`in_water`).
@@ -7257,7 +7345,7 @@ fn trackbed_cuts(
         if !trackbed(stretch) || stretch.bridge || stretch.tunnel {
             continue;
         }
-        let mut run: Option<((f64, f64), (f64, f64), UnderTrackbed)> = None;
+        let mut run: Option<TrackbedInWater> = None;
         let mut wet_runs = Vec::new();
         for pair in stretch.points.windows(2) {
             let [a, b] = pair else { continue };
@@ -10256,6 +10344,46 @@ pub fn paint_lots(
     }
 }
 
+/// Paints the ground that the water of `sheets` stands over with [`SurfaceClass::Rock`]: the only ground of the game's
+/// materials that no plant grows on, so that no fern stands in a river.
+fn paint_under_water(
+    surfaces: &mut SurfaceGrid,
+    sheets: &[naves_core::water::wet::WaterSheet],
+    ground: &Heightmap,
+) {
+    let _span = tracing::debug_span!("fn.generate.paint_under_water").entered();
+    let water = naves_core::water::wet::Sheets::of(sheets);
+    let cell = surfaces.cell_m;
+    let mut under: BTreeSet<usize> = BTreeSet::new();
+    for sheet in sheets {
+        let reach = sheet.half_length_m.hypot(sheet.half_width_m);
+        let (x, y) = sheet.centre;
+        if ![x, y, reach].iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        let (from, to) = (
+            surfaces.cell_at(x - reach, y - reach),
+            surfaces.cell_at(x + reach, y + reach),
+        );
+        for row in from.1..=to.1 {
+            for col in from.0..=to.0 {
+                let at = ((f64::from(col) + 0.5) * cell, (f64::from(row) + 0.5) * cell);
+                if sheet.surface_at(at).is_some()
+                    && water
+                        .at(at)
+                        .is_some_and(|(surface, _)| surface > ground.sample_game(at.0, at.1))
+                {
+                    under.extend(surfaces.cell_index(col, row));
+                }
+            }
+        }
+    }
+    for index in under {
+        surfaces.set_class(index, SurfaceClass::Rock);
+        surfaces.set_edge(index, 0);
+    }
+}
+
 /// Whether every point of a path, sampled every metre along the line (its vertices included), lies in some lot of
 /// `lots` or within [`LOT_INSIDE_TOL_M`] of its edge. It may pass from one lot into another that touches it: the lots
 /// of one group share one surface.
@@ -10880,10 +11008,24 @@ pub(crate) fn generate_in_pool(
                 },
             )
         };
-        let (laid, mut told) = lay_beside_roads(&roads, plan, &heightmap, &lay, progress);
+        let (mut laid, mut told) = lay_beside_roads(&roads, plan, &heightmap, &lay, progress);
         left_out_water.append(&mut told);
+        // a large lake is not given up for a few metres of its shore
+        let lakes = plan
+            .network
+            .lakes
+            .iter()
+            .filter(|lake| lake.area_m2() < POND_M2)
+            .map(|lake| lake.id.as_str())
+            .collect();
+        left_out_water.extend(leave_out_hanging_lakes(&mut laid, &lakes, &heightmap));
         Some(laid)
     });
+    // the ridges of one vertex that are left between two waters of a river
+    if let (Some(plan), Some(laid)) = (roads.water.as_ref(), water_surfaces.as_ref()) {
+        let built = built_beside_water(&roads, &rail_beds, &plan.fords, &heightmap);
+        dig_river_islands(plan, laid, &built, &mut heightmap, progress);
+    }
     let water_report = roads
         .water
         .as_ref()
@@ -11248,6 +11390,9 @@ pub(crate) fn generate_in_pool(
         paint_rails(&mut surfaces, &rail_track.beds);
         paint_lots(&mut surfaces, &lots, &classes);
         paint_paths_with(&mut surfaces, &features, &painted);
+        if let Some(water) = water_surfaces.as_ref() {
+            paint_under_water(&mut surfaces, &water.sheets, &heightmap);
+        }
         // the user's ground edits, after the lots and the paths (which do not win over what the user decided) and
         // before the road beds (which the placement decided and which are what the pieces stand on)
         let ground = apply_ground_edits(
@@ -13853,6 +13998,107 @@ mod tests {
                 .any(|hold| hold.cause == naves_core::corridor::Cause::Bridge)),
             "{lines:?}"
         );
+    }
+
+    #[test]
+    fn the_ground_under_the_water_is_stony_and_the_bank_stays() {
+        let ground = Heightmap {
+            size: 26,
+            cell_m: 4.0,
+            h: (0..26 * 26)
+                .map(|k| if k % 26 > 12 { 101.0 } else { 99.0 })
+                .collect(),
+        };
+        let sheet = naves_core::water::wet::WaterSheet {
+            water: "1#0".to_owned(),
+            centre: (50.0, 50.0),
+            along: (0.0, 1.0),
+            half_length_m: 20.0,
+            half_width_m: 10.0,
+            surface_m: 100.0,
+            slope: 0.0,
+            bank: 0.0,
+        };
+        let mut surfaces = SurfaceGrid::from_fn(100, 1.0, |_, _| SurfaceClass::Meadow);
+        paint_under_water(&mut surfaces, &[sheet], &ground);
+        // under the water, under the part of the sheet that lies in the bank, and beside it
+        assert_eq!(surfaces.at(45.0, 50.0), SurfaceClass::Rock);
+        assert_eq!(surfaces.at(55.0, 50.0), SurfaceClass::Meadow);
+        assert_eq!(surfaces.at(35.0, 50.0), SurfaceClass::Meadow);
+        assert_eq!(surfaces.at(45.0, 75.0), SurfaceClass::Meadow);
+    }
+
+    #[test]
+    fn a_lake_whose_edge_is_left_in_the_air_gets_no_water_and_is_told() {
+        use naves_core::water::pieces::{Level, Surfaces};
+        use naves_core::water::wet::WaterSheet;
+        let ground = |height: f32| Heightmap {
+            size: 26,
+            cell_m: 4.0,
+            h: (0..26 * 26)
+                .map(|k| if k % 26 > 14 { height } else { 101.0 })
+                .collect(),
+        };
+        let laid = || {
+            let mut surfaces = Surfaces::default();
+            for lake in ["pond", "other"] {
+                let id = ObjectId {
+                    preset: "water".to_owned(),
+                    feature: lake.to_owned(),
+                    slot: 0,
+                };
+                let x = if lake == "pond" { 50.0 } else { 20.0 };
+                surfaces.sheets.push(WaterSheet {
+                    water: lake.to_owned(),
+                    centre: (x, 50.0),
+                    along: (0.0, 1.0),
+                    half_length_m: 12.0,
+                    half_width_m: 12.0,
+                    surface_m: 100.0,
+                    slope: 0.0,
+                    bank: 0.0,
+                });
+                surfaces.levels.insert(
+                    id.clone(),
+                    Level {
+                        height: 100.0,
+                        pitch: 0.0,
+                        bank: 0.0,
+                    },
+                );
+                surfaces.objects.push(GeneratedObject {
+                    id,
+                    model: "lake.p3d".to_owned(),
+                    x,
+                    y: 50.0,
+                    yaw: 0.0,
+                    scale: 1.0,
+                });
+            }
+            surfaces.counts.planes = 2;
+            surfaces.counts.lakes_with_plane = 2;
+            surfaces
+        };
+        let lakes = BTreeSet::from(["pond", "other"]);
+        // 0.3 m is a leak that is told, and the pond keeps its water
+        let mut kept = laid();
+        let told = leave_out_hanging_lakes(&mut kept, &lakes, &ground(99.7));
+        assert!(told.is_empty(), "{told:?}");
+        assert_eq!(kept.objects.len(), 2);
+        let mut left = laid();
+        let told = leave_out_hanging_lakes(&mut left, &lakes, &ground(97.5));
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].rule, Rule::LakeLeftOut);
+        assert!(
+            told[0].message.contains("pond") && told[0].message.contains("2.5 m in the air"),
+            "{}",
+            told[0].message
+        );
+        assert_eq!(left.objects.len(), 1);
+        assert_eq!(left.sheets.len(), 1);
+        assert_eq!(left.levels.len(), 1);
+        assert_eq!((left.counts.planes, left.counts.lakes_with_plane), (1, 1));
+        assert_eq!(left.objects[0].id.feature, "other");
     }
 
     #[test]

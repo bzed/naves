@@ -15,8 +15,9 @@ from and in what order the sources are asked.
 
 The first source that has an answer decides a cell:
 
-1. **Water beds**: the lakes and reservoirs of OpenStreetMap (`natural=water`, `landuse=reservoir`). River beds come
-   with the water stage.
+1. **Water beds**: the lakes and reservoirs of OpenStreetMap (`natural=water`, `landuse=reservoir`). With
+   the water stage on, all ground that water stands over (rivers, streams, lakes) is rock instead, because no plants
+   grow on that material; what you paint there wins.
 2. **Paved lots**: a car park or a camp site with a paved surface.
 3. **OpenStreetMap ground areas**: everything else OpenStreetMap draws — meadows, grass, scrub, farmland, orchards,
    forests, snow and ice, sand and beaches, rock faces, and settlements. Where areas overlap, the **smallest** one

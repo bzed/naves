@@ -16,6 +16,7 @@ pub mod beds;
 pub mod beside;
 pub mod bridges;
 pub mod crossings;
+pub mod islands;
 pub mod levels;
 pub mod mouths;
 pub mod network;

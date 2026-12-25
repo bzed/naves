@@ -1420,7 +1420,7 @@ fn no_water_stands_high_past_the_end_of_a_road_without_being_told() {
             let ground = |x: f64, y: f64| on.heightmap.sample_game(x, y);
             let road = ground(drawn.0, built);
             let sheets = laid_water(&on);
-            assert!(!sheets.is_empty());
+            assert!(!sheets.is_empty(), "no water was laid");
             let cell = f64::from(on.heightmap.cell_m);
             for across in -5..=5 {
                 let x = drawn.0 + f64::from(across) * 0.5;
@@ -1976,9 +1976,15 @@ fn the_findings_of_the_visible_water_reach_the_build() {
         for finding in made {
             assert!(
                 on.violations.iter().any(|violation| {
+                    // the build digs the thin land in a river after it has measured the pieces: how long a leak is may
+                    // differ by that, not where it is nor how high
+                    let place = |v: &naves_core::validate::Violation| {
+                        v.message.split(" along ").next().map(str::to_owned)
+                    };
                     violation.rule == finding.rule
-                        && violation.at == finding.at
-                        && violation.message == finding.message
+                        && (violation.at.0 - finding.at.0).hypot(violation.at.1 - finding.at.1)
+                            < 0.01
+                        && place(violation) == place(finding)
                 }),
                 "{name}: the water's finding is not in the build: {finding:?}"
             );

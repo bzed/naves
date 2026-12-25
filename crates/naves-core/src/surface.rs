@@ -1006,7 +1006,7 @@ impl<T: Copy> GroundLayer<T> {
 type ProjectedArea<T> = (f64, T, Vec<Vec<(f64, f64)>>);
 
 /// The area a closed ring encloses in map metres squared.
-fn ring_area(ring: &[(f64, f64)]) -> f64 {
+pub(crate) fn ring_area(ring: &[(f64, f64)]) -> f64 {
     let mut twice = 0.0;
     for pair in ring.windows(2) {
         let [(x0, y0), (x1, y1)] = pair else {

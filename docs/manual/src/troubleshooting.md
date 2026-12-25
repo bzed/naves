@@ -526,13 +526,15 @@ not the GUI or the MCP tools.
 
 **`lake_left_out` (warning)**
 A lake gets neither water nor bed; the place is plain ground, and nothing is wrong with the map. The message gives one of
-two reasons:
+three reasons:
 
 - "it is so small that the terrain's grid would make a square hole of it": the terrain has a height every few metres only
   (4 m on the example), too few for a shore that follows the outline. Draw the pond larger in OpenStreetMap to get it.
 - "the ground around it is too low for its water to end in it": it lies on a slope, or beside a valley or a road, and the
   edge of its water would hang in the air over most of it, also after the lake came down by 1 m. Level the ground around
   it with a height edit.
+- "what is built and dug beside it leaves its edge ... m in the air": its shore was closed, but the bed of a stream or a
+  road built beside it opened it by more than half a metre (ponds of less than 1000 m² on the map only). It has its bed, but no water.
 
 Only the build reports it, not the GUI or the MCP tools.
 
