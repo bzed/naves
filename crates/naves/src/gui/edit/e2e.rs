@@ -970,6 +970,8 @@ pub(crate) fn object_edits(check: &Check<'_>) -> ObjectCheck {
         model: piece.clone(),
         at,
         yaw_deg,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
         scale: 1.0,
         height: HeightMode::Ground,
         earthwork: None,
@@ -1348,7 +1350,7 @@ pub(crate) fn object_edits(check: &Check<'_>) -> ObjectCheck {
         after_agent.objects.len() - 1,
         "every moved entry of edits/objects.toml is in the build"
     );
-    // every placed model stands on the ground at its origin, which the fit pad flattens
+    // every placed model stands on the ground at its origin, as the game reads it there
     let placed: [(P, &str); 4] = [
         (points[0], piece.as_str()),
         (points[1], piece.as_str()),

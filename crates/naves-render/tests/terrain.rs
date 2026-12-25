@@ -385,10 +385,10 @@ fn the_camera_and_the_pick_agree_with_the_drawn_surface_on_a_saddle() {
     use naves_render::CameraInput;
     // One saddle cell in flat ground: the bilinear middle is 5 m, the two drawn triangles meet at 10 m there
     let mut h = vec![0.0_f32; 65 * 65];
-    h[0] = 10.0; // south-west
-    h[1] = 0.0; // south-east
-    h[65] = 0.0; // north-west
-    h[66] = 10.0; // north-east
+    h[0] = 0.0; // south-west
+    h[1] = 10.0; // south-east
+    h[65] = 10.0; // north-west
+    h[66] = 0.0; // north-east
     let terrain = Terrain::new(Arc::new(Heightmap {
         size: 65,
         cell_m: 10.0,
@@ -468,4 +468,99 @@ fn an_empty_changed_range_touches_no_tile() {
     let mut terrain = Terrain::new(hilly(129, 2.0));
     let touched = terrain.replace(hilly(129, 2.0), Some((10..10, 0..5)));
     assert_eq!(touched.len(), 0);
+}
+
+/// The height at (`x`, `y`) of the triangles of tile (0, 0) at `lod`, skirts left out; every one of them faces up.
+#[expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::many_single_char_names,
+    reason = "test helper on a mesh of its own making"
+)]
+fn mesh_height(terrain: &Terrain, lod: u8, x: f64, y: f64) -> f64 {
+    let mesh = terrain.mesh((0, 0), lod);
+    let point = |i: u32| {
+        let p = mesh.positions[usize::try_from(i).unwrap()];
+        DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]))
+    };
+    for t in mesh.indices.as_chunks::<3>().0 {
+        let (a, b, c) = (point(t[0]), point(t[1]), point(t[2]));
+        let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        // a skirt triangle stands upright: no area seen from above
+        if area.abs() < 1e-9 {
+            continue;
+        }
+        assert!(area > 0.0, "a triangle faces down: {a} {b} {c}");
+        let wb = ((x - a.x) * (c.y - a.y) - (y - a.y) * (c.x - a.x)) / area;
+        let wc = ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)) / area;
+        if wb >= -1e-9 && wc >= -1e-9 && wb + wc <= 1.0 + 1e-9 {
+            return a.z + wb * (b.z - a.z) + wc * (c.z - a.z);
+        }
+    }
+    panic!("no triangle at ({x}, {y})");
+}
+
+#[test]
+fn a_cell_is_split_as_the_game_splits_it() {
+    // Corners not on one plane: SW 3, SE 7, NW 11, NE 2 (the first cell; the rest of the map is flat).
+    let hm = grid(65, 4.0, |c, r| match (c, r) {
+        (0, 0) => 3.0,
+        (1, 0) => 7.0,
+        (0, 1) => 11.0,
+        (1, 1) => 2.0,
+        _ => 0.0,
+    });
+    let terrain = Terrain::new(hm.clone());
+    // South-west triangle, north-east triangle, the diagonal and points near it.
+    for (u, v) in [
+        (0.2, 0.3),
+        (0.6, 0.1),
+        (0.45, 0.45),
+        (0.8, 0.7),
+        (0.3, 0.9),
+        (0.55, 0.55),
+        (0.25, 0.75),
+    ] {
+        let (x, y) = (u * 4.0, v * 4.0);
+        let want = hm.sample_game(x, y);
+        let height = terrain.height(x, y);
+        assert!(
+            (height - want).abs() < 1e-6,
+            "height {height} vs {want} at {u} {v}"
+        );
+        let picked = terrain
+            .pick(&ray(DVec3::new(x, y, 100.0), DVec3::new(0.0, 0.0, -1.0)))
+            .expect("hit")
+            .z;
+        assert!(
+            (picked - want).abs() < 1e-6,
+            "pick {picked} vs {want} at {u} {v}"
+        );
+        let drawn = mesh_height(&terrain, 0, x, y);
+        assert!(
+            (drawn - want).abs() < 1e-6,
+            "mesh {drawn} vs {want} at {u} {v}"
+        );
+    }
+}
+
+#[test]
+fn a_coarse_cell_is_split_the_same_way() {
+    // at level 1 a cell is 2 by 2 cells of the map; its corners are not on one plane
+    let corner = |c: u16, r: u16| match (c, r) {
+        (0, 0) => 3.0,
+        (2, 0) => 7.0,
+        (0, 2) => 11.0,
+        (2, 2) => 2.0,
+        _ => 0.0,
+    };
+    let terrain = Terrain::new(grid(65, 4.0, corner));
+    // the heightmap of the level's own vertices, which the game's rule splits
+    let coarse = grid(33, 8.0, |c, r| corner(c * 2, r * 2));
+    for (u, v) in [(0.2, 0.3), (0.6, 0.1), (0.8, 0.7), (0.3, 0.9), (0.55, 0.55)] {
+        let (x, y) = (u * 8.0, v * 8.0);
+        let (drawn, want) = (mesh_height(&terrain, 1, x, y), coarse.sample_game(x, y));
+        assert!((drawn - want).abs() < 1e-6, "{drawn} vs {want} at {u} {v}");
+    }
 }

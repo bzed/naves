@@ -107,6 +107,8 @@ fn which_file_an_edit_wrote_is_told_once() {
         model: "naves\\asf3\\asf3_25.p3d".to_string(),
         at: session.source.frame.to_geo(750.0, 750.0).unwrap(),
         yaw_deg: 0.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
         scale: 1.0,
         height: HeightMode::Ground,
         earthwork: None,
@@ -468,7 +470,7 @@ fn a_click_in_select_picks_the_source_way() {
     use crate::gui::edit::hit::{Target, hit, tolerance_m};
     use crate::gui::levels::Level;
     use crate::gui::testing::FakeViewport;
-    use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
+    use crate::gui::viewport::{Pointed, ViewEvent, ViewFocus, Viewport, WorldPoint};
 
     let root = tempfile::tempdir().unwrap();
     let dir = with_roads(root.path());
@@ -535,6 +537,7 @@ fn a_click_in_select_picks_the_source_way() {
     handle.borrow_mut().queued.push(ViewEvent::Click {
         at,
         modifiers: egui::Modifiers::NONE,
+        on: Pointed::flat(at),
     });
     h.run_steps(3);
     let selection = h.state().selection.clone().expect("something is picked");
@@ -551,6 +554,7 @@ fn a_click_in_select_picks_the_source_way() {
     handle.borrow_mut().queued.push(ViewEvent::Click {
         at: WorldPoint { x: 1.0e6, y: 1.0e6 },
         modifiers: egui::Modifiers::NONE,
+        on: Pointed::flat(WorldPoint { x: 1.0e6, y: 1.0e6 }),
     });
     h.run_steps(3);
     assert!(h.state().selection.is_none());
@@ -567,7 +571,7 @@ mod tools {
     use crate::gui::levels::Level;
     use crate::gui::shortcuts::ToolId;
     use crate::gui::testing::{FAKE_LEVEL, FakeHandle, FakeViewport};
-    use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
+    use crate::gui::viewport::{Pointed, ViewEvent, ViewFocus, Viewport, WorldPoint};
 
     /// Seven nodes apart, so that a click lands on one node only.
     const A: &[(f64, f64)] = &[
@@ -653,6 +657,7 @@ mod tools {
             self.send(&[ViewEvent::Click {
                 at: at(x, y),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(x, y)),
             }]);
         }
 
@@ -704,18 +709,22 @@ mod tools {
             ViewEvent::Press {
                 at: at(550.0, 500.0),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(550.0, 500.0)),
             },
             ViewEvent::Drag {
                 at: at(551.0, 510.0),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(551.0, 510.0)),
             },
             ViewEvent::Drag {
                 at: at(552.0, 530.0),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(552.0, 530.0)),
             },
             ViewEvent::Release {
                 at: at(552.0, 530.0),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(552.0, 530.0)),
             },
         ]);
         let saved = s.saved();
@@ -740,16 +749,19 @@ mod tools {
             ViewEvent::Press {
                 at: at(550.0, 500.0),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(550.0, 500.0)),
             },
             ViewEvent::Drag {
                 at: at(552.0, 530.0),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(552.0, 530.0)),
             },
         ]);
         s.key(Key::Escape);
         s.send(&[ViewEvent::Release {
             at: at(552.0, 530.0),
             modifiers: Modifiers::NONE,
+            on: Pointed::flat(at(552.0, 530.0)),
         }]);
         assert!(!s.file().exists());
         assert!(!s.session().can_undo());
@@ -904,6 +916,7 @@ mod tools {
         s.send(&[ViewEvent::SecondaryClick {
             at: at(560.0, 560.0),
             modifiers: Modifiers::NONE,
+            on: Pointed::flat(at(560.0, 560.0)),
         }]);
         assert_eq!(s.saved().ways.len(), 1);
         // a double click comes as two clicks and the double click; the doubled point is one point
@@ -911,18 +924,22 @@ mod tools {
             ViewEvent::Click {
                 at: at(520.0, 570.0),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(520.0, 570.0)),
             },
             ViewEvent::Click {
                 at: at(580.0, 590.0),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(580.0, 590.0)),
             },
             ViewEvent::Click {
                 at: at(580.0, 590.0),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(580.0, 590.0)),
             },
             ViewEvent::DoubleClick {
                 at: at(580.0, 590.0),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(580.0, 590.0)),
             },
         ]);
         let saved = s.saved();
@@ -1181,7 +1198,10 @@ mod tools {
     }
 
     fn hover(s: &mut Setup, x: f64, y: f64) {
-        s.send(&[ViewEvent::Hover(at(x, y))]);
+        s.send(&[ViewEvent::Hover {
+            at: at(x, y),
+            on: Pointed::flat(at(x, y)),
+        }]);
     }
 
     #[test]
@@ -1392,10 +1412,12 @@ mod tools {
                 ViewEvent::Press {
                     at: at(1.0e5, 1.0e5),
                     modifiers: Modifiers::NONE,
+                    on: Pointed::flat(at(1.0e5, 1.0e5)),
                 },
                 ViewEvent::Release {
                     at: at(1.0e5, 1.0e5),
                     modifiers: Modifiers::NONE,
+                    on: Pointed::flat(at(1.0e5, 1.0e5)),
                 },
             ]);
             s.click(1.0e5, 1.0e5);
@@ -1574,10 +1596,12 @@ mod tools {
             ViewEvent::Press {
                 at: at(550.0, 500.0),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(550.0, 500.0)),
             },
             ViewEvent::Release {
                 at: at(552.0, 530.0),
                 modifiers: Modifiers::NONE,
+                on: Pointed::flat(at(552.0, 530.0)),
             },
         ]);
         assert_eq!(s.session().origin(7), Origin::EditedOsm);

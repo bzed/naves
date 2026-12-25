@@ -446,7 +446,7 @@ fn a_refused_agent_edit_is_a_problem_and_no_undo_step() {
 #[test]
 fn a_held_drag_survives_an_agent_edit() {
     use crate::gui::edit::tools::move_event;
-    use crate::gui::viewport::ViewEvent;
+    use crate::gui::viewport::{Pointed, ViewEvent};
     use egui::Modifiers;
 
     let mut a = agent(true);
@@ -459,6 +459,7 @@ fn a_held_drag_survives_an_agent_edit() {
         &ViewEvent::Press {
             at: node,
             modifiers: Modifiers::NONE,
+            on: Pointed::flat(node),
         },
     );
     let args =
@@ -474,6 +475,7 @@ fn a_held_drag_survives_an_agent_edit() {
         &ViewEvent::Release {
             at: to,
             modifiers: Modifiers::NONE,
+            on: Pointed::flat(to),
         },
     );
     let saved = a.saved();

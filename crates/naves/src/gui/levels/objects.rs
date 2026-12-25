@@ -111,17 +111,17 @@ fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
 }
 
 fn objects_tooltip() -> String {
-    "What the generation placed: every road piece, junction and bridge as its outline, and the deck of every bridge. \
-     Hunting stands and the other forest objects are among them once they are switched on. Hidden while the roads are \
-     being placed."
+    "What the generation placed: every road piece, junction and bridge as its outline, and the deck of every bridge; \
+     in the 3D view each is a box. Hunting stands and the other forest objects are among them once they are switched \
+     on. Hidden while the roads are being placed."
         .to_string()
 }
 
 fn trees_tooltip() -> String {
     format!(
         "The trees, bushes and hedge plants the vegetation stage placed, one mark each, while the view shows less than \
-         {} m in a pixel. Click one to select it; G moves it and X takes it away. Nothing grows until the vegetation \
-         stage is switched on. Rocks get the same marks once they are switched on.",
+         {} m in a pixel; in the 3D view each is a box. Click one to select it; G moves it and X takes it away. Nothing \
+         grows until the vegetation stage is switched on. Rocks get the same marks once they are switched on.",
         crate::gui::trees::MARK_BELOW_M_PER_PX
     )
 }

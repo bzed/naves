@@ -30,9 +30,9 @@ use naves_core::dem::Dem;
 use naves_core::dips::{Dip, DipAction, decide, find_dips};
 use naves_core::edits::objects::{BridgeReplacement, Earthwork, PlacedModel};
 use naves_core::edits::{
-    Attached, By, EditReport, ElementId, GroundEdits, GroundReport, Height, HeightMode,
-    ObjectEdits, Shape, ShapeKind, Stage, TerrainEdits, TerrainReport, WayAction, WayEdits,
-    apply_ground_edits, apply_lot_edits, apply_terrain_edits, apply_way_edits,
+    Attached, By, EditReport, ElementId, GroundEdits, GroundReport, Height, ObjectEdits, Shape,
+    ShapeKind, Stage, TerrainEdits, TerrainReport, WayAction, WayEdits, apply_ground_edits,
+    apply_lot_edits, apply_terrain_edits, apply_way_edits,
 };
 use naves_core::features::{
     Feature, FeatureKind, WaterLine, bridge_water_lines, rail_features, road_features, water_lines,
@@ -127,11 +127,12 @@ use naves_formats::osm::OsmData;
 use serde::Serialize;
 
 use crate::build::{BuildError, has_own_origin, preset_of};
-use crate::catalog_read::{check_power_models, road_catalog};
+use crate::catalog_read::{check_power_models, in_road_catalog_folder, road_catalog};
 use crate::fitcache::FitCache;
 use crate::osm_report::{OsmSummary, summarize};
 use crate::rock_stage::{self, RockStage};
 use crate::tools::Tools;
+use crate::transform::{built_upright, placed_height};
 use crate::vegetation_stage::{
     GroundInput, Tilt, VegetationGround, VegetationParams, ground_for_vegetation, vegetation,
 };
@@ -512,9 +513,15 @@ pub struct Generated {
     /// The height at which each object stands, in the order of `objects`.
     pub heights: Vec<f32>,
     /// How far each object is tilted nose up about the axis across its heading, in radians, in the order of `objects`:
-    /// zero for everything but a piece of track on a grade, and for that only while
-    /// [`naves_core::rail::PITCH_PIECES`] is on.
+    /// zero for everything but a model the user placed with a pitch, a water piece on a reach with a slope and a piece
+    /// of track on a grade (that only while [`naves_core::rail::PITCH_PIECES`] is on, bridges always).
     pub pitches: Vec<f64>,
+    /// How far each object is rolled, right side down, about the axis along its heading, in radians, in the order of
+    /// `objects`: zero for everything but a model the user placed.
+    pub rolls: Vec<f64>,
+    /// The bridge replacements among `objects`: the index of the model and the id of its entry in `edits/objects.toml`.
+    /// The other objects without an id are the placed models.
+    pub bridge_entries: Vec<(usize, u64)>,
     /// The outline of every object on the map in map metres, in the order of `objects`, then the deck of every
     /// span in the order of `spans`: what the map's Objects layer draws.
     pub footprints: Vec<Vec<(f64, f64)>>,
@@ -9159,10 +9166,14 @@ struct PlacedEdits {
     objects: Vec<PlacedObject>,
     /// The height of each of `objects`.
     heights: Vec<f32>,
+    /// The pitch and roll of each of `objects`, in radians.
+    tilts: Vec<(f64, f64)>,
+    /// Pitch and roll that are not built, one line each.
+    warnings: Vec<String>,
     /// How many of `objects` are placed models.
     placed: usize,
-    /// How many of `objects` replaced a bridge.
-    replaced_bridges: usize,
+    /// The entries whose models replaced a bridge: they are the last of `objects`, in this order.
+    bridges: Vec<u64>,
     /// The placed models that lie outside the map, with their `(lat, lon)`.
     models_outside: Vec<(u64, (f64, f64))>,
     /// The bridge replacements that lie outside the map, with their `(lat, lon)`.
@@ -9424,8 +9435,8 @@ fn height_in_metres(height: f64, height_scale: f64) -> f64 {
 /// out of `generated`, and returns what the world file gets.
 ///
 /// `heightmap` is the terrain the fit shapes made: a placed model stands on the ground at its position, as the game
-/// draws it, a replaced bridge at the deck less the model's deck height. `height_scale` is the project's height
-/// multiplier: an offset in metres is that many map metres times it.
+/// draws it (see [`placed_height`]), a replaced bridge at the deck less the model's deck height. `height_scale` is the
+/// project's height multiplier: an offset in metres is that many map metres times it.
 fn apply_object_edits(
     generated: &mut Vec<GeneratedObject>,
     resolved: ResolvedEdits,
@@ -9463,12 +9474,19 @@ fn apply_object_edits(
 
     let mut objects = Vec::with_capacity(resolved.models.len());
     let mut heights = Vec::with_capacity(resolved.models.len());
-    for (_, entry, (x, y)) in &resolved.models {
-        let offset = match entry.height {
-            HeightMode::Ground => 0.0,
-            HeightMode::Offset(metres) => metres * height_scale,
-        };
-        let ground = heightmap.sample_game(*x, *y);
+    let mut tilts = Vec::with_capacity(resolved.models.len());
+    let mut warnings = Vec::new();
+    for (id, entry, (x, y)) in &resolved.models {
+        let mut tilt = (entry.pitch_deg.to_radians(), entry.roll_deg.to_radians());
+        let tilted = entry.pitch_deg != 0.0 || entry.roll_deg != 0.0;
+        if tilted && catalog.is_some_and(|c| built_upright(c, &entry.model)) {
+            warnings.push(format!(
+                "edits/objects.toml, model {id} ({}): pitch_deg and roll_deg are ignored; a road part, junction, \
+                 bridge or panel is built upright",
+                entry.model
+            ));
+            tilt = (0.0, 0.0);
+        }
         objects.push(PlacedObject {
             id: None,
             model: entry.model.clone(),
@@ -9477,17 +9495,20 @@ fn apply_object_edits(
             yaw: entry.yaw_deg.to_radians(),
             scale: entry.scale,
         });
-        heights.push(narrow(ground + offset));
+        heights.push(placed_height(heightmap, *x, *y, entry.height, height_scale));
+        tilts.push(tilt);
     }
     let placed = objects.len();
-    let replaced_bridges = replaced.len();
+    tilts.extend(std::iter::repeat_n((0.0, 0.0), replaced.len()));
     objects.extend(replaced);
     heights.extend(replaced_heights);
     PlacedEdits {
         objects,
         heights,
+        tilts,
+        warnings,
         placed,
-        replaced_bridges,
+        bridges: resolved.bridges.iter().map(|(id, ..)| *id).collect(),
         models_outside: resolved.models_outside,
         bridges_outside: resolved.bridges_outside,
         broken: resolved.broken,
@@ -10223,12 +10244,42 @@ pub(crate) fn generate_in_pool(
         .iter()
         .map(|(_, entry, span)| (span.id.clone(), entry.offset_m * project.scale.height))
         .collect();
+    // a map without roads has read no catalogue, and a road part the user placed with a tilt still has to be found: it
+    // is built upright
+    let tilted_road_parts: Vec<_> = resolved
+        .models
+        .iter()
+        .filter(|(_, entry, _)| {
+            roads.catalog.is_none()
+                && (entry.pitch_deg != 0.0 || entry.roll_deg != 0.0)
+                && in_road_catalog_folder(&model_key(&entry.model))
+        })
+        .collect();
+    let mut unread_for_tilts = Vec::new();
+    let read_for_tilts = if tilted_road_parts.is_empty() {
+        None
+    } else {
+        match road_catalog(tools, &tools.cache_dir) {
+            Ok(catalog) => Some(catalog),
+            // nothing else on this map needs the road models: it is generated without them
+            Err(error) => {
+                unread_for_tilts.extend(tilted_road_parts.iter().map(|(id, entry, _)| {
+                    format!(
+                        "edits/objects.toml, model {id} ({}): it has pitch_deg or roll_deg, which a road part, junction, \
+                         bridge or panel ignores, but the road models cannot be read to tell whether it is one: {error}",
+                        entry.model
+                    )
+                }));
+                None
+            }
+        }
+    };
     let placed_edits = apply_object_edits(
         &mut generated,
         resolved,
         &heightmap,
         project.scale.height,
-        roads.catalog.as_ref(),
+        roads.catalog.as_ref().or(read_for_tilts.as_ref()),
     );
     // the edits of poles go to the power stage, which matches them by id; with the stage off there is no pole to
     // take one, and no other stage may: they wait in their file
@@ -10326,6 +10377,10 @@ pub(crate) fn generate_in_pool(
         Vec::new()
     };
     // the placed models come after the generated objects, the replaced bridges after them
+    let placed_at = objects.len();
+    let bridge_entries: Vec<(usize, u64)> = (placed_at + placed_edits.placed..)
+        .zip(placed_edits.bridges.iter().copied())
+        .collect();
     objects.extend(placed_edits.objects);
     heights.extend(placed_edits.heights);
     // the pipes of the culverts come last, each scaled and at the height of its bottom
@@ -10448,7 +10503,7 @@ pub(crate) fn generate_in_pool(
 
     // of all objects, the poles too (they stand upright)
     // track that is pitched (see `PITCH_PIECES`) is tilted by the grade of its profile
-    let pitches: Vec<f64> = objects
+    let mut pitches: Vec<f64> = objects
         .iter()
         .map(|object| {
             // a water piece is tilted to the water surface of its reach
@@ -10470,9 +10525,21 @@ pub(crate) fn generate_in_pool(
                 })
         })
         .collect();
+    // the user's models are turned as their entries say
+    let mut rolls = vec![0.0; objects.len()];
+    for ((pitch, roll), tilt) in pitches
+        .iter_mut()
+        .zip(&mut rolls)
+        .skip(placed_at)
+        .zip(&placed_edits.tilts)
+    {
+        (*pitch, *roll) = *tilt;
+    }
 
     let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
     warnings.extend(water_warnings);
+    warnings.extend(placed_edits.warnings);
+    warnings.extend(unread_for_tilts);
     if rail_turned_off && has_railway(osm_data.as_deref(), &frame)? {
         warnings.push(
             "the map has railways and they are not built: they are turned off in the project (`[rail] build = false`)"
@@ -10949,7 +11016,7 @@ pub(crate) fn generate_in_pool(
     broken.sort_unstable();
     let objects_report = ObjectsReport {
         placed: placed_edits.placed,
-        replaced_bridges: placed_edits.replaced_bridges,
+        replaced_bridges: placed_edits.bridges.len(),
         edited,
         outside,
         broken,
@@ -10988,6 +11055,8 @@ pub(crate) fn generate_in_pool(
         objects,
         heights,
         pitches,
+        rolls,
+        bridge_entries,
         footprints,
         features,
         pieces,
@@ -15743,7 +15812,9 @@ mod tests {
             at: (0.0, 0.0),
             yaw_deg: 0.0,
             scale: 1.0,
-            height: HeightMode::Offset(2.0),
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+            height: naves_core::edits::HeightMode::Offset(2.0),
             earthwork: None,
             by: naves_core::edits::By::User,
         }

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use naves_core::render::{LayerData, MapLayer, RenderRequest, render_layer, render_topdown};
 
-use super::{ViewEvent, ViewFocus, ViewFrame, Viewport, VisibleLayer, WorldPoint};
+use super::{Pointed, ViewEvent, ViewFocus, ViewFrame, Viewport, VisibleLayer, WorldPoint};
 use crate::gui::edit::brush;
 use crate::gui::edit::overlay::{Dash, LineStyle, OverlayShape};
 use crate::gui::map_view::MapView;
@@ -110,54 +110,7 @@ impl Viewport for MapViewport {
                 h,
             ))
         };
-        let mut events = Vec::new();
-        if let Some(pos) = response.hover_pos() {
-            events.push(ViewEvent::Hover(at(pos)));
-        }
-        if let Some(pos) = response.interact_pointer_pos() {
-            // only the left button drags for the tools; egui reports a drag after the pointer has moved
-            // some way, so the press is where the button went down
-            let primary = egui::PointerButton::Primary;
-            if !panning && response.drag_started_by(primary) {
-                let down = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
-                events.push(ViewEvent::Press {
-                    at: at(down),
-                    modifiers,
-                });
-            }
-            if !panning && response.dragged_by(primary) {
-                events.push(ViewEvent::Drag {
-                    at: at(pos),
-                    modifiers,
-                });
-            }
-            if !panning && response.drag_stopped_by(primary) {
-                events.push(ViewEvent::Release {
-                    at: at(pos),
-                    modifiers,
-                });
-            }
-            if response.clicked() {
-                events.push(ViewEvent::Click {
-                    at: at(pos),
-                    modifiers,
-                });
-            }
-            if response.secondary_clicked() {
-                events.push(ViewEvent::SecondaryClick {
-                    at: at(pos),
-                    modifiers,
-                });
-            }
-            if response.double_clicked() {
-                events.push(ViewEvent::DoubleClick {
-                    at: at(pos),
-                    modifiers,
-                });
-            }
-        } else if !response.hovered() {
-            events.push(ViewEvent::Left);
-        }
+        let events = tool_events(ui, &response, panning, at);
         self.draw(ui, rect, frame, &view);
         self.view = Some(view);
         events
@@ -300,6 +253,78 @@ impl MapViewport {
             );
         }
     }
+}
+
+/// What the tools see of the pointer over the map; `at` turns a screen position into a map point.
+fn tool_events(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    panning: bool,
+    at: impl Fn(egui::Pos2) -> WorldPoint,
+) -> Vec<ViewEvent> {
+    let modifiers = ui.input(|i| i.modifiers);
+    let mut events = Vec::new();
+    if let Some(pos) = response.hover_pos() {
+        let at = at(pos);
+        events.push(ViewEvent::Hover {
+            at,
+            on: Pointed::flat(at),
+        });
+    }
+    if let Some(pos) = response.interact_pointer_pos() {
+        // only the left button drags for the tools; egui reports a drag after the pointer has moved
+        // some way, so the press is where the button went down
+        let primary = egui::PointerButton::Primary;
+        if !panning && response.drag_started_by(primary) {
+            let down = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+            let at = at(down);
+            events.push(ViewEvent::Press {
+                at,
+                modifiers,
+                on: Pointed::flat(at),
+            });
+        }
+        let at = at(pos);
+        let on = || Pointed::flat(at);
+        if !panning && response.dragged_by(primary) {
+            events.push(ViewEvent::Drag {
+                at,
+                modifiers,
+                on: on(),
+            });
+        }
+        if !panning && response.drag_stopped_by(primary) {
+            events.push(ViewEvent::Release {
+                at,
+                modifiers,
+                on: on(),
+            });
+        }
+        if response.clicked() {
+            events.push(ViewEvent::Click {
+                at,
+                modifiers,
+                on: on(),
+            });
+        }
+        if response.secondary_clicked() {
+            events.push(ViewEvent::SecondaryClick {
+                at,
+                modifiers,
+                on: on(),
+            });
+        }
+        if response.double_clicked() {
+            events.push(ViewEvent::DoubleClick {
+                at,
+                modifiers,
+                on: on(),
+            });
+        }
+    } else if !response.hovered() {
+        events.push(ViewEvent::Left);
+    }
+    events
 }
 
 /// What the layers are drawn from: with roads, the terrain as they shaped it and as it was.

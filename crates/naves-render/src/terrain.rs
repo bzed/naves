@@ -16,6 +16,7 @@ use glam::DVec3;
 use naves_core::heightmap::Heightmap;
 
 use crate::camera::{Camera, Ground, Ray};
+use crate::objects::Tiling;
 
 /// Cells along one side of a tile.
 const TILE_CELLS: u32 = 64;
@@ -178,6 +179,14 @@ impl Terrain {
         out
     }
 
+    /// How much coarser than the heightmap the ground has to be drawn at 1 m from `camera`, and the side of a cell in
+    /// metres: at `d` metres [`Terrain::select`] takes every `n`-th vertex, `n` being the first power of two that is not
+    /// less than `d` times the first number (and at most 16), or less where the tile reaches nearer to the camera.
+    pub(crate) fn coarsening(&self, camera: &Camera) -> (f64, f64) {
+        let px_per_m_at_1m = SCREEN_LINES / 2.0 / (camera.fov_y / 2.0).tan();
+        (MIN_CELL_PX / (px_per_m_at_1m * self.cell_m), self.cell_m)
+    }
+
     /// The mesh of `tile` at `lod` (above 4 counts as 4); empty for a tile that does not exist. Positions are
     /// relative to the tile's south-west corner in x and y; the height is absolute.
     #[must_use]
@@ -216,7 +225,8 @@ impl Terrain {
                     at(ix + 1, iy + 1),
                     at(ix, iy + 1),
                 );
-                mesh.indices.extend([a, b, c, a, c, d]);
+                // split from north-west to south-east, as the game reads a cell (`Heightmap::sample_game`)
+                mesh.indices.extend([a, b, d, b, c, d]);
             }
         }
         // The rim, counter-clockwise seen from above: south, east, north (west to east reversed), west.
@@ -289,6 +299,14 @@ impl Terrain {
             0.0
         } else {
             f64::from(self.hm.size - 1) * self.cell_m
+        }
+    }
+
+    /// How the terrain is cut into tiles.
+    pub(crate) fn tiling(&self) -> Tiling {
+        Tiling {
+            tile_m: f64::from(TILE_CELLS) * self.cell_m,
+            count: self.tiles,
         }
     }
 
@@ -390,7 +408,13 @@ impl Terrain {
 }
 
 /// True when the box is entirely outside one of the four side planes of the view.
-fn outside(lo: DVec3, hi: DVec3, eye: DVec3, basis: [DVec3; 3], half: (f64, f64)) -> bool {
+pub(crate) fn outside(
+    lo: DVec3,
+    hi: DVec3,
+    eye: DVec3,
+    basis: [DVec3; 3],
+    half: (f64, f64),
+) -> bool {
     let [right, up, dir] = basis;
     let mut corners = [(0.0, 0.0, 0.0); 8];
     for (i, c) in corners.iter_mut().enumerate() {
@@ -454,9 +478,9 @@ fn narrow(v: f64) -> f32 {
 }
 
 impl Ground for Terrain {
-    /// The height of the drawn surface (two triangles per cell, split along the south-west to north-east diagonal, as
-    /// the tile meshes and `pick` have it) at the map position; outside the map the nearest edge value, and 0 for a
-    /// position that is not finite or a terrain without tiles.
+    /// The height of the drawn surface (two triangles per cell, split from north-west to south-east as the game and
+    /// `Heightmap::sample_game` do, and as the tile meshes and `pick` have it) at the map position; outside the map
+    /// the nearest edge value, and 0 for a position that is not finite or a terrain without tiles.
     fn height(&self, x: f64, y: f64) -> f64 {
         if self.tiles == 0 || !x.is_finite() || !y.is_finite() {
             return 0.0;
@@ -465,7 +489,7 @@ impl Ground for Terrain {
     }
 
     /// The first point where the ray meets the surface that tile meshes at level of detail 0 draw: two triangles
-    /// per cell, split along the south-west to north-east diagonal (the surface `height` reports). The ray is
+    /// per cell, split from north-west to south-east (the surface `height` reports). The ray is
     /// walked cell by cell through the map, nearest first, and each cell is intersected exactly, so a grazing ray
     /// cannot step over a ridge. `None` for a ray that starts under the surface, leaves the map or travels
     /// `MAX_PICK_M` without a hit, for a terrain without tiles and for a ray that is not finite.
@@ -511,7 +535,7 @@ impl Ground for Terrain {
 }
 
 /// How far a pick looks along its ray, in metres.
-const MAX_PICK_M: f64 = 50_000.0;
+pub(crate) const MAX_PICK_M: f64 = 50_000.0;
 
 /// The part of the ray inside the map square `0..=extent` in x and y and within `MAX_PICK_M`, as (enter, leave).
 fn clip_to_map(o: DVec3, d: DVec3, extent: f64) -> Option<(f64, f64)> {
@@ -550,10 +574,10 @@ impl Terrain {
         let fe = (east / self.cell_m - f64::from(col)).clamp(0.0, 1.0);
         let fn_ = (north / self.cell_m - f64::from(row)).clamp(0.0, 1.0);
         let h = |dc, dr| f64::from(self.vertex(col + dc, row + dr));
-        if fe >= fn_ {
-            h(0, 0) + fe * (h(1, 0) - h(0, 0)) + fn_ * (h(1, 1) - h(1, 0))
+        if fe + fn_ <= 1.0 {
+            h(0, 0) + fe * (h(1, 0) - h(0, 0)) + fn_ * (h(0, 1) - h(0, 0))
         } else {
-            h(0, 0) + fe * (h(1, 1) - h(0, 1)) + fn_ * (h(0, 1) - h(0, 0))
+            h(1, 1) + (1.0 - fe) * (h(0, 1) - h(1, 1)) + (1.0 - fn_) * (h(1, 0) - h(1, 1))
         }
     }
 
@@ -569,8 +593,8 @@ impl Terrain {
             )
         };
         let (sw, se, ne, nw) = (corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1));
-        let first = hit_triangle(origin, dir, [sw, se, ne]);
-        let second = hit_triangle(origin, dir, [sw, ne, nw]);
+        let first = hit_triangle(origin, dir, [sw, se, nw]);
+        let second = hit_triangle(origin, dir, [se, ne, nw]);
         [first, second]
             .into_iter()
             .flatten()
@@ -581,7 +605,7 @@ impl Terrain {
 }
 
 /// Moeller-Trumbore, two-sided, with a tiny tolerance so that a hit exactly on a shared edge is found in both cells.
-fn hit_triangle(origin: DVec3, dir: DVec3, [p0, p1, p2]: [DVec3; 3]) -> Option<f64> {
+pub(crate) fn hit_triangle(origin: DVec3, dir: DVec3, [p0, p1, p2]: [DVec3; 3]) -> Option<f64> {
     const EDGE_TOL: f64 = 1e-9;
     let (edge1, edge2) = (p1 - p0, p2 - p0);
     let pvec = dir.cross(edge2);

@@ -61,8 +61,8 @@ Level 7, **Objects**, has **Objects**: every object the generation placed (road 
 models you placed) as its outline in the dark road ink over a light fill, the way the game's map draws buildings,
 and the deck of every bridge. An object the game's catalogue does not know is a small square. **Trees** shows the
 generated trees, bushes and hedge plants as a small dark green mark each, once the view shows less than 2 m in a
-pixel (zoomed out there is none), in the map view only. It shows something only once the vegetation stage is switched on, which it is not
-yet; see [Vegetation](vegetation.md). The trees are not in the list of objects. In a close view of the map (not in the 3D view), a click on a tree
+pixel (zoomed out there is none); in the 3D view each is a box. It shows something only once the vegetation stage is switched on, which it is not
+yet; see [Vegetation](vegetation.md). The trees are not in the list of objects. In a close view of the map, or in the 3D view, a click on a tree
 selects it (its id begins with `veg/`), **G** moves it and **X** takes it away, like any generated object; **Reset**
 in its properties brings it back. The layer is listed in Settings, Map, with the other layers you can start with.
 
@@ -226,7 +226,9 @@ The mouse and keys are those of Workbench:
 **Shift** flies three times faster, **Ctrl** three times slower. The camera is faster the higher it is above the
 ground, and it never goes under the ground. Settings → Map → *Invert the zoom direction* turns the wheel around here
 too. Clicks, drags and the pointer reach the tools as ground points, so reading a point, selecting and drawing work
-in 3D as on the map; the markers of the selection and of the problems are drawn in the 3D view too.
+in 3D as on the map. Against the sky an object can be selected and a model placed on its top; a click there does
+nothing with the tools that work on the ground: the brushes, roads, areas and earthwork. The markers of the selection
+and of the problems are drawn in the 3D view too.
 
 The editing overlay (the brush circle, ways, earthwork outlines, footprints) lies on the ground in the 3D view, a little
 above it, and follows the relief. It is drawn over the picture without a depth test: a shape behind a hill shows
@@ -241,6 +243,103 @@ terrain the new roads shaped.
 
 The whole map is draped as one picture of up to 4096 pixels on a side; layers and the base map are drawn again when
 the map changes (an edit, a new build), not when you fade a layer.
+
+### Objects as boxes
+
+Every object the build places, except the wires of power lines, and every model you placed stands in the 3D view as a
+plain box: as large as the model, turned, leaned and scaled as the game will show it, at the height it gets there. The
+colour says what it is:
+
+| Box | Object |
+|---|---|
+| Light sand | Buildings and military structures |
+| Dark green | Trees, bushes and other plants |
+| Blue | Props: furniture, gear, vehicles, signs, tracks and all the rest |
+| Light grey-blue | Bridges and bridge panels |
+| Almost black, flat on the ground | Road pieces and junctions |
+| Grey, 1 m, with an orange diamond over it | A model that neither the game nor the chosen mods have |
+
+Road pieces and junctions lie on the ground by their four corners. In the game they follow the ground everywhere; the
+view draws them over the ground between the corners where that is up to 43 cm higher. Far away, where the ground is drawn
+coarser (beyond about 0.9 km with cells of 4 m), that is 1.6 to 12.8 m instead. Where the ground bulges more, in less than
+1 % of the area of the roads, it covers a part of the box: that is a flaw of the picture, not of the road. Seen very flat
+over uneven ground, a road can also show through a low rise of the ground before it. A road covers the ground only: what
+stands on it is drawn over it, so that you see a plank on a road and can click it. Where road pieces overlap, one of them is
+drawn on top, and a click takes that one; while the layer is faded, the overlaps are darker than the rest of the road.
+
+The box of a bridge ends at its deck, so that you see the deck and what stands on it, and **Place** puts a model on the deck.
+What a bridge has above the deck, such as the truss of the metal bridge or a railing, is not shown until the view draws real models.
+
+The boxes belong to the layers **Objects** and **Trees** of level 7: switch a layer off and its boxes are gone, and on
+another level they fade with it. The outlines that the Objects layer draws on the map are left out in 3D. With the Select
+tool, the box under the pointer gets a blue outline when a click would select it, and a selected one is blue all over; a
+bridge is marked as a whole. A click takes the box in front, not the ground behind it.
+
+A placed model shows at once when you place, move or change it, and moves with the ground while you brush. A deleted
+object goes at once; other changes to generated objects show when the roads are built again, as on the map. While the
+models of the game are still being read, road pieces and bridges have their size already and
+everything else is a grey cube.
+
+While the roads are built again from the start (**Ctrl+R**, **F5**, or new OpenStreetMap data), the map shows no roads
+and no generated objects, but the 3D view keeps the boxes of the last build until the new ones are there. Those cannot
+be selected meanwhile: a click on one selects nothing, and nothing behind it either. The models you placed can be
+selected as always. When the roads are only fitted to a terrain edit, everything stays as it is until the result is
+there.
+
+### Placing in 3D
+
+With **Place** (see [Placing models](#placing-models)) the picked model hangs at the pointer as a see-through box with a
+blue outline, of the size and turned the way it would be placed; **Alt+wheel** turns it and leaves the camera where it
+is. A click puts the model exactly where the box is, at scale 1, and selects it; **Ctrl+Z** takes it away again. A model
+that neither the game nor the chosen mods have hangs as the grey 1 m cube.
+
+Where it goes depends on the nearest thing under the pointer:
+
+| Under the pointer | The model |
+|---|---|
+| The ground, or a road | Stands on the ground there |
+| A face that looks up of a building, a bridge, a panel or a prop | Stands on it: its **Height** is *Above the ground by* as many metres as the top is above the ground, and *Shape the ground to fit* is off |
+| A wall of one of these, a plant or a grey cube | Stands on the ground behind it |
+
+The status line says *on* and the name of the object when the model will stand on one. A road piece or a junction cannot:
+the game lays it on the ground at any height, so it goes on the ground below the top, and the status line says that. Until real models are drawn, the
+top is that of the box: on a model with a gable roof or with railings it is higher than what the game shows there. What
+stands on the top is the point of the model that stands on the ground elsewhere (the zero of its author), so a
+foundation reaches below it in both cases. In the sky, on a wall or a plant with only the
+sky behind it, beyond the edge of the map and on a top more than 100 m from the ground no box hangs, a click places
+nothing and the status line says why.
+
+### Moving, turning and scaling in 3D
+
+While **Move** (**G**), **Rotate** (**R**) or **Scale** (**Shift+R**) is the tool, the selected object carries a gizmo:
+handles of the same size however far away the object is, drawn over everything else. Drag one by its line or by its
+letter:
+
+| Tool | Handles | What a drag does |
+|---|---|---|
+| **Move** | Arrows **X** (east), **Y** (north) and **Z** (up) | X and Y move the object over the map and it follows the ground there. Z changes its **Height** in real metres, from 100 m under to 100 m over the ground; nearer than 5 cm it stands on the ground again |
+| **Rotate** | A ring around each axis | Turns the object by whole degrees. The ring around Z changes the **Yaw** as on the map; the others change **Pitch** and **Roll**, and may change the yaw with them |
+| **Scale** | One square | Away from the object grows it, towards it shrinks it, between 0.1 and 10 |
+
+With **Move** you can also drag the object itself: it keeps to the level plane through the point you took, also with
+only the sky behind it. Where you look at that point almost level, under 10°, it moves away and back only a little for the
+way of the pointer up and down, so that it does not run off. A handle under the pointer lights up and wins over everything behind it: the click selects nothing
+and the camera stays still until you let go. The box follows the drag, and the model stands afterwards exactly where the box was. One
+drag is one edit and one undo step; **Esc** during the drag leaves the object as it was. When the agent changes the same
+object during the drag, the drag ends and the change of the agent stays.
+
+**Shift+X** switches the axes between those of the world and the object's own: **Move** then goes to the right of the
+object and forward, still level, and **Rotate** turns about the tilted axes of the object. An arrow that points almost at
+you is not shown; turn the camera a little. During a drag the axes do not switch.
+
+An object has only the handles for what it can do, and the status line says why:
+
+- road pieces, junctions, bridges and panels always stand upright, so they have only the ring around Z; road pieces and junctions lie
+  on the ground, so they have no arrow Z either;
+- what the build made (see [Changing what the build made](#changing-what-the-build-made)) can be moved and turned around Z. The
+  edit is saved at once, but its box goes back until the roads are built again with **Ctrl+R**, and the next drag starts
+  from there: a second move replaces the first one. A move keeps the turn you gave it, and a turn the place;
+- in a project whose height scale is 0 there is no arrow Z.
 
 ## Finding your way back
 
@@ -482,13 +581,20 @@ their groups. The models need the DayZ game install, the road pieces the DayZ Se
 
 - Pick a model in the list: the tool becomes **Place** and a dotted outline follows the pointer, turned the way the
   model would stand. **Click** puts it down where the pointer is, on the ground, at scale 1. The status line says what
-  the next click places and how it is turned. Place stays the tool, so the next click puts another one down; **Esc**
-  goes back to Select.
+  the next click places and how it is turned; beyond the edge of the map a click places nothing. Place stays the tool, so the next click puts another one down; **Esc**
+  goes back to Select. In the 3D view the model hangs as a box and can stand on other objects (see
+  [Placing in 3D](#placing-in-3d)).
 - **Alt+wheel** turns what Place would put down by 15°, **Shift+Alt+wheel** by 1°.
 - **R** (**Rotate**): press on the selected model, drag around it, let go; the turn is a whole degree and one undo
   step. **Shift+R** (**Scale**): drag away from the model to grow it, towards it to shrink; the scale stays between
   0.1 and 10, and one drag is one step.
 - **G** (**Move**): with a model selected, drag it where it should stand.
+- In the 3D view these three have handles, and a model can be raised, pitched and rolled too (see
+  [Moving, turning and scaling in 3D](#moving-turning-and-scaling-in-3d)).
+- **Shift+G** lays the selected model along the ground under its footprint: it sets the pitch and the roll and keeps the
+  yaw, on the map and in the 3D view. It takes the ground that the view shows at that moment; press it again when a
+  stroke or the fitted roads change the ground later. Road pieces, junctions, bridges and panels always stand upright
+  and stay as they are.
 - **Ctrl+G** puts a copy 5 m east of the selected model and selects the copy. **X** or **Delete** takes the selected
   model away together with the earthwork the build made for it.
 - A model is drawn as its footprint from the catalogue — the plan outline the list shows, or for a model that is not a
@@ -503,8 +609,9 @@ A click picks a placed model inside its footprint, or within the usual 8 screen 
 saved at once to `edits/objects.toml` in latitude and longitude, and every gesture is one undo step (see
 [Edits, undo and redo](#edits-undo-and-redo)).
 
-Under the stack, the properties of a selected model have its name, the model path, **Yaw**, **Scale**, **Height**
-(*On the ground*, or *Above the ground by* so many metres), **Shape the ground to fit** and **Delete**. The switch is
+Under the stack, the properties of a selected model have its name, the model path, **Yaw**, **Pitch** (positive is
+nose up), **Roll** (positive is right side down), **Scale**, **Height** (*On the ground*, or *Above the ground by* so many
+metres), **Shape the ground to fit** and **Delete**. What always stands upright has no pitch and roll. The switch is
 on for a road piece until you turn it off: the build levels a pad under its footprint. Other models stand on the ground
 as it is; the switch can be turned on for a bridge or a rail part. For a house, a prop and any other model without an
 outline in the road catalogue it is off and cannot be used: shape the ground under such a model with an
@@ -524,13 +631,16 @@ once the roads are built; until then the Objects level has only the models you p
 
 - A click on the Objects level picks a model you placed first, then a piece the build placed: the nearest one whose
   footprint is under the pointer, or whose origin is within the usual 8 screen pixels.
-- **G** moves it: press on it, drag, let go. **X** (or **Delete**) takes it away. Each gesture is one edit, saved at
-  once to `edits/objects.toml`, and one undo step.
+- **G** moves it: press on it, drag, let go. In the 3D view **R** turns it around the vertical too, where it stands (see
+  [Moving, turning and scaling in 3D](#moving-turning-and-scaling-in-3d)); a power pole you turned no longer turns with
+  its lines. **X** (or **Delete**) takes it away. Each gesture is one edit, saved at once to `edits/objects.toml`, and
+  one undo step.
 - A forest object says *Placed in the forest*, or *From OpenStreetMap way/70* (the element it was mapped as).
 - A [rock](vegetation.md#rocks), once rocks are switched on, is not on the Objects list: it has a mark like a tree,
   drawn and picked only where the trees are shown, and says *Placed as a big rock* or *Placed as a stone*.
 - The properties name the model, the road stretch the build made it for, and **Replace with the picked model**: pick a
-  model in the list and press it. **Reset** drops the edit and the build generates the object again.
+  model in the list and press it. **Reset** drops the edit and the build generates the object again. An object has one
+  edit, so a replaced one is neither moved nor turned; the status line says so.
 - On the map a piece you changed carries the same tick across both of its ends as a road you changed, and one you took
   away stays visible as a dashed grey outline where it was, so that you can see what you took away. The selected one is
   drawn in the accent colour with a small square at its middle.

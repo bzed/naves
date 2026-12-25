@@ -35,7 +35,7 @@ use naves_core::heightmap::{Heightmap, HeightmapError};
 use naves_core::imagery::{ImageryError, TileImagery, load_imagery};
 use naves_core::lot::{LotReport, SurfaceSource, centre};
 use naves_core::netclean::CleanReport;
-use naves_core::objects::{OverridesError, PlacedObject, piece_transform_pitched};
+use naves_core::objects::{OverridesError, PlacedObject};
 use naves_core::profile::ProfileError;
 use naves_core::project::{ImageryFile, Project, ProjectError, TreeCoverFile};
 use naves_core::reroute::{Candidate, RerouteReport, ZoneOutcome};
@@ -64,8 +64,9 @@ use crate::staged_models::{
     ModelError, StagedModels, bounding_centre, check_model_paths, model_file,
 };
 use crate::tools::{ToolError, Tools};
+use crate::transform::{Orientation, object_transform, orientation_of};
 use crate::tree_catalog::{plant_archives_of, unpack_plants};
-use crate::vegetation_stage::{Tilt, plant_transform};
+use crate::vegetation_stage::Tilt;
 use crate::weather_fetch::SOURCE as WEATHER_SOURCE;
 use naves_core::edits::{EditIssue, TerrainIssue};
 use naves_core::forestry::FOREST_PRESET;
@@ -77,6 +78,7 @@ use naves_core::power::models::{HV_TOWER, pole_model};
 use naves_core::power::wires::WirePiece;
 use naves_core::rocks::{ROCK_PRESET, rock_model};
 use naves_core::validate::sort_violations;
+use naves_core::vegetation::TREE_PRESET;
 
 /// The length of the generated signing keys in bits (what the game and Arma 3 use).
 const KEY_BITS: u32 = 1024;
@@ -939,14 +941,40 @@ fn is_tower(object: &PlacedObject) -> bool {
 const ROAD_PARTS: &str = "dz\\structures\\roads\\parts\\";
 
 /// The preset of the objects of the rail stage.
-const RAIL_PRESET: &str = "rail";
+pub(crate) const RAIL_PRESET: &str = "rail";
 
 /// Whether `preset` is one of the water stage: `water` for the planes and the first row of a river's pieces,
 /// `water-1` and on for the rows beside it, `water-stones` for the stones.
-fn is_water_preset(preset: &str) -> bool {
+pub(crate) fn is_water_preset(preset: &str) -> bool {
     preset
         .strip_prefix("water")
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
+/// Whether `preset` generates the pieces of a line, the ones [`crate::generate::Generated::pieces`] checks: road,
+/// track and water.
+#[must_use]
+pub fn is_piece_preset(preset: &str) -> bool {
+    is_road_preset(preset) || preset == RAIL_PRESET || is_water_preset(preset)
+}
+
+/// Whether `preset` is one of the road objects: `road`, and `road-1` and on for the other rows of a panel grid.
+#[must_use]
+pub fn is_road_preset(preset: &str) -> bool {
+    preset.strip_prefix("road").is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .strip_prefix('-')
+                .is_some_and(|row| row.parse::<u32>().is_ok())
+    })
+}
+
+/// Whether `preset` is one whose objects stand on the height of their author's zero and may lean with the ground,
+/// whatever model they have: the plants, the forest objects and the rocks. They are never made upright, and the build
+/// adds the bounding centre of every one.
+#[must_use]
+pub fn leans(preset: Option<&str>) -> bool {
+    preset.is_some_and(|p| p == TREE_PRESET || p == FOREST_PRESET || p == ROCK_PRESET)
 }
 
 /// Whether the build positions a `model` it generated with `preset` ([`None`]: the user placed it) itself, so that its
@@ -957,8 +985,7 @@ fn is_water_preset(preset: &str) -> bool {
 /// place of a road object, is positioned like any other: track is a rigid model in the game and is not draped.
 #[must_use]
 pub fn has_own_origin(catalog: Option<&PieceCatalog>, preset: Option<&str>, model: &str) -> bool {
-    // a forest object or a rock is written with its zero moved to the centre, whatever model it has
-    if preset == Some(FOREST_PRESET) || preset == Some(ROCK_PRESET) {
+    if leans(preset) {
         return false;
     }
     let key = model_key(model);
@@ -1006,15 +1033,18 @@ fn plant_centres(
         .collect()
 }
 
+/// The road catalogue, where an object lies in its folders, and the bounding centre of every object's model.
+type Centres = (Option<PieceCatalog>, Vec<Option<[f32; 3]>>);
+
 /// For every object of `objects`, in their order, the bounding centre of its model that the build has to add,
 /// turned and scaled like the model, because the world file positions that centre: read from the files on the `P:`
 /// drive, and [`None`] for an object with an origin rule of its own (see [`has_own_origin`]) and for a model whose
-/// centre is its author's zero.
+/// centre is its author's zero. The catalogue read for that comes with them.
 fn centres_of(
     drive: &Path,
     tools: &Tools,
     objects: &[PlacedObject],
-) -> Result<Vec<Option<[f32; 3]>>, BuildError> {
+) -> Result<Centres, BuildError> {
     let catalog = if objects
         .iter()
         .any(|o| in_road_catalog_folder(&model_key(&o.model)))
@@ -1039,7 +1069,7 @@ fn centres_of(
         read.insert(model, centre);
         centres.push(centre);
     }
-    Ok(centres)
+    Ok((catalog, centres))
 }
 
 /// What the world is made of, for the addons it requires and the models binarize needs.
@@ -1091,23 +1121,6 @@ fn world_parts(generated: &Generated) -> WorldParts {
     }
 }
 
-/// Moves the position of `transform` from the author's zero of a model to its bounding `centre`, turned and scaled
-/// as `transform` turns and scales the model.
-fn to_centre(mut transform: [f32; 12], centre: [f32; 3]) -> [f32; 12] {
-    // column by column: the images of the model's x, y and z axes, then the position
-    let (axes, position) = transform.split_at_mut(9);
-    for (row, at) in position.iter_mut().enumerate() {
-        *at += axes
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .zip(centre)
-            .map(|(axis, c)| axis.get(row).copied().unwrap_or_default() * c)
-            .sum::<f32>();
-    }
-    transform
-}
-
 /// The objects of the world file, numbered from 1: the build's `objects` with their `heights` (of their author's
 /// zero, and of their position for the models with an origin rule of their own) in the order of their
 /// ids, then the forest objects, the rocks and the plants of the vegetation stage in theirs, moved to the centres of their
@@ -1116,23 +1129,36 @@ fn to_centre(mut transform: [f32; 12], centre: [f32; 3]) -> [f32; 12] {
 fn world_objects(
     (objects, forestry, rocks): (&[PlacedObject], &Leaning, &Leaning),
     heights: &[f32],
-    pitches: &[f64],
-    centres: &[Option<[f32; 3]>],
+    (pitches, rolls): (&[f64], &[f64]),
+    (catalog, centres): (Option<&PieceCatalog>, &[Option<[f32; 3]>]),
     (trees, tree_heights, tilts): (Vec<PlacedObject>, Vec<f32>, Vec<Tilt>),
     plant_centres: &BTreeMap<String, Option<[f32; 3]>>,
     wires: &[WirePiece],
 ) -> Vec<WorldObject> {
-    let roads = objects.iter().zip(heights).zip(pitches).zip(centres).map(
-        |(((object, height), pitch), centre)| {
-            let transform = piece_transform_pitched(object, *height, *pitch);
-            let transform = centre.map_or(transform, |centre| to_centre(transform, centre));
+    let roads = objects
+        .iter()
+        .zip(heights)
+        .zip(pitches.iter().zip(rolls))
+        .zip(centres)
+        .map(|(((object, height), (&pitch_rad, &roll_rad)), centre)| {
+            // most objects are not tilted: the search in the catalogue would say the same for them
+            let orientation = if pitch_rad.abs() > 0.0 || roll_rad.abs() > 0.0 {
+                orientation_of(
+                    preset_of(object),
+                    &object.model,
+                    catalog,
+                    pitch_rad,
+                    roll_rad,
+                )
+            } else {
+                Orientation::Upright
+            };
+            let transform = object_transform(object, *height, orientation, *centre);
             (object.model.clone(), transform)
-        },
-    );
-    let standing = |object: &PlacedObject, height: f32, tilt: Tilt| {
-        let transform = plant_transform(object, height, tilt);
+        });
+    let standing = |object: &PlacedObject, zero: f32, tilt: Tilt| {
         let centre = plant_centres.get(&object.model).copied().flatten();
-        centre.map_or(transform, |centre| to_centre(transform, centre))
+        object_transform(object, zero, Orientation::Leaning(tilt), centre)
     };
     let forest = [forestry, rocks].into_iter().flat_map(|leaning| {
         (leaning.objects.iter())
@@ -1936,7 +1962,7 @@ fn ready_world(
     );
     let (on_drive, warnings) = put_models(layout, tools, road_models, &models, &plants, chosen)?;
     let drive = layout.staging.join("P");
-    let centres = centres_of(&drive, tools, &generated.objects)?;
+    let (catalog, centres) = centres_of(&drive, tools, &generated.objects)?;
     let zeroed: BTreeSet<String> = generated
         .forestry
         .objects
@@ -1949,8 +1975,8 @@ fn ready_world(
     let objects = world_objects(
         (&generated.objects, &generated.forestry, &generated.rocks),
         &generated.heights,
-        &generated.pitches,
-        &centres,
+        (&generated.pitches, &generated.rolls),
+        (catalog.as_ref(), &centres),
         trees,
         &plant_centres,
         &generated.wires,

@@ -38,6 +38,44 @@ pub mod tokens {
     pub const ACTIVE_LIGHT: Color32 = Color32::from_rgb(0x00, 0x72, 0xb2);
 }
 
+/// The boxes that stand for the objects in the 3D view, before the sun shines on them. The kinds are told apart by
+/// how light they are, not by the hue alone; the colours are quiet, like the things they stand for.
+pub mod map_objects {
+    use eframe::egui::Color32;
+
+    /// Road parts and junctions: asphalt.
+    pub const ROAD: Color32 = Color32::from_rgb(0x3a, 0x3d, 0x42);
+    /// Trees, bushes and clutter: spruce.
+    pub const PLANT: Color32 = Color32::from_rgb(0x3d, 0x6b, 0x3f);
+    /// Everything that is no other kind: a dull blue.
+    pub const PROP: Color32 = Color32::from_rgb(0x5d, 0x7f, 0xa8);
+    /// Bridges and panels: weathered concrete.
+    pub const BRIDGE: Color32 = Color32::from_rgb(0xa6, 0xb0, 0xb6);
+    /// Buildings: plaster.
+    pub const BUILDING: Color32 = Color32::from_rgb(0xe6, 0xe2, 0xd6);
+    /// A model nothing is known about: grey, always with a marker over it.
+    pub const UNKNOWN: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
+}
+
+/// The gizmo of the 3D view. The order is the usual one (red, green, blue for x, y, z), but the axes are told apart by
+/// how light they are; each line has a dark edge, so that it reads on a pale field and on a dark box.
+pub mod gizmo {
+    use eframe::egui::Color32;
+
+    /// X, east: a deep rose.
+    pub const X: Color32 = Color32::from_rgb(0xc2, 0x18, 0x5b);
+    /// Y, north: a very light mint.
+    pub const Y: Color32 = Color32::from_rgb(0xcf, 0xf7, 0xdf);
+    /// Z, up: a clear blue.
+    pub const Z: Color32 = Color32::from_rgb(0x4a, 0x9d, 0xff);
+    /// The scale handle and the middle, which belong to no axis.
+    pub const NEUTRAL: Color32 = super::tokens::INK;
+    /// The edge of every line.
+    pub const EDGE: Color32 = super::tokens::GROUND;
+    /// The ring of light round the handle under the pointer.
+    pub const MARK: Color32 = Color32::WHITE;
+}
+
 /// The accent for what is on, selected or focused, for the theme the visuals belong to.
 #[must_use]
 pub fn active(visuals: &egui::Visuals) -> Color32 {

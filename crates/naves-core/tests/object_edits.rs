@@ -21,6 +21,8 @@ fn model(file: &str) -> NewModel {
         model: file.to_string(),
         at: (47.55, 12.9),
         yaw_deg: 0.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
         scale: 1.0,
         height: HeightMode::Ground,
         earthwork: None,
