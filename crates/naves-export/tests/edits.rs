@@ -1422,6 +1422,36 @@ fn a_placed_model_is_turned_in_the_world_and_a_road_part_stays_upright() {
 }
 
 #[test]
+fn a_turned_road_part_stays_upright_on_a_map_without_roads() {
+    let (_dir, env, proj) = setup();
+    // no OpenStreetMap data and no drawn way: the road stage reads no catalogue
+    let p = project(&proj, false);
+    let piece = straight_piece(Family::Asf3, "_25");
+    let mut edits = ObjectEdits::default();
+    let mut road = new_model(&piece, (lat_of(750.0), lon_of(250.0)), 30.0, 1.0);
+    (road.pitch_deg, road.roll_deg) = (20.0, -10.0);
+    road.earthwork = Some(Earthwork::None);
+    edits.add_model(road).unwrap();
+    edits.save(&proj).unwrap();
+
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert!(g.features.is_empty(), "{:?}", g.features);
+    assert_eq!(g.objects.len(), 1);
+    assert_eq!((g.pitches[0], g.rolls[0]), (0.0, 0.0));
+    assert!(
+        g.warnings
+            .iter()
+            .any(|w| w.contains("model 1") && w.contains("built upright")),
+        "{:?}",
+        g.warnings
+    );
+
+    build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let world = kept::staged(&proj);
+    assert_eq!(world[0].1, piece_transform(&g.objects[0], g.heights[0]));
+}
+
+#[test]
 fn a_bridge_replacement_takes_the_whole_span() {
     let (_dir, env, proj) = setup();
     let p = bridge_project(&proj);

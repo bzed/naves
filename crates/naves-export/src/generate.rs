@@ -113,7 +113,7 @@ use naves_formats::osm::OsmData;
 use serde::Serialize;
 
 use crate::build::{BuildError, has_own_origin, preset_of};
-use crate::catalog_read::{check_power_models, road_catalog};
+use crate::catalog_read::{check_power_models, in_road_catalog_folder, road_catalog};
 use crate::fitcache::FitCache;
 use crate::osm_report::{OsmSummary, summarize};
 use crate::tools::Tools;
@@ -10210,12 +10210,22 @@ pub(crate) fn generate_in_pool(
         .iter()
         .map(|(_, entry, span)| (span.id.clone(), entry.offset_m * project.scale.height))
         .collect();
+    // a map without roads has read no catalogue, and a road part the user placed with a tilt still has to be found: it
+    // is built upright
+    let tilted_road_part = roads.catalog.is_none()
+        && resolved.models.iter().any(|(_, entry, _)| {
+            (entry.pitch_deg != 0.0 || entry.roll_deg != 0.0)
+                && in_road_catalog_folder(&model_key(&entry.model))
+        });
+    let read_for_tilts = tilted_road_part
+        .then(|| road_catalog(tools, &tools.cache_dir))
+        .transpose()?;
     let placed_edits = apply_object_edits(
         &mut generated,
         resolved,
         &heightmap,
         project.scale.height,
-        roads.catalog.as_ref(),
+        roads.catalog.as_ref().or(read_for_tilts.as_ref()),
     );
     // the edits of poles go to the power stage, which matches them by id; with the stage off there is no pole to
     // take one, and no other stage may: they wait in their file

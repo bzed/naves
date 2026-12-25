@@ -11,10 +11,13 @@
 mod kept;
 
 use dayzmake_core::measure::{Anchor, ModelShape, Placement, measure_whole, placement_height};
+use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::edits::objects::{HeightMode, ObjectEdits};
 use naves_core::heightmap::Heightmap;
 use naves_core::objects::{PlacedObject, piece_transform, piece_transform_pitched};
-use naves_export::transform::{Orientation, object_matrix, object_transform, placed_height};
+use naves_export::transform::{
+    Orientation, object_matrix, object_transform, orientation_of, placed_height,
+};
 use naves_export::vegetation_stage::{Tilt, plant_transform};
 use naves_formats::odol::synthetic::boxed_model_bytes;
 use naves_formats::wrp8::{EditableWorld, WorldObject};
@@ -264,6 +267,40 @@ fn a_placed_model_stands_on_the_height_the_game_reads() {
     assert!((on_ground - 10.0).abs() < 1e-6, "{on_ground}");
     let raised = placed_height(&hm, 5.0, 5.0, HeightMode::Offset(3.0), 0.5);
     assert!((raised - 11.5).abs() < 1e-6, "{raised}");
+}
+
+#[test]
+fn road_parts_and_bridges_are_upright_and_profile_pieces_keep_their_pitch() {
+    let catalog = synthetic_catalog();
+    let c = Some(&catalog);
+    let part = catalog.junctions().next().unwrap().model.clone();
+    let bridge = catalog.bridges()[0].model.clone();
+    for model in [&part, &bridge] {
+        for preset in [None, Some("road")] {
+            assert_eq!(
+                orientation_of(preset, model, c, 0.1, 0.2),
+                Orientation::Upright,
+                "{preset:?} {model}"
+            );
+        }
+        for preset in ["rail", "water", "water-2"] {
+            let want = Orientation::Free {
+                pitch_rad: 0.1,
+                roll_rad: 0.0,
+            };
+            assert_eq!(orientation_of(Some(preset), model, c, 0.1, 0.0), want);
+        }
+    }
+    let rock = Orientation::Free {
+        pitch_rad: 0.1,
+        roll_rad: 0.2,
+    };
+    assert_eq!(
+        orientation_of(None, "dz\\rocks\\rock.p3d", c, 0.1, 0.2),
+        rock
+    );
+    // without a catalogue no model is a part of it
+    assert_eq!(orientation_of(None, &part, None, 0.1, 0.2), rock);
 }
 
 fn model_entry(extra: &str) -> String {

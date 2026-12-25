@@ -63,7 +63,7 @@ use crate::staged_models::{
     ModelError, StagedModels, bounding_centre, check_model_paths, model_file,
 };
 use crate::tools::{ToolError, Tools};
-use crate::transform::{Orientation, object_transform};
+use crate::transform::{Orientation, object_transform, orientation_of};
 use crate::tree_catalog::{plant_archives_of, unpack_plants};
 use crate::vegetation_stage::Tilt;
 use crate::weather_fetch::SOURCE as WEATHER_SOURCE;
@@ -932,11 +932,11 @@ fn is_tower(object: &PlacedObject) -> bool {
 const ROAD_PARTS: &str = "dz\\structures\\roads\\parts\\";
 
 /// The preset of the objects of the rail stage.
-const RAIL_PRESET: &str = "rail";
+pub(crate) const RAIL_PRESET: &str = "rail";
 
 /// Whether `preset` is one of the water stage: `water` for the planes and the first row of a river's pieces,
 /// `water-1` and on for the rows beside it, `water-stones` for the stones.
-fn is_water_preset(preset: &str) -> bool {
+pub(crate) fn is_water_preset(preset: &str) -> bool {
     preset
         .strip_prefix("water")
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
@@ -970,15 +970,18 @@ pub(crate) fn preset_of(object: &PlacedObject) -> Option<&str> {
     object.id.as_ref().map(|id| id.preset.as_str())
 }
 
+/// The road catalogue, where an object lies in its folders, and the bounding centre of every object's model.
+type Centres = (Option<PieceCatalog>, Vec<Option<[f32; 3]>>);
+
 /// For every object of `objects`, in their order, the bounding centre of its model that the build has to add,
 /// turned and scaled like the model, because the world file positions that centre: read from the files on the `P:`
 /// drive, and [`None`] for an object with an origin rule of its own (see [`has_own_origin`]) and for a model whose
-/// centre is its author's zero.
+/// centre is its author's zero. The catalogue read for that comes with them.
 fn centres_of(
     drive: &Path,
     tools: &Tools,
     objects: &[PlacedObject],
-) -> Result<Vec<Option<[f32; 3]>>, BuildError> {
+) -> Result<Centres, BuildError> {
     let catalog = if objects
         .iter()
         .any(|o| in_road_catalog_folder(&model_key(&o.model)))
@@ -1011,7 +1014,7 @@ fn centres_of(
         read.insert(model, centre);
         centres.push(centre);
     }
-    Ok(centres)
+    Ok((catalog, centres))
 }
 
 /// What the world is made of, for the addons it requires and the models binarize needs.
@@ -1069,7 +1072,7 @@ fn world_objects(
     objects: &[PlacedObject],
     heights: &[f32],
     (pitches, rolls): (&[f64], &[f64]),
-    centres: &[Option<[f32; 3]>],
+    (catalog, centres): (Option<&PieceCatalog>, &[Option<[f32; 3]>]),
     (trees, tree_heights, tilts): (Vec<PlacedObject>, Vec<f32>, Vec<Tilt>),
     wires: &[WirePiece],
 ) -> Vec<WorldObject> {
@@ -1079,11 +1082,8 @@ fn world_objects(
         .zip(pitches.iter().zip(rolls))
         .zip(centres)
         .map(|(((object, height), (&pitch_rad, &roll_rad)), centre)| {
-            // with both at zero this is the upright transform, bit for bit
-            let orientation = Orientation::Free {
-                pitch_rad,
-                roll_rad,
-            };
+            let preset = preset_of(object);
+            let orientation = orientation_of(preset, &object.model, catalog, pitch_rad, roll_rad);
             let transform = object_transform(object, *height, orientation, *centre);
             (object.model.clone(), transform)
         });
@@ -1874,12 +1874,12 @@ fn ready_world(
         std::mem::take(&mut generated.vegetation_tilts),
     );
     let (on_drive, warnings) = put_models(layout, tools, road_models, &models, &plants, chosen)?;
-    let centres = centres_of(&layout.staging.join("P"), tools, &generated.objects)?;
+    let (catalog, centres) = centres_of(&layout.staging.join("P"), tools, &generated.objects)?;
     let objects = world_objects(
         &generated.objects,
         &generated.heights,
         (&generated.pitches, &generated.rolls),
-        &centres,
+        (catalog.as_ref(), &centres),
         trees,
         &generated.wires,
     );

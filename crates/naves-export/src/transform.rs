@@ -19,6 +19,7 @@ use naves_core::edits::objects::HeightMode;
 use naves_core::heightmap::Heightmap;
 use naves_core::objects::{PlacedObject, piece_transform, piece_transform_pitched};
 
+use crate::build::{RAIL_PRESET, is_water_preset};
 use crate::vegetation_stage::{Tilt, plant_transform};
 
 /// How an object is turned besides its yaw.
@@ -35,6 +36,30 @@ pub enum Orientation {
     },
     /// Leaning from the vertical: the plants.
     Leaning(Tilt),
+}
+
+/// How an object of the world is turned: `pitch_rad` and `roll_rad` as given, and [`Orientation::Upright`] for a road
+/// part, a junction, a panel or a bridge of the road catalogue (see [`built_upright`]). The pieces the rail and water
+/// stages made keep their pitch whatever their model, because it is that of their profile. `preset` is the one that
+/// generated the object, [`None`] for a model the user placed; `catalog` is [`None`] where no object can be a part of
+/// it. The plants are not asked for here: they lean.
+#[must_use]
+pub fn orientation_of(
+    preset: Option<&str>,
+    model: &str,
+    catalog: Option<&PieceCatalog>,
+    pitch_rad: f64,
+    roll_rad: f64,
+) -> Orientation {
+    let of_a_profile = preset.is_some_and(|p| p == RAIL_PRESET || is_water_preset(p));
+    if !of_a_profile && catalog.is_some_and(|c| built_upright(c, model)) {
+        Orientation::Upright
+    } else {
+        Orientation::Free {
+            pitch_rad,
+            roll_rad,
+        }
+    }
 }
 
 /// The transform of `object` standing with the zero of its author at `height`: the images of the model's x, y and z
