@@ -17,11 +17,11 @@ use crate::climate::Climate;
 use crate::fill::poisson::unit;
 use crate::fill::rng::{hash_of, rng_for};
 use crate::forestry::space::{AERIALWAY_REACH_M, MOVED_M, Space};
-use crate::objects::ObjectId;
+use crate::objects::{ObjectId, Tilt, leaned_axes};
 use crate::power::LineClass;
 use crate::power::clearance::arm_reach_m;
 use crate::project::BigRocks;
-use crate::seat::seat_leaning;
+use crate::seat::seat_lying;
 use crate::surround::KeepKind;
 use crate::vegetation::bands::unit_of;
 
@@ -233,6 +233,36 @@ fn footprint(model: &RockModel, outline: &[Point; 4], scale: f64) -> (Point, f64
     (middle, (x1 - x0).max(z1 - z0) / 2.0 * scale)
 }
 
+/// The rectangle along the yaw of the rock that holds all 8 corners of its box, leaned by `tilt`.
+fn leaned_outline(model: &RockModel, at: Point, yaw: f64, scale: f64, tilt: Tilt) -> [Point; 4] {
+    let axes = leaned_axes(yaw, scale, tilt);
+    let (sin, cos) = yaw.sin_cos();
+    let (low, high) = (model.shape.min, model.shape.max);
+    // the reach across and along the rock
+    let mut across = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut ahead = across;
+    for k in 0..8_u8 {
+        let p: [f64; 3] = std::array::from_fn(|i| {
+            let side = if k & (1 << i) == 0 { low } else { high };
+            side.get(i).copied().unwrap_or(0.0)
+        });
+        let along = |i: usize| -> f64 {
+            axes.iter()
+                .zip(p)
+                .map(|(axis, value)| axis.get(i).copied().unwrap_or(0.0) * value)
+                .sum()
+        };
+        let (east, north) = (along(0), along(2));
+        // model x points to (cos, -sin), model z to (sin, cos)
+        let (x, z) = (east * cos - north * sin, east * sin + north * cos);
+        across = (across.0.min(x), across.1.max(x));
+        ahead = (ahead.0.min(z), ahead.1.max(z));
+    }
+    let ((x0, x1), (z0, z1)) = (across, ahead);
+    [(x0, z0), (x1, z0), (x1, z1), (x0, z1)]
+        .map(|(x, z)| (at.0 + x * cos + z * sin, at.1 + z * cos - x * sin))
+}
+
 /// One try for a rock of `tile`, when the place it draws is free.
 fn attempt(
     input: &RockInput<'_>,
@@ -252,8 +282,8 @@ fn attempt(
     let scale = SCALE.0 + unit(rng) * (SCALE.1 - SCALE.0);
     let deeper = unit(rng) * DEEPER;
 
-    let (ground, _) = land.classify(at)?;
-    if kind.of(land.amount(at)) <= 0.0 {
+    let (ground, rise) = land.classify(at)?;
+    if kind.of(land.amount_on(at, ground, rise)) <= 0.0 {
         return None;
     }
     let hm = input.ground.heightmap;
@@ -267,11 +297,28 @@ fn attempt(
     let choice = models(input, kind, ground, at);
     let len = u64::try_from(choice.len()).ok().filter(|&n| n > 0)?;
     let model = *choice.get(usize::try_from(pick % len).ok()?)?;
-    let outline = model.shape.outline(at, yaw, scale);
+    let [_, bottom, _] = model.shape.min;
+    let [_, top, _] = model.shape.max;
+    let sink_m = model.zero_sink_m * scale;
+    let mut seat = seat_lying(
+        &model.shape,
+        at,
+        yaw,
+        scale,
+        LEAN_DEG.to_radians(),
+        sink_m,
+        hm,
+    );
+    // on top of what the corners need, so that it shows on a slope too
+    let extra_m = deeper * (top - bottom) * scale;
+    seat.zero_m -= extra_m;
+    seat.buried_m += extra_m;
+    // the ground the rock covers, leaned as it lies
+    let outline = leaned_outline(model, at, yaw, scale, seat.tilt);
     if !outline.iter().all(|&c| space.on_map(c)) || space.blocked_by(&outline, |k| kind.margin(k)) {
         return None;
     }
-    let (middle, half) = footprint(model, &outline, scale);
+    let (middle, half) = footprint(model, &model.shape.outline(at, yaw, scale), scale);
     match kind {
         Kind::Stone => {
             if trunks.any_within(middle, half + TRUNK_M) {
@@ -285,18 +332,6 @@ fn attempt(
             }
         }
     }
-    let [_, bottom, _] = model.shape.min;
-    let [_, top, _] = model.shape.max;
-    let sink_m = (model.zero_sink_m + deeper * (top - bottom)) * scale;
-    let seat = seat_leaning(
-        &model.shape,
-        at,
-        yaw,
-        scale,
-        LEAN_DEG.to_radians(),
-        sink_m,
-        hm,
-    );
     Some((model, at, yaw, scale, seat))
 }
 

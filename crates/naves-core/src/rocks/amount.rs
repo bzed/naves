@@ -12,7 +12,7 @@ use crate::heightmap::Heightmap;
 use crate::project::Project;
 use crate::surface::{SurfaceClass, SurfaceGrid};
 use crate::vegetation::bands::{
-    Band, Wander, effective_height_m, is_belt, real_height_m, tree_line_m, value_noise,
+    Band, Wander, effective_height_m, is_belt, tree_line_m, value_noise,
 };
 use crate::vegetation::forest::Forest;
 
@@ -107,7 +107,7 @@ pub(super) struct Land<'a> {
     lowest_forest_m: f64,
 }
 
-/// The real height of the lowest forest of the map, 0 without forest.
+/// The effective height of the lowest forest of the map, 0 without forest.
 fn lowest_forest_m(input: &RockInput<'_>) -> f64 {
     let (forest, hm) = (input.ground.forest, input.ground.heightmap);
     let cell = forest.cell_m();
@@ -118,14 +118,14 @@ fn lowest_forest_m(input: &RockInput<'_>) -> f64 {
         reason = "a positive step of a few cells; a cell of 0 gives the largest, clamped below"
     )]
     let step = ((LOWEST_STEP_M / cell).floor().clamp(1.0, 64.0)) as usize;
-    let height = input.ground.project.scale.height;
+    let scale = &input.ground.project.scale;
     let lowest = (0..side)
         .step_by(step)
         .flat_map(|row| (0..side).step_by(step).map(move |col| (col, row)))
         .filter(|&(col, row)| forest.is_forest_cell(col, row))
         .map(|(col, row)| {
             let at = ((f64::from(col) + 0.5) * cell, (f64::from(row) + 0.5) * cell);
-            real_height_m(hm, height, at)
+            effective_height_m(hm, scale, at, input.wander)
         })
         .fold(f64::INFINITY, f64::min);
     if lowest.is_finite() { lowest } else { 0.0 }
@@ -236,9 +236,13 @@ impl<'a> Land<'a> {
 
     /// Stones and big rocks per hectare at density 1.
     pub(super) fn amount(&self, at: Point) -> (f64, f64) {
-        let Some((ground, rise)) = self.classify(at) else {
-            return (0.0, 0.0);
-        };
+        self.classify(at).map_or((0.0, 0.0), |(ground, rise)| {
+            self.amount_on(at, ground, rise)
+        })
+    }
+
+    /// [`Land::amount`] of a place that [`Land::classify`] has already looked at.
+    pub(super) fn amount_on(&self, at: Point, ground: RockGround, rise: f64) -> (f64, f64) {
         let (stones, big) = if matches!(ground, RockGround::ForestLow | RockGround::ForestHigh) {
             let (low, high) = (table(RockGround::ForestLow), table(RockGround::ForestHigh));
             (

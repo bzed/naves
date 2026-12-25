@@ -6,6 +6,7 @@
 #![expect(
     clippy::cast_possible_truncation,
     clippy::expect_used,
+    clippy::indexing_slicing,
     reason = "test helper code; failing loudly is the point and the numbers are tiny"
 )]
 
@@ -15,12 +16,13 @@ use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::objects::leaned_axes;
 use naves_core::project::{BigRocks, Project};
 use naves_core::rocks::{
-    BIG_ROCK_MODELS, Look, ROCK_PRESET, Rock, RockGround, RockInput, STONE_MODELS, amount,
-    big_rocks, ground_at, patch_factor, stones, table,
+    BIG_ROCK_MODELS, Look, ROCK_PRESET, Rock, RockGround, RockInput, RockModel, STONE_MODELS,
+    amount, big_rocks, ground_at, patch_factor, stones, table,
 };
+use naves_core::seat::{Seat, seat_lying};
 use naves_core::surface::{SurfaceClass, SurfaceGrid};
 use naves_core::surround::{Earthwork, KeepKind, KeptShape, Outline, Surroundings};
-use naves_core::vegetation::bands::{Band, Wander};
+use naves_core::vegetation::bands::{Band, Wander, effective_height_m};
 use naves_core::vegetation::forest::Forest;
 
 const CELL: f64 = 2.0;
@@ -230,17 +232,35 @@ fn more_rocks_higher_in_the_forest() {
     w.all_forest();
     // a gentle rise from 100 m to about 870 m, over 1 km
     w.set_terrain(|x, _| 100.0 + 0.75 * x);
-    let low = w.base_near((10.0, 500.0));
-    let middle = w.base_near((500.0, 500.0));
-    let high = w.base_near((950.0, 500.0));
-    assert!(low.0 < 6.0 && low.1 < 0.04, "{low:?}");
-    assert!(
-        middle.0 > low.0 + 2.0 && high.0 > middle.0 + 2.0,
-        "{low:?} {middle:?} {high:?}"
-    );
-    assert!(high.0 <= 15.0 && high.1 <= 0.2, "{high:?}");
-    // linear in the height: the stones and big rocks rise together
-    assert!(near((middle.0 - 4.0) / 11.0, middle.1 / 0.2), "{middle:?}");
+    let wander = Wander::of(&w.project);
+    let effective = |at: (f64, f64)| effective_height_m(&w.heightmap, &w.project.scale, at, wander);
+    // the lowest forest of the map, at the height the tree line sees it
+    let low = (0..CELLS)
+        .step_by(4)
+        .flat_map(|col| (0..CELLS).step_by(4).map(move |row| (col, row)))
+        .map(|(col, row)| effective(((f64::from(col) + 0.5) * CELL, (f64::from(row) + 0.5) * CELL)))
+        .fold(f64::INFINITY, f64::min);
+    let search = 0..800;
+    for x in [60.0, 300.0, 500.0, 700.0, 950.0] {
+        for y in [100.0, 500.0, 900.0] {
+            let at = search
+                .clone()
+                .map(|k| (x + f64::from(k % 20), y + 3.0 * f64::from(k / 20)))
+                .find(|&at| w.base(at).is_some())
+                .expect("a patch");
+            let found = w.base(at).expect("a patch");
+            // linear between 4 and 15 stones and 0 and 0.2 big rocks
+            let share = (effective(at) - low) / (1000.0 - low);
+            assert!(
+                ((found.0 - 4.0) / 11.0 - share).abs() < 0.008,
+                "{at:?} {found:?} {share}"
+            );
+            assert!(
+                (found.1 / 0.2 - share).abs() < 0.008,
+                "{at:?} {found:?} {share}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -408,30 +428,228 @@ fn big_rocks_stay_off_moved_ground() {
     assert!(w.stones(&[]).iter().any(|r| r.at.0 > 520.0));
 }
 
+/// The point `(x, y, z)` of a model seated by `seat` at `at`, as (east, height, north).
+fn world(seat: &Seat, at: (f64, f64), yaw: f64, scale: f64, p: [f64; 3]) -> [f64; 3] {
+    let axes = leaned_axes(yaw, scale, seat.tilt);
+    let mut out = [at.0, seat.zero_m, at.1];
+    for (axis, value) in axes.iter().zip(p) {
+        for (o, a) in out.iter_mut().zip(axis) {
+            *o += a * value;
+        }
+    }
+    out
+}
+
+/// The eight corners of the box of a model.
+fn corners(model: &RockModel) -> impl Iterator<Item = [f64; 3]> {
+    let (low, high) = (model.shape.min, model.shape.max);
+    (0..8_usize)
+        .map(move |k| std::array::from_fn(|i| if k & (1 << i) == 0 { low[i] } else { high[i] }))
+}
+
+/// How far the highest bottom corner stands above the ground; below 0 when all are in the ground.
+fn hang(
+    model: &RockModel,
+    seat: &Seat,
+    at: (f64, f64),
+    yaw: f64,
+    scale: f64,
+    hm: &Heightmap,
+) -> f64 {
+    corners(model)
+        .filter(|c| c[1] <= model.shape.min[1])
+        .map(|c| {
+            let p = world(seat, at, yaw, scale, c);
+            p[1] - hm.sample_game(p[0], p[2])
+        })
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+#[test]
+fn no_bottom_corner_hangs_on_a_steep_slope() {
+    let at = (500.0, 500.0);
+    let lean = 25_f64.to_radians();
+    for (models, degrees) in [
+        (&STONE_MODELS[..], 40_f64),
+        (&STONE_MODELS[..], 45.0),
+        (&BIG_ROCK_MODELS[..], 35.0),
+    ] {
+        let hm = terrain(|x, _| 200.0 + x * degrees.to_radians().tan());
+        for model in models {
+            let height = model.shape.max[1] - model.shape.min[1];
+            // the least share of its height by which the middle of its top stands out of the ground
+            let mut shows = f64::INFINITY;
+            for turn in 0..72 {
+                let yaw = f64::from(turn) * 5_f64.to_radians();
+                for scale in [0.7, 1.0, 1.3] {
+                    let sink = model.zero_sink_m * scale;
+                    let mut seat = seat_lying(&model.shape, at, yaw, scale, lean, sink, &hm);
+                    assert!((seat.tilt.angle - lean).abs() < 1e-9);
+                    let gap = hang(model, &seat, at, yaw, scale, &hm);
+                    assert!(gap <= 1e-3, "{} {degrees} {turn} {scale} {gap}", model.path);
+                    // with the most extra depth a rock can draw
+                    seat.zero_m -= 0.1 * height * scale;
+                    let middle = |i: usize| f64::midpoint(model.shape.min[i], model.shape.max[i]);
+                    let top = world(
+                        &seat,
+                        at,
+                        yaw,
+                        scale,
+                        [middle(0), model.shape.max[1], middle(2)],
+                    );
+                    let out = top[1] - hm.sample_game(top[0], top[2]);
+                    shows = shows.min(out / (height * scale));
+                }
+            }
+            if models.len() == STONE_MODELS.len() {
+                assert!(shows > MIN_SHOWS, "{} {degrees} {shows}", model.path);
+            }
+        }
+    }
+}
+
+/// The least share of its height that any stone still shows.
+const MIN_SHOWS: f64 = 0.35;
+
 #[test]
 fn no_hanging_edge_on_40_degrees() {
     let mut w = World::new(BELOW, SurfaceClass::Rock);
     w.set_terrain(|x, _| 200.0 + x * 40_f64.to_radians().tan());
     let small = w.stones(&[]);
     assert!(small.len() > 500, "{}", small.len());
-    assert!(w.big().is_empty(), "too steep for big rocks");
+    assert_eq!(w.big(), Vec::new(), "too steep for big rocks");
     let hm = &w.heightmap;
-    for r in small {
-        assert!(r.seat.tilt.angle <= 25_f64.to_radians() + 1e-9);
-        let [ax, ay, az] = leaned_axes(r.yaw, r.scale, r.seat.tilt);
-        let shape = &r.model.shape;
-        let mid = |i: usize| f64::midpoint(shape.min[i], shape.max[i]);
-        for (x, z) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-            // the corners of the outline shrunk to 70 %, at the bottom
-            let x = mid(0) + 0.7 * ([shape.min, shape.max][x][0] - mid(0));
-            let z = mid(2) + 0.7 * ([shape.min, shape.max][z][2] - mid(2));
-            let p: Vec<f64> = (0..3)
-                .map(|i| ax[i] * x + ay[i] * shape.min[1] + az[i] * z)
-                .collect();
-            let ground = hm.sample_game(r.at.0 + p[0], r.at.1 + p[2]);
-            assert!(r.seat.zero_m + p[1] <= ground + 1e-6, "{r:?}");
+    let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+    // the terrain is flat beyond its last sample, so the border does not count
+    for r in small.iter().filter(|r| (10.0..1010.0).contains(&r.at.0)) {
+        assert!((r.seat.tilt.angle - 25_f64.to_radians()).abs() < 1e-9);
+        let gap = hang(r.model, &r.seat, r.at, r.yaw, r.scale, hm);
+        assert!(gap <= 1e-3, "{gap} {r:?}");
+        // the extra depth comes on top of what the ground at the zero and the corners need
+        let grounded = hm.sample_game(r.at.0, r.at.1).min(r.seat.zero_m - gap);
+        let extra =
+            (grounded - r.seat.zero_m) / ((r.model.shape.max[1] - r.model.shape.min[1]) * r.scale);
+        least = least.min(extra);
+        most = most.max(extra);
+    }
+    assert!((0.0..0.005).contains(&least.abs()), "{least}");
+    assert!((0.095..=0.101).contains(&most), "{most}");
+}
+
+#[test]
+fn slopes_end_the_rocks_at_35_and_45_degrees() {
+    let on = |degrees: f64| {
+        let mut w = World::new(BELOW, SurfaceClass::Rock);
+        w.project.rocks.density = 4.0;
+        w.set_terrain(|x, _| 200.0 + x * degrees.to_radians().tan());
+        // the terrain is flat beyond its last sample, so the border does not count
+        let inside = |v: Vec<Rock>| {
+            v.iter()
+                .filter(|r| (10.0..1010.0).contains(&r.at.0))
+                .count()
+        };
+        (inside(w.big()), inside(w.stones(&[])))
+    };
+    let (big, _) = on(34.0);
+    assert!(big > 100, "{big}");
+    let (big, small) = on(36.0);
+    assert!(big == 0 && small > 1000, "{big} {small}");
+    let (_, small) = on(44.0);
+    assert!(small > 1000, "{small}");
+    assert_eq!(on(46.0), (0, 0));
+}
+
+#[test]
+fn size_turn_and_depth_vary() {
+    let mut w = World::new(ABOVE, SurfaceClass::Rock);
+    w.project.rocks.density = 4.0;
+    let small = w.stones(&[]);
+    let range = |f: &dyn Fn(&Rock) -> f64| {
+        small
+            .iter()
+            .map(f)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                (a.min(v), b.max(v))
+            })
+    };
+    let scale = range(&|r| r.scale);
+    assert!(
+        scale.0 >= 0.7 && scale.0 < 0.71 && scale.1 <= 1.3 && scale.1 > 1.29,
+        "{scale:?}"
+    );
+    let yaw = range(&|r| r.yaw);
+    assert!(
+        yaw.0 >= 0.0 && yaw.0 < 0.1 && yaw.1 < 6.29 && yaw.1 > 6.18,
+        "{yaw:?}"
+    );
+    let depth = range(&|r| {
+        (ABOVE - r.seat.zero_m) / ((r.model.shape.max[1] - r.model.shape.min[1]) * r.scale)
+    });
+    assert!(
+        depth.0.abs() < 0.001 && depth.1 > 0.099 && depth.1 <= 0.1 + 1e-6,
+        "{depth:?}"
+    );
+}
+
+#[test]
+fn a_leaning_rock_keeps_its_distance() {
+    let mut w = World::new(BELOW, SurfaceClass::Rock);
+    w.project.rocks.density = 4.0;
+    // the ground rises to the east, so rocks lean west, over what lies below them
+    w.set_terrain(|x, _| 200.0 + x * 30_f64.to_radians().tan());
+    w.keep(
+        KeepKind::Road,
+        Outline::Strip {
+            line: vec![(500.0, 0.0), (500.0, MAP)],
+            half_m: 3.0,
+        },
+    );
+    w.keep(
+        KeepKind::Building,
+        Outline::Ring {
+            outer: vec![(200.0, 0.0), (240.0, 0.0), (240.0, MAP), (200.0, MAP)],
+            holes: Vec::new(),
+        },
+    );
+    for (rocks, margin) in [(w.big(), 4.0), (w.stones(&[]), 1.0)] {
+        assert!(rocks.len() > 100);
+        for r in rocks {
+            for c in corners(r.model) {
+                let [x, _, _] = world(&r.seat, r.at, r.yaw, r.scale, c);
+                assert!((x - 500.0).abs() >= 3.0 + margin - 1e-6, "road {x} {r:?}");
+                assert!(!(200.0..=240.0).contains(&x), "building {x} {r:?}");
+            }
         }
     }
+}
+
+#[test]
+fn a_rock_face_counts_from_40_degrees_and_40_m() {
+    // flat, then a face that rises from x = 500 to 560
+    let face = |degrees: f64, x: f64| {
+        let mut w = World::new(BELOW, SurfaceClass::Rock);
+        w.set_terrain(|x, _| BELOW + (x - 500.0).clamp(0.0, 60.0) * degrees.to_radians().tan());
+        // along the face, at the same distance from it
+        (0..400)
+            .find_map(|k| w.base((x, 100.0 + f64::from(k))))
+            .expect("a patch")
+            .0
+    };
+    assert!(near(face(60.0, 464.0), 50.0), "36 m");
+    assert!(near(face(60.0, 454.0), 25.0), "46 m");
+    assert!(near(face(42.0, 480.0), 50.0), "42 degrees");
+    assert!(near(face(38.0, 480.0), 25.0), "38 degrees");
+}
+
+#[test]
+fn grass_gets_stones_above_25_degrees() {
+    let ground = |degrees: f64| {
+        let mut w = World::new(BELOW, SurfaceClass::Grass);
+        w.set_terrain(|x, _| 200.0 + x * degrees.to_radians().tan());
+        w.with(|i| ground_at(i, (400.0, 500.0)))
+    };
+    assert_eq!(ground(24.0), None);
+    assert_eq!(ground(26.0), Some(RockGround::SteepGrass));
 }
 
 #[test]

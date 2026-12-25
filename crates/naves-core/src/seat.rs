@@ -90,6 +90,21 @@ fn lean_at(at: (f64, f64), max_lean: f64, hm: &Heightmap) -> Tilt {
     }
 }
 
+/// [`seat_leaning`] for a rock: no corner of the whole bottom of the box hangs, and [`Seat::buried_m`] is taken at
+/// the same corners.
+#[must_use]
+pub fn seat_lying(
+    b: &ModelBox,
+    at: (f64, f64),
+    yaw: f64,
+    scale: f64,
+    max_lean: f64,
+    sink_m: f64,
+    hm: &Heightmap,
+) -> Seat {
+    seat_on_outline(b, at, yaw, scale, max_lean, sink_m, 1.0, hm)
+}
+
 /// Leaning with the ground by at most `max_lean` (radians), the zero `sink_m` under the ground, lowered further
 /// until no corner of the outline shrunk to 70 % (about its middle) hangs. [`Seat::buried_m`] is taken at the
 /// same corners.
@@ -103,16 +118,31 @@ pub fn seat_leaning(
     sink_m: f64,
     hm: &Heightmap,
 ) -> Seat {
+    seat_on_outline(b, at, yaw, scale, max_lean, sink_m, LEANING_OUTLINE, hm)
+}
+
+/// [`seat_leaning`] with the outline shrunk to the share `share`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the arguments of seat_leaning and the share"
+)]
+fn seat_on_outline(
+    b: &ModelBox,
+    at: (f64, f64),
+    yaw: f64,
+    scale: f64,
+    max_lean: f64,
+    sink_m: f64,
+    share: f64,
+    hm: &Heightmap,
+) -> Seat {
     let tilt = lean_at(at, max_lean, hm);
     let [ax, ay, az] = leaned_axes(yaw, scale, tilt);
     let ([x0, bottom, z0], [x1, _, z1]) = (b.min, b.max);
     let (mid_x, mid_z) = (f64::midpoint(x0, x1), f64::midpoint(z0, z1));
-    let corners = b.plan().map(|(x, z)| {
-        (
-            mid_x + (x - mid_x) * LEANING_OUTLINE,
-            mid_z + (z - mid_z) * LEANING_OUTLINE,
-        )
-    });
+    let corners = b
+        .plan()
+        .map(|(x, z)| (mid_x + (x - mid_x) * share, mid_z + (z - mid_z) * share));
     // the model point (x, y, z), seen from the zero, as (east, up, north)
     let offset = |x: f64, y: f64, z: f64| {
         let part = |i: usize| {
