@@ -860,6 +860,30 @@ fn cold_and_warm(install: &Install, mods: &[ResolvedMod]) -> (Vec<String>, Vec<S
     (cold, warm)
 }
 
+/// The cache of the core keeps 100 warnings of one name; the catalogue keeps them all, so that the count does
+/// not change with a restart.
+#[test]
+fn the_count_of_many_warnings_of_a_cached_index_stays() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    let names: Vec<String> = (0..150).map(|n| format!("c{n:03}\\config.cpp")).collect();
+    let mut files: Vec<(&str, Vec<u8>)> = names
+        .iter()
+        .map(|name| (name.as_str(), b"class CfgVehicles {{{".to_vec()))
+        .collect();
+    files.push(("tent.p3d", unit()));
+    let tent = install.add_mod("Tent", None, "Tent", &files);
+    let mods = std::slice::from_ref(&tent);
+
+    let cold = install.open(mods);
+    let warm = install.open(mods);
+
+    let (lines, count) = cold.problems();
+    assert!(count >= 150, "{count}: {lines:?}");
+    assert_eq!(warm.problems(), (lines, count));
+    assert_eq!(cold.warnings(), warm.warnings());
+}
+
 #[test]
 fn the_warnings_of_a_cached_index_stay() {
     let install = Install::new();
@@ -1188,10 +1212,9 @@ fn a_cache_file_of_the_old_form_is_built_again() {
         let file = install.cache.join(name);
         let stored: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        let old = serde_json::json!({
-            "index": stored["index"],
-            "notes": {"lines": [[null, "from the old cache"]], "past": {}},
-        });
+        // what the core stores now holds the index and its warnings as Náves wrote them before
+        let mut old = stored["index"].clone();
+        old["notes"]["lines"] = serde_json::json!([[null, "from the old cache"]]);
         std::fs::write(&file, serde_json::to_vec(&old).unwrap()).unwrap();
     }
 

@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use dayzmake_core::error::printable;
-use dayzmake_core::index::cache::{CacheOptions, cached, dir_hash};
+use dayzmake_core::index::cache::{CacheOptions, dir_hash};
 use dayzmake_core::index::catalogue::{
     Catalogue, CatalogueEntry, ShapeIndex, ShapeOptions, model_key,
 };
@@ -35,7 +35,7 @@ use dayzmake_core::measure::{Bounds, reversed_point};
 
 use crate::catalog_read::{CatalogReadError, core, io};
 use crate::game_files::GameFiles;
-use notes::Notes;
+use notes::{Notes, cached_with_notes};
 
 pub use mods::{Installed, MissingMod, ModPlaces, WhyMissing, installed, resolve_mods};
 
@@ -211,11 +211,10 @@ fn read_source(
     let inputs =
         pbo_files_with(root, &walk, notes).map_err(core("cannot list the archives in", root))?;
     let files = file_list(source, notes)?;
-    let shapes = cached(
+    let shapes = cached_with_notes(
         cache,
         &format!("shapes-{}", source.key),
         &inputs,
-        false,
         notes,
         |w| ShapeIndex::build(root, &source.key, &read, w),
     )
@@ -232,11 +231,10 @@ fn read_config(
     notes: &mut Notes,
 ) -> Result<ConfigSource, CatalogReadError> {
     let inputs: Vec<PathBuf> = source.pbos.iter().map(|(path, _)| path.clone()).collect();
-    cached(
+    cached_with_notes(
         cache,
         &format!("config-{}", source.key),
         &inputs,
-        false,
         notes,
         |w| {
             let vanilla = source.origin == ModelSource::Game;

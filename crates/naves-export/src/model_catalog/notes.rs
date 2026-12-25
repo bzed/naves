@@ -1,13 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The warnings of the catalog: each told once, at most a few of one kind, the rest counted. The cache of
-//! dayzmake-core keeps the warnings of an index with it and gives them again, so that a later start tells them
-//! again; it keeps at most 100 of one name.
+//! The warnings of the catalog: each told once, at most a few of one kind, the rest counted. The warnings of
+//! an index are cached with it, so that a later start tells them again.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
+use dayzmake_core::index::cache::{CacheOptions, Cacheable, InputStamp, cached};
 use dayzmake_core::warning::{Warning, WarningSink};
+use serde::{Deserialize, Serialize};
 
 /// Most warnings of one kind that are told; the others are counted.
 const TOLD: usize = 10;
@@ -15,13 +17,14 @@ const TOLD: usize = 10;
 const KEPT: usize = 10_000;
 
 /// Collects warnings.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub(super) struct Notes {
     /// The kind and the text of each warning, in the order they were raised.
     lines: Vec<(Option<String>, String)>,
     /// How many warnings of a kind are past [`KEPT`].
     past: BTreeMap<String, usize>,
     /// What `lines` holds.
+    #[serde(skip)]
     seen: BTreeSet<(Option<String>, String)>,
 }
 
@@ -99,4 +102,39 @@ impl WarningSink for Notes {
     fn warn(&mut self, warning: Warning) {
         self.add(warning.name, warning.to_string());
     }
+}
+
+/// An index with the warnings its build raised.
+#[derive(Serialize, Deserialize)]
+struct Noted<T> {
+    index: T,
+    notes: Notes,
+}
+
+impl<T: Cacheable> Cacheable for Noted<T> {
+    fn is_current(&self, want: &[InputStamp], tool_version: &str) -> bool {
+        self.index.is_current(want, tool_version)
+    }
+
+    fn set_inputs(&mut self, inputs: Vec<InputStamp>) {
+        self.index.set_inputs(inputs);
+    }
+}
+
+/// [`cached`], which runs `build` only when the cache is stale, with the warnings of the build kept in the
+/// cache: they reach `notes` on every call.
+pub(super) fn cached_with_notes<T: Cacheable>(
+    options: &CacheOptions,
+    key: &str,
+    inputs: &[PathBuf],
+    notes: &mut Notes,
+    build: impl FnOnce(&mut dyn WarningSink) -> Result<T, std::io::Error>,
+) -> Result<T, std::io::Error> {
+    let kept = cached(options, key, inputs, false, notes, |_| {
+        let mut own = Notes::default();
+        let index = build(&mut own)?;
+        Ok(Noted { index, notes: own })
+    })?;
+    notes.merge(kept.notes);
+    Ok(kept.index)
 }
