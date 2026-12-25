@@ -30,7 +30,7 @@ const OFFSCREEN_COLOUR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Cached meshes beyond this number are dropped when they are not in the current frame.
 const CACHE_LIMIT: usize = 2048;
 /// The nearest distance drawn, in metres.
-const NEAR_M: f64 = 0.5;
+pub(crate) const NEAR_M: f64 = 0.5;
 
 /// A whole-map picture, north up.
 #[derive(Clone, Debug)]

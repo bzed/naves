@@ -1033,6 +1033,33 @@ fn a_box_with_no_ground_behind_it_is_reported_at_its_own_point() {
     assert_eq!(at, on.at);
 }
 
+#[test]
+fn a_box_before_the_near_plane_is_not_under_the_pointer() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d(root.path(), false);
+    let rect = h.state().seen_rect;
+    let camera = camera(&h);
+    // the depth along the view counts, not the way along the ray, which is longer near the corners
+    for (x, y) in [(0.0, 0.0), (0.9, -0.9)] {
+        let ndc = naves_render::DVec2::new(x, y);
+        let ray = camera.ray(ndc, f64::from(rect.width()) / f64::from(rect.height()));
+        let per_depth = 1.0 / ray.dir.dot(camera.direction());
+        let half = rect.size() / 2.0;
+        #[expect(clippy::cast_possible_truncation, reason = "a place on the screen")]
+        let pos = rect.center() + egui::vec2(x as f32 * half.x, -y as f32 * half.y);
+        for (depth, is_seen) in [(0.3, false), (0.47, false), (0.53, true), (0.7, true)] {
+            let mut small = box_round(ray.origin + ray.dir * (depth * per_depth));
+            for corner in [&mut small.bbox_min, &mut small.bbox_max] {
+                *corner = corner.map(|v| v * 0.002);
+            }
+            h.state_mut().views.active_mut().set_objects(vec![small]);
+            let (_, on) = click_at(&mut h, pos);
+            let is_hit = matches!(on.hit, naves_render::Hit::Object(_));
+            assert_eq!(is_hit, is_seen, "{depth} m ahead at {x} {y}: {on:?}");
+        }
+    }
+}
+
 /// The 3D view with a box against the sky near the top of the view; returns where on the screen it is.
 fn with_a_box_in_the_sky(h: &mut Harness<'_, NavesApp>) -> egui::Pos2 {
     let rect = h.state().seen_rect;

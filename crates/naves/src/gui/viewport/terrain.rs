@@ -624,7 +624,7 @@ impl Lens<'_> {
     /// The ground point under `pos`, also behind an object ([`None`] where there is no ground), and the nearest thing
     /// there.
     fn pointed(&self, camera: &Camera, pos: egui::Pos2) -> Option<(Option<WorldPoint>, Pointed)> {
-        let ray = camera.ray(ndc(self.rect, pos), self.aspect);
+        let ray = camera.seen_ray(ndc(self.rect, pos), self.aspect);
         let picked = naves_render::pick(&ray, self.ground, &self.objects)?;
         let footing = match picked.kind {
             None | Some(StandInKind::Road) => Footing::Here,

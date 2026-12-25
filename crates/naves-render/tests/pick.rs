@@ -150,6 +150,7 @@ fn a_lifted_road_part_is_hit_where_it_follows_the_slope() {
     // a slope that rises 1 m in 4 m to the east, a road part 20 m long along it
     let t = terrain(257, 2.0, |x, _| x / 4.0);
     let mut road = block(1, [200.0, 100.0, 50.0], 3.0, 0.2);
+    road.kind = StandInKind::Road;
     road.bbox_min = [-10.0, 0.0, -3.0];
     road.bbox_max = [10.0, 0.2, 3.0];
     // the corners in the order (min x, min z), (max x, min z), (max x, max z), (min x, max z)
