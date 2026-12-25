@@ -24,7 +24,7 @@ pub const GRAB_PT: f32 = 8.0;
 /// Where the arrows begin, as a share of their length: the middle is left to the object.
 const START: f64 = 0.2;
 /// An axis nearer to the line of sight than this has no arrow, and a ring this near to its edge turns by the way along
-/// it: 10 degrees.
+/// it: 10 degrees. The body is not dragged in a plane that is nearer to the line of sight either.
 const NARROW: f64 = 10.0 * std::f64::consts::PI / 180.0;
 /// The parts a ring is drawn and picked with.
 const RING_PARTS: u32 = 64;
@@ -297,8 +297,9 @@ enum Way {
     },
     /// Away from `anchor`; the press was `from` points off.
     Away { anchor: DVec3, from: f64 },
-    /// In the level plane through `from`.
-    Body { from: DVec3 },
+    /// In the plane through `from` with this `normal`: the level one, or one tilted towards the eye (see
+    /// [`Grip::body`]).
+    Body { from: DVec3, normal: DVec3 },
 }
 
 /// A handle, or the body of the object, that is being dragged.
@@ -346,12 +347,28 @@ impl Grip {
         Some(Self { way, last: None })
     }
 
-    /// Takes hold of the object itself at the screen position `pos`, where it is `z` metres high.
+    /// Takes hold of the object itself at the screen position `pos`, which is the point `at` of it.
+    ///
+    /// The drag goes in the level plane through that point. Near the height of the eye a point of the screen would be
+    /// many metres there, so a plane that the ray meets under [`NARROW`] is tilted about the level line across the
+    /// view, just so far that the ray meets it at that angle; what counts of the way in it is its level part.
     #[must_use]
-    pub fn body(eye: &Eye, pos: Pos2, z: f64) -> Option<Self> {
-        let from = in_the_plane(&eye.ray(pos)?, DVec3::new(0.0, 0.0, z), DVec3::Z)?;
+    pub fn body(eye: &Eye, pos: Pos2, at: DVec3) -> Option<Self> {
+        let ray = eye.ray(pos)?;
+        let up = ray.dir.z.clamp(-1.0, 1.0).asin();
+        let normal = if up.abs() < NARROW {
+            // how steeply the plane rises away from the eye: at the 10 degrees it is level from both sides
+            let rises = if up > 0.0 { up - NARROW } else { up + NARROW };
+            let ahead = ray.dir.with_z(0.0).normalize_or_zero();
+            DVec3::Z * rises.cos() - ahead * rises.sin()
+        } else {
+            DVec3::Z
+        };
         Some(Self {
-            way: Way::Body { from },
+            way: Way::Body {
+                from: in_the_plane(&ray, at, normal)?,
+                normal,
+            },
             last: None,
         })
     }
@@ -390,8 +407,8 @@ impl Grip {
                 Some(Pull::Around { axis, deg })
             }
             Way::Away { anchor, from } => Some(Pull::Times(finite(arm(eye, anchor, pos)? / from)?)),
-            Way::Body { from } => {
-                let at = in_the_plane(&eye.ray(pos)?, from, DVec3::Z)?;
+            Way::Body { from, normal } => {
+                let at = in_the_plane(&eye.ray(pos)?, from, normal)?;
                 Some(Pull::Level(DVec2::new(at.x - from.x, at.y - from.y)))
             }
         }

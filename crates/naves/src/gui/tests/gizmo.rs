@@ -4,10 +4,10 @@
 //! The mathematics of the gizmo: where its handles are on the screen, which one is under the pointer and what a drag of
 //! it asks for, without a window and without a GPU.
 
-use eframe::egui::{Pos2, Rect, Shape, pos2, vec2};
+use eframe::egui::{Pos2, Rect, Shape, Vec2, pos2, vec2};
 use naves_core::objects::PlacedObject;
 use naves_export::transform::{Orientation, object_matrix, object_transform};
-use naves_render::{Camera, DVec3};
+use naves_render::{Camera, DVec2, DVec3};
 
 use crate::gui::edit::gizmo::{
     Axis, Eye, GRAB_PT, Gizmo, Grip, Handle, Pull, SIZE_PT, Turn, WORLD_AXES, axes_of, level_axes,
@@ -288,7 +288,7 @@ fn the_body_moves_in_the_level_plane_of_the_grabbed_point() {
     let eye = slanted();
     // the top of a tower, 20 m over the anchor
     let top = ANCHOR + DVec3::new(1.0, 2.0, 20.0);
-    let mut grip = Grip::body(&eye, screen(&eye, top), top.z).unwrap();
+    let mut grip = Grip::body(&eye, screen(&eye, top), top).unwrap();
     let to = top + DVec3::new(-7.0, 11.0, 0.0);
     let Some(Pull::Level(d)) = grip.pull(&eye, screen(&eye, to)) else {
         panic!("no move")
@@ -297,6 +297,51 @@ fn the_body_moves_in_the_level_plane_of_the_grabbed_point() {
     // above the horizon of that plane: the last place stays
     let above = screen(&eye, ANCHOR + DVec3::new(6000.0, 8000.0, 0.0)) - vec2(0.0, 400.0);
     assert_eq!(grip.pull(&eye, above), Some(Pull::Level(d)));
+}
+
+/// What a drag of the body asks for: grabbed at the anchor, which is seen `deg` degrees up from 10 m away, and pulled by
+/// `by` points on the screen.
+fn body_from(deg: f64, by: Vec2) -> DVec2 {
+    let (sin, cos) = deg.to_radians().sin_cos();
+    let eye = eye(DVec3::new(-6.0 * cos, -8.0 * cos, -10.0 * sin));
+    let from = screen(&eye, ANCHOR);
+    let mut grip = Grip::body(&eye, from, ANCHOR).expect("it can be held");
+    match grip.pull(&eye, from + by) {
+        Some(Pull::Level(by)) => by,
+        other => panic!("{deg} degrees: {other:?}"),
+    }
+}
+
+#[test]
+fn the_body_does_not_run_away_near_eye_level() {
+    // the way from the eye to the anchor, and to the right of it
+    let (ahead, right) = (DVec2::new(0.6, 0.8), DVec2::new(0.8, -0.6));
+    for deg in [-9.0, -3.0, -0.3, 0.0, 0.3, 3.0, 9.0] {
+        for up in [-3.0, 3.0] {
+            let moved = body_from(deg, vec2(0.0, -up));
+            let far = moved.dot(ahead);
+            assert!(
+                (0.02..0.5).contains(&far.abs()),
+                "{up} points at {deg} degrees: {moved}"
+            );
+            // up on the screen is further away on what is seen from above, and nearer on what is seen from below
+            assert_eq!(far > 0.0, (up > 0.0) == (deg <= 0.0), "{deg}: {moved}");
+        }
+        // to the side it stays under the pointer: 10 m away a point is 1.65 cm here
+        let moved = body_from(deg, vec2(20.0, 0.0));
+        assert!((moved.dot(right) - 0.33).abs() < 0.02, "{deg}: {moved}");
+        assert!(moved.dot(ahead).abs() < 0.05, "{deg}: {moved}");
+    }
+}
+
+#[test]
+fn the_rule_for_eye_level_begins_without_a_jump() {
+    for side in [-1.0, 1.0] {
+        for by in [vec2(0.0, -30.0), vec2(0.0, 30.0), vec2(50.0, 20.0)] {
+            let (flat, level) = (body_from(side * 9.999, by), body_from(side * 10.001, by));
+            assert!((flat - level).length() < 0.01, "{by:?}: {flat} {level}");
+        }
+    }
 }
 
 /// The largest difference of two sets of axes.

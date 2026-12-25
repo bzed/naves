@@ -556,7 +556,7 @@ fn a_move_drag_across_the_horizon_keeps_the_last_hit() {
     let key = with_model(h, TOWER, ToolId::MOVE, |new| new.scale = 10.0);
     let top = top_of(&boxes(h)[&key]);
     // from beside it, a little higher than its top
-    look(h, top + DVec3::new(-10.0, -60.0, 8.0), top);
+    look(h, top + DVec3::new(-10.0, -60.0, 14.0), top);
     let from = screen(h, top);
     let aim = top + DVec3::new(4.0, 9.0, 0.0);
     let to = screen(h, aim);
@@ -606,6 +606,27 @@ fn an_object_against_the_sky_is_moved_by_itself() {
     drag(h, from, from + vec2(40.0, 0.0));
     let after = map_at(h, &only(h));
     assert!(after.x > AT.0 + 1.0, "{after:?}");
+}
+
+#[test]
+fn a_wall_at_eye_level_is_moved_by_decimetres() {
+    let mut s = near();
+    let h = &mut s.h;
+    let key = with_model(h, TOWER, ToolId::MOVE, |new| new.scale = 5.0);
+    let b = boxes(h)[&key].clone();
+    let middle = b.corners().unwrap().iter().sum::<DVec3>() / 8.0;
+    look(h, middle + DVec3::new(-1.0, -12.0, 0.2), middle);
+    // beside the arrows, as high as the eye
+    let from = screen(h, middle) + vec2(-14.0, 0.0);
+    hover(h, from);
+    let pointed = h.state().pointed.clone().unwrap();
+    assert_eq!(pointed.hit, Hit::Object(key));
+    assert_eq!(gizmo(h).0.pick(&gizmo(h).1, from), None);
+    let before = map_at(h, &only(h));
+    drag(h, from, from + vec2(0.0, -3.0));
+    let after = map_at(h, &only(h));
+    let moved = (after.x - before.x).hypot(after.y - before.y);
+    assert!((0.02..1.0).contains(&moved), "{moved} m by 3 points");
 }
 
 #[test]

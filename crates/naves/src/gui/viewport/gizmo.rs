@@ -135,7 +135,8 @@ fn take_the_body(
     let body = body?;
     let on = pointed(down)?;
     let is_it = matches!(&on.hit, Hit::Object(key) if key == body);
-    let grip = Grip::body(eye, down, on.z.filter(|_| is_it)?)?;
+    let at = DVec3::new(on.at.x, on.at.y, on.z.filter(|_| is_it)?);
+    let grip = Grip::body(eye, down, at)?;
     Some(Held { handle: None, grip })
 }
 
