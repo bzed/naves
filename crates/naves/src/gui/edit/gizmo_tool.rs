@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use naves_core::catalog::PieceCatalog;
-use naves_core::edits::objects::ObjectAction;
+use naves_core::edits::objects::{ObjectAction, ObjectEdit};
 use naves_core::edits::{HeightMode, PlacedModel};
 use naves_core::heightmap::Heightmap;
 use naves_core::objects::{ObjectId, PlacedObject};
@@ -94,6 +94,8 @@ impl Subject {
 struct Drag {
     tool: ToolId,
     start: Subject,
+    /// The edit of an object of the build at the press: what the build made does not show that it has changed.
+    edit: Option<ObjectEdit>,
     now: Subject,
 }
 
@@ -181,10 +183,11 @@ pub fn sync(app: &mut NavesApp) {
             }
         }
     });
-    let gone =
-        app.gizmo.drag.as_ref().is_some_and(|drag| {
-            drag.tool != app.tool || app.subject().as_ref() != Some(&drag.start)
-        });
+    let gone = app.gizmo.drag.as_ref().is_some_and(|drag| {
+        drag.tool != app.tool
+            || app.subject().as_ref() != Some(&drag.start)
+            || app.edit_of(&drag.start) != drag.edit
+    });
     if gone {
         app.gizmo.drag = None;
     }
@@ -280,6 +283,7 @@ pub fn event(app: &mut NavesApp, event: &ViewEvent) -> bool {
             app.no_3d_notice = None;
             app.gizmo.drag = app.subject().map(|start| Drag {
                 tool: app.tool,
+                edit: app.edit_of(&start),
                 now: start.clone(),
                 start,
             });
@@ -400,6 +404,14 @@ impl NavesApp {
             return None;
         }
         Some(Subject::Built(pose.clone()))
+    }
+
+    /// The edit there is of an object of the build; a placed model is its own entry.
+    fn edit_of(&self, subject: &Subject) -> Option<ObjectEdit> {
+        match subject {
+            Subject::Model(_) => None,
+            Subject::Built(built) => self.object_edit(&built.id),
+        }
     }
 
     /// What the 3D view shows of the gizmo now.

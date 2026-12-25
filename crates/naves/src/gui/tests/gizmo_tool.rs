@@ -756,6 +756,66 @@ fn an_edit_of_the_agent_to_the_dragged_object_drops_the_drag() {
     assert_eq!(house(h), expected);
 }
 
+/// The action on the object `id` of the build in the file.
+fn saved_action(s: &Setup, id: &ObjectId) -> Option<ObjectAction> {
+    let edits = ObjectEdits::load(&s.dir).unwrap().objects;
+    let edit = edits.into_iter().find(|edit| edit.object == *id)?;
+    Some(edit.edit)
+}
+
+#[test]
+fn an_edit_of_the_agent_to_the_dragged_object_of_the_build_drops_the_drag() {
+    let mut s = near();
+    let id = with_built(&mut s.h, POWER_PRESET, WOOD5.path);
+    let other = generated(&s.h).objects[3].id.clone().unwrap();
+    let frame = s.h.state().edit.session().unwrap().source.frame.clone();
+    let geo = |x: f64| frame.to_geo(AT.0 + x, AT.1).unwrap();
+    let agents = |h: &mut Harness<'_, NavesApp>, object: &ObjectId, edit: Option<ObjectAction>| {
+        let changed = h.state_mut().edit_objects(|objects, _| match edit {
+            Some(edit) => objects.set_object_edit(NewObjectEdit {
+                object: object.clone(),
+                generated_model: WOOD5.path.to_string(),
+                generated_at: geo(0.0),
+                generated_yaw_deg: 0.0,
+                edit,
+                by: naves_core::edits::By::Ai,
+            }),
+            None => Ok(u64::from(objects.reset_object(object))),
+        });
+        changed.unwrap();
+        h.run_steps(1);
+    };
+    let moved = |x: f64| ObjectAction::Moved {
+        at: geo(x),
+        yaw_deg: 70.0,
+    };
+    let replaced = ObjectAction::Replaced {
+        model: WOOD5.path.to_string(),
+    };
+    take(&mut s.h, Target::Built(id.clone()), ToolId::MOVE);
+    // each comes while the object is being dragged: the first edit, another one, another action and none any more
+    for edit in [Some(moved(20.0)), Some(moved(-9.0)), Some(replaced), None] {
+        let (from, to) = along(&s.h, Axis::X, 6.0);
+        hold(&mut s.h, from, to);
+        // another object: the drag goes on
+        agents(&mut s.h, &other, Some(moved(30.0)));
+        agents(&mut s.h, &other, None);
+        assert!(s.h.state().gizmo.dragged().is_some(), "{edit:?}");
+        agents(&mut s.h, &id, edit.clone());
+        assert!(s.h.state().gizmo.dragged().is_none(), "{edit:?}");
+        hover(&mut s.h, to + vec2(10.0, 0.0));
+        up(&mut s.h, to, NONE);
+        assert_eq!(saved_action(&s, &id), edit);
+    }
+    // the next drag is one again
+    let (from, to) = along(&s.h, Axis::X, 6.0);
+    drag(&mut s.h, from, to);
+    assert!(matches!(
+        saved_action(&s, &id),
+        Some(ObjectAction::Moved { .. })
+    ));
+}
+
 #[test]
 fn a_build_during_a_drag_ends_only_the_one_of_its_objects() {
     let mut s = near();

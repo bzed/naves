@@ -323,7 +323,8 @@ With **Move** you can also drag the object itself: it keeps to the level plane t
 only the sky behind it. Where you look at that point almost level, under 10°, it moves away and back only a little for the
 way of the pointer up and down, so that it does not run off. A handle under the pointer lights up and wins over everything behind it: the click selects nothing
 and the camera stays still until you let go. The box follows the drag, and the model stands afterwards exactly where the box was. One
-drag is one edit and one undo step; **Esc** during the drag leaves the object as it was.
+drag is one edit and one undo step; **Esc** during the drag leaves the object as it was. When the agent changes the same
+object during the drag, the drag ends and the change of the agent stays.
 
 **Shift+X** switches the axes between those of the world and the object's own: **Move** then goes to the right of the
 object and forward, still level, and **Rotate** turns about the tilted axes of the object. An arrow that points almost at
