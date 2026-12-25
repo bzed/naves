@@ -44,7 +44,7 @@ const STEP_M: f64 = 1.0;
 const ACROSS_M: f64 = 0.5;
 
 /// How far a sheet must stand over the ground to be seen, in metres.
-const SEEN_M: f64 = 0.02;
+pub(crate) const SEEN_M: f64 = 0.02;
 
 /// The most places read along one segment of a line or one side of a lot, so that a line of no sense buys no unbounded work.
 const STEPS_MAX: f64 = 100_000.0;

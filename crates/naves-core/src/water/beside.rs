@@ -13,7 +13,7 @@ use crate::water::beds::nearest_on;
 use crate::water::crossings::{ReachSpan, SpanKind, Spans};
 use crate::water::network::FlowNetwork;
 use crate::water::pieces::{OTHER_WATER_M, SHEET_SHOWS_M};
-use crate::water::wet::{Sheets, WaterSheet, steps};
+use crate::water::wet::{SEEN_M, Sheets, WaterSheet, steps};
 
 /// How far above a road the water beside it may stand before it is told, in metres.
 pub const HIGH_MIN_M: f64 = 0.5;
@@ -35,9 +35,6 @@ const OPEN_END_PAST_M: f64 = 0.25;
 
 /// How much longer a stretch gets at an end where the water ends in the air, in metres.
 pub const OPEN_END_STEP_M: f64 = 4.0;
-
-/// How far a sheet must stand over the ground to be seen, in metres.
-const SEEN_M: f64 = 0.02;
 
 /// How far outside a plane the next sheet is looked for, in metres.
 const OUTSIDE_M: f64 = 0.05;

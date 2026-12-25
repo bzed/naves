@@ -203,9 +203,17 @@ fn draw_down(
 ) -> bool {
     let mut floor = end_floor;
     let mut changed = false;
+    // the stations of a long reach lie further apart than a narrow ford is wide
+    let apart = match knots {
+        [a, b, ..] => (b.0 - a.0).max(0.0),
+        _ => 0.0,
+    };
+    let past = if apart > LOWER_STATION_M { apart } else { 0.0 };
     for knot in knots.iter_mut().rev() {
         let at_ford = spans.iter().any(|span| {
-            span.kind == SpanKind::Ford && knot.0 >= span.from_m && knot.0 <= span.to_m
+            span.kind == SpanKind::Ford
+                && knot.0 >= span.from_m - past
+                && knot.0 <= span.to_m + past
         });
         let drawn_m = if from_lake {
             drawn_m.min(DRAWN_TAN * knot.0)
@@ -427,4 +435,24 @@ fn stations_of(total: f64) -> Vec<f64> {
     }
     stations.push(total);
     stations
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_narrow_ford_between_two_stations_of_a_long_river_keeps_its_water() {
+        // stations 4 m apart, and a ford of 2 m between two of them
+        let given: Vec<(f64, f64)> = (0..100).map(|k| (f64::from(k) * 4.0, 100.0)).collect();
+        let ford = ReachSpan {
+            kind: SpanKind::Ford,
+            ..ReachSpan::left_out(201.0, 203.0)
+        };
+        let mut knots = given.clone();
+        assert!(draw_down(&mut knots, 0.6, 90.0, (&[ford], false)));
+        let at = |along| profile_at(&knots, along).unwrap();
+        assert!((at(202.0) - 100.0).abs() < 1e-9, "{}", at(202.0));
+        assert!((at(300.0) - 99.4).abs() < 1e-9, "{}", at(300.0));
+    }
 }

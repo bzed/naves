@@ -12,8 +12,9 @@
 //! model lengths, over a few spans from the full usable length down to a short one, **scaled to the width its own span
 //! needs**, laid on the chord from *i* to *j*, centred on it, so that it reaches past both joints by an overlap of at
 //! least [`OVERLAP_MIN_M`] and more at a bend. Its surface runs through the profile at both nodes, so neighbours meet at
-//! the node without a step. Where the fall is steeper than the class's pitch limit no sheet is laid at all: the bed stays
-//! dry there, with boulders in it, and the water above and below ends under the bed. A piece that would stand over a
+//! the node without a step. Where a river or a wide stream falls more steeply than the pitch limit of its class no
+//! sheet is laid at all: the bed stays dry there, with boulders in it, and the water above and below ends under the bed. A
+//! small stream goes on in streambeds (below). A piece that would stand over a
 //! steeper neighbour with its overlap slides back along its own plane. What step is left is told
 //! ([`crate::validate::Rule::WaterStep`], over [`STEP_JOINT_M`]). The cost of a candidate is one
 //! per object plus penalties, measured over its whole footprint, overlaps included: the surface over the profile by more
@@ -91,7 +92,8 @@ mod stones;
 mod streambeds;
 
 pub use clamp::{
-    LOWER_MIN_M, LOWER_STATION_M, LOWER_STATIONS_MAX, lowered_levels, lowered_surface,
+    LOWER_MIN_M, LOWER_STATION_M, LOWER_STATIONS_MAX, RIVER_DRAWN_M, lowered_levels,
+    lowered_surface,
 };
 pub use corners::{CORNER_COVER_M, CORNER_OVER_M, Corner, shown_corners};
 pub use keep::{Beside, Carriageway, STONES_OFF_ROAD_M, carriageways};

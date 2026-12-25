@@ -6,8 +6,10 @@
 //!
 //! **One model with the corridor** (ruling F2, corridor design 4.3). The fit is made on the **bank top**, and the water
 //! follows from it: the surface of a reach is its bank top less [`BANK_FREEBOARD_M`], and its bed is the bank top less
-//! `Channel::depth_m`. A river therefore carries 1.7 m of water and a stream 0.45 m, and a creek none at all, by its class —
-//! which is why it has no surface. The bank top is what the corridor plan's bank ties hold roads and
+//! `Channel::depth_m`. A river is therefore planned with 1.7 m of water and a stream with 0.45 m, and a creek with none
+//! at all, by its class — which is why it has no surface. What is laid of a river lies 0.6 m lower
+//! ([`RIVER_DRAWN_M`](crate::water::pieces::RIVER_DRAWN_M)): it carries about 1.1 m, and whoever reads these levels sees
+//! it that much higher than it is seen in the game. The bank top is what the corridor plan's bank ties hold roads and
 //! tracks to, [`Levels::bank_top`].
 //!
 //! **A level never rises going downstream.** The reaches and the lakes are solved in one topological order, from the
