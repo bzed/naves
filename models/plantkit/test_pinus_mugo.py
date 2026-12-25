@@ -1,23 +1,50 @@
 # SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 # SPDX-License-Identifier: CC0-1.0
 """The levels of the two Pinus mugo bushes, with a made-up sheet. No Blender."""
+import base64
 import collections
 import json
 import math
 import unittest
+import zlib
+
+import numpy
 
 from pinus_mugo.bush import FAR_RECTS, FULL, SHAPES, far_cards, levels, stem_lines
 from plantkit.mlod import to_json, triangles
 
-# shoots about 25 cm x 9 cm, branchlets about 40 cm x 32 cm
+# made-up shoots of about 25 cm x 9 cm; the branches are where the real sheet.json has them
 SHEET = {
     "shoot_sheet_m": 0.5,
     "shoots": {str(k): [0.2 * (k % 3), 0.5 * (k // 3), 0.2 * (k % 3) + 0.18, 0.5 * (k // 3) + 0.48] for k in range(6)},
     "cones": {"violet": [0.7, 0.02, 0.95, 0.40], "brown": [0.7, 0.5, 0.95, 0.8]},
-    "branch_sheet_m": 1.2,
-    "branches": {**{str(k): [0.01 + 0.33 * (k % 3), 0.01 + 0.34 * (k // 3), 0.29 + 0.33 * (k % 3), 0.33 + 0.34 * (k // 3)]
-                    for k in range(7)}, "thicket": [0.34, 0.69, 0.62, 0.97], "mat": [0.67, 0.69, 0.95, 0.97]},
+    "branch_sheet_m": 1.1378,
+    "branches": {
+        "0": [0.0186, 0.0063, 0.3174, 0.3813],
+        "1": [0.3516, 0.0063, 0.6484, 0.3706],
+        "2": [0.688, 0.0063, 0.9761, 0.3853],
+        "3": [0.022, 0.3931, 0.314, 0.7241],
+        "4": [0.3516, 0.3926, 0.6484, 0.7075],
+        "5": [0.689, 0.3931, 0.9751, 0.7305],
+        "6": [0.0229, 0.7388, 0.313, 0.9839],
+        "thicket": [0.3608, 0.7388, 0.6392, 0.9673],
+        "mat": [0.7212, 0.749, 0.9429, 0.9639],
+    },
 }
+# Where pinusmugo_branch_ca is opaque: 128 x 128 squares from the top left corner, one bit for each, set where half of it or
+# more is. Make it again (numpy.packbits, zlib, base64.b85encode) when the pictures of the branches change.
+OPAQUE = numpy.unpackbits(numpy.frombuffer(zlib.decompress(base64.b85decode(
+    "c-ocJL5|}@6b9h39NL?aiygy)t~me_St21YH(<j72F(SsjD}2XXhiSG4aOHhnk8aG+zL`QNWQ_uC@r##N10YT>WUx#U*&eX2aQB~Vfj;4JtuyD"
+    "l~NDA9=+rEzYem{J)ZDpydU3ArHe589FNlx${jsyYs{gm@aN}BO$65T{_K~jQmIt*K&it54n!_d&Y-F+UbZR}Y2ln+!$D__m9(N`Jx76b^U`v@"
+    "ReB~#jLL8%(kNZ7<P^?(i%ffC{)SaxS0BFio?E(x4{#!LQMgxFbk$p=z)P>ND&Zo`ulOVImRr}Hgu7vBwZaHpb=FJEkANzMi<B-Ve2HYe@lCb+"
+    ")6Rwt-H3PQ`cpgOK5$JMxJBRB>fzV0Z}J`A$-{^@&0FAJJ$|o4`YAm)x~5}q{*`*7zP{_mstS4F)aWAXZ1g$3zyxap*wA`$f$>RD56o=F@g){m"
+    "`&||5e3q$DFBh2_+h=s1sYsXb)UGRyfMEK0xh&Mg?%<MMmP?GkkV>D6oS@5PS$z1_!8?XmvtpFIkmBfUtPk))kgtzK3@qN$@HbhRYzk-5TG}Z>"
+    "u}ZSEvlVCM9KMl#3%^DvXWlznL?yFpQQ=<xrsoJ<>AkjaYLzKBq5><6Ch*=|BPv#w^t^#La4Thv&?OC{O;2_0LmBPp^c1m5U3704s^l+IF@%h^"
+    "^G}J(W7Xx^{Mov^p+9ND{reA$t%N2dbaaVOD^^x!j;4ignZz$?J;$QpimgsKDf+$7m&=FG*Wj3^C%ygk<bmhe(_?;*_2Xmx_uJ*s=lS&LX6Vm5"
+    "I=k-+=dnNU;Drlx(|dj2(dO2sGd|sL?;PHakDc=<Qzzj&j<$H=_=a0Q*O}7c_5ykK#s<>S_J^W7Z}WtfGw=AD6@4ZV=T|D;3j4bg95&ONLd6?N"
+    "dERU_Q}N>vBi^QXoXE)tmLc-7GQ}5(#3Q|z);Y<NTxK;rWqzD<+NSh8OIDpF%n`uO2Wh0sdkIH!*gK=h7RKWn=a!yVNZPKmq4DVVi)Bbtdfoa%"
+    "7$KDcp^e(0cZOs}Ht_lPw%V%R2(>j0?efn<-<n#bdpM9CQX5&MJh50A$OaBAQVyeODVrEv;?dX@L;ea)3*Nd#e=sSp7?N+%MD>iDLVw2Af6B*?"
+    "-BJH5{Rt<1;PTk~pZ#(F`WLgj<!J")), numpy.uint8)).reshape(128, 128).astype(bool)
 LIMITS = {1.0: 2000, 2.0: 1000, 3.0: 450, 4.0: 12, 1e13: 60, 1e15: 0, 6e15: 30, 7e15: 60}
 VISUAL = 1.0, 2.0, 3.0
 
@@ -69,6 +96,49 @@ def tilt(corners):
     """Degrees between a rectangle and the ground: 0 lies, 90 stands."""
     normal = across(minus(corners[1], corners[0]), minus(corners[3], corners[0]))
     return math.degrees(math.acos(min(1.0, abs(normal[2]) / math.hypot(*normal))))
+
+
+def seen_through(mesh, turn, high, opaque=OPAQUE, step=0.03):
+    """The share of parallel lines from the direction (`turn` around, `high` above the ground, in degrees) that reach the
+    ground without meeting an opaque part of a card from the branch sheet. Lines near the edge do not count: only those
+    within 85 % of the way from the middle of the bush, as seen from there, to its outline."""
+    turn, high = math.radians(turn), math.radians(high)
+    right = numpy.array((-math.sin(turn), math.cos(turn), 0.0))
+    way = numpy.array((math.cos(high) * math.cos(turn), math.cos(high) * math.sin(turn), math.sin(high)))
+    up = numpy.cross(way, right)
+    count = round(2.4 / step)
+    places = step * numpy.arange(-count, count + 1)
+    hidden = numpy.zeros((len(places), len(places)), bool)
+    for face in mesh.faces:
+        if not is_branch(face, *SHEET["branches"]):
+            continue
+        # half of the cards' faces are the back of another one
+        a, b, _, d = (numpy.array(mesh.points[i]) for i in face.points)
+        u, v = (numpy.array((edge @ right, edge @ up)) for edge in (b - a, d - a))
+        area = u[0] * v[1] - u[1] * v[0]
+        if area < 1e-6:  # seen from its back, or its edge
+            continue
+        x, y = places[None, :] - a @ right, places[:, None] - a @ up
+        s, t = (x * v[1] - y * v[0]) / area, (y * u[0] - x * u[1]) / area
+        inside = (s >= 0.0) & (s < 1.0) & (t >= 0.0) & (t < 1.0)
+        first, second, last = (numpy.array(face.uvs[k]) for k in (0, 1, 3))
+        uv = first + s[inside][:, None] * (second - first) + t[inside][:, None] * (last - first)
+        size = len(opaque)
+        column, row = (numpy.clip((c * size).astype(int), 0, size - 1) for c in (uv[:, 0], 1.0 - uv[:, 1]))
+        hidden[inside] |= opaque[row, column]
+    rows, columns = numpy.nonzero(hidden)
+    middle = [0.5 * (places[k.min()] + places[k.max()]) for k in (columns, rows)]
+    x, y = places[None, :] - middle[0], places[:, None] - middle[1]
+    out = numpy.hypot(x, y)
+    sector = ((numpy.arctan2(y, x) / (2.0 * math.pi) % 1.0) * 24.0).astype(int) % 24
+    ring = (out / (2.0 * step)).astype(int)
+    cells, covered = (numpy.bincount((24 * ring + sector)[some], minlength=24 * (ring.max() + 1)).reshape(-1, 24)
+                      for some in (numpy.ones_like(hidden), hidden))
+    # single needles beyond the edge are not the outline: it is where a third is covered for the last time
+    reach = numpy.array([2.0 * step * (1 + max(numpy.nonzero(3 * covered[:, k] >= numpy.maximum(1, cells[:, k]))[0]))
+                         for k in range(24)])
+    within = out < 0.85 * reach[sector]
+    return float((within & ~hidden).sum() / within.sum())
 
 
 def box(points):
@@ -237,6 +307,54 @@ class Bush(unittest.TestCase):
                         if is_branch(face, "mat"):
                             self.assertLess(math.dist(corners[0], corners[1]), 0.25 * shape.width)
                             self.assertLess(max(c[2] for c in corners), 0.93 * shape.height)
+
+    def test_the_crown_is_closed_from_above_and_from_a_slope(self):
+        for shape, lods in self.each():
+            for resolution in VISUAL:
+                mesh = lods[resolution].mesh
+                with self.subTest(shape.name, level=resolution):
+                    limit = 0.08 if resolution == 3.0 else 0.03
+                    self.assertLess(seen_through(mesh, 0, 90), limit)
+                    slopes = [seen_through(mesh, turn, 45) for turn in range(0, 360, 45)]
+                    self.assertLess(max(slopes), limit)
+
+    def test_no_mat_sticks_out_between_the_tips(self):
+        """The edge of a mat against the sky is a dark slanted line."""
+        for shape, lods in self.each():
+            for resolution in VISUAL:
+                mesh = lods[resolution].mesh
+                quads = [(f, [mesh.points[i] for i in f.points]) for f in mesh.faces[::2]]
+                tips = [(tuple(0.5 * (a + b) for a, b in zip(c[2], c[3])), 0.30 + 0.5 * math.dist(c[2], c[3]))
+                        for f, c in quads if is_branch(f)]
+                reach = [0.0] * 12
+                for x, y, _ in used(mesh, is_branch):
+                    k = int(math.atan2(y, x) / (2.0 * math.pi) % 1.0 * 12) % 12
+                    reach[k] = max(reach[k], math.hypot(x, y))
+                for face, corners in quads:
+                    if is_branch(face, "mat"):
+                        middle = [sum(c) / 4.0 for c in zip(*corners)]
+                        for corner in corners:
+                            # the picture is round: its corners are clear
+                            corner = [m + 0.76 * (c - m) for m, c in zip(middle, corner)]
+                            k = int(math.atan2(corner[1], corner[0]) / (2.0 * math.pi) % 1.0 * 12) % 12
+                            self.assertLess(math.hypot(*corner[:2]), reach[k], (shape.name, resolution, corner))
+                            near = [tip[2] for tip, reach in tips if math.dist(tip[:2], corner[:2]) < reach
+                                    # one further in does not hide it: the crown is higher there
+                                    and math.hypot(*tip[:2]) > math.hypot(*corner[:2]) - 0.12]
+                            self.assertGreater(max(near, default=0.0), corner[2] + 0.02, (shape.name, resolution, corner))
+
+    def test_no_branchlet_stands_on_the_ground_like_a_seedling(self):
+        for shape, lods in self.each():
+            for resolution in VISUAL:
+                mesh = lods[resolution].mesh
+                wood = used(mesh, is_wood)
+                for face in mesh.faces[::2]:
+                    if is_branch(face):
+                        a, b, *_ = (mesh.points[i] for i in face.points)
+                        foot = tuple(0.5 * (x + y) for x, y in zip(a, b))
+                        if foot[2] < 0.15 and math.hypot(foot[0], foot[1]) > 0.3 * shape.width:
+                            away = min(math.dist(foot, p) for p in wood)
+                            self.assertLess(away, 0.06, (shape.name, resolution, foot))
 
     def test_cones_hang_in_groups_at_the_outside_of_the_crown(self):
         for shape, lods in self.each():

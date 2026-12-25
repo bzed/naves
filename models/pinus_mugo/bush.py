@@ -6,8 +6,9 @@
 
 The crown is a skin of cards. Branchlets, pictures of several shoots on one twig, stand upright on crossed cards with
 their tips on the outline. Below the tips lie mats, pictures of the crown from above, which close it from there, and
-behind them stands a fill of single cards, so that one does not look through the bush. All cards have a back, because
-the game does not draw faces seen from behind. Metres, Z up; the stem stands at the origin.
+behind them stands a fill of single cards, so that one does not look through the bush. Large mats low inside hide the
+ground. All cards have a back, because the game does not draw faces seen from behind. Metres, Z up; the stem stands at
+the origin.
 """
 import argparse
 import json
@@ -35,10 +36,11 @@ MAT_GROWS = 1.15  # a mat does not get larger than this in the levels farther aw
 # the names in sheet.json of the crown from above and of its inside from the side; the branchlets are "0", "1", ...
 MAT, THICKET = "mat", "thicket"
 
-# level: share of the cards, how many times wider and longer they are, share of the stems, their sides, and which places
-# of stem_lines they keep: the first two always, so that the lowest ring lies level
-_LEVELS = {1: (1.0, 1.0, 1.0, 5, (0, 1, 2, 3, 4, 5)), 2: (2.0 / 3.0, 1.22, 1.0, 3, (0, 1, 3, 5)),
-           3: (1.0 / 3.0, 1.73, 0.5, 3, (0, 1, 5))}
+# level: share of the cards, how many times wider and longer they are, share of the mats, share of the stems, their sides,
+# and which places of stem_lines they keep: the first two always, so that the lowest ring lies level. The mats of _floor are
+# in all levels, whole
+_LEVELS = {1: (1.0, 1.0, 1.0, 1.0, 4, (0, 1, 2, 3, 4, 5)), 2: (0.54, 1.36, 0.5, 0.6, 3, (0, 1, 3, 5)),
+           3: (0.235, 1.95, 0.0, 0.34, 3, (0, 1, 5))}
 
 # where the pictures of the whole bush are in the far texture, twice as wide as high: front, side, from above
 FAR_RECTS = ((0.01, 0.52, 0.49, 0.98), (0.01, 0.02, 0.49, 0.48), (0.51, 0.02, 0.99, 0.98))
@@ -64,14 +66,17 @@ class Shape(NamedTuple):
     creeping: float  # the share of a stem's length that lies on the ground
     twigs: int  # bare side branches in the nearest level
     cones: int
+    floor: int  # large mats low inside
+    floor_size: float
+    floor_out: float  # how far out they lie, as a share
     skirt: float  # the height at which the crown begins, as a share: there lies the far picture from above
 
 
 FLAT = Shape("flat", 1.0, 3.0, 13, ((0.0, 0.86), (0.40, 0.92), (0.72, 0.84), (0.92, 0.62), (1.0, 0.36), (0.97, 0.20)),
-             (0.10, 0.36), 0.78, 0.20, -0.9, 130, (0.78, 1.18), 40, 0.22, 18, 7, 0.7, 5, 8, 0.08)
+             (0.10, 0.36), 0.64, 0.20, -0.9, 124, (0.78, 1.18), 40, 0.22, 18, 7, 0.7, 3, 8, 33, 2.95, 0.86, 0.08)
 FULL = Shape("full", 2.5, 3.5, 1, ((0.0, 0.92), (0.30, 0.95), (0.60, 0.84), (0.85, 0.64), (1.0, 0.46), (0.98, 0.37),
                                     (0.90, 0.27)),
-             (0.08, 0.36), 0.18, 0.09, 0.05, 112, (0.87, 1.37), 44, 0.32, 49, 6, 0.0, 4, 16, 0.11)
+             (0.08, 0.36), 0.18, 0.09, 0.05, 110, (0.87, 1.37), 44, 0.32, 49, 6, 0.0, 2, 16, 28, 3.3, 0.74, 0.11)
 SHAPES = FLAT, FULL
 
 
@@ -219,6 +224,52 @@ def _fill(shape, crown):
     return found
 
 
+def _floor(shape, crown):
+    """Large mats low inside the crown, as (middle, way, size): the dark that one sees between the shoots from a slope or
+    from above instead of the ground. They lie on a sunflower's spiral, so that few of them leave no gap."""
+    rng = random.Random(shape.seed + 6)
+    found = []
+    for k in range(shape.floor):
+        angle = k * math.pi * (3.0 - math.sqrt(5.0)) + shape.seed
+        out = math.sqrt((k + 0.5) / shape.floor) * shape.floor_out
+        reach = out * crown.reach(angle)
+        turn, slope = rng.uniform(0.0, 2.0 * math.pi), math.radians(rng.uniform(28.0, 34.0))
+        way = math.cos(slope) * math.cos(turn), math.cos(slope) * math.sin(turn), -math.sin(slope)
+        up = (0.30 - 0.24 * out) * shape.height
+        found.append(((reach * math.cos(angle), reach * math.sin(angle), up), way, shape.floor_size))
+    return found
+
+
+def _below_the_tips(middle, way, long, wide, tips, reach, crown):
+    """The foot of a mat, moved until each corner is inside the crown and below the tip of a branchlet within `reach`: its
+    edge between the tips is a dark slanted line against the sky. None where that is below the ground."""
+    side = _unit((way[1], -way[0], 0.0))
+    # the picture is round: nothing is in the corners of the card
+    offsets = [tuple(far * w + out * s for w, s in zip(way, side))
+               for far in (-0.38 * long, 0.38 * long) for out in (-0.38 * wide, 0.38 * wide)]
+    # towards the stem, until it does not show at the edge of the crown either
+    for _ in range(40):
+        if all(math.hypot(middle[0] + a, middle[1] + b) < 0.95 * crown.reach(math.atan2(middle[1] + b, middle[0] + a))
+               for a, b, _ in offsets):
+            break
+        middle = 0.96 * middle[0], 0.96 * middle[1], middle[2]
+    foot = tuple(m - 0.5 * long * w for m, w in zip(middle, way))
+    down = 0.0
+    for offset in offsets:
+        x, y, z = (m + o for m, o in zip(middle, offset))
+        # a tip further in does not hide it: the crown is higher there
+        near = [tip[2] for tip in tips if math.hypot(tip[0] - x, tip[1] - y) < reach
+                and math.hypot(tip[0], tip[1]) > math.hypot(x, y) - 0.10]
+        if not near:
+            return None
+        down = max(down, z + 0.08 - min(0.90 * crown.shape.height, max(near)))
+    up = max(0.0, 0.02 - min(foot[2], foot[2] + long * way[2]))
+    lowest = min(foot[2], foot[2] + long * way[2]) - down
+    if down > 0.0 and lowest < 0.02:
+        return None
+    return foot[0], foot[1], foot[2] - down + up
+
+
 def _cone_groups(shape, crown):
     """The shoots with cones, as (tip, way, violet or brown, how many). They stand a little out of the crown."""
     rng = random.Random(shape.seed + 3)
@@ -286,6 +337,20 @@ def _twigs(shape, feet):
     return _join(*meshes)
 
 
+def _boughs(shape, feet):
+    """A straight bough from the stems to each of the lowest branchlets at the edge, whose feet can be seen: without it they
+    stand there like seedlings."""
+    lines = stem_lines(shape)
+    places = [_along(a, b, t / 6.0) for line in lines for a, b in zip(line[1:], line[2:]) for t in range(7)]
+    meshes = [Mesh([], [])]
+    for foot in feet:
+        if foot[2] < 0.10 * shape.height + 0.10 and math.hypot(foot[0], foot[1]) > 0.27 * shape.width:
+            start = min((p for p in places if p[2] <= max(foot[2], 0.15)), key=lambda p: math.dist(p, foot))
+            start = start[0], start[1], max(start[2], 0.03)
+            meshes.append(tube(Stem([start, foot], [0.014, 0.005]), 3, BARK_M))
+    return _join(*meshes)
+
+
 CONE_M = 0.048
 
 
@@ -318,13 +383,13 @@ def _cone(at, way, rect):
 
 def _crown_mesh(shape, sheet, level):
     """The cards of a level and its cones, in the size that they come out."""
-    share, size, *_ = _LEVELS[level]
+    share, size, mat_share, *_ = _LEVELS[level]
     crown = _Crown(shape)
     centre = (0.0, 0.0, shape.centre * shape.height)
     look = {"crown_centre": centre, "both_sides": True, "own_share": OWN_NORMAL_SHARE}
     branch = {k: _size(rect, sheet["branch_sheet_m"]) for k, rect in sheet["branches"].items()}
     shoot = {k: _size(rect, sheet["shoot_sheet_m"]) for k, rect in sheet["shoots"].items()}
-    meshes, feet = [], []
+    meshes, feet, tips = [], [], []
 
     def add(tip, way, length, width, rects, kind, texture, turn=0.0, crossed=True):
         placed, width = _shoot_to(tip, way, length, width, 0, turn)
@@ -335,21 +400,24 @@ def _crown_mesh(shape, sheet, level):
     everything = _branchlets(shape, crown, sheet)
     for tip, way, kind, own, turn in everything[:round(share * len(everything))]:
         width, length = branch[kind]
-        feet.append(add(tip, way, own * size * length, own * size * width, sheet["branches"], kind, BRANCHES, turn).at)
+        placed = add(tip, way, own * size * length, own * size * width, sheet["branches"], kind, BRANCHES, turn)
+        feet.append(placed.at)
+        tips.append(_along(placed.at, tuple(a + w for a, w in zip(placed.at, placed.direction)), placed.length))
     fill = _fill(shape, crown)
     for tip, way, own, turn in fill[:round(share * len(fill))]:
         width, length = branch[THICKET]
         add(tip, way, own * size * length, own * size * width, sheet["branches"], THICKET, BRANCHES, turn, crossed=False)
     mats = _mats(shape, crown)
     width, length = branch[MAT]
-    for middle, way, own in mats[:round(share * len(mats))]:
-        long, wide = own * min(size, MAT_GROWS) * length, own * min(size, MAT_GROWS) * width
-        lowest = min(0.0, middle[2] - 0.5 * long * abs(way[2]) - 0.02)
-        # and not above the shoots, where its edge would show
-        lowest += max(0.0, middle[2] + 0.5 * long * abs(way[2]) - 0.86 * shape.height)
-        foot = tuple(c - 0.5 * long * w for c, w in zip(middle, way))
-        meshes.append(_dressed(cards([Shoot((foot[0], foot[1], foot[2] - lowest), way, long, 0)],
-                                     sheet={0: sheet["branches"][MAT]}, width=wide, crossed=False, **look), BRANCHES))
+    grown = min(size, MAT_GROWS)
+    upper = [(middle, way, grown * own) for middle, way, own in mats[:round(mat_share * len(mats))]]
+    for middle, way, own in upper + _floor(shape, crown):
+        long, wide = own * length, own * width
+        foot = _below_the_tips(middle, way, long, wide, tips, 0.25 + 0.17 * size, crown)
+        if foot is None:
+            continue
+        meshes.append(_dressed(cards([Shoot(foot, way, long, 0)], sheet={0: sheet["branches"][MAT]}, width=wide,
+                                     crossed=False, **look), BRANCHES))
     if level < 3:
         for tip, way, colour, count in _cone_groups(shape, crown):
             # the pictures 2 and 3 have cones; the solid ones hang on a shoot without
@@ -441,9 +509,10 @@ def levels(shape: Shape, sheet: dict) -> list[Lod]:
     """The LODs of a bush; `sheet` is what sheet.json holds."""
     quiet = {"lodnoshadow": "1"}
     visual = []
-    for level, (_, _, share, sides, keep) in _LEVELS.items():
+    for level, (_, _, _, share, sides, keep) in _LEVELS.items():
         crown, feet = _crown_mesh(shape, sheet, level)
-        wood = _join(_stems(shape, share, sides, keep), *([_twigs(shape, feet)] if level == 1 else []))
+        wood = _join(_stems(shape, share, sides, keep), _boughs(shape, feet),
+                     *([_twigs(shape, feet)] if level == 1 else []))
         visual.append(Lod(float(level), _fitted(shape, crown, _dressed(wood, BARK)), dict(quiet)))
     last = _far(shape)
     everything = {"lod4": (list(range(len(last.points))), list(range(len(last.faces))))}

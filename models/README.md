@@ -57,7 +57,8 @@ The scratch folder is made in `/var/tmp`, or in `NAVES_MODELS_TMP`.
   the middle of the crown. The game hides a card where its normals stand nearly across the view. It is tuned in the game.
 - **Two sheets:** `pinusmugo_ca` has the six single shoots and the cones, `pinusmugo_branch_ca` seven branchlets (`BRANCHES` in
   `textures.py`: a leader and shoots that turn up, their tips apart), made of the same needles, twigs and buds. A level has room for
-  some 120 crosses of cards; behind them stand dark **thickets**, and **mats** close the crown for a view from above.
+  some 120 crosses of cards; behind them stand dark **thickets**, and **mats** close the crown for a view from above:
+  small ones below the tips, large ones low inside. A test limits how much ground shows from above and from a slope.
 - **No card lies flat** in the near levels, and in the far one only the picture from above, at the height where the crown begins: a
   lying card is a dark line from the side and shades what is below it with a straight edge.
 - **The far pictures** `pinusmugo_*_far_ca` are level 0 as `bush.py` makes it, rendered by `textures.py`. Change the bush, and they
