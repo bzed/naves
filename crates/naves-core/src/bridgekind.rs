@@ -2703,6 +2703,8 @@ fn join(graph: &RoadGraph, chain: &[usize]) -> Option<Stretch> {
         drivable: parts.iter().any(|p| p.drivable),
         layer: parts.iter().map(|p| p.layer).max().unwrap_or(first.layer),
         use_sidepath: parts.iter().any(|p| p.use_sidepath),
+        // a tertiary part keeps the whole a tertiary road
+        small_street: parts.iter().all(|p| p.small_street),
         paved_m: parts.iter().map(|p| p.paved_m).sum(),
         unpaved_m: parts.iter().map(|p| p.unpaved_m).sum(),
         held: parts.iter().any(|p| p.held),
@@ -3736,6 +3738,7 @@ mod tests {
                 earthwork: true,
                 link: false,
                 unclassified: false,
+                small_street: false,
             },
             points: points.to_vec(),
             nodes: nodes.to_vec(),
@@ -3773,6 +3776,7 @@ mod tests {
                 earthwork: true,
                 link: false,
                 unclassified: false,
+                small_street: false,
             };
         }
         if junction {

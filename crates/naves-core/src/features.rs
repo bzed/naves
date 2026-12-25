@@ -123,11 +123,14 @@ pub enum FeatureKind {
         /// Tagged `highway=*_link`: the ramp or slip road of the class it is held as.
         #[serde(default)]
         link: bool,
-        /// Held as a road of the tertiary family, but of no class that has barriers at a level crossing (see
-        /// [`crate::rail::has_barriers`]): tagged `highway=unclassified`, or a town street made small (see
-        /// [`small_streets`]).
+        /// Tagged `highway=unclassified`: held as the tertiary family, but no tertiary road (see
+        /// [`crate::rail::has_barriers`]).
         #[serde(default)]
         unclassified: bool,
+        /// A town street made small (see [`small_streets`]): held as the tertiary family, but it ranks below a real
+        /// tertiary road, has no barriers at a level crossing and paves car parks as a town street.
+        #[serde(default)]
+        small_street: bool,
         /// Tagged `highway=service`: a service road, which the corridor step may cut out where it lies in a railway's bed
         /// (see [`crate::corridor::droppable_stretch`]).
         #[serde(default)]
@@ -216,20 +219,20 @@ pub const SMALL_STREETS_ENABLED: bool = false;
 /// Makes the town streets small (buildings design 6.6 rule 1): the [`Family::City`] roads (10 m; `residential`,
 /// `living_street` and `service`) become [`Family::Asf3`] (7 m, the narrowest paved family), so that houses fit beside
 /// them. Bridges and roundabouts too. A road with `naves:keep=yes` stays. A street made small is marked as
-/// `unclassified`, so that it still has no barriers at a level crossing. [`classify`] is not changed: the editor sees
-/// the classes of OpenStreetMap, and the build calls this where its switch is on.
+/// `small_street`: it is built with the pieces of the 7 m family and counts as a town street otherwise (rank, level
+/// crossings, car parks). [`classify`] is not changed: the editor sees the classes of OpenStreetMap, and the build
+/// calls this where its switch is on.
 pub fn small_streets(features: &mut [Feature]) {
     for feature in features {
         if let FeatureKind::Road {
             family: family @ Family::City,
             held: false,
-            unclassified,
+            small_street,
             ..
         } = &mut feature.kind
         {
             *family = Family::Asf3;
-            // a town street has no barriers at a level crossing, whatever its width
-            *unclassified = true;
+            *small_street = true;
         }
     }
 }
@@ -308,6 +311,7 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
             earthwork: get("naves:earthwork") != Some("no"),
             link: highway.ends_with("_link"),
             unclassified: highway == "unclassified",
+            small_street: false,
             service: highway == "service",
         })
     };

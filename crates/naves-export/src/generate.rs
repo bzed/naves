@@ -2455,7 +2455,8 @@ pub struct Stages {
 
 impl Stages {
     /// The stages as their switches say: road planning, the smoothing and the vegetation are off until they were
-    /// judged, the lot stage is on (`REROUTE_ENABLED`, `SMOOTH_ENABLED`, `LOTS_ENABLED`, `VEGETATION_ENABLED`).
+    /// judged, as are the small streets; the lot stage is on (`REROUTE_ENABLED`, `SMOOTH_ENABLED`, `LOTS_ENABLED`,
+    /// `VEGETATION_ENABLED`, `SMALL_STREETS_ENABLED`).
     pub const DEFAULT: Stages = Stages {
         rail: RAIL_ENABLED,
         reroute: REROUTE_ENABLED,
@@ -12816,6 +12817,7 @@ mod tests {
                 earthwork: true,
                 link: false,
                 unclassified: false,
+                small_street: false,
             },
             points: vec![(0.0, 0.0), (50.0, 0.0)],
             nodes: vec![id * 10, id * 10 + 1],
@@ -13129,6 +13131,7 @@ mod tests {
             earthwork,
             link: false,
             unclassified: false,
+            small_street: false,
             path: false,
             ways: Vec::new(),
         }

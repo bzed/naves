@@ -2168,6 +2168,7 @@ fn two_builds_with_one_catalog_each_start_with_a_fresh_memo() {
             earthwork: true,
             link: false,
             unclassified: false,
+            small_street: false,
         },
         points: vec![(100.0, 200.0), (500.0, 200.0), (800.0, 400.0)],
         nodes: vec![1, 2, 3],

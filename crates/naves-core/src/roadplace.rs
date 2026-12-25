@@ -4932,6 +4932,7 @@ mod tests {
                 earthwork: true,
                 link: false,
                 unclassified: false,
+                small_street: false,
             },
             points: vec![(0.0, 0.0), (0.0, 100.0)],
             nodes: vec![1, 2],

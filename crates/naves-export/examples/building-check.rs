@@ -7,7 +7,7 @@
 //! `cargo run --release -p naves-export --example building-check streets <project dir> [dump dir]`
 //!
 //! `streets` is rule 1 of design 6.6, the small streets: junction pieces by kind, overlays and joins, components, road
-//! length by family, findings by rule and the time. With a dump directory it also writes `off-*.tsv` and `on-*.tsv`
+//! length by family, lots by surface and every lot whose surface changes (the rule must change none), findings by rule and the time. With a dump directory it also writes `off-*.tsv` and `on-*.tsv`
 //! there: the findings, the roads of the features, the measured pieces and the junction pieces, to look places up.
 //!
 //! The project is built from, never written to by this tool; work on a copy all the same.
@@ -27,6 +27,7 @@ use std::time::Instant;
 
 use naves_core::features::FeatureKind;
 use naves_core::project::Project;
+use naves_core::surface::SurfaceClass;
 use naves_export::generate::{Generated, Stages, generate_with};
 use naves_export::tools::Tools;
 
@@ -68,7 +69,69 @@ fn main() -> Result<()> {
     let off = run("off", false)?;
     let on = run("on", true)?;
     print_table(&off, &on);
+    print_lots(&off.0, &on.0);
     Ok(())
+}
+
+/// Every lot's surface and what decided it, by lot id.
+fn lot_surfaces(out: &Generated) -> BTreeMap<String, String> {
+    out.lots.as_ref().map_or_else(BTreeMap::new, |lots| {
+        lots.classes
+            .iter()
+            .map(|(id, class)| {
+                let source = lots.source_of(id).map_or("", |s| s.id());
+                (id.clone(), format!("{class:?} ({source})"))
+            })
+            .collect()
+    })
+}
+
+/// The lots by surface, and each lot whose surface differs between the two builds, with its first point.
+fn print_lots(off: &Generated, on: &Generated) {
+    let by_surface = |out: &Generated| {
+        let mut counts = BTreeMap::from([
+            ("lots paved".to_string(), 0),
+            ("lots grass".to_string(), 0),
+            ("lots other".to_string(), 0),
+        ]);
+        for (_, class) in out.lots.iter().flat_map(|l| &l.classes) {
+            let key = match class {
+                SurfaceClass::Tarmac => "lots paved",
+                SurfaceClass::Grass => "lots grass",
+                _ => "lots other",
+            };
+            *counts.entry(key.to_string()).or_insert(0) += 1;
+        }
+        counts
+    };
+    rows("lots by surface", &by_surface(off), &by_surface(on));
+    let (a, b) = (lot_surfaces(off), lot_surfaces(on));
+    let ids: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+    let mut changed = 0;
+    for id in ids {
+        let surface = |of: &BTreeMap<String, String>| {
+            of.get(id).cloned().unwrap_or_else(|| "none".to_string())
+        };
+        let (without, with) = (surface(&a), surface(&b));
+        // the class alone: another road may decide the same surface
+        if without.split(' ').next() == with.split(' ').next() {
+            continue;
+        }
+        changed += 1;
+        let at = off
+            .lots
+            .iter()
+            .flat_map(|l| &l.assessed)
+            .find(|a| a.area.id == *id)
+            .and_then(|a| a.area.outer.first())
+            .copied()
+            .unwrap_or_default();
+        println!(
+            "CHANGED LOT {id} at ({:.0}, {:.0}): {without} -> {with}",
+            at.0, at.1
+        );
+    }
+    println!("lots whose surface changes: {changed}");
 }
 
 fn findings_by_rule(out: &Generated) -> BTreeMap<String, usize> {

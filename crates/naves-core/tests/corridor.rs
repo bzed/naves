@@ -3235,6 +3235,7 @@ fn stretch(id: &str, family: Family, points: Vec<(f64, f64)>, start: i64, end: i
         earthwork: true,
         link: false,
         unclassified: false,
+        small_street: false,
         service: false,
         path: false,
         ways: Vec::new(),

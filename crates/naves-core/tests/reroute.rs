@@ -3599,6 +3599,7 @@ fn road_way(
             earthwork: true,
             link: false,
             unclassified: false,
+            small_street: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),

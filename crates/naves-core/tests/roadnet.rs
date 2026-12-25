@@ -50,6 +50,7 @@ fn feature(
             earthwork: true,
             link: false,
             unclassified: false,
+            small_street: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -1861,7 +1862,8 @@ fn a_tertiary_road_going_on_as_an_unclassified_one_is_one_stretch() {
     assert!(!g.stretches[0].unclassified);
     assert!(naves_core::rail::has_barriers(
         g.stretches[0].family,
-        g.stretches[0].unclassified
+        g.stretches[0].unclassified,
+        g.stretches[0].small_street
     ));
 }
 
@@ -1908,7 +1910,8 @@ fn a_stretch_that_is_unclassified_all_along_has_no_barriers() {
     assert!(g.stretches[0].unclassified);
     assert!(!naves_core::rail::has_barriers(
         g.stretches[0].family,
-        g.stretches[0].unclassified
+        g.stretches[0].unclassified,
+        g.stretches[0].small_street
     ));
 }
 

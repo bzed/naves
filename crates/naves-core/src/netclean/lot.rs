@@ -791,6 +791,7 @@ fn thin(s: &Stretch, start: i64, end: i64) -> Stretch {
         earthwork: s.earthwork,
         link: s.link,
         unclassified: s.unclassified,
+        small_street: s.small_street,
         path: s.path,
         ways: Vec::new(),
     }
@@ -1054,6 +1055,7 @@ mod tests {
                 earthwork: true,
                 link: false,
                 unclassified: false,
+                small_street: false,
             },
             points: points.to_vec(),
             nodes: nodes.to_vec(),

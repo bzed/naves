@@ -82,11 +82,13 @@ pub struct Stretch {
     /// Tagged `highway=*_link`: the ramp or slip road of the class it is held as (`motorway_link` is a motorway piece,
     /// not a class of its own). The ramp of a levelled crossing may be dropped (see [`drop_levelled_ramps`]).
     pub link: bool,
-    /// Tagged `highway=unclassified` (held as the tertiary family), or a town street made small
-    /// ([`crate::features::small_streets`]), all along: no barriers at a level crossing. Not one
+    /// Tagged `highway=unclassified` (held as the tertiary family) all along: no barriers at a level crossing. Not one
     /// of the attributes that cut a stretch: a tertiary road that goes on as an unclassified one is one stretch, and
     /// that stretch is not unclassified (a level crossing on it keeps its barriers, the higher class wins).
     pub unclassified: bool,
+    /// A town street made small (see [`crate::features::small_streets`]): held as the tertiary family and built with
+    /// its pieces, ranked below a real tertiary road. It is a stretch of its own.
+    pub small_street: bool,
     /// Tagged `highway=service` all along: a service road. A minor road, which the corridor step may cut out of a
     /// railway's bed (see [`crate::corridor::droppable_stretch`]). Not one of the attributes that cut a stretch: a
     /// residential road that goes on as a service road is one stretch, and that stretch is not a service road.
@@ -233,6 +235,8 @@ struct Attrs {
     plan: bool,
     earthwork: bool,
     link: bool,
+    /// A town street made small: it cuts a stretch from a tertiary road, as its own family did.
+    small_street: bool,
     /// An abandoned railway (only its trackbed is made): not a road's attribute, cuts a railway from an active line.
     trackbed_only: bool,
     /// The number of tracks of a railway (1 for a road).
@@ -329,6 +333,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
                 plan: false,
                 earthwork: true,
                 link: false,
+                small_street: false,
                 trackbed_only,
                 tracks,
             };
@@ -361,6 +366,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             earthwork,
             link,
             unclassified,
+            small_street,
             service,
         } = feature.kind
         else {
@@ -377,6 +383,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             plan,
             earthwork,
             link,
+            small_street,
             trackbed_only: false,
             tracks: 1,
         };
@@ -1108,6 +1115,7 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
             plan: false,
             earthwork: true,
             link: false,
+            small_street: false,
             trackbed_only: false,
             tracks: 1,
         }),
@@ -1191,6 +1199,7 @@ fn canonical(mut w: Walked) -> Option<Stretch> {
         earthwork: w.attrs.earthwork,
         link: w.attrs.link,
         unclassified: w.unclassified,
+        small_street: w.attrs.small_street,
         service: w.service,
         path: false,
         ways: w.ways,
@@ -2187,15 +2196,18 @@ fn through_pairs(graph: &RoadGraph, rings: &[Ring]) -> BTreeMap<Arm, Arm> {
         } else {
             FRAC_PI_4
         };
-        let mut best: Option<(f64, Arm, Arm)> = None;
+        // a street made small is not the through road of a tertiary one while another tertiary arm is
+        let small = |arm: Arm| graph.stretches.get(arm.0).is_some_and(|s| s.small_street);
+        let mut best: Option<((bool, f64), Arm, Arm)> = None;
         for (i, &a) in arms.iter().enumerate() {
             for &b in arms.iter().skip(i + 1) {
                 if family(a) != family(b) {
                     continue;
                 }
                 let d = deviation(heading(a), heading(b));
-                if d < limit && best.is_none_or(|(bd, _, _)| d < bd) {
-                    best = Some((d, a, b));
+                let mixed = small(a) != small(b);
+                if d < limit && best.is_none_or(|((bm, bd), _, _)| (mixed, d) < (bm, bd)) {
+                    best = Some(((mixed, d), a, b));
                 }
             }
         }
@@ -2292,7 +2304,9 @@ pub fn rings(graph: &RoadGraph) -> Vec<Ring> {
                 .all(|n| at.get(n).is_some_and(|v| v.len() == 2))
         });
         let uniform = members.windows(2).all(|w| match w {
-            [a, b] => a.family == b.family && a.drivable == b.drivable,
+            [a, b] => {
+                a.family == b.family && a.small_street == b.small_street && a.drivable == b.drivable
+            }
             _ => true,
         });
         let Some(family) = members.first().map(|s| s.family) else {
@@ -2455,12 +2469,41 @@ pub(crate) fn family_rank(f: Family) -> u8 {
         Family::Asf2 => 1,
         Family::City => 2,
         Family::Asf3 => 3,
-        Family::Grav => 4,
-        Family::Mud => 5,
-        Family::Rail => 6,
-        Family::RailSmall => 7,
+        // 4 is [`SMALL_STREET_RANK`]
+        Family::Grav => 5,
+        Family::Mud => 6,
+        Family::Rail => 7,
+        Family::RailSmall => 8,
         // a water piece is no line of the graph and is never placed: it is answered last
-        Family::Water => 8,
+        Family::Water => 9,
+    }
+}
+
+/// The rank of a town street made small: it gives way to a real road of its family and to nothing below it.
+pub(crate) const SMALL_STREET_RANK: u8 = 4;
+
+/// The placement rank of a stretch: [`family_rank`], or [`SMALL_STREET_RANK`] for a street made small.
+pub(crate) fn stretch_rank(s: &Stretch) -> u8 {
+    if s.small_street {
+        SMALL_STREET_RANK
+    } else {
+        family_rank(s.family)
+    }
+}
+
+/// The rank of a chain: its first stretch's. A chain that is a tertiary road anywhere along it does not rank as a
+/// small street.
+fn chain_rank(graph: &RoadGraph, c: &Chain) -> u8 {
+    let parts = || {
+        c.links
+            .iter()
+            .filter_map(|l| graph.stretches.get(l.stretch))
+    };
+    let first = parts().next().map_or(0, stretch_rank);
+    if first == SMALL_STREET_RANK && parts().any(|s| s.family == Family::Asf3 && !s.small_street) {
+        family_rank(Family::Asf3)
+    } else {
+        first
     }
 }
 
@@ -2474,12 +2517,11 @@ fn chain_length(graph: &RoadGraph, c: &Chain) -> f64 {
 }
 
 /// Which of two chains lies on top where they meet without a junction piece: `Less` if `a` does. The family
-/// rank decides (Asf1, Asf2, City, Asf3, Grav, Mud), then the longer chain, then the lower stretch id, so
+/// rank decides (Asf1, Asf2, City, Asf3, small street, Grav, Mud), then the longer chain, then the lower stretch id, so
 /// that the answer does not depend on the order of the arguments' roads.
 #[must_use]
 pub fn overlay_rank(a: &Chain, b: &Chain, graph: &RoadGraph) -> std::cmp::Ordering {
     let key = |c: &Chain| {
-        let first = c.links.first().and_then(|l| graph.stretches.get(l.stretch));
         let id = c
             .links
             .iter()
@@ -2487,7 +2529,7 @@ pub fn overlay_rank(a: &Chain, b: &Chain, graph: &RoadGraph) -> std::cmp::Orderi
             .map(|s| s.id.as_str())
             .min()
             .unwrap_or_default();
-        (first.map_or(0, |s| family_rank(s.family)), id)
+        (chain_rank(graph, c), id)
     };
     let (ka, kb) = (key(a), key(b));
     ka.0.cmp(&kb.0)
@@ -2495,7 +2537,7 @@ pub fn overlay_rank(a: &Chain, b: &Chain, graph: &RoadGraph) -> std::cmp::Orderi
         .then_with(|| ka.1.cmp(kb.1))
 }
 
-/// The chains of through roads, in placement order: by family rank (Asf1, Asf2, City, Asf3, Grav, Mud),
+/// The chains of through roads, in placement order: by rank (Asf1, Asf2, City, Asf3, small street, Grav, Mud),
 /// then longest first, then by id.
 ///
 /// At each crossing the two arms of the same family whose way through turns least, if less than 45° (at a node
@@ -2554,7 +2596,7 @@ pub fn chains_with(graph: &RoadGraph, rings: &[Ring]) -> Vec<Chain> {
     let key = |c: &Chain| {
         let first = c.links.first().and_then(|l| graph.stretches.get(l.stretch));
         (
-            first.map_or(0, |s| family_rank(s.family)),
+            chain_rank(graph, c),
             first.map_or(String::new(), |s| s.id.clone()),
         )
     };
@@ -3691,6 +3733,7 @@ mod tests {
             earthwork: true,
             link: false,
             unclassified: false,
+            small_street: false,
             path: false,
             ways: Vec::new(),
         }
@@ -3725,6 +3768,7 @@ mod tests {
                 earthwork: true,
                 link: false,
                 unclassified: false,
+                small_street: false,
             },
             points: points.to_vec(),
             nodes: nodes.to_vec(),

@@ -12,14 +12,16 @@
 use std::collections::BTreeMap;
 
 use naves_core::catalog::Family;
+use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::features::{
     Feature, FeatureKind, SMALL_STREETS_ENABLED, Source, classify, small_streets,
 };
 use naves_core::heightmap::Heightmap;
 use naves_core::lot::{LotArea, LotKind, Paving, Placement, assess, surfaces_with_sources};
 use naves_core::netclean;
-use naves_core::rail::has_barriers;
-use naves_core::roadnet::build_graph;
+use naves_core::rail::{RailCrossing, classify_crossings};
+use naves_core::roadnet::{RoadGraph, build_graph, chains};
+use naves_core::roadplace::{PlacedKind, place_network};
 
 /// A road way as `classify` makes it from these tags.
 fn road(id: i64, tags: &[(&str, &str)], nodes: &[i64], points: &[(f64, f64)]) -> Feature {
@@ -70,19 +72,170 @@ fn residential_living_and_service_become_asf3() {
     }
 }
 
-#[test]
-fn a_small_street_gets_no_barriers_at_a_level_crossing() {
-    // a town street had none as `City`, and `Asf3` alone would give it some
-    for highway in ["residential", "living_street", "service"] {
-        let (family, unclassified) = family_and_unclassified(&made_small(&[("highway", highway)]));
-        assert!(!has_barriers(family, unclassified), "{highway}");
-    }
-    let (family, unclassified) = family_and_unclassified(&made_small(&[("highway", "tertiary")]));
-    assert!(has_barriers(family, unclassified));
+/// A railway across the road at `x`.
+fn rail_at(id: i64, x: f64) -> Feature {
+    road(
+        id,
+        &[("railway", "rail")],
+        &[id * 10, id * 10 + 1],
+        &[(x, -100.0), (x, 100.0)],
+    )
+}
+
+/// Whether the level crossing at `x` has barriers.
+fn barrier_at(graph: &RoadGraph, x: f64) -> bool {
+    let base = Heightmap {
+        size: 250,
+        cell_m: 4.0,
+        h: vec![100.0; 250 * 250],
+    };
+    let mut found: Vec<bool> = classify_crossings(graph, &base, &[], &[])
+        .iter()
+        .filter_map(|c| match *c {
+            RailCrossing::Level { at, barrier, .. } if (at.0 - x).abs() < 1.0 => Some(barrier),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "one crossing at {x}: {found:?}");
+    found.remove(0)
 }
 
 #[test]
-fn bridges_roundabouts_and_links_of_streets_become_small_too() {
+fn a_small_street_gets_no_barriers_at_a_level_crossing() {
+    // a town street had none as a wide one, and the 7 m family alone would give it some
+    for highway in ["residential", "living_street", "service"] {
+        let mut features = vec![
+            road(
+                1,
+                &[("highway", highway)],
+                &[1, 2],
+                &[(0.0, 0.0), (200.0, 0.0)],
+            ),
+            rail_at(5, 100.0),
+        ];
+        small_streets(&mut features);
+        assert!(!barrier_at(&build_graph(&features), 100.0), "{highway}");
+    }
+}
+
+#[test]
+fn a_street_that_goes_on_as_a_tertiary_road_is_one_road_with_barriers_only_on_the_tertiary_part() {
+    let mut features = vec![
+        road(
+            1,
+            &[("highway", "residential")],
+            &[1, 2],
+            &[(100.0, 0.0), (300.0, 0.0)],
+        ),
+        road(
+            2,
+            &[("highway", "tertiary")],
+            &[2, 3],
+            &[(300.0, 0.0), (500.0, 0.0)],
+        ),
+        rail_at(5, 200.0),
+        rail_at(6, 400.0),
+    ];
+    small_streets(&mut features);
+    let graph = build_graph(&features);
+    assert!(!barrier_at(&graph, 200.0), "the street");
+    assert!(barrier_at(&graph, 400.0), "the tertiary road");
+    // and the two are laid as one road: one chain of the same pieces, no gap, overlay or join at the node
+    let (roads, _) = naves_core::roadnet::split_rails(&graph);
+    assert_eq!(chains(&roads).len(), 1);
+    let net = place_network(&roads, &synthetic_catalog()).unwrap();
+    assert!(net.gaps.is_empty(), "{:?}", net.gaps);
+    assert!(net.overlays.is_empty(), "{:?}", net.overlays);
+    assert_eq!(net.joins_without_junction, []);
+    assert!(net.roads.iter().all(|r| r.family == Family::Asf3));
+    assert!(net.roads.iter().all(|r| r.kind != PlacedKind::Junction));
+    assert_eq!(
+        net.roads
+            .iter()
+            .filter(|r| r.kind == PlacedKind::EndCap)
+            .count(),
+        2
+    );
+}
+
+/// The stretches left after the clean-up of these features, and the ways whose parts beside another road were dropped.
+fn cleaned(features: &[Feature]) -> (RoadGraph, Vec<i64>) {
+    let (graph, report) = netclean::clean_with(&build_graph(features), &|f| f.width_m(), 4.0, &[]);
+    let dropped = report
+        .sidepaths
+        .iter()
+        .flat_map(|d| naves_core::roadnet::stretch_ways(&d.stretch))
+        .collect();
+    (graph, dropped)
+}
+
+#[test]
+fn a_small_street_directly_beside_a_tertiary_road_is_dropped_as_a_parallel_road() {
+    // whichever of the two is the longer: the street gives way
+    for (tertiary, street) in [
+        ((100.0, 500.0), (150.0, 450.0)),
+        ((200.0, 400.0), (100.0, 500.0)),
+    ] {
+        let mut features = vec![
+            road(
+                1,
+                &[("highway", "tertiary")],
+                &[1, 2],
+                &[(tertiary.0, 500.0), (tertiary.1, 500.0)],
+            ),
+            road(
+                2,
+                &[("highway", "residential")],
+                &[3, 4],
+                &[(street.0, 507.0), (street.1, 507.0)],
+            ),
+        ];
+        small_streets(&mut features);
+        let (graph, dropped) = cleaned(&features);
+        assert_eq!(dropped, [2]);
+        assert!(graph.stretches.iter().any(|s| s.made_of() == [1]));
+    }
+}
+
+#[test]
+fn a_tertiary_road_goes_through_a_junction_although_a_small_street_runs_straighter() {
+    // the tertiary road bends by 20 degrees at node 2, where a small street goes straight on from its western arm
+    let mut features = vec![
+        road(
+            1,
+            &[("highway", "tertiary")],
+            &[1, 2],
+            &[(100.0, 500.0), (500.0, 500.0)],
+        ),
+        road(
+            2,
+            &[("highway", "tertiary")],
+            &[2, 3],
+            &[(500.0, 500.0), (876.0, 637.0)],
+        ),
+        road(
+            3,
+            &[("highway", "residential")],
+            &[2, 4],
+            &[(500.0, 500.0), (900.0, 500.0)],
+        ),
+    ];
+    small_streets(&mut features);
+    let graph = build_graph(&features);
+    let through = chains(&graph)
+        .into_iter()
+        .find(|c| c.links.len() == 2)
+        .unwrap();
+    let ways: Vec<Vec<i64>> = through
+        .links
+        .iter()
+        .map(|l| graph.stretches[l.stretch].made_of())
+        .collect();
+    assert!(!ways.contains(&vec![3]), "{ways:?}");
+}
+
+#[test]
+fn bridges_roundabouts_and_tunnels_of_streets_become_small_too() {
     for extra in [
         ("bridge", "yes"),
         ("junction", "roundabout"),
@@ -119,7 +272,7 @@ fn a_kept_road_keeps_its_width() {
 }
 
 #[test]
-fn switched_off_the_features_are_equal() {
+fn the_switch_is_off_and_classify_keeps_streets_wide() {
     // the switch is off until the maintainer has seen it in the game, and `classify` never makes a street small: only
     // the build does, where the switch is on
     assert_eq!(format!("{SMALL_STREETS_ENABLED}"), "false");
@@ -158,7 +311,8 @@ fn a_car_park_on_a_small_street_stays_paved() {
     // with nothing near
     let features = vec![
         residential(1, &[1, 2], &[(100.0, 130.0), (160.0, 130.0)]),
-        residential(2, &[3, 4], &[(365.0, 100.0), (365.0, 160.0)]),
+        // 14 m from the lot's edge: within the reach of a 10 m street on a 4 m grid (15 m), beyond that of a 7 m one
+        residential(2, &[3, 4], &[(374.0, 100.0), (374.0, 160.0)]),
         road(
             3,
             &[("highway", "service"), ("surface", "gravel")],
@@ -189,11 +343,10 @@ fn a_car_park_on_a_small_street_stays_paved() {
     small_streets(&mut small);
     let (before, after) = (decide(&features), decide(&small));
     assert_eq!(before, after);
-    // the case is not empty: a street does pave a car park here
+    // the case is not empty: the street 14 m away does pave its car park
     assert!(
-        before
-            .iter()
-            .any(|(_, class, _)| *class == naves_core::surface::SurfaceClass::Tarmac),
+        before.iter().any(|(id, class, _)| id == "osm/way/11"
+            && *class == naves_core::surface::SurfaceClass::Tarmac),
         "{before:?}"
     );
     // the gravel tag still counts for the street that has one

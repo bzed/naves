@@ -260,12 +260,16 @@ impl RailCrossing {
 /// Whether a road of `family` has barriers at a level crossing: tertiary and above, which is the families `Asf1`
 /// (motorway to primary), `Asf2` (secondary) and `Asf3` (tertiary) unless the way is `highway=unclassified`
 /// (`unclassified`, see [`crate::roadnet::Stretch::unclassified`], also held as `Asf3`); town streets (residential,
-/// service; [`Family::City`](crate::catalog::Family::City), or `Asf3` and `unclassified` when made small), gravel
-/// roads and dirt tracks have none (spec 5.2, a design choice).
+/// service; [`Family::City`](crate::catalog::Family::City), or `Asf3` and `small_street` when made small, see
+/// [`crate::features::small_streets`]), gravel roads and dirt tracks have none (spec 5.2, a design choice).
 #[must_use]
-pub fn has_barriers(family: crate::catalog::Family, unclassified: bool) -> bool {
+pub fn has_barriers(
+    family: crate::catalog::Family,
+    unclassified: bool,
+    small_street: bool,
+) -> bool {
     use crate::catalog::Family;
-    matches!(family, Family::Asf1 | Family::Asf2 | Family::Asf3) && !unclassified
+    matches!(family, Family::Asf1 | Family::Asf2 | Family::Asf3) && !unclassified && !small_street
 }
 
 /// The crossing block model for a rail of `family` and a road `road_width_m` wide.
@@ -426,7 +430,7 @@ fn level(
         barrier: graph
             .stretches
             .get(road)
-            .is_some_and(|s| has_barriers(s.family, s.unclassified)),
+            .is_some_and(|s| has_barriers(s.family, s.unclassified, s.small_street)),
         junction,
     }
 }

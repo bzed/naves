@@ -4428,6 +4428,7 @@ mod tests {
             earthwork: true,
             link: false,
             unclassified: false,
+            small_street: false,
             service: false,
             path: false,
             ways: Vec::new(),

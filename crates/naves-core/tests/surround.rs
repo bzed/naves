@@ -69,6 +69,7 @@ fn road_feature(way: i64, family: Family, tunnel: bool, points: &[(f64, f64)]) -
             earthwork: true,
             link: false,
             unclassified: false,
+            small_street: false,
             service: false,
         },
         points: points.to_vec(),
