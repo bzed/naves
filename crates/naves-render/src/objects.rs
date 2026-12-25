@@ -592,6 +592,8 @@ pub struct Marks {
     pub selected: Vec<ObjectKey>,
     /// The one under the pointer.
     pub hovered: Option<ObjectKey>,
+    /// One that is not drawn at all, because it is drawn somewhere else (it is being moved). It is still picked.
+    pub hidden: Option<ObjectKey>,
 }
 
 /// What is under a ray.

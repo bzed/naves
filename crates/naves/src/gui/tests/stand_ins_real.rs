@@ -459,6 +459,7 @@ fn boxes_of_a_real_project() {
     scene.marks = Marks {
         selected: vec![nearest[0].1.clone()],
         hovered: Some(nearest[1].1.clone()),
+        hidden: None,
     };
     shots.save(&scene, &close, "marks");
     scene.marks = Marks::default();

@@ -33,6 +33,7 @@ const KIND_MASK: u32 = 0xffu;
 const MIRRORED: u32 = 0x100u;
 const SELECTED: u32 = 1u;
 const HOVERED: u32 = 2u;
+const HIDDEN: u32 = 4u;
 
 // The strength of the lines along the edges of a box that is not marked.
 const EDGE_ALPHA: f32 = 0.65;
@@ -140,8 +141,8 @@ fn vs_box(in: BoxIn) -> BoxOut {
     var out: BoxOut;
     out.flags = in.flags;
     out.marks = in.marks;
-    if dot(normal, p0) >= 0.0 {
-        // seen from behind, or without an area: outside the view
+    if dot(normal, p0) >= 0.0 || (in.marks & HIDDEN) != 0u {
+        // seen from behind, without an area or hidden: outside the view
         out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
         out.uv = vec2<f32>(0.0, 0.0);
         out.normal = vec3<f32>(0.0, 0.0, 1.0);

@@ -867,6 +867,10 @@ impl NavesApp {
             }
             _ => None,
         };
-        Marks { selected, hovered }
+        Marks {
+            selected,
+            hovered,
+            hidden: None,
+        }
     }
 }

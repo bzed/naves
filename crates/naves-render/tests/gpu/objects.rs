@@ -378,6 +378,41 @@ fn a_selected_box_and_a_hovered_one_stand_out_and_only_they() {
 
 #[test]
 #[ignore = "needs a Vulkan device"]
+fn a_hidden_box_is_not_drawn_and_nothing_is_sent_for_it() {
+    let at = |id: u64, kind, x: f32| block(id, kind, [x, 32.0, GROUND], 0.0, [4.0, 4.0], 4.0);
+    let known = at(1, StandInKind::Prop, 20.0);
+    // each of these has a marker over it
+    let unknown = at(2, StandInKind::Unknown, 32.0);
+    let other = at(3, StandInKind::Unknown, 44.0);
+    let camera = from_the_south();
+    let Some(mut r) = gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let mut scene = scene_with(vec![known.clone(), unknown.clone(), other.clone()]);
+    r.render(&scene, &camera, SIZE).unwrap();
+    let uploads = r.uploads();
+    let mut without = |hidden: u64, left: Vec<Instance>| {
+        scene.marks.hidden = Some(ObjectKey::Placed(hidden));
+        // also when it is selected
+        scene.marks.selected = vec![ObjectKey::Placed(hidden)];
+        let img = r.render(&scene, &camera, SIZE).unwrap();
+        assert_eq!(r.uploads(), uploads, "the boxes are not sent again");
+        let mut fresh = gpu(OffscreenRenderer::new()).unwrap();
+        let want = fresh.render(&scene_with(left), &camera, SIZE).unwrap();
+        assert!(img == want, "{hidden} leaves nothing");
+    };
+    without(1, vec![unknown.clone(), other.clone()]);
+    without(2, vec![known.clone(), other.clone()]);
+    without(3, vec![known.clone(), unknown.clone()]);
+    scene.marks = naves_render::Marks::default();
+    let again = r.render(&scene, &camera, SIZE).unwrap();
+    let mut fresh = gpu(OffscreenRenderer::new()).unwrap();
+    let all = fresh.render(&scene_with(vec![known, unknown, other]), &camera, SIZE);
+    assert!(again == all.unwrap(), "it comes back");
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
 fn a_faded_set_lets_the_ground_through_but_not_its_own_inside() {
     let front = block(
         1,

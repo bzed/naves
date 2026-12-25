@@ -30,6 +30,8 @@ const MIRRORED: u32 = 0x100;
 const SELECTED: u32 = 1;
 /// See `objects.wgsl`.
 const HOVERED: u32 = 2;
+/// See `objects.wgsl`.
+const HIDDEN: u32 = 4;
 
 /// The colours of the boxes, red, green and blue from 0 to 1, and the size of their lines. Those of the kinds are
 /// lit by the sun, the others are drawn as they are.
@@ -144,8 +146,12 @@ struct SetGpu {
     marks: wgpu::Buffer,
     /// The boxes whose mark is not 0.
     marked: Vec<usize>,
-    /// The places of the markers and how many there are.
-    markers: Option<(wgpu::Buffer, u32)>,
+    /// The places of the markers.
+    markers: Option<wgpu::Buffer>,
+    /// The boxes the markers are over, in the order of `markers`.
+    marker_of: Vec<usize>,
+    /// The markers to draw: those of the boxes that are not hidden.
+    shown_markers: Vec<Range<u32>>,
 }
 
 /// What one frame draws of a set.
@@ -306,10 +312,12 @@ impl ObjectsGpu {
         // after the boxes of all sets: a marker leaves no depth, and a box behind it would cover it
         pass.set_pipeline(&self.marker);
         for (draw, gpu) in self.drawn() {
-            if let Some((places, count)) = &gpu.markers {
+            if let Some(places) = &gpu.markers {
                 set_opacity(pass, draw.opacity);
                 pass.set_vertex_buffer(0, places.slice(..));
-                pass.draw(0..MARKER_VERTICES, 0..*count);
+                for range in &gpu.shown_markers {
+                    pass.draw(0..MARKER_VERTICES, range.clone());
+                }
             }
         }
     }
@@ -344,16 +352,17 @@ impl SetGpu {
             .take(limit)
             .map(|instance| Packed::new(instance).unwrap_or_else(Packed::zeroed))
             .collect();
-        let markers: Vec<[f32; 3]> = objects
+        let (marker_of, markers): (Vec<usize>, Vec<[f32; 3]>) = objects
             .instances()
             .iter()
-            .filter(|instance| instance.kind == StandInKind::Unknown)
-            .filter_map(|instance| {
+            .enumerate()
+            .filter(|(_, instance)| instance.kind == StandInKind::Unknown)
+            .filter_map(|(index, instance)| {
                 let [.., a, b, c, d] = instance.corners()?;
-                Some(narrow((a + b + c + d) / 4.0))
+                Some((index, narrow((a + b + c + d) / 4.0)))
             })
             .take(limit)
-            .collect();
+            .unzip();
         let vertices = |label, contents: &[u8]| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
@@ -373,13 +382,10 @@ impl SetGpu {
                 mapped_at_creation: false,
             }),
             marked: Vec::new(),
-            markers: u32::try_from(markers.len())
-                .ok()
-                .filter(|&count| count > 0)
-                .map(|count| {
-                    let places = bytemuck::cast_slice(&markers);
-                    (vertices("naves box markers", places), count)
-                }),
+            markers: (!markers.is_empty())
+                .then(|| vertices("naves box markers", bytemuck::cast_slice(&markers))),
+            shown_markers: without(marker_of.len(), &[]),
+            marker_of,
         }
     }
 
@@ -396,14 +402,32 @@ impl SetGpu {
         }
         let hovered = marks.hovered.iter().map(|key| (key, HOVERED));
         let selected = marks.selected.iter().map(|key| (key, SELECTED));
-        // the selected ones last: an object that is both is drawn as selected
-        for (key, mark) in hovered.chain(selected) {
+        let hidden = marks.hidden.iter().map(|key| (key, HIDDEN));
+        // the selected ones after it: an object that is both is drawn as selected; one that is hidden is not drawn
+        for (key, mark) in hovered.chain(selected).chain(hidden) {
             for index in objects.find(key) {
                 write(index, mark);
                 self.marked.push(index);
             }
         }
+        let hidden = marks.hidden.iter().flat_map(|key| objects.find(key));
+        let mut hidden: Vec<usize> = hidden
+            .filter_map(|index| self.marker_of.binary_search(&index).ok())
+            .collect();
+        hidden.sort_unstable();
+        self.shown_markers = without(self.marker_of.len(), &hidden);
     }
+}
+
+/// The numbers from 0 to `count` without the `hidden` ones, which are sorted, as ranges.
+fn without(count: usize, hidden: &[usize]) -> Vec<Range<u32>> {
+    let ends = hidden.iter().copied().chain([count]);
+    let starts = [0].into_iter().chain(hidden.iter().map(|&at| at + 1));
+    starts
+        .zip(ends)
+        .filter(|(start, end)| start < end)
+        .filter_map(|(start, end)| Some(u32::try_from(start).ok()?..u32::try_from(end).ok()?))
+        .collect()
 }
 
 /// The boxes of the tiles in view, as few ranges as there can be, of the first `count` boxes only.
