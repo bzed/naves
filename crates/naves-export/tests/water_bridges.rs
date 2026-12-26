@@ -262,10 +262,21 @@ fn an_added_bridge_in_a_shallow_cut_meets_the_road_at_both_ends() {
 
 /// Digs a pit 4 m deep and twice `half` wide at the map point (`x`, `y`) into the finished ground of the project.
 fn pit(proj: &std::path::Path, x: f64, y: f64, half: f64) {
+    shape(proj, (x, y), half, (ShapeKind::Pit, 4.0), Stage::Finish);
+}
+
+/// Shapes the ground of `stage` in the square around `at`, twice `half` wide, with a soft edge of 2 m.
+fn shape(
+    proj: &std::path::Path,
+    (x, y): (f64, f64),
+    half: f64,
+    (kind, height): (ShapeKind, f64),
+    stage: Stage,
+) {
     let mut edits = TerrainEdits::default();
     edits
         .add_shape(NewShape {
-            kind: ShapeKind::Pit,
+            kind,
             ring: [(-half, -half), (half, -half), (half, half), (-half, half)]
                 .iter()
                 .map(|(dx, dy)| (common::lat_of(y + dy), common::lon_of(x + dx)))
@@ -275,9 +286,9 @@ fn pit(proj: &std::path::Path, x: f64, y: f64, half: f64) {
             target: None,
             from: None,
             to: None,
-            height_m: Some(4.0),
+            height_m: Some(height),
             blend_m: 2.0,
-            stage: Stage::Finish,
+            stage,
             attached: None,
             by: By::User,
         })
@@ -375,6 +386,34 @@ fn a_bridge_on_an_aisle_in_a_car_park_is_no_road() {
         .collect();
     assert_eq!(in_lot, Vec::<&str>::new());
     assert_eq!(found(&built, Rule::BridgePainted).len(), 1);
+}
+
+#[test]
+fn a_mound_in_a_river_keeps_the_shape_the_user_gave_it() {
+    let build = |mound: bool| {
+        let (_dir, env, proj) = setup();
+        let p = project_water_bridges(&proj, Bridges::default());
+        if mound {
+            shape(
+                &proj,
+                (300.0, 350.0),
+                4.0,
+                (ShapeKind::Mound, 3.0),
+                Stage::Finish,
+            );
+        }
+        let built = generate_with(&proj, &p, &env.tools(), water_stages(true), &quiet).unwrap();
+        (built.heightmap, at(&p, 300.0, 350.0))
+    };
+    let ((plain, place), (mound, _)) = (build(false), build(true));
+    let near = |k: u32, middle: f64| (f64::from(k) * f64::from(plain.cell_m) - middle).abs() < 3.5;
+    let core: Vec<f32> = (0..plain.size)
+        .flat_map(|row| (0..plain.size).map(move |col| (col, row)))
+        .filter(|&(col, row)| near(col, place.0) && near(row, place.1))
+        .map(|(col, row)| mound.at(col, row) - plain.at(col, row))
+        .collect();
+    assert!(core.len() >= 9, "{core:?}");
+    assert!(core.iter().all(|up| (up - 3.0).abs() < 1e-3), "{core:?}");
 }
 
 #[test]

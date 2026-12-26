@@ -41,7 +41,7 @@ fn thin_land_between_two_waters_is_dug_under_the_lower_one() {
     // the sheets overlap over the ridge
     let sheets = [sheet(88.0, 14.0, 100.0), sheet(112.0, 14.0, 99.95)];
     let mut map = ground(100.7);
-    let dug = dig_islands(&mut map, &sheets, &|_| false);
+    let dug = dig_islands(&mut map, &sheets, &|_, _| false);
     assert!(dug.len() > 20, "{dug:?}");
     assert!((f64::from(map.at(25, 25)) - 99.65).abs() < 1e-3);
     assert_eq!(
@@ -66,7 +66,7 @@ fn a_bank_a_road_and_land_that_hides_an_edge_stay() {
     ] {
         let mut map = ground(ridge);
         assert!(
-            dig_islands(&mut map, sheets, &|_| held).is_empty(),
+            dig_islands(&mut map, sheets, &|_, _| held).is_empty(),
             "{name}"
         );
         assert_eq!(map, ground(ridge), "{name}");

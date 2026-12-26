@@ -2387,41 +2387,61 @@ fn lay_water(
     (surfaces, findings)
 }
 
-/// Digs the thin land between the waters of the rivers of `plan` ([`naves_core::water::islands`]), but not beside what is
-/// `built`.
+/// Digs the thin land between the waters of the rivers of `network` ([`naves_core::water::islands`]), but not beside what is
+/// `built` and not where `by_hand` has the ground the user shaped (one flag per vertex).
 fn dig_river_islands(
-    plan: &WaterPlan,
-    laid: &naves_core::water::pieces::Surfaces,
+    network: &FlowNetwork,
+    laid: &[naves_core::water::wet::WaterSheet],
     built: &[naves_core::water::pieces::Carriageway],
+    by_hand: &[bool],
     ground: &mut Heightmap,
     progress: &dyn Fn(&str),
 ) {
     let _span = tracing::debug_span!("fn.dig_river_islands").entered();
-    let rivers: BTreeSet<&str> = plan
-        .network
+    let rivers: BTreeSet<&str> = network
         .reaches
         .iter()
         .filter(|reach| reach.class == naves_core::corridor::WaterClass::River)
         .map(|reach| reach.id.as_str())
         .collect();
     let sheets: Vec<_> = laid
-        .sheets
         .iter()
         .filter(|sheet| rivers.contains(sheet.water.as_str()))
         .cloned()
         .collect();
     // the vertices that shape a road, as the beds leave them to it
     let beside = f64::from(ground.cell_m);
-    let held = |p: (f64, f64)| {
-        built
-            .iter()
-            .any(|one| (one.at.0 - p.0).hypot(one.at.1 - p.1) <= one.half_m + beside)
+    let held = |vertex: usize, p: (f64, f64)| {
+        by_hand.get(vertex).copied().unwrap_or(false)
+            || built
+                .iter()
+                .any(|one| (one.at.0 - p.0).hypot(one.at.1 - p.1) <= one.half_m + beside)
     };
     let dug = naves_core::water::islands::dig_islands(ground, &sheets, &held);
     progress(&format!(
         "Islands in the rivers: {} vertices dug",
         dug.len()
     ));
+}
+
+/// The ground of `after` that the user shaped by hand, one flag per vertex: what an edit of the *Ground* stage made
+/// (`base`) of the elevation data `dem` and no road or bed changed since (`before`), and what the edits of the *Finish* stage
+/// and the pads of placed models changed after that.
+fn shaped_by_hand(
+    dem: &Heightmap,
+    base: &Heightmap,
+    before: &Heightmap,
+    after: &Heightmap,
+) -> Vec<bool> {
+    let ground = dem.h.iter().zip(&base.h);
+    let finish = before.h.iter().zip(&after.h);
+    ground
+        .zip(finish)
+        .map(|((dem, base), (before, after))| {
+            (dem.to_bits() != base.to_bits() && base.to_bits() == before.to_bits())
+                || before.to_bits() != after.to_bits()
+        })
+        .collect()
 }
 
 /// The finding of the water that stands beside a road and above it: that it is `left_out` there, or that it is still there.
@@ -10971,6 +10991,8 @@ pub(crate) fn generate_in_pool(
         .conformed
         .as_ref()
         .map_or_else(|| base.clone(), |c| c.heightmap.clone());
+    // kept to know what the user shapes from here on, which the water leaves alone
+    let before_finish = roads.water.is_some().then(|| heightmap.clone());
     // the finish edits shape the finished terrain; the objects and the surfaces are made on it
     let (finish, _) = apply_terrain_edits(
         &mut heightmap,
@@ -11103,9 +11125,19 @@ pub(crate) fn generate_in_pool(
         Some(laid)
     });
     // the ridges of one vertex that are left between two waters of a river
-    if let (Some(plan), Some(laid)) = (roads.water.as_ref(), water_surfaces.as_ref()) {
+    if let (Some(plan), Some(laid), Some(before)) =
+        (roads.water.as_ref(), water_surfaces.as_ref(), before_finish)
+    {
         let built = built_beside_water(&roads, &rail_beds, &plan.fords, &heightmap);
-        dig_river_islands(plan, laid, &built, &mut heightmap, progress);
+        let by_hand = shaped_by_hand(&dem_map, &base, &before, &heightmap);
+        dig_river_islands(
+            &plan.network,
+            &laid.sheets,
+            &built,
+            &by_hand,
+            &mut heightmap,
+            progress,
+        );
     }
     let water_report = roads
         .water
@@ -14377,6 +14409,116 @@ mod tests {
             "{}",
             told.message
         );
+    }
+
+    #[test]
+    fn an_island_beside_a_road_a_track_a_lot_or_shaped_by_hand_stays() {
+        use naves_core::lot::{Form, Surface};
+        use naves_core::water::wet::WaterSheet;
+        // two troughs along y with a ridge of one vertex at x = 100 between them, each with the water of the river
+        let ground = Heightmap {
+            size: 51,
+            cell_m: 4.0,
+            h: (0..51 * 51)
+                .map(|k| match k % 51 {
+                    25 => 100.7,
+                    20..=30 => 98.0,
+                    _ => 104.0,
+                })
+                .collect(),
+        };
+        let sheets = [88.0, 112.0].map(|x| WaterSheet {
+            water: "w".to_owned(),
+            centre: (x, 100.0),
+            along: (0.0, 1.0),
+            half_length_m: 90.0,
+            half_width_m: 14.0,
+            surface_m: 100.0,
+            slope: 0.0,
+            bank: 0.0,
+        });
+        let network = FlowNetwork {
+            reaches: vec![naves_core::water::network::Reach {
+                id: "w".to_owned(),
+                class: WaterClass::River,
+                points: vec![(100.0, 10.0), (100.0, 190.0)],
+                channel: naves_core::corridor::Channel::of(WaterClass::River, None),
+                nodes: [1, 2],
+                in_area: false,
+                downstream: None,
+                steps: Vec::new(),
+                culverts: Vec::new(),
+                cut: false,
+            }],
+            lakes: Vec::new(),
+            confluences: Vec::new(),
+        };
+        let strip = |from: f64, to: f64| RoadStrip {
+            slots: Vec::new(),
+            joints: vec![(100.0, from, 100.7), (100.0, to, 100.7)],
+            bridge: Vec::new(),
+            junction: Vec::new(),
+            side_slope: Vec::new(),
+            half_width: 2.0,
+            rank: 0,
+        };
+        let mut roads = empty_roads();
+        roads.profiles.strips = vec![strip(38.0, 42.0)];
+        let outer = vec![
+            (94.0, 114.0),
+            (106.0, 114.0),
+            (106.0, 126.0),
+            (94.0, 126.0),
+            (94.0, 114.0),
+        ];
+        roads.net.lots = Some(LotReport {
+            surfaces: vec![LotSurface {
+                group: 0,
+                members: vec!["lot".to_owned()],
+                polygons: vec![(outer, Vec::new())],
+                surface: Surface {
+                    at: (100.0, 120.0),
+                    coeffs: [100.7, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    form: Form::Plane,
+                    lambda: 1.0,
+                },
+            }],
+            ..LotReport::default()
+        });
+        let track = [strip(78.0, 82.0)];
+        // the row y = 160 is the user's: raised from the elevation data and left so by the build
+        let mut dem = ground.clone();
+        dem.h[40 * 51 + 25] = 98.0;
+        let by_hand = shaped_by_hand(&dem, &ground, &ground, &ground);
+        let mut dug = ground.clone();
+        let built = built_beside_water(&roads, &track, &[], &ground);
+        dig_river_islands(&network, &sheets, &built, &by_hand, &mut dug, &|_| {});
+        let stays: Vec<u32> = (4..=46)
+            .filter(|&row| dug.at(25, row).to_bits() == ground.at(25, row).to_bits())
+            .map(|row| row * 4)
+            .collect();
+        assert_eq!(
+            stays,
+            [36, 40, 44, 76, 80, 84, 112, 116, 120, 124, 128, 160],
+            "the road, the track, the lot with a cell around each, and the user's ground"
+        );
+    }
+
+    #[test]
+    fn ground_that_a_road_or_a_bed_shaped_again_is_not_the_users() {
+        let map = |h: [f32; 4]| Heightmap {
+            size: 2,
+            cell_m: 4.0,
+            h: h.to_vec(),
+        };
+        // untouched; raised by a ground edit; raised and then dug by a bed; raised by a finish edit
+        let by_hand = shaped_by_hand(
+            &map([1.0, 1.0, 1.0, 1.0]),
+            &map([1.0, 2.0, 2.0, 1.0]),
+            &map([1.0, 2.0, 0.0, 1.0]),
+            &map([1.0, 2.0, 0.0, 3.0]),
+        );
+        assert_eq!(by_hand, [false, true, false, true]);
     }
 
     #[test]

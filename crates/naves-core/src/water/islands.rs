@@ -35,11 +35,12 @@ const READ_M: f64 = 1.0;
 /// The four ways through a vertex, in columns and rows.
 const WAYS: [(i64, i64); 4] = [(0, 1), (1, 0), (1, 1), (1, -1)];
 
-/// Digs the thin land between the `rivers` on `ground`, but not where `held`, and gives the places that were dug.
+/// Digs the thin land between the `rivers` on `ground`, but not where `held` (asked with the index of a vertex in
+/// [`Heightmap::h`] and its place), and gives the places that were dug.
 pub fn dig_islands(
     ground: &mut Heightmap,
     rivers: &[WaterSheet],
-    held: &dyn Fn(Pt) -> bool,
+    held: &dyn Fn(usize, Pt) -> bool,
 ) -> Vec<Pt> {
     let water = Sheets::of(rivers);
     let cell = f64::from(ground.cell_m);
@@ -48,10 +49,11 @@ pub fn dig_islands(
         let before = dug.len();
         for (col, row) in vertices(ground, rivers) {
             let p = place(col, row, cell);
-            let Some(under) = thin_land(ground, &water, (col, row)).filter(|_| !held(p)) else {
+            let Some(index) = index_of(ground, col, row) else {
                 continue;
             };
-            let Some(index) = index_of(ground, col, row) else {
+            let Some(under) = thin_land(ground, &water, (col, row)).filter(|_| !held(index, p))
+            else {
                 continue;
             };
             let had = edges_shown(ground, &water, p);
