@@ -323,12 +323,15 @@ pub fn provisional<'a>(site: &Site, category: Category, standing: Standing, set:
 /// Rule 5, over the chosen sites in the order of their ids.
 pub fn vary<'a>(chosen: &[(usize, &'a BuildingModel)], sites: &[Site], standing: &[Standing] /* of every site */, set: &ModelSet<'a>, seed: u64,
     fits: &mut dyn FnMut(usize /* site */, &BuildingModel /* now */, &BuildingModel /* instead */) -> bool) -> Vec<&'a BuildingModel>;
-/// The next smaller model of the category (area), for a landmark that does not fit; or the next lower one by `shape.height` (halls all have one storey), for a site without a height.
+/// Each side of the model is 0.7 to 1.25 times that of the site.
+pub fn fits(site: &Site, model: &BuildingModel) -> bool;
+/// The next smaller model of the category (area), for a landmark that does not fit; or the next lower one by `shape.height` (halls all have one storey), for a site without a height:
+/// one that is larger on neither side, only when there is none any lower one. The caller of `shorter` checks room, fit and budget again.
 pub fn smaller<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel>;
 pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel>;
 ```
 
-- Category in the order: own tags (`building`, `amenity`, `shop`, `tourism`, `historic`, `man_made`), `inside`, `around`, then group and size (6.5 rule 1). `farm_auxiliary` and `cowshed`: Stable from 150 m², `barn`: Barn. On a farm the others are Barn from 120 m², Stable never by size, Shed below 60 m², Workshop between.
+- Category in the order: own tags (`railway=station|halt`, always `Station`; then `building`, `amenity`, `shop`, `tourism`, `office`, `craft`, `historic`, `man_made`; the generic `building=public|civic|commercial` count after all of these), `inside`, `around`, then group and size (6.5 rule 1). `farm_auxiliary` and `cowshed`: Stable from 150 m², `barn`: Barn. On a farm the others are Barn from 120 m², Stable never by size, Shed below 60 m², Workshop between.
 - Score, higher wins: size match `1 / (1 + |ln(L/l)| + |ln(W/w)|)` (never negative, as factors follow), weight 4; storeys equal to `building:levels` 1, one off 0.5; enterable 1; loot 0.5; the whole times the tag's `weight`, and times 0.5 when the style does not fit (city: town; village: village and single; rural: farm and single; any: everywhere). Difference under 1e-9 is a tie: smaller `hash_of(seed, ["building", id, path])`.
 - Fit 0.7 to 1.25 for both sides; long with long. None fits: nearest size of the category; empty category: this table, then None. RowHouse→House, Apartment→House, Office→Shop→House, Hotel→Apartment, Chapel→Church→Hut, School→Office, Hospital→School, FireStation→Garage, Police→Office, Stable→Barn, Greenhouse→Shed, Workshop→Warehouse→Barn,
   Industrial→Warehouse, Garage→Shed, Hut→Shed, Station→None.
@@ -518,6 +521,10 @@ pub fn place(input: &PlaceInput) -> BuildingsBuilt;
 // Stages: pub buildings: bool, pub small_streets: bool;  Generated: pub building_report: Option<BuildingReport>
 ```
 
+**The farm dwelling** (`first_on_farm` of `category`) is found by this stage: the largest main building nearest to the road, one per farm group and also one per `landuse=farmyard` in a village or alone,
+only among buildings without a deciding tag (never one tagged `barn` or the like; those are the ones for which the flag changes the category). `Site` records only the kind of the area around, so this stage has to
+keep which farmyard it is.
+
 Where in `generate_in_pool`:
 
 1. `BuildingCatalog::open`, `read_sites`, `user_sites` and `plan` after the lots are read and before `place_roads`. Only when `stages.buildings && project.buildings.enabled` and there is a site. The graph is made from the features **after** `small_streets`, as the build's own graph is, else the stretch ids differ. `place_roads` gets `&plan.changes`; the driveways are cut in `read.features`.
@@ -528,7 +535,7 @@ Where in `generate_in_pool`:
 6. Objects: `PlacedObject { id: Some(id.object()), scale: 1.0, … }`, sorted into `objects`, height `zero_m`, pitch 0. `Chosen::general_archives` takes their models too, so the world requires the addons of their archives. Roofs (outline, zero + height) join the power stage as a new input `roofs: &[DeckSurface]` that a wire keeps 1 m above.
 
 - In this part `plan` chooses only singles and farms; bigger groups are `NotYet`, and their roads do not change. `place`: user's buildings, then groups in the order of their lowest id: landmarks of the group as items with their worth, `spread`, `best_yaw`, `Ground::seat`. No height: the nearest free place within reach, tried on rings of 2 m and 16 directions, then
-  `shorter`, then `NoHeight`.
+  `shorter`, then `NoHeight`. The model of `shorter` can be another size: room, fit and budget are checked again.
 - Findings (`Rule`): `landmark_dropped`, `building_no_free_entrance`, `building_pad_at_limit` (over 2 m of the 2.5), `building_category_without_model`, `building_model_missing`, `building_step` (a user's building with a step over 0.4 m or a visible foundation), `building_check` (overlap, on a road, rail or water, ground inside, foundation in the air: a bug of ours).
   No `mapgroupproto.xml` is a warning.
 - Report section `buildings`: the fields of 6.10; `dropped` lists id, kind and reason, sorted.
@@ -631,7 +638,7 @@ pub fn landmark(wish: &Rect, m: &Shape, side: Option<&SideId>, reach_m: f64 /* 4
 - **Front**: the built line between the carried ends, less the ground of crossing roads, landmarks and obstacles with their distances; parts under 6 m are left out. An item goes to the part nearest to its wish; a part that is over its length gives its smallest loss (`sqrt(area) × gap`) to the next part of the side with room, else it is dropped (`NoRoom`).
 - **Distance to the road**: `away` held to 2 to 10 m (main road 3 to 10); neighbours in a row differ by at most 2 m unless the real ones differ by over 5 m: two passes that raise the smaller one. Rectangle square to the road at its own foot. Two that overlap on a curve: both back by 1 m up to 10 m, then the one with less worth goes.
 - **Landmarks**: rings of 2 m, 16 directions, up to 40 m, same side of the same road first; free, a height, the least distance wins. None: `smaller` until none, then dropped with `landmark_dropped`.
-- No height for a house in a row: further from the road in steps of 1 m up to 10 m, then `shorter`, then `NoHeight`; its neighbours are not moved again.
+- No height for a house in a row: further from the road in steps of 1 m up to 10 m, then `shorter`, then `NoHeight`; its neighbours are not moved again. The model of `shorter` is taken only if room, fit and budget still hold it.
 
 - [ ] **Step 1: Failing tests:** `wishes_that_fit_are_kept`; `crowded_wishes_are_shared_evenly`; `the_row_stays_inside_its_part`; `row_houses_touch`; property test `places_equals_brute_force` (up to 5 items on a 0.25 m grid: cost not above the search's); property test `order_and_gaps_hold`; `on_a_curve_nobody_overlaps`; `a_church_cuts_the_front_in_two`;
   `a_crossing_road_cuts_the_front`; `a_road_moved_10_m_takes_its_row_along`; `a_street_that_was_merged_away_gives_its_houses_to_the_other`; `a_street_that_is_gone_makes_yards`; `the_distances_are_evened_out`; `a_house_set_far_back_stays_back`; `a_landmark_takes_a_smaller_model_before_it_goes`; `a_landmark_stays_on_its_side`; `a_house_without_a_height_moves_back_first`.

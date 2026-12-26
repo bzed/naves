@@ -22,7 +22,7 @@ use crate::objects::ObjectId;
 
 pub use group::{Group, GroupKind, Role, groups, roles};
 pub use models::{
-    ModelSet, Standing, category, neighbours, provisional, shorter, smaller, touching, vary,
+    ModelSet, Standing, category, fits, neighbours, provisional, shorter, smaller, touching, vary,
 };
 pub use read::{Landuse, ReadSites, Site, SkippedSites, read_sites};
 

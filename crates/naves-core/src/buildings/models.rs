@@ -7,7 +7,9 @@
 //!
 //! [`category`] asks, in this order; a value that is not listed here says nothing and the next one is asked:
 //!
-//! 1. The building's own `building`, `amenity`, `shop`, `tourism`, `office`, `craft`, `historic`, `man_made`.
+//! 1. The building's own tags: `railway=station` or `halt`, then `building`, `amenity`, `shop`, `tourism`, `office`,
+//!    `craft`, `historic`, `man_made`. The generic `building=public`, `civic` and `commercial` say less than the
+//!    others and count after `man_made`.
 //! 2. What is inside it (`amenity`, `shop`, `tourism`, `office`, `craft`): first a monastery, school, hospital,
 //!    town hall, fire station or hotel, then anything else. A place of worship inside makes no church.
 //! 3. The land use around it.
@@ -20,7 +22,8 @@
 //! | `school`, `kindergarten`, `college`, `university` | school |
 //! | `hospital`, `clinic` | hospital |
 //! | `fire_station` / `police` | fire station / police |
-//! | `townhall`, `government`, `civic`, `public`, `office`, `commercial` | office |
+//! | `townhall`, `government`, `office` | office |
+//! | `public`, `civic`, `commercial` | office, if no other own tag says more |
 //! | `retail`, `supermarket`, `shop`, `kiosk` | shop |
 //! | `hotel` | hotel |
 //! | `train_station`, `station` | station (no model: the ground is kept for the railway) |
@@ -35,6 +38,7 @@
 //!
 //! | other tag | category |
 //! |---|---|
+//! | `railway=station`, `halt` (own tags only) | station, whatever else it says: design 6.3 only keeps its ground |
 //! | `amenity=place_of_worship` (own tags only) | chapel under 80 m², else church |
 //! | `amenity=monastery` / `school`, `kindergarten`, `college`, `university` | church / school |
 //! | `amenity=hospital`, `clinic` / `fire_station` / `police` | hospital / fire station / police |
@@ -153,7 +157,7 @@ fn of_building(value: &str) -> Option<Says> {
         "hospital" | "clinic" => C::Hospital,
         "fire_station" => C::FireStation,
         "police" => C::Police,
-        "townhall" | "government" | "civic" | "public" | "office" | "commercial" => C::Office,
+        "townhall" | "government" | "office" => C::Office,
         "retail" | "supermarket" | "shop" | "kiosk" => C::Shop,
         "hotel" => C::Hotel,
         "train_station" | "station" => C::Station,
@@ -210,14 +214,23 @@ fn of_use(key: &str, value: &str) -> Option<Says> {
 }
 
 fn own(tags: &Tags) -> Option<Says> {
-    tags.get("building")
-        .and_then(|v| of_building(v))
+    let value = |key: &str| tags.get(key).map(String::as_str);
+    if matches!(value("railway"), Some("station" | "halt")) {
+        return Some(Says::Is(Category::Station));
+    }
+    let building = value("building");
+    building
+        .and_then(of_building)
         .or_else(|| {
             [
                 "amenity", "shop", "tourism", "office", "craft", "historic", "man_made",
             ]
             .iter()
-            .find_map(|&key| of_use(key, tags.get(key)?))
+            .find_map(|&key| of_use(key, value(key)?))
+        })
+        .or_else(|| {
+            matches!(building, Some("public" | "civic" | "commercial"))
+                .then_some(Says::Is(Category::Office))
         })
 }
 
@@ -416,7 +429,9 @@ fn size_match(site: &Site, model: &BuildingModel) -> f64 {
     }
 }
 
-fn fits(site: &Site, model: &BuildingModel) -> bool {
+/// Whether each side of the model is 0.7 to 1.25 times that of the building.
+#[must_use]
+pub fn fits(site: &Site, model: &BuildingModel) -> bool {
     let ((long, short), (l, w)) = (sides(&model.shape.rect), sides(&site.rect));
     let fits = |model: f64, real: f64| (FIT.0 * real..=FIT.1 * real).contains(&model);
     fits(long, l) && fits(short, w)
@@ -565,16 +580,14 @@ fn area(model: &BuildingModel) -> f64 {
     4.0 * model.shape.rect.half.0 * model.shape.rect.half.1
 }
 
-/// The largest model of the category of `than` that is smaller by `of`; of equal ones the first by path.
+/// The largest of `models` that is smaller than `than` by `of`; of equal ones the first by path.
 fn next_below<'a>(
     than: &BuildingModel,
-    set: &ModelSet<'a>,
+    models: impl Iterator<Item = &'a BuildingModel>,
     of: impl Fn(&BuildingModel) -> f64,
 ) -> Option<&'a BuildingModel> {
     let limit = of(than) - TIE;
-    set.of(than.category)
-        .iter()
-        .copied()
+    models
         .filter(|m| of(m) < limit)
         .max_by(|a, b| of(a).total_cmp(&of(b)).then_with(|| b.path.cmp(&a.path)))
 }
@@ -582,11 +595,19 @@ fn next_below<'a>(
 /// The next smaller model of the category by area, for a landmark that does not fit.
 #[must_use]
 pub fn smaller<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel> {
-    next_below(than, set, area)
+    next_below(than, set.of(than.category).iter().copied(), area)
 }
 
-/// The next lower model of the category by height, for a site without a height.
+/// The next lower model of the category by height, for a site without a height: one that is larger than `than` on
+/// neither side, and only when there is none any lower one. The caller checks room, fit and budget again.
 #[must_use]
 pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel> {
-    next_below(than, set, |m| m.shape.height)
+    let (long, short) = sides(&than.shape.rect);
+    let no_larger = |m: &&BuildingModel| {
+        let (l, w) = sides(&m.shape.rect);
+        l <= long + TIE && w <= short + TIE
+    };
+    let all = || set.of(than.category).iter().copied();
+    let height = |m: &BuildingModel| m.shape.height;
+    next_below(than, all().filter(no_larger), height).or_else(|| next_below(than, all(), height))
 }

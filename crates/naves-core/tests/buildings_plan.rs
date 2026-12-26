@@ -15,9 +15,9 @@
 use std::collections::BTreeMap;
 
 use naves_core::buildings::{
-    BUILDING_PRESET, BuildingId, BuildingModel, Category, GroupKind, Landuse, ModelSet, ReadSites,
-    Role, Shape, Site, Standing, Style, category, groups, neighbours, provisional, read_sites,
-    roles, shorter, smaller, touching, vary,
+    BUILDING_PRESET, BuildingId, BuildingModel, Category, Group, GroupKind, Landuse, ModelSet,
+    ReadSites, Role, Shape, Site, Standing, Style, category, groups, neighbours, provisional,
+    read_sites, roles, shorter, smaller, touching, vary,
 };
 use naves_core::flat::Rect;
 use naves_core::heightmap::MapGeo;
@@ -1000,8 +1000,10 @@ fn each_tag_of_the_table() {
         ("building", "chapel", C::Chapel),
         ("building", "school", C::School),
         ("building", "kindergarten", C::School),
+        ("building", "college", C::School),
         ("building", "university", C::School),
         ("building", "hospital", C::Hospital),
+        ("building", "clinic", C::Hospital),
         ("building", "fire_station", C::FireStation),
         ("building", "police", C::Police),
         ("building", "townhall", C::Office),
@@ -1011,6 +1013,7 @@ fn each_tag_of_the_table() {
         ("building", "office", C::Office),
         ("building", "commercial", C::Office),
         ("building", "retail", C::Shop),
+        ("building", "shop", C::Shop),
         ("building", "supermarket", C::Shop),
         ("building", "kiosk", C::Shop),
         ("building", "hotel", C::Hotel),
@@ -1027,6 +1030,10 @@ fn each_tag_of_the_table() {
         ("building", "hut", C::Hut),
         ("building", "cabin", C::Hut),
         ("building", "greenhouse", C::Greenhouse),
+        ("building", "glasshouse", C::Greenhouse),
+        // 80 m2, by the farm sizes
+        ("building", "farm_auxiliary", C::Workshop),
+        ("building", "cowshed", C::Workshop),
         ("building", "barn", C::Barn),
         ("building", "stable", C::Stable),
         ("building", "sty", C::Stable),
@@ -1044,12 +1051,23 @@ fn each_tag_of_the_table() {
         ("amenity", "monastery", C::Church),
         ("amenity", "school", C::School),
         ("amenity", "kindergarten", C::School),
+        ("amenity", "college", C::School),
+        ("amenity", "university", C::School),
         ("amenity", "hospital", C::Hospital),
         ("amenity", "clinic", C::Hospital),
         ("amenity", "fire_station", C::FireStation),
         ("amenity", "police", C::Police),
         ("amenity", "townhall", C::Office),
+        ("amenity", "courthouse", C::Office),
+        ("amenity", "community_centre", C::Office),
         ("amenity", "bank", C::Office),
+        ("amenity", "post_office", C::Office),
+        ("amenity", "dentist", C::Office),
+        ("amenity", "bar", C::Shop),
+        ("amenity", "fast_food", C::Shop),
+        ("amenity", "biergarten", C::Shop),
+        ("amenity", "ice_cream", C::Shop),
+        ("amenity", "marketplace", C::Shop),
         ("amenity", "doctors", C::Office),
         ("amenity", "restaurant", C::Shop),
         ("amenity", "pub", C::Shop),
@@ -1061,12 +1079,18 @@ fn each_tag_of_the_table() {
         ("craft", "carpenter", C::Workshop),
         ("tourism", "hotel", C::Hotel),
         ("tourism", "hostel", C::Hotel),
+        ("tourism", "motel", C::Hotel),
+        ("tourism", "chalet", C::House),
         ("tourism", "guest_house", C::House),
         ("tourism", "alpine_hut", C::Hut),
         ("tourism", "wilderness_hut", C::Hut),
         ("historic", "church", C::Church),
         ("historic", "monastery", C::Church),
+        ("historic", "chapel", C::Chapel),
         ("historic", "wayside_chapel", C::Chapel),
+        ("historic", "wayside_shrine", C::Chapel),
+        ("railway", "station", C::Station),
+        ("railway", "halt", C::Station),
         ("man_made", "works", C::Industrial),
     ];
     for &(key, value, expected) in table {
@@ -1095,9 +1119,11 @@ fn each_tag_of_the_table() {
         ("historic", "yes"),
         ("man_made", "mast"),
     ] {
-        let mut tags = vec![("building", "yes")];
-        tags.retain(|_| key != "building");
-        tags.push((key, value));
+        let tags = if key == "building" {
+            vec![(key, value)]
+        } else {
+            vec![("building", "yes"), (key, value)]
+        };
         let house = site(1, (0.0, 0.0), 10.0, 8.0, &tags);
         assert_eq!(in_village(&house), Category::House, "{key}={value}");
     }
@@ -1413,7 +1439,7 @@ fn a_smaller_model_is_the_next_by_area() {
 fn a_lower_barn_is_found_although_both_have_one_storey() {
     let mut models = [
         model("high", Category::Barn, 20.0, 10.0),
-        model("low", Category::Barn, 30.0, 10.0),
+        model("low", Category::Barn, 19.0, 10.0),
         model("lowest", Category::Barn, 20.0, 10.0),
     ];
     models[0].shape.height = 9.0;
@@ -1425,7 +1451,7 @@ fn a_lower_barn_is_found_although_both_have_one_storey() {
     assert_eq!(path_of(shorter(&models[2], &set)), None);
 }
 
-/// Three models alike and 40 houses in a line, 20 m apart.
+/// Five models alike and 40 houses in a line, 20 m apart.
 fn alike() -> (Vec<BuildingModel>, Vec<Site>) {
     let models = ["a", "b", "c", "d", "e"]
         .iter()
@@ -1580,4 +1606,131 @@ fn the_choice_does_not_depend_on_the_order() {
     assert_eq!(forward, run(&models, true));
     models.reverse();
     assert_eq!(forward, run(&models, false));
+}
+
+#[test]
+fn a_station_gets_no_model_whatever_else_it_is() {
+    let mut map = Map::new(0.5);
+    let tags: &[&[(&str, &str)]] = &[
+        &[("building", "yes"), ("railway", "station")],
+        &[("building", "yes"), ("railway", "halt")],
+        &[
+            ("building", "hotel"),
+            ("railway", "station"),
+            ("shop", "kiosk"),
+        ],
+        &[("building", "house"), ("railway", "station")],
+    ];
+    for (i, tags) in tags.iter().enumerate() {
+        let i = u32::try_from(i).unwrap();
+        map.house(
+            i64::from(i) + 1,
+            (100.0 * f64::from(i), 0.0),
+            10.0,
+            8.0,
+            tags,
+        );
+    }
+    let read = map.read();
+    let found = groups(&read.sites, map.scale());
+    let roles = roles(&read.sites, &found, map.scale());
+    let models = [model("house", Category::House, 10.0, 8.0)];
+    let set = ModelSet::new(&models);
+    for (site, &role) in read.sites.iter().zip(&roles) {
+        let wanted = category(site, GroupKind::Village, role, false, false);
+        let standing = Standing {
+            group: GroupKind::Village,
+            role,
+        };
+        assert_eq!(role, Role::Landmark);
+        assert_eq!(wanted, Category::Station, "{:?}", site.tags);
+        assert_eq!(path_of(provisional(site, wanted, standing, &set, 0)), None);
+    }
+}
+
+#[test]
+fn a_public_building_is_what_its_use_says() {
+    for value in ["public", "civic", "commercial"] {
+        let of = |more: &[(&str, &str)]| {
+            let mut tags = vec![("building", value)];
+            tags.extend_from_slice(more);
+            in_village(&site(1, (0.0, 0.0), 10.0, 8.0, &tags))
+        };
+        assert_eq!(of(&[]), Category::Office, "{value}");
+        assert_eq!(of(&[("amenity", "school")]), Category::School, "{value}");
+        assert_eq!(of(&[("shop", "bakery")]), Category::Shop, "{value}");
+        assert_eq!(of(&[("amenity", "bench")]), Category::Office, "{value}");
+    }
+    let tags = [("building", "house"), ("amenity", "school")];
+    assert_eq!(
+        in_village(&site(1, (0.0, 0.0), 10.0, 8.0, &tags)),
+        Category::House
+    );
+}
+
+#[test]
+fn a_shorter_model_is_not_larger_when_one_is_not() {
+    let mut models = [
+        model("present", Category::Barn, 20.0, 10.0),
+        model("long", Category::Barn, 25.0, 8.0),
+        model("wide", Category::Barn, 18.0, 13.0),
+        model("small", Category::Barn, 18.0, 10.0),
+    ];
+    for (model, height) in models.iter_mut().zip([9.0, 8.0, 7.0, 5.0]) {
+        model.shape.height = height;
+    }
+    let set = ModelSet::new(&models);
+    assert_eq!(path_of(shorter(&models[0], &set)), Some("small"));
+    // nothing is as small: then any lower one, the highest first
+    assert_eq!(path_of(shorter(&models[3], &set)), None);
+    let set = ModelSet::new(&models[..3]);
+    assert_eq!(path_of(shorter(&models[0], &set)), Some("long"));
+}
+
+/// Whether the first of two sites of a town touches the other, which has the role `other`. Positions are real.
+fn touch(a: Site, b: Site, other: Role) -> Vec<bool> {
+    let scale = Map::new(0.5).project.scale;
+    let sites: Vec<Site> = [a, b]
+        .into_iter()
+        .map(|mut s| {
+            s.rect.centre = (s.rect.centre.0 * 0.5, s.rect.centre.1 * 0.5);
+            s
+        })
+        .collect();
+    let groups = [Group {
+        kind: GroupKind::Town,
+        members: vec![0, 1],
+    }];
+    touching(&sites, &groups, &[Role::Main, other], &scale)
+}
+
+#[test]
+fn houses_touch_at_a_corner_and_turned() {
+    let at = |x: f64, y: f64| site(1, (x, y), 10.0, 10.0, HOUSE);
+    // corner to corner: 0.28 m and 0.57 m
+    assert_eq!(
+        touch(at(0.0, 0.0), at(10.2, 10.2), Role::Main),
+        [true, true]
+    );
+    assert_eq!(
+        touch(at(0.0, 0.0), at(10.4, 10.4), Role::Main),
+        [false, false]
+    );
+    // turned by 45 degrees its corner reaches 7.07 m: 0.33 m and 0.63 m to the wall
+    let mut turned = at(0.0, 0.0);
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    turned.rect.along = (half, half);
+    assert_eq!(
+        touch(turned.clone(), at(12.4, 0.0), Role::Main),
+        [true, true]
+    );
+    assert_eq!(touch(turned, at(12.7, 0.0), Role::Main), [false, false]);
+}
+
+#[test]
+fn only_main_buildings_touch() {
+    let at = |x: f64| site(1, (x, 0.0), 10.0, 10.0, HOUSE);
+    for other in [Role::Outbuilding, Role::Landmark] {
+        assert_eq!(touch(at(0.0), at(10.2), other), [false, false], "{other:?}");
+    }
 }

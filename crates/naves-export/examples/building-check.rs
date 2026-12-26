@@ -43,8 +43,8 @@ use std::path::Path;
 use std::time::Instant;
 
 use naves_core::buildings::{
-    BuildingModel, Category, Group, GroupKind, ModelSet, Role, Site, Standing, category, groups,
-    provisional, read_sites, roles, touching, vary,
+    BuildingModel, Category, Group, GroupKind, ModelSet, Role, Site, Standing, category, fits,
+    groups, provisional, read_sites, roles, touching, vary,
 };
 use naves_core::features::FeatureKind;
 use naves_core::fill::rng::hash_of;
@@ -179,7 +179,9 @@ fn choose<'a>(
         };
         sites.len()
     ];
-    // the dwelling of a farm: until roads are asked, its largest main building
+    // The dwelling of a farm, or of the farmyards of a village or a lone place: the largest main building that the
+    // flag makes a house, so never one with a deciding tag. Nearest to the road is not asked, as there are no roads
+    // here.
     let mut first_on_farm = vec![false; sites.len()];
     for group in found {
         for &i in &group.members {
@@ -191,14 +193,17 @@ fn choose<'a>(
         let largest = group
             .members
             .iter()
-            .filter(|&&i| all_roles[i] == Role::Main)
+            .filter(|&&i| {
+                let of = |first| category(&sites[i], group.kind, Role::Main, first, false);
+                all_roles[i] == Role::Main && of(true) != of(false)
+            })
             .max_by(|&&a, &&b| {
                 sites[a]
                     .area_m2
                     .total_cmp(&sites[b].area_m2)
                     .then(b.cmp(&a))
             });
-        if group.kind == GroupKind::Farm
+        if group.kind != GroupKind::Town
             && let Some(&i) = largest
         {
             first_on_farm[i] = true;
@@ -234,12 +239,6 @@ fn choose<'a>(
 /// The longer and the shorter side of a rectangle with these half sides.
 fn size((a, b): (f64, f64)) -> (f64, f64) {
     (2.0 * a.max(b), 2.0 * a.min(b))
-}
-
-fn within(site: &Site, model: &BuildingModel) -> bool {
-    let ((long, short), (l, w)) = (size(model.shape.rect.half), size(site.rect.half));
-    let fits = |model: f64, real: f64| (0.7 * real..=1.25 * real).contains(&model);
-    fits(long, l) && fits(short, w)
 }
 
 fn file_name(model: &BuildingModel) -> &str {
@@ -314,8 +313,8 @@ fn models(dir: &Path) -> Result<()> {
         };
         with += 1;
         entry.1 += usize::from(model.category != choice.wanted);
-        fit_first += usize::from(within(site, first));
-        fit += usize::from(within(site, model));
+        fit_first += usize::from(fits(site, first));
+        fit += usize::from(fits(site, model));
         changed += usize::from(first.path != model.path);
         models_chosen.insert(&model.path);
         if model.shape.enterable {

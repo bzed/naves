@@ -599,8 +599,8 @@ fn the_shipped_tag_file_parses() {
     assert!(tags.models.keys().all(|path| is_building(path)), "{tags:?}");
 }
 
-/// The categories that have no neighbour in [`neighbours`] and so need models of their own, and all others that
-/// are chosen: none of those may be left without a model. Stations are not built and `special` is never chosen.
+/// Every category a building can get a model of: all but stations, which are not built, and `special`. Each needs
+/// models of its own or of one of its [`neighbours`].
 const CHOSEN: [Category; 21] = [
     Category::House,
     Category::RowHouse,
