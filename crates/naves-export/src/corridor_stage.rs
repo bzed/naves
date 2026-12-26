@@ -4153,7 +4153,7 @@ fn lines_within(a: &[Pt], b: &[Pt], near: f64) -> bool {
     vertex_near(a, b) || vertex_near(b, a) || !lines_cross_at(a, b).is_empty()
 }
 
-/// The root of the set `i` belongs to, with the path from `i` to it shortened.
+/// The root of the set `i` belongs to.
 fn root(parent: &[usize], i: usize) -> usize {
     let mut current = i;
     while let Some(&next) = parent.get(current) {

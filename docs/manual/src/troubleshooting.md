@@ -534,7 +534,8 @@ three reasons:
   edge of its water would hang in the air over most of it, also after the lake came down by 1 m. Level the ground around
   it with a height edit.
 - "what is built and dug beside it leaves its edge ... m in the air": its shore was closed, but the bed of a stream or a
-  road built beside it opened it by more than half a metre (ponds of less than 1000 m² on the map only). It has its bed, but no water.
+  road built beside it opened it by more than half a metre (ponds of less than 1000 m² on the map only). It has its bed, but no water,
+  and a stream that meets it ends in the ground before it.
 
 Only the build reports it, not the GUI or the MCP tools.
 
@@ -891,9 +892,10 @@ of the deck comes from something that is not there (a deck joined from bridges t
 off its ground): look at the bridge and the roads around it in the game or the map, and report it with the way id.
 The build is not changed by it. Only the build reports it, not the GUI or the MCP tools.
 
-**`bridge_painted` (information): "Bridge 1473315803 is not built: its way is a driveway to a yard or a hiking trail, ..."**
+**`bridge_painted` (information): "Bridge 1473315803 is not built: its way is a driveway or parking aisle that joins no two roads, or a hiking trail, ..."**
 A bridge that a car takes in OpenStreetMap is only painted on the ground, because its way is a driveway or a parking aisle that
-leads to a yard and not to another road, or a track tagged as a hiking trail (`sac_scale`). The number is the OpenStreetMap way, the
+joins no two roads, or a track tagged as a hiking trail (`sac_scale`). Such an aisle leads to a yard, lies in a car park or other lot, or comes back to
+a place that the roads reach by a short way themselves (300 m, or three times the way over the bridge). The number is the OpenStreetMap way, the
 position its middle. If you want a road there, draw it in the editor with a bridge, or take the tag `service` or `sac_scale`
 off the way in `edits/ways.toml`. Footbridges are not told. Only the build reports it, not the GUI or the MCP tools.
 
@@ -1050,8 +1052,9 @@ bridge; draw the road or the water apart in OpenStreetMap, or shape the ground b
 `rail_in_water` tells the same of a track, and also a track whose height is below the bank top beside it, because a track
 is never raised for water. A road that runs beside a river or stream without crossing it
 is held at or above the bank top, and no higher above it than the slope to the bank takes; this gives way to the road's own
-limits (the joint height solve only; the grid height solve does not do this). Ground you shaped by hand wins over a bed where both hold a
-vertex, and such a place is still reported as yours. `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once
+limits (the joint height solve only; the grid height solve does not do this). Ground you shaped in the *Finish* stage wins over a bed
+where both hold a vertex, and such a place is still reported as yours; ground of the *Ground* stage is what roads and water are
+shaped into, so a river digs its bed through a mound you put in its way there. `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once
 per square), `orphaned_edit` an edit that outlived its object (the road it was made on was removed, replaced or moved to
 another stretch), `join_without_junction` roads that all end at one point without a junction piece, `tunnel_omitted` a
 tunnel that got no pieces, `tunnel_made_underpass` a tunnel of at most 40 m that a bridge crosses and that is built as

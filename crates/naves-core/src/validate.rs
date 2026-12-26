@@ -287,8 +287,8 @@ pub enum Rule {
     /// [`crate::bridgekind::FILL_MAX_M`] and the clearance over a road or line under it (see
     /// [`crate::bridgeground::decks_far_from_ground`]). The bridge, the place, the height and the limit.
     BridgeDeckFarFromGround,
-    /// A bridge that a car takes in OpenStreetMap is only painted on the ground here, because its way is a driveway to a
-    /// yard or a hiking trail (information, see [`crate::features::painted_bridges`]). The way and the middle of it.
+    /// A bridge that a car takes in OpenStreetMap is only painted on the ground here, because its way is a driveway or
+    /// parking aisle that joins no two roads, or a hiking trail (information, see [`crate::features::painted_bridges`]). The way and the middle of it.
     BridgePainted,
     /// A bridge clears the road or line below it by more than it should plus the smallest earthwork allowance
     /// ([`crate::profile::Clearance::plausible_max_m`], warning): no road lies that far under a real deck. The place, the
@@ -1248,7 +1248,7 @@ pub fn painted_bridge_violations(bridges: &[(i64, (f64, f64))]) -> Vec<Violation
                 Rule::BridgePainted,
                 at,
                 format!(
-                    "Bridge {way} is not built: its way is a driveway to a yard or a hiking trail, which is only painted on the ground. For a road with a bridge draw it in the editor, or take the tag service or sac_scale off the way in edits/ways.toml"
+                    "Bridge {way} is not built: its way is a driveway or parking aisle that joins no two roads, or a hiking trail, which is only painted on the ground. For a road with a bridge draw it in the editor, or take the tag service or sac_scale off the way in edits/ways.toml"
                 ),
             )
         })

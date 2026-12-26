@@ -1067,6 +1067,41 @@ pub fn project_water_bridges(proj: &Path, what: Bridges) -> Project {
     write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
 }
 
+/// Two roads along y = 500 and y = 430 that do not meet, a car park (way 720) between them and an aisle through it from the one
+/// to the other, whose middle (way 713) is tagged as a bridge.
+pub fn project_bridge_in_car_park(proj: &Path) -> Project {
+    let nodes = vec![
+        (510, 200.0, 500.0),
+        (511, 500.0, 500.0),
+        (512, 800.0, 500.0),
+        (520, 200.0, 430.0),
+        (521, 500.0, 430.0),
+        (522, 800.0, 430.0),
+        (530, 500.0, 480.0),
+        (531, 500.0, 450.0),
+        (540, 450.0, 490.0),
+        (541, 550.0, 490.0),
+        (542, 550.0, 440.0),
+        (543, 450.0, 440.0),
+    ];
+    let aisle = || vec![("highway", "service"), ("service", "parking_aisle")];
+    let mut bridge = aisle();
+    bridge.push(("bridge", "yes"));
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (710, vec![510, 511, 512], vec![("highway", "service")]),
+        (711, vec![520, 521, 522], vec![("highway", "service")]),
+        (712, vec![511, 530], aisle()),
+        (713, vec![530, 531], bridge),
+        (714, vec![531, 521], aisle()),
+        (
+            720,
+            vec![540, 541, 542, 543, 540],
+            vec![("amenity", "parking")],
+        ),
+    ];
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
+}
+
 /// A river to the south at x = 300 on level ground, and a road across it at an angle, with an OpenStreetMap bridge 22 m long
 /// over it: the bed takes the ground from under the road beside the slanting ends of the deck.
 pub fn project_water_slanting_bridge(proj: &Path) -> Project {
@@ -1236,6 +1271,27 @@ pub fn project_water_lake_pit(proj: &Path) -> Project {
         ),
     ];
     write_project(proj, dem_with(4.0, 60.0), &by_place(&nodes), &[], &ways)
+}
+
+/// A pond 28 m wide at (500, 500) (way 620) on level ground, with a stream (way 630) that runs into it from the north, and no road.
+pub fn project_water_pond_stream(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (220, 486.0, 486.0),
+        (221, 514.0, 486.0),
+        (222, 514.0, 514.0),
+        (223, 486.0, 514.0),
+        (230, 500.0, 300.0),
+        (231, 500.0, 495.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            620,
+            vec![220, 221, 222, 223, 220],
+            vec![("natural", "water")],
+        ),
+        (630, vec![230, 231], vec![("waterway", "stream")]),
+    ];
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
 }
 
 /// [`project_water_lake_pit`] with a railway in the place of the road, and with `road` a road far from both.

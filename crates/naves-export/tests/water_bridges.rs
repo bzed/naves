@@ -12,6 +12,7 @@ mod common;
 use common::{Bridges, project_water_bridges, quiet, setup};
 use naves_core::edits::{By, NewShape, ShapeKind, Stage, TerrainEdits};
 use naves_core::heightmap::MapGeo;
+use naves_core::objects::PlacedObject;
 use naves_core::project::{HeightSolve, Project};
 use naves_core::validate::{Rule, Violation};
 use naves_core::water::{WATER_CLEARANCE_M, WATER_CLEARANCE_ROW_M};
@@ -261,10 +262,21 @@ fn an_added_bridge_in_a_shallow_cut_meets_the_road_at_both_ends() {
 
 /// Digs a pit 4 m deep and twice `half` wide at the map point (`x`, `y`) into the finished ground of the project.
 fn pit(proj: &std::path::Path, x: f64, y: f64, half: f64) {
+    shape(proj, (x, y), half, (ShapeKind::Pit, 4.0), Stage::Finish);
+}
+
+/// Shapes the ground of `stage` in the square around `at`, twice `half` wide, with a soft edge of 2 m.
+fn shape(
+    proj: &std::path::Path,
+    (x, y): (f64, f64),
+    half: f64,
+    (kind, height): (ShapeKind, f64),
+    stage: Stage,
+) {
     let mut edits = TerrainEdits::default();
     edits
         .add_shape(NewShape {
-            kind: ShapeKind::Pit,
+            kind,
             ring: [(-half, -half), (half, -half), (half, half), (-half, half)]
                 .iter()
                 .map(|(dx, dy)| (common::lat_of(y + dy), common::lon_of(x + dx)))
@@ -274,9 +286,9 @@ fn pit(proj: &std::path::Path, x: f64, y: f64, half: f64) {
             target: None,
             from: None,
             to: None,
-            height_m: Some(4.0),
+            height_m: Some(height),
             blend_m: 2.0,
-            stage: Stage::Finish,
+            stage,
             attached: None,
             by: By::User,
         })
@@ -358,4 +370,90 @@ fn a_lake_comes_down_to_the_low_end_of_its_shore() {
     assert_ne!(planes.len(), 0);
     // most of the shore lies at 500 m
     assert!(planes.iter().all(|height| *height < 499.6), "{planes:?}");
+}
+
+#[test]
+fn a_bridge_on_an_aisle_in_a_car_park_is_no_road() {
+    let (_dir, env, proj) = setup();
+    let p = common::project_bridge_in_car_park(&proj);
+    let built = generate_with(&proj, &p, &env.tools(), water_stages(false), &quiet).unwrap();
+    let place = at(&p, 500.0, 465.0);
+    let in_lot: Vec<&str> = built
+        .objects
+        .iter()
+        .filter(|o| (o.x - place.0).abs() < 45.0 && (o.y - place.1).abs() < 20.0)
+        .map(|o| o.model.as_str())
+        .collect();
+    assert_eq!(in_lot, Vec::<&str>::new());
+    assert_eq!(found(&built, Rule::BridgePainted).len(), 1);
+}
+
+#[test]
+fn a_mound_in_a_river_keeps_the_shape_the_user_gave_it() {
+    let build = |mound: bool| {
+        let (_dir, env, proj) = setup();
+        let p = project_water_bridges(&proj, Bridges::default());
+        if mound {
+            shape(
+                &proj,
+                (300.0, 350.0),
+                4.0,
+                (ShapeKind::Mound, 3.0),
+                Stage::Finish,
+            );
+        }
+        let built = generate_with(&proj, &p, &env.tools(), water_stages(true), &quiet).unwrap();
+        (built.heightmap, at(&p, 300.0, 350.0))
+    };
+    let ((plain, place), (mound, _)) = (build(false), build(true));
+    let near = |k: u32, middle: f64| (f64::from(k) * f64::from(plain.cell_m) - middle).abs() < 3.5;
+    let core: Vec<f32> = (0..plain.size)
+        .flat_map(|row| (0..plain.size).map(move |col| (col, row)))
+        .filter(|&(col, row)| near(col, place.0) && near(row, place.1))
+        .map(|(col, row)| mound.at(col, row) - plain.at(col, row))
+        .collect();
+    assert!(core.len() >= 9, "{core:?}");
+    assert!(core.iter().all(|up| (up - 3.0).abs() < 1e-3), "{core:?}");
+}
+
+#[test]
+fn a_stream_does_not_climb_to_the_rim_of_a_pond_that_is_left_dry() {
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_pond_stream(&proj);
+    // the shore on the lower side is dug away
+    pit(&proj, 500.0, 522.0, 8.0);
+    let built = generate_with(&proj, &p, &env.tools(), water_stages(true), &quiet).unwrap();
+    assert_eq!(found(&built, Rule::LakeLeftOut).len(), 1);
+    assert!(built.objects.iter().all(|o| !o.model.contains("lake_")));
+    let place = at(&p, 500.0, 500.0);
+    let stream: Vec<(&PlacedObject, f64, f64)> = built
+        .objects
+        .iter()
+        .zip(built.heights.iter().zip(&built.pitches))
+        .filter(|(o, _)| o.model.contains("streambed_") && o.model.contains("straight"))
+        .map(|(o, (height, pitch))| (o, f64::from(*height), *pitch))
+        .collect();
+    // it runs to the south, and no piece rises that way
+    assert!(
+        stream.iter().all(|(_, _, pitch)| *pitch < 1e-6),
+        "{stream:?}"
+    );
+    // the last piece ends in the ground before the hollow: half the length of the water of the long and the short piece
+    // away from its middle, which stands 0.34 m under the water
+    let (last, height, pitch) = stream
+        .iter()
+        .min_by(|a, b| (a.0.y - place.1).total_cmp(&(b.0.y - place.1)))
+        .unwrap();
+    let half = last.scale
+        * if last.model.contains("long") {
+            10.0
+        } else {
+            4.0
+        };
+    let water = height + 0.34 + pitch.tan() * half;
+    let ground = built.heightmap.sample_game(last.x, last.y - half);
+    assert!(
+        water < ground,
+        "{water:.2} m over the ground at {ground:.2} m"
+    );
 }

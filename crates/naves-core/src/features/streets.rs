@@ -5,23 +5,37 @@
 //! OpenStreetMap also tags the bridge in the middle of a road that way, and without it the road ends at the water on
 //! both sides.
 //!
+//! A bridge on a loop through a car park or on a drive that comes back to its own road joins nothing: it stays paint.
+//!
 //! No input makes it panic, and the search from each end of a bridge is bounded by [`LINK_WAYS_MAX`].
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
 use super::{Feature, FeatureKind, classify, flagged};
 use crate::osm::OsmWay;
 use crate::roadnet::{polyline_length, slice_points};
 
+/// The metres of one degree of latitude.
+const METRES_PER_DEGREE: f64 = 111_320.0;
+
 /// How many streets may lie between a bridge and the road it leads to, on each side of it.
 pub const LINK_WAYS_MAX: usize = 4;
 
+/// How long the way along the roads between the two places a bridge leads to may be for them to count as joined
+/// already, in metres on the ground.
+pub const JOINED_ROAD_M: f64 = 300.0;
+
+/// The same as a multiple of the way over the bridge, streets included: the larger of the two holds.
+pub const JOINED_ROAD_TIMES: f64 = 3.0;
+
 /// The ids of the driveways and parking aisles of `ways` that are built as roads: a bridge (`bridge=*` other than `no`)
-/// that leads from one road to another place on a road, and the streets it takes to get there. From each end of the
+/// that leads from one road to another, and the streets it takes to get there. From each end of the
 /// bridge it is the way over the fewest streets, [`LINK_WAYS_MAX`] at most, the lower ids first. A bridge with a road on
-/// one side only, or one whose two sides come out at the same node, is none of them.
+/// one side only is none of them, nor is one whose two sides come out at places that the roads join by a short way
+/// themselves ([`JOINED_ROAD_M`], [`JOINED_ROAD_TIMES`]), nor one with a street that lies `in_lot`.
 #[must_use]
-pub fn streets_over_bridges(ways: &[OsmWay]) -> BTreeSet<i64> {
+pub fn streets_over_bridges(ways: &[OsmWay], in_lot: &dyn Fn(&OsmWay) -> bool) -> BTreeSet<i64> {
     let mut on_road: BTreeSet<i64> = BTreeSet::new();
     let mut streets: BTreeMap<i64, &OsmWay> = BTreeMap::new();
     for way in ways {
@@ -45,6 +59,8 @@ pub fn streets_over_bridges(ways: &[OsmWay]) -> BTreeSet<i64> {
         at,
     };
     let mut linked = BTreeSet::new();
+    // read once a bridge asks for it
+    let mut roads = None;
     for (id, way) in &net.ways {
         let (Some(&first), Some(&last)) = (way.nodes.first(), way.nodes.last()) else {
             continue;
@@ -60,16 +76,77 @@ pub fn streets_over_bridges(ways: &[OsmWay]) -> BTreeSet<i64> {
         let Some((onto_road, after)) = net.to_road(last, &taken) else {
             continue;
         };
-        if from_road != onto_road {
+        taken.extend(after);
+        let link: Vec<&OsmWay> = taken
+            .iter()
+            .filter_map(|id| net.ways.get(id).copied())
+            .collect();
+        let over: f64 = link.iter().flat_map(|way| steps(way)).map(|s| s.2).sum();
+        let near = JOINED_ROAD_M.max(over * JOINED_ROAD_TIMES);
+        let roads = roads.get_or_insert_with(|| road_steps(ways));
+        if !joined_within(roads, from_road, onto_road, near) && !link.iter().any(|way| in_lot(way))
+        {
             linked.extend(taken);
-            linked.extend(after);
         }
     }
     linked
 }
 
+/// The steps from node to node of `way`, each with its length in metres on the ground.
+fn steps(way: &OsmWay) -> impl Iterator<Item = (i64, i64, f64)> + '_ {
+    let places = way.nodes.iter().zip(&way.points);
+    places
+        .clone()
+        .zip(places.skip(1))
+        .map(|((&a, from), (&b, to))| {
+            let east = (to.1 - from.1) * f64::midpoint(from.0, to.0).to_radians().cos();
+            (a, b, (to.0 - from.0).hypot(east) * METRES_PER_DEGREE)
+        })
+}
+
+/// The nodes next to each node along the roads of `ways`, with the metres to each.
+fn road_steps(ways: &[OsmWay]) -> BTreeMap<i64, Vec<(i64, f64)>> {
+    let mut next: BTreeMap<i64, Vec<(i64, f64)>> = BTreeMap::new();
+    for way in ways {
+        if matches!(classify(&way.tags), Some(FeatureKind::Road { .. })) {
+            for (a, b, length) in steps(way) {
+                next.entry(a).or_default().push((b, length));
+                next.entry(b).or_default().push((a, length));
+            }
+        }
+    }
+    next
+}
+
+/// Whether a way of at most `near` metres leads along the `roads` from the node `from` to `to`.
+fn joined_within(roads: &BTreeMap<i64, Vec<(i64, f64)>>, from: i64, to: i64, near: f64) -> bool {
+    // whole millimetres, which have an order
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a cast of a float saturates, and a length is never negative"
+    )]
+    let millimetres = |metres: f64| (metres * 1000.0) as u64;
+    let near = millimetres(near);
+    let mut best: BTreeMap<i64, u64> = BTreeMap::from([(from, 0)]);
+    let mut todo = BinaryHeap::from([Reverse((0_u64, from))]);
+    while let Some(Reverse((so_far, node))) = todo.pop() {
+        if node == to {
+            return true;
+        }
+        for &(next, length) in roads.get(&node).into_iter().flatten() {
+            let there = so_far.saturating_add(millimetres(length));
+            if there <= near && best.get(&next).is_none_or(|&have| there < have) {
+                best.insert(next, there);
+                todo.push(Reverse((there, next)));
+            }
+        }
+    }
+    false
+}
+
 /// The bridges of `ways` that are only painted on the ground although a car drives over them in OpenStreetMap, as the way
-/// and the middle of each stretch of it on the map: a driveway that leads to a yard, a track tagged as a hiking trail
+/// and the middle of each stretch of it on the map: a driveway or parking aisle that joins no two roads, a track tagged as a hiking trail
 /// (`sac_scale`). `features` are those [`super::road_features`] made of the ways. A footbridge is no such bridge.
 #[must_use]
 pub fn painted_bridges(ways: &[OsmWay], features: &[Feature]) -> Vec<(i64, (f64, f64))> {

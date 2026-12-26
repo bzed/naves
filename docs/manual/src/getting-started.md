@@ -226,9 +226,11 @@ What is built, from the `highway` tag:
 
 `access` and `motor_vehicle` tags do not matter: a forestry road in a national park is still physically a road.
 
-**A driveway with a bridge is a road** where the bridge leads from one road to another: OpenStreetMap often tags the short
+**A driveway with a bridge is a road** where the bridge is the way from one road to another: OpenStreetMap often tags the short
 bridge in the middle of a road as a driveway. The driveways that lead to it (up to four on each side) become
-streets with it. A driveway bridge that leads only to a yard, and a track with a bridge tagged as a hiking trail, stay painted; the build
+streets with it. A driveway bridge stays painted where it leads only to a yard, where it lies in
+a car park or another lot, and where the roads join its two ends by a short way themselves (300 m, or three times the way over the
+bridge). So does a track with a bridge tagged as a hiking trail. The build
 tells them as `bridge_painted`.
 
 The terrain is **held to a slope limit around every road**: a road on a valley side gets a bench, a road across a
@@ -484,7 +486,7 @@ the game), the roads inside it are removed, and an access road is kept and ends 
 before every other step of the clean-up:
 - The streets inside a lot are not built, whatever their tags: aisles, driveways and yard roads become neither road
   pieces nor painted paths. A footway or cycleway through a lot stays painted, on top of the lot's surface, and a
-  bridge or a tunnel in a lot keeps its stretch.
+  bridge or a tunnel of a road in a lot keeps its stretch. The bridge of an aisle or driveway in a lot is only painted.
 - A road that only reaches into a lot (a dead end after the removal) is cut where it enters and ends 4 m inside, so
   its last joint stands on the lot's ground; a road whose part inside is shorter than that is left as it is. A road
   that enters, leaves and enters again is cut only at its last entry. Where the cut leaves too little of the road for

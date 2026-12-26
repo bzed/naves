@@ -96,9 +96,11 @@ no water.
   the lake is filled with water as it is. A lake that gets no shore of its own shape this way, mostly a pond of less than
   100 m² or one on a slope, gets neither water nor bed (`lake_left_out`). A pond of less
   than 1000 m² on the map whose shore is opened by more than 50 cm by the bed of a stream or a road beside it stays
-  dry; a larger lake keeps its water and `water_leak` tells the place.
-- **Islands.** Where two waters of a river lie side by side and the ground between them is only one height of the grid
-  wide, it is dug under the lower one, not beside a road and not where the edge of a water would show for it.
+  dry, and a stream that meets it ends in the ground before it; a larger lake keeps its water and `water_leak` tells the place.
+- **Islands.** Thin land in a river is dug under the water: each height of the grid that stands at most 1.5 m over the water
+  and has river water next to it on two opposite sides, along the grid or diagonally. So a ridge one height wide goes, and a wider
+  island loses its corners. Nothing is dug beside a road, a track or a lot, where the edge of a water would show for it, or
+  on ground you shaped by hand, before or after the roads.
 
 ## Beside roads, tracks and lots
 

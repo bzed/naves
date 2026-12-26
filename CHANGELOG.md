@@ -24,7 +24,7 @@ All notable changes to this project are documented here. The format follows
   piece is tilted into the ground, or left out. Small streams have no plain sheets of water but at fords, and the shore of a lake is closed where a stream meets it.
 
 - **The new finding `bridge_painted`** (information, build only) tells the bridges for cars that are only painted on the
-  ground: driveways to a yard and tracks tagged as hiking trails.
+  ground: driveways and parking aisles that join no two roads, and tracks tagged as hiking trails.
 
 - **Streams lie in the ground** (with the water stage, which is still off): a stream or creek with a bed under 8 m is a narrow V cut into
   the ground, with no banks built up, and carries the stony streambed pieces of the game as on Chernarus, in sand, moss or
@@ -58,8 +58,9 @@ All notable changes to this project are documented here. The format follows
   before the ground the map data gives.
 
 - **Fewer edges and islands in the water** (with the water stage, which is still off): a streambed leans to the side until
-  its corners lie in the ground, thin ridges between two waters of a river are dug under the water, and a pond whose
-  shore was opened by more than 50 cm stays dry (`lake_left_out`).
+  its corners lie in the ground, thin ridges between two waters of a river are dug under the water, but not ground
+  you shaped by hand, and a pond whose shore was opened by more than 50 cm stays dry (`lake_left_out`); a stream that
+  meets it ends in the ground before it.
 
 - **A stream is seen to run into its lake** (with the water stage, which is still off): its water is led over the sill at
   the shore instead of ending under the ground some metres before it.
@@ -700,7 +701,8 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - **Roads no longer stop at a river where the bridge is tagged as a driveway**: a driveway or parking aisle with a
-  bridge that leads from one road to another is built as a road, with the driveways that lead to it. It used to be
+  bridge that is the way from one road to another is built as a road, with the driveways that lead to it. An aisle in a
+  car park, or one that only comes back to its own road, stays painted. It used to be
   painted, and the two ends of the road met on the bank or in the water. This changes maps with such bridges.
 
 - **A road is no longer folded at a junction where it makes room for a railway or a river**: where both halves of a road
