@@ -90,7 +90,7 @@ class Presets(unittest.TestCase):
         self.stub("sleep", f'[ "$1" = pause ] || exec {real} "$@"\n'
                            # nobody waits for the output of a pause whose watch was killed
                            f'exec >/dev/null 2>&1; : >"{self.root}/pausing"\n'
-                           f'while [ -e "{pause}" ]; do {real} 0.1; done')
+                           f'while [ -e "{pause}" ] && kill -0 {os.getpid()} 2>/dev/null; do {real} 0.1; done')
 
     def sh(self, script):
         # until_ok <command>: polls for a state, two minutes at least
@@ -365,6 +365,127 @@ class Presets(unittest.TestCase):
                         f'exec {shutil.which("cp")} "$@"')
         self.assert_kept(self.restore(), "could not be kept")
         self.assertEqual(os.listdir(self.docs), [PRESET])
+
+    # --- a save of the player's in the last moment ---
+    def gap(self, tool, *steps):
+        """Replaces <tool> (mv or ln): its n-th call on the preset does the n-th step before (or instead of) its work:
+        a version is saved first, None is a call that fails, "" one that only works."""
+        count = os.path.join(self.root, "calls")
+        cases = ""
+        for n, step in enumerate(steps, 1):
+            work = "exit 1" if step is None else f"printf %s '{step}' >\"$P\"" if step else ":"
+            cases += f"{n}) {work} ;; "
+        self.stub(tool, f'P="{self.docs}/{PRESET}"\n'
+                        f'case "$*" in *.naves-restore.*" $P") echo x >>"{count}"\n'
+                        f'case $(wc -l <"{count}") in {cases}esac ;; esac\n'
+                        f'exec {shutil.which(tool)} "$@"')
+
+    def rescued(self):
+        return [self.read(f) for f in glob.glob(os.path.join(self.out, "documents-replaced.*", PRESET))]
+
+    def test_a_save_in_the_moment_of_the_swap_stays_in_place(self):
+        self.our_client_writes({PRESET: GAME})
+        self.gap("mv", "later")
+        self.assert_kept(self.restore(), "changed just now", now=b"later")
+        self.assertEqual(os.listdir(self.docs), [PRESET])
+        self.assertEqual(self.rescued(), [])
+
+    def test_a_save_where_the_game_had_removed_the_preset_stays_in_place(self):
+        self.our_client_writes({PRESET: None})
+        self.gap("ln", "later")
+        self.assert_kept(self.restore(), "changed just now", now=b"later")
+        self.assertEqual(os.listdir(self.docs), [PRESET])
+
+    def test_two_saves_around_the_swap_are_both_kept(self):
+        self.our_client_writes({PRESET: GAME})
+        self.gap("mv", "later", "latest")
+        r = self.restore()
+        self.assert_kept(r, "changed just now", now=b"later")
+        self.assertEqual(self.rescued(), [b"latest"])
+        self.assertIn(glob.glob(os.path.join(self.out, "documents-replaced.*", PRESET))[0], r.stderr)
+        self.assertEqual(os.listdir(self.docs), [PRESET])
+
+    def test_a_swap_that_fails_leaves_the_preset(self):
+        for left, tool in ((GAME, "mv"), (None, "ln")):
+            with self.subTest(tool=tool):
+                self.put(PRESET, PLAYER)
+                self.our_client_writes({PRESET: left})
+                self.gap(tool, None)
+                r = self.restore()
+                os.remove(os.path.join(self.stub_dir, tool))
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("could not be written back", r.stderr)
+                self.assertEqual(os.listdir(self.docs), [PRESET] if left else [])
+                if left:
+                    self.assertEqual(self.doc(), left)
+                [kept] = glob.glob(os.path.join(self.out, "documents-kept.*"))
+                self.assertIn(os.path.join(kept, PRESET), r.stderr)
+                self.assertEqual(self.read(os.path.join(kept, PRESET)), PLAYER)
+                for f in glob.glob(os.path.join(self.out, "*")) + [os.path.join(self.root, "calls")]:
+                    shutil.rmtree(f) if os.path.isdir(f) else os.remove(f)
+
+    def test_a_save_that_cannot_be_swapped_back_is_kept_and_named(self):
+        self.our_client_writes({PRESET: GAME})
+        self.gap("mv", "later", None)
+        r = self.restore()
+        self.assert_kept(r, "changed just now", now=PLAYER)
+        self.assertEqual(self.rescued(), [b"later"])
+        self.assertIn(glob.glob(os.path.join(self.out, "documents-replaced.*", PRESET))[0], r.stderr)
+        self.assertEqual(os.listdir(self.docs), [PRESET])
+
+    def test_a_save_that_can_be_kept_nowhere_else_is_named_where_it_is(self):
+        self.our_client_writes({PRESET: GAME})
+        self.gap("mv", "later", None)
+        # the first copy into the out folder is that of the game's version
+        self.stub("cp", f'case "$*" in *documents-replaced.*) echo x >>"{self.root}/copies"\n'
+                        f'[ "$(wc -l <"{self.root}/copies")" = 1 ] || exit 1 ;; esac\n'
+                        f'exec {shutil.which("cp")} "$@"')
+        r = self.restore()
+        self.assert_kept(r, "changed just now", now=PLAYER)
+        [hidden] = glob.glob(os.path.join(self.docs, ".naves-restore.*"))
+        self.assertEqual(self.read(hidden), b"later")
+        self.assertIn(hidden, r.stderr)
+
+    # --- what cannot be noted ---
+    def unwritable(self, name):
+        """Nothing can be written at <watch>/<name>: a link into a folder that does not exist."""
+        os.symlink("missing/file", os.path.join(self.out, "presets-watch", name))
+
+    def test_a_look_that_cannot_be_noted_fails(self):
+        for name, display in (("own-pids", OURS), ("seen", OURS), ("foreign", "wayland-0")):
+            with self.subTest(name=name):
+                self.copy()
+                shutil.rmtree(os.path.join(self.out, "presets-watch"), ignore_errors=True)
+                os.makedirs(os.path.join(self.out, "presets-watch"))
+                self.unwritable(name)
+                self.client(100, display)
+                # as in the watch, where no command that fails ends the shell
+                self.ok('set +e; preset_tick "${A[@]}"; [ $? -ne 0 ]')
+                self.client_gone(100)
+
+    def test_presets_that_cannot_be_recorded_fail_the_look(self):
+        self.copy()
+        self.client(100, OURS)
+        self.tick()
+        self.client_gone(100)
+        self.stub("cp", "exit 1")
+        self.ok('set +e; preset_tick "${A[@]}"; [ $? -ne 0 ] && [ ! -e "$W/left" ]')
+
+    def test_the_watch_ends_and_does_not_count_when_a_foreign_client_cannot_be_noted(self):
+        self.copy()
+        self.client(200, "wayland-0")
+        os.rename(self.pids, self.pids + ".later")
+        open(self.pids, "w").close()
+        self.ok('start_preset_watch "${A[@]}"; ln -s missing/file "$W/foreign"\n'
+                'cat "$R/pids.later" >>"$R/pids"; until_ok gone "$PRESET_WATCH_PID"\n'
+                'stop_preset_watch "${A[1]}"; [ "$PRESET_WATCH_OK" = 0 ]')
+
+    def test_a_foreign_client_that_runs_now_keeps_the_file_whatever_was_noted(self):
+        self.our_client_writes({PRESET: GAME})
+        self.unwritable("foreign")
+        self.client(200, "wayland-0")
+        self.assert_kept(self.sh('set +e; PRESET_WATCH_OK=1; restore_presets "${A[@]}"'),
+                         "a DayZ client that is not this run's")
 
     # --- the lock ---
     def test_a_second_run_is_refused_while_the_first_holds_a_folder(self):

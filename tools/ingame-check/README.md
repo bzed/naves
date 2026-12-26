@@ -105,11 +105,14 @@ loaded: a mod that they require, but that no model of the map comes from, is not
   player's mods, and the game then rewrites such a file without the mods' keys. After the run's client has ended,
   every preset that differs from the copy, or is gone, is put back from it, byte for byte and with its time, with one
   line of output (`presets.sh`). The line names where the version it replaces is kept (`documents-replaced.*/` in the
-  out folder; no run removes such a folder). Presets that did not exist before stay.
+  out folder; no run removes such a folder). The two files are exchanged in one step (`mv --exchange`, coreutils 9.5 or
+  newer), so a version that the player saves in the last moment is noticed and goes back; if that cannot be done, the
+  run names where it is. Presets that did not exist before stay.
 - A preset is **not** put back when a version of the player's could be lost: a DayZ client that is not the run's was
   seen at any time during the run or runs at its end, the file changed after the run's client ended, the run's client
   was never seen or is still running, the version it would replace cannot be kept, or the watch of the clients did not
-  run to the end (also when it had to be killed, because the out folder is full or read-only). The run then fails and
+  run to the end (also when it could not note what it saw, or had to be killed, because the out folder is full or
+  read-only). The run then fails and
   names the player's version, moved to `documents-kept.*/` in the out folder. No run removes such a folder; delete it
   by hand. A copy that differs from the player's presets when the next run starts (e.g. after a killed run) is kept
   the same way, and if it cannot be renamed, the run stops without touching it.

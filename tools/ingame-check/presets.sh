@@ -13,10 +13,11 @@
 # from the copy on, and when the run's own client is gone it records the presets as that client left them
 # (<out>/presets-watch/left). A preset is put back only if all of this holds: the watch ran to the end; no client
 # that is not this run's was seen at any time or runs now (it may have saved bindings the player wants, and have
-# ended again); the run's client was seen and has ended; the file is still as recorded, also right before it is
-# replaced. Anything else is doubt, and then the file stays as it is, the copy is kept under a name no later run
-# removes, and the run fails. The file that a preset replaces is kept as well (<out>/documents-replaced.*): the record
-# is made up to two seconds after the client's end, and whatever was written until then would be in it.
+# ended again); the run's client was seen and has ended; the file is still as recorded, also when it is replaced: what
+# the swap displaced is compared as well, and goes back if it is something else. Anything else is doubt, and then the
+# file stays as it is, the copy is kept under a name no later run removes, and the run fails. The file that a preset
+# replaces is kept as well (<out>/documents-replaced.*): the record is made up to two seconds after the client's end,
+# and whatever was written until then would be in it.
 
 # lock_run <docs> <out>: holds a lock on each of the two folders themselves, on the descriptors 9 and 8, until the run's
 # process ends: one run at a time per user and profile folder, and one per out folder, whatever the other one is (two
@@ -121,9 +122,10 @@ _is_ours() {
 # Prints "own <pid>" or "foreign <pid>" for each running DayZ client (running_clients). Ours are those of _is_ours
 # (<state>/wayland-display names our sway's display); a pid once seen as ours stays ours (<watch>/own-pids), as a
 # process that exits loses its environment. Another one counts as foreign only if it is still there a moment later.
-# Notes "<kind> <pid> <name>" in <watch>/counted.
+# Notes "<kind> <pid> <name>" in <watch>/counted. Returns 1 when a pid of ours could not be noted: a later look could
+# take the client for a foreign one, or miss that it is ours.
 dayz_clients() {
-  local state=$1 watch=$2 proc=${NAVES_PROC_ROOT:-/proc} display='' pid stat comm kind
+  local state=$1 watch=$2 proc=${NAVES_PROC_ROOT:-/proc} display='' pid stat comm kind failed=0
   [ ! -r "$state/wayland-display" ] || read -r display <"$state/wayland-display"
   for pid in $(running_clients); do
     kind=own
@@ -132,16 +134,16 @@ dayz_clients() {
       running_clients | grep -xF -- "$pid" >/dev/null || continue
       _is_ours "$pid" "$display" "$watch/own-pids" || kind=foreign
     fi
-    [ "$kind" != own ] || echo "$pid" >>"$watch/own-pids"
+    [ "$kind" != own ] || echo "$pid" >>"$watch/own-pids" || failed=1
     comm='?'
     if { read -r stat <"$proc/$pid/stat"; } 2>/dev/null; then
       comm=${stat#*\(}
       comm=${comm%)*}
     fi
-    echo "$kind $pid $comm" >>"$watch/counted"
+    echo "$kind $pid $comm" >>"$watch/counted" || : # only for the line at the end
     echo "$kind $pid"
   done
-  return 0
+  return "$failed"
 }
 
 # report_clients <out>: one line with what the run counted as its own client and as somebody else's.
@@ -160,33 +162,39 @@ wait_own_gone() {
   local i look
   mkdir -p "$2/presets-watch" || return 1
   for ((i = 0; i < ${3:-30}; i++)); do
-    look=$(dayz_clients "$1" "$2/presets-watch")
+    look=$(dayz_clients "$1" "$2/presets-watch") || : # restore_presets looks again
     case $look in *own\ *) sleep 1 ;; *) return 0 ;; esac
   done
   return 1
 }
 
-# One look of the watch: notes a foreign client, and records the presets once the run's client is gone.
+# One look of the watch: notes a foreign client, and records the presets once the run's client is gone. Returns 1 when
+# something could not be noted.
 preset_tick() {
-  local watch=$2/presets-watch
-  mkdir -p "$watch"
-  _note_look "$1" "$watch" "$(dayz_clients "$3" "$watch")"
+  local watch=$2/presets-watch look
+  mkdir -p "$watch" || return 1
+  look=$(dayz_clients "$3" "$watch") || return 1
+  _note_look "$1" "$watch" "$look"
 }
 
-# _note_look <docs> <watch> <output of dayz_clients>
+# _note_look <docs> <watch> <output of dayz_clients>; returns 1 when something could not be noted
 _note_look() {
-  local docs=$1 watch=$2 kind pid alive=0
+  local docs=$1 watch=$2 kind pid alive=0 failed=0
   while read -r kind pid; do
     case $kind in
-      own) alive=1 && : >"$watch/seen" ;;
-      foreign) echo "$pid" >>"$watch/foreign" ;;
+      own)
+        alive=1
+        echo "$pid" >"$watch/seen" || failed=1
+        ;;
+      foreign) echo "$pid" >>"$watch/foreign" || failed=1 ;;
     esac
   done <<<"$3"
   if [ "$alive" = 1 ]; then
-    rm -rf -- "$watch/left" # it was not gone after all
+    rm -rf -- "$watch/left" || failed=1 # it was not gone after all
   elif [ -e "$watch/seen" ] && [ ! -d "$watch/left" ]; then
-    _record_left "$docs" "$watch"
+    _record_left "$docs" "$watch" || failed=1
   fi
+  return "$failed"
 }
 
 _record_left() {
@@ -200,7 +208,8 @@ _record_left() {
 }
 
 # start_preset_watch <docs> <out> <state>: the watch in the background. It ignores the signals of a Ctrl-C, so that
-# it is still there when the run cleans up, and ends with stop_preset_watch or with the run.
+# it is still there when the run cleans up, and ends with stop_preset_watch or with the run, or with status 1 when it
+# cannot note what it sees: nothing is put back then.
 start_preset_watch() {
   rm -rf -- "$2/presets-watch"
   mkdir -p "$2/presets-watch" || return 1
@@ -208,7 +217,7 @@ start_preset_watch() {
     trap '' INT TERM HUP PIPE
     set +e
     while [ ! -e "$2/presets-watch/stop" ] && kill -0 $$ 2>/dev/null; do
-      preset_tick "$@"
+      preset_tick "$@" || exit 1
       sleep "${NAVES_PRESET_INTERVAL:-2}"
     done
     exit 0 # by itself: a watch that somebody killed has another status
@@ -254,10 +263,11 @@ restore_presets() {
   local docs=$1 out=$2 state=$3 watch=$2/presets-watch before=$2/documents-before f name now why='' tmp kept
   local look note
   local -a left_alone=() reasons=()
-  mkdir -p "$watch"
-  look=$(dayz_clients "$state" "$watch") # one look for everybody's clients
-  _note_look "$docs" "$watch" "$look"
-  if [ -e "$watch/foreign" ]; then
+  mkdir -p "$watch" || why="what runs now could not be noted"
+  # one look for everybody's clients
+  look=$(dayz_clients "$state" "$watch") || why="what runs now could not be noted"
+  _note_look "$docs" "$watch" "$look" || why="what runs now could not be noted"
+  if [ -e "$watch/foreign" ] || [[ $look == *"foreign "* ]]; then
     why="a DayZ client that is not this run's ran during the run or runs now"
   elif [[ $look == *"own "* ]]; then
     why="this run's client is still running"
@@ -286,16 +296,23 @@ restore_presets() {
       reasons+=("a DayZ client appeared just now")
     elif ! _as_left "$now" "$watch/left/$name"; then # again as well
       reasons+=("it changed just now")
-    elif mv -fT -- "$tmp" "$now"; then
-      if [ -n "$note" ]; then
-        note="the game had rewritten it; that version is kept as $note"
+    elif [ -z "$note" ]; then
+      # a link is never made over a file that is there by now
+      if ln -T -- "$tmp" "$now"; then
+        rm -f -- "$tmp"
+        echo "put back $name as it was before the run (the game had removed it)"
+        continue
+      elif [ -e "$now" ]; then
+        reasons+=("it changed just now")
       else
-        note="the game had removed it"
+        reasons+=("the copy could not be written back")
       fi
-      echo "put back $name as it was before the run ($note)"
+    elif _swap_in "$tmp" "$now" "$note" "$f" "$out"; then
+      echo "put back $name as it was before the run (the game had rewritten it; that version is kept as $note)"
       continue
     else
-      reasons+=("the copy could not be written back")
+      reasons+=("$SWAP_WHY")
+      tmp= # _swap_in has removed it, or it is a version of the player's
     fi
     [ -z "$note" ] || rm -rf -- "${note%/*}"
     [ -z "$tmp" ] || rm -f -- "$tmp"
@@ -311,17 +328,47 @@ restore_presets() {
   return 1
 }
 
-# _keep_replaced <file> <out>: copies a file that is about to be replaced into a new <out>/documents-replaced.*, which
-# no run removes, and prints the copy's path (nothing if there is no such file).
+# _swap_in <tmp> <preset> <kept> <copy> <out>: puts <tmp>, which is the same as <copy>, in the place of the preset, if
+# that is still the same as <kept>. The two are exchanged in one step (`mv --exchange`, coreutils 9.5 or newer; it
+# changes nothing where the system cannot do it), so there is a preset at any time, and what it really displaced can be
+# looked at. A version that somebody saved in the last moment goes back the same way. If that fails, or displaces a yet
+# newer one, that version is kept in the out folder. Returns 1 with the reason in SWAP_WHY.
+_swap_in() {
+  local tmp=$1 now=$2 kept=$3 copy=$4 out=$5 rescued
+  if ! mv --exchange -T -- "$tmp" "$now"; then
+    SWAP_WHY="the copy could not be written back"
+    rm -f -- "$tmp"
+    return 1
+  fi
+  if cmp -s -- "$tmp" "$kept"; then
+    rm -f -- "$tmp"
+    return 0
+  fi
+  SWAP_WHY="it changed just now"
+  if ! mv --exchange -T -- "$tmp" "$now" || ! cmp -s -- "$tmp" "$copy"; then
+    if rescued=$(_keep_replaced "$tmp" "$out" "${now##*/}"); then
+      rm -f -- "$tmp"
+    else
+      rescued=$tmp
+    fi
+    SWAP_WHY+=" (a version that was saved then is not in its place but in $rescued)"
+    return 1
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+# _keep_replaced <file> <out> [name]: copies a file that is about to be replaced into a new <out>/documents-replaced.*,
+# which no run removes, and prints the copy's path (nothing if there is no such file).
 _keep_replaced() {
-  local dir
+  local dir name=${3:-${1##*/}}
   [ -e "$1" ] || return 0
   dir=$(mktemp -d "$2/documents-replaced.XXXXXX") || return 1
-  if ! cp -p -- "$1" "$dir/"; then
+  if ! cp -p -- "$1" "$dir/$name"; then
     rm -rf -- "$dir"
     return 1
   fi
-  echo "$dir/${1##*/}"
+  echo "$dir/$name"
 }
 
 _as_left() {
