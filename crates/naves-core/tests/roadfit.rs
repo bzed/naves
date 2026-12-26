@@ -598,11 +598,12 @@ fn the_key_changes_with_every_input() {
             "piece change {k}"
         );
     }
-    let rule_changes: [fn(&mut FitRules); 4] = [
+    let rule_changes: [fn(&mut FitRules); 5] = [
         |r| r.straights.push(1.0),
         |r| r.max_overlap_m += 0.1,
         |r| r.lateral_tolerance_m += 0.1,
         |r| r.end_closure_m += 0.1,
+        |r| r.goal_pull_m += 0.1,
     ];
     for (k, change) in rule_changes.iter().enumerate() {
         let mut changed = rules.clone();

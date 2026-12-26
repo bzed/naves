@@ -156,6 +156,9 @@ pub struct FitRules {
     /// (0 for a road and where the end must close: a run is then covered with the sum nearest to it). A stretch in the middle
     /// of a line may end this far off its node: the stretch after it starts where it ends ([`RAIL_SLACK_M`]).
     pub slack_m: f64,
+    /// Over how many metres before a fixed end a row's heading is pulled to the end's. A road takes 10 m, and 30 m
+    /// to the deck of a bridge ([`FitRules::road_to_deck`]); a rail 30 m.
+    pub goal_pull_m: f64,
 }
 
 /// The slack ([`FitRules::slack_m`]) of the rails of a stretch in the middle of a line whose next stretch is plain track: it may
@@ -173,6 +176,17 @@ impl FitRules {
             lateral_tolerance_m: GAP_TOLERATED_M,
             end_closure_m: GAP_CLOSED_M,
             slack_m: 0.0,
+            goal_pull_m: ROAD_GOAL_PULL_M,
+        }
+    }
+
+    /// The rules of a road that ends at the deck of a bridge: [`FitRules::road`] with the long pull. The deck stands
+    /// above the ground, so the road before it should turn towards it early and not in its last metres.
+    #[must_use]
+    pub fn road_to_deck() -> FitRules {
+        FitRules {
+            goal_pull_m: ROAD_LONG_PULL_M,
+            ..FitRules::road()
         }
     }
 
@@ -196,6 +210,7 @@ impl FitRules {
             lateral_tolerance_m: 1.0,
             end_closure_m: 0.02,
             slack_m: 0.0,
+            goal_pull_m: RAIL_GOAL_PULL_M,
         }
     }
 
@@ -2070,12 +2085,7 @@ pub fn fit_line_with(
         .map(|(_, v)| v.chord)
         .fold(f64::INFINITY, f64::min);
     let min_run = if exact { shortest } else { MIN_RUN_M };
-    let pull_m = if exact {
-        RAIL_GOAL_PULL_M
-    } else {
-        ROAD_GOAL_PULL_M
-    };
-    let found_list = search(&line, start, goal_pose, &vars, pull_m);
+    let found_list = search(&line, start, goal_pose, &vars, rules.goal_pull_m);
     let closing = Closing {
         start,
         vars: &vars,
@@ -2093,7 +2103,7 @@ pub fn fit_line_with(
         let (gap, heading) = miss(*end, goal_pose, goal_point);
         gap > GAP_TOLERATED_M || heading > KINK_TOLERATED_DEG
     });
-    if missed && !exact && goal_pose.is_some() {
+    if missed && !exact && goal_pose.is_some() && rules.goal_pull_m < ROAD_LONG_PULL_M {
         let again = closing.best(&search(&line, start, goal_pose, &vars, ROAD_LONG_PULL_M));
         if let Some(again) = again
             && best.as_ref().is_some_and(|(score, _, _)| again.0 < *score)
@@ -2196,6 +2206,7 @@ pub fn fit_key(
     put_num(&mut h, rules.lateral_tolerance_m);
     put_num(&mut h, rules.end_closure_m);
     put_num(&mut h, rules.slack_m);
+    put_num(&mut h, rules.goal_pull_m);
 
     FitKey(h.finalize().into())
 }

@@ -290,24 +290,24 @@ and a weight that is chosen on more than this map. It is therefore a task of its
 
 The causes and the search for them are in a study of the same day (branch `road-line-study`, not on `main`). Changed for
 roads only, rails as before, `FIT_EPOCH` 4: the score of a closed row counts 0.2 per metre the row lies more than 4 m
-from its line; the heading is pulled to the end's over the last 10 m (not 30 m); and a row that does not then meet its
-fixed end (0.5 m, 1 degree) is searched once more with 30 m, the better of the two taken. The last is not from the study:
-without it a bridge approach whose port points 22 degrees off its road ended 8 degrees turned, and the deck of the test
-case was left 14 m off.
+from its line; the heading is pulled to the end's over the last 10 m (not 30 m), except to the deck of a bridge
+(`FitRules::road_to_deck`); and a row with the short pull that does not meet its fixed end (0.5 m, 1 degree) is searched
+once more with 30 m, the better of the two taken. The last is not from the study: without it a bridge approach whose port
+points 22 degrees off its road ended 8 degrees turned, and the deck of the test case was left 14 m off.
 
 The example map, small streets off, one build each:
 
 | | before | after |
 |---|---|---|
-| pieces more than 4 / 8 m off their line | 1089 / 204 | 758 / 140 |
+| pieces more than 4 / 8 m off their line | 1089 / 204 | 756 / 140 |
 | line without a road, km | 11.1 | 8.8 |
 | line more than 15 m from any road, km | 2.77 | 2.73 |
-| `road_gap` / all findings | 68 / 7202 | 59 / 7134 |
-| not drivable, m | 2840 | 2597 |
+| `road_gap` / all findings | 68 / 7202 | 60 / 7172 |
+| not drivable, m | 2840 | 2622 |
 | junction pieces / overlays | 180 / 873 | 180 / 873 |
-| `overlay_end_above` | 58 | 62 |
-| steps over 0.5 m at deck ends | 14 | 16 |
-| CPU time of the build | 3:55 | 4:00 |
+| `overlay_end_above` | 58 | 65 |
+| steps over 0.5 m at deck ends | 14 | 14 |
+| CPU time of the build | 3:50 | 4:26 |
 
 Rail findings and rail fits are unchanged. No game check was made.
 
@@ -320,7 +320,7 @@ was left out. A window of 2 still had 7 new places and lost that loop. With 1.5 
 gone; one of the new ones is a double bend of a track that is cut (6877, 5032). A score that also counts how far the
 *line* lies from the row is what is missing for a wider window.
 
-**Two bridge approaches are worse.** The step at the deck end grew at 8139, 7695 (0.0 to 2.1 m) and 1285, 6242 (0.1 to
-1.4 m): the row now ends in one long straight piece that does not follow the ground up to the deck. It comes from the
-10 m pull (with 30 m both are as before; the weight on the distance has no part in it). The fit knows no heights, and
-searching every row with a fixed end with both distances and taking the better score changes neither place.
+**Bridge approaches keep the 30 m pull.** With the 10 m pull two approaches of the example got a step of 1.4 and 2.1 m
+at the deck end (at 8139, 7695 and 1285, 6242): the row ended in one long straight piece that did not follow the ground up to the
+deck. The fit knows no heights, so the placing says where a row ends at a deck. With it no deck end of the example has a
+step more than 0.3 m larger than before the change.
