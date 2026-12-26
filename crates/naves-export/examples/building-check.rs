@@ -6,6 +6,7 @@
 //! the project's data and the DayZ tools.
 //!
 //! `cargo run --release -p naves-export --example building-check streets <project dir> [dump dir]`
+//! `cargo run --release -p naves-export --example building-check colours <project dir>`
 //! `cargo run --release -p naves-export --example building-check sites <project dir>`
 //! `cargo run --release -p naves-export --example building-check models <project dir>`
 //!
@@ -25,6 +26,9 @@
 //! of the features, the measured pieces, the junction pieces with the end caps, the steps at the deck ends, the pieces
 //! off their line and the lines without a road, to look places up.
 //!
+//! `colours` shows where the 7 m roads are grey, without a build: their length by colour, where the colour changes,
+//! the changes near another one, and the short roads of one colour between roads of the other.
+//!
 //! The builds have no vegetation, forest objects and rocks ([`Stages::NO_PLANTS`]): no figure here is about them, and
 //! planting the map in every build takes long.
 //!
@@ -42,15 +46,19 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
 
+use naves_core::buildings::network::{RoadChanges, apply, grey_roads};
 use naves_core::buildings::{
     BuildingModel, Category, Group, GroupKind, ModelSet, Role, Site, Standing, category, fits,
     groups, provisional, read_sites, roles, touching, vary,
 };
-use naves_core::features::FeatureKind;
+use naves_core::catalog::{Family, RoadLook};
+use naves_core::features::{FeatureKind, road_features, small_streets};
 use naves_core::fill::rng::hash_of;
 use naves_core::heightmap::MapGeo;
+use naves_core::osm::ways_from;
 use naves_core::osmcopy::project_data;
 use naves_core::project::Project;
+use naves_core::roadnet::{RoadGraph, build_graph, chains, polyline_length, split_rails};
 use naves_core::surface::SurfaceClass;
 use naves_export::building_catalog::BuildingCatalog;
 use naves_export::generate::{Generated, Stages, StreetPieces, generate_with};
@@ -58,7 +66,7 @@ use naves_export::tools::Tools;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | sites <project dir> | models <project dir>";
+const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | sites <project dir> | models <project dir>";
 
 /// A piece further from its line than this is off it, in metres.
 const OFF_LINE_M: f64 = 4.0;
@@ -107,6 +115,168 @@ fn sites(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A part of a through road of one colour: its road, colour, length, whether it goes on at each end in the other
+/// colour, and the places of its ends.
+struct Run {
+    way: String,
+    grey: bool,
+    length_m: f64,
+    goes_on: [bool; 2],
+    ends: [(f64, f64); 2],
+}
+
+/// The parts of one colour of the 7 m roads, the shortest first.
+fn runs_of(graph: &RoadGraph) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    for chain in chains(graph) {
+        let links: Vec<_> = chain
+            .links
+            .iter()
+            .filter_map(|l| Some((graph.stretches.get(l.stretch)?, l.reversed)))
+            .filter(|(s, _)| s.family == Family::Asf3)
+            .collect();
+        let mut last: Option<Run> = None;
+        for (s, reversed) in links {
+            let grey = s.look == RoadLook::Grey;
+            let mut ends = [
+                s.points.first().copied().unwrap_or_default(),
+                s.points.last().copied().unwrap_or_default(),
+            ];
+            if reversed {
+                ends.reverse();
+            }
+            let length_m = polyline_length(&s.points);
+            if let Some(run) = last.as_mut().filter(|run| run.grey == grey) {
+                run.length_m += length_m;
+                run.ends[1] = ends[1];
+                continue;
+            }
+            let goes_on = [last.is_some(), false];
+            runs.extend(last.take().map(|mut run| {
+                run.goes_on[1] = true;
+                run
+            }));
+            last = Some(Run {
+                way: s.id.clone(),
+                grey,
+                length_m,
+                goes_on,
+                ends,
+            });
+        }
+        runs.extend(last);
+    }
+    runs.sort_by(|a, b| a.length_m.total_cmp(&b.length_m));
+    runs
+}
+
+/// The whole roads of one colour that meet only roads of the other.
+fn alone<'a>(graph: &RoadGraph, runs: &'a [Run]) -> Vec<&'a Run> {
+    // the colours that meet each end of a whole road, by place
+    let mut meeting: BTreeMap<(u64, u64), Vec<bool>> = BTreeMap::new();
+    let key = |p: (f64, f64)| (p.0.to_bits(), p.1.to_bits());
+    for s in graph.stretches.iter().filter(|s| s.family == Family::Asf3) {
+        for p in [s.points.first(), s.points.last()].into_iter().flatten() {
+            meeting
+                .entry(key(*p))
+                .or_default()
+                .push(s.look == RoadLook::Grey);
+        }
+    }
+    let at = |p: &(f64, f64)| meeting.get(&key(*p)).map_or(&[][..], Vec::as_slice);
+    runs.iter()
+        .filter(|r| {
+            let meets = |p: &(f64, f64)| at(p).iter().any(|grey| *grey != r.grey);
+            r.goes_on == [false, false]
+                && r.ends.iter().any(meets)
+                && r.ends.iter().all(|p| at(p).len() == 1 || meets(p))
+        })
+        .collect()
+}
+
+/// Prints where the 7 m roads change their colour (without the user's way edits).
+fn colours(dir: &Path) -> Result<()> {
+    let project = Project::load(dir)?;
+    let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
+    let frame = MapGeo::new(&project)?;
+    let ways = ways_from(&data, frame.window(100.0)?);
+    let mut features = road_features(&ways, &frame, project.map_size_m());
+    small_streets(&mut features);
+    let started = Instant::now();
+    let graph = build_graph(&features);
+    let read = read_sites(&data, &frame, &project.scale);
+    let mut changes = RoadChanges::default();
+    let rule = Instant::now();
+    let found = groups(&read.sites, &project.scale);
+    grey_roads(&graph, &read.sites, &found, &project.scale, &mut changes);
+    let rule_s = rule.elapsed().as_secs_f64();
+    let (roads, _) = split_rails(&graph);
+    let after = apply(&roads, &changes);
+    let all_s = started.elapsed().as_secs_f64();
+    let runs = runs_of(&after);
+    for (name, grey) in [("grey", true), ("brown", false)] {
+        let metres: f64 = runs
+            .iter()
+            .filter(|r| r.grey == grey)
+            .map(|r| r.length_m)
+            .sum();
+        println!("{name}: {:.1} km", metres / 1000.0);
+    }
+    println!(
+        "nodes made by splits: {}",
+        after.crossings.len() - roads.crossings.len()
+    );
+    let at: Vec<(f64, f64)> = runs
+        .iter()
+        .filter(|r| r.goes_on[1])
+        .map(|r| r.ends[1])
+        .collect();
+    println!("changes of colour along a road: {}", at.len());
+    let apart = |i: usize, p: &(f64, f64)| {
+        let others = at.iter().enumerate().filter(move |(k, _)| *k != i);
+        others
+            .map(|(_, q)| (q.0 - p.0).hypot(q.1 - p.1))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let near = at.iter().enumerate().filter(|(i, p)| apart(*i, p) < 100.0);
+    let near = near.count();
+    println!("of them within 100 m of another one, on any road: {near}");
+    let between: Vec<&Run> = runs.iter().filter(|r| r.goes_on == [true, true]).collect();
+    let short = between.iter().filter(|r| r.length_m < 100.0).count();
+    println!(
+        "parts of a road between two changes: {}, under 100 m: {short}",
+        between.len()
+    );
+    print_runs("shortest parts between two changes", &between);
+    let tails: Vec<&Run> = runs
+        .iter()
+        .filter(|r| r.goes_on[0] != r.goes_on[1])
+        .collect();
+    print_runs(
+        "shortest parts from a change to the end of the road",
+        &tails,
+    );
+    print_runs(
+        "shortest roads that meet only the other colour",
+        &alone(&after, &runs),
+    );
+    println!(
+        "time: groups and rule {rule_s:.3} s, with the graph, the sites and the changes made {all_s:.3} s"
+    );
+    Ok(())
+}
+
+fn print_runs(title: &str, runs: &[&Run]) {
+    println!("{title} ({} in all):", runs.len());
+    for r in runs.iter().take(WORST) {
+        let ([a, b], colour) = (r.ends, if r.grey { "grey" } else { "brown" });
+        println!(
+            "  {:5.0} m {colour:<5} ({:.0}, {:.0}) to ({:.0}, {:.0}), {}",
+            r.length_m, a.0, a.1, b.0, b.1, r.way
+        );
+    }
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (Some(command), Some(dir)) = (args.next(), args.next()) else {
@@ -114,6 +284,9 @@ fn main() -> Result<()> {
     };
     if command == "sites" {
         return sites(Path::new(&dir));
+    }
+    if command == "colours" {
+        return colours(Path::new(&dir));
     }
     if command == "models" {
         return models(Path::new(&dir));

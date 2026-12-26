@@ -206,6 +206,48 @@ The two defects of the first game run: the street end at 4886, 6855 has no findi
 0.08 m off in A and still 1.0 m in B, because B keeps the junction piece that causes it. The way 229417072 at 5556, 5487 follows its line
 in both.
 
+### Grey only inside villages and towns
+
+2026-12-26, task 10a of the buildings plan. The colour now comes from the buildings (`grey_roads` in
+`crates/naves-core/src/buildings/network.rs`), not from the tags: every 7 m road inside a village or town is grey, also tertiary and
+unclassified ones, and small streets outside are brown. "Everywhere" is the state of the table above. The same project, not seen in the
+game.
+
+| | Brown | A everywhere | A inside | B everywhere | B inside |
+|---|---|---|---|---|---|
+| grey 7 m pieces | 0 | 7356 | 4929 | 7303 | 4907 |
+| brown 7 m pieces | 10735 | 2933 | 5821 | 2937 | 5837 |
+| junction pieces | 261 | 20 | 91 | 81 | 129 |
+| crossings overlaid | 813 | 1054 | 983 | 993 | 945 |
+| all findings | 6557 | 6040 | 6176 | 6132 | 6239 |
+| `road_gap` | 90 | 18 | 27 | 32 | 39 |
+| pieces more than 8 m off their line | 266 | 204 | 215 | 232 | 234 |
+| line without a road, km | 13.4 | 14.0 | 12.9 | 15.0 | 13.3 |
+| not drivable, m | 2687 | 2787 | 2862 | 2740 | 2916 |
+
+Most figures lie between all brown and all grey, as they should. Not drivable is above both (3 % to 9 %).
+
+Before the clean-up 47.0 km of the 7 m roads are grey and 61.4 km brown. The colour changes 144 times along a road; 80 of the changes
+needed a split, the others are at an end of a stretch. 76 changes are within 100 m of another one on any road, but only 14 parts between two changes are
+shorter than 100 m. `building-check colours` lists them. What looks odd:
+
+| Place | Way | What |
+|---|---|---|
+| 5933, 7105 | 257338903 | a road of 55 m is half grey, half brown |
+| 4722, 7197 | 96032929 | a road of 62 m is half grey, half brown |
+| 6794, 7200 | 144659043 | 75 m brown between grey |
+| 5757, 6310 | 174774800 | 89 m brown between grey |
+| 5822, 5111 | 182281465 | 97 m brown between grey |
+| 6278, 5708 | 177339064 | 55 m grey between brown |
+| 2184, 6581 | 23554971 | 56 m grey between brown |
+| 7045, 8015 | 51747044 | 56 m grey between brown |
+| 5786, 5786 | 28885464 | the last 14 m of a grey road are brown |
+| 4900, 6170 | 243835623 | a road of 4 m is grey between brown ones |
+
+40 m around a building, 50 m for the shortest grey part and 25 m at the ends do what they are meant to. 150 m for the gap is 75 m on a
+1:2 map: 200 m would probably close the three brown gaps above as well. The rule says nothing about a short brown rest at the end of a road; making a rest under
+50 m grey would remove the first two rows and the ninth.
+
 ### Streets that leave their line
 
 The table above does not see a street that ends where it should and takes another way there. `building-check streets` now measures it
