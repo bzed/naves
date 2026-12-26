@@ -213,6 +213,9 @@ fn model_rows_show_name_class_and_size() {
         "the class below it"
     );
     assert!(h.query_by_label("12×9 m").is_some(), "length by width");
+    assert!(h.query_by_label("Buildings: Residential").is_some());
+    // the plants of Náves come before it, and the list is only as high as the panel
+    search(&mut h, "oak");
     assert!(
         h.query_by_label("t_oak").is_some(),
         "no name: the file name"
@@ -225,7 +228,6 @@ fn model_rows_show_name_class_and_size() {
         h.query_by_label("3.0×2.0 m").is_some(),
         "small: one decimal"
     );
-    assert!(h.query_by_label("Buildings: Residential").is_some());
     assert!(h.query_by_label("Plants: Tree").is_some());
 }
 

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 pub mod bands;
+pub mod belt;
 pub mod edits;
 pub mod fills;
 pub mod floor;

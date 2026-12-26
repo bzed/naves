@@ -116,6 +116,7 @@ use naves_core::validate::{
     rail_in_water_violations, rail_join_violations, rail_switch_violations, rail_tunnel_violations,
     sort_violations, water_test,
 };
+use naves_core::vegetation::belt::split_belt;
 use naves_core::vegetation::floor::{FloorInput, conifer_shares};
 use naves_core::vegetation::region::map_warnings;
 use naves_core::vegetation::tags::project_tags;
@@ -137,8 +138,8 @@ use crate::tools::Tools;
 use crate::transform::{built_upright, placed_height};
 use crate::tree_catalog::{plant_archive, plant_archives_of};
 use crate::vegetation_stage::{
-    GroundInput, Tilt, VegetationGround, VegetationParams, ground_for_vegetation,
-    unreadable_tree_cover, vegetation,
+    GroundInput, Tilt, VegetationGround, VegetationParams, fills_with_backslashes,
+    ground_for_vegetation, unreadable_tree_cover, vegetation,
 };
 
 /// Share of the map that the land cover may leave undecided before the build says so.
@@ -11376,13 +11377,18 @@ struct ForestObjects {
 /// the species the vegetation draws from.
 fn place_forest_objects(input: &ForestObjectsInput<'_>) -> Result<ForestObjects, BuildError> {
     let _span = tracing::debug_span!("stage.forest_objects").entered();
-    let tags = project_tags(input.project_dir)?;
+    let named_tags = project_tags(input.project_dir)?;
+    // (the radii only matter for the belt's plants)
+    let (tags, _) = split_belt(&named_tags, &BTreeMap::new(), input.project.climate);
+    // the share of conifers looks up the models that a `[[fill]]` names
+    let named = fills_with_backslashes(input.project);
     let floor = FloorInput {
-        project: input.project,
+        project: &named,
         forest: &input.ground.forest,
         bands: &input.ground.bands,
         heightmap: input.heightmap,
         tags: &tags,
+        named_tags: &named_tags,
     };
     let share = conifer_shares(&floor);
     let mut built = forestry::build(&ForestryInput {

@@ -31,6 +31,7 @@ use naves_core::vegetation::bands::{
     Band, TreeLineProfile, Wander, band_for, effective_height_m, position_roll, project_bands,
     tree_line_m, with_tree_line,
 };
+use naves_core::vegetation::belt::split_belt;
 use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
 use naves_core::vegetation::fills::{
     Fills, VegetationInput, belt_pine_sink_for, belt_pine_sink_m, place_fills, plant_form,
@@ -44,8 +45,9 @@ use naves_formats::osm::OsmData;
 
 use crate::build::BuildError;
 use crate::generate::{WAY_MARGIN_M, missing_plants};
+use crate::plant_library::library_model;
 use crate::tools::Tools;
-use crate::tree_catalog::{TreeCatalog, tree_catalog};
+use crate::tree_catalog::{TreeCatalog, library_catalog, plant_catalog};
 
 /// How deep a tree stands in the ground per unit of slope (rise per metre), in metres, so that the downhill side of
 /// the trunk is not in the air.
@@ -188,7 +190,9 @@ pub fn ground_for_vegetation(
         .flatten()
         .filter(|&h| tree_line_m(&bands).is_some_and(|line| h < line));
     // the floor asks the tags for the leaf types of a stand's species (design 9.9)
-    let tags = project_tags(input.project_dir)?;
+    // (the radii only matter for the belt's plants, which the floor has no use for)
+    let named_tags = project_tags(input.project_dir)?;
+    let (tags, _) = split_belt(&named_tags, &BTreeMap::new(), input.project.climate);
     paint_forest_floor(
         surfaces,
         &FloorInput {
@@ -197,6 +201,7 @@ pub fn ground_for_vegetation(
             bands: &bands,
             heightmap: input.heightmap,
             tags: &tags,
+            named_tags: &named_tags,
         },
     );
     // after the forest floor, which paints every forest cell: the rock of a steep cut stays
@@ -340,17 +345,13 @@ fn share(count: usize, total: usize) -> f64 {
     share
 }
 
-/// The plants of the game, and whether they were not read: a map with a density of 0 is made without them when the
-/// install has none.
-fn game_plants(p: &VegetationParams<'_>) -> Result<(TreeCatalog, bool), BuildError> {
+/// The plants of the game and ours, and whether those of the game were not read: a map with a density of 0 is made
+/// without them when the install has none. Ours are known then too, for the trees that the user replaced with one.
+fn known_plants(p: &VegetationParams<'_>) -> Result<(TreeCatalog, bool), BuildError> {
     if p.project.vegetation.density <= 0.0 && missing_plants(p.tools).is_some() {
-        let none = TreeCatalog {
-            models: Vec::new(),
-            warnings: Vec::new(),
-        };
-        return Ok((none, true));
+        return Ok((library_catalog(), true));
     }
-    Ok((tree_catalog(p.tools, &p.tools.cache_dir)?, false))
+    Ok((plant_catalog(p.tools, &p.tools.cache_dir)?, false))
 }
 
 /// The fills and where they put their plants; none at all at a density of 0.
@@ -367,46 +368,45 @@ fn filled(input: &VegetationInput<'_>) -> (Fills, Vec<GeneratedObject>) {
 /// and the tree groups, kept off everything the build placed ([`ExclusionMask`]) and put beside the roads, rails and
 /// waterways as built ([`Followers`]). A tree stands at the terrain height of its trunk, sunk by
 /// [`SINK_PER_SLOPE_M`] times the slope; the origin of a plant model is its foot. A bush leans by a few degrees,
-/// from its id. The heights are those of the models' zero; the build writes each plant at its model's bounding centre
-/// (see `docs/formats/binarize-world.md`).
+/// from its id. The plants of our own library ([`library_model`]) are the exception: they also lean with the ground,
+/// and only the part of the slope that they do not follow sinks them ([`follow_slope`]). The heights are those of the
+/// models' zero; the build writes each plant at its model's bounding centre, turned and leaned with it (see
+/// `docs/formats/binarize-world.md`).
 ///
-/// The plant models are read from the game's server install; the tag file ([`project_tags`]) says what each is.
+/// The plant models are read from the game's server install, and ours come with the program ([`plant_catalog`]); the tag
+/// file ([`project_tags`]) says what each is.
 ///
 /// A `[vegetation] density` of 0 is no plant at all, also none of the rows, hedges and single trees, whose number no
 /// density sets. It needs no plant archive.
 ///
 /// # Errors
-/// [`BuildError::Catalog`] if `plants.pbo` is missing and the map gets plants, or if an archive cannot be read, [`BuildError::Vegetation`] if
-/// the tag file of the project is not valid.
+/// [`BuildError::Catalog`] if `plants.pbo` is missing and the map gets plants, or if an archive cannot be read,
+/// [`BuildError::Vegetation`] if the tag file of the project is not valid.
 pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildError> {
-    let (catalog, unread) = game_plants(p)?;
+    let (catalog, unread) = known_plants(p)?;
     let sizes: Vec<(String, f64)> = catalog
         .models
         .iter()
         .map(|m| (m.path.clone(), crown_radius(m.bbox_min, m.bbox_max)))
         .collect();
     let (tags, mut violations) = usable(&project_tags(p.project_dir)?, &sizes);
-    let project = fills_with_game_models(p.project, &sizes, &mut violations);
+    let project = fills_with_known_models(p.project, &sizes, &mut violations);
     if unread {
-        // nothing was read, so no model can be said to be missing
+        // the game's plants were not read, so no model can be said to be missing
         violations.clear();
     }
     let project = &project;
     // the fills place as if nothing were kept free for the forest objects and big rocks: `Forms::clear` takes the
     // plants there away at the end, so that no other plant moves and none fills in (forest objects design 7)
-    let (cleared, kept): (Vec<_>, Vec<_>) =
-        p.surroundings.kept.iter().cloned().partition(|shape| {
-            matches!(
-                shape.kind,
-                KeepKind::ForestObject | KeepKind::StandView | KeepKind::Rock
-            )
-        });
+    let (cleared, kept) = split_cleared(p.surroundings);
     let mask = mask_of(kept, p.frame.map_size_m());
     let cleared = clearing_of(cleared, p.frame.map_size_m());
     let under = clearing_of(p.under_rocks.to_vec(), p.frame.map_size_m());
     let followers = Followers::new(p.surroundings);
-    let stands = stand_bands(project, &p.ground.bands, &tags);
     let crowns = crowns_of(&sizes);
+    // the automatic choice gets the tags without the marked models; whatever names a model looks in all of them
+    let (automatic, belt_plants) = split_belt(&tags, &crowns, project.climate);
+    let stands = stand_bands(project, &p.ground.bands, &automatic);
     let input = VegetationInput {
         project,
         osm: p.osm,
@@ -420,7 +420,9 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         heightmap: p.heightmap,
         bands: &p.ground.bands,
         stand_bands: &stands,
-        tags: &tags,
+        tags: &automatic,
+        named_tags: &tags,
+        belt_plants: belt_plants.as_ref(),
         crowns: &crowns,
         measured: p.ground.measured.as_ref(),
     };
@@ -472,6 +474,8 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     let origins = apply_tree_edits_to(&mut built, p.edits, &tags, p.heightmap, &belt_sink);
     // after the edits, so that they find every tree
     forms.clear(&mut built, &origins, cleared.as_ref(), under.as_ref());
+    // after the edits too: a moved or replaced plant takes the slope of where it stands now
+    follow_slope(&mut built, p.heightmap);
     // the numbers of the report count the plants as they stand after the edits
     let typed_by_osm = count_plants(&mut built.report, p, &preset_of, &built.objects);
     fill_report(&mut built, p, &fills, typed_by_osm);
@@ -506,6 +510,16 @@ impl Feet {
             self.bushes.push(at);
         }
     }
+}
+
+/// The shapes of `surroundings` that only take plants away (forest objects, views, big rocks), and all others.
+fn split_cleared(surroundings: &Surroundings) -> (Vec<KeptShape>, Vec<KeptShape>) {
+    surroundings.kept.iter().cloned().partition(|shape| {
+        matches!(
+            shape.kind,
+            KeepKind::ForestObject | KeepKind::StandView | KeepKind::Rock
+        )
+    })
 }
 
 /// The ground that the shapes `kept` keep free.
@@ -582,10 +596,23 @@ fn keep_where<T>(list: &mut Vec<T>, stays: &[bool]) {
     list.retain(|_| stays.next().copied().unwrap_or(true));
 }
 
-/// `project` with every `[[fill]]` model that the game's plant archives lack taken out (a model of a mod would
+/// `project` with the models of every `[[fill]]` named as the tag file and the catalogue name them, with backslashes: a
+/// user may write `/`. The weights of two spellings of a model add up. The case stays as it is, every lookup ignores it.
+pub(crate) fn fills_with_backslashes(project: &Project) -> Project {
+    let mut out = project.clone();
+    for fill in &mut out.fills {
+        for (model, weight) in std::mem::take(&mut fill.models) {
+            *fill.models.entry(model.replace('/', "\\")).or_insert(0.0) += weight;
+        }
+    }
+    out
+}
+
+/// `project` with every `[[fill]]` model that the plant `catalog` lacks taken out (a model of a mod would
 /// reach the world file without its addon being required or unpacked), each reported as
-/// [`Rule::VegetationModelMissing`] in `violations`. A preset left without a model picks from the tag file.
-fn fills_with_game_models(
+/// [`Rule::VegetationModelMissing`] in `violations`, and the others named as in [`fills_with_backslashes`]. A preset
+/// left without a model picks from the tag file.
+fn fills_with_known_models(
     project: &Project,
     catalog: &[(String, f64)],
     violations: &mut Vec<Violation>,
@@ -594,17 +621,17 @@ fn fills_with_game_models(
         .iter()
         .map(|(path, _)| path.to_lowercase())
         .collect();
-    let mut out = project.clone();
+    let mut out = fills_with_backslashes(project);
     for fill in &mut out.fills {
         fill.models.retain(|model, _| {
-            let present = known.contains(&model.to_lowercase().replace('/', "\\"));
+            let present = known.contains(&model.to_lowercase());
             if !present {
                 violations.push(Violation {
                     rule: Rule::VegetationModelMissing,
                     at: (0.0, 0.0),
                     message: format!(
-                        "The [[fill]] {} names the model {model}, which is not in the game's plant archives; it is \
-                         not used",
+                        "The [[fill]] {} names the model {model}, which is not in the game's plant archives nor a \
+                         plant of Náves; it is not used",
                         fill.id
                     ),
                 });
@@ -701,9 +728,14 @@ fn fill_report(
 /// The height at which a plant stands at `at`: the finished terrain, sunk by [`SINK_PER_SLOPE_M`] times the slope
 /// and by `extra_sink_m` (the belt's small pines, design 9.8).
 fn plant_height(heightmap: &Heightmap, at: (f64, f64), extra_sink_m: f64) -> f32 {
-    let ground = heightmap.sample(at.0, at.1);
-    let slope = f64::from(ground.dz_dx.hypot(ground.dz_dy));
+    let slope = slope_at(heightmap, at);
     narrow(heightmap.sample_game(at.0, at.1) - slope * SINK_PER_SLOPE_M - extra_sink_m)
+}
+
+/// The slope of the ground at `at`, as rise per metre.
+fn slope_at(heightmap: &Heightmap, at: (f64, f64)) -> f64 {
+    let ground = heightmap.sample(at.0, at.1);
+    f64::from(ground.dz_dx.hypot(ground.dz_dy))
 }
 
 /// Applies the user's edits to the plants of `built` (see [`naves_core::vegetation::edits`]) and keeps the heights
@@ -754,6 +786,66 @@ pub fn apply_tree_edits_to(
     built.orphans = edited.orphans;
     built.applied = edited.applied;
     edited.origins
+}
+
+/// Leans every library plant of `built` with the ground under it and corrects its height. Call it once, after
+/// [`apply_tree_edits_to`]: a second call leans and raises the plants again.
+pub fn follow_slope(built: &mut VegetationBuilt, heightmap: &Heightmap) {
+    for ((object, height), tilt) in built
+        .objects
+        .iter()
+        .zip(&mut built.heights)
+        .zip(&mut built.tilts)
+    {
+        let Some(model) = library_model(&object.model) else {
+            continue;
+        };
+        let at = (object.x, object.y);
+        let width_radius = crown_radius(model.bbox_min, model.bbox_max) * object.scale;
+        let (east, north) = gradient_over(heightmap, at, width_radius);
+        let gradient = east.hypot(north);
+        let follow = (model.slope.share * gradient.atan()).min(model.slope.max_deg.to_radians());
+        // the sink that `plant_height` gave for the whole slope, less the part that the plant does not follow
+        let slope = slope_at(heightmap, at);
+        let raised = f64::from(*height) + SINK_PER_SLOPE_M * slope.min(follow.tan());
+        // level ground has nothing to follow; a height that is not finite leaves the plant as it is
+        if !(gradient.is_finite() && follow > 0.0 && raised.is_finite()) {
+            continue;
+        }
+        // the leans add as vectors (angle times direction, east and north); the slope's points downhill
+        let (sin, cos) = tilt.azimuth.sin_cos();
+        let lean_east = tilt.angle * sin - follow * east / gradient;
+        let lean_north = tilt.angle * cos - follow * north / gradient;
+        *tilt = Tilt {
+            angle: lean_east.hypot(lean_north),
+            azimuth: lean_east
+                .atan2(lean_north)
+                .rem_euclid(std::f64::consts::TAU),
+        };
+        *height = narrow(raised);
+    }
+}
+
+/// The rise per metre towards the east and towards the north over `radius` to either side of `at`, from the heights
+/// that the game reads. Places outside the map are taken at its edge, and the rise is over the distance that is left.
+fn gradient_over(heightmap: &Heightmap, at: (f64, f64), radius: f64) -> (f64, f64) {
+    // (the guard of `Heightmap::sample`: a cell size that is no number must not reach the clamp)
+    let cell = f64::from(heightmap.cell_m).max(f64::MIN_POSITIVE);
+    let edge = f64::from(heightmap.size.saturating_sub(1)) * cell;
+    let ends = |v: f64| ((v - radius).clamp(0.0, edge), (v + radius).clamp(0.0, edge));
+    let rise = |from: (f64, f64), to: (f64, f64), run: f64| {
+        if run > 0.0 {
+            (heightmap.sample_game(to.0, to.1) - heightmap.sample_game(from.0, from.1)) / run
+        } else {
+            0.0
+        }
+    };
+    let ((west, east), (south, north)) = (ends(at.0), ends(at.1));
+    let (x, y) = (at.0.clamp(0.0, edge), at.1.clamp(0.0, edge));
+    (
+        rise((west, y), (east, y), east - west),
+        rise((x, south), (x, north), north - south),
+    )
 }
 
 /// The share of the cells of the ground grid that are forest.

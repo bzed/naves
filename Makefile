@@ -9,11 +9,13 @@ export TMPDIR ?= /tmp
 export CARGO_TARGET_DIR ?= $(CURDIR)/target
 
 CARGO = cargo
+# The Python of the tests; it needs scipy, numpy and PIL for those of models/.
+PYTHON ?= python3
 LOCKED = --locked
 # cargo-fuzz binaries from prebuilt releases default to a musl target, where sanitizers do not work.
 FUZZ_HOST = $(shell rustc +nightly -vV | sed -n "s/^host: //p")
 
-.PHONY: fastcheck llvm-cov-examples fmt fmt-check lint doc reuse deny ca-bundle test fuzz cover coverage-check docs miri deb check
+.PHONY: fastcheck llvm-cov-examples fmt fmt-check lint doc reuse deny ca-bundle test fuzz cover coverage-check docs miri deb models check
 
 fmt:
 	$(CARGO) fmt --all
@@ -42,8 +44,9 @@ test:
 	@# One test at a time: the lavapipe of the Ubuntu runner crashed (SIGSEGV) with several devices at once (2026-12-04); one at a time it passes.
 	@# --workspace, not -p: -p selects other dependency features than --workspace and rebuilds our crates (7 to 8 min in CI).
 	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) test --workspace --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) test --workspace --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
-	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/ingame-check -p 'test_*.py'
-	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/fastcheck -p 'test_*.py'
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s tools/ingame-check -p 'test_*.py'
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s tools/fastcheck -p 'test_*.py'
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s models -p 'test_*.py'
 
 fuzz:
 	@if [ -d fuzz ]; then \
@@ -92,6 +95,12 @@ deb:
 	cargo vendor vendor >/dev/null
 	dpkg-buildpackage -us -uc -b
 	lintian --fail-on error,warning ../naves_*.changes
+
+# The plant models of models/, by hand only: needs Blender, dayzmake, DayZ Tools and Proton (models/README.md).
+# With limits where systemd-run works.
+models:
+	caps="systemd-run --user --scope -q -p MemoryMax=16G -p CPUQuota=400%"; $$caps true 2>/dev/null || caps=; \
+	$$caps nice -n 19 ionice -c3 models/build.sh pinus_mugo
 
 # While working: only the steps and crates that the changes since main can affect, no fuzzing, no coverage.
 # BASE=<ref> compares with another commit. The default check before a push; CI runs the steps of `make check`,

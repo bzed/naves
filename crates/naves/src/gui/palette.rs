@@ -108,6 +108,8 @@ pub enum ItemSource {
     Game,
     /// A mod's.
     Mod,
+    /// One of the plants that come with the program.
+    Library,
     /// Made in this project.
     Project,
 }
@@ -117,6 +119,7 @@ impl ItemSource {
         match self {
             ItemSource::Game => "From the game",
             ItemSource::Mod => "From a mod",
+            ItemSource::Library => "From Náves plants",
             ItemSource::Project => "From this project",
         }
     }
