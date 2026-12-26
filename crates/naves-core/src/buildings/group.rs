@@ -163,9 +163,16 @@ pub fn groups(sites: &[Site], scale: &Scale) -> Vec<Group> {
         .collect()
 }
 
-/// Whether the tags of a building, or for some uses of something in it, make it a landmark.
+/// Whether the tags of a building, or for some uses of something in it, make it a landmark. What an outbuilding
+/// holds does not count: a garage that reaches under a school is still a garage.
 fn is_landmark(site: &Site) -> bool {
     let own = |key: &str| site.tags.get(key).map(String::as_str);
+    let outbuilding = own("building").is_some_and(|v| OUTBUILDING_KINDS.contains(&v));
+    let inside = if outbuilding {
+        &[][..]
+    } else {
+        &site.inside[..]
+    };
     let named = |tags: &BTreeMap<String, String>| {
         matches!(
             tags.get("tourism").map(String::as_str),
@@ -192,7 +199,7 @@ fn is_landmark(site: &Site) -> bool {
         || own("historic").is_some_and(|v| v != "no")
         // a prayer room in a nursing home makes no church of it
         || own("amenity") == Some("place_of_worship")
-        || std::iter::once(&site.tags).chain(&site.inside).any(|tags| {
+        || std::iter::once(&site.tags).chain(inside).any(|tags| {
             matches!(
                 tags.get("amenity").map(String::as_str),
                 Some(

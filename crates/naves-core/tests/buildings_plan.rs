@@ -889,3 +889,28 @@ fn a_crossed_land_use_ring_does_not_pass_for_a_small_one() {
     let read = map.read();
     assert_eq!(read.sites[0].around, Some(Landuse::Residential));
 }
+
+#[test]
+fn what_an_outbuilding_holds_makes_no_landmark_of_it() {
+    let mut map = Map::new(0.5);
+    let kinds = ["shed", "garage", "garages", "farm_auxiliary"];
+    for (i, kind) in kinds.iter().enumerate() {
+        let i = u32::try_from(i).unwrap();
+        let at = (200.0 * f64::from(i), 0.0);
+        map.house(i64::from(i) + 1, at, 8.0, 6.0, &[("building", kind)]);
+        map.node(at, &[("amenity", "school")]);
+        map.node(at, &[("tourism", "hotel")]);
+        map.node(at, &[("tourism", "alpine_hut"), ("name", "Haus")]);
+    }
+    // its own tags still count
+    map.house(
+        9,
+        (2000.0, 0.0),
+        8.0,
+        6.0,
+        &[("building", "garage"), ("amenity", "fire_station")],
+    );
+    let mut expected = vec![Role::Outbuilding; kinds.len()];
+    expected.push(Role::Landmark);
+    assert_eq!(roles_of(&map), expected);
+}
