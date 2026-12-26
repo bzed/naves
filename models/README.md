@@ -4,15 +4,20 @@ Our own plant models for DayZ and the scripts that make them. The files in `*/bu
 committed, so `naves build` needs none of the tools below.
 
 **Licence:** everything in this folder is [CC0-1.0](../LICENSES/CC0-1.0.txt), scripts included. Use it, change it and
-ship it in your own mod without conditions. No model, texture or script comes from a game file or a photo. The light and
-wind numbers in the materials (`*.rvmat`) are our own: we tried them in the game and chose them by the look beside its plants
-and by the movement of the shoots in the wind. What we kept
-from the game's spruce bush: the second number of `treeColorization`, because -12 instead of -25 made the bush lighter, and the
-fourth numbers of `forcedDiffuse` and `emmisive`, rounded, which changed next to nothing. `ambient` differs from it only a
-little, because a higher one makes the bush too light. Two things refer to the game: the neutral grey of the two collision materials has
-the numbers of the game's files; and the materials name three of the game's files by their path: the texture
-`dz\plants\tree\data\t_piceaabies_lod1_dxt5.paa` and the surfaces `coniferFoliage.bisurf` and `wood.bisurf` in
-`dz\data\data\penetration\`.
+ship it in your own mod without conditions. No model, texture or script comes from a game file or a photo.
+
+The light and wind numbers in the materials (`*.rvmat`) are our own: we tried them in the game and chose them by the look
+beside its plants and by the movement of the shoots in the wind. These are as in the game's spruce bush:
+
+- the second number of `treeColorization`, because -12 instead of -25 made the bush lighter;
+- the fourth numbers of `forcedDiffuse` (rounded) and `emmisive` (the same), which changed next to nothing;
+- `forcedDiffuse`, `emmisive` and `specularPower` in `trunk.rvmat`: they are "off" there, with values that many materials have.
+
+`ambient` differs from the game's only a little, because a higher one makes the bush too light.
+
+Two more things refer to the game: the neutral grey of the two collision materials has the numbers of the game's files; and the
+materials name three of the game's files by their path: the texture `dz\plants\tree\data\t_piceaabies_lod1_dxt5.paa` and the
+surfaces `coniferFoliage.bisurf` and `wood.bisurf` in `dz\data\data\penetration\`.
 
 ## What is where
 
