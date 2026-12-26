@@ -652,6 +652,7 @@ All notable changes to this project are documented here. The format follows
 - **MCP:** a call that the client cancels stops waiting, and stops the generation or build that only it wanted.
   `objects_list`, `object_edit` and `bridge_replace` no longer start a generation; they say when the roads are being generated.
   With `naves mcp`, calls that need no roads no longer wait for a generation.
+- A project with the experimental `height_solve = "grid"` and water is warned that the two are not fitted to each other.
 
 - The corridor step finds the lines, lakes and water areas near a place by their boxes, with the same output: a map with
   many streams, roads or lakes no longer pays for every pair of them.

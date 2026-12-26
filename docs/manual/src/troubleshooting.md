@@ -520,7 +520,8 @@ should be swimmable is drawn too small in OpenStreetMap, or the project's depth 
 `lake_depth_m` (no lower than 1.5 m, the depth a player swims in) or accept the shallow water.
 
 **`lake_left_out` (warning)**
-A lake gets neither water nor bed; the place is plain ground, and nothing is wrong with the map. The message gives one of
+A lake gets neither water nor bed: its place keeps the lie of the land, is painted as the bed of a pond and has no plants. Nothing
+is wrong with the map. The message gives one of
 three reasons:
 
 - "it is so small that the terrain's grid would make a square hole of it": the terrain has a height every few metres only

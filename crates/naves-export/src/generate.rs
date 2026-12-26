@@ -11862,6 +11862,17 @@ pub(crate) fn generate_in_pool(
                 .to_owned(),
         );
     }
+    let with_water = stages.water && !water_turned_off;
+    if with_water
+        && project.roads.height_solve == HeightSolve::Grid
+        && has_water(osm_data.as_deref(), &frame)?
+    {
+        warnings.push(
+            "the experimental `height_solve = \"grid\"` is not fitted to the water: roads may lie wrong beside it; use \
+             \"joints\", or turn the water off (`[water] build = false`)"
+                .to_owned(),
+        );
+    }
     if !unprojected.is_empty() {
         warnings.push(format!(
             "{} edit(s) in edits/objects.toml cannot be placed on the map: their position cannot be projected; they \

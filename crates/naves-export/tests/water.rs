@@ -141,6 +141,26 @@ fn a_project_with_water_turned_off_is_built_as_with_the_water_stage_off() {
     assert_eq!(off.heightmap, without.heightmap);
 }
 
+#[test]
+fn the_grid_height_solve_with_water_is_warned_of() {
+    let (_dir, env, proj) = setup();
+    let mut p = project_water(&proj);
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    let water = Stages {
+        water: true,
+        ..Stages::NO_PLANTS
+    };
+    let warned = |p: &naves_core::project::Project| {
+        let out = generate_with(&proj, p, &env.tools(), water, &quiet).unwrap();
+        out.warnings
+            .iter()
+            .any(|w| w.contains("is not fitted to the water"))
+    };
+    assert!(warned(&p));
+    p.water.build = false;
+    assert!(!warned(&p));
+}
+
 /// Whether a rule is one the water stage reports (the network, the levels and the beds).
 fn is_water_rule(rule: Rule) -> bool {
     matches!(
