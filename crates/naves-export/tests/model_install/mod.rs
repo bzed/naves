@@ -103,9 +103,14 @@ pub fn unit() -> Vec<u8> {
 
 /// A `config.cpp` with a `CfgVehicles` of `classes`.
 pub fn config(name: &str, classes: &str) -> Vec<u8> {
+    config_with("", name, classes)
+}
+
+/// A `config.cpp` with `top` at the top level and a `CfgVehicles` of `classes`.
+pub fn config_with(top: &str, name: &str, classes: &str) -> Vec<u8> {
     format!(
         "class CfgPatches {{ class {name} {{ requiredAddons[] = {{}}; }}; }};\n\
-         class CfgVehicles {{ {classes} }};\n"
+         {top}\nclass CfgVehicles {{ {classes} }};\n"
     )
     .into_bytes()
 }

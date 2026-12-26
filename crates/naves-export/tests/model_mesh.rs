@@ -15,7 +15,8 @@ use dayzmake_core::measure::Bounds;
 use dayzmake_core::paa::{Paa, PaaFormat};
 use dayzmake_core::render::{Scene, Surface};
 use model_install::{
-    HOUSE, Install, Look, class, config, model, model_with, model_with_look, pack, unit,
+    HOUSE, Install, Look, class, config, config_with, model, model_with, model_with_look, pack,
+    unit,
 };
 use naves_export::model_catalog::ModelCatalog;
 use naves_export::model_mesh::{ModelScene, ModelSceneError};
@@ -128,10 +129,18 @@ fn a_reversed_class_fits_its_box_too() {
     assert!((most + 1.0).abs() < 1e-4, "the greatest x is {most}");
 }
 
-#[test]
-fn the_texture_of_the_class_is_used() {
-    let more = "hiddenSelections[] = {\"body\"}; \
-                hiddenSelectionsTextures[] = {\"#(argb,8,8,3)color(1,0,0,1,CO)\"};";
+/// The class of the houses of `selected_install`, derived from `base` or from nothing.
+fn land_house(base: &str) -> String {
+    format!("class Land_House{base} {{ scope = 2; model = \"\\{HOUSE}\" }};")
+}
+
+/// A class body that makes the selection `body` red.
+const RED: &str = "hiddenSelections[] = {\"body\"}; \
+                   hiddenSelectionsTextures[] = {\"#(argb,8,8,3)color(1,0,0,1,CO)\"};";
+
+/// A game with one model that has the `class` property `house` and the selection `body`, and the `CfgVehicles`
+/// `classes`; `top` is the top level of its `config.cpp`.
+fn selected_install(top: &str, classes: &str) -> Install {
     let install = Install::new();
     pack(
         &install.game,
@@ -151,11 +160,54 @@ fn the_texture_of_the_class_is_used() {
                     },
                 ),
             ),
-            (
-                "config.cpp",
-                config("house", &class("Land_House", HOUSE, more)),
-            ),
+            ("config.cpp", config_with(top, "house", classes)),
         ],
+    );
+    install
+}
+
+#[test]
+fn the_texture_of_the_class_is_used() {
+    let install = selected_install("", &class("Land_House", HOUSE, RED));
+    let catalog = install.open(&[]);
+
+    let read = catalog.reader().read(HOUSE).unwrap();
+    assert!(
+        matches!(
+            surface_of(&read.scene),
+            Some(Surface::Colour([255, 0, 0, 255]))
+        ),
+        "{:?}",
+        read.scene.surfaces
+    );
+}
+
+#[test]
+fn an_inherited_texture_of_the_class_is_used() {
+    let classes = format!(
+        "class HouseBase {{ {RED} }};\nclass Middle: HouseBase {{ }};\n{}",
+        land_house(": Middle")
+    );
+    let install = selected_install("", &classes);
+    let catalog = install.open(&[]);
+
+    let read = catalog.reader().read(HOUSE).unwrap();
+    assert!(
+        matches!(
+            surface_of(&read.scene),
+            Some(Surface::Colour([255, 0, 0, 255]))
+        ),
+        "{:?}",
+        read.scene.surfaces
+    );
+}
+
+#[test]
+fn a_base_outside_cfgvehicles_gives_the_texture_too() {
+    // the core looks for a base class of a class at the top level as well
+    let install = selected_install(
+        &format!("class HouseBase {{ {RED} }};"),
+        &land_house(": HouseBase"),
     );
     let catalog = install.open(&[]);
 

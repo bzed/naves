@@ -50,6 +50,8 @@ pub(crate) const VANILLA: &str = "vanilla";
 const LIBRARY_KEY: &str = "naves-plants";
 /// The characters of a search query that count.
 const MAX_QUERY_CHARS: usize = 256;
+/// The class that holds the placeable classes of the game.
+const CFG_VEHICLES: &str = "cfgvehicles";
 
 /// A mod that the models may come from, with the folder it is installed in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,9 +158,11 @@ pub struct ModelInfo {
 /// The models of the game, of the chosen mods and of our plant library.
 pub struct ModelCatalog {
     catalogue: Catalogue,
-    /// The config that the catalogue was built from, the game's and the mods' merged. A scene takes the
-    /// textures and the start state of its class from here ([`crate::model_mesh`]). It is kept because the
-    /// merge is not cached and cannot be made from the catalogue alone.
+    /// The game's and the mods' config merged, cut down to what a scene of a model asks for
+    /// ([`keep_what_a_scene_needs`]): the classes of `CfgVehicles` with the classes they inherit from. A scene
+    /// takes the selections, textures and materials of its class from here ([`crate::model_mesh`]). The whole
+    /// merge is neither kept, because it is about ten times as large, nor cached, so it cannot be made again
+    /// from the catalogue.
     config: ConfigLayer,
     files: GameFiles,
     /// The classes of `CfgVehicles` by lower-case name, as indexes into the entries of the catalogue.
@@ -592,9 +596,10 @@ impl ModelCatalog {
         } else {
             &mut game_notes
         };
-        let config = merge_sources(configs, BUILD, into);
+        let mut config = merge_sources(configs, BUILD, into);
         let files = game_files(&sources, lists);
         let catalogue = Catalogue::new(files.lookup(), shapes, &config, &table, language);
+        keep_what_a_scene_needs(&mut config);
 
         let mut catalog = ModelCatalog {
             catalogue,
@@ -802,8 +807,8 @@ impl ModelCatalog {
         &self.catalogue
     }
 
-    /// The config that the catalog was made from, the game's and the mods' merged, for the scenes of
-    /// [`crate::model_mesh`].
+    /// The part of the merged config that a scene needs, for [`crate::model_mesh`]: what
+    /// [`keep_what_a_scene_needs`] kept of it.
     pub(crate) fn config(&self) -> &ConfigLayer {
         &self.config
     }
@@ -822,6 +827,34 @@ impl ModelCatalog {
     pub fn problems(&self) -> (&[String], usize) {
         (&self.problems.0, self.problems.1)
     }
+}
+
+/// Cuts `config` down to what a scene of a model asks for, so that the catalog does not hold the whole merged
+/// config: of the classes those that a class of a model can be or inherit from.
+///
+/// A scene reads `hiddenSelections`, `hiddenSelectionsTextures` and `hiddenSelectionsMaterials` of the class of
+/// its model and nothing else of the config ([`dayzmake_core::render::entry_scene_options`]). `ClassView` of the
+/// core looks for the base class of a class among the classes of its scope first and else at the top level
+/// ([`dayzmake_core::index::config_query`]), so `CfgVehicles`, its own bases, the direct children of each and
+/// the classes at the top level stay; the properties of each are kept whole, about a tenth of the merge.
+fn keep_what_a_scene_needs(config: &mut ConfigLayer) {
+    let mut scopes = BTreeSet::from([String::new(), CFG_VEHICLES.to_string()]);
+    let mut base = config
+        .nodes
+        .get(CFG_VEHICLES)
+        .and_then(|node| node.parent.clone());
+    // a chain that returns to a class it has seen ends here
+    while let Some(name) = base {
+        let key = name.to_ascii_lowercase();
+        if !scopes.insert(key.clone()) {
+            break;
+        }
+        base = config.nodes.get(&key).and_then(|node| node.parent.clone());
+    }
+    config.nodes.retain(|key, _| match key.split_once('/') {
+        None => true,
+        Some((scope, name)) => !name.contains('/') && scopes.contains(scope),
+    });
 }
 
 /// `bounds`, in the author's coordinates, around the bounding centre `centre`. The box of a class with
@@ -882,5 +915,142 @@ fn info(
         classes,
         display_name: text(|entry| &entry.display_name),
         description: text(|entry| &entry.description),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! What the catalog keeps of the config: a scene of a model asks a class of `CfgVehicles` for three
+    //! properties, and the kept config must answer as the whole one does.
+
+    use dayzmake_core::index::config_query::ClassView;
+    use dayzmake_core::pbo::{PBO, PackOptions};
+    use dayzmake_core::warning::Warnings;
+
+    use super::*;
+
+    /// The properties of a class that a scene of a model asks for: the names of its selections and their textures
+    /// and materials ([`dayzmake_core::render::entry_scene_options`]).
+    const SCENE_PROPS: [&str; 3] = [
+        "hiddenselections",
+        "hiddenselectionstextures",
+        "hiddenselectionmaterials",
+    ];
+
+    /// A config of two classes of `CfgVehicles` with a base two steps up, a base at the top level and a class
+    /// outside `CfgVehicles` that has the same properties.
+    const TEXT: &str = "\
+class CfgVehicles {
+    class HouseBase { hiddenSelections[] = {\"body\"}; hiddenSelectionsTextures[] = {\"a_co.paa\"}; };
+    class Middle: HouseBase { };
+    class Land_House: Middle { scope = 2; model = \"\\dz\\house.p3d\"; };
+    class Land_Barn: TopBase { scope = 2; model = \"\\dz\\barn.p3d\"; };
+};
+class TopBase { hiddenSelections[] = {\"door\"}; hiddenSelectionsMaterials[] = {\"a.rvmat\"}; };
+class CfgWeapons { class Rifle { hiddenSelectionsTextures[] = {\"b_co.paa\"}; }; };
+";
+
+    /// The classes of the config `text`, as the merge of one source gives them.
+    fn layer(text: &str) -> ConfigLayer {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("$PBOPREFIX$"), "dz\\test").unwrap();
+        std::fs::write(tree.join("config.cpp"), text).unwrap();
+        let mut warnings = Warnings::new();
+        let packed = PBO::from_directory(&tree, &PackOptions::pack(), None, &mut warnings).unwrap();
+        let mut bytes = Vec::new();
+        packed.write(&mut bytes).unwrap();
+        let pbo = dir.path().join("test.pbo");
+        std::fs::write(&pbo, bytes).unwrap();
+        let parts = vec![(pbo, "test.pbo".to_string())];
+        let source = build_source("test", BUILD, false, &parts, &mut warnings).unwrap();
+        merge_sources(vec![source], BUILD, &mut warnings)
+    }
+
+    /// Whether a scene of a model may ask about the class at `key`: it is a class directly below `CfgVehicles`,
+    /// which is where the classes live that a world file places.
+    fn is_a_class_of_a_model(key: &str) -> bool {
+        key.strip_prefix(CFG_VEHICLES)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|name| !name.contains('/'))
+    }
+
+    /// Compares what `other` answers with what `full` answers for every class that a scene can ask about: the
+    /// number of answers compared.
+    fn compare_answers(full: &ConfigLayer, other: &ConfigLayer) -> usize {
+        let mut whole = ClassView::new(full);
+        let mut kept = ClassView::new(other);
+        let mut compared = 0;
+        for key in full.nodes.keys().filter(|key| is_a_class_of_a_model(key)) {
+            for name in SCENE_PROPS {
+                assert_eq!(
+                    whole.property(key, name),
+                    kept.property(key, name),
+                    "{key}: {name}"
+                );
+                compared += 1;
+            }
+        }
+        compared
+    }
+
+    #[test]
+    fn the_kept_config_answers_like_the_whole_one() {
+        let full = layer(TEXT);
+        let mut kept = full.clone();
+        keep_what_a_scene_needs(&mut kept);
+
+        // the four classes of `CfgVehicles`, each with the three names
+        assert_eq!(compare_answers(&full, &kept), 4 * SCENE_PROPS.len());
+        // what a scene does not ask about is gone, with the classes below it
+        assert!(!kept.nodes.contains_key("cfgweapons/rifle"));
+        // the classes at the top level stay: a base class of a model is looked for there too
+        assert!(kept.nodes.contains_key("cfgweapons"));
+        assert!(kept.nodes.contains_key("topbase"));
+        // and so does the base of a class of `CfgVehicles`
+        assert!(kept.nodes.contains_key("cfgvehicles/housebase"));
+    }
+
+    #[test]
+    #[ignore = "needs DayZ"]
+    #[expect(
+        clippy::print_stdout,
+        reason = "a measurement on the real install, run by hand"
+    )]
+    fn the_kept_config_of_the_game_answers_like_the_whole_one() {
+        let game = crate::tools::Tools::locate().unwrap().binarize.dayz;
+        let dir = tempfile::tempdir().unwrap();
+        let cache = cache_options(dir.path()).unwrap();
+        let mut notes = Notes::default();
+        let mut game_notes = Notes::default();
+        let mut unusable = Vec::new();
+        let sources = sources(&game, &[], &mut game_notes, &mut notes, &mut unusable).unwrap();
+        let mut warnings = Warnings::new();
+        let mut configs = Vec::new();
+        for source in &sources {
+            configs.push(read_config(source, &cache, &mut notes).unwrap());
+        }
+        let full = merge_sources(configs, BUILD, &mut warnings);
+        let catalog = ModelCatalog::open(&game, &[], "english", dir.path()).unwrap();
+
+        let answers = compare_answers(&full, catalog.config());
+        let model_classes = full
+            .nodes
+            .keys()
+            .filter(|key| is_a_class_of_a_model(key))
+            .count();
+        let nested = full
+            .nodes
+            .iter()
+            .filter(|(key, node)| {
+                key.starts_with("cfgvehicles/")
+                    && key.matches('/').count() > 1
+                    && node.props.contains_key("model")
+            })
+            .count();
+        println!("{model_classes} classes of CfgVehicles, {nested} of them nested with a model");
+        println!("{answers} answers compared");
+        assert_eq!(answers, model_classes * SCENE_PROPS.len());
     }
 }
