@@ -87,6 +87,8 @@ impl NavesApp {
             EditorRequest::Source(reply) => {
                 reply.send(self.source_for_agent()).ok();
             }
+            // a call that was given up before its request came up must not start a generation
+            EditorRequest::Map { reply, .. } if reply.is_closed() => {}
             EditorRequest::Map { needs, reply } => {
                 reply.send(self.map_for_agent(needs)).ok();
             }

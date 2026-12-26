@@ -11934,6 +11934,7 @@ pub(crate) fn generate_in_pool(
                 &project.scale,
                 project.ground.edge_m,
             );
+            stop.check()?;
             let ground = ground_for_vegetation(
                 &GroundInput {
                     edited: &edited,
@@ -11947,6 +11948,7 @@ pub(crate) fn generate_in_pool(
                 },
                 &mut surfaces,
             )?;
+            stop.check()?;
             if project.sources.tree_cover.is_empty()
                 && project.vegetation.density > 0.0
                 && ground.forest.has_forest()

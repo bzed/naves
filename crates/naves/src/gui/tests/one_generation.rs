@@ -233,6 +233,33 @@ fn a_cancelled_call_leaves_no_generation_behind() {
 }
 
 #[test]
+fn a_call_that_was_cancelled_before_the_editor_heard_it_starts_nothing() {
+    let mut a = agent(true);
+    step_until_settled(&mut a.h);
+    delete_a_way(a.app_mut(), 0);
+    let starts = a.app().road_starts;
+    let host = Host::Editor(a.host.clone());
+    let needs = MapNeeds {
+        roads: true,
+        ..Default::default()
+    };
+    a.rt.block_on(async {
+        let call = host.map(needs);
+        tokio::select! {
+            biased;
+            _ = call => panic!("nobody has answered"),
+            // the call has been polled once: its request is on the way
+            () = std::future::ready(()) => {}
+        }
+    });
+    // the frame that hears of the cancelled call is one before the one that takes its request
+    assert!(a.app().agent_calls.as_ref().unwrap().take_roads_given_up());
+    a.h.run_steps(3);
+    assert_eq!(a.app().road_starts, starts);
+    assert!(a.app().edit.session().unwrap().dirty);
+}
+
+#[test]
 fn a_cancelled_call_leaves_a_generation_alone_that_the_user_asked_for() {
     let (mut a, tx) = edited_behind_a_stopping_one();
     let starts = a.app().road_starts;

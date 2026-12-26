@@ -43,7 +43,7 @@ level, to read why.
 
 One generation of the roads runs at a time. When you press Ctrl+R, edit a road, the terrain or an object, or change a setting
 the roads depend on while one runs, it is stopped and a new one starts with everything you changed; however often you do that
-meanwhile, one follows. Stopping takes a second or two as a rule, and up to a minute on a large map while the streams are laid; the level says *Stopping the last
+meanwhile, one follows. Stopping takes a few seconds, and up to a minute on a large map while the streams are read; the level says *Stopping the last
 generation* for that time.
 
 Hover a row to see its key; **F1** lists all [keyboard shortcuts](shortcuts.md) of the level you are in, and **Ctrl+B** builds.
