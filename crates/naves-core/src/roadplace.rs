@@ -766,9 +766,9 @@ struct Placer<'a> {
     trim: BTreeMap<Arm, f64>,
     /// The road that a trimmed arm ends under: its end has to lie wholly under it (see [`crate::overlay_end`]).
     under: BTreeMap<Arm, EndUnder>,
-    /// The two arms of the road above a trimmed arm, where they have different looks: the piece that lies across the
-    /// crossing has the look of one of them, which is known once it is laid ([`Placer::end_under_of`]).
-    mixed_tops: BTreeMap<Arm, (Arm, Arm)>,
+    /// The arms above a trimmed arm, where they have different looks: the piece that lies across the crossing has the
+    /// look of one of them, which is known once it is laid ([`Placer::end_under_of`]).
+    mixed_tops: BTreeMap<Arm, Vec<Arm>>,
     /// Link boundaries `(chain, k)` between link `k` and `k + 1` where the chain is interrupted: it is the
     /// lower road at an overlay and the higher road lies across it.
     cuts: BTreeSet<(usize, usize)>,
@@ -1141,22 +1141,25 @@ impl<'a> Placer<'a> {
             return;
         }
         self.trim.insert(arm, default_depth(half));
-        // where the road above changes its colour at the crossing, the arm whose piece lies there tells its surface: until
-        // the pieces are laid, the one that the crossing counts to on that road
-        let mixed = self
+        // where the arms above have different colours, the one whose piece lies at the crossing tells the surface: until
+        // the pieces are laid, the one that the crossing counts to on the road that goes through
+        let mixed = top
+            .windows(2)
+            .any(|w| matches!(w, [p, q] if self.look(p.0) != self.look(q.0)));
+        let covering = self
             .top_pair(top)
-            .filter(|(p, q)| self.look(p.0) != self.look(q.0));
-        let covering = mixed
+            .filter(|_| mixed)
             .map(|(p, q)| if self.enters(p) { p } else { q })
             .or(top.first().copied());
         let top_family = covering
             .and_then(|a| self.graph.stretches.get(a.0))
             .map(|s| s.family);
         let top_look = covering.map_or(RoadLook::Own, |a| self.look(a.0));
-        match mixed {
-            Some(pair) => self.mixed_tops.insert(arm, pair),
-            None => self.mixed_tops.remove(&arm),
-        };
+        if mixed {
+            self.mixed_tops.insert(arm, top.to_vec());
+        } else {
+            self.mixed_tops.remove(&arm);
+        }
         let top = self.top_line(top);
         self.under.insert(
             arm,
@@ -1181,26 +1184,29 @@ impl<'a> Placer<'a> {
             })
     }
 
-    /// The road that `arm` ends under. Where that road changes its colour at the crossing, its surface is that of the piece
-    /// that lies across it, if the road is laid already.
+    /// The road that `arm` ends under. Where the arms above have different colours, its surface is that of the piece that
+    /// lies across the crossing, of those laid already.
     fn end_under_of(&self, arm: Arm) -> Option<EndUnder> {
         let mut under = self.under.get(&arm).cloned()?;
-        let Some(&(p, q)) = self.mixed_tops.get(&arm) else {
+        let Some(tops) = self.mixed_tops.get(&arm) else {
             return Some(under);
         };
-        let ids = [self.stretch_id(p.0), self.stretch_id(q.0)];
-        let across = self.arm_point(p).and_then(|at| {
-            let off = |road: &PlacedRoad| {
-                let ends = [road.start, road.end].map(|end| (end.x, end.y));
-                crate::flat::segment_distance(at, ends[0], ends[1])
-            };
-            self.out
-                .roads
-                .iter()
-                .filter(|road| road.kind == PlacedKind::Piece)
-                .filter(|road| ids.iter().flatten().any(|id| *id == road.slot.stretch))
-                .min_by(|a, b| off(a).total_cmp(&off(b)))
-        });
+        let ids: Vec<String> = tops.iter().filter_map(|a| self.stretch_id(a.0)).collect();
+        let across = tops
+            .first()
+            .and_then(|a| self.arm_point(*a))
+            .and_then(|at| {
+                let off = |road: &PlacedRoad| {
+                    let ends = [road.start, road.end].map(|end| (end.x, end.y));
+                    crate::flat::segment_distance(at, ends[0], ends[1])
+                };
+                self.out
+                    .roads
+                    .iter()
+                    .filter(|road| road.kind == PlacedKind::Piece)
+                    .filter(|road| ids.contains(&road.slot.stretch))
+                    .min_by(|a, b| off(a).total_cmp(&off(b)))
+            });
         if let Some(road) = across {
             under.top_family = Some(road.family);
             under.top_look = RoadLook::of_model(&road.model);

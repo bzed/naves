@@ -493,3 +493,60 @@ fn a_grey_loop_that_comes_back_to_its_own_crossing_is_laid_whole() {
     assert!((290.0..=350.0).contains(&laid), "{laid} m laid of 340 m");
     assert!(net.gaps.is_empty(), "{:?}", net.gaps);
 }
+
+#[test]
+fn a_loop_that_ends_under_three_arms_goes_by_the_piece_it_lies_on() {
+    let catalog = synthetic_catalog();
+    // a road from the south goes on as a loop that comes back from the east, and a fourth arm leads west. The loop starts
+    // on the row of pieces of the southern road, whichever of the three other arms comes first and whether the
+    // straightest two of them have one colour or not. Where its opaque part ends, by colours and the way id of that road:
+    let start = |stem_grey: bool, loop_grey: bool, west_grey: bool, (stem, west): (i64, i64)| {
+        let paint = |is: bool, f: Feature| if is { grey(f) } else { f };
+        let crossing = (500.0, 500.0);
+        let round = [
+            crossing,
+            (500.0, 570.0),
+            (570.0, 570.0),
+            (570.0, 500.0),
+            crossing,
+        ];
+        let features = [
+            paint(
+                stem_grey,
+                tertiary(stem, &[1, 2], &[(500.0, 380.0), crossing]),
+            ),
+            paint(loop_grey, tertiary(2, &[2, 3, 4, 5, 2], &round)),
+            paint(
+                west_grey,
+                tertiary(west, &[2, 6], &[crossing, (380.0, 540.0)]),
+            ),
+        ];
+        let net = place(&features, &catalog);
+        caps(&net)
+            .into_iter()
+            .filter(|r| r.slot.stretch.starts_with("2:") && (r.start.x - 500.0).abs() < 0.1)
+            .map(|r| r.start.y.max(r.end.y))
+            .next()
+            .expect("the cap at the start of the loop")
+    };
+    for loop_grey in [false, true] {
+        let mut at = Vec::new();
+        for stem_grey in [false, true] {
+            let found: Vec<f64> = [(1, 3), (3, 1)]
+                .into_iter()
+                .flat_map(|ids| [false, true].map(|west| (ids, west)))
+                // all brown, the crossing has a junction piece or none, but no change of colour
+                .filter(|(_, west)| stem_grey || loop_grey || *west)
+                .map(|(ids, west)| start(stem_grey, loop_grey, west, ids))
+                .collect();
+            for y in &found {
+                assert!(
+                    (y - found[0]).abs() < 0.2,
+                    "{stem_grey} {loop_grey}: {found:?}"
+                );
+            }
+            at.push(found[0]);
+        }
+        assert!((at[0] - at[1]).abs() > 1.0, "the colour matters: {at:?}");
+    }
+}
