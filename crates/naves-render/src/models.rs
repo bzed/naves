@@ -103,6 +103,13 @@ impl ModelTexture {
         &self.levels
     }
 
+    /// The hash of the sides and pixels of the largest level: a picture is looked up by it quickly, and
+    /// [`ModelTexture::is_same_as`] tells the ones it collides with apart.
+    #[must_use]
+    pub const fn hash(&self) -> u64 {
+        self.hash
+    }
+
     /// The bytes that the levels take, as they go to the graphics card.
     #[must_use]
     pub fn bytes(&self) -> u64 {

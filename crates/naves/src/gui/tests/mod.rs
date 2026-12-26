@@ -34,6 +34,7 @@ mod gizmo_tool;
 mod ground_edit;
 mod layers;
 mod levels;
+mod model_library;
 mod models;
 mod mods;
 mod objects;

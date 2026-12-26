@@ -20,17 +20,20 @@ use naves_core::imagery::TileImagery;
 use naves_core::render::{MapLayer, Overlay, RenderRequest, render_layer, render_topdown};
 use naves_render::{
     Camera, CameraInput, DEPTH_CLEAR, DVec2, DVec3, Drape, Ground, Hit, LoadedModels, MAX_LAYERS,
-    Marks, ObjectLook, ObjectSet, Renderer, Scene, StandInKind, Terrain, Tiling, ViewPreset,
+    Marks, ObjectKey, ObjectLook, ObjectSet, Renderer, Scene, StandInKind, TRIANGLE_BUDGET,
+    Terrain, Tiling, ViewPreset, choose_models,
 };
 
 use super::gizmo::GizmoPointer;
 use super::map::{OverlayScreen, layer_data, paint_overlay};
+use super::model_library::{self, ModelLibrary, ModelSource};
 use super::stand_ins::{self, Ghost, Site, StandIns};
 use super::{
     DragRole, Footing, GpuInfo, Pointed, ViewEvent, ViewFocus, ViewFrame, ViewKind, Viewport,
     WorldPoint, drag_role, zoom_factor,
 };
 use crate::gui::edit::gizmo::{Eye, Gizmo};
+use crate::gui::models::Read;
 use crate::gui::shortcuts::{Movement, PAN_VIEWS_PER_S, ZOOM_PER_S};
 
 /// The depth buffer of the view's own picture. The window's format has 24 bits for a whole number: with the near plane
@@ -85,6 +88,11 @@ pub struct TerrainViewport {
     layers: BTreeMap<MapLayer, (u64, Drape)>,
     /// The boxes that stand for the objects.
     stand_ins: StandIns,
+    /// The models that the objects are drawn as, read on threads, and the catalogue it belongs to.
+    models: Option<ModelLibrary>,
+    models_of: Option<stand_ins::Same<Read>>,
+    /// No model at all, for the scene while there is no catalogue to read one from.
+    no_models: LoadedModels,
     /// The identity of the box of what is acted on, which is drawn and not picked.
     ghost_set: Option<u64>,
     /// Boxes to show in place of them.
@@ -129,6 +137,9 @@ impl TerrainViewport {
             base: None,
             layers: BTreeMap::new(),
             stand_ins: StandIns::default(),
+            models: None,
+            models_of: None,
+            no_models: LoadedModels::default(),
             ghost_set: None,
             #[cfg(test)]
             fixed_objects: None,
@@ -154,7 +165,12 @@ impl TerrainViewport {
 
     /// Brings the scene up to date with `frame`: the terrain when the heights are new, the pictures when their
     /// generation is, and the opacities always. `None` while the map cannot be shown.
-    fn sync(&mut self, ctx: &egui::Context, frame: &ViewFrame<'_>) -> Option<Arc<RwLock<Scene>>> {
+    fn sync(
+        &mut self,
+        ctx: &egui::Context,
+        frame: &ViewFrame<'_>,
+        rect: egui::Rect,
+    ) -> Option<Arc<RwLock<Scene>>> {
         let shown = self.choose_heights(frame);
         let heights = &shown;
         let fresh_heights = self
@@ -233,23 +249,15 @@ impl TerrainViewport {
         self.ghost_set = ghost.as_ref().map(|set| set.objects.id());
         let let_go = self.stand_ins.let_go(&frame.objects);
         objects.extend(ghost);
+        self.renew_models(ctx, frame.objects.models);
         let mut guard = scene.write().ok()?;
         guard.objects = objects;
         guard.look = stand_ins::look(ctx.pixels_per_point());
         guard.marks.clone_from(&frame.objects.shown.marks);
-        if let Some(key) = let_go {
-            // as during the drag that has just ended
-            for selected in &mut guard.marks.selected {
-                if *selected == key {
-                    *selected = stand_ins::GHOST;
-                }
-            }
-            guard.marks.hidden = Some(key);
-        }
-        if matches!(frame.objects.ghost, Some(Ghost::Hanging(_))) {
-            // the outline of a box that is being acted on
-            guard.marks.hovered = Some(stand_ins::GHOST);
-        }
+        let hanging = matches!(frame.objects.ghost, Some(Ghost::Hanging(_)));
+        mark_the_ghost(&mut guard, let_go, hanging);
+        let models = self.scene_models(&guard, rect, ctx);
+        guard.models = models;
         if let Some((_, base)) = &self.base {
             guard.base = base.clone();
         }
@@ -257,6 +265,49 @@ impl TerrainViewport {
         guard.opacities = opacities;
         drop(guard);
         Some(scene)
+    }
+
+    /// Makes the library the models are read with new when the catalogue changed: what the old one still reads never
+    /// shows.
+    fn renew_models(&mut self, ctx: &egui::Context, read: Option<&Arc<Read>>) {
+        let of = stand_ins::Same::of(read);
+        if self.models_of.as_ref() == Some(&of) {
+            return;
+        }
+        self.models = read.map(|read| {
+            let source: Arc<dyn ModelSource> = read.clone();
+            ModelLibrary::new(source, ctx.clone(), model_threads(), model_library::MEMORY)
+        });
+        self.models_of = Some(of);
+    }
+
+    /// The models that the scene of this frame draws, and what the next frame wants of them: only what the library
+    /// has read, and the models of what is nearest first. The camera is the one of the last frame, which `show` takes
+    /// after the scene is up to date.
+    fn scene_models(
+        &mut self,
+        scene: &Scene,
+        rect: egui::Rect,
+        ctx: &egui::Context,
+    ) -> LoadedModels {
+        let Some(library) = &mut self.models else {
+            return Arc::clone(&self.no_models);
+        };
+        library.poll();
+        let Some(camera) = self.camera else {
+            return library.loaded().clone();
+        };
+        let triangles = |path: &str| library.triangles(path);
+        let chosen = choose_models(
+            &camera,
+            picture_size(rect, ctx.pixels_per_point()),
+            &scene.objects,
+            &scene.marks,
+            &triangles,
+            TRIANGLE_BUDGET,
+        );
+        library.want(&chosen.wanted);
+        library.loaded().clone()
     }
 
     /// The pictures of the layers over the base map, drawn again when their generation is new, and their opacities.
@@ -839,7 +890,7 @@ impl Viewport for TerrainViewport {
         if w < 1.0 || h < 1.0 {
             return Vec::new();
         }
-        let Some(scene) = self.sync(ui.ctx(), frame) else {
+        let Some(scene) = self.sync(ui.ctx(), frame, rect) else {
             return Vec::new();
         };
         let Ok(guard) = scene.read() else {
@@ -914,8 +965,9 @@ impl Viewport for TerrainViewport {
         let callback = SceneCallback {
             scene: Arc::clone(&scene),
             camera,
-            size: (to_px(rect.width() * ppp), to_px(rect.height() * ppp)),
+            size: picture_size(rect, ppp),
             gpu: self.gpu,
+            ctx: ui.ctx().clone(),
         };
         ui.painter()
             .add(egui_wgpu::Callback::new_paint_callback(rect, callback));
@@ -1054,9 +1106,42 @@ impl Viewport for TerrainViewport {
     }
 
     #[cfg(test)]
+    fn model_library(&self) -> Option<&ModelLibrary> {
+        self.models.as_ref()
+    }
+
+    #[cfg(test)]
     fn set_inline_objects(&mut self, count: usize) {
         self.stand_ins.inline = count;
     }
+}
+
+/// The marks of what is acted on: its box is blue while it hangs at the pointer, and the box it was let go at takes the
+/// marks of the one that is drawn in its place.
+fn mark_the_ghost(scene: &mut Scene, let_go: Option<ObjectKey>, hanging: bool) {
+    if let Some(key) = let_go {
+        // as during the drag that has just ended
+        for selected in &mut scene.marks.selected {
+            if *selected == key {
+                *selected = stand_ins::GHOST;
+            }
+        }
+        scene.marks.hidden = Some(key);
+    }
+    if hanging {
+        scene.marks.hovered = Some(stand_ins::GHOST);
+    }
+}
+
+/// The threads that read models: at most four, and half of what the machine has.
+fn model_threads() -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    (cores / 2).clamp(1, 4)
+}
+
+/// The size of the view's picture in the window's pixels, which the renderer and the choice of the models take.
+fn picture_size(rect: egui::Rect, scale: f32) -> (u32, u32) {
+    (to_px(rect.width() * scale), to_px(rect.height() * scale))
 }
 
 /// Window pixels, at least 1.
@@ -1077,6 +1162,8 @@ struct SceneCallback {
     camera: Camera,
     size: (u32, u32),
     gpu: GpuInfo,
+    /// To ask for the frame that sends the models that are loaded and not on the card yet.
+    ctx: egui::Context,
 }
 
 /// The renderer and the texture it draws into, kept between frames.
@@ -1258,6 +1345,10 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
         state
             .renderer
             .prepare(device, queue, &scene, &self.camera, size);
+        // a model that is loaded but not on the card yet comes with the frames that follow
+        if state.renderer.is_sending_models() {
+            self.ctx.request_repaint();
+        }
         let Some(target) = &state.target else {
             return Vec::new();
         };
@@ -1415,6 +1506,7 @@ mod gpu_callback {
             camera,
             size,
             gpu: info(),
+            ctx: egui::Context::default(),
         }
     }
 

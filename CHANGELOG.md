@@ -68,10 +68,11 @@ All notable changes to this project are documented here. The format follows
   `build/report.json`, their addons, a check of the installed models and loot entries for stands and shacks.
 - The 3D view shows the objects of the map as boxes: road pieces, junctions, bridges, rails, trees and the models you
   placed (not the wires of power lines), each with the size of its model and standing, turned, leaned and scaled as in
-  the built map. The colour tells buildings, plants, props, bridges and roads apart; a model that neither the game nor
+  the built map; a building or a prop shows that box until its model is read. The colour tells buildings, plants, props, bridges and roads apart; a model that neither the game nor
   the chosen mods have is a grey cube with an orange mark over it, and the box of a bridge ends at its deck. The boxes
   come and go with the layers *Objects* and *Trees*, and the one under the pointer and the selected ones are
   highlighted. They stay while the roads are built again with **Ctrl+R**.
+- The 3D view shows buildings and props, also those of mods, with their shape and textures instead of a plain box.
 - The 3D view shows the forest objects (with the layer *Objects*) and the rocks (with the layer *Trees*) as boxes too.
   They can be selected, moved, turned and taken away there, and models can be placed on them.
 - Models can be placed in the 3D view: the picked model hangs at the pointer as a see-through box, turned with

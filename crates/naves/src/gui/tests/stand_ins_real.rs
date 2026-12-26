@@ -22,12 +22,14 @@ use egui::Key;
 use egui_kittest::Harness;
 use naves_core::edits::By;
 use naves_core::edits::objects::{HeightMode, NewModel};
+use naves_core::heightmap::Heightmap;
 use naves_core::objects::PlacedObject;
 use naves_core::render::MapLayer;
 use naves_export::generate::Generated;
+use naves_export::model_catalog::{Category, ModelCatalog, ModelInfo};
 use naves_render::{
-    Camera, DVec3, Ground, Instance, Marks, ObjectKey, ObjectSet, Objects, OffscreenRenderer,
-    Scene, StandInKind, Terrain, Tiling,
+    Camera, DVec3, Ground, Instance, Marks, ModelMesh, ModelVertex, ObjectKey, ObjectSet, Objects,
+    OffscreenRenderer, Scene, StandInKind, Terrain, Tiling,
 };
 
 use super::gizmo_tool::{gizmo, take};
@@ -38,8 +40,10 @@ use super::*;
 use crate::gui::edit::EditState;
 use crate::gui::edit::gizmo::{Axis, Eye, Handle};
 use crate::gui::edit::hit::Target;
+use crate::gui::models::Read;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::viewport::gizmo::shapes;
+use crate::gui::viewport::model_library::{MEMORY, ModelLibrary, ModelSource};
 use crate::gui::viewport::stand_ins::{Catalogues, built, is_laid_on_the_ground};
 use crate::gui::viewport::terrain::screen_of;
 use crate::gui::viewport::{ViewFocus, WorldPoint, default_views};
@@ -966,4 +970,300 @@ fn the_gizmo_in_a_real_project() {
         h.state_mut().delete_object(id).unwrap();
         h.run_steps(3);
     }
+}
+
+// ---- the models of a real game ----
+
+/// How far the box of a mesh may fall short of the box of the catalogue, in metres: a part that is attached to another
+/// sticks out of it, which the catalogue's box does not have.
+const BOX_SLACK_M: f32 = 0.05;
+
+/// The catalogue of the installed game, with the cache that keeps its indexes.
+fn real_catalogue() -> ModelCatalog {
+    let dirs = crate::user_prefs::locate_game().expect("the game is installed");
+    ModelCatalog::open(&dirs.dayz, &[], "english", &dirs.cache_dir.join("catalog"))
+        .expect("the models of the game")
+}
+
+/// `count` models of `categories`, evenly spread over the catalogue sorted by path.
+fn spread(catalog: &ModelCatalog, categories: &[Category], count: usize) -> Vec<ModelInfo> {
+    let mut all: Vec<ModelInfo> = catalog
+        .models()
+        .iter()
+        .filter(|model| categories.contains(&model.category))
+        .cloned()
+        .collect();
+    all.sort_by(|one, other| one.path.cmp(&other.path));
+    let step = all.len().max(1).div_ceil(count);
+    all.into_iter().step_by(step).take(count).collect()
+}
+
+/// A model whose mesh is not the box that the catalogue has for it: its path, the box of the mesh and the one of the
+/// catalogue.
+type ShortBox = (String, [f32; 3], [f32; 3], [f32; 3], [f32; 3]);
+
+/// The box of the points of `mesh`, in the space of a model: the one of the catalogue.
+fn box_of(mesh: &ModelMesh) -> ([f32; 3], [f32; 3]) {
+    let covered = |min: Option<[f32; 3]>, max: Option<[f32; 3]>, vertex: &ModelVertex| {
+        let mut min = min.unwrap_or([f32::INFINITY; 3]);
+        let mut max = max.unwrap_or([f32::NEG_INFINITY; 3]);
+        for axis in 0..3 {
+            min[axis] = min[axis].min(vertex.at[axis]);
+            max[axis] = max[axis].max(vertex.at[axis]);
+        }
+        (Some(min), Some(max))
+    };
+    let (min, max) = mesh
+        .vertices()
+        .iter()
+        .fold((None, None), |(min, max), vertex| covered(min, max, vertex));
+    (min.unwrap_or([0.0; 3]), max.unwrap_or([0.0; 3]))
+}
+
+/// Metres as a value of the matrix of an instance.
+fn metres(v: f64) -> f32 {
+    #[expect(clippy::cast_possible_truncation, reason = "metres of a map")]
+    let narrowed = v as f32;
+    narrowed
+}
+
+/// The models of a real game, read one by one through the source that the window uses: how many there are, which of
+/// them fail and whether each keeps the shape that the catalogue has for it.
+#[test]
+#[ignore = "needs DayZ"]
+fn models_of_a_real_game() {
+    let catalog = real_catalogue();
+    let chosen = spread(
+        &catalog,
+        &[Category::Buildings, Category::Props, Category::Military],
+        200,
+    );
+    println!(
+        "{} of the {} buildings, props and military structures, of {} models",
+        chosen.len(),
+        catalog
+            .models()
+            .iter()
+            .filter(|m| matches!(
+                m.category,
+                Category::Buildings | Category::Props | Category::Military
+            ))
+            .count(),
+        catalog.models().len()
+    );
+    let source: Arc<dyn ModelSource> = Arc::new(Read {
+        catalog,
+        items: Vec::new(),
+    });
+    let mut read = 0_usize;
+    let mut failed: Vec<String> = Vec::new();
+    let mut short: Vec<ShortBox> = Vec::new();
+    let mut slowest = (std::time::Duration::ZERO, String::new());
+    for model in &chosen {
+        let path: Arc<str> = Arc::from(model.path.as_str());
+        let start = Instant::now();
+        let mut job = std::iter::once(Arc::clone(&path));
+        let mut result = None;
+        source.serve(&mut job, &mut |_, got| result = Some(got));
+        let took = start.elapsed();
+        if took > slowest.0 {
+            slowest = (took, model.path.clone());
+        }
+        match result {
+            Some(Ok(mesh)) => {
+                read += 1;
+                let (min, max) = box_of(&mesh);
+                let short_of = |axis: usize| {
+                    min[axis] > model.bounds.min[axis] + BOX_SLACK_M
+                        || max[axis] < model.bounds.max[axis] - BOX_SLACK_M
+                };
+                if (0..3).any(short_of) {
+                    short.push((
+                        model.path.clone(),
+                        min,
+                        max,
+                        model.bounds.min,
+                        model.bounds.max,
+                    ));
+                }
+            }
+            Some(Err(why)) => failed.push(format!("{}: {why}", model.path)),
+            None => failed.push(format!("{}: no answer", model.path)),
+        }
+    }
+    println!(
+        "{read} read, {} failed, slowest {:.3} s ({})",
+        failed.len(),
+        slowest.0.as_secs_f64(),
+        slowest.1
+    );
+    for why in &failed {
+        println!("failed: {why}");
+    }
+    println!(
+        "{} of {read} have a box smaller than the catalogue's by more than {} cm",
+        short.len(),
+        BOX_SLACK_M * 100.0
+    );
+    for (path, min, max, want_min, want_max) in &short {
+        println!(
+            "short: {path}\n  the mesh {min:?} .. {max:?}\n  the catalogue {want_min:?} .. {want_max:?}"
+        );
+    }
+    assert!(read >= 190, "only {read} of {} were read", chosen.len());
+    assert!(
+        short.len() * 20 <= read,
+        "{} of {read} have no box",
+        short.len()
+    );
+}
+
+/// Twelve different buildings of the installed game in two rows, seen from above at an angle, as
+/// `task-5-houses.png`: the same path that the window takes, the source, the library and the scene.
+#[test]
+#[ignore = "needs DayZ"]
+#[expect(clippy::too_many_lines, reason = "one picture of one row of houses")]
+fn houses_of_a_real_game() {
+    let out = env_path("NAVES_3D_OUT");
+    let catalog = real_catalogue();
+    let chosen: Vec<ModelInfo> = spread(&catalog, &[Category::Buildings], 120)
+        .into_iter()
+        // a proxy is the ruin of a building and draws as its frame; a house shows walls, a roof and windows
+        .filter(|model| !model.path.contains("\\proxy\\"))
+        .filter(|model| {
+            let [width, height, length] = model.bounds.size();
+            (8.0..30.0).contains(&length) && height > 3.0 && width > 5.0
+        })
+        .take(12)
+        .collect();
+    assert_eq!(chosen.len(), 12, "12 buildings of the game");
+    let read = Arc::new(Read {
+        catalog,
+        items: Vec::new(),
+    });
+    let source: Arc<dyn ModelSource> = Arc::clone(&read) as Arc<dyn ModelSource>;
+    let mut library = ModelLibrary::new(source, egui::Context::default(), 4, MEMORY);
+    let paths: Vec<Arc<str>> = chosen.iter().map(|m| Arc::from(m.path.as_str())).collect();
+    let start = Instant::now();
+    loop {
+        library.poll();
+        library.want(&paths);
+        let left = library.is_reading();
+        assert!(
+            start.elapsed() < 6 * crate::gui::testing::HANG_GUARD,
+            "the models of the houses: {} of {}",
+            library.loaded().len(),
+            paths.len()
+        );
+        if library.loaded().len() == paths.len() || !left {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    println!(
+        "{} of {} houses read in {:.1} s",
+        library.loaded().len(),
+        paths.len(),
+        start.elapsed().as_secs_f64()
+    );
+    // flat ground, large enough for the two rows
+    let side = 320_u32;
+    let heights = Heightmap {
+        size: side,
+        cell_m: 1.0,
+        h: vec![0.0; usize::try_from(side * side).unwrap()],
+    };
+    let terrain = Terrain::new(Arc::new(heights));
+    let tiling = Tiling::from(&terrain);
+    let mut instances = Vec::new();
+    for half in 0..2_usize {
+        let mut east = 30.0_f64;
+        for (i, model) in chosen.iter().skip(half * 6).take(6).enumerate() {
+            let Some(mesh) = library.loaded().get(&*paths[half * 6 + i]) else {
+                continue;
+            };
+            let (min, max) = box_of(mesh);
+            let width = f64::from(max[0] - min[0]);
+            // the model is placed by its middle across and along, and stands with its floor on the ground
+            let across = f64::midpoint(f64::from(min[0]), f64::from(max[0]));
+            let along = f64::midpoint(f64::from(min[2]), f64::from(max[2]));
+            let centre = east + width / 2.0;
+            let north = 90.0 + f64::from(u8::try_from(half).unwrap_or(0)) * 90.0;
+            let [_, _, length] = model.bounds.size();
+            println!(
+                "{:>5.1} x {:>5.1} m at {centre:.1} east, {north:.1} north: {}",
+                width,
+                f64::from(length),
+                model.path
+            );
+            instances.push(Instance {
+                key: ObjectKey::Placed(u64::try_from(half * 6 + i).unwrap_or(0)),
+                matrix: [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [
+                        metres(centre - across),
+                        metres(north - along),
+                        metres(-f64::from(min[1])),
+                        1.0,
+                    ],
+                ],
+                bbox_min: min,
+                bbox_max: max,
+                kind: StandInKind::Building,
+                lift: [0.0; 4],
+                model: Some(Arc::clone(&paths[half * 6 + i])),
+            });
+            east = centre + width / 2.0 + 8.0;
+        }
+    }
+    let camera = Camera {
+        eye: DVec3::new(140.0, 0.0, 85.0),
+        yaw: 0.0,
+        pitch: -26.0_f64.to_radians(),
+        ..Camera::default()
+    };
+    let scene = Scene {
+        terrain,
+        base: naves_render::Drape {
+            image: Arc::new(image::RgbaImage::from_pixel(
+                4,
+                4,
+                image::Rgba([90, 110, 60, 255]),
+            )),
+            generation: 1,
+        },
+        layers: Vec::new(),
+        opacities: Vec::new(),
+        sky: [0.62, 0.72, 0.84],
+        objects: vec![ObjectSet::new(
+            Arc::new(Objects::new(instances, tiling)),
+            1.0,
+        )],
+        look: crate::gui::viewport::stand_ins::look(1.0),
+        marks: Marks::default(),
+        models: library.loaded().clone(),
+    };
+    let mut renderer = OffscreenRenderer::new().expect("a graphics device");
+    println!("adapter: {}", renderer.adapter_name());
+    // a frame sends a few megabytes of models: the picture is the one of the frame that has them all
+    let mut picture = renderer.render(&scene, &camera, (1600, 900)).unwrap();
+    for _ in 0..12 {
+        if !renderer.is_sending_models() {
+            break;
+        }
+        picture = renderer.render(&scene, &camera, (1600, 900)).unwrap();
+    }
+    picture.save(out.join("task-5-houses.png")).unwrap();
+    println!(
+        "{} models drawn with {} triangles, {} boxes beside them",
+        renderer.models_drawn(),
+        renderer.triangles_drawn(),
+        renderer.boxes_drawn()
+    );
+    assert!(
+        renderer.models_drawn() >= 10,
+        "the houses are drawn as models"
+    );
 }

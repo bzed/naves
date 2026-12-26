@@ -245,21 +245,32 @@ and rocks again and so takes longer than the roads alone: on the Berchtesgaden e
 The whole map is draped as one picture of up to 4096 pixels on a side; layers and the base map are drawn again when
 the map changes (an edit, a new build), not when you fade a layer.
 
-### Objects as boxes
+### Objects
 
-Every object the build places, except the wires of power lines, and every model you placed stands in the 3D view as a
-plain box: as large as the model, turned, leaned and scaled as the game will show it, at the height it gets there. Not shown is
-an object that an edit keeps after the build stopped making it (the finding
-[`orphaned_edit`](troubleshooting.md#roads)): it is in the built map, but has no box. The colour says what it is:
+Every object the build places, except the wires of power lines, and every model you placed stands in the 3D view where
+the game will have it: turned, leaned and scaled as the world file says, at the height it gets there. A **building** or a
+**prop** shows its own shape with its own textures, the ones of the game and of the chosen mods alike, as soon as the view
+has read it: you see the walls, the roof, the windows and the doors. Not shown is an object that an edit keeps after the
+build stopped making it (the finding [`orphaned_edit`](troubleshooting.md#roads)): it is in the built map, but has
+nothing in the view.
+
+These stay boxes, as large as the model:
 
 | Box | Object |
 |---|---|
-| Light sand | Buildings and military structures |
+| Light sand | A building or a military structure that is not read yet, or cannot be read |
 | Dark green | Trees, bushes and other plants |
-| Blue | Props: furniture, gear, vehicles, signs, tracks, rocks and all the rest |
+| Blue | A prop that is not read yet, or cannot be read |
 | Light grey-blue | Bridges and bridge panels |
 | Almost black, flat on the ground | Road pieces and junctions |
 | Grey, 1 m, with an orange diamond over it | A model that neither the game nor the chosen mods have, nor the [plants of Náves](#every-model-of-the-game) |
+
+A model becomes a box again when it is too far to be seen at all: where its longest side is shorter than 12 pixels on
+the screen, the box says what stands there and the model is not read at all. A model that is read but not drawn yet, one
+that could not be read (a file that is damaged or missing), and one beyond what a frame may draw (10 million triangles of
+models) or beyond the memory for them (512 MiB, about a hundred large houses) keeps its box as well. The nearest models
+come first; where the memory fills, the farthest ones that are still loaded go, and they are not read again while there
+is no room for them. Nothing of this is in a file: the view reads the models from the game and the mods.
 
 Road pieces and junctions lie on the ground by their four corners. In the game they follow the ground everywhere; the
 view draws them over the ground between the corners where that is up to 43 cm higher. Far away, where the ground is drawn
@@ -269,19 +280,21 @@ over uneven ground, a road can also show through a low rise of the ground before
 stands on it is drawn over it, so that you see a plank on a road and can click it. Where road pieces overlap, one of them is
 drawn on top, and a click takes that one; while the layer is faded, the overlaps are darker than the rest of the road.
 
-The box of a bridge ends at its deck, so that you see the deck and what stands on it, and **Place** puts a model on the deck.
-What a bridge has above the deck, such as the truss of the metal bridge or a railing, is not shown until the view draws real models.
+A bridge keeps its box, and the box ends at its deck, so that you see the deck and what stands on it, and **Place**
+puts a model on the deck. What a bridge has above the deck, such as the truss of the metal bridge or a railing, is not
+shown.
 
-The boxes belong to the layers **Objects** and **Trees** of level 7: switch a layer off and its boxes are gone, and on
-another level they fade with it. The [forest objects](vegetation.md#forest-objects) go with **Objects** and the
-[rocks](vegetation.md#rocks) with **Trees**. The outlines that the Objects layer draws on the map are left out in 3D. With the Select
-tool, the box under the pointer gets a blue outline when a click would select it, and a selected one is blue all over; a
-bridge is marked as a whole. A click takes the box in front, not the ground behind it.
+The objects belong to the layers **Objects** and **Trees** of level 7: switch a layer off and its objects are gone, and
+on another level they fade with it, models and boxes alike. The [forest objects](vegetation.md#forest-objects) go with
+**Objects** and the [rocks](vegetation.md#rocks) with **Trees**. The outlines that the Objects layer draws on the map are
+left out in 3D. With the Select tool, what a click would select gets a blue outline and what is selected is blue all
+over, drawn over the model; a bridge is marked as a whole. Picking, selecting, moving and placing work on the box
+whatever is drawn there, so a click takes the box in front, not the ground behind it.
 
 A placed model shows at once when you place, move or change it, and moves with the ground while you brush. A deleted
 object goes at once; other changes to generated objects show when the roads are built again, as on the map. While the
 models of the game are still being read, road pieces, bridges and the plants of Náves have their size already and
-everything else is a grey cube.
+everything else is a grey cube, until the models of the buildings and the props are there.
 
 While the roads are built again from the start (**Ctrl+R**, **F5**, or new OpenStreetMap data), the map shows no roads
 and no generated objects, but the 3D view keeps the boxes of the last build until the new ones are there. Those cannot
@@ -291,9 +304,10 @@ there.
 
 ### Placing in 3D
 
-With **Place** (see [Placing models](#placing-models)) the picked model hangs at the pointer as a see-through box with a
-blue outline, of the size and turned the way it would be placed; **Alt+wheel** turns it and leaves the camera where it
-is. A click puts the model exactly where the box is, at scale 1, and selects it; **Ctrl+Z** takes it away again. A model
+With **Place** (see [Placing models](#placing-models)) the picked model hangs at the pointer, see-through and with a
+blue outline, of the size and turned the way it would be placed: its own shape where the view has read it, its box
+otherwise; **Alt+wheel** turns it and leaves the camera where it is. A click puts the model exactly where the box is, at
+scale 1, and selects it; **Ctrl+Z** takes it away again. A model
 that neither the game nor the chosen mods have hangs as the grey 1 m cube.
 
 Where it goes depends on the nearest thing under the pointer:
@@ -305,11 +319,12 @@ Where it goes depends on the nearest thing under the pointer:
 | A wall of one of these, a plant or a grey cube | Stands on the ground behind it |
 
 The status line says *on* and the name of the object when the model will stand on one. A road piece or a junction cannot:
-the game lays it on the ground at any height, so it goes on the ground below the top, and the status line says that. Until real models are drawn, the
-top is that of the box: on a model with a gable roof or with railings it is higher than what the game shows there. What
+the game lays it on the ground at any height, so it goes on the ground below the top, and the status line says that. The
+top is that of the box, which around a gable roof is the ridge and around a railing the handrail: a click there puts the
+model on the box there, which on the slope of a roof is in the air. What
 stands on the top is the point of the model that stands on the ground elsewhere (the zero of its author), so a
 foundation reaches below it in both cases. In the sky, on a wall or a plant with only the
-sky behind it, beyond the edge of the map and on a top more than 100 m from the ground no box hangs, a click places
+sky behind it, beyond the edge of the map and on a top more than 100 m from the ground nothing hangs, a click places
 nothing and the status line says why.
 
 ### Moving, turning and scaling in 3D
@@ -591,8 +606,8 @@ their groups. The models need the DayZ game install, the road pieces the DayZ Se
 - Pick a model in the list: the tool becomes **Place** and a dotted outline follows the pointer, turned the way the
   model would stand. **Click** puts it down where the pointer is, on the ground, at scale 1. The status line says what
   the next click places and how it is turned; beyond the edge of the map a click places nothing. Place stays the tool, so the next click puts another one down; **Esc**
-  goes back to Select. In the 3D view the model hangs as a box and can stand on other objects (see
-  [Placing in 3D](#placing-in-3d)).
+  goes back to Select. In the 3D view the model hangs as a see-through box or model and can stand on other objects
+  (see [Placing in 3D](#placing-in-3d)).
 - **Alt+wheel** turns what Place would put down by 15°, **Shift+Alt+wheel** by 1°.
 - **R** (**Rotate**): press on the selected model, drag around it, let go; the turn is a whole degree and one undo
   step. **Shift+R** (**Scale**): drag away from the model to grow it, towards it to shrink; the scale stays between
@@ -649,7 +664,7 @@ once the roads are built; until then the Objects level has only the models you p
   one undo step.
 - A forest object says *Placed in the forest*, or *From OpenStreetMap way/70* (the element it was mapped as).
 - A [rock](vegetation.md#rocks) is not on the Objects list: it has a mark like a tree
-  (a box in the 3D view), drawn and picked only where the trees are shown, and says *Placed as a big rock* or *Placed as a stone*.
+  (its model in the 3D view), drawn and picked only where the trees are shown, and says *Placed as a big rock* or *Placed as a stone*.
 - The properties name the model, the road stretch the build made it for, and **Replace with the picked model**: pick a
   model in the list and press it. **Reset** drops the edit and the build generates the object again. An object has one
   edit, so a replaced one is neither moved nor turned; the status line says so.
