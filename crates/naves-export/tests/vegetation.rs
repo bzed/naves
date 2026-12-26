@@ -119,6 +119,8 @@ enum Extras {
     Rail,
     /// The railway of [`Extras::Rail`] and, at [`UNLAID_AT`], a stretch too short for any piece of track.
     RailAndUnlaid,
+    /// A river through the forest at [`RIVER_Y`] and a ditch at [`DITCH_Y`].
+    Water,
     /// A railway with a right-angled corner, which the rail stage widens, and a row of oaks along its first leg.
     RailCorner,
 }
@@ -130,6 +132,10 @@ const UNLAID_LEN: f64 = 40.0;
 /// The railway of [`Extras::Rail`] runs from west to east at this y, its bridge between these x.
 const RAIL_Y: f64 = 500.0;
 const RAIL_BRIDGE: (f64, f64) = (400.0, 440.0);
+
+/// The river and the dry ditch of [`Extras::Water`] run from west to east at these y.
+const RIVER_Y: f64 = 500.0;
+const DITCH_Y: f64 = 620.0;
 
 /// What differs between the projects of the tests.
 #[derive(Clone, Copy)]
@@ -201,6 +207,13 @@ fn add_extras(opts: Opts, nodes: &mut Nodes, ways: &mut Ways) {
             nodes.push((85, lat_of(UNLAID_AT.1), lon_of(UNLAID_AT.0 + UNLAID_LEN)));
             nodes.push((86, lat_of(UNLAID_AT.1 + 3.0), lon_of(UNLAID_AT.0)));
             ways.push((43, vec![84, 85, 86], rail));
+        }
+    }
+    if opts.extras == Extras::Water {
+        for (id, y, kind) in [(95, RIVER_Y, "river"), (97, DITCH_Y, "ditch")] {
+            nodes.push((id, lat_of(y), lon_of(110.0)));
+            nodes.push((id + 1, lat_of(y), lon_of(890.0)));
+            ways.push((id, vec![id, id + 1], vec![("waterway", kind)]));
         }
     }
     if opts.extras == Extras::RailCorner {
@@ -2569,4 +2582,46 @@ fn a_tree_stands_with_its_zero_on_the_ground() {
 fn a_leaning_bush_stands_with_its_zero_on_the_ground() {
     let (generated, written) = sunk_plants();
     assert_zero_on_the_ground(&generated, &written, |_, tilt| tilt.angle > 0.0);
+}
+
+#[test]
+fn no_plant_stands_in_the_water_or_in_a_dry_bed_and_the_banks_have_trees() {
+    let opts = Opts {
+        density: 1.0,
+        slope: 0.01,
+        extras: Extras::Water,
+        ..Opts::default()
+    };
+    let (_dir, env, proj, p) = setup_with(opts);
+    let stages = Stages {
+        water: true,
+        ..on()
+    };
+    let generated = generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap();
+    assert!(generated.water_report.is_some());
+    let frame = naves_core::heightmap::MapGeo::new(&p).unwrap();
+    // how many plants stand between `from` and `to` metres from the waterway drawn at `y`, away from its ends
+    let beside = |y: f64, from: f64, to: f64| {
+        let [a, b] = [110.0, 890.0].map(|x| frame.to_map(lat_of(y), lon_of(x)).unwrap());
+        generated
+            .vegetation
+            .iter()
+            .filter(|o| (200.0..800.0).contains(&o.x))
+            .filter(|o| (from..to).contains(&segment_distance((o.x, o.y), a, b)))
+            .count()
+    };
+    // the bed of a river is 15 m wide, that of a ditch 1.5 m
+    assert_eq!(beside(RIVER_Y, 0.0, 7.5), 0);
+    assert_eq!(beside(DITCH_Y, 0.0, 0.75), 0);
+    assert!(beside(RIVER_Y, 7.5, 14.0) > 0, "no tree on the bank");
+    assert!(beside(DITCH_Y, 0.75, 5.0) > 0, "no tree beside the ditch");
+    // and the pieces of water keep nothing free where they lie in the bank: the stage's own check finds nothing
+    assert!(
+        generated
+            .violations
+            .iter()
+            .all(|v| v.rule.id() != "tree_in_water"),
+        "{:?}",
+        generated.violations
+    );
 }

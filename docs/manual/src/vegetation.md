@@ -18,6 +18,9 @@ Náves plants forests, scrub, orchards, hedges, tree rows and single trees from 
 **as built**: after the roads, rails, waterways, buildings, lots and your own objects are placed. Nothing is placed
 where one of them stands, and what grows beside a road, rail or river follows it when the build moved it.
 
+No plant, forest object or rock stands in the water as it is laid, in the bed of a river or stream (also a dry one) or on
+a culvert pipe. Banks and shores are planted down to the water.
+
 Trees are not objects of the build: they are written to the world after every other object, with the height of the
 terrain under them, and your edits of trees are kept by place (see below).
 

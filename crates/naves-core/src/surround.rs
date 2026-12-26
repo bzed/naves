@@ -224,9 +224,9 @@ impl Surroundings {
 
     /// Puts the waterways of OpenStreetMap ([`osm_surroundings`]) where the build put them: a water line with a stretch
     /// that a reach of `moved` was drawn on keeps that line as its [`BuiltLine::original`], is built on the moved line
-    /// and is as wide as the reach's channel at the top of its banks, and so is its strip of water bank. Water that did
-    /// not move keeps the line and the nominal width it has. A line has one width: a way with one moved reach takes the
-    /// width of the widest moved reach along all of it.
+    /// and is as wide as the reach's channel at the top of its banks. Water that did not move keeps the line and the
+    /// nominal width it has. A line has one width: a way with one moved reach takes the width of the widest moved reach
+    /// along all of it. The nominal strips of water bank are taken away: [`water_surroundings`] has the water as built.
     pub fn move_water(&mut self, moved: &[crate::water::network::MovedReach]) {
         let mut by_id: BTreeMap<String, Vec<&crate::water::network::MovedReach>> = BTreeMap::new();
         for reach in moved {
@@ -235,6 +235,9 @@ impl Surroundings {
                 .or_default()
                 .push(reach);
         }
+        self.kept.retain(|shape| {
+            shape.kind != KeepKind::WaterBank || !matches!(shape.outline, Outline::Strip { .. })
+        });
         for line in &mut self.lines {
             if line.kind != LineKind::Water {
                 continue;
@@ -246,19 +249,86 @@ impl Surroundings {
                 continue;
             };
             let half = reaches.iter().map(|reach| reach.top_m).fold(0.0, f64::max) / 2.0;
-            for shape in &mut self.kept {
-                if shape.kind == KeepKind::WaterBank
-                    && let Outline::Strip { line: at, half_m } = &mut shape.outline
-                    && *at == line.original
-                {
-                    at.clone_from(&built);
-                    *half_m = half;
-                }
-            }
             line.built = vec![built];
             line.half_width_m = half;
         }
     }
+}
+
+/// How far apart the rows are that a sheet of water is read in, in metres.
+const SHEET_ROW_M: f64 = 1.0;
+/// How far apart the places of a row are, in metres.
+const SHEET_STEP_M: f64 = 0.25;
+/// The most rows and the most places of a row that are read of one sheet: far more than the largest piece has.
+const SHEET_STEPS_MAX: f64 = 2000.0;
+/// The ground up to this much over the water belongs to it, in metres: the wet edge of the shore and the stones of a
+/// streambed, which reach out of its water.
+const WET_EDGE_M: f64 = 0.1;
+
+/// What the water keeps free as it is built, as [`KeepKind::WaterBank`] strips: the bed of every reach of `network`, dry or
+/// not, and the water of `sheets` where it stands over `ground` or no more than [`WET_EDGE_M`] under it. What of a sheet
+/// lies deeper in the ground, under the bank or beside a lake, keeps nothing free. No input makes it panic.
+#[must_use]
+pub fn water_surroundings(
+    network: &crate::water::network::FlowNetwork,
+    sheets: &[crate::water::wet::WaterSheet],
+    ground: &crate::heightmap::Heightmap,
+) -> Surroundings {
+    let _span = tracing::debug_span!("fn.surround.water").entered();
+    let mut out = Surroundings::default();
+    for reach in &network.reaches {
+        out.kept.push(strip(
+            KeepKind::WaterBank,
+            reach.points.clone(),
+            reach.channel.bed_m / 2.0,
+        ));
+    }
+    let steps = |length: f64, step: f64| (length / step).ceil().clamp(1.0, SHEET_STEPS_MAX);
+    for sheet in sheets {
+        let (length, width) = (2.0 * sheet.half_length_m, 2.0 * sheet.half_width_m);
+        let sizes = [length, width, sheet.surface_m];
+        if !sizes.iter().all(|v| v.is_finite()) || length <= 0.0 || width <= 0.0 {
+            continue;
+        }
+        let (rows, places) = (steps(length, SHEET_ROW_M), steps(width, SHEET_STEP_M));
+        let mut row = 0.0;
+        while row < rows {
+            let along = ((row + 0.5) / rows - 0.5) * length;
+            row += 1.0;
+            let at = |across: f64| {
+                (
+                    sheet.centre.0 + along * sheet.along.0 - across * sheet.along.1,
+                    sheet.centre.1 + along * sheet.along.1 + across * sheet.along.0,
+                )
+            };
+            // the first and the last wet place of the run that is open
+            let mut run: Option<(f64, f64)> = None;
+            let mut place = 0.0;
+            while place <= places {
+                let across = ((place + 0.5) / places - 0.5) * width;
+                let p = at(across);
+                let wet = place < places
+                    && sheet
+                        .surface_at(p)
+                        .is_some_and(|surface| surface + WET_EDGE_M > ground.sample_game(p.0, p.1));
+                run = match (run, wet) {
+                    (Some((from, _)), true) => Some((from, across)),
+                    (None, true) => Some((across, across)),
+                    (Some((from, to)), false) => {
+                        out.kept.push(strip(
+                            KeepKind::WaterBank,
+                            vec![at(from), at(to)],
+                            length / rows / 2.0,
+                        ));
+                        None
+                    }
+                    (None, false) => None,
+                };
+                place += 1.0;
+            }
+        }
+    }
+    out
 }
 
 /// How close the end of a piece and the start of the next must lie to be one run of the centre line.
@@ -850,7 +920,7 @@ fn way_surroundings(out: &mut Surroundings, projected: &Projected<'_>, scale: &S
 /// strips of their `width` tag, else 30 and 15 m real), and the lakes and river areas (the water beds of `land`) as
 /// [`KeepKind::WaterBank`] rings.
 ///
-/// Only with `water_lines` (true until the water stage supplies banks) the waterway lines are added too: as
+/// Only with `water_lines` the waterway lines are added too: as
 /// [`KeepKind::WaterBank`] strips and as [`BuiltLine`]s of [`LineKind::Water`] with `built` equal to `original`, at the
 /// nominal half widths of design 9.3 (a river half its `width` tag times the scale, else 3 m; a canal 3 m; a stream or brook
 /// 1 m; a ditch or drain 0.5 m, in map metres). A way with a node that cannot be projected is left out.
@@ -985,12 +1055,12 @@ mod move_water_tests {
     }
 
     #[test]
-    fn moved_water_is_followed_and_kept_free_where_it_was_built() {
+    fn moved_water_is_followed_where_it_was_built() {
         let (first, first_strip) = water("osm/way/60", 0.0);
         let (second, second_strip) = water("osm/way/61", 50.0);
         let mut around = Surroundings {
             lines: vec![first.clone(), second.clone()],
-            kept: vec![first_strip, second_strip.clone()],
+            kept: vec![first_strip, second_strip],
         };
         let to = vec![(0.0, 0.0), (50.0, 4.0), (100.0, 0.0)];
         around.move_water(&[MovedReach {
@@ -1004,11 +1074,7 @@ mod move_water_tests {
         assert_eq!(around.lines[0].built, std::slice::from_ref(&to));
         assert!((around.lines[0].half_width_m - 2.1).abs() < 1e-9);
         assert_eq!(around.lines[1], second);
-        let Outline::Strip { line, half_m } = &around.kept[0].outline else {
-            panic!("a strip");
-        };
-        assert_eq!(line, &to);
-        assert!((half_m - 2.1).abs() < 1e-9);
-        assert_eq!(around.kept[1], second_strip);
+        // what is kept free comes from the water as it is laid
+        assert!(around.kept.is_empty(), "{:?}", around.kept);
     }
 }

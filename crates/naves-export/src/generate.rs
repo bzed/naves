@@ -106,7 +106,7 @@ use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfac
 use naves_core::surround::Surroundings;
 use naves_core::surround::{
     area_surroundings, osm_surroundings, power_surroundings, rail_bed_surroundings, rail_lines,
-    road_surroundings,
+    road_surroundings, water_surroundings,
 };
 use naves_core::validate::{
     Rule, Violation, check_roads, culvert_violations, edit_violations, lot_violations,
@@ -11507,7 +11507,17 @@ pub(crate) fn generate_in_pool(
     // moved or replaced, the orphaned edits that became objects of their own, the pipes) and of the decks, outlines;
     // the poles are not among them, the power stage adds what is kept free around each
     let mut around = (stages.vegetation || stages.power).then(|| {
-        let placed_outlines = footprints(&objects, &[], roads.catalog.as_ref());
+        // a piece of water lies under the banks and the shore for the most part: it keeps free what is water
+        let solid: Vec<PlacedObject> = objects
+            .iter()
+            .filter(|o| {
+                o.id.as_ref().is_none_or(|id| {
+                    !water_levels.contains_key(id) || naves_core::water::pieces::is_stone(id)
+                })
+            })
+            .cloned()
+            .collect();
+        let placed_outlines = footprints(&solid, &[], roads.catalog.as_ref());
         let deck_outlines = footprints(&[], &spans, roads.catalog.as_ref());
         let mut around =
             road_surroundings(&roads.graph, &roads.net, &features, roads.catalog.as_ref());
@@ -11547,6 +11557,8 @@ pub(crate) fn generate_in_pool(
             // the waterways the build moved are followed, and kept free, where it built them
             if let Some(water) = roads.water.as_ref() {
                 drawn.move_water(&water.moved);
+                let sheets = water_surfaces.as_ref().map_or(&[][..], |w| &w.sheets);
+                around.merge(water_surroundings(&water.network, sheets, &heightmap));
             }
             around.merge(drawn);
         }
