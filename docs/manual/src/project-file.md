@@ -536,7 +536,7 @@ seed = 0
 |---|---|---|
 | `enabled` | `true` | `true` or `false`; whether the map gets buildings |
 | `density` | 0.155 | 0 to 0.4; the share of the built-up ground of a village or town that its buildings may cover |
-| `seed` | 0 | a whole number from 0; the same seed and the same inputs give the same buildings |
+| `seed` | 0 | 0 to 9223372036854775807; the same seed and the same inputs give the same buildings |
 
 ## `[weather]`
 

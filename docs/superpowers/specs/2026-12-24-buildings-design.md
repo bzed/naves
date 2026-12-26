@@ -303,7 +303,7 @@ buildings find a height beside their street (6.8), and pictures from above for t
 - Switched off: byte for byte as before.
 - In the game: a town street, a farm, a church, a steep site, a mountain hut; walk in, drive through the town with a truck.
 
-**How it is judged** on the example at 1:2: no overlaps; farms and hamlets keep at least 80 % of their buildings; at least 75 of 116 landmarks placed; half of the towns or more cover 14 to 17 % of their ground, measured with the formula of 6.4; in villages and towns at least 80 % of the
+**How it is judged** on the example at 1:2: no overlaps; farms and hamlets keep at least 80 % of their buildings; at least 65 % of the landmarks read are placed (the study counted 116, the reader 162, as it also knows hotels and huts by `tourism` and named huts); half of the towns or more cover 14 to 17 % of their ground, measured with the formula of 6.4; in villages and towns at least 80 % of the
 main buildings within 25 m of a small street are square to it within 10° and 90 % do not turn their back to it. The maintainer's look at the town of Berchtesgaden decides.
 
 ## 9. Left to the builder

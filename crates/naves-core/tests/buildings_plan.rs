@@ -110,6 +110,22 @@ impl Map {
             .insert(id, Relation { id, members, tags });
     }
 
+    fn members(&mut self, id: i64, members: &[(i64, &str)], tags: &[(&str, &str)]) {
+        let members = members
+            .iter()
+            .map(|&(id, role)| Member {
+                kind: MemberType::Way,
+                id,
+                role: role.to_string(),
+            })
+            .collect();
+        let mut tags = tags_of(tags);
+        tags.insert("type".to_string(), "multipolygon".to_string());
+        self.osm
+            .relations
+            .insert(id, Relation { id, members, tags });
+    }
+
     fn read(&self) -> ReadSites {
         read_sites(&self.osm, &self.frame, self.scale())
     }
@@ -194,8 +210,13 @@ fn a_chain_across_the_cells_of_the_search_is_one_group() {
 
 #[test]
 fn the_group_does_not_depend_on_the_scale() {
-    for scale in [1.0, 0.5, 1.0 / 3.0] {
+    for scale in [2.0, 1.0, 0.5, 1.0 / 3.0] {
         assert_eq!(row_kinds(9, scale), [(GroupKind::Village, 9)], "{scale}");
+        let mut map = Map::new(scale);
+        map.house(1, (0.0, 0.0), 10.0, 8.0, HOUSE);
+        map.house(2, (57.0, 0.0), 10.0, 8.0, HOUSE);
+        let read = map.read();
+        assert_eq!(groups(&read.sites, map.scale()).len(), 2, "{scale}");
     }
 }
 
@@ -514,25 +535,45 @@ fn a_lone_hut_of_30_m2_is_a_main_building() {
 
 #[test]
 fn the_order_of_the_input_does_not_count() {
-    let build = |order: &[i64]| {
+    // `turn` is the corner a ring starts at and `back` its direction; both also order the members of a relation
+    let build = |order: &[i64], turn: usize, back: bool| {
         let mut map = Map::new(0.5);
+        let corners = |at, width| {
+            let mut c = rect(at, width, 8.0);
+            c.rotate_left(turn);
+            if back {
+                c.reverse();
+            }
+            c
+        };
         for &i in order {
             let east = 30.0 * f64::from(u32::try_from(i).unwrap());
-            map.house(
-                i,
-                (east, 0.0),
-                10.0 + f64::from(u32::try_from(i % 3).unwrap()),
-                8.0,
-                HOUSE,
-            );
+            let width = 10.0 + f64::from(u32::try_from(i % 3).unwrap());
+            map.way(i, &corners((east, 0.0), width), HOUSE);
         }
         // the same place twice: the lower id stays, however it came
-        map.house(90, (500.0, 0.0), 10.0, 8.0, HOUSE);
-        map.house(91, (500.0, 0.0), 10.0, 8.0, HOUSE);
+        map.way(90, &corners((500.0, 0.0), 10.0), HOUSE);
+        map.way(91, &corners((500.0, 0.0), 10.0), HOUSE);
+        // a ring of two ways
+        let c = corners((600.0, 0.0), 10.0);
+        let ids: Vec<i64> = c.iter().map(|&p| map.node(p, &[])).collect();
+        map.way_of(92, vec![ids[0], ids[1], ids[2]], &[]);
+        map.way_of(93, vec![ids[2], ids[3], ids[0]], &[]);
+        let mut members = [(92, "outer"), (93, "outer")];
+        if back {
+            members.reverse();
+        }
+        map.members(1, &members, HOUSE);
         let read = map.read();
         let found = groups(&read.sites, map.scale());
+        let areas: Vec<i64> = read
+            .sites
+            .iter()
+            .map(|s| format!("{:.0}", s.area_m2 * 10.0).parse().unwrap())
+            .collect();
         (
-            ids(&read),
+            ids_and_tags(&read),
+            areas,
             found
                 .iter()
                 .map(|g| (g.kind, g.members.clone()))
@@ -540,9 +581,204 @@ fn the_order_of_the_input_does_not_count() {
             roles(&read.sites, &found, map.scale()),
         )
     };
-    let up = build(&[1, 2, 3, 4, 5, 6]);
-    assert!(up.0.contains(&BuildingId::Way(90)) && !up.0.contains(&BuildingId::Way(91)));
-    assert_eq!(up, build(&[6, 3, 1, 5, 2, 4]));
+    let up = build(&[1, 2, 3, 4, 5, 6], 0, false);
+    let kept: Vec<BuildingId> = up.0.iter().map(|s| s.0).collect();
+    assert!(kept.contains(&BuildingId::Way(90)) && !kept.contains(&BuildingId::Way(91)));
+    assert!(kept.contains(&BuildingId::Relation(1)));
+    for (turn, back) in [(1, false), (2, true), (3, true)] {
+        assert_eq!(up, build(&[6, 3, 1, 5, 2, 4], turn, back), "{turn} {back}");
+    }
+}
+
+fn ids_and_tags(read: &ReadSites) -> Vec<(BuildingId, BTreeMap<String, String>)> {
+    read.sites.iter().map(|s| (s.id, s.tags.clone())).collect()
+}
+
+/// An L with arms 8 m wide, 30 by 30 m, its corner at (0, 0).
+const ELL: [(f64, f64); 6] = [
+    (0.0, 0.0),
+    (30.0, 0.0),
+    (30.0, 8.0),
+    (8.0, 8.0),
+    (8.0, 30.0),
+    (0.0, 30.0),
+];
+
+/// A U, 30 by 24 m, open to the north between its arms.
+const YOU: [(f64, f64); 8] = [
+    (0.0, 0.0),
+    (30.0, 0.0),
+    (30.0, 24.0),
+    (22.0, 24.0),
+    (22.0, 8.0),
+    (8.0, 8.0),
+    (8.0, 24.0),
+    (0.0, 24.0),
+];
+
+#[test]
+fn a_house_in_the_nook_of_an_l_stays() {
+    let mut map = Map::new(0.5);
+    map.way(1, &ELL, HOUSE);
+    // in the middle of the box of the L, so that the rectangles overlap, but clear of its walls
+    map.house(2, (14.0, 14.0), 10.0, 10.0, HOUSE);
+    let read = map.read();
+    assert_eq!(ids(&read), [BuildingId::Way(1), BuildingId::Way(2)]);
+}
+
+#[test]
+fn a_house_in_a_u_stays() {
+    let mut map = Map::new(0.5);
+    map.way(1, &YOU, HOUSE);
+    map.house(2, (15.0, 15.0), 10.0, 10.0, HOUSE);
+    let read = map.read();
+    assert_eq!(ids(&read), [BuildingId::Way(1), BuildingId::Way(2)]);
+}
+
+#[test]
+fn a_house_in_a_courtyard_stays() {
+    let mut map = Map::new(0.5);
+    map.house(10, (0.0, 0.0), 40.0, 40.0, &[]);
+    map.house(11, (0.0, 0.0), 24.0, 24.0, &[]);
+    map.relation(1, 10, Some(11), HOUSE);
+    map.house(2, (0.0, 0.0), 12.0, 12.0, HOUSE);
+    let read = map.read();
+    assert_eq!(ids(&read), [BuildingId::Way(2), BuildingId::Relation(1)]);
+}
+
+#[test]
+fn the_same_house_twice_is_one_whatever_its_shape() {
+    // the middle of a U is not in the U
+    let mut map = Map::new(0.5);
+    map.way(1, &YOU, HOUSE);
+    let ring = map.osm.ways[&1].nodes.clone();
+    map.way_of(2, ring, HOUSE);
+    // nor is that of a house round a courtyard in the house
+    map.house(10, (200.0, 0.0), 30.0, 30.0, &[]);
+    map.house(11, (200.0, 0.0), 14.0, 14.0, &[]);
+    map.relation(1, 10, Some(11), HOUSE);
+    map.relation(2, 10, Some(11), HOUSE);
+    let read = map.read();
+    assert_eq!(ids(&read), [BuildingId::Way(1), BuildingId::Relation(1)]);
+    assert_eq!(read.skipped.double, 2);
+}
+
+#[test]
+fn a_double_hands_over_what_it_says() {
+    let mut map = Map::new(0.5);
+    map.house(
+        1,
+        (0.0, 0.0),
+        12.0,
+        10.0,
+        &[("building", "yes"), ("name", "Old")],
+    );
+    map.house(
+        2,
+        (0.0, 0.0),
+        12.0,
+        10.0,
+        &[
+            ("building", "church"),
+            ("historic", "yes"),
+            ("name", "New"),
+            ("roof:shape", "flat"),
+        ],
+    );
+    map.house(3, (100.0, 0.0), 12.0, 10.0, &[("building", "house")]);
+    map.house(4, (100.0, 0.0), 8.0, 8.0, &[("building", "church")]);
+    let read = map.read();
+    let tags = &read.sites[0].tags;
+    assert_eq!(tags.get("building").unwrap(), "church");
+    assert_eq!(tags.get("historic").unwrap(), "yes");
+    assert_eq!(tags.get("name").unwrap(), "Old");
+    assert_eq!(tags.get("roof:shape"), None);
+    // what the one that stays says itself is not changed
+    assert_eq!(read.sites[1].tags.get("building").unwrap(), "house");
+}
+
+#[test]
+fn of_several_outer_rings_the_largest_is_the_building() {
+    let mut map = Map::new(0.5);
+    map.house(10, (0.0, 0.0), 6.0, 5.0, &[]);
+    map.house(11, (100.0, 0.0), 20.0, 10.0, &[]);
+    map.house(12, (200.0, 0.0), 8.0, 8.0, &[]);
+    map.members(1, &[(10, "outer"), (11, "outer"), (12, "")], HOUSE);
+    let read = map.read();
+    assert_eq!(ids(&read), [BuildingId::Relation(1)]);
+    assert!((read.sites[0].area_m2 - 200.0).abs() < 1.0);
+}
+
+#[test]
+fn an_outer_ring_of_several_ways_is_joined() {
+    let mut map = Map::new(0.5);
+    let ids_of: Vec<i64> = rect((0.0, 0.0), 12.0, 10.0)
+        .into_iter()
+        .map(|p| map.node(p, &[]))
+        .collect();
+    map.way_of(10, vec![ids_of[0], ids_of[1]], &[]);
+    // the other way round
+    map.way_of(11, vec![ids_of[3], ids_of[2], ids_of[1]], &[]);
+    map.way_of(12, vec![ids_of[3], ids_of[0]], &[]);
+    map.members(1, &[(10, "outer"), (11, "outer"), (12, "outer")], HOUSE);
+    let read = map.read();
+    assert_eq!(ids(&read), [BuildingId::Relation(1)]);
+    assert!((read.sites[0].area_m2 - 120.0).abs() < 1.0);
+}
+
+#[test]
+fn a_relation_with_an_open_or_missing_outer_way_is_broken() {
+    let mut map = Map::new(0.5);
+    let open: Vec<i64> = rect((0.0, 0.0), 12.0, 10.0)
+        .into_iter()
+        .map(|p| map.node(p, &[]))
+        .collect();
+    map.way_of(10, open, &[]);
+    map.members(1, &[(10, "outer")], HOUSE);
+    // one outer ring is there, another way of the outline is not
+    map.house(11, (100.0, 0.0), 12.0, 10.0, &[]);
+    map.members(2, &[(11, "outer"), (999, "outer")], HOUSE);
+    // a hole that is not there does no harm
+    map.house(12, (200.0, 0.0), 12.0, 10.0, &[]);
+    map.members(3, &[(12, "outer"), (999, "inner")], HOUSE);
+    let read = map.read();
+    assert_eq!(ids(&read), [BuildingId::Relation(3)]);
+    assert_eq!(read.skipped.broken, 2);
+}
+
+#[test]
+fn a_land_use_ring_that_touches_itself_still_counts() {
+    let mut map = Map::new(0.5);
+    // pinched at (100, 0)
+    map.way(
+        10,
+        &[
+            (-100.0, -100.0),
+            (100.0, -100.0),
+            (100.0, 0.0),
+            (120.0, -10.0),
+            (120.0, 10.0),
+            (100.0, 0.0),
+            (100.0, 100.0),
+            (-100.0, 100.0),
+        ],
+        &[("landuse", "farmyard")],
+    );
+    map.house(1, (0.0, 0.0), 10.0, 8.0, HOUSE);
+    let read = map.read();
+    assert_eq!(read.sites[0].around, Some(Landuse::Farmyard));
+}
+
+#[test]
+fn a_prayer_room_inside_makes_no_landmark() {
+    let mut map = Map::new(0.5);
+    map.house(1, (0.0, 0.0), 20.0, 10.0, HOUSE);
+    map.node((0.0, 0.0), &[("amenity", "place_of_worship")]);
+    map.house(2, (200.0, 0.0), 20.0, 10.0, HOUSE);
+    map.node((200.0, 0.0), &[("tourism", "hotel")]);
+    map.house(3, (400.0, 0.0), 20.0, 10.0, HOUSE);
+    map.node((400.0, 0.0), &[("tourism", "alpine_hut"), ("name", "Haus")]);
+    assert_eq!(roles_of(&map), [Role::Main, Role::Landmark, Role::Landmark]);
 }
 
 #[test]

@@ -295,7 +295,7 @@ pub fn roles(sites: &[Site], groups: &[Group], scale: &Scale) -> Vec<Role>;
 ```
 
 - Skipped: under 12 m², `building` = `roof`, `ruins`, `carport`, `service`, `construction`, `no`; rings without area or that cross themselves; centre outside the map. The rectangle is `smallest_rect` of the ring, both sides multiplied by √(area / rectangle area).
-- **Double**, judged with the real sizes at the real, unscaled places (at 1:3 two real neighbours overlap): of two sites where one's rectangle holds the other's centre and they overlap by 60 % of the smaller one, the smaller goes; equal areas: the higher id. `building:part` without `building` is no site.
+- **Double**, judged with the real sizes at the real, unscaled places (at 1:3 two real neighbours overlap): of two sites where one's rectangle holds the other's centre and they overlap by 60 % of the smaller one, the smaller goes, if also a point of the smaller outline (its centroid; where that lies outside itself, as for a U or a courtyard house, the middle of its widest stretch west to east) is in the real outline of the other, holes excepted (else a house in the nook or courtyard of an L or U would go); equal areas: the higher id. The one that stays takes over the tags that decide role or category where it lacks them. `building:part` without `building` is no site.
 - `inside`: tags of nodes and areas with `shop`, `office`, `amenity`, `tourism`, `craft` in the ring. `around`: the smallest landuse area that holds the centre.
 - Groups: centres within 55 m **real**, directly or through others (`rstar`, union-find). 1 or 2 single, 3 to 8 farm, 9 to 60 village, over 60 town. Roles by 6.3 point 3; "larger building beside" is within 25 m real in the same group.
 
@@ -645,7 +645,7 @@ pub fn landmark(wish: &Rect, m: &Shape, side: Option<&SideId>, reach_m: f64 /* 4
 
 ### Task 21: The town of Berchtesgaden
 
-- [ ] **Step 1:** `building-check judge <project>` prints the figures of section 8 of the spec: overlaps; farms and hamlets kept (≥ 80 %); landmarks placed (≥ 75 of 116); towns with 14 to 17 % covered ground (≥ half); main buildings within 25 m of a small street in villages and towns square to it within 10° (≥ 80 %) and not with their back to it (≥ 90 %); and the time of the stage (≤ 20 s).
+- [ ] **Step 1:** `building-check judge <project>` prints the figures of section 8 of the spec: overlaps; farms and hamlets kept (≥ 80 %); landmarks placed (at least 65 % of the landmarks read: the study counted 116, the reader 162, as it also knows hotels and huts by `tourism` and named huts); towns with 14 to 17 % covered ground (≥ half); main buildings within 25 m of a small street in villages and towns square to it within 10° (≥ 80 %) and not with their back to it (≥ 90 %); and the time of the stage (≤ 20 s).
 - [ ] **Step 2:** Build at 1:2 and 2048, run it. A figure that misses is worked on in the rule it comes from, with a test. Also run 1:1 and 1:3 (plan and place only): no overlap, no finding `building_check`.
 - [ ] **Step 3:** Pictures from above of the town, Schönau, Bischofswiesen and two villages: streets, houses with their entrances, dropped ones as outlines by reason. Show the maintainer. Note `docs/research/<date>-buildings-towns.md`; commit `docs: the first towns`.
 

@@ -9,6 +9,7 @@ use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 
 use super::Site;
+use super::read::boxed;
 use crate::flat::{LIMIT, Point, Rect, push};
 use crate::netclean::root;
 use crate::project::Scale;
@@ -160,7 +161,7 @@ pub fn groups(sites: &[Site], scale: &Scale) -> Vec<Group> {
         .collect()
 }
 
-/// Whether the tags of a building, or of something in it, make it a landmark.
+/// Whether the tags of a building, or for some uses of something in it, make it a landmark.
 fn is_landmark(site: &Site) -> bool {
     let own = |key: &str| site.tags.get(key).map(String::as_str);
     let named = |tags: &BTreeMap<String, String>| {
@@ -187,12 +188,13 @@ fn is_landmark(site: &Site) -> bool {
         )
     ) || matches!(own("railway"), Some("station" | "halt"))
         || own("historic").is_some_and(|v| v != "no")
+        // a prayer room in a nursing home makes no church of it
+        || own("amenity") == Some("place_of_worship")
         || std::iter::once(&site.tags).chain(&site.inside).any(|tags| {
             matches!(
                 tags.get("amenity").map(String::as_str),
                 Some(
-                    "place_of_worship"
-                        | "monastery"
+                    "monastery"
                         | "school"
                         | "hospital"
                         | "townhall"
@@ -245,14 +247,7 @@ fn mark_small_beside_larger(sites: &[Site], members: &[usize], scale: &Scale, ro
         while let Some(&&(other, j)) = waiting.peek()
             && other.area_m2 > site.area_m2 + SAME_M2
         {
-            let c = rect(other).corners();
-            let low = c
-                .iter()
-                .fold([f64::INFINITY; 2], |l, p| [l[0].min(p.0), l[1].min(p.1)]);
-            let high = c.iter().fold([f64::NEG_INFINITY; 2], |h, p| {
-                [h[0].max(p.0), h[1].max(p.1)]
-            });
-            larger.insert(GeomWithData::new(Rectangle::from_corners(low, high), j));
+            larger.insert(boxed(&rect(other).corners(), j));
             waiting.next();
         }
         if site.area_m2 >= OUTBUILDING_M2 || roles.get(i) != Some(&Role::Main) {

@@ -25,6 +25,11 @@ const NO_AREA_M2: f64 = 0.1;
 const DOUBLE_SHARE: f64 = 0.6;
 /// The values of `building` that are no house.
 const NO_HOUSE: [&str; 6] = ["roof", "ruins", "carport", "service", "construction", "no"];
+/// The tags of a building that is left out as a double which the one that stays takes over where it says nothing
+/// itself (for `building`, nothing but `yes`): what decides the role and the category.
+const HANDED_OVER: [&str; 9] = [
+    "amenity", "building", "craft", "historic", "name", "office", "railway", "shop", "tourism",
+];
 /// The keys that say what is inside a building.
 const INSIDE_KEYS: [&str; 5] = ["shop", "office", "amenity", "tourism", "craft"];
 /// An area inside a building is at most this much larger than it, for the rounding of equal outlines.
@@ -32,21 +37,32 @@ const INSIDE_SLACK: f64 = 1.01;
 /// So many buildings near one are looked at, which bounds the work on data made to overlap.
 const MOST_NEAR: usize = 256;
 
-/// The most node references of the ways of an element. Above it the element counts as broken: the checks of a ring
-/// and the joining of ways would take too long. A way of OpenStreetMap holds at most 2000.
+/// How an element is read.
 #[derive(Clone, Copy)]
 struct Limits {
+    /// The most members of a relation, and
     members: usize,
+    /// the most node references of its ways. Above either the element counts as broken: the checks of a ring and
+    /// the joining of ways would take too long. A way of OpenStreetMap holds at most 2000.
     nodes: usize,
+    /// Whether a relation with an outer way that is not there is broken, not just without that ring.
+    whole: bool,
+    /// Whether a ring that crosses or touches itself is no ring. The check is quadratic for a long one.
+    simple: bool,
 }
 
 const BUILDING_LIMITS: Limits = Limits {
     members: 500,
     nodes: 2000,
+    whole: true,
+    simple: true,
 };
+/// A land use area is only asked what it holds: a pinched or torn one still says that for the rest of it.
 const LANDUSE_LIMITS: Limits = Limits {
     members: 5000,
     nodes: 100_000,
+    whole: false,
+    simple: false,
 };
 
 /// The land use around a building.
@@ -87,7 +103,7 @@ pub struct Site {
     pub rect: Rect,
     /// The real area in square metres, without its courtyards.
     pub area_m2: f64,
-    /// The tags of the element.
+    /// The tags of the element, with those a double of it handed over.
     pub tags: BTreeMap<String, String>,
     /// The smallest land use area that holds the centre.
     pub around: Option<Landuse>,
@@ -177,9 +193,13 @@ fn outlines(osm: &OsmData, frame: &MapGeo, id: BuildingId, limits: Limits) -> Op
                 return None;
             }
             for member in members.iter().filter(|m| m.kind == MemberType::Way) {
-                // a way that is not there leaves its ring open
-                if let Some(way) = osm.ways.get(&member.id) {
-                    parts.push((way, member.role == "inner"));
+                let inner = member.role == "inner";
+                match osm.ways.get(&member.id) {
+                    Some(way) => parts.push((way, inner)),
+                    // Without an outer way the building is not what the data says. Without an inner one it is,
+                    // but for a courtyard: that one is ignored.
+                    None if limits.whole && !inner => return None,
+                    None => {}
                 }
             }
         }
@@ -207,9 +227,12 @@ fn outlines(osm: &OsmData, frame: &MapGeo, id: BuildingId, limits: Limits) -> Op
         .polygons
         .into_iter()
         .filter_map(|(outer, holes)| {
-            let (outer, mut area) = map_ring(frame, &outer)?;
+            let (outer, mut area) = map_ring(frame, &outer, limits.simple)?;
             let mut rings = vec![outer];
-            for (hole, of_hole) in holes.iter().filter_map(|h| map_ring(frame, h)) {
+            let holes = holes
+                .iter()
+                .filter_map(|h| map_ring(frame, h, limits.simple));
+            for (hole, of_hole) in holes {
                 area -= of_hole;
                 rings.push(hole);
             }
@@ -220,8 +243,8 @@ fn outlines(osm: &OsmData, frame: &MapGeo, id: BuildingId, limits: Limits) -> Op
 }
 
 /// A closed ring of (lat, lon) as map points without the repeated one, and its area; None when it has a point
-/// that is nowhere, under three corners, no area, or crosses itself.
-fn map_ring(frame: &MapGeo, ring: &[(f64, f64)]) -> Option<(Vec<Point>, f64)> {
+/// that is nowhere, under three corners, no area, or, with `simple`, crosses itself.
+fn map_ring(frame: &MapGeo, ring: &[(f64, f64)], simple: bool) -> Option<(Vec<Point>, f64)> {
     let mut points = Vec::with_capacity(ring.len());
     for &(lat, lon) in ring {
         if !(lat.abs() <= 90.0 && lon.abs() <= 180.0) {
@@ -236,7 +259,8 @@ fn map_ring(frame: &MapGeo, ring: &[(f64, f64)]) -> Option<(Vec<Point>, f64)> {
     points.dedup();
     let (_, area) = ring_centroid(&points)?;
     points.pop();
-    (points.len() >= 3 && area > 0.0 && !crosses_itself(&points)).then_some((points, area))
+    let good = points.len() >= 3 && area > 0.0 && !(simple && crosses_itself(&points));
+    good.then_some((points, area))
 }
 
 /// Whether two sides of the ring that are no neighbours meet.
@@ -342,7 +366,7 @@ fn buildings(
     found
 }
 
-fn envelope(points: &[Point]) -> AABB<[f64; 2]> {
+pub(super) fn envelope(points: &[Point]) -> AABB<[f64; 2]> {
     let mut low = [f64::INFINITY; 2];
     let mut high = [f64::NEG_INFINITY; 2];
     for p in points {
@@ -352,7 +376,7 @@ fn envelope(points: &[Point]) -> AABB<[f64; 2]> {
     AABB::from_corners(low, high)
 }
 
-fn boxed(points: &[Point], index: usize) -> GeomWithData<Rectangle<[f64; 2]>, usize> {
+pub(super) fn boxed(points: &[Point], index: usize) -> GeomWithData<Rectangle<[f64; 2]>, usize> {
     let envelope = envelope(points);
     GeomWithData::new(
         Rectangle::from_corners(envelope.lower(), envelope.upper()),
@@ -360,9 +384,15 @@ fn boxed(points: &[Point], index: usize) -> GeomWithData<Rectangle<[f64; 2]>, us
     )
 }
 
-/// Takes out every building that is the same as a larger one, or as one of its size with a lower id. Judged with
-/// the real sizes at the real places: at a small scale the outlines of real neighbours overlap on the map.
-fn without_doubles(found: Vec<Found>, horizontal: f64, skipped: &mut SkippedSites) -> Vec<Found> {
+/// Takes out every building that is the same as a larger one, or as one of its size with a lower id, and hands
+/// its telling tags to the one that stays. Two are the same when their rectangles say so, judged with the real sizes
+/// at the real places (at a small scale the outlines of real neighbours overlap on the map), and the smaller one
+/// also stands in the outline of the other: the rectangle of an L reaches over the house in its nook.
+fn without_doubles(
+    mut found: Vec<Found>,
+    horizontal: f64,
+    skipped: &mut SkippedSites,
+) -> Vec<Found> {
     let real: Vec<Rect> = found
         .iter()
         .map(|f| Rect {
@@ -383,21 +413,30 @@ fn without_doubles(found: Vec<Found>, horizontal: f64, skipped: &mut SkippedSite
     order.sort_by(|&a, &b| area(b).total_cmp(&area(a)).then(a.cmp(&b)));
     let mut kept: RTree<GeomWithData<Rectangle<[f64; 2]>, usize>> = RTree::new();
     let mut stays = vec![false; found.len()];
+    // (the one that goes, the one it is the same as), the larger ones first
+    let mut doubles = Vec::new();
     for i in order {
-        let Some(rect) = real.get(i) else {
+        let (Some(rect), Some(f)) = (real.get(i), found.get(i)) else {
             continue;
         };
         let corners = rect.corners();
-        let double = kept
+        // a point of the outline itself, in map metres: the same at any scale
+        let inner = inner_point(&f.outline.rings);
+        let same = kept
             .locate_in_envelope_intersecting(envelope(&corners))
             .take(MOST_NEAR)
-            .filter_map(|near| real.get(near.data))
-            .any(|other| {
+            .map(|near| near.data)
+            .find(|&j| {
+                let (Some(other), Some(larger)) = (real.get(j), found.get(j)) else {
+                    return false;
+                };
                 (other.contains(rect.centre) || rect.contains(other.centre))
                     && overlap_area(rect, other) >= DOUBLE_SHARE * area_of(rect).min(area_of(other))
+                    && inner.is_some_and(|p| in_rings(&larger.outline.rings, p.0, p.1))
             });
-        if double {
+        if let Some(j) = same {
             skipped.double += 1;
+            doubles.push((i, j));
         } else {
             kept.insert(boxed(&corners, i));
             if let Some(stay) = stays.get_mut(i) {
@@ -405,11 +444,55 @@ fn without_doubles(found: Vec<Found>, horizontal: f64, skipped: &mut SkippedSite
             }
         }
     }
+    for (gone, stays) in doubles {
+        let Some(tags) = found.get(gone).map(|f| f.site.tags.clone()) else {
+            continue;
+        };
+        if let Some(f) = found.get_mut(stays) {
+            hand_over(&tags, &mut f.site.tags);
+        }
+    }
     found
         .into_iter()
         .zip(stays)
         .filter_map(|(f, stays)| stays.then_some(f))
         .collect()
+}
+
+/// Gives `to` the telling tags of `from` that it lacks.
+fn hand_over(from: &BTreeMap<String, String>, to: &mut BTreeMap<String, String>) {
+    for key in HANDED_OVER {
+        let lacks = to.get(key).is_none_or(|v| key == "building" && v == "yes");
+        if lacks && let Some(value) = from.get(key) {
+            to.insert(key.to_string(), value.clone());
+        }
+    }
+}
+
+/// The centroid of the outer ring where that is in the outline, holes excepted; else, as for a U or a house round a
+/// courtyard, the middle of the widest stretch of the outline on the line west to east through it.
+fn inner_point(rings: &[Vec<Point>]) -> Option<Point> {
+    let outer = rings.first()?;
+    let closed: Vec<Point> = outer.iter().chain(outer.first()).copied().collect();
+    let (centre, _) = ring_centroid(&closed)?;
+    if in_rings(rings, centre.0, centre.1) {
+        return Some(centre);
+    }
+    let y = centre.1;
+    let mut crossings: Vec<f64> = rings
+        .iter()
+        .flat_map(|ring| ring.iter().zip(ring.iter().cycle().skip(1)))
+        .filter(|(a, b)| (a.1 > y) != (b.1 > y))
+        .map(|(a, b)| (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0)
+        .collect();
+    crossings.sort_by(f64::total_cmp);
+    crossings
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[west, east]| (west, east))
+        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+        .map(|(west, east)| (f64::midpoint(west, east), y))
 }
 
 fn area_of(rect: &Rect) -> f64 {
