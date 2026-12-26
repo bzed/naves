@@ -185,8 +185,8 @@ The plan hands a list to the road stage, applied before the clean-up:
    one is removed. Taking out an edge between two blocks never cuts the network. Main roads and streets with a landmark on them are never taken.
 
 **Junction pieces.** The game has a crossroads piece for two `city` streets but none for two `asf3` streets, and no junction with `grav` at all. Rules 1 and 2 therefore turn such
-junctions into overlays, as Náves already builds them where no piece exists. The **grey set has no junction piece at all**, so inside villages and towns every crossing with a grey road is an overlay.
-There are two variants: **A**, no junction piece at any crossing with a grey arm; **B**, a primary or secondary road keeps its piece, whose short side arm is brown. The maintainer decides between them from the
+junctions into overlays, as Náves already builds them where no piece exists. The **grey set has no junction piece at all**.
+There are two variants: **A**, inside villages and towns every crossing with a grey arm is an overlay; **B**, a primary or secondary road keeps its piece, whose short side arm is brown. The maintainer decides between them from the
 pictures of the game. Before either rule is switched on, the lost pieces and the new road findings are counted on the example, and a small crossroads and a farm turn-off
 are looked at in the game.
 

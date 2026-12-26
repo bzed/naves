@@ -348,11 +348,15 @@ pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a Build
 **Interfaces, produces:**
 
 ```rust
-pub enum RoadRule { FarmRoad, ServiceRoad, Driveway, NarrowBlock }
-pub enum Change { Gravel, Remove, /// Keep only this part, in metres along the stretch.
+pub enum RoadRule { GreyRoad, FarmRoad, ServiceRoad, Driveway, NarrowBlock }
+pub enum Extent { Remove, /// Keep only this part, in metres along the stretch.
     Cut { from_m: f64, to_m: f64 } }
+/// A farm lane can become gravel and be cut as well; two rules never fight for one entry.
+pub struct StretchChange { pub gravel: Option<RoadRule>, pub extent: Option<(RoadRule, Extent)>,
+    /// The parts inside villages and towns, in metres along the stretch as it was: ascending, apart from each other.
+    pub grey: Vec<(f64, f64)> }
 /// By the stretch ids of `build_graph(features)`.
-pub struct RoadChanges { pub stretches: BTreeMap<String, (RoadRule, Change)>, /// Driveway features: the length that stays, from the road.
+pub struct RoadChanges { pub stretches: BTreeMap<String, StretchChange>, /// Driveway features: the length that stays, from the road.
     pub driveways: BTreeMap<String, f64> }
 /// Right after `build_graph`/`split_rails`, before anything else reads the graph. Changes that name no stretch are ignored.
 pub fn apply(graph: &RoadGraph, changes: &RoadChanges) -> RoadGraph;
@@ -360,6 +364,8 @@ pub enum StreetClass { Service, LivingStreet, Residential, Unclassified, Tertiar
 /// By way id, from the `highway` tags after the user's way edits. A stretch has the highest class of its ways (`Stretch::made_of`).
 pub fn street_classes(ways: &OsmWays) -> BTreeMap<i64, StreetClass>;
 pub struct Served<'a> { pub sites: &'a [Site], pub groups: &'a [Group], pub chosen: &'a [bool], pub classes: &'a BTreeMap<i64, StreetClass> }
+/// Needs only the groups, not who was chosen.
+pub fn grey_roads(graph: &RoadGraph, sites: &[Site], groups: &[Group], scale: &Scale, out: &mut RoadChanges);
 pub fn farm_roads(graph: &RoadGraph, served: &Served, exempt: &dyn Fn(&Stretch) -> bool, out: &mut RoadChanges);
 pub fn service_roads(graph: &RoadGraph, served: &Served, exempt: &dyn Fn(&Stretch) -> bool, out: &mut RoadChanges);
 pub fn driveways(features: &[Feature], served: &Served, out: &mut RoadChanges);
@@ -368,12 +374,19 @@ pub fn driveways(features: &[Feature], served: &Served, out: &mut RoadChanges);
 pub fn exempt(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool;
 ```
 
+**Done in two parts, each with its own review:** 10a `RoadChanges`, `apply`, `grey_roads`, the wiring in `generate.rs` and the report; 10b `street_classes`, `exempt`, `farm_roads`, `service_roads`, `driveways`.
+
+- All lengths in a `StretchChange` are along the stretch **before** any change. Order in `apply`: `Remove` wins over everything; then the cut; then gravel, which drops the grey parts; then the split at the ends of the grey parts that are left.
 - `apply` rebuilds the crossings; a cut end gets a new node id like the lot step's cut access; two stretches that meet in a plain node after a removal stay two (the clean-up handles that). It is the identity for empty changes.
 - **Farm road**: a `service`, `residential` or `unclassified` stretch with a farm's building nearest to it, that ends there: without it, what lies on its far side from the group's main road (highest rank, then longest) holds only stretches that serve this group or nothing. The class comes from `street_classes`, because after Task 7 a residential and a tertiary road have the same family and may be one stretch.
 - **Service road** (groups of 3 and more): stays when it is the nearest road (not a driveway, 40 m real from the wall) of a chosen building, when a lot is within `exempt`'s reach, or when its removal grows `netclean::components`. Dead ends are cut 2 m behind the foot point of the last building they serve. Judged in the order of stretch ids, on the graph with the removals so far.
 - **Grey roads inside villages and towns** (maintainer, 2026-12-25; design 6.6, rule 1): there every road of the 7 m family gets `RoadLook::Grey`, also `tertiary` and `unclassified`. Those two do not get the
-  `small_street` mark, so they keep their rank and barriers. Outside, the family stays brown, also where a street was made small. Task 7 makes all small streets grey wherever they are; this replaces it. Whether junctions follow variant A or B
+  `small_street` mark, so they keep their rank and barriers. Outside, the family stays brown, also where a street was made small. Task 7 makes all small streets grey wherever they are; this replaces it: `features::small_streets` only sets family and mark, and the colour comes from `apply`. Whether junctions follow variant A or B
   (`StreetPieces`) is decided from the pictures.
+- **Inside** is a point of the road within 40 m (real) of the rectangle of any building of a village or town, chosen or not. Gaps under 150 m (real) between inside parts are closed, inside parts under 50 m (map) are left brown,
+  and an edge nearer than 25 m (map) to an end of the stretch moves to that end. The numbers are named constants and are judged on the example.
+- **A road marked `naves:keep`** keeps its colour too: the design does not touch it by any rule.
+- **Small streets without buildings**: villages and towns are read from OpenStreetMap whenever small streets are on, also with buildings off (no game file is needed). Rules 2 to 5 need the choice of buildings and stay off then.
 - **A road that crosses the edge** of a village or town is split there with a new node, because `look` belongs to a whole stretch. The two parts stay one road: rank, heights and pieces run on, only the colour changes.
 - **`Change::Gravel`** sets the family and also clears `small_street` and `look`. `stretch_rank` (`roadnet.rs`), `stretch_height_rank` (`profile.rs`) and `beside` (`lot/paving.rs`) read the mark before the family, so a gravel road that
   keeps it would still count as a town street.
@@ -521,7 +534,7 @@ pub fn place(input: &PlaceInput) -> BuildingsBuilt;
 // Stages: pub buildings: bool, pub small_streets: bool;  Generated: pub building_report: Option<BuildingReport>
 ```
 
-**The farm dwelling** (`first_on_farm` of `category`) is found by this stage: the largest main building nearest to the road, one per farm group and also one per `landuse=farmyard` in a village or alone,
+**The farm dwelling** (`first_on_farm` of `category`) is found by this stage: the largest main building nearest to the road, one per farm group and also one per `landuse=farmyard` in any other group (also in a town) or alone, and none where the farm or farmyard already has a main building that its own tags make a house,
 only among buildings without a deciding tag (never one tagged `barn` or the like; those are the ones for which the flag changes the category). `Site` records only the kind of the area around, so this stage has to
 keep which farmyard it is.
 
