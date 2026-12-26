@@ -55,7 +55,7 @@ use crate::catalog_read::{
     unpack_used,
 };
 use crate::config::{navmesh_seed, prefix, world_config_declaring};
-use crate::generate::{Generated, Stages};
+use crate::generate::{Generated, Stages, WithoutPlants, generate_in_pool, needed_plants};
 use crate::layers::{LayerSet, build_layers, climate_materials, missing_world_pack};
 use crate::mission::{MissionError, loot_classes, loot_groups, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
@@ -66,7 +66,7 @@ use crate::staged_models::{
 use crate::tools::{ToolError, Tools};
 use crate::transform::{Orientation, object_transform, orientation_of};
 use crate::tree_catalog::{plant_archives_of, unpack_plants};
-use crate::vegetation_stage::Tilt;
+use crate::vegetation_stage::{Tilt, unreadable_tree_cover};
 use crate::weather_fetch::SOURCE as WEATHER_SOURCE;
 use naves_core::edits::{EditIssue, TerrainIssue};
 use naves_core::forestry::FOREST_PRESET;
@@ -128,6 +128,13 @@ pub enum BuildError {
     /// There is no elevation data to build from.
     #[error("the project has no elevation data: add DEM files to sources.dem in naves.toml")]
     NoDem,
+    /// The plant archive the vegetation is read from is not in the DayZ Server install.
+    #[error(
+        "{} not found; the vegetation is read from the plant archives of the DayZ Server install (set DAYZ_SERVER or \
+         Settings, External tools)",
+        .0.display()
+    )]
+    NoPlants(PathBuf),
     /// A DEM file cannot be read.
     #[error(transparent)]
     Dem(#[from] DemError),
@@ -2144,6 +2151,43 @@ pub fn build_with(
     })?
 }
 
+/// A build that plants something needs the plant archive of the game and every listed tree cover file. The editor makes
+/// the map without the plants instead ([`crate::generate::generate`]).
+fn check_plants(
+    project_dir: &Path,
+    project: &Project,
+    stages: Stages,
+    tools: &Tools,
+) -> Result<(), BuildError> {
+    if !stages.vegetation {
+        return Ok(());
+    }
+    if let Some(plants) = needed_plants(project_dir, project, tools)? {
+        return Err(BuildError::NoPlants(plants));
+    }
+    if !project.plants_nothing()
+        && let Some(error) = unreadable_tree_cover(project_dir, project)?
+    {
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// The map with the notices of its sources. A file of the plants that went after [`check_plants`] stops the build here.
+fn generate_for_build(
+    project_dir: &Path,
+    project: &Project,
+    tools: &Tools,
+    stages: Stages,
+    progress: &dyn Fn(&str),
+) -> Result<Generated, BuildError> {
+    let without = WithoutPlants::Refuse;
+    let mut generated =
+        generate_in_pool(project_dir, project, tools, stages, None, without, progress)?;
+    add_source_notices(project_dir, project, &mut generated);
+    Ok(generated)
+}
+
 fn build_with_in_pool(
     project_dir: &Path,
     project: &Project,
@@ -2151,14 +2195,13 @@ fn build_with_in_pool(
     stages: Stages,
     progress: &dyn Fn(&str),
 ) -> Result<BuildOutput, BuildError> {
+    check_plants(project_dir, project, stages, tools)?;
     // All sources are read before anything is cleaned or any tool runs, so a bad file costs nothing.
     let mut chosen = Chosen::open(project, tools)?;
     chosen.check_edits(project, project_dir)?;
     let mpmissions = tools.dayz_server.join("mpmissions");
     let with_loot = loot_classes(&mpmissions)?;
-    let mut generated =
-        crate::generate::generate_in_pool(project_dir, project, tools, stages, None, progress)?;
-    add_source_notices(project_dir, project, &mut generated);
+    let mut generated = generate_for_build(project_dir, project, tools, stages, progress)?;
     let heightmap = &generated.heightmap;
 
     let imagery = tracing::debug_span!("stage.load_imagery")

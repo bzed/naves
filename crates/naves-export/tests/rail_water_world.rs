@@ -32,7 +32,7 @@ const TRACK: &str = "dz\\structures\\rail\\tracks\\rail_tracke_25.p3d";
 const ON: Stages = Stages {
     rail: true,
     water: true,
-    ..Stages::DEFAULT
+    ..Stages::NO_PLANTS
 };
 
 /// Tracks of both sets, a bridge on a slope, a station and water; with `road` a road and level crossings too.

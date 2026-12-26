@@ -25,7 +25,7 @@ fn water_stages(water: bool) -> Stages {
     Stages {
         water,
         rail: true,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     }
 }
 

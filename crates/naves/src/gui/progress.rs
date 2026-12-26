@@ -9,11 +9,12 @@ use super::worker::{HeightmapState, RoadsState};
 
 /// The stages of the generation of the roads, in the order they run. The generation reports more lines than
 /// these; each belongs to one stage ([`road_stage`]).
-pub const ROAD_STAGES: [&str; 5] = [
+pub const ROAD_STAGES: [&str; 6] = [
     "Reading the data",
     "Reading the road pieces",
     "Placing the roads",
     "Shaping the terrain",
+    "Planting the vegetation",
     "Checking the roads",
 ];
 
@@ -21,7 +22,7 @@ pub const ROAD_STAGES: [&str; 5] = [
 /// knows. The lines are those `naves_export::generate::generate_from` reports.
 #[must_use]
 pub fn road_stage(line: &str) -> Option<usize> {
-    const STARTS: [(&str, usize); 11] = [
+    const STARTS: [(&str, usize); 16] = [
         ("Reading the road pieces", 2),
         ("Reading the", 1),
         ("Sampling the heightmap", 1),
@@ -32,7 +33,12 @@ pub fn road_stage(line: &str) -> Option<usize> {
         ("Assessing the lots", 3),
         ("Shaping the terrain", 4),
         ("Deciding the ground", 4),
-        ("Checking the roads", 5),
+        ("Deciding where the forest grows", 5),
+        ("Placing the forest objects", 5),
+        ("Placing the big rocks", 5),
+        ("Planting the vegetation", 5),
+        ("Placing the stones", 5),
+        ("Checking the roads", 6),
     ];
     STARTS
         .iter()
@@ -60,7 +66,7 @@ impl RoadProgress {
         }
     }
 
-    /// "Placing the roads, 3 of 5 stages".
+    /// "Placing the roads, 3 of 6 stages".
     #[must_use]
     pub fn text(self) -> String {
         let name = ROAD_STAGES
@@ -146,7 +152,12 @@ mod tests {
             ("Placing the roads again with bridges over the dips", 3),
             ("Shaping the terrain to the roads", 4),
             ("Deciding the ground", 4),
-            ("Checking the roads", 5),
+            ("Deciding where the forest grows", 5),
+            ("Placing the forest objects", 5),
+            ("Placing the big rocks", 5),
+            ("Planting the vegetation", 5),
+            ("Placing the stones", 5),
+            ("Checking the roads", 6),
         ] {
             assert_eq!(road_stage(line), Some(stage), "{line}");
         }
@@ -156,11 +167,11 @@ mod tests {
     #[test]
     fn the_text_names_the_stage_and_counts() {
         let mut stage = RoadProgress::default();
-        assert_eq!(stage.text(), "Reading the data, 1 of 5 stages");
+        assert_eq!(stage.text(), "Reading the data, 1 of 6 stages");
         stage.note("Smoothing the road lines (1.0 s)");
-        assert_eq!(stage.text(), "Placing the roads, 3 of 5 stages");
+        assert_eq!(stage.text(), "Placing the roads, 3 of 6 stages");
         // a line no stage knows keeps the stage it is in
         stage.note("something new");
-        assert_eq!(stage.text(), "Placing the roads, 3 of 5 stages");
+        assert_eq!(stage.text(), "Placing the roads, 3 of 6 stages");
     }
 }

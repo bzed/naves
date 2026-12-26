@@ -361,4 +361,96 @@ forest high 115, belt 225, high grass 6, high rock 68, low rock 550, high snow 2
 stone step 1.08 s. The rocks drop 2 420 plants of 752 735; with the old bright models it was 1 260, because the new rocks
 are larger.
 
-Not seen in the game yet.
+Seen in the game: the next section.
+
+## Bright grey rocks in the game
+
+The project copy with `colour = "bright"`, built in full at dff2a8fa, where vegetation, forest objects and rocks are on by
+default. Two game starts, 65 pictures, noon and clear, field of view 1.0. The world has 77 348 stones and 1 100 big
+rocks: 505 `rock_wallh4`, 571 `rock_wallh6` and 24 with snow. `binarize` keeps every rock bit for bit.
+
+### Time of the build
+
+Release build of Náves, 4 threads, load of the machine 14 to 25, cache of the road fits warm: **6 min 1 s** in all.
+
+| Part | Seconds |
+|---|---:|
+| `binarize` | 160 |
+| ground classes, forest objects, big rocks, planting, stones (one stage, `paint_surfaces`) | 80 |
+| of these: forest objects 4.4, big rocks 0.3, stones 1.1 | |
+| surface layers | 54 |
+| roads and rails | 42 |
+| writing the world and the images | 15 |
+| all others | 10 |
+
+### Ground and underside
+
+- **No open underside** at any of the 10 places, nor at the two rocks that are least deep by the numbers. In the real mesh, the
+  lowest point of every one of 8 sides is at least 1.35 m below the ground, for all 1 100 big rocks. The lower corners
+  and edges of the box are at least 0.15 m below it.
+- **`rock_wallh6` has an overhang at one end.** A block juts out over the ground: 2.1 m, at 2.7 m above the ground, on 34°
+  (2572/2956), and 1.2 m at 1.5 m above the ground on a meadow (7472/1007). Its lower side is closed and has a texture. It
+  looks like a boulder that leans out, not like an error, but from close by it is the oddest view of the two models.
+  `rock_wallh4` has less of it (0.8 m at the place measured).
+- **Fixed afterwards, not seen in the game:** `rock_wallh4` is now sunk by 1.0 m and `rock_wallh6` by 0.89 m (design 5.8); on flat ground the overhang of `rock_wallh6` falls from 2.05 to 1.31 m, and the map keeps 1 096 of 1 100 big rocks.
+
+### What was seen
+
+| Place | `rock_wallh4` | `rock_wallh6` |
+|---|---|---|
+| nearly flat, 6° and 4° | pile of boulders, stands well | rounded blocks in high grass, the best picture of all |
+| 34°, open | sits in the slope, no gap; from below it is a dark block with steep sides | long and low, with the overhang at one end |
+| forest, 26° and 34° | natural, plants reach its foot | natural; the dark streaks of the texture are plain to see and look like wet rock |
+| belt, 34° and 12° | **wall-like:** upright slabs side by side, with nearly vertical ends | flat blocks in the grass, with the overhang |
+| above the belt, 33° and 32° | pile of boulders | pile of boulders |
+| from 45 m | small outcrop | small outcrop; several together look like one rib of rock |
+
+- **Boulders or cut-off walls?** Mostly outcrops of stacked boulders. No cut face and no hole was seen. The exception is
+  `rock_wallh4` seen square on from its steep side: it looks like a piece of masonry put on the slope (picture "wallh4 in
+  the belt, low"). Neither looks like a single boulder that rolled down.
+- **Size.** Beside a person the rocks are 2 to 3 times as high and 7 to 10 times as wide. That is right for an outcrop. They are
+  much larger than the old monoliths, and stand out more on open slopes.
+- **Sites A and B** of the comparison before: a `rock_wallh4` stands at both. A is a clear gain over the brown pillars. At
+  B it hides more of the view than the flat monolith did.
+
+### Colour
+
+Mean brightness of the rock against the ground in the same picture, by hand-picked areas:
+
+| Place | Now | Brown "bright" models | Grey models |
+|---|---:|---:|---:|
+| A, from below | 0.55 | 0.42 | 0.33 |
+| B, from below, in the shade | 0.30 | 0.40 | 0.30 |
+| `rock_wallh4` / `rock_wallh6`, sunny side | 0.62 / 0.68 | | |
+| `rock_wallh4`, shaded side | 0.35 to 0.37 | | |
+| bare `stone6`, `stone8`, `stone9`, `stone10` | 0.51, 0.56, 0.45, 0.43 | | |
+
+- The **hue is right now:** neutral grey like the ground (red to blue 0.92 to 1.07). The brown is gone, and big rocks and
+  stones fit each other.
+- They are **still too dark** for limestone. On the sunny side it is acceptable. On the shaded side the rocks are nearly
+  black on nearly white ground, and from far away all rocks are dark spots. The new models are not brighter in the shade
+  than the old ones. No fix was tried.
+
+### Stones, forest and forest objects
+
+- `stone6` to `stone10` lie on the limestone without a gap and look like broken rock. `stone8` was taken twice, as the first
+  one lay in high grass.
+- Two slopes above the belt: loose stones and a few outcrops, no rows and no squares.
+- Two forest floors: mossy stones between ferns, natural.
+- Two hunting stands and one shack: feet and ladders reach the ground, access is free. Nothing got worse.
+
+### Navigation mesh
+
+`naves navmesh` ran once on this map, with 4 threads and a load of 12 to 19: **39 min 31 s**, no error, exit code 0.
+
+- 26 569 tiles, 13 of them empty, about 11 tiles per second. 648 016 polygons, 9 615 links. The file has 120.7 MB.
+- Memory: at most 3.5 GiB for the whole run (`DayZDiag` 1.5 GiB, `naves` 0.5 GiB).
+- The mesh was not packed, and nothing was seen walking on it.
+
+### Not checked
+
+- The frame rate: the load of the machine was between 9 and 160, so the measurement was left out.
+- The colour in other weather, or at another time of day.
+- Walking on or against the new rocks.
+- In some of the 45 m and low pictures plants or the edge of the slope hide most of the rock. In the picture of
+  `rock_wallh6` on flat ground the person is not visible.

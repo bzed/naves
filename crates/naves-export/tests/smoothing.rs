@@ -103,7 +103,7 @@ fn smoothing_runs_before_the_bridges_are_fitted() {
             lots: false,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &|_| false,
         &[],
@@ -121,7 +121,7 @@ fn smoothing_runs_before_the_bridges_are_fitted() {
             lots: false,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &|_| false,
         &[],
@@ -168,7 +168,7 @@ fn a_corner_in_the_approach_of_a_bridge_is_held_and_needs_its_lead() {
             lots: false,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &|_| false,
         &[],
@@ -200,7 +200,7 @@ fn the_switch_off_leaves_the_graph_as_it_was_and_says_so() {
             lots: false,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &|_| false,
         &[],
@@ -226,7 +226,7 @@ fn the_switch_off_leaves_the_graph_as_it_was_and_says_so() {
             lots: false,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &|_| false,
         &[],

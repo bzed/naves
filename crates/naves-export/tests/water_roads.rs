@@ -25,7 +25,7 @@ fn built(make: &dyn Fn(&Path) -> Project, corridor: bool) -> Generated {
         water: true,
         rail: true,
         corridor,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap()
 }

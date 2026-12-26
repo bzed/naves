@@ -18,10 +18,12 @@ use std::path::{Path, PathBuf};
 use naves_core::heightmap::MapGeo;
 use naves_core::osmcopy::{COPY_MANIFEST, CopyError, parse_manifest, render_manifest};
 use naves_core::project::Project;
-use naves_export::build::{BuildError, build};
-use naves_export::generate::{Stages, generate, generate_with, read_source};
+use naves_export::build::BuildError;
+use naves_export::generate::{Stages, generate_with, read_source};
 use naves_export::osm_import::import;
-use naves_export::testing::FakeEnv;
+use naves_export::testing::{
+    FakeEnv, build_without_plants as build, generate_without_plants as generate,
+};
 use naves_formats::osm::{Node, OsmData, Way};
 use naves_formats::osm_pbf::{PbfHeader, write_pbf};
 
@@ -373,7 +375,7 @@ fn only_the_build_hashes_the_extracts() {
     // the road-only build: the rail findings of the copy are build-only too and not what this test is about
     let road_only = Stages {
         rail: false,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let generated = generate_with(&proj, &p, &env.tools(), road_only, &|_| {}).unwrap();
     assert!(generated.violations.iter().all(|v| !v.rule.is_build_only()));

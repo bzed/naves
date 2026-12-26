@@ -28,6 +28,7 @@ use naves_export::imagery_fetch::{FetchRequest, RealHttp, fetch};
 use naves_export::model_catalog::{ModPlaces, resolve_mods};
 use naves_export::osm_import::{ImportOutcome, ImportReport, import_with};
 use naves_export::tools::{GameDirs, Tools};
+use naves_export::tree_catalog::{PLANT_ARCHIVES, plant_archive};
 use naves_formats::osm::OsmData;
 
 use super::editor::{EditorHost, ViewState, ViewTarget};
@@ -492,6 +493,50 @@ pub(super) fn ground_stamp(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join("edits").join(GROUND_FILE)).ok()
 }
 
+/// The size and the time of the last change of a file, `None` for one that is not there.
+type FileStamp = Option<(u64, Option<std::time::SystemTime>)>;
+
+fn file_stamp(path: &Path) -> FileStamp {
+    // a file that cannot be looked at counts as none: the generation says what is wrong with it
+    let found = std::fs::metadata(path).ok()?;
+    // not every file system has the time; the size is left then
+    Some((found.len(), found.modified().ok()))
+}
+
+/// The files that the plants of a map are made from.
+#[derive(Default)]
+struct PlantStamp {
+    /// The listed tree cover files.
+    covers: Vec<FileStamp>,
+    /// The plant archives of the DayZ Server install, in the order of [`PLANT_ARCHIVES`].
+    archives: Vec<FileStamp>,
+}
+
+impl PlantStamp {
+    /// The files of `project` in `dir` with the DayZ Server install `server`.
+    fn of(dir: &Path, project: &Project, server: Option<&Path>) -> Self {
+        let archive = |pbo| file_stamp(&plant_archive(server?, pbo)?);
+        Self {
+            covers: project
+                .sources
+                .tree_cover
+                .iter()
+                .map(|file| file_stamp(&dir.join(&file.path)))
+                .collect(),
+            archives: PLANT_ARCHIVES.iter().map(|a| archive(a.pbo)).collect(),
+        }
+    }
+
+    /// Whether a map made from the files of `self` has other plants with those of `now`. An archive that came or
+    /// changed counts; one that is gone does not, as the map that was made with it is still right.
+    fn outdated(&self, now: &Self) -> bool {
+        let came_or_changed = |(i, archive): (usize, &FileStamp)| {
+            archive.is_some() && self.archives.get(i) != Some(archive)
+        };
+        self.covers != now.covers || now.archives.iter().enumerate().any(came_or_changed)
+    }
+}
+
 /// What a reader says when the project has no copy of the OSM data (the wording of `CopyError::Missing`).
 const NO_COPY: &str = "the project has no copy of the OpenStreetMap data yet; run `naves osm import` once (builds read only the project's own copy, not the extracts)";
 
@@ -541,6 +586,8 @@ struct Cached {
     roads_edits: Option<WayEdits>,
     /// The OSM copy the `roads` were generated from.
     roads_copy: Option<String>,
+    /// The files the plants of the `roads` were made from ([`PlantStamp`]).
+    roads_plants: PlantStamp,
     /// The OSM copy the `surfaces` were decided with.
     surfaces_copy: Option<String>,
     /// The text of `edits/ground.toml` the `surfaces` were made with.
@@ -765,6 +812,7 @@ impl StandaloneHost {
                 roads: None,
                 roads_edits: None,
                 roads_copy: None,
+                roads_plants: PlantStamp::default(),
                 surfaces_copy: None,
                 surfaces_ground: None,
             });
@@ -810,9 +858,20 @@ impl StandaloneHost {
             // `edits/ground.toml`; the ground of the views is `cached.surfaces`.
             let dir = self.dir.clone();
             let edits = blocking(move || load_edits(&dir)).await??;
+            let plants = {
+                let (dir, project) = (self.dir.clone(), project.clone());
+                let locate = Arc::clone(&self.locate_tools);
+                blocking(move || {
+                    // without the tools no archive has changed
+                    let server = locate().ok().map(|tools| tools.dayz_server);
+                    PlantStamp::of(&dir, &project, server.as_deref())
+                })
+                .await?
+            };
             if !cached.roads_loaded
                 || cached.roads_edits.as_ref() != Some(&edits)
                 || cached.roads_copy != stamp
+                || cached.roads_plants.outdated(&plants)
             {
                 let tools = (self.locate_tools)()
                     .map_err(|e| format!("Roads need the game's files: {e}"))?;
@@ -826,6 +885,7 @@ impl StandaloneHost {
                 // the edits read before generating: a change made meanwhile is noticed by the next call
                 cached.roads_edits = Some(edits);
                 cached.roads_copy = stamp;
+                cached.roads_plants = plants;
             }
         }
         if needs.roads {

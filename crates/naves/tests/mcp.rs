@@ -65,6 +65,7 @@ async fn start_with(sources: bool) -> Fixture {
         p.sources.land_cover = vec!["landcover/koenigssee.tif".into()];
         p.sources.osm = vec!["osm/koenigssee.osm.pbf".into()];
     }
+    naves_export::testing::without_forest_objects_and_rocks(&mut p);
     p.save(&proj).unwrap();
     if sources {
         naves_export::osm_import::import(&proj, &p, false).unwrap();
@@ -128,6 +129,7 @@ async fn start_roads_scaled(tools: bool, height: f64) -> Fixture {
     )
     .unwrap();
     p.sources.osm = vec!["osm/roads.osm.pbf".into()];
+    naves_export::testing::without_forest_objects_and_rocks(&mut p);
     p.save(&proj).unwrap();
     naves_export::osm_import::import(&proj, &p, false).unwrap();
 
@@ -894,6 +896,50 @@ async fn roads_stats_counts_the_network() {
     assert!(stats["pieces"].as_u64().unwrap() > 20, "{stats}");
     assert!(stats["stretches"].as_u64().unwrap() >= 1);
     assert!(stats["km_by_family"]["grav"].as_f64().unwrap() > 0.1);
+}
+
+/// The answers about the generated roads carry the warnings of the generation, such as why the plants are left out: a
+/// tree cover file that is gone does not make them fail. Once it is back, they are made again.
+#[tokio::test]
+async fn the_answers_say_what_is_left_out() {
+    let f = start_roads(true).await;
+    let mut p = naves_core::project::Project::load(&f.proj).unwrap();
+    p.sources.tree_cover = vec![naves_core::project::TreeCoverFile {
+        path: "treecover/gone.tif".into(),
+        attribution: "Test".to_string(),
+        licence: "CC0".to_string(),
+        non_commercial: false,
+        low_growth: false,
+    }];
+    p.save(&f.proj).unwrap();
+    for tool in ["roads_stats", "validation_list"] {
+        let answer = json_of(&call(&f, tool, json!({})).await);
+        let warnings = answer["warnings"].to_string();
+        assert!(
+            warnings.contains("left out") && warnings.contains("gone.tif"),
+            "{tool}: {warnings}"
+        );
+    }
+    // the file comes, and nothing else changes: it is looked at again
+    std::fs::create_dir_all(f.proj.join("treecover")).unwrap();
+    std::fs::write(f.proj.join("treecover/gone.tif"), b"no tiff").unwrap();
+    let answer = json_of(&call(&f, "roads_stats", json!({})).await);
+    let warnings = answer["warnings"].to_string();
+    assert!(warnings.contains("cannot decode"), "{warnings}");
+}
+
+/// A server that runs while the game's plant archive is restored makes the map again, with the plants.
+#[tokio::test]
+async fn a_restored_plant_archive_is_noticed() {
+    let f = start_roads(true).await;
+    let plants = f.fakes.server.join("addons/plants.pbo");
+    let bytes = std::fs::read(&plants).unwrap();
+    std::fs::remove_file(&plants).unwrap();
+    let warnings = json_of(&call(&f, "roads_stats", json!({})).await)["warnings"].to_string();
+    assert!(warnings.contains("plants.pbo"), "{warnings}");
+    std::fs::write(&plants, bytes).unwrap();
+    let warnings = json_of(&call(&f, "roads_stats", json!({})).await)["warnings"].to_string();
+    assert!(!warnings.contains("left out"), "{warnings}");
 }
 
 #[tokio::test]

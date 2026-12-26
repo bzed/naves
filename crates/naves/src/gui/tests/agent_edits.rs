@@ -451,8 +451,8 @@ fn an_agent_edits_a_pole_again_and_again() {
     assert_eq!(moved(&last).1, 30.0, "a turned pole stays turned");
 }
 
-/// `object_edit` knows the forest objects of the build. The stage is off in a real build, so the test puts one into
-/// the build the editor holds.
+/// `object_edit` knows the forest objects of the build. The editors of these tests run without
+/// that stage, so the test puts one into the build the editor holds.
 #[test]
 fn an_agent_edits_a_forest_object() {
     let mut a = agent(true);

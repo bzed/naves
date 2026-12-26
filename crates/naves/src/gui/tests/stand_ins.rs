@@ -815,8 +815,8 @@ fn a_plant_stands_with_the_zero_of_its_author_on_its_height() {
     assert_near(house[0], DVec3::new(700.0, 640.0, 500.0));
 }
 
-/// The stages of the forest objects and the rocks are off in a real build, so the test puts one of each into the build
-/// the editor holds: a hunting stand (the house of the tests) and a rock (its barrel), both leaning.
+/// The editors of these tests run without the stages of the forest objects and the rocks, so the test puts one of each
+/// into the build the editor holds: a hunting stand (the house of the tests) and a rock (its barrel), both leaning.
 fn with_a_stand_and_a_rock(s: &mut Setup) -> [PlacedObject; 2] {
     let object = |id: String, model: &str, x: f64| PlacedObject {
         id: Some(id.parse().unwrap()),
