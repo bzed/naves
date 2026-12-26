@@ -78,6 +78,7 @@ done
 [ -d "$CLIENT_PROFILE" ] || die "no client profile folder $CLIENT_PROFILE"
 # before the check for a running client and the copy of the player's files: no second run beside this one
 lock_run "$DOCS" "$OUT" || exit 1
+remove_trials "$DOCS"
 exchange_works "$DOCS" || die "two files in $DOCS cannot be exchanged (mv --exchange), which the run needs to put the" \
   "player's key presets back: it takes coreutils 9.5 or newer and a file system that can do it"
 
