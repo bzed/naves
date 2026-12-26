@@ -69,16 +69,7 @@ fn lay(net: &FlowNetwork, base: &Heightmap) -> (Surfaces, Heightmap, Levels) {
 /// How far the edges of the sheets hang over the ground and over the next water under them, at the worst, and where. The
 /// places within `ends` metres of the two ends of the line `points` are left out.
 fn hangs(sheets: &[WaterSheet], ground: &Heightmap, points: &[Pt], ends: f64) -> (f64, Pt) {
-    edges(sheets, ground, points, ends)
-        .into_iter()
-        .fold((0.0, (0.0, 0.0)), |worst, edge| {
-            if edge.0 > worst.0 { edge } else { worst }
-        })
-}
-
-/// Places along the edges of the sheets, with how far each is over the ground and the next water there; as for [`hangs`].
-fn edges(sheets: &[WaterSheet], ground: &Heightmap, points: &[Pt], ends: f64) -> Vec<(f64, Pt)> {
-    let mut found = Vec::new();
+    let mut worst = (0.0, (0.0, 0.0));
     for (own, sheet) in sheets.iter().enumerate() {
         for k in 0..=20 {
             let share = f64::from(k) / 10.0 - 1.0;
@@ -101,11 +92,13 @@ fn edges(sheets: &[WaterSheet], ground: &Heightmap, points: &[Pt], ends: f64) ->
                     .filter(|(other, _)| *other != own)
                     .filter_map(|(_, other)| other.surface_at(p))
                     .fold(ground.sample_game(p.0, p.1), f64::max);
-                found.push((edge - under, p));
+                if edge - under > worst.0 {
+                    worst = (edge - under, p);
+                }
             }
         }
     }
-    found
+    worst
 }
 
 fn river(points: Vec<Pt>) -> FlowNetwork {
@@ -145,26 +138,6 @@ fn no_sheet_of_a_falling_river_shows_its_edge_at_a_bend() {
             );
         }
     }
-}
-
-#[test]
-fn the_sheets_of_a_falling_river_meet_without_a_line_across_the_water() {
-    let (mut seen, mut lines) = (0, 0);
-    for fall in [0.01, 0.04, 0.1, 0.2] {
-        for turn in [15.0, 25.0, 40.0] {
-            let (net, base, points) = falling_bends(fall, turn);
-            let (surfaces, ground, _) = lay(&net, &base);
-            for (over, _) in edges(&surfaces.sheets, &ground, &points, 20.0) {
-                seen += usize::from(over > 0.0);
-                lines += usize::from(over > 0.03);
-            }
-        }
-    }
-    // a step of more than 3 cm is seen as a thin line
-    assert!(
-        lines * 10 <= seen,
-        "{lines} of {seen} places on an edge in view stand more than 3 cm over the next water"
-    );
 }
 
 #[test]

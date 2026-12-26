@@ -18,22 +18,11 @@ use crate::water::wet::WaterSheet;
 const GROUND_FREE_M: f64 = 0.04;
 const WATER_FREE_M: f64 = 0.08;
 
-/// How far an edge may stand over other water once no larger step is left ([`settle`]), in metres: a step of a few centimetres
-/// is still seen as a thin line across the river.
-const LINE_FREE_M: f64 = 0.02;
-
-/// How much more a step over [`WATER_FREE_M`] costs than a low one while the low ones are mended: none is to come back.
-const HIGH_STEP: f64 = 5.0;
-
-/// What a metre of a low step costs for every metre of its height.
-const LOW_STEP: f64 = 4.0;
-
 /// How far past its edge a sheet still hides that of another, in metres.
 const TOUCH_M: f64 = 0.05;
 
-/// How far apart the places along an edge are read, in metres, and while the low steps are mended.
+/// How far apart the places along an edge are read, in metres.
 const EDGE_STEP_M: f64 = 1.0;
-const LOW_EDGE_STEP_M: f64 = 0.5;
 
 /// What a metre of an edge that shows costs, besides the height it shows by: a low edge is seen as well.
 const EDGE_SHOWN: f64 = 0.15;
@@ -237,8 +226,6 @@ type Tried = Option<(usize, Option<Plate>)>;
 struct Scene<'a> {
     base: &'a Heightmap,
     extent: f64,
-    /// Whether the low steps between the sheets are mended ([`settle`]).
-    low: bool,
     sheets: Vec<Fitted>,
     given: Vec<Plate>,
     /// The sheets near each one.
@@ -278,14 +265,9 @@ impl Scene<'_> {
         let (Some(plate), Some(near)) = (self.plate(own, tried), self.near.get(own)) else {
             return 0.0;
         };
-        let edge_step = if self.low {
-            LOW_EDGE_STEP_M
-        } else {
-            EDGE_STEP_M
-        };
         let mut cost = 0.0;
         for (length, across) in [(plate.half.0, false), (plate.half.1, true)] {
-            let steps = (2.0 * length / edge_step).ceil().clamp(2.0, 200.0);
+            let steps = (2.0 * length / EDGE_STEP_M).ceil().clamp(2.0, 200.0);
             let metres = 2.0 * length / steps;
             let mut k = 0.0;
             while k <= steps {
@@ -306,18 +288,9 @@ impl Scene<'_> {
                     if over.is_nan() || over <= GROUND_FREE_M {
                         continue;
                     }
-                    // a slit between two sheets is a line as well
-                    let (past, free) = match self.low {
-                        true => (0.0, LINE_FREE_M),
-                        false => (TOUCH_M, WATER_FREE_M),
-                    };
-                    let step = height - self.water(near, own, p, past, tried);
-                    let shown = EDGE_SHOWN + over.min(step);
+                    let step = height - self.water(near, own, p, TOUCH_M, tried);
                     if step > WATER_FREE_M {
-                        cost += metres * shown * if self.low { HIGH_STEP } else { 1.0 };
-                    } else if step > free {
-                        // half as high is half as bad
-                        cost += metres * step * LOW_STEP;
+                        cost += metres * (EDGE_SHOWN + over.min(step));
                     }
                 }
             }
@@ -472,8 +445,7 @@ impl Scene<'_> {
         if before < BETTER {
             return false;
         }
-        // a sheet that closes an opening is not given up for a line of a few centimetres
-        let mut ways = vec![None; usize::from(had.spare && !self.low)];
+        let mut ways = vec![None; usize::from(had.spare)];
         self.ways(own, &mut ways);
         let mut better: Vec<(f64, usize, Option<Plate>)> = ways
             .into_par_iter()
@@ -564,28 +536,6 @@ pub(super) fn refit(
     (sheets, fresh): (Vec<Fitted>, usize),
     barred: &dyn Fn(usize, &Plate) -> bool,
 ) -> Vec<Fitted> {
-    fit_among(base, given, (sheets, fresh), false, barred)
-}
-
-/// The fitted `sheets`, that were `given` otherwise, fitted once more so that the low steps between them go too. That comes
-/// last: looked at from the start, the many low steps would keep the few high ones from being mended.
-pub(super) fn settle(
-    base: &Heightmap,
-    given: &[Fitted],
-    sheets: Vec<Fitted>,
-    barred: &dyn Fn(usize, &Plate) -> bool,
-) -> Vec<Fitted> {
-    fit_among(base, given, (sheets, 0), true, barred)
-}
-
-/// [`refit`], or with `low` [`settle`].
-fn fit_among(
-    base: &Heightmap,
-    given: &[Fitted],
-    (sheets, fresh): (Vec<Fitted>, usize),
-    low: bool,
-    barred: &dyn Fn(usize, &Plate) -> bool,
-) -> Vec<Fitted> {
     let count = sheets.len();
     let boxes: Vec<rstar::primitives::GeomWithData<[f64; 2], usize>> = sheets
         .iter()
@@ -607,7 +557,6 @@ fn fit_among(
     let mut scene = Scene {
         base,
         extent: f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m),
-        low,
         given: given.iter().map(|sheet| sheet.plate).collect(),
         sheets,
         near: vec![Vec::new(); count],
