@@ -5,7 +5,7 @@
 //! Everything here is on the CPU and runs in every frame: an instance without a model costs nothing.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use crate::camera::Camera;
@@ -68,10 +68,18 @@ pub fn choose_models(
 ) -> Chosen {
     let height = f64::from(size.1);
     let half_fov = (camera.fov_y / 2.0).tan();
-    if !camera.eye.is_finite() || !half_fov.is_finite() || half_fov <= 0.0 || height <= 0.0 {
+    if !camera.eye.is_finite()
+        || !camera.yaw.is_finite()
+        || !camera.pitch.is_finite()
+        || !half_fov.is_finite()
+        || half_fov <= 0.0
+        || size.0 == 0
+        || height <= 0.0
+    {
         return Chosen::default();
     }
     let aspect = f64::from(size.0) / height;
+    let pointed: BTreeSet<&ObjectKey> = marks.selected.iter().chain(marks.hovered.iter()).collect();
     let mut marked: Vec<Candidate<'_>> = Vec::new();
     let mut rest: Vec<Candidate<'_>> = Vec::new();
     for (set, group) in sets.iter().enumerate() {
@@ -96,7 +104,7 @@ pub fn choose_models(
                     longest: (hi - lo).max_element(),
                     model,
                 };
-                if is_marked(marks, &instance.key) {
+                if pointed.contains(&instance.key) {
                     marked.push(candidate);
                 } else if candidate.pixels(height, half_fov) >= MIN_PIXELS {
                     rest.push(candidate);
@@ -128,11 +136,6 @@ pub fn choose_models(
         chosen.drawn.push((candidate.set, candidate.index));
     }
     chosen
-}
-
-/// Whether `key` is selected or under the pointer.
-fn is_marked(marks: &Marks, key: &ObjectKey) -> bool {
-    marks.hovered.as_ref() == Some(key) || marks.selected.iter().any(|marked| marked == key)
 }
 
 /// The nearest first, ties by set and instance.

@@ -374,4 +374,112 @@ fn a_camera_that_cannot_be_measured_chooses_nothing() {
         SIZE,
     );
     empty(&camera(), (1000, 0));
+    empty(&camera(), (0, 1000));
+    // a camera that does not look anywhere would have every tile in view
+    empty(
+        &Camera {
+            yaw: f64::NAN,
+            ..camera()
+        },
+        SIZE,
+    );
+    empty(
+        &Camera {
+            pitch: f64::INFINITY,
+            ..camera()
+        },
+        SIZE,
+    );
+}
+
+#[test]
+fn the_triangles_of_a_marked_one_leave_less_room_for_the_others() {
+    let objects = objects(vec![house(1, 400.0, "marked"), house(2, 350.0, "near")]);
+    let sets = [ObjectSet::new(objects.clone(), 1.0)];
+    let marks = Marks {
+        selected: vec![ObjectKey::Placed(1)],
+        ..Marks::default()
+    };
+    let chosen = choose_models(
+        &camera(),
+        SIZE,
+        &sets,
+        &marks,
+        &loader(&[("marked", 40), ("near", 40)]),
+        50,
+    );
+    // 40 of the 50 triangles are spent on the marked one, so the nearer one stays a box
+    assert_eq!(drawn(&chosen, &[&objects]), [ObjectKey::Placed(1)]);
+    assert_eq!(names(&chosen), ["marked", "near"]);
+}
+
+#[test]
+fn a_set_that_is_not_drawn_does_not_shift_the_index() {
+    let objects = objects(vec![house(1, 400.0, "house")]);
+    let hidden = ObjectSet::new(objects.clone(), 0.0);
+    let drawn_set = ObjectSet::new(objects.clone(), 1.0);
+    let chosen = choose_models(
+        &camera(),
+        SIZE,
+        &[hidden, drawn_set],
+        &Marks::default(),
+        &loader(&[("house", 40)]),
+        TRIANGLE_BUDGET,
+    );
+    assert_eq!(chosen.drawn, [(1, 0)]);
+    assert_eq!(
+        drawn(&chosen, &[&objects, &objects]),
+        [ObjectKey::Placed(1)]
+    );
+}
+
+#[test]
+fn the_marks_come_first_in_wanted_then_the_nearest() {
+    // the marked one comes first although it is the farthest, and although it is not loaded
+    let sets = [set(vec![
+        house(1, 450.0, "marked"),
+        house(2, 300.0, "near"),
+    ])];
+    let marks = Marks {
+        selected: vec![ObjectKey::Placed(1)],
+        ..Marks::default()
+    };
+    let chosen = choose_models(
+        &camera(),
+        SIZE,
+        &sets,
+        &marks,
+        &loader(&[]),
+        TRIANGLE_BUDGET,
+    );
+    assert_eq!(chosen.drawn, []);
+    assert_eq!(names(&chosen), ["marked", "near"]);
+    // at the same distance the set decides,
+    let sets = [
+        set(vec![house(1, 400.0, "first set")]),
+        set(vec![house(2, 400.0, "second set")]),
+    ];
+    let chosen = choose_models(
+        &camera(),
+        SIZE,
+        &sets,
+        &Marks::default(),
+        &loader(&[]),
+        TRIANGLE_BUDGET,
+    );
+    assert_eq!(names(&chosen), ["first set", "second set"]);
+    // and within a set the instance: index 0 is the first given, and same distances keep that order
+    let sets = [set(vec![
+        house(1, 400.0, "earlier instance"),
+        house(2, 400.0, "later instance"),
+    ])];
+    let chosen = choose_models(
+        &camera(),
+        SIZE,
+        &sets,
+        &Marks::default(),
+        &loader(&[]),
+        TRIANGLE_BUDGET,
+    );
+    assert_eq!(names(&chosen), ["earlier instance", "later instance"]);
 }
