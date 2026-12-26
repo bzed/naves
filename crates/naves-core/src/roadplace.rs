@@ -766,6 +766,9 @@ struct Placer<'a> {
     trim: BTreeMap<Arm, f64>,
     /// The road that a trimmed arm ends under: its end has to lie wholly under it (see [`crate::overlay_end`]).
     under: BTreeMap<Arm, EndUnder>,
+    /// The two arms of the road above a trimmed arm, where they have different looks: the piece that lies across the
+    /// crossing has the look of one of them, which is known once it is laid ([`Placer::end_under_of`]).
+    mixed_tops: BTreeMap<Arm, (Arm, Arm)>,
     /// Link boundaries `(chain, k)` between link `k` and `k + 1` where the chain is interrupted: it is the
     /// lower road at an overlay and the higher road lies across it.
     cuts: BTreeSet<(usize, usize)>,
@@ -859,6 +862,7 @@ impl<'a> Placer<'a> {
             fixed: BTreeMap::new(),
             trim: BTreeMap::new(),
             under: BTreeMap::new(),
+            mixed_tops: BTreeMap::new(),
             cuts: BTreeSet::new(),
             overlay_points: BTreeSet::new(),
             refused_points: BTreeSet::new(),
@@ -1137,11 +1141,22 @@ impl<'a> Placer<'a> {
             return;
         }
         self.trim.insert(arm, default_depth(half));
-        let top_family = top
-            .first()
+        // where the road above changes its colour at the crossing, the arm whose piece lies there tells its surface: until
+        // the pieces are laid, the one that the crossing counts to on that road
+        let mixed = self
+            .top_pair(top)
+            .filter(|(p, q)| self.look(p.0) != self.look(q.0));
+        let covering = mixed
+            .map(|(p, q)| if self.enters(p) { p } else { q })
+            .or(top.first().copied());
+        let top_family = covering
             .and_then(|a| self.graph.stretches.get(a.0))
             .map(|s| s.family);
-        let top_look = top.first().map_or(RoadLook::Own, |a| self.look(a.0));
+        let top_look = covering.map_or(RoadLook::Own, |a| self.look(a.0));
+        match mixed {
+            Some(pair) => self.mixed_tops.insert(arm, pair),
+            None => self.mixed_tops.remove(&arm),
+        };
         let top = self.top_line(top);
         self.under.insert(
             arm,
@@ -1152,6 +1167,45 @@ impl<'a> Placer<'a> {
                 top_look,
             },
         );
+    }
+
+    /// Whether the road that `arm` belongs to runs into its stretch there: [`Polyline::link_of`] counts the crossing to
+    /// that stretch.
+    fn enters(&self, arm: Arm) -> bool {
+        self.chain_of
+            .get(arm.0)
+            .and_then(|c| self.chains.get(*c))
+            .is_some_and(|chain| {
+                let mut links = chain.links.iter();
+                links.any(|l| (l.stretch, !l.reversed) == arm)
+            })
+    }
+
+    /// The road that `arm` ends under. Where that road changes its colour at the crossing, its surface is that of the piece
+    /// that lies across it, if the road is laid already.
+    fn end_under_of(&self, arm: Arm) -> Option<EndUnder> {
+        let mut under = self.under.get(&arm).cloned()?;
+        let Some(&(p, q)) = self.mixed_tops.get(&arm) else {
+            return Some(under);
+        };
+        let ids = [self.stretch_id(p.0), self.stretch_id(q.0)];
+        let across = self.arm_point(p).and_then(|at| {
+            let off = |road: &PlacedRoad| {
+                let ends = [road.start, road.end].map(|end| (end.x, end.y));
+                crate::flat::segment_distance(at, ends[0], ends[1])
+            };
+            self.out
+                .roads
+                .iter()
+                .filter(|road| road.kind == PlacedKind::Piece)
+                .filter(|road| ids.iter().flatten().any(|id| *id == road.slot.stretch))
+                .min_by(|a, b| off(a).total_cmp(&off(b)))
+        });
+        if let Some(road) = across {
+            under.top_family = Some(road.family);
+            under.top_look = RoadLook::of_model(&road.model);
+        }
+        Some(under)
     }
 
     /// Reports the end `end` of `stretch` under the road `under` if it shows by more than [`SHOWS_TOLERATED_M`].
@@ -1250,6 +1304,19 @@ impl<'a> Placer<'a> {
     /// continue each other best (leaving in the most nearly opposite directions), joined through the node; of one
     /// arm, that arm alone.
     fn top_line(&self, arms: &[Arm]) -> Vec<(f64, f64)> {
+        match (self.top_pair(arms), arms.first()) {
+            (Some((p, q)), _) => {
+                let mut line: Vec<(f64, f64)> = self.arm_reach(p).into_iter().rev().collect();
+                line.extend(self.arm_reach(q).into_iter().skip(1));
+                line
+            }
+            (None, Some(p)) => self.arm_reach(*p),
+            (None, None) => Vec::new(),
+        }
+    }
+
+    /// The two of `arms` that go most nearly straight on into each other: the road that runs through.
+    fn top_pair(&self, arms: &[Arm]) -> Option<(Arm, Arm)> {
         let mut best: Option<(f64, Arm, Arm)> = None;
         for (i, p) in arms.iter().enumerate() {
             for q in arms.iter().skip(i + 1) {
@@ -1260,15 +1327,7 @@ impl<'a> Placer<'a> {
                 }
             }
         }
-        match (best, arms.first()) {
-            (Some((_, p, q)), _) => {
-                let mut line: Vec<(f64, f64)> = self.arm_reach(p).into_iter().rev().collect();
-                line.extend(self.arm_reach(q).into_iter().skip(1));
-                line
-            }
-            (None, Some(p)) => self.arm_reach(*p),
-            (None, None) => Vec::new(),
-        }
+        best.map(|(_, p, q)| (p, q))
     }
 
     /// Where a junction piece was refused at a node that chain `c` comes back to (a road round a turning circle:
@@ -1856,7 +1915,7 @@ impl<'a> Placer<'a> {
         let mut start_shows: Option<(Pose, f64, EndUnder)> = None;
         // the road under which the cap at the start of this run lies, where the family has one
         let mut capped_start: Option<EndUnder> = None;
-        let trim_start = match (self.under.get(&entry_arm).cloned(), fixed_start) {
+        let trim_start = match (self.end_under_of(entry_arm), fixed_start) {
             (Some(under), None) => {
                 // the cap's opaque edge: as deep as the cap has to go to put the line that places it on the road
                 // above, leaving half the road's width of it behind
@@ -2113,7 +2172,7 @@ impl<'a> Placer<'a> {
             (line.slice(s_cur, s_end), EndGoal::Free)
         };
         if trim_end > 0.0
-            && let Some(under) = self.under.get(&exit_arm).cloned()
+            && let Some(under) = self.end_under_of(exit_arm)
             && !ring
             && fixed_end.is_none()
             && path.len() >= 2

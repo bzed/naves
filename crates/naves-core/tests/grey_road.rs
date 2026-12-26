@@ -235,11 +235,11 @@ fn a_bigger_road_keeps_its_piece_only_where_brown_side_arms_are_asked_for() {
 }
 
 /// How far from the centre line of the road along y = 500 the visible line of the grey cap lies that ends the street
-/// coming from the north.
-fn visible_end(net: &PlacedNetwork) -> f64 {
+/// coming from the north at `x`.
+fn visible_end(net: &PlacedNetwork, x: f64) -> f64 {
     let cap = caps(net)
         .into_iter()
-        .filter(|r| (r.start.x - 500.0).abs() < 1.0)
+        .filter(|r| (r.start.x - x).abs() < 1.0)
         .min_by(|a, b| a.start.y.total_cmp(&b.start.y))
         .expect("the cap at the crossing");
     let (opaque, faded) = (cap.start.y.max(cap.end.y), cap.start.y.min(cap.end.y));
@@ -249,12 +249,64 @@ fn visible_end(net: &PlacedNetwork) -> f64 {
 #[test]
 fn a_grey_cap_goes_deep_on_a_grey_road_and_stays_at_the_edge_of_another() {
     let catalog = synthetic_catalog();
-    let deep = visible_end(&place(&t(street, street(2, &[2, 4], &NORTH)), &catalog));
+    let deep = visible_end(
+        &place(&t(street, street(2, &[2, 4], &NORTH)), &catalog),
+        500.0,
+    );
     assert!((deep - cap_deep_reach(3.5)).abs() < 0.3, "{deep}");
     for (through, half) in [(main_road as MakeRoad, 4.5), (tertiary, 3.5)] {
-        let at = visible_end(&place(&t(through, street(2, &[2, 4], &NORTH)), &catalog));
+        let net = place(&t(through, street(2, &[2, 4], &NORTH)), &catalog);
+        let at = visible_end(&net, 500.0);
         assert!((at - (half - CAP_VISIBLE_INSIDE_M)).abs() < 0.3, "{at}");
     }
+}
+
+#[test]
+fn a_cap_on_a_road_that_changes_its_colour_there_goes_by_the_piece_it_lies_on() {
+    let catalog = synthetic_catalog();
+    let mut covered = [0, 0];
+    // the crossing moves along the row of pieces, so that the piece across it is now of the one colour, now of the other
+    for step in 0..10 {
+        let x = 500.0 + 2.5 * f64::from(step);
+        for east_first in [false, true] {
+            // the through road is grey west of the crossing and brown east of it, drawn from either end
+            let features = if east_first {
+                [
+                    tertiary(1, &[3, 2], &[(900.0, 500.0), (x, 500.0)]),
+                    street(3, &[2, 1], &[(x, 500.0), (100.0, 500.0)]),
+                    street(2, &[2, 4], &[(x, 500.0), (x, 700.0)]),
+                ]
+            } else {
+                [
+                    street(1, &[1, 2], &[(100.0, 500.0), (x, 500.0)]),
+                    tertiary(3, &[2, 3], &[(x, 500.0), (900.0, 500.0)]),
+                    street(2, &[2, 4], &[(x, 500.0), (x, 700.0)]),
+                ]
+            };
+            let net = place(&features, &catalog);
+            let on = net
+                .roads
+                .iter()
+                .filter(|r| r.kind == PlacedKind::Piece)
+                .filter(|r| r.start.y.max(r.end.y) < 501.0)
+                .find(|r| r.start.x.min(r.end.x) + 0.1 < x && x < r.start.x.max(r.end.x) - 0.1);
+            // the crossing may be right between two pieces
+            let Some(on) = on else { continue };
+            covered[usize::from(is_grey(on))] += 1;
+            let wanted = if is_grey(on) {
+                cap_deep_reach(3.5)
+            } else {
+                3.5 - CAP_VISIBLE_INSIDE_M
+            };
+            let at = visible_end(&net, x);
+            assert!(
+                (at - wanted).abs() < 0.3,
+                "{x}, {east_first}: {at}, not {wanted}, on {}",
+                on.model
+            );
+        }
+    }
+    assert!(covered.iter().all(|n| *n > 2), "both colours: {covered:?}");
 }
 
 #[test]
