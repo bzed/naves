@@ -21,9 +21,9 @@ All notable changes to this project are documented here. The format follows
   matched to the piece of the same model within 25 m of the one it was made on, so it may now sit on another piece; a
   moved or replaced piece that finds none stays where it was as an object of its own (`orphaned_edit`), and a deletion
   that finds none is dropped, so the piece is there again. Edits of the road lines (`edits/ways.toml`) are not
-  affected. Railways are laid as before. A few findings become more frequent (above all roads that miss the ground,
-  `road_misses_terrain`, and end caps that lie above the road they end on, `overlay_end_above`), and generating a map
-  takes longer.
+  affected. Railways are laid as before. Some findings become more frequent (above all roads that are not drivable,
+  `road_not_drivable`, and end caps that lie above the road they end on, `overlay_end_above`), also because a track that
+  was laid straight across its hairpins now follows them up the slope. Generating a map takes longer.
 
 ### Added
 

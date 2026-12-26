@@ -301,7 +301,8 @@ roads only, rails as before, `FIT_EPOCH` 4:
   piece that gets further than 1.3 of its length and 2 m pays in the search for the line it passes over (squared distance
   beyond 4 m, sampled every 4 m).
 
-The example map, small streets off, one build each:
+The example map, small streets off, one build each, **without water** (measured before water was switched on in every
+build; the figures with water follow below):
 
 | | before | after |
 |---|---|---|
@@ -328,7 +329,61 @@ decks, two approaches got a worse step at the deck end, 2.1 m at 8139, 7695 and 
 long straight piece that did not follow the ground. The fit knows no heights, so the placing says where a row ends at
 a deck.
 
-**What is still worse.** `road_misses_terrain` (3451 to 3500), `road_not_drivable` (127 to 129, though fewer
+**What is still worse without water.** `road_misses_terrain` (3451 to 3500), `road_not_drivable` (127 to 129, though fewer
 metres), `overlay_end_above` (58 to 63), `overlay_end_shows` (27 to 28), `road_in_water` (7 to 8) and all findings
 together (7202 to 7235) are higher than before, the CPU time is longer, and the tip of a hairpin is still cut at some
 places (3153, 7633).
+
+#### With water (2026-12-27)
+
+The same map and settings with water, `main` (f55c5d46) against the repair, two builds each. The two builds of a side
+gave the same figures, times apart.
+
+| | `main` | repair |
+|---|---|---|
+| pieces more than 4 / 8 m off their line | 1130 / 218 | 766 / 157 |
+| stretches with a piece more than 4 m off | 275 | 201 |
+| line without a road, m | 11296 | 7973 |
+| line more than 15 m from any road, m | 4015 | 3417 |
+| such places (new 2, gone 14) | 68 | 56 |
+| `road_gap` | 72 | 61 |
+| all findings | 8013 | 8013 |
+| not drivable, m | 2758 | 2855 |
+| paths too steep, m | 3990 | 4022 |
+| `road_not_drivable` | 119 | 127 |
+| `road_misses_terrain` | 3730 | 3737 |
+| `road_conflict` | 1345 | 1333 |
+| `road_grade` / `road_kink` | 26 / 11 | 21 / 12 |
+| `road_in_water` / `road_rail_conflict` | 7 / 20 | 8 / 19 |
+| `overlay_end_above` / `overlay_end_shows` | 48 / 24 | 54 / 26 |
+| `path_too_steep` | 189 | 191 |
+| `earthworks_capped` | 80 | 74 |
+| `corridor_earthwork_large` / `corridor_exception` | 63 / 144 | 66 / 143 |
+| junction pieces / overlays / joins | 171 / 886 / 57 | 172 / 885 / 57 |
+| deck ends counted 64, more than 0.15 / 0.3 / 0.5 m off | 19 / 10 / 8 | 20 / 11 / 7 |
+| `bridge_buried` / `bridge_end_hole` | 6 / 2 | 8 / 4 |
+| `river_closed` / `road_water_conflict` | 28 / 159 | 28 / 159 |
+| `water_corner` / `water_clearance` | 48 / 24 | 49 / 25 |
+| `water_leak` / `water_step` | 11 / 22 | 14 / 19 |
+| wall time | 6:19 and 6:49 | 6:15 and 7:00 |
+| CPU time (user) | 9:59 and 10:41 | 10:08 and 11:08 |
+
+The other bridge and water findings are the same. The times were taken at a load of 17 to 30 from other work, their
+ranges overlap.
+
+The water is not fitted by the road fit, so its rules did not change. Some water objects differ (11781 against 11767):
+each group of them has a changed road piece within 25 m, from where the channel and its pieces go on differently.
+
+**Worst new places with water:**
+
+1. 7260, 6271 to 7350, 6232: the track 113546394 misses the ground by up to 8.1 m and is not drivable (68 % over 48 m,
+   158 % across). `main` laid it as a straight line across its hairpins, far from them, and it ended 109 m short of its
+   end. It now follows them up the slope.
+2. 5875, 7139: an end cap lies 1.02 m above the road it ends under.
+3. 6761, 8098: the water of a small stream ends 1.02 m in the air at a culvert (`water_leak`).
+4. 6323, 5732: a `road_gap` grows from 0.8 to 2.4 m.
+5. 6175, 5903: the road 229724906 stands in water.
+
+**What is still worse with water.** `road_not_drivable`, not drivable and too steep metres, `road_misses_terrain`,
+`overlay_end_above` and `overlay_end_shows`, `road_in_water`, `road_kink`, `bridge_buried`, `bridge_end_hole`,
+`water_corner`, `water_clearance` and `water_leak`, as in the table.
