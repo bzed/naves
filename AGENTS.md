@@ -18,6 +18,7 @@ design is in `docs/superpowers/specs/2026-11-04-naves-design.md`, the background
 | `crates/naves-core` | project, DEM, projection, heightmap, generation |
 | `crates/naves-export` | terrain layers, config, mission, binarize bridge, packing |
 | `crates/naves` | the binary: CLI, GUI, MCP server |
+| `models/` | our own plant models and the scripts that build them (CC0-1.0) |
 | `docs/manual/` | user documentation (mdBook), published to GitHub Pages |
 | `docs/superpowers/` | design specs and implementation plans |
 | `docs/research/` | research notes |
@@ -261,6 +262,9 @@ Run **`make fastcheck`** by default, after every change and before every push. I
 only when its CI run is green. When a change may lower coverage, run `make coverage-check` locally first, e.g.
 after a change to a parser or when coverage is close to the floor.
 
+The tests of `models/` (part of `make test`) need numpy, Pillow and SciPy (Debian: `python3-numpy`, `python3-pil`,
+`python3-scipy`); `make` and fastcheck use the interpreter of the variable `PYTHON`, by default `python3`.
+
 `make check` runs these steps:
 
 | Step | Target | Notes |
@@ -278,7 +282,8 @@ after a change to a parser or when coverage is close to the floor.
 `make fastcheck` (`tools/fastcheck/`) runs only what the changes since the merge base with `main` can affect
 (`BASE=<ref>` compares with another commit): formatting and licences always; lint, rustdoc and tests for the
 changed crates and every crate that uses them; `deny` after a manifest or lock change; the Python tests after a
-change under `tools/`; the book after a change to the manual. Files outside the crates that the build reads
+change under `tools/` or of a script or note (`*.py`, `*.sh`, `*.md`) under `models/`, where every other file tests the
+whole workspace; the book after a change to the manual. Files outside the crates that the build reads
 (fixtures, fuzz seeds, toolchain, lint settings, `Makefile`) test the whole workspace. It never fuzzes or
 measures coverage; that is left to CI: fuzzing on pull requests, coverage on `main`.
 

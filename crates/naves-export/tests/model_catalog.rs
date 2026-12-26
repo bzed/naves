@@ -20,9 +20,10 @@ use naves_core::prefs::ToolPaths;
 use naves_core::project::ModRef;
 use naves_export::game_files::{GameFiles, GameFilesError};
 use naves_export::model_catalog::{
-    Category, ModPlaces, ModelCatalog, ModelSource, ResolvedMod, Unusable, WhyMissing, installed,
-    resolve_mods,
+    Category, ModPlaces, ModelCatalog, ModelInfo, ModelSource, ResolvedMod, Unusable, WhyMissing,
+    installed, resolve_mods,
 };
+use naves_export::plant_library::{LIBRARY, LIBRARY_FILES, LIBRARY_NAME, LIBRARY_PBO};
 use naves_export::tools::steam_libraries_preferring_with;
 use pbo_pack::pack;
 
@@ -124,8 +125,14 @@ impl Install {
     }
 }
 
+/// The models of the game and the mods: the plants of Náves are in every catalog.
+fn models(catalog: &ModelCatalog) -> Vec<&ModelInfo> {
+    let all = catalog.models().iter();
+    all.filter(|m| m.source != ModelSource::Library).collect()
+}
+
 fn paths(catalog: &ModelCatalog) -> Vec<&str> {
-    catalog.models().iter().map(|m| m.path.as_str()).collect()
+    models(catalog).iter().map(|m| m.path.as_str()).collect()
 }
 
 fn size(bounds: Bounds) -> [f32; 3] {
@@ -162,6 +169,97 @@ fn models_of_game_and_mod_are_listed_with_their_source() {
     );
     assert!(catalog.model("tentmod\\none.p3d").is_none());
     assert!(catalog.warnings().is_empty(), "{:?}", catalog.warnings());
+}
+
+#[test]
+fn the_model_catalog_has_the_plant_library() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    // a mod that brings a copy of one, as the mod of another world does
+    let copy = install.add_mod(
+        "World",
+        None,
+        "naves\\plants\\pinus_mugo",
+        &[("b_pinusmugo_flat.p3d", unit())],
+    );
+    for mods in [&[][..], &[copy]] {
+        let catalog = install.open(mods);
+        assert_eq!(LIBRARY_NAME, "Náves plants");
+        for plant in &LIBRARY {
+            let model = catalog.model(&plant.path.to_uppercase()).unwrap();
+            assert_eq!(model.source, ModelSource::Library, "{}", plant.path);
+            assert_eq!(model.category, Category::Plants, "{}", plant.path);
+            let corners = [
+                (model.bounds.min, plant.bbox_min),
+                (model.bounds.max, plant.bbox_max),
+            ];
+            for (got, want) in corners {
+                let near = got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.01);
+                assert!(near, "{}: {got:?} is not {want:?}", plant.path);
+            }
+            // its zero is on the ground: what is over it is as high as the plant, 1 m and 2.5 m
+            let height = if plant == &LIBRARY[0] { 1.0 } else { 2.5 };
+            let top = model.centre[1] + model.bounds.max[1];
+            assert!((top - height).abs() < 0.01, "{}: {top} m", plant.path);
+        }
+        assert_eq!(found(&catalog, "mugo", 10).len(), LIBRARY.len());
+        assert!(catalog.warnings().is_empty(), "{:?}", catalog.warnings());
+        // and what its materials name can be read like a file of the game
+        let texture = "naves\\plants\\pinus_mugo\\pinusmugo_ca.paa";
+        let (_, read) = catalog.files().read_many(&[texture]).pop().unwrap();
+        let shipped = LIBRARY_FILES
+            .iter()
+            .find(|(name, _)| texture.ends_with(&name.replace('/', "\\")))
+            .unwrap();
+        assert!(read.unwrap() == shipped.1, "another {texture}");
+    }
+}
+
+#[test]
+fn the_archive_of_the_plant_library_is_written_only_when_it_differs() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    let first = install.open(&[]);
+    let archive = install.cache.join("naves-plants/addons").join(LIBRARY_PBO);
+    let written = std::fs::read(&archive).unwrap();
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let set_old = || {
+        let file = std::fs::File::options().write(true).open(&archive).unwrap();
+        file.set_modified(old).unwrap();
+    };
+    let modified = || std::fs::metadata(&archive).unwrap().modified().unwrap();
+    set_old();
+    install.open(&[]);
+    assert_eq!(modified(), old, "the same files are not written again");
+    // the archive of another version of the program
+    pack(
+        &install.cache.join("naves-plants"),
+        &format!("addons/{LIBRARY_PBO}"),
+        "naves\\plants",
+        &[("pinus_mugo/b_pinusmugo_flat.p3d", unit())],
+    );
+    set_old();
+    let again = install.open(&[]);
+    assert_ne!(modified(), old);
+    let whole = std::fs::read(&archive).unwrap() == written;
+    assert!(whole, "the archive is that of this program again");
+    assert_eq!(again.models(), first.models());
+}
+
+#[test]
+fn a_plant_library_that_cannot_be_written_leaves_the_models_of_the_game() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    std::fs::create_dir_all(&install.cache).unwrap();
+    std::fs::write(install.cache.join("naves-plants"), "a file, no folder").unwrap();
+    let catalog = install.open(&[]);
+    assert_eq!(catalog.models().len(), 1);
+    let (lines, count) = catalog.problems();
+    assert_eq!(count, 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("the plants of Náves are left out: "),
+        "{lines:?}"
+    );
 }
 
 #[test]
@@ -301,8 +399,11 @@ fn the_caches_are_in_the_given_folder() {
         names(&install.cache),
         [
             "config-42.json",
+            "config-naves-plants.json",
             "config-vanilla.json",
+            "naves-plants",
             "shapes-42.json",
+            "shapes-naves-plants.json",
             "shapes-vanilla.json"
         ]
     );
@@ -319,8 +420,8 @@ fn a_mod_name_with_a_separator_is_no_path() {
     tent.name = "../../escape/me".to_string();
     let catalog = install.open(&[tent]);
 
-    assert_eq!(catalog.models().len(), 2);
-    assert_eq!(names(&install.cache).len(), 4);
+    assert_eq!(models(&catalog).len(), 2);
+    assert_eq!(names(&install.cache).len(), 7);
     for name in names(&install.cache) {
         assert!(!name.contains("escape"), "{name}");
     }
@@ -550,7 +651,7 @@ fn a_mod_listed_twice_is_read_once() {
     let tent = install.add_mod("Tent", Some(3), "Tent", &[("tent.p3d", unit())]);
     let catalog = install.open(&[tent.clone(), tent]);
 
-    assert_eq!(catalog.models().len(), 2);
+    assert_eq!(models(&catalog).len(), 2);
     assert_eq!(catalog.warnings(), ["the mod Tent is chosen twice"]);
 }
 
@@ -745,7 +846,7 @@ fn a_missing_mod_is_reported_not_fatal_on_open() {
     assert_eq!(missing[0].why, WhyMissing::NoModsFolder);
 
     // the game's models are still there
-    assert_eq!(install.open(&found).models().len(), 1);
+    assert_eq!(models(&install.open(&found)).len(), 1);
 }
 
 #[test]
@@ -1084,7 +1185,8 @@ fn odd_queries_do_not_hang() {
     for query in ["", "   \t\n", "(((", ".*", "\0", "\\\\\\", "////", &long] {
         assert_eq!(found(&catalog, query, 10), [""; 0], "{query:.20?}");
     }
-    assert_eq!(found(&catalog, &many, 10), ["one.p3d"]);
+    // (the plants of Náves match an "a" too, after it)
+    assert_eq!(found(&catalog, &many, 1), ["one.p3d"]);
     // the cut is after 256 characters, not bytes: this is 207 characters and more than 256 bytes
     let inside = format!("{}nomatch", "ä ".repeat(100));
     assert_eq!(found(&catalog, &inside, 10), [""; 0]);
@@ -1208,7 +1310,9 @@ fn a_cache_file_of_the_old_form_is_built_again() {
     let install = Install::new();
     pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
     let first = install.open(&[]);
-    for name in names(&install.cache) {
+    let mut indexes = names(&install.cache);
+    indexes.retain(|name| name != "naves-plants");
+    for name in &indexes {
         let file = install.cache.join(name);
         let stored: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
@@ -1222,9 +1326,9 @@ fn a_cache_file_of_the_old_form_is_built_again() {
 
     assert_eq!(first.models(), second.models());
     assert!(second.warnings().is_empty(), "{:?}", second.warnings());
-    for name in names(&install.cache) {
+    for name in &indexes {
         let stored: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(install.cache.join(&name)).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(install.cache.join(name)).unwrap()).unwrap();
         assert!(stored.get("warnings").is_some(), "{name}: {stored}");
     }
 }

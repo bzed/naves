@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: CC0-1.0
+
+// The pictures of the whole bush, level 3.
+
+// Light: the numbers of leaves.rvmat, so that the bush keeps its colour when the level changes; what they do stands there.
+// Two are not the same: treeColorization, see below, and forcedDiffuse, which is a twentieth higher: a flat picture gets
+// less light from behind than a crown. It is a steep number: a third more, and the pictures glow with the sun behind them.
+// How bright the pictures are is FAR_MEAN in textures.py.
+ambient[] = {0.05, 0.55, 0.2, 0.2};
+diffuse[] = {0.28, 0.3, 0.26, 1};
+forcedDiffuse[] = {0.44, 0.315, 0.273, 0.52};
+emmisive[] = {1.5, 1.5, 1.5, 0.75};
+specular[] = {0, 0, 0, 0};
+specularPower = 100;
+PixelShaderID = "TreeAdv";
+VertexShaderID = "TreeAdv";
+// Only the sway of the whole plant, as in leaves.rvmat: there is no wind mask here.
+plantWind[] = {0.02, 0.02, 0, 0};
+// The third number is higher than in leaves.rvmat: with 4 the far bush has a dark rim, and the line where the roof ends is
+// dark too. The middle of the pictures does not change with it.
+treeColorization[] = {-0.1, -25, 10, 0};
+// No bumps: a normal that points straight out.
+class Stage1
+{
+	texture = "#(argb,8,8,3)color(0.5,0.5,1,1,NOHQ)";
+	uvSource = "tex";
+	class uvTransform
+	{
+		aside[] = {1, 0, 0};
+		up[] = {0, 1, 0};
+		dir[] = {0, 0, 0};
+		pos[] = {0, 0, 0};
+	};
+};
+// Neutral, and that is white: a half here makes the bush several times darker. The pictures have the occlusion of the bush
+// in their colour.
+class Stage2
+{
+	texture = "#(argb,8,8,3)color(1,1,1,1,MC)";
+	uvSource = "tex";
+	class uvTransform
+	{
+		aside[] = {1, 0, 0};
+		up[] = {0, 1, 0};
+		dir[] = {0, 0, 0};
+		pos[] = {0, 0, 0};
+	};
+};
+// The spruce's colour noise, over the position in the world.
+class Stage3
+{
+	texture = "dz\plants\tree\data\t_piceaabies_lod1_dxt5.paa";
+	uvSource = "WorldPos";
+	class uvTransform
+	{
+		aside[] = {256, 0, 0};
+		up[] = {0, 1, 0};
+		dir[] = {0, 0, 0};
+		pos[] = {0, 0, 0};
+	};
+};

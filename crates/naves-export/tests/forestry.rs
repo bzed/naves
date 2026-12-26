@@ -31,6 +31,7 @@ use naves_export::build::{BuildError, build_with, has_own_origin};
 use naves_export::catalog_read::check_forest_models;
 use naves_export::game_files::GameFiles;
 use naves_export::generate::{Generated, Stages, generate_with};
+use naves_export::plant_library::LIBRARY;
 use naves_export::testing::FakeEnv;
 use naves_export::vegetation_stage::plant_transform;
 use naves_formats::odol::synthetic::boxed_model_bytes;
@@ -587,6 +588,41 @@ fn a_moved_tree_needs_the_plant_archive_at_a_density_of_0() {
     assert!((kept.x - to.0).hypot(kept.y - to.1) < 0.05, "{kept:?}");
 }
 
+/// Trees that the user replaced with our own bushes are bushes to the stones between them, also when the game's plants are
+/// not there at a density of 0.
+#[test]
+fn stones_know_our_bushes_without_the_games_plants() {
+    let map = Map::new(ALL);
+    write_rock_models(&map.env, 0.0, "");
+    let built = map.generate(Stages::default());
+    let mut edits = ObjectEdits::load(&map.proj).unwrap();
+    for plant in built.vegetation.iter().step_by(3) {
+        edits
+            .set_object_edit(NewObjectEdit {
+                object: plant.id.clone().unwrap(),
+                generated_model: plant.model.clone(),
+                generated_at: geo(&map, plant.x, plant.y),
+                generated_yaw_deg: plant.yaw.to_degrees(),
+                edit: ObjectAction::Replaced {
+                    model: LIBRARY[0].path.to_owned(),
+                },
+                by: By::User,
+            })
+            .unwrap();
+    }
+    edits.save(&map.proj).unwrap();
+    let mut project = map.load();
+    no_densities(&mut project);
+    project.rocks.density = 4.0;
+    project.save(&map.proj).unwrap();
+    let with = map.generate(Stages::default());
+    std::fs::remove_file(map.env.server.join("addons/plants.pbo")).unwrap();
+    let without = map.generate(Stages::default());
+    assert!(without.vegetation.len() > 100 && without.rocks.objects.len() > 100);
+    assert_eq!(without.vegetation, with.vegetation);
+    assert!(without.rocks.objects == with.rocks.objects, "other stones");
+}
+
 /// With every density at 0 nothing of the game's plants is needed: neither their archive nor the tree cover file.
 /// The mapped stand and feeding place are still built.
 #[test]
@@ -993,6 +1029,34 @@ fn a_tree_moved_out_of_a_view_is_the_same_tree() {
     assert_eq!(others(&after), others(&before));
     let report = after.vegetation_report.as_ref().unwrap();
     assert_eq!(report.trees, before.vegetation.len() + 1);
+}
+
+/// The stand of a trap is decided by the models of the `forest` fill, however their paths are separated.
+#[test]
+fn traps_know_the_models_of_a_fill_with_any_separator() {
+    let map = Map::new(ALL);
+    let mut p = map.load();
+    p.fills.push(FillSetting {
+        id: "forest".into(),
+        form: FillForm::Tree,
+        spacing_m: 4.0,
+        density_per_ha: 400.0,
+        max_slope_deg: 45.0,
+        half_density_from_deg: 35.0,
+        scale: (1.0, 1.0),
+        tilt_deg: 0.0,
+        models: BTreeMap::new(),
+    });
+    for birch in [
+        "dz\\plants\\tree\\t_betulapendula_2f.p3d",
+        "dz/plants/tree/t_betulapendula_2f.p3d",
+    ] {
+        p.fills[0].models = BTreeMap::from([(birch.to_owned(), 1.0)]);
+        p.save(&map.proj).unwrap();
+        let generated = map.generate(on());
+        assert_eq!(of_kind(&generated, ObjectKind::Trap), [], "{birch}");
+        assert_ne!(of_kind(&generated, ObjectKind::Stand), []);
+    }
 }
 
 /// A dead model of a preset of trees keeps the distance of a tree, not that of a bush.

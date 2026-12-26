@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Every model of the game and of the chosen mods, for the model browser and the placing of objects.
+//! Every model of the game, of the chosen mods and of our own plant library, for the model browser and the placing of
+//! objects.
 //!
 //! The work is that of the catalogue of dayzmake-core ([`dayzmake_core::index::catalogue`]): the files and
 //! shapes of each source, its config and its stringtables, joined by the rules of the game. The shapes and
@@ -35,6 +36,7 @@ use dayzmake_core::measure::{Bounds, reversed_point};
 
 use crate::catalog_read::{CatalogReadError, core, io};
 use crate::game_files::GameFiles;
+use crate::plant_library::keep_archive;
 use notes::{Notes, cached_with_notes};
 
 pub use mods::{Installed, MissingMod, ModPlaces, WhyMissing, installed, resolve_mods};
@@ -43,6 +45,9 @@ pub use mods::{Installed, MissingMod, ModPlaces, WhyMissing, installed, resolve_
 const BUILD: &str = "stable";
 /// The source name of the game.
 pub(crate) const VANILLA: &str = "vanilla";
+/// The source name of our plant library and the folder of its archive in the cache. No mod has it: those are named by
+/// a number or a hash.
+const LIBRARY_KEY: &str = "naves-plants";
 /// The characters of a search query that count.
 const MAX_QUERY_CHARS: usize = 256;
 
@@ -98,6 +103,9 @@ pub enum ModelSource {
         /// The name of the mod.
         name: String,
     },
+    /// Our own plant models ([`crate::plant_library`]), which come with the program. A build ships them with a world
+    /// that uses one.
+    Library,
 }
 
 /// The group of a model in the browser.
@@ -145,7 +153,7 @@ pub struct ModelInfo {
     pub description: Option<String>,
 }
 
-/// The models of the game and of the chosen mods.
+/// The models of the game, of the chosen mods and of our plant library.
 pub struct ModelCatalog {
     catalogue: Catalogue,
     files: GameFiles,
@@ -162,9 +170,9 @@ pub struct ModelCatalog {
     unusable: Vec<UnusableMod>,
 }
 
-/// One source: the game or a mod.
+/// One source: the game, a mod or our plant library.
 struct Source {
-    /// `vanilla`, the Workshop id or a hash of the folder. It names the cache files.
+    /// `vanilla`, the Workshop id, a hash of the folder or [`LIBRARY_KEY`]. It names the cache files.
     key: String,
     root: PathBuf,
     /// The folder of a mod as it was given.
@@ -286,7 +294,7 @@ pub(crate) fn patches_of(
         let mut own = Notes::default();
         let into = match source.origin {
             ModelSource::Game => &mut own,
-            ModelSource::Mod { .. } => &mut notes,
+            ModelSource::Mod { .. } | ModelSource::Library => &mut notes,
         };
         let config = read_config(&source, &cache, into)?;
         out.extend(config.parts.into_iter().map(|part| PboPatches {
@@ -374,8 +382,8 @@ fn note_dead(source: &Source, files: &[FileEntry], unusable: &mut Vec<UnusableMo
     }
 }
 
-/// What happens when `source` cannot be read: a mod is left out with a warning, so that it does not take the
-/// game's models away; the game is an error.
+/// What happens when `source` cannot be read: a mod or our library is left out with a warning, so that it does not take
+/// the game's models away; the game is an error.
 fn left_out(
     source: &Source,
     why: CatalogReadError,
@@ -393,7 +401,31 @@ fn left_out(
             });
             Ok(())
         }
+        ModelSource::Library => {
+            note_no_library(&why, notes);
+            Ok(())
+        }
     }
+}
+
+/// Our plant models cannot be read or written: the others stay.
+fn note_no_library(why: &CatalogReadError, notes: &mut Notes) {
+    notes.add(None, format!("the plants of Náves are left out: {why}"));
+}
+
+/// Our plant library as a source, with its archive in the folder `cache_dir`. It has no classes and no texts, so its
+/// config is not read.
+fn library_source(cache_dir: &Path) -> Result<Source, CatalogReadError> {
+    let root = cache_dir.join(LIBRARY_KEY);
+    keep_archive(&root).map_err(io(&root))?;
+    Ok(Source {
+        key: LIBRARY_KEY.to_string(),
+        given: root.clone(),
+        root,
+        origin: ModelSource::Library,
+        pbos: Vec::new(),
+        skip_mod_folders: false,
+    })
 }
 
 /// The game and the mods as sources. A mod listed twice is read once.
@@ -500,8 +532,8 @@ fn tell_apart(sources: &mut [Source]) {
 const REPEATED_TEXT: &str = "api-stringtable-row";
 
 impl ModelCatalog {
-    /// Reads the models of the game in `game` and of `mods`, in load order, with the texts in `language`
-    /// (the name of a column of the stringtables, such as `english`). The indexes are cached in `cache_dir`,
+    /// Reads the models of the game in `game`, of `mods`, in load order, and of our plant library, with the texts in
+    /// `language` (the name of a column of the stringtables, such as `english`). The indexes are cached in `cache_dir`,
     /// a folder of Náves for this (`<cache>/catalog`), which is created when it is missing.
     ///
     /// # Errors
@@ -524,7 +556,13 @@ impl ModelCatalog {
         let mut configs = Vec::new();
         let mut table = Stringtable::new();
         let mut unusable = Vec::new();
-        for source in sources(game, mods, &mut game_notes, &mut notes, &mut unusable)? {
+        let mut sources = sources(game, mods, &mut game_notes, &mut notes, &mut unusable)?;
+        // last, so that ours count and not a copy in the mod of another world
+        match library_source(cache_dir) {
+            Ok(library) => sources.push(library),
+            Err(why) => note_no_library(&why, &mut notes),
+        }
+        for source in sources {
             let into = if source.origin == ModelSource::Game {
                 &mut game_notes
             } else {
@@ -544,7 +582,8 @@ impl ModelCatalog {
         }
         let sources = listed;
         // without mods there is only the game to merge
-        let into = if sources.len() > 1 {
+        let of_a_mod = |source: &Source| matches!(source.origin, ModelSource::Mod { .. });
+        let into = if sources.iter().any(of_a_mod) {
             &mut notes
         } else {
             &mut game_notes
@@ -792,6 +831,7 @@ fn info(
     let category = match &source {
         ModelSource::Game => categories::of(key),
         ModelSource::Mod { name, .. } => Category::Mod(name.clone()),
+        ModelSource::Library => Category::Plants,
     };
     // stable, so both halves stay in the order of the core
     let mut with_class: Vec<&CatalogueEntry> = entries

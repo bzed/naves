@@ -627,6 +627,19 @@ fn models_of_edits_that_nothing_has_are_problems_too() {
             by: By::User,
         })
         .unwrap();
+    // a plant of Náves comes with the program
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: "veg/dwarf_pine:1:1/4".parse().unwrap(),
+            generated_model: "dz\\plants\\tree\\t_oak.p3d".to_string(),
+            generated_at: (47.552, 12.977),
+            generated_yaw_deg: 0.0,
+            edit: ObjectAction::Replaced {
+                model: naves_export::plant_library::LIBRARY[0].path.to_uppercase(),
+            },
+            by: By::User,
+        })
+        .unwrap();
     edits.save(&dir).unwrap();
     let mut app = open_dir(root.path(), &dir, lib);
     wait_for_the_session(&mut app);
@@ -645,6 +658,10 @@ fn models_of_edits_that_nothing_has_are_problems_too() {
             "{model}: {rows:?}"
         );
     }
+    assert!(
+        !rows.iter().any(|m| m.to_lowercase().contains("mugo")),
+        "{rows:?}"
+    );
 }
 
 #[test]

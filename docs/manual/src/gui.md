@@ -260,7 +260,7 @@ an object that an edit keeps after the build stopped making it (the finding
 | Blue | Props: furniture, gear, vehicles, signs, tracks, rocks and all the rest |
 | Light grey-blue | Bridges and bridge panels |
 | Almost black, flat on the ground | Road pieces and junctions |
-| Grey, 1 m, with an orange diamond over it | A model that neither the game nor the chosen mods have |
+| Grey, 1 m, with an orange diamond over it | A model that neither the game nor the chosen mods have, nor the [plants of Náves](#every-model-of-the-game) |
 
 Road pieces and junctions lie on the ground by their four corners. In the game they follow the ground everywhere; the
 view draws them over the ground between the corners where that is up to 43 cm higher. Far away, where the ground is drawn
@@ -281,7 +281,7 @@ bridge is marked as a whole. A click takes the box in front, not the ground behi
 
 A placed model shows at once when you place, move or change it, and moves with the ground while you brush. A deleted
 object goes at once; other changes to generated objects show when the roads are built again, as on the map. While the
-models of the game are still being read, road pieces and bridges have their size already and
+models of the game are still being read, road pieces, bridges and the plants of Náves have their size already and
 everything else is a grey cube.
 
 While the roads are built again from the start (**Ctrl+R**, **F5**, or new OpenStreetMap data), the map shows no roads
@@ -454,6 +454,11 @@ resting the pointer on it lists them. For a damaged file of the game, let Steam 
   at the top.
 - The groups are named after the category and the folder, for example *Buildings: Residential*; those of a mod are
   *Mod: name: folder*.
+- [Náves' own plant models](vegetation.md) are listed too, in the group *Plants: Náves plants* under the chip *Plants*. They
+  come with Náves and need no mod, but are read together with the models of the game, so they are listed only with a
+  DayZ install. Use them like any other plant: pick one to put it in the place of a tree or bush, or to place it.
+  The build adds their archive to the world when the world uses one. A world with the name `plants` cannot use them: the
+  build stops and [says so](troubleshooting.md).
 - A row has the in-game name (or, without one, the file name), the class name below it (or the file name) and at the
   right the size as length × width. A mod's model also shows the mod's name in a small box.
 - The **search** looks in the class names, the in-game name, the folder names, the file name, the description and the
@@ -601,6 +606,8 @@ their groups. The models need the DayZ game install, the road pieces the DayZ Se
   stroke or the fitted roads change the ground later. Houses and other buildings, road pieces, junctions, bridges and
   panels always stand upright and stay as they are. The build does not level the ground under a house you place: on a
   slope, do that with an [earthwork shape](#earthwork).
+- A plant that you place by hand, one of [Náves' own](vegetation.md) too, stands upright: it is not leaned with the
+  slope as the generated plants of Náves are. Use **Shift+G**, or pitch and roll.
 - **Ctrl+G** puts a copy 5 m east of the selected model and selects the copy. **X** or **Delete** takes the selected
   model away together with the earthwork the build made for it.
 - A model is drawn as its footprint from the catalogue — the plan outline the list shows, or for a model that is not a
