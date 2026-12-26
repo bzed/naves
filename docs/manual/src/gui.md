@@ -266,11 +266,11 @@ These stay boxes, as large as the model:
 | Grey, 1 m, with an orange diamond over it | A model that neither the game nor the chosen mods have, nor the [plants of Náves](#every-model-of-the-game) |
 
 A model becomes a box again when it is too far to be seen at all: where its longest side is shorter than 12 pixels on
-the screen, the box says what stands there and the model is not read at all. A model that is read but not drawn yet, one
-that could not be read (a file that is damaged or missing), and one beyond what a frame may draw (10 million triangles of
-models) or beyond the memory for them (512 MiB, about a hundred large houses) keeps its box as well. The nearest models
-come first; where the memory fills, the farthest ones that are still loaded go, and they are not read again while there
-is no room for them. Nothing of this is in a file: the view reads the models from the game and the mods.
+the screen, the box says what stands there and the model is not read at all. A model that is being read, one that could
+not be read (a file that is damaged or missing), and one beyond what a frame may draw (10 million triangles of models) or
+beyond the memory for them (512 MiB, about a hundred large houses) keeps its box as well. The nearest models come first;
+where the memory fills, the wanted ones that are farthest away go first and then those that were out of sight longest,
+and a model that went is not read again while there is no room for it. Nothing of this is in a file: the view reads the models from the game and the mods.
 
 Road pieces and junctions lie on the ground by their four corners. In the game they follow the ground everywhere; the
 view draws them over the ground between the corners where that is up to 43 cm higher. Far away, where the ground is drawn
@@ -293,8 +293,9 @@ whatever is drawn there, so a click takes the box in front, not the ground behin
 
 A placed model shows at once when you place, move or change it, and moves with the ground while you brush. A deleted
 object goes at once; other changes to generated objects show when the roads are built again, as on the map. While the
-models of the game are still being read, road pieces, bridges and the plants of Náves have their size already and
-everything else is a grey cube, until the models of the buildings and the props are there.
+view is still reading the list of the models of the game, road pieces, bridges and the plants of Náves have their size
+already and the others are grey cubes; once that list is there they are boxes of their size, and the shapes of the
+buildings and the props follow one by one as their models are read.
 
 While the roads are built again from the start (**Ctrl+R**, **F5**, or new OpenStreetMap data), the map shows no roads
 and no generated objects, but the 3D view keeps the boxes of the last build until the new ones are there. Those cannot

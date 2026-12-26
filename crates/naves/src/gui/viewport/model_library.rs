@@ -8,8 +8,10 @@
 //! what came back on the window's thread. A model is read once: one that failed keeps its box, and one that is larger
 //! than the memory is remembered rather than read again and again.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -54,6 +56,53 @@ impl ModelSource for Read {
     }
 }
 
+/// What one model takes: the bytes of its geometry and the bytes of each of its pictures, by the hash of the picture.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Footprint {
+    /// The bytes of the vertices and of the indices.
+    geometry: u64,
+    /// The bytes of each picture it shows, by the hash of the picture.
+    pictures: BTreeMap<u64, u64>,
+}
+
+impl Footprint {
+    /// What `mesh` takes, with each of its pictures once.
+    fn of(mesh: &ModelMesh) -> Footprint {
+        let mut pictures = BTreeMap::new();
+        for texture in mesh.textures() {
+            pictures
+                .entry(texture.hash())
+                .or_insert_with(|| texture.bytes());
+        }
+        Footprint {
+            geometry: mesh.geometry_bytes(),
+            pictures,
+        }
+    }
+
+    /// What it takes besides the pictures that `seen` has.
+    fn cost(&self, seen: &BTreeSet<u64>) -> u64 {
+        let mut bytes = self.geometry;
+        for (hash, size) in &self.pictures {
+            if !seen.contains(hash) {
+                bytes = bytes.saturating_add(*size);
+            }
+        }
+        bytes
+    }
+}
+
+/// What a walk over the wanted models plans: the models that the memory holds there, and what they take together.
+#[derive(Default)]
+struct Plan {
+    /// The models that the memory holds, in the order of the walk.
+    models: BTreeSet<Arc<str>>,
+    /// Their geometry and each of their pictures once.
+    bytes: u64,
+    /// The pictures that they show.
+    pictures: BTreeSet<u64>,
+}
+
 /// A thread that reads models, and the jobs it has.
 struct Worker {
     /// Its jobs; dropping this end lets the thread finish the model it is at and end.
@@ -75,8 +124,8 @@ pub struct ModelLibrary {
     reading: BTreeMap<Arc<str>, usize>,
     /// The models that could not be read: they keep their box and are not tried again.
     failed: BTreeSet<Arc<str>>,
-    /// What each model that was read took, so that one over the memory is not read again and again.
-    sizes: BTreeMap<Arc<str>, u64>,
+    /// What each model that was read takes, so that the walk over the wanted ones knows what fits.
+    sizes: BTreeMap<Arc<str>, Footprint>,
     /// The models that are loaded, by the path that an instance names.
     loaded: LoadedModels,
     /// The pictures of the loaded models, by the hash of a picture: equal pictures are held once.
@@ -90,6 +139,8 @@ pub struct ModelLibrary {
     last_wanted: BTreeMap<Arc<str>, u64>,
     /// How many bytes the loaded models may take.
     memory: u64,
+    /// Whether the threads were asked to start: one that cannot be started is not tried again every frame.
+    opened: bool,
     /// The models that the threads were given, in that order (for tests).
     #[cfg(test)]
     asked: Vec<Arc<str>>,
@@ -121,6 +172,7 @@ impl ModelLibrary {
             wanted_at: 0,
             last_wanted: BTreeMap::new(),
             memory,
+            opened: false,
             #[cfg(test)]
             asked: Vec::new(),
         }
@@ -132,17 +184,13 @@ impl ModelLibrary {
         while let Some(result) = self.next() {
             results.push(result);
         }
-        if results.is_empty() {
-            return;
-        }
-        self.reindex();
         for (path, result) in results {
             match result {
                 Ok(mut mesh) => {
                     let mut shared = std::mem::take(&mut self.shared);
                     mesh.share(|texture| shared_picture(&mut shared, texture));
                     self.shared = shared;
-                    self.sizes.insert(Arc::clone(&path), size_of(&mesh));
+                    self.sizes.insert(Arc::clone(&path), Footprint::of(&mesh));
                     Arc::make_mut(&mut self.loaded).insert(path, Arc::new(mesh));
                 }
                 Err(why) => {
@@ -204,7 +252,6 @@ impl ModelLibrary {
     /// The next result that a thread sent, when there is one; its job is done.
     fn next(&mut self) -> Option<(Arc<str>, Result<ModelMesh, String>)> {
         while let Ok((path, result)) = self.results.try_recv() {
-            // a job that is not in work any more: an answer of an older library of this source
             let Some(&thread) = self.reading.get(&path) else {
                 continue;
             };
@@ -223,7 +270,10 @@ impl ModelLibrary {
         for mesh in self.loaded.values() {
             for texture in mesh.textures() {
                 let known = shared.entry(texture.hash()).or_default();
-                if !known.iter().any(|other| other.is_same_as(texture)) {
+                if !known
+                    .iter()
+                    .any(|other| Arc::ptr_eq(other, texture) || other.is_same_as(texture))
+                {
                     known.push(Arc::clone(texture));
                 }
             }
@@ -231,53 +281,63 @@ impl ModelLibrary {
         self.shared = shared;
     }
 
-    /// The bytes of the loaded models: the geometry of each, and each picture once.
-    fn loaded_bytes(&self) -> u64 {
-        let mut seen = BTreeSet::new();
-        let mut bytes = 0_u64;
-        for mesh in self.loaded.values() {
-            bytes = bytes.saturating_add(cost(mesh, &seen));
-            note(mesh, &mut seen);
-        }
-        bytes
-    }
-
-    /// Which loaded models the memory holds: the wanted ones in their order, then the others, the one that was
-    /// wanted last first.
-    fn keep(&self, wanted: &[Arc<str>]) -> BTreeSet<Arc<str>> {
-        let mut keep = BTreeSet::new();
-        let mut seen = BTreeSet::new();
-        let mut used = 0_u64;
+    /// One walk over the wanted models, in their order: which of them the memory holds, and what they take. [`start`]
+    /// reads the planned ones that are not here and [`keep`] holds the loaded ones of them, so that the two cannot
+    /// disagree: no model is read for a place that another one takes, and none stays out that fits.
+    ///
+    /// [`start`]: ModelLibrary::start
+    /// [`keep`]: ModelLibrary::keep
+    fn plan(&self, wanted: &[Arc<str>]) -> Plan {
+        let mut plan = Plan::default();
         for path in wanted {
-            let Some(mesh) = self.loaded.get(path) else {
+            let Some(taken) = self.sizes.get(path) else {
+                // its size is known once it is read: until then it takes no room, and it is read while there is room
+                if plan.bytes < self.memory {
+                    plan.models.insert(Arc::clone(path));
+                }
                 continue;
             };
-            let bytes = cost(mesh, &seen);
-            // a model that does not fit goes, and never one that fits for a model that is wanted later
-            if used.saturating_add(bytes) > self.memory {
+            let cost = taken.cost(&plan.pictures);
+            // a model that does not fit in what is left is skipped, and never one that fits for it
+            if plan.bytes.saturating_add(cost) > self.memory {
                 continue;
             }
-            used = used.saturating_add(bytes);
-            note(mesh, &mut seen);
-            keep.insert(Arc::clone(path));
+            plan.bytes = plan.bytes.saturating_add(cost);
+            plan.pictures.extend(taken.pictures.keys().copied());
+            plan.models.insert(Arc::clone(path));
         }
+        plan
+    }
+
+    /// Which loaded models the memory holds: the planned ones, then the others while there is room, the one that was
+    /// wanted longest ago first.
+    fn keep(&self, wanted: &[Arc<str>]) -> BTreeSet<Arc<str>> {
+        let plan = self.plan(wanted);
+        let mut keep: BTreeSet<Arc<str>> = plan
+            .models
+            .iter()
+            .filter(|path| self.loaded.contains_key(*path))
+            .cloned()
+            .collect();
+        let mut used = plan.bytes;
+        let mut seen = plan.pictures;
         let mut others: Vec<(u64, &Arc<str>)> = self
             .loaded
             .keys()
-            .filter(|path| !keep.contains(*path))
+            .filter(|path| !plan.models.contains(*path))
             .map(|path| (self.last_wanted.get(path).copied().unwrap_or(0), path))
             .collect();
         others.sort_by(|(at, one), (other_at, other)| other_at.cmp(at).then(one.cmp(other)));
         for (_, path) in others {
-            let Some(mesh) = self.loaded.get(path) else {
+            let Some(taken) = self.sizes.get(path) else {
                 continue;
             };
-            let bytes = cost(mesh, &seen);
-            if used.saturating_add(bytes) > self.memory {
+            let cost = taken.cost(&seen);
+            if used.saturating_add(cost) > self.memory {
                 continue;
             }
-            used = used.saturating_add(bytes);
-            note(mesh, &mut seen);
+            used = used.saturating_add(cost);
+            seen.extend(taken.pictures.keys().copied());
             keep.insert(Arc::clone(path));
         }
         keep
@@ -293,25 +353,14 @@ impl ModelLibrary {
         self.reindex();
     }
 
-    /// Gives the wanted models that are not here and not too large to the threads.
+    /// Gives the wanted models that the memory plans for and that are not here to the threads, nearest first.
     fn start(&mut self, wanted: &[Arc<str>]) {
-        let used = self.loaded_bytes();
-        // at the limit nothing more is read: it would only be dropped again
-        if used >= self.memory {
-            return;
-        }
+        let planned = self.plan(wanted).models;
         for path in wanted {
-            if self.loaded.contains_key(path)
+            if !planned.contains(path)
+                || self.loaded.contains_key(path)
                 || self.reading.contains_key(path)
                 || self.failed.contains(path)
-            {
-                continue;
-            }
-            // the size of a model that was read before says whether it can be held
-            if self
-                .sizes
-                .get(path)
-                .is_some_and(|&size| used.saturating_add(size) > self.memory)
             {
                 continue;
             }
@@ -319,7 +368,15 @@ impl ModelLibrary {
             if self.workers.is_empty() {
                 self.open_threads();
             }
-            let Some(thread) = self.workers.iter().position(|w| w.busy < JOBS_PER_THREAD) else {
+            // the thread with the fewest jobs: the near models do not wait behind one another
+            let Some(thread) = self
+                .workers
+                .iter()
+                .enumerate()
+                .filter(|(_, worker)| worker.busy < JOBS_PER_THREAD)
+                .min_by_key(|(_, worker)| worker.busy)
+                .map(|(thread, _)| thread)
+            else {
                 break;
             };
             let Some(worker) = self.workers.get_mut(thread) else {
@@ -335,11 +392,12 @@ impl ModelLibrary {
         }
     }
 
-    /// Starts the threads, once.
+    /// Starts the threads, once: one that cannot be started is told, and not tried again in every frame.
     fn open_threads(&mut self) {
-        if !self.workers.is_empty() {
+        if self.opened {
             return;
         }
+        self.opened = true;
         for thread in 0..self.threads {
             let (jobs, queue) = channel::<Arc<str>>();
             let source = Arc::clone(&self.source);
@@ -348,33 +406,89 @@ impl ModelLibrary {
             let spawned = std::thread::Builder::new()
                 .name(format!("naves models {}", thread + 1))
                 .spawn(move || serve_models(&*source, &results, &queue, &ctx));
-            if spawned.is_ok() {
-                self.workers.push(Worker { jobs, busy: 0 });
+            match spawned {
+                Ok(_) => self.workers.push(Worker { jobs, busy: 0 }),
+                Err(why) => {
+                    tracing::warn!(
+                        "a thread that reads the models of the 3D view is not there: {why}"
+                    );
+                }
             }
         }
     }
 }
 
-/// Reads the models that `queue` holds until it is closed, one at a time: a model that breaks the reader costs that
-/// model, not the thread.
+/// The models that a thread takes from its queue: the one it takes is remembered, so that a panic costs only it.
+struct Jobs<'a> {
+    /// The queue of the thread; it ends when the library is dropped.
+    queue: &'a Receiver<Arc<str>>,
+    /// The model that the reader is at.
+    at: Rc<RefCell<Option<Arc<str>>>>,
+    /// Whether the queue is closed, which is the end of this thread's work.
+    ended: bool,
+}
+
+impl Iterator for Jobs<'_> {
+    type Item = Arc<str>;
+
+    fn next(&mut self) -> Option<Arc<str>> {
+        let Ok(path) = self.queue.recv() else {
+            self.ended = true;
+            return None;
+        };
+        *self.at.borrow_mut() = Some(Arc::clone(&path));
+        Some(path)
+    }
+}
+
+/// Reads the models of `queue` until it is closed, and starts again when the reader panics on one: one reader for all
+/// the models of a thread, so that the headers of an archive are read once for them.
 fn serve_models(
     source: &dyn ModelSource,
     results: &Sender<(Arc<str>, Result<ModelMesh, String>)>,
     queue: &Receiver<Arc<str>>,
     ctx: &egui::Context,
 ) {
-    while let Ok(path) = queue.recv() {
-        let mut job = std::iter::once(Arc::clone(&path));
-        let mut done = |at: Arc<str>, result| {
-            results.send((at, result)).ok();
+    let at: Rc<RefCell<Option<Arc<str>>>> = Rc::new(RefCell::new(None));
+    let answered: Rc<RefCell<Option<Arc<str>>>> = Rc::new(RefCell::new(None));
+    loop {
+        *at.borrow_mut() = None;
+        *answered.borrow_mut() = None;
+        let mut jobs = Jobs {
+            queue,
+            at: Rc::clone(&at),
+            ended: false,
         };
-        let outcome = catch_unwind(AssertUnwindSafe(|| source.serve(&mut job, &mut done)));
-        if outcome.is_err() {
-            results
-                .send((path, Err("the reader failed on it".to_string())))
-                .ok();
+        let given = Rc::clone(&answered);
+        let mut done = |path: Arc<str>, result| {
+            *given.borrow_mut() = Some(Arc::clone(&path));
+            results.send((path, result)).ok();
+            // a model that came is a frame that is worth drawing
+            ctx.request_repaint();
+        };
+        let outcome = catch_unwind(AssertUnwindSafe(|| source.serve(&mut jobs, &mut done)));
+        if outcome.is_ok() {
+            if !jobs.ended {
+                // a reader that stops with models left would be started again and again over the same queue
+                tracing::warn!("a reader of the models stopped before its queue was empty");
+            }
+            return;
         }
-        // a model that came is a frame that is worth drawing
+        // the reader gave up on one model: that one keeps its box, and the rest of the queue is read
+        let Some(path) = at.borrow_mut().take() else {
+            tracing::warn!("a reader of the models failed without a model");
+            return;
+        };
+        if answered
+            .borrow()
+            .as_ref()
+            .is_some_and(|done| **done == *path)
+        {
+            continue;
+        }
+        results
+            .send((path, Err("the reader failed on it".to_string())))
+            .ok();
         ctx.request_repaint();
     }
 }
@@ -385,37 +499,12 @@ fn shared_picture(
     texture: &Arc<ModelTexture>,
 ) -> Arc<ModelTexture> {
     let known = shared.entry(texture.hash()).or_default();
-    if let Some(other) = known.iter().find(|other| other.is_same_as(texture)) {
+    if let Some(other) = known
+        .iter()
+        .find(|other| Arc::ptr_eq(other, texture) || other.is_same_as(texture))
+    {
         return Arc::clone(other);
     }
     known.push(Arc::clone(texture));
     Arc::clone(texture)
-}
-
-/// What `mesh` takes besides the pictures that `seen` has: its geometry and the pictures that are new.
-fn cost(mesh: &ModelMesh, seen: &BTreeSet<u64>) -> u64 {
-    let mut bytes = mesh.geometry_bytes();
-    let mut here = BTreeSet::new();
-    for texture in mesh.textures() {
-        if seen.contains(&texture.id()) || !here.insert(texture.id()) {
-            continue;
-        }
-        bytes = bytes.saturating_add(texture.bytes());
-    }
-    bytes
-}
-
-/// Notes the pictures of `mesh` in `seen`.
-fn note(mesh: &ModelMesh, seen: &mut BTreeSet<u64>) {
-    for texture in mesh.textures() {
-        seen.insert(texture.id());
-    }
-}
-
-/// What one model takes: its geometry and each of its pictures once.
-fn size_of(mesh: &ModelMesh) -> u64 {
-    let mut seen = BTreeSet::new();
-    let bytes = cost(mesh, &seen);
-    note(mesh, &mut seen);
-    bytes
 }

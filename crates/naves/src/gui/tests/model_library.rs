@@ -11,20 +11,26 @@ use std::sync::{Arc, Mutex};
 
 use dayzmake_core::render::{Scene, Surface, Triangle};
 use image::{Rgba, RgbaImage};
+use naves_core::edits::By;
+use naves_core::edits::objects::{HeightMode, NewModel};
 use naves_core::objects::PlacedObject;
 use naves_core::rocks::ROCK_PRESET;
 use naves_export::vegetation_stage::Tilt;
 use naves_render::{ModelMesh, ObjectKey};
 
 use super::built::Setup;
+use super::gizmo_tool::{gizmo, take};
 use super::stand_ins::marks;
 use super::stand_ins::{BARREL, HOUSE, NOBODY_HAS, OAK, TOWER, boxes, generated, in_3d, place};
-use super::viewport3d::{camera, run_until};
+use super::viewport3d::{camera, press, run_until};
 use super::*;
+use crate::gui::edit::gizmo::{Axis, Handle, SIZE_PT};
+use crate::gui::edit::hit::Target;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::testing::HANG_GUARD;
 use crate::gui::trees::TreeIndex;
 use crate::gui::viewport::model_library::{MEMORY, ModelLibrary, ModelSource};
+use crate::gui::viewport::stand_ins::GHOST;
 use crate::gui::viewport::terrain::screen_of;
 use crate::gui::viewport::{ViewFocus, WorldPoint};
 use crate::gui::worker::RoadsState;
@@ -46,13 +52,16 @@ enum Answer {
     Panic,
 }
 
-/// A source that reads nothing: it says which model it was given and waits for the test to answer it.
+/// A source that reads nothing: it says which model it was given and waits for the test to answer it. A model can be
+/// read again, as long as the test answers each read.
 #[derive(Clone, Default)]
 struct Fake {
-    /// The answer of each model, taken by its first read.
+    /// The answer of each model: the test sends one for each read of it.
     answers: Arc<Mutex<BTreeMap<String, Receiver<Answer>>>>,
     /// The models that the source was given, in the order the threads took them.
     asked: Arc<Mutex<Vec<String>>>,
+    /// How often the source was called for the models of a thread.
+    served: Arc<AtomicUsize>,
 }
 
 impl Fake {
@@ -66,14 +75,14 @@ impl Fake {
         answer
     }
 
-    /// The models that were read, in order.
+    /// The models that the threads took, in order.
     fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
     }
 
-    /// How often `path` was read.
-    fn reads(&self, path: &str) -> usize {
-        self.asked().iter().filter(|asked| *asked == path).count()
+    /// How often the source was called for the models of a thread.
+    fn served(&self) -> usize {
+        self.served.load(Ordering::SeqCst)
     }
 }
 
@@ -83,23 +92,33 @@ impl ModelSource for Fake {
         jobs: &mut dyn Iterator<Item = Arc<str>>,
         done: &mut dyn FnMut(Arc<str>, Result<ModelMesh, String>),
     ) {
+        self.served.fetch_add(1, Ordering::SeqCst);
         for path in jobs {
             self.asked.lock().unwrap().push(path.to_string());
-            // the answer of a model is given once: a second read of it has none
-            let answer = self.answers.lock().unwrap().remove(&*path);
-            let answer = answer.map(|answer| {
+            // the answer of a model is given once for each read of it: the test opens one read at a time
+            let waiting = self.answers.lock().unwrap().remove(&*path);
+            let mut given = None;
+            if let Some(waiting) = waiting {
                 let deadline = std::time::Instant::now() + HANG_GUARD;
                 loop {
-                    match answer.recv_timeout(std::time::Duration::from_millis(50)) {
-                        Ok(answer) => break Some(answer),
+                    match waiting.recv_timeout(std::time::Duration::from_millis(50)) {
+                        Ok(answer) => {
+                            given = Some(answer);
+                            break;
+                        }
                         Err(RecvTimeoutError::Timeout) => {
                             assert!(std::time::Instant::now() < deadline, "no answer for {path}");
                         }
-                        Err(RecvTimeoutError::Disconnected) => break None,
+                        Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
-            });
-            match answer.flatten() {
+                // the next read of this model waits for its own answer
+                self.answers
+                    .lock()
+                    .unwrap()
+                    .insert(path.to_string(), waiting);
+            }
+            match given {
                 Some(Answer::Mesh(mesh)) => done(path, Ok(mesh)),
                 Some(Answer::Failed(why)) => done(path, Err(why)),
                 Some(Answer::Panic) | None => panic!("the model {path} breaks the reader"),
@@ -168,6 +187,21 @@ fn until(library: &mut ModelLibrary, what: &str, mut done: impl FnMut(&ModelLibr
     }
 }
 
+/// How often `library` gave `path` to a thread.
+fn read(library: &ModelLibrary, path: &str) -> usize {
+    library
+        .asked()
+        .iter()
+        .filter(|asked| &***asked == path)
+        .count()
+}
+
+/// One frame of a view that wants `wanted`: the results that came are taken in, and the memory is made to fit them.
+fn frame(library: &mut ModelLibrary, wanted: &[Arc<str>]) {
+    library.poll();
+    library.want(wanted);
+}
+
 /// Counts the warnings of the library, which it tells on the thread that polls.
 #[derive(Clone, Default)]
 struct Told(Arc<AtomicUsize>);
@@ -199,22 +233,57 @@ fn the_nearest_wanted_model_is_read_first() {
     let far_answer = fake.answer(&far);
     let mut library = library(&fake, 1, MEMORY);
     library.want(&[Arc::clone(&near), Arc::clone(&far)]);
-    wait_until("a model to be read", || fake.asked().len() == 1);
     assert_eq!(
-        fake.asked(),
-        [near.to_string()],
-        "the nearest of the wanted is first"
+        library.asked(),
+        [Arc::clone(&near), Arc::clone(&far)],
+        "the nearest of the wanted is given to a thread first"
     );
     near_answer.send(Answer::Mesh(mesh(2))).ok();
-    until(&mut library, "the near model", |library| {
-        library.triangles(&near).is_some()
+    far_answer.send(Answer::Mesh(mesh(3))).ok();
+    until(&mut library, "both models", |library| {
+        library.loaded().len() == 2
     });
-    wait_until("the far one to follow", || fake.asked().len() == 2);
-    assert_eq!(fake.asked(), [near.to_string(), far.to_string()]);
+    assert_eq!(library.triangles(&near), Some(2));
+    assert_eq!(library.triangles(&far), Some(3));
+}
+
+#[test]
+fn two_threads_read_the_two_nearest_models_at_once() {
+    let fake = Fake::default();
+    let near = path("a\\near.p3d");
+    let far = path("b\\far.p3d");
+    let near_answer = fake.answer(&near);
+    let far_answer = fake.answer(&far);
+    let mut library = library(&fake, 2, MEMORY);
+    library.want(&[Arc::clone(&near), Arc::clone(&far)]);
+    // both threads have begun while neither is answered: the second model does not wait behind the first
+    wait_until("both threads at work", || fake.asked().len() == 2);
+    near_answer.send(Answer::Mesh(mesh(2))).ok();
     far_answer.send(Answer::Mesh(mesh(2))).ok();
     until(&mut library, "both models", |library| {
-        library.triangles(&far).is_some()
+        library.loaded().len() == 2
     });
+}
+
+#[test]
+fn one_call_serves_many_models() {
+    let fake = Fake::default();
+    let one = path("a\\one.p3d");
+    let other = path("b\\two.p3d");
+    let one_answer = fake.answer(&one);
+    let other_answer = fake.answer(&other);
+    let mut library = library(&fake, 1, MEMORY);
+    library.want(&[Arc::clone(&one), Arc::clone(&other)]);
+    one_answer.send(Answer::Mesh(mesh(2))).ok();
+    other_answer.send(Answer::Mesh(mesh(3))).ok();
+    until(&mut library, "both models", |library| {
+        library.loaded().len() == 2
+    });
+    assert_eq!(
+        fake.served(),
+        1,
+        "one reader for all the models of a thread, so that it reads the headers of an archive once"
+    );
 }
 
 #[test]
@@ -234,12 +303,170 @@ fn a_model_is_read_once() {
         library.want(std::slice::from_ref(&house));
     }
     assert_eq!(
-        fake.reads(&house),
+        read(&library, &house),
         1,
         "a model that is loaded is not read again"
     );
     assert_eq!(library.triangles(&house), Some(3));
     assert!(!library.is_reading());
+}
+
+#[test]
+fn a_model_that_is_wanted_again_comes_back() {
+    let fake = Fake::default();
+    let (a, b, c) = (
+        path("a\\gone.p3d"),
+        path("b\\still there.p3d"),
+        path("c\\small.p3d"),
+    );
+    let (a_answer, b_answer, c_answer) = (fake.answer(&a), fake.answer(&b), fake.answer(&c));
+    let large = bytes(&mesh(1000));
+    let mut library = library(&fake, 1, large.saturating_mul(22) / 10);
+    library.want(std::slice::from_ref(&a));
+    a_answer.send(Answer::Mesh(mesh(1000))).ok();
+    until(&mut library, "the first model", |library| {
+        library.triangles(&a).is_some()
+    });
+    library.want(std::slice::from_ref(&b));
+    b_answer.send(Answer::Mesh(mesh(1000))).ok();
+    until(&mut library, "the two large ones", |library| {
+        library.loaded().len() == 2
+    });
+    // the view turns to the small one: the memory is full, so the one that was wanted longest goes
+    library.want(std::slice::from_ref(&c));
+    c_answer.send(Answer::Mesh(mesh(400))).ok();
+    until(&mut library, "the small model", |library| {
+        library.triangles(&c).is_some()
+    });
+    frame(&mut library, std::slice::from_ref(&c));
+    assert!(
+        library.triangles(&a).is_none(),
+        "the small one took the place of the one that was wanted longest ago"
+    );
+    // and back to the one that went, alone: it is read again, whatever the others take
+    library.want(std::slice::from_ref(&a));
+    assert_eq!(
+        read(&library, &a),
+        2,
+        "a model that is wanted again is read again"
+    );
+    a_answer.send(Answer::Mesh(mesh(1000))).ok();
+    until(&mut library, "the model that came back", |library| {
+        library.triangles(&a).is_some()
+    });
+}
+
+#[test]
+fn a_near_model_takes_the_place_of_a_far_one() {
+    let fake = Fake::default();
+    let (near, far_one, far_two) = (
+        path("a\\near.p3d"),
+        path("b\\far one.p3d"),
+        path("c\\far two.p3d"),
+    );
+    let answers = [
+        fake.answer(&near),
+        fake.answer(&far_one),
+        fake.answer(&far_two),
+    ];
+    let large = bytes(&mesh(1000));
+    let mut library = library(&fake, 1, large.saturating_mul(22) / 10);
+    // the near one was read once and went when the far ones came
+    library.want(std::slice::from_ref(&near));
+    answers[0].send(Answer::Mesh(mesh(1000))).ok();
+    until(&mut library, "the near model", |library| {
+        library.triangles(&near).is_some()
+    });
+    let far = [Arc::clone(&far_one), Arc::clone(&far_two)];
+    library.want(&far);
+    answers[1].send(Answer::Mesh(mesh(1000))).ok();
+    answers[2].send(Answer::Mesh(mesh(1000))).ok();
+    until(&mut library, "the far ones", |library| {
+        library.triangles(&far_one).is_some() && library.triangles(&far_two).is_some()
+    });
+    frame(&mut library, &far);
+    assert!(library.triangles(&near).is_none(), "the near one went");
+    // the view turns back to the near one, which is wanted before the far ones
+    let wanted = [
+        Arc::clone(&near),
+        Arc::clone(&far_one),
+        Arc::clone(&far_two),
+    ];
+    library.want(&wanted);
+    answers[0].send(Answer::Mesh(mesh(1000))).ok();
+    until(&mut library, "the near model again", |library| {
+        library.triangles(&near).is_some()
+    });
+    assert!(
+        library.triangles(&far_two).is_none(),
+        "the farthest one made the room"
+    );
+    // and a view that does not change asks for nothing more
+    let asked = read(&library, &near) + read(&library, &far_one) + read(&library, &far_two);
+    for _ in 0..20 {
+        library.poll();
+        library.want(&wanted);
+    }
+    let now = read(&library, &near) + read(&library, &far_one) + read(&library, &far_two);
+    assert_eq!(now, asked, "a view with its models asks for nothing more");
+    assert_eq!(library.loaded().len(), 2, "the memory holds two large ones");
+}
+
+#[test]
+fn shared_pictures_do_not_keep_a_model_out() {
+    let fake = Fake::default();
+    let (one, other, flat) = (
+        path("a\\one.p3d"),
+        path("b\\other.p3d"),
+        path("c\\flat.p3d"),
+    );
+    let (one_answer, other_answer, flat_answer) =
+        (fake.answer(&one), fake.answer(&other), fake.answer(&flat));
+    // the two share their picture: together they take 21 of the 21 that the library has
+    let (one_mesh, other_mesh, flat_mesh) = (
+        picture(1000, [10, 20, 30, 255]),
+        picture(1000, [10, 20, 30, 255]),
+        mesh(2000),
+    );
+    let pictured = bytes(&one_mesh).saturating_sub(mesh(1000).geometry_bytes());
+    let geometry = mesh(1000).geometry_bytes();
+    let mut library = library(
+        &fake,
+        1,
+        geometry
+            .saturating_mul(2)
+            .saturating_add(pictured)
+            .saturating_add(geometry / 10),
+    );
+    library.want(&[Arc::clone(&one), Arc::clone(&other)]);
+    one_answer.send(Answer::Mesh(one_mesh)).ok();
+    other_answer.send(Answer::Mesh(other_mesh)).ok();
+    until(&mut library, "the two that share a picture", |library| {
+        library.loaded().len() == 2
+    });
+    // the flat one takes the memory, and both of the others go
+    library.want(std::slice::from_ref(&flat));
+    flat_answer.send(Answer::Mesh(flat_mesh)).ok();
+    until(&mut library, "the flat model", |library| {
+        library.triangles(&flat).is_some()
+    });
+    frame(&mut library, std::slice::from_ref(&flat));
+    assert_eq!(library.loaded().len(), 1, "the flat model takes the memory");
+    // and back to the two: the second fits only because it shares the picture of the first
+    library.want(&[Arc::clone(&one), Arc::clone(&other)]);
+    one_answer
+        .send(Answer::Mesh(picture(1000, [10, 20, 30, 255])))
+        .ok();
+    other_answer
+        .send(Answer::Mesh(picture(1000, [10, 20, 30, 255])))
+        .ok();
+    until(&mut library, "the two again", |library| {
+        library.triangles(&other).is_some()
+    });
+    assert!(
+        library.triangles(&one).is_some(),
+        "both are held: the picture is counted once"
+    );
 }
 
 #[test]
@@ -262,7 +489,11 @@ fn a_failed_model_is_not_read_again_and_told_once() {
             library.want(std::slice::from_ref(&broken));
         }
     });
-    assert_eq!(fake.reads(&broken), 1, "a failed model is not tried again");
+    assert_eq!(
+        read(&library, &broken),
+        1,
+        "a failed model is not tried again"
+    );
     assert_eq!(library.triangles(&broken), None);
     assert_eq!(count.load(Ordering::SeqCst), 1, "the failure is told once");
 }
@@ -276,12 +507,10 @@ fn equal_textures_are_held_once() {
     let other_answer = fake.answer(&other);
     let mut library = library(&fake, 1, MEMORY);
     library.want(&[Arc::clone(&one), Arc::clone(&other)]);
-    wait_until("the first model", || fake.asked().len() == 1);
     // the same picture, made apart in each model
     one_answer
         .send(Answer::Mesh(picture(2, [10, 20, 30, 255])))
         .ok();
-    wait_until("the second model", || fake.asked().len() == 2);
     other_answer
         .send(Answer::Mesh(picture(2, [10, 20, 30, 255])))
         .ok();
@@ -338,13 +567,17 @@ fn the_longest_unwanted_model_goes_first() {
     }
     let loaded: Vec<&str> = library.loaded().keys().map(|path| &**path).collect();
     assert_eq!(loaded, [&*b, &*c], "the longest unwanted one went first");
-    // and what went is read again only when there is room for it
+    // what went comes back when it is the only one that is wanted: the memory that the others fill is no obstacle
     library.want(&[Arc::clone(&a)]);
     assert_eq!(
-        fake.reads(&a),
-        1,
-        "a model over the memory is not read again"
+        read(&library, &a),
+        2,
+        "a model that is wanted again is read again"
     );
+    a_answer.send(Answer::Mesh(mesh(1000))).ok();
+    until(&mut library, "the model that came back", |library| {
+        library.triangles(&a).is_some()
+    });
 }
 
 #[test]
@@ -357,13 +590,11 @@ fn models_beyond_the_memory_are_not_read_in_circles() {
         fake.answer(&wanted[2]),
     ];
     let one = mesh(1000);
-    // exactly two of the three fit
-    let limit = bytes(&one).saturating_mul(2);
+    // two and a half of the three fit: the memory holds two of them
+    let limit = bytes(&one).saturating_mul(5) / 2;
     let mut library = library(&fake, 1, limit);
     library.want(&wanted);
-    wait_until("the first model", || fake.asked().len() == 1);
     answers[0].send(Answer::Mesh(one)).ok();
-    wait_until("the second model", || fake.asked().len() == 2);
     answers[1].send(Answer::Mesh(mesh(1000))).ok();
     until(&mut library, "two models", |library| {
         library.loaded().len() == 2
@@ -373,12 +604,44 @@ fn models_beyond_the_memory_are_not_read_in_circles() {
         library.want(&wanted);
     }
     assert!(
-        fake.reads(&wanted[2]) <= 1,
+        read(&library, &wanted[2]) <= 1,
         "the model beyond the memory is read at most once: {}",
-        fake.reads(&wanted[2])
+        read(&library, &wanted[2])
     );
     assert!(library.triangles(&wanted[2]).is_none(), "it keeps its box");
     assert_eq!(library.loaded().len(), 2, "the memory holds two of them");
+
+    // and one that could never fit is not read again and again either, also when the walk meets it first
+    over_the_memory();
+}
+
+/// A model that is far too large for the memory, wanted beside a small one: it is read at most once.
+fn over_the_memory() {
+    let fake = Fake::default();
+    let (small, huge) = (path("a\\small.p3d"), path("b\\huge.p3d"));
+    let small_answer = fake.answer(&small);
+    let huge_answer = fake.answer(&huge);
+    let small_mesh = mesh(400);
+    let limit = bytes(&small_mesh).saturating_mul(2);
+    let mut library = library(&fake, 1, limit);
+    let wanted = [Arc::clone(&small), Arc::clone(&huge)];
+    library.want(&wanted);
+    small_answer.send(Answer::Mesh(mesh(400))).ok();
+    huge_answer.send(Answer::Mesh(mesh(30_000))).ok();
+    until(&mut library, "the model that fits", |library| {
+        library.triangles(&small).is_some()
+    });
+    for _ in 0..20 {
+        library.poll();
+        library.want(&wanted);
+    }
+    assert!(library.triangles(&small).is_some(), "the small one is held");
+    assert!(
+        read(&library, &huge) <= 1,
+        "the model over the memory is read at most once: {}",
+        read(&library, &huge)
+    );
+    assert!(library.triangles(&huge).is_none(), "it keeps its box");
 }
 
 #[test]
@@ -411,7 +674,7 @@ fn a_panic_while_reading_costs_one_model() {
         library.triangles(&broken).is_none(),
         "the broken one keeps its box"
     );
-    assert_eq!(fake.reads(&broken), 1, "and is not read again");
+    assert_eq!(read(&library, &broken), 1, "and is not read again");
 }
 
 #[test]
@@ -525,6 +788,27 @@ fn a_new_catalogue_drops_what_the_old_one_reads() {
 /// The library of models of the 3D view.
 fn model_library(app: &NavesApp) -> Option<&ModelLibrary> {
     app.views.active().model_library()
+}
+
+/// Places `model` at the map position (`x`, `y`) without drawing a frame.
+fn place_quietly(h: &mut Harness<'_, NavesApp>, model: &str, (x, y): (f64, f64)) -> ObjectKey {
+    let frame = h.state().edit.session().unwrap().source.frame.clone();
+    let new = NewModel {
+        model: model.to_string(),
+        at: frame.to_geo(x, y).unwrap(),
+        yaw_deg: 0.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
+        scale: 1.0,
+        height: HeightMode::default(),
+        earthwork: None,
+        by: By::User,
+    };
+    let id = h
+        .state_mut()
+        .edit_objects(|objects, _| objects.add_model(new))
+        .unwrap();
+    ObjectKey::Placed(id)
 }
 
 /// A rock of the test game, standing on the ground with the layer of the trees.
@@ -681,5 +965,151 @@ fn the_model_at_the_pointer_is_read_first() {
     assert!(
         asked.contains(&near_path),
         "the other one is read as well: {asked:?}"
+    );
+}
+
+#[test]
+fn an_opened_view_reads_its_models_without_input() {
+    let mut s = in_3d();
+    // a view that is opened again, and a house that stands where it will look
+    let focus = ViewFocus {
+        center: WorldPoint { x: 700.0, y: 640.0 },
+        span_m: 60.0,
+    };
+    s.h.state_mut().views.active_mut().reset();
+    s.h.state_mut().views.active_mut().set_focus(focus);
+    let key = place_quietly(&mut s.h, HOUSE, (700.0, 640.0));
+    // one frame: the camera of the view is made in it, and it is enough to read what stands in front of it
+    s.h.run_steps(1);
+    let named = boxes(&s.h)[&key]
+        .model
+        .clone()
+        .expect("the house is a model");
+    let library = model_library(s.h.state()).expect("a library");
+    assert!(
+        library.asked().contains(&named),
+        "the model is wanted in the frame that opened the view: {:?}",
+        library.asked()
+    );
+}
+
+#[test]
+fn a_jump_of_the_view_reads_the_models_there() {
+    let mut s = in_3d();
+    let focus = ViewFocus {
+        center: WorldPoint { x: 700.0, y: 640.0 },
+        span_m: 100.0,
+    };
+    s.h.state_mut().views.active_mut().set_focus(focus);
+    s.h.run_steps(2);
+    // a house far to the right of what the view shows: out of its picture, so nothing is read for it
+    let before = camera(&s.h);
+    let level = |v: naves_render::DVec3| naves_render::DVec3::new(v.x, v.y, 0.0).normalize();
+    let (ahead, side) = (level(before.direction()), level(before.right()));
+    let turn = 80.0_f64.to_radians();
+    let at = before.eye + ahead * (120.0 * turn.cos()) + side * (120.0 * turn.sin());
+    let key = place(&mut s.h, HOUSE, (at.x, at.y), |_| {});
+    let named = boxes(&s.h)[&key]
+        .model
+        .clone()
+        .expect("the house is a model");
+    assert!(
+        !model_library(s.h.state())
+            .expect("a library")
+            .asked()
+            .contains(&named),
+        "a house out of the picture is not read"
+    );
+    // the view turns to it in one frame, and that frame reads what it shows
+    let from = s.h.state().seen_rect.center();
+    let held = egui::Modifiers::NONE;
+    press(&mut s.h, egui::PointerButton::Secondary, from, held, true);
+    s.h.run_steps(1);
+    s.h.hover_at(from + egui::vec2(300.0, 0.0));
+    s.h.run_steps(1);
+    press(
+        &mut s.h,
+        egui::PointerButton::Secondary,
+        from + egui::vec2(300.0, 0.0),
+        held,
+        false,
+    );
+    let turned = camera(&s.h);
+    assert!(
+        (turned.yaw - before.yaw).abs() > 0.6,
+        "the view turned in the frame that moved the mouse"
+    );
+    let library = model_library(s.h.state()).expect("a library");
+    assert!(
+        library.asked().contains(&named),
+        "the frame that turned reads what is there now: {:?}",
+        library.asked()
+    );
+}
+
+#[test]
+fn a_hanging_house_is_a_model_too() {
+    let mut s = in_3d();
+    let focus = ViewFocus {
+        center: WorldPoint { x: 700.0, y: 640.0 },
+        span_m: 80.0,
+    };
+    s.h.state_mut().views.active_mut().set_focus(focus);
+    s.h.run_steps(2);
+    // the house that hangs at the pointer shows its shape, not only its box
+    let app = s.h.state_mut();
+    app.item = Some(format!("model.{HOUSE}"));
+    app.tool = ToolId::ADD;
+    let middle = s.h.state().seen_rect.center();
+    s.h.hover_at(middle);
+    s.h.run_steps(2);
+    let hanging = boxes(&s.h)
+        .remove(&GHOST)
+        .expect("the house that hangs at the pointer");
+    let named = hanging
+        .model
+        .clone()
+        .expect("a house that hangs is a model");
+    assert!(named.eq_ignore_ascii_case(HOUSE), "{named} is not {HOUSE}");
+    // and the one that is taken by its arrow keeps its model while it moves
+    let key = place(&mut s.h, TOWER, (700.0, 640.0), |_| {});
+    let ObjectKey::Placed(id) = key else {
+        panic!("{key:?}")
+    };
+    take(&mut s.h, Target::Model(id), ToolId::MOVE);
+    let (gizmo, eye) = gizmo(&s.h);
+    let along = eye.metres_per_point(gizmo.anchor).expect("on the map") * f64::from(SIZE_PT);
+    let from = eye
+        .screen(gizmo.anchor + gizmo.axis(Axis::X) * (0.8 * along))
+        .expect("the arrow is in the picture");
+    assert_eq!(
+        gizmo.pick(&eye, from),
+        Some(Handle::Move(Axis::X)),
+        "the arrow can be grabbed"
+    );
+    s.h.hover_at(from);
+    s.h.run_steps(3);
+    press(
+        &mut s.h,
+        egui::PointerButton::Primary,
+        from,
+        egui::Modifiers::NONE,
+        true,
+    );
+    s.h.run_steps(1);
+    let moved = from + egui::vec2(40.0, 0.0);
+    s.h.hover_at(from + (moved - from) * 0.5);
+    s.h.run_steps(1);
+    s.h.hover_at(moved);
+    s.h.run_steps(1);
+    let held = boxes(&s.h).remove(&GHOST).expect("the tower that is taken");
+    let named = held.model.clone().expect("a tower in the hand is a model");
+    assert!(named.eq_ignore_ascii_case(TOWER), "{named} is not {TOWER}");
+    press(
+        &mut s.h,
+        egui::PointerButton::Primary,
+        moved,
+        egui::Modifiers::NONE,
+        false,
     );
 }

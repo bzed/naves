@@ -165,12 +165,7 @@ impl TerrainViewport {
 
     /// Brings the scene up to date with `frame`: the terrain when the heights are new, the pictures when their
     /// generation is, and the opacities always. `None` while the map cannot be shown.
-    fn sync(
-        &mut self,
-        ctx: &egui::Context,
-        frame: &ViewFrame<'_>,
-        rect: egui::Rect,
-    ) -> Option<Arc<RwLock<Scene>>> {
+    fn sync(&mut self, ctx: &egui::Context, frame: &ViewFrame<'_>) -> Option<Arc<RwLock<Scene>>> {
         let shown = self.choose_heights(frame);
         let heights = &shown;
         let fresh_heights = self
@@ -256,8 +251,6 @@ impl TerrainViewport {
         guard.marks.clone_from(&frame.objects.shown.marks);
         let hanging = matches!(frame.objects.ghost, Some(Ghost::Hanging(_)));
         mark_the_ghost(&mut guard, let_go, hanging);
-        let models = self.scene_models(&guard, rect, ctx);
-        guard.models = models;
         if let Some((_, base)) = &self.base {
             guard.base = base.clone();
         }
@@ -281,33 +274,39 @@ impl TerrainViewport {
         self.models_of = Some(of);
     }
 
-    /// The models that the scene of this frame draws, and what the next frame wants of them: only what the library
-    /// has read, and the models of what is nearest first. The camera is the one of the last frame, which `show` takes
-    /// after the scene is up to date.
-    fn scene_models(
+    /// Takes in what the threads read, chooses the models of this frame with the camera that this frame has, and puts
+    /// them into the scene. It runs once the camera is final, so that the frame that opens the view or jumps to
+    /// another place reads what stands in front of it instead of what stood in front of the last frame.
+    fn models_now(
         &mut self,
-        scene: &Scene,
+        scene: &Arc<RwLock<Scene>>,
+        camera: &Camera,
         rect: egui::Rect,
         ctx: &egui::Context,
-    ) -> LoadedModels {
-        let Some(library) = &mut self.models else {
-            return Arc::clone(&self.no_models);
+    ) {
+        let Ok(mut guard) = scene.write() else {
+            return;
         };
-        library.poll();
-        let Some(camera) = self.camera else {
-            return library.loaded().clone();
+        let models = match &mut self.models {
+            Some(library) => {
+                library.poll();
+                let chosen = {
+                    let triangles = |path: &str| library.triangles(path);
+                    choose_models(
+                        camera,
+                        picture_size(rect, ctx.pixels_per_point()),
+                        &guard.objects,
+                        &guard.marks,
+                        &triangles,
+                        TRIANGLE_BUDGET,
+                    )
+                };
+                library.want(&chosen.wanted);
+                library.loaded().clone()
+            }
+            None => Arc::clone(&self.no_models),
         };
-        let triangles = |path: &str| library.triangles(path);
-        let chosen = choose_models(
-            &camera,
-            picture_size(rect, ctx.pixels_per_point()),
-            &scene.objects,
-            &scene.marks,
-            &triangles,
-            TRIANGLE_BUDGET,
-        );
-        library.want(&chosen.wanted);
-        library.loaded().clone()
+        guard.models = models;
     }
 
     /// The pictures of the layers over the base map, drawn again when their generation is new, and their opacities.
@@ -890,7 +889,7 @@ impl Viewport for TerrainViewport {
         if w < 1.0 || h < 1.0 {
             return Vec::new();
         }
-        let Some(scene) = self.sync(ui.ctx(), frame, rect) else {
+        let Some(scene) = self.sync(ui.ctx(), frame) else {
             return Vec::new();
         };
         let Ok(guard) = scene.read() else {
@@ -973,6 +972,8 @@ impl Viewport for TerrainViewport {
             .add(egui_wgpu::Callback::new_paint_callback(rect, callback));
         paint_overlay(ui, rect, frame.overlay, &overlay);
         drop(guard);
+        // the models of this frame, with the camera of this frame: the callback draws them after this
+        self.models_now(&scene, &camera, rect, ui.ctx());
         if let Some(gizmo) = gizmo {
             let dragging = frame.gizmo.is_some_and(|offer| offer.dragging);
             let shapes = self.gizmo.shapes(&gizmo, &Eye { camera, rect }, dragging);
@@ -1501,12 +1502,22 @@ mod gpu_callback {
     }
 
     fn callback(scene: &Arc<RwLock<Scene>>, camera: Camera, size: (u32, u32)) -> SceneCallback {
+        in_a_window(scene, camera, size, egui::Context::default())
+    }
+
+    /// The same with the context of the frame, which the callback asks for a repaint of.
+    fn in_a_window(
+        scene: &Arc<RwLock<Scene>>,
+        camera: Camera,
+        size: (u32, u32),
+        ctx: egui::Context,
+    ) -> SceneCallback {
         SceneCallback {
             scene: Arc::clone(scene),
             camera,
             size,
             gpu: info(),
-            ctx: egui::Context::default(),
+            ctx,
         }
     }
 
@@ -1640,6 +1651,124 @@ mod gpu_callback {
     fn light() -> f32 {
         naves_render::AMBIENT
             + (1.0 - naves_render::AMBIENT) * naves_render::SUN_ELEVATION_DEG.to_radians().sin()
+    }
+
+    /// A model of `triangles` triangles, which the renderer draws in the place of the box of its instance.
+    fn a_model_of(triangles: usize) -> Arc<naves_render::ModelMesh> {
+        let corners = (0..triangles).map(|i| {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a few hundred thousand triangles"
+            )]
+            let x = i as f32 * 0.01;
+            let points = [[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]];
+            dayzmake_core::render::Triangle::new(
+                points,
+                [[0.0, 0.0, 1.0]; 3],
+                [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                0,
+            )
+        });
+        let drawn = dayzmake_core::render::Scene::new(
+            corners.collect(),
+            vec![dayzmake_core::render::Surface::Colour([200, 100, 50, 255])],
+        );
+        Arc::new(naves_render::ModelMesh::from_scene(&drawn, [0.0; 3]).unwrap())
+    }
+
+    /// A model of one triangle, which the renderer draws in the place of the box of its instance.
+    fn a_model() -> Arc<naves_render::ModelMesh> {
+        a_model_of(1)
+    }
+
+    /// A model that takes more than the bytes of one frame, so that a frame with it and another one leaves it for the
+    /// frame after.
+    fn a_model_over_a_frame() -> Arc<naves_render::ModelMesh> {
+        let model = a_model_of(400_000);
+        assert!(
+            model.geometry_bytes() > 16 * 1024 * 1024,
+            "the model takes {} bytes",
+            model.geometry_bytes()
+        );
+        model
+    }
+
+    /// An instance of a building that stands at the middle of the view and draws `path`.
+    fn house(key: u64, path: &Arc<str>) -> naves_render::Instance {
+        naves_render::Instance {
+            key: naves_render::ObjectKey::Placed(key),
+            matrix: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [32.0, 32.0, 10.0, 1.0],
+            ],
+            bbox_min: [-10.0, 0.0, -10.0],
+            bbox_max: [10.0, 4.0, 10.0],
+            kind: naves_render::StandInKind::Building,
+            lift: [0.0; 4],
+            model: Some(Arc::clone(path)),
+        }
+    }
+
+    /// From close above the middle of the map, with the box of an instance large in the picture.
+    fn close_above() -> Camera {
+        Camera {
+            eye: DVec3::new(32.0, 32.0, 40.0),
+            pitch: -89.0_f64.to_radians(),
+            ..Camera::default()
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a Vulkan device"]
+    fn gpu_callback_asks_for_the_frame_that_sends_the_models() {
+        let Some(gpu) = device() else { return };
+        let scene = scene([200, 100, 50, 255]);
+        let house_path: Arc<str> = Arc::from("dz\\structures\\residential\\house.p3d");
+        let barn_path: Arc<str> = Arc::from("dz\\structures\\residential\\barn.p3d");
+        {
+            let mut s = scene.write().unwrap();
+            let objects = naves_render::Objects::new(vec![house(1, &house_path)], &s.terrain);
+            s.look = stand_ins::look(1.0);
+            s.objects = vec![ObjectSet::new(Arc::new(objects), 1.0)];
+            s.models = Arc::new(BTreeMap::from([(Arc::clone(&house_path), a_model())]));
+        }
+        let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ctx = egui::Context::default();
+        let waited = Arc::clone(&frames);
+        ctx.set_repaint_observer(move |_| {
+            waited.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let cb = in_a_window(&scene, close_above(), SIZE, ctx);
+        let mut resources = egui_wgpu::CallbackResources::default();
+        let asked = |frames: &Arc<std::sync::atomic::AtomicUsize>| {
+            frames.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        frame(&gpu, &mut resources, &cb, SIZE);
+        assert_eq!(
+            asked(&frames),
+            0,
+            "the only model of the frame was sent in it: nothing is left to wait for"
+        );
+        // a second house stands in the scene, and its model is too large for the frame that sends the first
+        {
+            let mut s = scene.write().unwrap();
+            let objects = naves_render::Objects::new(
+                vec![house(1, &house_path), house(2, &barn_path)],
+                &s.terrain,
+            );
+            s.objects = vec![ObjectSet::new(Arc::new(objects), 1.0)];
+            s.models = Arc::new(BTreeMap::from([
+                (Arc::clone(&house_path), a_model()),
+                (Arc::clone(&barn_path), a_model_over_a_frame()),
+            ]));
+        }
+        frame(&gpu, &mut resources, &cb, SIZE);
+        assert!(
+            asked(&frames) > 0,
+            "the callback asks for the frame that sends the model that is still missing"
+        );
     }
 
     #[test]

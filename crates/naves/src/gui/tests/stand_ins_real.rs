@@ -1002,6 +1002,9 @@ fn spread(catalog: &ModelCatalog, categories: &[Category], count: usize) -> Vec<
 /// catalogue.
 type ShortBox = (String, [f32; 3], [f32; 3], [f32; 3], [f32; 3]);
 
+/// The same for a box that is the larger one: and by how much it sticks out furthest, in metres.
+type WideBox = (String, [f32; 3], [f32; 3], [f32; 3], [f32; 3], f32);
+
 /// The box of the points of `mesh`, in the space of a model: the one of the catalogue.
 fn box_of(mesh: &ModelMesh) -> ([f32; 3], [f32; 3]) {
     let covered = |min: Option<[f32; 3]>, max: Option<[f32; 3]>, vertex: &ModelVertex| {
@@ -1031,6 +1034,7 @@ fn metres(v: f64) -> f32 {
 /// them fail and whether each keeps the shape that the catalogue has for it.
 #[test]
 #[ignore = "needs DayZ"]
+#[expect(clippy::too_many_lines, reason = "one check of the boxes of the game")]
 fn models_of_a_real_game() {
     let catalog = real_catalogue();
     let chosen = spread(
@@ -1058,6 +1062,7 @@ fn models_of_a_real_game() {
     let mut read = 0_usize;
     let mut failed: Vec<String> = Vec::new();
     let mut short: Vec<ShortBox> = Vec::new();
+    let mut wide: Vec<WideBox> = Vec::new();
     let mut slowest = (std::time::Duration::ZERO, String::new());
     for model in &chosen {
         let path: Arc<str> = Arc::from(model.path.as_str());
@@ -1086,6 +1091,24 @@ fn models_of_a_real_game() {
                         model.bounds.max,
                     ));
                 }
+                let over = (0..3)
+                    .map(|axis| {
+                        f32::max(
+                            model.bounds.min[axis] - min[axis],
+                            max[axis] - model.bounds.max[axis],
+                        )
+                    })
+                    .fold(0.0_f32, f32::max);
+                if over > BOX_SLACK_M {
+                    wide.push((
+                        model.path.clone(),
+                        min,
+                        max,
+                        model.bounds.min,
+                        model.bounds.max,
+                        over,
+                    ));
+                }
             }
             Some(Err(why)) => failed.push(format!("{}: {why}", model.path)),
             None => failed.push(format!("{}: no answer", model.path)),
@@ -1110,11 +1133,115 @@ fn models_of_a_real_game() {
             "short: {path}\n  the mesh {min:?} .. {max:?}\n  the catalogue {want_min:?} .. {want_max:?}"
         );
     }
+    wide.sort_by(|(_, _, _, _, _, one), (_, _, _, _, _, other)| other.total_cmp(one));
+    println!(
+        "{} of {read} have a box larger than the catalogue's by more than {} cm, worst {:.2} m",
+        wide.len(),
+        BOX_SLACK_M * 100.0,
+        wide.first().map_or(0.0, |(_, _, _, _, _, over)| *over)
+    );
+    for (path, min, max, want_min, want_max, over) in wide.iter().take(10) {
+        println!(
+            "wide: {path} by {over:.2} m\n  the mesh {min:?} .. {max:?}\n  the catalogue {want_min:?} .. {want_max:?}"
+        );
+    }
     assert!(read >= 190, "only {read} of {} were read", chosen.len());
     assert!(
         short.len() * 20 <= read,
         "{} of {read} have no box",
         short.len()
+    );
+}
+
+/// What the process takes now: its resident memory and the highest that it reached, in KiB.
+fn memory_now() -> (u64, u64) {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return (0, 0);
+    };
+    let of = |what: &str| {
+        status
+            .lines()
+            .find(|line| line.starts_with(what))
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|kb| kb.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    (of("VmRSS:"), of("VmHWM:"))
+}
+
+/// The models of the real-data check read through the library on one thread: how long it takes, and what the process
+/// takes at the end. One reader for the models of a thread keeps only the headers of the archives it read, so this is
+/// the measurement of that: the same set, before and after the change (the memory is large enough that nothing goes).
+#[test]
+#[ignore = "needs DayZ"]
+fn models_of_a_real_game_on_one_thread() {
+    let catalog = real_catalogue();
+    let chosen = spread(
+        &catalog,
+        &[Category::Buildings, Category::Props, Category::Military],
+        200,
+    );
+    let read = Arc::new(Read {
+        catalog,
+        items: Vec::new(),
+    });
+    let source: Arc<dyn ModelSource> = Arc::clone(&read) as Arc<dyn ModelSource>;
+    let again = Arc::clone(&source);
+    let mut library = ModelLibrary::new(
+        source,
+        egui::Context::default(),
+        1,
+        MEMORY.saturating_mul(8),
+    );
+    let paths: Vec<Arc<str>> = chosen.iter().map(|m| Arc::from(m.path.as_str())).collect();
+    let (rss, peak) = memory_now();
+    println!(
+        "{} models on one thread; before: {rss} KiB resident, {peak} KiB at the highest",
+        paths.len()
+    );
+    let start = Instant::now();
+    let mut rounds = 0_u64;
+    loop {
+        library.poll();
+        library.want(&paths);
+        rounds += 1;
+        assert!(
+            start.elapsed() < 6 * crate::gui::testing::HANG_GUARD,
+            "the models: {} of {}",
+            library.loaded().len(),
+            paths.len()
+        );
+        if library.loaded().len() == paths.len() {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    let took = start.elapsed().as_secs_f64();
+    let (rss, peak) = memory_now();
+    println!(
+        "{} of {} read in {took:.2} s ({rounds} rounds of poll and want)",
+        library.loaded().len(),
+        paths.len()
+    );
+    println!("after: {rss} KiB resident, {peak} KiB at the highest");
+    let triangles: u64 = library.loaded().values().map(|mesh| mesh.triangles()).sum();
+    println!("{triangles} triangles held");
+    // the same models the way the library read them before one reader served a whole thread: one reader for each
+    // model (the second pass of the two has the warmer cache, so it is the one that is favoured)
+    drop(library);
+    let start = Instant::now();
+    let mut read_again = 0_usize;
+    for path in &paths {
+        let mut job = std::iter::once(Arc::clone(path));
+        again.serve(&mut job, &mut |_, result| {
+            if result.is_ok() {
+                read_again += 1;
+            }
+        });
+    }
+    println!(
+        "the same {read_again} models with one reader each: {:.2} s",
+        start.elapsed().as_secs_f64()
     );
 }
 
@@ -1137,6 +1264,13 @@ fn houses_of_a_real_game() {
         .take(12)
         .collect();
     assert_eq!(chosen.len(), 12, "12 buildings of the game");
+    // the low ones in the near row and the tall ones behind them: every one of the twelve is seen whole
+    let mut chosen = chosen;
+    chosen.sort_by(|one, other| {
+        one.bounds.size()[1]
+            .total_cmp(&other.bounds.size()[1])
+            .then_with(|| one.path.cmp(&other.path))
+    });
     let read = Arc::new(Read {
         catalog,
         items: Vec::new(),
@@ -1188,7 +1322,7 @@ fn houses_of_a_real_game() {
             let across = f64::midpoint(f64::from(min[0]), f64::from(max[0]));
             let along = f64::midpoint(f64::from(min[2]), f64::from(max[2]));
             let centre = east + width / 2.0;
-            let north = 90.0 + f64::from(u8::try_from(half).unwrap_or(0)) * 90.0;
+            let north = 150.0 + f64::from(u8::try_from(half).unwrap_or(0)) * 120.0;
             let [_, _, length] = model.bounds.size();
             println!(
                 "{:>5.1} x {:>5.1} m at {centre:.1} east, {north:.1} north: {}",
@@ -1219,9 +1353,9 @@ fn houses_of_a_real_game() {
         }
     }
     let camera = Camera {
-        eye: DVec3::new(140.0, 0.0, 85.0),
+        eye: DVec3::new(110.0, 90.0, 70.0),
         yaw: 0.0,
-        pitch: -26.0_f64.to_radians(),
+        pitch: -28.0_f64.to_radians(),
         ..Camera::default()
     };
     let scene = Scene {
