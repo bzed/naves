@@ -104,6 +104,7 @@ use naves_core::sideslope::side_slopes;
 use naves_core::smooth::{
     SMOOTH_ENABLED, SmoothParams, SmoothReport, WaterTest, min_radius, smooth_graph_in_water,
 };
+use naves_core::stop::Stop;
 use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
 use naves_core::surround::Surroundings;
 use naves_core::surround::{
@@ -1286,6 +1287,7 @@ pub fn plan_roads_as_built_switched(
         }),
         water_in,
         switches,
+        &Stop::NEVER,
         progress,
     )
 }
@@ -2488,6 +2490,7 @@ fn lay_beside_roads(
     plan: &WaterPlan,
     ground: &Heightmap,
     lay: &dyn Fn(&naves_core::water::crossings::Spans) -> naves_core::water::pieces::Surfaces,
+    stop: &Stop,
     spans: &mut naves_core::water::crossings::Spans,
     told: &mut Vec<naves_core::water::beside::HighRun>,
 ) -> naves_core::water::pieces::Surfaces {
@@ -2495,6 +2498,9 @@ fn lay_beside_roads(
     let mut surfaces = lay(spans);
     let mut open_ends = 0;
     for _ in 0..HIGH_WATER_PASSES + OPEN_END_PASSES {
+        if stop.asked() {
+            break;
+        }
         let runs = high_water(roads, &surfaces.sheets, ground);
         let more = naves_core::water::beside::left_out_beside(&plan.network, spans, &runs);
         let more = more.or_else(|| {
@@ -2544,6 +2550,7 @@ fn lay_water(
         &naves_core::water::crossings::Spans,
         &naves_core::water::pieces::LakePlanes,
     ) -> naves_core::water::pieces::Surfaces,
+    stop: &Stop,
     progress: &dyn Fn(&str),
 ) -> (naves_core::water::pieces::Surfaces, Vec<Violation>) {
     let mut spans = plan.spans.clone();
@@ -2557,11 +2564,12 @@ fn lay_water(
             plan,
             ground,
             &|spans| lay(spans, &planes),
+            stop,
             &mut spans,
             &mut told,
         );
         let dry = hanging_lakes(&surfaces.sheets, &ponds, ground);
-        if dry.is_empty() {
+        if dry.is_empty() || stop.asked() {
             break surfaces;
         }
         ponds.retain(|pond| !dry.contains_key(*pond));
@@ -3549,11 +3557,7 @@ fn squared_if(
 /// constants (`ISLANDS_ENABLED` and the others of [`netclean`]). For tests and measurement of a step before it is
 /// switched on; there is no command line or project option for it.
 #[must_use]
-#[expect(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "one input per source and switch; the stages of the clean-up run in a row"
-)]
+#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
 pub fn fitted_graph_switched(
     features: &[Feature],
     catalog: &PieceCatalog,
@@ -3566,6 +3570,42 @@ pub fn fitted_graph_switched(
     switches: netclean::Switches,
     rail: Option<RailOptions<'_>>,
     network: Option<&FlowNetwork>,
+) -> FittedGraph {
+    fitted_graph_until(
+        features,
+        catalog,
+        base,
+        stages,
+        in_water,
+        streams,
+        lots,
+        bridge_water,
+        switches,
+        rail,
+        network,
+        &Stop::NEVER,
+    )
+}
+
+/// [`fitted_graph_switched`] until `stop` is asked: the graph is not the build's then, and the caller throws it away.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one input per source and switch; the stages of the clean-up run in a row"
+)]
+fn fitted_graph_until(
+    features: &[Feature],
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    stages: Stages,
+    in_water: WaterTest<'_>,
+    streams: &[Vec<(f64, f64)>],
+    lots: &[LotArea],
+    bridge_water: &[WaterLine],
+    switches: netclean::Switches,
+    rail: Option<RailOptions<'_>>,
+    network: Option<&FlowNetwork>,
+    stop: &Stop,
 ) -> FittedGraph {
     // The railways are put aside while the road stages run (they get the join step when the graph is built and the cut at
     // the map's edge when the features are made, nothing else), and come back with the final graph. rails: Task 5.
@@ -3727,6 +3767,7 @@ pub fn fitted_graph_switched(
                 crossing_rounds: stages
                     .crossing_rounds
                     .unwrap_or(crate::corridor_stage::CROSSING_ROUNDS),
+                stop: stop.clone(),
             };
             let (moved, moved_rails, report, carry) = crate::corridor_stage::run(
                 &built,
@@ -4262,6 +4303,7 @@ pub fn plan_roads_switched(
         // ([`plan_roads_as_built`]), not what this measurement has in hand
         None,
         switches,
+        &Stop::NEVER,
         progress,
     )
 }
@@ -4331,6 +4373,7 @@ fn plan_roads_from(
     rail_options: Option<RailOptions<'_>>,
     water_in: Option<WaterIn>,
     switches: netclean::Switches,
+    stop: &Stop,
     progress: &dyn Fn(&str),
 ) -> Result<RoadPlan, BuildError> {
     let FittedGraph {
@@ -4359,7 +4402,7 @@ fn plan_roads_from(
         let off_spurs = water_in
             .as_ref()
             .map(|input| lines_off_spurs(bridge_water, input));
-        fitted_graph_switched(
+        fitted_graph_until(
             features,
             catalog,
             base,
@@ -4371,8 +4414,10 @@ fn plan_roads_from(
             switches,
             rail_options,
             water_in.as_ref().map(|input| &input.network),
+            stop,
         )
     };
+    stop.check()?;
     if reroute.is_some() {
         progress(&format!(
             "Planning the tight curves ({:.1} s)",
@@ -4435,6 +4480,7 @@ fn plan_roads_from(
     if let Some(track) = &rail_track {
         rails = track.rails.clone();
     }
+    stop.check()?;
     // the water of the map: on the lines the corridor step made, and from there beside what is built
     let mut laid: Option<PlacedNetwork> = None;
     let mut network = None;
@@ -4555,6 +4601,7 @@ fn plan_roads_from(
         ties
     };
     let banks = bank_ties_of(&widened, &rails);
+    stop.check()?;
     let (first, first_rails) = {
         let _span = tracing::debug_span!("stage.place_once").entered();
         place_once_rails_shared(
@@ -4582,6 +4629,7 @@ fn plan_roads_from(
             laid.take(),
         )?
     };
+    stop.check()?;
     let dips = |graph: &RoadGraph, placed: &Placed, bridges: bool| {
         find_dips(
             graph,
@@ -4726,6 +4774,7 @@ fn plan_roads_from(
         && separations.is_empty()
         && rivers.spans.is_empty());
     // the class of a level crossing is read on the lines the water has not cut
+    stop.check()?;
     let uncut = water.as_ref().map(|_| join_rails(&widened, &crossed_rails));
     let mut refused_roads = rivers.refused.clone();
     let mut lines = lines;
@@ -9080,6 +9129,7 @@ fn place_roads(
     height_solve: HeightSolve,
     rail_max_grade: f64,
     lake_depth_m: f64,
+    stop: &Stop,
     progress: &dyn Fn(&str),
 ) -> Result<Roads, BuildError> {
     let features = &read.features;
@@ -9089,6 +9139,7 @@ fn place_roads(
         .water
         .then(|| water_in_reading(read, base, lake_depth_m, progress))
         .flatten();
+    stop.check()?;
     // the fits of this build are kept for the next one, in the user's cache folder
     let fits = crate::fitcache::store(tools.durable_cache_dir(), stages.cache, &|key| {
         std::env::var_os(key)
@@ -9297,9 +9348,11 @@ fn place_roads(
             }),
             water_in,
             netclean::Switches::DEFAULT,
+            stop,
             progress,
         )?
     };
+    stop.check()?;
     progress("Shaping the terrain to the roads");
     let Placed {
         net,
@@ -9363,6 +9416,7 @@ fn place_roads(
     let patches = level_patches(&junctions, f64::from(base.cell_m));
     // the ground under every placed deck is shaped for it, from the deck as placed
     let spans = bridge_spans(&net, &profiles.strips, &catalog, &plan.graph);
+    stop.check()?;
     let (conformed, profiles, grid_findings) = match height_solve {
         HeightSolve::Joints => {
             let _span = tracing::debug_span!("stage.conform").entered();
@@ -11100,14 +11154,43 @@ pub fn generate_from(
     source: Option<Source>,
     progress: &dyn Fn(&str),
 ) -> Result<Generated, BuildError> {
+    let never = &Stop::NEVER;
+    generate_until(project_dir, project, tools, stages, source, never, progress)
+}
+
+/// [`generate_from`] that ends early once `stop` is asked. It looks at it between the steps, in every iteration and round of
+/// the corridor solver and in every tile of the planting; the longest it goes without a look is while the waterways are moved off
+/// the spurs of the terrain.
+///
+/// # Errors
+/// As [`generate`], and [`BuildError::Stopped`].
+pub fn generate_until(
+    project_dir: &Path,
+    project: &Project,
+    tools: &Tools,
+    stages: Stages,
+    source: Option<Source>,
+    stop: &Stop,
+    progress: &dyn Fn(&str),
+) -> Result<Generated, BuildError> {
     let thread_count = crate::threads::threads(stages.threads, &|key| std::env::var_os(key))?;
     crate::threads::in_pool_with_progress(thread_count, progress, |report| {
         let without = WithoutPlants::LeaveOut;
-        generate_in_pool(project_dir, project, tools, stages, source, without, report)
+        generate_in_pool(
+            project_dir,
+            project,
+            tools,
+            stages,
+            source,
+            without,
+            stop,
+            report,
+        )
     })?
 }
 
 #[expect(
+    clippy::too_many_arguments,
     clippy::too_many_lines,
     reason = "the pipeline is one list of steps, in the order they run, and each is a few lines"
 )]
@@ -11118,6 +11201,7 @@ pub(crate) fn generate_in_pool(
     stages: Stages,
     source: Option<Source>,
     without: WithoutPlants,
+    stop: &Stop,
     progress: &dyn Fn(&str),
 ) -> Result<Generated, BuildError> {
     if project.sources.dem.is_empty() {
@@ -11143,6 +11227,7 @@ pub(crate) fn generate_in_pool(
         let _span = tracing::debug_span!("stage.heightmap").entered();
         build_heightmap(project, &dem)?
     };
+    stop.check()?;
     // the project's OSM copy is loaded once for the surfaces, the place names and the roads
     let osm_span = tracing::debug_span!("stage.osm_read").entered();
     if !project.sources.osm.is_empty() {
@@ -11218,6 +11303,7 @@ pub(crate) fn generate_in_pool(
     } else {
         0
     };
+    stop.check()?;
     // the ground edits come before the roads, which are fitted on that ground and do not change those shapes
     let way_exists = |id: ElementId| id.raw().is_some_and(|raw| read.way_ids.contains(&raw));
     let mut base = dem_map.clone();
@@ -11242,8 +11328,10 @@ pub(crate) fn generate_in_pool(
         project.roads.height_solve,
         project.rail.max_grade,
         project.water.lake_depth_m,
+        stop,
         progress,
     )?;
+    stop.check()?;
     let mut heightmap = roads
         .conformed
         .as_ref()
@@ -11333,7 +11421,9 @@ pub(crate) fn generate_in_pool(
     let mut generated = road_objects(&roads.net);
     generated.extend(std::mem::take(&mut rail_track.objects));
     // the terrain is final: what its ground is made of (the stones of the water are chosen by it)
+    stop.check()?;
     let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
+    stop.check()?;
     // the visible water of the map: the pieces of every reach, the stones and the lake planes (water plan Task 6). They
     // go in before the user's edits, so that an edit may be pinned to the identity of a water object
     let mut left_out_water: Vec<Violation> = Vec::new();
@@ -11377,10 +11467,11 @@ pub(crate) fn generate_in_pool(
             .filter(|lake| lake.area_m2() < POND_M2)
             .map(|lake| lake.id.as_str())
             .collect();
-        let (laid, told) = lay_water(&roads, plan, ponds, &heightmap, &lay, progress);
+        let (laid, told) = lay_water(&roads, plan, ponds, &heightmap, &lay, stop, progress);
         left_out_water = told;
         Some(laid)
     });
+    stop.check()?;
     // the ridges of one vertex that are left between two waters of a river
     if let (Some(plan), Some(laid), Some(before)) =
         (roads.water.as_ref(), water_surfaces.as_ref(), before_finish)
@@ -11819,6 +11910,7 @@ pub(crate) fn generate_in_pool(
         // the vegetation stage: the ground under the trees, before the lots, the paths, the user's ground edits and the
         // road beds are painted over it
         let planted = if let Some(around) = around.filter(|_| stages.vegetation) {
+            stop.check()?;
             warnings.extend(map_warnings(project, &heightmap));
             progress("Deciding where the forest grows");
             // the user's ground edits on a copy (their report comes from the real application below): the forest stays off
@@ -11898,6 +11990,7 @@ pub(crate) fn generate_in_pool(
         let planted = match planted {
             Some((mut around, ground)) => {
                 // on the finished ground and before the trees, which keep off what each object keeps free
+                stop.check()?;
                 if forest_stage {
                     progress("Placing the forest objects");
                     let mut found = place_forest_objects(&ForestObjectsInput {
@@ -11921,6 +12014,7 @@ pub(crate) fn generate_in_pool(
                         .count();
                     forest_objects = Some(found);
                 }
+                stop.check()?;
                 // the big rocks before the trees, which keep off them
                 let stage = RockStage {
                     project,
@@ -11946,6 +12040,7 @@ pub(crate) fn generate_in_pool(
                     around.kept.extend(big_rock_shapes(&big));
                     big
                 });
+                stop.check()?;
                 progress("Planting the vegetation");
                 let built = vegetation(&VegetationParams {
                     project,
@@ -11963,6 +12058,7 @@ pub(crate) fn generate_in_pool(
                     } else {
                         Vec::new()
                     },
+                    stop,
                 })?;
                 // the edits that found no tree are reported like those of the road objects
                 orphans.extend(built.orphans.iter().cloned());
@@ -11989,6 +12085,7 @@ pub(crate) fn generate_in_pool(
         (ground, planted)
     };
 
+    stop.check()?;
     progress("Checking the roads");
     let (pieces, steep_paths, violations) = {
         let _span = tracing::debug_span!("stage.check_roads").entered();

@@ -41,7 +41,7 @@ pub use measure::{
 };
 pub use solve::{
     CorridorError, Params, ROOM_SLACK_M, SHORT_LINK_M, SHORT_LINK_SWING, Solution, TAPER_M, solve,
-    solve_among,
+    solve_among, solve_among_until,
 };
 
 /// A point of a line, in map metres.

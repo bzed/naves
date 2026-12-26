@@ -63,6 +63,7 @@ pub mod rocks;
 pub mod seat;
 pub mod sideslope;
 pub mod smooth;
+pub mod stop;
 pub mod surface;
 pub mod surround;
 pub mod treecover;

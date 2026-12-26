@@ -35,7 +35,7 @@ use naves_core::corridor::{
     Areas, Broke, Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Fold,
     Ground, Hold, Kind, Member, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M,
     WaterClass, classify_runs, conflicts, crossings, folds, mark_crossing_zones, neighbours,
-    solve_among, water_breaks, water_intrusions,
+    solve_among_until, water_breaks, water_intrusions,
 };
 use naves_core::features::{Feature, FeatureKind, WaterLine};
 use naves_core::heightmap::Heightmap;
@@ -50,6 +50,7 @@ use naves_core::roadnet::{
     NO_NODE, Rails, RoadGraph, Stretch, join_rails, over_crossings, polyline_length, rings,
     road_rail_crossings,
 };
+use naves_core::stop::Stop;
 use naves_core::water::LAKE_SHORE_TOLERANCE_M;
 use naves_core::water::network::{FlowNetwork, Lake, Reach};
 use rayon::prelude::*;
@@ -210,6 +211,8 @@ struct Guard<'a> {
     reaches: bool,
     /// What was measured on the lines of the group.
     measured: Arc<Measured>,
+    /// Whether the solves are still wanted.
+    stop: Stop,
 }
 
 /// One solve the guard saw: the lines it ended with, what it refused and what it held.
@@ -238,6 +241,7 @@ impl<'a> Guard<'a> {
             trials: std::sync::Mutex::new(Vec::new()),
             reaches: false,
             measured: Arc::default(),
+            stop: Stop::NEVER,
         }
     }
 
@@ -609,12 +613,13 @@ fn solve_dry_rounds(
     }
     let mut solution = {
         let _solve = tracing::debug_span!("fn.corridor.solve_dry.solve").entered();
-        solve_among(&held, pairs, &[], ground, params)?
+        solve_among_until(&held, pairs, &[], ground, params, &guard.stop)?
     };
     // what made a member of this solve stay whole, the first that did; a detour is told as one, whatever else
     let mut whole_by: BTreeMap<usize, (Cause, String)> = BTreeMap::new();
     let mut detoured: BTreeSet<usize> = BTreeSet::new();
     for round in 0..=rounds {
+        guard.stop.check()?;
         let (wet, knots, detours) = guard_round(
             &held,
             &solution,
@@ -661,7 +666,7 @@ fn solve_dry_rounds(
         }
         solution = {
             let _solve = tracing::debug_span!("fn.corridor.solve_dry.solve").entered();
-            solve_among(&held, pairs, &[], ground, params)?
+            solve_among_until(&held, pairs, &[], ground, params, &guard.stop)?
         };
     }
     for i in detoured {
@@ -898,6 +903,9 @@ pub struct RailSpec<'a> {
     /// How many times a solve that would change a crossing is solved again with the members of the changed crossings held
     /// ([`CROSSING_ROUNDS`] in a build).
     pub crossing_rounds: usize,
+    /// Whether the step is still wanted. Asked, it ends early and hands the roads back as they came: the caller throws them
+    /// away.
+    pub stop: Stop,
 }
 
 /// A platform as the corridor step measures it (spec 4.1, ruling R43): the track it lies beside, the part of that track's
@@ -1731,6 +1739,13 @@ pub fn run(
         &mut widen.borrow_mut(),
     );
     let fitted = with_fit(rails, &fit);
+    let unfinished = || {
+        let nothing = (CorridorReport::default(), CorridorCarry::default());
+        (built.clone(), rails.clone(), nothing.0, nothing.1)
+    };
+    if spec.stop.asked() {
+        return unfinished();
+    }
     // with the water stage the water members are the reaches of its network, which may move. Without it the drawn water
     // lines take no part in the step, so that nothing moves, is held or is cut for them: they are measured apart, at its end
     // (`measure_apart`)
@@ -1822,6 +1837,7 @@ pub fn run(
         .iter()
         .map(|water| Guard {
             reaches: held.network.is_some(),
+            stop: spec.stop.clone(),
             ..Guard::new(water, held.map_m, &guard_log)
         })
         .collect();
@@ -1852,6 +1868,9 @@ pub fn run(
     // what the crossing rule held in the first pass, by member id: the second pass starts with it held
     let mut carried_holds: BTreeMap<String, MemberHold> = BTreeMap::new();
     for (k, (group, solution)) in groups.iter().zip(&solved).enumerate() {
+        if spec.stop.asked() {
+            return unfinished();
+        }
         // a group whose program has no solution keeps its lines: the room it lacks is reported, not made
         let solution = match solution {
             Ok(solution) => solution,
@@ -1978,6 +1997,9 @@ pub fn run(
         let chains = rail_chains(&at_start, &plain);
         let subs = sub_groups(&at_start, &whole, &chains, pairs);
         for positions in &subs {
+            if spec.stop.asked() {
+                return unfinished();
+            }
             let current = group_lines(group, &group_members);
             let sub = Sub {
                 positions,
@@ -2011,6 +2033,7 @@ pub fn run(
             let sub_guard = Guard {
                 reaches: held.network.is_some(),
                 measured: Arc::clone(&of_group),
+                stop: spec.stop.clone(),
                 ..Guard::new(
                     group_water.get(k).map_or(&[][..], Vec::as_slice),
                     held.map_m,
@@ -2079,6 +2102,9 @@ pub fn run(
             }
         }
         pass2.push(entry);
+    }
+    if spec.stop.asked() {
+        return unfinished();
     }
     // the build is told once what the step gave back, with how many moves and the first of them (spec 5.2)
     warn_reverted(&reverted);
@@ -4628,6 +4654,7 @@ mod tests {
             strict_nodes: &NO_STRICT_NODES,
             platforms: &[],
             crossing_rounds: CROSSING_ROUNDS,
+            stop: Stop::NEVER,
         }
     }
 

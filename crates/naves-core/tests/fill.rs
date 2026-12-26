@@ -64,6 +64,7 @@ use naves_core::fill::{
 };
 use naves_core::heightmap::Heightmap;
 use naves_core::objects::{GeneratedObject, ObjectId};
+use naves_core::stop::Stop;
 
 fn flat(size_m: f64) -> Heightmap {
     ramp_map(size_m, 0.0)
@@ -148,6 +149,7 @@ impl Setup {
             share,
             choose: &choose,
             crowns: None,
+            stop: Stop::NEVER,
         };
         fill(&ctx, areas, lines, points, tiles)
     }
@@ -866,6 +868,7 @@ impl Crowned {
                 stand: &stand,
                 radius_m: &radius,
             }),
+            stop: Stop::NEVER,
         };
         fill(&ctx, areas, &[], points, tiles)
     }
@@ -1182,6 +1185,7 @@ fn without_crown_spacing_a_crowned_preset_is_empty() {
         share: &|_, _| 1.0,
         choose: &choose,
         crowns: None,
+        stop: Stop::NEVER,
     };
     let area = square("f", 0.0, 0.0, 512.0, 512.0, 1.0, FillMode::Add);
     assert_eq!(fill(&ctx, &[area], &[], &[], None).len(), 0);

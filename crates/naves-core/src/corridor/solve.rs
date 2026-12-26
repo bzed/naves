@@ -102,6 +102,7 @@ use rayon::prelude::*;
 use crate::qp::{self, Problem, Row};
 use crate::railclear::{SHORT_TOLERANCE_M, densify, nearest};
 use crate::smooth::{radius_at, simplify_line};
+use crate::stop::{Stop, Stopped};
 
 use super::{Ground, Kind, Member, Obstacle, Pt, Run, Side, conflicts, neighbours, room};
 
@@ -224,6 +225,9 @@ pub enum CorridorError {
     /// that cannot be helped — that one keeps its lines and reports what it lacks.
     #[error("the corridor solve failed for the group at ({0:.0}, {1:.0}): {2}")]
     Solve(f64, f64, String),
+    /// The solve was not wanted any more.
+    #[error(transparent)]
+    Stopped(#[from] Stopped),
 }
 
 /// The lines of `members` moved so that they have the room they need to each other and to the `obstacles`, with the two
@@ -260,6 +264,23 @@ pub fn solve_among(
     ground: Option<&Ground<'_>>,
     params: Params,
 ) -> Result<Solution, CorridorError> {
+    solve_among_until(members, pairs, obstacles, ground, params, &Stop::NEVER)
+}
+
+/// [`solve_among`] that ends early once `stop` is asked.
+///
+/// # Errors
+///
+/// As [`solve`], and [`CorridorError::Stopped`].
+pub fn solve_among_until(
+    members: &[Member],
+    pairs: &[(usize, usize, usize, usize)],
+    obstacles: &[Obstacle],
+    ground: Option<&Ground<'_>>,
+    params: Params,
+    stop: &Stop,
+) -> Result<Solution, CorridorError> {
+    stop.check()?;
     posed(members)?;
     let walks: Vec<Walked> = members.par_iter().map(Walked::of).collect();
     // what is short of an obstacle already: it is what the free window is grown from, and nothing else
@@ -290,15 +311,7 @@ pub fn solve_among(
         members,
         free: &free,
     };
-    let mut rooms: Vec<Requirement> = Vec::new();
-    // the sample of each member that already has the row of its metre towards each partner: a pair is covered once, whichever
-    // side of it the row is posed from, and a sample's row to one partner leaves its rows to the others
-    let mut covered: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
-    for &pair in pairs {
-        if let Some(room) = neighbour_room(pair, members, &moves, ground, &mut covered) {
-            rooms.push(room);
-        }
-    }
+    let mut rooms = neighbour_rooms(pairs, members, &moves, ground);
     rooms.extend(obstacle_rooms(members, &free, &moves, obstacles));
     // a row whose room no move of the samples it names can make is no row: nothing would meet it, and a group whose lines
     // stand as they are must always be solvable
@@ -354,7 +367,9 @@ pub fn solve_among(
         push_room_row(&mut problem, slack_at + k, room);
     }
     // a group whose program does not solve keeps its lines and reports what it lacks: that is no input error
-    let solution = match unfolded(&mut problem, at_rest) {
+    let found = unfolded(&mut problem, at_rest, stop);
+    stop.check()?;
+    let solution = match found {
         Ok(x) => finish(
             members,
             &walks,
@@ -374,6 +389,22 @@ pub fn solve_among(
     })
 }
 
+/// The room each pair of neighbours needs, where one of them can make it.
+fn neighbour_rooms(
+    pairs: &[(usize, usize, usize, usize)],
+    members: &[Member],
+    moves: &Moves<'_>,
+    ground: Option<&Ground<'_>>,
+) -> Vec<Requirement> {
+    // the sample of each member that already has the row of its metre towards each partner: a pair is covered once, whichever
+    // side of it the row is posed from, and a sample's row to one partner leaves its rows to the others
+    let mut covered: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
+    pairs
+        .iter()
+        .filter_map(|&pair| neighbour_room(pair, members, moves, ground, &mut covered))
+        .collect()
+}
+
 /// The cosine of the most two arms of a node may turn, 45 degrees, to be one road that runs on through it.
 const RUNS_ON_COS: f64 = std::f64::consts::FRAC_1_SQRT_2;
 /// The tangent of half that turn.
@@ -386,8 +417,12 @@ const UNFOLD_ROUNDS: usize = 4;
 /// a group without such a fold is solved once, and its solution is the one it has without these rows.
 ///
 /// Where the program has no solution with the rows, the solution before them stands: a fold is better than no room.
-fn unfolded(problem: &mut Problem, mut at_rest: Vec<AtRest>) -> Result<Vec<f64>, qp::QpError> {
-    let mut x = qp::solve(problem)?;
+fn unfolded(
+    problem: &mut Problem,
+    mut at_rest: Vec<AtRest>,
+    stop: &Stop,
+) -> Result<Vec<f64>, qp::QpError> {
+    let (mut x, _) = qp::solve_until(problem, stop)?;
     for _ in 0..UNFOLD_ROUNDS {
         let (folded, kept): (Vec<AtRest>, Vec<AtRest>) =
             at_rest.into_iter().partition(|arms| arms.is_folded(&x));
@@ -396,8 +431,8 @@ fn unfolded(problem: &mut Problem, mut at_rest: Vec<AtRest>) -> Result<Vec<f64>,
         }
         at_rest = kept;
         problem.rows.extend(folded.into_iter().map(|arms| arms.row));
-        match qp::solve(problem) {
-            Ok(again) => x = again,
+        match qp::solve_until(problem, stop) {
+            Ok((again, _)) => x = again,
             Err(_) => break,
         }
     }

@@ -8,6 +8,7 @@
 #![expect(clippy::unwrap_used, reason = "a test fails loudly")]
 
 mod kept;
+mod laid_water;
 mod osm_map;
 mod pbo_pack;
 mod plants_fake;
@@ -16,6 +17,7 @@ mod rocks_fake;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use laid_water::laid_water;
 use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
 use naves_core::forestry::models::{FOREST_MODELS, ForestModel, ObjectKind, forest_model};
 use naves_core::forestry::space::kept_free;
@@ -24,13 +26,15 @@ use naves_core::heightmap::MapGeo;
 use naves_core::objects::{ObjectId, PlacedObject, Tilt};
 use naves_core::project::{FillForm, FillSetting, ForestObjectSettings, Project, TreeCoverFile};
 use naves_core::seat::Seat;
+use naves_core::stop::Stop;
 use naves_core::surround::{KeepKind, Outline};
 use naves_core::validate::Rule;
 use naves_core::vegetation::tags::{Kind, SHIPPED_TAGS, read_tags};
-use naves_export::build::{BuildError, build_with, has_own_origin};
+use naves_core::water::pieces::PLANE_ORIGIN_BELOW_SURFACE_M;
+use naves_export::build::{BuildError, build_until, build_with, has_own_origin};
 use naves_export::catalog_read::check_forest_models;
 use naves_export::game_files::GameFiles;
-use naves_export::generate::{Generated, Stages, generate_with};
+use naves_export::generate::{Generated, Stages, generate_until, generate_with};
 use naves_export::plant_library::LIBRARY;
 use naves_export::testing::FakeEnv;
 use naves_export::vegetation_stage::plant_transform;
@@ -406,6 +410,226 @@ fn the_default_build_has_plants_forest_objects_and_rocks() {
     let generated = map.generate(Stages::default());
     assert_ne!(generated.forestry.objects, []);
     assert!(!generated.vegetation.is_empty() && !generated.rocks.objects.is_empty());
+}
+
+/// A lake of the map of [`everything`], as the box of its corners.
+const LAKE: (f64, f64, f64, f64) = (300.0, 160.0, 350.0, 210.0);
+
+/// A map with every stage of the release in it: a forest over all of it, a river with a stream that runs into it, a lake, a road
+/// over the river and a railway.
+fn everything() -> Map {
+    let map = Map::new(ALL);
+    write_rock_models(&map.env, 0.0, "");
+    std::fs::write(map.proj.join("dem/flat.tif"), dem(0.02, FLAT_M)).unwrap();
+    let mut nodes: Vec<(i64, f64, f64)> = Vec::new();
+    let mut ways = Vec::new();
+    let mut way = |id: i64, line: &[(i64, f64, f64)], tags: &[(&'static str, &'static str)]| {
+        for &(node, x, y) in line {
+            if !nodes.iter().any(|&(have, ..)| have == node) {
+                nodes.push((node, lat_of(y), lon_of(x)));
+            }
+        }
+        ways.push((
+            id,
+            line.iter().map(|n| n.0).collect::<Vec<_>>(),
+            tags.to_vec(),
+        ));
+    };
+    let ring = |first: i64, (x0, y0, x1, y1): (f64, f64, f64, f64)| {
+        [
+            (first, x0, y0),
+            (first + 1, x1, y0),
+            (first + 2, x1, y1),
+            (first + 3, x0, y1),
+            (first, x0, y0),
+        ]
+    };
+    way(
+        60,
+        &ring(100, (60.0, 60.0, 940.0, 940.0)),
+        &[("landuse", "forest"), ("leaf_type", "needleleaved")],
+    );
+    way(61, &ring(110, LAKE), &[("natural", "water")]);
+    way(
+        10,
+        &[
+            (1, 980.0, 520.0),
+            (2, 760.0, 490.0),
+            (3, 500.0, 505.0),
+            (4, 20.0, 480.0),
+        ],
+        &[("waterway", "river")],
+    );
+    way(
+        11,
+        &[(5, 860.0, 860.0), (6, 700.0, 700.0), (3, 500.0, 505.0)],
+        &[("waterway", "stream")],
+    );
+    let road = [("highway", "tertiary"), ("surface", "asphalt")];
+    let bridge = [road[0], road[1], ("bridge", "yes"), ("layer", "1")];
+    way(
+        20,
+        &[(7, 420.0, 20.0), (8, 420.0, 300.0), (9, 420.0, 475.0)],
+        &road,
+    );
+    way(21, &[(9, 420.0, 475.0), (10, 420.0, 525.0)], &bridge);
+    way(22, &[(10, 420.0, 525.0), (11, 420.0, 980.0)], &road);
+    way(
+        30,
+        &[(12, 20.0, 300.0), (8, 420.0, 300.0), (13, 980.0, 300.0)],
+        &[("railway", "rail")],
+    );
+    std::fs::write(map.proj.join("osm/map.osm.pbf"), pbf(&nodes, &ways)).unwrap();
+    let mut project = map.load();
+    project.rocks.density = 4.0;
+    project.save(&map.proj).unwrap();
+    // the copy is of the map this one replaces
+    naves_export::osm_import::import(&map.proj, &project, true).unwrap();
+    map
+}
+
+/// Every file below the build folder of `map`.
+fn built_files(map: &Map) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut open = vec![map.proj.join("build")];
+    while let Some(at) = open.pop() {
+        for entry in std::fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                open.push(path);
+            } else {
+                found.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn the_default_stages_build_water_with_nothing_standing_in_it() {
+    let map = everything();
+    map.build(Stages::DEFAULT);
+    let files = built_files(&map);
+    let built = map.generate(Stages::DEFAULT);
+
+    let water = built.water_report.as_ref().unwrap();
+    assert!(
+        water.rivers.water_km > 0.8 && water.streams.water_km > 0.2,
+        "{water:?}"
+    );
+    assert_eq!((water.lakes, water.lakes_with_plane), (1, 1));
+    assert!(built.rail.is_some());
+    let sheets = laid_water(&built);
+    // the lake lies on a slope, so that its upper side inside the outline may be dry
+    let level = built
+        .objects
+        .iter()
+        .zip(&built.heights)
+        .find(|(object, _)| object.model.contains("\\lake_"))
+        .map(|(_, height)| f64::from(*height) + PLANE_ORIGIN_BELOW_SURFACE_M)
+        .unwrap();
+    let middle = (f64::midpoint(LAKE.0, LAKE.2), f64::midpoint(LAKE.1, LAKE.3));
+    assert!(built.heightmap.sample_game(middle.0, middle.1) < level - 1.0);
+    let mut stands = 0;
+    for (what, objects) in [
+        ("plant", &built.vegetation),
+        ("forest object", &built.forestry.objects),
+        ("rock", &built.rocks.objects),
+    ] {
+        assert_ne!(objects.len(), 0, "no {what} at all");
+        for o in objects {
+            let at = (o.x, o.y);
+            let ground = built.heightmap.sample_game(o.x, o.y);
+            let wet = sheets
+                .iter()
+                .filter_map(|sheet| sheet.surface_at(at))
+                .any(|surface| surface > ground);
+            let in_lake =
+                LAKE.0 < o.x && o.x < LAKE.2 && LAKE.1 < o.y && o.y < LAKE.3 && ground < level;
+            assert!(
+                !wet && !in_lake,
+                "{what} {} stands in the water at {at:?}",
+                o.model
+            );
+            stands += 1;
+        }
+    }
+    assert!(stands > 1000, "{stands}");
+
+    map.build(Stages::DEFAULT);
+    let again = built_files(&map);
+    assert_eq!(
+        files.keys().collect::<Vec<_>>(),
+        again.keys().collect::<Vec<_>>()
+    );
+    for (path, bytes) in &files {
+        assert!(again.get(path) == Some(bytes), "{} differs", path.display());
+    }
+}
+
+#[test]
+fn a_generation_that_is_asked_to_stop_ends_there_without_a_result() {
+    let map = everything();
+    let project = map.load();
+    // the last line of the progress before the stop, and how many lines may follow until it is seen
+    for at in [
+        "Reading the elevation data",
+        "Placing the roads",
+        "Shaping the terrain to the roads",
+        "Deciding the ground",
+        "Planting the vegetation",
+        "Placing the stones",
+    ] {
+        let stop = Stop::new();
+        let after = std::cell::RefCell::new(None::<Vec<String>>);
+        let progress = |line: &str| {
+            let mut after = after.borrow_mut();
+            if let Some(after) = after.as_mut() {
+                after.push(line.to_owned());
+            } else if line == at {
+                stop.ask();
+                *after = Some(Vec::new());
+            }
+        };
+        let source = None;
+        let made = generate_until(
+            &map.proj,
+            &project,
+            &map.env.tools(),
+            Stages::DEFAULT,
+            source,
+            &stop,
+            &progress,
+        );
+        assert!(matches!(made, Err(BuildError::Stopped(_))), "{at}");
+        let after = after.into_inner().unwrap();
+        assert!(after.len() <= 3, "it went on after {at}: {after:?}");
+    }
+}
+
+#[test]
+fn a_build_that_is_asked_to_stop_leaves_the_last_one_as_it_is() {
+    let map = everything();
+    map.build(Stages::DEFAULT);
+    let files = built_files(&map);
+    let stop = Stop::new();
+    let progress = |line: &str| {
+        if line == "Checking the roads" {
+            stop.ask();
+        }
+    };
+    let made = build_until(
+        &map.proj,
+        &map.env.tools(),
+        Stages::DEFAULT,
+        &stop,
+        &progress,
+    );
+    assert!(matches!(made, Err(BuildError::Stopped(_))));
+    assert!(
+        files == built_files(&map),
+        "files of the last build changed"
+    );
 }
 
 /// Without the plant archive a project still generates, without the vegetation; a build says what it needs.

@@ -11,6 +11,7 @@
 #![expect(clippy::unwrap_used, reason = "test code fails loudly")]
 
 mod common;
+mod laid_water;
 
 use std::collections::BTreeSet;
 
@@ -19,6 +20,7 @@ use common::{
     height_sums, project_water, project_water_end_to_end, project_water_no_roads, quiet, setup,
     stages, without_report,
 };
+use laid_water::laid_water;
 use naves_core::corridor::WaterClass;
 use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
 use naves_core::features::{FeatureKind, WaterStep, water_features};
@@ -1378,41 +1380,6 @@ fn water_that_would_stand_high_beside_a_road_is_left_out_and_told() {
         "{told:?}"
     );
     assert_eq!(told_as_wet(&on), []);
-}
-
-/// The laid pieces of the rivers and streams of a build, as the middle, the direction, the half length and width on the map,
-/// the height of the water in the middle and its rise along and to the right.
-fn laid_water(on: &naves_export::generate::Generated) -> Vec<naves_core::water::wet::WaterSheet> {
-    let tilts = on.pitches.iter().zip(&on.rolls);
-    on.objects
-        .iter()
-        .zip(&on.heights)
-        .zip(tilts)
-        .filter_map(|((object, height), (pitch, roll))| {
-            // the models are named after their class, their width and their length
-            let name = object.model.strip_suffix(".p3d").unwrap_or(&object.model);
-            let name = name.rsplit('\\').next()?;
-            let (class, size) = name.split_once('_')?;
-            let below = match class {
-                "river" => 0.17,
-                "stream" => 0.09,
-                _ => return None,
-            };
-            let (width, length) = size.split_once('_')?;
-            let (width, length): (f64, f64) = (width.parse().ok()?, length.parse().ok()?);
-            let (sin, cos) = object.yaw.sin_cos();
-            Some(naves_core::water::wet::WaterSheet {
-                water: String::new(),
-                centre: (object.x, object.y),
-                along: (sin, cos),
-                half_length_m: length * object.scale * pitch.cos() / 2.0,
-                half_width_m: width * object.scale / 2.0,
-                surface_m: f64::from(*height) + below * object.scale,
-                slope: pitch.tan(),
-                bank: -roll.tan() / pitch.cos(),
-            })
-        })
-        .collect()
 }
 
 #[test]
