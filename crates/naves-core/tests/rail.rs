@@ -73,6 +73,7 @@ fn road_of(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Fe
             link: false,
             unclassified: false,
             small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
         },
         nodes,
         points,

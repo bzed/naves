@@ -20,7 +20,7 @@ use naves_core::features::{FeatureKind, SMALL_STREETS_ENABLED};
 use naves_core::project::Project;
 use naves_core::rail::RAIL_ENABLED;
 use naves_export::build::build_with;
-use naves_export::generate::{Stages, generate_with};
+use naves_export::generate::{Stages, StreetPieces, generate_with};
 
 #[test]
 fn the_default_follows_the_constant() {
@@ -107,6 +107,103 @@ fn small_streets_are_made_by_the_build_only_where_their_switch_is_on() {
         "{:?}",
         on.junctions
     );
+}
+
+/// A project of a railway with a tertiary road, a residential street and a service road over it.
+fn streets_project(proj: &Path) -> Project {
+    project_full(
+        proj,
+        Ways {
+            rail: true,
+            short: false,
+            beside: false,
+            road: true,
+            crossing: true,
+            bridges: false,
+            grade: false,
+            lake: false,
+            tunnel: false,
+            edge: None,
+            deep: false,
+            kinked: false,
+            trackbed_crossed: false,
+            hillside: None,
+            station: None,
+            tilt: None,
+            corridor: false,
+            water: false,
+        },
+    )
+}
+
+/// The stages of a build with the small streets.
+fn with_small_streets() -> Stages {
+    Stages {
+        small_streets: true,
+        ..stages(true)
+    }
+}
+
+/// The names of the road pieces of a build.
+fn piece_names(out: &naves_export::generate::Generated) -> Vec<&str> {
+    out.objects
+        .iter()
+        .filter_map(|o| o.model.rsplit_once("\\parts\\"))
+        .map(|(_, name)| name)
+        .collect()
+}
+
+#[test]
+fn a_build_lays_the_small_streets_with_the_grey_pieces_and_brings_their_archive() {
+    assert_eq!(Stages::DEFAULT.street_pieces, StreetPieces::Grey);
+    let (_dir, env, proj) = setup();
+    let p = streets_project(&proj);
+    let build = |street_pieces| {
+        let stages = Stages {
+            street_pieces,
+            ..with_small_streets()
+        };
+        generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap()
+    };
+    let (brown, grey) = (build(StreetPieces::Brown), build(StreetPieces::Grey));
+    let is_grey = |name: &&str| name.starts_with("asf3sakhal_");
+    assert_eq!(piece_names(&brown).iter().filter(|n| is_grey(n)).count(), 0);
+    let names = piece_names(&grey);
+    assert!(names.iter().any(is_grey), "{names:?}");
+    // the tertiary road stays brown, and nothing else of the 7 m road is left
+    assert!(names.iter().any(|n| n.starts_with("asf3_")), "{names:?}");
+    assert_eq!(
+        grey.warnings.iter().filter(|w| w.contains("grey")).count(),
+        0,
+        "{:?}",
+        grey.warnings
+    );
+    // the archive of the grey pieces is unpacked for binarize, and the world's config needs its addon
+    let out = build_with(&proj, &env.tools(), with_small_streets(), &quiet).unwrap();
+    let log = std::fs::read_to_string(proj.join("build/logs/binarize.log")).unwrap();
+    assert!(log.contains("sakhal models on P: yes"), "{log}");
+    assert!(out.mod_dir.is_dir());
+}
+
+#[test]
+fn without_the_archive_of_the_grey_road_the_small_streets_are_brown_and_the_build_says_so() {
+    let (_dir, env, proj) = setup();
+    let p = streets_project(&proj);
+    std::fs::remove_file(env.server.join("sakhal/addons/structures_sakhal.pbo")).unwrap();
+    let told = |out: &naves_export::generate::Generated| {
+        out.warnings
+            .iter()
+            .filter(|w| w.contains("grey") && w.contains("structures_sakhal.pbo"))
+            .count()
+    };
+    let out = generate_with(&proj, &p, &env.tools(), with_small_streets(), &quiet).unwrap();
+    let names = piece_names(&out);
+    assert!(names.iter().any(|n| n.starts_with("asf3_")));
+    assert!(names.iter().all(|n| !n.contains("sakhal")), "{names:?}");
+    assert_eq!(told(&out), 1, "{:?}", out.warnings);
+    // a map without small streets needs none of it
+    let out = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    assert_eq!(told(&out), 0, "{:?}", out.warnings);
 }
 
 #[test]
@@ -2169,6 +2266,7 @@ fn two_builds_with_one_catalog_each_start_with_a_fresh_memo() {
             link: false,
             unclassified: false,
             small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
         },
         points: vec![(100.0, 200.0), (500.0, 200.0), (800.0, 400.0)],
         nodes: vec![1, 2, 3],

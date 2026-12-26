@@ -54,6 +54,7 @@ fn feature(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Fe
             link: false,
             unclassified: false,
             small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -1374,6 +1375,7 @@ fn end_exposure(
             top: top.to_vec(),
             top_half,
             top_family: None,
+            top_look: naves_core::catalog::RoadLook::Own,
         },
     )
 }
@@ -1568,6 +1570,7 @@ fn a_dirt_track_ends_a_metre_inside_another_at_right_angles() {
                 top: ALONG_Y_500.to_vec(),
                 top_half: half(Family::Mud),
                 top_family: None,
+                top_look: naves_core::catalog::RoadLook::Own,
             },
         );
         assert!(e < 1e-6, "{forward}: the end of the track shows by {e} m");

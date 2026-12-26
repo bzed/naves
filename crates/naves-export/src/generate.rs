@@ -19,7 +19,7 @@ use naves_core::bridgekind::{
     BridgeFit, BridgeLine, BridgeWater, choose, crossing_thickness, deck_thickness,
     fit_bridges_with_rails, fit_spanning_bridges,
 };
-use naves_core::catalog::{BridgeModel, Family, PieceCatalog, model_key, same_model};
+use naves_core::catalog::{BridgeModel, Family, PieceCatalog, RoadLook, model_key, same_model};
 use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_walkable};
 use naves_core::conform::{
     AreaPatch, Conformed, LevelPatch, buried_in_decks, conform_held, floating_posts,
@@ -987,7 +987,7 @@ pub fn read_as_built(
     )
     .map(|mut read| {
         if SMALL_STREETS_ENABLED {
-            small_streets(&mut read.features);
+            small_streets(&mut read.features, RoadLook::Grey);
         }
         BuildRead { read }
     })
@@ -2410,6 +2410,29 @@ impl FittedGraph {
     }
 }
 
+/// What the small streets are laid with ([`Stages::small_streets`]). The build takes [`StreetPieces::Grey`]; the others
+/// are for measurements (the `building-check` example) and no setting of a project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StreetPieces {
+    /// The brown pieces of the 7 m road (`asf3_*`).
+    Brown,
+    /// The grey ones (`asf3sakhal_*`), overlaid wherever the junction piece would have a brown arm.
+    #[default]
+    Grey,
+    /// The grey ones, but a bigger road keeps its junction piece, whose side arm is brown
+    /// ([`PieceCatalog::with_brown_side_arms`]).
+    GreyBrownSideArms,
+}
+
+impl StreetPieces {
+    fn look(self) -> RoadLook {
+        match self {
+            StreetPieces::Brown => RoadLook::Own,
+            StreetPieces::Grey | StreetPieces::GreyBrownSideArms => RoadLook::Grey,
+        }
+    }
+}
+
 /// Which of the stages that change the roads run: road planning (`reroute_graph`), the smoothing of the road lines
 /// (`smooth_graph_in_water`), the lot stage and the railways. Each is on or off as its switch says, but they can be chosen per
 /// call, so `road-analysis` runs the combinations with the same binary. The switches are constants, not project
@@ -2451,6 +2474,8 @@ pub struct Stages {
     /// ([`naves_core::features::small_streets`], `SMALL_STREETS_ENABLED`). The build applies it where it reads the
     /// features, so the planning functions that take features ([`plan_roads`], [`fitted_graph`]) do not look at it.
     pub small_streets: bool,
+    /// The pieces the small streets are laid with; read only where they are on.
+    pub street_pieces: StreetPieces,
 }
 
 impl Stages {
@@ -2470,6 +2495,7 @@ impl Stages {
         vegetation: VEGETATION_ENABLED,
         power: POWER_ENABLED,
         small_streets: SMALL_STREETS_ENABLED,
+        street_pieces: StreetPieces::Grey,
     };
 }
 
@@ -8235,7 +8261,12 @@ fn place_roads(
     progress("Reading the road pieces of the game");
     let catalog = {
         let _span = tracing::debug_span!("stage.road_catalog").entered();
-        catalog_with_fits(road_catalog(tools, &tools.cache_dir)?, fits.as_ref())
+        let catalog = catalog_with_fits(road_catalog(tools, &tools.cache_dir)?, fits.as_ref());
+        if stages.street_pieces == StreetPieces::GreyBrownSideArms {
+            catalog.with_brown_side_arms()
+        } else {
+            catalog
+        }
     };
     progress("Placing the roads");
     let areas = water_areas(lakes, frame);
@@ -10054,7 +10085,7 @@ pub(crate) fn generate_in_pool(
     )?;
     // the town streets are made small before anything reads them: the roads, the lots, the ground and the plants
     if stages.small_streets {
-        small_streets(&mut read.features);
+        small_streets(&mut read.features, stages.street_pieces.look());
     }
     // `edits/objects.toml` is where an edit of a generated object lives now; `edits/overrides.toml` is the old file,
     // still read for a project that was not migrated, and what `objects.toml` has wins
@@ -12818,6 +12849,7 @@ mod tests {
                 link: false,
                 unclassified: false,
                 small_street: false,
+                look: naves_core::catalog::RoadLook::Own,
             },
             points: vec![(0.0, 0.0), (50.0, 0.0)],
             nodes: vec![id * 10, id * 10 + 1],
@@ -13132,6 +13164,7 @@ mod tests {
             link: false,
             unclassified: false,
             small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
             path: false,
             ways: Vec::new(),
         }

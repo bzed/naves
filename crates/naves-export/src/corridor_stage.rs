@@ -4429,6 +4429,7 @@ mod tests {
             link: false,
             unclassified: false,
             small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
             service: false,
             path: false,
             ways: Vec::new(),

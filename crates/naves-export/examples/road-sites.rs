@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use naves_core::catalog::RoadLook;
 use naves_core::dem::Dem;
 use naves_core::features::road_features;
 use naves_core::features::water_lines;
@@ -60,7 +61,7 @@ const FIXED: [(&str, f64, f64, &str); 4] = [
 fn features_as_built(ways: &OsmWays, frame: &MapGeo, map_size_m: f64) -> Vec<Feature> {
     let mut features = road_features(ways, frame, map_size_m);
     if SMALL_STREETS_ENABLED {
-        small_streets(&mut features);
+        small_streets(&mut features, RoadLook::Grey);
     }
     features
 }

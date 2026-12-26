@@ -9,7 +9,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::bridgekind::{BridgeKind, Fallback};
-use crate::catalog::Family;
 use crate::checks::{DriveState, PieceCheck, SteepPathSection};
 use crate::conform::{Buried, Conformed, Holder, POST_FLOATS_M, PostFloat};
 use crate::dips::{Dip, DipAction};
@@ -1286,8 +1285,8 @@ fn end_above_violations(
                     // a road that only passes under the top road, cut at both sides of it
                     continue;
                 };
-            let read = if let Some((opaque, far, family)) = cap_ends(net, strip, from) {
-                cap_room(strip, (opaque, far), family, top, junction, reach)
+            let read = if let Some((opaque, far, cap)) = cap_ends(net, strip, from) {
+                cap_room(strip, (opaque, far), &cap, top, junction, reach)
                     .map(|(room, at)| (room, at, true))
             } else {
                 let Some((at, under)) = band_leave(strip, from, forward, &across, radius) else {
@@ -1356,12 +1355,12 @@ fn nearest_on_strip(strip: &crate::profile::RoadStrip, point: (f64, f64)) -> Opt
 
 /// The joints of the end cap of `strip`, if the strip ends at joint `from` with a cap: the one at its opaque edge
 /// (one joint along from `from`, towards the road the strip is made of) and the one at its fully faded edge, with the
-/// surface of the road the cap belongs to.
+/// shape of the cap.
 fn cap_ends(
     net: &PlacedNetwork,
     strip: &crate::profile::RoadStrip,
     from: usize,
-) -> Option<(usize, usize, Family)> {
+) -> Option<(usize, usize, CapShape)> {
     let segment = if from == 0 {
         0
     } else {
@@ -1377,9 +1376,13 @@ fn cap_ends(
     } else {
         (strip.joints.len().checked_sub(2)?, joints.1)
     };
-    strip.joints.get(opaque)?;
-    strip.joints.get(far)?;
-    Some((opaque, far, road.family))
+    let (from, to) = (strip.joints.get(opaque)?, strip.joints.get(far)?);
+    let len = (to.0 - from.0).hypot(to.1 - from.1);
+    Some((
+        opaque,
+        far,
+        CapShape::of_model(road.family, &road.model, len),
+    ))
 }
 
 /// How deep the line that places the end cap of `strip`, whose opaque edge is joint `opaque` and whose fully faded
@@ -1390,7 +1393,7 @@ fn cap_ends(
 fn cap_room(
     strip: &crate::profile::RoadStrip,
     (opaque, far): (usize, usize),
-    family: Family,
+    cap: &CapShape,
     top: &crate::profile::RoadStrip,
     junction: &Junction,
     reach: f64,
@@ -1403,7 +1406,6 @@ fn cap_room(
         return None;
     }
     let len = (to.0 - from.0).hypot(to.1 - from.1);
-    let cap = CapShape::of(family, len);
     let t = if len > 0.0 {
         (cap.anchor_m() / len).clamp(0.0, 1.0)
     } else {

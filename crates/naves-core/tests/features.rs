@@ -56,6 +56,7 @@ fn road(family: Family, drivable: bool) -> Option<FeatureKind> {
         link: false,
         unclassified: false,
         small_street: false,
+        look: naves_core::catalog::RoadLook::Own,
     })
 }
 
@@ -93,6 +94,7 @@ fn link(family: Family, drivable: bool) -> Option<FeatureKind> {
             link: true,
             unclassified: false,
             small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
         }),
         other => other,
     }
@@ -153,6 +155,7 @@ fn road_on(family: Family, drivable: bool, paving: Paving) -> Option<FeatureKind
             link: false,
             unclassified: false,
             small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
         }),
         other => other,
     }
@@ -341,6 +344,7 @@ fn classification_table() {
             oneway,
             unclassified: u,
             small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
             service: s,
             ..
         }) = &mut got

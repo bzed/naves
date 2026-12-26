@@ -1166,6 +1166,7 @@ mod tests {
                 link: false,
                 unclassified: false,
                 small_street: false,
+                look: crate::catalog::RoadLook::Own,
             },
             points: points.to_vec(),
             nodes: nodes.to_vec(),

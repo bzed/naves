@@ -38,6 +38,7 @@ fn road_way(id: i64, nodes: &[i64], family: Family, y: f64) -> Feature {
             link: false,
             unclassified: false,
             small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
         },
         points: vec![(100.0, y), (400.0, y)],
         nodes: nodes.to_vec(),

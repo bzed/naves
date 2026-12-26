@@ -7,6 +7,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 Task 7 of the [buildings plan](../superpowers/plans/2026-12-24-naves-buildings.md): `residential`, `living_street` and `service` roads are
 built from the 7 m `asf3` pieces instead of the 10 m `city` pieces. The rule is in the code and switched off (`SMALL_STREETS_ENABLED`).
+The first sections are about the brown pieces, which were in the pictures; the rule now takes the grey ones, see [the grey road](#the-grey-road).
 Checked on 2026-12-25 on a copy of the Berchtesgaden example (1:2, terrain size 2048), built twice with the real tools: once
 without the rule, once with it. The same cameras photographed both maps in the game (local server, headless client). At 16 of the cameras the height of the drivable surface was read every
 0.25 m over 30 m, in three lanes 1.2 m apart.
@@ -117,3 +118,86 @@ deserve a task of their own. The count samples up to 1.2 m from the middle of th
   is drawn as soil, as the manual says for small lots. The rule does not change that.
 
 Maintainer, 2026-12-25: towns need paved-looking streets, asf3 looks like a dirt track there; the grey set asf3sakhal is tried next. The switch stays off.
+
+## The grey road
+
+The game has a second set of 7 m road pieces, `asf3sakhal_*` in `dz\structures_sakhal\roads\parts\` (archive
+`sakhal/addons/structures_sakhal.pbo`, which Náves already reads for two bridges). With the switch on, small streets are laid with it.
+Tertiary and unclassified roads stay brown. The switch is still off. Nothing in this section was seen in the game yet.
+
+**The look is a property of its own.** `RoadLook` stands beside the family and says only which set of pieces a road is laid with. Width, fit,
+rank, barriers and car parks do not change with it. It cuts a stretch, not a road that goes through: where a road goes on from grey to
+brown, the pieces change at the piece boundary nearest to that point, without a gap or an overlay.
+
+### The two sets, piece by piece
+
+Read from the installed game (the ignored test `the_grey_road_of_the_installed_game_has_the_pieces_of_the_brown_one` prints it):
+
+| Pieces | Brown and grey |
+|---|---|
+| straights 6, 12 and 25 | the same |
+| arcs `0 2000`, `1 1000`, `7 100` | the same |
+| arcs `10 100`, `10 75`, `10 50`, `10 25`, `15 75`, `22 50`, `30 25`, `60 10` | the same shape; the zero point lies up to 0.02 m further along |
+| end cap `6konec` | the same size and ports, but another fade (below) |
+| junction pieces | brown only: no junction piece of the game has a grey arm |
+
+Both sets have 15 pieces, 7 m wide, with the same edge points, the drivable surface at height 0 and no collision shape. The surface under
+the wheels is `asphalt_ext` on the grey road and `concrete_ext` on the brown one. Textures and materials of the grey pieces are all in the
+Sakhal archive.
+
+The brown cap ends visibly 1.96 m after its opaque edge, the grey one 3.89 m after it (measured on its texture as for the other caps), so
+the grey one is placed by its own line. The grey surface (Lab lightness 49) is **much lighter than the main roads** (31) and the brown
+road (33). A grey street therefore ends at the edge of a road of another colour and runs deep only under another grey one.
+
+A grey set that lacks a piece is laid with the ones it has, never with a brown one. Without the archive the streets are brown and the
+build warns once.
+
+### Junctions: two variants
+
+- **A** (what the switch would build): a crossing with a grey arm gets no junction piece; the lesser road ends on the other with its cap.
+- **B** (`StreetPieces::GreyBrownSideArms`, for measuring only): a primary or secondary road keeps its junction piece with the short brown
+  side arm (`kr_t_asf1_asf3`, `kr_t_asf2_asf3`, `kr_x_asf1_asf3`, `kr_x_asf2_asf3`). All other crossings as in A.
+
+### Figures
+
+The same project as above, `building-check streets`. "Brown" is the state after the fixes.
+
+| | Without | Brown | Grey A | Grey B |
+|---|---|---|---|---|
+| junction pieces | 180 | 261 | 20 | 81 |
+| crossings overlaid | 873 | 813 | **1054** | **993** |
+| joins without a piece | 56 | 44 | 44 | 44 |
+| end caps | 1841 | 1794 | 2054 | 1986 |
+| parts of the network that are not connected | 101 | 101 | 101 | 101 |
+| all findings | 7202 | 6557 | 6040 | 6132 |
+| `road_gap` | 68 | 90 | 18 | 32 |
+| `overlay_end_shows` | 27 | 32 | 13 | 19 |
+| `overlay_end_above` | 58 | 44 | 33 | 37 |
+| `junction_angle_overlaid` | 270 | 362 | 53 | 90 |
+| `road_misses_terrain` | 3451 | 2985 | 2885 | 2919 |
+| `road_conflict` | 1374 | 1105 | 1105 | 1099 |
+| `road_grade` | 24 | 29 | 29 | 30 |
+| `road_kink` | 9 | 12 | 10 | 10 |
+| `road_in_water` | 7 | 7 | **8** | 7 |
+| `corridor_earthwork_large` | 11 | 9 | **10** | **10** |
+| not drivable | 2840 m | 2687 m | 2787 m | 2740 m |
+| deck ends counted | 61 | 59 | 60 | 60 |
+| more than 0.15 m off | 26 | 24 | 24 | 25 |
+| more than 0.3 m off | 15 | 13 | **14** | 12 |
+| more than 0.5 m off | 14 | 12 | 12 | 12 |
+| lots whose surface changes | | 0 | 0 | 0 |
+
+`junction_angle_overlaid` falls by definition: it counts crossings where a piece exists and does not fit, and a grey crossing has none.
+
+Bold numbers are more than 5 % above the brown variant:
+
+- **Overlays**: the 241 junction pieces of A and the 180 of B that are gone. That is what the variants are.
+- **`corridor_earthwork_large`**: one road beside a railway at 5594, 7166, cut 6.0 m deep where 6.0 m is the limit. It sits on the limit.
+- **`road_in_water`**, A only: the short bridge at 6838, 7677. The road over its end is overlaid instead of joined with a piece, the road
+  stops 2.9 m before the deck, and the end stands in the water.
+- **Deck ends**: 5550, 5276 is new, 1.5 m in both variants and 0.01 m in brown. The road after the deck is laid with one 13 m arc there
+  instead of four short ones, and that piece misses the terrain by 1.8 m. Why the ground does not follow it is not traced.
+
+The two defects of the first game run: the street end at 4886, 6855 has no finding in A and is as before in B. The deck at 2456, 6104 is
+0.08 m off in A and still 1.0 m in B, because B keeps the junction piece that causes it. The way 229417072 at 5556, 5487 follows its line
+in both.

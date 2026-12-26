@@ -11,8 +11,8 @@
 
 use std::collections::BTreeMap;
 
-use naves_core::catalog::Family;
 use naves_core::catalog::testing::synthetic_catalog;
+use naves_core::catalog::{Family, RoadLook};
 use naves_core::features::{
     Feature, FeatureKind, SMALL_STREETS_ENABLED, Source, classify, small_streets,
 };
@@ -57,7 +57,7 @@ fn family_and_unclassified(feature: &Feature) -> (Family, bool) {
 
 fn made_small(tags: &[(&str, &str)]) -> Feature {
     let mut features = [lone(tags)];
-    small_streets(&mut features);
+    small_streets(&mut features, RoadLook::Grey);
     let [feature] = features;
     feature
 }
@@ -113,7 +113,7 @@ fn a_small_street_gets_no_barriers_at_a_level_crossing() {
             ),
             rail_at(5, 100.0),
         ];
-        small_streets(&mut features);
+        small_streets(&mut features, RoadLook::Grey);
         assert!(!barrier_at(&build_graph(&features), 100.0), "{highway}");
     }
 }
@@ -136,7 +136,7 @@ fn a_street_that_goes_on_as_a_tertiary_road_is_one_road_with_barriers_only_on_th
         rail_at(5, 200.0),
         rail_at(6, 400.0),
     ];
-    small_streets(&mut features);
+    small_streets(&mut features, RoadLook::Grey);
     let graph = build_graph(&features);
     assert!(!barrier_at(&graph, 200.0), "the street");
     assert!(barrier_at(&graph, 400.0), "the tertiary road");
@@ -190,7 +190,7 @@ fn a_small_street_directly_beside_a_tertiary_road_is_dropped_as_a_parallel_road(
                 &[(street.0, 507.0), (street.1, 507.0)],
             ),
         ];
-        small_streets(&mut features);
+        small_streets(&mut features, RoadLook::Grey);
         let (graph, dropped) = cleaned(&features);
         assert_eq!(dropped, [2]);
         assert!(graph.stretches.iter().any(|s| s.made_of() == [1]));
@@ -220,7 +220,7 @@ fn a_tertiary_road_goes_through_a_junction_although_a_small_street_runs_straight
             &[(500.0, 500.0), (900.0, 500.0)],
         ),
     ];
-    small_streets(&mut features);
+    small_streets(&mut features, RoadLook::Grey);
     let graph = build_graph(&features);
     let through = chains(&graph)
         .into_iter()
@@ -340,7 +340,7 @@ fn a_car_park_on_a_small_street_stays_paved() {
         surfaces_with_sources(&assessed, &graph, &clean, f64::from(base.cell_m), features)
     };
     let mut small = features.clone();
-    small_streets(&mut small);
+    small_streets(&mut small, RoadLook::Grey);
     let (before, after) = (decide(&features), decide(&small));
     assert_eq!(before, after);
     // the case is not empty: the street 14 m away does pave its car park

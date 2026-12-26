@@ -16,7 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 
 use crate::bridgekind::BridgeKind;
-use crate::catalog::{BridgeModel, Family, Junction, PieceCatalog, PieceKind, Port, RoadPiece};
+use crate::catalog::{
+    BridgeModel, Family, Junction, PieceCatalog, PieceKind, Port, RoadLook, RoadPiece,
+};
 use crate::overlay_end::{
     CapShape, EndUnder, MIN_UNDER_M, SHOWS_TOLERATED_M, best_cap_depth, best_line_depth, cap_along,
     cap_fits, cap_miss, cap_short, default_depth, exposure, exposure_cap, fit_depths,
@@ -719,10 +721,30 @@ impl PanelRow {
     }
 }
 
+/// The pieces one run is laid with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PieceSet {
+    family: Family,
+    looks: Looks,
+}
+
+/// The looks of the stretches of a run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Looks {
+    /// All the same.
+    One(RoadLook),
+    /// Some grey, some brown: the run is fitted with the pieces both sets have, and each is then taken from the set of
+    /// the stretch it lies on ([`Placer::dress`]). So the sets change at a piece boundary and the fit needs no end there.
+    Mixed,
+}
+
 /// The analysis of the network and the state of the placement.
 struct Placer<'a> {
     graph: &'a RoadGraph,
     catalog: &'a PieceCatalog,
+    /// The brown pieces that have a grey twin, and those twins, in the same order.
+    in_both: Vec<RoadPiece>,
+    twins: Vec<RoadPiece>,
     chains: Vec<Chain>,
     /// For each stretch, the chain that holds it.
     chain_of: Vec<usize>,
@@ -809,9 +831,23 @@ impl<'a> Placer<'a> {
             arms_at.entry(s.end).or_default().push((i, false));
         }
         let needs = vec![Vec::new(); chains.len()];
+        // in the order of the brown set
+        let (in_both, twins) = catalog
+            .pieces(Family::Asf3)
+            .iter()
+            .filter_map(|brown| {
+                let twin = catalog
+                    .grey()
+                    .iter()
+                    .find(|grey| catalog.brown_twin(grey) == Some(brown))?;
+                Some((brown.clone(), twin.clone()))
+            })
+            .unzip();
         Placer {
             graph,
             catalog,
+            in_both,
+            twins,
             chains,
             chain_of,
             ring_chain,
@@ -827,6 +863,7 @@ impl<'a> Placer<'a> {
             refused_points: BTreeSet::new(),
             out: PlacedNetwork {
                 rings,
+                warnings: no_grey_set(graph, catalog).into_iter().collect(),
                 ..PlacedNetwork::default()
             },
             joins: BTreeSet::new(),
@@ -932,6 +969,23 @@ impl<'a> Placer<'a> {
         (target.0 - from.0).atan2(target.1 - from.1)
     }
 
+    /// The set of pieces stretch `stretch` is laid with: its look, where the game has pieces for it.
+    fn look(&self, stretch: usize) -> RoadLook {
+        match self.graph.stretches.get(stretch) {
+            Some(s) if s.family == Family::Asf3 && !self.catalog.grey().is_empty() => s.look,
+            _ => RoadLook::Own,
+        }
+    }
+
+    /// Whether one of the roads at the crossing between links `a` and `b` with the side arms `sides` is grey: no
+    /// junction piece of the game has a grey arm.
+    fn grey_crossing(&self, a: usize, b: usize, sides: &[Arm]) -> bool {
+        [a, b]
+            .into_iter()
+            .chain(sides.iter().map(|arm| arm.0))
+            .any(|stretch| self.look(stretch) == RoadLook::Grey)
+    }
+
     fn family_width(&self, family: Family) -> f64 {
         self.catalog.pieces(family).first().map_or(0.0, |p| p.width)
     }
@@ -972,16 +1026,7 @@ impl<'a> Placer<'a> {
                 let entry: Arm = (b.stretch, !b.reversed);
                 let node = self.node_of(exit);
                 seen_nodes.insert(node);
-                let sides: Vec<Arm> = self
-                    .arms_at
-                    .get(&node)
-                    .map(|v| {
-                        v.iter()
-                            .copied()
-                            .filter(|x| *x != exit && *x != entry)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let sides = self.sides_at(node, exit, entry);
                 if sides.is_empty() {
                     continue;
                 }
@@ -1001,7 +1046,8 @@ impl<'a> Placer<'a> {
                     line: &line,
                     sides: &sides,
                 };
-                let plan = if too_close || beside_bridge || closed {
+                let no_piece_here = too_close || beside_bridge || closed;
+                let plan = if no_piece_here {
                     None
                 } else {
                     self.plan_crossing(c, i, &chain, &crossing)
@@ -1023,7 +1069,9 @@ impl<'a> Placer<'a> {
                     self.plans.push(plan);
                 } else {
                     self.overlay_at(c, i, at, &sides, true);
-                    if self.refused_points.contains(&bits(at)) {
+                    if self.refused_points.contains(&bits(at))
+                        || (!no_piece_here && self.grey_crossing(a.stretch, b.stretch, &sides))
+                    {
                         self.split_where_refused(c, i, &sides);
                     }
                 }
@@ -1050,6 +1098,17 @@ impl<'a> Placer<'a> {
         self.out
             .junctions_refused
             .sort_by(|a, b| a.at.0.total_cmp(&b.at.0).then(a.at.1.total_cmp(&b.at.1)));
+    }
+
+    /// The arms at `node` besides the two of the road that goes through.
+    fn sides_at(&self, node: i64, exit: Arm, entry: Arm) -> Vec<Arm> {
+        self.arms_at
+            .get(&node)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|arm| *arm != exit && *arm != entry)
+            .collect()
     }
 
     fn node_of(&self, arm: Arm) -> i64 {
@@ -1081,6 +1140,7 @@ impl<'a> Placer<'a> {
             .first()
             .and_then(|a| self.graph.stretches.get(a.0))
             .map(|s| s.family);
+        let top_look = top.first().map_or(RoadLook::Own, |a| self.look(a.0));
         let top = self.top_line(top);
         self.under.insert(
             arm,
@@ -1088,6 +1148,7 @@ impl<'a> Placer<'a> {
                 top,
                 top_half: half,
                 top_family,
+                top_look,
             },
         );
     }
@@ -1396,13 +1457,14 @@ impl<'a> Placer<'a> {
         let through_family = through.family;
         let arm_side = |arm: Arm| (self.leaving_heading(arm) - through_heading).sin() > 0.0;
         let family_of = |arm: Arm| self.graph.stretches.get(arm.0).map(|s| s.family);
-        let junction = match sides {
+        // the piece as the catalog has it, and as it lies here (an X may be turned)
+        let (found, junction) = match sides {
             [one] => {
                 let Some(side) = family_of(*one) else {
                     return Err(None);
                 };
                 match self.catalog.t_junction(through_family, side) {
-                    Some(j) => Cow::Borrowed(j),
+                    Some(j) => (j, Cow::Borrowed(j)),
                     None => return Err(None),
                 }
             }
@@ -1414,17 +1476,27 @@ impl<'a> Placer<'a> {
                     return Err(None);
                 }
                 match self.catalog.x_junction(through_family, a) {
-                    Some(j) => Cow::Borrowed(j),
+                    Some(j) => (j, Cow::Borrowed(j)),
                     // an X looks the same either way round: the piece with the roles swapped,
                     // turned so that its through ports lie on the crossing arms
                     None => match self.catalog.x_junction(a, through_family) {
-                        Some(j) => Cow::Owned(swapped(j)),
+                        Some(j) => (j, Cow::Owned(swapped(j))),
                         None => return Err(None),
                     },
                 }
             }
             _ => return Err(None),
         };
+        let after = chain.links.get((link + 1) % chain.links.len().max(1));
+        if self.grey_crossing(
+            before_crossing.stretch,
+            after.map_or(before_crossing.stretch, |l| l.stretch),
+            sides,
+        ) && !self.catalog.junction_takes_grey(found)
+        {
+            // the pair has no piece in grey: overlaid as every pair without a piece
+            return Err(None);
+        }
         // the piece is only used where the roads meet it the way it is built: a square through road and side
         // arms at its ports. Where they do not, the crossing is overlaid as a pair without a piece is.
         if let Some(angles) = self.crossing_angles(line, s_cross, sides)
@@ -1489,12 +1561,62 @@ impl<'a> Placer<'a> {
         self.arms_at.get(&node).map_or(0, Vec::len)
     }
 
-    fn pieces(&self, family: Family) -> &[RoadPiece] {
-        self.catalog.pieces(family)
+    /// The pieces a run is fitted with.
+    fn pieces(&self, set: PieceSet) -> &[RoadPiece] {
+        match set.looks {
+            Looks::One(look) => self.catalog.pieces_of(set.family, look),
+            Looks::Mixed => &self.in_both,
+        }
     }
 
-    fn cap(&self, family: Family) -> Option<&RoadPiece> {
-        self.pieces(family)
+    /// The pieces of the run of `links`: those of its family and look.
+    fn set_of(&self, family: Family, links: &[crate::roadnet::ChainLink]) -> PieceSet {
+        let mut looks = links.iter().map(|l| self.look(l.stretch));
+        let first = looks.next().unwrap_or_default();
+        PieceSet {
+            family,
+            looks: if looks.all(|look| look == first) {
+                Looks::One(first)
+            } else {
+                Looks::Mixed
+            },
+        }
+    }
+
+    /// The grey piece in the place of the brown one `road`, if it is one that a mixed run was fitted with. It enters
+    /// where the brown one does; the shapes are within [`crate::catalog::TWIN_TOLERANCE_M`].
+    fn dress(&self, road: &mut PlacedRoad) {
+        let Some((brown, grey)) = self
+            .in_both
+            .iter()
+            .zip(&self.twins)
+            .find(|(brown, _)| brown.model == road.model)
+        else {
+            return;
+        };
+        let lies = Frame {
+            origin: road.origin,
+        };
+        let off = |port: &Port| {
+            let at = lies.pose(&pose_of(port));
+            (at.x - road.start.x).hypot(at.y - road.start.y)
+        };
+        let (entry, exit) = if off(&brown.end) < off(&brown.start) {
+            (flip(&grey.end), flip(&grey.start))
+        } else {
+            (pose_of(&grey.start), pose_of(&grey.end))
+        };
+        let frame = Frame::through(&entry, road.start);
+        road.model.clone_from(&grey.model);
+        road.origin = frame.origin;
+        road.end = frame.pose(&exit);
+    }
+
+    /// The end cap of stretch `stretch`, of its own set.
+    fn cap(&self, stretch: usize) -> Option<&RoadPiece> {
+        let family = self.graph.stretches.get(stretch)?.family;
+        self.catalog
+            .pieces_of(family, self.look(stretch))
             .iter()
             .find(|p| p.kind == PieceKind::EndCap)
     }
@@ -1547,18 +1669,18 @@ impl<'a> Placer<'a> {
         Ok(())
     }
 
-    /// The length of the shortest straight of `family`, the measure of what a road can be made of.
-    fn shortest_straight(&self, family: Family) -> f64 {
-        self.pieces(family)
+    /// The length of the shortest straight of `set`, the measure of what a road can be made of.
+    fn shortest_straight(&self, set: PieceSet) -> f64 {
+        self.pieces(set)
             .iter()
             .filter(|p| p.kind == PieceKind::Straight)
             .map(|p| (p.end.x - p.start.x).hypot(p.end.z - p.start.z))
             .fold(f64::INFINITY, f64::min)
     }
 
-    /// The length of the shortest piece of `family` that a road is made of.
-    fn shortest_piece(&self, family: Family) -> f64 {
-        self.pieces(family)
+    /// The length of the shortest piece of `set` that a road is made of.
+    fn shortest_piece(&self, set: PieceSet) -> f64 {
+        self.pieces(set)
             .iter()
             .filter(|p| p.kind != PieceKind::EndCap)
             .map(|p| (p.end.x - p.start.x).hypot(p.end.z - p.start.z))
@@ -1580,8 +1702,8 @@ impl<'a> Placer<'a> {
     }
 
     /// Reports a part with a free end that got no pieces although it is at least as long as the shortest piece
-    /// of its family: a gap as long as the part, at its start.
-    fn report_unplaced(&mut self, stretch: &str, family: Family, path: &[(f64, f64)]) {
+    /// of its set: a gap as long as the part, at its start.
+    fn report_unplaced(&mut self, stretch: &str, set: PieceSet, path: &[(f64, f64)]) {
         let length: f64 = path
             .windows(2)
             .filter_map(|w| match w {
@@ -1589,7 +1711,7 @@ impl<'a> Placer<'a> {
                 _ => None,
             })
             .sum();
-        let shortest = self.shortest_piece(family);
+        let shortest = self.shortest_piece(set);
         if let Some(&(x, y)) = path.first()
             && length >= shortest
         {
@@ -1622,10 +1744,10 @@ impl<'a> Placer<'a> {
         path: &[(f64, f64)],
         pose: Pose,
         goal: EndGoal,
-        family: Family,
+        set: PieceSet,
         stretch: &str,
     ) -> Result<(Vec<FitPiece>, Pose), PlaceError> {
-        let (pieces, end) = self.fit_quiet(path, pose, goal, family, stretch)?;
+        let (pieces, end) = self.fit_quiet(path, pose, goal, set, stretch)?;
         if let EndGoal::Fixed(g) = goal {
             self.report_gap(stretch, g, end);
         }
@@ -1640,13 +1762,13 @@ impl<'a> Placer<'a> {
         path: &[(f64, f64)],
         pose: Pose,
         goal: EndGoal,
-        family: Family,
+        set: PieceSet,
         stretch: &str,
     ) -> Result<(Vec<FitPiece>, Pose), PlaceError> {
         let fit = self
             .catalog
             .fits()
-            .fit(path, pose, goal, self.pieces(family), &FitRules::road())
+            .fit(path, pose, goal, self.pieces(set), &FitRules::road())
             .map_err(|source| PlaceError::Fit {
                 stretch: stretch.to_string(),
                 source,
@@ -1674,6 +1796,7 @@ impl<'a> Placer<'a> {
             return Ok(());
         };
         let family = first_stretch.family;
+        let set = self.set_of(family, &links);
         let drivable = first_stretch.drivable;
         let entry_arm: Arm = (head.stretch, !head.reversed);
         let exit_arm: Arm = (tail.stretch, tail.reversed);
@@ -1693,7 +1816,7 @@ impl<'a> Placer<'a> {
         let fixed_end = self.fixed.get(&exit_arm).copied();
         let cap_start = fixed_start.is_none() && start_node >= 0 && self.live_arms(start_node) == 1;
         let cap_end = fixed_end.is_none() && end_node >= 0 && self.live_arms(end_node) == 1;
-        let width = self.pieces(family).first().map_or(0.0, |p| p.width);
+        let width = self.pieces(set).first().map_or(0.0, |p| p.width);
         let only_roads = links.iter().all(|l| {
             self.graph
                 .stretches
@@ -1725,8 +1848,10 @@ impl<'a> Placer<'a> {
         // is nothing but a pose, there is no fit to try depths with); a part whose far end is fitted to a fixed port
         // keeps the default depth, because another start moves the piece lattice and the part then misses the port (a
         // `road_gap`)
-        let cap = self.cap(family).cloned();
-        let cap_shape = cap.as_ref().map(|cap| CapShape::of(family, cap.chord()));
+        // the caps are those of the stretches at the two ends
+        let cap = self.cap(entry_arm.0).cloned();
+        let shape_of = |cap: &RoadPiece| CapShape::of_model(family, &cap.model, cap.chord());
+        let cap_shape = cap.as_ref().map(shape_of);
         let mut start_shows: Option<(Pose, f64, EndUnder)> = None;
         // the road under which the cap at the start of this run lies, where the family has one
         let mut capped_start: Option<EndUnder> = None;
@@ -1841,7 +1966,7 @@ impl<'a> Placer<'a> {
                         &line,
                         (c, first),
                         k - first,
-                        family,
+                        set,
                         drivable,
                         &mut pose,
                         &mut s_cur,
@@ -1884,7 +2009,7 @@ impl<'a> Placer<'a> {
                 let goal = line.pose_at(s_goal);
                 reached = Some(goal);
                 let (pieces, end) =
-                    self.fit_part(&path, pose, EndGoal::Fixed(goal), family, &stretch_id)?;
+                    self.fit_part(&path, pose, EndGoal::Fixed(goal), set, &stretch_id)?;
                 if let Some(plan) = self.plans.get(plan_id) {
                     let key = (plan.chain, plan.link);
                     self.through_gaps
@@ -1998,7 +2123,15 @@ impl<'a> Placer<'a> {
             // the maps end the road with the family's fading cap, the line that places it on the road above and its
             // opaque part on it too, continuing the road; where the cap does not fit, the road is cut square under
             // that road as before
-            let capped = self.capped_end(&line, pose, s_cur, &stretch_id, family, &under, half)?;
+            let capped = self.capped_end(
+                &line,
+                pose,
+                s_cur,
+                (tail.stretch, &stretch_id),
+                set,
+                &under,
+                half,
+            )?;
             if let Some((pieces, cap_piece, faded)) = capped {
                 for p in &pieces {
                     let s = line.project((
@@ -2014,7 +2147,7 @@ impl<'a> Placer<'a> {
                     Some(links.len() - 1),
                 ));
                 // the line that places the cap is where the run ends: that is what is judged, not its opaque edge
-                if let Some(cap) = cap_shape {
+                if let Some(cap) = self.cap(tail.stretch).map(shape_of) {
                     self.cap_end_gap(tail.stretch, cap_piece.start, &under, cap, 1.0);
                 }
                 pose = faded;
@@ -2029,7 +2162,7 @@ impl<'a> Placer<'a> {
                     best_line_depth(most, half, &under, |depth| line.pose_at(total - depth));
                 let depths =
                     searched.map_or_else(Vec::new, |(finest, _)| fit_depths(finest, most, &under));
-                self.prefetch_end_fits(&line, s_cur, pose, &depths, family);
+                self.prefetch_end_fits(&line, s_cur, pose, &depths, set);
                 // a stop rule: an end within `SHOWS_TOLERATED_M` of the line's own best shows as little as one can
                 // ask for, so the search stops there and costs at most that much reported exposure against the best
                 // fit (a fit's end can sit sideways of the line, so it may show even less than the line's best)
@@ -2044,8 +2177,7 @@ impl<'a> Placer<'a> {
                     }
                     let cut = line.pose_at(s_end);
                     for goal in [EndGoal::Free, EndGoal::Fixed(cut)] {
-                        let (pieces, end) =
-                            self.fit_quiet(&trial, pose, goal, family, &stretch_id)?;
+                        let (pieces, end) = self.fit_quiet(&trial, pose, goal, set, &stretch_id)?;
                         let violation = exposure(end, half, &under);
                         if best.as_ref().is_none_or(|(v, _, _)| violation < *v) {
                             best = Some((violation, pieces, end));
@@ -2063,7 +2195,7 @@ impl<'a> Placer<'a> {
                         self.end_shows(tail.stretch, end, shows, width / 2.0, &under);
                     }
                     if pieces.is_empty() {
-                        self.report_unplaced(&stretch_id, family, &whole);
+                        self.report_unplaced(&stretch_id, set, &whole);
                     }
                     for p in &pieces {
                         let s = line.project((
@@ -2080,9 +2212,9 @@ impl<'a> Placer<'a> {
         if path.len() >= 2 && path.windows(2).any(|p| matches!(p, [a, b] if a != b)) {
             path.dedup();
             let before = pose;
-            let (pieces, end) = self.fit_part(&path, pose, goal, family, &stretch_id)?;
+            let (pieces, end) = self.fit_part(&path, pose, goal, set, &stretch_id)?;
             if pieces.is_empty() && matches!(goal, EndGoal::Free) {
-                self.report_unplaced(&stretch_id, family, &path);
+                self.report_unplaced(&stretch_id, set, &path);
             }
             if let EndGoal::Fixed(arrive) = goal
                 && fixed_end.is_some()
@@ -2090,7 +2222,7 @@ impl<'a> Placer<'a> {
             {
                 let gap = (end.x - arrive.x).hypot(end.y - arrive.y);
                 if gap > GAP_TOLERATED_M {
-                    self.repair_port(exit_arm, &path, before, family, gap);
+                    self.repair_port(exit_arm, &path, before, set, gap);
                 }
             }
             for p in &pieces {
@@ -2102,7 +2234,7 @@ impl<'a> Placer<'a> {
             }
             pose = end;
         }
-        if cap_end && let Some(cap) = self.cap(family).cloned() {
+        if cap_end && let Some(cap) = self.cap(tail.stretch).cloned() {
             {
                 let frame = Frame::through(&pose_of(&cap.start), pose);
                 let piece = FitPiece {
@@ -2127,7 +2259,7 @@ impl<'a> Placer<'a> {
         {
             self.cap_end_gap(head.stretch, join, &under, cap, -1.0);
         }
-        self.finish_unit(&links, &line, items);
+        self.finish_unit(&links, &line, items, set);
         Ok(())
     }
 
@@ -2139,7 +2271,7 @@ impl<'a> Placer<'a> {
         s_cur: f64,
         pose: Pose,
         depths: &[f64],
-        family: Family,
+        set: PieceSet,
     ) {
         let prefetch_count = rayon::current_num_threads();
         if prefetch_count <= 1 {
@@ -2164,7 +2296,7 @@ impl<'a> Placer<'a> {
         asks.truncate(prefetch_count);
         self.catalog
             .fits()
-            .prefetch(&asks, self.pieces(family), &FitRules::road());
+            .prefetch(&asks, self.pieces(set), &FitRules::road());
     }
 
     /// Ends the run at the road `under` with the family's end cap, the line that places it on that road where the caps
@@ -2178,16 +2310,16 @@ impl<'a> Placer<'a> {
         line: &Polyline,
         pose: Pose,
         s_cur: f64,
-        stretch: &str,
-        family: Family,
+        (tail, stretch): (usize, &str),
+        set: PieceSet,
         under: &EndUnder,
         half: f64,
     ) -> Result<Option<(Vec<FitPiece>, FitPiece, Pose)>, PlaceError> {
-        let Some(cap) = self.cap(family).cloned() else {
+        let Some(cap) = self.cap(tail).cloned() else {
             return Ok(None);
         };
         let total = line.total();
-        let shape = CapShape::of(family, cap.chord());
+        let shape = CapShape::of_model(set.family, &cap.model, cap.chord());
         let most = total - s_cur - half;
         let Some((_, finest)) =
             best_cap_depth(most, shape, 1.0, under, |depth| line.pose_at(total - depth))
@@ -2196,7 +2328,7 @@ impl<'a> Placer<'a> {
         };
         let returns = comes_back(line, most, under, under.top_half + shape.len);
         let depths = fit_depths(finest, most, under);
-        self.prefetch_end_fits(line, s_cur, pose, &depths, family);
+        self.prefetch_end_fits(line, s_cur, pose, &depths, set);
         // a stop rule: a cap that misses what the maps do by less than the tolerance of a showing end is placed as
         // it is, so that a fit's end landing beside the line does not cost a dozen more fits
         let mut best: Option<(f64, Vec<FitPiece>, FitPiece, Pose)> = None;
@@ -2210,7 +2342,7 @@ impl<'a> Placer<'a> {
             let cut = line.pose_at(s_end);
             let length = polyline_length(&trial);
             for goal in [EndGoal::Free, EndGoal::Fixed(cut)] {
-                let (pieces, end) = self.fit_quiet(&trial, pose, goal, family, stretch)?;
+                let (pieces, end) = self.fit_quiet(&trial, pose, goal, set, stretch)?;
                 // however well a cap would lie at its end
                 if returns && detours(&pieces, length) {
                     continue;
@@ -2287,7 +2419,7 @@ impl<'a> Placer<'a> {
         line: &Polyline,
         (c, first): (usize, usize),
         k: usize,
-        family: Family,
+        set: PieceSet,
         drivable: bool,
         pose: &mut Pose,
         s_cur: &mut f64,
@@ -2319,7 +2451,7 @@ impl<'a> Placer<'a> {
             return self.place_panels(
                 line,
                 k,
-                (family, drivable),
+                (set, drivable),
                 grid,
                 (pose, s_cur),
                 (&id, next_port),
@@ -2329,7 +2461,7 @@ impl<'a> Placer<'a> {
             && let Some(placed) = self.place_curve(
                 line,
                 k,
-                (family, drivable),
+                (set, drivable),
                 (model.as_str(), *count),
                 offset,
                 (pose, s_cur),
@@ -2347,7 +2479,7 @@ impl<'a> Placer<'a> {
             Some(BridgeKind::Model { model, .. } | BridgeKind::Curve { model, .. }) => {
                 self.catalog.bridges().iter().find(|b| &b.model == model)
             }
-            _ => longest_bridge(self.catalog, family),
+            _ => longest_bridge(self.catalog, set.family),
         };
         let Some(model) = model else {
             return Ok(out);
@@ -2404,7 +2536,7 @@ impl<'a> Placer<'a> {
                 (p0, heading),
                 (count * length, deck_limit),
                 *pose,
-                family,
+                set,
                 &id,
             )?;
             out.fit = pieces;
@@ -2433,7 +2565,13 @@ impl<'a> Placer<'a> {
                 *pose = turned;
             }
         }
-        out.items = Self::lay_models(model, count, (entry, exit), (family, drivable), (pose, s0));
+        out.items = Self::lay_models(
+            model,
+            count,
+            (entry, exit),
+            (set.family, drivable),
+            (pose, s0),
+        );
         *s_cur = if fitted.is_some() {
             (s0 + count * length).min(s1)
         } else {
@@ -2502,7 +2640,7 @@ impl<'a> Placer<'a> {
         line: &Polyline,
         row: &mut PanelRow,
         shortest: Option<f64>,
-        (family, id): (Family, &str),
+        (set, id): (PieceSet, &str),
         (pose, s_cur): (&mut Pose, &mut f64),
     ) -> Result<Vec<FitPiece>, PlaceError> {
         if let Some(shortest) = shortest
@@ -2529,7 +2667,7 @@ impl<'a> Placer<'a> {
             },
             _ => first_step,
         };
-        let (pieces, end) = self.fit_quiet(&path, *pose, EndGoal::Fixed(arrive), family, id)?;
+        let (pieces, end) = self.fit_quiet(&path, *pose, EndGoal::Fixed(arrive), set, id)?;
         let miss = (end.x - arrive.x).hypot(end.y - arrive.y);
         let back = row.start - line.project((end.x, end.y)).max(*s_cur);
         if shortest.is_some_and(|s| miss > GAP_TOLERATED_M && back > 0.0 && back <= s) {
@@ -2554,7 +2692,7 @@ impl<'a> Placer<'a> {
         &mut self,
         line: &Polyline,
         k: usize,
-        (family, drivable): (Family, bool),
+        (set, drivable): (PieceSet, bool),
         (count, abreast, scale): (usize, usize, f64),
         (pose, s_cur): (&mut Pose, &mut f64),
         (id, next_port): (&str, Option<f64>),
@@ -2594,11 +2732,11 @@ impl<'a> Placer<'a> {
         let shortest = self
             .added
             .is_some_and(|added| added.contains(id))
-            .then(|| self.shortest_straight(family));
+            .then(|| self.shortest_straight(set));
         if let Some(shortest) = shortest {
             row.reach(next_port, shortest, *s_cur);
         }
-        out.fit = self.approach_row(line, &mut row, shortest, (family, id), (pose, s_cur))?;
+        out.fit = self.approach_row(line, &mut row, shortest, (set, id), (pose, s_cur))?;
         let count = row.count;
         let start = row.start;
         let chord = |i: usize| row.chord(line, i);
@@ -2620,7 +2758,7 @@ impl<'a> Placer<'a> {
                         index: 0,
                     },
                     kind: PlacedKind::Bridge,
-                    family,
+                    family: set.family,
                     drivable,
                     model: slab.model.clone(),
                     origin: Pose {
@@ -2656,7 +2794,7 @@ impl<'a> Placer<'a> {
         &mut self,
         line: &Polyline,
         k: usize,
-        (family, drivable): (Family, bool),
+        (set, drivable): (PieceSet, bool),
         (model_path, count): (&str, usize),
         offset: f64,
         (pose, s_cur): (&mut Pose, &mut f64),
@@ -2718,7 +2856,7 @@ impl<'a> Placer<'a> {
                 },
                 _ => first,
             };
-            let (pieces, end) = self.fit_part(&path, *pose, EndGoal::Fixed(arrive), family, id)?;
+            let (pieces, end) = self.fit_part(&path, *pose, EndGoal::Fixed(arrive), set, id)?;
             self.report_kink(id, first, end);
             out.fit = pieces;
             *pose = end;
@@ -2740,7 +2878,7 @@ impl<'a> Placer<'a> {
                 model,
                 1.0,
                 (entry, exit),
-                (family, drivable),
+                (set.family, drivable),
                 (&mut chord_pose, station),
             ));
         }
@@ -2771,7 +2909,7 @@ impl<'a> Placer<'a> {
         deck: (Pose, f64),
         reach: (f64, f64),
         pose: Pose,
-        family: Family,
+        set: PieceSet,
         stretch: &str,
     ) -> Result<(Vec<FitPiece>, Pose, Option<Pose>), PlaceError> {
         let (s_cur, s0) = from_to;
@@ -2800,7 +2938,7 @@ impl<'a> Placer<'a> {
                         &path,
                         pose,
                         EndGoal::Fixed(goal),
-                        self.pieces(family),
+                        self.pieces(set),
                         &FitRules::road(),
                     )
                     .map_err(|source| PlaceError::Fit {
@@ -2822,7 +2960,7 @@ impl<'a> Placer<'a> {
             &line.slice(s_cur, s0),
             pose,
             EndGoal::Fixed(at(0.0)),
-            family,
+            set,
             stretch,
         )?;
         Ok((pieces, end, None))
@@ -2878,7 +3016,7 @@ impl<'a> Placer<'a> {
     /// the road, else the one with the smallest gap, if it is smaller than `gap`, is noted in `found`
     /// for the next placement. The junction is taken on the line of its through road, which the placed
     /// junction follows to a fraction of a metre.
-    fn repair_port(&mut self, arm: Arm, path: &[(f64, f64)], pose: Pose, family: Family, gap: f64) {
+    fn repair_port(&mut self, arm: Arm, path: &[(f64, f64)], pose: Pose, set: PieceSet, gap: f64) {
         let Some(&key) = self.fixed_from.get(&arm) else {
             return;
         };
@@ -2938,7 +3076,7 @@ impl<'a> Placer<'a> {
                     &trial,
                     pose,
                     EndGoal::Fixed(arrive),
-                    self.pieces(family),
+                    self.pieces(set),
                     &FitRules::road(),
                 ) else {
                     continue;
@@ -3074,11 +3212,19 @@ impl<'a> Placer<'a> {
         links: &[crate::roadnet::ChainLink],
         line: &Polyline,
         mut items: Vec<Item>,
+        set: PieceSet,
     ) {
         let n = links.len();
         for item in &mut items {
             if item.link.is_none() {
                 item.link = Some(line.link_of(item.s).min(n.saturating_sub(1)));
+            }
+            let lies_on = item.link.and_then(|k| links.get(k));
+            if set.looks == Looks::Mixed
+                && item.road.kind == PlacedKind::Piece
+                && lies_on.is_some_and(|l| self.look(l.stretch) == RoadLook::Grey)
+            {
+                self.dress(&mut item.road);
             }
         }
         let id_of = |k: usize| {
@@ -3160,6 +3306,21 @@ fn flip(port: &Port) -> Pose {
         y: port.z,
         heading: wrap(port.heading + PI),
     }
+}
+
+/// The warning about roads that should be grey in a game without the grey pieces, if there is one: they are laid brown.
+fn no_grey_set(graph: &RoadGraph, catalog: &PieceCatalog) -> Option<String> {
+    let grey = graph
+        .stretches
+        .iter()
+        .filter(|s| s.family == Family::Asf3 && s.look == RoadLook::Grey && !s.tunnel)
+        .count();
+    (grey > 0 && catalog.grey().is_empty()).then(|| {
+        format!(
+            "the grey pieces of the 7 m road (asf3sakhal in sakhal/addons/structures_sakhal.pbo) are not in the \
+             game's files or cannot be read: {grey} streets are laid with the brown ones"
+        )
+    })
 }
 
 /// Places the network of `graph` with the pieces of `catalog`.
@@ -4947,6 +5108,7 @@ mod tests {
             top: vec![(100.0, 500.0), (900.0, 500.0)],
             top_half: 2.5,
             top_family: None,
+            top_look: RoadLook::Own,
         }
     }
 
@@ -4973,6 +5135,7 @@ mod tests {
                 link: false,
                 unclassified: false,
                 small_street: false,
+                look: crate::catalog::RoadLook::Own,
             },
             points: vec![(0.0, 0.0), (0.0, 100.0)],
             nodes: vec![1, 2],
@@ -5028,6 +5191,7 @@ mod tests {
             visible_m: 1.97,
             by: CapAnchor::Visible,
             family: Family::City,
+            look: RoadLook::Own,
         }
     }
 

@@ -70,6 +70,7 @@ fn road_feature(way: i64, family: Family, tunnel: bool, points: &[(f64, f64)]) -
             link: false,
             unclassified: false,
             small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
             service: false,
         },
         points: points.to_vec(),

@@ -71,6 +71,7 @@ fn feature(
             link: false,
             unclassified: false,
             small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),

@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::f64::consts::{FRAC_PI_4, PI, TAU};
 
 use crate::bridgekind::{BridgeKind, BridgeWater, LEVEL_MAX_M, straight_room, water_crossings};
-use crate::catalog::{Family, LineKind};
+use crate::catalog::{Family, LineKind, RoadLook};
 use crate::features::{Feature, FeatureKind, Oneway};
 use crate::lot::Paving;
 use crate::profile::stretch_height_rank;
@@ -86,9 +86,12 @@ pub struct Stretch {
     /// of the attributes that cut a stretch: a tertiary road that goes on as an unclassified one is one stretch, and
     /// that stretch is not unclassified (a level crossing on it keeps its barriers, the higher class wins).
     pub unclassified: bool,
-    /// A town street made small (see [`crate::features::small_streets`]): held as the tertiary family and built with
-    /// its pieces, ranked below a real tertiary road. It is a stretch of its own.
+    /// A town street made small (see [`crate::features::small_streets`]): held as the tertiary family,
+    /// ranked below a real tertiary road. It is a stretch of its own.
     pub small_street: bool,
+    /// Which set of pieces the road is laid with (see [`RoadLook`]). It cuts a stretch where it changes; a road that
+    /// goes on with another look is one chain all the same, and its pieces change at a piece boundary.
+    pub look: RoadLook,
     /// Tagged `highway=service` all along: a service road. A minor road, which the corridor step may cut out of a
     /// railway's bed (see [`crate::corridor::droppable_stretch`]). Not one of the attributes that cut a stretch: a
     /// residential road that goes on as a service road is one stretch, and that stretch is not a service road.
@@ -237,6 +240,8 @@ struct Attrs {
     link: bool,
     /// A town street made small: it cuts a stretch from a tertiary road, as its own family did.
     small_street: bool,
+    /// The set of pieces: it cuts a stretch, not a chain.
+    look: RoadLook,
     /// An abandoned railway (only its trackbed is made): not a road's attribute, cuts a railway from an active line.
     trackbed_only: bool,
     /// The number of tracks of a railway (1 for a road).
@@ -334,6 +339,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
                 earthwork: true,
                 link: false,
                 small_street: false,
+                look: RoadLook::Own,
                 trackbed_only,
                 tracks,
             };
@@ -367,6 +373,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             link,
             unclassified,
             small_street,
+            look,
             service,
         } = feature.kind
         else {
@@ -384,6 +391,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             earthwork,
             link,
             small_street,
+            look,
             trackbed_only: false,
             tracks: 1,
         };
@@ -1116,6 +1124,7 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
             earthwork: true,
             link: false,
             small_street: false,
+            look: RoadLook::Own,
             trackbed_only: false,
             tracks: 1,
         }),
@@ -1200,6 +1209,7 @@ fn canonical(mut w: Walked) -> Option<Stretch> {
         link: w.attrs.link,
         unclassified: w.unclassified,
         small_street: w.attrs.small_street,
+        look: w.attrs.look,
         service: w.service,
         path: false,
         ways: w.ways,
@@ -3734,6 +3744,7 @@ mod tests {
             link: false,
             unclassified: false,
             small_street: false,
+            look: RoadLook::Own,
             path: false,
             ways: Vec::new(),
         }
@@ -3769,6 +3780,7 @@ mod tests {
                 link: false,
                 unclassified: false,
                 small_street: false,
+                look: RoadLook::Own,
             },
             points: points.to_vec(),
             nodes: nodes.to_vec(),

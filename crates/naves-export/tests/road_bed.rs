@@ -39,6 +39,7 @@ fn stretch(id: &str, a: (f64, f64), b: (f64, f64), bridge: bool, tunnel: bool) -
         link: false,
         unclassified: false,
         small_street: false,
+        look: naves_core::catalog::RoadLook::Own,
         path: false,
         ways: Vec::new(),
     }

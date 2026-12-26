@@ -40,6 +40,11 @@ pub const PARTS_PREFIX: &str = "dz\\structures\\roads\\parts\\";
 pub const BRIDGES_PREFIX: &str = "dz\\structures\\roads\\bridges\\";
 /// The folder of the concrete panels inside the game.
 pub const PANELS_PREFIX: &str = "dz\\structures\\roads\\panels\\";
+/// The folder of the grey pieces of the 7 m road ([`RoadLook::Grey`]) inside the game.
+pub const SAKHAL_PARTS_PREFIX: &str = "dz\\structures_sakhal\\roads\\parts\\";
+/// The prefix of the model names of the grey pieces: what follows it is what follows `asf3` in the name of the brown
+/// piece of the same shape.
+pub const GREY_PREFIX: &str = "asf3sakhal";
 /// The folder of the Sakhal bridges (`bridge_wood2`, `bridge_concrete3`) inside the game.
 pub const SAKHAL_BRIDGES_PREFIX: &str = "dz\\structures_sakhal\\roads\\bridges\\";
 /// The folder of the concrete pipe inside the game.
@@ -159,6 +164,35 @@ impl Family {
     #[must_use]
     pub fn from_prefix(prefix: &str) -> Option<Family> {
         Family::ALL.into_iter().find(|f| f.prefix() == prefix)
+    }
+}
+
+/// The surface a road shows, apart from its [`Family`]: the family says how wide the road is, how it ranks and what it
+/// may do, the look only which set of pieces it is laid with. Only the 7 m road ([`Family::Asf3`]) has a second set;
+/// every other family has its own look whatever this says.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+pub enum RoadLook {
+    /// The pieces of the family (`asf3_*`: brown, cracked, without lines).
+    #[default]
+    Own,
+    /// The grey asphalt of the same shape (`asf3sakhal_*`), for villages and towns.
+    Grey,
+}
+
+impl RoadLook {
+    /// The look of the road piece `model`, by its file name.
+    #[must_use]
+    pub fn of_model(model: &str) -> RoadLook {
+        if stem(model)
+            .get(..GREY_PREFIX.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(GREY_PREFIX))
+        {
+            RoadLook::Grey
+        } else {
+            RoadLook::Own
+        }
     }
 }
 
@@ -369,6 +403,12 @@ pub enum CatalogError {
     },
 }
 
+/// How far the ports and the width of a grey piece may be off those of the brown one it stands for, in metres: the arcs
+/// of the game's two sets are up to 1.8 cm apart, and a road laid with both shows no more than that at a joint.
+pub const TWIN_TOLERANCE_M: f64 = 0.05;
+/// As [`TWIN_TOLERANCE_M`], for the headings of the ports, in degrees.
+pub const TWIN_TOLERANCE_DEG: f64 = 0.2;
+
 /// Shared handle to a [`FitMemo`] that travels with a [`PieceCatalog`].
 #[derive(Clone)]
 struct FitMemoHandle(Arc<FitMemo>);
@@ -395,6 +435,12 @@ impl fmt::Debug for FitMemoHandle {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PieceCatalog {
     pieces: BTreeMap<Family, Vec<RoadPiece>>,
+    /// The grey pieces of the 7 m road, each with a brown piece of the same shape; empty without a straight.
+    #[serde(default)]
+    grey: Vec<RoadPiece>,
+    /// See [`PieceCatalog::with_brown_side_arms`].
+    #[serde(skip)]
+    brown_side_arms: bool,
     t_junctions: Vec<Junction>,
     x_junctions: Vec<Junction>,
     bridges: Vec<BridgeModel>,
@@ -415,6 +461,7 @@ pub struct PieceCatalog {
 /// What a model name says.
 enum Class {
     Piece(Family, PieceKind),
+    Grey(PieceKind),
     T(Family, Family),
     X(Family, Family),
     Bridge,
@@ -521,8 +568,16 @@ fn classify(stem: &str) -> Option<Class> {
         return two_families(rest).map(|(a, b)| Class::X(a, b));
     }
     let (prefix, rest) = s.split_once('_')?;
-    let family = Family::from_prefix(prefix)?;
-    let kind = match rest {
+    let kind = piece_kind(rest)?;
+    if prefix == GREY_PREFIX {
+        return Some(Class::Grey(kind));
+    }
+    Family::from_prefix(prefix).map(|family| Class::Piece(family, kind))
+}
+
+/// The kind of a road piece from what follows the name of its set (`25`, `6konec`, `10 100`).
+fn piece_kind(rest: &str) -> Option<PieceKind> {
+    Some(match rest {
         "6" | "12" | "25" => PieceKind::Straight,
         "6konec" => PieceKind::EndCap,
         arc => {
@@ -532,8 +587,7 @@ fn classify(stem: &str) -> Option<Class> {
             }
             PieceKind::Arc
         }
-    };
-    Some(Class::Piece(family, kind))
+    })
 }
 
 /// Whether the catalog uses the model with this file name (with or without folder and extension).
@@ -791,6 +845,8 @@ impl PieceCatalog {
     pub fn from_models(models: &BTreeMap<String, OdolModel>) -> Result<PieceCatalog, CatalogError> {
         let mut catalog = PieceCatalog {
             pieces: Family::ALL.into_iter().map(|f| (f, Vec::new())).collect(),
+            grey: Vec::new(),
+            brown_side_arms: false,
             t_junctions: Vec::new(),
             x_junctions: Vec::new(),
             bridges: Vec::new(),
@@ -801,6 +857,7 @@ impl PieceCatalog {
             warnings: Vec::new(),
             fits: FitMemoHandle::default(),
         };
+        let mut grey = Vec::new();
         for (path, m) in models {
             // the water models are read from their own archives and are no road piece; their kind is decided on the
             // whole path, since the ground of a bed is its folder (see [`water`])
@@ -821,6 +878,13 @@ impl PieceCatalog {
                     let piece = road_piece(m, path, family, kind)?;
                     catalog.pieces.entry(family).or_default().push(piece);
                 }
+                // the brown set does without it, so a damaged one fails nothing
+                Class::Grey(kind) => match road_piece(m, path, Family::Asf3, kind) {
+                    Ok(piece) => grey.push(piece),
+                    Err(why) => catalog
+                        .warnings
+                        .push(format!("the grey road piece {why}; it is not used")),
+                },
                 Class::T(through, side) => {
                     let j = junction(m, path, through, side, &[("ld", "lh")])?;
                     catalog.t_junctions.push(j);
@@ -874,23 +938,29 @@ impl PieceCatalog {
                 });
             }
         }
+        catalog.take_grey(grey);
         let borrowed = fill_thickness(&mut catalog.bridges);
         catalog.warnings.extend(borrowed);
+        catalog.warn_missing_parts();
+        Ok(catalog)
+    }
+
+    /// Warns of each bridge part that a build can use and the catalog does not have.
+    fn warn_missing_parts(&mut self) {
         for name in expected_parts() {
-            let present = catalog
+            let present = self
                 .bridges
                 .iter()
                 .map(|b| b.model.as_str())
-                .chain(catalog.panels.iter().map(|p| p.model.as_str()))
-                .chain(catalog.pipe.iter().map(|p| p.model.as_str()))
+                .chain(self.panels.iter().map(|p| p.model.as_str()))
+                .chain(self.pipe.iter().map(|p| p.model.as_str()))
                 .any(|m| stem(m).eq_ignore_ascii_case(name));
             if !present {
-                catalog.warnings.push(format!(
+                self.warnings.push(format!(
                     "the bridge part {name} is not in the game's files or cannot be read; bridges are built without it"
                 ));
             }
         }
-        Ok(catalog)
     }
 
     /// The concrete panels, in the order of their model paths.
@@ -921,6 +991,86 @@ impl PieceCatalog {
     #[must_use]
     pub fn pieces(&self, family: Family) -> &[RoadPiece] {
         self.pieces.get(&family).map_or(&[], Vec::as_slice)
+    }
+
+    /// The grey pieces of the 7 m road ([`RoadLook::Grey`]), in the order of their model paths. Empty where the game's
+    /// files lack them (a set without a straight is no set).
+    #[must_use]
+    pub fn grey(&self) -> &[RoadPiece] {
+        &self.grey
+    }
+
+    /// The pieces a road of `family` that should look like `look` is laid with, in the order of their model paths: the
+    /// grey set for the 7 m road where the game has it, else the pieces of the family.
+    #[must_use]
+    pub fn pieces_of(&self, family: Family, look: RoadLook) -> &[RoadPiece] {
+        if family == Family::Asf3 && look == RoadLook::Grey && !self.grey.is_empty() {
+            &self.grey
+        } else {
+            self.pieces(family)
+        }
+    }
+
+    /// The brown piece of the 7 m road that `grey` is the grey one of: the same name after the set's, the same kind,
+    /// and the ports within [`TWIN_TOLERANCE_M`] and [`TWIN_TOLERANCE_DEG`].
+    #[must_use]
+    pub fn brown_twin(&self, grey: &RoadPiece) -> Option<&RoadPiece> {
+        let near = |a: &Port, b: &Port| {
+            (a.x - b.x).hypot(a.z - b.z) <= TWIN_TOLERANCE_M
+                && wrap(a.heading - b.heading).abs().to_degrees() <= TWIN_TOLERANCE_DEG
+        };
+        let shape = |model: &str| {
+            stem(model)
+                .split_once('_')
+                .map(|(_, rest)| rest.to_ascii_lowercase())
+        };
+        self.pieces(Family::Asf3).iter().find(|brown| {
+            shape(&brown.model) == shape(&grey.model)
+                && brown.kind == grey.kind
+                && (brown.width - grey.width).abs() <= TWIN_TOLERANCE_M
+                && near(&brown.start, &grey.start)
+                && near(&brown.end, &grey.end)
+        })
+    }
+
+    /// Takes the grey pieces that a brown one matches ([`PieceCatalog::brown_twin`]), so that a road may change from
+    /// one set to the other at any of them. The others are left out with a warning, and all of them where no straight
+    /// is among them: nothing is laid without one.
+    fn take_grey(&mut self, found: Vec<RoadPiece>) {
+        let mut grey = Vec::new();
+        for piece in found {
+            if self.brown_twin(&piece).is_some() {
+                grey.push(piece);
+            } else {
+                self.warnings.push(format!(
+                    "the grey road piece {} has not the shape of the brown one of its name; it is not used",
+                    piece.model
+                ));
+            }
+        }
+        if grey.iter().any(|p| p.kind == PieceKind::Straight) {
+            self.grey = grey;
+        }
+    }
+
+    /// Returns a clone of this catalog whose junction pieces of a bigger road may have a brown side arm where a grey
+    /// road meets it (`kr_t_asf1_asf3`, `kr_t_asf2_asf3`, `kr_x_asf1_asf3`, `kr_x_asf2_asf3`; see
+    /// [`PieceCatalog::junction_takes_grey`]). For measurements: the build asks for no such pieces.
+    #[must_use]
+    pub fn with_brown_side_arms(&self) -> PieceCatalog {
+        PieceCatalog {
+            brown_side_arms: true,
+            ..self.clone()
+        }
+    }
+
+    /// Whether `junction` may be placed at a crossing where one of the roads is grey. No junction piece of the game has
+    /// a grey arm, so none may, except where [`PieceCatalog::with_brown_side_arms`] lets a bigger road keep its piece.
+    #[must_use]
+    pub fn junction_takes_grey(&self, junction: &Junction) -> bool {
+        self.brown_side_arms
+            && matches!(junction.through, Family::Asf1 | Family::Asf2)
+            && junction.side == Family::Asf3
     }
 
     /// The rail pieces of a rail family, in the order of their model paths. Empty for a road family.
@@ -1074,6 +1224,7 @@ impl PieceCatalog {
         self.pieces
             .values()
             .flatten()
+            .chain(&self.grey)
             .any(|piece| same_model(&piece.model, model))
             || self
                 .junctions()
@@ -1091,6 +1242,7 @@ impl PieceCatalog {
             .pieces
             .values()
             .flatten()
+            .chain(&self.grey)
             .find(|piece| same_model(&piece.model, model))
         {
             return Some((piece.chord(), piece.width));
@@ -1155,8 +1307,8 @@ pub mod testing {
     use naves_formats::odol::OdolModel;
 
     use super::{
-        BRIDGES_PREFIX, Family, INDUSTRIAL_MISC_PREFIX, PANELS_PREFIX, PARTS_PREFIX, PieceCatalog,
-        SAKHAL_BRIDGES_PREFIX,
+        BRIDGES_PREFIX, Family, GREY_PREFIX, INDUSTRIAL_MISC_PREFIX, PANELS_PREFIX, PARTS_PREFIX,
+        PieceCatalog, SAKHAL_BRIDGES_PREFIX, SAKHAL_PARTS_PREFIX,
     };
 
     /// The folder of the standard-gauge rail models (`structures_rail.pbo`) as a model path prefix.
@@ -1782,8 +1934,9 @@ pub mod testing {
         models
     }
 
-    /// Models for all six families, with junctions and three bridges, keyed like the game's paths, and the
-    /// rail models of [`synthetic_rail_models`] and the water models of [`synthetic_water_models`].
+    /// Models for all six families and the grey set of the 7 m road, with junctions and three bridges, keyed like the
+    /// game's paths, and the rail models of [`synthetic_rail_models`] and the water models of
+    /// [`synthetic_water_models`].
     #[must_use]
     pub fn synthetic_models() -> BTreeMap<String, OdolModel> {
         let mut models = synthetic_rail_models();
@@ -1791,19 +1944,17 @@ pub mod testing {
         let mut add = |prefix: &str, name: String, m: OdolModel| {
             models.insert(format!("{prefix}{name}.p3d"), m);
         };
-        for family in Family::ALL {
-            let (p, w) = (family.prefix(), width(family));
+        let sets = Family::ALL.map(|family| (PARTS_PREFIX, family.prefix(), width(family)));
+        // the grey set of the 7 m road has the shapes of the brown one
+        let grey = (SAKHAL_PARTS_PREFIX, GREY_PREFIX, width(Family::Asf3));
+        for (folder, p, w) in sets.into_iter().chain([grey]) {
             for (suffix, length) in [("6", 6.25), ("12", 12.5), ("25", 25.0), ("6konec", 6.25)] {
-                add(
-                    PARTS_PREFIX,
-                    format!("{p}_{suffix}"),
-                    piece(w, length, 0.0, 0.0),
-                );
+                add(folder, format!("{p}_{suffix}"), piece(w, length, 0.0, 0.0));
             }
             for (degrees, radius) in ARCS {
                 let chord = 2.0 * radius * (degrees.to_radians() / 2.0).sin();
                 add(
-                    PARTS_PREFIX,
+                    folder,
                     format!("{p}_{} {}", fmt_number(degrees.floor()), fmt_number(radius)),
                     piece(w, chord, degrees, 0.0),
                 );

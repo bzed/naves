@@ -37,7 +37,7 @@ use std::fmt;
 use crate::bridgefit::{
     Below, BelowFit, Chain, Fit, Need, below_fits, below_interval, clearance_thickness, fit_over,
 };
-use crate::catalog::{BridgeModel, Family, PartShape, PieceCatalog, Pipe, Slab};
+use crate::catalog::{BridgeModel, Family, PartShape, PieceCatalog, Pipe, RoadLook, Slab};
 use crate::conform::FILL_SLOPE;
 use crate::features::WaterKind;
 use crate::junctions::HOLD_M;
@@ -2670,7 +2670,7 @@ fn join(graph: &RoadGraph, chain: &[usize]) -> Option<Stretch> {
     };
     let start = node;
     let mut points: Vec<(f64, f64)> = Vec::new();
-    let mut longest: Option<(f64, Family)> = None;
+    let mut longest: Option<(f64, Family, RoadLook)> = None;
     for part in &parts {
         let mut p = part.points.clone();
         let next = if part.start == node {
@@ -2685,8 +2685,8 @@ fn join(graph: &RoadGraph, chain: &[usize]) -> Option<Stretch> {
         points.extend(p);
         node = next;
         let len = polyline_length(&part.points);
-        if longest.is_none_or(|(l, _)| len > l + EPS_M) {
-            longest = Some((len, part.family));
+        if longest.is_none_or(|(l, ..)| len > l + EPS_M) {
+            longest = Some((len, part.family, part.look));
         }
     }
     let end = node;
@@ -2695,12 +2695,13 @@ fn join(graph: &RoadGraph, chain: &[usize]) -> Option<Stretch> {
     } else {
         first.oneway.reversed()
     };
-    let family = longest.map_or(first.family, |l| l.1);
+    let (family, look) = longest.map_or((first.family, first.look), |l| (l.1, l.2));
     let mut joined = Stretch {
         oneway: first_oneway,
         // the first part is the outer stretch with the lower id (see `join_bridges`)
         id: first.id.clone(),
         family,
+        look,
         drivable: parts.iter().any(|p| p.drivable),
         layer: parts.iter().map(|p| p.layer).max().unwrap_or(first.layer),
         use_sidepath: parts.iter().any(|p| p.use_sidepath),
@@ -3509,6 +3510,7 @@ mod tests {
                         link: false,
                         unclassified: false,
                         small_street,
+                        look: crate::catalog::RoadLook::Own,
                     },
                     points: vec![(from, 0.0), (from + 10.0, 0.0)],
                     nodes: nodes.to_vec(),
@@ -3789,6 +3791,7 @@ mod tests {
                 link: false,
                 unclassified: false,
                 small_street: false,
+                look: crate::catalog::RoadLook::Own,
             },
             points: points.to_vec(),
             nodes: nodes.to_vec(),
@@ -3827,6 +3830,7 @@ mod tests {
                 link: false,
                 unclassified: false,
                 small_street: false,
+                look: crate::catalog::RoadLook::Own,
             };
         }
         if junction {
