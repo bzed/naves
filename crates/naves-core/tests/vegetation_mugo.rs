@@ -22,7 +22,7 @@ use naves_core::project::{FillForm, FillSetting, Project};
 use naves_core::surround::Surroundings;
 use naves_core::vegetation::bands::{Wander, effective_height_m};
 use naves_core::vegetation::belt::{BeltPlants, flat_share, plants_per_ha, split_belt};
-use naves_core::vegetation::fills::{share_at, vegetation_fills};
+use naves_core::vegetation::fills::{place_fills, share_at, vegetation_fills};
 use naves_core::vegetation::tags::{Kind, TreeTags, Variant};
 use naves_formats::osm::OsmData;
 
@@ -604,6 +604,27 @@ fn the_belt_of_mugo_is_tile_local() {
         }
         assert_eq!(alone, in_tile(far.run(256.0, 256.0, 511.0, 511.0)));
     }
+}
+
+/// The fills of the belt are drawn only in the tiles that can hold a plant of it: no *Pinus mugo* is lost by that.
+#[test]
+fn the_tiles_of_the_belt_leave_no_mugo_out() {
+    // a slope from below the belt to above it, with some tiles that hold nothing of it
+    let v = belt(1500.0, 1.0);
+    let input = v.input();
+    let fills = vegetation_fills(&input);
+    let mut everywhere = vegetation_fills(&input);
+    let mut skipped = 0;
+    for area in &mut everywhere.areas {
+        let tiles = area.tiles.take();
+        if area.id.starts_with("dwarf_pine") {
+            skipped += 16 - tiles.unwrap().len();
+        }
+    }
+    assert!(skipped > 0, "the belt is in every tile");
+    let limited = place_fills(&input, &fills, None);
+    assert!(limited.iter().filter(|o| is_mugo(o)).count() > 1000);
+    assert_eq!(limited, place_fills(&input, &everywhere, None));
 }
 
 #[test]
