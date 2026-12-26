@@ -97,6 +97,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rayon::prelude::*;
+
 use crate::qp::{self, Problem, Row};
 use crate::railclear::{SHORT_TOLERANCE_M, densify, nearest};
 use crate::smooth::{radius_at, simplify_line};
@@ -242,11 +244,27 @@ pub fn solve(
     params: Params,
 ) -> Result<Solution, CorridorError> {
     posed(members)?;
-    let walks: Vec<Walked> = members.iter().map(Walked::of).collect();
-    let pairs = neighbours(members);
+    solve_among(members, &neighbours(members), obstacles, ground, params)
+}
+
+/// [`solve`] with the [`neighbours`] of `members` given: they depend on the lines and the widths and not on what is held
+/// or free, so solves that differ only in that can share them.
+///
+/// # Errors
+///
+/// As [`solve`].
+pub fn solve_among(
+    members: &[Member],
+    pairs: &[(usize, usize, usize, usize)],
+    obstacles: &[Obstacle],
+    ground: Option<&Ground<'_>>,
+    params: Params,
+) -> Result<Solution, CorridorError> {
+    posed(members)?;
+    let walks: Vec<Walked> = members.par_iter().map(Walked::of).collect();
     // what is short of an obstacle already: it is what the free window is grown from, and nothing else
     let short_of_an_obstacle = against(members, &walks, obstacles);
-    let windowed = windows(members, &walks, &pairs, &short_of_an_obstacle);
+    let windowed = windows(members, &walks, pairs, &short_of_an_obstacle);
     let mut free: Vec<Vec<bool>> = members
         .iter()
         .zip(&walks)
@@ -276,7 +294,7 @@ pub fn solve(
     // the sample of each member that already has the row of its metre towards each partner: a pair is covered once, whichever
     // side of it the row is posed from, and a sample's row to one partner leaves its rows to the others
     let mut covered: BTreeSet<(usize, usize, usize)> = BTreeSet::new();
-    for &pair in &pairs {
+    for &pair in pairs {
         if let Some(room) = neighbour_room(pair, members, &moves, ground, &mut covered) {
             rooms.push(room);
         }
