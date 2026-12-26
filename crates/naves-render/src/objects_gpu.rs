@@ -698,6 +698,7 @@ mod tests {
             bbox_max: [1.0; 3],
             kind: StandInKind::Prop,
             lift: [0.0; 4],
+            model: None,
         });
         let objects = Objects::new(boxes.collect(), &terrain);
         let camera = Camera {
@@ -732,6 +733,7 @@ mod tests {
             bbox_max: [1.0; 3],
             kind,
             lift: [0.0; 4],
+            model: None,
         };
         let boxes = [
             StandInKind::Prop,

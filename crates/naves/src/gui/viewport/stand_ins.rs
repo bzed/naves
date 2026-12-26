@@ -372,6 +372,7 @@ fn instance(
         bbox_max: shape.max,
         kind: shape.kind,
         lift: [0.0; 4],
+        model: None,
     };
     if shape.kind == StandInKind::Road
         && let Some([a, b, c, d, ..]) = instance.corners()

@@ -82,6 +82,9 @@ pub struct Instance {
     /// (max x, min z), (max x, max z), (min x, max z) of model space: a road part lies on the ground. 0 for what is
     /// rigid. The top and bottom faces are two triangles each, split between the first and third edge.
     pub lift: [f32; 4],
+    /// The model that is drawn for it, or [`None`] for one that is always a box. Only buildings and props are drawn as
+    /// their model, whatever they name here.
+    pub model: Option<Arc<str>>,
 }
 
 impl Instance {
@@ -114,6 +117,12 @@ impl Instance {
             mirrored: linear.determinant() < 0.0,
         })
     }
+}
+
+/// Whether `instance` may be drawn as its model: only buildings and props have one, roads, bridges, plants and unknown
+/// models stay boxes.
+fn has_model(instance: &Instance) -> bool {
+    instance.model.is_some() && matches!(instance.kind, StandInKind::Building | StandInKind::Prop)
 }
 
 /// A box on the map before it is lifted.
@@ -286,6 +295,8 @@ pub struct Tile {
     pub roads: bool,
     /// Where they are in [`Objects::instances`].
     pub range: Range<usize>,
+    /// Where the ones of them that have a model are in the list of `Objects`, in the same order.
+    pub(crate) models: Range<usize>,
 }
 
 /// How a terrain is cut into tiles, without the terrain itself: enough to make [`Objects`] on another thread.
@@ -316,6 +327,8 @@ pub struct Objects {
     by_key: Vec<usize>,
     /// The box of each instance on the map, in the order of `instances`.
     bounds: Vec<(DVec3, DVec3)>,
+    /// The indexes in `instances` of those that have a model, tile by tile: plants and the rest are not in here.
+    models: Vec<usize>,
     tiles: Vec<Tile>,
 }
 
@@ -350,18 +363,27 @@ impl Objects {
         let mut tile = None;
         for (at, (lo, hi), instance) in sorted {
             let start = objects.instances.len();
+            let modelled = has_model(&instance);
+            let slot = objects.models.len();
             match objects.tiles.last_mut().filter(|_| tile == Some(at)) {
                 Some(t) => {
                     t.lo = t.lo.min(lo);
                     t.hi = t.hi.max(hi);
                     t.range.end += 1;
+                    if modelled {
+                        t.models.end += 1;
+                    }
                 }
                 None => objects.tiles.push(Tile {
                     lo,
                     hi,
                     roads: at.0,
                     range: start..start + 1,
+                    models: slot..slot + usize::from(modelled),
                 }),
+            }
+            if modelled {
+                objects.models.push(start);
             }
             tile = Some(at);
             objects.bounds.push((lo, hi));
@@ -412,6 +434,18 @@ impl Objects {
         let instances = self.instances.get(tile.range.clone()).unwrap_or_default();
         let bounds = self.bounds.get(tile.range.clone()).unwrap_or_default();
         instances.iter().zip(bounds.iter().copied())
+    }
+
+    /// The instances of `tile` that have a model: where they are in [`Objects::instances`], with their boxes on the
+    /// map.
+    pub(crate) fn with_model(
+        &self,
+        tile: &Tile,
+    ) -> impl Iterator<Item = (usize, &Instance, (DVec3, DVec3))> {
+        tile.models.clone().filter_map(move |slot| {
+            let index = *self.models.get(slot)?;
+            Some((index, self.instances.get(index)?, *self.bounds.get(index)?))
+        })
     }
 }
 
@@ -500,7 +534,7 @@ impl ObjectSet {
     }
 
     /// Whether the object of `instance` is still there.
-    fn has(&self, instance: &Instance) -> bool {
+    pub(crate) fn has(&self, instance: &Instance) -> bool {
         !self.gone.contains(&instance.key)
     }
 

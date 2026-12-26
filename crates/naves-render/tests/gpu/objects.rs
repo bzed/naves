@@ -56,6 +56,7 @@ fn block(
         bbox_max: [half[0], tall, half[1]],
         kind,
         lift: [0.0; 4],
+        model: None,
     }
 }
 

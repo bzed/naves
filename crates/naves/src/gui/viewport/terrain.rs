@@ -1601,6 +1601,7 @@ mod gpu_callback {
             bbox_max: [10.0, 4.0, 10.0],
             kind: naves_render::StandInKind::Building,
             lift: [0.0; 4],
+            model: None,
         };
         {
             let mut scene = scene.write().unwrap();

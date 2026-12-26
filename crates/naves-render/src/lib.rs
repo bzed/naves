@@ -3,12 +3,14 @@
 
 //! Náves 3D view: the camera, the terrain tiles and the wgpu renderer.
 mod camera;
+mod choose;
 mod gpu;
 mod models;
 mod objects;
 mod objects_gpu;
 mod terrain;
 pub use camera::{Camera, CameraInput, Ground, Ray, ViewPreset};
+pub use choose::{Chosen, MIN_PIXELS, TRIANGLE_BUDGET, choose_models};
 /// The vector types of the camera, so that users need no `glam` of their own.
 pub use glam::{DVec2, DVec3};
 pub use gpu::{

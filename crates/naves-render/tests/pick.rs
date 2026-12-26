@@ -44,6 +44,7 @@ fn block(id: u64, at: [f32; 3], half: f32, tall: f32) -> Instance {
         bbox_max: [half, tall, half],
         kind: StandInKind::Building,
         lift: [0.0; 4],
+        model: None,
     }
 }
 
