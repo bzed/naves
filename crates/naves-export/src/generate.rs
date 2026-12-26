@@ -11583,12 +11583,17 @@ fn earthwork_strips(
     net: &PlacedNetwork,
     graph: &RoadGraph,
 ) -> Vec<RoadStrip> {
-    let off: BTreeSet<&str> = graph
-        .stretches
-        .iter()
-        .filter(|s| !s.earthwork)
-        .map(|s| s.id.as_str())
-        .collect();
+    let ids = |earthwork: bool| {
+        let own = graph.stretches.iter();
+        own.filter(move |s| s.earthwork == earthwork)
+            .map(|s| s.id.as_str())
+    };
+    // the slots name a part of a road (`<id>/look1`) by the id of the road, which no stretch may have any more
+    let road = |id| naves_core::roadnet::slot_stretch_ids(id);
+    let shaped: BTreeSet<&str> = ids(true).flat_map(road).collect();
+    let mut off: BTreeSet<&str> = ids(false).flat_map(road).collect();
+    off.retain(|id| !shaped.contains(id));
+    off.extend(ids(false));
     if off.is_empty() {
         return strips.to_vec();
     }
@@ -14149,6 +14154,30 @@ mod tests {
         assert_eq!(given[1], strips[1]);
         // a junction of an earthwork road and an earthwork-free one keeps its earthwork
         assert_eq!(given[2], strips[2]);
+    }
+
+    #[test]
+    fn what_is_left_of_an_earthwork_free_road_is_not_given_to_conform() {
+        // the first part of the road, `1:1-2`, is gone; the second road's first part is, too
+        let graph = RoadGraph {
+            stretches: vec![
+                plain_stretch("1:1-2/look1", false),
+                plain_stretch("2:2-3/look1", true),
+            ],
+            crossings: Vec::new(),
+        };
+        let net = PlacedNetwork {
+            roads: vec![placed("1:1-2/look1"), placed("2:2-3/look1")],
+            ..PlacedNetwork::default()
+        };
+        let strips = [strip_on(0), strip_on(1)];
+        let given = earthwork_strips(&strips, &net, &graph);
+        assert_eq!(given[0].joints, Vec::new());
+        assert_eq!(given[1], strips[1]);
+        // a part that has earthwork keeps the pieces of the road on its earthwork: they do not tell the parts apart
+        let mut mixed = graph;
+        mixed.stretches.push(plain_stretch("1:1-2/look2", true));
+        assert_eq!(earthwork_strips(&strips, &net, &mixed), strips);
     }
 
     #[test]
