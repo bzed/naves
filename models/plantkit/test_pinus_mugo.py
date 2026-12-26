@@ -478,12 +478,19 @@ class Bush(unittest.TestCase):
     def test_the_materials_of_the_levels_react_alike_to_light_and_wind(self):
         """Else the bush changes its colour where the level changes, or shoots leave their stems in the wind."""
         near, sheet, far, trunk = (material(name) for name in ("leaves", "branches", "far", "trunk"))
-        for name in ("ambient", "diffuse", "treeColorization", "emmisive"):
+        for name in ("ambient", "diffuse", "emmisive"):
             self.assertEqual(near[name], sheet[name], name)
             self.assertEqual(near[name], far[name], name)
         self.assertEqual(near["forcedDiffuse"], sheet["forcedDiffuse"])
         for of_near, of_far in zip(near["forcedDiffuse"][:3], far["forcedDiffuse"]):
             self.assertTrue(1.0 <= of_far / of_near <= 1.15, (of_near, of_far))
+        self.assertEqual(near["treeColorization"], sheet["treeColorization"])
+        self.assertEqual(near["treeColorization"][:2], far["treeColorization"][:2])
+        # it lights the edges of the pictures: with the number of the near levels the far one has a dark rim
+        self.assertGreater(far["treeColorization"][2], near["treeColorization"][2])
+        self.assertEqual(near["plantWind"], sheet["plantWind"])
+        # with 0 in the first two the game moves nothing, not even by the wind mask
+        self.assertGreater(min(near["plantWind"][:2]), 0.0)
         self.assertEqual(len({m["plantWind"][:2] for m in (near, sheet, far, trunk)}), 1)
         # white is what leaves the colour as it is; a half makes the picture several times darker
         self.assertIn("color(1,1,1,1,MC)", (MATERIALS / "far.rvmat").read_text())

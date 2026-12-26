@@ -14,7 +14,7 @@ specularPower = 1;
 PixelShaderID = "TreeAdvTrunk";
 VertexShaderID = "TreeAdvTrunk";
 // Without a wind mask the stems only sway as a whole, as in far.rvmat.
-plantWind[] = {0.01, 0.01, 1, 0.5};
+plantWind[] = {0.02, 0.02, 0, 0};
 class Stage1
 {
 	texture = "naves\plants\pinus_mugo\pinusmugo_bark_no.paa";

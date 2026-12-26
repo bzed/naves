@@ -6,7 +6,8 @@
 // Light: our own numbers, chosen by the look in the game beside its bushes and grass, at noon and at dusk. The shader is
 // not documented; this is what each number did there. ambient shapes the light of the sun, diffuse multiplies the colour
 // of the picture, forcedDiffuse is the light without the sun: most of what is left at dusk. emmisive shines through with
-// the sun behind the bush, treeColorization tints; the third number makes levels 1 and 2 lighter than level 0.
+// the sun behind the bush. treeColorization tints; the higher its third number, the lighter the edges of the pictures, and
+// with them levels 1 and 2, which are nearly all edge at their distance.
 ambient[] = {0.05, 0.55, 0.2, 0.2};
 diffuse[] = {0.28, 0.3, 0.26, 1};
 forcedDiffuse[] = {0.42, 0.3, 0.26, 0.52};
@@ -15,9 +16,10 @@ specular[] = {0, 0, 0, 0};
 specularPower = 100;
 PixelShaderID = "TreeAdv";
 VertexShaderID = "TreeAdv";
-// The first two numbers are the same in trunk.rvmat and far.rvmat, so that shoots stay on their stems. The other two
-// move the shoots by the wind mask.
-plantWind[] = {0.01, 0.01, 50, 2.5};
+// Our own, measured in the game too. The first two move the whole plant a little; they are the same in trunk.rvmat and
+// far.rvmat, so that shoots stay on their stems, and with 0 nothing moves at all. The fourth says how far the wind mask
+// moves the shoots: 1 is little, for a stiff bush; 2.5 moves them twice as far, 5 five times. The third showed no effect.
+plantWind[] = {0.02, 0.02, 25, 1};
 treeColorization[] = {-0.1, -25, 4, 0};
 class Stage1
 {

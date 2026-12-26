@@ -467,10 +467,11 @@ def _near_level(shape, sheet, number):
 
 
 def far_cards(shape):
-    """The pictures of the whole bush: two upright ones and one that lies, for the view from a slope. For each the corners,
-    counter-clockwise from its front with the lower left one first."""
+    """The planes from which the pictures of the whole bush are taken: two upright ones, which the far level shows as they
+    are, and one from above, which it shows as a roof (`_roof`). For each the corners, counter-clockwise from its front with
+    the lower left one first."""
     w, h = 0.5 * shape.width, shape.height
-    # where the crown begins: any higher, and what is below it is black in its shadow, with a straight edge
+    # where the crown begins; the eaves of the roof are at this height
     z = shape.skirt * h
     return [((-w, 0.0, 0.0), (w, 0.0, 0.0), (w, 0.0, h), (-w, 0.0, h)),
             ((0.0, -w, 0.0), (0.0, w, 0.0), (0.0, w, h), (0.0, -w, h)),
