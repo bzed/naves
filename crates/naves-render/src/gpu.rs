@@ -4,7 +4,7 @@
 //! The wgpu renderer: terrain tiles draped with one texture per map layer, drawn into any colour target (the
 //! GUI's surface or an offscreen texture).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
@@ -12,7 +12,9 @@ use std::task::{Context, Poll, Waker};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::objects_gpu::{ObjectLook, ObjectsGpu};
+use crate::models::ModelMesh;
+use crate::models_gpu::ModelsGpu;
+use crate::objects_gpu::{ObjectLook, ObjectsGpu, Viewed};
 use crate::{Camera, Marks, ObjectSet, Terrain};
 
 /// The most layers one scene can carry.
@@ -31,6 +33,9 @@ const OFFSCREEN_COLOUR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const CACHE_LIMIT: usize = 2048;
 /// The nearest distance drawn, in metres.
 pub(crate) const NEAR_M: f64 = 0.5;
+
+/// The models that the scene holds, by the path that an instance names: those that the window has read so far.
+pub type LoadedModels = Arc<BTreeMap<Arc<str>, Arc<ModelMesh>>>;
 
 /// A whole-map picture, north up.
 #[derive(Clone, Debug)]
@@ -60,6 +65,8 @@ pub struct Scene {
     pub look: ObjectLook,
     /// The objects that are selected or under the pointer.
     pub marks: Marks,
+    /// The models that an object may be drawn as; an object whose model is not here keeps its box.
+    pub models: LoadedModels,
 }
 
 /// Why an offscreen render failed.
@@ -118,6 +125,7 @@ pub struct Renderer {
     instances: Option<wgpu::Buffer>,
     uploads: u64,
     objects: ObjectsGpu,
+    models: ModelsGpu,
 }
 
 impl Renderer {
@@ -145,6 +153,8 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let blank = upload_image(device, queue, &image::RgbaImage::new(1, 1)).0;
+        let objects = ObjectsGpu::new(device, format, depth);
+        let models = ModelsGpu::new(device, queue, objects.globals_layout(), format, depth);
         Renderer {
             pipeline,
             layout,
@@ -159,7 +169,8 @@ impl Renderer {
             draws: Vec::new(),
             instances: None,
             uploads: 0,
-            objects: ObjectsGpu::new(device, format, depth),
+            objects,
+            models,
         }
     }
 
@@ -167,13 +178,31 @@ impl Renderer {
     /// opacities, marks or the camera adds nothing).
     #[must_use]
     pub fn uploads(&self) -> u64 {
-        self.uploads + self.objects.uploads()
+        self.uploads + self.objects.uploads() + self.models.uploads()
     }
 
     /// How many boxes the last frame drew: those of the tiles in view (for tests and measurements).
     #[must_use]
     pub fn boxes_drawn(&self) -> u64 {
         self.objects.boxes_drawn()
+    }
+
+    /// How many objects the last frame drew as their model.
+    #[must_use]
+    pub fn models_drawn(&self) -> u64 {
+        self.models.models_drawn()
+    }
+
+    /// How many triangles those models had.
+    #[must_use]
+    pub fn triangles_drawn(&self) -> u64 {
+        self.models.triangles_drawn()
+    }
+
+    /// Whether a wanted model is not on the card yet: another frame sends it.
+    #[must_use]
+    pub fn is_sending_models(&self) -> bool {
+        self.models.is_sending_models()
     }
 
     /// Brings the GPU up to date for this frame: uploads the tiles in view and the drapes whose generation changed,
@@ -256,8 +285,15 @@ impl Renderer {
             sun,
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        // first the models, so that the boxes of the objects that are drawn as them step back in this frame
+        self.models.prepare(device, queue, scene, camera, size);
+        let view = Viewed {
+            camera,
+            view_proj,
+            size,
+        };
         self.objects
-            .prepare(device, queue, scene, camera, view_proj, size);
+            .prepare(device, queue, scene, view, self.models.drawn());
     }
 
     /// Draws what `prepare` set up. The pass needs a colour target and a depth buffer cleared to [`DEPTH_CLEAR`].
@@ -277,7 +313,7 @@ impl Renderer {
                 pass.draw_indexed(0..tile.count, 0, i..i + 1);
             }
         }
-        self.objects.paint(pass);
+        self.objects.paint(pass, &self.models);
     }
 
     /// Uploads `drape` into its slot when its generation is new; true when something was uploaded.
@@ -622,6 +658,24 @@ impl OffscreenRenderer {
     #[must_use]
     pub fn boxes_drawn(&self) -> u64 {
         self.renderer.boxes_drawn()
+    }
+
+    /// See [`Renderer::models_drawn`].
+    #[must_use]
+    pub fn models_drawn(&self) -> u64 {
+        self.renderer.models_drawn()
+    }
+
+    /// See [`Renderer::triangles_drawn`].
+    #[must_use]
+    pub fn triangles_drawn(&self) -> u64 {
+        self.renderer.triangles_drawn()
+    }
+
+    /// See [`Renderer::is_sending_models`].
+    #[must_use]
+    pub fn is_sending_models(&self) -> bool {
+        self.renderer.is_sending_models()
     }
 
     /// Draws the scene into an RGBA picture of `size` (width, height).

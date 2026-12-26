@@ -13,11 +13,11 @@ use naves_render::{
 
 use super::{flat_scene, gpu, near};
 
-const SIZE: (u32, u32) = (200, 200);
-const GROUND: f32 = 10.0;
+pub(super) const SIZE: (u32, u32) = (200, 200);
+pub(super) const GROUND: f32 = 10.0;
 
 /// A look with one plain colour per kind.
-fn look() -> ObjectLook {
+pub(super) fn look() -> ObjectLook {
     ObjectLook {
         road: [0.2, 0.2, 0.2],
         bridge: [0.9, 0.9, 0.1],
@@ -35,7 +35,7 @@ fn look() -> ObjectLook {
 }
 
 /// A box of `kind`, `half` metres to each side and `tall` high, at `at`, turned by `heading` degrees clockwise.
-fn block(
+pub(super) fn block(
     id: u64,
     kind: StandInKind,
     at: [f32; 3],
@@ -60,7 +60,7 @@ fn block(
     }
 }
 
-fn scene_with(instances: Vec<Instance>) -> Scene {
+pub(super) fn scene_with(instances: Vec<Instance>) -> Scene {
     let mut scene = flat_scene([40, 90, 40, 255]);
     let objects = Objects::new(instances, &scene.terrain);
     scene.objects = vec![ObjectSet::new(Arc::new(objects), 1.0)];
@@ -69,7 +69,7 @@ fn scene_with(instances: Vec<Instance>) -> Scene {
 }
 
 /// From the south and above, looking at the middle of the 64 m map.
-fn from_the_south() -> Camera {
+pub(super) fn from_the_south() -> Camera {
     Camera {
         eye: DVec3::new(32.0, 2.0, 30.0),
         pitch: -30.0_f64.to_radians(),
@@ -78,7 +78,7 @@ fn from_the_south() -> Camera {
 }
 
 /// The pixel a point of the map is drawn at.
-fn pixel(img: &RgbaImage, camera: &Camera, at: DVec3) -> [u8; 4] {
+pub(super) fn pixel(img: &RgbaImage, camera: &Camera, at: DVec3) -> [u8; 4] {
     let aspect = f64::from(img.width()) / f64::from(img.height());
     let clip = camera.view_proj(aspect, 0.5, 1000.0) * (at - camera.eye).as_vec3().extend(1.0);
     let (x, y) = (clip.x / clip.w, clip.y / clip.w);
@@ -100,17 +100,17 @@ fn pixel(img: &RgbaImage, camera: &Camera, at: DVec3) -> [u8; 4] {
 }
 
 /// `colour` as a surface facing `normal` shows it in the sun.
-fn lit(colour: [f32; 3], normal: [f32; 3]) -> [f32; 3] {
+pub(super) fn lit(colour: [f32; 3], normal: [f32; 3]) -> [f32; 3] {
     let el = SUN_ELEVATION_DEG.to_radians();
     let dot = (normal[2] * el.sin() - normal[1] * el.cos()).max(0.0);
     colour.map(|c| c * 255.0 * (AMBIENT + (1.0 - AMBIENT) * dot))
 }
 
-fn is(got: [u8; 4], want: [f32; 3]) -> bool {
+pub(super) fn is(got: [u8; 4], want: [f32; 3]) -> bool {
     got.iter().zip(want).all(|(&g, w)| near(g, w))
 }
 
-fn is_ground(p: [u8; 4]) -> bool {
+pub(super) fn is_ground(p: [u8; 4]) -> bool {
     is(
         p,
         lit([40.0 / 255.0, 90.0 / 255.0, 40.0 / 255.0], [0.0, 0.0, 1.0]),

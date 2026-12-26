@@ -19,8 +19,8 @@ use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::imagery::TileImagery;
 use naves_core::render::{MapLayer, Overlay, RenderRequest, render_layer, render_topdown};
 use naves_render::{
-    Camera, CameraInput, DEPTH_CLEAR, DVec2, DVec3, Drape, Ground, Hit, MAX_LAYERS, Marks,
-    ObjectLook, ObjectSet, Renderer, Scene, StandInKind, Terrain, Tiling, ViewPreset,
+    Camera, CameraInput, DEPTH_CLEAR, DVec2, DVec3, Drape, Ground, Hit, LoadedModels, MAX_LAYERS,
+    Marks, ObjectLook, ObjectSet, Renderer, Scene, StandInKind, Terrain, Tiling, ViewPreset,
 };
 
 use super::gizmo::GizmoPointer;
@@ -179,6 +179,7 @@ impl TerrainViewport {
                 objects: Vec::new(),
                 look: ObjectLook::default(),
                 marks: Marks::default(),
+                models: LoadedModels::default(),
             };
             self.scene = Some(Arc::new(RwLock::new(scene)));
         } else if fresh_heights && let Some(Ok(mut scene)) = self.scene.as_ref().map(|s| s.write())
@@ -1388,6 +1389,7 @@ mod gpu_callback {
             objects: Vec::new(),
             look: ObjectLook::default(),
             marks: Marks::default(),
+            models: LoadedModels::default(),
         }))
     }
 

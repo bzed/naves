@@ -6,6 +6,7 @@ mod camera;
 mod choose;
 mod gpu;
 mod models;
+mod models_gpu;
 mod objects;
 mod objects_gpu;
 mod terrain;
@@ -14,8 +15,8 @@ pub use choose::{Chosen, MIN_PIXELS, TRIANGLE_BUDGET, choose_models};
 /// The vector types of the camera, so that users need no `glam` of their own.
 pub use glam::{DVec2, DVec3};
 pub use gpu::{
-    AMBIENT, DEPTH_CLEAR, Drape, MAX_LAYERS, OffscreenRenderer, RenderError, Renderer,
-    SUN_ELEVATION_DEG, Scene, render_offscreen,
+    AMBIENT, DEPTH_CLEAR, Drape, LoadedModels, MAX_LAYERS, OffscreenRenderer, RenderError,
+    Renderer, SUN_ELEVATION_DEG, Scene, render_offscreen,
 };
 pub use models::{
     MAX_TEXTURE_SIDE, MeshError, MeshSurface, ModelMesh, ModelTexture, ModelVertex, SurfaceLook,
