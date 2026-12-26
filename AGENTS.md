@@ -98,6 +98,8 @@ skill has `make-server-tree.sh`, `free-ports.sh` and `dayz-client-headless.sh`).
   the Wine prefix, see below). It probably takes only a folder name or a path inside the install, like `-mod=`
   (not verified).
 - **One game at a time**, and stop it as soon as you have what you need (`dayz-client-headless.sh stop`).
+  Look for a running client first with `pgrep -f '[D]ayZ(Diag)?_x64\.exe'` and start nothing if there is one: it may be
+  the player's. `pgrep -x DayZ_x64.exe` never finds it, because the process is named `enfMain`.
 - **A control run** (the same client against a vanilla Livonia server, no mod) tells a broken setup from a broken
   map; do it before suspecting the map.
 - The client log is in the Wine prefix: `<Steam>/steamapps/compatdata/221100/pfx/drive_c/users/steamuser/AppData/Local/DayZ/`

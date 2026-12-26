@@ -46,6 +46,7 @@ use naves_core::project::{ImageryFile, Project, ProjectError, TreeCoverFile};
 use naves_core::reroute::{Candidate, RerouteReport, ZoneOutcome};
 use naves_core::roadplace::PlaceError;
 use naves_core::smooth::SmoothReport;
+use naves_core::stop::Stop;
 use naves_core::surface::{SurfaceClass, SurfaceError};
 use naves_core::weather::RealWeather;
 use naves_formats::paa::{ColourTags, PaaError, with_colour_tags};
@@ -133,6 +134,9 @@ pub enum BuildError {
     /// The project file cannot be loaded.
     #[error(transparent)]
     Project(#[from] ProjectError),
+    /// The map was not wanted any more ([`naves_core::stop::Stop`]).
+    #[error(transparent)]
+    Stopped(#[from] naves_core::stop::Stopped),
     /// There is no elevation data to build from.
     #[error("the project has no elevation data: add DEM files to sources.dem in naves.toml")]
     NoDem,
@@ -2256,6 +2260,21 @@ pub fn build_with(
     stages: Stages,
     progress: &dyn Fn(&str),
 ) -> Result<BuildOutput, BuildError> {
+    build_until(project_dir, tools, stages, &Stop::NEVER, progress)
+}
+
+/// [`build_with`] that ends early once `stop` is asked, as long as the map is generated and nothing is written: from there on it
+/// runs to its end, so that the build folder is never left half made.
+///
+/// # Errors
+/// As [`build`], and [`BuildError::Stopped`].
+pub fn build_until(
+    project_dir: &Path,
+    tools: &Tools,
+    stages: Stages,
+    stop: &Stop,
+    progress: &dyn Fn(&str),
+) -> Result<BuildOutput, BuildError> {
     let thread_count = crate::threads::threads(stages.threads, &|key| std::env::var_os(key))?;
     progress("Loading the project");
     // External tools run in other working directories, so every path they get must be absolute.
@@ -2268,7 +2287,7 @@ pub fn build_with(
         ..stages
     };
     crate::threads::in_pool_with_progress(thread_count, progress, |report| {
-        build_with_in_pool(project_dir, &project, tools, stages, report)
+        build_with_in_pool(project_dir, &project, tools, stages, stop, report)
     })?
 }
 
@@ -2300,11 +2319,20 @@ fn generate_for_build(
     project: &Project,
     tools: &Tools,
     stages: Stages,
+    stop: &Stop,
     progress: &dyn Fn(&str),
 ) -> Result<Generated, BuildError> {
     let without = WithoutPlants::Refuse;
-    let mut generated =
-        generate_in_pool(project_dir, project, tools, stages, None, without, progress)?;
+    let mut generated = generate_in_pool(
+        project_dir,
+        project,
+        tools,
+        stages,
+        None,
+        without,
+        stop,
+        progress,
+    )?;
     add_source_notices(project_dir, project, &mut generated);
     Ok(generated)
 }
@@ -2314,6 +2342,7 @@ fn build_with_in_pool(
     project: &Project,
     tools: &Tools,
     stages: Stages,
+    stop: &Stop,
     progress: &dyn Fn(&str),
 ) -> Result<BuildOutput, BuildError> {
     check_plants(project_dir, project, stages, tools)?;
@@ -2322,7 +2351,7 @@ fn build_with_in_pool(
     chosen.check_edits(project, project_dir)?;
     let mpmissions = tools.dayz_server.join("mpmissions");
     let with_loot = loot_classes(&mpmissions)?;
-    let mut generated = generate_for_build(project_dir, project, tools, stages, progress)?;
+    let mut generated = generate_for_build(project_dir, project, tools, stages, stop, progress)?;
     let heightmap = &generated.heightmap;
 
     let imagery = tracing::debug_span!("stage.load_imagery")
@@ -2361,6 +2390,8 @@ fn build_with_in_pool(
     warnings.extend(chosen.warnings.iter().cloned());
 
     check_models(project, &generated, &mut chosen, tools, &mut warnings)?;
+    // the last look: from here on files are written
+    stop.check()?;
     layout.clean()?;
 
     let (general, listing) =
@@ -2529,10 +2560,13 @@ mod tests {
         }
         let river = "dz\\water\\streams\\river_24_12.p3d";
         let stones = "dz\\water\\streambed\\misc\\stones_sand_bar.p3d";
+        let streambed = "dz\\water\\streambed\\streambed_moss_short_straight.p3d";
         for (preset, model) in [
             ("water", river),
             ("water-2", river),
+            ("water", streambed),
             ("water-stones", stones),
+            ("water-boulders", stones),
         ] {
             assert!(own(Some(preset), model), "{preset} {model}");
             assert!(!own(None, model), "{model}");

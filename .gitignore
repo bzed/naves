@@ -24,5 +24,6 @@ debian/files
 debian/naves.1.gz
 debian/debhelper-build-stamp
 *.profraw
+__pycache__/
 core.*
 examples/*/dem/

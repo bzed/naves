@@ -471,6 +471,34 @@ fn plural(number: usize, one: &str, many: &str) -> String {
     }
 }
 
+/// Whether every point of a path, sampled every metre along the line (its vertices included), lies in some lot of
+/// `lots` or within [`LOT_INSIDE_TOL_M`] of its edge. It may pass from one lot into another that touches it: the lots
+/// of one group share one surface.
+#[must_use]
+pub fn line_in_lots(points: &[(f64, f64)], lots: &[LotArea]) -> bool {
+    let mut samples: Vec<(f64, f64)> = points.to_vec();
+    for pair in points.windows(2) {
+        if let [a, b] = pair {
+            let length = (b.0 - a.0).hypot(b.1 - a.1);
+            if !length.is_finite() {
+                return false;
+            }
+            let steps = length.ceil().clamp(1.0, 1.0e5);
+            let mut i = 1.0;
+            while i < steps {
+                let f = i / steps;
+                samples.push((a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f));
+                i += 1.0;
+            }
+        }
+    }
+    !samples.is_empty()
+        && samples.iter().all(|&p| {
+            lots.iter()
+                .any(|lot| contains(lot, p) || edge_distance(lot, p) <= LOT_INSIDE_TOL_M)
+        })
+}
+
 /// How many lots of a report there are, by kind, outcome, form and reason, and by surface class.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LotCounts {

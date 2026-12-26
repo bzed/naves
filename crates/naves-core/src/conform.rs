@@ -366,6 +366,78 @@ fn core_vertices(strip: &RoadStrip, grid: Grid, reach: f64) -> BTreeMap<usize, V
     found
 }
 
+/// The vertices the `strips` and the lots of `areas` stand on, one flag per vertex of `base`: within half a strip's
+/// width and `beside_m` metres of its line, and in a lot or `beside_m` metres from it. The ground under a bridge is
+/// nobody's, and beside it the footprint ends flat at the abutment, as the shaping of the terrain has it.
+///
+/// A road is as flat across as the vertices of every cell it touches, so with one cell of `beside_m` nothing else has a
+/// say in the ground it runs on. The water leaves these to it ([`crate::water::beds::carve_beside`]).
+#[must_use]
+pub fn footprint(
+    base: &Heightmap,
+    strips: &[RoadStrip],
+    areas: &[AreaPatch],
+    beside_m: f64,
+) -> Vec<bool> {
+    let grid = Grid::new(
+        usize::try_from(base.size).unwrap_or(0),
+        f64::from(base.cell_m),
+    );
+    let mut on = vec![false; base.h.len()];
+    if grid.size == 0 || !(grid.cell.is_finite() && grid.cell > 0.0) {
+        return on;
+    }
+    for strip in strips {
+        for vertex in core_vertices(strip, grid, strip.half_width + beside_m).into_keys() {
+            if let Some(flag) = on.get_mut(vertex) {
+                *flag = true;
+            }
+        }
+    }
+    for area in areas {
+        for vertex in vertices_of_area(area, grid, beside_m) {
+            if let Some(flag) = on.get_mut(vertex) {
+                *flag = true;
+            }
+        }
+    }
+    on
+}
+
+/// The vertices in the lot `area` and within `beside_m` metres of it.
+fn vertices_of_area(area: &AreaPatch, grid: Grid, beside_m: f64) -> Vec<usize> {
+    let Some((low, high)) = area_bounds(area).filter(|_| area_is_finite(area)) else {
+        return Vec::new();
+    };
+    let last = grid.size.saturating_sub(1);
+    let span = |low: f64, high: f64| {
+        grid.nearest(low - beside_m).saturating_sub(1)
+            ..=(grid.nearest(high + beside_m) + 1).min(last)
+    };
+    span(low.1, high.1)
+        .flat_map(|row| span(low.0, high.0).map(move |col| row * grid.size + col))
+        .filter(|&vertex| {
+            let p = grid.position(vertex);
+            area.surface.contains(p) || area_edge_distance(&area.surface.polygons, p) <= beside_m
+        })
+        .collect()
+}
+
+/// The places of the vertices of `base` in the lot `area`, with their ground.
+pub(crate) fn area_vertices(area: &AreaPatch, base: &Heightmap) -> Vec<((f64, f64), f64)> {
+    let grid = Grid::new(
+        usize::try_from(base.size).unwrap_or(0),
+        f64::from(base.cell_m),
+    );
+    if grid.size == 0 || !(grid.cell.is_finite() && grid.cell > 0.0) {
+        return Vec::new();
+    }
+    vertices_of_area(area, grid, 0.0)
+        .into_iter()
+        .filter_map(|vertex| Some((grid.position(vertex), f64::from(*base.h.get(vertex)?))))
+        .collect()
+}
+
 /// A vertex under a bridge's deck, or within one and a half cells of its width: what it is held to.
 #[derive(Clone, Copy)]
 struct Under {
