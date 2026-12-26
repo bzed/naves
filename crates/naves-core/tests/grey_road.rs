@@ -347,6 +347,58 @@ fn a_grey_piece_that_fits_no_brown_one_is_not_used() {
 }
 
 #[test]
+fn a_brown_piece_without_a_grey_one_is_named() {
+    // a street of the grey set can then not follow every line a brown one follows
+    let less = catalog_after(|models| models.retain(|path, _| !path.contains("asf3sakhal_12")));
+    let named: Vec<&String> = less
+        .warnings()
+        .iter()
+        .filter(|w| w.contains("asf3_12"))
+        .collect();
+    assert_eq!(named.len(), 1, "{:?}", less.warnings());
+    // the complete set, and a game without the archive (which the build tells once), say nothing
+    let none = catalog_after(|models| models.retain(|path, _| !path.contains(GREY_PREFIX)));
+    for catalog in [synthetic_catalog(), none] {
+        assert!(
+            !catalog.warnings().iter().any(|w| w.contains("grey")),
+            "{:?}",
+            catalog.warnings()
+        );
+    }
+}
+
+#[test]
+fn a_grey_street_shorter_than_a_piece_between_brown_ones_leaves_no_gap() {
+    // 4 m of street: whichever way it goes, the brown pieces of both sides cover it or one grey piece does
+    for length in [2.0, 4.0, 8.0] {
+        let (a, b) = (333.0, 333.0 + length);
+        let features = [
+            tertiary(1, &[1, 2], &[(100.0, 500.0), (a, 500.0)]),
+            street(2, &[2, 3], &[(a, 500.0), (b, 500.0)]),
+            tertiary(3, &[3, 4], &[(b, 500.0), (600.0, 500.0)]),
+        ];
+        let net = place(&features, &synthetic_catalog());
+        assert_eq!(net.chains.len(), 1, "one road");
+        assert!(net.gaps.is_empty(), "{length}: {:?}", net.gaps);
+        assert!(net.overlays.is_empty() && net.joins_without_junction.is_empty());
+        let run: Vec<&PlacedRoad> = net.chains[0].iter().map(|&i| &net.roads[i]).collect();
+        for pair in run.windows(2) {
+            let step = (pair[1].start.x - pair[0].end.x).hypot(pair[1].start.y - pair[0].end.y);
+            assert!(step < 0.01, "{length}: {step} m between two pieces");
+        }
+        let grey: Vec<_> = run.iter().filter(|r| is_grey(r)).collect();
+        assert!(grey.len() <= 1, "{length}: {grey:?}");
+        for road in grey {
+            let middle = f64::midpoint(road.start.x, road.end.x);
+            assert!((a..=b).contains(&middle), "{length}: {middle}");
+        }
+        // no cap in the middle of the road
+        assert_eq!(caps(&net).len(), 2);
+        assert!(caps(&net).iter().all(|c| !is_grey(c)));
+    }
+}
+
+#[test]
 fn the_catalog_knows_the_grey_pieces_as_road_parts() {
     let catalog = synthetic_catalog();
     assert_eq!(catalog.grey().len(), catalog.pieces(Family::Asf3).len());

@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
   car parks it paved before; beside a tertiary or unclassified road it gives way (at junctions, and where the two run
   side by side only the tertiary road stays, and in heights the tertiary road comes first). Switched off, the rule
   changes nothing in a map.
+- The editor's list of models and the MCP tool `catalog_search` show the grey pieces of the 7 m road with their names and
+  sizes, in the group *Pieces, narrow asphalt, grey*.
 - Buildings placed by hand are listed for loot: every object of the map whose class the server mission knows
   (`mapgroupproto.xml` of `dayzOffline.enoch`) gets its entry in the built mission's `mapgrouppos.xml`. Loot itself
   also needs economy files made for the map, which Náves does not write yet.
@@ -582,6 +584,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A grey piece of the 7 m road (`asf3sakhal_*`) that is placed by hand lies like the brown one of its shape: its middle is
+  at the point it was placed at, and the ground is shaped to it unless the model says otherwise. It lay up to 12.5 m
+  beside the point. **A map that has such pieces already gets them in another place**: check them after the next build.
 - A road that ends under a road it has left before, such as a loop that comes back under its own start, is laid to its
   end. It could stop after a few pieces at the place where it crosses itself, without a finding.
 - With dayzmake-core 0.7.3 a chosen mod whose `addons` folder cannot be read is reported as unreadable with the reason,

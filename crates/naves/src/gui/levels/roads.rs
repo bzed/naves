@@ -6,7 +6,7 @@
 use eframe::egui::{self, Color32, RichText};
 use std::collections::BTreeMap;
 
-use naves_core::catalog::{Family, PieceCatalog};
+use naves_core::catalog::{Family, PieceCatalog, RoadPiece};
 use naves_core::checks::{DriveState, PieceCheck};
 use naves_core::features::{FeatureKind, classify};
 use naves_core::render::MapLayer;
@@ -292,21 +292,25 @@ fn catalog_item(
     })
 }
 
+/// The road pieces of the game's catalogue with the group the lists show them in. By family, since one group of
+/// hundreds of pieces is hard to scan; the grey pieces of the 7 m road follow the brown ones in a group of their own.
+pub(crate) fn piece_groups(catalog: &PieceCatalog) -> Vec<(Family, String, &[RoadPiece])> {
+    let mut groups = Vec::new();
+    for family in Family::ALL {
+        let group = format!("Pieces, {}", family_name(family).to_lowercase());
+        let grey = (family == Family::Asf3).then(|| format!("{group}, grey"));
+        groups.push((family, group, catalog.pieces(family)));
+        groups.extend(grey.map(|group| (family, group, catalog.grey())));
+    }
+    groups
+}
+
 /// One item for every road piece, junction and bridge of the game's catalogue.
 #[must_use]
 pub fn catalog_items(catalog: &PieceCatalog) -> Vec<PaletteItem> {
     let mut items: Vec<PaletteItem> = Vec::new();
-    for family in [
-        Family::Asf1,
-        Family::Asf2,
-        Family::Asf3,
-        Family::City,
-        Family::Grav,
-        Family::Mud,
-    ] {
-        // by family: one group of hundreds of pieces is hard to scan
-        let group = format!("Pieces, {}", family_name(family).to_lowercase());
-        for piece in catalog.pieces(family) {
+    for (family, group, pieces) in piece_groups(catalog) {
+        for piece in pieces {
             items.extend(catalog_item(
                 model_item(&piece.model, &group, piece.chord(), piece.width),
                 road_items::piece_name(piece),

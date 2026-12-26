@@ -2372,6 +2372,34 @@ fn a_road_part_placed_by_hand_keeps_its_position() {
 }
 
 #[test]
+fn a_grey_road_piece_placed_by_hand_lies_like_the_brown_one() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, INSIDE);
+    let catalog = naves_core::catalog::testing::synthetic_catalog();
+    // an arc: its middle is beside its author's zero in both directions
+    let grey = catalog
+        .grey()
+        .iter()
+        .find(|p| p.model.ends_with("_30 25.p3d"))
+        .unwrap();
+    let brown = catalog.brown_twin(grey).unwrap();
+    let at = (375.0, 375.0);
+    let mut placed = [Place::at(&grey.model, at), Place::at(&brown.model, at)];
+    for one in &mut placed {
+        one.yaw_deg = 30.0;
+    }
+    place(&proj, &p, &placed);
+    build(&proj, &env.tools(), &quiet).unwrap();
+    let grey_at = staged_transforms(&proj, &grey.model)[0];
+    let brown_at = staged_transforms(&proj, &brown.model)[0];
+    assert!(kept::same(grey_at, brown_at), "{grey_at:?} {brown_at:?}");
+    assert!(
+        (grey_at[9] - 375.0).abs() < 0.01 && (grey_at[11] - 375.0).abs() < 0.01,
+        "its middle is at the point: {grey_at:?}"
+    );
+}
+
+#[test]
 fn road_catalogue_parts_keep_their_position_and_a_placed_pipe_does_not() {
     let (_dir, env, proj) = setup();
     let p = roads_project(&proj);

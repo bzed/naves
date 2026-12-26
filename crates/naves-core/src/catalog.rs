@@ -1035,7 +1035,8 @@ impl PieceCatalog {
 
     /// Takes the grey pieces that a brown one matches ([`PieceCatalog::brown_twin`]), so that a road may change from
     /// one set to the other at any of them. The others are left out with a warning, and all of them where no straight
-    /// is among them: nothing is laid without one.
+    /// is among them: nothing is laid without one. A brown piece that has no grey one in a set that is used is named
+    /// too: a grey road can then not follow its line as a brown one does.
     fn take_grey(&mut self, found: Vec<RoadPiece>) {
         let mut grey = Vec::new();
         for piece in found {
@@ -1048,9 +1049,27 @@ impl PieceCatalog {
                 ));
             }
         }
-        if grey.iter().any(|p| p.kind == PieceKind::Straight) {
-            self.grey = grey;
+        if !grey.iter().any(|p| p.kind == PieceKind::Straight) {
+            return;
         }
+        let alone: Vec<String> = self
+            .pieces(Family::Asf3)
+            .iter()
+            .filter(|brown| {
+                !grey.iter().any(|piece| {
+                    self.brown_twin(piece)
+                        .is_some_and(|twin| twin.model == brown.model)
+                })
+            })
+            .map(|brown| {
+                format!(
+                    "the road piece {} has no grey one of its shape; grey roads are laid without it",
+                    brown.model
+                )
+            })
+            .collect();
+        self.warnings.extend(alone);
+        self.grey = grey;
     }
 
     /// Returns a clone of this catalog whose junction pieces of a bigger road may have a brown side arm where a grey

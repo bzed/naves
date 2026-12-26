@@ -1942,6 +1942,12 @@ async fn an_agent_places_a_model_found_by_search() {
         4,
         "a rectangle: {first}"
     );
+    // the grey pieces of the 7 m road are listed too, in a group of their own
+    let grey = json_of(&call(&f, "catalog_search", json!({"query": "asf3sakhal_25"})).await);
+    assert_eq!(
+        grey["models"][0]["group"], "Pieces, narrow asphalt, grey",
+        "{grey}"
+    );
 
     let placed = json_of(
         &call(
