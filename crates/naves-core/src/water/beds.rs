@@ -29,6 +29,10 @@
 //! reading and by the triangles of either diagonal, and lowers the vertices of the bed among the four corners by what it
 //! stands over the bank top less the channel's depth (S1: the bed keeps its full depth, so the water on it keeps its own). Nothing else changes, and a bed is never raised by it.
 //!
+//! **The bank of a river rises evenly** with the distance from its line, from the floor on: a floor that ends where a vertex
+//! lies outside the bed would step from vertex to vertex on a river aslant to the grid, and its shore with it. That is so for a
+//! bed of 12 m or more on a grid coarser than the bank is wide.
+//!
 //! **A bed narrower than two cells** cannot be shaped exactly on the terrain grid: it is a V of one cell width at the bed
 //! depth instead, and it is counted in [`Carved::narrow`] per class (spec 5.4). The V takes every vertex of the cells the
 //! centre line crosses, so that a line drawn between two rows of vertices or on a diagonal has its bed on both sides of it
@@ -140,6 +144,13 @@ fn v_height(distance: f64, bed: f64, bank_top: f64, slope: f64) -> f64 {
     let gentle = ((bank_top + V_TOP_M - bed) / V_SLOPE).max(0.0);
     bed + out.min(gentle) * V_SLOPE + (out - gentle).max(0.0) * slope
 }
+
+/// Half the width of the narrowest bed of a river that gets even banks, in metres: in a narrower one the banks of both sides
+/// would leave no floor.
+const EVEN_BANK_MIN_M: f64 = 6.0;
+
+/// How far outside the edge of the bed such a bank reaches the bank top, in metres: the water keeps its width with it.
+const EVEN_BANK_OUT_M: f64 = 1.6;
 
 /// How much a vertex must change, in metres, before the bed holds it: a vertex the carve leaves within this of its own
 /// ground is the ground's and not the bed's.
@@ -1067,6 +1078,23 @@ impl Bed<'_> {
         }
     }
 
+    /// Cuts `vertex` beyond the crest of a bank down to `cut`, or builds it up to `apron`; it is the water's own where `held`.
+    fn beyond_crest(
+        &mut self,
+        vertex: usize,
+        ground: f64,
+        (cut, apron): (Option<f64>, f64),
+        held: bool,
+    ) {
+        if let Some(cut) = cut {
+            self.cut(vertex, cut, ground);
+        }
+        self.fill(vertex, apron, ground);
+        if held && self.targets.contains_key(&vertex) {
+            self.inside.insert(vertex);
+        }
+    }
+
     /// Claims `vertex` at `height` only where that lies above its own ground: the apron a built bank falls away in, which
     /// is never a cut. A cut claimed for the same vertex wins, because [`Bed::claim`] keeps the lowest (ruling 4).
     fn fill(&mut self, vertex: usize, height: f64, ground: f64) {
@@ -1239,6 +1267,41 @@ fn place_of(base: &Heightmap, vertex: usize, cell: f64) -> Pt {
     (f64::from(col) * cell, f64::from(row) * cell)
 }
 
+/// The bank of a reach as it rises with the distance from its line: evenly for a river that is wide enough on a grid
+/// that is coarser than its bank is wide, and as a step at the edge of the bed otherwise.
+struct Bank {
+    /// How far from the line it reaches the bank top, and its slope; `None` for a step.
+    even: Option<(f64, f64)>,
+}
+
+impl Bank {
+    fn of(reach: &Reach, bed_half: f64, cell: f64) -> Bank {
+        let (_, depth, slope) = figures(reach.channel);
+        let coarse = cell > depth / slope;
+        let even = coarse && reach.class == WaterClass::River && bed_half >= EVEN_BANK_MIN_M;
+        Bank {
+            even: even.then_some((bed_half + EVEN_BANK_OUT_M, slope)),
+        }
+    }
+
+    /// How far over the bank top it stands `distance` metres from the line, for an even one.
+    fn up(&self, distance: f64) -> Option<f64> {
+        self.even.map(|(top, slope)| (distance - top) * slope)
+    }
+
+    /// The height of a vertex of the bed with its floor at `floor`.
+    fn floor(&self, floor: f64, bank_top: f64, distance: f64) -> f64 {
+        self.up(distance)
+            .map_or(floor, |up| floor.max(bank_top + up))
+    }
+
+    /// The height of a vertex of the crest, whose own `ground` over the bank top is cut no more than it has to be.
+    fn crest(&self, bank_top: f64, ground: f64, distance: f64) -> f64 {
+        let up = self.up(distance).unwrap_or(0.0);
+        (bank_top + up).min(bank_top.max(ground))
+    }
+}
+
 /// Digs the channel of `reach` into the terrain of `base` from the bank top of `levels`, over its whole length less the
 /// `spans` it leaves to a crossing.
 ///
@@ -1294,6 +1357,7 @@ fn dig_reach(
                 .get(&vertex)
                 .is_none_or(|&(_, along)| !taken.clears(vertex, along, SpanKind::LeftOut))
     });
+    let bank = Bank::of(reach, bed_half, cell);
     for (&vertex, &(distance, along)) in &nearest {
         if left_out(along) || roads.contains(&vertex) {
             continue;
@@ -1329,7 +1393,8 @@ fn dig_reach(
         }
         if in_bed.contains(&vertex) {
             // the bed of a narrow channel is the V of the cells its line crosses, at the bed depth, held
-            bed.claim(vertex, (bank_top - depth_m + taken.lift(along)).min(cap));
+            let floor = bank_top - depth_m + taken.lift(along);
+            bed.claim(vertex, bank.floor(floor, bank_top, distance).min(cap));
             // the road of a ford shapes the ground of its own footprint; it is tied to the height of the bed
             if !taken.clears(vertex, along, SpanKind::Ford) {
                 bed.inside.insert(vertex);
@@ -1341,7 +1406,8 @@ fn dig_reach(
             if uncut {
                 bed.fill(vertex, bank_top.min(cap), ground);
             } else {
-                bed.claim(vertex, bank_top.min(cap));
+                let height = bank.crest(bank_top, ground, distance);
+                bed.claim(vertex, height.min(cap));
             }
             if held {
                 bed.inside.insert(vertex);
@@ -1354,13 +1420,10 @@ fn dig_reach(
         // apron of a bank that was built falls away from the crest at that slope instead of standing as a wall (ruling I5,
         // N4); starting at the crest and not at the bed's edge leaves no ditch behind a bank on a fine grid (N10)
         let from_crest = (distance - bed_half - cell).max(0.0) * slope;
-        if !uncut {
-            bed.cut(vertex, bank_top + from_crest, ground);
-        }
-        bed.fill(vertex, (bank_top - from_crest).min(cap), ground);
-        if held && bed.targets.contains_key(&vertex) {
-            bed.inside.insert(vertex);
-        }
+        let up = bank.up(distance).unwrap_or(from_crest);
+        let cut = (!uncut).then_some(bank_top + up);
+        let apron = (bank_top - from_crest).min(cap);
+        bed.beyond_crest(vertex, ground, (cut, apron), held);
     }
     // a vertex the crossing took, each by its own place on the line: `dig_centre` reads no cell that has one
     let kept = |vertex: usize| {

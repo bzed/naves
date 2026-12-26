@@ -49,7 +49,8 @@ no water.
   ground along its outline and from the water that arrives at it.
 - **Beds.** Every reach and lake is dug into the terrain, also where that takes a deep cutting; banks are built up by at
   most 1 m, except where a lake backs the water up. The water of a river or a stream 8 m wide or more stands no higher than
-  the ground on its lower side. A **narrower stream or a creek lies in the ground**: its bed is a V, the water at least 0.6 m
+  the ground on its lower side. The banks of a river 12 m wide or more rise evenly with the distance from its line, so that its shore
+  runs smoothly also where it lies aslant to the terrain's grid; some of the 4 m steps of the grid are still to be seen. A **narrower stream or a creek lies in the ground**: its bed is a V, the water at least 0.6 m
   below the lowest ground within 6 m of its line, and no bank is built up for it (but where a lake backs it up). Roads and railways are shaped on top and may not fill a bed again, but no bed is dug under them.
   A waterway that starts or stops with no other water there does not do so at a wall: its bed runs out over 12 m for each
   metre of its depth, at most over half its length, and its water ends under the ground there. Where a stream or creek meets
