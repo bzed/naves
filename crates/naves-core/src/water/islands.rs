@@ -21,13 +21,13 @@ const ISLAND_UNDER_M: f64 = 0.3;
 /// How often the ground is looked through: what is dug can leave its neighbour as thin land.
 const PASSES: usize = 2;
 
-/// How high the edge of a sheet may stand over the ground beside it, and over the water beside it, in metres: a small step in
-/// the water is seen less than an island with bushes.
-const EDGE_OVER_M: f64 = 0.1;
-const STEP_OVER_M: f64 = 0.3;
+/// How high the edge of a sheet may stand over the ground beside it, and over the water beside it, in metres. The sheets are
+/// fitted to the ground as it is before: digging must not bare what is hidden.
+const EDGE_OVER_M: f64 = 0.05;
+const STEP_OVER_M: f64 = 0.1;
 
 /// How much more of the edges may show for the ground that is dug, in metres summed over the places read.
-const EDGES_MORE_M: f64 = 0.5;
+const EDGES_MORE_M: f64 = 0.1;
 
 /// How far apart the places are that are read around a vertex, in metres.
 const READ_M: f64 = 1.0;
