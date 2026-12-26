@@ -233,6 +233,54 @@ fn a_cancelled_call_leaves_no_generation_behind() {
 }
 
 #[test]
+fn the_roads_a_cancelled_call_brings_back_are_not_taken_for_those_of_the_edits() {
+    let mut a = agent(true);
+    step_until_settled(&mut a.h);
+    let built = a.app().roads_edits.as_ref().map(|e| e.ways.clone());
+    delete_a_way(a.app_mut(), 0);
+    let request = ClientRequest::CallToolRequest(CallToolRequest::new(CallToolRequestParams::new(
+        "roads_stats",
+    )));
+    let peer = a.peer.clone();
+    let call =
+        a.rt.block_on(peer.send_cancellable_request(request, PeerRequestOptions::default()))
+            .unwrap();
+    // the generation starts at once, from the edits of now; the test's own goes in its place, which does not end by itself
+    step_until(&mut a.h, |h| h.state().roads_before_agent.is_some());
+    let held = hold(a.app_mut());
+    a.rt.block_on(call.cancel(None)).unwrap();
+    step_until(&mut a.h, |h| h.state().roads_before_agent.is_none());
+    drop(held);
+    step_until(&mut a.h, |h| h.state().roads_stopping.is_none());
+    assert!(matches!(&a.app().roads, RoadsState::Ready(_)));
+    assert_eq!(
+        a.app().roads_edits.as_ref().map(|e| e.ways.clone()),
+        built,
+        "the edits the old roads were made from"
+    );
+    let whole = json!({"x0": 0, "y0": 0, "x1": 1500, "y1": 1500});
+    let listed = json_of(&a.call("objects_list", &whole));
+    assert_eq!(listed["note"], "build the roads to list the bridges");
+    let edit = json!({"object": "road/1:1-2/1", "action": "deleted"});
+    let refused = a.call("object_edit", &edit);
+    assert_eq!(refused.is_error, Some(true));
+    // and they are asked for as after any edit
+    assert!(a.app().edit.session().unwrap().dirty);
+}
+
+#[test]
+fn a_call_that_finds_nothing_to_generate_keeps_no_roads_to_go_back_to() {
+    let mut a = agent(true);
+    step_until_settled(&mut a.h);
+    // no OpenStreetMap file and no drawn way any more: there is nothing to generate
+    a.app_mut().form.project.sources.osm.clear();
+    a.app_mut().edit.session_mut().unwrap().dirty = true;
+    a.call("roads_stats", &json!({}));
+    assert!(a.app().roads_before_agent.is_none());
+    assert!(matches!(a.app().roads, RoadsState::NoOsm));
+}
+
+#[test]
 fn a_call_that_was_cancelled_before_the_editor_heard_it_starts_nothing() {
     let mut a = agent(true);
     step_until_settled(&mut a.h);

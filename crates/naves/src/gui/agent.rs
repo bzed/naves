@@ -35,6 +35,8 @@ pub(super) struct RoadsBefore {
     roads: RoadsState,
     problems: Vec<super::problems::Problem>,
     serial: u64,
+    /// The edits they were made from.
+    edits: Option<super::RoadsEdits>,
 }
 
 /// What a call that needs the roads hears while they are made.
@@ -428,13 +430,14 @@ impl NavesApp {
                     roads: self.roads.clone(),
                     problems: self.road_problems.clone(),
                     serial: self.roads_serial,
+                    edits: self.roads_edits.clone(),
                 };
                 self.regenerate();
-                self.roads_before_agent = Some(before);
-                return Ready::NotYet(
-                    self.roads_being_made()
-                        .unwrap_or_else(|| BEING_MADE.to_string()),
-                );
+                // no generation starts when there is nothing to place any more
+                if let Some(what) = self.roads_being_made() {
+                    self.roads_before_agent = Some(before);
+                    return Ready::NotYet(what);
+                }
             }
             match &self.roads {
                 RoadsState::Ready(generated) => Some(Arc::clone(generated)),
@@ -506,6 +509,7 @@ impl NavesApp {
             self.roads = before.roads;
             self.road_problems = before.problems;
             self.roads_serial = before.serial;
+            self.roads_edits = before.edits;
             self.old_roads = None;
             if let Some(session) = self.edit.session_mut() {
                 session.dirty = true;

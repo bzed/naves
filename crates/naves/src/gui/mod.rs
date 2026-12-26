@@ -3112,6 +3112,7 @@ fn roads_settings(project: &Project) -> RoadsSettings {
 }
 
 /// The edits a generation of the roads was made from. The ground is not among them: it does not move a road.
+#[derive(Clone)]
 struct RoadsEdits {
     ways: naves_core::edits::WayEdits,
     terrain: naves_core::edits::TerrainEdits,
