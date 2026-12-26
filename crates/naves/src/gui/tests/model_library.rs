@@ -4,6 +4,7 @@
 //! The models of the 3D view: the threads that read them, the memory they may take and the pictures they share.
 //! No GPU: the library and the scene are read, nothing is drawn.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -54,6 +55,21 @@ enum Answer {
     AnsweredThenPanic(ModelMesh),
 }
 
+/// What a stopped reader of the fake counts when its thread is gone: the value of a thread-local is dropped after the
+/// closure of the thread, and with it the queue of the thread, is gone.
+struct Gone(Arc<AtomicUsize>);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+thread_local! {
+    /// The counter of the reader that stopped in this thread, once it is there.
+    static GONE: RefCell<Option<Gone>> = const { RefCell::new(None) };
+}
+
 /// A source that reads nothing: it says which model it was given and waits for the test to answer it. A model can be
 /// read again, as long as the test answers each read.
 #[derive(Clone, Default)]
@@ -95,7 +111,7 @@ impl Fake {
         *self.stops.lock().unwrap() = Some(name.to_string());
     }
 
-    /// How often a reader stopped.
+    /// How often a reader stopped and its thread, with the queue it served, was gone.
     fn stopped(&self) -> usize {
         self.stopped.load(Ordering::SeqCst)
     }
@@ -147,7 +163,9 @@ impl ModelSource for Fake {
             let stops = self.stops.lock().unwrap().clone();
             if stops.is_some() && stops == name {
                 *self.stops.lock().unwrap() = None;
-                self.stopped.fetch_add(1, Ordering::SeqCst);
+                // counted when the thread is gone, not here: the queue of the thread is dropped after this
+                let stopped = Arc::clone(&self.stopped);
+                GONE.with(|gone| *gone.borrow_mut() = Some(Gone(stopped)));
                 return;
             }
         }
@@ -626,7 +644,14 @@ fn models_beyond_the_memory_are_not_read_in_circles() {
     until(&mut library, "two models", |library| {
         library.loaded().len() == 2
     });
-    // the third one is read as well, its size is not known yet, and given up when it is there
+    // the third one is given to a thread only now that the two are in: its size is not known yet, so it is read, and
+    // it is given up when it is there
+    library.want(&wanted);
+    assert_eq!(
+        read(&library, &wanted[2]),
+        1,
+        "the model beyond the memory is asked for once"
+    );
     answers[2].send(Answer::Mesh(mesh(1000))).ok();
     until(&mut library, "the model over the memory", |library| {
         !library.is_reading()
@@ -635,9 +660,10 @@ fn models_beyond_the_memory_are_not_read_in_circles() {
         library.poll();
         library.want(&wanted);
     }
-    assert!(
-        read(&library, &wanted[2]) <= 1,
-        "the model beyond the memory is read at most once: {}",
+    assert_eq!(
+        read(&library, &wanted[2]),
+        1,
+        "and not again while there is no room for it: {}",
         read(&library, &wanted[2])
     );
     assert!(library.triangles(&wanted[2]).is_none(), "it keeps its box");
