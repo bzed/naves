@@ -269,8 +269,9 @@ A model becomes a box again when it is too far to be seen at all: where its long
 the screen, the box says what stands there and the model is not read at all. A model that is being read, one that could
 not be read (a file that is damaged or missing), and one beyond what a frame may draw (10 million triangles of models) or
 beyond the memory for them (512 MiB, about a hundred large houses) keeps its box as well. The nearest models come first;
-where the memory fills, the wanted ones that are farthest away go first and then those that were out of sight longest,
-and a model that went is not read again while there is no room for it. Nothing of this is in a file: the view reads the models from the game and the mods.
+where the memory fills, the models that are out of sight go first, the one that has been out of sight longest before the
+others, and then the farthest of those that are in sight, and a model that went is not read again while there is no room
+for it. Nothing of this is in a file: the view reads the models from the game and the mods.
 
 Road pieces and junctions lie on the ground by their four corners. In the game they follow the ground everywhere; the
 view draws them over the ground between the corners where that is up to 43 cm higher. Far away, where the ground is drawn

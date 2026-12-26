@@ -109,6 +109,8 @@ struct Worker {
     jobs: Sender<Arc<str>>,
     /// How many jobs it has now.
     busy: usize,
+    /// Whether the thread is gone: its queue has no reader any more, and nothing sent to it would be read.
+    closed: bool,
 }
 
 /// The models of the 3D view: the threads that read them, and what came back.
@@ -290,6 +292,10 @@ impl ModelLibrary {
     fn plan(&self, wanted: &[Arc<str>]) -> Plan {
         let mut plan = Plan::default();
         for path in wanted {
+            // a model that failed keeps its box and no room: its size from before is not a place for it
+            if self.failed.contains(path) {
+                continue;
+            }
             let Some(taken) = self.sizes.get(path) else {
                 // its size is known once it is read: until then it takes no room, and it is read while there is room
                 if plan.bytes < self.memory {
@@ -309,8 +315,8 @@ impl ModelLibrary {
         plan
     }
 
-    /// Which loaded models the memory holds: the planned ones, then the others while there is room, the one that was
-    /// wanted longest ago first.
+    /// Which loaded models the memory holds: the planned ones, then the others while there is room, the ones that were
+    /// wanted last first, so that the one that was wanted longest ago goes first.
     fn keep(&self, wanted: &[Arc<str>]) -> BTreeSet<Arc<str>> {
         let plan = self.plan(wanted);
         let mut keep: BTreeSet<Arc<str>> = plan
@@ -368,27 +374,58 @@ impl ModelLibrary {
             if self.workers.is_empty() {
                 self.open_threads();
             }
-            // the thread with the fewest jobs: the near models do not wait behind one another
-            let Some(thread) = self
-                .workers
-                .iter()
-                .enumerate()
-                .filter(|(_, worker)| worker.busy < JOBS_PER_THREAD)
-                .min_by_key(|(_, worker)| worker.busy)
-                .map(|(thread, _)| thread)
-            else {
-                break;
-            };
-            let Some(worker) = self.workers.get_mut(thread) else {
-                break;
-            };
-            if worker.jobs.send(Arc::clone(path)).is_err() {
-                continue;
+            // a thread whose queue no reader serves takes nothing: the model goes to the one after it
+            loop {
+                let Some(thread) = self.thread_for_a_job() else {
+                    return;
+                };
+                let sent = match self.workers.get_mut(thread) {
+                    Some(worker) => worker.jobs.send(Arc::clone(path)).is_ok(),
+                    None => false,
+                };
+                if sent {
+                    if let Some(worker) = self.workers.get_mut(thread) {
+                        worker.busy += 1;
+                    }
+                    self.reading.insert(Arc::clone(path), thread);
+                    #[cfg(test)]
+                    self.asked.push(Arc::clone(path));
+                    break;
+                }
+                self.close(thread);
             }
-            worker.busy += 1;
-            self.reading.insert(Arc::clone(path), thread);
-            #[cfg(test)]
-            self.asked.push(Arc::clone(path));
+        }
+    }
+
+    /// The thread with the fewest jobs that has room for one, out of those that are still there: the near models do
+    /// not wait behind one another, and none is given to a thread that is gone.
+    fn thread_for_a_job(&self) -> Option<usize> {
+        self.workers
+            .iter()
+            .enumerate()
+            .filter(|(_, worker)| !worker.closed && worker.busy < JOBS_PER_THREAD)
+            .min_by_key(|(_, worker)| worker.busy)
+            .map(|(thread, _)| thread)
+    }
+
+    /// Takes a thread that is gone out of the choice, and gives up the models that were given to it: no answer comes
+    /// for them. The numbers of the other threads stay as they are, and `reading` keeps them.
+    fn close(&mut self, thread: usize) {
+        if let Some(worker) = self.workers.get_mut(thread) {
+            worker.closed = true;
+            worker.busy = 0;
+        }
+        let lost: Vec<Arc<str>> = self
+            .reading
+            .iter()
+            .filter(|(_, at)| **at == thread)
+            .map(|(path, _)| Arc::clone(path))
+            .collect();
+        for path in lost {
+            self.reading.remove(&path);
+            // once: the model keeps its box, and it is not read again by this library
+            tracing::warn!("no reader is left for the model {path}: it stays a box");
+            self.failed.insert(path);
         }
     }
 
@@ -407,7 +444,11 @@ impl ModelLibrary {
                 .name(format!("naves models {}", thread + 1))
                 .spawn(move || serve_models(&*source, &results, &queue, &ctx));
             match spawned {
-                Ok(_) => self.workers.push(Worker { jobs, busy: 0 }),
+                Ok(_) => self.workers.push(Worker {
+                    jobs,
+                    busy: 0,
+                    closed: false,
+                }),
                 Err(why) => {
                     tracing::warn!(
                         "a thread that reads the models of the 3D view is not there: {why}"
@@ -424,6 +465,8 @@ struct Jobs<'a> {
     queue: &'a Receiver<Arc<str>>,
     /// The model that the reader is at.
     at: Rc<RefCell<Option<Arc<str>>>>,
+    /// The model that the reader answered last.
+    answered: Rc<RefCell<Option<Arc<str>>>>,
     /// Whether the queue is closed, which is the end of this thread's work.
     ended: bool,
 }
@@ -437,6 +480,8 @@ impl Iterator for Jobs<'_> {
             return None;
         };
         *self.at.borrow_mut() = Some(Arc::clone(&path));
+        // a model that is taken again is not the one that was answered before: a panic on it is a failure of its own
+        *self.answered.borrow_mut() = None;
         Some(path)
     }
 }
@@ -457,6 +502,7 @@ fn serve_models(
         let mut jobs = Jobs {
             queue,
             at: Rc::clone(&at),
+            answered: Rc::clone(&answered),
             ended: false,
         };
         let given = Rc::clone(&answered);

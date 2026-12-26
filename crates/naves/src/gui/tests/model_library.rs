@@ -50,6 +50,8 @@ enum Answer {
     Failed(String),
     /// The panic that a damaged file gives the reader.
     Panic,
+    /// The model, and then the panic of a reader that dies while it puts it away.
+    AnsweredThenPanic(ModelMesh),
 }
 
 /// A source that reads nothing: it says which model it was given and waits for the test to answer it. A model can be
@@ -62,6 +64,9 @@ struct Fake {
     asked: Arc<Mutex<Vec<String>>>,
     /// How often the source was called for the models of a thread.
     served: Arc<AtomicUsize>,
+    /// The thread that stops after the model it answered, as one that dies does; and whether it stopped.
+    stops: Arc<Mutex<Option<String>>>,
+    stopped: Arc<AtomicUsize>,
 }
 
 impl Fake {
@@ -83,6 +88,16 @@ impl Fake {
     /// How often the source was called for the models of a thread.
     fn served(&self) -> usize {
         self.served.load(Ordering::SeqCst)
+    }
+
+    /// Makes the reader of the thread called `name` stop after the model it answered next.
+    fn stop_after_one(&self, name: &str) {
+        *self.stops.lock().unwrap() = Some(name.to_string());
+    }
+
+    /// How often a reader stopped.
+    fn stopped(&self) -> usize {
+        self.stopped.load(Ordering::SeqCst)
     }
 }
 
@@ -121,7 +136,19 @@ impl ModelSource for Fake {
             match given {
                 Some(Answer::Mesh(mesh)) => done(path, Ok(mesh)),
                 Some(Answer::Failed(why)) => done(path, Err(why)),
+                Some(Answer::AnsweredThenPanic(mesh)) => {
+                    done(Arc::clone(&path), Ok(mesh));
+                    panic!("the reader breaks after the answer of {path}");
+                }
                 Some(Answer::Panic) | None => panic!("the model {path} breaks the reader"),
+            }
+            // a reader that died: this one stops here, with the models it was given still in its queue
+            let name = std::thread::current().name().map(str::to_string);
+            let stops = self.stops.lock().unwrap().clone();
+            if stops.is_some() && stops == name {
+                *self.stops.lock().unwrap() = None;
+                self.stopped.fetch_add(1, Ordering::SeqCst);
+                return;
             }
         }
     }
@@ -599,6 +626,11 @@ fn models_beyond_the_memory_are_not_read_in_circles() {
     until(&mut library, "two models", |library| {
         library.loaded().len() == 2
     });
+    // the third one is read as well, its size is not known yet, and given up when it is there
+    answers[2].send(Answer::Mesh(mesh(1000))).ok();
+    until(&mut library, "the model over the memory", |library| {
+        !library.is_reading()
+    });
     for _ in 0..20 {
         library.poll();
         library.want(&wanted);
@@ -630,6 +662,10 @@ fn over_the_memory() {
     huge_answer.send(Answer::Mesh(mesh(30_000))).ok();
     until(&mut library, "the model that fits", |library| {
         library.triangles(&small).is_some()
+    });
+    // its size is known now, and it is given up: only then do the rounds of a view that does not change start
+    until(&mut library, "the model over the memory", |library| {
+        !library.is_reading()
     });
     for _ in 0..20 {
         library.poll();
@@ -675,6 +711,214 @@ fn a_panic_while_reading_costs_one_model() {
         "the broken one keeps its box"
     );
     assert_eq!(read(&library, &broken), 1, "and is not read again");
+}
+
+/// Polls for a few seconds at most, so that a model that no thread has any more is caught without the guard of a hang.
+fn settle(library: &mut ModelLibrary) -> bool {
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        library.poll();
+        if !library.is_reading() {
+            return true;
+        }
+        if Instant::now() > deadline {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_model_that_failed_takes_no_room() {
+    let fake = Fake::default();
+    let (broken, wanted) = (path("a\\broken.p3d"), path("b\\wanted.p3d"));
+    let (broken_answer, wanted_answer) = (fake.answer(&broken), fake.answer(&wanted));
+    let large = bytes(&mesh(1000));
+    // room for one and a half of them: one of the two at a time
+    let mut library = library(&fake, 1, large.saturating_mul(15) / 10);
+    // the wanted one is read, and the other one takes its place
+    library.want(std::slice::from_ref(&wanted));
+    wanted_answer.send(Answer::Mesh(mesh(1000))).ok();
+    until(&mut library, "the wanted model", |library| {
+        library.triangles(&wanted).is_some()
+    });
+    library.want(std::slice::from_ref(&broken));
+    broken_answer.send(Answer::Mesh(mesh(1000))).ok();
+    until(&mut library, "the other model", |library| {
+        library.triangles(&broken).is_some()
+    });
+    frame(&mut library, std::slice::from_ref(&broken));
+    assert!(
+        library.triangles(&wanted).is_none(),
+        "the other one made the room"
+    );
+    // it comes back, and the other one goes for it
+    library.want(std::slice::from_ref(&wanted));
+    wanted_answer.send(Answer::Mesh(mesh(1000))).ok();
+    until(&mut library, "the wanted model again", |library| {
+        library.triangles(&wanted).is_some()
+    });
+    frame(&mut library, std::slice::from_ref(&wanted));
+    assert!(
+        library.triangles(&broken).is_none(),
+        "the wanted one made the room"
+    );
+    // the one that went breaks the reader when it is read again
+    library.want(std::slice::from_ref(&broken));
+    broken_answer
+        .send(Answer::Failed("the model is damaged".to_string()))
+        .ok();
+    until(&mut library, "the failure", |library| !library.is_reading());
+    assert!(library.triangles(&broken).is_none(), "it keeps its box");
+    // its size from before is no place for it: the wanted one is read although both are wanted
+    let both = [Arc::clone(&broken), Arc::clone(&wanted)];
+    let reads = read(&library, &wanted);
+    library.want(&both);
+    assert_eq!(
+        read(&library, &wanted),
+        reads + 1,
+        "the model that fits is read beside the one that failed"
+    );
+    wanted_answer.send(Answer::Mesh(mesh(1000))).ok();
+    until(
+        &mut library,
+        "the wanted model beside the failed one",
+        |library| library.triangles(&wanted).is_some(),
+    );
+    frame(&mut library, &both);
+    assert!(
+        library.triangles(&wanted).is_some(),
+        "and it keeps its place: {:?}",
+        library.loaded().keys().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_model_that_breaks_the_reader_the_second_time_is_told() {
+    let fake = Fake::default();
+    // the second thread goes after its one model, so the first one is the only reader left for the second read
+    fake.stop_after_one("naves models 2");
+    let (twice, other) = (path("a\\breaks twice.p3d"), path("b\\other.p3d"));
+    let twice_answer = fake.answer(&twice);
+    let other_answer = fake.answer(&other);
+    // room for one of the two
+    let limit = bytes(&mesh(1000)).saturating_mul(12) / 10;
+    let mut library = library(&fake, 2, limit);
+    library.want(&[Arc::clone(&twice), Arc::clone(&other)]);
+    twice_answer.send(Answer::Mesh(mesh(1000))).ok();
+    other_answer.send(Answer::Mesh(mesh(1000))).ok();
+    until(&mut library, "both models", |library| {
+        library.loaded().len() == 2
+    });
+    wait_until("the second reader to stop", || fake.stopped() == 1);
+    // the other one takes the place of the first
+    library.want(std::slice::from_ref(&other));
+    frame(&mut library, std::slice::from_ref(&other));
+    assert!(library.triangles(&twice).is_none(), "the first model went");
+    // and it breaks the reader the second time: that is the failure of that model, and no thread keeps it
+    library.want(std::slice::from_ref(&twice));
+    assert_eq!(read(&library, &twice), 2, "it is read again");
+    twice_answer.send(Answer::Panic).ok();
+    assert!(
+        settle(&mut library),
+        "the model that broke the reader is not left in work for ever"
+    );
+    assert!(library.triangles(&twice).is_none(), "it keeps its box");
+    assert_eq!(read(&library, &twice), 2, "and is not read a third time");
+}
+
+#[test]
+fn a_panic_after_the_answer_is_not_told_twice() {
+    let fake = Fake::default();
+    let house = path("a\\answers then breaks.p3d");
+    let answer = fake.answer(&house);
+    let told = Told::default();
+    let count = Arc::clone(&told.0);
+    let mut library = library(&fake, 1, MEMORY);
+    tracing::subscriber::with_default(told, || {
+        library.want(std::slice::from_ref(&house));
+        answer.send(Answer::AnsweredThenPanic(mesh(3))).ok();
+        until(&mut library, "the model", |library| {
+            library.triangles(&house).is_some()
+        });
+        assert!(settle(&mut library), "no thread keeps it");
+        for _ in 0..20 {
+            library.poll();
+            std::thread::yield_now();
+        }
+    });
+    assert_eq!(
+        library.triangles(&house),
+        Some(3),
+        "the model that came before the panic is kept"
+    );
+    assert_eq!(
+        count.load(Ordering::SeqCst),
+        0,
+        "the answer that came is not told as a failure"
+    );
+}
+
+#[test]
+fn a_reader_that_stops_leaves_its_models_to_the_others() {
+    let fake = Fake::default();
+    fake.stop_after_one("naves models 1");
+    let (one, two, lost, four, maybe, after) = (
+        path("a\\one.p3d"),
+        path("b\\two.p3d"),
+        path("c\\lost.p3d"),
+        path("d\\four.p3d"),
+        path("e\\maybe.p3d"),
+        path("f\\after.p3d"),
+    );
+    let answers = [
+        fake.answer(&one),
+        fake.answer(&two),
+        fake.answer(&lost),
+        fake.answer(&four),
+        fake.answer(&maybe),
+        fake.answer(&after),
+    ];
+    let mut library = library(&fake, 2, MEMORY);
+    // the two threads take two models each: the first one answers its first and then stops, so `lost` goes with it
+    let wanted = [
+        Arc::clone(&one),
+        Arc::clone(&two),
+        Arc::clone(&lost),
+        Arc::clone(&four),
+    ];
+    library.want(&wanted);
+    answers[0].send(Answer::Mesh(mesh(2))).ok();
+    answers[1].send(Answer::Mesh(mesh(2))).ok();
+    until(&mut library, "the two answers", |library| {
+        library.triangles(&one).is_some() && library.triangles(&two).is_some()
+    });
+    wait_until("the reader to stop", || fake.stopped() == 1);
+    // the answer of every model that follows is there before a thread takes it
+    for answer in &answers[2..] {
+        answer.send(Answer::Mesh(mesh(2))).ok();
+    }
+    // a model that the stopped thread was given is given up as soon as a send finds no reader for it, and the model
+    // that comes with it goes to the other thread
+    let all = [
+        Arc::clone(&lost),
+        Arc::clone(&four),
+        Arc::clone(&maybe),
+        Arc::clone(&after),
+    ];
+    let deadline = Instant::now() + HANG_GUARD;
+    while library.triangles(&after).is_none() {
+        assert!(Instant::now() < deadline, "the model after the stop");
+        library.want(&all);
+        library.poll();
+        std::thread::yield_now();
+    }
+    assert!(
+        library.triangles(&lost).is_none(),
+        "the model that went with the stopped reader keeps its box: {:?}",
+        library.loaded().keys().collect::<Vec<_>>()
+    );
+    assert!(settle(&mut library), "every thread is done");
 }
 
 #[test]
