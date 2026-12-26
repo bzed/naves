@@ -361,6 +361,12 @@ overlay rule above (the kept road is cut there so that the two meet at a crossin
 stay. A bridge is compared only with bridges and a tunnel only with tunnels, and is never cut: a bridge that runs along
 another one for at least 25 m is not placed at all.
 
+**How a row of pieces follows its line.** The pieces are fixed models, the tightest curve has a radius of 10 m, and
+OpenStreetMap draws bends tighter than that. A row is chosen for how well it meets what the road ends on and how far it
+lies from the line (distance beyond 4 m counts against it). At a bend that no row can follow, the road runs a few metres
+beside the line or cuts the tip of the bend. Check hairpins on the map and, if the road matters there, change its line
+(see [Editing road lines](gui.md#editing-road-lines)).
+
 **Junctions move to close a road.** A road that cannot reach the port of a junction piece (it would end more than 0.5 m
 from it, a `road_gap` finding) is tried again with that junction moved along its through road, in steps of 6.25 m up to
 25 m, first to one side and then to the other. The first position at which the road closes is taken, else the one with

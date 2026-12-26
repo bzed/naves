@@ -11,6 +11,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Roads lie nearer to their streets at tight bends: a row of pieces that stays near its line is preferred over one that
+  swings wide to end at a slightly better heading. **Every map's roads change with the next build.** Look at the hairpins
+  and bridge approaches of your map: at a few places a road now cuts a bend it went round before, and a bridge approach
+  can end with a worse step onto the deck. Also look at your edits of road pieces (`edits/objects.toml`) after the
+  build: an edit is matched to the piece of the same model within 25 m of the one it was made on, so it may now sit on
+  another piece; a moved or replaced piece that finds none stays where it was as an object of its own
+  (`orphaned_edit`), and a deletion that finds none is dropped, so the piece is there again. Edits of the road lines
+  (`edits/ways.toml`) are not affected. Railways are laid as before.
+
 ### Added
 
 - Small streets are in the code and switched off in this release (`SMALL_STREETS_ENABLED`): with it, `residential`,

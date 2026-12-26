@@ -1135,13 +1135,13 @@ fn no_gap_stays_beside_a_row_that_was_added_and_an_openstreetmap_one_stays() {
 fn a_row_moved_to_where_the_pieces_stop_tells_what_they_miss_beside_it() {
     let catalog = synthetic_catalog();
     let net = |approach: f64| {
-        let (graph, row) = bent_between_junctions(approach, 9.0, 0.15);
+        let (graph, row) = bent_between_junctions(approach, 9.0, 0.25);
         place_network_over(&graph, &catalog, &BTreeSet::from([row])).unwrap()
     };
     // the road bends at the row: the pieces end 1.5 m beside the line, where the row cannot follow them
     let beside = net(16.6);
     assert!(
-        beside.gaps.iter().any(|g| (g.gap_m - 1.51).abs() < 0.1),
+        beside.gaps.iter().any(|g| (g.gap_m - 1.55).abs() < 0.1),
         "{:?}",
         beside.gaps
     );

@@ -206,6 +206,146 @@ fn progress_does_not_jump_across_a_hairpin() {
     }
 }
 
+/// A line from legs of `(straight before, turn in degrees, radius of the turn)`, starting at the origin towards
+/// north, and the heading it ends with. A turn to the right is positive.
+fn bent_line(legs: &[(f64, f64, f64)]) -> (Vec<(f64, f64)>, f64) {
+    let mut path = vec![(0.0, 0.0)];
+    let (mut x, mut y, mut heading) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for &(length, turn, radius) in legs {
+        x += length * heading.sin();
+        y += length * heading.cos();
+        path.push((x, y));
+        let steps = (turn.abs() / 5.0).ceil();
+        let mut left = steps;
+        while left > 0.5 {
+            let step = turn.to_radians() / steps;
+            let chord = 2.0 * radius * (step.abs() / 2.0).sin();
+            heading += step / 2.0;
+            x += chord * heading.sin();
+            y += chord * heading.cos();
+            heading += step / 2.0;
+            path.push((x, y));
+            left -= 1.0;
+        }
+    }
+    (path, heading)
+}
+
+/// The fit of a bent line from north at the origin to its end, the end's heading turned by `off_deg`.
+fn fit_bent(legs: &[(f64, f64, f64)], off_deg: f64) -> StretchFit {
+    let (path, heading) = bent_line(legs);
+    let end = *path.last().unwrap();
+    let goal = EndGoal::Fixed(at(end.0, end.1, heading + off_deg.to_radians()));
+    let start = at(0.0, 0.0, 0.0);
+    let fit = fit_line(&path, start, goal, &pieces()).unwrap();
+    assert_joined(&fit, start);
+    fit
+}
+
+/// 180 degrees at a radius of 8 m, tighter than the tightest arc. A row that swung 31 m wide ended with a degree
+/// less heading error than the one that stays with the line.
+#[test]
+fn a_hairpin_tighter_than_any_arc_stays_near_its_line() {
+    let fit = fit_bent(&[(30.0, 180.0, 8.0), (60.0, 0.0, 1.0)], 0.0);
+    assert!(fit.gap_m <= GAP_CLOSED_M, "gap {}", fit.gap_m);
+    assert!(fit.max_deviation_m < 5.0, "{} m off", fit.max_deviation_m);
+}
+
+/// The score counts the metres off the line: without them a row 17 m beside its line beats one that stays with it
+/// for a degree and a half of heading.
+#[test]
+fn a_row_near_its_line_beats_a_far_one_with_less_heading_error() {
+    let fit = fit_bent(
+        &[(50.0, 90.0, 8.0), (60.0, -60.0, 20.0), (30.0, 0.0, 1.0)],
+        8.0,
+    );
+    assert!(fit.gap_m <= GAP_CLOSED_M, "gap {}", fit.gap_m);
+    assert!(fit.max_deviation_m < 4.0, "{} m off", fit.max_deviation_m);
+    assert!(
+        fit.heading_error_deg < 3.0,
+        "heading {}",
+        fit.heading_error_deg
+    );
+}
+
+/// The heading is pulled to the end's only near the end: pulled over a longer way, the row leaves the bend before
+/// it (5 m off its line here).
+#[test]
+fn the_heading_of_the_end_pulls_over_the_last_metres_only() {
+    let fit = fit_bent(
+        &[(40.0, 90.0, 30.0), (80.0, 45.0, 12.0), (35.0, 0.0, 1.0)],
+        8.0,
+    );
+    assert!(fit.gap_m <= GAP_CLOSED_M, "gap {}", fit.gap_m);
+    assert!(fit.max_deviation_m < 2.0, "{} m off", fit.max_deviation_m);
+}
+
+/// A port that points 22 degrees off its road, as a bridge deck's can: the last metres alone cannot turn the row
+/// that far, so it is searched again with a longer pull.
+#[test]
+fn a_port_far_off_its_road_is_still_met() {
+    let path = vec![(100.0, 500.0), (300.0, 500.0), (400.0, 540.0)];
+    let fit = fit_line(
+        &path,
+        at(100.0, 500.0, PI / 2.0),
+        EndGoal::Fixed(at(400.0, 540.0, PI / 2.0)),
+        &pieces(),
+    )
+    .unwrap();
+    assert!(fit.gap_m <= GAP_CLOSED_M, "gap {}", fit.gap_m);
+    // with the short pull alone it arrives turned by 8 degrees
+    assert!(
+        fit.heading_error_deg < 2.5,
+        "turned by {}",
+        fit.heading_error_deg
+    );
+}
+
+/// The names of the models of a fit, without folder and ending.
+fn models(fit: &StretchFit) -> Vec<&str> {
+    fit.pieces
+        .iter()
+        .map(|p| {
+            let name = p.model.rsplit('\\').next().unwrap();
+            name.strip_suffix(".p3d").unwrap()
+        })
+        .collect()
+}
+
+/// A straight line and a plain curve have the rows they always had.
+#[test]
+fn a_straight_and_a_plain_curve_keep_their_rows() {
+    let straight = fit_straight(300.0);
+    assert_eq!(models(&straight), vec!["asf3_25"; 12]);
+
+    let curve = fit_bent(&[(0.0, 90.0, 100.0)], 0.0);
+    let (seven, ten) = ("asf3_7 100", "asf3_10 100");
+    assert_eq!(
+        models(&curve),
+        [seven, ten, ten, ten, ten, ten, seven, seven, ten, seven]
+    );
+}
+
+#[test]
+fn tight_bends_are_the_same_on_one_and_on_eight_threads() {
+    let on = |threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                [
+                    fit_bent(&[(30.0, 180.0, 8.0), (60.0, 0.0, 1.0)], 0.0),
+                    fit_bent(
+                        &[(50.0, 90.0, 8.0), (60.0, -60.0, 20.0), (30.0, 0.0, 1.0)],
+                        8.0,
+                    ),
+                ]
+            })
+    };
+    assert_eq!(on(1), on(8));
+}
+
 #[test]
 fn the_same_input_gives_the_same_pieces() {
     let path = vec![(0.0, 0.0), (30.0, 100.0), (80.0, 160.0), (150.0, 180.0)];

@@ -2310,7 +2310,7 @@ fn a_side_road_that_cannot_close_closes_after_the_junction_moves() {
 
 #[test]
 fn the_shift_never_exceeds_25_m() {
-    // (35, 2) does not close at any position but moves a junction by 25 m
+    // some of these do not close at any position but move a junction by 25 m
     let mut moved_far = false;
     for (dy, dx) in [(35.0, 2.0), (40.0, 6.0), (50.0, 12.0), (30.0, 4.0)] {
         let net = place(&offset_ladder(dy, dx));
@@ -2340,12 +2340,12 @@ fn the_through_road_gaps_do_not_get_worse() {
 
 #[test]
 fn the_same_network_gives_the_same_shift() {
-    let a = place(&offset_ladder(35.0, 2.0));
-    let b = place(&offset_ladder(35.0, 2.0));
+    let a = place(&offset_ladder(35.0, 8.0));
+    let b = place(&offset_ladder(35.0, 8.0));
     assert_eq!(a, b);
     // and the network is one in which a junction moved
     assert!(
-        ladder_offsets(&a, 35.0, 2.0).iter().any(|o| *o > 15.0),
+        ladder_offsets(&a, 35.0, 8.0).iter().any(|o| *o > 15.0),
         "no junction moved"
     );
 }
