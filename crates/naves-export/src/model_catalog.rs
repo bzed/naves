@@ -25,7 +25,7 @@ use dayzmake_core::index::catalogue::{
     Catalogue, CatalogueEntry, ShapeIndex, ShapeOptions, model_key,
 };
 use dayzmake_core::index::config::{
-    ConfigSource, build_source, merge_sources, vanilla_config_pbos_with_warnings,
+    ConfigLayer, ConfigSource, build_source, merge_sources, vanilla_config_pbos_with_warnings,
 };
 use dayzmake_core::index::files::{FileEntry, FileIndexOptions, FileLookup, files, pbo_files_with};
 use dayzmake_core::index::find::{Query, find};
@@ -156,6 +156,10 @@ pub struct ModelInfo {
 /// The models of the game, of the chosen mods and of our plant library.
 pub struct ModelCatalog {
     catalogue: Catalogue,
+    /// The config that the catalogue was built from, the game's and the mods' merged. A scene takes the
+    /// textures and the start state of its class from here ([`crate::model_mesh`]). It is kept because the
+    /// merge is not cached and cannot be made from the catalogue alone.
+    config: ConfigLayer,
     files: GameFiles,
     /// The classes of `CfgVehicles` by lower-case name, as indexes into the entries of the catalogue.
     classes: BTreeMap<String, usize>,
@@ -594,6 +598,7 @@ impl ModelCatalog {
 
         let mut catalog = ModelCatalog {
             catalogue,
+            config,
             files,
             classes: BTreeMap::new(),
             bare: BTreeMap::new(),
@@ -790,6 +795,17 @@ impl ModelCatalog {
     #[must_use]
     pub fn files(&self) -> &GameFiles {
         &self.files
+    }
+
+    /// The catalogue of the core that the entries, the shapes and the texts come from.
+    pub(crate) fn catalogue(&self) -> &Catalogue {
+        &self.catalogue
+    }
+
+    /// The config that the catalog was made from, the game's and the mods' merged, for the scenes of
+    /// [`crate::model_mesh`].
+    pub(crate) fn config(&self) -> &ConfigLayer {
+        &self.config
     }
 
     /// What went wrong while reading, one message each, the same on every start. Of one kind at most ten are

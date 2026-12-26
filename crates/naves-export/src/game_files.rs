@@ -62,6 +62,11 @@ impl GameFiles {
         &self.lookup
     }
 
+    /// The folder of each source, by the name of the source.
+    pub(crate) fn roots(&self) -> BTreeMap<String, PathBuf> {
+        self.roots.clone()
+    }
+
     /// The entry the game opens for `path`; case and `/` or `\` do not count.
     #[must_use]
     pub fn get(&self, path: &str) -> Option<&FileEntry> {
