@@ -254,39 +254,45 @@ fn a_river_is_not_fitted_onto_a_road() {
 #[test]
 fn the_shore_of_a_river_aslant_to_the_grid_is_no_saw() {
     let base = grid(4.0, 600.0, |_, y| 500.0 - 0.002 * y);
-    for turn in [20.0, 35.0, 45.0_f64] {
-        // the line of a river 15 m wide
-        let points = bent_line((150.0, 100.0), &[turn], 350.0);
-        let net = river(points);
-        let (surfaces, ground, _) = lay(&net, &base);
-        let (sin, cos) = turn.to_radians().sin_cos();
-        // how far from the line the water reaches, metre by metre
-        let shore: Vec<f64> = (60..290)
-            .map(|along| {
-                let along = f64::from(along);
-                (0..100)
-                    .map(|k| f64::from(k) * 0.2)
-                    .take_while(|out| {
-                        let p = (
-                            150.0 + along * sin + out * cos,
-                            100.0 + along * cos - out * sin,
-                        );
-                        let ground = ground.sample_game(p.0, p.1);
-                        surfaces
-                            .sheets
-                            .iter()
-                            .any(|sheet| sheet.surface_at(p).is_some_and(|water| water > ground))
-                    })
-                    .last()
-                    .unwrap_or(0.0)
-            })
-            .collect();
-        let narrow = shore.iter().copied().fold(f64::INFINITY, f64::min);
-        let wide = shore.iter().copied().fold(0.0, f64::max);
-        assert!(
-            narrow > 6.0 && wide - narrow <= 4.0,
-            "turn {turn}: the shore lies {narrow:.1} to {wide:.1} m from the line"
-        );
+    // a wide river and one two cells wide: its bed, and where the shore lies at least and how far it wanders at most
+    for (bed_m, least, wander) in [
+        (15.0, 6.0, 4.0),
+        (8.0, 3.2, 3.6),
+        (7.9, 3.2, 3.6),
+        (6.8, 2.8, 3.6),
+    ] {
+        for turn in [20.0, 35.0, 45.0_f64] {
+            let points = bent_line((150.0, 100.0), &[turn], 350.0);
+            let net = one_reach("1#0", WaterClass::River, bed_m, points);
+            let (surfaces, ground, _) = lay(&net, &base);
+            let (sin, cos) = turn.to_radians().sin_cos();
+            // how far from the line the water reaches, metre by metre
+            let shore: Vec<f64> = (60..290)
+                .map(|along| {
+                    let along = f64::from(along);
+                    (0..100)
+                        .map(|k| f64::from(k) * 0.2)
+                        .take_while(|out| {
+                            let p = (
+                                150.0 + along * sin + out * cos,
+                                100.0 + along * cos - out * sin,
+                            );
+                            let ground = ground.sample_game(p.0, p.1);
+                            surfaces.sheets.iter().any(|sheet| {
+                                sheet.surface_at(p).is_some_and(|water| water > ground)
+                            })
+                        })
+                        .last()
+                        .unwrap_or(0.0)
+                })
+                .collect();
+            let narrow = shore.iter().copied().fold(f64::INFINITY, f64::min);
+            let wide = shore.iter().copied().fold(0.0, f64::max);
+            assert!(
+                narrow > least && wide - narrow <= wander,
+                "bed {bed_m}, turn {turn}: the shore lies {narrow:.1} to {wide:.1} m from the line"
+            );
+        }
     }
 }
 
