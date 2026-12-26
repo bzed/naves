@@ -76,6 +76,8 @@ normally:
 | `road_not_drivable` / `road_gap` / `road_in_water` | 169 / 71 / 8 | 118 / 72 / 7 | 114 / 68 / 6 | 0 / 0 / 0 |
 | Generating the map, water off / on | 78 / 405 s | 69 / 298 s | 91 / 330 s | - / 5 s |
 
+The figures of this section are from before the rivers were opened (first point of section 5). After that `river_closed` tells 84 places at 1024, 28 at 2048 and 6 at 4096.
+
 The one `water_leak` of the flat map is a false alarm: a stream meets the river there at the same height. The output is the same with two
 threads as with four (checked at 1024), and the same in each run. Fits of road pieces are kept for
 the next build: a first build takes 6 to 35 s longer. The times with water are without that search, those without water have 6 to 22 s of it.
@@ -120,11 +122,23 @@ from above, and five walks.
 
 What a strict player still sees, worst first. Places are x, z on the example.
 
-- **A river stops at a road.** At 50 places, 466 m together of 13.7 km, no water is to be seen on the line of the river, and at the larger ones
-  the ground between is as high as the road. At 27 of them there is a slab bridge, with filled ground under it. Longest:
-  (2128,6104) 44 m, (6050,6473) 33 m, (5087,8179) 28 m, (6866,7906) 27 m, (6067,6543) 26 m, (2449,6108) and (6160,7035) 24 m. It was so
-  before the last steps too. It depends on the grid: 1590 m at `terrain_size` 1024 and 62 m at
-  4096. So the likely cause is that a road's level ground takes at least a cell on each side; it was not looked into further. No finding tells these places.
+- **A river stops at a road.** At first no water was to be seen on the line of the river at 50 places, 466 m together of 13.7 km, 27 of them with a slab
+  bridge over filled ground. The ground of a road reaches at least a cell to each side, so bridge, side road and track together close a river that
+  is two or three cells wide. Now the ground is dug open again where no road loses its ground (`water/openings.rs`): 34 places, 290 m. By cause, the places of 1 m
+  counted too:
+
+  | Cause | before | now | longest before | now |
+  |---|---|---|---|---|
+  | under a bridge or at its end | 19, 268 m | 12, 120 m | 45 m | 28 m |
+  | a road across without a bridge | 4, 40 m | 4, 40 m | 25 m | 25 m |
+  | between two roads or tracks | 14, 102 m | 12, 110 m | 30 m | 30 m |
+  | one road or track beside it | 14, 66 m | 11, 24 m | 26 m | 5 m |
+  | no road near | 3, 6 m | 3, 6 m | 4 m | 4 m |
+
+  Of the 30 places over 2 m that are left, 14 have a pipe on both sides, 12 on one side, where the other bank is too flat or too low for one, and 4 of 3 to 5 m none.
+  `river_closed` tells them. Longest: (2140,6103), (5090,8164) and (6878,7910) with 27 to 30 m: a bridge with
+  roads along both banks, where every opening takes the ground from under one of them. A finer terrain has fewer such places: 1590 m at
+  `terrain_size` 1024 and 62 m at 4096, before this step.
 - **Thin lines in a river**, 2 to 8 m long, clearest at (8059,8032) and at the tip of an island at (6866,7783), also at (6410,7262), (913,6104) and (6851,7680). They lie where two
   sheets of different tilt pass through each other: the picture of (8059,8032) with the sheets drawn into it shows them there, not at the ends of the
   sheets. The likely reason is the soft shore of the game's water, which makes a sheet clear where something lies just under it, here
@@ -132,9 +146,10 @@ What a strict player still sees, worst first. Places are x, z on the example.
   Fitting the sheets once more, so that the steps at their ends fell from 8 to 2 cm, was tried: the lines looked the same in the game, and the
   sheets no longer covered every bend, so it was taken back. A cure would be to lay the
   sheets so that they meet at the crossing instead of overlapping; that is not built.
-- **Where a stream runs into a lake** its last piece can lie on the shore like a plate, with a corner over the lake: (5944,4349), or reach into the pond like a tongue: (4264,192).
 - **Ground through a streambed:** a bar of rock across a steep stream at (991,811), a strip at (5944,4349).
-- **Teeth at the shore** where a river runs aslant to the 4 m grid: worst (6410,7260), also (1560,6231), (6452,7330), (597,6200).
+- **Teeth at the shore** where a road stands right beside a river that runs aslant to the 4 m grid: the level ground of the road holds the
+  vertices at the water, (6410,7260) and (6236,7104). The other bank is even now there: the even banks began at a bed of 12 m, that river has 7.9 m,
+  and they now begin at 6.6 m. A narrower river still has teeth on both sides.
 - **A river pinched to a point** between two bulges of its bank: (913,6104).
 - **Dry gap** of a steep stream at (6708,2808); 0.89 km of streams are dug without a piece.
 - **Three edges of lakes** (14 m together) stand up to 0.48 m over the ground, worst (5064,1352).
