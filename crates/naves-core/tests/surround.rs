@@ -36,8 +36,10 @@ use naves_core::surround::{
     BuiltLine, Earthwork, ExclusionMask, FOLLOW_REAL_M, Followed, Followers, GROUND_FROM_M,
     KeepKind, KeptShape, LineKind, Outline, Surroundings, YOUNG_ONLY_FROM_M, area_surroundings,
     earthwork_ground, follow_line, follow_point, keep_free_m, osm_surroundings, power_surroundings,
-    rail_bed_surroundings, rail_lines, road_surroundings,
+    rail_bed_surroundings, rail_lines, road_surroundings, water_surroundings,
 };
+use naves_core::water::network::FlowNetwork;
+use naves_core::water::wet::WaterSheet;
 use naves_formats::osm::{Node, OsmData, Way};
 
 const MAP: f64 = 2000.0;
@@ -2273,4 +2275,88 @@ fn a_road_line_says_whether_it_is_unpaved() {
         assert_eq!(unpaved(way), want, "{family:?} {tag:?}");
     }
     assert!(!unpaved(100), "a footpath is never an unpaved road");
+}
+
+/// Ground that falls from 10 m in the west to 0 in the middle and rises to 10 m again in the east.
+fn valley() -> Heightmap {
+    let size = 129_u32;
+    let h = (0..size * size)
+        .map(|i| (f64::from(i % size) * 4.0 - 256.0).abs() as f32 / 25.6)
+        .collect();
+    Heightmap {
+        size,
+        cell_m: 4.0,
+        h,
+    }
+}
+
+#[test]
+fn a_sheet_of_water_keeps_free_what_is_water_and_not_what_lies_in_the_bank() {
+    // 120 m wide and 1 m deep in the middle: the ground covers more than half of it
+    let sheet = WaterSheet {
+        water: "1#0".to_owned(),
+        centre: (256.0, 256.0),
+        along: (0.0, 1.0),
+        half_length_m: 20.0,
+        half_width_m: 60.0,
+        surface_m: 1.0,
+        slope: 0.0,
+        bank: 0.0,
+    };
+    let none = FlowNetwork {
+        reaches: Vec::new(),
+        lakes: Vec::new(),
+        confluences: Vec::new(),
+    };
+    let s = water_surroundings(&none, &[sheet], &valley());
+    assert!(!s.kept.is_empty() && s.lines.is_empty());
+    assert!(s.kept.iter().all(|k| k.kind == KeepKind::WaterBank));
+    let mask = ExclusionMask::new(&s, 512.0);
+    // the shore is 25.6 m from the middle, with the wet edge 28.2 m
+    for side in [-1.0, 1.0] {
+        for (off, wet) in [(0.0, true), (25.0, true), (34.0, false), (55.0, false)] {
+            assert_eq!(
+                mask.blocked((256.0 + side * off, 256.0), Form::Tree),
+                wet,
+                "{off} m to side {side}"
+            );
+        }
+        // a bush stands nearer to the water than a tree
+        assert!(!mask.blocked((256.0 + side * 29.2, 256.0), Form::Bush));
+        assert!(mask.blocked((256.0 + side * 29.2, 256.0), Form::Tree));
+    }
+    // and beyond its ends
+    assert!(mask.blocked((256.0, 275.0), Form::Bush));
+    assert!(!mask.blocked((256.0, 279.0), Form::Tree));
+}
+
+#[test]
+fn a_sheet_of_no_sense_keeps_nothing_free() {
+    let none = FlowNetwork {
+        reaches: Vec::new(),
+        lakes: Vec::new(),
+        confluences: Vec::new(),
+    };
+    for (length, width, surface) in [
+        (f64::NAN, 5.0, 1.0),
+        (5.0, f64::INFINITY, 1.0),
+        (0.0, 5.0, 1.0),
+        (5.0, 5.0, f64::NAN),
+        (-5.0, 5.0, 1.0),
+    ] {
+        let sheet = WaterSheet {
+            water: "1#0".to_owned(),
+            centre: (256.0, 256.0),
+            along: (0.0, 1.0),
+            half_length_m: length,
+            half_width_m: width,
+            surface_m: surface,
+            slope: 0.0,
+            bank: 0.0,
+        };
+        assert_eq!(
+            water_surroundings(&none, &[sheet], &valley()),
+            Surroundings::default()
+        );
+    }
 }

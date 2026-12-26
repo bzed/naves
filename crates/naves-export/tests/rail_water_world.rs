@@ -19,7 +19,7 @@ use naves_core::catalog::RailPart;
 use naves_core::catalog::rail::classify;
 use naves_core::edits::{By, HeightMode, NewModel, NewObjectEdit, ObjectAction, ObjectEdits};
 use naves_core::heightmap::MapGeo;
-use naves_core::objects::{piece_transform, piece_transform_pitched};
+use naves_core::objects::piece_transform;
 use naves_core::project::Project;
 use naves_export::build::build_with;
 use naves_export::generate::{Stages, generate_with};
@@ -110,7 +110,7 @@ fn rails_and_water_keep_their_positions_in_the_world() {
     }
     for water in [
         "\\streams\\river_",
-        "\\streams\\stream_",
+        "\\streambed\\",
         "\\stones_",
         "\\ponds\\",
     ] {
@@ -211,14 +211,18 @@ fn a_chosen_model_among_the_rails_stands_on_its_zero() {
     let world = kept::staged(&proj);
     let mut rocks = 0;
     for (n, object) in generated.objects.iter().enumerate() {
-        let (height, pitch) = (generated.heights[n], generated.pitches[n]);
+        let (height, pitch, roll) = (
+            generated.heights[n],
+            generated.pitches[n],
+            generated.rolls[n],
+        );
         let expected = if object.id.is_none() && object.model == TRACK {
             kept::to_centre(piece_transform(object, height), SYNTHETIC_CENTRE)
         } else if object.model == ROCK {
             rocks += 1;
-            kept::to_centre(piece_transform_pitched(object, height, pitch), ROCK_CENTRE)
+            kept::to_centre(kept::turned(object, height, pitch, roll), ROCK_CENTRE)
         } else {
-            piece_transform_pitched(object, height, pitch)
+            kept::turned(object, height, pitch, roll)
         };
         assert_eq!(world[n].0, object.model);
         assert!(

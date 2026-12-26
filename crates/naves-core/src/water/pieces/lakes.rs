@@ -1,38 +1,54 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The planes of the lakes: the plan of the squares, and the ground they raise (water plan Task 6, ruling 9, and fix round 1).
+//! The planes of the lakes: which lakes get their water and how high it stands, the squares it is laid with, and the ground
+//! they raise.
 //!
-//! **One frame.** A lake is covered in its own frame, the one of its narrowest rectangle: [`Frame::to_frame`] turns a
-//! point of the map into it and [`Frame::to_map`] is its inverse. The squares, the grid they are laid on and
-//! [`Plane::holds`] all go through those two, so that there is no second place where a turn can be the wrong way round.
+//! **No edge of a plane shows.** What one sees of a lake is where the ground meets its water, never the edge of a square: the
+//! [`shore`](super::shore) of the plan sees to it that the ground stands over the water all around, and lays the squares on
+//! the terrain's own grid so that their edges run along that ground.
 //!
-//! **Only squares that count are made.** The index range of the grid is clipped to the map before the loop, and a square
-//! that meets no water of the outline is dropped, also after a split, so the number of planes is bounded by the area of the
-//! map and by [`LAKE_PLANES_MAX`], and no plane lies on dry ground.
+//! **Lower and smaller before higher.** Where the shore of a lake lies too low, its level comes down first
+//! ([`natural_levels`]), by [`LAKE_LOWER_FOR_SHORE_M`] at most; ground is raised by [`LAKE_RAISE_MAX_M`] at most; and where
+//! that is not enough the lake ends before the low place.
 //!
-//! **One raise.** [`needs`] says which vertices a plane would raise and by how much; the split of a square, the plan's
-//! [`LakePlanes::raised`] and so the carve all read that one answer. A vertex is raised only where that takes
-//! [`LAKE_RAISE_MAX_M`] or less. Elsewhere the ground stays, and the place is a leak ([`lake_leaks`]).
+//! **A lake that would not look like one is left out** ([`LakePlanes::dropped`]): one of a few vertices, which the grid makes
+//! a square hole of, and one whose water would have little in common with its outline. It gets no bed either.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::shore::{Around, Basin, PART_MIN};
 use super::{
-    LAKE_GROUND_ABOVE_M, LAKE_PLANE_MIN_SIDE_M, LAKE_PLANE_OVERLAP_M, LAKE_PLANE_SIDE_M,
-    LAKE_PLANES_MAX, LAKE_RAISE_MAX_M, LEAK_MIN_RISE_M, plane_pieces,
+    LAKE_AGREEMENT_MIN, LAKE_KEPT_MIN, LAKE_LOWER_FOR_SHORE_M, LAKE_PLANES_MAX, LAKE_RAISE_MAX_M,
+    LEAK_MIN_RISE_M, plane_pieces,
 };
 use crate::catalog::PieceCatalog;
 use crate::corridor::Pt;
 use crate::heightmap::Heightmap;
 use crate::validate::{Rule, Violation};
+use crate::water::beds::ChannelAt;
 use crate::water::levels::Levels;
 use crate::water::network::{FlowNetwork, Lake};
+use crate::water::stands::Stand;
+use crate::water::wet::WET_WIDTH_SHARE;
 
 /// How much ground a lake may leave under its water outside its outline before it is reported, in square metres (fix
 /// round 1, part B): a few vertices of a ragged shore are no finding.
 pub const LAKE_LEAK_MIN_AREA_M2: f64 = 16.0;
 
-/// The turn between the map and the frame of a lake: `yaw` radians. The frame's x axis is `(cos, -sin)` on the map and
+/// The steps the level of a lake is tried in, in metres.
+const LOWER_STEP_M: f64 = 0.25;
+
+/// The part of a lake that keeps its water where its level needs no further lowering.
+const WHOLE_SHARE: f64 = 0.98;
+
+/// How much more of a lake a lower level must keep to be taken when none keeps the whole.
+const BETTER_SHARE: f64 = 0.02;
+
+/// How far the shore is raised at a level that suits the lake, in metres: what puts level ground over the water.
+const LEVEL_SHORE_RAISE_M: f64 = 0.1;
+
+/// The turn between the map and the frame of a plane: `yaw` radians. The frame's x axis is `(cos, -sin)` on the map and
 /// its y axis `(sin, cos)`, as the model axes of a placed object are (`piece_transform`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {
@@ -74,7 +90,7 @@ pub struct Plane {
     pub lake: String,
     /// Its centre, in map metres.
     pub centre: Pt,
-    /// Its turn in radians: the yaw that lays the square's local x axis along the narrowest rectangle's across side.
+    /// Its turn in radians: none for the planes of a plan, which lie on the terrain's grid.
     pub yaw: f64,
     /// Its side, in metres.
     pub side_m: f64,
@@ -93,7 +109,7 @@ impl Plane {
     }
 
     /// The box of the map the square lies in, as (low corner, high corner).
-    fn map_box(&self) -> (Pt, Pt) {
+    pub(crate) fn map_box(&self) -> (Pt, Pt) {
         let frame = Frame::new(self.yaw);
         let half = self.side_m.abs() / 2.0;
         let mut lo = (f64::INFINITY, f64::INFINITY);
@@ -111,18 +127,36 @@ impl Plane {
 /// The planes of the lakes of a map, and the ground they raise: what [`crate::water::beds::carve`] digs the lake's bed
 /// with (ruling 9).
 ///
-/// The plan is made before the heights are solved, because the ground inside a plane and outside the outline must end
-/// above the water, which is the carve's work. The carve applies [`LakePlanes::raised`] to every vertex that is not in a
-/// channel and reports the places that still lie under the water.
+/// The plan is made before the heights are solved, because the ground beside a lake must end above its water, which is the
+/// carve's work. The carve applies [`LakePlanes::raised`] to every vertex that is not in a channel or in the water of a lake
+/// and to no other.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LakePlanes {
-    /// The planes of every lake, in the order of the network's lakes and then of the squares.
+    /// The planes, grouped by lake in the network's order and in the order they are laid in.
     pub planes: Vec<Plane>,
-    /// Every vertex a plane raises, by its index in [`Heightmap::h`], with the height it is raised to, in ascending
-    /// vertex order. A vertex whose raise would take more than [`LAKE_RAISE_MAX_M`] is not in it.
+    /// Every vertex of a shore that is raised, by its index in [`Heightmap::h`], with the height it is raised to.
     pub raised: BTreeMap<usize, f64>,
+    /// Every vertex of a shore that no road or other water makes, with the height the ground has to have there: the bed of a small
+    /// stream that flows in gets a sill.
+    pub shore: BTreeMap<usize, f64>,
+    /// The vertices inside the outline of a lake that are not dug, by the lake: they are its shore, or a road beside them
+    /// lies under its level.
+    pub undug: BTreeMap<String, BTreeSet<usize>>,
+    /// The lakes that get no water.
+    pub dropped: BTreeMap<String, Dropped>,
     /// What a reader should know: a lake covered only as far as [`LAKE_PLANES_MAX`] allows, and a catalog with no plane model.
     pub warnings: Vec<String>,
+}
+
+/// A lake that gets no water.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dropped {
+    /// A place in it.
+    pub at: Pt,
+    /// How many square metres its outline holds.
+    pub area_m2: f64,
+    /// Whether it is too small for the grid of the terrain; otherwise its shore is too low.
+    pub small: bool,
 }
 
 impl LakePlanes {
@@ -256,6 +290,11 @@ impl WaterMask {
         })
     }
 
+    /// The first and the last column and row it is over.
+    pub(crate) fn extent(&self) -> ((u32, u32), (u32, u32)) {
+        (self.cols, self.rows)
+    }
+
     /// Whether the vertex at `col` and `row` lies in the water.
     pub(crate) fn holds(&self, col: u32, row: u32) -> bool {
         if col < self.cols.0 || col > self.cols.1 || row < self.rows.0 || row > self.rows.1 {
@@ -267,394 +306,219 @@ impl WaterMask {
             .saturating_add(usize::try_from(col - self.cols.0).unwrap_or(usize::MAX));
         self.bits.get(at).copied().unwrap_or(false)
     }
+
+    /// Whether the box around it, a square of water wide, meets that of `other`.
+    fn near(&self, other: &WaterMask) -> bool {
+        let beside = 256;
+        let meets = |a: (u32, u32), b: (u32, u32)| {
+            a.0 <= b.1.saturating_add(beside) && b.0 <= a.1.saturating_add(beside)
+        };
+        meets(self.cols, other.cols) && meets(self.rows, other.rows)
+    }
+
+    /// The place of the middle one of its vertices, on a grid of `cell` metres, or the middle of its box where it holds none.
+    fn middle(&self, cell: f64) -> Option<Pt> {
+        let held: Vec<usize> = (0..self.bits.len())
+            .filter(|&at| self.bits.get(at).copied().unwrap_or(false))
+            .collect();
+        let at = held
+            .get(held.len() / 2)
+            .copied()
+            .unwrap_or(self.bits.len() / 2);
+        let part = |index: usize, first: u32| {
+            u32::try_from(index)
+                .ok()
+                .map(|index| f64::from(first + index) * cell)
+        };
+        Some((
+            part(at.checked_rem(self.width)?, self.cols.0)?,
+            part(at.checked_div(self.width)?, self.rows.0)?,
+        ))
+    }
 }
 
-/// The vertices a plane would raise, as (index, height it would be raised to, how far that is): every vertex of the grid
-/// inside the square and outside the water of the lake that lies under the water's level plus [`LAKE_GROUND_ABOVE_M`].
-///
-/// This is the one place the raise is worked out: the split of a square, [`LakePlanes::raised`] and so the carve read it.
-fn needs(base: &Heightmap, mask: &WaterMask, level: f64, plane: &Plane) -> Vec<(usize, f64, f64)> {
-    let mut found = Vec::new();
-    let (lo, hi) = plane.map_box();
-    let Some((c0, c1, r0, r1)) = vertex_box(base, lo, hi) else {
-        return found;
-    };
+/// The ground of the vertices of `base` that `stands` lie on, with a cell on either side.
+fn road_ground<'a>(
+    base: &Heightmap,
+    stands: impl Iterator<Item = &'a Stand>,
+) -> BTreeMap<usize, f64> {
     let cell = f64::from(base.cell_m);
-    let target = level + LAKE_GROUND_ABOVE_M;
-    for row in r0..=r1 {
-        for col in c0..=c1 {
-            let p = (f64::from(col) * cell, f64::from(row) * cell);
-            if !plane.holds(p) || mask.holds(col, row) {
-                continue;
-            }
-            let index = vertex_of(base, col, row);
-            let Some(&ground) = base.h.get(index) else {
-                continue;
-            };
-            let need = target - f64::from(ground);
-            if ground.is_finite() && need > 0.0 {
-                found.push((index, target, need));
-            }
-        }
-    }
-    found
-}
-
-/// The narrowest rectangle around a lake's outline, in the frame turned by `yaw`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Rect {
-    /// The turn of the frame, in radians.
-    yaw: f64,
-    /// The extent along the frame's x axis, in metres.
-    width: f64,
-    /// The extent along the frame's y axis, in metres.
-    height: f64,
-    /// The middle of the rectangle, in the frame.
-    centre: Pt,
-}
-
-/// The narrowest rectangle around `outline`, found by turning it a degree at a time.
-fn narrowest_rectangle(outline: &[Pt]) -> Option<Rect> {
-    let mut best: Option<(f64, Rect)> = None;
-    // a degree of turn is fine enough for a lake: the squares are 7 m at the smallest and the overlap is 0.5 m
-    for step in 0..90 {
-        let yaw = f64::from(step) * std::f64::consts::PI / 180.0;
-        let frame = Frame::new(yaw);
-        let mut across = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut along = (f64::INFINITY, f64::NEG_INFINITY);
-        for &p in outline
-            .iter()
-            .filter(|p| p.0.is_finite() && p.1.is_finite())
-        {
-            let (u, v) = frame.to_frame(p);
-            if u.is_finite() && v.is_finite() {
-                across = (across.0.min(u), across.1.max(u));
-                along = (along.0.min(v), along.1.max(v));
-            }
-        }
-        let (width, height) = (across.1 - across.0, along.1 - along.0);
-        if !(width.is_finite() && height.is_finite() && width >= 0.0 && height >= 0.0) {
+    // the nearest stand of each vertex: how far off, and its height
+    let mut nearest: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
+    for stand in stands {
+        let out = stand.half_m / WET_WIDTH_SHARE + cell;
+        let Some((c0, c1, r0, r1)) = vertex_box(
+            base,
+            (stand.at.0 - out, stand.at.1 - out),
+            (stand.at.0 + out, stand.at.1 + out),
+        ) else {
             continue;
-        }
-        let area = width * height;
-        if best.is_none_or(|(have, _)| area < have) {
-            let centre = (
-                f64::midpoint(across.0, across.1),
-                f64::midpoint(along.0, along.1),
-            );
-            best = Some((
-                area,
-                Rect {
-                    yaw,
-                    width,
-                    height,
-                    centre,
-                },
-            ));
+        };
+        for row in r0..=r1 {
+            for col in c0..=c1 {
+                let p = (f64::from(col) * cell, f64::from(row) * cell);
+                let distance = (p.0 - stand.at.0).hypot(p.1 - stand.at.1);
+                if distance <= out {
+                    let entry = nearest
+                        .entry(vertex_of(base, col, row))
+                        .or_insert((distance, stand.height_m));
+                    if distance < entry.0 {
+                        *entry = (distance, stand.height_m);
+                    }
+                }
+            }
         }
     }
-    best.map(|(_, rect)| rect)
+    nearest
+        .into_iter()
+        .map(|(vertex, (_, height))| (vertex, height))
+        .collect()
 }
 
-/// Where the squares of one axis of the rectangle stand: how many, the first one's middle and the gap between two.
-#[derive(Debug, Clone, Copy)]
-struct Axis {
-    count: f64,
-    first: f64,
-    gap: f64,
+/// The square metres inside `ring`.
+fn area_of(ring: &[Pt]) -> f64 {
+    ring.windows(2)
+        .map(|pair| {
+            let &[a, b] = pair else { return 0.0 };
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum::<f64>()
+        .abs()
+        / 2.0
 }
 
-impl Axis {
-    /// The squares of `side` metres that cover `extent` metres around `centre`, overlapping at least
-    /// [`LAKE_PLANE_OVERLAP_M`], the first flush with one end and the last with the other.
-    fn new(extent: f64, centre: f64, side: f64) -> Axis {
-        if !(extent.is_finite() && extent > side) {
-            return Axis {
-                count: 1.0,
-                first: centre,
-                gap: 0.0,
-            };
-        }
-        let step = (side - LAKE_PLANE_OVERLAP_M).max(side / 2.0);
-        let count = ((extent - side) / step).ceil().max(1.0) + 1.0;
-        Axis {
-            count,
-            first: centre - extent / 2.0 + side / 2.0,
-            gap: (extent - side) / (count - 1.0),
-        }
-    }
-
-    /// The indices of the squares whose middle lies in `lo` to `hi`, or `None` for none.
-    fn range(self, lo: f64, hi: f64) -> Option<(u64, u64)> {
-        if self.count <= 1.0 {
-            return Some((0, 0));
-        }
-        let from = ((lo - self.first) / self.gap).ceil().max(0.0);
-        let to = ((hi - self.first) / self.gap).floor().min(self.count - 1.0);
-        if !(from.is_finite() && to.is_finite()) || from > to {
-            return None;
-        }
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "an index of squares, clamped to the count of the axis, which the map's own size bounds"
-        )]
-        let range = (from as u64, to as u64);
-        Some(range)
-    }
-
-    /// The middle of square `index`, in the frame.
-    fn at(self, index: u64) -> f64 {
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "an index of squares of one map: far below 2^52"
-        )]
-        let index = index as f64;
-        self.first + index * self.gap
-    }
-}
-
-/// A square of the plan, in the frame of its lake.
-#[derive(Debug, Clone, Copy)]
-struct Square {
-    centre: Pt,
-    side: f64,
-}
-
-/// What the plan of one lake is made of.
-struct Layout<'a> {
+/// The lakes that get water, each with its vertices, and what lies around them.
+struct Lakes<'a> {
     base: &'a Heightmap,
-    lake: &'a Lake,
-    frame: Frame,
-    yaw: f64,
-    level: f64,
-    mask: WaterMask,
-    /// The outline and the islands of the lake, in the frame.
-    rings: Vec<Vec<Pt>>,
-    /// The far edge of the map, in metres.
-    reach: f64,
+    wet: Vec<(&'a Lake, WaterMask, f64)>,
+    roads: BTreeMap<usize, f64>,
+    channels: BTreeMap<usize, ChannelAt>,
 }
 
-/// Whether the segment from `a` to `b` meets the box from `lo` to `hi`.
-fn segment_meets_box(a: Pt, b: Pt, lo: Pt, hi: Pt) -> bool {
-    let (mut near, mut far) = (0.0_f64, 1.0_f64);
-    for (from, to, low, high) in [(a.0, b.0, lo.0, hi.0), (a.1, b.1, lo.1, hi.1)] {
-        let d = to - from;
-        if d.abs() < f64::EPSILON {
-            if from < low || from > high {
-                return false;
-            }
-        } else {
-            let (t0, t1) = ((low - from) / d, (high - from) / d);
-            near = near.max(t0.min(t1));
-            far = far.min(t0.max(t1));
-            if near > far {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-impl Layout<'_> {
-    /// The plane of `square`, with no lake named yet.
-    fn plane(&self, square: Square) -> Plane {
-        let at = self.frame.to_map(square.centre);
-        Plane {
-            lake: String::new(),
-            centre: at,
-            yaw: self.yaw,
-            side_m: square.side,
+impl<'a> Lakes<'a> {
+    fn of(
+        base: &'a Heightmap,
+        net: &'a FlowNetwork,
+        levels: &Levels,
+        stands: &[Stand],
+    ) -> Lakes<'a> {
+        let wet = net
+            .lakes
+            .iter()
+            .filter(|lake| holds_water(lake, levels))
+            .filter_map(|lake| {
+                let level = *levels.lake_level.get(&lake.id)?;
+                Some((lake, WaterMask::new(base, lake)?, level))
+            })
+            .collect();
+        Lakes {
+            base,
+            wet,
+            roads: road_ground(base, stands.iter()),
+            channels: crate::water::beds::channel_water(base, net, levels),
         }
     }
 
-    /// Whether the square meets the map.
-    fn meets_map(&self, square: Square) -> bool {
-        let (lo, hi) = self.plane(square).map_box();
-        hi.0 >= 0.0 && hi.1 >= 0.0 && lo.0 <= self.reach && lo.1 <= self.reach
-    }
-
-    /// Whether the square touches water of the lake: an edge of the outline or of an island crosses it, or it lies in the
-    /// water as a whole.
-    fn touches_water(&self, square: Square) -> bool {
-        let half = square.side / 2.0;
-        let (lo, hi) = (
-            (square.centre.0 - half, square.centre.1 - half),
-            (square.centre.0 + half, square.centre.1 + half),
-        );
-        for ring in &self.rings {
-            for pair in ring.windows(2) {
-                if let &[a, b] = pair
-                    && segment_meets_box(a, b, lo, hi)
-                {
-                    return true;
-                }
-            }
-        }
-        self.lake.in_water(self.frame.to_map(square.centre))
-    }
-
-    /// The worst raise a square would take, in metres.
-    fn worst_need(&self, square: Square) -> f64 {
-        needs(self.base, &self.mask, self.level, &self.plane(square))
-            .into_iter()
-            .map(|(_, _, need)| need)
-            .fold(0.0, f64::max)
-    }
-
-    /// Adds the squares that cover `square` to `out`: itself, or four of half its side where a raise would take more than
-    /// [`LAKE_RAISE_MAX_M`] and the quarters stay no smaller than [`LAKE_PLANE_MIN_SIDE_M`]. A square that touches no water
-    /// is dropped, and so is one off the map.
-    fn refine(&self, square: Square, out: &mut Vec<Square>) {
-        if !self.meets_map(square) || !self.touches_water(square) {
-            return;
-        }
-        let half = square.side / 2.0;
-        // each quarter is a square of half the side plus the overlap, centred a quarter of the parent out: the four of them
-        // cover their parent and no more than that
-        let child = half + LAKE_PLANE_OVERLAP_M;
-        if self.worst_need(square) > LAKE_RAISE_MAX_M
-            && child >= LAKE_PLANE_MIN_SIDE_M
-            && child < square.side
-        {
-            let quarter = half / 2.0;
-            for (dx, dy) in [
-                (-quarter, -quarter),
-                (quarter, -quarter),
-                (-quarter, quarter),
-                (quarter, quarter),
-            ] {
-                self.refine(
-                    Square {
-                        centre: (square.centre.0 + dx, square.centre.1 + dy),
-                        side: child,
-                    },
-                    out,
-                );
-            }
-            return;
-        }
-        out.push(square);
-    }
-}
-
-/// The squares of a rectangle that can meet the map: the two axes and the index range of each.
-struct Grid {
-    across: Axis,
-    along: Axis,
-    columns: (u64, u64),
-    rows: (u64, u64),
-}
-
-impl Grid {
-    /// The grid over `rect`, clipped to a map of `reach` metres a side, or `None` where no square meets it.
-    fn on_map(rect: Rect, reach: f64) -> Option<Grid> {
-        let frame = Frame::new(rect.yaw);
-        // the box of the map in the frame, widened by half a square: the squares whose middle lies outside it meet no map
-        let corners =
-            [(0.0, 0.0), (reach, 0.0), (0.0, reach), (reach, reach)].map(|p| frame.to_frame(p));
-        let (mut lo, mut hi) = (
-            (f64::INFINITY, f64::INFINITY),
-            (f64::NEG_INFINITY, f64::NEG_INFINITY),
-        );
-        for (u, v) in corners {
-            lo = (lo.0.min(u), lo.1.min(v));
-            hi = (hi.0.max(u), hi.1.max(v));
-        }
-        let half = LAKE_PLANE_SIDE_M / 2.0;
-        // the rectangle is covered half of the overlap past every side, so that a point of the outline on its edge is not
-        // left out by the rounding of a turn
-        let margin = LAKE_PLANE_OVERLAP_M;
-        let across = Axis::new(rect.width + margin, rect.centre.0, LAKE_PLANE_SIDE_M);
-        let along = Axis::new(rect.height + margin, rect.centre.1, LAKE_PLANE_SIDE_M);
-        Some(Grid {
-            across,
-            along,
-            columns: across.range(lo.0 - half, hi.0 + half)?,
-            rows: along.range(lo.1 - half, hi.1 + half)?,
-        })
-    }
-}
-
-/// The planes of one lake at `level`, added to `plan`: the squares that cover it, their raise, and a warning where the cap
-/// of [`LAKE_PLANES_MAX`] is met.
-fn plan_lake(base: &Heightmap, lake: &Lake, level: f64, plan: &mut LakePlanes) {
-    let reach = f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m);
-    let Some(rect) = narrowest_rectangle(&lake.outline) else {
-        return;
-    };
-    let Some(mask) = WaterMask::new(base, lake) else {
-        return;
-    };
-    let frame = Frame::new(rect.yaw);
-    let rings = std::iter::once(&lake.outline)
-        .chain(lake.holes.iter())
-        .map(|ring| {
-            ring.iter()
-                .filter(|p| p.0.is_finite() && p.1.is_finite())
-                .map(|&p| frame.to_frame(p))
-                .collect()
-        })
-        .collect();
-    let layout = Layout {
-        base,
-        lake,
-        frame,
-        yaw: rect.yaw,
-        level,
-        mask,
-        rings,
-        reach,
-    };
-    let Some(Grid {
-        across,
-        along,
-        columns: (c0, c1),
-        rows: (r0, r1),
-    }) = Grid::on_map(rect, reach)
-    else {
-        return;
-    };
-    let mut kept: Vec<Square> = Vec::new();
-    'rows: for row in r0..=r1 {
-        for column in c0..=c1 {
-            if plan.planes.len().saturating_add(kept.len()) >= LAKE_PLANES_MAX {
-                plan.warnings.push(format!(
-                    "the lake {} is covered with water planes only as far as the cap of {LAKE_PLANES_MAX} planes for the \
-                     map allows: the rest of it has no water surface",
-                    lake.id
-                ));
-                break 'rows;
-            }
-            let square = Square {
-                centre: (across.at(column), along.at(row)),
-                side: LAKE_PLANE_SIDE_M,
+    /// The lake `index` at `level`, with its shore found; with `fill` the water goes into the hollows beside it.
+    fn basin(&self, index: usize, level: f64, raise_max_m: f64, fill: bool) -> Option<Basin<'_>> {
+        let (lake, mask, _) = self.wet.get(index)?;
+        // an island that lies under the water goes under it only where the hollows do: the lake first comes down for it
+        let filled = if fill {
+            let whole = Lake {
+                holes: Vec::new(),
+                ..(*lake).clone()
             };
-            layout.refine(square, &mut kept);
+            Some(WaterMask::new(self.base, &whole)?)
+        } else {
+            None
+        };
+        let around = Around {
+            base: self.base,
+            lake,
+            level,
+            roads: &self.roads,
+            channels: &self.channels,
+            lakes: self
+                .wet
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index)
+                .map(|(_, (_, mask, level))| (mask, *level))
+                .filter(|(other, _)| other.near(mask))
+                .collect(),
+        };
+        let mut basin = Basin::new(around, mask, filled.as_ref(), raise_max_m)?;
+        if fill {
+            basin.fill();
         }
-    }
-    kept.truncate(LAKE_PLANES_MAX.saturating_sub(plan.planes.len()));
-    for square in kept {
-        let mut plane = layout.plane(square);
-        plane.lake.clone_from(&lake.id);
-        for (index, target, need) in needs(base, &layout.mask, level, &plane) {
-            if need <= LAKE_RAISE_MAX_M {
-                let entry = plan.raised.entry(index).or_insert(target);
-                if target > *entry {
-                    *entry = target;
-                }
-            }
-        }
-        plan.planes.push(plane);
+        basin.settle();
+        Some(basin)
     }
 }
 
-/// The planes of the lakes of `net`: the squares that cover every lake that holds water, turned to its narrowest
-/// rectangle, all at one level, and the ground they raise out of the water (ruling 9).
+/// Whether `lake` gets a level and a bed: OpenStreetMap does not draw it intermittent and it is no area of a river.
+fn holds_water(lake: &Lake, levels: &Levels) -> bool {
+    !lake.intermittent
+        && lake.has_level()
+        && lake.outline.len() >= 4
+        && levels
+            .lake_level
+            .get(&lake.id)
+            .is_some_and(|level| level.is_finite())
+}
+
+/// The level of each lake that has to come down for its shore to stand over it, by the lake: the highest in steps of
+/// 25 cm, at most [`LAKE_LOWER_FOR_SHORE_M`] down, at which the lake keeps its whole water without ground built
+/// up for it and without a hollow filled beside it, else the one that keeps the most of it.
+#[must_use]
+pub fn natural_levels(
+    base: &Heightmap,
+    net: &FlowNetwork,
+    levels: &Levels,
+    stands: &[Stand],
+) -> BTreeMap<String, f64> {
+    let _span = tracing::debug_span!("fn.water.natural_levels").entered();
+    let mut out = BTreeMap::new();
+    if !readable(base) {
+        return out;
+    }
+    let lakes = Lakes::of(base, net, levels, stands);
+    for (index, (lake, _, level)) in lakes.wet.iter().enumerate() {
+        let kept = |drop: f64, raise: f64, fill: bool| {
+            lakes
+                .basin(index, level - drop, raise, fill)
+                .map_or(0.0, |basin| basin.kept())
+        };
+        let steps = || {
+            std::iter::successors(Some(0.0), |drop| Some(drop + LOWER_STEP_M))
+                .take_while(|drop| *drop <= LAKE_LOWER_FOR_SHORE_M + 1e-9)
+        };
+        let drop = steps()
+            .find(|&drop| kept(drop, LEVEL_SHORE_RAISE_M, false) >= WHOLE_SHARE)
+            .unwrap_or_else(|| {
+                steps()
+                    .map(|drop| (drop, kept(drop, LAKE_RAISE_MAX_M, true)))
+                    .fold((0.0, 0.0), |best, (drop, kept)| {
+                        if kept > best.1 + BETTER_SHARE {
+                            (drop, kept)
+                        } else {
+                            best
+                        }
+                    })
+                    .0
+            });
+        if drop > 0.0 {
+            out.insert(lake.id.clone(), level - drop);
+        }
+    }
+    out
+}
+
+/// The planes of the lakes of `net` at their `levels`, and the ground they raise out of the water.
 ///
 /// A lake OpenStreetMap draws intermittent, and an area of a river, which has no level of its own, get no plane, and a
 /// catalog with no plane model gets no plane and no raise. The plan is made on `base`, the ground before the beds are dug,
-/// because the carve raises the ground inside a plane with it.
+/// because the carve raises the shore with it.
 #[must_use]
 pub fn lake_planes(
     base: &Heightmap,
@@ -662,31 +526,81 @@ pub fn lake_planes(
     levels: &Levels,
     catalog: &PieceCatalog,
 ) -> LakePlanes {
+    lake_planes_beside(base, net, levels, catalog, &[])
+}
+
+/// [`lake_planes`] beside the roads, tracks and lots that are built: the lake ends before one of `stands` that lies under its
+/// level, so that it is smaller and the road dry.
+#[must_use]
+pub fn lake_planes_beside(
+    base: &Heightmap,
+    net: &FlowNetwork,
+    levels: &Levels,
+    catalog: &PieceCatalog,
+    stands: &[Stand],
+) -> LakePlanes {
     let _span = tracing::debug_span!("fn.water.lake_planes").entered();
     let mut plan = LakePlanes::default();
     if !readable(base) {
         return plan;
     }
-    let wanted = |lake: &Lake| {
-        !lake.intermittent
-            && lake.has_level()
-            && lake.outline.len() >= 4
-            && levels
-                .lake_level
-                .get(&lake.id)
-                .is_some_and(|level| level.is_finite())
-    };
     if plane_pieces(catalog).is_empty() {
-        if net.lakes.iter().any(wanted) {
+        if net.lakes.iter().any(|lake| holds_water(lake, levels)) {
             plan.warnings.push(
                 "the catalog holds no water plane, so the lakes of the map are laid without a water surface".to_string(),
             );
         }
         return plan;
     }
-    for lake in net.lakes.iter().filter(|lake| wanted(lake)) {
-        if let Some(&level) = levels.lake_level.get(&lake.id) {
-            plan_lake(base, lake, level, &mut plan);
+    let lakes = Lakes::of(base, net, levels, stands);
+    for (index, (lake, mask, level)) in lakes.wet.iter().enumerate() {
+        let Some(basin) = lakes.basin(index, *level, LAKE_RAISE_MAX_M, true) else {
+            continue;
+        };
+        let small = basin.size() < PART_MIN;
+        let unlike = basin
+            .agreement()
+            .is_some_and(|share| share < LAKE_AGREEMENT_MIN);
+        if small || basin.kept() < LAKE_KEPT_MIN || unlike {
+            let Some(at) = mask.middle(f64::from(base.cell_m)) else {
+                continue;
+            };
+            plan.dropped.insert(
+                lake.id.clone(),
+                Dropped {
+                    at,
+                    area_m2: area_of(&lake.outline),
+                    small: small || basin.kept() >= LAKE_KEPT_MIN,
+                },
+            );
+            continue;
+        }
+        let (tiles, all) = basin.tiles(LAKE_PLANES_MAX.saturating_sub(plan.planes.len()));
+        if !all {
+            plan.warnings.push(format!(
+                "the lake {} is covered with water planes only as far as the cap of {LAKE_PLANES_MAX} planes for the map \
+                 allows: the rest of it has no water surface",
+                lake.id
+            ));
+        }
+        plan.planes
+            .extend(tiles.into_iter().map(|(centre, side_m)| Plane {
+                lake: lake.id.clone(),
+                centre,
+                yaw: 0.0,
+                side_m,
+            }));
+        for (vertex, target) in basin.raised() {
+            let entry = plan.raised.entry(vertex).or_insert(target);
+            *entry = entry.max(target);
+        }
+        for (vertex, target) in basin.shore() {
+            let entry = plan.shore.entry(vertex).or_insert(target);
+            *entry = entry.max(target);
+        }
+        let undug = basin.undug();
+        if !undug.is_empty() {
+            plan.undug.insert(lake.id.clone(), undug);
         }
     }
     plan
@@ -761,38 +675,12 @@ pub(crate) fn lake_leaks(
                 at,
                 message: format!(
                     "the water of lake {} lies over {area:.0} m2 of ground outside its outline, up to {depth:.2} m at the \
-                     worst place: the ground inside its planes stands under the water where raising it would take more than \
-                     {LAKE_RAISE_MAX_M:.0} m, and the channel of a waterway that flows in or out of the lake keeps its own \
-                     ground",
+                     worst place: an island drawn there, or the channel of a waterway that flows in or out of the lake, lies under \
+                     the water",
                     lake.id
                 ),
             });
         }
     }
     found
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_grid_of_a_huge_ring_holds_only_the_squares_of_the_map() {
-        for yaw in [0.0, 0.3, 0.8] {
-            let rect = Rect {
-                yaw,
-                width: 6.0e8,
-                height: 6.0e8,
-                centre: Frame::new(yaw).to_frame((1024.0, 1024.0)),
-            };
-            let grid = Grid::on_map(rect, 2048.0).unwrap();
-            for (from, to) in [grid.columns, grid.rows] {
-                assert!(
-                    (40..70).contains(&(to - from + 1)),
-                    "{yaw}: {} squares along an axis",
-                    to - from + 1
-                );
-            }
-        }
-    }
 }

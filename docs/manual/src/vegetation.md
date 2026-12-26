@@ -11,12 +11,15 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 > installed; the *Pinus mugo* that come with Náves do not replace them). Without `plants.pbo`, or when a listed
 > [tree cover file](#measured-tree-cover) cannot be read, a build stops and names the file; the editor and the MCP
 > server still make the map, without all three, and say so in a warning. With the densities at 0 the files are not
-> needed, see [Turning them off](#turning-them-off). They make the map slower to build: on the Berchtesgaden example,
-> generating it takes about 92 seconds instead of 50, also each time the editor builds the roads again.
+> needed, see [Turning them off](#turning-them-off). They make the map slower to build: on the Berchtesgaden example they
+> take about 40 seconds, also each time the editor builds the roads again.
 
 Náves plants forests, scrub, orchards, hedges, tree rows and single trees from land cover and OpenStreetMap, on the map
 **as built**: after the roads, rails, waterways, buildings, lots and your own objects are placed. Nothing is placed
 where one of them stands, and what grows beside a road, rail or river follows it when the build moved it.
+
+No plant, forest object or rock stands in the water as it is laid, in the bed of a river or stream (also a dry one) or on
+a culvert pipe. Banks and shores are planted down to the water.
 
 Trees are not objects of the build: they are written to the world after every other object, with the height of the
 terrain under them, and your edits of trees are kept by place (see below).

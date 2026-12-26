@@ -138,6 +138,17 @@ pub fn built_upright(catalog: Option<&PieceCatalog>, model: &str) -> bool {
         })
 }
 
+/// The roll of a piece that is pitched by `pitch_rad` and whose plane rises by `bank` for every metre to the right of its
+/// heading on the map.
+#[must_use]
+pub fn roll_of_bank(pitch_rad: f64, bank: f64) -> f64 {
+    if bank.is_finite() && bank.abs() > f64::EPSILON {
+        -(bank * pitch_rad.cos()).atan()
+    } else {
+        0.0
+    }
+}
+
 /// The transform of an object with a roll.
 fn rolled(object: &PlacedObject, height: f32, pitch: f64, roll: f64) -> [f32; 12] {
     let (yaw_sin, yaw_cos) = object.yaw.sin_cos();

@@ -12,8 +12,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use naves_core::objects::{PlacedObject, piece_transform_pitched};
+use naves_core::objects::PlacedObject;
 use naves_export::generate::Generated;
+use naves_export::transform::{Orientation, object_transform};
 use naves_formats::wrp8::EditableWorld;
 
 /// The objects of the staged world of `proj`, which the generation numbered first and in its order.
@@ -40,6 +41,15 @@ pub fn to_centre(mut transform: [f32; 12], centre: [f32; 3]) -> [f32; 12] {
     transform
 }
 
+/// The transform of an object of the rail or water stage, before it is moved to the centre of its model.
+pub fn turned(object: &PlacedObject, height: f32, pitch_rad: f64, roll_rad: f64) -> [f32; 12] {
+    let orientation = Orientation::Free {
+        pitch_rad,
+        roll_rad,
+    };
+    object_transform(object, height, orientation, None)
+}
+
 /// Whether the two are the same transform to the millimetre.
 pub fn same(a: [f32; 12], b: [f32; 12]) -> bool {
     a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)
@@ -54,16 +64,17 @@ pub fn assert_kept(
 ) -> BTreeSet<String> {
     let world = staged(proj);
     let mut seen = BTreeSet::new();
-    for (((object, height), pitch), (model, transform)) in generated
+    for ((((object, height), pitch), roll), (model, transform)) in generated
         .objects
         .iter()
         .zip(&generated.heights)
         .zip(&generated.pitches)
+        .zip(&generated.rolls)
         .zip(&world)
     {
         assert_eq!(model, &object.model);
         if wanted(object) {
-            let expected = piece_transform_pitched(object, *height, *pitch);
+            let expected = turned(object, *height, *pitch, *roll);
             assert!(
                 same(*transform, expected),
                 "{model}: {transform:?}, generated {expected:?}"

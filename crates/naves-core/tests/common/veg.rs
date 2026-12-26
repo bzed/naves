@@ -225,6 +225,7 @@ impl Veg {
             belt_plants: self.belt_plants.as_ref(),
             crowns: &self.crowns,
             measured: self.measured.as_ref(),
+            stop: naves_core::stop::Stop::NEVER,
         }
     }
 

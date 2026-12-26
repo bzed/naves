@@ -141,6 +141,12 @@ pub struct Lake {
 }
 
 impl Lake {
+    /// The area its outline encloses, islands included, in square metres on the map.
+    #[must_use]
+    pub fn area_m2(&self) -> f64 {
+        crate::surface::ring_area(&self.outline)
+    }
+
     /// Whether `p`, in map metres, lies in the water of the lake: inside its outline, or within
     /// [`LAKE_SHORE_TOLERANCE_M`] of it — a waterway drawn to the shore of a lake ends in the lake on every side, and a
     /// corner counts like a side.
@@ -167,7 +173,7 @@ impl Lake {
 
     /// How far `p` lies from the edge of the lake, in metres: its distance to the nearest edge of its outline or of an
     /// island in it.
-    fn shore_distance(&self, p: Pt) -> f64 {
+    pub(super) fn shore_distance(&self, p: Pt) -> f64 {
         let mut best = f64::INFINITY;
         for ring in std::iter::once(&self.outline).chain(self.holes.iter()) {
             for pair in ring.windows(2) {

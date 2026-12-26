@@ -6,9 +6,9 @@
 //! `Send` data, so nothing here names the GUI's own types.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use eframe::egui;
@@ -16,13 +16,16 @@ use naves_core::catalog::PieceCatalog;
 use naves_core::edits::{EditsError, GroundEdits, ObjectEdits, TerrainEdits, WayEdits};
 use naves_core::project::Project;
 use naves_export::build::BuildOutput;
-use naves_export::generate::{Generated, Source};
+use naves_export::generate::Source;
 use naves_export::imagery_fetch::FetchRequest;
 use naves_export::osm_import::ImportReport;
 use naves_formats::osm::OsmData;
 use tokio::sync::oneshot;
 
-use super::host::{CopyCache, MapData, MapNeeds, ModelsAnswer, blocking, fetch_from_catalog};
+use super::host::{
+    BuiltRoads, CopyCache, MapData, MapNeeds, ModelsAnswer, blocking, fetch_from_catalog,
+    still_made,
+};
 use crate::gui::models::Read;
 
 /// Where the answer to a request goes.
@@ -271,6 +274,8 @@ pub enum EditorRequest {
         /// The data, or why it is not there yet.
         reply: Reply<Ready<MapData>>,
     },
+    /// The roads of the last generation, for a call that needs what was built; never starts one.
+    BuiltRoads(Reply<BuiltRoads>),
     /// Starts a build as if the Build button was pressed; the answer comes when the build ends.
     Build(BuildReply),
     /// Starts an OSM import as if the Import OSM data button was pressed; the answer comes when it ends.
@@ -288,6 +293,56 @@ pub enum EditorRequest {
     ImageryAdded(Reply<()>),
 }
 
+/// The calls that wait for the generated roads.
+#[derive(Debug, Default)]
+struct RoadWaits {
+    waiting: usize,
+    /// The last of them was given up by its client, and none has asked since.
+    given_up: bool,
+}
+
+/// [`RoadWaits`] shared by the host and the editor.
+type SharedRoadWaits = Arc<Mutex<RoadWaits>>;
+
+fn road_waits(waits: &SharedRoadWaits) -> MutexGuard<'_, RoadWaits> {
+    // two plain fields: a panic elsewhere leaves them usable
+    waits.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One call that waits for the generated roads. When it is dropped before it is done, its client gave it up.
+struct RoadWait {
+    waits: SharedRoadWaits,
+    ctx: egui::Context,
+    done: bool,
+}
+
+impl RoadWait {
+    fn new(waits: &SharedRoadWaits, ctx: &egui::Context) -> Self {
+        let mut shared = road_waits(waits);
+        shared.waiting += 1;
+        shared.given_up = false;
+        drop(shared);
+        Self {
+            waits: Arc::clone(waits),
+            ctx: ctx.clone(),
+            done: false,
+        }
+    }
+}
+
+impl Drop for RoadWait {
+    fn drop(&mut self) {
+        let mut shared = road_waits(&self.waits);
+        shared.waiting = shared.waiting.saturating_sub(1);
+        let last = shared.waiting == 0 && !self.done;
+        shared.given_up |= last;
+        drop(shared);
+        if last {
+            self.ctx.request_repaint();
+        }
+    }
+}
+
 /// The receiving end, held by the editor.
 pub struct EditorCalls {
     rx: Receiver<EditorRequest>,
@@ -296,9 +351,18 @@ pub struct EditorCalls {
     fetching: Arc<AtomicBool>,
     /// Set by the editor before it stops serving because the person switched agent access off.
     switched_off: Arc<AtomicBool>,
+    /// The calls that wait for the generated roads.
+    road_waits: SharedRoadWaits,
 }
 
 impl EditorCalls {
+    /// Whether the clients gave up every call that waited for the generated roads since this was asked last. A call that
+    /// ran out of time does not count: its client was told to ask again.
+    #[must_use]
+    pub fn take_roads_given_up(&self) -> bool {
+        std::mem::take(&mut road_waits(&self.road_waits).given_up)
+    }
+
     /// Tells the host that the person switched agent access off: from now on its calls end with
     /// [`SWITCHED_OFF`] instead of [`CLOSED`]. Call it before the server is dropped.
     pub fn switched_off(&self) {
@@ -334,8 +398,26 @@ impl EditorCalls {
 const ASK_DEADLINE: Duration = Duration::from_secs(10);
 /// How long a call waits for the map data.
 const SOURCE_DEADLINE: Duration = Duration::from_secs(120);
+/// How long a call waits for the generated roads: with the water and the plants that takes minutes on a large map.
+const ROADS_DEADLINE: Duration = Duration::from_mins(30);
 /// How often a call asks again while the map data is not there.
 const SOURCE_RETRY: Duration = Duration::from_millis(200);
+
+/// Why [`EditorHost::wait`] ended without what it waited for.
+enum Waited {
+    /// The deadline passed; the words of the last `NotYet`.
+    TimedOut(String),
+    /// It cannot be had, or the editor did not answer.
+    Failed(String),
+}
+
+impl Waited {
+    fn into_text(self) -> String {
+        match self {
+            Self::TimedOut(text) | Self::Failed(text) => text,
+        }
+    }
+}
 
 const CLOSED: &str = "The editor has closed.";
 /// What a call hears when the person switched agent access off.
@@ -360,6 +442,8 @@ pub struct EditorHost {
     switched_off: Arc<AtomicBool>,
     /// The project's OSM copy.
     copy: Arc<CopyCache>,
+    /// The calls that wait for the generated roads.
+    road_waits: SharedRoadWaits,
 }
 
 /// Ends an agent fetch when the call finishes, fails or is dropped: both flags are cleared by plain stores, so
@@ -384,6 +468,7 @@ pub fn editor_link(ctx: egui::Context) -> (EditorHost, EditorCalls) {
     let (tx, rx) = sync_channel(64);
     let shared = Arc::new(AtomicBool::new(false));
     let switched_off = Arc::new(AtomicBool::new(false));
+    let road_waits = SharedRoadWaits::default();
     (
         EditorHost {
             tx,
@@ -395,12 +480,14 @@ pub fn editor_link(ctx: egui::Context) -> (EditorHost, EditorCalls) {
             ask_deadline: ASK_DEADLINE,
             switched_off: Arc::clone(&switched_off),
             copy: Arc::new(CopyCache::default()),
+            road_waits: Arc::clone(&road_waits),
         },
         EditorCalls {
             rx,
             ctx,
             fetching: shared,
             switched_off,
+            road_waits,
         },
     )
 }
@@ -480,15 +567,19 @@ impl EditorHost {
 
     /// Asks again until the editor has what the request asks for, or the deadline passes (then the words of
     /// the last `NotYet` are the error).
-    async fn wait<T>(&self, make: impl Fn(Reply<Ready<T>>) -> EditorRequest) -> Result<T, String> {
-        let deadline = tokio::time::Instant::now() + SOURCE_DEADLINE;
+    async fn wait<T>(
+        &self,
+        limit: Duration,
+        make: impl Fn(Reply<Ready<T>>) -> EditorRequest,
+    ) -> Result<T, Waited> {
+        let deadline = tokio::time::Instant::now() + limit;
         loop {
-            match self.ask(&make).await? {
+            match self.ask(&make).await.map_err(Waited::Failed)? {
                 Ready::Now(value) => return Ok(value),
-                Ready::Failed(text) => return Err(text),
+                Ready::Failed(text) => return Err(Waited::Failed(text)),
                 Ready::NotYet(text) => {
                     if tokio::time::Instant::now() >= deadline {
-                        return Err(text);
+                        return Err(Waited::TimedOut(text));
                     }
                     tokio::time::sleep(SOURCE_RETRY).await;
                 }
@@ -498,12 +589,31 @@ impl EditorHost {
 
     /// The source layer; waits while the editor reads it.
     pub(super) async fn source(&self) -> Result<Arc<Source>, String> {
-        self.wait(EditorRequest::Source).await
+        self.wait(SOURCE_DEADLINE, EditorRequest::Source)
+            .await
+            .map_err(Waited::into_text)
     }
 
     /// The heightmap and what `needs` asks for; waits while the editor loads or generates it.
     pub(super) async fn map(&self, needs: MapNeeds) -> Result<MapData, String> {
-        self.wait(|reply| EditorRequest::Map { needs, reply }).await
+        let limit = if needs.roads {
+            ROADS_DEADLINE
+        } else {
+            SOURCE_DEADLINE
+        };
+        let mut waits = needs
+            .roads
+            .then(|| RoadWait::new(&self.road_waits, &self.ctx));
+        let answer = self
+            .wait(limit, |reply| EditorRequest::Map { needs, reply })
+            .await;
+        if let Some(waits) = &mut waits {
+            waits.done = true;
+        }
+        match answer {
+            Err(Waited::TimedOut(text)) if needs.roads => Err(still_made(&text)),
+            answer => answer.map_err(Waited::into_text),
+        }
     }
 
     /// Builds as the Build button does; waits for the end of the build (it has its own deadline).
@@ -605,20 +715,10 @@ impl EditorHost {
         .map(|_| ())
     }
 
-    /// The roads of the last build: what the editor has, or nothing while it makes them (and nothing while they
-    /// failed, so that a project without the build tools still lists what it has).
-    pub(super) async fn built_roads(&self) -> Result<Option<Arc<Generated>>, String> {
-        let needs = MapNeeds {
-            roads: true,
-            ..MapNeeds::default()
-        };
-        match self
-            .ask(|reply| EditorRequest::Map { needs, reply })
-            .await?
-        {
-            Ready::Now(data) => Ok(data.roads),
-            Ready::NotYet(_) | Ready::Failed(_) => Ok(None),
-        }
+    /// The roads of the last build: what the editor has, or that it makes them (and nothing while they failed, so that a
+    /// project without the build tools still lists what it has). Nothing is generated for this alone.
+    pub(super) async fn built_roads(&self) -> Result<BuiltRoads, String> {
+        self.ask(EditorRequest::BuiltRoads).await
     }
 
     /// The general models as the editor holds them now; nothing is waited for.
@@ -636,7 +736,9 @@ impl EditorHost {
 
     /// The game's models; waits while the editor reads them.
     pub(super) async fn catalog(&self) -> Result<Arc<PieceCatalog>, String> {
-        self.wait(EditorRequest::Catalog).await
+        self.wait(SOURCE_DEADLINE, EditorRequest::Catalog)
+            .await
+            .map_err(Waited::into_text)
     }
 
     /// Asks the editor for the terrain edit `op`. When the wait runs out the edit is given up for good.
@@ -763,5 +865,85 @@ impl EditorHost {
             reply,
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Asks for the map while an editor needs `busy` to make it; the text the call ends with.
+    async fn asked_while_busy(needs: MapNeeds, busy: Duration) -> Option<String> {
+        let (host, calls) = editor_link(egui::Context::default());
+        let ready = tokio::time::Instant::now() + busy;
+        let editor = tokio::spawn(async move {
+            loop {
+                while let Ok(request) = calls.rx.try_recv() {
+                    if let EditorRequest::Map { reply, .. } = request {
+                        let answer = if tokio::time::Instant::now() < ready {
+                            Ready::NotYet("still being made".to_string())
+                        } else {
+                            Ready::Failed("made".to_string())
+                        };
+                        // a call that gave up needs no answer
+                        reply.send(answer).ok();
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        let end = host.map(needs).await.err();
+        editor.abort();
+        end
+    }
+
+    #[test]
+    fn the_roads_are_given_up_with_the_last_call_that_waits() {
+        let ctx = egui::Context::default();
+        let (host, calls) = editor_link(ctx.clone());
+        let wait = || RoadWait::new(&host.road_waits, &ctx);
+        let (first, second) = (wait(), wait());
+        drop(first);
+        assert!(!calls.take_roads_given_up(), "one still waits");
+        drop(second);
+        assert!(calls.take_roads_given_up());
+        assert!(!calls.take_roads_given_up(), "told once");
+        // a new call wants them again before the editor looked
+        drop(wait());
+        let mut again = wait();
+        assert!(!calls.take_roads_given_up());
+        // it got its answer, or ran out of time
+        again.done = true;
+        drop(again);
+        assert!(!calls.take_roads_given_up());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_that_ran_out_of_time_says_that_the_roads_are_still_being_made() {
+        let roads = MapNeeds {
+            roads: true,
+            ..MapNeeds::default()
+        };
+        let end = asked_while_busy(roads, Duration::from_hours(1)).await;
+        assert_eq!(
+            end.as_deref(),
+            Some("still being made. They will be there in a while: call again")
+        );
+    }
+
+    /// With the water and the plants the roads of a large map take minutes; a call for them does not give up
+    /// before they are there.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_waits_for_roads_that_take_minutes() {
+        let busy = Duration::from_mins(10);
+        let roads = MapNeeds {
+            roads: true,
+            ..MapNeeds::default()
+        };
+        assert_eq!(asked_while_busy(roads, busy).await.as_deref(), Some("made"));
+        assert_eq!(
+            asked_while_busy(MapNeeds::default(), busy).await.as_deref(),
+            Some("still being made")
+        );
     }
 }

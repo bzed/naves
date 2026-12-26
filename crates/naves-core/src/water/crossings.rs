@@ -191,7 +191,7 @@ pub struct LeftOut {
 
 use fords::mark_fords;
 pub use fords::{FordZone, ford_depth};
-pub use spans::{Crossed, at_culvert, fords, leave_out};
+pub use spans::{Crossed, fords, leave_out};
 
 /// A road or rail line that may cross water.
 struct CrossLine<'a> {

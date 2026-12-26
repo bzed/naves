@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::bridgekind::{BridgeKind, Fallback};
 use crate::checks::{DriveState, PieceCheck, SteepPathSection};
 use crate::conform::{Buried, Conformed, Holder, POST_FLOATS_M, PostFloat};
+use crate::culvert::PlacedPipe;
 use crate::dips::{Dip, DipAction};
 use crate::edits::{EditIssue, EditReport, ElementId, TerrainIssue, TerrainReport};
 use crate::forestry::FOREST_PRESET;
@@ -236,6 +237,9 @@ pub enum Rule {
     /// A railway (track or trackbed) on ground that lies in water, with no bridge over it (warning). Once for each run
     /// along a stretch.
     RailInWater,
+    /// An abandoned railway that left a river beside it no room for its bed (info): the trackbed is interrupted there and
+    /// the river has its bed. Once for each run along a stretch.
+    TrackbedGivesWay,
     /// A railway that is a tunnel in OpenStreetMap: no tunnel is built, so the line is left out there (warning). Once for
     /// each run of tunnel stretches, naming them.
     RailTunnelOmitted,
@@ -282,6 +286,9 @@ pub enum Rule {
     /// [`crate::bridgekind::FILL_MAX_M`] and the clearance over a road or line under it (see
     /// [`crate::bridgeground::decks_far_from_ground`]). The bridge, the place, the height and the limit.
     BridgeDeckFarFromGround,
+    /// A bridge that a car takes in OpenStreetMap is only painted on the ground here, because its way is a driveway or
+    /// parking aisle that joins no two roads, or a hiking trail (information, see [`crate::features::painted_bridges`]). The way and the middle of it.
+    BridgePainted,
     /// A bridge clears the road or line below it by more than it should plus the smallest earthwork allowance
     /// ([`crate::profile::Clearance::plausible_max_m`], warning): no road lies that far under a real deck. The place, the
     /// clearance and the limit.
@@ -322,6 +329,9 @@ pub enum Rule {
     /// deepest that a player wades through instead of swimming (spec 5.5, water plan Task 5). The message names the
     /// lake, the depth its water reaches and the depth of the bed its setting asks for.
     LakeTooShallow,
+    /// A lake that gets no water and no bed: the ground around it is too low for its water to end in it, or it is so small
+    /// that the terrain's grid would make a square hole of it. The message names the lake, its size and which of the two.
+    LakeLeftOut,
     /// A reach of water wider than the rows of pieces its own banks hold: the water cannot be covered without a row
     /// reaching over the crest of its channel, or without a piece wider than its class's largest scale (spec 5.5, water
     /// plan Task 6, ruling 4 of the second round). The message names the reach, the width the water needs and the width
@@ -331,9 +341,21 @@ pub enum Rule {
     /// of the reach, or the ground inside a lake's plane and outside its outline lying under the surface (spec 5.5,
     /// water plan Task 6). The message names the water, how far it stands over and how long the run is.
     WaterLeak,
+    /// The water of a reach steps down at a joint of its pieces, or where it flows into other water, by more than
+    /// [`crate::water::pieces::STEP_JOINT_M`]. One finding a reach, with how many joints and the highest step.
+    WaterStep,
+    /// A corner of the water of a reach stands over the ground by more than [`crate::water::pieces::CORNER_OVER_M`] with no
+    /// other water over it. One finding a reach, with how many corners and the worst.
+    WaterCorner,
     /// The underside of a bridge's deck less than [`crate::water::WATER_CLEARANCE_M`] over the water under it (spec 5.6,
     /// water plan Task 7). The message names the bridge and what is left.
     WaterClearance,
+    /// Water beside a road that stands higher than it with nothing in between ([`crate::water::beside::high_runs`]). The
+    /// message names the road, the water, how high and over how many metres.
+    WaterAboveRoad,
+    /// The carriageway at the end of a bridge has neither the deck nor ground under it ([`crate::bridge_ends`]). The message
+    /// names the bridge, how much of the road is open and how deep.
+    BridgeEndHole,
     /// A power line that is not built through at a place: a pole found no place, or an edit took one (warning).
     PowerLineInterrupted,
     /// A span of a power line that gets no wires (warning).
@@ -348,7 +370,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 106] = [
+    pub const ALL: [Rule; 113] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -420,6 +442,7 @@ impl Rule {
         Rule::RailBridgeNotBuilt,
         Rule::RailKink,
         Rule::RailInWater,
+        Rule::TrackbedGivesWay,
         Rule::RailTunnelOmitted,
         Rule::RailSwitchPlain,
         Rule::RailPointLost,
@@ -433,6 +456,7 @@ impl Rule {
         Rule::RoadWaterConflict,
         Rule::RailWaterConflict,
         Rule::BridgeDeckFarFromGround,
+        Rule::BridgePainted,
         Rule::BridgeClearanceImplausible,
         Rule::VegetationModelMissing,
         Rule::VegetationModelUntagged,
@@ -447,9 +471,14 @@ impl Rule {
         Rule::WaterwayLoopCut,
         Rule::WaterwayUphill,
         Rule::LakeTooShallow,
+        Rule::LakeLeftOut,
         Rule::RiverWiderThanPieces,
         Rule::WaterLeak,
+        Rule::WaterStep,
+        Rule::WaterCorner,
         Rule::WaterClearance,
+        Rule::WaterAboveRoad,
+        Rule::BridgeEndHole,
         Rule::PowerLineInterrupted,
         Rule::PowerSpanWithoutWires,
         Rule::PowerWireLow,
@@ -475,6 +504,7 @@ impl Rule {
                 | Rule::RailBridgeNotBuilt
                 | Rule::RailKink
                 | Rule::RailInWater
+                | Rule::TrackbedGivesWay
                 | Rule::RailTunnelOmitted
                 | Rule::RailSwitchPlain
                 | Rule::RailPointLost
@@ -488,6 +518,7 @@ impl Rule {
                 | Rule::RoadWaterConflict
                 | Rule::RailWaterConflict
                 | Rule::BridgeDeckFarFromGround
+                | Rule::BridgePainted
                 | Rule::BridgeClearanceImplausible
                 | Rule::VegetationModelMissing
                 | Rule::VegetationModelUntagged
@@ -502,9 +533,14 @@ impl Rule {
                 | Rule::WaterwayLoopCut
                 | Rule::WaterwayUphill
                 | Rule::LakeTooShallow
+                | Rule::LakeLeftOut
                 | Rule::RiverWiderThanPieces
                 | Rule::WaterLeak
+                | Rule::WaterStep
+                | Rule::WaterCorner
                 | Rule::WaterClearance
+                | Rule::WaterAboveRoad
+                | Rule::BridgeEndHole
                 | Rule::PowerLineInterrupted
                 | Rule::PowerSpanWithoutWires
                 | Rule::PowerWireLow
@@ -589,6 +625,7 @@ impl Rule {
             Rule::RailBridgeNotBuilt => "rail_bridge_not_built",
             Rule::RailKink => "rail_kink",
             Rule::RailInWater => "rail_in_water",
+            Rule::TrackbedGivesWay => "trackbed_gives_way",
             Rule::RailTunnelOmitted => "rail_tunnel_omitted",
             Rule::RailSwitchPlain => "rail_switch_plain",
             Rule::RailPointLost => "rail_point_lost",
@@ -602,6 +639,7 @@ impl Rule {
             Rule::RoadWaterConflict => "road_water_conflict",
             Rule::RailWaterConflict => "rail_water_conflict",
             Rule::BridgeDeckFarFromGround => "bridge_deck_far_from_ground",
+            Rule::BridgePainted => "bridge_painted",
             Rule::BridgeClearanceImplausible => "bridge_clearance_implausible",
             Rule::VegetationModelMissing => "vegetation_model_missing",
             Rule::VegetationModelUntagged => "vegetation_model_untagged",
@@ -616,9 +654,14 @@ impl Rule {
             Rule::WaterwayLoopCut => "waterway_loop_cut",
             Rule::WaterwayUphill => "waterway_uphill",
             Rule::LakeTooShallow => "lake_too_shallow",
+            Rule::LakeLeftOut => "lake_left_out",
             Rule::RiverWiderThanPieces => "river_wider_than_pieces",
             Rule::WaterLeak => "water_leak",
+            Rule::WaterStep => "water_step",
+            Rule::WaterCorner => "water_corner",
             Rule::WaterClearance => "water_clearance",
+            Rule::WaterAboveRoad => "water_above_road",
+            Rule::BridgeEndHole => "bridge_end_hole",
             Rule::PowerLineInterrupted => "power_line_interrupted",
             Rule::PowerSpanWithoutWires => "power_span_without_wires",
             Rule::PowerWireLow => "power_wire_low",
@@ -1187,6 +1230,24 @@ pub fn deck_far_violations(decks: &[crate::bridgeground::DeckAboveGround]) -> Ve
                 format!(
                     "The deck of bridge {} ends {:.1} m above the ground; {:.1} m is the most it can stand there: look at the bridge and the roads around it",
                     d.stretch, d.above_m, d.limit_m
+                ),
+            )
+        })
+        .collect()
+}
+
+/// The `bridge_painted` findings of `bridges` (see [`crate::features::painted_bridges`]). The build reports them; they
+/// change nothing.
+#[must_use]
+pub fn painted_bridge_violations(bridges: &[(i64, (f64, f64))]) -> Vec<Violation> {
+    bridges
+        .iter()
+        .map(|&(way, at)| {
+            violation(
+                Rule::BridgePainted,
+                at,
+                format!(
+                    "Bridge {way} is not built: its way is a driveway or parking aisle that joins no two roads, or a hiking trail, which is only painted on the ground. For a road with a bridge draw it in the editor, or take the tag service or sac_scale off the way in edits/ways.toml"
                 ),
             )
         })
@@ -1830,14 +1891,30 @@ fn levelled_violations(net: &PlacedNetwork) -> Vec<Violation> {
             ),
         )
     }));
-    out.extend(culvert_violations(net));
+    out.extend(culvert_report(net, None));
     out
+}
+
+/// The `bridge_culverted` violations of `net` as they read once the pipes of the build are placed: `pipes` are those of
+/// [`crate::culvert::pipe_objects`], which leaves out a pipe the finished road would bury. They replace the ones
+/// [`check_roads`] made from the plan.
+#[must_use]
+pub fn culvert_violations(net: &PlacedNetwork, pipes: &[PlacedPipe]) -> Vec<Violation> {
+    let mut laid: BTreeMap<&str, usize> = BTreeMap::new();
+    for pipe in pipes {
+        if let Some(id) = &pipe.object.id {
+            let n = laid.entry(id.feature.as_str()).or_insert(0);
+            *n = n.saturating_add(1);
+        }
+    }
+    culvert_report(net, Some(&laid))
 }
 
 /// One violation for each bridge built as a fill with culvert pipes (`bridge_culverted`), at its first crossing: the
 /// bridge, the water it crossed (by kind), how high its line stood above it (the highest of its crossings) and how
-/// many pipes were laid; a fill whose pipes would all lie buried says so, at the bridge's middle.
-fn culvert_violations(net: &PlacedNetwork) -> Vec<Violation> {
+/// many pipes were laid (`laid`, by the bridge's stretch; `None`: as many as planned); a fill whose pipes would all lie
+/// buried says so, at the bridge's middle, or at the crossing where only the build saw it.
+fn culvert_report(net: &PlacedNetwork, laid: Option<&BTreeMap<&str, usize>>) -> Vec<Violation> {
     net.bridge_fits
         .iter()
         .filter_map(|f| {
@@ -1856,8 +1933,22 @@ fn culvert_violations(net: &PlacedNetwork) -> Vec<Violation> {
                 ));
             };
             let height = crossings.iter().map(|c| c.height).fold(0.0, f64::max);
-            let pipes: usize = crossings.iter().map(|c| c.count).sum();
+            let pipes: usize = laid.map_or_else(
+                || crossings.iter().map(|c| c.count).sum(),
+                |laid| laid.get(f.stretch.as_str()).copied().unwrap_or(0),
+            );
             let water: Vec<&str> = crossings.iter().map(|c| c.kind.name()).collect();
+            if pipes == 0 {
+                return Some(violation(
+                    Rule::BridgeCulverted,
+                    first.at,
+                    format!(
+                        "Bridge {} stood {height:.1} m above the {}: built as a fill; the road as built lies too low over the stream for a pipe to show, so no pipe is laid",
+                        f.stretches.join("+"),
+                        water.join(" and "),
+                    ),
+                ));
+            }
             let scale = crossings.iter().map(|c| c.scale).fold(1.0, f64::min);
             let scaled = if scale < 1.0 - 1e-9 {
                 format!(" at scale {scale:.2}")
@@ -2960,30 +3051,22 @@ pub fn check_roads(
     out.extend(meeting_violations(net));
     out.extend(end_above_violations(net, profiles, junctions));
     out.extend(water_violations(net, water, frame));
-    out.extend(conformed.conflicts.iter().map(|c| {
+    // a road or a lot over ground the water holds is no finding by its design height: whether it lies under water is
+    // measured on what is laid (`crate::water::wet`)
+    let told = conformed.conflicts.iter().filter(|c| !c.water || c.rail);
+    out.extend(told.map(|c| {
         violation(
             // a place where the water holds the ground is the water's finding, not a conflict of the corridor
             // (water plan Task 5, ruling I1)
             if c.water {
-                if c.rail {
-                    Rule::RailInWater
-                } else {
-                    Rule::RoadInWater
-                }
+                Rule::RailInWater
             } else {
                 Rule::RoadConflict
             },
             c.at,
             if c.water {
                 format!(
-                    "A {}'s height here is {:.1} m away from the bed the water dug: the water holds the ground",
-                    if c.rail {
-                        "railway"
-                    } else if c.lot {
-                        "lot"
-                    } else {
-                        "road"
-                    },
+                    "A railway's height here is {:.1} m away from the bed the water dug: the water holds the ground",
                     c.height_difference_m
                 )
             } else if c.held && c.lot {

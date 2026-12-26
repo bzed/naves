@@ -4,14 +4,14 @@ road/10:50-51/2 dz\structures\roads\parts\city_25.p3d 161.747 508.836 500.000 91
 road/10:50-51/3 dz\structures\roads\parts\city_25.p3d 186.739 508.183 500.000 91.497 0.000 1.000
 road/10:50-51/4 dz\structures\roads\parts\city_25.p3d 211.730 507.530 500.000 91.497 0.000 1.000
 road/10:50-51/5 dz\structures\roads\parts\city_25.p3d 236.722 506.877 500.001 91.497 0.000 1.000
-road/10:50-51/6 dz\structures\roads\parts\city_25.p3d 261.713 506.224 500.003 91.497 0.000 1.000
-road/10:50-51/7 dz\structures\roads\parts\city_25.p3d 286.705 505.570 500.005 91.497 0.000 1.000
-road/10:50-51/8 dz\structures\roads\parts\city_25.p3d 311.696 504.917 500.007 91.497 0.000 1.000
-road/10:50-51/9 dz\structures\roads\parts\city_25.p3d 336.688 504.264 500.004 91.497 0.000 1.000
-road/10:50-51/10 dz\structures\roads\parts\city_25.p3d 361.679 503.611 499.988 91.497 0.000 1.000
-road/10:50-51/11 dz\structures\roads\parts\city_25.p3d 386.671 502.958 499.951 91.497 0.000 1.000
+road/10:50-51/6 dz\structures\roads\parts\city_25.p3d 261.713 506.224 500.002 91.497 0.000 1.000
+road/10:50-51/7 dz\structures\roads\parts\city_25.p3d 286.705 505.570 500.004 91.497 0.000 1.000
+road/10:50-51/8 dz\structures\roads\parts\city_25.p3d 311.696 504.917 500.005 91.497 0.000 1.000
+road/10:50-51/9 dz\structures\roads\parts\city_25.p3d 336.688 504.264 500.000 91.497 0.000 1.000
+road/10:50-51/10 dz\structures\roads\parts\city_25.p3d 361.679 503.611 499.983 91.497 0.000 1.000
+road/10:50-51/11 dz\structures\roads\parts\city_25.p3d 386.671 502.958 499.949 91.497 0.000 1.000
 road/10:50-51/4294967294 dz\structures\roads\parts\city_6konec.p3d 96.145 510.550 500.000 91.497 0.000 1.000
-road/10:50-51/4294967295 dz\structures\roads\parts\city_6konec.p3d 402.290 502.550 499.921 -88.503 0.000 1.000
+road/10:50-51/4294967295 dz\structures\roads\parts\city_6konec.p3d 402.290 502.550 499.920 -88.503 0.000 1.000
 rail/20:60-61/0 dz\structures\rail\tracks\rail_tracke_40.p3d 127.119 810.301 499.499 91.495 0.000 1.000
 rail/20:60-61/1 dz\structures\rail\tracks\rail_tracke_40.p3d 167.105 809.257 499.500 91.495 0.003 1.000
 rail/20:60-61/2 dz\structures\rail\tracks\rail_tracke_40.p3d 207.091 808.214 499.507 91.495 0.016 1.000
@@ -77,109 +77,125 @@ rail/22:80-81/40 dz\structures_bliss\rail\tracks\rail_tracksmall_3m.p3d 881.333 
 rail/22:80-81/41 dz\structures_bliss\rail\tracks\rail_tracksmall_3m.p3d 884.332 139.331 499.920 91.494 0.002 1.000
 rail/22:80-81/42 dz\structures_bliss\rail\tracks\rail_tracksmall_3m.p3d 887.331 139.252 499.920 91.494 0.002 1.000
 rail/22:80-81/43 dz\structures_bliss\rail\tracks\rail_tracksmall_3m.p3d 890.330 139.174 499.920 91.494 0.002 1.000
-water/400#0/0 dz\water\streams\river_24_12.p3d 614.105 877.729 499.513 91.492 0.000 0.733
-water/400#0/1 dz\water\streams\river_24_24.p3d 627.100 877.390 499.513 91.492 0.000 0.775
-water/400#0/2 dz\water\streams\river_24_24.p3d 647.593 876.857 499.513 91.492 0.000 0.983
-water/400#0/3 dz\water\streams\river_24_24.p3d 668.086 876.323 499.513 91.492 0.000 0.775
-water/400#0/4 dz\water\streams\river_24_24.p3d 684.581 875.893 499.513 91.492 0.000 0.733
-water/400#0/5 dz\water\streams\river_24_24.p3d 702.575 875.425 499.513 91.492 0.000 0.900
-water/400#0/6 dz\water\streams\river_24_24.p3d 723.567 874.878 499.513 91.492 0.000 0.900
-water/400#0/7 dz\water\streams\river_24_24.p3d 744.560 874.331 499.513 91.492 0.000 0.900
-water/400#0/8 dz\water\streams\river_24_24.p3d 765.553 873.785 499.513 91.492 0.000 0.900
-water/400#0/9 dz\water\streams\river_24_24.p3d 787.046 873.225 499.513 91.492 0.000 0.942
-water/400#0/10 dz\water\streams\river_24_24.p3d 808.039 872.678 499.513 91.492 0.000 1.000
-water/400#0/11 dz\water\streams\river_24_24.p3d 826.533 872.197 499.513 91.492 0.000 0.733
-water/400#0/12 dz\water\streams\river_24_24.p3d 842.527 871.780 499.513 91.492 0.000 0.733
-water/400#0/13 dz\water\streams\river_24_24.p3d 859.022 871.350 499.513 91.492 0.000 0.775
-water/400#0/14 dz\water\streams\river_24_24.p3d 877.015 870.882 499.513 91.492 0.000 0.775
-water/400#0/15 dz\water\streams\river_24_24.p3d 895.009 870.413 499.513 91.492 0.000 0.775
-water/400#0/16 dz\water\streams\river_24_24.p3d 914.503 869.905 499.513 91.492 0.000 0.900
-water/400#0/17 dz\water\streams\river_24_24.p3d 933.996 869.398 499.513 91.492 0.000 0.775
-water/400#0/18 dz\water\streams\river_24_24.p3d 951.857 868.933 499.513 91.492 0.000 0.775
-water/402#0/0 dz\water\streams\stream_14_24.p3d 650.593 892.816 499.610 -178.507 0.000 0.400
-water/402#0/1 dz\water\streams\stream_14_24.p3d 650.384 884.818 499.610 -178.507 0.000 0.471
-water/402#0/2 dz\water\streams\stream_14_24.p3d 650.176 876.821 499.610 -178.507 0.000 0.350
-water/402#0/3 dz\water\streams\stream_14_24.p3d 649.954 868.324 499.610 -178.507 0.000 0.400
-water/402#0/4 dz\water\streams\stream_14_24.p3d 649.746 860.327 499.610 -178.507 0.000 0.329
-water/402#0/5 dz\water\streams\stream_14_24.p3d 649.563 853.329 499.610 -178.507 0.000 0.329
-water/402#0/6 dz\water\streams\stream_14_24.p3d 649.368 845.832 499.610 -178.507 0.000 0.350
-water/402#0/7 dz\water\streams\stream_14_24.p3d 649.160 837.834 499.610 -178.507 0.000 0.350
-water/402#0/8 dz\water\streams\stream_14_24.p3d 648.938 829.337 499.610 -178.507 0.000 0.400
-water/402#0/9 dz\water\streams\stream_14_24.p3d 648.715 820.780 499.610 -178.507 0.000 0.400
-water-stones/402#0/0 dz\water\streambed\misc\stones_sand_bar.p3d 651.845 889.282 499.400 151.261 0.000 1.000
-water-stones/402#0/1 dz\water\streambed\misc\stones_sand_bar.p3d 650.773 874.305 497.983 85.371 0.000 1.000
-water-stones/402#0/2 dz\water\streambed\misc\stones_sand_bar.p3d 648.805 859.351 499.400 141.521 0.000 1.000
-water-stones/402#0/3 dz\water\streambed\misc\stones_sand_bar.p3d 647.883 844.370 499.570 10.313 0.000 1.000
-water-stones/402#0/4 dz\water\streambed\misc\stones_sand_bar.p3d 648.332 829.353 499.432 280.749 0.000 1.000
-water/403#0/0 dz\water\streams\stream_14_24.p3d 700.683 891.510 499.610 -178.507 0.000 0.350
-water/403#0/1 dz\water\streams\stream_14_24.p3d 700.461 883.013 499.610 -178.507 0.000 0.400
-water/403#0/2 dz\water\streams\stream_14_24.p3d 700.266 875.516 499.610 -178.507 0.000 0.267
-water/403#0/3 dz\water\streams\stream_14_24.p3d 700.070 868.018 499.610 -178.507 0.000 0.400
-water/403#0/4 dz\water\streams\stream_14_24.p3d 699.862 860.021 499.610 -178.507 0.000 0.308
-water/403#0/5 dz\water\streams\stream_14_24.p3d 699.680 853.023 499.610 -178.507 0.000 0.329
-water/403#0/6 dz\water\streams\stream_14_24.p3d 699.497 846.026 499.610 -178.507 0.000 0.329
-water/403#0/7 dz\water\streams\stream_14_24.p3d 699.315 839.028 499.610 -178.507 0.000 0.329
-water/403#0/8 dz\water\streams\stream_14_24.p3d 699.133 832.030 499.610 -178.507 0.000 0.329
-water/403#0/9 dz\water\streams\stream_14_24.p3d 698.950 825.033 499.610 -178.507 0.000 0.329
-water/403#0/10 dz\water\streams\stream_14_24.p3d 698.779 818.475 499.610 -178.507 0.000 0.329
-water-stones/403#0/0 dz\water\streambed\misc\stones_sand_bar.p3d 700.752 888.007 499.600 162.147 0.000 1.000
-water-stones/403#0/1 dz\water\streambed\misc\stones_sand_bar.p3d 700.848 873.000 497.983 330.024 0.000 1.000
-water-stones/403#0/2 dz\water\streambed\misc\stones_sand_bar.p3d 700.311 858.008 499.600 42.399 0.000 1.000
-water-stones/403#0/3 dz\water\streambed\misc\stones_sand_bar.p3d 699.916 843.014 499.600 224.026 0.000 1.000
-water-stones/403#0/4 dz\water\streambed\misc\stones_sand_bar.p3d 699.375 828.023 499.632 262.988 0.000 1.000
-water/404#0/0 dz\water\streams\river_24_24.p3d 731.285 891.213 499.530 -178.508 0.000 1.000
-water/404#0/1 dz\water\streams\river_24_24.p3d 730.433 877.731 499.530 -178.508 0.000 1.000
-water/404#0/2 dz\water\streams\river_24_24.p3d 728.807 856.230 499.530 -178.508 0.000 1.000
-water-1/404#0/0 dz\water\streams\river_24_24.p3d 750.778 890.705 499.530 -178.508 0.000 1.000
-water-1/404#0/1 dz\water\streams\river_24_24.p3d 750.426 877.210 499.530 -178.508 0.000 1.000
-water-1/404#0/2 dz\water\streams\river_24_24.p3d 749.866 855.682 499.530 -178.508 0.000 1.000
-water-2/404#0/0 dz\water\streams\river_24_24.p3d 770.271 890.197 499.530 -178.508 0.000 1.000
-water-2/404#0/1 dz\water\streams\river_24_24.p3d 770.420 876.689 499.530 -178.508 0.000 1.000
-water-2/404#0/2 dz\water\streams\river_24_24.p3d 770.924 855.133 499.530 -178.508 0.000 1.000
-water/407#0/0 dz\water\streams\stream_14_24.p3d 250.745 552.606 499.610 -178.503 0.000 0.350
-water/407#0/1 dz\water\streams\stream_14_24.p3d 250.523 544.108 499.610 -178.503 0.000 0.400
-water/407#0/2 dz\water\streams\stream_14_24.p3d 250.288 535.112 499.610 -178.503 0.000 0.400
-water/407#0/3 dz\water\streams\stream_14_24.p3d 250.053 526.115 499.610 -178.503 0.000 0.400
-water/407#0/4 dz\water\streams\stream_14_24.p3d 249.829 517.578 499.610 -178.503 0.000 0.400
-water/407#0/5 dz\water\streams\stream_14_12.p3d 249.319 498.045 499.610 -178.503 0.000 0.329
-water/407#0/6 dz\water\streams\stream_14_24.p3d 249.188 493.046 499.610 -178.503 0.000 0.329
-water/407#0/7 dz\water\streams\stream_14_24.p3d 248.992 485.549 499.610 -178.503 0.000 0.350
-water/407#0/8 dz\water\streams\stream_14_24.p3d 248.783 477.551 499.610 -178.503 0.000 0.350
-water/407#0/9 dz\water\streams\stream_14_24.p3d 248.561 469.054 499.610 -178.503 0.000 0.400
-water/407#0/10 dz\water\streams\stream_14_24.p3d 248.338 460.516 499.610 -178.503 0.000 0.400
-water-stones/407#0/0 dz\water\streambed\misc\stones_sand_bar.p3d 251.034 549.097 499.400 114.019 0.000 1.000
-water-stones/407#0/1 dz\water\streambed\misc\stones_sand_bar.p3d 249.194 534.140 499.648 256.685 0.000 1.000
-water-stones/407#0/2 dz\water\streambed\misc\stones_sand_bar.p3d 249.036 519.139 499.400 168.450 0.000 1.000
-water-stones/407#0/3 dz\water\streambed\misc\stones_sand_bar.p3d 248.327 489.147 499.400 29.221 0.000 1.000
-water-stones/407#0/4 dz\water\streambed\misc\stones_sand_bar.p3d 249.228 474.118 499.400 230.329 0.000 1.000
-water-stones/407#0/5 dz\water\streambed\misc\stones_sand_bar.p3d 249.238 459.113 499.400 119.175 0.000 1.000
+water/400#0/0 dz\water\streams\river_24_12.p3d 614.111 877.979 499.692 91.492 -1.718 0.713
+water/400#0/1 dz\water\streams\river_24_24.p3d 624.621 878.205 499.513 91.492 0.000 0.754
+water/400#0/2 dz\water\streams\river_24_24.p3d 641.200 881.025 499.513 91.492 0.000 0.983
+water/400#0/3 dz\water\streams\river_24_24.p3d 659.261 879.304 499.438 91.492 0.000 1.000
+water/400#0/4 dz\water\streams\river_24_12.p3d 671.079 875.995 499.513 91.492 0.000 0.754
+water/400#0/5 dz\water\streams\river_24_24.p3d 683.081 875.933 499.513 91.492 0.000 0.775
+water/400#0/6 dz\water\streams\river_24_24.p3d 703.063 878.813 499.463 91.492 0.000 0.983
+water/400#0/7 dz\water\streams\river_24_12.p3d 716.414 869.062 499.513 91.492 0.000 1.000
+water/400#0/8 dz\water\streams\river_24_24.p3d 730.409 868.698 499.513 91.492 0.000 1.000
+water/400#0/9 dz\water\streams\river_24_24.p3d 751.402 868.151 499.563 91.492 0.000 1.000
+water/400#0/10 dz\water\streams\river_24_24.p3d 771.895 867.617 499.513 91.492 0.000 1.000
+water/400#0/11 dz\water\streams\river_24_6.p3d 784.495 871.291 499.513 91.492 0.000 0.900
+water/400#0/12 dz\water\streams\river_24_12.p3d 789.986 870.898 499.513 91.492 0.000 0.879
+water/400#0/13 dz\water\streams\river_24_24.p3d 802.982 870.559 499.513 91.492 0.000 0.921
+water/400#0/14 dz\water\streams\river_24_24.p3d 820.528 872.103 499.513 91.492 0.000 0.754
+water/400#0/15 dz\water\streams\river_24_24.p3d 837.029 871.923 499.513 91.492 0.000 0.775
+water/400#0/16 dz\water\streams\river_24_24.p3d 855.036 871.954 499.513 91.492 0.000 0.775
+water/400#0/17 dz\water\streams\river_24_24.p3d 872.997 870.236 499.513 91.492 0.000 0.767
+water/400#0/18 dz\water\streams\river_24_24.p3d 890.998 870.017 499.513 91.492 0.000 0.775
+water/400#0/19 dz\water\streams\river_24_24.p3d 909.005 870.049 499.463 91.492 0.000 0.775
+water/400#0/20 dz\water\streams\river_24_24.p3d 927.011 870.080 499.513 91.492 0.000 0.775
+water/400#0/21 dz\water\streams\river_24_24.p3d 941.487 868.953 499.513 91.492 0.000 0.671
+water/400#0/22 dz\water\streams\river_24_24.p3d 953.856 868.881 499.563 91.492 0.000 0.650
+water/400#0/23 dz\water\streams\river_24_6.p3d 657.553 894.403 499.541 1.492 -0.573 0.750
+water/400#0/24 dz\water\streams\river_24_6.p3d 642.379 864.841 499.302 -178.508 -2.291 1.000
+water/400#0/25 dz\water\streams\river_24_6.p3d 692.209 864.393 499.327 -178.508 -2.291 1.000
+water/400#0/26 dz\water\streams\river_24_6.p3d 707.195 891.510 499.443 9.492 -0.080 0.852
+water/400#0/27 dz\water\streams\river_24_6.p3d 908.878 859.446 498.949 -178.508 -20.807 0.500
+water/400#0/28 dz\water\streams\river_24_6.p3d 913.722 881.233 498.682 1.492 -20.807 0.750
+water-1/400#0/7 dz\water\streams\river_24_12.p3d 716.726 881.058 499.513 91.492 0.000 1.000
+water-1/400#0/8 dz\water\streams\river_24_24.p3d 730.721 880.694 499.513 91.492 0.000 1.000
+water-1/400#0/9 dz\water\streams\river_24_24.p3d 751.714 880.147 499.563 91.492 0.000 1.000
+water-1/400#0/10 dz\water\streams\river_24_24.p3d 772.207 879.613 499.513 91.492 0.000 1.000
+water/402#0/0 dz\water\streambed\streambed_sand_short_arrow.p3d 650.619 893.815 499.128 -178.507 0.000 0.800
+water/402#0/1 dz\water\streambed\streambed_sand_long_straight.p3d 650.241 879.320 499.002 -178.507 0.000 1.170
+water/402#0/2 dz\water\streambed\streambed_sand_short_arrow.p3d 649.889 865.825 499.213 -178.507 0.000 0.550
+water/402#0/3 dz\water\streambed\streambed_sand_long_straight.p3d 649.668 857.328 499.172 -178.507 0.000 0.670
+water/402#0/4 dz\water\streambed\streambed_sand_long_straight.p3d 649.199 839.334 499.002 -178.507 0.000 1.170
+water/402#0/5 dz\water\streambed\streambed_sand_long_straight.p3d 648.754 822.280 499.204 -178.507 0.000 0.576
+water/403#0/0 dz\water\streambed\streambed_sand_short_arrow.p3d 700.709 892.510 499.128 -178.507 0.000 0.800
+water/403#0/1 dz\water\streambed\streambed_sand_long_straight.p3d 700.331 878.015 499.002 -178.507 0.000 1.170
+water/403#0/2 dz\water\streambed\streambed_sand_short_straight.p3d 699.979 864.519 499.213 -178.507 0.000 0.550
+water/403#0/3 dz\water\streambed\streambed_sand_long_straight.p3d 699.758 856.022 499.172 -178.507 0.000 0.670
+water/403#0/4 dz\water\streambed\streambed_sand_long_straight.p3d 699.289 838.028 499.002 -178.507 0.000 1.170
+water/403#0/5 dz\water\streambed\streambed_sand_long_straight.p3d 698.845 820.974 499.204 -178.507 0.000 0.576
+water/404#0/0 dz\water\streams\river_24_12.p3d 750.830 892.704 499.630 -178.508 0.000 0.733
+water/404#0/1 dz\water\streams\river_24_6.p3d 731.233 889.214 499.530 -178.508 0.000 1.000
+water/404#0/2 dz\water\streams\river_24_24.p3d 735.905 876.588 499.530 -178.508 0.000 1.000
+water/404#0/3 dz\water\streams\river_24_24.p3d 730.359 855.690 499.580 -178.508 0.000 1.000
+water-1/404#0/1 dz\water\streams\river_24_6.p3d 749.976 888.725 499.530 -178.508 0.000 1.000
+water-1/404#0/2 dz\water\streams\river_24_24.p3d 750.400 876.210 499.530 -178.508 0.000 1.000
+water-1/404#0/3 dz\water\streams\river_24_24.p3d 749.853 855.182 499.580 -178.508 0.000 1.000
+water-2/404#0/1 dz\water\streams\river_24_6.p3d 768.720 888.237 499.530 -178.508 0.000 1.000
+water-2/404#0/2 dz\water\streams\river_24_24.p3d 764.896 875.832 499.530 -178.508 0.000 1.000
+water-2/404#0/3 dz\water\streams\river_24_24.p3d 769.346 854.674 499.580 -178.508 0.000 1.000
+water/407#0/0 dz\water\streambed\streambed_sand_long_straight.p3d 250.706 551.106 499.206 -178.503 0.000 0.570
+water/407#0/1 dz\water\streambed\streambed_sand_short_arrow.p3d 250.444 541.109 499.000 -178.503 0.000 1.175
+water/407#0/2 dz\water\streambed\streambed_sand_long_straight.p3d 250.025 525.075 498.881 -178.503 -0.587 1.174
+water/407#0/3 dz\water\streambed\streambed_sand_long_straight.p3d 249.215 494.046 499.206 -178.503 0.000 0.570
+water/407#0/4 dz\water\streambed\streambed_sand_long_straight.p3d 248.797 478.051 499.036 -178.503 0.000 1.070
+water/407#0/5 dz\water\streambed\streambed_sand_long_straight.p3d 248.377 462.015 499.205 -178.503 0.000 0.574
 road/409:426-427/0 dz\structures\roads\parts\mud_25.p3d 910.827 877.535 499.183 -178.509 0.000 1.000
 road/409:426-427/1 dz\structures\roads\parts\mud_12.p3d 910.339 858.791 499.183 -178.509 0.000 1.000
 road/409:426-427/4294967294 dz\structures\roads\parts\mud_6konec.p3d 911.234 893.155 499.189 -178.509 0.000 1.000
 road/409:426-427/4294967295 dz\structures\roads\parts\mud_6konec.p3d 910.095 849.420 499.185 1.491 0.000 1.000
-water/410#0/0 dz\water\streams\stream_14_24.p3d 806.199 862.704 499.610 -88.508 0.000 0.350
-water/410#0/1 dz\water\streams\stream_14_24.p3d 797.702 862.925 499.610 -88.508 0.000 0.400
-water/410#0/2 dz\water\streams\stream_14_24.p3d 788.705 863.159 499.610 -88.508 0.000 0.400
-water/410#0/3 dz\water\streams\stream_14_24.p3d 779.708 863.394 499.610 -88.508 0.000 0.400
-water/410#0/4 dz\water\streams\stream_14_24.p3d 771.211 863.615 499.610 -88.508 0.000 0.350
-water/410#0/5 dz\water\streams\stream_14_24.p3d 763.660 863.812 499.610 -88.508 0.000 0.343
-water-stones/410#0/0 dz\water\streambed\misc\stones_sand_bar.p3d 802.717 863.422 499.442 221.735 0.000 1.000
-water-stones/410#0/1 dz\water\streambed\misc\stones_sand_bar.p3d 787.675 861.998 499.400 201.681 0.000 1.000
-water-stones/410#0/2 dz\water\streambed\misc\stones_sand_bar.p3d 772.742 864.794 498.000 21.772 0.000 1.000
-water/osm/way/405/0 dz\water\ponds\lake_50x50.p3d 872.655 355.031 499.900 1.000 0.000 1.040
-water/osm/way/405/1 dz\water\ponds\lake_50x50.p3d 902.447 354.511 499.900 1.000 0.000 1.040
-water/osm/way/405/2 dz\water\ponds\lake_50x50.p3d 932.240 353.991 499.900 1.000 0.000 1.040
-water/osm/way/405/3 dz\water\ponds\lake_50x50.p3d 873.521 404.616 499.900 1.000 0.000 1.040
-water/osm/way/405/4 dz\water\ponds\lake_50x50.p3d 903.313 404.096 499.900 1.000 0.000 1.040
-water/osm/way/405/5 dz\water\ponds\lake_50x50.p3d 933.105 403.576 499.900 1.000 0.000 1.040
+water/410#0/0 dz\water\streambed\streambed_sand_short_arrow.p3d 802.201 862.808 499.213 -88.508 0.000 0.550
+water/410#0/1 dz\water\streambed\streambed_sand_short_arrow.p3d 797.702 862.925 499.171 -88.508 0.000 0.675
+water/410#0/2 dz\water\streambed\streambed_sand_short_arrow.p3d 793.204 863.042 499.213 -88.508 0.000 0.550
+water/410#0/3 dz\water\streambed\streambed_sand_short_arrow.p3d 788.705 863.159 499.171 -88.508 0.000 0.675
+water/410#0/4 dz\water\streambed\streambed_sand_short_arrow.p3d 784.207 863.277 499.213 -88.508 0.000 0.550
+water-stones/410#0/2 dz\water\streambed\misc\stones_sand_bar.p3d 772.742 864.794 498.130 -178.660 5.304 1.000
+water/osm/way/405/0 dz\water\ponds\lake_50x50.p3d 950.195 333.008 499.900 0.000 0.000 0.275
+water/osm/way/405/1 dz\water\ponds\lake_50x50.p3d 894.531 353.516 499.900 0.000 0.000 1.018
+water/osm/way/405/2 dz\water\ponds\lake_50x50.p3d 931.641 339.844 499.900 0.000 0.000 0.471
+water/osm/way/405/3 dz\water\ponds\lake_50x50.p3d 857.422 341.797 499.900 0.000 0.000 0.471
+water/osm/way/405/4 dz\water\ponds\lake_50x50.p3d 951.172 347.656 499.900 0.000 0.000 0.315
+water/osm/way/405/5 dz\water\ponds\lake_50x50.p3d 931.641 363.281 499.900 0.000 0.000 0.471
+water/osm/way/405/6 dz\water\ponds\lake_50x50.p3d 857.422 365.234 499.900 0.000 0.000 0.471
+water/osm/way/405/7 dz\water\ponds\lake_50x50.p3d 951.172 363.281 499.900 0.000 0.000 0.315
+water/osm/way/405/8 dz\water\ponds\lake_50x50.p3d 951.172 378.906 499.900 0.000 0.000 0.315
+water/osm/way/405/9 dz\water\ponds\lake_50x50.p3d 931.641 386.719 499.900 0.000 0.000 0.471
+water/osm/way/405/10 dz\water\ponds\lake_50x50.p3d 858.398 387.695 499.900 0.000 0.000 0.432
+water/osm/way/405/11 dz\water\ponds\lake_50x50.p3d 894.531 404.297 499.900 0.000 0.000 1.018
+water/osm/way/405/12 dz\water\ponds\lake_50x50.p3d 951.172 394.531 499.900 0.000 0.000 0.315
+water/osm/way/405/13 dz\water\ponds\lake_50x50.p3d 858.398 409.180 499.900 0.000 0.000 0.432
+water/osm/way/405/14 dz\water\ponds\lake_50x50.p3d 931.641 410.156 499.900 0.000 0.000 0.471
+water/osm/way/405/15 dz\water\ponds\lake_50x50.p3d 951.172 410.156 499.900 0.000 0.000 0.315
+water/osm/way/405/16 dz\water\ponds\lake_50x50.p3d 959.961 416.992 499.900 0.000 0.000 0.041
+water/osm/way/405/17 dz\water\ponds\lake_50x50.p3d 949.219 423.828 499.900 0.000 0.000 0.236
+water/osm/way/405/18 dz\water\ponds\lake_50x50.p3d 958.008 420.898 499.900 0.000 0.000 0.119
+water/osm/way/405/19 dz\water\ponds\lake_50x50.p3d 853.516 425.781 499.900 0.000 0.000 0.236
+water/osm/way/405/20 dz\water\ponds\lake_50x50.p3d 864.258 424.805 499.900 0.000 0.000 0.197
+water/osm/way/405/21 dz\water\ponds\lake_50x50.p3d 923.828 425.781 499.900 0.000 0.000 0.158
+water/osm/way/405/22 dz\water\ponds\lake_50x50.p3d 931.641 425.781 499.900 0.000 0.000 0.158
+water/osm/way/405/23 dz\water\ponds\lake_50x50.p3d 939.453 425.781 499.900 0.000 0.000 0.158
+water/osm/way/405/24 dz\water\ponds\lake_50x50.p3d 958.008 426.758 499.900 0.000 0.000 0.119
+water/osm/way/405/25 dz\water\ponds\lake_50x50.p3d 860.352 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/26 dz\water\ponds\lake_50x50.p3d 862.305 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/27 dz\water\ponds\lake_50x50.p3d 864.258 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/28 dz\water\ponds\lake_50x50.p3d 866.211 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/29 dz\water\ponds\lake_50x50.p3d 868.164 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/30 dz\water\ponds\lake_50x50.p3d 870.117 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/31 dz\water\ponds\lake_50x50.p3d 872.070 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/32 dz\water\ponds\lake_50x50.p3d 874.023 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/33 dz\water\ponds\lake_50x50.p3d 875.977 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/34 dz\water\ponds\lake_50x50.p3d 877.930 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/35 dz\water\ponds\lake_50x50.p3d 879.883 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/36 dz\water\ponds\lake_50x50.p3d 881.836 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/37 dz\water\ponds\lake_50x50.p3d 883.789 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/38 dz\water\ponds\lake_50x50.p3d 885.742 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/39 dz\water\ponds\lake_50x50.p3d 887.695 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/40 dz\water\ponds\lake_50x50.p3d 889.648 430.664 499.900 0.000 0.000 0.041
+water/osm/way/405/41 dz\water\ponds\lake_50x50.p3d 891.602 430.664 499.900 0.000 0.000 0.041
 RailGap rail_gap railway stretch 22:80-81 ends 0.22 m from its line: the pieces of the small set do not add up to its length; the track is kept
 RailGap rail_gap railway stretch 20:60-61 ends 0.31 m from its line: the pieces of the standard set do not add up to its length; the track is kept
-RailInWater rail_in_water the railway 20:60-61 lies 0.57 m below the bank top of the water beside it at (629, 797): a track's height is not changed for water
-WaterLeak water_leak the water of 402#0 stands up to 1.72 m over the ground at the edge of its pieces along 14 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank
-WaterLeak water_leak the water of 403#0 stands up to 1.72 m over the ground at the edge of its pieces along 15 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank
-WaterLeak water_leak the water of 400#0 stands up to 1.68 m over the ground at the edge of its pieces along 60 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank
-WaterLeak water_leak the water of 410#0 stands up to 1.71 m over the ground at the edge of its pieces along 25 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank
-WaterLeak water_leak the water of 404#0 stands up to 1.72 m over the ground at the edge of its pieces along 13 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank
+RailInWater rail_in_water the railway 20:60-61 lies 0.27 m below the bank top of the water beside it at (629, 797): a track's height is not changed for water
+WaterLeak water_leak the water of 402#0 stands up to 1.42 m over the ground at the edge of its pieces along 15 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank
+WaterLeak water_leak the water of 403#0 stands up to 1.42 m over the ground at the edge of its pieces along 15 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank
+WaterLeak water_leak the water of 404#0 stands up to 1.72 m over the ground at the edge of its pieces along 16 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank
 heights 0 0 512000.00
 heights 32 0 512000.00
 heights 64 0 512000.00
@@ -273,9 +289,9 @@ heights 288 160 511705.68
 heights 320 160 512000.00
 heights 352 160 512000.00
 heights 384 160 512000.00
-heights 416 160 511352.25
-heights 448 160 510065.11
-heights 480 160 511510.04
+heights 416 160 511354.85
+heights 448 160 510067.71
+heights 480 160 511512.64
 heights 0 192 512000.00
 heights 32 192 512000.00
 heights 64 192 512000.00
@@ -289,16 +305,16 @@ heights 288 192 511677.36
 heights 320 192 512000.00
 heights 352 192 512000.00
 heights 384 192 512000.00
-heights 416 192 511186.30
-heights 448 192 509553.57
-heights 480 192 511363.47
+heights 416 192 511188.80
+heights 448 192 509555.07
+heights 480 192 511366.57
 heights 0 224 512000.00
 heights 32 224 512000.00
 heights 64 224 512000.00
-heights 96 224 511986.20
-heights 128 224 511986.32
-heights 160 224 511999.79
-heights 192 224 511652.25
+heights 96 224 511976.64
+heights 128 224 511982.46
+heights 160 224 511999.60
+heights 192 224 511652.19
 heights 224 224 509890.48
 heights 256 224 509882.42
 heights 288 224 511647.72
@@ -310,11 +326,11 @@ heights 448 224 512000.00
 heights 480 224 512000.00
 heights 0 256 512000.00
 heights 32 256 512000.00
-heights 64 256 511999.95
-heights 96 256 511995.87
-heights 128 256 511976.48
-heights 160 256 511999.78
-heights 192 256 511682.16
+heights 64 256 511999.96
+heights 96 256 511994.23
+heights 128 256 511966.04
+heights 160 256 511998.94
+heights 192 256 511681.97
 heights 224 256 509939.72
 heights 256 256 509834.72
 heights 288 256 511616.78
@@ -397,13 +413,13 @@ heights 160 416 511999.27
 heights 192 416 511809.78
 heights 224 416 510189.62
 heights 256 416 509631.64
-heights 288 416 511405.41
-heights 320 416 511804.55
-heights 352 416 511048.80
-heights 384 416 510969.25
+heights 288 416 511434.98
+heights 320 416 511787.50
+heights 352 416 511581.44
+heights 384 416 511533.77
 heights 416 416 511676.81
-heights 448 416 511619.21
-heights 480 416 511801.95
+heights 448 416 511619.16
+heights 480 416 511922.70
 heights 0 448 512000.00
 heights 32 448 512000.00
 heights 64 448 512000.00
@@ -413,13 +429,13 @@ heights 160 448 512000.00
 heights 192 448 511831.40
 heights 224 448 510239.61
 heights 256 448 509598.84
-heights 288 448 511280.80
-heights 320 448 511657.97
-heights 352 448 511185.84
-heights 384 448 511165.84
+heights 288 448 511382.21
+heights 320 448 511671.91
+heights 352 448 511659.65
+heights 384 448 511722.66
 heights 416 448 511824.00
 heights 448 448 511833.32
-heights 480 448 511971.47
+heights 480 448 511986.83
 heights 0 480 512000.00
 heights 32 480 512000.00
 heights 64 480 512000.00

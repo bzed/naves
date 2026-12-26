@@ -17,7 +17,8 @@ use naves_core::imagery::catalog::{
 use naves_core::landcover::GeoWindow;
 use naves_core::osmcopy::COPY_PBF;
 use naves_core::project::{PROJECT_FILE, Project};
-use naves_export::build::{BuildOutput, build_with};
+use naves_core::stop::Stop;
+use naves_export::build::{BuildOutput, build_until};
 use naves_export::dem_fetch::{
     DemFetchRequest, MAPTERHORN, RealTiles, describe_dem_fetch, fetch_dem,
 };
@@ -434,12 +435,16 @@ fn build_project(dir: &Path, timings: bool, threads: Option<usize>, no_cache: bo
     let tools = crate::user_prefs::locate_tools()?;
     let (out, table) = if timings {
         let (res, span_times) = naves_export::timing::with_timings(|| {
-            build_world_with(dir, &tools, threads, no_cache, &|line| output::note(line))
+            build_world_with(dir, &tools, threads, no_cache, &Stop::NEVER, &|line| {
+                output::note(line);
+            })
         });
         (res?, Some(span_times.table()))
     } else {
         (
-            build_world_with(dir, &tools, threads, no_cache, &|line| output::note(line))?,
+            build_world_with(dir, &tools, threads, no_cache, &Stop::NEVER, &|line| {
+                output::note(line);
+            })?,
             None,
         )
     };
@@ -476,13 +481,14 @@ fn build_project(dir: &Path, timings: bool, threads: Option<usize>, no_cache: bo
 
 /// Builds the project like [`naves_export::build::build`], but first refuses a grid the game client cannot show
 /// ([`Project::check_game_grid`]): such a world builds, but the client crashes in it. CLI, GUI and MCP build
-/// through here.
+/// through here. `stop` ends it early while the map is generated.
 pub(crate) fn build_world(
     dir: &Path,
     tools: &Tools,
+    stop: &Stop,
     progress: &dyn Fn(&str),
 ) -> Result<BuildOutput> {
-    build_world_with(dir, tools, None, false, progress)
+    build_world_with(dir, tools, None, false, stop, progress)
 }
 
 fn build_world_with(
@@ -490,6 +496,7 @@ fn build_world_with(
     tools: &Tools,
     threads: Option<usize>,
     no_cache: bool,
+    stop: &Stop,
     progress: &dyn Fn(&str),
 ) -> Result<BuildOutput> {
     Project::load(dir)?.check_game_grid()?;
@@ -498,7 +505,7 @@ fn build_world_with(
         cache: !no_cache,
         ..Stages::DEFAULT
     };
-    Ok(build_with(dir, tools, stages, progress)?)
+    Ok(build_until(dir, tools, stages, stop, progress)?)
 }
 
 /// The island-filter seed `naves build` recorded in `<project>/build/report.json`, if there is a usable one.

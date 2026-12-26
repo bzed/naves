@@ -36,11 +36,12 @@ pub use bank::{
 pub use breakdown::{MOVED_M, RunClass, classify_runs};
 pub use drop::{drop_in_beds, droppable_stretch};
 pub use measure::{
-    Broke, END_CONTACT_M, Fold, Ground, NEARER_M, Run, conflicts, crossings, folds,
+    Areas, Broke, END_CONTACT_M, Fold, Ground, NEARER_M, Run, conflicts, crossings, folds,
     mark_crossing_zones, neighbours, obstacles_near, water_breaks, water_intrusions,
 };
 pub use solve::{
     CorridorError, Params, ROOM_SLACK_M, SHORT_LINK_M, SHORT_LINK_SWING, Solution, TAPER_M, solve,
+    solve_among, solve_among_until,
 };
 
 /// A point of a line, in map metres.
@@ -92,8 +93,8 @@ impl WaterClass {
     fn figures(self) -> (f64, f64, f64) {
         match self {
             WaterClass::River => (15.0, 2.0, 1.0 / 1.5),
-            WaterClass::Stream => (3.0, 0.6, 1.0),
-            WaterClass::Creek => (1.5, 0.4, 1.0),
+            WaterClass::Stream => (3.0, 0.75, 1.0),
+            WaterClass::Creek => (1.5, 0.65, 1.0),
         }
     }
 
@@ -758,6 +759,9 @@ pub struct Member {
     pub kind: Kind,
     /// Its line, in map metres.
     pub line: Vec<Pt>,
+    /// The line of a railway as the map has it, where the widening of its curves moved [`Member::line`] off it: the step
+    /// may not take a road across this line either. `None`: not asked for.
+    pub drawn: Option<Vec<Pt>>,
     /// The OpenStreetMap nodes at its two ends, [`crate::roadnet::NO_NODE`] where it has none: a node it shares with another
     /// member holds it.
     pub nodes: [i64; 2],
@@ -833,6 +837,7 @@ impl Member {
             id: id.to_owned(),
             kind: Kind::Road,
             line,
+            drawn: None,
             nodes,
             half_m: width / 2.0,
             extras: Vec::new(),
@@ -879,6 +884,7 @@ impl Member {
             id: id.to_owned(),
             kind: Kind::Rail,
             line,
+            drawn: None,
             nodes,
             half_m: length_m(bed_m) / 2.0,
             extras: Vec::new(),
@@ -917,6 +923,7 @@ impl Member {
             id: id.to_owned(),
             kind: Kind::Water,
             line,
+            drawn: None,
             nodes,
             half_m: top / 2.0,
             extras: Vec::new(),

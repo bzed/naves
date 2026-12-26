@@ -198,12 +198,12 @@ changes. Only the build reports it, not the GUI or the MCP tools.
 
 **`corridor_exception` (warning)**
 A run where a road and a railway (or a channel) still lack the room they need between them, and the corridor step knows
-why (with the water stage on, a channel is a river, stream or creek): a bridge, a tunnel, a level crossing, a way kept as it is drawn, a lot, a roundabout, the map's edge, a road that lies
+why (a channel is a river, stream or creek): a bridge, a tunnel, a level crossing, a way kept as it is drawn, a lot, a roundabout, the map's edge, a road that lies
 between two lines with no room on either side, a road that has been moved as far as the 20 m it may be, a minor road that
 cannot be cut out without splitting the road network, a railway fit that cannot follow the line it would be moved to, a
 platform of a station, a lake or a river drawn as an area that lies beside the line, a waterfall, weir, dam, lock gate,
 ford or culvert that holds the water, or a stream or river that has been moved as far as it may be (10 m for a stream or
-creek, 6 m for a river). With the water stage on a run can also name a place where moving further would tie the line
+creek, 6 m for a river). A run can also name a place where moving further would tie the line
 into a knot, or would make a road's detour longer than what the move removes, or where a river or stream would be taken
 into another one, off the map or across itself. A move as far as its limit and a detour are named only for a line moved away
 from the other one. A hold is also named beside the place it holds, as far as the line's tightest bend keeps it from
@@ -216,20 +216,22 @@ OpenStreetMap tag: an OSM tag never reaches the build); otherwise move the road 
 the 25 m that lead up to it, the ten metres each side of a crossing, the whole length of a way kept as it is drawn, and as
 far as the run of the other side reaches where the line is squeezed between two. The rest of the run is a run no cause
 explains, so one pair may give a `corridor_exception` over the part that is held and a `road_rail_conflict` beside it.
-With the water stage on each cause is looked for along the whole of every run, so that a move as far as its limit, or a
+On a map with water each cause is looked for along the whole of every run, so that a move as far as its limit, or a
 hold, is named in every run it reaches and only over that part. A
 run the step cannot explain is a `road_rail_conflict` instead, and that is a defect. Only the build reports it, not the GUI or the MCP tools.
-With the water stage on the same rule names two places beside water. A road stands more than 2 m above what the slope to
+The same rule names two places beside water. A road stands more than 2 m above what the slope to
 the bank of the river or stream beside it takes: it was not brought down further, to keep the road drivable (one finding
 for each road stretch, at its worst place; the joint height solve only). A railway stands more than 1 m above that: a
 track's height is not changed for water (one for each stretch).
 
 **`road_water_conflict` (warning)**, **`rail_water_conflict` (warning)**
-With the water stage on: a road (or a railway) still lacks room to the channel of a river, stream or creek after the
+A road (or a railway) still lacks room to the channel of a river, stream or creek after the
 corridor step, and no cause is known for it. The message names the road or railway stretch, the water, how many metres of
 room are missing and over what length. The step moves whichever of the two is cheaper to move and shares the shortfall
 with the other, so a run can stay short simply because moving further costs more than it gains; a road held by the step
-itself near that place (to keep it out of water, or from a detour) is also listed here. Move one of the two lines in the editor. Only the
+itself near that place (to keep it out of water, or from a detour) is also listed here. A river drawn as an area is never
+moved: where it lacks the room of a bed beside the finished roads, tracks and lots, `road_water_conflict` tells the river, over
+how many metres and the first place. Move one of the two lines in the editor. Only the
 build reports them, not the GUI or the MCP tools.
 
 **`corridor_road_dropped` (information)**
@@ -248,7 +250,7 @@ Move the road out of the bed in the editor if you want to keep it. Only the buil
 **`corridor_in_water` (warning)**
 A road or railway that the corridor step moved to make room still stands in a lake, pond or river drawn as an area after the
 step held the part that would go in and solved again. Water areas never move, so the step does not put a line into one:
-where it still stands in one, the room it was made for is not made. With the water stage on the same finding names a river
+where it still stands in one, the room it was made for is not made. The same finding names a river
 or stream that the move still takes into a water area, into another river or stream, off the map or across itself. The
 message gives the line, what it does and the place. Move the line in the editor. Only the build reports it, not the GUI or the MCP tools.
 
@@ -264,7 +266,7 @@ tools.
 A road stretch that the corridor step moved needs a cut or fill of more than 6 m where it now lies, because the ground
 under it is far from the height its profile can take. That is where a move was the wrong answer: move the road back in the
 editor, or give the railway the room another way. The message gives the stretch, how far it was moved and how deep the cut
-or how high the fill is. With the water stage on the same rule names a river or stream that was moved aside and whose
+or how high the fill is. The same rule names a river or stream that was moved aside and whose
 channel is then cut more than 6 m under the original ground where it was moved (at least 1 m from where it is drawn), at
 the deepest such place; the message gives how far it lies from its drawn line there. A deep cut where the water stayed is
 the work of its levels and is not told.
@@ -292,6 +294,11 @@ data or move it. A track's height is also not changed where it merely runs besid
 below the bank top of a river or stream next to it is reported once for each stretch. A track never gives way to the water in either height solve: in the grid height solve its bed keeps the height it has without water (the bed here is every corner of the cells the track's bed crosses wherever the water holds one of them, so a river running beside a track does not pull it), and `rail_in_water` also stands where that bed lies under the water surface (the message gives its height and the surface's). The trackbed of an abandoned line that stands in water is interrupted there (no profile, no bed, no
 path, 10 m more on both sides) and the finding says so; the track of an active line stays and only reports. Only the build
 reports it, not the GUI or the MCP tools.
+
+**`trackbed_gives_way` (information)**
+An abandoned railway crosses the bed of a river without a bridge, or runs so near to a river that it
+would have no bed beside it. The trackbed is interrupted there (no profile, no bed, no path, 10 m more on both sides) and the river has its bed. Nothing needs
+fixing. Only the build reports it, not the GUI or the MCP tools.
 
 **`rail_tunnel_omitted` (warning)**
 A railway is a tunnel in OpenStreetMap. Náves builds no tunnels, so the line is left out there: no track, bed or path, and
@@ -393,13 +400,13 @@ finding for each gap (a run of such stretches that meet end to end), naming the 
 bridge should stand, tag the line as an active railway. The same finding (with the reason "curve too tight for the bridge
 models") is made for an active railway whose bridge curves so tightly that not even the short bridge models follow it:
 no bridge is built and no track is laid over the gap; straighten the line in the OpenStreetMap data or in the project's
-edits. With the water stage on, a railway over a river that gets no bridge is reported under this rule too: its track
+edits. A railway over a river that gets no bridge is reported under this rule too: its track
 runs on over a causeway. Only the build reports it, not the GUI or the MCP tools.
 
 ## Water
 
-The water stage is not switched on yet: it is built and checked behind its switch, and a build with it off is the build
-it was before. These findings are those it will give. What the stage reads and builds is in [Water](water.md).
+What Náves reads and builds of rivers, streams and lakes is in [Water](water.md). `[water] build = false` in the project
+file turns it off, and with it all findings of this section.
 
 **Where roads and railways cross the water.** The build looks at the lines as they are after the corridor step and
 decides each place where a road or a railway crosses a river, a stream or a creek, first from OpenStreetMap and then
@@ -459,21 +466,18 @@ the deck. The message names the bridge and the height (negative where the deck i
 lifted until it has 0.5 m, so one that stands low is reported; it is also the finding for a bridge over water whose
 model's thickness is not known; a road gets this as well where its grade limits, a
 junction or a bridge end held to its ground do not let it rise. A track keeps its height for the water, so a railway bridge
-on low ground is reported as it is. Move the junction or the line in the OpenStreetMap data, or accept it. Only the build
-reports it, not the GUI or the MCP tools.
+on low ground is reported as it is. Move the junction or the line in the OpenStreetMap data, or accept it.
 
 **`waterway_reversed` (warning)**
 A waterway whose direction in OpenStreetMap contradicts the terrain over its whole length: the ground at its end stands
 higher than at its start, so the water would have to run uphill. The line is read the other way round (the water flows
 from the high end), and the finding names the way and the metres it rises. It is an error of the OpenStreetMap data; the
-build corrects it, so nothing has to be done unless the terrain is the thing that is wrong. Only the build reports it,
-not the GUI or the MCP tools.
+build corrects it, so nothing has to be done unless the terrain is the thing that is wrong.
 
 **`waterway_tunnel_omitted` (warning)**
 A waterway tagged `tunnel=*` other than `culvert`: it runs through a tunnel, so no water of it is at the surface and no
 bed of it is dug. The finding names the way; the reaches it would have become are left out. A `tunnel=culvert` is not
-this: a culvert runs on under a road at its level, and its reach is kept (the crossing is the road's). Only the build
-reports it, not the GUI or the MCP tools.
+this: a culvert runs on under a road at its level, and its reach is kept (the crossing is the road's).
 
 **`waterway_loop_cut` (warning)**
 A loop of the water: waterways that lead back into each other, so that the water of the loop has no mouth to run out of
@@ -481,8 +485,7 @@ and no direction the levels could follow. The loop is cut at the reach whose end
 one that fights the terrain most, and where two of them rise alike the one whose id comes first — and the finding names
 that reach. It is an error of the OpenStreetMap data (a way drawn the wrong way round to a junction, a ditch mapped as a
 ring); the build corrects it, so nothing has to be done unless the water of the loop should run to a lake or a river the
-map does not draw. A braid that splits and rejoins is no loop and is not cut. Only the build reports it, not the GUI or
-the MCP tools.
+map does not draw. A braid that splits and rejoins is no loop and is not cut.
 
 **`waterway_uphill` (warning)**
 The water of a waterway is out of step with the ground under it, or with the water it flows into. Three cases give the
@@ -500,13 +503,13 @@ finding, and it names the reach first:
   lowered by up to two metres to meet the lowest water that arrives at it, because the elevation data is a surface model
   and a wooded or built-up shore stands above the water. A lake the pass had to release out of a loop of the water — a
   mill race of two reaches, or two lakes that feed each other — is still lowered to the water that arrives at it from the
-  reaches the pass has already solved, and takes the **lower** of that water and the median of its own outline (the lower
-  of the two, never the median alone); it is a lake on that loop that is released, never one that merely lies below it.
+  reaches the pass has already solved, and takes the **lower** of that water and its own shore (the height a tenth of
+  its outline lies under); it is a lake on that loop that is released, never one that merely lies below it.
   What the released lake still cannot meet is reported, not met.
 
 It also names a reach the terrain model has no height along at all, whose water is carried flat at the level it starts at:
 there is no ground to follow, so the level is a guess. A reach that is a cutting — water below its ground — is not this:
-that is earthwork, not water. Only the build reports it, not the GUI or the MCP tools.
+that is earthwork, not water.
 
 **`lake_too_shallow` (warning)**
 A lake has no place deep enough for a player to swim. Its bed is dug inside its outline to the level less
@@ -514,8 +517,37 @@ A lake has no place deep enough for a player to swim. Its bed is dug inside its 
 1 m, and then 1:2 — so a lake with no place 9 m inside its outline (at the default depth) never reaches the bed: the
 finding names the lake, the depth its water reaches at its deepest and the depth of the bed it asks for. Nothing is wrong with the map — a pond is a pond — but a lake that
 should be swimmable is drawn too small in OpenStreetMap, or the project's depth is deeper than the lake can take. Lower
-`lake_depth_m` (no lower than 1.5 m, the depth a player swims in) or accept the shallow water. Only the build reports it,
-not the GUI or the MCP tools.
+`lake_depth_m` (no lower than 1.5 m, the depth a player swims in) or accept the shallow water.
+
+**`lake_left_out` (warning)**
+A lake gets neither water nor bed: its place keeps the lie of the land, is painted as the bed of a pond and has no plants. Nothing
+is wrong with the map. The message gives one of
+three reasons:
+
+- "it is so small that the terrain's grid would make a square hole of it": the terrain has a height every few metres only
+  (4 m on the example), too few for a shore that follows the outline. Draw the pond larger in OpenStreetMap to get it.
+- "the ground around it is too low for its water to end in it": it lies on a slope, or beside a valley or a road, and the
+  edge of its water would hang in the air over most of it, also after the lake came down by 1 m. Level the ground around
+  it with a height edit.
+- "what is built and dug beside it leaves its edge ... m in the air": its shore was closed, but the bed of a stream or a
+  road built beside it opened it by more than half a metre (ponds of less than 1000 m² on the map only). It has its bed, but no water,
+  and a stream that meets it ends in the ground before it.
+
+**`water_above_road` (warning)**
+A river, stream or lake lies right beside a road (within one terrain cell of its edge or past its end) and more than 0.5 m above it,
+with no ground between them that reaches the water: from the road one looks at the edge of the water. The finding names
+the road, the water, how high it stands and over how many metres. "... would stand beside the road ... and is left out
+there" means that this stretch of the river or stream has no water; the water has come down as far as it may before
+([water](water.md#beside-roads-tracks-and-lots)). "... stands beside the road ..." means that it is still there, as a lake
+or a remainder of a piece. Move the waterway or the road apart in OpenStreetMap, so that a bank fits between them, or
+accept the gap.
+
+**`bridge_end_hole` (warning)**
+The road at the end of a bridge has neither the deck nor ground under it: at least 0.5 m² of the carriageway within 8 m
+of the deck lie more than 0.3 m above the ground. The build raises the ground there to the road, except where that would
+bury another road, so this is left mostly where a second road passes close to the end of the deck. The finding names the
+bridge, how much of the road is open and how deep. Look at the place in the game, and shape the ground by hand where a
+wheel would fall in.
 
 **`river_wider_than_pieces` (warning)**
 A river is wider than the rows of the game's water pieces can cover. Each piece is as wide as the trough of its own
@@ -525,10 +557,10 @@ the channel and one more terrain cell is open and counts as the channel's own wi
 river (not a stream) and only where a run of 20 m or more needs more than those rows cover. It names the reach, the
 width the water needs on one side of its centre line and how much of it is left without a piece. Narrow the waterway in
 OpenStreetMap (a `width` tag on the way, or a smaller area of a river), or accept water that does not reach the far
-bank. Only the build reports it, not the GUI or the MCP tools.
+bank.
 
 **`water_leak` (warning)**
-Water where it should not be seen. Three cases give the finding:
+Water where it should not be seen. Four cases give the finding:
 
 - **A reach.** The visible edge of the pieces, as they are laid, stands more than 1.0 m over dry ground, along 10 m of
   the reach's length or more: the ground beside the water lies far under the water surface, so the edge of the water
@@ -537,20 +569,31 @@ Water where it should not be seen. Three cases give the finding:
   ground at the worst place (which is the place of the finding) and how long the run is. Often it is a reach on a cross
   slope or beside a lake that backs it up; the level solve's finding `waterway_uphill` then says why.
 - **An end at a culvert.** The water sheet stops where a road or a railway takes it under, or where all the other water
-  at a node runs in a culvert (a `tunnel=culvert` way of its own). Where the edge of the sheet there stands more than
+  at a node runs in a culvert (a `tunnel=culvert` way of its own), or where it is left out beside a road (`water_above_road`). Where the edge of the sheet there stands more than
   0.3 m over the ground, which is where the road or its earthwork lies lower than the water, and no other piece of
-  water lies over that place, the finding says "ends in the air at a culvert" with the worst place and how many ends of the reach
+  water lies over that place, the finding says "ends in the air at a culvert or where it is left out" with the worst place and how many ends of the reach
   are open.
-- **A lake.** A lake is covered with square planes of the game (`lake_50x50`) turned to the narrowest rectangle around its
-  outline, and only where they meet the map and touch the lake's water. The ground inside a plane but outside the lake's
-  outline is raised to 0.1 m over the water so that no water is seen on land, but only where that raises it by 1 m or
-  less. Where it would take more, a square is split into four, down to about 7 m, and what is still under the water
-  stays as it is: the water is seen over the land there. A waterway that flows in or out of the lake keeps its own
-  ground too. One finding per lake names it, how many square metres of ground outside the outline lie under its water
-  (more than 0.3 m, 16 m2 or more) and how deep the worst place is, which is the place of the finding. Draw the lake's
-  outline more closely in OpenStreetMap, or accept the water at its shore.
+- **A lake.** Ground outside the lake's outline lies under its water: an island drawn there, or the channel of a waterway
+  that flows in or out, which keeps its own ground. One finding per lake names it, how many square metres lie under the
+  water (more than 0.3 m, 16 m2 or more) and how deep the worst place is, which is the place of the finding. Draw the
+  lake's outline more closely in OpenStreetMap, or accept the water at its shore.
+- **The edge of a lake.** An edge or a corner of its planes (`lake_50x50`) stands more than 5 cm over the finished ground,
+  and no other water hides it. The planes are chosen so that none does; this is left where a road, a track or a waterway
+  took the ground away afterwards. One finding per lake that has none of the kind above, with the length and the worst
+  place.
 
-Only the build reports it, not the GUI or the MCP tools.
+**`water_step` (warning)**
+Two water pieces of a river or stream that follow each other, or the last piece and the lake it runs into, meet with a
+step of more than 0.3 m, which shows as the edge of a sheet. One finding per reach names the highest step, which is the
+place of the finding, and how many there are. It mostly happens at a sharp bend on a slope, or where a lake stands lower
+than the end of its stream. Draw the bend or the mouth more closely in OpenStreetMap, or put rocks there in the editor.
+
+**`water_corner` (warning)**
+A corner of a water piece of a river, stream or creek stands more than 5 cm over the ground, and no other water covers it (water less
+than 0.1 m lower counts as cover), so that the water shows as a sheet. One finding per reach gives the number of its corners that show and
+the worst height, which is the place of the finding. It mostly happens at sharp bends, beside a road that lies lower than
+the water and where the ground beside a river falls away. Put rocks or bushes there in the editor, or draw the waterway where the
+ground is lower.
 
 ## Vegetation
 
@@ -794,7 +837,7 @@ measured. It usually means a road held to a height far from its ground, for inst
 different slope, or a wrong node of the OSM data. Move the junction or fix the data, or accept the finding.
 
 **`road_over_water`: "Road crosses water 6 m below it without a bridge; look at it"**
-With the water stage on it also reads "no bridge over the river ... for road ...: it goes over on a causeway and the
+It also reads "no bridge over the river ... for road ...: it goes over on a causeway and the
 water stops beside it", with the reason no bridge is built (see *Water* above).
 The road stands more than 3 m above the original ground over a run where a stream, a river, a canal or a lake lies
 under it, and it gets no bridge: the dip is less than 8 m deep (a bridge is built from 8 m), the run is shorter than
@@ -857,6 +900,13 @@ its end is and the limit; the position is that end, the one furthest over its li
 of the deck comes from something that is not there (a deck joined from bridges that do not meet, a junction held far
 off its ground): look at the bridge and the roads around it in the game or the map, and report it with the way id.
 The build is not changed by it. Only the build reports it, not the GUI or the MCP tools.
+
+**`bridge_painted` (information): "Bridge 1473315803 is not built: its way is a driveway or parking aisle that joins no two roads, or a hiking trail, ..."**
+A bridge that a car takes in OpenStreetMap is only painted on the ground, because its way is a driveway or a parking aisle that
+joins no two roads, or a track tagged as a hiking trail (`sac_scale`). Such an aisle leads to a yard, lies in a car park or other lot, or comes back to
+a place that the roads reach by a short way themselves (300 m, or three times the way over the bridge). The number is the OpenStreetMap way, the
+position its middle. If you want a road there, draw it in the editor with a bridge, or take the tag `service` or `sac_scale`
+off the way in `edits/ways.toml`. Footbridges are not told. Only the build reports it, not the GUI or the MCP tools.
 
 **`bridge_clearance_implausible` (warning): "A bridge clears the road below by 255.0 m, more than the 34.5 m a deck over it can"**
 A bridge clears the road or line below it by more than it should (4.5 m over a road, more over a railway) plus 30 m, the
@@ -995,20 +1045,25 @@ meets ground you shaped by hand ...").
 **Other road findings: `road_not_drivable`, `path_too_steep`, `road_in_water`, `earthworks_capped`, `orphaned_edit`, `join_without_junction`, `tunnel_omitted`, `tunnel_made_underpass`, `bridge_levelled`, `bridge_culverted`, `ramp_dropped`, `road_duplicate_dropped`**
 Each finding names its rule and a position in map metres. `road_not_drivable` is explained above (steeper or more tilted
 than a vehicle manages) and `path_too_steep` is a path that is too steep to walk. `road_in_water` is a road piece
-standing in water (a build with the water stage on judges this on the beds it dug, so a road over ground that the terrain
-model has dry is told as well), or a road whose height here is more than 0.3 m away from the bed the water dug: the water holds the
-ground of its bed (in the grid height solve too, which compares the height each line wants with the bed once per 50 m square) where a road crosses a reach and where it runs inside the channel of one, up to the top of its banks,
-and a tie that lands on no joint of the road (in either height solve) cannot hold it, so the road may still stand in the water there and is
-reported (the message names how far off it is and says that the water holds the
-ground; a railway in the same place is `rail_in_water`). A road that runs beside a river or stream without crossing it
+standing in a water area of OpenStreetMap, or, with the water built, a road or lot that a laid water surface
+covers: the water of a river, stream or lake stands more than 5 cm over the finished ground between the road's edges (its
+outermost 15 % on either side count from 0.3 m of water on, so a wet verge is no finding). It is told once for each stretch of road under
+water, at its deepest place, with its length and depth ("The road ... lies under the water of ... over 12 m, 0.3 m deep at
+the worst place"); a lot with its area, from 4 m² on. A road at a ford is under the water on purpose and is reported only
+where the water over it gets more than 0.75 m deep. A road that stays more than 0.25 m above the bed of its ford is told
+as `road_in_water` too, with a message that says so, and so is a ford whose water came down for another road.
+A road, a lot and a track keep the ground they stand on, with one terrain cell on either side: no bed, bank or lake is
+dug or held there, so a stream drawn close beside a road ends at the road's shoulder and gets narrower, and one drawn under
+it shows no water there. Only a ford and the ground under a bridge are the water's.
+The water also comes down for a road, lot or track that lies below it, a river or stream by at most 2 m and a lake by at
+most 1 m ([water](water.md#beside-roads-tracks-and-lots)). What is still told lies deeper than that, or beside the end of a
+bridge; draw the road or the water apart in OpenStreetMap, or shape the ground by hand.
+`rail_in_water` tells the same of a track, and also a track whose height is below the bank top beside it, because a track
+is never raised for water. A road that runs beside a river or stream without crossing it
 is held at or above the bank top, and no higher above it than the slope to the bank takes; this gives way to the road's own
-limits (the joint height solve only; the grid height solve does not do this). Where the road stays low it is reported only
-if it matters: the river or stream carries water there, the road lies under the water's surface, the ground between the two
-does not reach the surface (else the bank holds and the road is only downhill of the water), and no other finding of the
-bank or the bed stands within 25 m. It is told once for each road stretch. A road at a ford is tied to the ford's bed instead, under the
-water on purpose: it shapes the ground of the ford under itself, and it is reported only where the water over it gets more
-than 0.75 m deep or it stays more than 0.25 m above the bed. Ground you shaped by hand wins over a bed where both hold a
-vertex, and such a place is still reported as yours. `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once
+limits (the joint height solve only; the grid height solve does not do this). Ground you shaped in the *Finish* stage wins over a bed
+where both hold a vertex, and such a place is still reported as yours; ground of the *Ground* stage is what roads and water are
+shaped into, so a river digs its bed through a mound you put in its way there. `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once
 per square), `orphaned_edit` an edit that outlived its object (the road it was made on was removed, replaced or moved to
 another stretch), `join_without_junction` roads that all end at one point without a junction piece, `tunnel_omitted` a
 tunnel that got no pieces, `tunnel_made_underpass` a tunnel of at most 40 m that a bridge crosses and that is built as
@@ -1112,7 +1167,10 @@ pipes at scale 0.80"). A pipe is placed only where it shows: its top must stand 
 ground. Where it would lie buried (a bridge level with the ground or only a little above it, which the flat elevation
 data makes the usual case) the road is still the fill but crosses the stream on the ground with no object, and the
 message says "Bridge 245085906 stood too low above the stream for a pipe to show: built as a fill, the road crosses
-the stream on the ground without a pipe". Information, not an error; look at the site if the bridge was a real one, and tag the water
+the stream on the ground without a pipe". The build counts the pipes it lays on the finished ground: where the road was
+built so much lower than planned that none shows, the message says "built as a fill; the road as built lies too low over
+the stream for a pipe to show, so no pipe is laid". The preview in the GUI and the MCP tools, which do not lay pipes,
+tells the planned number. Information, not an error; look at the site if the bridge was a real one, and tag the water
 wider than 2.5 m, or remove it from the data, to keep a bridge there. A bridge 6 m or more above the stream keeps its
 bridge. A bridge with water under it that is no culvert says why in its `fallback` list in `build/report.json`
 ("no culvert: it stands 7.1 m above the stream, a culvert needs less than 6 m").

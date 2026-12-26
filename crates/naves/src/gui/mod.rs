@@ -189,6 +189,20 @@ pub struct NavesApp {
     tree_index: trees::TreeIndex,
     rock_index: trees::TreeIndex,
     roads_job: Option<RoadJob>,
+    /// A generation that was asked to stop and has not ended yet: the next one waits for it, so that one runs at a time.
+    roads_stopping: Option<RoadJob>,
+    /// The roads are to be generated, and wait for the source layer or for the end of the stopped generation. However
+    /// often they are asked for meanwhile, one generation starts ([`NavesApp::begin_roads`]).
+    roads_due: bool,
+    /// The edits the last generation was started with; none when it read the files itself.
+    roads_edits: Option<RoadsEdits>,
+    /// The settings of the railways and the water the roads were last asked for with.
+    roads_settings: RoadsSettings,
+    /// What there was before a generation that only an agent's call wants, to go back to when that call is given up.
+    roads_before_agent: Option<agent::RoadsBefore>,
+    /// How many generations were started (for tests).
+    #[cfg(test)]
+    road_starts: u32,
     /// The stage the roads job that runs has reported last.
     roads_progress: progress::RoadProgress,
     /// The game's road pieces, junctions and bridges, once they are read.
@@ -414,6 +428,7 @@ impl NavesApp {
     ) -> Result<Self, naves_core::project::ProjectError> {
         let form = SettingsForm::load(dir)?;
         let inputs = heightmap_inputs(&form.project);
+        let roads_settings = roads_settings(&form.project);
         let mut app = Self {
             form,
             views: ViewportSet::new(default_views(None)),
@@ -448,6 +463,13 @@ impl NavesApp {
             tree_index: trees::TreeIndex::default(),
             rock_index: trees::TreeIndex::default(),
             roads_job: None,
+            roads_stopping: None,
+            roads_due: false,
+            roads_edits: None,
+            roads_settings,
+            roads_before_agent: None,
+            #[cfg(test)]
+            road_starts: 0,
             roads_progress: progress::RoadProgress::default(),
             catalog: None,
             catalog_job: None,
@@ -684,8 +706,14 @@ impl NavesApp {
     }
 
     /// Generates the roads again, if the project lists OpenStreetMap files or has drawn ways.
+    ///
+    /// One generation runs at a time: one that runs is asked to stop, and the new one starts when it is over. What it
+    /// still says is thrown away.
     fn reload_roads(&mut self) {
-        self.roads_job = None;
+        self.stop_roads();
+        self.roads_before_agent = None;
+        self.roads_settings = roads_settings(&self.form.project);
+        self.roads_progress = progress::RoadProgress::default();
         self.road_problems.clear();
         let old = self.boxed_roads();
         self.old_roads = None;
@@ -702,18 +730,65 @@ impl NavesApp {
         }
         self.roads = RoadsState::Generating;
         self.old_roads = old;
-        match &self.edit {
-            // the source is being read: the roads start with it (see `poll_source`), so the extract is read once
-            edit::EditState::Loading => {}
-            edit::EditState::Ready(session) => {
-                let source = Some((*session.source).clone());
-                self.start_roads(source);
-            }
-            _ => self.start_roads(None),
+        self.roads_due = true;
+        self.begin_roads();
+    }
+
+    /// Asks the generation that runs to stop, and takes back one that waits. The state of the roads stays.
+    fn stop_roads(&mut self) {
+        self.roads_due = false;
+        if let Some(job) = self.roads_job.take() {
+            job.stop();
+            self.roads_stopping = Some(job);
         }
     }
 
+    /// Starts the generation that is due, from the edits as they are now, unless it has to wait: for the end of the one
+    /// before, or for the source layer (then it starts with it, so that the extract is read once).
+    fn begin_roads(&mut self) {
+        if !self.roads_due
+            || self.roads_job.is_some()
+            || self.roads_stopping.is_some()
+            || matches!(self.edit, edit::EditState::Loading)
+        {
+            return;
+        }
+        self.roads_due = false;
+        let read = self.sources_read;
+        let source = self.edit.session_mut().map(|session| {
+            session.dirty = false;
+            (session.revision(), (*session.source).clone())
+        });
+        self.roads_edits = source
+            .as_ref()
+            .map(|(revision, source)| RoadsEdits::of(source, (read, *revision)));
+        self.start_roads(source.map(|(_, source)| source));
+    }
+
+    /// Starts the generation anew when the edits it was made from are not those of the session any more: its result would
+    /// be thrown away. An edit while no generation runs waits for Ctrl+R.
+    fn restart_outdated_roads(&mut self) {
+        let (Some(session), Some(edits)) = (self.edit.session(), self.roads_edits.as_mut()) else {
+            return;
+        };
+        let now = (self.sources_read, session.revision());
+        if self.roads_job.is_none() || edits.seen == now {
+            return;
+        }
+        if edits.same(&session.source) {
+            edits.seen = now;
+            return;
+        }
+        self.stop_roads();
+        self.roads_due = true;
+        self.begin_roads();
+    }
+
     fn start_roads(&mut self, source: Option<naves_export::generate::Source>) {
+        #[cfg(test)]
+        {
+            self.road_starts += 1;
+        }
         if let Some(source) = &source {
             self.note_terrain(&source.terrain);
         }
@@ -753,6 +828,7 @@ impl NavesApp {
     /// Builds the roads again from the saved edits (Ctrl+R, F5).
     fn regenerate(&mut self) {
         if let Some(session) = self.edit.session_mut() {
+            // they are in the generation that starts now or when the one before is over
             session.dirty = false;
         }
         self.reload_roads();
@@ -1033,6 +1109,8 @@ impl NavesApp {
             if inputs != self.heightmap_inputs {
                 self.heightmap_inputs = inputs;
                 self.reload_heightmap();
+            } else if roads_settings(&self.form.project) != self.roads_settings {
+                self.regenerate();
             }
         }
     }
@@ -1063,6 +1141,10 @@ impl NavesApp {
 
     /// Takes in what the roads job reported: the stage it is at, then the roads or why there are none.
     fn poll_roads(&mut self) {
+        if self.roads_stopping.as_ref().is_some_and(RoadJob::is_over) {
+            self.roads_stopping = None;
+        }
+        self.begin_roads();
         while let Some(msg) = self.roads_job.as_ref().and_then(RoadJob::poll) {
             self.roads = match msg {
                 RoadsMsg::Progress(line) => {
@@ -1086,8 +1168,14 @@ impl NavesApp {
                     self.shaped = None;
                     RoadsState::Failed(error)
                 }
+                // only a generation in `roads_stopping` is asked to stop
+                RoadsMsg::Stopped => {
+                    self.shaped = None;
+                    RoadsState::Failed("the generation was stopped".to_string())
+                }
             };
             self.roads_job = None;
+            self.roads_before_agent = None;
             self.old_roads = None;
             self.generation += 1;
         }
@@ -1110,13 +1198,8 @@ impl NavesApp {
             return;
         };
         self.source_job = None;
-        // the roads wait for the source (see `reload_roads`); without one they read it themselves
-        let roads_wait = matches!(self.roads, RoadsState::Generating) && self.roads_job.is_none();
         self.edit = match result {
             Ok(source) => {
-                if roads_wait {
-                    self.start_roads(Some(source.clone()));
-                }
                 let mut session = edit::EditSession::new(source);
                 self.sources_read += 1;
                 session.watch(self.form.dir());
@@ -1124,15 +1207,14 @@ impl NavesApp {
                 edit::EditState::Ready(Box::new(session))
             }
             Err(error) => {
-                if roads_wait {
-                    self.start_roads(None);
-                }
                 let text = format!("The map data for editing could not be read: {error}");
                 self.log.push(Line::Warning(text.clone()));
                 self.set_edit_problem(text);
                 edit::EditState::Failed(error)
             }
         };
+        // the roads that waited for the source; without one they read it themselves
+        self.begin_roads();
     }
 
     /// Keeps the map's heights and the ground decided from them in step with the terrain edits of the session.
@@ -1140,6 +1222,7 @@ impl NavesApp {
         if let Some(terrain) = self.edit.session().map(|s| s.source.terrain.clone()) {
             self.note_terrain(&terrain);
         }
+        self.restart_outdated_roads();
         self.refit_roads();
         if let Some(result) = self.preview_job.as_ref().and_then(TerrainPreviewJob::poll) {
             self.preview_job = None;
@@ -1202,14 +1285,14 @@ impl NavesApp {
     fn refit_roads(&mut self) {
         if self.roads_serial >= self.terrain_serial
             || self.roads_job.is_some()
+            || self.roads_stopping.is_some()
+            || self.edit.session().is_none()
             || !matches!(self.roads, RoadsState::Ready(_))
         {
             return;
         }
-        let Some(source) = self.edit.session().map(|s| (*s.source).clone()) else {
-            return;
-        };
-        self.start_roads(Some(source));
+        self.roads_due = true;
+        self.begin_roads();
     }
 
     /// The merge warnings of a new map's imagery, and why it has no imagery at all: in the log, and as the merge
@@ -1347,6 +1430,7 @@ impl NavesApp {
         self.poll_background();
         self.answer_agent();
         self.poll_agent_chat();
+        self.drop_given_up_work();
         // a stopped agent is let go once its session task ended; the runtime must not be closed with one alive
         crate::agent::client::Stopping::prune(&mut self.agents_stopping);
     }
@@ -1360,6 +1444,7 @@ impl NavesApp {
             || self.get_missing_running()
             || self.preview_job.is_some()
             || self.roads_job.is_some()
+            || self.roads_stopping.is_some()
             || self.source_job.is_some()
             || self.browser.is_loading()
             || self.mods.is_listing()
@@ -1964,8 +2049,8 @@ impl NavesApp {
         });
     }
 
-    /// The project's own settings, in five sections: where the map lies, its size, the satellite imagery, the
-    /// source files and the mods.
+    /// The project's own settings, in six sections: where the map lies, its size, what is built besides the roads, the
+    /// satellite imagery, the source files and the mods.
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(error) = &self.form.error {
             // above the sections, so that it is seen whichever field it is about
@@ -1973,7 +2058,7 @@ impl NavesApp {
             ui.add_space(4.0);
         }
         let p = &mut self.form.project;
-        let changed = place_section(ui, p) | map_size_section(ui, p);
+        let changed = place_section(ui, p) | map_size_section(ui, p) | features_section(ui, p);
         if changed {
             self.settings_changed();
         }
@@ -2861,6 +2946,27 @@ fn place_section(ui: &mut egui::Ui, p: &mut Project) -> bool {
     changed
 }
 
+/// Level 0's switches for the water and the railways of OpenStreetMap. Returns whether one changed.
+fn features_section(ui: &mut egui::Ui, p: &mut Project) -> bool {
+    let mut changed = false;
+    section::section(
+        ui,
+        "project-features",
+        "Water and railways",
+        None,
+        true,
+        |ui| {
+            changed |= theme::checkbox(ui, &mut p.water.build, "Build rivers, streams and lakes")
+                .on_hover_text("Off: the map has no water, and the roads are generated much sooner")
+                .changed();
+            changed |= theme::checkbox(ui, &mut p.rail.build, "Build railways")
+                .on_hover_text("Off: the map has no tracks")
+                .changed();
+        },
+    );
+    changed
+}
+
 /// Level 0's map size: both scales and both grids, and the distance between vertices. Returns whether a value changed.
 fn map_size_section(ui: &mut egui::Ui, p: &mut Project) -> bool {
     let mut changed = false;
@@ -2993,6 +3099,43 @@ fn heightmap_inputs(project: &Project) -> HeightmapInputs {
         project.sources.osm.clone(),
         project.sources.imagery.clone(),
     )
+}
+
+/// The settings of the railways and the water: a change of them needs new roads, but no new map data.
+type RoadsSettings = (
+    naves_core::project::RailSettings,
+    naves_core::project::WaterSettings,
+);
+
+fn roads_settings(project: &Project) -> RoadsSettings {
+    (project.rail.clone(), project.water.clone())
+}
+
+/// The edits a generation of the roads was made from. The ground is not among them: it does not move a road.
+struct RoadsEdits {
+    ways: naves_core::edits::WayEdits,
+    terrain: naves_core::edits::TerrainEdits,
+    objects: naves_core::edits::ObjectEdits,
+    /// The state of the session ([`NavesApp::sources_read`] and its revision) that was found to hold the same last.
+    seen: (u64, u64),
+}
+
+impl RoadsEdits {
+    fn of(source: &naves_export::generate::Source, seen: (u64, u64)) -> Self {
+        Self {
+            ways: source.edits.clone(),
+            terrain: source.terrain.clone(),
+            objects: source.objects.clone(),
+            seen,
+        }
+    }
+
+    /// Whether `source` holds the same edits.
+    fn same(&self, source: &naves_export::generate::Source) -> bool {
+        self.ways == source.edits
+            && self.terrain == source.terrain
+            && self.objects == source.objects
+    }
 }
 
 /// A drop-down with the powers of two from `min` to `max`; the response is marked changed when the value is.

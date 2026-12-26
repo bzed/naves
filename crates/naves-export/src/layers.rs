@@ -773,13 +773,19 @@ fn render_tile(
 }
 
 /// The mask pixels of a tile per ground class, the overlap included: every pixel the mask writes has a slot. The
-/// second map counts the pixels whose cell a ground edit painted, by the class of that cell.
+/// second map counts the pixels whose cell a ground edit painted, by the class of that cell, and the number is that of the
+/// rock under water ([`SurfaceGrid::is_under_water`]).
 fn tile_counts(
     grid: &TileGrid,
     map_size_m: f64,
     (tx, ty): (u32, u32),
     surfaces: &SurfaceGrid,
-) -> (BTreeMap<SurfaceClass, u32>, BTreeMap<SurfaceClass, u32>) {
+) -> (
+    BTreeMap<SurfaceClass, u32>,
+    BTreeMap<SurfaceClass, u32>,
+    u32,
+) {
+    let mut under_water = 0;
     let mut counts: BTreeMap<SurfaceClass, u32> = BTreeMap::new();
     let mut edited: BTreeMap<SurfaceClass, u32> = BTreeMap::new();
     for py in 0..grid.tile_px {
@@ -794,9 +800,14 @@ fn tile_counts(
             if index.is_some_and(|index| surfaces.is_edited(index)) {
                 *edited.entry(class).or_insert(0) += 1;
             }
+            if class == SurfaceClass::Rock
+                && index.is_some_and(|index| surfaces.is_under_water(index))
+            {
+                under_water += 1;
+            }
         }
     }
-    (counts, edited)
+    (counts, edited, under_water)
 }
 
 /// The fewest edited pixels that give a class a slot: 16 square metres of them, rounded up.
@@ -816,8 +827,18 @@ fn tile_slots(
     tile: (u32, u32),
     surfaces: &SurfaceGrid,
 ) -> (TileSlots, BTreeMap<SurfaceClass, u64>, Vec<SurfaceClass>) {
-    let (counts, edited) = tile_counts(grid, map_size_m, tile, surfaces);
-    let (palette, merged) = tile_palette(&counts, &edited, min_edited_pixels(grid));
+    let (counts, edited, under_water) = tile_counts(grid, map_size_m, tile, surfaces);
+    let fewest = min_edited_pixels(grid);
+    // the rock under the water has to show, or the plants of the class it is merged into stand in the water; it comes
+    // after what the user painted
+    let mut first = edited.clone();
+    if under_water >= fewest {
+        first
+            .entry(SurfaceClass::Rock)
+            .and_modify(|n| *n = fewest.max(*n))
+            .or_insert(fewest);
+    }
+    let (palette, merged) = tile_palette(&counts, &first, fewest);
     let pixels = merged
         .keys()
         .map(|class| (*class, u64::from(counts.get(class).copied().unwrap_or(0))))

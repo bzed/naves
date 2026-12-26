@@ -36,8 +36,13 @@ use naves_export::generate::{Generated, Source};
 use naves_export::imagery_fetch::FetchRequest;
 use naves_export::transform::built_upright;
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
+    ServerCapabilities,
+};
+use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{
     ErrorData as McpError, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router,
 };
@@ -54,7 +59,10 @@ pub mod osm;
 pub mod roads;
 pub mod terrain;
 use editor::{ViewState, ViewTarget};
-use host::{Host, MapData, MapNeeds, ModelLocator, StandaloneHost, ToolLocator, blocking};
+use host::{
+    BuiltRoads, Host, MapData, MapNeeds, ModelLocator, StandaloneHost, ToolLocator, blocking,
+    still_made,
+};
 
 /// Widest picture `render_topdown` returns.
 const MAX_RENDER_WIDTH: u32 = 2048;
@@ -257,6 +265,9 @@ fn road_result(result: Result<(ElementId, Arc<Source>), String>) -> CallToolResu
 fn json_text(value: &serde_json::Value) -> CallToolResult {
     success(value.to_string())
 }
+
+/// The tools that go on when their call is cancelled: they write files the project has to be told of afterwards.
+const TO_THE_END: [&str; 2] = ["imagery_fetch", "osm_import"];
 
 /// What `objects_list` notes when the host has no build to take the spans from.
 const SPANS_WITHOUT_BUILD: &str = "build the roads to list the bridges";
@@ -1252,8 +1263,10 @@ impl NavesMcp {
             Ok(source) => source,
             Err(e) => return Ok(failure(e)),
         };
-        let built = match self.host.built_roads().await {
-            Ok(built) => built,
+        let (built, note) = match self.host.built_roads().await {
+            Ok(BuiltRoads::Ready(built)) => (Some(built), None),
+            Ok(BuiltRoads::BeingMade(what)) => (None, Some(still_made(&what))),
+            Ok(BuiltRoads::None) => (None, Some(SPANS_WITHOUT_BUILD.to_string())),
             Err(e) => return Ok(failure(e)),
         };
         let listed = blocking(move || {
@@ -1288,20 +1301,17 @@ impl NavesMcp {
                 limit,
                 &mut more,
             );
-            let (spans, note): (Vec<serde_json::Value>, Option<&str>) = match built.as_deref() {
-                Some(generated) => (
-                    capped(
-                        generated
-                            .spans
-                            .iter()
-                            .filter(|span| in_rect_metres(span.at, rect))
-                            .map(objects::span_json),
-                        limit,
-                        &mut more,
-                    ),
-                    None,
+            let spans: Vec<serde_json::Value> = match built.as_deref() {
+                Some(generated) => capped(
+                    generated
+                        .spans
+                        .iter()
+                        .filter(|span| in_rect_metres(span.at, rect))
+                        .map(objects::span_json),
+                    limit,
+                    &mut more,
                 ),
-                None => (Vec::new(), Some(SPANS_WITHOUT_BUILD)),
+                None => Vec::new(),
             };
             let mut value = json!({
                 "models": models,
@@ -1472,8 +1482,9 @@ impl NavesMcp {
             Err(e) => return Ok(failure(e.to_string())),
         };
         let built = match self.host.built_roads().await {
-            Ok(Some(generated)) => generated,
-            Ok(None) => return Ok(failure(NO_OBJECTS)),
+            Ok(BuiltRoads::Ready(generated)) => generated,
+            Ok(BuiltRoads::BeingMade(what)) => return Ok(failure(still_made(&what))),
+            Ok(BuiltRoads::None) => return Ok(failure(NO_OBJECTS)),
             Err(e) => return Ok(failure(e)),
         };
         let placed = built
@@ -1574,8 +1585,9 @@ impl NavesMcp {
         Parameters(params): Parameters<objects::BridgeParams>,
     ) -> Result<CallToolResult, McpError> {
         let built = match self.host.built_roads().await {
-            Ok(Some(generated)) => generated,
-            Ok(None) => return Ok(failure(NO_SPANS)),
+            Ok(BuiltRoads::Ready(generated)) => generated,
+            Ok(BuiltRoads::BeingMade(what)) => return Ok(failure(still_made(&what))),
+            Ok(BuiltRoads::None) => return Ok(failure(NO_SPANS)),
             Err(e) => return Ok(failure(e)),
         };
         let found = built
@@ -1742,7 +1754,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "What is wrong with the generated roads: a list of violations, each with its rule, a position in map metres and a message. Optional rule (road_not_drivable, road_misses_terrain, path_too_steep, road_grade, road_gap, road_kink, road_in_water, road_conflict, earthworks_capped, bank_too_steep, orphaned_edit, join_without_junction, junction_angle_overlaid, overlay_end_shows, overlay_end_above, tunnel_omitted, tunnel_made_underpass, bridge_levelled, bridge_culverted, ramp_dropped, junction_too_steep, road_far_from_ground, road_over_water, road_duplicate_dropped, bridge_clearance, bridge_blocks_road, bridge_not_built, bridge_buried, bridge_post_floats, bridge_end_step, road_roundabout_collapsed, road_loop_collapsed, road_sidepath_dropped, road_stub_dropped, road_island_collapsed, road_island_kept, road_bypass_dropped, road_bypass_kept, road_carriageways_merged, road_carriageways_kept, road_join_squared, road_join_not_squared, road_junctions_merged, road_junctions_not_merged, bridge_approach_made, bridge_end_at_junction, road_curve_widened, road_curve_too_tight, road_curve_planned, road_curve_not_planned, lot_smoothed, lot_surface_only, lot_excluded, lot_steep, lot_move_limited, road_in_lot_dropped, edit_broken, edit_original_changed, edit_outside_map) keeps only that rule. `warnings` lists what the generation warns about, such as why the plants are left out. Generates the roads. The findings that only a build makes (power_*, forest_object_*, vegetation_*, tree_*, osm_source*) are not listed here; `build` writes them to build/report.json."
+        description = "What is wrong with the generated roads: a list of violations, each with its rule, a position in map metres and a message. Optional rule (road_not_drivable, road_misses_terrain, path_too_steep, road_grade, road_gap, road_kink, road_in_water, road_conflict, earthworks_capped, bank_too_steep, orphaned_edit, join_without_junction, junction_angle_overlaid, overlay_end_shows, overlay_end_above, tunnel_omitted, tunnel_made_underpass, bridge_levelled, bridge_culverted, ramp_dropped, junction_too_steep, road_far_from_ground, road_over_water, road_duplicate_dropped, bridge_clearance, bridge_blocks_road, bridge_not_built, bridge_buried, bridge_post_floats, bridge_end_step, road_roundabout_collapsed, road_loop_collapsed, road_sidepath_dropped, road_stub_dropped, road_island_collapsed, road_island_kept, road_bypass_dropped, road_bypass_kept, road_carriageways_merged, road_carriageways_kept, road_join_squared, road_join_not_squared, road_junctions_merged, road_junctions_not_merged, bridge_approach_made, bridge_end_at_junction, road_curve_widened, road_curve_too_tight, road_curve_planned, road_curve_not_planned, lot_smoothed, lot_surface_only, lot_excluded, lot_steep, lot_move_limited, road_in_lot_dropped, edit_broken, edit_original_changed, edit_outside_map) keeps only that rule. `warnings` lists what the generation warns about, such as why the plants are left out. Generates the roads. The findings that only a build makes (water_*, waterway_*, lake_*, river_*, rail_*, corridor_*, power_*, forest_object_*, vegetation_*, tree_*, osm_source*) are not listed here; `build` writes them to build/report.json."
     )]
     async fn validation_list(
         &self,
@@ -2035,6 +2047,26 @@ impl ServerHandler for NavesMcp {
         rmcp::model::ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::from_build_env())
             .with_instructions(self.host.instructions().to_string())
+    }
+
+    /// As the macro would write it, but a call that its client cancels, or whose client is gone, ends here: what it waited
+    /// for is dropped, and the generation or build it started stops with it.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let given_up = context.ct.clone();
+        let to_the_end = TO_THE_END.contains(&request.name.as_ref());
+        let call = ToolCallContext::new(self, request, context);
+        if to_the_end {
+            return self.tool_router.call(call).await;
+        }
+        tokio::select! {
+            answer = self.tool_router.call(call) => answer,
+            // nobody reads this answer
+            () = given_up.cancelled() => Ok(failure("the call was cancelled").into()),
+        }
     }
 }
 

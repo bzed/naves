@@ -11,13 +11,19 @@
 //!
 //! The flow network of those waterways is the [`network`] module, and the water levels along it are [`levels`].
 
+pub mod aside;
 pub mod beds;
+pub mod beside;
 pub mod bridges;
 pub mod crossings;
+pub mod islands;
 pub mod levels;
+pub mod mouths;
 pub mod network;
 pub mod pieces;
 pub mod spurs;
+pub mod stands;
+pub mod wet;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,10 +36,9 @@ use crate::osm::{RawWay, Rings, assemble};
 
 /// Whether the water stage runs in a build (spec 2026-11-28, 5.1).
 ///
-/// The switch is a constant, not a project setting, as the rail and the corridor stage have theirs. It is off: the
-/// water stage is built and checked behind it, and a build with it off is byte for byte the build it was before
-/// (`with_water_off_the_build_is_unchanged`).
-pub const WATER_ENABLED: bool = false;
+/// A project turns its own water off with [`crate::project::WaterSettings::build`]. A build with the stage off is byte for
+/// byte the build it was before there was one (`with_water_off_the_build_is_unchanged`).
+pub const WATER_ENABLED: bool = true;
 
 /// The tallest step a waterfall's `height` tag is believed to name, in metres: a higher one is a broken tag, not a
 /// cliff, and the level solve takes the terrain's own step instead (spec 2026-11-28, 5.4).
@@ -59,8 +64,9 @@ pub const LAKE_MIN_INSIDE_M: f64 = 2.0;
 ///
 /// It is defined here once and read by [`levels::Levels::bank_top`], by the carved beds (water plan Task 5) and by the
 /// corridor plan's bank ties (Task 19). The water a reach carries is therefore
-/// `Channel::depth_m - BANK_FREEBOARD_M` deep: 1.7 m for a river, 0.3 m for a stream, and a creek, whose channel is
-/// 0.4 m deep, has no water surface at all (ruling F2).
+/// `Channel::depth_m - BANK_FREEBOARD_M` deep: 1.7 m for a river (about 1.1 m as it is laid,
+/// [`pieces::RIVER_DRAWN_M`]), 0.45 m for a stream, and a creek
+/// has no water surface at all, by its class.
 pub const BANK_FREEBOARD_M: f64 = 0.3;
 
 /// The depth of water a car fords, in metres (spec 2026-11-28, 5.6): the bed of a ford is raised to this far below the

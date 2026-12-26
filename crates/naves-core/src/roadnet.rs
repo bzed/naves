@@ -568,6 +568,9 @@ pub struct Rails {
     /// stage moved (the widening of tight curves). [`join_rails`] drops a crossing that the moved line makes with a road
     /// the OpenStreetMap line does not cross ([`false_rail_crossings`]).
     pub osm_lines: BTreeMap<String, Vec<(f64, f64)>>,
+    /// The line of a road stretch as it was drawn, by the id of the stretch, for each road a later step moved (the corridor
+    /// step). Whether a road and a railway cross on the map is asked of this line, not of the moved one.
+    pub drawn_roads: BTreeMap<String, Vec<(f64, f64)>>,
     /// The ids of the stretches that are the interrupted part of an abandoned railway (a trackbed cut out where it stands
     /// in water or would need a large cut or fill), as opposed to a bridge of OpenStreetMap. Set by the build after
     /// [`rails_with_bridge_spans`].
@@ -600,6 +603,7 @@ pub fn split_rails(graph: &RoadGraph) -> (RoadGraph, Rails) {
             stretches: rails,
             shared,
             osm_lines: BTreeMap::new(),
+            drawn_roads: BTreeMap::new(),
             interrupted: BTreeSet::new(),
         },
     )
@@ -649,15 +653,34 @@ pub(crate) fn distance_to_line(points: &[(f64, f64)], at: (f64, f64)) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
+/// The line of the road `stretch` as it was drawn: its own, or that of the stretch it was cut from (`<id>/bridge0`), else
+/// the line it has.
+fn line_as_drawn<'a>(
+    stretch: &'a Stretch,
+    drawn: &'a BTreeMap<String, Vec<(f64, f64)>>,
+) -> &'a [(f64, f64)] {
+    let mut id = stretch.id.as_str();
+    loop {
+        if let Some(line) = drawn.get(id) {
+            return line;
+        }
+        let Some((up, _)) = id.rsplit_once('/') else {
+            return &stretch.points;
+        };
+        id = up;
+    }
+}
+
 /// Which of `crossings` (road, rail pairs, as [`road_rail_crossings`] makes them) are false: crossings of a road with a rail
 /// stretch that has an OpenStreetMap line in `osm_lines` (it was moved), where the moved line crosses the road more often
-/// than the OpenStreetMap line does near the stretch. The crossings that lie nearest to a crossing of the OpenStreetMap
+/// than the road as drawn (`drawn_roads`, else its own line) crosses the OpenStreetMap line near the stretch. The crossings that lie nearest to a crossing of the OpenStreetMap
 /// line are the real ones (as many as it has); the rest are false. A crossing at a shared node is never false. No
 /// distance decides: an oblique real crossing that the move shifted along the road stays.
 fn false_flags(
     stretches: &[Stretch],
     crossings: &[Crossing],
     osm_lines: &BTreeMap<String, Vec<(f64, f64)>>,
+    drawn_roads: &BTreeMap<String, Vec<(f64, f64)>>,
 ) -> Vec<bool> {
     let mut flags = vec![false; crossings.len()];
     // the crossings of each (road, rail) pair, by their place in `crossings`
@@ -677,7 +700,7 @@ fn false_flags(
         let Some(osm) = osm_lines.get(&rail.id) else {
             continue;
         };
-        let real: Vec<(f64, f64)> = lines_cross_at(&road.points, osm)
+        let real: Vec<(f64, f64)> = lines_cross_at(line_as_drawn(road, drawn_roads), osm)
             .into_iter()
             .filter(|p| distance_to_line(&rail.points, *p) <= OSM_CROSSING_NEAR_M)
             .collect();
@@ -718,7 +741,7 @@ pub fn false_rail_crossings(roads: &RoadGraph, rails: &Rails) -> Vec<FalseCrossi
         .collect();
     stretches.sort_by(|a, b| a.id.cmp(&b.id));
     let found = shared_nodes(road_rail_crossings(&stretches), rails);
-    let flags = false_flags(&stretches, &found, &rails.osm_lines);
+    let flags = false_flags(&stretches, &found, &rails.osm_lines, &rails.drawn_roads);
     found
         .iter()
         .zip(flags)
@@ -883,7 +906,7 @@ pub fn join_rails(roads: &RoadGraph, rails: &Rails) -> RoadGraph {
     stretches.sort_by(|a, b| a.id.cmp(&b.id));
     let mut crossings = crossings(&stretches);
     let found = shared_nodes(road_rail_crossings(&stretches), rails);
-    let flags = false_flags(&stretches, &found, &rails.osm_lines);
+    let flags = false_flags(&stretches, &found, &rails.osm_lines, &rails.drawn_roads);
     // a crossing that only the moved line of the rail makes is no crossing (see `false_rail_crossings`)
     crossings.extend(
         found
@@ -2860,6 +2883,7 @@ pub fn rails_with_bridge_spans(rails: &Rails, spans: &[BridgeSpan]) -> Rails {
         stretches,
         shared: rails.shared.clone(),
         osm_lines,
+        drawn_roads: rails.drawn_roads.clone(),
         interrupted: rails.interrupted.clone(),
     }
 }

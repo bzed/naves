@@ -7,8 +7,8 @@ use super::fords::ford_zone;
 use super::{
     BTreeMap, BTreeSet, CROSSING_REACH_MAX_M, CULVERT_CLEAR_M, CrossLine, CrossingKind, Feature,
     FlowNetwork, FordZone, LeftOut, NO_NODE, Pt, RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, Rails,
-    Reach, ReachSpan, RoadGraph, SpanKind, Spans, Stretch, TRACKBED_PATH_M, WALK_STEP_M,
-    WaterCrossing, cross_lines, segment_at,
+    Reach, ReachSpan, RoadGraph, SpanKind, Stretch, TRACKBED_PATH_M, WALK_STEP_M, WaterCrossing,
+    cross_lines, segment_at,
 };
 
 /// A reach's line with the metres along it of each of its points.
@@ -510,32 +510,6 @@ fn join_spans(spans: &mut Vec<ReachSpan>, cap_m: Option<f64>) {
         }
     }
     *spans = out;
-}
-
-/// Whether `p` lies where a culvert takes a part of the water: within the clearance of a left-out span of `spans`.
-#[must_use]
-pub fn at_culvert(spans: &Spans, net: &FlowNetwork, p: Pt) -> bool {
-    net.reaches.iter().any(|reach| {
-        let Some(taken) = spans.get(&reach.id) else {
-            return false;
-        };
-        let walk = Walk::of(reach);
-        taken
-            .iter()
-            .filter(|span| span.kind == SpanKind::LeftOut)
-            .any(|span| {
-                let mut s = span.from_m;
-                loop {
-                    let near = walk
-                        .at(s)
-                        .is_some_and(|q| (p.0 - q.0).hypot(p.1 - q.1) <= span.clear_m);
-                    if near || s >= span.to_m {
-                        break near;
-                    }
-                    s = (s + 1.0).min(span.to_m);
-                }
-            })
-    })
 }
 
 /// The fords of `crossings`: [`leave_out`]'s zones, without the spans of the culverts.

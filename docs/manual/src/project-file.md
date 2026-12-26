@@ -259,7 +259,7 @@ roads afterwards. `"grid"` is experimental and solves the heights of the terrain
 problem, so what it returns is the terrain the game gets. The findings `road_grade`, `road_not_drivable`,
 `bridge_clearance`, `bridge_end_step`, `bank_too_steep`, `bridge_buried` and `bridge_post_floats` say where a rule of
 the roads had to give way in that solve, or what its terrain leaves in a bridge's deck. It is slower and uses more
-memory than `"joints"`, and the default may change once the two solves have been compared and driven; until then
+memory than `"joints"`, it is not fitted to the water yet, and the default may change once the two solves have been compared and driven; until then
 `"joints"` stays the default.
 
 ## `[rail]`
@@ -331,24 +331,27 @@ track has a solved profile (not in a tunnel); an abandoned line (a trackbed) get
 
 ## `[water]`
 
-How the [water](water.md) of the map is built. The water stage itself is off (`WATER_ENABLED` in
-`crates/naves-core/src/water.rs`), so nothing of it reaches a build yet and the section only sets what the stage will do
-once it is turned on. A project without the section has the defaults.
+How the [water](water.md) of the map is built. It is built by default, also for a project without this section or from an
+older version of Náves.
 
 | Field | Default | Valid values |
 |---|---|---|
+| `build` | `true` | `true` or `false`; `false` turns rivers, streams and lakes off: no bed, no water, no bridge or culvert that only the water asks for, and nothing makes room for it. The build is the one of a map without them, takes less time, and warns when the map has water |
 | `lake_depth_m` | 3.0 | 1.5 to 30, finite; how far a lake's bed lies below its level, in metres |
 
 A reach's level follows the ground it runs on, and it follows the **lower** of its two bank tops as well as its centre
-line: a stream on a hillside therefore comes down the slope instead of a bank being built up beside it, and a bank that is
+line: a stream on a hillside therefore comes down the slope instead of a bank being built up beside it (a stream or creek under 8 m
+wide lies wholly in the ground, see [water](water.md#what-is-built)), and a bank that is
 still built is at most a metre above the ground it stands on, wherever its crest really stands on the terrain grid, and falls
 away outside at its class's slope; only where a lake backs the reach up may a bank stand higher. A level can come down this
 way, never up. The limit has a price on steep ground: the bank on the
 downhill side is built a metre high at most and falls away at its class's slope, so where the ground falls faster than
 that across the reach, the water can stand over the ground beside the foot of its lower bank; the level is not taken
 further down for that. The bed, the banks within the channel's own top width and every vertex in a lake's water are held against
-roads and tracks; the crest ring outside that width is dug but not held, so a road may shape it, and where it ends under
-the water's surface there that is reported as `road_in_water` (`rail_in_water` for a railway). The cut beyond a bank
+the earthworks of roads and tracks, but not dug under a road, a track or a lot itself (their ground and one terrain cell
+on either side); the crest ring outside that width is dug but not held, so a road may shape it, and where a
+track ends under the water's surface there that is reported as `rail_in_water`; for a road, `road_in_water` tells the water
+that lies on it. The cut beyond a bank
 starts at its crest, so no ditch is left behind a bank on a fine grid. Where a reach falls fast, the bed is dug deeper
 than its depth under the bank top, so that the ground the game reads on the centre line (by the bilinear reading and by
 the triangles of either diagonal) is nowhere higher than the bed's depth under the bank top, and the water keeps its
@@ -356,7 +359,7 @@ depth there.
 
 `lake_depth_m` is the depth of every lake's bed below the lake's level: the bed is dug inside the outline and the shore
 runs down to it — at 1:5 for its first 5 m from the outline, then at 1:2 — and a lake whose water cannot reach 1.5 m — the
-depth a player swims in — is reported ([`lake_too_shallow`](troubleshooting.md)) once the stage is on. 1.5 is the
+depth a player swims in — is reported ([`lake_too_shallow`](troubleshooting.md)). 1.5 is the
 shallowest value; a deeper bed is a longer shore, since the shore's run grows with the depth (a 3 m bed is reached 9 m
 inside the outline, a 30 m one at 63 m).
 

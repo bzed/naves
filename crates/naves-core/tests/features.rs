@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use naves_core::catalog::Family;
 use naves_core::features::{
     Feature, FeatureKind, Oneway, Source, WaterKind, WaterLine, bridge_water_lines, classify,
-    rail_features, road_features, water_lines,
+    painted_bridges, rail_features, road_features, road_features_beside, water_lines,
 };
 use naves_core::heightmap::MapGeo;
 use naves_core::landcover::GeoWindow;
@@ -541,6 +541,202 @@ fn features_of(ways: Vec<OsmWay>) -> Vec<Feature> {
 
 fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-4
+}
+
+// --- bridges on driveways and parking aisles -----------------------------------------------------------------------
+
+/// A service way at `y = 1000`, 40 m for each node after the first, with `extra` tags.
+fn service(id: i64, nodes: &[i64], extra: &[(&str, &str)]) -> OsmWay {
+    let at: Vec<(f64, f64)> = nodes
+        .iter()
+        .map(|&n| (500.0 + 40.0 * f64::from(i32::try_from(n).unwrap()), 1000.0))
+        .collect();
+    let mut way = way_on_map(id, nodes, &at);
+    way.tags = tags(&[("highway", "service")]);
+    way.tags.extend(tags(extra));
+    way
+}
+
+const DRIVEWAY: (&str, &str) = ("service", "driveway");
+const AISLE: (&str, &str) = ("service", "parking_aisle");
+const BRIDGE: (&str, &str) = ("bridge", "yes");
+
+/// The ids of the ways of `ways` that are roads, and of those the bridges.
+fn roads_and_bridges(ways: Vec<OsmWay>) -> (Vec<i64>, Vec<i64>) {
+    let found = features_of(ways);
+    let of = |bridges_only: bool| {
+        found
+            .iter()
+            .filter(|f| {
+                matches!(f.kind, FeatureKind::Road { bridge, family: Family::City, drivable: true, .. }
+                    if bridge || !bridges_only)
+            })
+            .map(|f| f.way_id)
+            .collect()
+    };
+    (of(false), of(true))
+}
+
+#[test]
+fn a_driveway_bridge_in_the_middle_of_a_road_is_a_road() {
+    let ways = vec![
+        service(1, &[1, 2], &[]),
+        service(2, &[2, 3], &[DRIVEWAY, BRIDGE]),
+        service(3, &[3, 4], &[]),
+    ];
+    assert_eq!(roads_and_bridges(ways), (vec![1, 2, 3], vec![2]));
+}
+
+#[test]
+fn the_streets_that_lead_to_a_bridge_are_roads_with_it() {
+    let ways = vec![
+        service(1, &[1, 2], &[]),
+        service(2, &[2, 3], &[AISLE]),
+        service(3, &[3, 4], &[AISLE, BRIDGE]),
+        service(4, &[4, 5], &[DRIVEWAY]),
+        service(5, &[5, 6], &[]),
+        // off the bridge's way: stays paint
+        service(6, &[4, 9], &[DRIVEWAY]),
+    ];
+    assert_eq!(roads_and_bridges(ways), (vec![1, 2, 3, 4, 5], vec![3]));
+}
+
+#[test]
+fn a_driveway_bridge_to_a_yard_stays_paint() {
+    // a road on one side only
+    let yard = vec![
+        service(1, &[1, 2], &[]),
+        service(2, &[2, 3], &[DRIVEWAY, BRIDGE]),
+        service(3, &[3, 4], &[DRIVEWAY]),
+    ];
+    assert_eq!(roads_and_bridges(yard), (vec![1], vec![]));
+    // out over the bridge and back to the same place on the road
+    let round = vec![
+        service(1, &[1, 2], &[]),
+        service(2, &[2, 3], &[DRIVEWAY, BRIDGE]),
+        service(3, &[3, 4, 2], &[DRIVEWAY]),
+    ];
+    assert_eq!(roads_and_bridges(round), (vec![1], vec![]));
+}
+
+/// A road along y = 1000 with a node every 60 m from `n` = 2 to 6, cut in two ways at its third node, and an aisle that leaves
+/// it at the first, goes over a bridge 20 m off it and comes back at the node `back`.
+fn aisle_loop(back: i64) -> Vec<OsmWay> {
+    let at = |n: i64| (500.0 + 60.0 * f64::from(i32::try_from(n).unwrap()), 1000.0);
+    let line = |id: i64, nodes: &[i64], points: &[(f64, f64)], extra: &[(&str, &str)]| {
+        let mut way = way_on_map(id, nodes, points);
+        way.tags = tags(&[("highway", "service")]);
+        way.tags.extend(tags(extra));
+        way
+    };
+    let (start, end) = (at(2), at(back));
+    let over = [(start.0 + 10.0, 1020.0), (start.0 + 20.0, 1020.0)];
+    vec![
+        line(1, &[2, 3, 4], &[at(2), at(3), at(4)], &[]),
+        line(2, &[4, 5, 6], &[at(4), at(5), at(6)], &[]),
+        line(3, &[2, 20], &[start, over[0]], &[AISLE]),
+        line(4, &[20, 21], &over, &[AISLE, BRIDGE]),
+        line(5, &[21, back], &[over[1], end], &[AISLE]),
+    ]
+}
+
+#[test]
+fn an_aisle_with_a_bridge_that_comes_back_to_its_road_stays_paint() {
+    // the next node of the same way, and one of the way the road goes on as
+    for back in [3, 5] {
+        assert_eq!(
+            roads_and_bridges(aisle_loop(back)),
+            (vec![1, 2], vec![]),
+            "{back}"
+        );
+    }
+}
+
+#[test]
+fn a_driveway_bridge_between_roads_that_join_far_away_is_a_road() {
+    // the road goes round by a place 400 m off instead of straight on
+    let mut ways = aisle_loop(5);
+    let (from, to) = ((740.0, 1000.0), (800.0, 1000.0));
+    ways[1] = way_on_map(2, &[4, 9, 5], &[from, (770.0, 1400.0), to]);
+    ways[1].tags = tags(&[("highway", "service")]);
+    assert_eq!(roads_and_bridges(ways), (vec![1, 2, 3, 4, 5], vec![4]));
+}
+
+#[test]
+fn a_driveway_bridge_in_a_lot_stays_paint() {
+    use naves_core::lot::{LotArea, LotKind, Placement};
+    let ways = OsmWays {
+        ways: vec![
+            service(1, &[1, 2], &[]),
+            service(2, &[2, 3], &[AISLE, BRIDGE]),
+            service(3, &[3, 4], &[]),
+        ],
+        skipped: 0,
+    };
+    let lot = |from: f64, to: f64| LotArea {
+        id: "osm/way/9".to_owned(),
+        kind: LotKind::CarPark,
+        placement: Placement::Ground,
+        outer: vec![
+            (from, 980.0),
+            (to, 980.0),
+            (to, 1020.0),
+            (from, 1020.0),
+            (from, 980.0),
+        ],
+        holes: Vec::new(),
+        area_m2: 40.0 * (to - from),
+        surface_tag: None,
+        holes_dropped: 0,
+    };
+    let frame = MapGeo::new(&project(MAP, 1.0)).unwrap();
+    // the bridge goes from x = 580 to 620
+    let is_road = |lot: LotArea| {
+        road_features_beside(&ways, &frame, MAP, &[lot])
+            .iter()
+            .any(|f| f.way_id == 2 && matches!(f.kind, FeatureKind::Road { .. }))
+    };
+    assert!(!is_road(lot(570.0, 630.0)));
+    assert!(is_road(lot(570.0, 610.0)), "it leads out of the lot");
+}
+
+#[test]
+fn a_bridge_for_cars_that_is_only_painted_is_told() {
+    let mut trail = service(3, &[2, 8], &[("sac_scale", "hiking"), BRIDGE]);
+    trail.tags.insert("highway".into(), "track".into());
+    let mut footbridge = service(4, &[2, 9], &[BRIDGE]);
+    footbridge.tags.insert("highway".into(), "footway".into());
+    let ways = vec![
+        service(1, &[1, 2], &[]),
+        // to a yard, and with no road beyond it
+        service(2, &[2, 4], &[DRIVEWAY, BRIDGE]),
+        trail,
+        footbridge,
+        // a bridge that is built, and a driveway on the ground
+        service(5, &[2, 10], &[BRIDGE]),
+        service(6, &[2, 11], &[DRIVEWAY]),
+    ];
+    let told = painted_bridges(&ways, &features_of(ways.clone()));
+    assert_eq!(told.iter().map(|t| t.0).collect::<Vec<_>>(), vec![2, 3]);
+    let (x, y) = told[0].1;
+    assert!(near(x, 620.0) && near(y, 1000.0), "{x} {y}");
+}
+
+#[test]
+fn a_driveway_without_a_bridge_stays_paint_and_so_does_a_long_way_round() {
+    let plain = vec![
+        service(1, &[1, 2], &[]),
+        service(2, &[2, 3], &[DRIVEWAY]),
+        service(3, &[3, 4], &[]),
+    ];
+    assert_eq!(roads_and_bridges(plain), (vec![1, 3], vec![]));
+    let mut long = vec![
+        service(1, &[1, 2], &[]),
+        service(2, &[2, 3], &[DRIVEWAY, BRIDGE]),
+    ];
+    long.extend((3..8).map(|n| service(n, &[n, n + 1], &[DRIVEWAY])));
+    long.push(service(8, &[8, 9], &[]));
+    assert_eq!(roads_and_bridges(long), (vec![1, 8], vec![]));
 }
 
 #[test]

@@ -51,6 +51,21 @@ impl FordZone {
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
+    /// How far the water at the ford lies lower with the levels `now` than with `first`, which its road was brought down to,
+    /// in metres: so much higher than meant does the road stand in it.
+    #[must_use]
+    pub fn fallen_m(
+        &self,
+        first: &crate::water::levels::Levels,
+        now: &crate::water::levels::Levels,
+    ) -> f64 {
+        self.water_at(self.at)
+            .and_then(|(_, along)| {
+                Some(first.bank_top(&self.reach, along)? - now.bank_top(&self.reach, along)?)
+            })
+            .unwrap_or(0.0)
+    }
+
     /// Whether `p` lies on the road within the zone.
     fn on_road(&self, p: Pt) -> bool {
         self.road
@@ -61,10 +76,17 @@ impl FordZone {
     /// Whether `p` lies on the road and in the channel at the ford: the banks there are the road's to shape.
     #[must_use]
     pub fn holds(&self, p: Pt) -> bool {
+        self.holds_within(p, 0.0)
+    }
+
+    /// Whether `p` lies on the road and in the channel at the ford or up to `beside_m` metres from it: where the road comes
+    /// down to the water, which the edge of its sheet reaches past the banks.
+    #[must_use]
+    pub fn holds_within(&self, p: Pt, beside_m: f64) -> bool {
         self.on_road(p)
             && self
                 .water_at(p)
-                .is_some_and(|(distance, _)| distance <= self.top_half_m)
+                .is_some_and(|(distance, _)| distance <= self.top_half_m + beside_m)
     }
 
     /// Whether `p` lies on the road and in the bed of the ford, in the water the road goes through.

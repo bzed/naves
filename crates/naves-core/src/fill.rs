@@ -18,6 +18,7 @@ use rayon::prelude::*;
 
 use crate::heightmap::Heightmap;
 use crate::objects::{GeneratedObject, ObjectId};
+use crate::stop::Stop;
 
 pub mod crowns;
 pub mod poisson;
@@ -154,6 +155,8 @@ pub struct FillContext<'a> {
     pub choose: &'a ChooseFn<'a>,
     /// The stands and crown radii for the presets with `crowns`; `None`: the areas of such presets place nothing.
     pub crowns: Option<CrownSpacing<'a>>,
+    /// Asked, the tiles that are not placed yet stay empty: the caller throws the result away.
+    pub stop: Stop,
 }
 
 /// The model of `models` that the number `r` in `0..1` picks, in proportion to the weights; `None` when there
@@ -607,6 +610,9 @@ fn tile_objects(
     tile: Tile,
 ) -> Vec<GeneratedObject> {
     let mut out = Vec::new();
+    if ctx.stop.asked() {
+        return out;
+    }
     let mut occupied = Occupied::default();
     let hectares = TILE_M * TILE_M / 10_000.0;
     for (ai, prep) in adds.iter().enumerate() {
@@ -838,6 +844,7 @@ fn candidate_caches<'a>(
         .collect();
     let drawn: Vec<Drawn<'_>> = work
         .par_iter()
+        .filter(|_| !ctx.stop.asked())
         .map(|(stream, t)| {
             let mut rng = rng_for(ctx.seed, &[*stream], *t);
             let (x0, y0) = tile_origin(*t);

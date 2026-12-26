@@ -20,10 +20,11 @@ use naves_core::imagery::{LoadedImagery, load_imagery};
 use naves_core::osmcopy::{COPY_MANIFEST, load_copy_settled};
 use naves_core::prefs::ModelPrefs;
 use naves_core::project::{ImageryFile, Project};
+use naves_core::stop::Stop;
 use naves_core::surface::{SurfaceGrid, project_surfaces};
 use naves_export::build::BuildOutput;
 use naves_export::catalog_read::road_catalog;
-use naves_export::generate::{Generated, Source, generate, read_source};
+use naves_export::generate::{Generated, Source, Stages, generate_until, read_source};
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, fetch};
 use naves_export::model_catalog::{ModPlaces, resolve_mods};
 use naves_export::osm_import::{ImportOutcome, ImportReport, import_with};
@@ -40,6 +41,32 @@ const ONLY_IN_EDITOR: &str = "only in the editor";
 
 /// Finds the build tools when they are needed.
 pub type ToolLocator = Arc<dyn Fn() -> Result<Tools, String> + Send + Sync>;
+
+/// What a host has of the roads of the last build, for a call that starts no generation itself.
+#[derive(Debug, Clone)]
+pub enum BuiltRoads {
+    /// The roads.
+    Ready(Arc<Generated>),
+    /// They are being generated; the text says how far that is.
+    BeingMade(String),
+    /// There are none that fit the project and its road edits.
+    None,
+}
+
+/// What a call hears that needs roads which are still being made: that they are, and what to do.
+pub(super) fn still_made(what: &str) -> String {
+    format!("{what}. They will be there in a while: call again")
+}
+
+/// Asks the work of a call to stop when the call is dropped, because its client gave it up. Dropped after the work it does
+/// nothing.
+struct StopOnDrop(Stop);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.ask();
+    }
+}
 
 /// What a caller of [`Host::map`] needs besides the heightmap.
 #[derive(Debug, Clone, Copy, Default)]
@@ -363,13 +390,13 @@ impl Host {
     }
 
     /// The roads of the last build, when the host has them, for the spans a bridge replacement takes: the standalone
-    /// server does not generate them for this alone ([`Host::map`] does), so a `None` there means the roads have to
-    /// be built first.
+    /// server and the editor do not generate them for this alone ([`Host::map`] does), so [`BuiltRoads::None`] means the
+    /// roads have to be built first.
     ///
     /// # Errors
     ///
     /// The project cannot be read, or the editor does not answer.
-    pub async fn built_roads(&self) -> Result<Option<Arc<Generated>>, String> {
+    pub async fn built_roads(&self) -> Result<BuiltRoads, String> {
         match self {
             Self::Standalone(host) => host.built_roads().await,
             Self::Editor(host) => host.built_roads().await,
@@ -579,15 +606,6 @@ struct Cached {
     /// Whether the imagery was looked for; `imagery` stays empty when the project lists none.
     imagery_loaded: bool,
     imagery: Option<Arc<LoadedImagery>>,
-    /// Whether the roads were generated; `roads` stays empty when the project lists no OpenStreetMap file.
-    roads_loaded: bool,
-    roads: Option<Arc<Generated>>,
-    /// The road edits the `roads` were generated with; they are generated again when the file differs.
-    roads_edits: Option<WayEdits>,
-    /// The OSM copy the `roads` were generated from.
-    roads_copy: Option<String>,
-    /// The files the plants of the `roads` were made from ([`PlantStamp`]).
-    roads_plants: PlantStamp,
     /// The OSM copy the `surfaces` were decided with.
     surfaces_copy: Option<String>,
     /// The text of `edits/ground.toml` the `surfaces` were made with.
@@ -595,6 +613,17 @@ struct Cached {
 }
 
 type CachedHeightmap = Option<Cached>;
+
+/// The generated roads and what they were made from; they are generated again when one of these differs.
+struct CachedRoads {
+    roads: Arc<Generated>,
+    project: Project,
+    edits: WayEdits,
+    /// The OSM copy.
+    copy: Option<String>,
+    /// The files the plants were made from.
+    plants: PlantStamp,
+}
 
 /// The source layer with the project and the OSM copy (its manifest) it was read for.
 type CachedSource = Option<(Project, Option<String>, Arc<Source>)>;
@@ -618,6 +647,12 @@ pub struct StandaloneHost {
     locate_tools: ToolLocator,
     locate_models: ModelLocator,
     heightmap: tokio::sync::Mutex<CachedHeightmap>,
+    /// The roads generated last. Held for a moment only, never while they are made.
+    roads: tokio::sync::Mutex<Option<CachedRoads>>,
+    /// Held by the one generation of a map that runs, for the roads or for a build. The guard moves into the blocking
+    /// closure as with `writes`: what a dropped call started goes on until it has seen that it shall stop, and the next
+    /// one waits for that.
+    generating: Arc<tokio::sync::Mutex<()>>,
     /// The source layer and the project it was read for.
     source: tokio::sync::Mutex<CachedSource>,
     /// The project's OSM copy.
@@ -760,6 +795,8 @@ impl StandaloneHost {
             dir: dir.to_path_buf(),
             locate_tools,
             heightmap: tokio::sync::Mutex::new(None),
+            roads: tokio::sync::Mutex::new(None),
+            generating: Arc::new(tokio::sync::Mutex::new(())),
             source: tokio::sync::Mutex::new(None),
             copy: CopyCache::default(),
             catalog: tokio::sync::Mutex::new(None),
@@ -794,7 +831,75 @@ impl StandaloneHost {
 
     /// The heightmap and, when asked for, the ground surfaces, the imagery and the roads of the saved project.
     /// All are computed again only when the project file has changed; the rest is only made when asked for.
+    /// A call that needs no roads does not wait for one that generates them.
     async fn map(&self, needs: MapNeeds) -> Result<MapData, String> {
+        // taken before the project is read, so that the call after a long generation works with what is saved by then
+        let turn = if needs.roads {
+            Some(Arc::clone(&self.generating).lock_owned().await)
+        } else {
+            None
+        };
+        let mut data = self.map_without_roads(needs).await?;
+        if let Some(turn) = turn
+            && !data.project.sources.osm.is_empty()
+        {
+            data.roads = Some(self.roads_of(&data.project, turn).await?);
+        }
+        Ok(data)
+    }
+
+    /// The roads of `project` as saved, generated when the ones of the last time do not fit any more. `turn` is given back
+    /// when that is over, or when the call is dropped and the generation has seen it.
+    async fn roads_of(
+        &self,
+        project: &Project,
+        turn: tokio::sync::OwnedMutexGuard<()>,
+    ) -> Result<Arc<Generated>, String> {
+        // Keyed on the copy and the way edits only: `Generated.surfaces` does not follow `edits/ground.toml`; the
+        // ground of the views is `Cached::surfaces`.
+        let locate = Arc::clone(&self.locate_tools);
+        let (dir, input) = (self.dir.clone(), project.clone());
+        let (edits, copy, plants) = blocking(move || {
+            // without the tools no archive has changed
+            let server = locate().ok().map(|tools| tools.dayz_server);
+            let plants = PlantStamp::of(&dir, &input, server.as_deref());
+            load_edits(&dir).map(|edits| (edits, copy_stamp(&dir), plants))
+        })
+        .await??;
+        if let Some(made) = self.roads.lock().await.as_ref()
+            && made.project == *project
+            && made.edits == edits
+            && made.copy == copy
+            && !made.plants.outdated(&plants)
+        {
+            return Ok(Arc::clone(&made.roads));
+        }
+        let tools =
+            (self.locate_tools)().map_err(|e| format!("Roads need the game's files: {e}"))?;
+        let stop = Stop::new();
+        let _given_up = StopOnDrop(stop.clone());
+        let (dir, input) = (self.dir.clone(), project.clone());
+        let generated = blocking(move || {
+            let _turn = turn;
+            let stages = Stages::DEFAULT;
+            generate_until(&dir, &input, &tools, stages, None, &stop, &|_| {})
+                .map_err(|e| e.to_string())
+        })
+        .await??;
+        let roads = Arc::new(generated);
+        // the edits read before generating: a change made meanwhile is noticed by the next call
+        *self.roads.lock().await = Some(CachedRoads {
+            roads: Arc::clone(&roads),
+            project: project.clone(),
+            edits,
+            copy,
+            plants,
+        });
+        Ok(roads)
+    }
+
+    /// The heightmap, the ground surfaces and the imagery, as [`StandaloneHost::map`].
+    async fn map_without_roads(&self, needs: MapNeeds) -> Result<MapData, String> {
         let mut cache = self.heightmap.lock().await;
         let dir = self.dir.clone();
         let project = blocking(move || Project::load(&dir).map_err(|e| e.to_string())).await??;
@@ -808,11 +913,6 @@ impl StandaloneHost {
                 surfaces: None,
                 imagery_loaded: false,
                 imagery: None,
-                roads_loaded: false,
-                roads: None,
-                roads_edits: None,
-                roads_copy: None,
-                roads_plants: PlantStamp::default(),
                 surfaces_copy: None,
                 surfaces_ground: None,
             });
@@ -853,50 +953,12 @@ impl StandaloneHost {
             cached.imagery = loaded.map(Arc::new);
             cached.imagery_loaded = true;
         }
-        if needs.roads && !project.sources.osm.is_empty() {
-            // Keyed on the copy and the way edits only: the cached `Generated.surfaces` does not follow
-            // `edits/ground.toml`; the ground of the views is `cached.surfaces`.
-            let dir = self.dir.clone();
-            let edits = blocking(move || load_edits(&dir)).await??;
-            let plants = {
-                let (dir, project) = (self.dir.clone(), project.clone());
-                let locate = Arc::clone(&self.locate_tools);
-                blocking(move || {
-                    // without the tools no archive has changed
-                    let server = locate().ok().map(|tools| tools.dayz_server);
-                    PlantStamp::of(&dir, &project, server.as_deref())
-                })
-                .await?
-            };
-            if !cached.roads_loaded
-                || cached.roads_edits.as_ref() != Some(&edits)
-                || cached.roads_copy != stamp
-                || cached.roads_plants.outdated(&plants)
-            {
-                let tools = (self.locate_tools)()
-                    .map_err(|e| format!("Roads need the game's files: {e}"))?;
-                let dir = self.dir.clone();
-                let input = project.clone();
-                let generated = blocking(move || {
-                    generate(&dir, &input, &tools, &|_| {}).map_err(|e| e.to_string())
-                })
-                .await??;
-                cached.roads = Some(Arc::new(generated));
-                // the edits read before generating: a change made meanwhile is noticed by the next call
-                cached.roads_edits = Some(edits);
-                cached.roads_copy = stamp;
-                cached.roads_plants = plants;
-            }
-        }
-        if needs.roads {
-            cached.roads_loaded = true;
-        }
         Ok(MapData {
             project,
             heightmap: Arc::clone(&cached.heightmap),
             surfaces: cached.surfaces.clone(),
             imagery: cached.imagery.clone(),
-            roads: cached.roads.clone(),
+            roads: None,
         })
     }
 
@@ -1085,21 +1147,26 @@ impl StandaloneHost {
 
     /// The roads of the last build that is in the cache, when they are the roads of the saved project and its edits:
     /// nothing is generated for this alone.
-    async fn built_roads(&self) -> Result<Option<Arc<Generated>>, String> {
+    async fn built_roads(&self) -> Result<BuiltRoads, String> {
+        // what a call without roads finds: a generation runs, or there was none
+        let without = || {
+            if self.generating.try_lock().is_err() {
+                BuiltRoads::BeingMade("The roads are being generated".to_string())
+            } else {
+                BuiltRoads::None
+            }
+        };
         let (roads, project, edits, copy) = {
-            let cache = self.heightmap.lock().await;
-            let Some(cached) = cache.as_ref() else {
-                return Ok(None);
+            let cache = self.roads.lock().await;
+            let Some(made) = cache.as_ref() else {
+                return Ok(without());
             };
             (
-                cached.roads.clone(),
-                cached.project.clone(),
-                cached.roads_edits.clone(),
-                cached.roads_copy.clone(),
+                Arc::clone(&made.roads),
+                made.project.clone(),
+                made.edits.clone(),
+                made.copy.clone(),
             )
-        };
-        let Some(roads) = roads else {
-            return Ok(None);
         };
         let dir = self.dir.clone();
         let same = blocking(move || -> Result<bool, String> {
@@ -1108,10 +1175,14 @@ impl StandaloneHost {
                 return Ok(false);
             }
             // a damaged `edits/ways.toml` is not the one the roads were made with
-            Ok(load_edits(&dir).ok() == edits)
+            Ok(load_edits(&dir).ok() == Some(edits))
         })
         .await??;
-        Ok(same.then_some(roads))
+        Ok(if same {
+            BuiltRoads::Ready(roads)
+        } else {
+            without()
+        })
     }
 
     async fn catalog(&self) -> Result<Arc<PieceCatalog>, String> {
@@ -1244,13 +1315,16 @@ impl StandaloneHost {
 
     async fn build(&self) -> Result<(BuildOutput, Vec<String>), String> {
         let writing = Arc::clone(&self.writes).lock_owned().await;
+        let turn = Arc::clone(&self.generating).lock_owned().await;
         let dir = self.dir.clone();
         let locate = Arc::clone(&self.locate_tools);
+        let stop = Stop::new();
+        let _given_up = StopOnDrop(stop.clone());
         blocking(move || {
-            let _writing = writing;
+            let (_writing, _turn) = (writing, turn);
             let tools = locate()?;
             let lines = Mutex::new(Vec::new());
-            let out = crate::cli::build_world(&dir, &tools, &|line| {
+            let out = crate::cli::build_world(&dir, &tools, &stop, &|line| {
                 if let Ok(mut lines) = lines.lock() {
                     lines.push(line.to_string());
                 }
@@ -1274,6 +1348,39 @@ mod tests {
         let filled = fill_guide(&crlf, EDITOR_TOOLS, EDITOR_PARAGRAPH);
         assert!(!filled.contains("<!--"), "a placeholder was left in");
         assert_eq!(filled, *EDITOR_GUIDE);
+    }
+
+    #[tokio::test]
+    async fn a_generation_blocks_no_call_that_needs_no_roads() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::new("Test", 47.55, 12.975, 1500.0);
+        project.grid.terrain_size = 256;
+        project.grid.land_size = 32;
+        project.sources.dem = vec!["dem.tif".into()];
+        project.save(dir.path()).unwrap();
+        let dem =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/dem/koenigssee.tif");
+        std::fs::copy(dem, dir.path().join("dem.tif")).unwrap();
+        let host = StandaloneHost::new(dir.path(), Arc::new(|| Err("no tools".to_string())));
+        assert!(matches!(host.built_roads().await, Ok(BuiltRoads::None)));
+        // as a call that generates the roads holds it
+        let turn = Arc::clone(&host.generating).lock_owned().await;
+        let map = host.map(MapNeeds::default()).await.unwrap();
+        assert_eq!(map.heightmap.size, 256);
+        assert!(matches!(
+            host.built_roads().await,
+            Ok(BuiltRoads::BeingMade(_))
+        ));
+        drop(turn);
+    }
+
+    #[test]
+    fn a_dropped_call_asks_its_work_to_stop() {
+        let stop = Stop::new();
+        let call = StopOnDrop(stop.clone());
+        assert!(!stop.asked());
+        drop(call);
+        assert!(stop.asked());
     }
 
     #[tokio::test]

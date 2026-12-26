@@ -12,8 +12,11 @@
 //! model lengths, over a few spans from the full usable length down to a short one, **scaled to the width its own span
 //! needs**, laid on the chord from *i* to *j*, centred on it, so that it reaches past both joints by an overlap of at
 //! least [`OVERLAP_MIN_M`] and more at a bend. Its surface runs through the profile at both nodes, so neighbours meet at
-//! the node without a step; only where the fall between them is steeper than the class's pitch limit does the piece keep
-//! the limit and pass through the lower node, which leaves the drop at its upstream joint. The cost of a candidate is one
+//! the node without a step. Where a river or a wide stream falls more steeply than the pitch limit of its class no
+//! sheet is laid at all: the bed stays dry there, with boulders in it, and the water above and below ends under the bed. A
+//! small stream goes on in streambeds (below). A piece that would stand over a
+//! steeper neighbour with its overlap slides back along its own plane. What step is left is told
+//! ([`crate::validate::Rule::WaterStep`], over [`STEP_JOINT_M`]). The cost of a candidate is one
 //! per object plus penalties, measured over its whole footprint, overlaps included: the surface over the profile by more
 //! than [`PROFILE_ABOVE_M`], under it by more than [`PROFILE_BELOW_M`], the line further than [`CHORD_SIDEWAYS_M`] from
 //! the chord, a piece reaching more than [`END_OVERSHOOT_M`] past a run's end where the water does not go on. The
@@ -24,6 +27,28 @@
 //! (section 9.1), and an across-only scale is lost between the server and the client (section 9.4). A stream piece is
 //! scaled from [`STREAM_MIN_SCALE`] to [`STREAM_MAX_SCALE`], a river piece from [`RIVER_MIN_SCALE`] to
 //! [`RIVER_MAX_SCALE`], and its length shrinks with its width.
+//!
+//! **A small stream takes streambeds** ([`crate::water::beds::is_small`]): slabs with stones and shallow
+//! water, as Chernarus lays them in every stream (section 9.7). Only the middle is seen; the sides and the ends lie in the
+//! banks of the V the stream is dug as. A streambed lies in the plane of its ground, tilted along the flow and, where it is
+//! steep, sideways as well, so a stream carries its water down slopes of up to 66 degrees; only a wall is left dry. A plain
+//! sheet lies in a small stream only at a ford. Its ground (sand, moss, leaf) is that of the land around, one for a stretch
+//! of the reach. In bends the short `arrow` comes in, 6 m wide where the other slabs are 14 m, so that no corner lies over
+//! the bank.
+//!
+//! **An end of the water lies in the ground.** Where the water starts or stops with nothing beyond its last piece, that piece
+//! is tilted about its inner end until its outer one is under the ground, and a streambed that would have to be tilted too
+//! far is left out. An end over other water stays: it falls into it.
+//!
+//! **A river lies low in its trough** (`RIVER_DRAWN_M` under the level its channel is planned for), so that the banks hide
+//! the edges of its flat sheets, and a sheet lies beside its line where the trough does. The chain lays the sheets level across, so
+//! that two of them differ at a joint in a bend of a falling river, by metres at the ends of the wide ones. The sheets are
+//! therefore fitted to each other after that (`fit`): tilted, leant, moved a little and narrowed until their edges lie in the
+//! ground or on other water, but not onto a road and with the line of the river as wet as before. What still opens is closed
+//! with small sheets, which go on in the plane of the one that hangs or lead down from its edge (`corner_sheets`).
+//!
+//! **No corner is to be seen.** An edge over the ground costs a piece dearly, and what corners are left over
+//! [`CORNER_OVER_M`] with no other water over them are told ([`crate::validate::Rule::WaterCorner`], [`shown_corners`]).
 //!
 //! **The width comes from the carved ground** (ruling 3, fix round 1): at every node the trough is measured on the final
 //! ground, on each side the distance to where the ground rises over the surface, plus [`WIDTH_SURPLUS_M`] that hides in
@@ -36,36 +61,53 @@
 //! **The heights are the game's own** (ruling 5, section 9.2): the origin of a piece lies below the water surface it
 //! shows — [`RIVER_ORIGIN_BELOW_SURFACE_M`] for a river, [`STREAM_ORIGIN_BELOW_SURFACE_M`] for a stream,
 //! [`PLANE_ORIGIN_BELOW_SURFACE_M`] for a plane. **The pitch** follows the profile up to the pitch the class's pieces
-//! take in the game ([`crate::water::levels::RIVER_MAX_PITCH_DEG`], [`crate::water::levels::STREAM_MAX_PITCH_DEG`], section 9.1); where the profile falls faster,
-//! the piece keeps the level of its downstream end and the drop is left at the joint above it.
+//! take in the game ([`crate::water::levels::RIVER_RAPID_PITCH_DEG`], [`crate::water::levels::STREAM_MAX_PITCH_DEG`], section 9.1);
+//! a river's level comes down ahead of a drop so that its water stays within the pitch, and what is still steeper is dry.
 //!
-//! **A lake is covered with planes** (ruling 9): squares of [`LAKE_PLANE_SIDE_M`] metres times a uniform scale, turned
-//! to the narrowest rectangle around the outline and all at one level, overlapping [`LAKE_PLANE_OVERLAP_M`]. The ground
-//! inside a plane but outside the outline is raised to [`LAKE_GROUND_ABOVE_M`] over the water by the carve, which is
-//! why the plan of the planes is made here **before** the heights are solved. A square that would need a raise of more
-//! than [`LAKE_RAISE_MAX_M`] is split into four, down to [`LAKE_PLANE_MIN_SIDE_M`]; what still lies under the water is
-//! reported, one finding per lake with its worst place. A lake that OpenStreetMap draws intermittent gets no plane.
+//! **Roads and stones.** No sheet lies over the carriageway of a road that is no ford and no bridge, nor over a track or a
+//! lot ([`Beside`], [`carriageways`]); the water ends under the bank there. Stones keep [`STONES_OFF_ROAD_M`] off them and
+//! lie as their ground is tilted (boulders are tilted by the game itself), and a slab lies only on ground flatter than [`SLAB_MAX_SLOPE`] that is neither rock nor
+//! snow.
+//!
+//! **A lake is covered with planes**: squares of [`LAKE_PLANE_SIDE_M`] metres times a uniform scale, on the
+//! terrain's grid and all at one level, overlapping [`LAKE_PLANE_OVERLAP_M`]. Their edges run along ground above the water, so
+//! that the shore one sees is the ground's. Ground of up to [`LAKE_RAISE_MAX_M`] under that is raised to
+//! [`LAKE_GROUND_ABOVE_M`] over the water by the carve, which is why the plan of the planes is made here **before** the
+//! heights are solved. A lake that OpenStreetMap draws intermittent gets no plane.
 //!
 //! **Creeks carry no water of their own** (ruling 7): their channel is dry, with stone groups along the bed
-//! ([`STONES_EVERY_M`], seeded from the project's seed and the reach's id). Water is laid only where the bed is flat and
+//! ([`STONES_EVERY_M`], on steep beds [`STEEP_STONES_EVERY_M`], seeded from the project's seed and the reach's id). Water is laid only where the bed is flat and
 //! long — a grade under [`CREEK_WATER_MAX_GRADE`] over more than [`CREEK_WATER_MIN_RUN_M`] metres — and there with the
-//! stream pieces of the class. No streambed model is used in this task: every one of them carries a sheet of water of
-//! its own, so a bed cannot be dry, and a 14 m slab does not fit a 1.5 m creek (section 9.5); the game check decides
-//! about them.
+//! pieces of the class, which are streambeds for a small one.
 //!
 //! **Every object has a stable identity** `water/<feature>/<slot>`: the reach or the lake it belongs to and its place
 //! along it, so that an edit of the user's survives a rebuild of the rest of the map. The work is bounded per reach and
 //! per lake — the chords of one line, the squares of one outline — and the output is the same for the same input.
 
 mod clamp;
+mod corner_sheets;
+mod corners;
+mod fit;
+mod keep;
 mod lakes;
 mod reaches;
+mod shore;
+mod stones;
+mod streambeds;
 
 pub use clamp::{
-    LOWER_MIN_M, LOWER_STATION_M, LOWER_STATIONS_MAX, lowered_levels, lowered_surface,
+    LOWER_MIN_M, LOWER_STATION_M, LOWER_STATIONS_MAX, RIVER_DRAWN_M, lowered_levels,
+    lowered_surface,
 };
+pub use corners::{CORNER_COVER_M, CORNER_OVER_M, Corner, shown_corners};
+pub use keep::{Beside, Carriageway, STONES_OFF_ROAD_M, carriageways};
 pub(crate) use lakes::lake_leaks;
-pub use lakes::{Frame, LAKE_LEAK_MIN_AREA_M2, LakePlanes, Plane, lake_planes};
+pub use lakes::{
+    Dropped, Frame, LAKE_LEAK_MIN_AREA_M2, LakePlanes, Plane, lake_planes, lake_planes_beside,
+    natural_levels,
+};
+pub(crate) use shore::sill_allowed;
+pub use stones::{BOULDERS_MAX_SLOPE, SLAB_MAX_SLOPE, STEEP_STONES_EVERY_M, is_stone};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -77,9 +119,11 @@ use crate::heightmap::Heightmap;
 use crate::objects::{GeneratedObject, ObjectId};
 use crate::roadnet::NO_NODE;
 use crate::validate::Violation;
+use crate::water::beds::is_small;
 use crate::water::crossings::{SpanKind, Spans};
 use crate::water::levels::Levels;
-use crate::water::network::{FlowNetwork, Lake, Reach};
+use crate::water::network::{FlowNetwork, Lake, LakeNodes, Reach};
+use crate::water::wet::WaterSheet;
 
 /// How far the origin of a river piece stands below the water surface it shows, in metres (section 9.2 of
 /// `docs/formats/rail-water-objects.md`: `river_24_24` gives +0.17 m against the engine's water query).
@@ -169,23 +213,37 @@ pub const REACH_LEAK_MIN_RISE_M: f64 = 1.0;
 /// How long such an edge must run along a reach before it is reported, in metres (fix round 2).
 pub const REACH_LEAK_MIN_RUN_M: f64 = 10.0;
 
-/// How far the water surface may drop at a joint of two pieces before the step is counted, in metres (ruling 6).
-pub const STEP_JOINT_M: f64 = 0.5;
+/// How far the water may step down at a joint of two pieces, or from the end of a reach to the water it flows into, before it is
+/// reported, in metres ([`crate::validate::Rule::WaterStep`]).
+pub const STEP_JOINT_M: f64 = 0.3;
 
 /// The side of a lake plane's square at scale 1, in metres (section 6: `lake_50x50` is a 52 m square).
 pub const LAKE_PLANE_SIDE_M: f64 = 52.0;
 
-/// How far two lake planes overlap, in metres (ruling 9): the game shows one seamless surface over an overlap.
-pub const LAKE_PLANE_OVERLAP_M: f64 = 0.5;
+/// How far two lake planes overlap, in metres: the game shows one seamless surface over an overlap. Half of it is
+/// how far the outer edge of a plane reaches past the line of the shore, so it is small.
+pub const LAKE_PLANE_OVERLAP_M: f64 = 0.1;
 
-/// The smallest side a lake plane is split down to, in metres (ruling 9: about 6.5 m).
-pub const LAKE_PLANE_MIN_SIDE_M: f64 = 6.5;
+/// How much ground beside a lake is raised out of its water at most, in metres.
+pub const LAKE_RAISE_MAX_M: f64 = 0.3;
 
-/// How much a lake plane may raise the ground inside it and outside its outline before the square is split, in metres
-/// (ruling 9).
-pub const LAKE_RAISE_MAX_M: f64 = 1.0;
+/// How far the level of a lake comes down at most so that its shore stands over it, in metres.
+pub const LAKE_LOWER_FOR_SHORE_M: f64 = 1.0;
 
-/// How far above the water the ground inside a plane and outside the outline is left, in metres (ruling 9).
+/// How far the edge of a lake's plane may stand over the ground before it is seen, in metres.
+pub const SHEET_SHOWS_M: f64 = 0.05;
+
+/// How far another water may lie under a lake it meets and still hide the edge of the lake's planes, in metres.
+pub const OTHER_WATER_M: f64 = 0.1;
+
+/// The part of a lake that must keep its water, or it gets none.
+pub const LAKE_KEPT_MIN: f64 = 0.5;
+
+/// How well the water of a small lake must fill its outline (the ground both have, over the ground either has), or it gets
+/// none.
+pub const LAKE_AGREEMENT_MIN: f64 = 0.5;
+
+/// How far above the water the ground beside a lake is left, in metres.
 pub const LAKE_GROUND_ABOVE_M: f64 = 0.1;
 
 /// How many pieces and stones a single reach is laid with at most, so that a line of no sense cannot buy unbounded
@@ -203,6 +261,8 @@ pub struct Level {
     pub height: f64,
     /// How far it is tilted nose up about the axis across its heading, in radians.
     pub pitch: f64,
+    /// How much its plane rises for every metre to the right of its heading: a streambed on a steep slope lies as its ground does.
+    pub bank: f64,
 }
 
 /// The metres of the reaches of one class, by what is on them: they add up to the length of those reaches.
@@ -229,7 +289,7 @@ pub struct Counts {
     pub lakes_with_plane: usize,
     /// The metres of the reaches, by class; a class with no reach has no entry.
     pub lengths: BTreeMap<WaterClass, Lengths>,
-    /// How many joints of the pieces are a step deeper than [`STEP_JOINT_M`].
+    /// How many joints of the water are a step deeper than [`STEP_JOINT_M`].
     pub steps: usize,
     /// How many findings the pieces made ([`crate::validate::Rule::WaterLeak`], [`crate::validate::Rule::RiverWiderThanPieces`]).
     pub findings: usize,
@@ -248,8 +308,7 @@ impl Counts {
 pub struct Surfaces {
     /// The pieces, the planes and the stones, in the order of the network: the reaches first, then the lakes.
     pub objects: Vec<GeneratedObject>,
-    /// Where the origin of each object stands and how it is pitched, by its id. An object without an entry stands on
-    /// the ground (a stone group does).
+    /// Where the origin of each object stands and how it is pitched, by its id.
     pub levels: BTreeMap<ObjectId, Level>,
     /// What the pieces found, in the order of the network.
     pub findings: Vec<Violation>,
@@ -258,6 +317,23 @@ pub struct Surfaces {
     pub warnings: Vec<String>,
     /// What was laid and what it found.
     pub counts: Counts,
+    /// The water that can be seen, as rectangles: every piece over all its rows, then the planes of the lakes.
+    pub sheets: Vec<WaterSheet>,
+}
+
+impl Surfaces {
+    /// Adds what was laid of one reach.
+    fn take(&mut self, part: Surfaces) {
+        self.objects.extend(part.objects);
+        self.levels.extend(part.levels);
+        self.findings.extend(part.findings);
+        self.warnings.extend(part.warnings);
+        for (model, count) in part.counts.pieces {
+            let entry = self.counts.pieces.entry(model).or_insert(0);
+            *entry = entry.saturating_add(count);
+        }
+        self.counts.stones = self.counts.stones.saturating_add(part.counts.stones);
+    }
 }
 
 /// The total length of a line of points, in metres.
@@ -344,11 +420,22 @@ fn lay_planes(
             };
             out.counts.planes = out.counts.planes.saturating_add(1);
             out.counts.laid(&plane_model);
+            out.sheets.push(WaterSheet {
+                water: lake.id.clone(),
+                centre: plane.centre,
+                along: lakes::Frame::new(plane.yaw).to_map((1.0, 0.0)),
+                half_length_m: plane.side_m / 2.0,
+                half_width_m: plane.side_m / 2.0,
+                surface_m: level,
+                slope: 0.0,
+                bank: 0.0,
+            });
             out.levels.insert(
                 id.clone(),
                 Level {
                     height: level - PLANE_ORIGIN_BELOW_SURFACE_M,
                     pitch: 0.0,
+                    bank: 0.0,
                 },
             );
             out.objects.push(GeneratedObject {
@@ -400,6 +487,24 @@ fn shut_ends<'a>(net: &'a FlowNetwork, spans: &Spans) -> BTreeMap<&'a String, [b
         .collect()
 }
 
+/// One warning for each class of `net` that has no model among `models`: its reaches get no water.
+fn without_models(
+    net: &FlowNetwork,
+    models: &BTreeMap<WaterClass, Vec<reaches::LineModel>>,
+) -> Vec<String> {
+    [(WaterClass::River, "river"), (WaterClass::Stream, "stream")]
+        .into_iter()
+        .filter(|(class, _)| models.get(class).is_none_or(Vec::is_empty))
+        .filter_map(|(class, name)| {
+            let first = net.reaches.iter().find(|reach| reach.class == class)?;
+            Some(format!(
+                "the catalog holds no {name} piece, so the {name} reach {} is laid without water",
+                first.id
+            ))
+        })
+        .collect()
+}
+
 /// The water surfaces of a map (water plan Task 6): the pieces of every reach, the stones along the beds, and the planes
 /// of every lake.
 ///
@@ -420,54 +525,181 @@ pub fn surface_objects(
     seed: u64,
     spans: &Spans,
 ) -> Surfaces {
-    let _span = tracing::debug_span!("fn.water.pieces").entered();
-    // the surface the pieces follow, lowered to the bed the carve finished (and the roads and rails left): one function for
-    // the pieces, the wet stretches of a creek and the leak measurement
-    let lowered = lowered_levels(base, net, levels);
-    let levels = &lowered;
-    let mut out = Surfaces::default();
-    // the models of each class, once; a class the catalog holds none of is reported once and its reaches get no water
-    let models: BTreeMap<WaterClass, Vec<(String, f64, f64)>> =
-        [WaterClass::River, WaterClass::Stream, WaterClass::Creek]
-            .into_iter()
-            .map(|class| (class, reaches::line_pieces(catalog, class)))
-            .collect();
-    let stones = reaches::stone_pieces(catalog);
-    let none: Vec<(String, f64, f64)> = Vec::new();
-    for class in [WaterClass::River, WaterClass::Stream] {
-        let name = if class == WaterClass::River {
-            "river"
-        } else {
-            "stream"
-        };
-        if models.get(&class).is_none_or(Vec::is_empty)
-            && let Some(first) = net.reaches.iter().find(|reach| reach.class == class)
-        {
-            out.warnings.push(format!(
-                "the catalog holds no {name} piece, so the {name} reach {} is laid without water",
-                first.id
-            ));
-        }
-    }
-    // the ends of a reach where the water goes on: a confluence or a lake
-    let joined: BTreeSet<i64> = net
-        .confluences
+    surface_objects_beside(
+        base,
+        net,
+        levels,
+        planes,
+        catalog,
+        seed,
+        spans,
+        &Beside::NOTHING,
+    )
+}
+
+/// The sheets of each class of running water.
+fn sheets_of_classes(catalog: &PieceCatalog) -> BTreeMap<WaterClass, Vec<reaches::LineModel>> {
+    [WaterClass::River, WaterClass::Stream, WaterClass::Creek]
+        .into_iter()
+        .map(|class| (class, reaches::line_pieces(catalog, class)))
+        .collect()
+}
+
+/// The pieces of a small stream of each class: the streambeds before the sheets `models` holds.
+fn with_streambeds(
+    models: &BTreeMap<WaterClass, Vec<reaches::LineModel>>,
+    catalog: &PieceCatalog,
+) -> BTreeMap<WaterClass, Vec<reaches::LineModel>> {
+    let beds = reaches::bed_pieces(catalog);
+    models
+        .iter()
+        .map(|(&class, sheets)| (class, beds.iter().chain(sheets).cloned().collect()))
+        .collect()
+}
+
+/// All the water of a map: that of the reaches in their order, then that of the lakes.
+fn all_water(
+    net: &FlowNetwork,
+    sheets: &[reaches::Sheet],
+    lakes: &[WaterSheet],
+) -> Vec<WaterSheet> {
+    net.reaches
+        .iter()
+        .zip(sheets)
+        .flat_map(|(reach, sheet)| sheet.water(&reach.id))
+        .chain(lakes.iter().cloned())
+        .collect()
+}
+
+/// The levels of the lakes with water that the start and the end of `reach` lie in, for a small stream.
+fn lakes_beyond(
+    net: &FlowNetwork,
+    levels: &Levels,
+    planes: &LakePlanes,
+    nodes: &LakeNodes,
+    reach: &Reach,
+) -> [Option<f64>; 2] {
+    [reach.points.first(), reach.points.last()].map(|end| {
+        let lake = net.lakes.get(nodes.hold(*end?)?)?;
+        let laid = is_small(reach) && planes.of_lake(&lake.id).next().is_some();
+        laid.then(|| levels.lake_level.get(&lake.id).copied())?
+    })
+}
+
+/// Closes what is open in the water once all of it is known: the ends with none beyond them go into the ground, and then the
+/// outsides of the bends of the rivers get their small sheets.
+fn close_sheets(
+    base: &Heightmap,
+    net: &FlowNetwork,
+    keep: &keep::Keep<'_>,
+    lakes: &[WaterSheet],
+    models: &BTreeMap<WaterClass, Vec<reaches::LineModel>>,
+    sheets: &mut [reaches::Sheet],
+) {
+    let all = all_water(net, sheets, lakes);
+    let water = crate::water::wet::Sheets::of(&all);
+    sheets
+        .par_iter_mut()
+        .for_each(|sheet| reaches::close_ends(base, sheet, &water));
+    // where the water of each reach starts in the list of all water
+    let firsts = |sheets: &[reaches::Sheet]| -> Vec<usize> {
+        let mut first = 0;
+        net.reaches
+            .iter()
+            .zip(sheets)
+            .map(|(reach, sheet)| {
+                let here = first;
+                first += sheet.water(&reach.id).count();
+                here
+            })
+            .collect()
+    };
+    let all = all_water(net, sheets, lakes);
+    let water = crate::water::wet::Sheets::of(&all);
+    let starts = firsts(sheets);
+    sheets
+        .par_iter_mut()
+        .zip(&starts)
+        .for_each(|(sheet, &first)| reaches::hide_corners(base, sheet, &water, first));
+    let Some(shortest) = models
+        .get(&WaterClass::River)
+        .and_then(|found| found.last())
+    else {
+        return;
+    };
+    reaches::fit_rivers(base, sheets, keep, lakes, shortest);
+}
+
+/// The nodes where two reaches or more meet: the water goes on there.
+fn joined_nodes(net: &FlowNetwork) -> BTreeSet<i64> {
+    net.confluences
         .iter()
         .filter(|confluence| confluence.reaches.len() >= 2)
         .map(|confluence| confluence.node)
-        .collect();
+        .collect()
+}
+
+/// Puts the water of the finished `sheets` into `out`, and the lengths of each class.
+fn count_lengths(net: &FlowNetwork, sheets: &[reaches::Sheet], spans: &Spans, out: &mut Surfaces) {
+    for (reach, sheet) in net.reaches.iter().zip(sheets) {
+        out.sheets.extend(sheet.water(&reach.id));
+        let taken = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
+        let of_reach = reaches::lengths(reach, sheet, taken);
+        let of_class = out.counts.lengths.entry(reach.class).or_default();
+        of_class.water_m += of_reach.water_m;
+        of_class.bed_m += of_reach.bed_m;
+        of_class.culvert_m += of_reach.culvert_m;
+    }
+}
+
+/// [`surface_objects`] beside the roads, tracks and lots that are built (`beside`): no sheet of a reach shows on one of them,
+/// but for the road of a ford, and no stone stands on one or within [`STONES_OFF_ROAD_M`] of it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per source: the ground, the water as solved, the models, the crossings and what is beside it"
+)]
+#[must_use]
+pub fn surface_objects_beside(
+    base: &Heightmap,
+    net: &FlowNetwork,
+    levels: &Levels,
+    planes: &LakePlanes,
+    catalog: &PieceCatalog,
+    seed: u64,
+    spans: &Spans,
+    beside: &Beside<'_>,
+) -> Surfaces {
+    let _span = tracing::debug_span!("fn.water.pieces").entered();
+    // the surface the pieces follow, lowered to the bed the carve finished (and the roads and rails left): one function for
+    // the pieces, the wet stretches of a creek and the leak measurement
+    let lowered = clamp::lowered_levels_past(base, net, levels, spans);
+    let levels = &lowered;
+    let mut out = Surfaces::default();
+    // a class the catalog holds none of is reported once and its reaches get no water
+    let models = sheets_of_classes(catalog);
+    let small = with_streambeds(&models, catalog);
+    let keep = keep::Keep::of(beside.roads);
+    let stone_models = reaches::stone_pieces(catalog);
+    let stones = stones::Stones {
+        base,
+        models: &stone_models,
+        seed,
+        keep: &keep,
+        beside,
+    };
+    let none: Vec<reaches::LineModel> = Vec::new();
+    out.warnings.extend(without_models(net, &models));
+    let joined = joined_nodes(net);
     let lake_index = LakeIndex::of(&net.lakes, base);
     let goes_on = |reach: &Reach, end: usize| -> bool {
         let id_at_end = reach.nodes.get(end).copied().unwrap_or(NO_NODE);
-        let point = if end == 0 {
-            reach.points.first()
-        } else {
-            reach.points.last()
-        };
+        let ends = [reach.points.first(), reach.points.last()];
+        let point = ends.get(end).copied().flatten();
         (id_at_end != NO_NODE && joined.contains(&id_at_end))
             || (end == 1 && reach.downstream.is_some())
             || point.is_some_and(|&p| lake_index.holding(&net.lakes, p))
     };
+    let lake_nodes = LakeNodes::of(&net.lakes);
     let shut = shut_ends(net, spans);
     let parts: Vec<(Surfaces, reaches::Sheet)> = net
         .reaches
@@ -476,16 +708,17 @@ pub fn surface_objects(
             let mut part = Surfaces::default();
             let mut sheet = reaches::Sheet::default();
             let leave_out = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
-            let here = models.get(&reach.class).unwrap_or(&none);
+            let here = if is_small(reach) { &small } else { &models };
+            let here = here.get(&reach.class);
             reaches::lay_reach(
                 base,
                 reach,
                 levels,
-                here,
+                here.unwrap_or(&none),
                 &stones,
-                seed,
                 leave_out,
                 [goes_on(reach, 0), goes_on(reach, 1)],
+                lakes_beyond(net, levels, planes, &lake_nodes, reach),
                 shut.get(&reach.id).copied().unwrap_or_default(),
                 &mut part,
                 &mut sheet,
@@ -493,33 +726,53 @@ pub fn surface_objects(
             (part, sheet)
         })
         .collect();
-    let (parts, sheets): (Vec<Surfaces>, Vec<reaches::Sheet>) = parts.into_iter().unzip();
+    let (mut parts, mut sheets): (Vec<Surfaces>, Vec<reaches::Sheet>) = parts.into_iter().unzip();
+    // the planes of the lakes, at one level each
+    let mut of_lakes = Surfaces::default();
+    lay_planes(net, levels, planes, catalog, &mut of_lakes);
+    close_sheets(base, net, &keep, &of_lakes.sheets, &models, &mut sheets);
+    net.reaches
+        .par_iter()
+        .zip(parts.par_iter_mut().zip(&mut sheets))
+        .for_each(|(reach, (part, sheet))| {
+            reaches::finish_reach(
+                base,
+                reach,
+                &stones,
+                spans.get(&reach.id).map_or(&[][..], Vec::as_slice),
+                shut.get(&reach.id).copied().unwrap_or_default(),
+                part,
+                sheet,
+            );
+        });
     // what each reach shows over the ground, told once every sheet is laid: an end under another one is not open
     let leaks = reaches::leak_findings(&net.reaches, &sheets);
     for (mut part, leak) in parts.into_iter().zip(leaks) {
         part.findings.extend(leak);
-        out.objects.extend(part.objects);
-        out.levels.extend(part.levels);
-        out.findings.extend(part.findings);
-        out.warnings.extend(part.warnings);
-        for (model, count) in part.counts.pieces {
-            let entry = out.counts.pieces.entry(model).or_insert(0);
-            *entry = entry.saturating_add(count);
-        }
-        out.counts.stones = out.counts.stones.saturating_add(part.counts.stones);
-        out.counts.steps = out.counts.steps.saturating_add(part.counts.steps);
+        out.take(part);
     }
-    for (reach, sheet) in net.reaches.iter().zip(&sheets) {
-        let taken = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
-        let of_reach = reaches::lengths(reach, sheet, taken);
-        let of_class = out.counts.lengths.entry(reach.class).or_default();
-        of_class.water_m += of_reach.water_m;
-        of_class.bed_m += of_reach.bed_m;
-        of_class.culvert_m += of_reach.culvert_m;
-    }
-    // the planes of the lakes, at one level each; what the plan said of them (a cap, a catalog with no plane) is the stage's
+    count_lengths(net, &sheets, spans, &mut out);
+    // what the plan of the lakes said (a cap, a catalog with no plane) is the stage's
     out.warnings.extend(planes.warnings.iter().cloned());
-    lay_planes(net, levels, planes, catalog, &mut out);
+    out.counts.planes = of_lakes.counts.planes;
+    out.counts.lakes_with_plane = of_lakes.counts.lakes_with_plane;
+    out.sheets.append(&mut of_lakes.sheets);
+    out.take(of_lakes);
+    let lookup = crate::water::wet::Sheets::of(&out.sheets);
+    let steps: Vec<Vec<reaches::Step>> = net
+        .reaches
+        .iter()
+        .zip(&sheets)
+        .map(|(reach, sheet)| {
+            sheet.steps_to(reach, goes_on(reach, 1), &|p| lookup.beside(p, &reach.id))
+        })
+        .collect();
+    for (reach, steps) in net.reaches.iter().zip(&steps) {
+        out.counts.steps = out.counts.steps.saturating_add(steps.len());
+        out.findings.extend(reaches::step_finding(reach, steps));
+    }
+    out.findings
+        .extend(corners::corner_findings(&net.reaches, &out.sheets, base));
     out.counts.findings = out.findings.len();
     out
 }

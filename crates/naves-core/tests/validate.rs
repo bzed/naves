@@ -29,7 +29,8 @@ use naves_core::roadplace::{
 };
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::{
-    RAIL_WATER_STEP_M, Rule, Violation, check_roads, rail_in_water_violations, water_test,
+    RAIL_WATER_STEP_M, Rule, Violation, check_roads, culvert_violations, rail_in_water_violations,
+    water_test,
 };
 
 fn road(index: u32, kind: PlacedKind, at: (f64, f64)) -> PlacedRoad {
@@ -629,6 +630,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RailBridgeNotBuilt,
         Rule::RailKink,
         Rule::RailInWater,
+        Rule::TrackbedGivesWay,
         Rule::RailTunnelOmitted,
         Rule::RailSwitchPlain,
         Rule::RailPointLost,
@@ -642,6 +644,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RoadWaterConflict,
         Rule::RailWaterConflict,
         Rule::BridgeDeckFarFromGround,
+        Rule::BridgePainted,
         Rule::BridgeClearanceImplausible,
         Rule::VegetationModelMissing,
         Rule::VegetationModelUntagged,
@@ -656,9 +659,14 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::WaterwayLoopCut,
         Rule::WaterwayUphill,
         Rule::LakeTooShallow,
+        Rule::LakeLeftOut,
         Rule::RiverWiderThanPieces,
         Rule::WaterLeak,
+        Rule::WaterStep,
+        Rule::WaterCorner,
         Rule::WaterClearance,
+        Rule::WaterAboveRoad,
+        Rule::BridgeEndHole,
         Rule::PowerLineInterrupted,
         Rule::PowerSpanWithoutWires,
         Rule::PowerWireLow,
@@ -697,6 +705,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::BridgeDeckFarFromGround.id(),
         "bridge_deck_far_from_ground"
     );
+    assert_eq!(Rule::BridgePainted.id(), "bridge_painted");
+    assert!(Rule::BridgePainted.is_build_only());
     assert_eq!(
         Rule::BridgeClearanceImplausible.id(),
         "bridge_clearance_implausible"
@@ -733,7 +743,12 @@ fn the_water_rules_have_their_ids_and_are_build_only() {
         (Rule::WaterwayUphill, "waterway_uphill"),
         (Rule::RiverWiderThanPieces, "river_wider_than_pieces"),
         (Rule::WaterLeak, "water_leak"),
+        (Rule::WaterStep, "water_step"),
+        (Rule::WaterCorner, "water_corner"),
         (Rule::WaterClearance, "water_clearance"),
+        (Rule::LakeLeftOut, "lake_left_out"),
+        (Rule::WaterAboveRoad, "water_above_road"),
+        (Rule::BridgeEndHole, "bridge_end_hole"),
     ] {
         assert_eq!(rule.id(), id);
         assert!(rule.is_build_only(), "{id}");
@@ -2785,8 +2800,8 @@ fn a_conflict_with_hand_shaped_ground_says_so() {
 
 #[test]
 fn a_conflict_with_the_water_s_bed_says_so_and_is_the_water_s_finding() {
-    // A road or a railway that parts from the bed the water dug stands in water: the finding is `road_in_water` or
-    // `rail_in_water`, never "ground you shaped by hand" (water plan Task 5, ruling I1).
+    // A railway that parts from the bed the water dug is the water's finding, never "ground you shaped by hand".
+    // A road is none by its design height: the build measures the water that lies on it.
     let mut c = conformed();
     c.conflicts.push(RoadConflict {
         at: (10.0, 20.0),
@@ -2798,20 +2813,7 @@ fn a_conflict_with_the_water_s_bed_says_so_and_is_the_water_s_finding() {
         rail: false,
     });
     let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
-    let found = only(Rule::RoadInWater, &v);
-    assert_eq!(found.len(), 1, "{v:?}");
-    assert_eq!(found[0].at, (10.0, 20.0));
-    assert!(
-        found[0].message.contains("the bed the water dug"),
-        "{}",
-        found[0].message
-    );
-    assert!(
-        !found[0].message.contains("by hand"),
-        "{}",
-        found[0].message
-    );
-    // the same for a railway
+    assert!(v.is_empty(), "{v:?}");
     let mut c = conformed();
     c.conflicts.push(RoadConflict {
         at: (30.0, 40.0),
@@ -2924,6 +2926,12 @@ fn culvert_report(scale: f64, suffix: &str) {
 
 /// The violations of a net with one culvert bridge, middle at (1, 2), with `crossings`.
 fn culvert_violations_of(crossings: Vec<CulvertCrossing>) -> Vec<Violation> {
+    let n = culvert_net(crossings);
+    run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[])
+}
+
+/// The net of [`culvert_violations_of`].
+fn culvert_net(crossings: Vec<CulvertCrossing>) -> PlacedNetwork {
     use naves_core::bridgekind::{BridgeFit, BridgeKind, Lead, RoomEnd};
     use naves_core::catalog::Pipe;
     let mut n = net(vec![]);
@@ -2958,7 +2966,35 @@ fn culvert_violations_of(crossings: Vec<CulvertCrossing>) -> Vec<Violation> {
         on_embankment: true,
         line: None,
     }];
-    run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[])
+    n
+}
+
+#[test]
+fn a_culvert_fill_that_gets_no_pipe_says_so() {
+    let n = culvert_net(vec![CulvertCrossing {
+        kind: WaterKind::Stream,
+        at: (10.0, 20.0),
+        heading: (0.0, 1.0),
+        ground: 100.0,
+        height: 1.0,
+        scale: 0.76,
+        bottom: 100.0,
+        count: 4,
+    }]);
+    let found = culvert_violations(&n, &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].message,
+        "Bridge 5:1-2 stood 1.0 m above the stream: built as a fill; the road as built lies too low over the stream for a pipe to show, so no pipe is laid"
+    );
+    assert_eq!(found[0].at, (10.0, 20.0));
+    // the pipes that were laid are the ones told
+    let pipes = naves_core::culvert::pipe_objects(&n.bridge_fits, &|_| 110.0);
+    let found = culvert_violations(&n, &pipes);
+    assert_eq!(
+        found[0].message,
+        "Bridge 5:1-2 stood 1.0 m above the stream: built as a fill with 4 culvert pipes at scale 0.76"
+    );
 }
 
 #[test]

@@ -15,8 +15,9 @@ from and in what order the sources are asked.
 
 The first source that has an answer decides a cell:
 
-1. **Water beds**: the lakes and reservoirs of OpenStreetMap (`natural=water`, `landuse=reservoir`). River beds come
-   with the water stage.
+1. **Water beds**: the lakes and reservoirs of OpenStreetMap (`natural=water`, `landuse=reservoir`). Where
+   the water is built, all ground that water stands over (rivers, streams, lakes) is rock instead, because no plants
+   grow on that material; what you paint there wins.
 2. **Paved lots**: a car park or a camp site with a paved surface.
 3. **OpenStreetMap ground areas**: everything else OpenStreetMap draws — meadows, grass, scrub, farmland, orchards,
    forests, snow and ice, sand and beaches, rock faces, and settlements. Where areas overlap, the **smallest** one
@@ -207,6 +208,9 @@ own side only: the cells around it keep their width and still dither toward it (
 square metres of a tile takes a slot of that tile before the other classes, the one with the most edited pixels first,
 so a hand-painted patch is not merged away as a rare class. If more than four classes of a tile qualify, the ones that
 do not fit are drawn with their nearest class.
+
+The rock under the water comes right after them, also from 16 square metres on: merged into
+another class it would have that class's plants, and they would stand in the water.
 
 ## Settings
 

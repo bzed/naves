@@ -5605,6 +5605,28 @@ mod moved_rail_lines {
     }
 
     #[test]
+    fn a_road_moved_across_the_track_makes_no_real_crossing() {
+        // drawn, the road runs beside the rail, 10 m south of it; a step moved it over the rail's OpenStreetMap line (and
+        // over the widened line): only the road as drawn says what crosses on the map
+        let (mut roads, mut rails) =
+            graph_with_moved_rail(&[(0.0, -10.0), (200.0, -10.0)], &LINE, &SWING);
+        let road = &mut roads.stretches[0];
+        rails
+            .drawn_roads
+            .insert(road.id.clone(), road.points.clone());
+        road.points = vec![
+            (0.0, -10.0),
+            (60.0, -10.0),
+            (100.0, 5.0),
+            (140.0, -10.0),
+            (200.0, -10.0),
+        ];
+        let joined = join_rails(&roads, &rails);
+        assert_eq!(of_kind(&joined, (LineKind::Road, LineKind::Rail)).len(), 0);
+        assert_ne!(false_rail_crossings(&roads, &rails).len(), 0);
+    }
+
+    #[test]
     fn a_false_crossing_on_a_part_cut_by_a_span_is_still_none() {
         // the widened rail swings across the road beside it at x = 100; a span cuts the rail at x = 20..40, so that the
         // swing lies on the part after it ("<id>/after0"), which must still know its OpenStreetMap line

@@ -17,11 +17,12 @@ use naves_core::corridor::{Pt, WaterClass};
 use naves_core::heightmap::Heightmap;
 use naves_core::validate::{Rule, Violation};
 use naves_core::water::beds::{Carved, carve};
+use naves_core::water::beside::{HangingEdge, hanging_edges};
 use naves_core::water::levels::Levels;
 use naves_core::water::network::{FlowNetwork, Lake};
 use naves_core::water::pieces::{
-    LAKE_GROUND_ABOVE_M, LAKE_PLANE_MIN_SIDE_M, LAKE_PLANE_OVERLAP_M, LAKE_PLANE_SIDE_M,
-    LAKE_PLANES_MAX, LAKE_RAISE_MAX_M, LakePlanes, Plane,
+    LAKE_GROUND_ABOVE_M, LAKE_LOWER_FOR_SHORE_M, LAKE_PLANE_SIDE_M, LAKE_PLANES_MAX,
+    LAKE_RAISE_MAX_M, LakePlanes, Plane, natural_levels,
 };
 use waterfix::{
     circle, grid, l_shape, lake_of, lakes_net, levels_of, one_reach, rectangle, water_catalog,
@@ -45,6 +46,42 @@ fn carved_of(
 /// Whether some plane of the plan holds `p`.
 fn covered(planes: &LakePlanes, p: Pt) -> bool {
     planes.planes.iter().any(|plane| plane.holds(p))
+}
+
+/// The edges of the lakes of `net` that hang over the carved ground.
+fn hanging(
+    net: &FlowNetwork,
+    levels: &Levels,
+    planes: &LakePlanes,
+    carved: &Carved,
+) -> Vec<HangingEdge> {
+    let surfaces = naves_core::water::pieces::surface_objects(
+        &carved.heightmap,
+        net,
+        levels,
+        planes,
+        &water_catalog(),
+        7,
+        &BTreeMap::new(),
+    );
+    hanging_edges(
+        &surfaces.sheets,
+        &|water| net.lakes.iter().any(|lake| lake.id == water),
+        &|p| carved.heightmap.sample_game(p.0, p.1),
+    )
+}
+
+/// A plan of the one square of `side_m` metres around `centre` for the lake `osm/way/9`, laid by hand, whatever its edges do.
+fn one_square(centre: Pt, side_m: f64, degrees: f64) -> LakePlanes {
+    LakePlanes {
+        planes: vec![Plane {
+            lake: "osm/way/9".to_string(),
+            centre,
+            yaw: degrees.to_radians(),
+            side_m,
+        }],
+        ..LakePlanes::default()
+    }
 }
 
 /// The points every `step` metres of the map that lie in the water of `lake`.
@@ -114,7 +151,7 @@ fn no_plane_lies_on_dry_ground() {
         assert_ne!(planes.planes.len(), 0);
         for plane in &planes.planes {
             assert!(
-                plane.side_m >= LAKE_PLANE_MIN_SIDE_M,
+                plane.side_m <= LAKE_PLANE_SIDE_M,
                 "a plane of {} m",
                 plane.side_m
             );
@@ -144,55 +181,30 @@ fn no_plane_lies_on_dry_ground() {
     }
 }
 
-/// A round lake of 60 m radius on ground that falls away 1:1 from its shore: a raise there would be a wall.
-fn steep_shore(x: f64, y: f64) -> f64 {
-    let d = (x - 400.0).hypot(y - 400.0) - 60.0;
-    if d > 0.0 { 100.0 - d } else { 100.0 }
-}
-
 #[test]
-fn no_vertex_is_raised_by_more_than_a_metre() {
-    // Raise a vertex only where that takes at most 1 m; elsewhere the ground stays and the place is a leak. The plan and
-    // the carve raise the same vertices by the same amounts.
-    let base = grid(4.0, 800.0, steep_shore);
-    let lake = lake_of("osm/way/9", circle((400.0, 400.0), 60.0, 96));
-    let net = lakes_net(vec![lake]);
-    let levels = levels_of(&net, &base);
-    let level = levels.lake_level["osm/way/9"];
+fn no_vertex_is_raised_by_more_than_the_limit() {
+    // the plan and the carve raise the same vertices by the same amounts, and nothing else is built up
+    let base = grid(4.0, 800.0, |x, y| {
+        100.0 - 0.02 * (x - 400.0) + 0.01 * (y - 400.0)
+    });
+    let net = lakes_net(vec![lake_of("osm/way/9", circle((400.0, 400.0), 60.0, 96))]);
+    let mut levels = levels_of(&net, &base);
+    levels.lake_level.insert("osm/way/9".to_string(), 98.9);
     let planes = plan_of(&base, &net, &levels);
-    let (carved, found) = carved_of(&base, &net, &levels, &planes);
-    for (&vertex, &target) in &planes.raised {
-        let own = f64::from(base.h[vertex]);
-        assert!(
-            target - own <= LAKE_RAISE_MAX_M + 1e-6,
-            "vertex {vertex} is planned {} m up",
-            target - own
-        );
-        assert!((target - (level + LAKE_GROUND_ABOVE_M)).abs() < 1e-6);
-    }
-    let mut raised = 0;
-    for (index, (&own, &now)) in base.h.iter().zip(&carved.heightmap.h).enumerate() {
+    let (carved, _) = carved_of(&base, &net, &levels, &planes);
+    assert_ne!(planes.raised.len(), 0);
+    for (vertex, (&own, &now)) in base.h.iter().zip(&carved.heightmap.h).enumerate() {
         let rise = f64::from(now) - f64::from(own);
-        if rise > 1e-6 && !planes.raised.contains_key(&index) {
-            // a vertex the plan did not raise may be changed by the bank or the bed, but not built up past a metre
-            assert!(rise <= 1.0 + 1e-3, "vertex {index} is built up {rise} m");
-        }
-        if planes.raised.contains_key(&index) {
-            raised += 1;
-            assert!(rise <= 1.0 + 1e-3, "vertex {index} is raised {rise} m");
+        assert!(
+            rise <= LAKE_RAISE_MAX_M + 1e-3,
+            "vertex {vertex} is built up {rise} m"
+        );
+        match planes.raised.get(&vertex) {
+            Some(target) => assert!((target - (98.9 + LAKE_GROUND_ABOVE_M)).abs() < 1e-6),
+            None => assert!(rise <= 1e-3, "vertex {vertex} is built up {rise} m"),
         }
     }
-    assert!(raised > 0, "nothing was raised on the shore at all");
-    // what is left under the water on the steep shore is reported once, for the lake, with its worst place
-    let leaks: Vec<&Violation> = found.iter().filter(|v| v.rule == Rule::WaterLeak).collect();
-    assert_eq!(leaks.len(), 1, "{leaks:?}");
-    assert!(
-        leaks[0].message.contains("osm/way/9"),
-        "{}",
-        leaks[0].message
-    );
 }
-
 #[test]
 fn the_raise_of_the_plan_is_the_raise_of_the_carve() {
     // One computation, one result: every vertex the plan raises ends at the target in the carved ground, unless it lies in a
@@ -305,8 +317,8 @@ fn the_planes_of_a_map_are_capped_with_a_warning() {
 
 #[test]
 fn a_leak_next_to_a_channel_is_reported_once_with_its_worst_place() {
-    // A stream flows into a three-cornered lake over the corner of its planes on flat ground: its channel lies under the
-    // lake's level inside the planes, outside the outline. That is water over dry ground and the lake is named once, at the worst place.
+    // A stream flows into a three-cornered lake over the corner of its plane on flat ground: its channel lies under the
+    // lake's level inside the plane, outside the outline. That is water over dry ground and the lake is named once, at the worst place.
     let base = grid(2.0, 600.0, |_, _| 100.0);
     let lake = lake_of(
         "osm/way/9",
@@ -320,7 +332,7 @@ fn a_leak_next_to_a_channel_is_reported_once_with_its_worst_place() {
     );
     net.lakes.push(lake);
     let levels = levels_of(&net, &base);
-    let planes = plan_of(&base, &net, &levels);
+    let planes = one_square((300.0, 300.0), 80.0, 0.0);
     let (_, found) = carved_of(&base, &net, &levels, &planes);
     let leaks: Vec<&Violation> = found
         .iter()
@@ -370,39 +382,180 @@ fn the_planes_hold_what_the_plane_type_says() {
 }
 
 #[test]
-fn a_steep_shore_splits_squares_and_the_children_cover_all_the_water() {
-    // Where raising a vertex would take more than a metre, a square is split into four; the children overlap, so no point
-    // of the water between them is missed. A plane of the plan is smaller than the full 52 m, and all the water is covered.
-    let base = grid(2.0, 800.0, steep_shore);
-    let lake = lake_of("osm/way/9", circle((400.0, 400.0), 60.0, 96));
+fn a_lake_no_square_fits_gets_no_water_no_bed_and_a_finding() {
+    // a pond of 16 by 12 m on a slope of 1:2: whatever square is laid, its lower edge hangs
+    let base = grid(4.0, 400.0, |x, _| 200.0 - 0.5 * x);
+    let pond = lake_of("osm/way/9", rectangle((200.0, 200.0), 16.0, 12.0, 0.0));
+    let net = lakes_net(vec![pond]);
+    let mut levels = levels_of(&net, &base);
+    levels.lake_level.insert("osm/way/9".to_string(), 105.0);
+    let planes = plan_of(&base, &net, &levels);
+    assert_eq!(planes.planes, []);
+    assert_eq!(planes.dropped.keys().collect::<Vec<_>>(), ["osm/way/9"]);
+    let (carved, found) = carved_of(&base, &net, &levels, &planes);
+    assert_eq!(carved.heightmap.h, base.h, "a bed without water");
+    let told: Vec<&Violation> = found
+        .iter()
+        .filter(|v| v.rule == Rule::LakeLeftOut)
+        .collect();
+    assert_eq!(told.len(), 1, "{found:?}");
+    assert!(told[0].message.contains("osm/way/9"), "{}", told[0].message);
+    assert!((told[0].at.0 - 200.0).abs() < 10.0, "{:?}", told[0].at);
+}
+
+#[test]
+fn a_lake_ends_before_a_valley_beside_it() {
+    // a valley of 1.5 m under the water that begins beside the lake: the lake keeps out of it, with ground of its own between
+    let base = grid(4.0, 400.0, |x, y| {
+        let hollow = (x - 200.0).abs() <= 8.0 && y >= 238.0;
+        if hollow { 98.0 } else { 100.4 }
+    });
+    let lake = lake_of("osm/way/9", rectangle((200.0, 200.0), 160.0, 80.0, 0.0));
     let net = lakes_net(vec![lake.clone()]);
-    let planes = plan_of(&base, &net, &levels_of(&net, &base));
+    let mut levels = levels_of(&net, &base);
+    levels.lake_level.insert("osm/way/9".to_string(), 100.0);
+    let planes = plan_of(&base, &net, &levels);
+    let (carved, _) = carved_of(&base, &net, &levels, &planes);
+    assert_eq!(hanging(&net, &levels, &planes, &carved), []);
+    let wet = |p: Pt| covered(&planes, p) && carved.heightmap.sample_game(p.0, p.1) < 100.0;
+    assert!(!wet((200.0, 246.0)), "water in the valley");
     assert!(
-        planes.planes.iter().any(|plane| plane.side_m < 40.0),
-        "no square was split: sides {:?}",
-        planes.planes.iter().map(|p| p.side_m).collect::<Vec<_>>()
+        wet((200.0, 225.0)) && wet((160.0, 235.0)),
+        "the lake is gone"
     );
-    // the children of a split square are half of it and the overlap of the plan, so that the water between them is not missed
-    let child = LAKE_PLANE_SIDE_M / 2.0 + LAKE_PLANE_OVERLAP_M;
+}
+#[test]
+fn a_small_hollow_beside_a_lake_is_filled_and_not_left_as_a_pit() {
+    // as above, but the ground closes behind it: 5 by 4 vertices of a lake of 800
+    let base = grid(4.0, 400.0, |x, y| {
+        let hollow = (x - 200.0).abs() <= 8.0 && (238.0..=250.0).contains(&y);
+        if hollow { 98.0 } else { 100.4 }
+    });
+    let net = lakes_net(vec![lake_of(
+        "osm/way/9",
+        rectangle((200.0, 200.0), 160.0, 80.0, 0.0),
+    )]);
+    let mut levels = levels_of(&net, &base);
+    levels.lake_level.insert("osm/way/9".to_string(), 100.0);
+    let planes = plan_of(&base, &net, &levels);
+    let (carved, _) = carved_of(&base, &net, &levels, &planes);
+    assert_eq!(hanging(&net, &levels, &planes, &carved), []);
+    assert!(covered(&planes, (200.0, 246.0)) && covered(&planes, (200.0, 238.0)));
+    assert!(planes.undug.is_empty());
+    // the hollow is under water and not dug
+    assert!((carved.heightmap.sample_game(200.0, 244.0) - 98.0).abs() < 1e-3);
+}
+
+#[test]
+fn no_edge_of_a_plane_shows_whatever_the_ground_and_the_outline() {
+    // lakes of all sizes and turns on slopes with bumps: what is laid has its edges and corners in the ground, at its first
+    // level and at the one its shore asks for
+    let mut laid = 0;
+    for cell in [2.0, 4.0] {
+        for slope in [0.0, 0.03, 0.15, 0.5] {
+            for bumps in [0.0, 0.4, 2.0] {
+                let base = grid(cell, 400.0, |x, y| {
+                    100.0
+                        + slope * (x - 200.0)
+                        + bumps
+                            * ((x * 0.31).sin() * (y * 0.23).cos()
+                                + 0.5 * (x * 0.11 + y * 0.17).sin())
+                });
+                for (round, side) in [(true, 9.0), (true, 40.0), (false, 25.0), (false, 90.0)] {
+                    let outline = if round {
+                        circle((203.0, 198.0), side, 40)
+                    } else {
+                        l_shape((180.0, 170.0), side, side * 0.6, 37.0)
+                    };
+                    let net = lakes_net(vec![lake_of("osm/way/9", outline)]);
+                    let mut levels = levels_of(&net, &base);
+                    for _ in 0..2 {
+                        let planes = plan_of(&base, &net, &levels);
+                        let (carved, _) = carved_of(&base, &net, &levels, &planes);
+                        assert_eq!(
+                            hanging(&net, &levels, &planes, &carved),
+                            [],
+                            "cell {cell}, slope {slope}, bumps {bumps}, side {side}"
+                        );
+                        laid += usize::from(!planes.is_empty());
+                        levels
+                            .lake_level
+                            .extend(natural_levels(&base, &net, &levels, &[]));
+                    }
+                }
+            }
+        }
+    }
+    assert!(laid > 60, "only {laid} lakes were laid at all");
+}
+
+#[test]
+fn the_shore_follows_the_outline() {
+    // what one sees of the water of a round lake is round: nowhere further than a cell from the outline
+    let base = grid(4.0, 400.0, |_, _| 100.4);
+    let net = lakes_net(vec![lake_of("osm/way/9", circle((201.0, 199.0), 50.0, 96))]);
+    let mut levels = levels_of(&net, &base);
+    levels.lake_level.insert("osm/way/9".to_string(), 100.0);
+    let planes = plan_of(&base, &net, &levels);
+    let (carved, _) = carved_of(&base, &net, &levels, &planes);
+    for (x, y) in
+        (0..200).flat_map(|x| (0..200).map(move |y| (2.0 * f64::from(x), 2.0 * f64::from(y))))
+    {
+        let out = (x - 201.0).hypot(y - 199.0) - 50.0;
+        let wet = covered(&planes, (x, y)) && carved.heightmap.sample_game(x, y) < 100.0;
+        assert!(!(wet && out > 4.0), "water {out} m outside at ({x}, {y})");
+        assert!(
+            wet || out > -4.5,
+            "no water {} m inside at ({x}, {y})",
+            -out
+        );
+    }
+}
+
+#[test]
+fn a_lake_comes_down_for_its_shore_before_ground_is_built_up() {
+    // the low side of the shore lies 0.6 m under the level
+    let base = grid(4.0, 400.0, |x, _| if x > 250.0 { 99.4 } else { 100.5 });
+    let net = lakes_net(vec![lake_of(
+        "osm/way/9",
+        rectangle((200.0, 200.0), 120.0, 80.0, 0.0),
+    )]);
+    let mut levels = levels_of(&net, &base);
+    levels.lake_level.insert("osm/way/9".to_string(), 100.0);
+    let lower = natural_levels(&base, &net, &levels, &[])["osm/way/9"];
+    assert!((lower - 99.25).abs() < 1e-9, "{lower}");
+    // a lake whose shore stands above it stays, and none comes down further than the limit
+    levels.lake_level.insert("osm/way/9".to_string(), 99.3);
+    assert!(natural_levels(&base, &net, &levels, &[]).is_empty());
+    levels.lake_level.insert("osm/way/9".to_string(), 104.0);
+    let low = natural_levels(&base, &net, &levels, &[]);
     assert!(
-        planes
-            .planes
-            .iter()
-            .any(|plane| (plane.side_m - child).abs() < 1e-9),
-        "no child of {child} m: sides {:?}",
-        planes.planes.iter().map(|p| p.side_m).collect::<Vec<_>>()
-    );
-    let wet = water_points(&lake, 800.0, 0.5);
-    let missing: Vec<&Pt> = wet.iter().filter(|p| !covered(&planes, **p)).collect();
-    assert!(
-        missing.is_empty(),
-        "{} of {} points of the water lie in no plane, e.g. {:?}",
-        missing.len(),
-        wet.len(),
-        missing.first()
+        low.values()
+            .all(|level| *level >= 104.0 - LAKE_LOWER_FOR_SHORE_M - 1e-9),
+        "{low:?}"
     );
 }
 
+#[test]
+fn a_tiny_pond_gets_no_square_hole() {
+    // 6 by 6 m on level ground is one or two vertices of a grid of 4 m
+    let base = grid(4.0, 400.0, |_, _| 100.4);
+    let net = lakes_net(vec![lake_of(
+        "osm/way/9",
+        rectangle((200.0, 200.0), 6.0, 6.0, 20.0),
+    )]);
+    let levels = levels_of(&net, &base);
+    let planes = plan_of(&base, &net, &levels);
+    assert_eq!(planes.planes, []);
+    let (carved, found) = carved_of(&base, &net, &levels, &planes);
+    assert_eq!(carved.heightmap.h, base.h);
+    assert!(
+        found
+            .iter()
+            .any(|v| v.rule == Rule::LakeLeftOut && v.message.contains("so small")),
+        "{found:?}"
+    );
+}
 #[test]
 fn a_ring_of_3_000_000_000_km_is_cut_to_the_map_before_the_squares_are_counted() {
     // The grid of squares is clipped to the map, on both axes, before the loop: a ring of 3 * 10^12 m would take 10^11 squares
@@ -450,20 +603,22 @@ fn leak_by_hand(
 fn the_leak_of_a_lake_is_counted_once_per_vertex_and_named_at_the_deepest_one() {
     // The finding says how many square metres lie under the water (each vertex once, 16 m2 or more) and where the worst
     // place is: worked out here the plain way on the carved ground, over ground that falls away from the lake at different
-    // grades (the deeper the slope, the further the planes reach over ground that cannot be raised by a metre).
+    // grades, under a square laid by hand: the plan itself lays none that hangs.
     let mut named = 0;
     let mut small = 0;
     for step in 0..40_u32 {
-        let grade = 0.018 + 0.0004 * f64::from(step);
+        let grade = 0.010 + 0.0002 * f64::from(step);
         let base = grid(1.0, 600.0, |x, y| {
             100.0 - grade * (x - 300.0).max(0.0) - 0.4 * grade * (y - 300.0).max(0.0)
         });
         let lake = lake_of("osm/way/9", rectangle((300.0, 300.0), 100.0, 60.0, 30.0));
         let net = lakes_net(vec![lake.clone()]);
-        let levels = levels_of(&net, &base);
-        let planes = plan_of(&base, &net, &levels);
+        // a level the low side of the shore does not hold, as an inflow or a released loop can leave one
+        let mut levels = levels_of(&net, &base);
+        let level = 99.3;
+        levels.lake_level.insert("osm/way/9".to_string(), level);
+        let planes = one_square((300.0, 300.0), 110.0, 30.0);
         let (carved, found) = carved_of(&base, &net, &levels, &planes);
-        let level = levels.lake_level["osm/way/9"];
         let (count, depth, place) = leak_by_hand(&lake, level, &planes, &carved.heightmap);
         let leaks: Vec<&Violation> = found
             .iter()
@@ -524,5 +679,9 @@ fn only_the_lakes_that_got_a_plane_are_counted_as_covered() {
         7,
         &BTreeMap::new(),
     );
-    assert_eq!(surfaces.counts.lakes_with_plane, 1);
+    assert_eq!(
+        surfaces.counts.lakes_with_plane, 1,
+        "{:?} {:?}",
+        planes.dropped, levels.lake_level
+    );
 }

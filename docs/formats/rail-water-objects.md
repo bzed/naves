@@ -277,7 +277,21 @@ piece and adds no shape. That is 30 beds. Boxes: long straight and snake 14 × 2
 `long_curve_left/right` 21.1 / 21.5 × 26.9 / 27.3 m, short arrow 6.0 × 11.9 m, short slanted 6.7 × 11.9 m. The beds
 have **no end points**: memory points are `sound_waterstream_1`/`_2` only (and `boundingbox_offset` on
 `short_slanted`). The ends come from the bounding box (14 m wide straight pieces: centre line at x ≈ 0, ends at
-z = ±12 or ±6). The stone groups are beside them, `Streambed\misc\stones_<ground>_{bar,bar_curve,group_N}.p3d`.
+z = ±12 or ±6). The stone groups are beside them, `Streambed\misc\stones_<ground>_{bar,bar_curve,group_N}.p3d`:
+
+| Stone group | box x × y × z (m) | what it is |
+|---|---|---|
+| `_bar` | 10.61 × 0.81 × 5.87 | flat slab |
+| `_bar_curve` | 9.55 × 0.81 × 8.22 | flat slab |
+| `_group_1` | 3.87 × 0.71 × 4.37 | low boulders |
+| `_group_2` | 3.32 × 1.96 × 3.58 | boulders |
+| `_group_3` | 4.05 × 2.10 × 4.81 | boulders |
+
+The groups have the placement `slopelandcontact`, the slabs have not: **the game tilts a group to the slope itself, on top
+of the tilt in the world file** (seen in the game: groups written with the tilt of their slope stood about twice as steep,
+their upper stones in the air). A group is therefore written level, a slab with its tilt. The world file places the middle of the
+box, which lies over the author's zero (the ground line) by 0.01 m (`_group_1`), -0.05 m (`_group_2`), -0.35 m (`_group_3`)
+and -0.10 m (the slabs).
 
 **The `_water` proxies.** There is **one proxy per shape**, eight in all, under `Streambed\Proxy\`:
 `streambed_<shape>_water.p3d` (`streambed_long_straight_water`, …). Their names carry **no ground** — the moss, leaf
@@ -315,8 +329,8 @@ the engine's water query (section 9.5). All eight proxies have only a visual LOD
 5. The platform segment pitch, the use of `Passing`, `SP`, `LB*`/`LE*`.
    Náves does not use `Rail_Track_Passing_*`: a passing loop is two turnouts and ordinary fitted track between them; the
    Passing pieces are left for the game check (Task 12).
-6. Exit points and angles of the curved water pieces. (The streambed proxy and the scaling of water planes were
-   answered in game, section 9.)
+6. Exit points and angles of the curved river and stream pieces. (The curved streambeds are in
+   section 9.7; the streambed proxy and the scaling of water planes were answered in game, section 9.)
 7. Which small-set curve direction a mirrored placement would give.
 
 ## 8. Heights of the track models, and how deep Náves sinks them (ruling R38)
@@ -476,11 +490,54 @@ water it is to hold.
 - **Shore:** the ground under a plane's edge is faded into the water with a soft line wherever it lies under the
   surface (photographs 12 and 13): no extra shore models were needed to look right.
 
-### 9.7 What is left open
+### 9.7 How Chernarus lays its streambeds (read from the placements and in the game, 2026-12-25)
+
+Figures over the 1 496 `streambed_*` pieces and 572 stone groups of `chernarusplus` that were matched with the terrain; the ground
+figures are for `long_straight`. Percentiles unless it says otherwise.
+
+| What | Figure |
+|---|---|
+| scale (uniform) p1 / 10 / 50 / 90 / 99 | 0.64 / 0.76 / 1.0 / 1.08 / 1.26 |
+| pitch, without its sign, p50 / 75 / 90 / 99 / most | 1.9 / 4.8 / 7.9 / 16.5 / 23.7 degrees |
+| sideways lean p50 / 75 / 90 / 99 / most | 0 / 0.2 / 0.6 / 3.2 / 7.0 degrees |
+| ground over the piece's origin, median, on the line | -0.12 m |
+| the same 2, 4, 7 and 10 m to the sides | +0.5, +1.3, +2.3 and +2.9 m |
+| width of the water at the middle p10 / 50 / 90 | 2.1 / 3.0 / 3.9 m |
+| overlap of a straight with the next straight p10 / 50 / 90 | 1.9 / 2.7 / 3.7 m |
+| turn between them p50 / 75 / 90 | 1.3 / 10.5 / 41.9 degrees |
+| height difference where they meet p50 / 90 | 0.12 / 0.31 m |
+| ends with no next piece | 8 % |
+| corners of a slab in the air | 0.3 % |
+| ground | leaf 642, sand 458, moss 396 |
+
+- **The stream is a V in the ground**, about 0.5 m of rise in the first 2 m to each side and 2.3 m at the slab's edge. Only the middle
+  3 m of the 14 m slab are seen, the rest lies in the banks. Stones are piled where two pieces meet.
+- **The tilt is in the world file.** A streambed has no `slopelandcontact`; the file's pitch is that of the ground (ground of 3 to 8 degrees: 4.9
+  against 4.8, 8 to 15 degrees: 10.0 against 10.0), so the game adds none of its own.
+- **There is no example for steep ground**: nothing over 24 degrees. (The 40 degrees given elsewhere for a p90 are wrong.) In
+  Náves's own maps streambeds of up to 60 degrees (now up to 66), tilted sideways too, were looked at in the game: they lie in the slope like a
+  mountain stream.
+- **The model:** the box centre, which the world file places, is 0.46 m (long) and 0.42 m (short) below the author's zero. The slab's flat top lies
+  0.2 m over the centre, its water 0.34 m. The last 2 m at each end bend down by about 0.6 m, and the water is flat over about 20 m of the long
+  piece; 8 m for the short one. The stones lie within 2.5 m of the middle.
+- **The shapes beside the straight ones** (the vertices of the models, read with dayzmake 2026-12-25; metres in the model's
+  own axes, z along the stream):
+
+| Shape | What it is |
+|---|---|
+| `short_arrow` | straight and symmetric, 6.0 m wide and 11.85 m long, its corners cut off; the same profile along as `short_straight` (8 m flat, 2 m bent down at each end), the box centre 0.45 m below the author's zero, water 6.0 x 11.12 m |
+| `long_curve_left` | enters at (0, -12), turns by about 45 degrees and leaves with its middle at about (9.1, 10), 14 m wide all along; `_right` is taken to be its mirror image (not measured) |
+| `long_snake` | a straight 14 x 24 m slab, only its stones wind |
+| `short_slanted` | 6.7 m wide, its stones and water shift to one side by about 2.6 m; `_inv` is taken to shift to the other (not measured) |
+
+  A curve turns by one angle only and is as wide as the straight slab. Náves uses the arrow and leaves the curves out: the turns
+  between its straight pieces are smaller than those of Chernarus (p75 and p90 10 and 22 degrees against 10.5 and 41.9).
+
+### 9.8 What is left open
 
 - Whether a non-uniform WRP matrix (across-only scale) is honoured in a world: **not determined**, no WRP spike was made.
-- The exit points and angles of the curved water pieces (item 6 of section 7): **not determined**, this spike
-  only used straight pieces.
+- The exit points and angles of the curved `river_*` and `stream_*` pieces (item 6 of section 7): **not determined**, this
+  spike only used straight pieces. The curved streambeds are in section 9.7.
 - The visible water surface against the query's level: the 0.1 to 0.2 m above the origin is the query's value; the
   distance of the rendered surface from it was not measured separately.
 - Stream and river flow (the visual shows ripples, nothing flows): not in the plan's questions.

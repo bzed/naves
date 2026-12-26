@@ -363,7 +363,11 @@ fn end_heading(mut points: impl Iterator<Item = Pt>) -> Option<(Pt, Pt)> {
 pub(crate) fn nearest_segment(p: Pt, line: &[Pt]) -> Option<Pt> {
     line.windows(2)
         .filter_map(|w| match w {
-            [a, b] => Some((dist_to_segment(p, *a, *b).1, (b.0 - a.0, b.1 - a.1))),
+            [a, b] => {
+                let foot = foot_on_segment(p, *a, *b);
+                let away = (p.0 - foot.0).hypot(p.1 - foot.1);
+                Some((away, (b.0 - a.0, b.1 - a.1)))
+            }
             _ => None,
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -435,8 +439,8 @@ pub(crate) fn zone_reach(
 
 type Pt = (f64, f64);
 
-/// The nearest point of the segment `from`-`to` to `at`, and its distance.
-fn dist_to_segment(at: Pt, from: Pt, to: Pt) -> (Pt, f64) {
+/// The nearest point of the segment `from`-`to` to `at`.
+fn foot_on_segment(at: Pt, from: Pt, to: Pt) -> Pt {
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
     let len2 = dx * dx + dy * dy;
     let along = if len2 > 0.0 {
@@ -444,18 +448,47 @@ fn dist_to_segment(at: Pt, from: Pt, to: Pt) -> (Pt, f64) {
     } else {
         0.0
     };
-    let foot = (from.0 + along * dx, from.1 + along * dy);
-    (foot, (at.0 - foot.0).hypot(at.1 - foot.1))
+    (from.0 + along * dx, from.1 + along * dy)
+}
+
+/// How much larger a squared distance must be to be the larger distance for sure, whatever the last digits of either were
+/// rounded to.
+const SURELY_FURTHER: f64 = 1.0 + 1e-12;
+
+/// The place of `places` nearest to `at`, the first of equals, by its position, and its distance.
+///
+/// The distance itself is dear, so it is worked out only for a place whose squared distance leaves it a chance: the answer
+/// is the one a comparison of all the distances gives, to the last bit.
+pub(crate) fn nearest_place(at: Pt, places: impl Iterator<Item = Pt>) -> Option<(usize, Pt, f64)> {
+    let mut best: Option<(usize, Pt, f64)> = None;
+    let mut within = f64::INFINITY;
+    for (k, place) in places.enumerate() {
+        let (dx, dy) = (at.0 - place.0, at.1 - place.1);
+        let squared = dx * dx + dy * dy;
+        if squared > within {
+            continue;
+        }
+        let distance = dx.hypot(dy);
+        if best.is_none_or(|(_, _, least)| distance.total_cmp(&least).is_lt()) {
+            best = Some((k, place, distance));
+            // no bound from a distance that is no number
+            within = if squared.is_finite() {
+                squared * SURELY_FURTHER
+            } else {
+                f64::INFINITY
+            };
+        }
+    }
+    best
 }
 
 /// The nearest point of the line `line` to `at` and its distance.
 pub(crate) fn nearest(at: Pt, line: &[Pt]) -> Option<(Pt, f64)> {
-    line.windows(2)
-        .filter_map(|w| match w {
-            [a, b] => Some(dist_to_segment(at, *a, *b)),
-            _ => None,
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
+    let feet = line.windows(2).filter_map(|w| match w {
+        [a, b] => Some(foot_on_segment(at, *a, *b)),
+        _ => None,
+    });
+    nearest_place(at, feet).map(|(_, foot, distance)| (foot, distance))
 }
 
 /// The distance of `at` from the line `line`; `None` for a line of fewer than two points.
@@ -851,4 +884,36 @@ pub fn earthwork_between(
     road_height: &dyn Fn(usize, Pt) -> Option<f64>,
 ) -> Vec<crate::profile::RoadStrip> {
     crate::corridor::slope_strips(profile, bed_half, roads, road_height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The nearest place is the one a comparison of every distance gives, the first of equals.
+    #[test]
+    fn the_nearest_place_is_the_one_all_the_distances_give() {
+        let at = (3.7, -1.3);
+        let around = |k: i32| {
+            // many of them the same distance away but for the last digits
+            let angle = f64::from(k) * 0.37;
+            let far = 5.0 + f64::from(k % 4) * 1e-15;
+            (at.0 + far * angle.cos(), at.1 + far * angle.sin())
+        };
+        for shift in 0..50 {
+            let mut places: Vec<Pt> = (shift..shift + 60).map(around).collect();
+            places.push((f64::NAN, 0.0));
+            places.push((f64::INFINITY, 0.0));
+            places.push(around(shift));
+            places.rotate_left(usize::try_from(shift).unwrap());
+            let every = places
+                .iter()
+                .enumerate()
+                .map(|(k, p)| (k, (at.0 - p.0).hypot(at.1 - p.1)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let found = nearest_place(at, places.iter().copied()).map(|(k, _, d)| (k, d));
+            assert_eq!(found, every);
+        }
+        assert_eq!(nearest_place(at, std::iter::empty()), None);
+    }
 }

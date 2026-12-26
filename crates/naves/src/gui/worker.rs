@@ -14,10 +14,11 @@ use naves_core::edits::{ElementId, Stage, TerrainEdits, apply_terrain_edits};
 use naves_core::heightmap::{Heightmap, MapGeo, build_heightmap};
 use naves_core::imagery::{LoadedImagery, load_imagery};
 use naves_core::project::Project;
+use naves_core::stop::Stop;
 use naves_core::surface::{SurfaceGrid, project_surfaces_or_without_osm};
-use naves_export::build::BuildOutput;
+use naves_export::build::{BuildError, BuildOutput};
 use naves_export::catalog_read::{CatalogReadError, road_catalog};
-use naves_export::generate::{Generated, Source, Stages, generate_from, read_source};
+use naves_export::generate::{Generated, Source, Stages, generate_until, read_source};
 use naves_export::model_catalog::{ModelCatalog, ResolvedMod};
 use naves_export::tools::{GameDirs, ToolError, Tools};
 
@@ -45,6 +46,7 @@ pub struct BuildWorker {
     rx: Receiver<BuildMsg>,
     handle: Option<JoinHandle<()>>,
     finished: bool,
+    stop: Stop,
 }
 
 impl BuildWorker {
@@ -53,6 +55,8 @@ impl BuildWorker {
     pub fn start(dir: &Path, tools: Result<Tools, String>) -> Self {
         let (tx, rx) = channel();
         let dir: PathBuf = dir.to_path_buf();
+        let stop = Stop::new();
+        let wanted = stop.clone();
         let handle = std::thread::spawn(move || {
             // A closed channel means the window is gone; there is nobody left to tell.
             let send = |msg: BuildMsg| tx.send(msg).is_ok();
@@ -66,15 +70,15 @@ impl BuildWorker {
                     return;
                 }
             };
-            let result = crate::cli::build_world(&dir, &tools, &|line| {
+            let result = crate::cli::build_world(&dir, &tools, &wanted, &|line| {
                 send(BuildMsg::Progress(line.to_string()));
             });
             send(match result {
                 Ok(out) => BuildMsg::Done(out),
                 Err(error) => BuildMsg::Failed {
                     needs_osm_copy: matches!(
-                        error.downcast_ref::<naves_export::build::BuildError>(),
-                        Some(naves_export::build::BuildError::OsmCopy(_))
+                        error.downcast_ref::<BuildError>(),
+                        Some(BuildError::OsmCopy(_))
                     ),
                     error: error.to_string(),
                 },
@@ -84,6 +88,30 @@ impl BuildWorker {
             rx,
             handle: Some(handle),
             finished: false,
+            stop,
+        }
+    }
+
+    /// Asks the build to end. It does while the map is generated, with an error that says so; once it writes files it
+    /// goes on to its end.
+    pub fn stop(&self) {
+        self.stop.ask();
+    }
+
+    /// Whether the build was asked to end.
+    #[cfg(test)]
+    pub fn stopped(&self) -> bool {
+        self.stop.asked()
+    }
+
+    /// A build fed by the test through the other end of `rx`.
+    #[cfg(test)]
+    pub fn from_channel(rx: Receiver<BuildMsg>) -> Self {
+        Self {
+            rx,
+            handle: None,
+            finished: false,
+            stop: Stop::new(),
         }
     }
 
@@ -334,6 +362,7 @@ impl TerrainPreviewJob {
 }
 
 /// The state of the roads behind the road layers.
+#[derive(Clone)]
 pub enum RoadsState {
     /// The project lists no elevation file: the roads are placed on it.
     NoDem,
@@ -363,11 +392,20 @@ pub enum RoadsMsg {
     ToolsMissing(String),
     /// The generation failed.
     Failed(String),
+    /// The generation ended early, because it was asked to.
+    Stopped,
 }
 
-/// The generation of the roads on its own thread.
+/// The generation of the roads on its own thread. Dropping the job asks the generation to stop, but does not wait for it.
 pub struct RoadJob {
     rx: Receiver<RoadsMsg>,
+    stop: Stop,
+}
+
+impl Drop for RoadJob {
+    fn drop(&mut self) {
+        self.stop.ask();
+    }
 }
 
 impl RoadJob {
@@ -382,6 +420,8 @@ impl RoadJob {
     ) -> Self {
         let (tx, rx) = channel();
         let dir = dir.to_path_buf();
+        let stop = Stop::new();
+        let wanted = stop.clone();
         std::thread::spawn(move || {
             let report = |line: &str| {
                 // the window may be gone already
@@ -392,13 +432,16 @@ impl RoadJob {
                 Ok(tools) => match Project::load(&dir) {
                     Err(error) => RoadsMsg::Failed(error.to_string()),
                     Ok(project) => {
-                        match generate_from(&dir, &project, &tools, stages, source, &report) {
+                        match generate_until(
+                            &dir, &project, &tools, stages, source, &wanted, &report,
+                        ) {
                             Ok(generated) => {
                                 let trees = super::trees::TreeIndex::new(&generated.vegetation);
                                 let rocks =
                                     super::trees::TreeIndex::rocks(&generated.rocks.objects);
                                 RoadsMsg::Ready(Box::new(generated), trees, rocks)
                             }
+                            Err(BuildError::Stopped(_)) => RoadsMsg::Stopped,
                             Err(error) => RoadsMsg::Failed(error.to_string()),
                         }
                     }
@@ -406,13 +449,38 @@ impl RoadJob {
             };
             tx.send(msg).ok(); // the window may be gone already
         });
-        Self { rx }
+        Self { rx, stop }
     }
 
     /// A job fed by the test through the other end of `rx`.
     #[cfg(test)]
     pub fn from_channel(rx: Receiver<RoadsMsg>) -> Self {
-        Self { rx }
+        Self {
+            rx,
+            stop: Stop::new(),
+        }
+    }
+
+    /// Asks the generation to end. It is over with the next message that is no progress line: a result that was made all
+    /// the same, or [`RoadsMsg::Stopped`].
+    pub fn stop(&self) {
+        self.stop.ask();
+    }
+
+    /// Whether the generation was asked to end.
+    #[cfg(test)]
+    pub fn stopped(&self) -> bool {
+        self.stop.asked()
+    }
+
+    /// Throws away what a stopped generation still says; `true` once it is over, also when its thread died.
+    pub fn is_over(&self) -> bool {
+        while let Some(msg) = self.poll() {
+            if !matches!(msg, RoadsMsg::Progress(_)) {
+                return true;
+            }
+        }
+        false
     }
 
     /// The next message, once there is one: progress lines, then the result. A thread that ended without a result
@@ -611,7 +679,7 @@ mod tests {
     #[test]
     fn a_road_job_whose_thread_died_is_a_failure() {
         let (tx, rx) = channel::<RoadsMsg>();
-        let job = RoadJob { rx };
+        let job = RoadJob::from_channel(rx);
         assert!(job.poll().is_none(), "nothing yet while the thread lives");
         drop(tx);
         assert!(
