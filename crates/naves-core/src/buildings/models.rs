@@ -1,0 +1,592 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Which model of the game a building gets (design 6.5). Sizes are real ones, long side with long side.
+//!
+//! # From tags to a category
+//!
+//! [`category`] asks, in this order; a value that is not listed here says nothing and the next one is asked:
+//!
+//! 1. The building's own `building`, `amenity`, `shop`, `tourism`, `office`, `craft`, `historic`, `man_made`.
+//! 2. What is inside it (`amenity`, `shop`, `tourism`, `office`, `craft`): first a monastery, school, hospital,
+//!    town hall, fire station or hotel, then anything else. A place of worship inside makes no church.
+//! 3. The land use around it.
+//! 4. The group and the size.
+//!
+//! | `building` | category |
+//! |---|---|
+//! | `church`, `cathedral`, `monastery` | church |
+//! | `chapel` | chapel |
+//! | `school`, `kindergarten`, `college`, `university` | school |
+//! | `hospital`, `clinic` | hospital |
+//! | `fire_station` / `police` | fire station / police |
+//! | `townhall`, `government`, `civic`, `public`, `office`, `commercial` | office |
+//! | `retail`, `supermarket`, `shop`, `kiosk` | shop |
+//! | `hotel` | hotel |
+//! | `train_station`, `station` | station (no model: the ground is kept for the railway) |
+//! | `industrial`, `manufacture` / `warehouse`, `hangar` / `workshop` | industrial / warehouse / workshop |
+//! | `garage`, `garages` / `shed` / `hut`, `cabin` | garage / shed / hut |
+//! | `greenhouse`, `glasshouse` / `barn` / `stable`, `sty` | greenhouse / barn / stable |
+//! | `farm_auxiliary`, `cowshed` | stable from 150 m², else by size as on a farm |
+//! | `house`, `semidetached_house` | house, or row house |
+//! | `detached`, `bungalow`, `villa`, `farm`, `farmhouse` | house |
+//! | `residential` | by size as in a village |
+//! | `terrace` / `apartments`, `dormitory` | row house / apartment house |
+//!
+//! | other tag | category |
+//! |---|---|
+//! | `amenity=place_of_worship` (own tags only) | chapel under 80 m², else church |
+//! | `amenity=monastery` / `school`, `kindergarten`, `college`, `university` | church / school |
+//! | `amenity=hospital`, `clinic` / `fire_station` / `police` | hospital / fire station / police |
+//! | `amenity=townhall`, `courthouse`, `community_centre`, `bank`, `post_office`, `doctors`, `dentist` | office |
+//! | `amenity=restaurant`, `pub`, `bar`, `cafe`, `fast_food`, `biergarten`, `ice_cream`, `pharmacy`, `marketplace`, `fuel` | shop |
+//! | `shop=*` but `no` and `vacant` / `office=*` / `craft=*`, both but `no` and `vacant` | shop / office / workshop |
+//! | `tourism=hotel`, `hostel`, `motel` / `guest_house`, `chalet` / `alpine_hut`, `wilderness_hut` | hotel / house / hut |
+//! | `historic=church`, `monastery` / `chapel`, `wayside_chapel`, `wayside_shrine` | church / chapel |
+//! | `man_made=works` | industrial |
+//!
+//! Land use: `farmyard` as on a farm; `industrial` a shed under 60 m², a workshop under 250 m², else industrial;
+//! `commercial` offices and `retail` a shop, a shed under 40 m²; `residential` as in a village.
+//!
+//! Group and size: an outbuilding is a shed. On a farm the first building is a house, the others a shed under
+//! 60 m², a workshop under 120 m², else a barn (never a stable by size). In a village or town it is a house up to
+//! 250 m² and an apartment house above. Alone it is a hut under 40 m², a house up to 250 m², else a barn.
+//! An outbuilding on a farm goes by the farm sizes.
+//!
+//! In a town a main building that touches another and would be a house, or by its size an apartment house, is a
+//! row house.
+
+use std::collections::BTreeMap;
+
+use rstar::RTree;
+use rstar::primitives::GeomWithData;
+
+use super::read::{boxed, envelope};
+use super::{BuildingModel, Category, Group, GroupKind, Landuse, Role, Site, Style};
+use crate::fill::rng::hash_of;
+use crate::flat::{Rect, push};
+use crate::project::Scale;
+
+/// Each side of a model that fits is between these parts of the building's.
+const FIT: (f64, f64) = (0.7, 1.25);
+/// Scores closer than this are a tie.
+const TIE: f64 = 1e-9;
+/// How many of the nearest buildings done are looked at for [`vary`].
+const NEAR: usize = 3;
+/// How much a side of a model taken for variety may differ.
+const VARY_SHARE: f64 = 0.1;
+/// Buildings closer than this, wall to wall in real metres, touch.
+const TOUCH_M: f64 = 0.5;
+
+/// A place of worship smaller than this is a chapel.
+const CHAPEL_M2: f64 = 80.0;
+/// On a farm: a shed under the first, a workshop under the second, else a barn.
+const FARM_SHED_M2: f64 = 60.0;
+const BARN_M2: f64 = 120.0;
+/// A farm building (`farm_auxiliary`) from this size is a stable.
+const STABLE_M2: f64 = 150.0;
+/// In an industrial area: a workshop under this, else industrial.
+const INDUSTRIAL_M2: f64 = 250.0;
+/// Under this a building is a shed in a business area and a hut where it stands alone.
+const SMALL_M2: f64 = 40.0;
+/// A house larger than this is an apartment house, or alone a barn.
+const HOUSE_M2: f64 = 250.0;
+
+/// Where a building stands: its group and its part in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Standing {
+    /// What its group is.
+    pub group: GroupKind,
+    /// Its part.
+    pub role: Role,
+}
+
+/// What an empty category takes its models from, the first that has any.
+#[must_use]
+pub fn neighbours(category: Category) -> &'static [Category] {
+    use Category as C;
+    match category {
+        C::RowHouse | C::Apartment => &[C::House],
+        C::Office => &[C::Shop, C::House],
+        C::Hotel => &[C::Apartment],
+        C::Chapel => &[C::Church, C::Hut],
+        C::School | C::Police => &[C::Office],
+        C::Hospital => &[C::School],
+        C::FireStation => &[C::Garage],
+        C::Stable => &[C::Barn],
+        C::Greenhouse | C::Garage | C::Hut => &[C::Shed],
+        C::Workshop => &[C::Warehouse, C::Barn],
+        C::Industrial => &[C::Warehouse],
+        C::House
+        | C::Shop
+        | C::Church
+        | C::Barn
+        | C::Warehouse
+        | C::Shed
+        | C::Station
+        | C::Special => &[],
+    }
+}
+
+/// What a tag says.
+#[derive(Clone, Copy)]
+enum Says {
+    Is(Category),
+    /// A house, or a row house where it touches others.
+    House,
+    /// Lived in; what kind, its size says.
+    Home,
+    /// Chapel or church by its size.
+    Worship,
+    /// A stable when large, else by the farm sizes.
+    Farm,
+}
+
+type Tags = BTreeMap<String, String>;
+
+fn of_building(value: &str) -> Option<Says> {
+    use Category as C;
+    Some(Says::Is(match value {
+        "church" | "cathedral" | "monastery" => C::Church,
+        "chapel" => C::Chapel,
+        "school" | "kindergarten" | "college" | "university" => C::School,
+        "hospital" | "clinic" => C::Hospital,
+        "fire_station" => C::FireStation,
+        "police" => C::Police,
+        "townhall" | "government" | "civic" | "public" | "office" | "commercial" => C::Office,
+        "retail" | "supermarket" | "shop" | "kiosk" => C::Shop,
+        "hotel" => C::Hotel,
+        "train_station" | "station" => C::Station,
+        "industrial" | "manufacture" => C::Industrial,
+        "warehouse" | "hangar" => C::Warehouse,
+        "workshop" => C::Workshop,
+        "garage" | "garages" => C::Garage,
+        "shed" => C::Shed,
+        "hut" | "cabin" => C::Hut,
+        "greenhouse" | "glasshouse" => C::Greenhouse,
+        "barn" => C::Barn,
+        "stable" | "sty" => C::Stable,
+        "detached" | "bungalow" | "villa" | "farm" | "farmhouse" => C::House,
+        "terrace" => C::RowHouse,
+        "apartments" | "dormitory" => C::Apartment,
+        "house" | "semidetached_house" => return Some(Says::House),
+        "residential" => return Some(Says::Home),
+        "farm_auxiliary" | "cowshed" => return Some(Says::Farm),
+        _ => return None,
+    }))
+}
+
+/// What `amenity`, `shop` and the other keys of a use say.
+fn of_use(key: &str, value: &str) -> Option<Says> {
+    use Category as C;
+    let any = !matches!(value, "" | "no" | "vacant");
+    Some(Says::Is(match (key, value) {
+        ("amenity", "place_of_worship") => return Some(Says::Worship),
+        ("amenity", "monastery") | ("historic", "church" | "monastery") => C::Church,
+        ("historic", "chapel" | "wayside_chapel" | "wayside_shrine") => C::Chapel,
+        ("amenity", "school" | "kindergarten" | "college" | "university") => C::School,
+        ("amenity", "hospital" | "clinic") => C::Hospital,
+        ("amenity", "fire_station") => C::FireStation,
+        ("amenity", "police") => C::Police,
+        (
+            "amenity",
+            "townhall" | "courthouse" | "community_centre" | "bank" | "post_office" | "doctors"
+            | "dentist",
+        ) => C::Office,
+        (
+            "amenity",
+            "restaurant" | "pub" | "bar" | "cafe" | "fast_food" | "biergarten" | "ice_cream"
+            | "pharmacy" | "marketplace" | "fuel",
+        ) => C::Shop,
+        ("shop", _) if any => C::Shop,
+        ("office", _) if any => C::Office,
+        ("craft", _) if any => C::Workshop,
+        ("tourism", "hotel" | "hostel" | "motel") => C::Hotel,
+        ("tourism", "guest_house" | "chalet") => C::House,
+        ("tourism", "alpine_hut" | "wilderness_hut") => C::Hut,
+        ("man_made", "works") => C::Industrial,
+        _ => return None,
+    }))
+}
+
+fn own(tags: &Tags) -> Option<Says> {
+    tags.get("building")
+        .and_then(|v| of_building(v))
+        .or_else(|| {
+            [
+                "amenity", "shop", "tourism", "office", "craft", "historic", "man_made",
+            ]
+            .iter()
+            .find_map(|&key| of_use(key, tags.get(key)?))
+        })
+}
+
+fn inside(site: &Site) -> Option<Says> {
+    let uses = |tags: &Tags, main: bool| {
+        ["amenity", "shop", "tourism", "office", "craft"]
+            .iter()
+            .find_map(|&key| {
+                let value = tags.get(key)?;
+                let is_main = match key {
+                    "amenity" => matches!(
+                        value.as_str(),
+                        "monastery" | "school" | "hospital" | "townhall" | "fire_station"
+                    ),
+                    "tourism" => value == "hotel",
+                    _ => false,
+                };
+                if main && !is_main || value == "place_of_worship" {
+                    return None;
+                }
+                of_use(key, value)
+            })
+    };
+    [true, false]
+        .iter()
+        .find_map(|&main| site.inside.iter().find_map(|tags| uses(tags, main)))
+}
+
+fn farm_size(area: f64) -> Category {
+    if area < FARM_SHED_M2 {
+        Category::Shed
+    } else if area < BARN_M2 {
+        Category::Workshop
+    } else {
+        Category::Barn
+    }
+}
+
+/// The category of `site` in a group of this kind. `first_on_farm`: it is the dwelling of its farm. `touches`: it
+/// stands wall to wall with another ([`touching`]).
+#[must_use]
+pub fn category(
+    site: &Site,
+    group: GroupKind,
+    role: Role,
+    first_on_farm: bool,
+    touches: bool,
+) -> Category {
+    let area = site.area_m2;
+    let row = touches && group == GroupKind::Town && role == Role::Main;
+    let house = if row {
+        Category::RowHouse
+    } else {
+        Category::House
+    };
+    let home = || match area {
+        _ if row => Category::RowHouse,
+        _ if area > HOUSE_M2 => Category::Apartment,
+        _ => Category::House,
+    };
+    let on_farm = |otherwise: Category| {
+        if first_on_farm {
+            Category::House
+        } else {
+            otherwise
+        }
+    };
+    let says = own(&site.tags).or_else(|| inside(site));
+    match says {
+        Some(Says::Is(category)) => category,
+        Some(Says::House) => house,
+        Some(Says::Home) => home(),
+        Some(Says::Worship) if area < CHAPEL_M2 => Category::Chapel,
+        Some(Says::Worship) => Category::Church,
+        Some(Says::Farm) if area >= STABLE_M2 => Category::Stable,
+        Some(Says::Farm) => farm_size(area),
+        None => {
+            let farm = site.around == Some(Landuse::Farmyard)
+                || site.around.is_none() && group == GroupKind::Farm;
+            if role == Role::Outbuilding {
+                return if farm {
+                    farm_size(area)
+                } else {
+                    Category::Shed
+                };
+            }
+            if farm {
+                return on_farm(farm_size(area));
+            }
+            match site.around {
+                Some(Landuse::Industrial) if area < FARM_SHED_M2 => Category::Shed,
+                Some(Landuse::Industrial) if area < INDUSTRIAL_M2 => Category::Workshop,
+                Some(Landuse::Industrial) => Category::Industrial,
+                Some(Landuse::Commercial | Landuse::Retail) if area < SMALL_M2 => Category::Shed,
+                Some(Landuse::Commercial) => Category::Office,
+                Some(Landuse::Retail) => Category::Shop,
+                None if group == GroupKind::Single && area < SMALL_M2 => Category::Hut,
+                None if group == GroupKind::Single && area > HOUSE_M2 => Category::Barn,
+                _ => home(),
+            }
+        }
+    }
+}
+
+/// For every site whether it stands wall to wall with another main building, less than 0.5 m in reality between
+/// them; only asked for main buildings of towns, false for all else.
+#[must_use]
+pub fn touching(sites: &[Site], groups: &[Group], roles: &[Role], scale: &Scale) -> Vec<bool> {
+    let mut touches = vec![false; sites.len()];
+    for group in groups.iter().filter(|g| g.kind == GroupKind::Town) {
+        let real: Vec<(usize, Rect)> = group
+            .members
+            .iter()
+            .filter(|&&i| roles.get(i) == Some(&Role::Main))
+            .filter_map(|&i| {
+                let rect = sites.get(i)?.rect;
+                let centre = (
+                    rect.centre.0 / scale.horizontal,
+                    rect.centre.1 / scale.horizontal,
+                );
+                Some((i, Rect { centre, ..rect }))
+            })
+            .collect();
+        let tree = RTree::bulk_load(
+            real.iter()
+                .enumerate()
+                .map(|(at, (_, rect))| boxed(&rect.corners(), at))
+                .collect(),
+        );
+        for (at, (i, rect)) in real.iter().enumerate() {
+            let reach = envelope(&rect.grown(TOUCH_M).corners());
+            let near = tree
+                .locate_in_envelope_intersecting(reach)
+                .filter(|near| near.data != at)
+                .filter_map(|near| real.get(near.data))
+                .any(|(_, other)| push(rect, other, TOUCH_M).is_some());
+            if near && let Some(slot) = touches.get_mut(*i) {
+                *slot = true;
+            }
+        }
+    }
+    touches
+}
+
+/// The models a building can get, by category.
+#[derive(Debug)]
+pub struct ModelSet<'a> {
+    /// Sorted by path; no category is empty.
+    models: BTreeMap<Category, Vec<&'a BuildingModel>>,
+}
+
+impl<'a> ModelSet<'a> {
+    /// Those of `models` that are ever chosen: not special, and with a weight above 0.
+    #[must_use]
+    pub fn new(models: &'a [BuildingModel]) -> ModelSet<'a> {
+        let mut by: BTreeMap<Category, Vec<&'a BuildingModel>> = BTreeMap::new();
+        for model in models {
+            if model.category != Category::Special && model.weight > 0.0 {
+                by.entry(model.category).or_default().push(model);
+            }
+        }
+        for list in by.values_mut() {
+            list.sort_by(|a, b| a.path.cmp(&b.path));
+        }
+        ModelSet { models: by }
+    }
+
+    fn of(&self, category: Category) -> &[&'a BuildingModel] {
+        self.models.get(&category).map_or(&[], Vec::as_slice)
+    }
+
+    /// The models of the category, or of its first neighbour that has any.
+    fn or_neighbour(&self, category: Category) -> &[&'a BuildingModel] {
+        std::iter::once(&category)
+            .chain(neighbours(category))
+            .map(|&c| self.of(c))
+            .find(|list| !list.is_empty())
+            .unwrap_or_default()
+    }
+}
+
+/// The longer and the shorter half side.
+fn sides(rect: &Rect) -> (f64, f64) {
+    let (a, b) = rect.half;
+    (a.max(b), a.min(b))
+}
+
+/// 1 for the same size, falling to 0 the more the sides differ.
+fn size_match(site: &Site, model: &BuildingModel) -> f64 {
+    let ((long, short), (l, w)) = (sides(&model.shape.rect), sides(&site.rect));
+    let off = (long / l).ln().abs() + (short / w).ln().abs();
+    if off.is_finite() {
+        1.0 / (1.0 + off)
+    } else {
+        0.0
+    }
+}
+
+fn fits(site: &Site, model: &BuildingModel) -> bool {
+    let ((long, short), (l, w)) = (sides(&model.shape.rect), sides(&site.rect));
+    let fits = |model: f64, real: f64| (FIT.0 * real..=FIT.1 * real).contains(&model);
+    fits(long, l) && fits(short, w)
+}
+
+/// `building:levels` as a whole number.
+fn levels(site: &Site) -> Option<f64> {
+    let levels: f64 = site.tags.get("building:levels")?.trim().parse().ok()?;
+    (levels.is_finite() && levels >= 0.5).then(|| levels.round())
+}
+
+fn score(site: &Site, model: &BuildingModel, group: GroupKind) -> f64 {
+    let storeys = levels(site).map_or(0.0, |levels| {
+        let off = (f64::from(model.storeys) - levels).abs();
+        if off < 0.5 {
+            1.0
+        } else if off < 1.5 {
+            0.5
+        } else {
+            0.0
+        }
+    });
+    let at_home = match model.style {
+        Style::City => group == GroupKind::Town,
+        Style::Village => matches!(group, GroupKind::Village | GroupKind::Single),
+        Style::Rural => matches!(group, GroupKind::Farm | GroupKind::Single),
+        Style::Any => true,
+    };
+    let sum = 4.0 * size_match(site, model)
+        + storeys
+        + f64::from(u8::from(model.shape.enterable))
+        + 0.5 * f64::from(u8::from(model.loot));
+    sum * model.weight * if at_home { 1.0 } else { 0.5 }
+}
+
+/// The number that decides between equal scores.
+fn lot(seed: u64, site: &Site, model: &BuildingModel) -> u64 {
+    let id = site.id.object().feature;
+    hash_of(seed, &["building", &id, &model.path], (0, 0), 0)
+}
+
+/// Takes the best of `models` by `value`, ties by [`lot`] and then by path.
+fn take_best<'a>(
+    models: &mut Vec<&'a BuildingModel>,
+    site: &Site,
+    seed: u64,
+    value: impl Fn(&BuildingModel) -> f64,
+) -> Option<&'a BuildingModel> {
+    let top = models.iter().map(|m| value(m)).max_by(f64::total_cmp)?;
+    let (at, _) = models
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| value(m) >= top - TIE)
+        .min_by_key(|(_, m)| (lot(seed, site, m), &m.path))?;
+    Some(models.remove(at))
+}
+
+/// The model of `site` by rules 1 to 4 and 6 of 6.5, looking only at the site itself. None: neither the category
+/// nor a neighbour of it has a model.
+#[must_use]
+pub fn provisional<'a>(
+    site: &Site,
+    category: Category,
+    standing: Standing,
+    set: &ModelSet<'a>,
+    seed: u64,
+) -> Option<&'a BuildingModel> {
+    let mut pool = set.or_neighbour(category).to_vec();
+    if standing.role != Role::Landmark {
+        if pool.iter().any(|m| fits(site, m)) {
+            pool.retain(|m| fits(site, m));
+        } else {
+            let nearest = pool
+                .iter()
+                .map(|m| size_match(site, m))
+                .max_by(f64::total_cmp)?;
+            pool.retain(|m| size_match(site, m) >= nearest - TIE);
+        }
+    }
+    take_best(&mut pool, site, seed, |m| score(site, m, standing.group))
+}
+
+fn close(of: &BuildingModel, to: &BuildingModel) -> bool {
+    let ((a, b), (l, w)) = (sides(&of.shape.rect), sides(&to.shape.rect));
+    (a - l).abs() <= VARY_SHARE * l && (b - w).abs() <= VARY_SHARE * w
+}
+
+/// Rule 5: goes through the chosen sites (index into `sites`, its model) in the order of their ids. A model that one
+/// of the three nearest sites done has is replaced by the best other one of its category that none of them has, is
+/// within 10 % of its length and width and `fits` (site, the model now, the one instead). Row houses and landmarks
+/// keep theirs. `standing` is that of every site. Gives the models in the order of `chosen`.
+#[must_use]
+pub fn vary<'a>(
+    chosen: &[(usize, &'a BuildingModel)],
+    sites: &[Site],
+    standing: &[Standing],
+    set: &ModelSet<'a>,
+    seed: u64,
+    fits: &mut dyn FnMut(usize, &BuildingModel, &BuildingModel) -> bool,
+) -> Vec<&'a BuildingModel> {
+    let mut models: Vec<&'a BuildingModel> = chosen.iter().map(|c| c.1).collect();
+    let mut order: Vec<(&Site, usize, usize)> = chosen
+        .iter()
+        .enumerate()
+        .filter_map(|(at, &(i, _))| Some((sites.get(i)?, i, at)))
+        .collect();
+    order.sort_by_key(|(site, _, at)| (site.id, *at));
+    let mut done: RTree<GeomWithData<[f64; 2], usize>> = RTree::new();
+    for (site, i, at) in order {
+        let centre = [site.rect.centre.0, site.rect.centre.1];
+        if let (Some(&now), Some(&standing)) = (models.get(at), standing.get(i))
+            && standing.role != Role::Landmark
+            && now.category != Category::RowHouse
+        {
+            let near: Vec<&str> = done
+                .nearest_neighbor_iter(centre)
+                .take(NEAR)
+                .filter_map(|p| models.get(p.data))
+                .map(|m| m.path.as_str())
+                .collect();
+            if near.contains(&now.path.as_str()) {
+                let mut others: Vec<&'a BuildingModel> = set
+                    .of(now.category)
+                    .iter()
+                    .copied()
+                    .filter(|m| !near.contains(&m.path.as_str()) && close(m, now))
+                    .collect();
+                while let Some(other) =
+                    take_best(&mut others, site, seed, |m| score(site, m, standing.group))
+                {
+                    if fits(i, now, other) {
+                        if let Some(slot) = models.get_mut(at) {
+                            *slot = other;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        done.insert(GeomWithData::new(centre, at));
+    }
+    models
+}
+
+fn area(model: &BuildingModel) -> f64 {
+    4.0 * model.shape.rect.half.0 * model.shape.rect.half.1
+}
+
+/// The largest model of the category of `than` that is smaller by `of`; of equal ones the first by path.
+fn next_below<'a>(
+    than: &BuildingModel,
+    set: &ModelSet<'a>,
+    of: impl Fn(&BuildingModel) -> f64,
+) -> Option<&'a BuildingModel> {
+    let limit = of(than) - TIE;
+    set.of(than.category)
+        .iter()
+        .copied()
+        .filter(|m| of(m) < limit)
+        .max_by(|a, b| of(a).total_cmp(&of(b)).then_with(|| b.path.cmp(&a.path)))
+}
+
+/// The next smaller model of the category by area, for a landmark that does not fit.
+#[must_use]
+pub fn smaller<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel> {
+    next_below(than, set, area)
+}
+
+/// The next lower model of the category by height, for a site without a height.
+#[must_use]
+pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel> {
+    next_below(than, set, |m| m.shape.height)
+}

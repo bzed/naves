@@ -4,13 +4,15 @@
 //! Buildings: the models of the game as plain data, and the buildings of OpenStreetMap that they are chosen for.
 //!
 //! The models are read from the files of the game and kept in the cache. The buildings of OpenStreetMap are read
-//! ([`read_sites`]), put into groups ([`groups`]) and given their roles ([`roles`]). Nothing of this is in a build
+//! ([`read_sites`]), put into groups ([`groups`]), given their roles ([`roles`]), a category ([`category`]) and a
+//! model ([`provisional`], [`vary`]). Nothing of this is in a build
 //! while [`BUILDINGS_ENABLED`] is off.
 //!
 //! In a model, lengths are metres in the frame of the model's author: x and z are the plane, y is up, and zero is the
 //! author's zero. A [`Point`] is (x, z).
 
 mod group;
+mod models;
 mod read;
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +21,9 @@ use crate::flat::{Point, Rect};
 use crate::objects::ObjectId;
 
 pub use group::{Group, GroupKind, Role, groups, roles};
+pub use models::{
+    ModelSet, Standing, category, neighbours, provisional, shorter, smaller, touching, vary,
+};
 pub use read::{Landuse, ReadSites, Site, SkippedSites, read_sites};
 
 /// Whether a build places buildings. Off until the maintainer has seen the result in the game.

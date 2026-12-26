@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Reading and grouping the buildings of OpenStreetMap (design 6.1 to 6.3 of the buildings).
+//! Reading and grouping the buildings of OpenStreetMap, and which model each gets (design 6.1 to 6.5 of the
+//! buildings).
 //!
 //! Positions in these tests are real metres east and north of the middle of the map.
 
@@ -14,8 +15,11 @@
 use std::collections::BTreeMap;
 
 use naves_core::buildings::{
-    BUILDING_PRESET, BuildingId, GroupKind, Landuse, ReadSites, Role, groups, read_sites, roles,
+    BUILDING_PRESET, BuildingId, BuildingModel, Category, GroupKind, Landuse, ModelSet, ReadSites,
+    Role, Shape, Site, Standing, Style, category, groups, neighbours, provisional, read_sites,
+    roles, shorter, smaller, touching, vary,
 };
+use naves_core::flat::Rect;
 use naves_core::heightmap::MapGeo;
 use naves_core::project::{Project, Scale};
 use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
@@ -913,4 +917,667 @@ fn what_an_outbuilding_holds_makes_no_landmark_of_it() {
     let mut expected = vec![Role::Outbuilding; kinds.len()];
     expected.push(Role::Landmark);
     assert_eq!(roles_of(&map), expected);
+}
+
+/// A model of `width` by `depth` metres, one storey, anywhere at home, without loot and closed.
+fn model(path: &str, category: Category, width: f64, depth: f64) -> BuildingModel {
+    BuildingModel {
+        path: path.to_string(),
+        shape: Shape {
+            rect: Rect {
+                centre: (3.0, -2.0),
+                along: (0.0, 1.0),
+                half: (width / 2.0, depth / 2.0),
+            },
+            outline: Vec::new(),
+            height: 6.0,
+            depth: 0.0,
+            floor: None,
+            entrances: Vec::new(),
+            enterable: false,
+        },
+        category,
+        style: Style::Any,
+        weight: 1.0,
+        storeys: 1,
+        usage: Vec::new(),
+        loot: false,
+        archive: "a.pbo".to_string(),
+    }
+}
+
+/// The building way `n` of `width` by `depth` real metres at `at`.
+fn site(n: i64, at: (f64, f64), width: f64, depth: f64, tags: &[(&str, &str)]) -> Site {
+    Site {
+        id: BuildingId::Way(n),
+        rect: Rect {
+            centre: at,
+            along: (1.0, 0.0),
+            half: (width / 2.0, depth / 2.0),
+        },
+        area_m2: width * depth,
+        tags: tags_of(tags),
+        around: None,
+        inside: Vec::new(),
+    }
+}
+
+fn plain(width: f64, depth: f64) -> Site {
+    site(1, (0.0, 0.0), width, depth, HOUSE)
+}
+
+fn main_in(group: GroupKind) -> Standing {
+    Standing {
+        group,
+        role: Role::Main,
+    }
+}
+
+fn village() -> Standing {
+    main_in(GroupKind::Village)
+}
+
+fn path_of(model: Option<&BuildingModel>) -> Option<&str> {
+    model.map(|m| m.path.as_str())
+}
+
+fn chosen<'a>(site: &Site, at: Standing, set: &ModelSet<'a>) -> Option<&'a str> {
+    path_of(provisional(site, Category::House, at, set, 0))
+}
+
+fn in_village(site: &Site) -> Category {
+    category(site, GroupKind::Village, Role::Main, false, false)
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "one row for each tag of the table")]
+fn each_tag_of_the_table() {
+    use Category as C;
+    let table: &[(&str, &str, C)] = &[
+        ("building", "church", C::Church),
+        ("building", "cathedral", C::Church),
+        ("building", "monastery", C::Church),
+        ("building", "chapel", C::Chapel),
+        ("building", "school", C::School),
+        ("building", "kindergarten", C::School),
+        ("building", "university", C::School),
+        ("building", "hospital", C::Hospital),
+        ("building", "fire_station", C::FireStation),
+        ("building", "police", C::Police),
+        ("building", "townhall", C::Office),
+        ("building", "public", C::Office),
+        ("building", "civic", C::Office),
+        ("building", "government", C::Office),
+        ("building", "office", C::Office),
+        ("building", "commercial", C::Office),
+        ("building", "retail", C::Shop),
+        ("building", "supermarket", C::Shop),
+        ("building", "kiosk", C::Shop),
+        ("building", "hotel", C::Hotel),
+        ("building", "train_station", C::Station),
+        ("building", "station", C::Station),
+        ("building", "industrial", C::Industrial),
+        ("building", "manufacture", C::Industrial),
+        ("building", "warehouse", C::Warehouse),
+        ("building", "hangar", C::Warehouse),
+        ("building", "workshop", C::Workshop),
+        ("building", "garage", C::Garage),
+        ("building", "garages", C::Garage),
+        ("building", "shed", C::Shed),
+        ("building", "hut", C::Hut),
+        ("building", "cabin", C::Hut),
+        ("building", "greenhouse", C::Greenhouse),
+        ("building", "barn", C::Barn),
+        ("building", "stable", C::Stable),
+        ("building", "sty", C::Stable),
+        ("building", "house", C::House),
+        ("building", "detached", C::House),
+        ("building", "semidetached_house", C::House),
+        ("building", "bungalow", C::House),
+        ("building", "villa", C::House),
+        ("building", "farm", C::House),
+        ("building", "farmhouse", C::House),
+        ("building", "residential", C::House),
+        ("building", "terrace", C::RowHouse),
+        ("building", "apartments", C::Apartment),
+        ("building", "dormitory", C::Apartment),
+        ("amenity", "monastery", C::Church),
+        ("amenity", "school", C::School),
+        ("amenity", "kindergarten", C::School),
+        ("amenity", "hospital", C::Hospital),
+        ("amenity", "clinic", C::Hospital),
+        ("amenity", "fire_station", C::FireStation),
+        ("amenity", "police", C::Police),
+        ("amenity", "townhall", C::Office),
+        ("amenity", "bank", C::Office),
+        ("amenity", "doctors", C::Office),
+        ("amenity", "restaurant", C::Shop),
+        ("amenity", "pub", C::Shop),
+        ("amenity", "cafe", C::Shop),
+        ("amenity", "pharmacy", C::Shop),
+        ("amenity", "fuel", C::Shop),
+        ("shop", "bakery", C::Shop),
+        ("office", "lawyer", C::Office),
+        ("craft", "carpenter", C::Workshop),
+        ("tourism", "hotel", C::Hotel),
+        ("tourism", "hostel", C::Hotel),
+        ("tourism", "guest_house", C::House),
+        ("tourism", "alpine_hut", C::Hut),
+        ("tourism", "wilderness_hut", C::Hut),
+        ("historic", "church", C::Church),
+        ("historic", "monastery", C::Church),
+        ("historic", "wayside_chapel", C::Chapel),
+        ("man_made", "works", C::Industrial),
+    ];
+    for &(key, value, expected) in table {
+        let mut tags = vec![(key, value)];
+        if key != "building" {
+            tags.insert(0, ("building", "yes"));
+        }
+        let house = site(1, (0.0, 0.0), 10.0, 8.0, &tags);
+        assert_eq!(in_village(&house), expected, "{key}={value}");
+    }
+    // a place of worship is a chapel while it is small
+    for (side, expected) in [(8.0, Category::Chapel), (12.0, Category::Church)] {
+        let tags = [("building", "yes"), ("amenity", "place_of_worship")];
+        let house = site(1, (0.0, 0.0), side, 8.0, &tags);
+        assert_eq!(in_village(&house), expected, "{side}");
+    }
+    // whatever else is written falls through to the next rule
+    for (key, value) in [
+        ("building", "no such thing"),
+        ("building", ""),
+        ("amenity", "bench"),
+        ("shop", "vacant"),
+        ("shop", "no"),
+        ("office", "no"),
+        ("tourism", "museum"),
+        ("historic", "yes"),
+        ("man_made", "mast"),
+    ] {
+        let mut tags = vec![("building", "yes")];
+        tags.retain(|_| key != "building");
+        tags.push((key, value));
+        let house = site(1, (0.0, 0.0), 10.0, 8.0, &tags);
+        assert_eq!(in_village(&house), Category::House, "{key}={value}");
+    }
+}
+
+#[test]
+fn the_own_tags_count_before_what_is_inside_and_around() {
+    let mut house = plain(10.0, 8.0);
+    house.around = Some(Landuse::Industrial);
+    assert_eq!(in_village(&house), Category::Workshop);
+    house.inside = vec![tags_of(&[("shop", "bakery")])];
+    assert_eq!(in_village(&house), Category::Shop);
+    house.tags = tags_of(&[("building", "house")]);
+    assert_eq!(in_village(&house), Category::House);
+    // a prayer room makes no church, and the school counts before the café in it
+    let mut house = plain(30.0, 20.0);
+    house.inside = vec![tags_of(&[("amenity", "place_of_worship")])];
+    assert_eq!(in_village(&house), Category::Apartment);
+    house.inside = vec![
+        tags_of(&[("amenity", "cafe")]),
+        tags_of(&[("amenity", "school")]),
+    ];
+    assert_eq!(in_village(&house), Category::School);
+}
+
+#[test]
+fn a_shop_inside_makes_a_shop() {
+    let mut house = plain(10.0, 8.0);
+    house.inside = vec![
+        tags_of(&[("amenity", "bench")]),
+        tags_of(&[("shop", "butcher")]),
+    ];
+    assert_eq!(in_village(&house), Category::Shop);
+}
+
+#[test]
+fn yes_in_a_village_is_a_house_and_above_250_m2_an_apartment_house() {
+    for group in [GroupKind::Village, GroupKind::Town] {
+        let of = |width| category(&plain(width, 10.0), group, Role::Main, false, false);
+        assert_eq!(of(25.0), Category::House);
+        assert_eq!(of(25.1), Category::Apartment);
+    }
+    // alone in the country the large one is a barn and the tiny one a hut
+    let of = |width| {
+        category(
+            &plain(width, 5.0),
+            GroupKind::Single,
+            Role::Main,
+            false,
+            false,
+        )
+    };
+    assert_eq!(of(7.0), Category::Hut);
+    assert_eq!(of(10.0), Category::House);
+    assert_eq!(of(51.0), Category::Barn);
+    // an outbuilding is a shed
+    let shed = category(
+        &plain(6.0, 5.0),
+        GroupKind::Village,
+        Role::Outbuilding,
+        false,
+        false,
+    );
+    assert_eq!(shed, Category::Shed);
+}
+
+#[test]
+fn the_area_around_counts_before_the_size() {
+    for (around, width, expected) in [
+        (Landuse::Industrial, 5.0, Category::Shed),
+        (Landuse::Industrial, 20.0, Category::Workshop),
+        (Landuse::Industrial, 30.0, Category::Industrial),
+        (Landuse::Commercial, 20.0, Category::Office),
+        (Landuse::Retail, 20.0, Category::Shop),
+        (Landuse::Retail, 3.0, Category::Shed),
+        (Landuse::Residential, 20.0, Category::House),
+        (Landuse::Farmyard, 20.0, Category::Barn),
+    ] {
+        let mut house = plain(width, 10.0);
+        house.around = Some(around);
+        assert_eq!(in_village(&house), expected, "{around:?} {width}");
+    }
+}
+
+#[test]
+fn the_first_building_of_a_farm_is_the_house() {
+    let of = |tags: &[(&str, &str)], width: f64, first: bool| {
+        let house = site(1, (0.0, 0.0), width, 10.0, tags);
+        category(&house, GroupKind::Farm, Role::Main, first, false)
+    };
+    assert_eq!(of(HOUSE, 30.0, true), Category::House);
+    assert_eq!(of(HOUSE, 5.9, false), Category::Shed);
+    assert_eq!(of(HOUSE, 6.0, false), Category::Workshop);
+    assert_eq!(of(HOUSE, 12.0, false), Category::Barn);
+    assert_eq!(of(HOUSE, 40.0, false), Category::Barn);
+    for kind in ["farm_auxiliary", "cowshed"] {
+        let tags = [("building", kind)];
+        assert_eq!(of(&tags, 15.0, false), Category::Stable, "{kind}");
+        assert_eq!(of(&tags, 14.9, false), Category::Barn, "{kind}");
+        assert_eq!(of(&tags, 5.0, false), Category::Shed, "{kind}");
+    }
+    assert_eq!(of(&[("building", "barn")], 5.0, true), Category::Barn);
+}
+
+#[test]
+fn touching_town_houses_are_row_houses() {
+    let of = |tags: &[(&str, &str)], group, role, touches| {
+        let house = site(1, (0.0, 0.0), 30.0, 10.0, tags);
+        category(&house, group, role, false, touches)
+    };
+    for tags in [
+        HOUSE,
+        &[("building", "house")],
+        &[("building", "residential")],
+    ] {
+        assert_eq!(
+            of(tags, GroupKind::Town, Role::Main, true),
+            Category::RowHouse,
+            "{tags:?}"
+        );
+    }
+    assert_eq!(
+        of(HOUSE, GroupKind::Village, Role::Main, true),
+        Category::Apartment
+    );
+    assert_eq!(
+        of(HOUSE, GroupKind::Town, Role::Landmark, true),
+        Category::Apartment
+    );
+    let detached = [("building", "detached")];
+    assert_eq!(
+        of(&detached, GroupKind::Town, Role::Main, true),
+        Category::House
+    );
+}
+
+#[test]
+fn houses_touch_when_less_than_half_a_metre_is_between_them() {
+    let mut map = Map::new(0.5);
+    // more than 60 buildings far apart make no town, so the town is one row and its neighbours
+    for i in 0..70_u32 {
+        map.house(
+            i64::from(i) + 100,
+            (f64::from(i) * 30.0, 200.0),
+            8.0,
+            8.0,
+            HOUSE,
+        );
+    }
+    map.house(1, (0.0, 160.0), 8.0, 8.0, HOUSE);
+    map.house(2, (8.4, 160.0), 8.0, 8.0, HOUSE);
+    map.house(3, (17.0, 160.0), 8.0, 8.0, HOUSE);
+    let read = map.read();
+    let found = groups(&read.sites, map.scale());
+    let roles = roles(&read.sites, &found, map.scale());
+    let touches = touching(&read.sites, &found, &roles, map.scale());
+    let of: Vec<BuildingId> = read
+        .sites
+        .iter()
+        .zip(&touches)
+        .filter_map(|(site, &touches)| touches.then_some(site.id))
+        .collect();
+    assert_eq!(of, [BuildingId::Way(1), BuildingId::Way(2)]);
+}
+
+#[test]
+fn a_long_house_gets_a_long_model() {
+    let models = [
+        model("square", Category::House, 10.0, 10.0),
+        // long side first or second: the longer side goes with the longer
+        model("long", Category::House, 6.0, 16.0),
+    ];
+    let set = ModelSet::new(&models);
+    assert_eq!(chosen(&plain(16.0, 6.0), village(), &set), Some("long"));
+    assert_eq!(chosen(&plain(10.0, 9.0), village(), &set), Some("square"));
+}
+
+#[test]
+fn what_fits_counts_before_a_better_score() {
+    let mut models = [
+        model("fits", Category::House, 12.4, 8.0),
+        model("large", Category::House, 12.6, 8.0),
+    ];
+    models[1].weight = 10.0;
+    let set = ModelSet::new(&models);
+    assert_eq!(chosen(&plain(10.0, 8.0), village(), &set), Some("fits"));
+    // a landmark takes the best whatever its size
+    let landmark = Standing {
+        group: GroupKind::Village,
+        role: Role::Landmark,
+    };
+    assert_eq!(chosen(&plain(10.0, 8.0), landmark, &set), Some("large"));
+}
+
+#[test]
+fn nothing_fits_takes_the_nearest_size() {
+    let mut models = [
+        model("near", Category::House, 14.0, 9.0),
+        model("far", Category::House, 30.0, 20.0),
+    ];
+    models[1].weight = 10.0;
+    let set = ModelSet::new(&models);
+    assert_eq!(chosen(&plain(6.0, 5.0), village(), &set), Some("near"));
+}
+
+#[test]
+fn storeys_entrances_loot_and_weight_count() {
+    let base = model("a", Category::House, 10.0, 8.0);
+    let better = |change: &dyn Fn(&mut BuildingModel), tags: &[(&str, &str)]| {
+        let mut other = model("b", Category::House, 10.0, 8.0);
+        change(&mut other);
+        let house = site(1, (0.0, 0.0), 10.0, 8.0, tags);
+        let models = [base.clone(), other];
+        let set = ModelSet::new(&models);
+        for seed in 0..8 {
+            let found = provisional(&house, Category::House, village(), &set, seed);
+            assert_eq!(path_of(found), Some("b"), "{tags:?} {seed}");
+        }
+    };
+    better(&|m| m.shape.enterable = true, HOUSE);
+    better(&|m| m.loot = true, HOUSE);
+    better(&|m| m.weight = 1.1, HOUSE);
+    let levels = [("building", "yes"), ("building:levels", "2")];
+    better(&|m| m.storeys = 2, &levels);
+    better(
+        &|m| m.storeys = 3,
+        &[("building", "yes"), ("building:levels", "4")],
+    );
+}
+
+#[test]
+fn a_city_model_goes_to_the_town_when_both_fit() {
+    let mut models = [
+        model("city", Category::House, 10.0, 8.0),
+        model("village", Category::House, 10.0, 8.0),
+        model("rural", Category::House, 10.0, 8.0),
+    ];
+    models[0].style = Style::City;
+    models[1].style = Style::Village;
+    models[2].style = Style::Rural;
+    let set = ModelSet::new(&models);
+    let house = plain(10.0, 8.0);
+    for seed in 0..16 {
+        let of = |group| {
+            let found = provisional(&house, Category::House, main_in(group), &set, seed);
+            path_of(found).unwrap()
+        };
+        assert_eq!(of(GroupKind::Town), "city");
+        assert_eq!(of(GroupKind::Village), "village");
+        assert_eq!(of(GroupKind::Farm), "rural");
+        assert!(["village", "rural"].contains(&of(GroupKind::Single)));
+    }
+}
+
+#[test]
+fn an_empty_category_uses_its_neighbour_and_then_none() {
+    let models = [
+        model("barn", Category::Barn, 10.0, 8.0),
+        model("shed", Category::Shed, 4.0, 3.0),
+    ];
+    let set = ModelSet::new(&models);
+    let of = |category| {
+        let found = provisional(&plain(10.0, 8.0), category, village(), &set, 0);
+        path_of(found)
+    };
+    assert_eq!(of(Category::Stable), Some("barn"));
+    // the second neighbour
+    assert_eq!(of(Category::Workshop), Some("barn"));
+    assert_eq!(of(Category::Garage), Some("shed"));
+    assert_eq!(of(Category::House), None);
+    assert_eq!(of(Category::Office), None);
+    assert_eq!(of(Category::Station), None);
+    assert_eq!(
+        neighbours(Category::Chapel),
+        [Category::Church, Category::Hut]
+    );
+    assert_eq!(neighbours(Category::Station), []);
+}
+
+#[test]
+fn special_is_never_chosen() {
+    let mut models = vec![
+        model("special", Category::Special, 10.0, 8.0),
+        model("never", Category::House, 10.0, 8.0),
+    ];
+    models[1].weight = 0.0;
+    let set = ModelSet::new(&models);
+    let house = plain(10.0, 8.0);
+    for category in [Category::Special, Category::House, Category::Office] {
+        let found = provisional(&house, category, village(), &set, 0);
+        assert_eq!(path_of(found), None, "{category:?}");
+    }
+    let larger = model("x", Category::Special, 20.0, 20.0);
+    assert_eq!(path_of(smaller(&larger, &set)), None);
+    assert_eq!(path_of(shorter(&larger, &set)), None);
+}
+
+#[test]
+fn a_smaller_model_is_the_next_by_area() {
+    let models = [
+        model("a", Category::Church, 30.0, 20.0),
+        model("b", Category::Church, 20.0, 10.0),
+        model("c", Category::Church, 10.0, 8.0),
+        model("d", Category::Chapel, 25.0, 15.0),
+    ];
+    let set = ModelSet::new(&models);
+    assert_eq!(path_of(smaller(&models[0], &set)), Some("b"));
+    assert_eq!(path_of(smaller(&models[1], &set)), Some("c"));
+    assert_eq!(path_of(smaller(&models[2], &set)), None);
+}
+
+#[test]
+fn a_lower_barn_is_found_although_both_have_one_storey() {
+    let mut models = [
+        model("high", Category::Barn, 20.0, 10.0),
+        model("low", Category::Barn, 30.0, 10.0),
+        model("lowest", Category::Barn, 20.0, 10.0),
+    ];
+    models[0].shape.height = 9.0;
+    models[1].shape.height = 7.0;
+    models[2].shape.height = 4.0;
+    let set = ModelSet::new(&models);
+    assert_eq!(path_of(shorter(&models[0], &set)), Some("low"));
+    assert_eq!(path_of(shorter(&models[1], &set)), Some("lowest"));
+    assert_eq!(path_of(shorter(&models[2], &set)), None);
+}
+
+/// Three models alike and 40 houses in a line, 20 m apart.
+fn alike() -> (Vec<BuildingModel>, Vec<Site>) {
+    let models = ["a", "b", "c", "d", "e"]
+        .iter()
+        .map(|p| model(p, Category::House, 10.0, 8.0))
+        .collect();
+    let sites = (0..40_u32)
+        .map(|i| site(i64::from(i), (f64::from(i) * 20.0, 0.0), 10.0, 8.0, HOUSE))
+        .collect();
+    (models, sites)
+}
+
+fn first_choice<'a>(
+    sites: &[Site],
+    set: &ModelSet<'a>,
+    seed: u64,
+) -> Vec<(usize, &'a BuildingModel)> {
+    sites
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let found = provisional(s, Category::House, village(), set, seed);
+            (i, found.unwrap())
+        })
+        .collect()
+}
+
+fn paths<'a>(models: &[&'a BuildingModel]) -> Vec<&'a str> {
+    models.iter().map(|m| m.path.as_str()).collect()
+}
+
+#[test]
+fn another_seed_gives_other_ties() {
+    let (models, sites) = alike();
+    let set = ModelSet::new(&models);
+    let of = |seed| {
+        first_choice(&sites, &set, seed)
+            .into_iter()
+            .map(|(_, m)| m.path.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of(1), of(1));
+    assert_ne!(of(1), of(2));
+}
+
+#[test]
+fn neighbours_differ_when_a_similar_model_exists() {
+    let (models, sites) = alike();
+    let set = ModelSet::new(&models);
+    let chosen = first_choice(&sites, &set, 0);
+    let standing = vec![village(); sites.len()];
+    let varied = vary(&chosen, &sites, &standing, &set, 0, &mut |_, _, _| true);
+    for window in paths(&varied).windows(4) {
+        let mut seen = window.to_vec();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), 4, "{window:?}");
+    }
+}
+
+#[test]
+fn vary_keeps_the_size_within_10_percent() {
+    let models = [
+        model("a", Category::House, 10.0, 8.0),
+        model("long", Category::House, 11.1, 8.0),
+        model("wide", Category::House, 10.0, 8.9),
+        model("near", Category::House, 8.7, 10.9),
+    ];
+    let set = ModelSet::new(&models);
+    let sites: Vec<Site> = (0..4)
+        .map(|i| {
+            site(
+                i,
+                (f64::from(u8::try_from(i).unwrap()) * 20.0, 0.0),
+                10.0,
+                8.0,
+                HOUSE,
+            )
+        })
+        .collect();
+    let chosen: Vec<(usize, &BuildingModel)> = (0..4).map(|i| (i, &models[0])).collect();
+    let standing = vec![village(); 4];
+    let varied = vary(&chosen, &sites, &standing, &set, 0, &mut |_, _, _| true);
+    assert_eq!(paths(&varied), ["a", "near", "a", "a"]);
+    // and only where it fits
+    let mut asked = Vec::new();
+    let varied = vary(
+        &chosen,
+        &sites,
+        &standing,
+        &set,
+        0,
+        &mut |i, now, instead| {
+            asked.push((i, now.path.clone(), instead.path.clone()));
+            false
+        },
+    );
+    assert_eq!(paths(&varied), ["a", "a", "a", "a"]);
+    assert_eq!(asked[0], (1, "a".to_string(), "near".to_string()));
+    assert_eq!(asked.len(), 3);
+}
+
+#[test]
+fn row_houses_and_landmarks_keep_their_model() {
+    let models = [
+        model("a", Category::House, 10.0, 8.0),
+        model("b", Category::House, 10.0, 8.0),
+        model("r", Category::RowHouse, 10.0, 8.0),
+        model("s", Category::RowHouse, 10.0, 8.0),
+    ];
+    let set = ModelSet::new(&models);
+    let sites: Vec<Site> = (0..3)
+        .map(|i| {
+            site(
+                i,
+                (0.0, f64::from(u8::try_from(i).unwrap()) * 20.0),
+                10.0,
+                8.0,
+                HOUSE,
+            )
+        })
+        .collect();
+    let chosen = [(0, &models[2]), (1, &models[2]), (2, &models[0])];
+    let mut standing = vec![village(); 3];
+    let varied = vary(&chosen, &sites, &standing, &set, 0, &mut |_, _, _| true);
+    assert_eq!(paths(&varied), ["r", "r", "a"]);
+    let chosen = [(0, &models[0]), (1, &models[0])];
+    standing[1].role = Role::Landmark;
+    let varied = vary(&chosen, &sites, &standing, &set, 0, &mut |_, _, _| true);
+    assert_eq!(paths(&varied), ["a", "a"]);
+}
+
+#[test]
+fn the_choice_does_not_depend_on_the_order() {
+    let (mut models, sites) = alike();
+    let standing = vec![village(); sites.len()];
+    let run = |models: &[BuildingModel], reverse: bool| {
+        let set = ModelSet::new(models);
+        let mut chosen = first_choice(&sites, &set, 7);
+        if reverse {
+            chosen.reverse();
+        }
+        let varied = vary(&chosen, &sites, &standing, &set, 7, &mut |_, _, _| true);
+        let mut by_site: Vec<(usize, String)> = chosen
+            .iter()
+            .zip(varied)
+            .map(|(&(i, _), m)| (i, m.path.clone()))
+            .collect();
+        by_site.sort();
+        by_site
+    };
+    let forward = run(&models, false);
+    assert_eq!(forward, run(&models, true));
+    models.reverse();
+    assert_eq!(forward, run(&models, false));
 }

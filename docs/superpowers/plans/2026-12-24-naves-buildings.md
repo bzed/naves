@@ -313,10 +313,15 @@ pub fn roles(sites: &[Site], groups: &[Group], scale: &Scale) -> Vec<Role>;
 pub struct ModelSet<'a> { /* models by category, sorted by path */ }
 impl<'a> ModelSet<'a> { pub fn new(models: &'a [BuildingModel]) -> ModelSet<'a>; }
 pub fn category(site: &Site, group: GroupKind, role: Role, first_on_farm: bool, touches: bool) -> Category;
-/// Rules 1 to 4 and 6 of 6.5, looking only at the site itself. None: no category has a model.
-pub fn provisional<'a>(site: &Site, category: Category, set: &ModelSet<'a>, seed: u64) -> Option<&'a BuildingModel>;
+pub struct Standing { pub group: GroupKind, pub role: Role }
+/// What an empty category takes its models from.
+pub fn neighbours(category: Category) -> &'static [Category];
+/// Per site: a main building of a town with less than 0.5 m to another one (rule 2).
+pub fn touching(sites: &[Site], groups: &[Group], roles: &[Role], scale: &Scale) -> Vec<bool>;
+/// Rules 1 to 4 and 6 of 6.5, looking only at the site itself. None: neither the category nor a neighbour has a model.
+pub fn provisional<'a>(site: &Site, category: Category, standing: Standing, set: &ModelSet<'a>, seed: u64) -> Option<&'a BuildingModel>;
 /// Rule 5, over the chosen sites in the order of their ids.
-pub fn vary<'a>(chosen: &[(usize, &'a BuildingModel)], sites: &[Site], set: &ModelSet<'a>, seed: u64,
+pub fn vary<'a>(chosen: &[(usize, &'a BuildingModel)], sites: &[Site], standing: &[Standing] /* of every site */, set: &ModelSet<'a>, seed: u64,
     fits: &mut dyn FnMut(usize /* site */, &BuildingModel /* now */, &BuildingModel /* instead */) -> bool) -> Vec<&'a BuildingModel>;
 /// The next smaller model of the category (area), for a landmark that does not fit; or the next lower one by `shape.height` (halls all have one storey), for a site without a height.
 pub fn smaller<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel>;

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use naves_core::buildings::{BuildingModel, Category, Style};
+use naves_core::buildings::{BuildingModel, Category, Style, neighbours};
 use naves_export::building_catalog::{
     BuildingCatalog, BuildingCatalogError, is_building, is_house, parse_tags,
 };
@@ -599,24 +599,30 @@ fn the_shipped_tag_file_parses() {
     assert!(tags.models.keys().all(|path| is_building(path)), "{tags:?}");
 }
 
-/// The categories of Task 9's neighbour table of `docs/superpowers/plans/2026-12-24-naves-buildings.md`: what an
-/// empty category takes its models from.
-const NEIGHBOURS: [(Category, &[Category]); 15] = [
-    (Category::RowHouse, &[Category::House]),
-    (Category::Apartment, &[Category::House]),
-    (Category::Office, &[Category::Shop, Category::House]),
-    (Category::Hotel, &[Category::Apartment]),
-    (Category::Chapel, &[Category::Church, Category::Hut]),
-    (Category::School, &[Category::Office]),
-    (Category::Hospital, &[Category::School]),
-    (Category::FireStation, &[Category::Garage]),
-    (Category::Police, &[Category::Office]),
-    (Category::Stable, &[Category::Barn]),
-    (Category::Greenhouse, &[Category::Shed]),
-    (Category::Workshop, &[Category::Warehouse, Category::Barn]),
-    (Category::Industrial, &[Category::Warehouse]),
-    (Category::Garage, &[Category::Shed]),
-    (Category::Hut, &[Category::Shed]),
+/// The categories that have no neighbour in [`neighbours`] and so need models of their own, and all others that
+/// are chosen: none of those may be left without a model. Stations are not built and `special` is never chosen.
+const CHOSEN: [Category; 21] = [
+    Category::House,
+    Category::RowHouse,
+    Category::Apartment,
+    Category::Shop,
+    Category::Office,
+    Category::Hotel,
+    Category::Church,
+    Category::Chapel,
+    Category::School,
+    Category::Hospital,
+    Category::FireStation,
+    Category::Police,
+    Category::Barn,
+    Category::Stable,
+    Category::Greenhouse,
+    Category::Workshop,
+    Category::Warehouse,
+    Category::Industrial,
+    Category::Garage,
+    Category::Shed,
+    Category::Hut,
 ];
 
 #[test]
@@ -630,20 +636,11 @@ fn every_category_that_is_chosen_has_a_model() {
         let mut models = catalog.models().iter();
         models.any(|m| m.category == category && m.shape.enterable && m.weight > 0.0)
     };
-    for category in [
-        Category::House,
-        Category::Shop,
-        Category::Church,
-        Category::Barn,
-        Category::Warehouse,
-        Category::Shed,
-    ] {
-        assert!(has(category), "{category:?} has no neighbour and no model");
-    }
-    for (category, neighbours) in NEIGHBOURS {
+    for category in CHOSEN {
+        let others = neighbours(category);
         assert!(
-            has(category) || neighbours.iter().any(|other| has(*other)),
-            "{category:?} has no model, and none of {neighbours:?} has one"
+            has(category) || others.iter().any(|other| has(*other)),
+            "{category:?} has no model, and none of {others:?} has one"
         );
     }
 }

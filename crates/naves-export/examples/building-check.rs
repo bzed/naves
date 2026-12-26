@@ -7,9 +7,14 @@
 //!
 //! `cargo run --release -p naves-export --example building-check streets <project dir> [dump dir]`
 //! `cargo run --release -p naves-export --example building-check sites <project dir>`
+//! `cargo run --release -p naves-export --example building-check models <project dir>`
 //!
 //! `sites` reads and groups the buildings of the project's copy of OpenStreetMap (design 6.3; without the user's
 //! edits, and without the DayZ tools) and prints how many there are, what is left out and the groups and roles.
+//!
+//! `models` also gives each of them a model (design 6.5) from the catalogue of the installed DayZ Server, as if all
+//! buildings were chosen and every model taken for variety had room. It prints the categories, the most used models
+//! before and after variety, how many fit and random examples, to judge by eye.
 //!
 //! `streets` is rule 1 of design 6.6, the small streets: junction pieces by kind, overlays and joins, components, road
 //! length by family, the pieces of the 7 m road by colour, the steps at the ends of the decks, the pieces that lie off
@@ -37,18 +42,23 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
 
-use naves_core::buildings::{groups, read_sites, roles};
+use naves_core::buildings::{
+    BuildingModel, Category, Group, GroupKind, ModelSet, Role, Site, Standing, category, groups,
+    provisional, read_sites, roles, touching, vary,
+};
 use naves_core::features::FeatureKind;
+use naves_core::fill::rng::hash_of;
 use naves_core::heightmap::MapGeo;
 use naves_core::osmcopy::project_data;
 use naves_core::project::Project;
 use naves_core::surface::SurfaceClass;
+use naves_export::building_catalog::BuildingCatalog;
 use naves_export::generate::{Generated, Stages, StreetPieces, generate_with};
 use naves_export::tools::Tools;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | sites <project dir>";
+const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | sites <project dir> | models <project dir>";
 
 /// A piece further from its line than this is off it, in metres.
 const OFF_LINE_M: f64 = 4.0;
@@ -105,6 +115,9 @@ fn main() -> Result<()> {
     if command == "sites" {
         return sites(Path::new(&dir));
     }
+    if command == "models" {
+        return models(Path::new(&dir));
+    }
     if command != "streets" {
         return Err(USAGE.into());
     }
@@ -134,6 +147,225 @@ fn main() -> Result<()> {
     print_table(&runs);
     let outs: Vec<&Generated> = runs.iter().map(|r| &r.0).collect();
     print_lots(&outs);
+    Ok(())
+}
+
+/// What [`choose`] found for one site.
+struct Choice<'a> {
+    wanted: Category,
+    standing: Standing,
+    first: Option<&'a BuildingModel>,
+    model: Option<&'a BuildingModel>,
+}
+
+/// The category and the models of every site; all count as chosen.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "every index is one of the sites, and every list is as long as they are"
+)]
+fn choose<'a>(
+    sites: &[Site],
+    found: &[Group],
+    all_roles: &[Role],
+    project: &Project,
+    set: &ModelSet<'a>,
+) -> Vec<Choice<'a>> {
+    let seed = project.buildings.seed;
+    let touches = touching(sites, found, all_roles, &project.scale);
+    let mut standing = vec![
+        Standing {
+            group: GroupKind::Single,
+            role: Role::Main
+        };
+        sites.len()
+    ];
+    // the dwelling of a farm: until roads are asked, its largest main building
+    let mut first_on_farm = vec![false; sites.len()];
+    for group in found {
+        for &i in &group.members {
+            standing[i] = Standing {
+                group: group.kind,
+                role: all_roles[i],
+            };
+        }
+        let largest = group
+            .members
+            .iter()
+            .filter(|&&i| all_roles[i] == Role::Main)
+            .max_by(|&&a, &&b| {
+                sites[a]
+                    .area_m2
+                    .total_cmp(&sites[b].area_m2)
+                    .then(b.cmp(&a))
+            });
+        if group.kind == GroupKind::Farm
+            && let Some(&i) = largest
+        {
+            first_on_farm[i] = true;
+        }
+    }
+    let mut choices: Vec<Choice<'a>> = sites
+        .iter()
+        .enumerate()
+        .map(|(i, site)| {
+            let at = standing[i];
+            let wanted = category(site, at.group, at.role, first_on_farm[i], touches[i]);
+            let first = provisional(site, wanted, at, set, seed);
+            Choice {
+                wanted,
+                standing: at,
+                first,
+                model: first,
+            }
+        })
+        .collect();
+    let chosen: Vec<(usize, &BuildingModel)> = choices
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| Some((i, c.first?)))
+        .collect();
+    let varied = vary(&chosen, sites, &standing, set, seed, &mut |_, _, _| true);
+    for (&(i, _), model) in chosen.iter().zip(varied) {
+        choices[i].model = Some(model);
+    }
+    choices
+}
+
+/// The longer and the shorter side of a rectangle with these half sides.
+fn size((a, b): (f64, f64)) -> (f64, f64) {
+    (2.0 * a.max(b), 2.0 * a.min(b))
+}
+
+fn within(site: &Site, model: &BuildingModel) -> bool {
+    let ((long, short), (l, w)) = (size(model.shape.rect.half), size(site.rect.half));
+    let fits = |model: f64, real: f64| (0.7 * real..=1.25 * real).contains(&model);
+    fits(long, l) && fits(short, w)
+}
+
+fn file_name(model: &BuildingModel) -> &str {
+    model.path.rsplit('\\').next().unwrap_or(&model.path)
+}
+
+/// The ten models with the most sites, with their share of all sites that have a model.
+fn print_most_used<'a>(title: &str, models: impl Iterator<Item = &'a BuildingModel>) {
+    let mut used: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut all = 0;
+    for model in models {
+        *used.entry(file_name(model)).or_default() += 1;
+        all += 1;
+    }
+    let distinct = used.len();
+    let mut used: Vec<(&str, usize)> = used.into_iter().collect();
+    used.sort_by_key(|&(name, n)| (usize::MAX - n, name));
+    println!("most used {title} ({distinct} different models in all):");
+    for (name, n) in used.iter().take(10) {
+        println!(
+            "  {n:5} {:5.1} % {name}",
+            100.0 * *n as f64 / f64::from(all)
+        );
+    }
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "every index is one of the sites, and every list is as long as they are"
+)]
+fn models(dir: &Path) -> Result<()> {
+    let project = Project::load(dir)?;
+    let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
+    let frame = MapGeo::new(&project)?;
+    let tools = Tools::locate()?;
+    let started = Instant::now();
+    let catalog = BuildingCatalog::open(&tools.dayz_server, &tools.cache_dir)?;
+    let catalog_s = started.elapsed().as_secs_f64();
+    let read = read_sites(&data, &frame, &project.scale);
+    let sites = &read.sites;
+    let found = groups(sites, &project.scale);
+    let all_roles = roles(sites, &found, &project.scale);
+    let started = Instant::now();
+    let set = ModelSet::new(catalog.models());
+    let choices = choose(sites, &found, &all_roles, &project, &set);
+    let choose_s = started.elapsed().as_secs_f64();
+    println!(
+        "sites: {}; catalogue: {} models ({catalog_s:.3} s); choosing: {choose_s:.3} s",
+        sites.len(),
+        catalog.models().len()
+    );
+    // (sites, of those with a neighbour's model, without a model)
+    let mut categories: BTreeMap<Category, (usize, usize, usize)> = BTreeMap::new();
+    let (mut with, mut fit_first, mut fit, mut enterable, mut changed) = (0, 0, 0, 0, 0);
+    let mut models_chosen: BTreeSet<&str> = BTreeSet::new();
+    let mut enterable_models: BTreeSet<&str> = BTreeSet::new();
+    let mut dwelling_landmarks = 0;
+    for (site, choice) in sites.iter().zip(&choices) {
+        let entry = categories.entry(choice.wanted).or_default();
+        entry.0 += 1;
+        if choice.standing.role == Role::Landmark
+            && matches!(
+                choice.wanted,
+                Category::House | Category::Apartment | Category::Barn
+            )
+        {
+            dwelling_landmarks += 1;
+        }
+        let (Some(first), Some(model)) = (choice.first, choice.model) else {
+            entry.2 += 1;
+            continue;
+        };
+        with += 1;
+        entry.1 += usize::from(model.category != choice.wanted);
+        fit_first += usize::from(within(site, first));
+        fit += usize::from(within(site, model));
+        changed += usize::from(first.path != model.path);
+        models_chosen.insert(&model.path);
+        if model.shape.enterable {
+            enterable += 1;
+            enterable_models.insert(&model.path);
+        }
+    }
+    println!("category: sites, with a neighbour's model, without a model");
+    for (wanted, (n, neighbour, none)) in &categories {
+        println!("  {wanted:?}: {n}, {neighbour}, {none}");
+    }
+    println!(
+        "with a model {with}, without {}; fit within 0.7 to 1.25: {fit_first} before variety, {fit} after; \
+         changed by variety: {changed}",
+        sites.len() - with
+    );
+    println!(
+        "can be entered: {enterable} sites; {} of {} models chosen",
+        enterable_models.len(),
+        models_chosen.len()
+    );
+    println!("landmarks with a house or barn category: {dwelling_landmarks}");
+    print_most_used("before variety", choices.iter().filter_map(|c| c.first));
+    print_most_used("after variety", choices.iter().filter_map(|c| c.model));
+    println!("examples (site long x short -> model long x short):");
+    let mut picks: Vec<usize> = (0..sites.len()).collect();
+    picks.sort_by_key(|&i| hash_of(1, &["example", &sites[i].id.object().feature], (0, 0), 0));
+    for &i in picks.iter().take(15) {
+        let (site, choice) = (&sites[i], &choices[i]);
+        let tags: Vec<String> = ["building", "amenity", "shop", "tourism", "building:levels"]
+            .iter()
+            .filter_map(|&k| Some(format!("{k}={}", site.tags.get(k)?)))
+            .collect();
+        let (l, w) = size(site.rect.half);
+        let chosen = choice.model.map_or_else(
+            || "none".to_string(),
+            |m| {
+                let (a, b) = size(m.shape.rect.half);
+                format!("{} {a:.1} x {b:.1}", file_name(m))
+            },
+        );
+        println!(
+            "  {} [{}] {:?}/{:?} {:?}: {l:.1} x {w:.1} -> {chosen}",
+            site.id.object().feature,
+            tags.join(" "),
+            choice.standing.group,
+            choice.standing.role,
+            choice.wanted,
+        );
+    }
     Ok(())
 }
 
