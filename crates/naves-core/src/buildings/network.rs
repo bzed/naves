@@ -29,7 +29,7 @@ use crate::roadnet::{
 mod served;
 
 pub use served::{
-    Served, StreetClass, driveways, exempt, farm_roads, service_roads, street_classes,
+    Served, StreetClass, at_lots, driveways, exempt, farm_roads, service_roads, street_classes,
 };
 
 /// So near to a building of a village or town, in real metres from the wall, a road is inside.

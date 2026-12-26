@@ -122,7 +122,7 @@ It extends the `ModelCatalog` of the `model-catalog` branch. A mod's models can 
    nearest such road that vehicles use, driveways excepted, within 40 m of its wall in reality. Its place in the row is its foot point along that road. A corner building belongs
    to the nearer road; ties go to the bigger road, then the lower way id. Main buildings without such a road form the *yard* of their block. Choosing service roads needs the chosen
    buildings and the sides need the roads, so the order is:
-   (a) narrow blocks (6.6, rule 5), which need only streets and landmarks; (b) nearest road and choice (6.4); (c) service roads and driveways (6.6, rules 3 and 4); (d) the final sides. After (d) the length limit of
+   (a) narrow blocks (6.6, rule 5), which need only streets and landmarks; (b) nearest road and choice (6.4); (c) driveways, then service roads (6.6, rules 4 and 3); (d) the final sides. After (d) the length limit of
    each side that changed is checked again, and what is left of the budget is handed out **once** to buildings that lost their place in (b).
 
 ### 6.4 Who stays
@@ -182,8 +182,9 @@ The plan hands a list to the road stage, applied before the clean-up:
    goes on to another place keeps its surface. A road ends there if all that can be reached
    from it without passing one of its two ends serves this farm or nothing.
 3. **Service roads** in villages, towns and farms go unless they serve something that stays: they are the nearest vehicle road of a chosen building, lead to a lot,
+   have a driveway or a car park aisle that stays starting at them,
    or join two roads that no other paved road joins. Dead ends are cut back to the last building they serve. A road that mostly lies away from the buildings of the place stays.
-4. **Driveways** (painted paths) stay only up to a building that stays, and end at its wall after placing.
+4. **Driveways** (painted paths) stay only up to a building that stays, and end at its wall after placing. A turning loop is kept whole or cut before it.
 5. **Blocks too narrow for houses**: where the free ground between streets is less than 16 m wide, the least important small street that separates the block from the next
    one is removed. Taking out an edge between two blocks never cuts the network. Main roads and streets with a landmark on them are never taken.
 

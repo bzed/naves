@@ -367,12 +367,15 @@ pub struct Served<'a> { pub sites: &'a [Site], pub groups: &'a [Group], pub chos
     pub scale: &'a Scale }
 /// Needs only the groups, not who was chosen.
 pub fn grey_roads(graph: &RoadGraph, sites: &[Site], groups: &[Group], scale: &Scale, out: &mut RoadChanges);
-pub fn farm_roads(graph: &RoadGraph, served: &Served, exempt: &dyn Fn(&Stretch) -> bool, out: &mut RoadChanges);
-pub fn service_roads(graph: &RoadGraph, served: &Served, exempt: &dyn Fn(&Stretch) -> bool, out: &mut RoadChanges);
+/// In this order: `service_roads` reads in `out` which driveways stay.
+pub fn farm_roads(graph: &RoadGraph, served: &Served, exempt: &dyn Fn(&Stretch) -> bool, at_lots: &dyn Fn(&Stretch) -> bool, out: &mut RoadChanges);
 pub fn driveways(features: &[Feature], served: &Served, lots: &[LotArea], out: &mut RoadChanges);
+pub fn service_roads(graph: &RoadGraph, features: &[Feature], served: &Served, exempt: &dyn Fn(&Stretch) -> bool, out: &mut RoadChanges);
 /// Never changed: held by the user, bridge, tunnel, roundabout, main road; inside a lot, or as near to one as `lot::paving::beside` looks
 /// (`core_reach_m(half width, cell) + cell`).
 pub fn exempt(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool;
+/// Only the part about the lots: a farm road leads on to a lot also past a road the user holds or a bridge.
+pub fn at_lots(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool;
 ```
 
 **Done in two parts, each with its own review:** 10a `RoadChanges`, `apply`, `grey_roads`, the wiring in `generate.rs` and the report; 10b `street_classes`, `exempt`, `farm_roads`, `service_roads`, `driveways`.
@@ -383,7 +386,8 @@ pub fn exempt(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool;
 - **`street_classes`** gives no class to a way with an unknown or missing `highway` value, to one marked `naves:keep=yes` and to a parking aisle. A stretch made partly of such a way is never changed.
 - **Farm road**: a `service`, `residential` or `unclassified` stretch that only buildings of one farm stand at, and that ends there: all that can be reached from it without passing one of its two end nodes serves this farm or nothing. That end is where the farm hangs on the network (it takes the place of the "main road of the group").
   It goes on if this leads to a building of another group, a `tertiary` road or above, a lot, the edge of the map or more than 200 stretches. What lies behind the end is judged at once, so a yard with a ring of roads has one surface. All buildings count, chosen or not. The class comes from `street_classes`, because after Task 7 a residential and a tertiary road have the same family and may be one stretch.
-- **Service road** (farms, villages, towns): stays when a chosen building stands at it, when a lot is within `exempt`'s reach, or when it joins paved roads that are not joined otherwise (a track is no way round; the search gives up after 5000 stretches, and the road then stays). Dead ends are cut 2 m behind the foot point of the last building they serve, never shorter than 15 m, never on a level crossing, and only if that saves 10 m.
+- **Service road** (farms, villages, towns): stays when a chosen building stands at it, when a lot is within `exempt`'s reach, when a street path that stays begins at it, or when it joins paved roads that are not joined otherwise (a track or a road that became gravel is no way round for a paved one; the search gives up after 5000 stretches, and the road then stays). Dead ends are cut 2 m behind the foot point of the last building they serve, never shorter than 15 m, never on a level crossing, and only if that saves 10 m.
+  A path that stays (a driveway, or an aisle of a car park, also one the user holds) counts like a building at the place where it leaves the road; at a node with other roads it needs only the last of them. A driveway that goes holds nothing.
   Judged in the order of stretch ids, on the graph with the changes so far; when one goes, the roads at its ends are judged again. Only what lies at least half beside buildings of a place goes, or a dead end that ends at such buildings with no chosen one near: a road from a village into the mountains stays. A road stays if a bridge or tunnel would end in nothing without it.
 - **The default is brown** (maintainer, 2026-12-26: "stick to the livonia/chernarus version, we can decide later"): `StreetPieces::Brown`, no grey parts and no split, also with small streets on; the report then lists the small streets with `small_street` only.
   The grey roads below stay in the code as an option that is off (`StreetPieces::Grey`, `GreyBrownSideArms`), chosen by tests and `building-check`, not by a project. The choice is made later.
@@ -402,7 +406,8 @@ pub fn exempt(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool;
   keeps it would still count as a town street.
 - **`exempt`** takes the width of `City` for a small street, as `paving::beside` does, so that both see the same roads near a lot.
 - **Report**: each street that was changed is listed with its rule (design 6.6), also those of rule 1. This has to be there **before `SMALL_STREETS_ENABLED` can go on**.
-- **Driveways** of dropped buildings go; one that passes a chosen building ends at that building's foot point here and at the wall in Task 14. One stays as far as the last driveway that hangs on it and stays. One that comes back to the road, or is joined to no road, stays whole or goes whole. Those at a lot, at the edge of the map or without a class are not touched.
+- **Driveways** of dropped buildings go; one that passes a chosen building ends at that building's foot point here and at the wall in Task 14. One stays as far as the last driveway that hangs on it and stays. One that comes back to the road, or is joined to no road, stays whole or goes whole. No turning loop is left open: a driveway is cut before a loop or behind it, two that stay and meet both go on to that place, and unneeded ones that close such a loop over at most 50 m (real) stay with it. Those at a lot (within their own width: the lot step does not look at painted paths), at the edge of the map or without a class are not touched.
+  Which ones stay depends on the buildings and on all roads, not on the service roads that go: the rule comes before `service_roads`.
 
 - [ ] **Step 1: Failing tests:** for each rule one case that applies and one that must not: `a_farm_lane_becomes_gravel`, `a_road_to_the_next_village_stays_paved`; `a_service_road_of_a_dropped_house_goes`, `one_of_a_chosen_house_is_cut_behind_it`, `one_that_joins_two_roads_stays_only_if_needed`; `a_kept_road_is_untouched`; `a_main_road_is_untouched`;
   `aisles_of_a_farm_car_park_are_untouched` and `the_lot_keeps_its_surface` (`surfaces_with_sources` equal with and without); `a_residential_road_that_is_one_stretch_with_a_tertiary_one_is_no_farm_road`; `a_driveway_ends_at_its_house`; `every_7_m_road_in_a_village_is_grey`, `a_tertiary_road_in_a_town_keeps_its_rank_and_barriers`, `a_7_m_road_outside_stays_brown`, `a_road_is_split_at_the_edge_of_the_village`;

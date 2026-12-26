@@ -54,8 +54,8 @@ use std::path::Path;
 use std::time::Instant;
 
 use naves_core::buildings::network::{
-    Extent, RoadChanges, Served, apply, driveways, exempt, farm_roads, grey_roads, service_roads,
-    street_classes,
+    Extent, RoadChanges, Served, apply, at_lots, driveways, exempt, farm_roads, grey_roads,
+    service_roads, street_classes,
 };
 use naves_core::buildings::{
     BuildingModel, Category, Group, GroupKind, ModelSet, Role, Site, Standing, category, fits,
@@ -425,17 +425,15 @@ fn follow(dir: &Path, dump: Option<&Path>) -> Result<()> {
             classes: &classes,
             scale: &project.scale,
         };
-        let untouched = exempt(
-            &lots,
-            project.map_size_m() / f64::from(project.grid.terrain_size),
-        );
+        let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
+        let (untouched, at_lots) = (exempt(&lots, cell_m), at_lots(&lots, cell_m));
         let mut out = RoadChanges::default();
         let started = Instant::now();
-        farm_roads(&graph, &served, &untouched, &mut out);
+        farm_roads(&graph, &served, &untouched, &at_lots, &mut out);
         let farm_s = started.elapsed().as_secs_f64();
-        service_roads(&graph, &served, &untouched, &mut out);
-        let service_s = started.elapsed().as_secs_f64() - farm_s;
         driveways(&features, &served, &lots, &mut out);
+        let driveways_s = started.elapsed().as_secs_f64() - farm_s;
+        service_roads(&graph, &features, &served, &untouched, &mut out);
         let all_s = started.elapsed().as_secs_f64();
         let after = apply(&graph, &out);
         println!(
@@ -451,10 +449,12 @@ fn follow(dir: &Path, dump: Option<&Path>) -> Result<()> {
         let told = told(&features, &graph, &out);
         print_told(&told);
         let orphans = orphans(&features, &graph, &after, &out);
-        println!("driveways that stay but begin at no road any more: {orphans:?}");
         println!(
-            "time: {all_s:.3} s (farm roads {farm_s:.3}, service roads {service_s:.3}, driveways {:.3})",
-            all_s - farm_s - service_s
+            "places where a driveway or aisle that stays met a road and now meets none (there must be none): {orphans:?}"
+        );
+        println!(
+            "time: {all_s:.3} s (farm roads {farm_s:.3}, driveways {driveways_s:.3}, service roads {:.3})",
+            all_s - farm_s - driveways_s
         );
         if let Some(dump) = dump {
             write_changes(dump, name, &told)?;
@@ -618,14 +618,17 @@ fn told(features: &[Feature], graph: &RoadGraph, out: &RoadChanges) -> Vec<Told>
     told
 }
 
-/// The driveways that stay (all or in part) and began at a road that is no longer there.
-#[expect(clippy::indexing_slicing, reason = "a developer tool; windows of two")]
+/// The driveways and aisles that stay, in the part that stays, and met a road at a place where there is none any more.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a developer tool; windows of two and one point more each time"
+)]
 fn orphans(
     features: &[Feature],
     graph: &RoadGraph,
     after: &RoadGraph,
     out: &RoadChanges,
-) -> Vec<i64> {
+) -> Vec<(i64, (f64, f64))> {
     let on = |graph: &RoadGraph, p: (f64, f64)| {
         let roads = graph.stretches.iter();
         roads
@@ -633,20 +636,27 @@ fn orphans(
             .any(|s| {
                 s.points
                     .windows(2)
-                    .any(|w| segment_distance(p, w[0], w[1]) < 0.1)
+                    .any(|w| segment_distance(p, w[0], w[1]) < 0.01)
             })
     };
-    let paths = features.iter().filter(|f| {
-        matches!(f.kind, FeatureKind::Path { street: true, .. })
-            && out.driveways.get(&f.id) != Some(&Extent::Remove)
-    });
-    paths
-        .filter(|f| {
-            let begins: Vec<_> = f.points.iter().filter(|p| on(graph, **p)).collect();
-            !begins.is_empty() && !begins.iter().any(|p| on(after, **p))
-        })
-        .map(|f| f.way_id)
-        .collect()
+    let mut lost = Vec::new();
+    for f in features {
+        if !matches!(f.kind, FeatureKind::Path { street: true, .. }) {
+            continue;
+        }
+        let (from, to) = match out.driveways.get(&f.id) {
+            Some(Extent::Remove) => continue,
+            Some(Extent::Cut { from_m, to_m }) => (*from_m, *to_m),
+            None => (0.0, f64::INFINITY),
+        };
+        for (n, &p) in f.points.iter().enumerate() {
+            let at = polyline_length(&f.points[..=n]);
+            if from - 0.01 <= at && at <= to + 0.01 && on(graph, p) && !on(after, p) {
+                lost.push((f.way_id, p));
+            }
+        }
+    }
+    lost
 }
 
 fn main() -> Result<()> {

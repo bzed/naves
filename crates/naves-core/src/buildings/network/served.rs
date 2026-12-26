@@ -43,6 +43,9 @@ const LEFT_MIN_M: f64 = 15.0;
 const SAVED_MIN_M: f64 = 10.0;
 /// A driveway is not cut for less than this, in map metres; it is painted, so it can have any length.
 const PAINTED_MIN_M: f64 = 1.0;
+/// Driveways without a building of their own that close a loop with one that stays are a part of it when they are together
+/// not longer than this, in real metres; longer ones are a way of their own.
+const CLOSING_M: f64 = 50.0;
 /// A road that leads on to more stretches than this goes on to another place.
 const REGION_MAX: usize = 200;
 /// Two ends of a road count as not joined otherwise if this many stretches do not tell. It bounds the work for one road.
@@ -164,10 +167,9 @@ fn at_lot(lot: &LotArea, line: &[Point], reach: f64) -> bool {
         })
 }
 
-/// Whether no rule may change a stretch: one that the user holds, a bridge, a tunnel, a part of a roundabout, a main road
-/// (the families of `secondary` and above), and a road in a lot or as near to one as the lot step looks for the roads
-/// that decide its surface (see [`crate::lot::surfaces`]), where a small street counts with the width of a town street.
-pub fn exempt(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool {
+/// Whether a stretch is in a lot or as near to one as the lot step looks for the roads that decide its surface (see
+/// [`crate::lot::surfaces`]), where a small street counts with the width of a town street.
+pub fn at_lots(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool {
     move |s| {
         let family = if s.small_street {
             Family::City
@@ -175,12 +177,21 @@ pub fn exempt(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool {
             s.family
         };
         let reach = core_reach_m(family.width_m() / 2.0, cell_m) + cell_m;
+        lots.iter().any(|lot| at_lot(lot, &s.points, reach))
+    }
+}
+
+/// Whether no rule may change a stretch: one that the user holds, a bridge, a tunnel, a part of a roundabout, a main road
+/// (the families of `secondary` and above), and one at a lot ([`at_lots`]).
+pub fn exempt(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool {
+    let at_lots = at_lots(lots, cell_m);
+    move |s| {
         s.held
             || s.bridge
             || s.tunnel
             || s.roundabout
             || matches!(s.family, Family::Asf1 | Family::Asf2)
-            || lots.iter().any(|lot| at_lot(lot, &s.points, reach))
+            || at_lots(s)
     }
 }
 
@@ -306,6 +317,8 @@ struct Network<'a> {
     graph: &'a RoadGraph,
     served: &'a Served<'a>,
     class: Vec<Option<StreetClass>>,
+    /// Whether a road is not paved, or not any more.
+    track: Vec<bool>,
     /// None for a road that is gone and for a railway.
     left: Vec<Option<Left>>,
     /// The roads at each node, each once.
@@ -318,6 +331,12 @@ impl<'a> Network<'a> {
             graph,
             served,
             class: graph.stretches.iter().map(|s| served.class(s)).collect(),
+            track: (graph.stretches.iter())
+                .map(|s| {
+                    let change = changes.stretches.get(&s.id);
+                    is_track(s.family) || change.is_some_and(|c| c.gravel.is_some())
+                })
+                .collect(),
             left: Vec::with_capacity(graph.stretches.len()),
             at: BTreeMap::new(),
         };
@@ -379,25 +398,23 @@ impl<'a> Network<'a> {
         touched
     }
 
-    /// Whether the paved roads join two nodes without the road `but`: a track is no way round.
+    /// Whether the other roads join the two ends `a` and `b` of the road `but`: for a paved road only the paved ones, a
+    /// track is no way round.
     /// The search goes on from both in turn, so it ends as soon as the smaller side is known, and gives up after
     /// [`SEARCH_MAX`] stretches.
     fn joined(&self, a: i64, b: i64, but: usize) -> bool {
         let start = |node| (BTreeSet::from([node]), VecDeque::from([node]));
         let (mut own, mut other) = (start(a), start(b));
         let mut looked = 0_usize;
+        let is_track = |i: usize| self.track.get(i) != Some(&false);
+        let any = is_track(but);
         while looked <= SEARCH_MAX {
             let Some(node) = own.1.pop_front() else {
                 return false;
             };
             for i in self.others(node, but) {
                 looked += 1;
-                if self
-                    .graph
-                    .stretches
-                    .get(i)
-                    .is_none_or(|s| is_track(s.family))
-                {
+                if !any && is_track(i) {
                     continue;
                 }
                 let ends = self.left(i).map(|l| l.ends);
@@ -451,11 +468,12 @@ impl<'a> Network<'a> {
 /// of roads is of one surface. The road goes on if it leads to a building of another group, to a `tertiary` road or above,
 /// to a lot, out of the map or to very many roads. All buildings count, chosen or not: the surface of a road does not
 /// depend on the choice. `graph` is the one of [`crate::roadnet::build_graph`]; `untouched` tells the roads that no rule
-/// may change ([`exempt`]).
+/// may change ([`exempt`]), `at_lots` those that lead to a lot ([`at_lots`]), also where the user holds them.
 pub fn farm_roads(
     graph: &RoadGraph,
     served: &Served,
     untouched: &dyn Fn(&Stretch) -> bool,
+    at_lots: &dyn Fn(&Stretch) -> bool,
     out: &mut RoadChanges,
 ) {
     if !served.groups.iter().any(|g| g.kind == GroupKind::Farm) {
@@ -502,9 +520,7 @@ pub fn farm_roads(
                 let class = net.class.get(i).copied().flatten();
                 matches!(class, Some(StreetClass::Tertiary | StreetClass::Main))
                     || road(i).is_some_and(|s| {
-                        // these are no places, although no rule may change them
-                        let part = s.held || s.bridge || s.tunnel || s.roundabout;
-                        matches!(s.family, Family::Asf1 | Family::Asf2) || (!part && untouched(s))
+                        matches!(s.family, Family::Asf1 | Family::Asf2) || at_lots(s)
                     })
             })
     };
@@ -573,8 +589,12 @@ impl Network<'_> {
 }
 
 /// Service roads (design 6.6, rule 3): in farms, villages and towns a `service` road goes unless a chosen building
-/// stands at it or it joins roads that are not joined otherwise ([`crate::netclean::components`] never grows). A dead
+/// stands at it, a path that stays begins at it, or it joins roads that are not joined otherwise ([`crate::netclean::components`] never grows). A dead
 /// end goes back to 2 m behind the last chosen building at it.
+///
+/// A path that stays (a driveway, or an aisle of a car park, which leads to its lot) needs the road it begins at like a
+/// building does: the road is not cut before that place, and the last road at a node where such a path begins stays. So
+/// this rule comes after [`driveways`], which tells in `out` which of the driveways among `features` go.
 ///
 /// Only what lies at least half beside buildings of a farm, village or town, chosen or not, is taken away, or a dead end
 /// that ends at such buildings of which none near is chosen. So a road from a village into the mountains stays, and a
@@ -585,6 +605,7 @@ impl Network<'_> {
 /// has removed or cut is left as it is. `untouched` tells the roads that no rule may change ([`exempt`]).
 pub fn service_roads(
     graph: &RoadGraph,
+    features: &[Feature],
     served: &Served,
     untouched: &dyn Fn(&Stretch) -> bool,
     out: &mut RoadChanges,
@@ -602,6 +623,10 @@ pub fn service_roads(
         if let Some((road, at)) = foot.filter(|_| served.is_chosen(site)) {
             feet.entry(road).or_default().push(at);
         }
+    }
+    let mut paths = Paths::new(graph, features, out);
+    for (road, places) in std::mem::take(&mut paths.midway) {
+        feet.entry(road).or_default().extend(places);
     }
     let built: Vec<Rect> = (served.sites.iter().enumerate())
         .filter(|(i, _)| served.is_chosen(*i))
@@ -642,22 +667,15 @@ pub fn service_roads(
             [false, true] => s.points.first().copied(),
             [true, true] => None,
         };
-        let extent = if let Some(feet) = feet.get(&i) {
-            let on_rails = crossings.get(&i).map_or(&[][..], Vec::as_slice);
-            let Some((kept, gone)) = shortened(on, total, feet, on_rails) else {
-                continue;
-            };
-            if gone.1 - gone.0 < SAVED_MIN_M || !of_a_place(gone, free) {
-                continue;
+        let mut needs = feet.get(&i).cloned().unwrap_or_default();
+        // a path that has no other road at an end of this one
+        for (node, at) in left.ends.into_iter().zip([0.0, total]) {
+            let last = |n: i64| net.others(n, i).next().is_none();
+            if node.is_some_and(|n| last(n) && paths.nodes.contains(&n)) {
+                needs.push(at);
             }
-            if let Some(slot) = net.left.get_mut(i).and_then(Option::as_mut) {
-                slot.part = kept;
-            }
-            Extent::Cut {
-                from_m: kept.0,
-                to_m: kept.1,
-            }
-        } else {
+        }
+        let extent = if needs.is_empty() {
             let nodes = left.ends.into_iter().flatten();
             if !of_a_place(left.part, free)
                 || nodes.clone().any(|n| net.leaves_a_bridge(n, i))
@@ -674,10 +692,98 @@ pub fn service_roads(
             }
             waiting.extend(net.remove(i).intersection(&open));
             Extent::Remove
+        } else {
+            let on_rails = crossings.get(&i).map_or(&[][..], Vec::as_slice);
+            let Some((kept, gone)) = shortened(on, total, &needs, on_rails) else {
+                continue;
+            };
+            if gone.1 - gone.0 < SAVED_MIN_M || !of_a_place(gone, free) {
+                continue;
+            }
+            if let Some(slot) = net.left.get_mut(i).and_then(Option::as_mut) {
+                slot.part = kept;
+            }
+            Extent::Cut {
+                from_m: kept.0,
+                to_m: kept.1,
+            }
         };
         out.stretches.entry(s.id.clone()).or_default().extent =
             Some((RoadRule::ServiceRoad, extent));
     }
+}
+
+/// Where the street paths that stay (driveways, and the aisles of car parks) begin or end at a road, or pass one.
+struct Paths {
+    nodes: BTreeSet<i64>,
+    /// Those within a stretch, in map metres along it.
+    midway: BTreeMap<usize, Vec<f64>>,
+}
+
+impl Paths {
+    /// `changes` tells which driveways go, and which part of the others stays.
+    fn new(graph: &RoadGraph, features: &[Feature], changes: &RoadChanges) -> Paths {
+        let mut nodes = BTreeSet::new();
+        for f in features {
+            if !matches!(f.kind, FeatureKind::Path { street: true, .. }) {
+                continue;
+            }
+            let part = match changes.driveways.get(&f.id) {
+                Some(Extent::Remove) => continue,
+                Some(&Extent::Cut { from_m, to_m }) => Some((from_m - EPS_M, to_m + EPS_M)),
+                None => None,
+            };
+            let stays = |at: f64| part.is_none_or(|(from, to)| from <= at && at <= to);
+            let here = places_of_nodes(f).into_iter().filter(|n| stays(n.1));
+            nodes.extend(here.map(|n| n.0));
+        }
+        // a stretch does not know its inner nodes, only the points of the way
+        let mut points: BTreeMap<i64, Vec<Point>> = BTreeMap::new();
+        for f in features {
+            if matches!(f.kind, FeatureKind::Road { .. }) {
+                let shared = f.nodes.iter().zip(&f.points);
+                for (_, &p) in shared.filter(|(node, _)| nodes.contains(node)) {
+                    points.entry(f.way_id).or_default().push(p);
+                }
+            }
+        }
+        let mut midway: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+        for (i, s) in graph.stretches.iter().enumerate() {
+            let ways = s.made_of();
+            let wanted: Vec<Point> = (ways.iter().filter_map(|way| points.get(way)))
+                .flatten()
+                .copied()
+                .collect();
+            if wanted.is_empty() || s.family.line_kind() != LineKind::Road {
+                continue;
+            }
+            let mut at = 0.0;
+            // the ends of a stretch are nodes of the network, which may have other roads
+            let inner = s.points.len().saturating_sub(2);
+            for pair in s.points.windows(2).take(inner) {
+                let &[_, b] = pair else { continue };
+                at += polyline_length(pair);
+                if wanted.iter().any(|&p| polyline_length(&[p, b]) <= EPS_M) {
+                    midway.entry(i).or_default().push(at);
+                }
+            }
+        }
+        Paths { nodes, midway }
+    }
+}
+
+/// The nodes of a feature, each with its place along it, in map metres.
+fn places_of_nodes(feature: &Feature) -> Vec<(i64, f64)> {
+    let mut length = 0.0;
+    let mut last: Option<Point> = None;
+    let nodes = feature.nodes.iter().zip(&feature.points);
+    nodes
+        .map(|(&node, &p)| {
+            length += last.map_or(0.0, |q| polyline_length(&[q, p]));
+            last = Some(p);
+            (node, length)
+        })
+        .collect()
 }
 
 /// What stays of a dead end and what goes, None for a road that is none. `on` tells at which of its ends the network goes
@@ -714,9 +820,18 @@ fn shortened(on: [bool; 2], total: f64, feet: &[f64], on_rails: &[Part]) -> Opti
 ///
 /// A building stands at the driveway nearest to it, at most 40 real metres from the wall, unless a road is nearer. A
 /// driveway that starts at another one hangs on that. One that comes back to the road, such as a turning circle, and one
-/// that is joined to no road stays whole for a chosen building.
+/// that is joined to no road stays whole for a chosen building. None is cut within a loop: one that comes back to
+/// itself is cut before the loop or behind it, two that stay and meet both go on to that place, and a short one that
+/// closes the loop of one that stays (at most 50 real metres) stays with it.
+///
+/// Which ones stay depends on the buildings and on all roads of `features`, not on what [`service_roads`] takes away: that
+/// rule comes after this one and leaves the roads these need.
+///
 /// Untouched, and needed whole by what they hang on, are those at one of `lots`, those at the edge of the map and those
-/// without a class ([`street_classes`]).
+/// without a class ([`street_classes`]). A driveway is at a lot when it is in it or not farther from it than its own
+/// width. The roads have a longer reach ([`at_lots`]) because the lot step takes the surface of a lot from the roads
+/// beside it; it does not look at painted paths, so here it only counts whether the driveway leads to the lot. One that
+/// ends before the lot and goes on as an aisle is held by that aisle.
 pub fn driveways(features: &[Feature], served: &Served, lots: &[LotArea], out: &mut RoadChanges) {
     let horizontal = served.scale.horizontal;
     let mut list: Vec<Drive> = Vec::new();
@@ -783,7 +898,8 @@ pub fn driveways(features: &[Feature], served: &Served, lots: &[LotArea], out: &
             drive.needs.push(foot.at);
         }
     }
-    for i in hang(&mut list, &[paved, tracks]).into_iter().rev() {
+    let nodes = [paved, tracks];
+    for i in hang(&mut list, &nodes).into_iter().rev() {
         // what hangs on another one is judged first, so that this one knows how far it is needed
         let Some(drive) = list.get(i) else { continue };
         let stays = drive.fixed || !drive.needs.is_empty();
@@ -793,6 +909,9 @@ pub fn driveways(features: &[Feature], served: &Served, lots: &[LotArea], out: &
             parent.needs.push(at);
         }
     }
+    let [paved, _] = nodes;
+    keep_closing(&mut list, &paved, CLOSING_M * horizontal);
+    close_loops(&mut list);
     for drive in list.iter().filter(|d| !d.fixed) {
         if let Some(extent) = drive.extent() {
             out.driveways.insert(drive.feature.id.clone(), extent);
@@ -816,17 +935,10 @@ struct Drive<'a> {
 
 impl Drive<'_> {
     fn new(feature: &Feature, fixed: bool) -> Drive<'_> {
-        let mut length = 0.0;
-        let mut last: Option<Point> = None;
-        let mut nodes = Vec::with_capacity(feature.nodes.len());
-        for (&node, &p) in feature.nodes.iter().zip(&feature.points) {
-            length += last.map_or(0.0, |q| polyline_length(&[q, p]));
-            last = Some(p);
-            nodes.push((node, length));
-        }
+        let nodes = places_of_nodes(feature);
         Drive {
             feature,
-            length,
+            length: nodes.last().map_or(0.0, |n| n.1),
             nodes,
             fixed,
             access: Vec::new(),
@@ -835,24 +947,181 @@ impl Drive<'_> {
         }
     }
 
+    /// The parts in which it comes back to a node.
+    fn loops(&self) -> Vec<Part> {
+        let mut nodes: BTreeMap<i64, Part> = BTreeMap::new();
+        for &(node, at) in &self.nodes {
+            nodes.entry(node).or_insert((at, at)).1 = at;
+        }
+        nodes.into_values().filter(|(a, b)| b > a).collect()
+    }
+
+    /// From where to where it is needed; None for one that is needed whole or not at all.
+    fn needed(&self) -> Option<Part> {
+        // one that comes back to the road, and one that is joined to none, has no end behind the building
+        let &[access] = &self.access[..] else {
+            return None;
+        };
+        if self.needs.is_empty() {
+            return None;
+        }
+        let places = || self.needs.iter().copied().chain([access]);
+        let mut part = (
+            places().fold(f64::INFINITY, f64::min),
+            places().fold(f64::NEG_INFINITY, f64::max),
+        );
+        // where it would end within a loop of its own it goes round it; loops can overlap
+        let loops = self.loops();
+        for _ in &loops {
+            for &(from, to) in &loops {
+                if within(part.0, (from, to)) {
+                    part.0 = from;
+                }
+                if within(part.1, (from, to)) {
+                    part.1 = to;
+                }
+            }
+        }
+        Some(part)
+    }
+
     /// What stays of it, None for all.
     fn extent(&self) -> Option<Extent> {
         if self.needs.is_empty() {
             return Some(Extent::Remove);
         }
-        // one that comes back to the road, and one that is joined to none, has no end behind the building
-        let &[access] = &self.access[..] else {
-            return None;
-        };
-        let places = || self.needs.iter().copied().chain([access]);
-        let from_m = places().fold(f64::INFINITY, f64::min);
-        let to_m = places().fold(f64::NEG_INFINITY, f64::max);
+        let (from_m, to_m) = self.needed()?;
         if to_m - from_m < PAINTED_MIN_M {
             Some(Extent::Remove)
         } else if self.length - (to_m - from_m) < PAINTED_MIN_M {
             None
         } else {
             Some(Extent::Cut { from_m, to_m })
+        }
+    }
+}
+
+/// Whether a place is inside a part, and not at one of its ends.
+fn within(at: f64, part: Part) -> bool {
+    part.0 + EPS_M < at && at < part.1 - EPS_M
+}
+
+/// A turning loop can be made of more than one way: keeps the driveways that no building needs where they close, over at
+/// most `most_m` map metres, a loop in which one that stays would end. They lead from that one to a road (a node among
+/// `paved`), to another one that stays, or back to it.
+fn keep_closing(list: &mut [Drive], paved: &BTreeSet<i64>, most_m: f64) {
+    // from each node of those that go to the next one on the same driveway
+    let mut steps: BTreeMap<i64, Vec<Step>> = BTreeMap::new();
+    let goes = |d: &Drive| !d.fixed && d.needs.is_empty();
+    for (drive, d) in list.iter().enumerate().filter(|(_, d)| goes(d)) {
+        for pair in d.nodes.windows(2) {
+            let &[(a, from), (b, to)] = pair else {
+                continue;
+            };
+            for (node, next, places) in [(a, b, [from, to]), (b, a, [to, from])] {
+                steps.entry(node).or_default().push(Step {
+                    from: node,
+                    to: next,
+                    drive,
+                    places,
+                });
+            }
+        }
+    }
+    // where one gets to the roads: at a road, or at a driveway that stays
+    let staying = list.iter().filter(|d| !goes(d)).flat_map(|d| &d.nodes);
+    let mut joined: BTreeSet<i64> = staying.map(|n| n.0).collect();
+    joined.extend(paved);
+    let mut kept: Vec<Step> = Vec::new();
+    for d in list.iter().filter(|d| !d.fixed) {
+        let Some(part) = d.needed() else { continue };
+        let ends_in = |a: f64, b: f64| {
+            let round = (a.min(b), a.max(b));
+            within(part.0, round) || within(part.1, round)
+        };
+        for &(start, place) in &d.nodes {
+            let closed = |node: i64| {
+                let mut own = d.nodes.iter().filter(|n| n.0 == node).peekable();
+                if node == start {
+                    false
+                } else if own.peek().is_some() {
+                    own.any(|n| ends_in(n.1, place))
+                } else {
+                    joined.contains(&node) && d.access.iter().any(|&a| ends_in(a, place))
+                }
+            };
+            kept.extend(shortest(&steps, start, &closed, most_m));
+        }
+    }
+    for step in kept {
+        if let Some(d) = list.get_mut(step.drive) {
+            d.needs.extend(step.places);
+        }
+    }
+}
+
+/// A piece of a driveway between two of its nodes.
+#[derive(Clone, Copy)]
+struct Step {
+    from: i64,
+    to: i64,
+    drive: usize,
+    /// In map metres along the driveway.
+    places: [f64; 2],
+}
+
+/// The shortest way from a node to one that is `wanted`, at most `most_m` long; empty if there is none.
+fn shortest(
+    steps: &BTreeMap<i64, Vec<Step>>,
+    start: i64,
+    wanted: &dyn Fn(i64) -> bool,
+    most_m: f64,
+) -> Vec<Step> {
+    let mut best: BTreeMap<i64, (f64, Option<Step>)> = BTreeMap::from([(start, (0.0, None))]);
+    let mut waiting = VecDeque::from([start]);
+    while let Some(node) = waiting.pop_front() {
+        let Some(&(so_far, _)) = best.get(&node) else {
+            continue;
+        };
+        for &step in steps.get(&node).into_iter().flatten() {
+            let length = so_far + (step.places[1] - step.places[0]).abs();
+            let better = best.get(&step.to).is_none_or(|b| length < b.0);
+            if length <= most_m && better {
+                best.insert(step.to, (length, Some(step)));
+                waiting.push_back(step.to);
+            }
+        }
+    }
+    let found = best.iter().filter(|(node, _)| wanted(**node));
+    let nearest = found.min_by(|a, b| a.1.0.total_cmp(&b.1.0));
+    let mut last = nearest.and_then(|(_, (_, step))| *step);
+    let mut way = Vec::new();
+    while let Some(step) = last {
+        way.push(step);
+        last = best.get(&step.from).and_then(|b| b.1);
+    }
+    way
+}
+
+/// Two driveways that stay and meet make a loop with the roads they come from: both go on to where they meet, so that it
+/// is not left open. Where one hangs on the other they do so already.
+fn close_loops(list: &mut [Drive]) {
+    let mut at: BTreeMap<i64, Vec<(usize, f64)>> = BTreeMap::new();
+    for (i, drive) in list.iter().enumerate() {
+        if drive.fixed || !drive.needs.is_empty() {
+            for &(node, place) in &drive.nodes {
+                at.entry(node).or_default().push((i, place));
+            }
+        }
+    }
+    for met in at.into_values() {
+        let first = met.first().map(|m| m.0);
+        if met.iter().any(|m| Some(m.0) != first) {
+            for (i, place) in met {
+                if let Some(drive) = list.get_mut(i) {
+                    drive.needs.push(place);
+                }
+            }
         }
     }
 }
