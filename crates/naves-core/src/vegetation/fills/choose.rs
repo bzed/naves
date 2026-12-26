@@ -20,6 +20,7 @@ use crate::vegetation::bands::{
     Band, DWARF_PINE_SPECIES, StandRule, TreeLineProfile, Wander, has_trees, horizontal, is_belt,
     place_roll,
 };
+use crate::vegetation::belt;
 use crate::vegetation::stands::Age;
 use crate::vegetation::tags::{Kind, Leaf, Stand, TreeTags, Variant};
 
@@ -1646,7 +1647,8 @@ fn base_is_thicket(preset: &FillPreset) -> bool {
 
 /// A plant of the dwarf-pine belt: a low conifer bush of the belt's band, among them small pines (design 9.6); in the
 /// Kampfzone, outside the patches a small tree of the last band with trees, and inside a few of them too. A closed
-/// `thicket` counts as a patch.
+/// `thicket` counts as a patch. A belt with plants of its own ([`belt::belt_plants`]) has those instead of the bushes and
+/// the small pines.
 fn dwarf_pine(ctx: &Ctx<'_>, thicket: bool, at: (f64, f64), r: f64) -> Option<String> {
     belt_plant(ctx, thicket, true, at, r)
 }
@@ -1660,10 +1662,10 @@ fn belt_plant(
     at: (f64, f64),
     r: f64,
 ) -> Option<String> {
-    let belt = ctx.band_index?;
+    let band = ctx.band_index?;
     let data = Wander::of(ctx.input.project).profile.data();
     let bush = |r: f64| ctx.recipe(Recipe::DwarfBush, None, at, r);
-    let tree = |r: f64| ctx.recipe_in(belt.checked_sub(1), Recipe::DwarfTree, None, at, r);
+    let tree = |r: f64| ctx.recipe_in(band.checked_sub(1), Recipe::DwarfTree, None, at, r);
     let kampf = kampf_trees && in_kampfzone(ctx.input, ctx.site);
     if kampf && !thicket && !in_patch(ctx.input, at, ctx.site.effective_m) {
         return tree(r);
@@ -1677,6 +1679,11 @@ fn belt_plant(
     } else {
         r
     };
+    if ctx.band().is_some_and(is_belt)
+        && let Some(plants) = belt::belt_plants(ctx.input)
+    {
+        return Some(belt::belt_model(ctx.input, plants, ctx.site, at));
+    }
     let pines = data.small_pine_share;
     if r < pines {
         let r = r / pines;

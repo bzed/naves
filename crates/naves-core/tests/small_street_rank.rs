@@ -105,6 +105,58 @@ fn a_small_street_is_bent_square_onto_a_tertiary_road_and_not_the_other_way_roun
 }
 
 #[test]
+fn a_tertiary_road_is_bent_square_onto_a_road_that_is_small_on_one_side_only() {
+    let (s, c) = 30.0_f64.to_radians().sin_cos();
+    // the side road leaves at 30 degrees to the road, towards the east or the west
+    let joins = |west_small: bool, east_small: bool, towards: f64| {
+        let g = build_graph(&[
+            narrow(west_small, 1, &[1, 2], &[(-100.0, 0.0), (0.0, 0.0)]),
+            narrow(east_small, 3, &[2, 3], &[(0.0, 0.0), (100.0, 0.0)]),
+            narrow(
+                false,
+                2,
+                &[2, 4],
+                &[(0.0, 0.0), (towards * 100.0 * c, 100.0 * s)],
+            ),
+        ]);
+        square_joins(&g, &|_| Some(10.0)).1.len()
+    };
+    // the road counts by its better arm, whichever of the two that is (a side road that leaves towards the small arm
+    // would itself go on in the other one)
+    assert_eq!(joins(true, false, 1.0), 1);
+    assert_eq!(joins(false, true, -1.0), 1);
+    assert_eq!(joins(true, true, 1.0), 0);
+}
+
+#[test]
+fn a_road_that_is_small_only_beside_an_island_ranks_as_the_tertiary_road_it_is() {
+    // two roads 5 m apart, joined twice by a track: the longer one keeps its line, the other's part goes
+    let other_goes = |ends_small: bool| {
+        let g = build_graph(&[
+            narrow(ends_small, 1, &[1, 2], &[(-200.0, 0.0), (0.0, 0.0)]),
+            narrow(true, 2, &[2, 3], &[(0.0, 0.0), (20.0, 0.0)]),
+            narrow(ends_small, 3, &[3, 4], &[(20.0, 0.0), (220.0, 0.0)]),
+            narrow(
+                false,
+                4,
+                &[5, 6, 7, 8],
+                &[(-60.0, 5.0), (0.0, 5.0), (20.0, 5.0), (80.0, 5.0)],
+            ),
+            road_of(Family::Grav, 5, &[2, 6], &[(0.0, 0.0), (0.0, 5.0)]),
+            road_of(Family::Grav, 6, &[3, 7], &[(20.0, 0.0), (20.0, 5.0)]),
+        ]);
+        let (_, done, kept) = collapse_islands(&g, &Family::width_m);
+        assert_eq!(done.len(), 1, "{done:?} {kept:?}");
+        done[0].dropped.iter().any(|id| id.starts_with("4:"))
+    };
+    assert!(
+        other_goes(false),
+        "the tertiary road with a small part is longer"
+    );
+    assert!(!other_goes(true), "a small street gives way");
+}
+
+#[test]
 fn a_small_street_is_no_twin_of_a_tertiary_road_at_an_island() {
     let mut features = lens();
     features[1] = road_with(

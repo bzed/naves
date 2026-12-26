@@ -168,6 +168,13 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Bernd Zeimetz <bernd@bzed.de>"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
+# Our own plant models and the scripts that make them (models/README.md).
+[[annotations]]
+path = "models/**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Bernd Zeimetz <bernd@bzed.de>"
+SPDX-License-Identifier = "CC0-1.0"
+
 # The road fits as they were before the rail rules (crates/naves-core/tests/rail.rs, road_fits_are_unchanged)
 # and the bitwise golden fits (crates/naves-core/tests/roadfit.rs, fits_are_bitwise_unchanged).
 [[annotations]]

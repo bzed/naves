@@ -26,6 +26,23 @@ All notable changes to this project are documented here. The format follows
   changes nothing in a map.
 - The editor's list of models and the MCP tool `catalog_search` show the grey pieces of the 7 m road with their names and
   sizes, in the group *Pieces, narrow asphalt, grey*.
+- Two plant models of our own for the dwarf-pine belt, in `models/pinus_mugo/`: a flat, creeping *Pinus mugo* of 1.0 x 3.0 m
+  and a full-grown one of 2.5 x 3.5 m, with textures and scripts, all CC0. They are part of the program, which grows
+  by about 11.5 MB.
+- Worlds can hold plant models of Náves (`naves\plants\...`), planted by the belt, named by a `[[fill]]` or placed by an
+  edit. A world with one of them gets a second archive, `addons/naves_plants.pbo`, signed with the key of the project,
+  and requires its addon `Naves_Plants`. The archive is part of the mod of the world, so players and servers need
+  nothing more than that mod. A world without these plants has no second archive. A world named `plants` cannot use them.
+- The alpine dwarf-pine belt is planted with Náves' own *Pinus mugo* instead of spruce bushes and small Scots pines:
+  full-grown plants at its foot, flat ones at its top and a mix between them, with crowns that cover the ground of a
+  thicket 1.1 times and that of a patch 0.5 to 1.0 times. The flat plant follows the slope up to 35 degrees, the
+  full-grown one half of it up to 15 degrees. Cold and dry maps, the other profiles, `[[vegetation.band]]` entries of
+  your own and a `dwarf_pine` fill with `models` keep their plants.
+- The model browser lists Náves' own plant models in the group *Plants: Náves plants*: they can take the place of a tree or
+  bush, or be placed, and `catalog_search` finds them. The map draws their outline and the 3D view their box, in the
+  colour of plants.
+- The vegetation tag file knows the mark `belt`, for plants that only the dwarf-pine belt chooses automatically, and
+  lists Náves' own two *Pinus mugo* with it. A `[[fill]]` or a tree edit that names a marked model uses it anywhere.
 - Every build now plants the vegetation (forests, scrub, hedges and trees), the forest objects and the rocks. Power lines
   and water stay off.
   - **It takes longer:** builds, and every time the editor builds the roads again (also by itself, after a terrain edit).
@@ -34,14 +51,13 @@ All notable changes to this project are documented here. The format follows
     stands and feeding places that OpenStreetMap maps are still built, and the ground keeps the forest floor and the
     rock or grass on earthwork.
   - **It needs** `addons/plants.pbo` of the DayZ Server install (with `[vegetation] density = 0` only for trees you moved
-    or replaced) and every file listed in `sources.tree_cover` (not with all densities at 0). Without one a build stops
+    or replaced with a plant of the game) and every file listed in `sources.tree_cover` (not with all densities at 0). Without one a build stops
     and names it. The editor and the MCP server make the map without plants, forest objects and rocks and warn; the edits
     of these wait in their file.
 - The editor shows the warnings about its map, such as why the plants are left out, in the log and under **Problems**. The
   MCP tools `roads_stats` and `validation_list` have them as `warnings`. While it plants, the editor says so.
 - `naves.toml` has a table `[forest_objects]`: how many hunting stands, feeding shacks, feeding racks, beetle traps,
-  anthills and rows of wood piles the map gets per km² of forest (0 to 50). They need the
-  vegetation.
+  anthills and rows of wood piles the map gets per km² of forest (0 to 50). They need the vegetation.
 - `naves.toml` has a table `[rocks]`: `density` (0 to 4, default 1) and `colour` (`"grey"` or `"bright"`, as limestone).
   Bright maps get two of the game's wall rocks as big rocks and
   grey bare stones. A rock does not lie where its underside would show over a ledge.
@@ -642,6 +658,8 @@ All notable changes to this project are documented here. The format follows
   beside the point. A world with such pieces and no other road is checked for a road network like one with brown pieces. **A map that has such pieces already gets them in another place**: check them after the next build.
 - A road that ends under a road it has left before, such as a loop that comes back under its own start, is laid to its
   end. It could stop after a few pieces at the place where it crosses itself, without a finding.
+- The models of a `[[fill]]` may be written with `/` as well as with `\`. Before, a model with `/` was planted, but its tags
+  were not found: trees kept the distances of bushes, and beetle traps stood in forests of broadleaved models.
 - A model placed by hand stands on the ground as the game draws it (two triangles per cell). At sharp edges of the
   terrain it could hang or sink by up to a few metres. The same holds for the pad under a road part placed by hand
   and for a pole model of your own.
@@ -962,6 +980,10 @@ All notable changes to this project are documented here. The format follows
 - A road beside a bridge keeps a model off it only where its ground really stands above the deck's: that height was compared with the deck's at the road's map coordinate instead of at its station along the deck, so on a map far from the origin (a bridge at 1700 m easting and beyond) a deck that is not level was measured far past its ends. A road at the deck's level was then reported tens of metres above or below it, a model was kept off a bridge it fits, or laid over that road's ground, and `build/report.json` said `<model> would lie under the ground of the road <id> beside it` for a road that is level with the deck. Such a road is now measured where it enters the deck's footprint.
 - The finding `bridge_buried` names the road that holds the ground above a bridge: it said that it was the first three roads of the strip of the chain that was solved last, which can be roads a kilometre from the place it names. It now names the up to three roads of that strip nearest to that place, nearest first, and never one of them twice.
 - The in-game check takes usable shots again with the DayZ client of 2026-11-30: the client draws its window at the size of the player's `DayZ.cfg`, so the check makes its headless output that size and scales the shots, instead of photographing the window's top-left corner.
+- The in-game check (`tools/ingame-check`) puts the player's key presets back: the game started without the player's mods
+  rewrites them without the mods' keys. A preset that anybody else may have changed stays as it is, and the player's
+  version is kept in the out folder. Only one check runs at a time for a profile folder and for an out folder. It needs
+  coreutils 9.5 or newer.
 - One imagery file that is missing or unreadable no longer costs the editor its map: the map opens without the
   satellite base, a banner over the map names the file, and the Problems tab lists it.
 - The map no longer shows stripes beside the map: where the view reaches past the map's edge, the base map is one plain dark colour instead of the edge rows and columns drawn over and over, and the Too steep to walk and Terrain changes layers draw nothing there. `render_topdown` of `naves mcp` draws the same.

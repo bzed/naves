@@ -38,8 +38,10 @@ pub struct FloorInput<'a> {
     pub bands: &'a [Band],
     /// The finished terrain.
     pub heightmap: &'a Heightmap,
-    /// What each model is ([`super::tags::project_tags`]).
+    /// What each model is that the automatic choice may use ([`super::belt::split_belt`]).
     pub tags: &'a BTreeMap<String, TreeTags>,
+    /// What each model is ([`super::tags::project_tags`]): for the models that a `[[fill]]` names.
+    pub named_tags: &'a BTreeMap<String, TreeTags>,
 }
 
 /// What decides the floor of a place besides the place itself, made once.
@@ -194,7 +196,7 @@ fn floor_of<'a>(input: &'a FloorInput<'a>) -> Floor<'a> {
         stand_bands: stand_bands(input.project, input.bands, input.tags),
         crowned: preset.is_some_and(|p| p.crowns),
         own_models: preset.is_some_and(|p| !p.models.is_empty()),
-        own_conifers: preset.and_then(|p| conifers_of(&p.models, input.tags)),
+        own_conifers: preset.and_then(|p| conifers_of(&p.models, input.named_tags)),
     }
 }
 

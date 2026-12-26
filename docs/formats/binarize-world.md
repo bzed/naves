@@ -66,6 +66,9 @@ Notes:
   log names a model it could not open or has no road directions. The models never reach the mod. A build logs one
   `Cannot open object` with an empty name even without roads; that one is ignored. The
   message can start in the middle of a progress line (`... object "dz\Cannot open object dz\...`).
+- Náves' own plant models (`P:\naves\plants\`, binarized already) lie beside the folder of the world, which is the only one
+  the command line gives to be converted: binarize opens them as it opens the game's, and does not write them. The mod gets
+  the files of the program, never files from `P:`.
 - Nothing is written into Steam directories. Everything lives under `/var/tmp`.
 
 ## What binarize needs from the config

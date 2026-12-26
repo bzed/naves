@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Reads the catalog of plant models (trees, bushes, ground cover) from the game's archives.
+//! Reads the catalog of plant models (trees, bushes, ground cover) from the game's archives, and puts our own plant
+//! models beside them ([`plant_catalog`]).
 //!
 //! Four archives of the DayZ Server install hold plants: `addons/plants.pbo`, `addons/plants_bliss.pbo`,
 //! `sakhal/addons/plants_sakhal.pbo` and `nasdara/addons/plants_nasdara.pbo` (folder names are found in any
@@ -23,12 +24,13 @@ use crate::catalog_read::{
     CatalogReadError, Need, archive_stamp, cached, find_ci, read_archive, unpack_archive,
     write_cache,
 };
+use crate::plant_library::{LIBRARY, LIBRARY_PBO};
 use crate::tools::Tools;
 
 /// Bumped when the cached shape changes or the reader reads other models.
 const CACHE_FORMAT: u32 = 2;
 
-/// One plant model of the game.
+/// One plant model of the game or of our library.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TreeModel {
     /// The model as the game names it: the archive's prefix and the path inside it, lower case, backslashes.
@@ -39,7 +41,7 @@ pub struct TreeModel {
     /// The upper corner of the bounding box.
     pub bbox_max: [f32; 3],
     /// The file name of the archive that holds the model, for example `plants_nasdara.pbo`; see
-    /// [`plant_archive`] for where it is in the install.
+    /// [`plant_archive`] for where it is in the install. [`LIBRARY_PBO`] for a model of our own.
     pub pbo: String,
 }
 
@@ -198,7 +200,35 @@ pub struct TreeCatalog {
     pub warnings: Vec<String>,
 }
 
-/// The plant models of the installed game, sorted by path.
+/// Every plant model that a map can have, sorted by path: those of the installed game ([`tree_catalog`]) and our own
+/// ([`LIBRARY`]). The cache holds the game's only, because ours come with the program.
+///
+/// # Errors
+/// As [`tree_catalog`].
+pub fn plant_catalog(tools: &Tools, cache_dir: &Path) -> Result<TreeCatalog, CatalogReadError> {
+    let mut catalog = tree_catalog(tools, cache_dir)?;
+    catalog.models.extend(library_catalog().models);
+    catalog.models.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(catalog)
+}
+
+/// Our own plant models ([`LIBRARY`]) alone, which need no install of the game.
+pub(crate) fn library_catalog() -> TreeCatalog {
+    TreeCatalog {
+        models: LIBRARY
+            .iter()
+            .map(|model| TreeModel {
+                path: model.path.to_owned(),
+                bbox_min: model.bbox_min,
+                bbox_max: model.bbox_max,
+                pbo: LIBRARY_PBO.to_owned(),
+            })
+            .collect(),
+        warnings: Vec::new(),
+    }
+}
+
+/// The plant models of the installed game, sorted by path. What a map can have is in [`plant_catalog`].
 ///
 /// The result is cached in `cache_dir` and rebuilt when one of the archives appears, goes or changes its size or
 /// modification time (a game update). An archive of a DLC that is not installed is no error; an archive or a

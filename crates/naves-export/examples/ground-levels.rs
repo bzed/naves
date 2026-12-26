@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use naves_core::heightmap::Heightmap;
+use naves_export::plant_library::{library_model, write_library};
 use naves_export::staged_models::{bounding_centre, model_file};
 use naves_export::tools::Tools;
 use naves_export::tree_catalog::unpack_plants;
@@ -56,7 +57,7 @@ fn main() -> Result<()> {
         .iter()
         .filter(|o| {
             let model = o.model.to_ascii_lowercase().replace('/', "\\");
-            model.starts_with("dz\\plants")
+            model.starts_with("dz\\plants") || library_model(&model).is_some()
         })
         .collect();
     let mut models: Vec<&str> = plants.iter().map(|o| o.model.as_str()).collect();
@@ -64,6 +65,7 @@ fn main() -> Result<()> {
     models.dedup();
     let drive = tempfile::tempdir()?;
     unpack_plants(&Tools::locate()?.dayz_server, &models, drive.path())?;
+    write_library(&drive.path().join("naves/plants"))?;
     let mut centres = BTreeMap::new();
     for model in models {
         let file = model_file(drive.path(), model).ok_or_else(|| format!("no {model}"))?;

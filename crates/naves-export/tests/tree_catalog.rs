@@ -14,9 +14,11 @@ mod pbo_pack;
 use std::path::PathBuf;
 
 use naves_export::catalog_read::CatalogReadError;
+use naves_export::plant_library::LIBRARY;
 use naves_export::testing::FakeEnv;
 use naves_export::tree_catalog::{
-    TreeCatalog, TreeModel, plant_archive, plant_archives_of, tree_catalog, unpack_plants,
+    TreeCatalog, TreeModel, plant_archive, plant_archives_of, plant_catalog, tree_catalog,
+    unpack_plants,
 };
 use naves_formats::odol::synthetic::model_bytes;
 use pbo_pack::pack;
@@ -314,4 +316,41 @@ fn a_missing_plant_archive_is_named() {
     let text = error.to_string();
     assert!(text.contains("plants_bliss.pbo"), "{text}");
     assert!(text.contains("t_x.p3d"), "{text}");
+}
+
+#[test]
+fn the_catalog_has_the_library_beside_the_game() {
+    let f = fixture();
+    let game = tree_catalog(&f.env.tools(), &f.cache).unwrap();
+    let all = plant_catalog(&f.env.tools(), &f.cache).unwrap();
+    assert_eq!(all.warnings, game.warnings);
+    assert!(all.models.is_sorted_by(|a, b| a.path < b.path));
+    let (ours, others): (Vec<TreeModel>, Vec<TreeModel>) = all
+        .models
+        .into_iter()
+        .partition(|m| m.pbo == "naves_plants.pbo");
+    assert_eq!(others, game.models);
+    let expected: Vec<TreeModel> = LIBRARY
+        .iter()
+        .map(|m| TreeModel {
+            path: m.path.to_owned(),
+            bbox_min: m.bbox_min,
+            bbox_max: m.bbox_max,
+            pbo: "naves_plants.pbo".to_owned(),
+        })
+        .collect();
+    assert_eq!(ours, expected);
+}
+
+/// The library is part of the program: a cache with it would keep the models of an older version.
+#[test]
+fn the_cache_holds_no_library_model() {
+    let f = fixture();
+    plant_catalog(&f.env.tools(), &f.cache).unwrap();
+    let cached = std::fs::read_to_string(f.cache.join("catalog/trees.json")).unwrap();
+    assert!(cached.contains("t_piceaabies_3f"));
+    assert!(!cached.contains("mugo"), "{cached}");
+    // read from the cache now
+    let again = plant_catalog(&f.env.tools(), &f.cache).unwrap();
+    assert_eq!(again.models.len(), 5 + LIBRARY.len());
 }

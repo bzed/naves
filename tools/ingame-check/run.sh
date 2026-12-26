@@ -22,9 +22,10 @@
 # It also never passes -name= or -profiles= to the client, starts a game while one is running or uses the
 # default ports. Its own files in the client's profile folder (nc_*.txt) are removed again, and so is every
 # symlink it made in the DayZ install. Client, server and sway are stopped when it ends, also on failure.
-# One run at a time for a player's profile folder (flock).
+# One run at a time for a player's profile folder, and for an out folder (flock).
 #
-# Needs: dayzmake 2.0.0 or newer, sway, grim, ImageMagick (montage), python3, a DayZ client (app 221100),
+# Needs: dayzmake 2.0.0 or newer, sway, grim, ImageMagick (montage), python3, coreutils 9.5 or newer
+# (mv --exchange, also supported by the file system of the player's profile folder), a DayZ client (app 221100),
 # the DayZ Server (app 223350) and Proton as for dayz-client-headless.sh of the dayz-dev skill.
 # Environment: STEAM_ROOT (default ~/.steam/debian-installation), DAYZ_DEV_SCRIPTS (the dayz-dev skill's
 # scripts folder, default ~/.claude/skills/dayz-dev/scripts), RES (the headless output's size; defaults to the
@@ -76,7 +77,9 @@ done
 [ -f "$DOCS/$SETTINGS" ] || die "no $DOCS/$SETTINGS: has the game been started once?"
 [ -d "$CLIENT_PROFILE" ] || die "no client profile folder $CLIENT_PROFILE"
 # before the check for a running client and the copy of the player's files: no second run beside this one
-lock_run "$DOCS" || exit 1
+lock_run "$DOCS" "$OUT" || exit 1
+exchange_works "$DOCS" || die "two files in $DOCS cannot be exchanged (mv --exchange), which the run needs to put the" \
+  "player's key presets back: it takes coreutils 9.5 or newer and a file system that can do it"
 
 MODS=("$BUILD"/@naves_*)
 [ ${#MODS[@]} -eq 1 ] && [ -d "${MODS[0]}" ] || die "$BUILD must hold exactly one @naves_<world> folder"
@@ -263,7 +266,7 @@ CFG
 
 # --- start the server ----------------------------------------------------------------------------------
 (cd "$TREE" && ulimit -c 0 && exec setsid ./DayZServer -config=serverDZ.cfg -profiles=profiles \
-  "$(mod_option "$MOD_NAME" @NavesCam)" -port="$GAME" -nosplash -nopause -dologs >"$OUT/server.log" 2>&1) 9<&- &
+  "$(mod_option "$MOD_NAME" @NavesCam)" -port="$GAME" -nosplash -nopause -dologs >"$OUT/server.log" 2>&1) 8<&- 9<&- &
 SERVER_PID=$!
 echo "server pid $SERVER_PID"
 ready=0
@@ -321,7 +324,7 @@ rm -rf "$STATE"
 START_TIME=$(date +%s)
 START_OUTCOME=failed_to_start
 NAVES_INGAME_RUN=$RUN_TOKEN "$SCRIPTS/dayz-client-headless.sh" start "$STATE" "$(mod_option "$MOD_NAME" @NavesCam)" \
-  -connect=127.0.0.1 -port="$GAME" 9<&-
+  -connect=127.0.0.1 -port="$GAME" 8<&- 9<&-
 START_OUTCOME=timeout
 connected=0
 seen=0

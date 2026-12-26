@@ -1,0 +1,8 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: CC0-1.0
+
+// The crown in Fire Geometry: only the surface counts, it says how bullets pass. Our own file and not the game's
+// coniferfoliage.rvmat, because the surface of that one gets lost (models/README.md).
+ambient[] = {0.5, 0.5, 0.5, 1};
+diffuse[] = {0.5, 0.5, 0.5, 1};
+surfaceInfo = "dz\data\data\penetration\coniferFoliage.bisurf";

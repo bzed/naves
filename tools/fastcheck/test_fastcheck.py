@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests of the plan that fastcheck.py makes from the changed files."""
+import os
 import unittest
+from unittest import mock
 
 import fastcheck
 
@@ -73,6 +75,23 @@ class AffectedCrates(unittest.TestCase):
         self.assertEqual(p.crates, [])
         self.assertFalse(p.workspace)
 
+    def test_a_change_under_models_runs_the_model_tests(self):
+        for f in ("models/plantkit/grow.py", "models/build.sh", "models/README.md"):
+            with self.subTest(f=f):
+                p = plan(f)
+                self.assertTrue(p.python)
+                self.assertFalse(p.workspace)
+        cmds = [" ".join(c) for c in fastcheck.commands(plan("models/plantkit/grow.py"))]
+        self.assertTrue(any("unittest discover -s models " in c for c in cmds), cmds)
+
+    def test_a_change_of_a_shipped_model_tests_the_workspace(self):
+        for f in ("models/pinus_mugo/built/b_pinusmugo_flat.p3d", "models/pinus_mugo/leaves.rvmat",
+                  "models/config.cpp"):
+            with self.subTest(f=f):
+                p = plan(f)
+                self.assertTrue(p.workspace)
+                self.assertFalse(p.deny)
+
     def test_nothing_changed_plans_nothing(self):
         p = plan()
         self.assertEqual(p.crates, [])
@@ -99,6 +118,17 @@ class Commands(unittest.TestCase):
     def test_formatting_and_licences_are_always_checked(self):
         cmds = fastcheck.commands(plan())
         self.assertEqual(cmds, [["cargo", "fmt", "--all", "--check"], ["reuse", "lint"]])
+
+    def test_the_python_tests_use_the_interpreter_of_the_variable_python(self):
+        def interpreters():
+            return [c[2:c.index("-m")] for c in fastcheck.commands(plan("tools/x.py")) if "unittest" in c]
+
+        with mock.patch.dict(os.environ, {"PYTHON": "/opt/venv/bin/python"}):
+            self.assertEqual(interpreters(), [["/opt/venv/bin/python"]] * 3)
+        with mock.patch.dict(os.environ, {"PYTHON": "uv run python"}):
+            self.assertEqual(interpreters(), [["uv", "run", "python"]] * 3)
+        with mock.patch.dict(os.environ, {"PYTHON": ""}):
+            self.assertEqual(interpreters(), [["python3"]] * 3)
 
     def test_no_command_fuzzes_or_measures_coverage(self):
         cmds = fastcheck.commands(plan("Cargo.lock", "docs/manual/src/cli.md", "tools/x.py"))

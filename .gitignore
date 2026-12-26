@@ -12,6 +12,8 @@ docs/manual/book/
 .superpowers/
 lcov.info
 /fuzz/target
+# left by a killed models/build.sh
+/models/*/.new-models.*/
 /fuzz/artifacts
 debian/cargo-home/
 debian/cargo-target/

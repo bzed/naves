@@ -22,6 +22,7 @@ use naves_core::project::ModRef;
 use naves_export::model_catalog::{
     Installed, MissingMod, ModPlaces, ResolvedMod, UnusableMod, installed, resolve_mods,
 };
+use naves_export::plant_library::library_model;
 use naves_export::tools::steam_libraries_preferring;
 use naves_ui::{ButtonExt as _, Size};
 
@@ -452,7 +453,12 @@ impl NavesApp {
             )
         };
         used.into_iter()
-            .filter(|(key, _)| !roads.contains(key) && catalog.files().get(key).is_none())
+            // the plants of Náves come with the program
+            .filter(|(key, _)| {
+                !roads.contains(key)
+                    && library_model(key).is_none()
+                    && catalog.files().get(key).is_none()
+            })
             .map(|(_, (count, model, (lat, lon)))| {
                 let times = match count {
                     1 => "once".to_string(),

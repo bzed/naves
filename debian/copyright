@@ -6,6 +6,10 @@ Files: *
 Copyright: 2026 Bernd Zeimetz <bernd@bzed.de>
 License: AGPL-3.0+
 
+Files: models/*
+Copyright: 2026 Bernd Zeimetz <bernd@bzed.de>
+License: CC0-1.0
+
 License: AGPL-3.0+
  This program is free software: you can redistribute it and/or modify it
  under the terms of the GNU Affero General Public License as published by
@@ -14,3 +18,10 @@ License: AGPL-3.0+
  .
  On Debian systems, the complete text of the GNU Affero General Public
  License version 3 can be found in /usr/share/common-licenses/AGPL-3.
+
+License: CC0-1.0
+ To the extent possible under law, the author has waived all copyright and
+ related or neighboring rights to this work.
+ .
+ On Debian systems, the complete text of the CC0 1.0 Universal license can be
+ found in /usr/share/common-licenses/CC0-1.0.

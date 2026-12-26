@@ -563,7 +563,8 @@ The DayZ Server install is missing, incomplete or not where Náves looks. Set `D
 the vegetation, forest objects and rocks and warn about it (*the vegetation, the forest objects and the rocks are left
 out: ...*, in the log and under **Problems**). Your edits of trees, forest objects and
 rocks wait meanwhile (*... edit(s) of trees wait until the vegetation is built*); nothing is lost. With
-`[vegetation] density = 0` the file is needed only when you moved or replaced a tree.
+`[vegetation] density = 0` the file is needed only when you moved a tree or replaced it with one of the game's. Náves' own
+plants are left out with the others.
 
 **`<file>: cannot read the file: ...`, `<file>: cannot decode GeoTIFF: ...` or `<file>: unsupported tree cover file: ...`
 (the build stops)**
@@ -620,7 +621,7 @@ MCP tools.
 
 **`vegetation_model_missing` (warning)**
 A model in the vegetation tag file (`vegetation-tags.toml` beside `naves.toml`, or the shipped one) or in the `models`
-of a `[[fill]]` is not in the game's plant archives of your install, or its size cannot be read. The entry is left out
+of a `[[fill]]` is not in the game's plant archives of your install (nor a plant of Náves), or its size cannot be read. The entry is left out
 (a `[[fill]]` without a model left picks from the tag file). For an archive that is
 not installed at all (the Sakhal, Bliss or Nasdara DLC) there is one finding for the whole archive, with the number of
 models; ignore it if the map does not use that climate. Only the build reports it, not the GUI or the MCP tools.
@@ -700,6 +701,12 @@ not what Náves expects (a game update, a damaged PBO); the message names the mo
 A placed or replacing model is not in any `.pbo` of the DayZ game install. The mod it comes from may be missing, or
 the path in `edits/objects.toml` is wrong. Set `DAYZ` (or the path under Settings, External tools) to the game
 install, or delete the entry.
+
+**`the world plants needs the archive naves_plants.pbo for the plants of Náves, but ...`**
+The archive of a world is named `naves_<world>.pbo`, and the archive of Náves' own plant models is `naves_plants.pbo`,
+so a world with the name `plants` cannot use them. Change `world` in `naves.toml`, or take the plants out: they
+stand in the alpine dwarf-pine belt, where a `[[fill]]` names them, and where you placed one (paths with
+`naves\plants\`).
 
 **`binarize found no road directions in a world with roads`**
 Every `Road N dirs` line of the binarize log is 0, so the world file has no road network. Look at the log for why.

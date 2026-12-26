@@ -23,6 +23,7 @@ use naves_core::vegetation::TREE_PRESET;
 use naves_export::build::has_own_origin;
 use naves_export::generate::Generated;
 use naves_export::model_catalog::ModelCatalog;
+use naves_export::plant_library::LIBRARY;
 use naves_export::transform::{Orientation, object_matrix, object_transform, orientation_of};
 use naves_export::vegetation_stage::Tilt;
 use naves_render::{DVec3, Hit, Instance, Marks, ObjectKey, StandInKind};
@@ -846,6 +847,67 @@ fn a_plant_stands_with_the_zero_of_its_author_on_its_height() {
     assert!((oak[4].z - 516.0).abs() < 0.02, "8 m doubled: {}", oak[4]);
     let house = boxes[&keys[1]].corners().unwrap();
     assert_near(house[0], DVec3::new(700.0, 640.0, 500.0));
+}
+
+#[test]
+fn a_plant_of_the_library_has_its_size_and_the_colour_of_plants() {
+    let mut s = in_3d();
+    let mut changed = (*generated(&s.h)).clone();
+    let id: ObjectId = format!("{TREE_PRESET}/forest:1:1/4").parse().unwrap();
+    changed.vegetation = vec![PlacedObject {
+        id: Some(id.clone()),
+        model: LIBRARY[1].path.to_string(),
+        x: 700.0,
+        y: 640.0,
+        yaw: 0.0,
+        scale: 1.0,
+    }];
+    changed.vegetation_heights = vec![500.0];
+    changed.vegetation_tilts = vec![Tilt::default()];
+    s.h.state_mut().roads = RoadsState::Ready(Arc::new(changed));
+    let mut plants = vec![(ObjectKey::Built(id), &LIBRARY[1], 500.0)];
+    // as a project file may write it
+    for (plant, x) in LIBRARY.iter().zip([700.0, 720.0]) {
+        let key = place(&mut s.h, &plant.path.to_uppercase(), (x, 640.0), |_| {});
+        plants.push((key, plant, ground_at(&s.h, x, 640.0)));
+    }
+    let boxes = boxes(&s.h);
+    for (key, plant, ground) in plants {
+        let b = &boxes[&key];
+        assert_eq!(b.kind, StandInKind::Plant, "{key:?}");
+        for axis in 0..3 {
+            let size = b.bbox_max[axis] - b.bbox_min[axis];
+            let want = plant.bbox_max[axis] - plant.bbox_min[axis];
+            assert!((size - want).abs() < 0.02, "{key:?}: {size} is not {want}");
+        }
+        // its zero is on the ground: 1 m of the flat one and 2.5 m of the full-grown one are over it
+        let height = if plant == &LIBRARY[0] { 1.0 } else { 2.5 };
+        let top = b.corners().unwrap()[4].z - ground;
+        assert!((top - height).abs() < 0.05, "{key:?}: {top} m");
+    }
+}
+
+#[test]
+fn a_plant_of_the_library_needs_no_catalogue() {
+    let mut s = in_3d();
+    let places: Vec<ObjectKey> = (LIBRARY.iter().zip([700.0, 720.0]))
+        .map(|(plant, x)| place(&mut s.h, &plant.path.to_uppercase(), (x, 640.0), |_| {}))
+        .collect();
+    let read = boxes(&s.h);
+    // no install of the game, and then no road catalogue either
+    s.h.state_mut().browser.fail("no game");
+    for _ in 0..2 {
+        s.h.run_steps(2);
+        let now = boxes(&s.h);
+        for key in &places {
+            assert_eq!(now[key].kind, StandInKind::Plant, "{key:?}");
+            let corners = |b: &Instance| b.corners().unwrap();
+            for (got, want) in corners(&now[key]).into_iter().zip(corners(&read[key])) {
+                assert_near(got, want);
+            }
+        }
+        s.h.state_mut().catalog = None;
+    }
 }
 
 /// The editors of these tests run without the stages of the forest objects and the rocks, so the test puts one of each

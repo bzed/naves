@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: CC0-1.0
+
+// The branchlets and mats, levels 0 to 2. The same as leaves.rvmat, with the pictures of the other sheet.
+
+// Light: our own numbers, chosen by the look in the game beside its bushes and grass, at noon and at dusk. The shader is
+// not documented; this is what each number did there. ambient shapes the light of the sun, diffuse multiplies the colour
+// of the picture, forcedDiffuse is the light without the sun: most of what is left at dusk. emmisive shines through with
+// the sun behind the bush. treeColorization tints; the higher its third number, the lighter the edges of the pictures, and
+// with them levels 1 and 2, which are nearly all edge at their distance.
+ambient[] = {0.05, 0.55, 0.2, 0.2};
+diffuse[] = {0.28, 0.3, 0.26, 1};
+forcedDiffuse[] = {0.42, 0.3, 0.26, 0.52};
+emmisive[] = {1.5, 1.5, 1.5, 0.75};
+specular[] = {0, 0, 0, 0};
+specularPower = 100;
+PixelShaderID = "TreeAdv";
+VertexShaderID = "TreeAdv";
+// Our own, measured in the game too. The first two move the whole plant a little; they are the same in trunk.rvmat and
+// far.rvmat, so that shoots stay on their stems, and with 0 nothing moves at all. The fourth says how far the wind mask
+// moves the shoots: 1 is little, for a stiff bush; 2.5 moves them twice as far, 5 five times. The third showed no effect.
+plantWind[] = {0.02, 0.02, 25, 1};
+treeColorization[] = {-0.1, -25, 4, 0};
+class Stage1
+{
+	texture = "naves\plants\pinus_mugo\pinusmugo_branch_no.paa";
+	uvSource = "tex";
+	class uvTransform
+	{
+		aside[] = {1, 0, 0};
+		up[] = {0, 1, 0};
+		dir[] = {0, 0, 0};
+		pos[] = {0, 0, 0};
+	};
+};
+// Colour factor and occlusion, laid out like the colour: our meshes have one UV set, the game's plants use tex1 here.
+class Stage2
+{
+	texture = "naves\plants\pinus_mugo\pinusmugo_branch_mca.paa";
+	uvSource = "tex";
+	class uvTransform
+	{
+		aside[] = {1, 0, 0};
+		up[] = {0, 1, 0};
+		dir[] = {0, 0, 0};
+		pos[] = {0, 0, 0};
+	};
+};
+// The spruce's colour noise, over the position in the world.
+class Stage3
+{
+	texture = "dz\plants\tree\data\t_piceaabies_lod1_dxt5.paa";
+	uvSource = "WorldPos";
+	class uvTransform
+	{
+		aside[] = {256, 0, 0};
+		up[] = {0, 1, 0};
+		dir[] = {0, 0, 0};
+		pos[] = {0, 0, 0};
+	};
+};
+// How far the wind moves each place, in red.
+class Stage4
+{
+	texture = "naves\plants\pinus_mugo\pinusmugo_branch_wind_co.paa";
+	uvSource = "tex";
+	class uvTransform
+	{
+		aside[] = {1, 0, 0};
+		up[] = {0, 1, 0};
+		dir[] = {0, 0, 0};
+		pos[] = {0, 0, 0};
+	};
+};

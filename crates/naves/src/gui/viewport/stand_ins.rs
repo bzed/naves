@@ -28,6 +28,7 @@ use naves_export::build::{has_own_origin, is_piece_preset, is_road_preset, leans
 use naves_export::catalog_read::in_road_catalog_folder;
 use naves_export::generate::{Generated, Source};
 use naves_export::model_catalog::{Category, ModelInfo};
+use naves_export::plant_library::library_model;
 use naves_export::transform::{
     Orientation, object_matrix, object_transform, orientation_of, placed_height,
 };
@@ -173,7 +174,13 @@ fn shape_of(catalogues: &Catalogues, preset: Option<&str>, model: &str) -> Shape
             centre: None,
             upright,
         },
-        None => UNKNOWN,
+        None => library_model(model).map_or(UNKNOWN, |plant| Shape {
+            kind: StandInKind::Plant,
+            min: plant.bbox_min,
+            max: plant.bbox_max,
+            centre: Some(plant.centre),
+            upright,
+        }),
     }
 }
 

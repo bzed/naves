@@ -30,6 +30,7 @@ use naves_core::validate::Rule;
 use naves_core::vegetation::tags::{Kind, SHIPPED_TAGS, read_tags};
 use naves_export::build::build_with;
 use naves_export::generate::{Generated, Stages, generate_with};
+use naves_export::plant_library::LIBRARY;
 use naves_export::testing::FakeEnv;
 use naves_export::vegetation_stage::plant_transform;
 use naves_formats::wrp8::{EditableWorld, WorldObject};
@@ -712,6 +713,58 @@ fn edits_of_trees_under_a_replaced_stone_are_found() {
     let report = after.vegetation_report.as_ref().unwrap();
     assert_eq!(report.trees, after.vegetation.len());
     assert_eq!(after.vegetation.len(), after.vegetation_heights.len());
+}
+
+/// The rocks take plants away between the edits and the slope pass: every plant that stays keeps its own height and
+/// lean, and a plant of our library still lies on the slope and on the ground.
+#[test]
+fn a_library_plant_among_rocks_follows_the_slope() {
+    let map = Map::new();
+    let with_rocks = map.generate(on());
+    // behind a plant that the rocks took away (see below); an upright one, because a bush in its place keeps its lean
+    let (tree, _) = with_rocks
+        .vegetation
+        .iter()
+        .zip(&with_rocks.vegetation_tilts)
+        .rfind(|(_, tilt)| tilt.angle.abs() < f64::EPSILON)
+        .unwrap();
+    let flat = LIBRARY.first().unwrap().path;
+    edit(
+        &map,
+        tree,
+        ObjectAction::Replaced {
+            model: flat.to_string(),
+        },
+    );
+    let stands = |g: &Generated| -> BTreeMap<ObjectId, (PlacedObject, f32, Tilt)> {
+        assert_eq!(g.vegetation.len(), g.vegetation_heights.len());
+        assert_eq!(g.vegetation.len(), g.vegetation_tilts.len());
+        g.vegetation
+            .iter()
+            .zip(&g.vegetation_heights)
+            .zip(&g.vegetation_tilts)
+            .map(|((o, &h), &t)| (o.id.clone().unwrap(), (o.clone(), h, t)))
+            .collect()
+    };
+    let rocky = map.generate(on());
+    let bare = map.generate(off());
+    let (after, without) = (stands(&rocky), stands(&bare));
+    // the rocks took a plant away that comes before the chosen one, so its place in the lists is not that of the build
+    // without rocks
+    let ids = || bare.vegetation.iter().map(|o| o.id.as_ref().unwrap());
+    let removed = ids().position(|id| !after.contains_key(id)).unwrap();
+    let chosen = ids().position(|id| Some(id) == tree.id.as_ref()).unwrap();
+    assert!(removed < chosen, "{removed}, {chosen}");
+    assert!(
+        after
+            .iter()
+            .all(|(id, plant)| without.get(id) == Some(plant))
+    );
+    let (plant, height, tilt) = &after[tree.id.as_ref().unwrap()];
+    assert_eq!(plant.model, flat);
+    assert!((tilt.angle - 0.08_f64.atan()).abs() < 1e-3, "{tilt:?}");
+    let ground = rocky.heightmap.sample_game(plant.x, plant.y);
+    assert!((ground - f64::from(*height)).abs() < 1e-3);
 }
 
 /// Stones give way to every plant, to a bush as to a tree.

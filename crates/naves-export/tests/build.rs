@@ -2404,6 +2404,24 @@ fn a_grey_road_piece_placed_by_hand_lies_like_the_brown_one() {
 }
 
 #[test]
+fn a_world_with_grey_road_pieces_requires_the_addon_of_their_archive() {
+    let catalog = naves_core::catalog::testing::synthetic_catalog();
+    let grey = &catalog.grey()[0];
+    let requires = |piece: &str| {
+        // the archive of the fake install has no config that would name the addon
+        let (_dir, env, proj) = setup();
+        let p = project(&proj, INSIDE);
+        place(&proj, &p, &[Place::at(piece, (375.0, 375.0))]);
+        build(&proj, &env.tools(), &quiet).unwrap();
+        let addons = required_addons_of(&proj);
+        assert!(addons.contains(&"DZ_Structures_Roads".to_string()));
+        addons.contains(&"DZ_Structures_Sakhal".to_string())
+    };
+    assert!(requires(&grey.model));
+    assert!(!requires(&catalog.brown_twin(grey).unwrap().model));
+}
+
+#[test]
 fn a_world_with_only_a_placed_road_piece_has_to_get_a_road_network() {
     let catalog = naves_core::catalog::testing::synthetic_catalog();
     let grey = &catalog.grey()[0];
@@ -2820,6 +2838,47 @@ fn a_model_missed_only_when_it_is_staged_names_the_missing_mod_too() {
         matches!(&error, BuildError::MissingMod { mods, .. } if mods[0].name == "Castle"),
         "{error}"
     );
+}
+
+#[test]
+fn a_placed_plant_of_our_own_needs_no_mod() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    p.mods = vec![workshop(99, "Castle")];
+    p.save(&proj).unwrap();
+    let plant = naves_export::plant_library::LIBRARY[0].path.to_uppercase();
+    place(&proj, &p, &[Place::at(&plant, (375.0, 375.0))]);
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    assert!(out.mod_dir.join("addons/naves_plants.pbo").is_file());
+}
+
+/// A chosen mod that is a world of Náves itself has our plants too; the build takes and ships its own.
+#[test]
+fn a_mod_with_our_plants_is_not_needed_for_them() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    pbo_pack::pack(
+        &workshop_content(&env).join("7"),
+        "addons/naves_plants.pbo",
+        naves_export::plant_library::LIBRARY_PREFIX,
+        &[
+            ("pinus_mugo/b_pinusmugo_flat.p3d", house()),
+            (
+                "config.cpp",
+                b"class CfgPatches { class OtherWorld { requiredAddons[] = {}; }; };\n".to_vec(),
+            ),
+        ],
+    );
+    p.mods = vec![workshop(7, "World")];
+    p.save(&proj).unwrap();
+    let plant = "naves\\plants\\pinus_mugo\\b_pinusmugo_flat.p3d";
+    place(&proj, &p, &[Place::at(plant, (375.0, 375.0))]);
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    assert!(out.mod_dir.join("addons/naves_plants.pbo").is_file());
+    let addons = required_addons_of(&proj);
+    assert!(addons.contains(&"Naves_Plants".to_string()), "{addons:?}");
+    assert!(!addons.contains(&"otherworld".to_string()), "{addons:?}");
+    assert_eq!(mods_json(&proj)["mods"], serde_json::json!([]));
 }
 
 #[test]

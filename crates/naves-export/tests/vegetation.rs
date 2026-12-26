@@ -19,7 +19,10 @@ mod pbo_pack;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
+use dayzmake_core::config::{Config, ConfigEntry};
 use dayzmake_core::pbo::{PBO, PackOptions};
+use dayzmake_core::rvmat::Rvmat;
+use dayzmake_core::sign::{BIPublicKey, BISign};
 use dayzmake_core::warning::Warnings;
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::climate::Climate;
@@ -27,18 +30,25 @@ use naves_core::edits::{
     By, ClassSet, GroundEdits, HeightMode, NewGroundArea, NewModel, NewObjectEdit, ObjectAction,
     ObjectEdits,
 };
-use naves_core::heightmap::MapGeo;
+use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::objects::ObjectId;
 use naves_core::objects::PlacedObject;
 use naves_core::project::{BandSetting, Project, TreeCoverFile};
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::Rule;
+use naves_core::vegetation::VegetationReport;
 use naves_core::vegetation::bands::TreeLineProfile;
-use naves_core::vegetation::tags::{SHIPPED_TAGS, read_tags};
-use naves_export::build::build_with;
+use naves_core::vegetation::tags::{Kind, SHIPPED_TAGS, read_tags};
+use naves_export::build::{BuildError, build_with};
 use naves_export::generate::{Generated, Stages, generate_with, read_source};
+use naves_export::plant_library::{
+    LIBRARY, LIBRARY_ADDON, LIBRARY_FILES, LIBRARY_PREFIX, library_model,
+};
+use naves_export::staged_models::bounding_centre;
 use naves_export::testing::FakeEnv;
-use naves_export::vegetation_stage::{SINK_PER_SLOPE_M, Tilt, plant_transform};
+use naves_export::vegetation_stage::{
+    Feet, SINK_PER_SLOPE_M, Tilt, VegetationBuilt, follow_slope, plant_transform,
+};
 use naves_formats::odol::synthetic::{boxed_model_bytes, model_bytes};
 use naves_formats::wrp8::EditableWorld;
 use osm_map::{CENTRE, FLAT_M, MAP_M, dem, lat_of, lon_of, pbf};
@@ -150,6 +160,8 @@ struct Opts {
     profile: Option<TreeLineProfile>,
     /// The install has the Nasdara plant archive.
     nasdara: bool,
+    /// The tag file of the project takes our own plants out of the belt, which then has the stand-ins of the game.
+    stand_ins: bool,
 }
 
 impl Default for Opts {
@@ -163,6 +175,7 @@ impl Default for Opts {
             climate: Climate::Temperate,
             profile: None,
             nasdara: false,
+            stand_ins: false,
         }
     }
 }
@@ -333,6 +346,16 @@ fn project_with(proj: &Path, opts: Opts) -> Project {
     p.sources.dem = vec!["dem/flat.tif".into()];
     p.sources.osm = vec!["osm/forest.osm.pbf".into()];
     p.save(proj).unwrap();
+    if opts.stand_ins {
+        let tags = LIBRARY.map(|model| {
+            format!(
+                "'{}' = {{ species = 'pinusmugo', leaf = 'needleleaved', kind = 'bush', size = 1, \
+                 stand = 'solitary', climate = [], belt = true }}\n",
+                model.path
+            )
+        });
+        std::fs::write(proj.join("vegetation-tags.toml"), tags.concat()).unwrap();
+    }
     naves_export::osm_import::import(proj, &p, false).unwrap();
     // a model of the user's in the forest
     let mut edits = ObjectEdits::default();
@@ -385,12 +408,19 @@ fn write_archive(server: &Path, rel: &str, prefix: &str, models: &str) {
 
 /// [`write_archive`] with the model file `model` for every tag.
 fn write_archive_of(server: &Path, rel: &str, prefix: &str, models: &str, model: &[u8]) {
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    let files: Vec<(&str, Vec<u8>)> = tags
+        .keys()
+        .filter_map(|path| Some((path.strip_prefix(models)?, model.to_vec())))
+        .collect();
+    write_models(server, rel, prefix, &files);
+}
+
+/// The archive `rel` of the fake server, with prefix `prefix` and `models`: the path inside it and the model file.
+fn write_models(server: &Path, rel: &str, prefix: &str, models: &[(&str, Vec<u8>)]) {
     let tree = tempfile::tempdir().unwrap();
     std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
-    for path in read_tags(SHIPPED_TAGS).unwrap().keys() {
-        let Some(inside) = path.strip_prefix(models) else {
-            continue;
-        };
+    for (inside, model) in models {
         let file = tree.path().join(inside.replace('\\', "/"));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, model).unwrap();
@@ -865,6 +895,460 @@ fn binarize_gets_the_plant_models_on_its_drive_and_they_are_removed_after() {
     assert!(!proj.join("build/staging/P/dz").exists());
 }
 
+// --- our own plant models in a build ---------------------------------------------------------------------------------
+
+/// The archive of the library in the mod of the test world, and its signature.
+const LIBRARY_ARCHIVE: [&str; 2] = [
+    "addons/naves_plants.pbo",
+    "addons/naves_plants.pbo.naves_test.bisign",
+];
+
+/// The forest of `p` planted with `models` only, as bushes that lean by up to 8 degrees.
+fn plant_forest_with(proj: &Path, p: &mut Project, models: &[&str]) {
+    p.fills = vec![naves_core::project::FillSetting {
+        id: "forest".to_owned(),
+        form: naves_core::project::FillForm::Bush,
+        spacing_m: 4.5,
+        density_per_ha: 250.0,
+        max_slope_deg: 45.0,
+        half_density_from_deg: 35.0,
+        scale: (0.8, 1.2),
+        tilt_deg: 8.0,
+        models: models.iter().map(|m| ((*m).to_owned(), 1.0)).collect(),
+    }];
+    p.save(proj).unwrap();
+}
+
+/// The `config.cpp` of the staged world.
+fn world_config(proj: &Path) -> String {
+    std::fs::read_to_string(proj.join("build/staging/P/naves/worlds/test/config.cpp")).unwrap()
+}
+
+/// Fails when the last build of `proj` left anything of the library in the mod or in the world's config.
+fn assert_no_library(proj: &Path) {
+    let addons = proj.join("build/@naves_test/addons");
+    let files: Vec<String> = std::fs::read_dir(addons)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains("plants"))
+        .collect();
+    assert_eq!(files, Vec::<String>::new());
+    assert!(!world_config(proj).contains("Naves_Plants"));
+}
+
+#[test]
+fn a_fill_may_name_a_library_model() {
+    let (_dir, env, proj, mut p) = setup();
+    // in any case and with any separator, as every path of the game
+    let name = flat_mugo().to_uppercase().replace('\\', "/");
+    plant_forest_with(&proj, &mut p, &[&name]);
+    let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let forest: Vec<&PlacedObject> = g
+        .vegetation
+        .iter()
+        .filter(|o| o.id.as_ref().unwrap().feature.starts_with("forest:"))
+        .collect();
+    assert!(forest.len() > 100, "{} plants", forest.len());
+    assert!(
+        forest
+            .iter()
+            .all(|o| library_model(&o.model).is_some_and(|m| m.path == flat_mugo()))
+    );
+    // the models of the archives that this install lacks are reported, ours never
+    assert_eq!(about_ours(&g), Vec::<&str>::new());
+}
+
+/// A `[[fill]]` may write `/` for `\` in the names of its models: the build is the same, also when it has both
+/// spellings of a model.
+#[test]
+fn the_separators_in_a_fill_make_no_difference() {
+    const BIRCH: &str = "dz\\plants\\tree\\t_betulapendula_2f.p3d";
+    let (_dir, env, proj, mut p) = setup();
+    let mut generate = |models: &[(&str, f64)]| {
+        plant_forest_with(&proj, &mut p, &[]);
+        p.fills[0].models = models.iter().map(|(m, w)| ((*m).to_owned(), *w)).collect();
+        let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+        assert!(g.vegetation.len() > 100, "{models:?}");
+        g
+    };
+    let slashes = |model: &str| model.replace('\\', "/");
+    let (birch, mugo) = (slashes(BIRCH), slashes(flat_mugo()));
+    let mut different = Vec::new();
+    for (name, with_slashes, with_backslashes) in [
+        ("birch", vec![(birch.as_str(), 1.0)], vec![(BIRCH, 1.0)]),
+        ("mugo", vec![(mugo.as_str(), 1.0)], vec![(flat_mugo(), 1.0)]),
+        (
+            "both spellings",
+            vec![(birch.as_str(), 1.0), (BIRCH, 1.0), (flat_mugo(), 1.0)],
+            vec![(BIRCH, 2.0), (flat_mugo(), 1.0)],
+        ),
+    ] {
+        let (a, b) = (generate(&with_slashes), generate(&with_backslashes));
+        for (what, same) in [
+            ("plants", a.vegetation == b.vegetation),
+            ("heights", a.vegetation_heights == b.vegetation_heights),
+            ("tilts", a.vegetation_tilts == b.vegetation_tilts),
+            ("floor", a.surfaces == b.surfaces),
+            ("findings", a.violations == b.violations),
+        ] {
+            if !same {
+                different.push(format!("{name}: {what}"));
+            }
+        }
+    }
+    assert_eq!(different, Vec::<String>::new());
+}
+
+#[test]
+fn a_world_with_a_library_plant_ships_the_library() {
+    let (_dir, env, proj, mut p) = setup();
+    plant_forest_with(&proj, &mut p, &[flat_mugo()]);
+    let build = || {
+        let out = build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+        LIBRARY_ARCHIVE.map(|name| std::fs::read(out.mod_dir.join(name)).unwrap())
+    };
+    let [archive, signature] = build();
+    let pbo = PBO::read(&mut Cursor::new(&archive)).unwrap();
+    assert_eq!(pbo.prefix(), Some(LIBRARY_PREFIX));
+    let entries: Vec<(String, &[u8])> = pbo
+        .entries()
+        .map(|(name, bytes)| (name.replace('\\', "/"), bytes))
+        .collect();
+    let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
+    let expected: Vec<&str> = LIBRARY_FILES
+        .iter()
+        .map(|(name, _)| {
+            if *name == "config.cpp" {
+                "config.bin"
+            } else {
+                *name
+            }
+        })
+        .collect();
+    assert_eq!(names, expected);
+    for ((name, packed), (_, shipped)) in entries.iter().zip(LIBRARY_FILES) {
+        if Path::new(name).extension().is_some_and(|e| e == "rvmat") {
+            // the packer rapifies the materials, as those of the world
+            let read = |bytes: &[u8]| Rvmat::read(&mut Cursor::new(bytes)).unwrap();
+            assert_eq!(read(packed), read(shipped), "{name}");
+        } else if name == "config.bin" {
+            // the addon that the world requires is declared here
+            let config = Config::read_rapified(&mut Cursor::new(packed)).unwrap();
+            let Some(ConfigEntry::ClassEntry(patches)) = config.root().get("CfgPatches") else {
+                panic!("{name} has no CfgPatches");
+            };
+            let addons: Vec<&str> = patches.entries().map(|(name, _)| name).collect();
+            assert_eq!(addons, [LIBRARY_ADDON]);
+        } else {
+            assert!(packed == shipped, "{name} is not the shipped file");
+        }
+    }
+
+    // a server with `verifySignatures = 2` knows the one key of the mod
+    let read = |path: PathBuf| std::fs::File::open(path).unwrap();
+    let key = BIPublicKey::read(&mut read(
+        proj.join("build/@naves_test/keys/naves_test.bikey"),
+    ))
+    .unwrap();
+    let sign = BISign::read(&mut Cursor::new(&signature)).unwrap();
+    key.verify(&pbo, &sign).unwrap();
+    assert!(world_config(&proj).contains("\"Naves_Plants\""));
+
+    assert!(build() == [archive, signature], "a second build differs");
+}
+
+#[test]
+fn a_library_model_placed_by_hand_ships_the_library_too() {
+    let (_dir, env, proj, _p) = setup();
+    let mut edits = ObjectEdits::load(&proj).unwrap();
+    edits
+        .add_model(NewModel {
+            model: full_mugo().to_uppercase(),
+            at: (lat_of(500.0), lon_of(500.0)),
+            yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+            scale: 1.0,
+            height: HeightMode::Ground,
+            earthwork: None,
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&proj).unwrap();
+    let out = build_with(&proj, &env.tools(), off(), &quiet).unwrap();
+    for name in LIBRARY_ARCHIVE {
+        assert!(out.mod_dir.join(name).is_file(), "{name}");
+    }
+    assert!(world_config(&proj).contains("\"Naves_Plants\""));
+}
+
+/// The findings of `g` that name a plant of ours.
+fn about_ours(g: &Generated) -> Vec<&str> {
+    g.violations
+        .iter()
+        .map(|v| v.message.as_str())
+        .filter(|m| m.to_lowercase().contains("mugo") || m.contains("naves\\"))
+        .collect()
+}
+
+/// Our plants come with the program, but without those of the game a map gets none at all, not a forest of ours alone;
+/// a build stops.
+#[test]
+fn without_the_games_plants_none_of_ours_are_planted() {
+    let (_dir, env, proj, mut p) = setup();
+    plant_forest_with(&proj, &mut p, &[flat_mugo()]);
+    let ours = |g: &Generated| {
+        let mut plants = g.vegetation.iter();
+        plants.any(|o| library_model(&o.model).is_some())
+    };
+    assert!(ours(
+        &generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap()
+    ));
+    std::fs::remove_file(env.server.join("addons/plants.pbo")).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(g.vegetation, []);
+    assert!(
+        g.warnings
+            .iter()
+            .any(|w| w.contains("left out") && w.contains("plants.pbo")),
+        "{:?}",
+        g.warnings
+    );
+    assert_eq!(about_ours(&g), Vec::<&str>::new());
+    let error = build_with(&proj, &env.tools(), on(), &quiet).unwrap_err();
+    assert!(matches!(error, BuildError::NoPlants(_)), "{error}");
+}
+
+/// A plant that the user replaced with one of ours stays at a density of 0, and needs nothing of the game: it stands
+/// there as it does with the game's archive, its lean included, and its archive is shipped.
+#[test]
+fn a_tree_replaced_with_ours_needs_no_plants_of_the_game_at_a_density_of_0() {
+    let (_dir, env, proj, mut p) = setup();
+    let planted = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let (bush, _) = planted
+        .vegetation
+        .iter()
+        .zip(&planted.vegetation_tilts)
+        .find(|(o, tilt)| o.id.is_some() && tilt.angle > 0.01)
+        .expect("a bush that leans");
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let mut edits = ObjectEdits::load(&proj).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: bush.id.clone().unwrap(),
+            generated_model: bush.model.clone(),
+            generated_at: frame.to_geo(bush.x, bush.y).unwrap(),
+            generated_yaw_deg: bush.yaw.to_degrees(),
+            edit: ObjectAction::Replaced {
+                model: flat_mugo().to_owned(),
+            },
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&proj).unwrap();
+    // a fill that names one is no finding either
+    plant_forest_with(&proj, &mut p, &[flat_mugo()]);
+    p.vegetation.density = 0.0;
+    p.save(&proj).unwrap();
+    let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    std::fs::remove_file(env.server.join("addons/plants.pbo")).unwrap();
+    let without = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let models: Vec<&str> = without
+        .vegetation
+        .iter()
+        .map(|o| o.model.as_str())
+        .collect();
+    assert_eq!(models, [flat_mugo()]);
+    assert_eq!(without.vegetation, with.vegetation);
+    assert_eq!(without.vegetation_heights, with.vegetation_heights);
+    assert_eq!(without.vegetation_tilts, with.vegetation_tilts);
+    assert_eq!(about_ours(&without), Vec::<&str>::new());
+    let out = build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    for name in LIBRARY_ARCHIVE {
+        assert!(out.mod_dir.join(name).is_file(), "{name}");
+    }
+}
+
+#[test]
+fn a_world_without_one_has_no_second_archive() {
+    let (_dir, env, proj, _p) = setup();
+    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    assert_no_library(&proj);
+}
+
+#[test]
+fn a_rebuild_without_library_plants_removes_the_archive() {
+    let (_dir, env, proj, mut p) = setup();
+    plant_forest_with(&proj, &mut p, &[flat_mugo()]);
+    let out = build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    assert!(out.mod_dir.join("addons/naves_plants.pbo").is_file());
+    plant_forest_with(&proj, &mut p, &["dz\\plants\\tree\\b_piceaabies_1f.p3d"]);
+    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    assert_no_library(&proj);
+}
+
+/// A `proton` like the fake one that says in the binarize log whether the files of the library were on the `P:` drive.
+const PROTON_THAT_LOOKS_FOR_THE_LIBRARY: &str = r#"if [ "$4" = "exit" ]; then mkdir -p "$STEAM_COMPAT_DATA_PATH/pfx/dosdevices"; exit 0; fi
+sandbox="$(dirname "$STEAM_COMPAT_DATA_PATH")"
+printf 'OPRW\040\000\000\000' > "$sandbox/out/test.wrp"
+{ printf '%s\n' "$4"
+  (cd naves/plants && find . -type f | LC_ALL=C sort)
+  echo "Road 2 dirs: 4"
+} > "$sandbox/binarize.log"
+exit 0"#;
+
+#[test]
+fn binarize_finds_the_library_on_its_drive() {
+    let (_dir, env, proj, mut p) = setup();
+    plant_forest_with(&proj, &mut p, &[flat_mugo()]);
+    env.replace_proton(PROTON_THAT_LOOKS_FOR_THE_LIBRARY)
+        .unwrap();
+    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    let log = std::fs::read_to_string(proj.join("build/logs/binarize.log")).unwrap();
+    for (name, _) in LIBRARY_FILES {
+        assert!(log.contains(&format!("./{name}\n")), "{name}: {log}");
+    }
+    // what binarize converts is the folder of the world: the library is only looked at, not binarized again
+    let command = log.lines().next().unwrap();
+    assert!(
+        command.contains(" P:\\naves\\worlds\\test Z:\\out"),
+        "{command}"
+    );
+}
+
+/// The world `plants` has the archive `naves_plants.pbo` itself.
+#[test]
+fn a_world_named_like_the_library_cannot_use_it() {
+    let (_dir, env, proj, mut p) = setup();
+    p.world = "plants".to_owned();
+    plant_forest_with(&proj, &mut p, &["dz\\plants\\tree\\b_piceaabies_1f.p3d"]);
+    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    plant_forest_with(&proj, &mut p, &[flat_mugo()]);
+    let error = build_with(&proj, &env.tools(), on(), &quiet).unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.contains("naves_plants.pbo") && text.contains("world"),
+        "{text}"
+    );
+    // the mod of the build before is still there
+    assert!(
+        proj.join("build/@naves_plants/addons/naves_plants.pbo")
+            .is_file()
+    );
+}
+
+/// The bounding centre of a library model, from the file that the program ships.
+fn library_centre(model: &str) -> [f32; 3] {
+    let name = model
+        .strip_prefix("naves\\plants\\")
+        .unwrap()
+        .replace('\\', "/");
+    let (_, bytes) = LIBRARY_FILES.iter().find(|(own, _)| *own == name).unwrap();
+    bounding_centre(bytes).unwrap()
+}
+
+/// On the test map with a rise of `slope` towards the east, every plant of the library has its foot, `position - M *
+/// centre`, at its place, on the ground less the sink for the slope that it does not follow.
+fn assert_library_feet_on_the_ground(slope: f64) {
+    let (_dir, env, proj, mut p) = setup_with(Opts {
+        slope,
+        ..Opts::default()
+    });
+    plant_forest_with(&proj, &mut p, &[flat_mugo(), full_mugo()]);
+    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    let generated = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let written = staged_world(&proj)
+        .objects
+        .split_off(generated.objects.len());
+    assert_eq!(written.len(), generated.vegetation.len());
+    for (path, share, height) in [(flat_mugo(), 1.0, 0.35), (full_mugo(), 0.5, 1.1)] {
+        let centre = library_centre(path);
+        assert!((centre[1] - height).abs() < 0.05, "{path}: {centre:?}");
+        let plants = generated
+            .vegetation
+            .iter()
+            .zip(&generated.vegetation_tilts)
+            .zip(&written)
+            .filter(|((object, _), _)| object.model == path);
+        let (mut seen, mut leaning, mut scaled) = (0, 0, 0);
+        for ((object, tilt), written) in plants {
+            assert_eq!(written.model, path);
+            let m = written.transform;
+            let foot: [f64; 3] = std::array::from_fn(|row| {
+                let turned: f32 = (0..3).map(|axis| m[3 * axis + row] * centre[axis]).sum();
+                f64::from(m[9 + row] - turned)
+            });
+            let ground = generated.heightmap.sample(object.x, object.y);
+            let rise = f64::from(ground.dz_dx.hypot(ground.dz_dy));
+            let left = rise - (share * rise.atan()).tan();
+            let want =
+                generated.heightmap.sample_game(object.x, object.y) - left * SINK_PER_SLOPE_M;
+            assert!((foot[0] - object.x).abs() < 0.01, "{object:?}: {foot:?}");
+            assert!((foot[2] - object.y).abs() < 0.01, "{object:?}: {foot:?}");
+            assert!(
+                (foot[1] - want).abs() < 0.01,
+                "{object:?}: {foot:?}, {want}"
+            );
+            seen += 1;
+            leaning += usize::from(tilt.angle > 0.05);
+            scaled += usize::from((object.scale - 1.0).abs() > 0.1);
+        }
+        assert!(
+            seen > 50 && leaning > 20 && scaled > 20,
+            "{path}: {seen} plants, {leaning} lean, {scaled} scaled"
+        );
+    }
+}
+
+#[test]
+fn a_library_plant_stands_with_its_foot_on_level_ground() {
+    assert_library_feet_on_the_ground(0.0);
+}
+
+#[test]
+fn a_library_plant_stands_with_its_foot_on_a_slope() {
+    assert_library_feet_on_the_ground(0.2);
+}
+
+/// Outside the dwarf-pine belt of a temperate map no model of ours grows unless something names it.
+#[test]
+fn no_marked_model_grows_by_itself() {
+    for climate in [Climate::Temperate, Climate::Cold, Climate::Dry] {
+        // the lowland, and a slope through the tree line and the belt of the climate
+        let through_the_belt = match climate {
+            Climate::Temperate => (0.6, 1400.0),
+            Climate::Cold => (0.28, 800.0),
+            Climate::Dry => (0.5, 800.0),
+        };
+        for (slope, base_m) in [(0.0, FLAT_M), through_the_belt] {
+            let (_dir, env, proj, p) = setup_with(Opts {
+                slope,
+                base_m,
+                climate,
+                nasdara: true,
+                extras: Extras::Typed,
+                ..Opts::default()
+            });
+            let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+            assert!(g.vegetation.len() > 500, "{climate:?} {base_m}");
+            let (belt, others): (Vec<&PlacedObject>, Vec<&PlacedObject>) = g
+                .vegetation
+                .iter()
+                .partition(|o| o.id.as_ref().unwrap().feature.starts_with("dwarf_pine"));
+            let ours = |plants: &[&PlacedObject]| {
+                plants
+                    .iter()
+                    .filter(|o| library_model(&o.model).is_some())
+                    .count()
+            };
+            assert_eq!(ours(&others), 0, "{climate:?} {base_m}");
+            assert_eq!(belt.is_empty(), slope == 0.0, "{climate:?} {base_m}");
+            let has_ours = climate == Climate::Temperate && !belt.is_empty();
+            assert_eq!(ours(&belt) > 0, has_ours, "{climate:?} {base_m}");
+        }
+    }
+}
+
 // --- the stage off --------------------------------------------------------------------------------------------------
 
 /// A hash (FNV-1a, 64 bit) of what the build with the stage off decides on the synthetic project: every object
@@ -1225,6 +1709,61 @@ fn a_moved_and_a_deleted_tree_stay_so_after_a_rebuild() {
     assert!(edited.vegetation.iter().all(|t| t.id.is_some()));
 }
 
+/// A marked model (the belt's own plants, plant models design 5.6) is out of the automatic choice and still known where
+/// something names it: a tree edit that puts a marked bush in place of a bush keeps its lean.
+#[test]
+fn a_marked_model_is_planted_by_name_only() {
+    let (_dir, env, proj, p, control) = planted();
+    let leans = |t: &Tilt| t.angle > 0.0;
+    let (bush, _) = control
+        .vegetation
+        .iter()
+        .zip(&control.vegetation_tilts)
+        .find(|(_, t)| leans(t))
+        .unwrap();
+    let marked = bush.model.to_lowercase();
+    let own: String = SHIPPED_TAGS
+        .lines()
+        .filter(|l| l.starts_with(&format!("'{marked}'")))
+        .map(|l| l.replace(" }", ", belt = true }") + "\n")
+        .collect();
+    std::fs::write(proj.join("vegetation-tags.toml"), own).unwrap();
+    let build = || generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let without = build();
+    let uses = |o: &PlacedObject| o.model.to_lowercase() == marked;
+    assert!(!without.vegetation.iter().any(uses), "{marked} is planted");
+
+    let (tree, tilt) = without
+        .vegetation
+        .iter()
+        .zip(&without.vegetation_tilts)
+        .find(|(_, t)| leans(t))
+        .unwrap();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let mut edits = ObjectEdits::load(&proj).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: tree.id.clone().unwrap(),
+            generated_model: tree.model.clone(),
+            generated_at: frame.to_geo(tree.x, tree.y).unwrap(),
+            generated_yaw_deg: tree.yaw.to_degrees(),
+            edit: ObjectAction::Replaced {
+                model: marked.clone(),
+            },
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&proj).unwrap();
+    let edited = build();
+    let (_, kept) = edited
+        .vegetation
+        .iter()
+        .zip(&edited.vegetation_tilts)
+        .find(|(o, _)| uses(o))
+        .unwrap();
+    assert_eq!(kept, tilt);
+}
+
 // --- the final review: the stage on, through the pipeline ------------------------------------------------------------
 
 /// A ground edit of `class` over the square of half side `half` around the map point `(x, y)`.
@@ -1523,6 +2062,7 @@ fn the_stage_plants_a_forest_that_ends_in_a_belt_of_dwarf_pines() {
     let (_dir, env, proj, p) = setup_with(Opts {
         slope: 0.6,
         base_m: 1400.0,
+        stand_ins: true,
         ..Opts::default()
     });
     let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
@@ -1593,12 +2133,13 @@ fn profile_build(opts: Opts) -> (tempfile::TempDir, Generated) {
 }
 
 #[test]
-fn the_stage_builds_the_alpine_tree_line() {
+fn the_stage_builds_the_alpine_tree_line_with_the_stand_ins() {
     // about 1770 m at the west edge to 2370 m at the east: the forest, the belt and a thicket in it
     let (_dir, g) = profile_build(Opts {
         slope: 0.6,
         base_m: 1400.0,
         nasdara: true,
+        stand_ins: true,
         ..Opts::default()
     });
     let belt = belt_of(&g);
@@ -1648,6 +2189,150 @@ fn the_stage_builds_the_alpine_tree_line() {
         "{:?}",
         g.violations
     );
+}
+
+/// The project of the alpine tree line: about 1770 m at the west edge to 2370 m at the east.
+fn setup_alpine() -> (tempfile::TempDir, FakeEnv, PathBuf, Project) {
+    setup_with(Opts {
+        slope: 0.6,
+        base_m: 1400.0,
+        ..Opts::default()
+    })
+}
+
+/// The size class of `o` among the plants of the belt ([`LIBRARY`]: the flat one, the full-grown one).
+fn mugo_size(o: &PlacedObject) -> Option<usize> {
+    LIBRARY
+        .iter()
+        .position(|model| model.path == o.model)
+        .map(|i| i + 1)
+}
+
+#[test]
+fn the_stage_plants_the_alpine_belt_with_our_own_models() {
+    let (_dir, env, proj, p) = setup_alpine();
+    let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let again = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(g.vegetation, again.vegetation, "the same build twice");
+    assert!(
+        !g.violations
+            .iter()
+            .any(|v| v.rule == Rule::TreeAboveTreeLine),
+        "{:?}",
+        g.violations
+    );
+    let belt = belt_of(&g);
+    let fill = |o: &PlacedObject| o.id.as_ref().unwrap().feature.clone();
+    for preset in ["dwarf_pine/thicket", "dwarf_pine/patch"] {
+        let (plants, others): (Vec<&PlacedObject>, Vec<&PlacedObject>) = belt
+            .iter()
+            .filter(|o| fill(o).starts_with(preset))
+            .partition(|o| mugo_size(o).is_some());
+        // the few others are the small trees of the Kampfzone, the lowest 100 m of the belt (the tree line wanders by
+        // up to 80 m): no spruce bush, and no small pine as a stand-in higher up
+        assert!(others.len() * 10 < plants.len(), "{preset}: {others:?}");
+        for o in others {
+            assert!(o.model.contains("\\t_"), "{preset}: {o:?}");
+            let height = g.heightmap.sample_game(o.x, o.y);
+            assert!(height < 2180.0, "{preset}: {o:?} at {height} m");
+        }
+        assert!(plants.len() > 100, "{} plants of {preset}", plants.len());
+        assert!(plants.iter().all(|o| (0.85..=1.15).contains(&o.scale)));
+        // full-grown at the foot of the belt, flat at its top
+        let mean_x = |size: usize| {
+            let xs: Vec<f64> = plants
+                .iter()
+                .filter(|o| mugo_size(o) == Some(size))
+                .map(|o| o.x)
+                .collect();
+            assert!(xs.len() > 10, "size {size}");
+            xs.iter().sum::<f64>() / f64::from(u32::try_from(xs.len()).unwrap())
+        };
+        assert!(mean_x(1) > mean_x(2) + 50.0, "{preset}");
+    }
+    assert!(belt.iter().all(|o| !o.model.contains("b_piceaabies")));
+    // our models are nowhere else
+    assert!(
+        g.vegetation
+            .iter()
+            .filter(|o| mugo_size(o).is_some())
+            .all(|o| fill(o).starts_with("dwarf_pine"))
+    );
+}
+
+/// The belt takes both of our models or neither: with one line of the project's tag file replaced, the whole belt has
+/// the game's plants and the world gets no second archive.
+#[test]
+fn one_model_taken_out_of_the_tags_leaves_the_whole_belt_to_the_game() {
+    let (_dir, env, proj, p) = setup_alpine();
+    // as the manual says (an empty climate), and with the mark `belt` taken away
+    for (model, size) in [(flat_mugo(), 1), (full_mugo(), 2)] {
+        for (climate, belt) in [("[]", true), ("['temperate']", false)] {
+            let line = format!(
+                "'{model}' = {{ species = 'pinusmugo', leaf = 'needleleaved', kind = 'bush', size = {size}, \
+                 stand = 'solitary', climate = {climate}, belt = {belt} }}\n"
+            );
+            std::fs::write(proj.join("vegetation-tags.toml"), &line).unwrap();
+            let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+            let plants = belt_of(&g);
+            assert!(plants.len() > 100, "{line}: {} plants", plants.len());
+            // the stand-ins in the thickets and in the patches
+            for preset in ["dwarf_pine/thicket", "dwarf_pine/patch"] {
+                assert!(
+                    plants.iter().any(|o| {
+                        o.id.as_ref().unwrap().feature.starts_with(preset)
+                            && o.model.contains("b_piceaabies")
+                    }),
+                    "{line}: {preset}"
+                );
+            }
+            let ours: Vec<&PlacedObject> = g
+                .vegetation
+                .iter()
+                .filter(|o| library_model(&o.model).is_some())
+                .collect();
+            assert_eq!(ours, Vec::<&PlacedObject>::new(), "{line}");
+            build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+            assert_no_library(&proj);
+        }
+    }
+}
+
+#[test]
+fn a_belt_fill_whose_models_are_all_missing_gets_the_belts_plants() {
+    const GAME: &str = "dz\\plants\\tree\\b_piceaabies_1f.p3d";
+    let (_dir, env, proj, mut p) = setup_alpine();
+    let mut build = |model: &str| {
+        p.fills = vec![naves_core::project::FillSetting {
+            id: "dwarf_pine".to_owned(),
+            form: naves_core::project::FillForm::Bush,
+            spacing_m: 2.5,
+            density_per_ha: 400.0,
+            max_slope_deg: 45.0,
+            half_density_from_deg: 35.0,
+            scale: (0.9, 1.1),
+            tilt_deg: 8.0,
+            models: [(model.to_owned(), 1.0)].into_iter().collect(),
+        }];
+        p.save(&proj).unwrap();
+        generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap()
+    };
+    // a model that is there is what the belt is planted with
+    let named = build(GAME);
+    let belt = belt_of(&named);
+    assert!(belt.len() > 100, "{} plants", belt.len());
+    assert!(belt.iter().all(|o| o.model.eq_ignore_ascii_case(GAME)));
+    // one that is not is reported, and the fill counts as one without models
+    let missing = build("dz\\mymod\\b_dwarf.p3d");
+    assert!(
+        missing
+            .violations
+            .iter()
+            .any(|v| v.rule == Rule::VegetationModelMissing && v.message.contains("b_dwarf"))
+    );
+    let belt = belt_of(&missing);
+    assert!(belt.iter().filter(|o| mugo_size(o).is_some()).count() > 100);
+    assert!(belt.iter().all(|o| !o.model.contains("b_piceaabies")));
 }
 
 #[test]
@@ -1901,11 +2586,12 @@ fn a_row_of_trees_beside_a_railway_that_was_moved_follows_the_track() {
 
 #[test]
 fn the_export_sinks_the_belt_pines_by_the_set_depth() {
-    // the belt of the alpine tree line (see `the_stage_builds_the_alpine_tree_line`), built with and without a sink
+    // the belt of the alpine tree line (see `the_stage_builds_the_alpine_tree_line_with_the_stand_ins`), built with and without a sink
     let (_dir, env, proj, p) = setup_with(Opts {
         slope: 0.6,
         base_m: 1400.0,
         nasdara: true,
+        stand_ins: true,
         ..Opts::default()
     });
     let build = |sink: f64| {
@@ -1943,6 +2629,7 @@ fn the_export_sinks_the_belt_pines_by_a_depth_in_the_range() {
         slope: 0.6,
         base_m: 1400.0,
         nasdara: true,
+        stand_ins: true,
         ..Opts::default()
     });
     let build = |sink: Option<(f64, f64)>| {
@@ -1986,6 +2673,7 @@ fn a_moved_belt_pine_keeps_the_sink_through_the_export() {
         slope: 0.6,
         base_m: 1400.0,
         nasdara: true,
+        stand_ins: true,
         ..Opts::default()
     });
     p.vegetation.belt_pine_sink_m = (0.0, 0.0);
@@ -2481,6 +3169,311 @@ fn the_belt_is_assumed_above_the_highest_trees() {
     let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     let (without, with) = (high(&without), high(&with));
     assert!(with * 2 < without, "{with} of {without}");
+}
+
+// --- following the slope (plant models design 5.6) -------------------------------------------------------------------
+
+/// The size of the test grounds: cells of 1 m.
+const GROUND_SIZE: u16 = 65;
+
+fn ground(height: impl Fn(f64, f64) -> f64) -> Heightmap {
+    let h = (0..GROUND_SIZE)
+        .flat_map(|row| (0..GROUND_SIZE).map(move |col| (col, row)))
+        .map(|(col, row)| {
+            #[expect(clippy::cast_possible_truncation, reason = "a height")]
+            let h = height(f64::from(col), f64::from(row)) as f32;
+            h
+        })
+        .collect();
+    Heightmap {
+        size: u32::from(GROUND_SIZE),
+        cell_m: 1.0,
+        h,
+    }
+}
+
+/// A plane that rises by `deg` degrees towards the compass direction `uphill_deg`.
+fn plane(deg: f64, uphill_deg: f64) -> Heightmap {
+    let rise = deg.to_radians().tan();
+    let (east, north) = uphill_deg.to_radians().sin_cos();
+    ground(|x, y| rise * (x * east + y * north))
+}
+
+/// One plant as the stage stands it, before it follows the slope.
+fn standing(hm: &Heightmap, model: &str, at: (f64, f64), tilt: Tilt) -> VegetationBuilt {
+    let sample = hm.sample(at.0, at.1);
+    let slope = f64::from(sample.dz_dx.hypot(sample.dz_dy));
+    #[expect(clippy::cast_possible_truncation, reason = "a height")]
+    let height = (hm.sample_game(at.0, at.1) - slope * SINK_PER_SLOPE_M) as f32;
+    VegetationBuilt {
+        objects: vec![PlacedObject {
+            id: None,
+            model: model.to_owned(),
+            x: at.0,
+            y: at.1,
+            yaw: 1.0,
+            scale: 1.0,
+        }],
+        heights: vec![height],
+        tilts: vec![tilt],
+        feet: Feet::default(),
+        orphans: Vec::new(),
+        applied: Vec::new(),
+        report: VegetationReport::default(),
+        violations: Vec::new(),
+        warnings: Vec::new(),
+    }
+}
+
+const MIDDLE: (f64, f64) = (32.0, 32.0);
+
+/// The plant of [`standing`] as it is now: the object, its height and its lean.
+fn only(built: &VegetationBuilt) -> (&PlacedObject, f32, Tilt) {
+    (
+        built.objects.first().unwrap(),
+        *built.heights.first().unwrap(),
+        *built.tilts.first().unwrap(),
+    )
+}
+
+fn flat_mugo() -> &'static str {
+    LIBRARY.first().unwrap().path
+}
+
+fn full_mugo() -> &'static str {
+    LIBRARY.last().unwrap().path
+}
+
+/// The lean in degrees of `model` in the middle of a plane of `slope` degrees, without random lean.
+fn lean_on(model: &str, slope: f64) -> f64 {
+    let hm = plane(slope, 90.0);
+    let mut built = standing(&hm, model, MIDDLE, Tilt::default());
+    follow_slope(&mut built, &hm);
+    only(&built).2.angle.to_degrees()
+}
+
+/// The sink of the only plant of `built` below the ground.
+fn sink(built: &VegetationBuilt, hm: &Heightmap) -> f64 {
+    let (o, height, _) = only(built);
+    hm.sample_game(o.x, o.y) - f64::from(height)
+}
+
+/// The up axis of the only plant of `built` is the normal of a plane of `slope` degrees rising towards `uphill_deg`.
+fn assert_up_is_the_normal(built: &VegetationBuilt, slope: f64, uphill_deg: f64) {
+    let (object, height, tilt) = only(built);
+    let t = plant_transform(object, height, tilt);
+    // the normal of the plane in the world's axes east, up, north: it leans away from uphill
+    let (east, north) = uphill_deg.to_radians().sin_cos();
+    let (s, c) = slope.to_radians().sin_cos();
+    let normal = [-s * east, c, -s * north];
+    let up = t.get(3..6).unwrap();
+    for (got, want) in up.iter().zip(normal) {
+        assert!(
+            (f64::from(*got) - want).abs() < 2e-3,
+            "uphill {uphill_deg}: up {up:?}, normal {normal:?}"
+        );
+    }
+}
+
+#[test]
+fn a_flat_plant_lies_on_the_slope() {
+    let hm = plane(20.0, 90.0);
+    let mut built = standing(&hm, flat_mugo(), MIDDLE, Tilt::default());
+    follow_slope(&mut built, &hm);
+    assert!((only(&built).2.angle.to_degrees() - 20.0).abs() < 0.1);
+    assert_up_is_the_normal(&built, 20.0, 90.0);
+    assert!(sink(&built, &hm).abs() < 1e-3, "{}", sink(&built, &hm));
+}
+
+#[test]
+fn a_flat_plant_stops_at_35_degrees() {
+    let hm = plane(45.0, 90.0);
+    let mut built = standing(&hm, flat_mugo(), MIDDLE, Tilt::default());
+    follow_slope(&mut built, &hm);
+    assert!((only(&built).2.angle.to_degrees() - 35.0).abs() < 1e-6);
+    // only the part of the slope that it does not follow still sinks it
+    let rest = SINK_PER_SLOPE_M * (1.0 - 35.0_f64.to_radians().tan());
+    assert!((sink(&built, &hm) - rest).abs() < 1e-3);
+}
+
+#[test]
+fn a_full_grown_one_takes_half() {
+    assert!((lean_on(full_mugo(), 20.0) - 10.0).abs() < 0.1);
+    assert!((lean_on(full_mugo(), 40.0) - 15.0).abs() < 0.1);
+}
+
+#[test]
+fn a_full_grown_one_is_sunk_for_the_half_it_does_not_follow() {
+    let hm = plane(20.0, 90.0);
+    let mut built = standing(&hm, full_mugo(), MIDDLE, Tilt::default());
+    follow_slope(&mut built, &hm);
+    let tan = |deg: f64| deg.to_radians().tan();
+    let rest = SINK_PER_SLOPE_M * (tan(20.0) - tan(10.0));
+    assert!((sink(&built, &hm) - rest).abs() < 1e-3);
+}
+
+#[test]
+fn it_leans_downhill_in_every_direction() {
+    for step in 0..8 {
+        let uphill = f64::from(step) * 45.0;
+        let hm = plane(20.0, uphill);
+        let mut built = standing(&hm, flat_mugo(), MIDDLE, Tilt::default());
+        follow_slope(&mut built, &hm);
+        assert_up_is_the_normal(&built, 20.0, uphill);
+    }
+}
+
+#[test]
+fn the_slope_is_the_one_over_the_width_of_the_plant() {
+    // level at the plant and up to 1 m east of it, then rising by 1 m per metre
+    let hm = ground(|x, _| (x - 33.0).max(0.0));
+    let mut built = standing(&hm, flat_mugo(), MIDDLE, Tilt::default());
+    follow_slope(&mut built, &hm);
+    // 0.5 m over the 3 m width
+    assert!((only(&built).2.angle - (0.5_f64 / 3.0).atan()).abs() < 1e-6);
+    assert!(
+        sink(&built, &hm).abs() < 1e-6,
+        "level at its foot, not sunk"
+    );
+    // a plant of half the size does not reach the rise
+    let mut small = standing(&hm, flat_mugo(), MIDDLE, Tilt::default());
+    small.objects.first_mut().unwrap().scale = 0.5;
+    follow_slope(&mut small, &hm);
+    assert_eq!(only(&small).2, Tilt::default());
+}
+
+#[test]
+fn the_random_lean_and_the_slope_add_as_vectors() {
+    // ground that falls towards the north by 20 degrees, a plant that already leans 5 degrees east
+    let hm = plane(20.0, 180.0);
+    let random = Tilt {
+        angle: 5.0_f64.to_radians(),
+        azimuth: std::f64::consts::FRAC_PI_2,
+    };
+    let mut built = standing(&hm, flat_mugo(), MIDDLE, random);
+    follow_slope(&mut built, &hm);
+    let got = only(&built).2;
+    assert!((got.angle.to_degrees() - 5.0_f64.hypot(20.0)).abs() < 0.1);
+    assert!((got.azimuth - (5.0_f64 / 20.0).atan()).abs() < 1e-3);
+}
+
+#[test]
+fn a_game_bush_is_not_changed() {
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    let bush = tags
+        .iter()
+        .find(|(_, t)| t.kind == Kind::Bush)
+        .map(|(m, _)| m.clone())
+        .unwrap();
+    let hm = plane(20.0, 90.0);
+    let random = Tilt {
+        angle: 0.1,
+        azimuth: 2.0,
+    };
+    let mut built = standing(&hm, &bush, MIDDLE, random);
+    let before = built.clone();
+    follow_slope(&mut built, &hm);
+    assert_eq!(built, before);
+}
+
+#[test]
+fn the_random_lean_stays_on_flat_ground() {
+    let hm = ground(|_, _| 100.0);
+    let random = Tilt {
+        angle: 0.1,
+        azimuth: 2.0,
+    };
+    let mut built = standing(&hm, flat_mugo(), MIDDLE, random);
+    let before = built.clone();
+    follow_slope(&mut built, &hm);
+    assert_eq!(built, before);
+}
+
+#[test]
+fn a_plant_at_the_edge_of_the_map_has_a_finite_lean() {
+    let hm = plane(20.0, 45.0);
+    for at in [(0.0, 0.0), (64.0, 64.0), (0.0, 32.0), (-10.0, 80.0)] {
+        let mut built = standing(&hm, flat_mugo(), at, Tilt::default());
+        follow_slope(&mut built, &hm);
+        let tilt = only(&built).2;
+        assert!(tilt.angle.is_finite() && tilt.azimuth.is_finite(), "{at:?}");
+        assert!(tilt.angle <= 35.0_f64.to_radians(), "{at:?}");
+        assert!(only(&built).1.is_finite(), "{at:?}");
+    }
+    // on the edge the slope is that of the ground that is there, not half of it
+    let mut built = standing(&hm, flat_mugo(), (0.0, 32.0), Tilt::default());
+    follow_slope(&mut built, &hm);
+    assert!((only(&built).2.angle.to_degrees() - 20.0).abs() < 0.1);
+}
+
+#[test]
+fn a_heightmap_without_a_cell_size_does_not_panic() {
+    for cell_m in [f32::NAN, -1.0, 0.0] {
+        let hm = Heightmap {
+            cell_m,
+            ..plane(20.0, 90.0)
+        };
+        let mut built = standing(&hm, flat_mugo(), MIDDLE, Tilt::default());
+        follow_slope(&mut built, &hm);
+        let tilt = only(&built).2;
+        assert!(tilt.angle.is_finite() && tilt.azimuth.is_finite());
+    }
+}
+
+#[test]
+fn a_height_that_is_not_finite_changes_nothing() {
+    let hm = ground(|x, _| if x > 33.0 { f64::NAN } else { x });
+    let mut built = standing(&hm, flat_mugo(), MIDDLE, Tilt::default());
+    let before = built.clone();
+    follow_slope(&mut built, &hm);
+    assert_eq!(built, before);
+}
+
+#[test]
+fn the_stage_leans_a_library_plant_with_the_ground() {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        slope: 0.2,
+        ..Opts::default()
+    });
+    let build = || generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let control = build();
+    let tree = control.vegetation.get(3).unwrap().clone();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let mut edits = ObjectEdits::load(&proj).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: tree.id.clone().unwrap(),
+            generated_model: tree.model.clone(),
+            generated_at: frame.to_geo(tree.x, tree.y).unwrap(),
+            generated_yaw_deg: tree.yaw.to_degrees(),
+            edit: ObjectAction::Replaced {
+                model: flat_mugo().to_owned(),
+            },
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&proj).unwrap();
+    let edited = build();
+    let i = edited
+        .vegetation
+        .iter()
+        .position(|o| o.id == tree.id)
+        .unwrap();
+    let o = edited.vegetation.get(i).unwrap();
+    // the ground rises to about the east: the plant leans down the hill, to about the west
+    let tilt = *edited.vegetation_tilts.get(i).unwrap();
+    assert!((tilt.angle - 0.2_f64.atan()).abs() < 1e-3, "{tilt:?}");
+    let sample = edited.heightmap.sample(o.x, o.y);
+    let downhill = f64::from(-sample.dz_dx)
+        .atan2(f64::from(-sample.dz_dy))
+        .rem_euclid(std::f64::consts::TAU);
+    assert!((downhill - 1.5 * std::f64::consts::PI).abs() < 0.1);
+    assert!(
+        (tilt.azimuth - downhill).abs() < 1e-2,
+        "{tilt:?} {downhill}"
+    );
+    let ground = edited.heightmap.sample_game(o.x, o.y);
+    assert!((ground - f64::from(*edited.vegetation_heights.get(i).unwrap())).abs() < 1e-3);
 }
 
 /// The bounding centre of the plant models of [`sunk_plants`]: above the author's zero, and beside it.

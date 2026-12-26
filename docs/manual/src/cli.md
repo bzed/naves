@@ -54,6 +54,7 @@ Builds the mod and the server mission of the project in `<DIR>`:
 4. paints the satellite image, the surface mask and the tile materials;
 5. converts the images, runs `binarize.exe` on the world, packs and signs the PBO together with the map's mission
    script (`scripts/5_Mission/naves_climate.c`, which gives the map the weather and the temperatures of its climate);
+   a map with [Náves' own plants](vegetation.md) gets them as a second, signed PBO in the same mod;
 6. assembles the server mission from the installed `dayzOffline.enoch`, and writes `ATTRIBUTION.txt` into the mod
    folder.
 

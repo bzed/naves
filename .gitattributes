@@ -1,2 +1,7 @@
 # Golden files are compared byte for byte with generated text, which uses LF on every platform.
 crates/*/tests/data/** text eol=lf
+# The plant models and what makes them are embedded in the program and checksummed (built/SOURCES.sha256), so a
+# checkout has the same bytes on every platform.
+models/** text=auto eol=lf
+models/**/*.p3d binary
+models/**/*.paa binary

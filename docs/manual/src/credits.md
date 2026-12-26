@@ -71,6 +71,12 @@ of your own with `non_commercial = true` marks the map as for non-commercial use
 `mod.cpp`. The publication of the data is Hansen, M. C. et
 al. (2013), High-Resolution Global Maps of 21st-Century Forest Cover Change, Science 342: 850-853.
 
+## Plant models: Náves
+
+The two *Pinus mugo* that `naves build` puts into a map (`addons/naves_plants.pbo`, see [Vegetation](vegetation.md)) are
+Náves' own work under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/): nobody has to be named, so
+`ATTRIBUTION.txt` has no entry for them.
+
 ## Map data: OpenStreetMap
 
 Náves can read OpenStreetMap extracts to paint water, rock and built-up areas, and its test files contain a small
