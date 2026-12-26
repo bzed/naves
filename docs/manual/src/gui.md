@@ -273,6 +273,13 @@ where the memory fills, the models that are out of sight go first, the one that 
 others, and then the farthest of those that are in sight, and a model that went is not read again while there is no room
 for it. Nothing of this is in a file: the view reads the models from the game and the mods.
 
+The **Models** button under the compass rose switches the models off and on again. While it is off, every object is drawn
+as its box and nothing is read from the game: no thread starts, and no model comes to the view. The button shows a house
+from the front while the models are on, with a bar in the accent blue along its lower edge, and a plain cube while they
+are off. What the view had read stays in its memory, so switching the models on again shows the buildings and props in
+sight in the next frame, without reading them again. The choice is kept for the next start, in
+[the settings file](settings.md#the-file).
+
 Road pieces and junctions lie on the ground by their four corners. In the game they follow the ground everywhere; the
 view draws them over the ground between the corners where that is up to 43 cm higher. Far away, where the ground is drawn
 coarser (beyond about 0.9 km with cells of 4 m), that is 1.6 to 12.8 m instead. Where the ground bulges more, in less than
@@ -370,6 +377,9 @@ In the 3D view it is a compass rose of five buttons. **N**, **E**, **S** and **W
 is north of the map, looking south — and the circle with a dot in it looks straight down, north up. A view from a
 side looks across the map at 35° down, the view from above at 89°. The button you used last keeps a blue outline
 until the camera moves again.
+
+Under the rose, as wide as it, is the **Models** button: a house with a bar under it while the buildings and props are
+drawn as their models, a plain cube while they are drawn as boxes. See [Objects](#objects).
 
 On the map the same corner holds one button, four corners of a frame opening outwards: it shows the whole map, as
 **Shift+F** does.

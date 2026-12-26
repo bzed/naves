@@ -74,6 +74,8 @@ All notable changes to this project are documented here. The format follows
   and the one under the pointer and the selected ones are highlighted. They stay while the roads are built again with
   **Ctrl+R**.
 - The 3D view shows buildings and props, also those of mods, with their shape and textures instead of a plain box.
+- The *Models* button under the rose of the 3D view switches them back to plain boxes and on again, and the choice is
+  kept in `settings.toml` (`[map] plain_boxes`). While it is off, the view reads no model at all.
 - The 3D view shows the forest objects (with the layer *Objects*) and the rocks (with the layer *Trees*) as boxes too.
   They can be selected, moved, turned and taken away there, and models can be placed on them.
 - Models can be placed in the 3D view: the picked model hangs at the pointer as a see-through box, turned with

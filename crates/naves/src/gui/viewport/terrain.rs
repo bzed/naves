@@ -277,12 +277,16 @@ impl TerrainViewport {
     /// Takes in what the threads read, chooses the models of this frame with the camera that this frame has, and puts
     /// them into the scene. It runs once the camera is final, so that the frame that opens the view or jumps to
     /// another place reads what stands in front of it instead of what stood in front of the last frame.
+    ///
+    /// `models_on` is off while the boxes are wanted: nothing is wanted then, no thread starts, and the scene shows no
+    /// model at all. The library keeps what it has, so that the switch back shows it in the same frame.
     fn models_now(
         &mut self,
         scene: &Arc<RwLock<Scene>>,
         camera: &Camera,
         rect: egui::Rect,
         ctx: &egui::Context,
+        models_on: bool,
     ) {
         let Ok(mut guard) = scene.write() else {
             return;
@@ -290,19 +294,24 @@ impl TerrainViewport {
         let models = match &mut self.models {
             Some(library) => {
                 library.poll();
-                let chosen = {
-                    let triangles = |path: &str| library.triangles(path);
-                    choose_models(
-                        camera,
-                        picture_size(rect, ctx.pixels_per_point()),
-                        &guard.objects,
-                        &guard.marks,
-                        &triangles,
-                        TRIANGLE_BUDGET,
-                    )
-                };
-                library.want(&chosen.wanted);
-                library.loaded().clone()
+                if models_on {
+                    let chosen = {
+                        let triangles = |path: &str| library.triangles(path);
+                        choose_models(
+                            camera,
+                            picture_size(rect, ctx.pixels_per_point()),
+                            &guard.objects,
+                            &guard.marks,
+                            &triangles,
+                            TRIANGLE_BUDGET,
+                        )
+                    };
+                    library.want(&chosen.wanted);
+                    library.loaded().clone()
+                } else {
+                    library.want(&[]);
+                    Arc::clone(&self.no_models)
+                }
             }
             None => Arc::clone(&self.no_models),
         };
@@ -973,7 +982,7 @@ impl Viewport for TerrainViewport {
         paint_overlay(ui, rect, frame.overlay, &overlay);
         drop(guard);
         // the models of this frame, with the camera of this frame: the callback draws them after this
-        self.models_now(&scene, &camera, rect, ui.ctx());
+        self.models_now(&scene, &camera, rect, ui.ctx(), frame.objects.models_on);
         if let Some(gizmo) = gizmo {
             let dragging = frame.gizmo.is_some_and(|offer| offer.dragging);
             let shapes = self.gizmo.shapes(&gizmo, &Eye { camera, rect }, dragging);

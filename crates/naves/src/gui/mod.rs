@@ -2198,6 +2198,7 @@ impl NavesApp {
                 generated: boxed.as_ref(),
                 roads: self.catalog.as_ref(),
                 models: models.as_ref(),
+                models_on: !self.prefs.map.plain_boxes,
                 source: self
                     .edit
                     .session()
@@ -2610,6 +2611,12 @@ impl NavesApp {
             return;
         }
         self.show_whole_map();
+    }
+
+    /// Switches the buildings and props of the 3D view between their models and plain boxes, and keeps the choice.
+    fn toggle_models(&mut self) {
+        self.prefs.map.plain_boxes = !self.prefs.map.plain_boxes;
+        self.save_prefs();
     }
 
     /// The properties of the generated object or bridge span that is selected, with the changes they offer; `true`

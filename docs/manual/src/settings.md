@@ -53,6 +53,10 @@ built is listed. The box at the top searches the names.
   Paths and Objects layers are on, so that the generated roads and objects show as soon as they are placed; switch them
   off to start with none.
 
+The **Models** button of the 3D view is kept here too: while the buildings and props are drawn as plain boxes, the file
+holds `plain_boxes = true`; switched back to their models, the key is taken out again. See
+[Objects](gui.md#objects).
+
 ## External tools
 
 The paths of Steam, DayZ Tools, DayZ, DayZ Server and Proton. Each row shows the path in use and where it
@@ -142,6 +146,7 @@ interface_scale = 1.25
 theme = "light"   # "dark" (default), "light" or "system"
 start_base = "slope"
 start_layers = ["too_steep_to_walk"]
+plain_boxes = true   # false (default): the buildings and props as plain boxes
 
 [map.folded]      # groups of the item list you folded, by level number
 "6" = ["Houses"]

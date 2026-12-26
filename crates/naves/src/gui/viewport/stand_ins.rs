@@ -60,6 +60,8 @@ pub struct ObjectInputs<'a> {
     pub roads: Option<&'a Arc<PieceCatalog>>,
     /// The general catalogue, once it is read.
     pub models: Option<&'a Arc<Read>>,
+    /// Whether the buildings and props are drawn as their models; when this is off, every object is its box.
+    pub models_on: bool,
     /// The project's data with the edits of the session, and a number that changes with every edit and every read.
     pub source: Option<(&'a Source, (u64, u64))>,
     /// What is acted on now and not saved yet.
