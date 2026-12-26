@@ -44,20 +44,21 @@ models. It need not look like the game.
 ## 4. The design
 
 **Which objects.** Every object of the kinds *Building* and *Prop* is drawn as its model, whether the build made it, the
-user placed it or it hangs at the pointer. That includes the rocks of the layer Trees. Roads, bridges, plants and unknown
+user placed it or it hangs at the pointer. That includes the rocks of the layer Trees
+and the railway tracks, which are props. Roads, bridges, plants and unknown
 models stay as they are.
 
 **What a model looks like.** `dayzmake_core::render::model_scene` gives the triangles, normals, texture coordinates and
 decoded textures, with attached parts (windows, doors, fittings) in place. The options are those of the entry the map
 places (`ModelCatalog::map_entry`), so that class textures and the start state are right. The shader draws the texture
-with the sun light of the boxes, blends the layers of `Multi` materials by their mask, and leaves out transparent
-pixels (alpha below one half).
+with the sun light of the boxes and the tone curve of dayzmake-core, which lifts the dark textures, blends the layers of `Multi` materials by their mask, and leaves out transparent
+pixels (alpha below one half). Both sides of a triangle are drawn, as dayzmake-core does.
 
 **Where it stands.** The matrix of the instance applies unchanged. It expects points around the bounding centre, the
 scene has the author's coordinates, so the centre is taken off once when the model is read. A `reversed` class is turned
 by `model_scene`; the box is turned already, and the two must agree.
 
-**Reading.** Up to 4 threads of low priority read what the view asks for: first the model at the pointer and the selected
+**Reading.** Up to 4 threads, at most half of the cores, read what the view asks for: first the model at the pointer and the selected
 ones, then the nearest in view. They also shrink the textures to at most 256 pixels a side, make the mipmaps and find
 textures that are in memory already. The window only sends finished data to the graphics card, a limited amount per
 frame, so that it does not stall. A new game folder or mod list starts over.
@@ -69,8 +70,9 @@ frame, so that it does not stall. A new game folder or mod list starts over.
 - the models nearer than it leave room in a budget of 10 million triangles per frame, about 550 houses and 20 ms on the
   weak chip above. The model at the pointer and the selected ones always have room.
 
-Loaded models and textures take at most 512 MB of graphics memory; the ones not drawn for the longest time go first. These numbers
-are constants, not settings. The plan measures them again with the finished code.
+Loaded models and textures take at most 512 MB of graphics memory, and as much main memory, because the
+renderer mirrors what the window holds; the ones not wanted for the longest time go first. These numbers are constants,
+not settings. The plan measures them again with the finished code.
 
 **Marks.** The selected and the hovered object show the lines of their box, without its faces, around the model, and a
 light tint on it. Colours and widths are those of now. A faded layer and the model at the pointer are see-through as now.
@@ -83,7 +85,7 @@ the other view settings.
 
 **When something fails.** A model that does not read, has no triangles, or has more than 1 million keeps its box; one
 warning per model goes to the log. A texture that is missing is grey, as the core draws it. Model files are untrusted:
-sizes and indexes are checked before anything goes to the graphics card.
+sizes, indexes and numbers are checked before anything goes to the graphics card.
 
 ## 5. Where the code goes
 
