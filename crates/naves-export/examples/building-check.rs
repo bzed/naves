@@ -64,9 +64,9 @@ use naves_core::buildings::network::{
     service_roads, street_classes,
 };
 use naves_core::buildings::{
-    BuildingModel, Category, Ground, Group, GroupKind, MOVE_MAX_M, ModelSet, NoHeight, Part,
-    Placed, Role, Site, Standing, category, check, fits, groups, palace, provisional, read_sites,
-    roles, shorter, smaller, touching, vary, whole,
+    BuildingId, BuildingModel, Category, Ground, Group, GroupKind, MOVE_MAX_M, ModelSet, NoHeight,
+    Part, Placed, Role, Site, Standing, category, check, fits, groups, palace, provisional,
+    read_sites, roles, shorter, smaller, touching, vary, whole,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::dem::Dem;
@@ -836,6 +836,51 @@ fn print_heights(name: &str, mut heights: Vec<f64>) {
     );
 }
 
+/// The buildings that change the most ground, from (vertices changed, cubic metres, building).
+fn print_wide(mut wide: Vec<(usize, f64, BuildingId)>) {
+    wide.sort_by(|a, b| b.0.cmp(&a.0).then(a.2.cmp(&b.2)));
+    println!("most vertices changed by one building (vertices, m3, building):");
+    for (vertices, earth, id) in wide.iter().take(10) {
+        println!("  {vertices}, {earth:.0}, {id:?}");
+    }
+    wide.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.2.cmp(&b.2)));
+    println!("most earth moved for one building:");
+    for (vertices, earth, id) in wide.iter().take(10) {
+        println!("  {vertices}, {earth:.0}, {id:?}");
+    }
+    let share = |n: usize| {
+        let mut of: Vec<usize> = wide.iter().map(|w| w.0).collect();
+        of.sort_unstable();
+        of.get(of.len().saturating_sub(1) * n / 100).copied()
+    };
+    println!(
+        "vertices changed: median {:?}, 99 % {:?}",
+        share(50),
+        share(99)
+    );
+}
+
+/// Whether a refused building stands on the rings around its place, and if not, whether a lower or smaller model
+/// stands, where it is or on the rings.
+fn elsewhere<'a>(
+    ground: &Ground,
+    site: &Site,
+    model: &'a BuildingModel,
+    set: &ModelSet<'a>,
+) -> (bool, bool) {
+    let stands = |part: Placed| ground.seat(&[part], MOVE_MAX_M).is_ok();
+    let moved = rings(scaled_place(site, model)).any(stands);
+    let other = !moved
+        && after(model, set, shorter)
+            .into_iter()
+            .chain(after(model, set, smaller))
+            .any(|m| {
+                let part = scaled_place(site, m);
+                stands(part) || rings(part).any(stands)
+            });
+    (moved, other)
+}
+
 /// Gives every main building a height where it is, alone, with all ground free (design 6.8), and counts. A refused
 /// one is tried on the rings around it, then with the lower and the smaller models of its category.
 fn heights(dir: &Path) -> Result<()> {
@@ -856,6 +901,8 @@ fn heights(dir: &Path) -> Result<()> {
     let mut tallies: BTreeMap<String, Tally> = BTreeMap::new();
     let (mut seconds, mut tried) = (0.0, 0_u32);
     let (mut unshaped, mut shaped, mut faults) = (Vec::new(), Vec::new(), 0_usize);
+    // (vertices changed, cubic metres cut and filled, building) of each shaped one
+    let mut wide: Vec<(usize, f64, BuildingId)> = Vec::new();
     for (site, choice) in sites.iter().zip(&choices) {
         if choice.standing.role != Role::Main {
             continue;
@@ -880,7 +927,11 @@ fn heights(dir: &Path) -> Result<()> {
                 let finished = found.shaped.then(|| {
                     let mut own = ground.clone();
                     own.take(&found);
-                    own.finish().0
+                    let (finished, earth) = own.finish();
+                    let changed = map.h.iter().zip(&finished.h);
+                    let changed = changed.filter(|(a, b)| (**a - **b).abs() > 1e-3).count();
+                    wide.push((changed, earth.cut_m3 + earth.fill_m3, site.id));
+                    finished
                 });
                 let terrain = finished.as_ref().unwrap_or(&map);
                 faults += usize::from(check(terrain, &[part], found.zero_m).is_some());
@@ -896,17 +947,7 @@ fn heights(dir: &Path) -> Result<()> {
             }
             Err(why) => why,
         };
-        let stands = |part: Placed| ground.seat(&[part], MOVE_MAX_M).is_ok();
-        let moved = rings(part).any(stands);
-        // another model only for one that cannot just move: where it is, then on the rings
-        let other = !moved
-            && after(model, &set, shorter)
-                .into_iter()
-                .chain(after(model, &set, smaller))
-                .any(|m| {
-                    let part = scaled_place(site, m);
-                    stands(part) || rings(part).any(stands)
-                });
+        let (moved, other) = elsewhere(&ground, site, model, &set);
         let counts = match why {
             NoHeight::TooMuchEarth => &mut tally.too_much,
             NoHeight::Fixed => &mut tally.fixed,
@@ -934,6 +975,7 @@ fn heights(dir: &Path) -> Result<()> {
     print_heights("unshaped", unshaped);
     print_heights("shaped", shaped);
     println!("seated buildings that check finds at fault: {faults}");
+    print_wide(wide);
     println!(
         "seat: {:.1} us each at the own place, {} m cells",
         seconds * 1e6 / f64::from(tried.max(1)),

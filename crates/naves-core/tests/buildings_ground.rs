@@ -502,23 +502,150 @@ fn a_users_house_at_15_percent_stands_and_tells_its_step() {
 }
 
 #[test]
-fn a_users_house_gets_its_free_ground_shaped_however_much_it_takes() {
+fn a_users_house_gets_its_free_ground_shaped_up_to_a_landmarks_limit() {
     for cell in CELLS {
         let step = 128.0;
-        let hm = terrain(cell, |_, y| if y <= step { 0.0 } else { 12.0 });
+        let hm = terrain(cell, |_, y| if y <= step { 0.0 } else { 5.0 });
         let fixed = fixed_where(&hm, |_, y| y <= step);
         let m = house(0.6, Vec::new());
         let mut all = Ground::new(&hm, &fixed);
-        assert!(
-            all.seat(&put(&m, middle(cell)), MOVE_MAX_LANDMARK_M)
-                .is_err()
-        );
+        assert!(all.seat(&put(&m, middle(cell)), MOVE_MAX_M).is_err());
         let seat = all.seat_anyway(&put(&m, middle(cell)));
         assert!(seat.shaped);
+        assert_eq!(seat.gap_m, 0.0);
         all.take(&seat);
         let (after, earth) = all.finish();
-        assert!(earth.worst_m > 4.0);
+        assert!(earth.worst_m > MOVE_MAX_M && earth.worst_m <= MOVE_MAX_LANDMARK_M);
         assert_eq!(check(&after, &put(&m, middle(cell)), seat.zero_m), None);
+    }
+}
+
+#[test]
+fn a_users_house_on_a_mountainside_leaves_the_mountain() {
+    for cell in CELLS {
+        for grade in [0.7, 1.0] {
+            let hm = terrain(cell, |x, _| grade * x);
+            let m = house(0.6, Vec::new());
+            let at = middle(cell);
+            let mut all = Ground::new(&hm, &free(&hm));
+            let seat = all.seat_anyway(&put(&m, at));
+            all.take(&seat);
+            let (after, earth) = all.finish();
+            assert!(
+                earth.worst_m <= MOVE_MAX_LANDMARK_M,
+                "{cell} {}",
+                earth.worst_m
+            );
+            assert!(!seat.shaped, "{cell} {grade}");
+            assert_eq!(after, hm);
+            // it stands clear of the ground, and says how far its foundation is in the air
+            let (low, high) = under(&hm, at);
+            assert!((seat.zero_m - (high - 0.3)).abs() < 1e-4);
+            assert!(
+                (seat.gap_m - (seat.zero_m - 1.8 - low)).abs() < 1e-4,
+                "{}",
+                seat.gap_m
+            );
+            assert!(matches!(
+                check(&after, &put(&m, at), seat.zero_m),
+                Some(GroundFault::Hanging { .. })
+            ));
+        }
+    }
+}
+
+#[test]
+fn a_shallow_foundation_under_a_low_floor_tells_its_gap() {
+    let hm = terrain(4.0, |_, _| 10.0);
+    let m = model(Category::Shed, (10.0, 8.0), Some(0.0), 0.0, Vec::new());
+    let (seat, _) = build(&hm, &put(&m, middle(4.0)), MOVE_MAX_M).unwrap();
+    assert!((seat.gap_m - 0.02).abs() < 1e-5, "{}", seat.gap_m);
+    let house = house(0.6, Vec::new());
+    assert_eq!(
+        build(&hm, &put(&house, middle(4.0)), MOVE_MAX_M)
+            .unwrap()
+            .0
+            .gap_m,
+        0.0
+    );
+}
+
+#[test]
+fn the_floor_of_one_part_wins_over_the_foundation_of_another() {
+    for cell in CELLS {
+        let hm = terrain(cell, |_, _| 10.0);
+        // no ground over 0.2 m under the zero of the first; the second stands on the ground
+        let low = model(Category::House, (10.0, 8.0), Some(0.0), 1.8, Vec::new());
+        let shallow = model(Category::House, (10.0, 8.0), Some(0.6), 0.1, Vec::new());
+        let at = middle(cell);
+        let parts = [
+            Placed {
+                model: &low,
+                at,
+                yaw: 0.0,
+            },
+            Placed {
+                model: &shallow,
+                at: (at.0 + 10.0, at.1),
+                yaw: 0.0,
+            },
+        ];
+        let mut all = Ground::new(&hm, &free(&hm));
+        let seat = all.seat(&parts, MOVE_MAX_M).unwrap();
+        all.take(&seat);
+        let (after, _) = all.finish();
+        let high = under(&after, at).1;
+        assert!(
+            high <= seat.zero_m - 0.2 + 1e-4,
+            "{cell} {}",
+            high - seat.zero_m
+        );
+        assert_eq!(check(&after, &parts, seat.zero_m), None);
+        assert!((seat.gap_m - 0.1).abs() < 1e-4, "{}", seat.gap_m);
+    }
+}
+
+#[test]
+fn a_house_beside_a_landmarks_pad_is_not_charged_its_earth() {
+    // held at 0 to the south; to the north a mound of 5 m under the landmark, and beside it a hollow that makes the
+    // house there shape the ground too
+    let hm = terrain(4.0, |x, y| {
+        if y <= 128.0 {
+            0.0
+        } else if (120.0..=140.0).contains(&x) {
+            5.0
+        } else if (144.0..=152.0).contains(&x) {
+            -0.5
+        } else {
+            0.0
+        }
+    });
+    let fixed = fixed_where(&hm, |_, y| y <= 128.0);
+    let m = house(0.6, Vec::new());
+    let (first, second) = (middle(4.0), (middle(4.0).0 + 14.0, middle(4.0).1));
+    let mut all = Ground::new(&hm, &fixed);
+    let landmark = all.seat(&put(&m, first), MOVE_MAX_LANDMARK_M).unwrap();
+    all.take(&landmark);
+    let seat = all.seat(&put(&m, second), MOVE_MAX_M).unwrap();
+    assert!(seat.shaped);
+    all.take(&seat);
+    let (after, earth) = all.finish();
+    assert!(earth.worst_m > 3.0, "{}", earth.worst_m);
+    assert_eq!(check(&after, &put(&m, first), landmark.zero_m), None);
+    assert_eq!(check(&after, &put(&m, second), seat.zero_m), None);
+}
+
+#[test]
+fn a_sill_that_is_no_number_is_no_floor() {
+    let hm = terrain(4.0, |_, _| 10.0);
+    for sill in [f64::NEG_INFINITY, f64::NAN, f64::INFINITY] {
+        let mut m = house(
+            0.0,
+            vec![south(sill), door((0.0, 4.0), (0.0, 1.0), 0.1, false)],
+        );
+        m.shape.floor = None;
+        let (seat, _) = build(&hm, &put(&m, middle(4.0)), MOVE_MAX_M).unwrap();
+        assert!((seat.zero_m - 10.1).abs() < 1e-5, "{sill} {}", seat.zero_m);
     }
 }
 

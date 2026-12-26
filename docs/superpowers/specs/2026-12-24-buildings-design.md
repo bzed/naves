@@ -253,7 +253,7 @@ keep a mask of what the user shaped; today it does not.
    stand along a street that climbs about 8 to 10 %.
 2. If the bounds from all the ground leave room, the zero is the mean ground, held to them, and the terrain stays as it is. Official maps do the same: the ground differs by 0.4 m under a typical house.
 3. Else the free ground under the building and 1.5 m around it is brought within the bounds, with the least earth and a slope of at most 1:1.5 back to the terrain. The zero is then the one whose largest change of a height, under the building or in the slope, is smallest (of those within 1 cm of it the nearest to the mean ground), so that a
-   building is refused only when no zero can do it. In a row the free ground of neighbours is solved together where it touches.
+   building is refused only when no zero can do it. Counted is what the building adds to the ground as it is; what a neighbour has moved is not counted again. In a row the free ground of neighbours is solved together where it touches.
 4. **No height is possible**, or free ground would be cut or filled by more than 2.5 m (a landmark: 4 m). In this order: another place within the allowed distance, further from the road if that helps; a shorter model of the category; then the building is dropped and counted under
    this reason. A foundation is never left hanging in the air, and houses never change the road.
 5. The check that no ground shows inside and no foundation hangs is made on the terrain as written, over every cell the outline touches. Terrain cells are 4 m in the example and up to 16 m on other maps; on coarse cells more buildings
@@ -263,8 +263,8 @@ keep a mask of what the user shaped; today it does not.
 
 - **Objects and edits**: each building has an id from the type (way or relation) and number of its OpenStreetMap element. The user can move, turn, replace and delete it like other objects. The general rule for edits, the same model within
   25 m, does not suit buildings, whose model and place depend on the plan, so theirs are taken out by their preset, as the power stage does, and match by id alone. They are **read by the plan and applied before anything is placed**:
-  a moved, turned or replaced building stands exactly where the user put it, first of all, gets its free ground shaped, and is an obstacle for the others; a deleted one is not chosen. So neighbours may make room for it. It is never dropped, so step 4 of 6.8 does not hold for it: where
-  no height satisfies the bounds, it stands just high enough that no ground shows inside, with a high step or visible foundation if need be, and that is reported like a collision.
+  a moved, turned or replaced building stands exactly where the user put it, first of all, gets its free ground shaped, and is an obstacle for the others; a deleted one is not chosen. So neighbours may make room for it. Its ground is shaped by at most a landmark's 4 m. It is never dropped, so step 4 of 6.8 does not hold for it: where
+  no height satisfies the bounds within that, the ground stays as it is and it stands just high enough that no ground shows inside, with a high step or visible foundation if need be, and that is reported like a collision.
 - **Bringing one back**: a dropped building is listed in the report. A new edit, "wanted", names its id and makes it count like a landmark. It needs a new form in `edits/objects.toml`, as the edits of today all belong to an object that was built.
 - **Power lines** run after the buildings: poles avoid the placed outlines, and a wire keeps 1 m above a roof, as one more row in the table of that design (5.5).
 - **Vegetation** keeps off the placed outlines instead of the OpenStreetMap ones, and off the 2 m in front of entrances. The ground of a dropped building is ordinary ground of its area.

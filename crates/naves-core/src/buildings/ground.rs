@@ -14,6 +14,7 @@
 //! - `down` is how far the foundation reaches less 0.2 m, and 0 for a foundation under 0.2 m. In the 2 m in front
 //!   of an entrance without stairs, over its width, it is at most `0.4 - sill`. The floor wins where the two
 //!   contradict each other: `down` is never under `0.1 - up`, also for a model that barely has a foundation.
+//!   Such a foundation can be in the air by up to `0.1 - up - depth` ([`Seat::gap_m`]).
 //!   Entrances with a sill over 2 m are upper floors and count for nothing.
 //!
 //! # A vertex
@@ -27,11 +28,16 @@
 //! Where the ground under the building fits as it is, the zero is the mean ground, held to the bounds. Else it is the
 //! one whose largest change of a height, under the building or in the slope, is smallest, and of those within 1 cm of
 //! it the nearest to the mean ground. So cut and fill are lopsided as the bounds are, and a building is only refused
-//! for too much earth when no zero can do it.
+//! for too much earth when no zero can do it. Counted is what a building adds to the ground as it is now: what a
+//! neighbour has moved is not counted again. The slope reaches further or less far with another zero; a vertex met at
+//! a zero that was given up still counts, which can only make the answer more careful.
+//!
+//! What the user put there ([`Ground::seat_anyway`]) may move as much as a landmark, and else leaves the ground.
 //!
 //! # Several parts
 //!
-//! A palace is several models ([`Placed`]) with one zero: the bounds are those of all parts at once.
+//! A palace is several models ([`Placed`]) with one zero: the bounds are those of all parts at once, and the floor
+//! wins across them, so `down` is at least 0.1 less the smallest `up` of all.
 //!
 //! # The edge and no data
 //!
@@ -100,6 +106,10 @@ pub struct Seat {
     pub shaped: bool,
     /// The highest step left at an entrance without stairs: from the lowest ground in front up to the sill.
     pub step_m: f64,
+    /// The widest gap between a foundation and the ground under it. 0 where every foundation reaches the ground.
+    /// Over 0 only under a foundation too shallow for its floor, and for a user's building on ground that is not
+    /// shaped, where [`check`] may find [`GroundFault::Hanging`].
+    pub gap_m: f64,
     /// The ranges it asks for: vertex, lowest and highest.
     ranges: Vec<(usize, f32, f32)>,
 }
@@ -121,7 +131,8 @@ pub enum GroundFault {
         /// By how much.
         over_m: f64,
     },
-    /// The foundation is in the air.
+    /// The foundation is in the air. A shallow foundation under a low floor may be up to `0.1 - up - depth` over
+    /// the ground without this: the floor wins there ([`Seat::gap_m`] tells it).
     Hanging {
         /// The widest gap.
         gap_m: f64,
@@ -172,8 +183,8 @@ struct Shape {
     outline: Vec<Point>,
     fronts: Vec<Front>,
     bounds: Bounds,
-    /// How far the foundation is, or has to be allowed to reach, below the zero.
-    reach_m: f64,
+    /// How far the foundation reaches below the zero.
+    depth_m: f64,
     /// The floor, or what counts for it.
     floor_m: f64,
 }
@@ -200,7 +211,7 @@ impl Shape {
         let lowest_sill = shape
             .entrances
             .iter()
-            .filter(|e| low(e))
+            .filter(|e| low(e) && e.sill.is_finite())
             .map(|e| e.sill)
             .min_by(f64::total_cmp);
         let floor = shape.floor.filter(|f| f.is_finite()).or(lowest_sill);
@@ -264,7 +275,7 @@ impl Shape {
             outline,
             fronts,
             bounds,
-            reach_m: depth.max(bounds.down),
+            depth_m: depth,
             floor_m: floor.unwrap_or(UP_M),
         })
     }
@@ -520,21 +531,19 @@ struct Want {
     over: f64,
 }
 
-/// What the vertices seen so far ask of the zero `z`. A vertex that has to lie between `z - d` and `z + u` moves
-/// by `max(held, z - (base + d), (base - u) - z)`, at least 0, where `held` is what a neighbour already asks of it.
-/// So the largest move of all is made of the same three terms, and convex in `z`.
+/// What the vertices seen so far ask of the zero `z`. A vertex that has to lie between `z - d` and `z + u` is moved
+/// from where it is now by `max(z - (now + d), (now - u) - z)`, at least 0. So the largest move of all is made of
+/// the same two terms, and convex in `z`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Limits {
     /// The zero may not be under this, for held ground and neighbours.
     from: f64,
     /// Nor over this.
     to: f64,
-    /// The smallest `base + d`.
+    /// The smallest `now + d`.
     cut: f64,
-    /// The largest `base - u`.
+    /// The largest `now - u`.
     fill: f64,
-    /// The largest `held`.
-    held: f64,
 }
 
 impl Limits {
@@ -544,21 +553,19 @@ impl Limits {
             to: f64::INFINITY,
             cut: f64::INFINITY,
             fill: f64::NEG_INFINITY,
-            held: 0.0,
         }
     }
 
-    /// Takes in a vertex of height `base` that may be between `lo` and `hi` and wants `want`.
-    fn add(&mut self, base: f64, (lo, hi): (f64, f64), want: Want) {
+    /// Takes in a vertex at height `now` that may be between `lo` and `hi` and wants `want`.
+    fn add(&mut self, now: f64, (lo, hi): (f64, f64), want: Want) {
         self.from = self.from.max(lo - want.over);
         self.to = self.to.min(hi - want.under);
-        self.cut = self.cut.min(base - want.under);
-        self.fill = self.fill.max(base - want.over);
-        self.held = self.held.max(lo - base).max(base - hi);
+        self.cut = self.cut.min(now - want.under);
+        self.fill = self.fill.max(now - want.over);
     }
 
     fn largest(&self, z: f64) -> f64 {
-        self.held.max(z - self.cut).max(self.fill - z).max(0.0)
+        (z - self.cut).max(self.fill - z).max(0.0)
     }
 
     /// The zero with the smallest largest move; of those within [`SAME_EARTH_M`] of it the nearest to `mean`.
@@ -629,6 +636,20 @@ impl Pad {
             over: shape.bounds.up + out,
         }
     }
+}
+
+/// The widest gap under a foundation over the given ground.
+fn gap(
+    grid: Grid,
+    hm: &Heightmap,
+    shapes: &[Shape],
+    zero: f64,
+    height: &impl Fn(usize) -> f64,
+) -> f64 {
+    shapes
+        .iter()
+        .map(|s| zero - s.depth_m - extremes(grid, hm, &s.outline, height).0)
+        .fold(0.0, f64::max)
 }
 
 /// The highest entrance step over the given ground.
@@ -703,12 +724,25 @@ impl<'a> Ground<'a> {
         }
     }
 
+    /// The parts on the map. The floor wins also across them: none asks for ground nearer to the zero than the
+    /// part that lets it stand lowest.
     fn shapes(parts: &[Placed]) -> Option<Vec<Shape>> {
-        parts
+        let mut shapes = parts
             .iter()
             .map(Shape::of)
             .collect::<Option<Vec<_>>>()
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty())?;
+        let up = shapes
+            .iter()
+            .map(|s| s.bounds.up)
+            .fold(f64::INFINITY, f64::min);
+        for shape in &mut shapes {
+            shape.bounds.down = shape.bounds.down.max(ROOM_M - up);
+            for front in &mut shape.fronts {
+                front.down = front.down.max(ROOM_M - up);
+            }
+        }
+        Some(shapes)
     }
 
     /// The height for the parts of one building, and the ground it asks for.
@@ -752,6 +786,7 @@ impl<'a> Ground<'a> {
             return Ok(Seat {
                 zero_m: zero,
                 shaped: false,
+                gap_m: gap(grid, self.base, &shapes, zero, &now),
                 step_m: step(grid, self.base, &shapes, zero, &now),
                 ranges: self.kept(grid, &shapes, zero),
             });
@@ -823,7 +858,7 @@ impl<'a> Ground<'a> {
             if !self.base_at(v).is_finite() {
                 return Err(NoHeight::Fixed);
             }
-            limits.add(self.base_at(v), self.range(v), w);
+            limits.add(self.now(v), self.range(v), w);
         }
         // the slope reaches further or less far with another zero, and what it meets counts too: look again until
         // nothing new is asked
@@ -840,6 +875,7 @@ impl<'a> Ground<'a> {
         Ok(Seat {
             zero_m: zero,
             shaped: spread.changed,
+            gap_m: gap(grid, self.base, shapes, zero, &height),
             step_m: step(grid, self.base, shapes, zero, &height),
             ranges: spread
                 .seen
@@ -879,7 +915,7 @@ impl<'a> Ground<'a> {
             let w = flat.get(&v).copied().unwrap_or_else(|| want(v));
             let (lo, hi) = self.range(v);
             let before = *limits;
-            limits.add(base, (lo, hi), w);
+            limits.add(self.now(v), (lo, hi), w);
             if *limits != before {
                 // ends the search where the slope would run up a mountain
                 limits.best(mean, max_move_m)?;
@@ -904,12 +940,13 @@ impl<'a> Ground<'a> {
         Ok(found)
     }
 
-    /// For what the user put there: never fails. Its free ground is shaped as for any building, however much earth
-    /// that takes. Where no height satisfies the bounds, it stands just high enough that no ground shows inside and
-    /// the ground stays as it is; without data there the zero is 0.
+    /// For what the user put there: never fails. Its free ground is shaped as for a landmark, by at most
+    /// [`MOVE_MAX_LANDMARK_M`]. Where no height satisfies the bounds within that, it stands just high enough that no
+    /// ground shows inside and the ground stays as it is: `shaped` is false, and `step_m` and `gap_m` tell the step at
+    /// the doors and the foundation in the air. Without data there the zero is 0.
     #[must_use]
     pub fn seat_anyway(&self, parts: &[Placed]) -> Seat {
-        self.seat(parts, f64::INFINITY)
+        self.seat(parts, MOVE_MAX_LANDMARK_M)
             .unwrap_or_else(|_| self.seat_as_it_is(parts))
     }
 
@@ -951,6 +988,7 @@ impl<'a> Ground<'a> {
         Seat {
             zero_m: zero,
             shaped: false,
+            gap_m: grid.map_or(0.0, |grid| gap(grid, self.base, &shapes, zero, &now)),
             step_m: grid.map_or(0.0, |grid| step(grid, self.base, &shapes, zero, &now)),
             ranges: ranges.into_iter().map(|(v, h)| (v, h, h)).collect(),
         }
@@ -1028,7 +1066,7 @@ pub fn check(hm: &Heightmap, parts: &[Placed], zero_m: f64) -> Option<GroundFaul
         if over > TOLERANCE_M {
             return Some(GroundFault::Buried { over_m: over });
         }
-        let gap = zero_m - shape.reach_m - low;
+        let gap = zero_m - shape.depth_m.max(shape.bounds.down) - low;
         if gap > TOLERANCE_M {
             return Some(GroundFault::Hanging { gap_m: gap });
         }
