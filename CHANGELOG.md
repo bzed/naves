@@ -659,8 +659,8 @@ All notable changes to this project are documented here. The format follows
 - A track, path or service road with `naves:earthwork=no` (**Shape the ground to fit** unticked) that the build cuts out of
   the bed of a railway keeps its ground on both sides of the cut. Before, the ground was shaped to the parts that were left
   all the same. With the water stage on, this also holds for one cut out of a river's or stream's bed.
-- A grey piece of the 7 m road that is placed by hand and that the game's files lack is named in the build's warnings, also
-  with the small streets off.
+- A grey piece of the 7 m road that you placed by hand and that is missing in the game's archive is named in the build's
+  warnings, also with the small streets off.
 - A road that ends under a road it has left before, such as a loop that comes back under its own start, is laid to its
   end. It could stop after a few pieces at the place where it crosses itself, without a finding.
 - The models of a `[[fill]]` may be written with `/` as well as with `\`. Before, a model with `/` was planted, but its tags

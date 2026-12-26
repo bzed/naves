@@ -1197,6 +1197,10 @@ A grey piece of the 7 m road that you placed by hand is damaged in the game's fi
 one of its name. Náves does not know its size then. Verify the files of the DayZ Server in Steam, or take the brown
 piece (`asf3_*`) of the same name.
 
+**`the grey road piece ..., which you placed by hand, is missing in the game's archive ...`**
+The archive `sakhal/addons/structures_sakhal.pbo` is there, but does not hold this grey piece of the 7 m road (`asf3sakhal_*`).
+Verify the files of the DayZ Server in Steam, or replace the piece by the brown one (`asf3_*`) of the same name.
+
 
 **`edit_broken` (warning)**
 A way in `edits/ways.toml` uses a node that has no position: no node edit in the file and no way of the OpenStreetMap

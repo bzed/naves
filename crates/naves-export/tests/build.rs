@@ -2486,11 +2486,15 @@ fn a_missing_grey_piece_is_told_to_the_build_that_places_it() {
     let parts = env.root.join("pbo-trees/structures_sakhal/roads/parts");
     std::fs::remove_file(parts.join("Asf3sakhal_12.p3d")).unwrap();
     env.repack().unwrap();
+    // it is told as what it is to the user: the piece they placed is not there, not what grey roads do without it
     let missing = |out: &naves_export::generate::Generated| {
-        out.warnings
-            .iter()
-            .filter(|w| w.contains("\\asf3_12.p3d"))
-            .count()
+        let told = "asf3sakhal_12.p3d, which you placed by hand, is missing in the game's archive";
+        assert!(
+            !out.warnings.iter().any(|w| w.contains("grey roads")),
+            "{:?}",
+            out.warnings
+        );
+        out.warnings.iter().filter(|w| w.contains(told)).count()
     };
     let grey = |name: &str| format!("{}{name}", naves_core::catalog::SAKHAL_PARTS_PREFIX);
     // the small streets are off: another grey piece, and the brown one of the shape, are no concern of the set
