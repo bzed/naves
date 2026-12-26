@@ -19,7 +19,8 @@
 //!    decision of the group: the roads of all its members, pooled.
 //! 5. A lot still without roads takes the roads whose earthwork touches it: every stretch of the graph before the lot
 //!    step, except those removed in a lot, bridges and tunnels, counted by the metres that lie in the lot or within
-//!    `core_reach_m(half the family's width, cell) + cell` of its edge. When no member of a group has roads of its own
+//!    `core_reach_m(half the family's width, cell) + cell` of its edge (the width of the `City` family for a town
+//!    street made small). When no member of a group has roads of its own
 //!    the streets beside *all* its members are pooled (each metre once) and every member gets the same class, so two
 //!    touching car parks never differ for that reason; a member with a tag of its own still follows its tag.
 //! 6. Nothing at all: grass. So is a lot with a ring, an outer ring or a hole, that has a point which is not a finite
@@ -98,19 +99,22 @@ fn finite_share(value: f64) -> f64 {
     }
 }
 
-/// The road features that can be the ways of `stretch`: same family, some point near its bounds.
+/// The road features that can be the ways of `stretch`: same family (and small street or not), some point near its bounds.
 fn candidates<'a>(stretch: &Stretch, features: &'a [Feature]) -> Vec<&'a Feature> {
     let (min, max) = bounds(&stretch.points);
     features
         .iter()
         .filter(|f| {
-            matches!(f.kind, FeatureKind::Road { family, .. } if family == stretch.family)
-                && f.points.iter().any(|p| {
-                    p.0 >= min.0 - WAY_M
-                        && p.0 <= max.0 + WAY_M
-                        && p.1 >= min.1 - WAY_M
-                        && p.1 <= max.1 + WAY_M
-                })
+            matches!(
+                f.kind,
+                FeatureKind::Road { family, small_street, .. }
+                    if family == stretch.family && small_street == stretch.small_street
+            ) && f.points.iter().any(|p| {
+                p.0 >= min.0 - WAY_M
+                    && p.0 <= max.0 + WAY_M
+                    && p.1 >= min.1 - WAY_M
+                    && p.1 <= max.1 + WAY_M
+            })
         })
         .collect()
 }
@@ -243,7 +247,13 @@ fn beside(
         if stretch.bridge || stretch.tunnel || removed.contains(stretch.id.as_str()) {
             continue;
         }
-        let reach = core_reach_m(stretch.family.width_m() / 2.0, cell_m) + cell_m;
+        // a street made small reaches the lots it reached as a town street
+        let family = if stretch.small_street {
+            Family::City
+        } else {
+            stretch.family
+        };
+        let reach = core_reach_m(family.width_m() / 2.0, cell_m) + cell_m;
         let (min, max) = bounds(&stretch.points);
         let near: Vec<(&LotArea, (Point, Point))> = areas
             .iter()

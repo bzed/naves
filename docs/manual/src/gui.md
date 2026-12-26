@@ -479,7 +479,7 @@ roads (placing, missing tools, errors, the numbers of the last build) or, withou
   to 5) and *Paths* (Footpath, Path). The metres at the right are the width the generator gives the class. Picking a
   class switches to **Draw**.
 - When the game's road pieces have been read (this needs the DayZ Server install, see
-  [External tools](settings.md)), the list also has the groups *Pieces* (one group for each road family, for example *Pieces, asphalt*), *Junctions* and *Bridges* with one row per
+  [External tools](settings.md)), the list also has the groups *Pieces* (one group for each road family, for example *Pieces, asphalt*, and one for the grey pieces of the 7 m road, *Pieces, narrow asphalt, grey*), *Junctions* and *Bridges* with one row per
   model of the game. A row shows the piece from above at the shared scale, coloured like its road, and says what
   it is: *Straight 12.5 m*, *Curve R 25, 15°* (radius and angle of the turn), *End*, *T junction, asphalt 9 m into
   gravel 6 m*, *Bridge 30 m, 9 m wide*. The second line has the class name of the model, or its file name when the

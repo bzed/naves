@@ -37,7 +37,7 @@ use std::fmt;
 use crate::bridgefit::{
     Below, BelowFit, Chain, Fit, Need, below_fits, below_interval, clearance_thickness, fit_over,
 };
-use crate::catalog::{BridgeModel, Family, PartShape, PieceCatalog, Pipe, Slab};
+use crate::catalog::{BridgeModel, Family, PartShape, PieceCatalog, Pipe, RoadLook, Slab};
 use crate::conform::FILL_SLOPE;
 use crate::features::WaterKind;
 use crate::junctions::HOLD_M;
@@ -2670,7 +2670,7 @@ fn join(graph: &RoadGraph, chain: &[usize]) -> Option<Stretch> {
     };
     let start = node;
     let mut points: Vec<(f64, f64)> = Vec::new();
-    let mut longest: Option<(f64, Family)> = None;
+    let mut longest: Option<(f64, Family, RoadLook)> = None;
     for part in &parts {
         let mut p = part.points.clone();
         let next = if part.start == node {
@@ -2685,8 +2685,8 @@ fn join(graph: &RoadGraph, chain: &[usize]) -> Option<Stretch> {
         points.extend(p);
         node = next;
         let len = polyline_length(&part.points);
-        if longest.is_none_or(|(l, _)| len > l + EPS_M) {
-            longest = Some((len, part.family));
+        if longest.is_none_or(|(l, ..)| len > l + EPS_M) {
+            longest = Some((len, part.family, part.look));
         }
     }
     let end = node;
@@ -2695,14 +2695,21 @@ fn join(graph: &RoadGraph, chain: &[usize]) -> Option<Stretch> {
     } else {
         first.oneway.reversed()
     };
+    let (family, look) = longest.map_or((first.family, first.look), |l| (l.1, l.2));
     let mut joined = Stretch {
         oneway: first_oneway,
         // the first part is the outer stretch with the lower id (see `join_bridges`)
         id: first.id.clone(),
-        family: longest.map_or(first.family, |l| l.1),
+        family,
+        look,
         drivable: parts.iter().any(|p| p.drivable),
         layer: parts.iter().map(|p| p.layer).max().unwrap_or(first.layer),
         use_sidepath: parts.iter().any(|p| p.use_sidepath),
+        // of the parts of the family it takes, a tertiary one keeps the whole a tertiary road
+        small_street: parts
+            .iter()
+            .filter(|p| p.family == family)
+            .all(|p| p.small_street),
         paved_m: parts.iter().map(|p| p.paved_m).sum(),
         unpaved_m: parts.iter().map(|p| p.unpaved_m).sum(),
         held: parts.iter().any(|p| p.held),
@@ -3475,6 +3482,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_joined_bridge_is_small_if_all_its_parts_of_the_family_it_takes_are() {
+        use crate::features::{Feature, FeatureKind, Oneway, Source};
+        use crate::roadnet::build_graph;
+
+        let joined = |second: (Family, bool)| {
+            // the second way is on another layer, so that the graph keeps the two apart
+            let road =
+                |way: i64, from: f64, nodes: &[i64], layer: i8, (family, small_street)| Feature {
+                    id: format!("osm/way/{way}/0"),
+                    way_id: way,
+                    source: Source::Osm,
+                    kind: FeatureKind::Road {
+                        service: false,
+                        family,
+                        drivable: true,
+                        bridge: true,
+                        tunnel: false,
+                        roundabout: false,
+                        layer,
+                        use_sidepath: false,
+                        oneway: Oneway::No,
+                        paving: None,
+                        held: false,
+                        plan: false,
+                        earthwork: true,
+                        link: false,
+                        unclassified: false,
+                        small_street,
+                        look: crate::catalog::RoadLook::Own,
+                    },
+                    points: vec![(from, 0.0), (from + 10.0, 0.0)],
+                    nodes: nodes.to_vec(),
+                };
+            let graph = build_graph(&[
+                road(1, 0.0, &[1, 2], 1, (Family::Asf3, true)),
+                road(2, 10.0, &[2, 3], 2, second),
+            ]);
+            assert_eq!(graph.stretches.len(), 2);
+            join(&graph, &[0, 1]).map(|s| s.small_street)
+        };
+        assert_eq!(joined((Family::Asf3, true)), Some(true));
+        assert_eq!(joined((Family::Asf3, false)), Some(false));
+        // the first part is as long as the second, so the whole takes its family and only that family is asked
+        assert_eq!(joined((Family::Grav, false)), Some(true));
+    }
+
+    #[test]
     fn a_limit_caps_a_room_but_keeps_a_nan_one() {
         // no limit (no level crossing near the end): the room as it was, also a NaN one from a non-finite line
         assert!((capped(12.5, f64::INFINITY) - 12.5).abs() < 1e-12);
@@ -3736,6 +3790,8 @@ mod tests {
                 earthwork: true,
                 link: false,
                 unclassified: false,
+                small_street: false,
+                look: crate::catalog::RoadLook::Own,
             },
             points: points.to_vec(),
             nodes: nodes.to_vec(),
@@ -3773,6 +3829,8 @@ mod tests {
                 earthwork: true,
                 link: false,
                 unclassified: false,
+                small_street: false,
+                look: crate::catalog::RoadLook::Own,
             };
         }
         if junction {

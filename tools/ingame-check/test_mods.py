@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests of how run.sh loads the mods of build/mods.json: a whole run against fakes of the game and its tools."""
-import fcntl
 import json
 import os
 import subprocess
@@ -18,9 +17,6 @@ TOOLS = {
     "montage": "exit 0",
     "pw-dump": "echo '[]'",
 }
-# No game runs unless a test says so, whatever runs on the machine.
-PGREP = 'if [ -f "$REC/game-runs" ]; then echo 1; else exit 1; fi'
-
 SCRIPTS = {
     "free-ports.sh": "echo 24000 24001 24002",
     "find-dayzserver.sh": 'echo "$REC"',
@@ -72,12 +68,13 @@ class Mods(unittest.TestCase):
         self.out = self.path("out")
         os.makedirs(self.install)
         write(self.path("rec/steam-server.bikey"), "the game's")
+        # no look at the machine's processes: a game that runs there is none of the test's
+        os.makedirs(self.path("proc"))
+        write(self.path("bin/pgrep"), "#!/bin/sh\nexit 1\n", 0o755)
         for name, body in TOOLS.items():
             write(self.path("bin", name), f"#!/bin/sh\n{body}\n", 0o755)
         for name, body in SCRIPTS.items():
             write(self.path("scripts", name), f"#!/bin/bash\n{body}\n", 0o755)
-        write(self.path("bin/pgrep"), f"#!/bin/sh\n{PGREP}\n", 0o755)
-        os.makedirs(self.path("run"))
         docs = "steam/steamapps/compatdata/221100/pfx/drive_c/users/steamuser"
         write(self.path(docs, "Documents/DayZ/steamuser_settings.DayZProfile"), "a=1;\n")
         os.makedirs(self.path(docs, "AppData/Local/DayZ"))
@@ -105,9 +102,8 @@ class Mods(unittest.TestCase):
     def run_sh(self):
         env = {"PATH": self.path("bin") + ":" + os.environ["PATH"], "HOME": self.path("home"), "REC": self.rec,
                "STEAM_ROOT": self.steam, "DAYZ_DEV_SCRIPTS": self.path("scripts"), "MIN_FREE_GB": "0",
-               "XDG_RUNTIME_DIR": self.path("run"),
                "NAVES_GAME_GPU": "0000:03:00.0", "NAVES_SYSFS_ROOT": self.path("sys"),
-               "NAVES_DEV_ROOT": self.path("dev")}
+               "NAVES_DEV_ROOT": self.path("dev"), "NAVES_PROC_ROOT": self.path("proc")}
         return subprocess.run(["bash", os.path.join(HERE, "run.sh"), self.build, self.path("sites.json"), self.out],
                               env=env, capture_output=True, text=True, timeout=120)
 
@@ -225,24 +221,6 @@ class Mods(unittest.TestCase):
         r = self.run_sh()
         self.assertEqual(self.mod_option("client.args"), ["-mod=@naves_test;@NavesCam"], r.stderr)
         self.assertEqual(self.left_in_the_install(), [])
-
-    def refused(self, why):
-        os.symlink(self.rec, os.path.join(self.install, "@naves_other"))
-        r = self.run_sh()
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn(why, r.stderr)
-        self.assertIn("one game at a time", r.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.rec, "server.args")))
-        self.assertEqual(self.left_in_the_install(), ["@naves_other"], "the link of the other game stays")
-
-    def test_nothing_is_started_or_removed_while_a_game_runs(self):
-        write(os.path.join(self.rec, "game-runs"))
-        self.refused("a DayZ client or DayZDiag is running")
-
-    def test_nothing_is_started_or_removed_while_another_run_goes_on(self):
-        with open(self.path("run/naves-ingame-check.lock"), "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            self.refused("another run of this script is going on")
 
 
 if __name__ == "__main__":

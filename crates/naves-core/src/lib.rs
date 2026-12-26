@@ -56,6 +56,7 @@ pub mod railwiden;
 pub mod render;
 pub mod reroute;
 pub mod roadfit;
+pub mod roadline;
 pub mod roadnet;
 pub mod roadplace;
 pub mod rocks;

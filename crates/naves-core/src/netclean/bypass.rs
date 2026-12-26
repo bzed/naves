@@ -12,7 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::island::{TWIN_LENGTH_RATIO, every_metre, nearest};
 use super::{components, degrees, middle, rebuilt};
-use crate::roadnet::{Chain, RoadGraph, Stretch, chains_with, family_rank, polyline_length, rings};
+use crate::roadnet::{
+    Chain, RoadGraph, Stretch, chains_with, polyline_length, rings, stretch_rank,
+};
 
 /// The longest chain that is a bypass (metres).
 pub const BYPASS_MAX_M: f64 = 80.0;
@@ -219,7 +221,7 @@ fn way_between(
                 let lowest_family = part
                     .iter()
                     .filter_map(|&(k, _)| graph.stretches.get(k))
-                    .map(|s| family_rank(s.family))
+                    .map(stretch_rank)
                     .max()
                     .unwrap_or(0);
                 let better = best.as_ref().is_none_or(|w| {
@@ -264,11 +266,7 @@ fn refusal(
     way: &Way,
     reach: f64,
 ) -> Option<&'static str> {
-    let best_rank = on_chain
-        .iter()
-        .map(|s| family_rank(s.family))
-        .min()
-        .unwrap_or(0);
+    let best_rank = on_chain.iter().map(|s| stretch_rank(s)).min().unwrap_or(0);
     if on_chain.iter().any(|s| s.bridge || s.roundabout || s.held) {
         Some("fixed_roads")
     } else if inside {

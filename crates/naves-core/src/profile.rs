@@ -19,13 +19,13 @@
 //! of each segment, the spots at which roads that share terrain cells are compared, and the measuring of the
 //! clearance under a bridge over a road.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::catalog::Family;
 use crate::heightmap::Heightmap;
 use crate::junctions::{Junctions, RingPlane};
 use crate::qp::{Problem, QpError};
-use crate::roadnet::{BridgeOverRoad, OverCrossing, RoadGraph, Roads, over_crossings};
+use crate::roadnet::{BridgeOverRoad, OverCrossing, RoadGraph, Roads, Stretch, over_crossings};
 use crate::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad};
 use crate::water::bridges::WaterUnderDeck;
 
@@ -53,7 +53,7 @@ const SMOOTHNESS: f64 = 30.0;
 /// The rank of a railway's strip: above every road family. A strip of this rank is shaped into the terrain with the
 /// rail's own cut and fill slopes ([`crate::rail::RAIL_CUT_SLOPE`], [`crate::rail::RAIL_FILL_SLOPE`]) and wins the
 /// ground over a road of a lower rank (design 5.3: water, then rails, then roads).
-pub const RAIL_RANK: u8 = 7;
+pub const RAIL_RANK: u8 = 8;
 
 /// The rank of a channel's strip: above every road family and above a railway's strip. A channel holds the ground it
 /// dug against both (design 5.7: water, then rails, then roads), and its strip carries no road slots — it is no road of
@@ -61,13 +61,56 @@ pub const RAIL_RANK: u8 = 7;
 /// Task 19, water plan [`crate::water::beds`]).
 pub const CHANNEL_RANK: u8 = RAIL_RANK + 1;
 
+/// The importance of a street made small ([`crate::features::small_streets`]): it gives way to a real road of its
+/// family, and to nothing below it.
+pub(crate) const SMALL_STREET_HEIGHT_RANK: u8 = 3;
+
+/// [`rank`] of a stretch.
+pub(crate) fn stretch_height_rank(stretch: &Stretch) -> u8 {
+    if stretch.small_street {
+        SMALL_STREET_HEIGHT_RANK
+    } else {
+        rank(stretch.family)
+    }
+}
+
+/// Gives the strips that are laid on small streets alone their rank: a chain that is a tertiary road anywhere keeps
+/// the rank of its family. A junction piece carries both its roads and does not count.
+pub(crate) fn rank_small_streets<'a>(
+    strips: impl Iterator<Item = &'a mut RoadStrip>,
+    net: &PlacedNetwork,
+    graph: &RoadGraph,
+) {
+    let small: BTreeSet<&str> = graph
+        .stretches
+        .iter()
+        .filter(|s| s.small_street)
+        .map(|s| s.id.as_str())
+        .collect();
+    if small.is_empty() {
+        return;
+    }
+    for strip in strips {
+        let mut roads = strip
+            .slots
+            .iter()
+            .filter_map(|i| net.roads.get(*i))
+            .filter(|r| r.kind != PlacedKind::Junction)
+            .peekable();
+        if roads.peek().is_some() && roads.all(|r| small.contains(r.slot.stretch.as_str())) {
+            strip.rank = SMALL_STREET_HEIGHT_RANK;
+        }
+    }
+}
+
 /// The importance of a road when two want the same ground: higher wins.
 pub(crate) fn rank(family: Family) -> u8 {
     match family {
-        Family::Asf1 => 6,
-        Family::Asf2 => 5,
-        Family::City => 4,
-        Family::Asf3 => 3,
+        Family::Asf1 => 7,
+        Family::Asf2 => 6,
+        Family::City => 5,
+        Family::Asf3 => 4,
+        // 3 is [`SMALL_STREET_HEIGHT_RANK`]
         Family::Grav => 2,
         Family::Mud => 1,
         // a railway holds the ground against a road (design 5.3); a water piece is no strip of the solve and is
@@ -1280,6 +1323,7 @@ fn solve_tied_with(
         model::solve_x(&model, solver)?
     };
     let (mut profiles, out) = model::read(&model, net, junctions, side, &x)?;
+    rank_small_streets(profiles.strips.iter_mut(), net, graph);
     profiles.clearances = measure_clearances(net, &profiles.strips, graph, thickness);
     Ok((profiles, out))
 }

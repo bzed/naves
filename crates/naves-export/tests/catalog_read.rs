@@ -230,7 +230,7 @@ fn a_cache_of_an_older_format_is_rebuilt() {
     let first = road_catalog(&f.env.tools(), &f.cache).unwrap();
     let file = f.cache.join("catalog").join("roads.json");
     let text = std::fs::read_to_string(&file).unwrap();
-    let older = text.replacen("\"format\":14", "\"format\":13", 1);
+    let older = text.replacen("\"format\":15", "\"format\":14", 1);
     assert_ne!(
         older,
         text,
@@ -242,7 +242,7 @@ fn a_cache_of_an_older_format_is_rebuilt() {
     let second = road_catalog(&f.env.tools(), &f.cache).unwrap();
     assert_eq!(second, first);
     let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.starts_with("{\"format\":14"), "{text}");
+    assert!(text.starts_with("{\"format\":15"), "{text}");
 }
 
 #[test]
@@ -503,6 +503,45 @@ fn catalog_of_the_installed_game() {
         "{:?}",
         catalog.warnings()
     );
+}
+
+/// The grey 7 m road of Sakhal beside the brown one, piece by piece: a grey piece takes the place of the brown one of
+/// its size, so the two may differ in nothing the fit or the drawing of a road reads.
+#[test]
+#[ignore = "needs the DayZ install"]
+#[expect(clippy::print_stdout, reason = "prints the comparison")]
+fn the_grey_road_of_the_installed_game_has_the_pieces_of_the_brown_one() {
+    use naves_core::catalog::RoadLook;
+    let tools = naves_export::tools::Tools::locate().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let catalog = road_catalog(&tools, cache.path()).unwrap();
+    let brown = catalog.pieces_of(Family::Asf3, RoadLook::Own);
+    println!("piece, kind, width, ends (x z heading): brown | grey");
+    for piece in catalog.grey() {
+        let twin = catalog.brown_twin(piece);
+        let port = |p: &naves_core::catalog::RoadPiece| {
+            format!(
+                "{:.2} m, ({:.3} {:.3} {:.2}) to ({:.3} {:.3} {:.2})",
+                p.width,
+                p.start.x,
+                p.start.z,
+                p.start.heading.to_degrees(),
+                p.end.x,
+                p.end.z,
+                p.end.heading.to_degrees()
+            )
+        };
+        println!(
+            "{} {:?}: {} | {}",
+            piece.model.rsplit_once('\\').unwrap().1,
+            piece.kind,
+            twin.map_or("none".into(), port),
+            port(piece)
+        );
+        assert!(twin.is_some(), "{} has no brown twin", piece.model);
+    }
+    assert_eq!(catalog.grey().len(), 15);
+    assert_eq!(brown.len(), 15);
 }
 
 #[test]

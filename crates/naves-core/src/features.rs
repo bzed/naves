@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::Family;
+use crate::catalog::{Family, RoadLook};
 use crate::corridor::{MAX_BED_M, WaterClass};
 use crate::edits::ElementId;
 use crate::heightmap::MapGeo;
@@ -130,10 +130,17 @@ pub enum FeatureKind {
         /// Tagged `highway=*_link`: the ramp or slip road of the class it is held as.
         #[serde(default)]
         link: bool,
-        /// Tagged `highway=unclassified`: held as a road of the tertiary family, but of no class that has barriers at a
-        /// level crossing (see [`crate::rail::has_barriers`]).
+        /// Tagged `highway=unclassified`: held as the tertiary family, but no tertiary road (see
+        /// [`crate::rail::has_barriers`]).
         #[serde(default)]
         unclassified: bool,
+        /// A town street made small (see [`small_streets`]): held as the tertiary family, but it ranks below a real
+        /// tertiary road, has no barriers at a level crossing and paves car parks as a town street.
+        #[serde(default)]
+        small_street: bool,
+        /// Which set of pieces the road is laid with. It says nothing about the family, the rank or the barriers.
+        #[serde(default)]
+        look: RoadLook,
         /// Tagged `highway=service`: a service road, which the corridor step may cut out where it lies in a railway's bed
         /// (see [`crate::corridor::droppable_stretch`]).
         #[serde(default)]
@@ -215,6 +222,33 @@ pub struct Feature {
     pub nodes: Vec<i64>,
 }
 
+/// The switch of rule 1 of the buildings design (6.6), the small streets: see [`small_streets`]. Off until the maintainer
+/// has seen it in the game.
+pub const SMALL_STREETS_ENABLED: bool = false;
+
+/// Makes the town streets small (buildings design 6.6 rule 1): the [`Family::City`] roads (10 m; `residential`,
+/// `living_street` and `service`) become [`Family::Asf3`] (7 m, the narrowest paved family), so that houses fit beside
+/// them. Bridges and roundabouts too. A road with `naves:keep=yes` stays. A street made small is marked as
+/// `small_street`: it has the width of the 7 m family and counts as a town street otherwise (rank, level crossings, car
+/// parks). [`classify`] is not changed: the editor sees the classes of OpenStreetMap, and the build
+/// calls this where its switch is on. The streets are laid with the pieces of `look`: the build takes the grey ones.
+pub fn small_streets(features: &mut [Feature], look: RoadLook) {
+    for feature in features {
+        if let FeatureKind::Road {
+            family: family @ Family::City,
+            held: false,
+            small_street,
+            look: own_look,
+            ..
+        } = &mut feature.kind
+        {
+            *family = Family::Asf3;
+            *small_street = true;
+            *own_look = look;
+        }
+    }
+}
+
 /// The serde default of `earthwork` of a road: on.
 fn earthwork_default() -> bool {
     true
@@ -289,6 +323,8 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
             earthwork: get("naves:earthwork") != Some("no"),
             link: highway.ends_with("_link"),
             unclassified: highway == "unclassified",
+            small_street: false,
+            look: RoadLook::Own,
             service: highway == "service",
         })
     };

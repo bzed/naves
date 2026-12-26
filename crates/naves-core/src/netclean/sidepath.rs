@@ -48,16 +48,16 @@ use crate::catalog::Family;
 use crate::conform::core_reach_m;
 use crate::roadnet::{
     DUPLICATE_MAX_HEADING_DEG, DUPLICATE_STEP_M, EPS_M, Hit, Joint, KeptPiece, RoadGraph, Run,
-    Stretch, bounds, cut_runs_named, family_rank, line_crossings, nearest_hit_within, point_along,
-    polyline_length, samples,
+    Stretch, bounds, cut_runs_named, line_crossings, nearest_hit_within, point_along,
+    polyline_length, samples, stretch_rank,
 };
 use crate::roadplace::JUNCTION_SPACING_M;
 
 /// A position in map metres.
 type Point = (f64, f64);
 
-/// The family rank of the lowest family (the one with the highest number).
-const LOWEST_RANK: u8 = 5;
+/// The rank ([`stretch_rank`]) of the lowest family (the one with the highest number).
+const LOWEST_RANK: u8 = 6;
 /// A crossing this close to an end of a connector is the connector's own end.
 const TOUCH_M: f64 = 0.05;
 /// The word of the pieces a cut stretch is named after (`<id>/side<n>`).
@@ -401,14 +401,14 @@ fn find_runs(
             .stretches
             .iter()
             .enumerate()
-            .filter(|(_, s)| family_rank(s.family) < rank && !s.tunnel && usable(s))
+            .filter(|(_, s)| stretch_rank(s) < rank && !s.tunnel && usable(s))
             .map(|(i, s)| KeptPiece::whole(i, s, widths(s.family)))
             .collect(),
         bridges: graph
             .stretches
             .iter()
             .enumerate()
-            .filter(|(_, s)| family_rank(s.family) < rank && s.bridge && !s.tunnel && usable(s))
+            .filter(|(_, s)| stretch_rank(s) < rank && s.bridge && !s.tunnel && usable(s))
             .map(|(stretch, s)| {
                 let line = extended(&s.points, cell);
                 let area = bounds(&line);
@@ -423,7 +423,7 @@ fn find_runs(
     };
     let mut found = Vec::new();
     for (index, s) in graph.stretches.iter().enumerate() {
-        let candidate = family_rank(s.family) == rank
+        let candidate = stretch_rank(s) == rank
             && !s.bridge
             && !s.tunnel
             && !s.roundabout
@@ -538,7 +538,7 @@ impl<'a> Ctx<'a> {
             .flatten()
             .filter(|(x, _)| {
                 self.stretch(*x)
-                    .is_some_and(|s| family_rank(s.family) < self.rank)
+                    .is_some_and(|s| stretch_rank(s) < self.rank)
             })
             .count();
         higher_ends >= 2
@@ -1608,6 +1608,7 @@ pub(super) fn drop_sidepaths(
 mod tests {
     //! The membership check is private; its fallback is not reached by the fixtures of the public tests.
     use super::*;
+    use crate::roadnet::family_rank;
 
     #[test]
     fn a_cell_that_is_not_finite_extends_a_bridge_by_nothing() {
@@ -1648,6 +1649,8 @@ mod tests {
                 earthwork: true,
                 link: false,
                 unclassified: false,
+                small_street: false,
+                look: crate::catalog::RoadLook::Own,
                 path: false,
                 ways: Vec::new(),
             })
@@ -1670,7 +1673,7 @@ mod tests {
             stretch("2", Family::Grav, vec![(0.0, 5.0), (100.0, 5.0)], 3, 4),
             stretch("3", Family::Grav, vec![(0.0, -5.0), (100.0, -5.0)], 5, 6),
         ]);
-        let ctx = Ctx::new(&g, 4, &|f| f.width_m(), 4.0);
+        let ctx = Ctx::new(&g, family_rank(Family::Grav), &|f| f.width_m(), 4.0);
         let wanted: BTreeSet<usize> = (0..ctx.groups.len()).collect();
         assert_eq!(wanted.len(), 2);
         let (all, accepted) = accept(&ctx, &g, &wanted, &|_, _| false);

@@ -16,8 +16,8 @@ use std::sync::{Arc, Weak};
 
 use eframe::egui::{self, Color32};
 use naves_core::catalog::{
-    BRIDGES_PREFIX, PANELS_PREFIX, PARTS_PREFIX, PieceCatalog, SAKHAL_BRIDGES_PREFIX, model_key,
-    same_model,
+    BRIDGES_PREFIX, PANELS_PREFIX, PARTS_PREFIX, PieceCatalog, SAKHAL_BRIDGES_PREFIX,
+    SAKHAL_PARTS_PREFIX, model_key, same_model,
 };
 use naves_core::edits::objects::{ObjectAction, PlacedModel};
 use naves_core::heightmap::{Heightmap, MapGeo};
@@ -226,7 +226,10 @@ fn by_a_profile(preset: Option<&str>) -> bool {
 
 /// What the folder of a model of the road archives says it is: a road part or a rigid bridge or panel.
 fn road_folder(key: &str) -> Option<StandInKind> {
-    if key.starts_with(PARTS_PREFIX) {
+    if [PARTS_PREFIX, SAKHAL_PARTS_PREFIX]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+    {
         Some(StandInKind::Road)
     } else if [BRIDGES_PREFIX, PANELS_PREFIX, SAKHAL_BRIDGES_PREFIX]
         .iter()
