@@ -26,6 +26,9 @@ const MAX_TRIANGLES: usize = 1_000_000;
 /// The colour of a surface without a picture.
 const GREY: [u8; 4] = [128, 128, 128, 255];
 
+/// The normal of a corner that has none of its own and whose face has none either: straight up.
+const UP: [f32; 3] = [0.0, 1.0, 0.0];
+
 /// The start value of the FNV-1a hash.
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 
@@ -235,8 +238,8 @@ impl ModelMesh {
                     if !at.iter().chain(&uv).chain(&uv2).all(|v| v.is_finite()) {
                         return Err(MeshError::NotFinite);
                     }
-                    // A normal that is not usable is the one of the face.
-                    let normal = narrow(unit(normal).or(face).unwrap_or_default());
+                    // A normal that is not usable is the one of the face; without either, straight up.
+                    let normal = narrow(unit(normal).or(face).unwrap_or(UP));
                     let key = VertexKey {
                         at: at.map(f32::to_bits),
                         normal,
@@ -374,17 +377,17 @@ struct VertexKey {
 struct Textures {
     /// The textures, in the order they are used first.
     list: Vec<Arc<ModelTexture>>,
-    /// The index of each picture that the scene holds as an [`Arc`], by its address.
-    shared: Vec<(Arc<RgbaImage>, usize)>,
+    /// The index of each picture that the scene holds as an [`Arc`]: by its address and by whether its alpha counts.
+    shared: Vec<(Arc<RgbaImage>, bool, usize)>,
     /// The index of the 1 x 1 texture of each colour.
     colours: BTreeMap<[u8; 4], usize>,
 }
 
 impl Textures {
-    /// The index of the picture of a layer.
-    fn of(&mut self, image: &LayerImage) -> usize {
+    /// The index of the picture of a layer or of a mask, whose alpha does not count.
+    fn of_layer(&mut self, image: &LayerImage) -> usize {
         match image {
-            LayerImage::Texture(picture) => self.of_picture(picture),
+            LayerImage::Texture(picture) => self.of_picture(picture, true),
             LayerImage::Colour(colour) => self.of_colour(*colour),
             // An image of a kind that this build does not know is grey.
             _ => self.of_colour(GREY),
@@ -392,17 +395,24 @@ impl Textures {
     }
 
     /// The index of the texture of a picture; a picture that the surface uses more than once is made once.
-    fn of_picture(&mut self, picture: &Arc<RgbaImage>) -> usize {
-        if let Some((_, index)) = self
-            .shared
-            .iter()
-            .find(|(known, _)| Arc::ptr_eq(known, picture))
-        {
+    ///
+    /// `opaque` for a layer or a mask: their alpha does not count, so their picture is made opaque first, which keeps
+    /// the colour under a clear pixel and gives a picture used both ways two textures.
+    fn of_picture(&mut self, picture: &Arc<RgbaImage>, opaque: bool) -> usize {
+        let same = |(known, known_opaque, _): &&(Arc<RgbaImage>, bool, usize)| {
+            *known_opaque == opaque && Arc::ptr_eq(known, picture)
+        };
+        if let Some((_, _, index)) = self.shared.iter().find(same) {
             return *index;
         }
+        let texture = if opaque {
+            ModelTexture::new(&opaque_picture(picture))
+        } else {
+            ModelTexture::new(picture)
+        };
         let index = self.list.len();
-        self.list.push(Arc::new(ModelTexture::new(picture)));
-        self.shared.push((Arc::clone(picture), index));
+        self.list.push(Arc::new(texture));
+        self.shared.push((Arc::clone(picture), opaque, index));
         index
     }
 
@@ -423,7 +433,7 @@ impl Textures {
 fn look(surface: &Surface, textures: &mut Textures) -> SurfaceLook {
     match surface {
         Surface::Colour(colour) => SurfaceLook::Plain(plain(textures.of_colour(*colour))),
-        Surface::Texture(picture) => SurfaceLook::Plain(plain(textures.of_picture(picture))),
+        Surface::Texture(picture) => SurfaceLook::Plain(plain(textures.of_picture(picture, false))),
         Surface::Layered(layered) => layered_look(layered, textures),
         // A surface of a kind that this build does not know is grey.
         _ => SurfaceLook::Plain(plain(textures.of_colour(GREY))),
@@ -455,7 +465,7 @@ fn use_of(map: &TextureMap, textures: &mut Textures) -> TextureUse {
     let [up_first, up_second, _] = map.transform.up;
     let [pos_first, pos_second, _] = map.transform.pos;
     TextureUse {
-        texture: textures.of(&map.image),
+        texture: textures.of_layer(&map.image),
         second_uv: matches!(map.uv_set, UvSet::Second),
         u: [aside_first, up_first, pos_first],
         v: [aside_second, up_second, pos_second],
@@ -518,35 +528,63 @@ fn narrow_axis(value: f32) -> i8 {
     (value * 127.0).round().clamp(-127.0, 127.0) as i8
 }
 
-/// `image` at half its sides (at least one pixel), each pixel the mean of its block. The colours are weighted by their
-/// alpha, so that a clear corner does not darken a picture at its rim.
+/// The picture with every pixel opaque, as a layer or a mask reads it: their alpha does not count.
+fn opaque_picture(image: &RgbaImage) -> RgbaImage {
+    RgbaImage::from_fn(image.width(), image.height(), |x, y| {
+        match image.get_pixel_checked(x, y) {
+            Some(pixel) => {
+                let [red, green, blue, _] = pixel.0;
+                Rgba([red, green, blue, 255])
+            }
+            None => Rgba(GREY),
+        }
+    })
+}
+
+/// `image` at half its sides (at least one pixel), each pixel the mean of its block.
+///
+/// The sides are `side / 2`, the way wgpu counts its levels (`max(1, side >> n)`), and the last block of an odd side
+/// takes the leftover column or row in, so that no pixel is left out. The colours are weighted by their alpha, so that
+/// a clear corner does not darken a picture at its rim; a block that is clear everywhere keeps its plain colour,
+/// because the sampler mixes it with its neighbours.
 fn halve(image: &RgbaImage) -> RgbaImage {
     let (width, height) = image.dimensions();
-    let mut smaller = RgbaImage::new(width.div_ceil(2).max(1), height.div_ceil(2).max(1));
+    let (columns, rows) = ((width / 2).max(1), (height / 2).max(1));
+    let mut smaller = RgbaImage::new(columns, rows);
     for (x, y, pixel) in smaller.enumerate_pixels_mut() {
+        let right = if x + 1 == columns { width } else { 2 * x + 2 };
+        let bottom = if y + 1 == rows { height } else { 2 * y + 2 };
+        let (mut weighted_red, mut weighted_green, mut weighted_blue) = (0_u32, 0_u32, 0_u32);
         let (mut red, mut green, mut blue) = (0_u32, 0_u32, 0_u32);
         let mut alpha = 0_u32;
         let mut count = 0_u32;
-        for row in 2 * y..(2 * y + 2).min(height) {
-            for column in 2 * x..(2 * x + 2).min(width) {
+        for row in 2 * y..bottom {
+            for column in 2 * x..right {
                 let Some(source) = image.get_pixel_checked(column, row) else {
                     continue;
                 };
                 let [r, g, b, a] = source.0;
                 let weight = u32::from(a);
-                red += u32::from(r) * weight;
-                green += u32::from(g) * weight;
-                blue += u32::from(b) * weight;
+                weighted_red += u32::from(r) * weight;
+                weighted_green += u32::from(g) * weight;
+                weighted_blue += u32::from(b) * weight;
+                red += u32::from(r);
+                green += u32::from(g);
+                blue += u32::from(b);
                 alpha += weight;
                 count += 1;
             }
         }
-        *pixel = Rgba([
-            mean(red, alpha),
-            mean(green, alpha),
-            mean(blue, alpha),
-            mean(alpha, count),
-        ]);
+        *pixel = if alpha == 0 {
+            Rgba([mean(red, count), mean(green, count), mean(blue, count), 0])
+        } else {
+            Rgba([
+                mean(weighted_red, alpha),
+                mean(weighted_green, alpha),
+                mean(weighted_blue, alpha),
+                mean(alpha, count),
+            ])
+        };
     }
     smaller
 }

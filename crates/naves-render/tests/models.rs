@@ -69,6 +69,44 @@ fn picture(side: u32, rgb: [u8; 3]) -> Arc<RgbaImage> {
     ))
 }
 
+/// A picture of two solid halves, the left one `left` and the right one `right`, both opaque.
+fn halves(width: u32, height: u32, left: [u8; 3], right: [u8; 3]) -> RgbaImage {
+    RgbaImage::from_fn(width, height, |x, _| {
+        if 2 * x < width {
+            Rgba([left[0], left[1], left[2], 255])
+        } else {
+            Rgba([right[0], right[1], right[2], 255])
+        }
+    })
+}
+
+/// The levels that wgpu expects after the first of them: level `n` is `max(1, side >> n)`, and there are
+/// `floor(log2(max side)) + 1` of them.
+fn assert_levels(levels: &[RgbaImage]) {
+    let Some(first) = levels.first() else {
+        return;
+    };
+    let (width, height) = first.dimensions();
+    let count = usize::try_from(width.max(height).bit_width()).unwrap_or(0);
+    assert_eq!(
+        levels.len(),
+        count,
+        "levels of a {width} x {height} picture"
+    );
+    for (n, level) in levels.iter().enumerate() {
+        let n = u32::try_from(n).unwrap_or(u32::MAX);
+        let expected = (
+            width.checked_shr(n).unwrap_or(0).max(1),
+            height.checked_shr(n).unwrap_or(0).max(1),
+        );
+        assert_eq!(
+            level.dimensions(),
+            expected,
+            "level {n} of {width} x {height}"
+        );
+    }
+}
+
 /// The mesh of the scene, without moving it.
 fn mesh(scene: &Scene) -> Result<ModelMesh, MeshError> {
     ModelMesh::from_scene(scene, [0.0; 3])
@@ -181,31 +219,48 @@ fn a_colour_is_a_texture_of_one_pixel() {
 
 #[test]
 fn a_large_texture_is_halved_to_256() {
-    let big = Arc::new(RgbaImage::from_pixel(1024, 512, Rgba([1, 2, 3, 255])));
+    let red = [255, 0, 0];
+    let blue = [0, 0, 255];
+    let small = Arc::new(halves(8, 2, red, blue));
     let scene = Scene::new(
-        vec![triangle(FLAT, 0), triangle(FLAT, 1), triangle(FLAT, 2)],
         vec![
-            Surface::Texture(Arc::clone(&big)),
-            Surface::Texture(Arc::new(RgbaImage::from_pixel(8, 2, Rgba([4, 5, 6, 255])))),
-            // The same picture as the first surface: both read one texture.
-            Surface::Texture(big),
+            triangle(FLAT, 0),
+            triangle(FLAT, 1),
+            triangle(FLAT, 2),
+            triangle(FLAT, 3),
+            triangle(FLAT, 4),
+        ],
+        vec![
+            Surface::Texture(Arc::new(halves(1024, 512, red, blue))),
+            Surface::Texture(Arc::new(halves(100, 60, red, blue))),
+            Surface::Texture(Arc::new(halves(192, 100, red, blue))),
+            Surface::Texture(Arc::clone(&small)),
+            // The same picture again: one texture for both surfaces.
+            Surface::Texture(small),
         ],
     );
     let mesh = mesh(&scene).unwrap();
-    assert_eq!(mesh.textures().len(), 2);
+    assert_eq!(mesh.textures().len(), 4);
     let levels = mesh.textures()[0].levels();
     assert_eq!(levels[0].dimensions(), (MAX_TEXTURE_SIDE, 128));
-    for pair in levels.windows(2) {
-        let (wider, narrower) = (&pair[0], &pair[1]);
-        let half = (
-            wider.width().div_ceil(2).max(1),
-            wider.height().div_ceil(2).max(1),
-        );
-        assert_eq!(narrower.dimensions(), half);
-    }
-    assert_eq!(levels.last().unwrap().dimensions(), (1, 1));
-    // A picture that fits stays as it is.
-    assert_eq!(mesh.textures()[1].levels()[0].dimensions(), (8, 2));
+    assert_levels(levels);
+    // Each half of the picture keeps its colour, also after the shrinking.
+    assert_eq!(*levels[0].get_pixel(0, 0), Rgba([255, 0, 0, 255]));
+    assert_eq!(*levels[0].get_pixel(255, 127), Rgba([0, 0, 255, 255]));
+    // 100 x 60 and 192 x 100 are not powers of two: 7 and 8 levels, as wgpu counts them.
+    let uneven = mesh.textures()[1].levels();
+    assert_levels(uneven);
+    assert_eq!(uneven.len(), 7);
+    assert_eq!(*uneven[1].get_pixel(0, 0), Rgba([255, 0, 0, 255]));
+    assert_eq!(*uneven[1].get_pixel(49, 29), Rgba([0, 0, 255, 255]));
+    let odd = mesh.textures()[2].levels();
+    assert_levels(odd);
+    assert_eq!(odd.len(), 8);
+    // A picture that fits stays as it is; the bytes of all its levels add up.
+    let small = mesh.textures()[3].levels();
+    assert_eq!(small[0].dimensions(), (8, 2));
+    assert_levels(small);
+    assert_eq!(mesh.textures()[3].bytes(), 8 * 2 * 4 + 4 * 4 + 2 * 4 + 4);
 }
 
 #[test]
@@ -218,6 +273,114 @@ fn clear_pixels_give_no_dark_rim() {
     let smaller = &texture.levels()[1];
     assert_eq!(smaller.dimensions(), (1, 1));
     assert_eq!(*smaller.get_pixel(0, 0), Rgba([255, 255, 255, 64]));
+}
+
+#[test]
+fn an_all_clear_block_keeps_its_colour() {
+    // The sampler mixes a clear pixel with its neighbours in three dimensions, so it must not be black.
+    let image = RgbaImage::from_pixel(2, 2, Rgba([10, 20, 30, 0]));
+    let texture = ModelTexture::new(&image);
+    let smaller = &texture.levels()[1];
+    assert_eq!(*smaller.get_pixel(0, 0), Rgba([10, 20, 30, 0]));
+}
+
+#[test]
+fn a_layer_keeps_the_colour_of_clear_pixels() {
+    // A layer ignores the alpha of its picture, so it must keep the colour under a clear pixel.
+    let clear = Arc::new(RgbaImage::from_pixel(8, 8, Rgba([0, 200, 100, 0])));
+    let layered = Layered::new(
+        [
+            Some(TextureMap::new(
+                LayerImage::Texture(clear),
+                UvSet::First,
+                UvTransform::IDENTITY,
+            )),
+            None,
+            None,
+            None,
+        ],
+        None,
+    );
+    let scene = Scene::new(
+        vec![triangle(FLAT, 0)],
+        vec![Surface::Layered(Box::new(layered))],
+    );
+    let mesh = mesh(&scene).unwrap();
+    let SurfaceLook::Layers { layers, .. } = &mesh.surfaces()[0].look else {
+        panic!("a layered surface is not layered");
+    };
+    let level = &mesh.textures()[layers[0].as_ref().unwrap().texture].levels()[1];
+    assert_eq!(level.dimensions(), (4, 4));
+    assert_eq!(*level.get_pixel(0, 0), Rgba([0, 200, 100, 255]));
+}
+
+#[test]
+fn a_mask_keeps_the_colour_of_clear_pixels() {
+    let clear = Arc::new(RgbaImage::from_pixel(8, 8, Rgba([250, 0, 0, 0])));
+    let layered = Layered::new(
+        [
+            Some(TextureMap::new(
+                LayerImage::Texture(picture(8, [255, 0, 0])),
+                UvSet::First,
+                UvTransform::IDENTITY,
+            )),
+            None,
+            None,
+            None,
+        ],
+        Some(TextureMap::new(
+            LayerImage::Texture(clear),
+            UvSet::First,
+            UvTransform::IDENTITY,
+        )),
+    );
+    let scene = Scene::new(
+        vec![triangle(FLAT, 0)],
+        vec![Surface::Layered(Box::new(layered))],
+    );
+    let mesh = mesh(&scene).unwrap();
+    let SurfaceLook::Layers { mask, .. } = &mesh.surfaces()[0].look else {
+        panic!("a layered surface is not layered");
+    };
+    let level = &mesh.textures()[mask.as_ref().unwrap().texture].levels()[1];
+    assert_eq!(*level.get_pixel(0, 0), Rgba([250, 0, 0, 255]));
+}
+
+#[test]
+fn a_picture_of_a_layer_and_of_a_plain_surface_is_two_textures() {
+    // Clear for the plain surface, which cuts it out, and a colour for the layer, which ignores the alpha.
+    let clear = Arc::new(RgbaImage::from_pixel(4, 4, Rgba([200, 100, 50, 0])));
+    let layered = Layered::new(
+        [
+            Some(TextureMap::new(
+                LayerImage::Texture(Arc::clone(&clear)),
+                UvSet::First,
+                UvTransform::IDENTITY,
+            )),
+            None,
+            None,
+            None,
+        ],
+        None,
+    );
+    let scene = Scene::new(
+        vec![triangle(FLAT, 0), triangle(FLAT, 1)],
+        vec![
+            Surface::Texture(Arc::clone(&clear)),
+            Surface::Layered(Box::new(layered)),
+        ],
+    );
+    let mesh = mesh(&scene).unwrap();
+    assert_eq!(mesh.textures().len(), 2, "one clear and one opaque");
+    let SurfaceLook::Layers { layers, .. } = &mesh.surfaces()[1].look else {
+        panic!("a layered surface is not layered");
+    };
+    let layer = layers[0].as_ref().unwrap();
+    assert_eq!(
+        pixel(&mesh, plain(&mesh, 0).unwrap().texture),
+        Some(Rgba([200, 100, 50, 0]))
+    );
+    assert_eq!(pixel(&mesh, layer.texture), Some(Rgba([200, 100, 50, 255])));
 }
 
 #[test]
@@ -353,6 +516,35 @@ fn an_empty_scene_is_an_error() {
         ModelMesh::from_scene(&Scene::default(), [0.0; 3]),
         Err(MeshError::Empty)
     ));
+}
+
+#[test]
+fn too_many_triangles_are_an_error() {
+    let scene = Scene::new(vec![triangle(FLAT, 0); 1_000_001], vec![grey()]);
+    assert!(matches!(
+        ModelMesh::from_scene(&scene, [0.0; 3]),
+        Err(MeshError::TooLarge)
+    ));
+}
+
+#[test]
+fn a_triangle_without_an_area_stands_up() {
+    // All three corners in one point: neither a corner normal nor the normal of the face says where it looks.
+    let point = [[0.0, 0.0, 0.0]; 3];
+    let scene = Scene::new(
+        vec![Triangle::new(
+            point,
+            [[0.0; 3]; 3],
+            [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            0,
+        )],
+        vec![grey()],
+    );
+    let mesh = mesh(&scene).unwrap();
+    assert_eq!(mesh.vertices().len(), 3);
+    for vertex in mesh.vertices() {
+        assert_eq!(vertex.normal, [0, 127, 0, 0]);
+    }
 }
 
 #[test]
