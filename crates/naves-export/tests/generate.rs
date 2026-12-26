@@ -2224,6 +2224,33 @@ fn a_road_only_build_does_not_warn_about_missing_rail_archives() {
 }
 
 #[test]
+fn an_incomplete_grey_set_concerns_only_a_build_with_small_streets() {
+    let (_dir, env, proj) = setup();
+    let p = streets_project(&proj);
+    let parts = env.root.join("pbo-trees/structures_sakhal/roads/parts");
+    // one piece is missing, one cannot be read
+    std::fs::remove_file(parts.join("Asf3sakhal_12.p3d")).unwrap();
+    std::fs::write(parts.join("Asf3sakhal_6.p3d"), b"ODOL damaged").unwrap();
+    env.repack().unwrap();
+    let about = |stages: Stages| {
+        let out = generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap();
+        out.warnings
+            .into_iter()
+            .filter(|w| naves_export::catalog_read::is_grey_warning(w))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(about(stages(true)), Vec::<String>::new());
+    let on = about(with_small_streets());
+    for name in ["\\asf3_12.p3d", "\\asf3_6.p3d", "\\asf3sakhal_6.p3d"] {
+        assert_eq!(
+            on.iter().filter(|w| w.contains(name)).count(),
+            1,
+            "{name}: {on:?}"
+        );
+    }
+}
+
+#[test]
 fn two_builds_with_one_catalog_each_start_with_a_fresh_memo() {
     use naves_core::catalog::testing::synthetic_catalog;
     use naves_core::dem::Dem;

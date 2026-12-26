@@ -45,6 +45,10 @@ pub const SAKHAL_PARTS_PREFIX: &str = "dz\\structures_sakhal\\roads\\parts\\";
 /// The prefix of the model names of the grey pieces: what follows it is what follows `asf3` in the name of the brown
 /// piece of the same shape.
 pub const GREY_PREFIX: &str = "asf3sakhal";
+/// What a warning about a piece of the grey set that the catalog cannot use starts with.
+pub const GREY_PIECE_WARNING: &str = "the grey road piece ";
+/// What a warning about a brown piece without a grey one says after the name of the piece.
+pub const NO_GREY_PIECE_WARNING: &str = " has no grey one of its shape";
 /// The folder of the Sakhal bridges (`bridge_wood2`, `bridge_concrete3`) inside the game.
 pub const SAKHAL_BRIDGES_PREFIX: &str = "dz\\structures_sakhal\\roads\\bridges\\";
 /// The folder of the concrete pipe inside the game.
@@ -883,7 +887,7 @@ impl PieceCatalog {
                     Ok(piece) => grey.push(piece),
                     Err(why) => catalog
                         .warnings
-                        .push(format!("the grey road piece {why}; it is not used")),
+                        .push(format!("{GREY_PIECE_WARNING}{why}; it is not used")),
                 },
                 Class::T(through, side) => {
                     let j = junction(m, path, through, side, &[("ld", "lh")])?;
@@ -1044,7 +1048,7 @@ impl PieceCatalog {
                 grey.push(piece);
             } else {
                 self.warnings.push(format!(
-                    "the grey road piece {} has not the shape of the brown one of its name; it is not used",
+                    "{GREY_PIECE_WARNING}{} has not the shape of the brown one of its name; it is not used",
                     piece.model
                 ));
             }
@@ -1063,7 +1067,7 @@ impl PieceCatalog {
             })
             .map(|brown| {
                 format!(
-                    "the road piece {} has no grey one of its shape; grey roads are laid without it",
+                    "the road piece {}{NO_GREY_PIECE_WARNING}; grey roads are laid without it",
                     brown.model
                 )
             })

@@ -36,6 +36,7 @@ use crate::gui::levels::Level;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::theme::map_objects;
 use crate::gui::trees::TreeIndex;
+use crate::gui::viewport::stand_ins::is_laid_on_the_ground;
 use crate::gui::viewport::terrain::screen_of;
 use crate::gui::viewport::{Pointed, ViewFocus, ViewportSet, WorldPoint, default_views};
 use crate::gui::worker::{ModelsError, RoadsState};
@@ -554,6 +555,38 @@ fn without_the_catalogues_the_road_pieces_keep_a_size_and_stand_upright() {
     let none = &boxes(&s.h)[&key];
     assert_eq!(none.kind, StandInKind::Unknown);
     assert!(none.matrix[1][2] > 0.999, "{:?}", none.matrix);
+}
+
+#[test]
+fn without_the_road_catalogue_a_grey_piece_stands_like_its_brown_twin() {
+    let mut twins = Vec::new();
+    let mut s = in_3d_with(|game, catalog| {
+        let grey = catalog
+            .grey()
+            .iter()
+            .find(|p| p.model.ends_with("_30 25.p3d"))
+            .unwrap();
+        let brown = catalog.brown_twin(grey).unwrap();
+        for (pbo, piece) in [("grey", grey), ("brown", brown)] {
+            let (folder, name) = piece.model.rsplit_once('\\').unwrap();
+            // the zero of a piece is at its start
+            let files = [(name, model([-3.5, 0.0, 0.0], [3.5, 0.1, 14.0]))];
+            pack(game, &format!("Addons/{pbo}.pbo"), folder, &files);
+            twins.push(piece.model.clone());
+        }
+    });
+    let [grey, brown] = [&twins[0], &twins[1]]
+        .map(|model| place(&mut s.h, model, (700.0, 640.0), |new| new.yaw_deg = 30.0));
+    s.h.state_mut().catalog = None;
+    s.h.run_steps(2);
+    let now = boxes(&s.h);
+    assert_eq!(now[&brown].kind, StandInKind::Road);
+    assert_eq!(now[&grey].kind, StandInKind::Road);
+    assert_eq!(now[&grey].matrix, now[&brown].matrix);
+    assert_eq!(now[&grey].bbox_min, now[&brown].bbox_min);
+    assert_eq!(now[&grey].bbox_max, now[&brown].bbox_max);
+    // no height handle, and no place on top of a deck
+    assert!(twins.iter().all(|model| is_laid_on_the_ground(None, model)));
 }
 
 /// The 3D view with models for two bridges of the road catalogue, 6 m wide and 20 m long: a truss 3 m higher than its deck,

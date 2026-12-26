@@ -1180,10 +1180,15 @@ A bridge model whose ports are missing, whose coordinates are not numbers or lie
 are less than 1 m or more than 200 m apart, or that cannot be read is left out; the roads get the other models.
 
 **`... is not in the DayZ Server install: the models it holds are not used`, `the bridge part ... is not in the game's files`**
-The Sakhal archive (`sakhal/addons/structures_sakhal.pbo`), the industrial archive
+The Sakhal archive (`sakhal/addons/structures_sakhal.pbo`: two bridges and the grey pieces of the 7 m road), the industrial archive
 (`addons/structures_industrial.pbo`) or one of the rail archives (`addons/structures_rail.pbo`,
 `addons/structures_rail_bliss.pbo`) is missing, or a model in it; the build goes on without those parts. The rail
 archives are read for the railways; a rail model that is read but cannot be measured is still named in the warnings.
+
+**`the grey road piece ...: ... it is not used`, `...asf3sakhal_...: cannot be read, it is not used`**
+A grey piece of the 7 m road that you placed by hand is damaged in the game's files or has not the shape of the brown
+one of its name. Náves does not know its size then. Verify the files of the DayZ Server in Steam, or take the brown
+piece (`asf3_*`) of the same name.
 
 
 **`edit_broken` (warning)**

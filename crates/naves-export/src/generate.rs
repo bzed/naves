@@ -19,7 +19,9 @@ use naves_core::bridgekind::{
     BridgeFit, BridgeLine, BridgeWater, choose, crossing_thickness, deck_thickness,
     fit_bridges_with_rails, fit_spanning_bridges,
 };
-use naves_core::catalog::{BridgeModel, Family, PieceCatalog, RoadLook, model_key, same_model};
+use naves_core::catalog::{
+    BridgeModel, Family, PieceCatalog, RoadLook, SAKHAL_PARTS_PREFIX, model_key, same_model,
+};
 use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_walkable};
 use naves_core::conform::{
     AreaPatch, Conformed, LevelPatch, buried_in_decks, conform_held, floating_posts,
@@ -2661,9 +2663,9 @@ pub struct Stages {
 
 impl Stages {
     /// The stages as their switches say: road planning, the smoothing, the water, the power lines and the small
-    /// streets are off until they were judged; the lots, the vegetation, the forest objects and the rocks are on (`REROUTE_ENABLED`,
-    /// `SMOOTH_ENABLED`, `WATER_ENABLED`, `POWER_ENABLED`, `LOTS_ENABLED`, `VEGETATION_ENABLED`,
-    /// `FOREST_OBJECTS_ENABLED`, `ROCKS_ENABLED`, `SMALL_STREETS_ENABLED`).
+    /// streets are off until they were judged; the lots, the vegetation, the forest objects and the rocks are on
+    /// (`REROUTE_ENABLED`, `SMOOTH_ENABLED`, `WATER_ENABLED`, `POWER_ENABLED`, `SMALL_STREETS_ENABLED`; `LOTS_ENABLED`,
+    /// `VEGETATION_ENABLED`, `FOREST_OBJECTS_ENABLED`, `ROCKS_ENABLED`).
     pub const DEFAULT: Stages = Stages {
         rail: RAIL_ENABLED,
         reroute: REROUTE_ENABLED,
@@ -11209,13 +11211,24 @@ pub(crate) fn generate_in_pool(
     };
     if let Some(catalog) = roads.catalog.as_ref() {
         // with the rail or the water stage off no model of it is used: a missing or damaged archive of it is no
-        // concern of the build
+        // concern of the build; nor is the grey set of the 7 m road with the small streets off, except for a piece of it
+        // that the user placed
+        let placed_grey: BTreeSet<String> = objects
+            .iter()
+            .map(|object| model_key(&object.model))
+            .filter(|key| key.starts_with(SAKHAL_PARTS_PREFIX))
+            .collect();
         warnings.extend(
             catalog
                 .warnings()
                 .iter()
                 .filter(|w| stages.rail || !crate::catalog_read::is_rail_warning(w))
                 .filter(|w| stages.water || !crate::catalog_read::is_water_warning(w))
+                .filter(|w| {
+                    stages.small_streets
+                        || !crate::catalog_read::is_grey_warning(w)
+                        || placed_grey.iter().any(|key| w.contains(key.as_str()))
+                })
                 .cloned(),
         );
     }

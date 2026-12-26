@@ -16,6 +16,9 @@
 //! of the features, the measured pieces, the junction pieces with the end caps, the steps at the deck ends, the pieces
 //! off their line and the lines without a road, to look places up.
 //!
+//! The builds have no vegetation, forest objects and rocks ([`Stages::NO_PLANTS`]): no figure here is about them, and
+//! planting the map in every build takes long.
+//!
 //! The project is built from, never written to by this tool; work on a copy all the same.
 
 #![expect(
@@ -70,7 +73,7 @@ fn main() -> Result<()> {
             small_streets: pieces.is_some(),
             street_pieces: pieces.unwrap_or_default(),
             cache: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         };
         let started = Instant::now();
         let out = generate_with(dir, &project, &tools, stages, &|_| {})?;
@@ -324,7 +327,10 @@ fn print_line_fit(outs: &[&Generated]) {
         let title = format!("more than {limit} m off the line");
         row(&title, &count(&|o| o.line_fit.off_by(limit)));
     }
-    row("roads with such a piece", &count(&|o| off_line(o).len()));
+    row(
+        "stretches with a piece over 4 m off",
+        &count(&|o| off_line(o).len()),
+    );
     reals("line without a road, m", outs, 0, &|o| o.line_fit.bare_m());
     let long = |o: &Generated| {
         let parts = o.line_fit.bare.iter().filter(|b| b.length_m > BARE_M);

@@ -22,7 +22,10 @@ use std::time::UNIX_EPOCH;
 
 use dayzmake_core::pbo::{PBO, TolerantRead, UnpackOptions, unpack};
 use dayzmake_core::warning::Warnings;
-use naves_core::catalog::{CatalogError, PieceCatalog, is_catalog_model, model_key, rail, water};
+use naves_core::catalog::{
+    CatalogError, GREY_PIECE_WARNING, NO_GREY_PIECE_WARNING, PieceCatalog, SAKHAL_PARTS_PREFIX,
+    is_catalog_model, model_key, rail, water,
+};
 use naves_core::power::models::{HV_TOWER, MODELS, pole_model};
 use naves_formats::odol::{OdolError, OdolModel, read_odol};
 use serde::de::DeserializeOwned;
@@ -266,6 +269,16 @@ const MODEL_WARNING: [&str; 2] = ["rail model ", "water model "];
 pub fn is_rail_warning(warning: &str) -> bool {
     warning.starts_with(MODEL_WARNING[0])
         || RAIL_ARCHIVES.iter().any(|label| warning.starts_with(label))
+}
+
+/// Whether `warning` of [`PieceCatalog::warnings`] is about the grey set of the 7 m road: a piece of it that cannot be
+/// read or used, or a brown piece it has no grey one for. A build without small streets lays no grey road and leaves
+/// these out of its warnings, except about a piece the user placed.
+#[must_use]
+pub fn is_grey_warning(warning: &str) -> bool {
+    warning.starts_with(SAKHAL_PARTS_PREFIX)
+        || warning.starts_with(GREY_PIECE_WARNING)
+        || warning.contains(NO_GREY_PIECE_WARNING)
 }
 
 /// The archives of the water models, as their labels (the path in the install) spell them: what a warning about them
