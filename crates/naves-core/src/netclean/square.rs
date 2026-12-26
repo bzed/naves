@@ -456,8 +456,9 @@ fn consider(
     ) else {
         return Verdict::Skip;
     };
-    // the side road must be of the same or a lower rank than the through road
-    if stretch_rank(ss) < stretch_rank(sa) {
+    // the side road must be of the same or a lower rank than the through road, which counts by its better arm: the two
+    // are of one family, but one of them may be a street made small
+    if stretch_rank(ss) < stretch_rank(sa).min(stretch_rank(sb)) {
         return Verdict::Skip;
     }
     let at = line_a.first().copied().unwrap_or_default();

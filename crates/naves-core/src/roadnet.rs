@@ -2503,7 +2503,7 @@ pub(crate) fn stretch_rank(s: &Stretch) -> u8 {
 
 /// The rank of a chain: its first stretch's. A chain that is a tertiary road anywhere along it does not rank as a
 /// small street.
-fn chain_rank(graph: &RoadGraph, c: &Chain) -> u8 {
+pub(crate) fn chain_rank(graph: &RoadGraph, c: &Chain) -> u8 {
     let parts = || {
         c.links
             .iter()
