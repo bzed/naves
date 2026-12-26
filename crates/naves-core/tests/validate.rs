@@ -3202,6 +3202,7 @@ mod trees {
             hedge: false,
             fruit: false,
             riparian: false,
+            belt: false,
         };
         BTreeMap::from([
             (

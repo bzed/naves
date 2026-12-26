@@ -37,6 +37,7 @@ use crate::vegetation::bands::{
     in_dense_stand, in_dwarf_patch, in_edge_clump, is_belt, position_roll, size_line_m,
     tree_line_at, tree_line_m, unit_of,
 };
+use crate::vegetation::belt::{self, BeltPlants};
 use crate::vegetation::forest::Forest;
 use crate::vegetation::measured::{self, MeasuredCover, spacing_for_cover};
 use crate::vegetation::stands::{self, CLOSEST, PATCH_FACTOR_MAX};
@@ -250,8 +251,12 @@ pub struct VegetationInput<'a> {
     pub bands: &'a [Band],
     /// Per band whether a dense stand can grow in it ([`stand_bands`] of the same bands and tags).
     pub stand_bands: &'a [bool],
-    /// What each model is.
+    /// What each model is that the automatic choice may use ([`crate::vegetation::belt::split_belt`]).
     pub tags: &'a BTreeMap<String, TreeTags>,
+    /// What every model is, the marked ones included: to look up a plant that something names (a `[[fill]]`).
+    pub named_tags: &'a BTreeMap<String, TreeTags>,
+    /// The belt's own plants ([`crate::vegetation::belt::split_belt`]).
+    pub belt_plants: Option<&'a BeltPlants>,
     /// The crown radius of every model at scale 1 in metres, by the model's path in lower case (half the larger
     /// horizontal side of its bounding box). A model without an entry has an unknown radius, and the fill then
     /// takes half the spacing.
@@ -411,6 +416,9 @@ impl Builder<'_, '_> {
                     thicket.scale = thicket_scale(base.scale);
                     thicket.spacing_m = spacing;
                     thicket.density_per_ha = base.density_per_ha / (close * close);
+                    if let Some(plants) = belt::belt_plants(self.input) {
+                        self.belt_density(&mut thicket, base, plants, THICKET_COVER);
+                    }
                     self.out.extra_presets.insert(key.to_owned(), thicket);
                 }
                 self.out.areas.push(in_tiles(key, belt.thickets));
@@ -424,6 +432,9 @@ impl Builder<'_, '_> {
                 patch.spacing_m = (base.spacing_m / PATCH_FACTOR_MAX.sqrt())
                     .max(crate::fill::poisson::MIN_SPACING_M);
                 patch.density_per_ha = base.density_per_ha * PATCH_FACTOR_MAX;
+                if let Some(plants) = belt::belt_plants(self.input) {
+                    self.belt_density(&mut patch, base, plants, PATCH_COVER);
+                }
                 self.out
                     .extra_presets
                     .insert(PATCH_PRESET.to_owned(), patch);
@@ -437,6 +448,28 @@ impl Builder<'_, '_> {
         if !scrub.is_empty() {
             self.out.areas.push(in_tiles("scrub", scrub));
         }
+    }
+
+    /// Sets the scale, density and spacing of `preset`, a patch or thicket of the belt, for the belt's own `plants`: as
+    /// many flat ones as have `cover` times the area of the ground, in proportion to the scale and the density of
+    /// `base` (the `dwarf_pine` preset). The spacing follows from the density, that of `base` is not used. The fill
+    /// multiplies the density by the project's; a factor above 1 needs more candidates, so the spacing knows it.
+    fn belt_density(
+        &self,
+        preset: &mut FillPreset,
+        base: &FillPreset,
+        plants: &BeltPlants,
+        cover: f64,
+    ) {
+        preset.scale = (
+            BELT_PLANT_SCALE.0 * base.scale.0 / DEFAULT_SCALE.0,
+            BELT_PLANT_SCALE.1 * base.scale.1 / DEFAULT_SCALE.1,
+        );
+        preset.density_per_ha = belt::plants_per_ha(cover, plants.flat_radius_m, preset.scale)
+            * (base.density_per_ha / DWARF_PINE_PER_HA);
+        let most_per_ha = preset.density_per_ha * self.input.project.vegetation.density.max(1.0);
+        preset.spacing_m = (BELT_SPACING_SHARE * (10_000.0 / most_per_ha).sqrt())
+            .max(crate::fill::poisson::MIN_SPACING_M);
     }
 
     /// A tree group: the tree at its centre, which no density can thin out (so a group always has a tree), and for
@@ -961,6 +994,18 @@ fn thicket_scale(patch: (f64, f64)) -> (f64, f64) {
         patch.1 / DEFAULT_SCALE.1 * THICKET_SCALE.1,
     )
 }
+
+/// The crown area of the belt's own plants per area of ground (plant models design 5.6) in a closed thicket ...
+const THICKET_COVER: f64 = 1.1;
+/// ... and in a patch whose factor is the largest.
+const PATCH_COVER: f64 = 1.0;
+/// The scale of the belt's own plants for the default scale of the `dwarf_pine` preset.
+const BELT_PLANT_SCALE: (f64, f64) = (0.85, 1.15);
+/// The density of the default `dwarf_pine` preset; another one changes the belt's own plants in proportion.
+const DWARF_PINE_PER_HA: f64 = 400.0;
+/// The spacing of the belt's own plants as a share of the side of the square that each has: small enough that the
+/// spacing leaves more candidates than the density needs.
+const BELT_SPACING_SHARE: f64 = 0.7;
 
 /// The default scale of a plant (0.9 to 1.1; the presets').
 const DEFAULT_SCALE: (f64, f64) = (0.9, 1.1);
@@ -1495,7 +1540,8 @@ enum BeltFill {
 /// The share of a fill of the dwarf-pine belt that stays at `at`, in a band with bushes and no trees and on the ground
 /// of [`belt_ground`] only. The thickets take all their candidates where the belt has a closed thicket; the patches
 /// take the factor of their place (2.4 to 4.8, measured density design 10) out of 4.8 in a patch outside a thicket; the
-/// singles stand outside both, in the Kampfzone.
+/// singles stand outside both, in the Kampfzone. Thickets and patches of the belt's own plants are thinner where the
+/// larger ones stand ([`belt::place_factor`]).
 fn dwarf_pine_share(input: &VegetationInput<'_>, fill: BeltFill, at: (f64, f64)) -> f64 {
     let site = site(input, at);
     if !site
@@ -1506,8 +1552,14 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, fill: BeltFill, at: (f64, f64))
     {
         return 0.0;
     }
+    let crowns =
+        || belt::belt_plants(input).map_or(1.0, |plants| belt::place_factor(input, plants, site));
     if in_thicket(input, at, site.effective_m) {
-        return f64::from(fill == BeltFill::Thickets);
+        return if fill == BeltFill::Thickets {
+            crowns()
+        } else {
+            0.0
+        };
     }
     let patch = in_patch(input, at, site.effective_m);
     match fill {
@@ -1515,6 +1567,7 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, fill: BeltFill, at: (f64, f64))
             stands::patch_factor(input.project.vegetation.seed, &input.project.scale, at)
                 / PATCH_FACTOR_MAX
                 * patch_fringe(input, at, site.effective_m)
+                * crowns()
         }
         BeltFill::Singles if !patch && in_kampfzone(input, site) => KAMPF_TREE_ACCEPT,
         _ => 0.0,
@@ -1533,7 +1586,7 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, fill: BeltFill, at: (f64, f64))
 /// `scrub`: on scrub ground; `corridor_scrub`: where forest lies on or within 20 m of the strip; `riparian`: outside
 /// forest; `tree_group` and `park`: where the band has trees; `dwarf_pine`: the few single trees in the lowest 100 m of a belt
 /// of bushes, `dwarf_pine/patch` in its patches (a half to all of the candidates, see the factor of the patch),
-/// `dwarf_pine/thicket` in its thickets.
+/// `dwarf_pine/thicket` in its thickets (both fewer where the belt's own full-grown plants stand).
 #[must_use]
 pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f64 {
     let base = preset.split('/').next().unwrap_or(preset);
@@ -1702,7 +1755,7 @@ pub fn place_fills(
     let mut objects = fill(&ctx, &fills.areas, &fills.lines, &fills.points, tiles);
     let is_tree = |model: &str| {
         input
-            .tags
+            .named_tags
             .get(&model.to_lowercase())
             .is_some_and(|t| t.kind == PlantKind::Tree)
     };
@@ -1715,27 +1768,35 @@ pub fn place_fills(
     });
     // trees get smaller towards the tree line, and the small trees of the belt are small (design 9.5); the factor
     // belongs to the place only, so it is the same whichever tiles are asked for
+    let own_plants = belt::belt_plants(input).is_some();
     for o in &mut objects {
         if !is_tree(&o.model) {
             continue;
         }
-        let belt_pine = is_belt_pine_object(input, o);
-        if belt_pine {
+        let feature = o.id.feature.as_str();
+        let belt_key = [THICKET_PRESET, PATCH_PRESET]
+            .into_iter()
+            .find(|key| feature.starts_with(key));
+        if is_belt_pine_object(input, o) {
             // a small Scots pine of the belt is the forest model, whichever recipe chose it (the Kampfzone, a
             // mapped tree); this changes the model only, so no other choice moves
             if let Some(model) = belt_forest_model(input, &o.model) {
                 o.model = model;
             }
-            let key = if o.id.feature.starts_with(THICKET_PRESET) {
-                THICKET_PRESET
-            } else {
-                o.id.feature.split([':', '/']).next().unwrap_or_default()
-            };
-            o.scale = set_belt_pine_scale(
+            let key =
+                belt_key.unwrap_or_else(|| feature.split([':', '/']).next().unwrap_or_default());
+            o.scale = scale_in(
                 input.project.vegetation.belt_pine_scale,
                 o.scale,
                 all.get(key),
             );
+            continue;
+        }
+        if own_plants && let Some(key) = belt_key {
+            // the range of the patches and thickets is that of the belt's own plants: a small tree of the Kampfzone
+            // among them keeps the range of the `dwarf_pine` preset
+            let range = all.get("dwarf_pine").map_or(DEFAULT_SCALE, |p| p.scale);
+            o.scale = DWARF_TREE_SCALE * scale_in(range, o.scale, all.get(key));
             continue;
         }
         o.scale *= if o.id.feature.starts_with(THICKET_PRESET) {
@@ -1798,7 +1859,7 @@ pub fn plant_form(tags: &BTreeMap<String, TreeTags>, model: &str, bush_preset: b
 /// The forest model (`1f`) of the same variant as the small Scots pine `model`, when `model` is not one and the
 /// catalogue has one for the climate; `None` keeps the model.
 fn belt_forest_model(input: &VegetationInput<'_>, model: &str) -> Option<String> {
-    let own = input.tags.get(&model.to_lowercase())?;
+    let own = input.named_tags.get(&model.to_lowercase())?;
     if own.stand == Stand::Forest {
         return None;
     }
@@ -1829,9 +1890,12 @@ fn is_belt_pine(input: &VegetationInput<'_>, model: &str, feature: &str, at: (f6
 
 /// Whether `model` is a tree of [`DWARF_PINE_SPECIES`] of size 1.
 fn is_small_scots_pine(input: &VegetationInput<'_>, model: &str) -> bool {
-    input.tags.get(&model.to_lowercase()).is_some_and(|t| {
-        t.kind == PlantKind::Tree && t.species == DWARF_PINE_SPECIES && t.size == 1
-    })
+    input
+        .named_tags
+        .get(&model.to_lowercase())
+        .is_some_and(|t| {
+            t.kind == PlantKind::Tree && t.species == DWARF_PINE_SPECIES && t.size == 1
+        })
 }
 
 /// How deep `object` stands in the ground below the terrain, in metres, besides the sink by the slope
@@ -1885,9 +1949,9 @@ pub fn belt_pine_depth_at(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
 /// The hash key of [`belt_pine_depth_at`], shared with no other random choice.
 const BELT_PINE_DEPTH_KEY: &str = "belt_pine_depth";
 
-/// The scale a belt pine gets from `range` (`[vegetation] belt_pine_scale`): the place that its rolled scale
-/// `rolled` has in the scale range of its preset, taken over to `range`.
-fn set_belt_pine_scale(range: (f64, f64), rolled: f64, preset: Option<&FillPreset>) -> f64 {
+/// The scale in `range` at the place that the rolled scale `rolled` has in the scale range of its preset: for a belt
+/// pine (`[vegetation] belt_pine_scale`) and a small tree among the belt's own plants.
+fn scale_in(range: (f64, f64), rolled: f64, preset: Option<&FillPreset>) -> f64 {
     let (low, high) = preset.map_or(DEFAULT_SCALE, |p| p.scale);
     let at = if high > low {
         ((rolled - low) / (high - low)).clamp(0.0, 1.0)

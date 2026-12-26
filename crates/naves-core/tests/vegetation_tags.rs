@@ -445,3 +445,16 @@ fn an_exact_bare_duplicate_names_both_lines() {
         "{error:?}"
     );
 }
+
+#[test]
+fn the_belt_mark_is_read_and_is_off_by_default() {
+    let tags = read_tags(
+        "'a.p3d' = { species = 'pinusmugo', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'forest', \
+         climate = ['temperate'], belt = true }\n\
+         'b.p3d' = { species = 'pinusmugo', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'forest', \
+         climate = ['temperate'] }\n",
+    )
+    .unwrap();
+    assert!(tags["a.p3d"].belt);
+    assert!(!tags["b.p3d"].belt);
+}
