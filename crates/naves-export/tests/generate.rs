@@ -178,7 +178,7 @@ fn a_build_lays_the_small_streets_with_the_grey_pieces_and_brings_their_archive(
         "{:?}",
         grey.warnings
     );
-    // the archive of the grey pieces is unpacked for binarize, and the world's config needs its addon
+    // the archive of the grey pieces is unpacked for binarize
     let out = build_with(&proj, &env.tools(), with_small_streets(), &quiet).unwrap();
     let log = std::fs::read_to_string(proj.join("build/logs/binarize.log")).unwrap();
     assert!(log.contains("sakhal models on P: yes"), "{log}");
