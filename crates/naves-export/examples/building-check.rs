@@ -10,6 +10,10 @@
 //! `cargo run --release -p naves-export --example building-check follow <project dir> [dump dir]`
 //! `cargo run --release -p naves-export --example building-check sites <project dir>`
 //! `cargo run --release -p naves-export --example building-check models <project dir>`
+//! `cargo run --release -p naves-export --example building-check heights <project dir>`
+//!
+//! `heights` gives every main building a height (design 6.8) where it is on the map, alone, with all ground free (no
+//! roads), and counts those that need no earth, some, or get none.
 //!
 //! `sites` reads and groups the buildings of the project's copy of OpenStreetMap (design 6.3; without the user's
 //! edits, and without the DayZ tools) and prints how many there are, what is left out and the groups and roles.
@@ -59,16 +63,18 @@ use naves_core::buildings::network::{
     service_roads, street_classes,
 };
 use naves_core::buildings::{
-    BuildingModel, Category, Group, GroupKind, ModelSet, Part, Role, Site, Standing, category,
-    fits, groups, palace, provisional, read_sites, roles, touching, vary, whole,
+    BuildingModel, Category, Ground, Group, GroupKind, MOVE_MAX_M, ModelSet, NoHeight, Part,
+    Placed, Role, Site, Standing, category, fits, groups, palace, provisional, read_sites, roles,
+    touching, vary, whole,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
+use naves_core::dem::Dem;
 use naves_core::edits::apply::apply_way_edits;
 use naves_core::edits::ways::WayEdits;
 use naves_core::features::{Feature, FeatureKind, road_features, small_streets};
 use naves_core::fill::rng::hash_of;
 use naves_core::flat::{Rect, segment_distance};
-use naves_core::heightmap::MapGeo;
+use naves_core::heightmap::{MapGeo, build_heightmap};
 use naves_core::lot::areas;
 use naves_core::netclean::components;
 use naves_core::objects::PlacedObject;
@@ -85,7 +91,7 @@ use naves_formats::osm::OsmData;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir>";
+const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir>";
 
 /// A piece further from its line than this is off it, in metres.
 const OFF_LINE_M: f64 = 4.0;
@@ -678,6 +684,9 @@ fn main() -> Result<()> {
     if command == "models" {
         return models(Path::new(&dir));
     }
+    if command == "heights" {
+        return heights(Path::new(&dir));
+    }
     if command != "streets" {
         return Err(USAGE.into());
     }
@@ -707,6 +716,76 @@ fn main() -> Result<()> {
     print_table(&runs);
     let outs: Vec<&Generated> = runs.iter().map(|r| &r.0).collect();
     print_lots(&outs);
+    Ok(())
+}
+
+/// Where `model` stands on `site`: in the middle of it, long side along long side.
+fn scaled_place<'a>(site: &Site, model: &'a BuildingModel) -> Placed<'a> {
+    let angle = |v: (f64, f64)| v.1.atan2(v.0);
+    let yaw = angle(model.shape.rect.along) - angle(site.rect.along);
+    let (sin, cos) = yaw.sin_cos();
+    let (x, z) = model.shape.rect.centre;
+    Placed {
+        model,
+        at: (
+            site.rect.centre.0 - (x * cos + z * sin),
+            site.rect.centre.1 - (z * cos - x * sin),
+        ),
+        yaw,
+    }
+}
+
+/// Gives every main building a height where it is, alone, with all ground free (design 6.8), and counts.
+fn heights(dir: &Path) -> Result<()> {
+    let project = Project::load(dir)?;
+    let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
+    let frame = MapGeo::new(&project)?;
+    let tools = Tools::locate()?;
+    let dem_files: Vec<_> = project.sources.dem.iter().map(|p| dir.join(p)).collect();
+    let map = build_heightmap(&project, &Dem::open(&dem_files)?)?;
+    let catalog = BuildingCatalog::open(&tools.dayz_server, &tools.cache_dir)?;
+    let read = read_sites(&data, &frame, &project.scale);
+    let sites = &read.sites;
+    let found = groups(sites, &project.scale);
+    let all_roles = roles(sites, &found, &project.scale);
+    let set = ModelSet::new(catalog.models());
+    let choices = choose(sites, &found, &all_roles, &project, &set);
+    let ground = Ground::new(&map, &vec![false; map.h.len()]);
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let (mut step, mut seated, mut over) = (0.0_f64, 0_usize, 0_usize);
+    let mut seconds = 0.0;
+    for (site, choice) in sites.iter().zip(&choices) {
+        if choice.standing.role != Role::Main {
+            continue;
+        }
+        let Some(model) = choice.model else {
+            *counts.entry("without a model").or_default() += 1;
+            continue;
+        };
+        let parts = [scaled_place(site, model)];
+        let started = Instant::now();
+        let found = ground.seat(&parts, MOVE_MAX_M);
+        seconds += started.elapsed().as_secs_f64();
+        let name = match &found {
+            Ok(found) if found.shaped => "shaped",
+            Ok(_) => "unshaped",
+            Err(NoHeight::TooMuchEarth) => "TooMuchEarth",
+            Err(NoHeight::Fixed) => "Fixed",
+        };
+        *counts.entry(name).or_default() += 1;
+        if let Ok(seat) = found {
+            seated += 1;
+            step = step.max(seat.step_m);
+            over += usize::from(seat.step_m > 0.4 + 1e-3);
+        }
+    }
+    println!("main buildings: {counts:?}");
+    println!("largest step at a door: {step:.2} m; over 0.4 m: {over} of {seated}");
+    println!(
+        "seat: {:.1} us each on {} m cells",
+        seconds * 1e6 / counts.values().sum::<usize>().max(1) as f64,
+        map.cell_m
+    );
     Ok(())
 }
 

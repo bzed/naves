@@ -1,0 +1,929 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The height of a building and the ground under it (design 6.8). Houses stand upright. Lengths are map metres,
+//! and the ground is the one the game reads ([`Heightmap::sample_game`]).
+//!
+//! # Bounds
+//!
+//! The zero of a building may lie where the ground is at most `up` above it and at most `down` below it:
+//!
+//! - `up` is 0.3 m, or the floor less a clearance when that is less (it may be negative): 0.2 m, for barns, stables,
+//!   garages, sheds, workshops, warehouses and industrial halls 0.02 m. A model without a known floor counts with its
+//!   lowest sill of at most 2 m, one with neither has `up` = 0.3.
+//! - `down` is how far the foundation reaches less 0.2 m, and 0 for a foundation under 0.2 m. In the 2 m in front
+//!   of an entrance without stairs, over its width, it is at most `0.4 - sill`. The floor wins where the two
+//!   contradict each other: `down` is never under `0.1 - up`, also for a model that barely has a foundation.
+//!   Entrances with a sill over 2 m are upper floors and count for nothing.
+//!
+//! # A vertex
+//!
+//! The pad is every vertex of a cell that comes within [`PAD_M`] of the outline, or that the ground in front of an
+//! entrance lies in: the ground there is made of them, so they keep the bounds. Further out the bounds widen by
+//! [`SLOPE`] times the distance from the pad, the way back to the terrain.
+//!
+//! # Several parts
+//!
+//! A palace is several models ([`Placed`]) with one zero: the bounds are those of all parts at once.
+//!
+//! # The edge and no data
+//!
+//! A building whose outline reaches off the map, or that stands on a vertex without data (NaN, infinite), has
+//! [`NoHeight::Fixed`]. Pads and slopes that reach off the map end at its edge, and vertices without data there are
+//! left alone.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use super::{BuildingModel, Category, Entrance};
+use crate::flat::{LIMIT, Point, hull, segment_distance};
+use crate::heightmap::Heightmap;
+
+/// The steepest slope of the ground back to the terrain, rise per metre.
+pub const SLOPE: f64 = 1.0 / 1.5;
+/// How far around a building the ground keeps its bounds, in metres.
+pub const PAD_M: f64 = 1.5;
+/// The most free ground is cut or filled for a house, in metres.
+pub const MOVE_MAX_M: f64 = 2.5;
+/// And for a landmark.
+pub const MOVE_MAX_LANDMARK_M: f64 = 4.0;
+
+/// The most the ground may stand over the zero.
+const UP_M: f64 = 0.3;
+/// How far the floor stays over the ground, and in a barn, a shed and the like.
+const CLEAR_M: f64 = 0.2;
+const CLEAR_LOW_M: f64 = 0.02;
+/// How far the foundation reaches into the ground.
+const INTO_GROUND_M: f64 = 0.2;
+/// The highest step at a door.
+const STEP_M: f64 = 0.4;
+/// The least room between the bounds on flat ground.
+const ROOM_M: f64 = 0.1;
+/// An entrance with a sill over this is on an upper floor.
+const UPPER_SILL_M: f64 = 2.0;
+/// How far in front of an entrance the ground is looked at.
+const FRONT_M: f64 = 2.0;
+/// The distance of the samples of the mean ground.
+const SAMPLE_M: f64 = 0.5;
+/// A side of a building longer than this is no building.
+const SIDE_MAX_M: f64 = 1000.0;
+/// Heights and ranges closer than this are the same.
+const SAME_M: f64 = 1e-3;
+/// How far the ground may be beyond a bound before [`check`] calls it a fault.
+const TOLERANCE_M: f64 = 0.05;
+
+/// One model of a building where it stands. A house is one, a palace several.
+#[derive(Debug, Clone, Copy)]
+pub struct Placed<'a> {
+    /// The model.
+    pub model: &'a BuildingModel,
+    /// Where the model's zero is on the map.
+    pub at: Point,
+    /// The turn of the model in radians, clockwise from north: with 0 its x axis points east and its z axis north.
+    pub yaw: f64,
+}
+
+/// The height found for a building.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seat {
+    /// The height of the models' zero.
+    pub zero_m: f64,
+    /// Whether the terrain is changed for it.
+    pub shaped: bool,
+    /// The highest step left at an entrance without stairs: from the lowest ground in front up to the sill.
+    pub step_m: f64,
+    /// The ranges it asks for: vertex, lowest and highest.
+    ranges: Vec<(usize, f32, f32)>,
+}
+
+/// Why a building has no height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoHeight {
+    /// Held ground or a neighbour is in the way; also off the map or no data.
+    Fixed,
+    /// Free ground would be cut or filled too much.
+    TooMuchEarth,
+}
+
+/// What is wrong with a building on the finished terrain.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GroundFault {
+    /// The ground stands above the floor.
+    Buried {
+        /// By how much.
+        over_m: f64,
+    },
+    /// The foundation is in the air.
+    Hanging {
+        /// The widest gap.
+        gap_m: f64,
+    },
+    /// Off the map or no data.
+    NoData,
+}
+
+/// What shaping the ground for the buildings moved.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct EarthReport {
+    /// Buildings the ground was changed for.
+    pub pads: usize,
+    /// Earth taken away, in cubic metres of the map.
+    pub cut_m3: f64,
+    /// Earth brought.
+    pub fill_m3: f64,
+    /// The largest change of a height.
+    pub worst_m: f64,
+}
+
+/// The ground while buildings are placed: for each vertex the heights it may still take.
+#[derive(Debug, Clone)]
+pub struct Ground<'a> {
+    base: &'a Heightmap,
+    lo: Vec<f32>,
+    hi: Vec<f32>,
+    shaped: usize,
+}
+
+/// Where the zero of a part may lie over the ground.
+#[derive(Debug, Clone, Copy)]
+struct Bounds {
+    up: f64,
+    down: f64,
+}
+
+/// The ground in front of an entrance.
+struct Front {
+    polygon: Vec<Point>,
+    down: f64,
+    sill: f64,
+    stairs: bool,
+}
+
+/// One part on the map.
+struct Shape {
+    outline: Vec<Point>,
+    fronts: Vec<Front>,
+    bounds: Bounds,
+    /// How far the foundation is, or has to be allowed to reach, below the zero.
+    reach_m: f64,
+    /// The floor, or what counts for it.
+    floor_m: f64,
+}
+
+/// Whether an entrance is on the ground floor.
+fn low(entrance: &Entrance) -> bool {
+    entrance.sill <= UPPER_SILL_M
+}
+
+impl Shape {
+    /// None for a part whose values are no numbers or too large.
+    fn of(part: &Placed) -> Option<Shape> {
+        let shape = &part.model.shape;
+        let (sin, cos) = part.yaw.sin_cos();
+        let place = |(x, z): Point| (part.at.0 + x * cos + z * sin, part.at.1 + z * cos - x * sin);
+        let turn = |(x, z): Point| (x * cos + z * sin, z * cos - x * sin);
+        let corners = shape.rect.corners();
+        let local = if shape.outline.len() < 3 {
+            &corners[..]
+        } else {
+            &shape.outline[..]
+        };
+        let outline: Vec<Point> = local.iter().map(|&p| place(p)).collect();
+        let lowest_sill = shape
+            .entrances
+            .iter()
+            .filter(|e| low(e))
+            .map(|e| e.sill)
+            .min_by(f64::total_cmp);
+        let floor = shape.floor.filter(|f| f.is_finite()).or(lowest_sill);
+        let clear = match part.model.category {
+            Category::Barn
+            | Category::Stable
+            | Category::Garage
+            | Category::Shed
+            | Category::Workshop
+            | Category::Warehouse
+            | Category::Industrial => CLEAR_LOW_M,
+            _ => CLEAR_M,
+        };
+        let up = floor.map_or(UP_M, |f| UP_M.min(f - clear));
+        let depth = if shape.depth.is_finite() {
+            shape.depth.max(0.0)
+        } else {
+            0.0
+        };
+        let foundation = if depth < INTO_GROUND_M {
+            0.0
+        } else {
+            depth - INTO_GROUND_M
+        };
+        let bounds = Bounds {
+            up,
+            down: foundation.max(ROOM_M - up),
+        };
+        let fronts = shape
+            .entrances
+            .iter()
+            .filter(|e| low(e) && e.sill.is_finite())
+            .map(|e| {
+                let at = place(e.at);
+                let out = turn(e.dir);
+                let length = out.0.hypot(out.1);
+                let (ex, ey) = (out.0 / length, out.1 / length);
+                let half = (e.width / 2.0).max(0.05);
+                let (sx, sy) = (-ey * half, ex * half);
+                let far = (at.0 + ex * FRONT_M, at.1 + ey * FRONT_M);
+                let down = if e.stairs {
+                    bounds.down
+                } else {
+                    bounds.down.min((STEP_M - e.sill).max(ROOM_M - up))
+                };
+                Front {
+                    polygon: vec![
+                        (at.0 - sx, at.1 - sy),
+                        (far.0 - sx, far.1 - sy),
+                        (far.0 + sx, far.1 + sy),
+                        (at.0 + sx, at.1 + sy),
+                    ],
+                    down,
+                    sill: e.sill,
+                    stairs: e.stairs,
+                }
+            })
+            .filter(|front| sound(&front.polygon))
+            .collect();
+        sound(&outline).then_some(Shape {
+            outline,
+            fronts,
+            bounds,
+            reach_m: depth.max(bounds.down),
+            floor_m: floor.unwrap_or(UP_M),
+        })
+    }
+}
+
+/// Whether the points are numbers, not too far out and not too far apart.
+fn sound(polygon: &[Point]) -> bool {
+    let (min, max) = around(polygon);
+    polygon
+        .iter()
+        .all(|p| p.0.abs() <= LIMIT && p.1.abs() <= LIMIT)
+        && max.0 - min.0 <= SIDE_MAX_M
+        && max.1 - min.1 <= SIDE_MAX_M
+}
+
+/// The corners of the box around the points.
+fn around(points: &[Point]) -> (Point, Point) {
+    points.iter().fold(
+        (
+            (f64::INFINITY, f64::INFINITY),
+            (f64::NEG_INFINITY, f64::NEG_INFINITY),
+        ),
+        |(min, max), p| {
+            (
+                (min.0.min(p.0), min.1.min(p.1)),
+                (max.0.max(p.0), max.1.max(p.1)),
+            )
+        },
+    )
+}
+
+fn edges(polygon: &[Point]) -> impl Iterator<Item = (Point, Point)> {
+    polygon
+        .iter()
+        .copied()
+        .zip(polygon.iter().copied().cycle().skip(1))
+}
+
+/// Whether `p` is inside or on a convex polygon, whichever way it goes round.
+fn inside(polygon: &[Point], p: Point) -> bool {
+    let (mut left, mut right) = (false, false);
+    for (a, b) in edges(polygon) {
+        let cross = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
+        left |= cross > 1e-9;
+        right |= cross < -1e-9;
+    }
+    !(left && right)
+}
+
+/// The distance of `p` from a convex polygon, 0 inside.
+fn distance(polygon: &[Point], p: Point) -> f64 {
+    if polygon.len() > 2 && inside(polygon, p) {
+        return 0.0;
+    }
+    edges(polygon)
+        .map(|(a, b)| segment_distance(p, a, b))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The distance between two convex polygons, 0 where they overlap.
+fn apart(a: &[Point], b: &[Point]) -> f64 {
+    // no side of either separates them
+    let overlap = edges(a).chain(edges(b)).all(|(p, q)| {
+        let axis = (p.1 - q.1, q.0 - p.0);
+        let span = |points: &[Point]| {
+            points
+                .iter()
+                .map(|v| v.0 * axis.0 + v.1 * axis.1)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| {
+                    (lo.min(d), hi.max(d))
+                })
+        };
+        let (a, b) = (span(a), span(b));
+        a.0 <= b.1 && b.0 <= a.1
+    });
+    if overlap {
+        return 0.0;
+    }
+    let from = |points: &[Point], other: &[Point]| {
+        points
+            .iter()
+            .map(|&p| distance(other, p))
+            .fold(f64::INFINITY, f64::min)
+    };
+    from(a, b).min(from(b, a))
+}
+
+/// The grid of a heightmap: its vertices and cells.
+#[derive(Clone, Copy)]
+struct Grid {
+    size: usize,
+    cell: f64,
+}
+
+/// The index of the grid line below `v`, held into the given range.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the value is held between 0 and the last index"
+)]
+fn index(v: f64, last: usize) -> usize {
+    let last_f = f64::from(u32::try_from(last).unwrap_or(u32::MAX));
+    v.floor().clamp(0.0, last_f) as usize
+}
+
+fn float(i: usize) -> f64 {
+    f64::from(u32::try_from(i).unwrap_or(u32::MAX))
+}
+
+impl Grid {
+    /// None without a cell, or when the heights do not fit the size.
+    fn of(hm: &Heightmap) -> Option<Grid> {
+        let size = usize::try_from(hm.size).ok()?;
+        let cell = f64::from(hm.cell_m);
+        (size >= 2 && hm.h.len() == size.checked_mul(size)? && cell.is_finite() && cell > 0.0)
+            .then_some(Grid { size, cell })
+    }
+
+    fn side_m(self) -> f64 {
+        float(self.size - 1) * self.cell
+    }
+
+    fn on_map(self, polygon: &[Point]) -> bool {
+        let (min, max) = around(polygon);
+        min.0 >= 0.0 && min.1 >= 0.0 && max.0 <= self.side_m() && max.1 <= self.side_m()
+    }
+
+    fn position(self, vertex: usize) -> Point {
+        (
+            float(vertex % self.size) * self.cell,
+            float(vertex / self.size) * self.cell,
+        )
+    }
+
+    /// The vertices of the cells that come within `within` of the polygon.
+    fn cells(self, polygon: &[Point], within: f64, mut found: impl FnMut([usize; 4])) {
+        let (min, max) = around(polygon);
+        let last = self.size - 2;
+        let (side, cell) = (self.side_m(), self.cell);
+        if max.0 + within < 0.0
+            || max.1 + within < 0.0
+            || min.0 - within > side
+            || min.1 - within > side
+        {
+            return;
+        }
+        for row in index((min.1 - within) / cell, last)..=index((max.1 + within) / cell, last) {
+            for col in index((min.0 - within) / cell, last)..=index((max.0 + within) / cell, last) {
+                let (x, y) = (float(col) * cell, float(row) * cell);
+                let square = [(x, y), (x + cell, y), (x + cell, y + cell), (x, y + cell)];
+                if apart(polygon, &square) <= within + 1e-9 {
+                    let v = row * self.size + col;
+                    found([v, v + 1, v + self.size, v + self.size + 1]);
+                }
+            }
+        }
+    }
+
+    /// The points of a convex polygon where the terrain can be highest or lowest over it: its corners, where its
+    /// sides cross the sides and diagonals of the cells, and the vertices inside.
+    fn bends(self, polygon: &[Point]) -> Vec<Point> {
+        let cell = self.cell;
+        let mut found: Vec<Point> = polygon.to_vec();
+        for (a, b) in edges(polygon) {
+            // the lines x = k cell, y = k cell and x + y = k cell
+            for (from, to) in [(a.0, b.0), (a.1, b.1), (a.0 + a.1, b.0 + b.1)] {
+                let (low, high) = (from.min(to), from.max(to));
+                let mut k = (low / cell).ceil();
+                while k * cell <= high && high > low {
+                    let t = (k * cell - from) / (to - from);
+                    found.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+                    k += 1.0;
+                }
+            }
+        }
+        let (min, max) = around(polygon);
+        let mut y = (min.1 / cell).ceil() * cell;
+        while y <= max.1 {
+            let mut x = (min.0 / cell).ceil() * cell;
+            while x <= max.0 {
+                if inside(polygon, (x, y)) {
+                    found.push((x, y));
+                }
+                x += cell;
+            }
+            y += cell;
+        }
+        found
+    }
+}
+
+/// Points inside the polygon, about [`SAMPLE_M`] apart, for the mean.
+fn spread(polygon: &[Point], mut found: impl FnMut(Point)) {
+    let (min, max) = around(polygon);
+    let mut any = false;
+    let mut y = min.1 + SAMPLE_M / 2.0;
+    while y < max.1 {
+        let mut x = min.0 + SAMPLE_M / 2.0;
+        while x < max.0 {
+            if inside(polygon, (x, y)) {
+                any = true;
+                found((x, y));
+            }
+            x += SAMPLE_M;
+        }
+        y += SAMPLE_M;
+    }
+    if !any {
+        for &p in polygon {
+            found(p);
+        }
+    }
+}
+
+/// The height the game reads at `p`, with `height` for that of a vertex.
+fn read(hm: &Heightmap, p: Point, height: &impl Fn(usize) -> f64) -> f64 {
+    hm.game_triangle(p.0, p.1).map_or(f64::NAN, |triangle| {
+        triangle
+            .iter()
+            .filter(|(_, weight)| *weight != 0.0)
+            .map(|&(v, weight)| weight * height(v))
+            .sum()
+    })
+}
+
+/// The lowest and highest ground over a polygon; NaN where there is no data.
+fn extremes(
+    grid: Grid,
+    hm: &Heightmap,
+    polygon: &[Point],
+    height: &impl Fn(usize) -> f64,
+) -> (f64, f64) {
+    grid.bends(polygon)
+        .into_iter()
+        .map(|p| read(hm, p, height))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), h| {
+            if h.is_nan() {
+                (f64::NAN, f64::NAN)
+            } else if low.is_nan() {
+                (low, high)
+            } else {
+                (low.min(h), high.max(h))
+            }
+        })
+}
+
+/// A vertex of the pad or the slope while a building is tried.
+#[derive(Debug, Clone, Copy)]
+struct Want {
+    /// The lowest height the vertex may have, over the zero: `-down - SLOPE e`.
+    under: f64,
+    /// The highest: `up + SLOPE e`.
+    over: f64,
+}
+
+/// What a part asks of the vertices around it.
+struct Pad {
+    /// The vertices of the pad and how far down each may be.
+    flat: BTreeMap<usize, f64>,
+    /// The hull around them.
+    rim: Vec<Point>,
+}
+
+impl Pad {
+    fn of(grid: Grid, shape: &Shape) -> Pad {
+        let mut flat = BTreeMap::new();
+        let down = shape.bounds.down;
+        let mut add = |cell: [usize; 4], down: f64| {
+            for v in cell {
+                flat.entry(v)
+                    .and_modify(|d: &mut f64| *d = d.min(down))
+                    .or_insert(down);
+            }
+        };
+        grid.cells(&shape.outline, PAD_M, |c| add(c, down));
+        for front in &shape.fronts {
+            grid.cells(&front.polygon, 0.0, |c| add(c, front.down));
+        }
+        let corners: Vec<Point> = flat.keys().map(|&v| grid.position(v)).collect();
+        Pad {
+            rim: hull(&corners),
+            flat,
+        }
+    }
+
+    /// The bounds of a vertex, without the zero.
+    fn want(&self, grid: Grid, shape: &Shape, v: usize) -> Want {
+        let (down, out) = match self.flat.get(&v) {
+            Some(&down) => (down, 0.0),
+            None => (
+                shape.bounds.down,
+                SLOPE * distance(&self.rim, grid.position(v)),
+            ),
+        };
+        Want {
+            under: -down - out,
+            over: shape.bounds.up + out,
+        }
+    }
+}
+
+/// The highest entrance step over the given ground.
+fn step(
+    grid: Grid,
+    hm: &Heightmap,
+    shapes: &[Shape],
+    zero: f64,
+    height: &impl Fn(usize) -> f64,
+) -> f64 {
+    shapes
+        .iter()
+        .flat_map(|s| &s.fronts)
+        .filter(|f| !f.stairs)
+        .map(|f| zero + f.sill - extremes(grid, hm, &f.polygon, height).0)
+        .fold(0.0, f64::max)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "heights are far inside the f32 range"
+)]
+fn narrow(v: f64) -> f32 {
+    v as f32
+}
+
+impl<'a> Ground<'a> {
+    /// The ground of `base`. `fixed`: one flag per vertex, in the order of [`Heightmap::h`]: road, rail, water, lot,
+    /// or shaped by the user; a vertex without a flag counts as fixed.
+    #[must_use]
+    pub fn new(base: &'a Heightmap, fixed: &[bool]) -> Ground<'a> {
+        let (lo, hi) = base
+            .h
+            .iter()
+            .enumerate()
+            .map(|(i, &h)| {
+                if fixed.get(i).copied().unwrap_or(true) {
+                    (h, h)
+                } else {
+                    (f32::NEG_INFINITY, f32::INFINITY)
+                }
+            })
+            .unzip();
+        Ground {
+            base,
+            lo,
+            hi,
+            shaped: 0,
+        }
+    }
+
+    fn base_at(&self, v: usize) -> f64 {
+        self.base.h.get(v).map_or(f64::NAN, |&h| f64::from(h))
+    }
+
+    /// The heights a vertex may still take.
+    fn range(&self, v: usize) -> (f64, f64) {
+        (
+            self.lo.get(v).map_or(f64::NEG_INFINITY, |&h| f64::from(h)),
+            self.hi.get(v).map_or(f64::INFINITY, |&h| f64::from(h)),
+        )
+    }
+
+    /// The height a vertex has now.
+    fn now(&self, v: usize) -> f64 {
+        let h = self.base_at(v);
+        if h.is_finite() {
+            let (lo, hi) = self.range(v);
+            h.max(lo).min(hi)
+        } else {
+            h
+        }
+    }
+
+    fn shapes(parts: &[Placed]) -> Option<Vec<Shape>> {
+        parts
+            .iter()
+            .map(Shape::of)
+            .collect::<Option<Vec<_>>>()
+            .filter(|s| !s.is_empty())
+    }
+
+    /// The height for the parts of one building, and the ground it asks for.
+    ///
+    /// # Errors
+    ///
+    /// [`NoHeight`] when held ground or a neighbour is in the way, or a free vertex would move by more than
+    /// `max_move_m`.
+    pub fn seat(&self, parts: &[Placed], max_move_m: f64) -> Result<Seat, NoHeight> {
+        let grid = Grid::of(self.base).ok_or(NoHeight::Fixed)?;
+        let shapes = Self::shapes(parts).ok_or(NoHeight::Fixed)?;
+        if !shapes.iter().all(|s| grid.on_map(&s.outline)) {
+            return Err(NoHeight::Fixed);
+        }
+        let now = |v| self.now(v);
+        // the zero the ground under the building leaves room for, and its mean
+        let (mut from, mut to) = (f64::NEG_INFINITY, f64::INFINITY);
+        let (mut sum, mut samples) = (0.0, 0.0);
+        for shape in &shapes {
+            let (low, high) = extremes(grid, self.base, &shape.outline, &now);
+            if !low.is_finite() || !high.is_finite() {
+                return Err(NoHeight::Fixed);
+            }
+            from = from.max(high - shape.bounds.up);
+            to = to.min(low + shape.bounds.down);
+            for front in &shape.fronts {
+                let (low, _) = extremes(grid, self.base, &front.polygon, &now);
+                // no data in front of a door says nothing
+                if low.is_finite() {
+                    to = to.min(low + front.down);
+                }
+            }
+            spread(&shape.outline, |p| {
+                sum += read(self.base, p, &now);
+                samples += 1.0;
+            });
+        }
+        let mean = sum / samples;
+        if from <= to + SAME_M {
+            let zero = mean.max(from).min(to.max(from));
+            return Ok(Seat {
+                zero_m: zero,
+                shaped: false,
+                step_m: step(grid, self.base, &shapes, zero, &now),
+                ranges: self.kept(grid, &shapes, zero),
+            });
+        }
+        self.shape(grid, &shapes, mean, max_move_m)
+    }
+
+    /// The ranges of a building that leaves the ground as it is: each cell it stands on stays within the bounds, or,
+    /// where a corner of it is beyond them, as it is.
+    fn kept(&self, grid: Grid, shapes: &[Shape], zero: f64) -> Vec<(usize, f32, f32)> {
+        let mut ranges: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
+        for shape in shapes {
+            let (up, down) = (shape.bounds.up, shape.bounds.down);
+            let mut keep = |cell: [usize; 4], down: f64| {
+                let (lo, hi) = (zero - down - SAME_M, zero + up + SAME_M);
+                let within = cell.iter().all(|&v| (lo..=hi).contains(&self.now(v)));
+                for v in cell {
+                    let now = self.now(v);
+                    if !now.is_finite() {
+                        continue;
+                    }
+                    let (lo, hi) = if within { (lo, hi) } else { (now, now) };
+                    let range = ranges.entry(v).or_insert((lo, hi));
+                    *range = (range.0.max(lo), range.1.min(hi));
+                }
+            };
+            grid.cells(&shape.outline, 0.0, |c| keep(c, down));
+            for front in &shape.fronts {
+                grid.cells(&front.polygon, 0.0, |c| keep(c, front.down));
+            }
+        }
+        ranges
+            .into_iter()
+            .map(|(v, (lo, hi))| (v, narrow(lo), narrow(hi)))
+            .collect()
+    }
+
+    /// Steps 2 and 3: the zero from the ranges of the pad, then the ground.
+    fn shape(
+        &self,
+        grid: Grid,
+        shapes: &[Shape],
+        mean: f64,
+        max_move_m: f64,
+    ) -> Result<Seat, NoHeight> {
+        let pads: Vec<Pad> = shapes.iter().map(|s| Pad::of(grid, s)).collect();
+        let want = |v: usize| {
+            shapes.iter().zip(&pads).fold(
+                Want {
+                    under: f64::NEG_INFINITY,
+                    over: f64::INFINITY,
+                },
+                |all, (shape, pad)| {
+                    let one = pad.want(grid, shape, v);
+                    Want {
+                        under: all.under.max(one.under),
+                        over: all.over.min(one.over),
+                    }
+                },
+            )
+        };
+        let flat: BTreeMap<usize, Want> = pads
+            .iter()
+            .flat_map(|pad| pad.flat.keys())
+            .map(|&v| (v, want(v)))
+            .collect();
+        let (mut from, mut to) = (f64::NEG_INFINITY, f64::INFINITY);
+        for (&v, w) in &flat {
+            if !self.base_at(v).is_finite() {
+                return Err(NoHeight::Fixed);
+            }
+            let (lo, hi) = self.range(v);
+            from = from.max(lo - w.over);
+            to = to.min(hi - w.under);
+        }
+        if from > to + SAME_M {
+            return Err(NoHeight::Fixed);
+        }
+        let zero = mean.max(from).min(to.max(from));
+        // outwards from the pad, as far as the ground changes
+        let mut queue: VecDeque<usize> = flat.keys().copied().collect();
+        let mut seen: BTreeMap<usize, (f64, f64, f64)> = BTreeMap::new();
+        let mut changed = false;
+        let mut waiting: BTreeSet<usize> = flat.keys().copied().collect();
+        while let Some(v) = queue.pop_front() {
+            if !self.base_at(v).is_finite() {
+                continue;
+            }
+            let w = flat.get(&v).copied().unwrap_or_else(|| want(v));
+            let (lo, hi) = self.range(v);
+            let (lo, hi) = (lo.max(zero + w.under), hi.min(zero + w.over));
+            if lo > hi + SAME_M {
+                return Err(NoHeight::Fixed);
+            }
+            let new = self.base_at(v).max(lo).min(hi.max(lo));
+            if (new - self.base_at(v)).abs() > max_move_m + SAME_M {
+                return Err(NoHeight::TooMuchEarth);
+            }
+            seen.insert(v, (lo, hi.max(lo), new));
+            if (new - self.now(v)).abs() > SAME_M {
+                changed = true;
+                let (col, row) = (v % grid.size, v / grid.size);
+                for r in row.saturating_sub(1)..=(row + 1).min(grid.size - 1) {
+                    for c in col.saturating_sub(1)..=(col + 1).min(grid.size - 1) {
+                        let next = r * grid.size + c;
+                        if waiting.insert(next) {
+                            queue.push_back(next);
+                        }
+                    }
+                }
+            }
+        }
+        let height = |v| seen.get(&v).map_or_else(|| self.now(v), |s| s.2);
+        Ok(Seat {
+            zero_m: zero,
+            shaped: changed,
+            step_m: step(grid, self.base, shapes, zero, &height),
+            ranges: seen
+                .iter()
+                .map(|(&v, &(lo, hi, _))| (v, narrow(lo), narrow(hi)))
+                .collect(),
+        })
+    }
+
+    /// For what the user put there: never fails; just high enough that no ground shows inside. The ground under it
+    /// stays as it is. Without data there the zero is 0.
+    #[must_use]
+    pub fn seat_anyway(&self, parts: &[Placed]) -> Seat {
+        let shapes = Self::shapes(parts).unwrap_or_default();
+        let grid = Grid::of(self.base);
+        let now = |v| self.now(v);
+        let zero = grid
+            .into_iter()
+            .flat_map(|grid| {
+                shapes.iter().map(move |shape| {
+                    grid.bends(&shape.outline)
+                        .into_iter()
+                        .map(|p| read(self.base, p, &now))
+                        .filter(|h| h.is_finite())
+                        .fold(f64::NEG_INFINITY, f64::max)
+                        - shape.bounds.up
+                })
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        let zero = if zero.is_finite() { zero } else { 0.0 };
+        let mut ranges = BTreeMap::new();
+        if let Some(grid) = grid {
+            for shape in &shapes {
+                let mut pin = |cell: [usize; 4]| {
+                    for v in cell {
+                        let now = self.now(v);
+                        if now.is_finite() {
+                            ranges.insert(v, narrow(now));
+                        }
+                    }
+                };
+                grid.cells(&shape.outline, 0.0, &mut pin);
+                for front in &shape.fronts {
+                    grid.cells(&front.polygon, 0.0, &mut pin);
+                }
+            }
+        }
+        Seat {
+            zero_m: zero,
+            shaped: false,
+            step_m: grid.map_or(0.0, |grid| step(grid, self.base, &shapes, zero, &now)),
+            ranges: ranges.into_iter().map(|(v, h)| (v, h, h)).collect(),
+        }
+    }
+
+    /// Holds the ground to what `seat` asks for. The seat must be one found since the last `take`.
+    pub fn take(&mut self, seat: &Seat) {
+        for &(v, lo, hi) in &seat.ranges {
+            if let Some(slot) = self.lo.get_mut(v) {
+                *slot = slot.max(lo);
+            }
+            if let Some(slot) = self.hi.get_mut(v) {
+                *slot = slot.min(hi);
+            }
+        }
+        self.shaped += usize::from(seat.shaped);
+    }
+
+    /// The terrain with every height held to its range, and what that moved.
+    #[must_use]
+    pub fn finish(self) -> (Heightmap, EarthReport) {
+        let area = f64::from(self.base.cell_m) * f64::from(self.base.cell_m);
+        let mut report = EarthReport {
+            pads: self.shaped,
+            ..EarthReport::default()
+        };
+        let h = self
+            .base
+            .h
+            .iter()
+            .zip(self.lo.iter().zip(&self.hi))
+            .map(|(&h, (&lo, &hi))| {
+                if !h.is_finite() {
+                    return h;
+                }
+                let new = h.max(lo).min(hi);
+                let moved = f64::from(new) - f64::from(h);
+                report.cut_m3 += (-moved).max(0.0) * area;
+                report.fill_m3 += moved.max(0.0) * area;
+                report.worst_m = report.worst_m.max(moved.abs());
+                new
+            })
+            .collect();
+        (
+            Heightmap {
+                size: self.base.size,
+                cell_m: self.base.cell_m,
+                h,
+            },
+            report,
+        )
+    }
+}
+
+/// On the finished terrain, over every cell the outline of a part touches: ground above the floor, foundation in the
+/// air. None: fine.
+#[must_use]
+pub fn check(hm: &Heightmap, parts: &[Placed], zero_m: f64) -> Option<GroundFault> {
+    let (Some(grid), Some(shapes)) = (Grid::of(hm), Ground::shapes(parts)) else {
+        return Some(GroundFault::NoData);
+    };
+    if !zero_m.is_finite() {
+        return Some(GroundFault::NoData);
+    }
+    let height = |v: usize| hm.h.get(v).map_or(f64::NAN, |&h| f64::from(h));
+    for shape in &shapes {
+        if !grid.on_map(&shape.outline) {
+            return Some(GroundFault::NoData);
+        }
+        let (low, high) = extremes(grid, hm, &shape.outline, &height);
+        if !low.is_finite() || !high.is_finite() {
+            return Some(GroundFault::NoData);
+        }
+        let over = high - zero_m - shape.floor_m;
+        if over > TOLERANCE_M {
+            return Some(GroundFault::Buried { over_m: over });
+        }
+        let gap = zero_m - shape.reach_m - low;
+        if gap > TOLERANCE_M {
+            return Some(GroundFault::Hanging { gap_m: gap });
+        }
+    }
+    None
+}

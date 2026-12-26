@@ -11,6 +11,7 @@
 //! In a model, lengths are metres in the frame of the model's author: x and z are the plane, y is up, and zero is the
 //! author's zero. A [`Point`] is (x, z).
 
+mod ground;
 mod group;
 mod models;
 pub mod network;
@@ -21,6 +22,10 @@ use serde::{Deserialize, Serialize};
 use crate::flat::{Point, Rect};
 use crate::objects::ObjectId;
 
+pub use ground::{
+    EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, PAD_M, Placed,
+    SLOPE, Seat, check,
+};
 pub use group::{Group, GroupKind, Role, groups, roles};
 pub use models::{
     ModelSet, Part, Standing, category, fits, neighbours, palace, provisional, shorter, smaller,

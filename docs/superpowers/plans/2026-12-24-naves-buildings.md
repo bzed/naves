@@ -437,6 +437,9 @@ pub fn at_lots(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool;
 
 ```rust
 pub const SLOPE: f64 = 1.0 / 1.5;  pub const PAD_M: f64 = 1.5;  pub const MOVE_MAX_M: f64 = 2.5;  pub const MOVE_MAX_LANDMARK_M: f64 = 4.0;
+/// One model of a building where it stands (yaw in radians clockwise from north). The functions below take the standing
+/// parts of ONE building, one element for a house, several for a palace, and give one zero for all of them.
+pub struct Placed<'a> { pub model: &'a BuildingModel, pub at: Point, pub yaw: f64 }
 /// The ground while buildings are placed: for each vertex the heights it may still take.
 pub struct Ground<'a> { /* base: &Heightmap, lo, hi: Vec<f32> */ }
 pub struct Seat { pub zero_m: f64, pub shaped: bool, pub step_m: f64 /* highest entrance step left */, /* the ranges it asks for */ }
@@ -444,14 +447,15 @@ pub enum NoHeight { Fixed /* held ground or a neighbour */, TooMuchEarth }
 impl<'a> Ground<'a> {
     /// `fixed`: one flag per vertex, in the order of `Heightmap::h`: road, rail, water, lot, or shaped by the user.
     pub fn new(base: &'a Heightmap, fixed: &[bool]) -> Ground<'a>;
-    pub fn seat(&self, m: &BuildingModel, at: Point, yaw: f64, max_move_m: f64) -> Result<Seat, NoHeight>;
+    pub fn seat(&self, parts: &[Placed], max_move_m: f64) -> Result<Seat, NoHeight>;
     /// For what the user put there: never fails; just high enough that no ground shows inside.
-    pub fn seat_anyway(&self, m: &BuildingModel, at: Point, yaw: f64) -> Seat;
+    pub fn seat_anyway(&self, parts: &[Placed]) -> Seat;
     pub fn take(&mut self, seat: &Seat);
     pub fn finish(self) -> (Heightmap, EarthReport { pub pads: usize, pub cut_m3: f64, pub fill_m3: f64, pub worst_m: f64 });
 }
 /// On the finished terrain, over every cell the outline touches: ground above the floor, foundation in the air. None: fine.
-pub fn check(hm: &Heightmap, m: &BuildingModel, at: Point, yaw: f64, zero_m: f64) -> Option<GroundFault>;
+pub fn check(hm: &Heightmap, parts: &[Placed], zero_m: f64) -> Option<GroundFault>;
+pub enum GroundFault { Buried { over_m: f64 } /* over the floor */, Hanging { gap_m: f64 }, NoData /* also off the map */ }
 ```
 
 The bounds are the part the signatures do not settle. With the outline turned to its place, `d(v)` the distance of vertex `v` from the outline and `S` = `SLOPE`:
@@ -460,10 +464,13 @@ The bounds are the part the signatures do not settle. With the outline turned to
 up    = 0.3, or floor − clear when that is less     (no ground or grass inside; may be negative: the zero over the ground)
         floor: the model's; None: the lowest sill at or under 2 m; none of both: up = 0.3
         clear = 0.2; Barn, Stable, Garage, Shed, Workshop, Warehouse, Industrial: 0.02
-down  = depth − 0.2                                                           (foundation reaches the ground)
+down  = depth − 0.2, never under 0.1 − up                                     (foundation reaches the ground; the floor wins)
 near an entrance without stairs (2 m in front, over its width; sill at most 2 m, higher ones are upper floors): down = min(down, max(0.4 − sill, 0.1 − up))
         (the floor wins where the two contradict each other, about 50 of 808 models; `step_m` tells the step that is left)
-wanted range of v for a zero z:  [ z − down − S·e(v),  z + up + S·e(v) ],  e(v) = max(0, d(v) − PAD_M)
+wanted range of v for a zero z:  [ z − down − S·e(v),  z + up + S·e(v) ]
+        e(v) = 0 for every vertex of a cell within PAD_M of the outline or under the ground in front of an entrance, else
+        its distance from the hull of those vertices. (With e = max(0, d(v) − PAD_M) by the outline, a corner of a cell
+        the outline stands in may rise metres, and ground shows inside.) Of several parts the intersection.
 
 1. As it is: from the ground sampled every 0.5 m inside and on the outline (`sample_game`):
      z in [ max(ground) − up,  min(ground + down) ]. Not empty → z = mean ground, held to it; nothing is shaped.
@@ -479,7 +486,7 @@ wanted range of v for a zero z:  [ z − down − S·e(v),  z + up + S·e(v) ], 
 
 - [ ] **Step 1: Failing tests** (cells of 4 m and 16 m each): `flat_ground_stays`; `a_gentle_slope_stays_and_the_foundation_covers_it`; `a_steep_slope_gets_a_pad_within_the_slope_limit`; `a_house_beside_a_street_that_climbs_8_percent_stands` (street 7 m, house 10 × 8 m, 4 m from the edge, depth 1.8 m); `at_15_percent_it_has_no_height`;
   `no_fixed_vertex_moves`; `a_cut_of_3_m_is_refused_and_allowed_for_a_landmark`; `the_step_at_a_door_is_at_most_0_4_m` and `stairs_allow_more`; `a_door_on_an_upper_floor_does_not_count`; `a_house_without_a_known_floor_uses_its_lowest_sill`; `a_low_floor_wins_over_a_high_sill` (floor 0.1 m, sill 1.0 m, flat ground: stands unshaped, floor 0.2 m clear, `step_m` over 0.4); `two_neighbours_on_a_slope_share_the_ground_between_them`; `no_ground_above_a_low_floor`; `a_house_with_a_floor_of_0_08_m_stands_0_12_m_over_the_highest_ground` and `a_barn_with_the_same_floor_stands_level`; `a_users_house_at_15_percent_stands_and_tells_its_step`; `a_house_at_the_map_edge_does_not_panic`;
-  property test `after_finish_check_is_clean` (random terrain, random places: every accepted seat passes `check` with 5 cm tolerance).
+  `a_palace_stands_on_one_height`; property test `after_finish_check_is_clean` (random terrain, random places: every accepted seat passes `check` with 5 cm tolerance).
 - [ ] **Step 2–5:** as before; commit `feat: the height of a building and the ground under it`.
 
 ### Task 12: Room, facing and spreading

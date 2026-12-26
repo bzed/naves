@@ -248,8 +248,8 @@ keep a mask of what the user shaped; today it does not.
 
 1. A building's zero may lie between two bounds: high enough that the ground is at most 0.3 m above it anywhere at the wall and the lowest floor is at least 0.2 m above the highest ground under the outline
    (barns, stables, garages, sheds, workshops, warehouses and industrial halls: 0.02 m), as on the official maps (`docs/research/2026-12-25-buildings-proof.md`), and low enough that the foundation reaches 0.2 m into the ground everywhere
-   and no entrance has a step of more than 0.4 m that the model's own stairs do not cover. Where a low floor and a high sill contradict each other, the floor wins and the step that is left is reported.
-   A model without a known floor counts with its lowest sill. The bounds are first taken from the fixed ground alone, as the free ground can follow. With a foundation of 1.5 to 2 m a house can so
+   and no entrance has a step of more than 0.4 m that the model's own stairs do not cover. Where a low floor and a high sill, or a foundation too shallow for it, contradict each other, the floor wins and the step that is left is reported.
+   A model without a known floor counts with its lowest sill. The models of a palace share one zero, within the bounds of all of them. The bounds are first taken from the fixed ground alone, as the free ground can follow. With a foundation of 1.5 to 2 m a house can so
    stand along a street that climbs about 8 to 10 %.
 2. If the bounds from all the ground leave room, the zero is the mean ground, held to them, and the terrain stays as it is. Official maps do the same: the ground differs by 0.4 m under a typical house.
 3. Else the free ground under the building and 1.5 m around it is brought within the bounds, with the least earth and a slope of at most 1:1.5 back to the terrain. In a row the free ground of neighbours is solved together where it touches.
