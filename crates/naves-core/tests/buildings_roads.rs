@@ -705,9 +705,20 @@ fn a_short_brown_rest_at_the_end_of_a_grey_road_is_grey() {
     // at both ends
     let after = greyed(&straight("tertiary", IN - 40.0, OUT + 40.0), &village());
     assert_parts(&after, &[(IN - 40.0, OUT + 40.0, true)]);
-    // a road that is brown elsewhere as well keeps its rest
+    // each end is judged on its own: a road that comes from outside and ends right behind the village
     let after = greyed(&straight("tertiary", 0.0, OUT + 48.0), &village());
-    assert_eq!(along_x(&after).len(), 3);
+    assert_parts(&after, &[(0.0, IN, false), (IN, OUT + 48.0, true)]);
+    let after = greyed(&straight("tertiary", IN - 48.0, 1000.0), &village());
+    assert_parts(&after, &[(IN - 48.0, OUT, true), (OUT, 1000.0, false)]);
+    // and one that goes through two places
+    let two = sites_at(row(100, 300).chain(row(600, 800)));
+    let end = OUT + 148.0;
+    let parts = along_x(&greyed(&straight("tertiary", 0.0, end), &two));
+    assert_eq!(
+        parts.iter().map(|p| p.2).collect::<Vec<_>>(),
+        [false, true, false, true]
+    );
+    assert_eq!(parts.last().map(|p| p.1), Some(end));
     // it ends on a main road, or on a brown road that goes by
     let end = OUT + 48.0;
     for highway in ["primary", "tertiary"] {

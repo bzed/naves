@@ -175,7 +175,7 @@ The plan hands a list to the road stage, applied before the clean-up:
    **Colour** (maintainer, 2026-12-25): the brown `asf3` looks like a dirt track in a town. Inside villages and towns (the groups of 6.3) **every** road of the 7 m family is therefore laid
    with the game's grey pieces (`asf3sakhal`): the small streets and also `tertiary` and `unclassified` roads. These two keep their rank and their barriers at level crossings; only
    the colour changes. Outside villages and towns the 7 m family stays brown. A road that crosses the edge of a village or town changes its colour there.
-   A gap under 200 m (real) between two places is grey as well. A brown rest under 50 m (map) at the end of a grey road, and a road under 50 m that joins only roads of the other colour, do not keep theirs.
+   A gap under 200 m (real) between two places is grey as well. A brown rest under 50 m (map) between a grey part and the end of a road becomes grey, unless the road goes on there as a brown one. Each end is judged on its own: a road that comes from outside and ends 48 m behind the village is brown up to the village and grey from there to its end. A road under 50 m that joins only roads of the other colour takes their colour.
 2. **Farm roads**: in a farm or hamlet, `service` roads and those `residential` or `unclassified` roads that end there become `grav` (6 m). A road that
    goes on to another place keeps its surface. A road ends there if it leads, away from the group's main road, to no building of another group
    and to no other road.

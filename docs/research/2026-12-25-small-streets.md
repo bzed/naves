@@ -239,10 +239,10 @@ The colours, before the clean-up:
 | of them under 100 m | 14 | 8 |
 | roads that meet only the other colour | 24 | 22 |
 
-**Short remains.** A brown rest under 50 m at the end of a road that is grey otherwise becomes grey: 17 places. It stays where the road goes on
-brown: 11 places. That distinction decides only whether the colour changes at the edge of the village or up to 49 m
-further on at the next stretch, so on this map it is worth little. A whole road under 50 m that joins only the other colour takes it: 13 places, 11 of them
-grey now.
+**Short remains.** A brown rest under 50 m between a grey part and the end of the road becomes grey, also on a road that is brown
+elsewhere: 17 places. It stays where the road goes on brown: 11 places. That distinction decides only whether the colour changes
+at the edge of the village or up to 49 m further on at the next stretch, so on this map it is worth little. A whole road under 50
+m that joins only the other colour takes it: 13 places, 11 of them grey now.
 
 What still looks odd: short grey parts between brown at 2184, 6581 (56 m, way 23554971), 7045, 8015 (56 m, 51747044) and 6559, 6870
 (68 m, 144585825); brown last bits at 5784, 5786 (14 m, 28885464), 2456, 6104 (13 m, 23480359) and 5820, 5792 (18 m, 23458026). The

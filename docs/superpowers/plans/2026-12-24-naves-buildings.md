@@ -385,7 +385,7 @@ pub fn exempt(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool;
   (`StreetPieces`) is decided from the pictures.
 - **Inside** is a point of the road within 40 m (real) of the rectangle of any building of a village or town, chosen or not. Gaps under 200 m (real) between inside parts are closed, inside parts under 50 m (map) are left brown,
   and an edge nearer than 25 m (map) to an end of the stretch moves to that end. The numbers are named constants and were judged on the example.
-- **Short remains** (coordinator, 2026-12-26): a brown rest under 50 m (map) at an end of a stretch that is otherwise grey becomes grey, unless the stretch goes on there as a brown 7 m road through a plain node or as the through road.
+- **Short remains** (coordinator, 2026-12-26): a brown rest under 50 m (map) between a grey part and an end of its stretch becomes grey, each end judged on its own (also on a stretch that is brown elsewhere: a road that comes from outside and ends 48 m behind the village is grey to its end), unless the stretch goes on there as a brown 7 m road through a plain node or as the through road.
   After that a whole stretch under 50 m whose 7 m neighbours at its ends all have the other colour takes theirs: one pass, by the colours before it. Kept roads do not change; roads of other families do not count.
 - **A road marked `naves:keep`** keeps its colour too: the design does not touch it by any rule.
 - **Small streets without buildings**: villages and towns are read from OpenStreetMap whenever small streets are on, also with buildings off (no game file is needed). Rules 2 to 5 need the choice of buildings and stay off then.

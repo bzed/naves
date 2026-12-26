@@ -613,9 +613,10 @@ fn settled(s: &Stretch, total: f64, crossings: &[Part], at: f64) -> f64 {
 /// tunnel, in a roundabout or in a small loop, which get the colour of their larger part, nor within
 /// [`PLAN_CROSSING_END_M`] of a level crossing, nor near an end of a stretch: the edge moves to the end of it.
 ///
-/// Two more rules keep small remains from standing out, by the stretch: a short brown rest at an end of a stretch that
-/// is grey otherwise becomes grey, unless the road goes on there as a brown one; and a short stretch that joins only
-/// 7 m roads of the other colour takes theirs. A held road is left out and counts as brown.
+/// Two more rules keep small remains from standing out, by the stretch: a short brown rest between a grey part and an
+/// end of its stretch becomes grey, whatever the rest of the stretch is, unless the road goes on there as a brown one;
+/// and a short stretch that joins only 7 m roads of the other colour takes theirs. A held road is left out and counts as
+/// brown.
 pub fn grey_roads(
     graph: &RoadGraph,
     sites: &[Site],
@@ -792,21 +793,25 @@ impl<'a> Meetings<'a> {
             .any(|&other| self.is_grey(grey, other) == Some(false))
     }
 
-    /// A road that is grey but for less than [`SHORT_M`] at an end is grey there too, unless it goes on brown.
+    /// A road that is brown for less than [`SHORT_M`] between a grey part and its end is grey there too, unless it goes
+    /// on brown. Each end is judged on its own, whatever the colour of the rest of the road.
     fn with_short_rests(&self, grey: &Grey) -> Grey {
         let mut out = grey.clone();
         for (&i, parts) in &mut out {
-            let ([(from, to)], Some(s)) = (&mut parts[..], self.road(i)) else {
+            let Some(s) = self.road(i) else {
                 continue;
             };
             let total = polyline_length(&s.points);
-            if *from >= SHORT_M || total - *to >= SHORT_M {
-                continue;
-            }
-            if !self.goes_on_brown(grey, (i, false)) {
+            if let Some((from, _)) = parts.first_mut()
+                && *from < SHORT_M
+                && !self.goes_on_brown(grey, (i, false))
+            {
                 *from = 0.0;
             }
-            if !self.goes_on_brown(grey, (i, true)) {
+            if let Some((_, to)) = parts.last_mut()
+                && total - *to < SHORT_M
+                && !self.goes_on_brown(grey, (i, true))
+            {
                 *to = total;
             }
         }
