@@ -194,10 +194,10 @@ preference: at a place, the first file that has a measurement there counts.
 [`naves treecover fetch`](cli.md#naves-treecover-fetch) gets a file from Hansen for places between 80° N and 60° S,
 and one from Copernicus for Europe. `naves fetch` and **Get missing data** leave a project alone whose listed file
 covers the map plus 1 km of real ground on every side. The forests of
-the [vegetation stage](vegetation.md#measured-tree-cover) use these files. The stage is not switched on yet, so a build
-of this version does not read or credit them. With the stage on, every listed file is credited, used or not, a
+the [vegetation stage](vegetation.md#measured-tree-cover) use these files. Every listed file is credited, used or not, a
 `non_commercial` one makes the map non-commercial as with imagery, and a listed file that is missing or cannot be read
-stops the build (see [Troubleshooting](troubleshooting.md#vegetation)).
+stops the build (see [Troubleshooting](troubleshooting.md#vegetation)). When
+[all the densities are 0](vegetation.md#turning-them-off), such a file is only a warning, and it is still credited.
 
 ```toml
 [[sources.tree_cover]]
@@ -362,8 +362,7 @@ inside the outline, a 30 m one at 63 m).
 
 ## `[vegetation]`
 
-The seed and the overall density of the vegetation fills; [Vegetation](vegetation.md) says what the stage places (it
-is not switched on yet). `naves new` writes the section with the defaults, so the
+The seed and the overall density of the vegetation fills; [Vegetation](vegetation.md) says what the stage places. `naves new` writes the section with the defaults, so the
 seed of a map is visible in its file.
 
 | Field | Default | Valid values |
@@ -483,8 +482,7 @@ names the file and the line. Models of the game that the file does not tag are n
 ## `[forest_objects]`
 
 How many [forest objects](vegetation.md#forest-objects) the map gets: hunting stands, feeding places, beetle traps,
-anthills and wood piles. Forest objects are not switched on yet: the values are read and checked, and take effect when
-they are. They also need the [vegetation](vegetation.md), which has the forest outline.
+anthills and wood piles. They need the [vegetation](vegetation.md), which has the forest outline.
 
 Each value is a density per km² of forest, 0 to 50, and counts the random ones; 0 places none of them. Forest is the
 forest outline without the dwarf-pine belt and the tree groups. What OpenStreetMap maps (`amenity=hunting_stand`,
@@ -509,8 +507,7 @@ A road counts as unpaved when its `surface` tag says so. Without that tag a grav
 
 ## `[rocks]`
 
-How many [rocks](vegetation.md#rocks) the map gets: big rocks, and stones between the trees. Rocks are not switched on
-yet: the values are read and checked, and take effect when they are. They need the [vegetation](vegetation.md).
+How many [rocks](vegetation.md#rocks) the map gets: big rocks, and stones between the trees. They need the [vegetation](vegetation.md).
 
 ```toml
 [rocks]

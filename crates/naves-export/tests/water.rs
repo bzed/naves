@@ -64,7 +64,7 @@ fn with_water_off_the_build_is_unchanged() {
     // and with the railway and the corridor step on, as the golden was blessed, every byte of the build is that golden
     let water_off = Stages {
         water: false,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let out = generate_with(&proj, &p, &env.tools(), water_off, &quiet).unwrap();
     assert_golden("rail_on_golden.txt", &golden_text(&out));
@@ -135,7 +135,7 @@ fn a_map_with_water_and_no_road_still_gets_its_beds() {
         &env.tools(),
         Stages {
             water: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &quiet,
     )
@@ -152,7 +152,7 @@ fn a_map_with_water_and_no_road_still_gets_its_beds() {
         &env.tools(),
         Stages {
             water: true,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &quiet,
     )
@@ -209,7 +209,7 @@ fn the_water_stage_digs_the_beds_of_the_fixture() {
         &env.tools(),
         Stages {
             water: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &quiet,
     )
@@ -220,7 +220,7 @@ fn the_water_stage_digs_the_beds_of_the_fixture() {
         &env.tools(),
         Stages {
             water: true,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &quiet,
     )
@@ -461,7 +461,7 @@ fn a_water_model_that_cannot_be_measured_is_no_warning_with_the_stage_off() {
         &env.tools(),
         Stages {
             water: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &quiet,
     )
@@ -478,7 +478,7 @@ fn a_water_model_that_cannot_be_measured_is_no_warning_with_the_stage_off() {
         &env.tools(),
         Stages {
             water: true,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &quiet,
     )
@@ -538,7 +538,7 @@ fn every_crossing_of_a_road_and_a_reach_is_tied_to_its_bank_top() {
     let water_on = Stages {
         water: true,
         rail: false,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let off = generate_with(
         &proj,
@@ -617,7 +617,7 @@ fn a_road_in_a_bed_is_reported_as_the_water_s_and_never_as_by_hand() {
         Stages {
             water: true,
             rail: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &quiet,
     )
@@ -676,7 +676,7 @@ fn roads_near_water_stay_above_its_level() {
         let water_on = Stages {
             water: true,
             rail,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         };
         let off = generate_with(
             &proj,
@@ -741,7 +741,7 @@ fn the_grid_solve_keeps_the_bed_under_the_road() {
     let water_on = Stages {
         water: true,
         rail: false,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
     let off = generate_with(
@@ -776,7 +776,7 @@ fn a_lake_s_dug_vertices_are_held_below_its_level() {
     let water_on = Stages {
         water: true,
         rail: false,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
     let off = generate_with(
@@ -882,7 +882,7 @@ fn the_water_stage_s_findings_reach_the_report() {
     let water_on = Stages {
         water: true,
         rail: false,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
     let off = generate_with(
@@ -938,7 +938,7 @@ fn the_slope_between_a_track_and_its_road_keeps_the_bed_it_crosses() {
     let water_on = Stages {
         water: true,
         rail: true,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
     let off = generate_with(
@@ -1050,7 +1050,7 @@ fn a_lake_s_dug_ground_is_in_the_final_ground_of_a_grid_build() {
     let water_on = Stages {
         water: true,
         rail: false,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
     let off = generate_with(
@@ -1107,7 +1107,7 @@ fn the_cutting_of_a_river_across_a_crest_is_in_the_final_ground_of_a_grid_build(
     let water_on = Stages {
         water: true,
         rail: false,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
     let off = generate_with(
@@ -1164,7 +1164,7 @@ fn the_rail_heights_of_the_grid_solve_do_not_depend_on_the_water() {
     let water_on = Stages {
         water: true,
         rail: true,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
     let off = generate_with(
@@ -1243,7 +1243,7 @@ fn a_footprint_over_a_held_bed_is_the_water_s_finding_in_a_grid_build() {
             Stages {
                 water: true,
                 rail,
-                ..Stages::DEFAULT
+                ..Stages::NO_PLANTS
             },
             &quiet,
         )
@@ -1287,7 +1287,7 @@ fn a_road_across_the_pit_of_a_lake_keeps_the_ground_the_water_holds_in_a_grid_bu
         Stages {
             water: true,
             rail: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &quiet,
     )
@@ -1327,7 +1327,7 @@ fn the_beds_the_water_holds_are_among_the_vertices_the_grid_solve_keeps_in_a_bui
         Stages {
             water: true,
             rail: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &quiet,
     )
@@ -1360,7 +1360,7 @@ fn a_water_tie_the_road_cannot_keep_reaches_the_report_in_a_joint_build() {
             Stages {
                 water: true,
                 rail,
-                ..Stages::DEFAULT
+                ..Stages::NO_PLANTS
             },
             &quiet,
         )
@@ -1399,7 +1399,7 @@ fn a_road_that_shapes_the_ring_of_a_bank_under_the_water_is_the_water_s_finding(
             Stages {
                 water: true,
                 rail: false,
-                ..Stages::DEFAULT
+                ..Stages::NO_PLANTS
             },
             &quiet,
         )
@@ -1580,7 +1580,7 @@ fn a_map_with_no_road_gets_its_water_pieces_and_planes() {
         &env.tools(),
         Stages {
             water: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &quiet,
     )
@@ -1661,7 +1661,7 @@ fn the_pieces_are_measured_on_the_final_ground() {
         let water_on = Stages {
             water: true,
             rail,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         };
         let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
         let off = generate_with(
@@ -1759,7 +1759,7 @@ fn the_findings_of_the_visible_water_reach_the_build() {
         p.roads.height_solve = naves_core::project::HeightSolve::Grid;
         let water_on = Stages {
             water: true,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         };
         let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
         let off = generate_with(
@@ -1835,7 +1835,7 @@ fn crossing_builds(
     let water_on = Stages {
         water: true,
         rail: true,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
     let off = generate_with(
@@ -1943,7 +1943,7 @@ fn a_ford_road_that_cannot_come_down_to_its_bed_is_told() {
     let p = common::project_water_fords_apart(&proj);
     let water_on = Stages {
         water: true,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let built = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
     assert!(
@@ -1963,7 +1963,7 @@ fn the_grid_solve_leaves_the_road_of_a_ford_under_the_water() {
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
     let water_on = Stages {
         water: true,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let built = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
     // the river at x = 498 stands 0.3 m under the ground of 500 m, and the road goes through it
@@ -1979,7 +1979,7 @@ fn the_wet_part_of_a_ford_is_no_finding_of_the_grid_solve() {
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
     let water_on = Stages {
         water: true,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let built = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
     assert!(
@@ -2046,7 +2046,7 @@ fn road_in_water_uses_the_carved_beds() {
         let stages = Stages {
             water,
             rail: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         };
         generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap()
     };
@@ -2084,7 +2084,7 @@ fn the_report_holds_the_water_measures_only_with_the_stage_on() {
         let log = std::cell::RefCell::new(Vec::<String>::new());
         let stages = Stages {
             water,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         };
         naves_export::build::build_with(&proj, &env.tools(), stages, &|line| {
             log.borrow_mut().push(line.to_string());
@@ -2169,7 +2169,7 @@ fn a_deep_cut_is_listed_in_the_report_and_the_log() {
     let log = std::cell::RefCell::new(Vec::<String>::new());
     let stages = Stages {
         water: true,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     naves_export::build::build_with(&proj, &env.tools(), stages, &|line| {
         log.borrow_mut().push(line.to_string());
@@ -2235,7 +2235,7 @@ fn a_run_against_water_that_the_step_cannot_explain_is_a_finding_of_the_build() 
     let p = project_water_end_to_end(&proj);
     let on = Stages {
         water: true,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let out = generate_with(&proj, &p, &env.tools(), on, &quiet).unwrap();
     let found: Vec<&str> = out
@@ -2261,7 +2261,7 @@ fn a_road_beside_a_stream_never_stands_below_the_bank() {
     let water_on = Stages {
         water: true,
         rail: false,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let off = generate_with(
         &proj,
@@ -2310,7 +2310,7 @@ fn a_tie_to_water_never_moves_the_level() {
     let water_on = Stages {
         water: true,
         rail: false,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let levels = |roads: bool| {
         let (_dir, env, proj) = setup();
@@ -2352,7 +2352,7 @@ fn a_bridge_beside_water_has_no_tie_and_its_approaches_are_not_pulled_down() {
     let water_on = Stages {
         water: true,
         rail: false,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let off = generate_with(
         &proj,
@@ -2401,7 +2401,7 @@ fn a_road_has_no_tie_to_a_bank_top_inside_a_ford() {
     let water_on = Stages {
         water: true,
         rail: false,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let off = generate_with(
         &proj,
@@ -2436,7 +2436,7 @@ fn a_moved_stream_cut_deep_is_told_by_the_build() {
         Stages {
             water: true,
             rail: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &quiet,
     )

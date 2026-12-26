@@ -134,7 +134,7 @@ the map plus 1 km of real ground on every side. Those files stay listed, and the
 map is left alone, also when it is only the Hansen file (fetched with `--source hansen`): `naves treecover fetch` adds
 the Copernicus data. Where no tree cover is measured anywhere on the map, no file is written, the report says `tree
 cover: nothing measured here, no file written`, and every later run asks again. The files are for the forests of the
-[vegetation stage](vegetation.md#measured-tree-cover), which is not switched on yet.
+[vegetation](vegetation.md#measured-tree-cover).
 
 A listed file that is **not** on disk is reported by name with the command that writes a new one (except for tree
 cover where nothing is measured: there is nothing to write, so no command is named), and a run never writes over the
@@ -248,8 +248,7 @@ naves treecover fetch [DIR] [--source eu|hansen] [--refresh]
 Fetches the measured tree cover (the share of the ground under crowns) of the area of the project in `DIR` (default: the
 current folder) plus a margin of 2 km, and lists the files in `sources.tree_cover` of `naves.toml`.
 [`naves fetch`](#naves-fetch) does the same when no listed file covers the map. **The forests of the
-[vegetation stage](vegetation.md#measured-tree-cover) use the files; the stage is not switched on yet, so `naves build`
-does not read them.**
+[vegetation](vegetation.md#measured-tree-cover) use the files.**
 
 There are two sources, and by default both are fetched, the more detailed one first in the list:
 

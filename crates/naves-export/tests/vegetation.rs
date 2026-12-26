@@ -39,7 +39,7 @@ use naves_core::validate::Rule;
 use naves_core::vegetation::VegetationReport;
 use naves_core::vegetation::bands::TreeLineProfile;
 use naves_core::vegetation::tags::{Kind, SHIPPED_TAGS, read_tags};
-use naves_export::build::build_with;
+use naves_export::build::{BuildError, build_with};
 use naves_export::generate::{Generated, Stages, generate_with, read_source};
 use naves_export::plant_library::{
     LIBRARY, LIBRARY_ADDON, LIBRARY_FILES, LIBRARY_PREFIX, library_model,
@@ -484,14 +484,14 @@ fn setup_with(opts: Opts) -> (tempfile::TempDir, FakeEnv, PathBuf, Project) {
 fn on() -> Stages {
     Stages {
         vegetation: true,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
 fn off() -> Stages {
     Stages {
         vegetation: false,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
@@ -955,13 +955,7 @@ fn a_fill_may_name_a_library_model() {
             .all(|o| library_model(&o.model).is_some_and(|m| m.path == flat_mugo()))
     );
     // the models of the archives that this install lacks are reported, ours never
-    let about_ours: Vec<&str> = g
-        .violations
-        .iter()
-        .map(|v| v.message.as_str())
-        .filter(|m| m.to_lowercase().contains("mugo") || m.contains("naves\\"))
-        .collect();
-    assert_eq!(about_ours, Vec::<&str>::new());
+    assert_eq!(about_ours(&g), Vec::<&str>::new());
 }
 
 /// A `[[fill]]` may write `/` for `\` in the names of its models: the build is the same, also when it has both
@@ -1086,6 +1080,93 @@ fn a_library_model_placed_by_hand_ships_the_library_too() {
         assert!(out.mod_dir.join(name).is_file(), "{name}");
     }
     assert!(world_config(&proj).contains("\"Naves_Plants\""));
+}
+
+/// The findings of `g` that name a plant of ours.
+fn about_ours(g: &Generated) -> Vec<&str> {
+    g.violations
+        .iter()
+        .map(|v| v.message.as_str())
+        .filter(|m| m.to_lowercase().contains("mugo") || m.contains("naves\\"))
+        .collect()
+}
+
+/// Our plants come with the program, but without those of the game a map gets none at all, not a forest of ours alone;
+/// a build stops.
+#[test]
+fn without_the_games_plants_none_of_ours_are_planted() {
+    let (_dir, env, proj, mut p) = setup();
+    plant_forest_with(&proj, &mut p, &[flat_mugo()]);
+    let ours = |g: &Generated| {
+        let mut plants = g.vegetation.iter();
+        plants.any(|o| library_model(&o.model).is_some())
+    };
+    assert!(ours(
+        &generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap()
+    ));
+    std::fs::remove_file(env.server.join("addons/plants.pbo")).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(g.vegetation, []);
+    assert!(
+        g.warnings
+            .iter()
+            .any(|w| w.contains("left out") && w.contains("plants.pbo")),
+        "{:?}",
+        g.warnings
+    );
+    assert_eq!(about_ours(&g), Vec::<&str>::new());
+    let error = build_with(&proj, &env.tools(), on(), &quiet).unwrap_err();
+    assert!(matches!(error, BuildError::NoPlants(_)), "{error}");
+}
+
+/// A plant that the user replaced with one of ours stays at a density of 0, and needs nothing of the game: it stands
+/// there as it does with the game's archive, its lean included, and its archive is shipped.
+#[test]
+fn a_tree_replaced_with_ours_needs_no_plants_of_the_game_at_a_density_of_0() {
+    let (_dir, env, proj, mut p) = setup();
+    let planted = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let (bush, _) = planted
+        .vegetation
+        .iter()
+        .zip(&planted.vegetation_tilts)
+        .find(|(o, tilt)| o.id.is_some() && tilt.angle > 0.01)
+        .expect("a bush that leans");
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let mut edits = ObjectEdits::load(&proj).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: bush.id.clone().unwrap(),
+            generated_model: bush.model.clone(),
+            generated_at: frame.to_geo(bush.x, bush.y).unwrap(),
+            generated_yaw_deg: bush.yaw.to_degrees(),
+            edit: ObjectAction::Replaced {
+                model: flat_mugo().to_owned(),
+            },
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&proj).unwrap();
+    // a fill that names one is no finding either
+    plant_forest_with(&proj, &mut p, &[flat_mugo()]);
+    p.vegetation.density = 0.0;
+    p.save(&proj).unwrap();
+    let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    std::fs::remove_file(env.server.join("addons/plants.pbo")).unwrap();
+    let without = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let models: Vec<&str> = without
+        .vegetation
+        .iter()
+        .map(|o| o.model.as_str())
+        .collect();
+    assert_eq!(models, [flat_mugo()]);
+    assert_eq!(without.vegetation, with.vegetation);
+    assert_eq!(without.vegetation_heights, with.vegetation_heights);
+    assert_eq!(without.vegetation_tilts, with.vegetation_tilts);
+    assert_eq!(about_ours(&without), Vec::<&str>::new());
+    let out = build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    for name in LIBRARY_ARCHIVE {
+        assert!(out.mod_dir.join(name).is_file(), "{name}");
+    }
 }
 
 #[test]
@@ -1336,15 +1417,15 @@ fn digest_stages() -> Stages {
     Stages {
         vegetation: false,
         rail: false,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
 #[test]
 fn with_vegetation_off_the_build_is_unchanged() {
     let (_dir, env, proj, p) = setup();
-    // the default of this release is off
-    assert!(!Stages::default().vegetation);
+    // the release has the stage on; off is tested here
+    assert!(Stages::default().vegetation);
     let stages = digest_stages();
     let generated = generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap();
     assert_eq!(generated.vegetation.len(), 0);
@@ -1387,8 +1468,8 @@ fn with_vegetation_off_no_plant_archive_is_read_and_the_files_have_no_plants() {
     std::fs::create_dir_all(&proj).unwrap();
     project(&proj);
     write_rock_archive(&env);
-    assert!(!env.server.join("addons/plants.pbo").exists());
-    build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    std::fs::remove_file(env.server.join("addons/plants.pbo")).unwrap();
+    build_with(&proj, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let text = std::fs::read_to_string(proj.join("build/report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert!(report.get("vegetation").is_none(), "{text}");
@@ -1396,7 +1477,7 @@ fn with_vegetation_off_no_plant_archive_is_read_and_the_files_have_no_plants() {
         &proj,
         &Project::load(&proj).unwrap(),
         &env.tools(),
-        Stages::default(),
+        Stages::NO_PLANTS,
         &quiet,
     )
     .unwrap();
@@ -1416,8 +1497,17 @@ fn with_vegetation_on_and_no_plants_archive_the_build_says_which() {
     let proj = dir.path().join("proj");
     std::fs::create_dir_all(&proj).unwrap();
     let p = project(&proj);
-    let error = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap_err();
+    std::fs::remove_file(env.server.join("addons/plants.pbo")).unwrap();
+    let error = build_with(&proj, &env.tools(), on(), &quiet).unwrap_err();
     assert!(error.to_string().contains("plants.pbo"), "{error}");
+    // the editor still gets its map
+    let generated = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(generated.vegetation, []);
+    assert!(
+        generated.warnings.iter().any(|w| w.contains("plants.pbo")),
+        "{:?}",
+        generated.warnings
+    );
 }
 
 // --- what is kept free ----------------------------------------------------------------------------------------------
@@ -1844,6 +1934,35 @@ fn a_fill_model_the_install_lacks_is_dropped_and_reported() {
         "{:?}",
         g.violations
     );
+}
+
+/// `[vegetation] density = 0` is how a map gets no plants: not those of rows, hedges and single trees either.
+#[test]
+fn a_density_of_0_plants_nothing() {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        density: 0.0,
+        extras: Extras::Typed,
+        ..Opts::default()
+    });
+    let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(g.vegetation, []);
+}
+
+/// Without plants no hedge or row follows a line or loses a part, so nothing is counted and no finding is made.
+#[test]
+fn a_density_of_0_counts_no_followers() {
+    let followers = |density: f64| {
+        let (_dir, env, proj, p) = setup_with(Opts {
+            density,
+            extras: Extras::RailCorner,
+            ..Opts::default()
+        });
+        let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+        let report = g.vegetation_report.unwrap();
+        (report.followers_moved, report.followers_dropped)
+    };
+    assert_ne!(followers(1.0), (0, 0));
+    assert_eq!(followers(0.0), (0, 0));
 }
 
 #[test]
@@ -2854,15 +2973,19 @@ fn a_missing_tree_cover_file_stops_the_build() {
         .tree_cover
         .push(listed("gone.tif", "CC BY 4.0", false));
     p.save(&proj).unwrap();
-    let steps = std::cell::Cell::new(0);
-    let progress = |_: &str| steps.set(steps.get() + 1);
-    let error = generate_with(&proj, &p, &env.tools(), on(), &progress).unwrap_err();
+    let steps = std::sync::Mutex::new(Vec::new());
+    let progress = |line: &str| steps.lock().unwrap().push(line.to_owned());
+    let error = build_with(&proj, &env.tools(), on(), &progress).unwrap_err();
     assert!(error.to_string().contains("treecover/gone.tif"), "{error}");
     assert!(
         error.to_string().contains("cannot read the file"),
         "{error}"
     );
-    assert_eq!(steps.get(), 0, "found before any work");
+    assert_eq!(
+        *steps.lock().unwrap(),
+        ["Loading the project"],
+        "found before any work"
+    );
     // one that is no GeoTIFF
     p.sources.tree_cover.clear();
     list_cover(
@@ -2876,6 +2999,31 @@ fn a_missing_tree_cover_file_stops_the_build() {
         error.to_string().contains("treecover/broken.tif"),
         "{error}"
     );
+}
+
+/// A file that goes after the build has looked for it stops the build too: no map without the plants is installed.
+#[test]
+fn a_build_stops_when_the_plants_go_while_it_runs() {
+    let (_dir, env, proj, mut p) = setup();
+    let entry = listed("goes.tif", "CC BY 4.0", false);
+    let cover = proj.join(&entry.path);
+    list_cover(&proj, &mut p, entry, &cover_tiff(WEST, |_| 60));
+    let plants = env.server.join("addons/plants.pbo");
+    for path in [cover, plants] {
+        let bytes = std::fs::read(&path).unwrap();
+        let progress = |line: &str| {
+            if line == "Reading the elevation data" {
+                std::fs::remove_file(&path).unwrap();
+            }
+        };
+        let built = build_with(&proj, &env.tools(), on(), &progress);
+        assert!(!path.exists(), "the build came to the elevation data");
+        let error = built.unwrap_err().to_string();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(error.contains(name), "{error}");
+        assert!(!proj.join("build").exists());
+        std::fs::write(&path, bytes).unwrap();
+    }
 }
 
 /// The cells of the forest between `from` and `to` (map metres, west to east) with a deciduous floor.

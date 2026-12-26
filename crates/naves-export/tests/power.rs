@@ -278,14 +278,14 @@ impl Map {
 fn on() -> Stages {
     Stages {
         power: true,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
 fn off() -> Stages {
     Stages {
         power: false,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
@@ -355,13 +355,13 @@ fn switched_off_the_world_is_unchanged() {
             .unwrap();
         edits.save(&map.proj).unwrap();
     }
-    with.build(Stages::default());
-    without.build(Stages::default());
+    with.build(Stages::NO_PLANTS);
+    without.build(Stages::NO_PLANTS);
     assert_eq!(with.staged("test.wrp"), without.staged("test.wrp"));
     assert_eq!(with.config(), without.config());
     assert!(!with.config().contains(TOWER_ADDON), "{}", with.config());
     assert!(with.report().get("power").is_none());
-    let generated = with.generate(Stages::default());
+    let generated = with.generate(Stages::NO_PLANTS);
     assert_eq!(generated.wires.len(), 0);
     assert!(generated.power_report.is_none());
     assert_eq!(poles(&generated).len(), 0);
@@ -424,7 +424,7 @@ fn a_map_without_lines_has_the_same_forest_with_the_stage_on_and_off() {
         map.build(Stages {
             vegetation: true,
             power,
-            ..Stages::default()
+            ..Stages::NO_PLANTS
         });
         (map.staged("test.wrp"), map.config())
     };
@@ -1338,7 +1338,7 @@ fn a_power_pole_keeps_off_a_railway_the_build_moved() {
         power: true,
         rail: true,
         corridor: true,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     });
     let project = Project::load(&map.proj).unwrap();
     let frame = MapGeo::new(&project).unwrap();
@@ -1432,7 +1432,7 @@ fn a_power_pole_keeps_off_a_stream_the_build_moved() {
         power: true,
         water: true,
         corridor: true,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     });
     let moved = out
         .corridor

@@ -885,7 +885,7 @@ fn a_library_plant_can_replace_a_tree_and_is_not_offered_as_a_plain_object() {
     assert!(shown(&mut s, Category::Plants));
     assert!(!shown(&mut s, Category::Buildings));
 
-    // the vegetation stage is off in a real build: the test puts a tree into what the editor holds
+    // the map of these tests is made without plants: the test puts a tree into what the editor holds
     let tree = PlacedObject {
         id: Some(format!("{TREE_PRESET}/forest:1:1/4").parse().unwrap()),
         model: "dz\\plants\\tree\\t_oak.p3d".to_string(),

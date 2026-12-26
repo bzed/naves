@@ -372,8 +372,14 @@ pub struct RoadJob {
 
 impl RoadJob {
     /// Generates the roads of the project in `dir` as saved on disk. `tools` is the result of locating them. With a
-    /// `source` (the editor's) the extract and the edits are not read again.
-    pub fn start(dir: &Path, tools: Result<Tools, String>, source: Option<Source>) -> Self {
+    /// `source` (the editor's) the extract and the edits are not read again. `stages` are those of the release,
+    /// [`Stages::DEFAULT`]; tests choose others.
+    pub fn start(
+        dir: &Path,
+        tools: Result<Tools, String>,
+        source: Option<Source>,
+        stages: Stages,
+    ) -> Self {
         let (tx, rx) = channel();
         let dir = dir.to_path_buf();
         std::thread::spawn(move || {
@@ -385,21 +391,17 @@ impl RoadJob {
                 Err(error) => RoadsMsg::ToolsMissing(error),
                 Ok(tools) => match Project::load(&dir) {
                     Err(error) => RoadsMsg::Failed(error.to_string()),
-                    Ok(project) => match generate_from(
-                        &dir,
-                        &project,
-                        &tools,
-                        Stages::DEFAULT,
-                        source,
-                        &report,
-                    ) {
-                        Ok(generated) => {
-                            let trees = super::trees::TreeIndex::new(&generated.vegetation);
-                            let rocks = super::trees::TreeIndex::rocks(&generated.rocks.objects);
-                            RoadsMsg::Ready(Box::new(generated), trees, rocks)
+                    Ok(project) => {
+                        match generate_from(&dir, &project, &tools, stages, source, &report) {
+                            Ok(generated) => {
+                                let trees = super::trees::TreeIndex::new(&generated.vegetation);
+                                let rocks =
+                                    super::trees::TreeIndex::rocks(&generated.rocks.objects);
+                                RoadsMsg::Ready(Box::new(generated), trees, rocks)
+                            }
+                            Err(error) => RoadsMsg::Failed(error.to_string()),
                         }
-                        Err(error) => RoadsMsg::Failed(error.to_string()),
-                    },
+                    }
                 },
             };
             tx.send(msg).ok(); // the window may be gone already
@@ -632,7 +634,7 @@ mod tests {
         p.sources.osm = vec!["osm/roads.osm.pbf".into()];
         p.save(&proj).unwrap();
         naves_export::osm_import::import(&proj, &p, false).unwrap();
-        let job = RoadJob::start(&proj, Ok(fakes.tools()), None);
+        let job = RoadJob::start(&proj, Ok(fakes.tools()), None, Stages::NO_PLANTS);
         let deadline = std::time::Instant::now() + crate::gui::testing::HANG_GUARD;
         let mut lines = Vec::new();
         let end = loop {
@@ -664,6 +666,7 @@ mod tests {
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/dem/koenigssee.tif");
         std::fs::copy(fixture, dir.join("dem/koenigssee.tif")).unwrap();
+        naves_export::testing::without_forest_objects_and_rocks(&mut p);
         p.save(dir).unwrap();
     }
 

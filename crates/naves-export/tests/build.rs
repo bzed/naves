@@ -30,11 +30,13 @@ use naves_core::reroute::REROUTE_ENABLED;
 use naves_core::smooth::SMOOTH_ENABLED;
 use naves_core::surface::SurfaceClass;
 use naves_core::weather::{RealWeather, WeatherSettings};
-use naves_export::build::{BuildError, build};
+use naves_export::build::BuildError;
 use naves_export::game_files::GameFiles;
 use naves_export::model_catalog::ResolvedMod;
 use naves_export::staged_models::{ModelError, StagedModels, bounding_centre};
-use naves_export::testing::{FakeEnv, SYNTHETIC_CENTRE};
+use naves_export::testing::{
+    FakeEnv, SYNTHETIC_CENTRE, build_without_plants as build, generate_without_plants as generate,
+};
 
 /// A project below `dir` whose area lies inside the Königssee fixture.
 fn project(dir: &Path, center: (f64, f64)) -> Project {
@@ -1311,7 +1313,7 @@ fn build_is_reproducible_with_imagery() {
 
 // --- roads -------------------------------------------------------------------------------------------------------
 
-use naves_export::generate::{generate, read_source};
+use naves_export::generate::read_source;
 use naves_formats::wrp8::EditableWorld;
 
 /// The Königssee project with the OSM highways of the area listed as a source.

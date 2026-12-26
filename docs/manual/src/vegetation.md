@@ -6,12 +6,13 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Vegetation
 
-> **Not switched on yet.** The vegetation stage is built, but it is off in this version (`VEGETATION_ENABLED` is
-> `false` in the code): a build places no trees, bushes or hedges, and the objects, ground classes, terrain and
-> report keys it makes are what they were without the stage (a test pins a digest of them). This page documents what
-> the stage does and how it is set, so that you can prepare a project. The settings in `naves.toml` are read and
-> checked when the project is loaded; `vegetation-tags.toml` is read only when the stage runs, so for now nothing
-> reads it.
+> Every build plants the vegetation, the [forest objects](#forest-objects) and the [rocks](#rocks). They need the
+> plant archives of the DayZ Server install (`addons/plants.pbo`, and `plants_bliss.pbo` and the DLC archives where
+> installed). Without `plants.pbo`, or when a listed [tree cover file](#measured-tree-cover) cannot be read, a build stops
+> and names the file; the editor and the MCP server still make the map, without all three, and say so in a warning. With
+> the densities at 0 the files are not needed, see [Turning them off](#turning-them-off). They make the map slower to
+> build: on the Berchtesgaden example, generating it takes about 92 seconds instead of 50, also each time the editor
+> builds the roads again.
 
 Náves plants forests, scrub, orchards, hedges, tree rows and single trees from land cover and OpenStreetMap, on the map
 **as built**: after the roads, rails, waterways, buildings, lots and your own objects are placed. Nothing is placed
@@ -345,7 +346,7 @@ below): it is not spaced by crowns, and the climate does not thin it.
 - **Young growth and rock on earthwork.** Where the build moved the ground by 1 m or more, only small trees (size
   classes 1 and 2) stand, not full-grown ones. *This rule is provisional: it is an open question with the maintainer
   and may change.* From 0.5 m of earthwork the ground itself changes, and on steep earthwork it is rock. See
-  [Ground](ground.md#ground-under-the-vegetation-not-yet-switched-on).
+  [Ground](ground.md#ground-under-the-vegetation).
 
 ## Power lines and the crown rule
 
@@ -366,8 +367,6 @@ density and the spacing of the forest do not change.
 
 ## Forest objects
 
-> **Not switched on yet** (`FOREST_OBJECTS_ENABLED` is `false` in the code). They need the vegetation stage.
-
 Hunting stands, feeding shacks and racks, beetle traps, anthills and rows of wood piles are placed in the forest, the
 mapped ones (`amenity=hunting_stand`, `amenity=game_feeding`) and random ones by the densities of
 [`[forest_objects]`](project-file.md#forest_objects). They are placed on the finished terrain before the trees, which
@@ -383,9 +382,7 @@ a free place is the finding [`forest_object_left_out`](troubleshooting.md#forest
 
 ## Rocks
 
-> **Not switched on yet** (`ROCKS_ENABLED` is `false` in the code). They need the vegetation stage.
-
-Big rocks (8 to 14 m) and stones (1 to 4 m) are placed in the forest, in the dwarf-pine belt, above it, on rock and
+Big rocks (about 6 to 18 m) and stones (1 to 4 m) are placed in the forest, in the dwarf-pine belt, above it, on rock and
 scree and on steep open grass. There are more of them higher up and below rock faces. Above the tree line, grass
 goes by height, also where OpenStreetMap maps it as `natural=grassland`. Fields, farmed meadows (`landuse=meadow`),
 pastures, orchards, lots, settlements and water get none, also where the same area has `natural=grassland`, and a grassland below the tree line gets none either. Ground that is too steep
@@ -396,7 +393,7 @@ The big rocks are placed after the forest objects and before the trees. Trees ke
 0.5 m; plants there are only taken away, and every other plant is the same as without the rocks. The stones come after
 the trees and lie between the trunks and bushes, so they change no plant. No rock lies on a road, path, rail bed, water, lot,
 building, runway, piste or forest object; stones keep 1 m from a road and big rocks 4 m. Each rock lies on the finished
-terrain, leaned with the slope by at most 25 degrees. No rock lies across a step such as a road bank, and one stone
+terrain, leaned with the slope by at most 25 degrees. No rock lies across a step such as a road bank or with its underside over a ledge, and one stone
 model (`stone8`) is not used on ground steeper than 22 degrees, where it would stand on one end. The build adds the addons of their models to the world and checks
 the installed models against the boxes it was made for; another size stops the build.
 
@@ -407,6 +404,34 @@ not a rock stands upright with its zero on the ground. A big rock put in the pla
 it away as a big rock does; no stone moves for it, and other stones may lie in it. `report.json` has a `rocks` section: for `stones` and
 `big_rocks` the `total` and the number on each ground (`forest_low`, `forest_high`, `belt`, `high_grass`, `high_rock`,
 `low_rock`, `high_snow`, `steep_grass`, and `other` for rocks you put elsewhere).
+
+## Turning them off
+
+There is no switch in `naves.toml` for a whole stage, but the densities can be set to 0:
+
+```toml
+[vegetation]
+density = 0.0
+
+[forest_objects]
+hunting_stand = 0.0
+feed_shack = 0.0
+feed_rack = 0.0
+beetle_trap = 0.0
+anthill = 0.0
+wood_piles = 0.0
+
+[rocks]
+density = 0.0
+```
+
+`[vegetation] density = 0` plants no trees or bushes, also none of mapped hedges, rows and single trees. The mapped
+hunting stands and feeding places of OpenStreetMap are still built. The ground stays as with plants: the forest floor is
+painted, and [steep earthwork is rock](ground.md#ground-under-the-vegetation).
+
+A tree that you moved or replaced yourself stays at density 0. `plants.pbo` is needed then only for such a tree, if its
+model is in that archive. With all the densities above at 0, a listed tree cover file that cannot be read is no error
+either, only a warning. The files are still credited.
 
 ## Hedges and roadside trees move with the road
 

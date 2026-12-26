@@ -2021,7 +2021,7 @@ pub fn setup() -> (tempfile::TempDir, FakeEnv, PathBuf) {
 pub fn stages(rail: bool) -> Stages {
     Stages {
         rail,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 

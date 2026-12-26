@@ -135,7 +135,7 @@ fn run_on(
         rail,
         water: true,
         corridor,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     fitted_graph_switched(
         features,

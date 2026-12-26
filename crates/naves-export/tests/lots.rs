@@ -135,7 +135,7 @@ fn with_the_stage_off_a_lot_changes_nothing_and_no_report_is_made() {
         lots: false,
         vegetation: false,
         power: false,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let with_lot = fitted_graph_with(
         &features,
@@ -180,7 +180,7 @@ fn a_camp_site_holding_a_t_of_service_roads_loses_both_stretches_and_gets_one_ac
             lots: true,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &|_| false,
         &[],
@@ -257,7 +257,7 @@ fn a_lot_is_painted_tarmac_only_where_its_own_surface_tag_says_paved() {
             rail: false,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &|_| false,
         &[],
@@ -301,7 +301,7 @@ fn with_the_stage_off_per_call_no_lot_is_looked_at() {
         lots: false,
         vegetation: false,
         power: false,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     let fitted = fitted_graph_with(
         &features,
@@ -335,7 +335,7 @@ fn the_components_are_counted_per_step_with_the_lot_step_first() {
             lots: true,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &|_| false,
         &[],
@@ -353,7 +353,7 @@ fn the_components_are_counted_per_step_with_the_lot_step_first() {
             lots: false,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &|_| false,
         &[],
@@ -380,7 +380,7 @@ fn surviving_entries_keeps_the_cuts_whose_node_the_graph_has() {
             lots: true,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &|_| false,
         &[],
@@ -670,7 +670,7 @@ fn stages(lots: bool) -> Stages {
     Stages {
         rail: false,
         lots,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
@@ -998,7 +998,7 @@ fn plan_roads_places_the_roads_without_the_lots() {
             lots: false,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &[],
         &quiet,
@@ -1067,7 +1067,7 @@ fn the_smoothing_stage_has_its_own_progress_line_when_it_is_on() {
             lots: false,
             vegetation: false,
             power: false,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         },
         &[],
         &|line| lines.borrow_mut().push(line.to_string()),

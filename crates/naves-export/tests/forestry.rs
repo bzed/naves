@@ -11,6 +11,7 @@ mod kept;
 mod osm_map;
 mod pbo_pack;
 mod plants_fake;
+mod rocks_fake;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,21 +22,23 @@ use naves_core::forestry::space::kept_free;
 use naves_core::forestry::{FOREST_PRESET, ForestObject};
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{ObjectId, PlacedObject, Tilt};
-use naves_core::project::{FillForm, FillSetting, Project};
+use naves_core::project::{FillForm, FillSetting, ForestObjectSettings, Project, TreeCoverFile};
 use naves_core::seat::Seat;
 use naves_core::surround::{KeepKind, Outline};
 use naves_core::validate::Rule;
 use naves_core::vegetation::tags::{Kind, SHIPPED_TAGS, read_tags};
-use naves_export::build::{build_with, has_own_origin};
+use naves_export::build::{BuildError, build_with, has_own_origin};
 use naves_export::catalog_read::check_forest_models;
 use naves_export::game_files::GameFiles;
 use naves_export::generate::{Generated, Stages, generate_with};
+use naves_export::plant_library::LIBRARY;
 use naves_export::testing::FakeEnv;
 use naves_export::vegetation_stage::plant_transform;
 use naves_formats::odol::synthetic::boxed_model_bytes;
 use naves_formats::wrp8::{EditableWorld, WorldObject};
 use osm_map::{CENTRE, FLAT_M, MAP_M, dem, lat_of, lon_of, pbf};
 use plants_fake::write_plants;
+use rocks_fake::write_rock_models;
 
 /// The bounding centre of every model of the fake archives.
 const CENTRE_OF: [f32; 3] = [0.3, 1.5, -0.2];
@@ -301,7 +304,7 @@ fn on() -> Stages {
     Stages {
         vegetation: true,
         forest_objects: true,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
@@ -386,8 +389,280 @@ fn stand_of_map(generated: &Generated) -> PlacedObject {
 }
 
 #[test]
+fn the_default_build_has_plants_forest_objects_and_rocks() {
+    let map = Map::new(ALL);
+    write_rock_models(&map.env, 0.0, "");
+    let mut project = map.load();
+    project.rocks.density = 4.0;
+    project.save(&map.proj).unwrap();
+    map.build(Stages::default());
+    let report = map.report();
+    for (section, count) in [
+        ("vegetation", &report["vegetation"]["trees"]),
+        ("rocks", &report["rocks"]["stones"]["total"]),
+    ] {
+        assert!(count.as_u64().is_some_and(|n| n > 0), "{section}: {count}");
+    }
+    let generated = map.generate(Stages::default());
+    assert_ne!(generated.forestry.objects, []);
+    assert!(!generated.vegetation.is_empty() && !generated.rocks.objects.is_empty());
+}
+
+/// Without the plant archive a project still generates, without the vegetation; a build says what it needs.
+#[test]
+fn without_the_plants_it_generates_and_the_build_says_why_it_fails() {
+    let map = Map::new(ALL);
+    std::fs::remove_file(map.env.server.join("addons/plants.pbo")).unwrap();
+    let generated = map.generate(Stages::default());
+    assert_eq!(generated.vegetation, []);
+    assert_eq!(generated.forestry.objects, []);
+    assert_eq!(generated.rocks.objects, []);
+    let warning = generated
+        .warnings
+        .iter()
+        .find(|w| w.contains("plants.pbo"))
+        .unwrap();
+    assert!(warning.contains("DAYZ_SERVER"), "{warning}");
+    let error = build_with(&map.proj, &map.env.tools(), Stages::default(), &|_| {})
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("plants.pbo") && error.contains("DAYZ_SERVER"),
+        "{error}"
+    );
+    assert!(!map.proj.join("build").exists());
+}
+
+/// Lists the tree cover file `name`, which is `bytes`, or is not there.
+fn list_cover(map: &Map, name: &str, bytes: Option<&[u8]>) {
+    let mut project = map.load();
+    let path = PathBuf::from("treecover").join(name);
+    if let Some(bytes) = bytes {
+        std::fs::create_dir_all(map.proj.join("treecover")).unwrap();
+        std::fs::write(map.proj.join(&path), bytes).unwrap();
+    }
+    project.sources.tree_cover = vec![TreeCoverFile {
+        path,
+        attribution: "Credit of the cover".to_string(),
+        licence: "CC0".to_string(),
+        non_commercial: false,
+        low_growth: false,
+    }];
+    project.save(&map.proj).unwrap();
+}
+
+/// A project with a listed tree cover file that is gone or damaged still generates, without the vegetation; a build
+/// names the file and stops.
+#[test]
+fn without_a_listed_tree_cover_file_it_generates_and_the_build_names_it() {
+    let map = Map::new(ALL);
+    for (name, bytes) in [("gone.tif", None), ("broken.tif", Some(&b"no tiff"[..]))] {
+        list_cover(&map, name, bytes);
+        let generated = map.generate(Stages::default());
+        assert!(!generated.objects.is_empty(), "the roads are there");
+        assert_eq!(generated.vegetation, []);
+        assert_eq!(generated.forestry.objects, []);
+        assert_eq!(generated.rocks.objects, []);
+        assert_eq!(generated.used_tree_cover, []);
+        let warning = generated
+            .warnings
+            .iter()
+            .find(|w| w.contains(name))
+            .unwrap();
+        assert!(warning.contains("left out"), "{warning}");
+        let error = build_with(&map.proj, &map.env.tools(), Stages::default(), &|_| {})
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(name), "{error}");
+        assert!(!map.proj.join("build").exists());
+    }
+}
+
+fn no_densities(project: &mut Project) {
+    project.vegetation.density = 0.0;
+    project.rocks.density = 0.0;
+    project.forest_objects = ForestObjectSettings {
+        hunting_stand: 0.0,
+        feed_shack: 0.0,
+        feed_rack: 0.0,
+        beetle_trap: 0.0,
+        anthill: 0.0,
+        wood_piles: 0.0,
+    };
+}
+
+/// Moves a tree of `built` by 6 m to the east and gives back the tree as it was and its new place.
+fn move_a_tree(map: &Map, built: &Generated) -> (PlacedObject, (f64, f64)) {
+    let tree = built.vegetation.first().unwrap().clone();
+    let to = (tree.x + 6.0, tree.y);
+    let action = ObjectAction::Moved {
+        at: geo(map, to.0, to.1),
+        yaw_deg: 30.0,
+    };
+    edit(map, &tree, action);
+    (tree, to)
+}
+
+/// While the plants are left out, the edits of trees wait in their file like those of the forest objects: no tree
+/// stands alone and none is reported as lost.
+#[test]
+fn edits_of_trees_wait_while_the_plants_are_left_out() {
+    let map = Map::new(ALL);
+    let built = map.generate(Stages::default());
+    move_a_tree(&map, &built);
+    let model = built.vegetation.first().unwrap().model.clone();
+    let [replaced, deleted] = [1, 2].map(|part| {
+        let at = built.vegetation.len() * part / 3;
+        built.vegetation.get(at).unwrap().clone()
+    });
+    edit(&map, &replaced, ObjectAction::Replaced { model });
+    edit(&map, &deleted, ObjectAction::Deleted);
+    let warning = "3 edit(s) of trees wait until the vegetation is built";
+    let waits = |generated: &Generated| {
+        assert!(
+            generated.warnings.iter().any(|w| w == warning),
+            "{:?}",
+            generated.warnings
+        );
+        let orphan = |v: &naves_core::validate::Violation| v.rule == Rule::OrphanedEdit;
+        assert!(!generated.violations.iter().any(orphan));
+        assert!(
+            generated
+                .objects
+                .iter()
+                .all(|o| !o.model.contains("\\plants"))
+        );
+        assert_eq!(generated.objects_report.edited, 0);
+    };
+
+    let plants = map.env.server.join("addons/plants.pbo");
+    let bytes = std::fs::read(&plants).unwrap();
+    std::fs::remove_file(&plants).unwrap();
+    waits(&map.generate(Stages::default()));
+    std::fs::write(&plants, bytes).unwrap();
+    list_cover(&map, "gone.tif", None);
+    waits(&map.generate(Stages::default()));
+
+    let mut project = map.load();
+    project.sources.tree_cover.clear();
+    project.save(&map.proj).unwrap();
+    let applied = map.generate(Stages::default());
+    assert!(!applied.warnings.iter().any(|w| w == warning));
+    assert_eq!(applied.objects_report.edited, 3);
+}
+
+/// A tree the user moved stays at a density of 0 too, so its archive is needed: the build says so before any work. A
+/// tree that was taken away needs nothing.
+#[test]
+fn a_moved_tree_needs_the_plant_archive_at_a_density_of_0() {
+    let map = Map::new(ALL);
+    let built = map.generate(Stages::default());
+    let gone = built.vegetation.last().unwrap().clone();
+    edit(&map, &gone, ObjectAction::Deleted);
+    let mut project = map.load();
+    no_densities(&mut project);
+    project.save(&map.proj).unwrap();
+    let plants = map.env.server.join("addons/plants.pbo");
+    let bytes = std::fs::read(&plants).unwrap();
+    std::fs::remove_file(&plants).unwrap();
+    map.build(Stages::default());
+
+    let (tree, to) = move_a_tree(&map, &built);
+    std::fs::remove_dir_all(map.proj.join("build")).unwrap();
+    let steps = std::sync::Mutex::new(Vec::new());
+    let progress = |line: &str| steps.lock().unwrap().push(line.to_owned());
+    let error = build_with(&map.proj, &map.env.tools(), Stages::default(), &progress).unwrap_err();
+    assert!(matches!(error, BuildError::NoPlants(_)), "{error}");
+    assert_eq!(*steps.lock().unwrap(), ["Loading the project"]);
+    let waiting = map.generate(Stages::default());
+    assert_eq!(waiting.vegetation, []);
+    let says = |text: &str| waiting.warnings.iter().any(|w| w.contains(text));
+    assert!(says("plants.pbo") && says("2 edit(s) of trees wait"));
+
+    std::fs::write(&plants, bytes).unwrap();
+    map.build(Stages::default());
+    let alone = map.generate(Stages::default()).vegetation;
+    assert_eq!(alone.len(), 1);
+    let kept = alone.first().unwrap();
+    assert_eq!(kept.model, tree.model);
+    assert!((kept.x - to.0).hypot(kept.y - to.1) < 0.05, "{kept:?}");
+}
+
+/// Trees that the user replaced with our own bushes are bushes to the stones between them, also when the game's plants are
+/// not there at a density of 0.
+#[test]
+fn stones_know_our_bushes_without_the_games_plants() {
+    let map = Map::new(ALL);
+    write_rock_models(&map.env, 0.0, "");
+    let built = map.generate(Stages::default());
+    let mut edits = ObjectEdits::load(&map.proj).unwrap();
+    for plant in built.vegetation.iter().step_by(3) {
+        edits
+            .set_object_edit(NewObjectEdit {
+                object: plant.id.clone().unwrap(),
+                generated_model: plant.model.clone(),
+                generated_at: geo(&map, plant.x, plant.y),
+                generated_yaw_deg: plant.yaw.to_degrees(),
+                edit: ObjectAction::Replaced {
+                    model: LIBRARY[0].path.to_owned(),
+                },
+                by: By::User,
+            })
+            .unwrap();
+    }
+    edits.save(&map.proj).unwrap();
+    let mut project = map.load();
+    no_densities(&mut project);
+    project.rocks.density = 4.0;
+    project.save(&map.proj).unwrap();
+    let with = map.generate(Stages::default());
+    std::fs::remove_file(map.env.server.join("addons/plants.pbo")).unwrap();
+    let without = map.generate(Stages::default());
+    assert!(without.vegetation.len() > 100 && without.rocks.objects.len() > 100);
+    assert_eq!(without.vegetation, with.vegetation);
+    assert!(without.rocks.objects == with.rocks.objects, "other stones");
+}
+
+/// With every density at 0 nothing of the game's plants is needed: neither their archive nor the tree cover file.
+/// The mapped stand and feeding place are still built.
+#[test]
+fn a_map_without_plants_needs_no_plant_archive_and_no_tree_cover() {
+    let map = Map::new(ALL);
+    std::fs::remove_file(map.env.server.join("addons/plants.pbo")).unwrap();
+    list_cover(&map, "gone.tif", None);
+    let mut project = map.load();
+    no_densities(&mut project);
+    project.save(&map.proj).unwrap();
+    let out = build_with(&map.proj, &map.env.tools(), Stages::default(), &|_| {}).unwrap();
+    assert!(
+        out.warnings.iter().any(|w| w.contains("gone.tif")),
+        "{:?}",
+        out.warnings
+    );
+    assert!(
+        !out.warnings.iter().any(|w| w.contains("left out")),
+        "{:?}",
+        out.warnings
+    );
+    // every listed file is credited, used or not
+    let credits = std::fs::read_to_string(out.mod_dir.join("ATTRIBUTION.txt")).unwrap();
+    assert!(credits.contains("Credit of the cover"), "{credits}");
+    let report = map.report();
+    assert_eq!(report["vegetation"]["trees"], 0);
+    assert!(!report["violations"].to_string().contains("vegetation_"));
+    let generated = map.generate(Stages::default());
+    assert_eq!(generated.forestry.objects.len(), 2);
+    // rocks still go by the tree cover
+    project.rocks.density = 1.0;
+    project.save(&map.proj).unwrap();
+    let error = build_with(&map.proj, &map.env.tools(), Stages::default(), &|_| {}).unwrap_err();
+    assert!(error.to_string().contains("gone.tif"), "{error}");
+}
+
+#[test]
 fn switched_off_the_world_and_mission_are_unchanged() {
-    assert!(!Stages::default().forest_objects);
+    // the release has the stage on; off is tested here
+    assert!(Stages::default().forest_objects);
     let with = Map::new(ALL);
     let without = Map::new(Opts {
         mapped: false,
@@ -410,9 +685,9 @@ fn switched_off_the_world_and_mission_are_unchanged() {
     // without the vegetation there is no forest outline: the switch has no effect
     let alone = Stages {
         forest_objects: true,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     };
-    assert_eq!(result(&with, alone), result(&with, Stages::default()));
+    assert_eq!(result(&with, alone), result(&with, Stages::NO_PLANTS));
     assert!(with.generate(alone).forestry_report.is_none());
 }
 
@@ -888,7 +1163,7 @@ fn edits_wait_while_the_stage_is_off() {
     let file = std::fs::read(map.proj.join("edits/objects.toml")).unwrap();
     let warning = "2 edit(s) of forest objects wait until forest objects are built";
 
-    for stages in [off(), Stages::default()] {
+    for stages in [off(), Stages::NO_PLANTS] {
         let waiting = map.generate(stages);
         assert!(
             waiting.warnings.iter().any(|w| w == warning),

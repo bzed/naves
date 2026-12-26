@@ -207,14 +207,25 @@ pub struct TreeCatalog {
 /// As [`tree_catalog`].
 pub fn plant_catalog(tools: &Tools, cache_dir: &Path) -> Result<TreeCatalog, CatalogReadError> {
     let mut catalog = tree_catalog(tools, cache_dir)?;
-    catalog.models.extend(LIBRARY.iter().map(|model| TreeModel {
-        path: model.path.to_owned(),
-        bbox_min: model.bbox_min,
-        bbox_max: model.bbox_max,
-        pbo: LIBRARY_PBO.to_owned(),
-    }));
+    catalog.models.extend(library_catalog().models);
     catalog.models.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(catalog)
+}
+
+/// Our own plant models ([`LIBRARY`]) alone, which need no install of the game.
+pub(crate) fn library_catalog() -> TreeCatalog {
+    TreeCatalog {
+        models: LIBRARY
+            .iter()
+            .map(|model| TreeModel {
+                path: model.path.to_owned(),
+                bbox_min: model.bbox_min,
+                bbox_max: model.bbox_max,
+                pbo: LIBRARY_PBO.to_owned(),
+            })
+            .collect(),
+        warnings: Vec::new(),
+    }
 }
 
 /// The plant models of the installed game, sorted by path. What a map can have is in [`plant_catalog`].
