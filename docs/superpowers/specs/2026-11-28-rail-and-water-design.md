@@ -310,6 +310,9 @@ the bed depth, and the water pieces' banks cover the rest **[my call]**; the mea
   profile, as Chernarus' west river is built (4.2); tilt within Chernarus' range (p90 about 4°), steeper stretches get
   more pieces at smaller steps. A river area wider than 24 m (the Ache in Berchtesgaden town) gets a second row of pieces **[verify]** that
   overlaps render well, else it waits for W2 and is reported (`river_wider_than_pieces`).
+- *(2026-12-25, maintainer: as built, a stream or creek with a bed under 8 m is a V cut into the ground with streambed pieces that
+  lie in the plane of the ground, up to 60 degrees; streams keep their water on steep ground. Depths 0.75 m and 0.65 m.
+  Figures: `docs/formats/rail-water-objects.md`, 9.7.)*
 - **Streams:** `stream_14_*` pieces, **scaled across to the stream's width** as Chernarus scales them (down to 0.63, about
   9 m). A stream whose width (OSM `width`, its river area, else the class default) needs less than that gets the
   streambed set instead: streambeds with their `_water` proxies **[verify]** what the proxy shows in game, and where

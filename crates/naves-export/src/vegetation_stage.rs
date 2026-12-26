@@ -20,6 +20,7 @@ use naves_core::objects::{
     GeneratedObject, ObjectId, OrphanedEdit, PinnedEdit, PlacedObject, leaned_axes,
 };
 use naves_core::project::Project;
+use naves_core::stop::Stop;
 use naves_core::surface::{SurfaceGrid, SurfaceSources};
 use naves_core::surround::{
     Earthwork, ExclusionMask, Followers, KeepKind, KeptShape, Surroundings, earthwork_ground,
@@ -265,6 +266,8 @@ pub struct VegetationParams<'a> {
     pub edits: &'a [PinnedEdit],
     /// What big rocks that are placed after the plants keep free: the generated plants there are taken away.
     pub under_rocks: &'a [KeptShape],
+    /// Whether the plants are still wanted.
+    pub stop: &'a Stop,
 }
 
 /// The crown radius of a model in map metres: half the larger horizontal extent of its bounding box (the y axis
@@ -381,7 +384,8 @@ fn filled(input: &VegetationInput<'_>) -> (Fills, Vec<GeneratedObject>) {
 ///
 /// # Errors
 /// [`BuildError::Catalog`] if `plants.pbo` is missing and the map gets plants, or if an archive cannot be read,
-/// [`BuildError::Vegetation`] if the tag file of the project is not valid.
+/// [`BuildError::Vegetation`] if the tag file of the project is not valid, [`BuildError::Stopped`] once
+/// [`VegetationParams::stop`] is asked.
 pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildError> {
     let (catalog, unread) = known_plants(p)?;
     let sizes: Vec<(String, f64)> = catalog
@@ -425,8 +429,10 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         belt_plants: belt_plants.as_ref(),
         crowns: &crowns,
         measured: p.ground.measured.as_ref(),
+        stop: p.stop.clone(),
     };
     let (fills, placed) = filled(&input);
+    p.stop.check()?;
 
     let mut presets = project_presets(project);
     presets.extend(fills.extra_presets.clone());

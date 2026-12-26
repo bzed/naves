@@ -29,19 +29,20 @@ use naves_core::roadnet::{
 };
 use naves_core::validate::{Rule, Violation};
 use naves_core::water::BANK_FREEBOARD_M;
-use naves_core::water::beds::{Water, carve};
+use naves_core::water::beds::{STREAM_SUNK_M, Water, carve};
 use naves_core::water::bridges::{
     Added, Deck, OverWater, Planned, Refused, RoadCuts, added_bridges, choose_over_water,
     continued, crossing_covered, cut_roads, join_rail_spans, road_cuts, roads_without_opening,
     under_bridges, unknown_decks,
 };
 use naves_core::water::crossings::{
-    CROSSING_REACH_MAX_M, Crossed, CrossingKind, LeftOut, SpanKind, Spans, WaterCrossing,
-    at_culvert, classify, ford_depth, leave_out,
+    CROSSING_REACH_MAX_M, Crossed, CrossingKind, LeftOut, SpanKind, Spans, WaterCrossing, classify,
+    ford_depth, fords, leave_out,
 };
-use naves_core::water::levels::{Levels, water_levels};
+use naves_core::water::levels::{Levels, water_levels, water_levels_under};
 use naves_core::water::network::{FlowNetwork, Lake, flow_network};
 use naves_core::water::pieces::{LakePlanes, surface_objects};
+use naves_core::water::stands::{Caps, Stand};
 use waterfix::water_catalog;
 
 type Pt = (f64, f64);
@@ -530,15 +531,6 @@ fn a_road_past_the_cap_of_a_chain_of_crossings_is_not_dug_through() {
 }
 
 #[test]
-fn a_place_at_a_culvert_is_told_from_one_beside_the_water() {
-    let map = Map::new(vec![eastward(WaterClass::Stream), northward(2, 200.0)]);
-    let spans = map.left_out().spans;
-    assert!(at_culvert(&spans, &map.net, (200.0, 201.0)));
-    assert!(!at_culvert(&spans, &map.net, (200.0, 240.0)));
-    assert!(!at_culvert(&spans, &map.net, (100.0, 200.0)));
-}
-
-#[test]
 fn a_span_end_that_falls_on_the_limit_does_not_depend_on_the_last_bits() {
     // square crossings: the walk along the water reaches the limit exactly, where the maths library's last bits would
     // decide whether the last step is in
@@ -992,7 +984,8 @@ fn the_bed_beside_a_culvert_is_never_dug_out_of_all_proportion() {
         }
     }
     assert!(
-        worst.0 <= depth + 0.1,
+        // the stream lies in the ground, and one vertex beside its line may go 0.4 m deeper to bring the line down
+        worst.0 <= depth + STREAM_SUNK_M + 0.4 + 0.05,
         "dug {:.1} m on {} m cells at {} degrees, shift {}",
         worst.0,
         worst.1,
@@ -1218,7 +1211,7 @@ fn node_faces_of(first: Feature, drop_m: f32, beside: Vec<Feature>) -> Vec<Viola
 
 #[test]
 fn water_that_ends_at_the_node_of_a_culvert_way_is_told() {
-    let found = node_faces(2.0, Vec::new());
+    let found = node_faces(3.0, Vec::new());
     assert!(
         found
             .iter()
@@ -2203,4 +2196,40 @@ fn a_bridge_counts_only_where_a_deck_stands_over_the_crossing() {
         (1, 1, 1, 1),
         "{counts:?}"
     );
+}
+
+#[test]
+fn a_ford_tells_how_far_the_water_came_down_under_it() {
+    let mut map = Map::new(vec![eastward(WaterClass::Stream), northward(2, 300.0)]);
+    map.ford_ways = BTreeSet::from([2]);
+    let crossed = Crossed {
+        graph: &map.graph,
+        rails: &map.rails,
+        net: &map.net,
+        features: &map.features,
+        tracks: &|_: &Stretch| 1,
+        cell_m: 2.0,
+    };
+    let fords = fords(&map.crossings(), &crossed);
+    assert_eq!(fords.len(), 1);
+    // another road lies more than a metre down in the stream 100 m above the ford: the water of a small stream stands 0.6 m
+    // under the ground already
+    let first = map.levels();
+    let low = Stand {
+        at: (200.0, 200.0),
+        height_m: 98.5,
+        half_m: 3.0,
+    };
+    let caps = Caps::of(
+        &map.net,
+        &first,
+        &LakePlanes::default(),
+        &[low],
+        2.0,
+        (2.0, 1.0),
+    );
+    let (now, _) = water_levels_under(&map.net, &map.base, &caps);
+    let fallen = fords[0].fallen_m(&first, &now);
+    assert!((0.4..1.0).contains(&fallen), "{fallen}");
+    assert!(fords[0].fallen_m(&first, &first).abs() < 1e-9);
 }

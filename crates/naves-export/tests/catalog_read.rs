@@ -230,7 +230,7 @@ fn a_cache_of_an_older_format_is_rebuilt() {
     let first = road_catalog(&f.env.tools(), &f.cache).unwrap();
     let file = f.cache.join("catalog").join("roads.json");
     let text = std::fs::read_to_string(&file).unwrap();
-    let older = text.replacen("\"format\":14", "\"format\":12", 1);
+    let older = text.replacen("\"format\":15", "\"format\":14", 1);
     assert_ne!(
         older,
         text,
@@ -242,7 +242,7 @@ fn a_cache_of_an_older_format_is_rebuilt() {
     let second = road_catalog(&f.env.tools(), &f.cache).unwrap();
     assert_eq!(second, first);
     let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.starts_with("{\"format\":14"), "{text}");
+    assert!(text.starts_with("{\"format\":15"), "{text}");
 }
 
 #[test]
