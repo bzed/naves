@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use naves_core::buildings::{BuildingModel, Category, Style, neighbours};
+use naves_core::buildings::{BuildingModel, Category, PalaceSize, Style, neighbours};
 use naves_export::building_catalog::{
     BuildingCatalog, BuildingCatalogError, is_building, is_house, parse_tags,
 };
@@ -599,9 +599,9 @@ fn the_shipped_tag_file_parses() {
     assert!(tags.models.keys().all(|path| is_building(path)), "{tags:?}");
 }
 
-/// Every category a building can get a model of: all but stations, which are not built, and `special`. Each needs
-/// models of its own or of one of its [`neighbours`].
-const CHOSEN: [Category; 21] = [
+/// Every category a building can get a model of: all but stations, which are not built, `special` and palaces, which
+/// are made of models of other categories. Each needs models of its own or of one of its [`neighbours`].
+const CHOSEN: [Category; 22] = [
     Category::House,
     Category::RowHouse,
     Category::Apartment,
@@ -623,6 +623,7 @@ const CHOSEN: [Category; 21] = [
     Category::Garage,
     Category::Shed,
     Category::Hut,
+    Category::Castle,
 ];
 
 #[test]
@@ -634,8 +635,19 @@ fn every_category_that_is_chosen_has_a_model() {
     assert_eq!(catalog.warnings(), Vec::<String>::new());
     let has = |category: Category| {
         let mut models = catalog.models().iter();
-        models.any(|m| m.category == category && m.shape.enterable && m.weight > 0.0)
+        // nobody gets into the towers of the game's castles
+        models.any(|m| {
+            m.category == category
+                && (m.shape.enterable || category == Category::Castle)
+                && m.weight > 0.0
+        })
     };
+    for size in [PalaceSize::Big, PalaceSize::Small] {
+        assert!(
+            catalog.models().iter().any(|m| m.palace == Some(size)),
+            "{size:?}"
+        );
+    }
     for category in CHOSEN {
         let others = neighbours(category);
         assert!(
@@ -654,9 +666,9 @@ fn tag_error(text: &str) -> (usize, String) {
 
 #[test]
 fn an_unknown_category_names_the_line() {
-    let (line, why) = tag_error("# one\n\n[model.'a.p3d']\ncategory = \"castle\"\n");
+    let (line, why) = tag_error("# one\n\n[model.'a.p3d']\ncategory = \"tower\"\n");
     assert_eq!(line, 4, "{why}");
-    assert!(why.contains("castle"), "{why}");
+    assert!(why.contains("tower"), "{why}");
 }
 
 #[test]
@@ -769,4 +781,57 @@ fn the_install_has_a_catalogue() {
             area(model)
         );
     }
+}
+
+#[test]
+fn the_shipped_tag_file_names_the_castles_and_the_palaces() {
+    let tags = parse_tags(include_str!("../../data/buildings.toml")).unwrap();
+    let named = |wanted: &dyn Fn(&naves_export::building_catalog::Tag) -> bool| {
+        tags.models
+            .iter()
+            .filter(|(_, tag)| wanted(tag))
+            .map(|(path, _)| path.rsplit('\\').next().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        named(&|t| t.category == Some(Category::Castle)),
+        [
+            "castle_bergfrit.p3d",
+            "castle_bergfrit2.p3d",
+            "castle_donjon.p3d"
+        ]
+    );
+    assert_eq!(
+        named(&|t| t.palace == Some(PalaceSize::Big)),
+        ["houseblock_2f8.p3d", "houseblock_2f9.p3d"]
+    );
+    assert_eq!(
+        named(&|t| t.palace == Some(PalaceSize::Small)),
+        ["house_2b03.p3d"]
+    );
+}
+
+#[test]
+fn the_prison_is_never_a_palace() {
+    let tags = parse_tags(include_str!("../../data/buildings.toml")).unwrap();
+    for (path, tag) in &tags.models {
+        if path.contains("prison") || path.contains("tajbeg") || path.contains("castle") {
+            assert_eq!(tag.palace, None, "{path}");
+        }
+    }
+}
+
+#[test]
+fn the_palace_of_a_tag_is_in_the_catalogue() {
+    let install = Install::new(&[(r"houses\house_a.p3d", model())]);
+    assert_eq!(only(&install.open("")).palace, None);
+    let tags = format!("[model.'{HOUSE}']\npalace = \"small\"\n");
+    let catalog = install.open(&tags);
+    assert_eq!(only(&catalog).palace, Some(PalaceSize::Small));
+    assert_eq!(only(&catalog).category, Category::House);
+    let bad = format!("[model.'{HOUSE}']\npalace = \"huge\"\n");
+    assert!(matches!(
+        parse_tags(&bad),
+        Err(BuildingCatalogError::Tags { line: 2, .. })
+    ));
 }

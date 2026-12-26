@@ -391,6 +391,7 @@ fn sites_at(places: impl IntoIterator<Item = (f64, f64)>) -> Vec<Site> {
                 along: (1.0, 0.0),
                 half: (5.0, 4.0),
             },
+            long_m: 10.0,
             area_m2: 80.0,
             tags: BTreeMap::new(),
             around: None,

@@ -23,7 +23,8 @@ use crate::objects::ObjectId;
 
 pub use group::{Group, GroupKind, Role, groups, roles};
 pub use models::{
-    ModelSet, Standing, category, fits, neighbours, provisional, shorter, smaller, touching, vary,
+    ModelSet, Part, Standing, category, fits, neighbours, palace, provisional, shorter, smaller,
+    smaller_palace, touching, vary, whole,
 };
 pub use read::{Landuse, ReadSites, Site, SkippedSites, read_sites};
 
@@ -171,6 +172,10 @@ pub enum Category {
     Hut,
     /// A railway station.
     Station,
+    /// A castle, a fort or a ruin of one.
+    Castle,
+    /// A palace: a representative castle. It is built of several models ([`palace`]), none of this category.
+    Palace,
     /// Anything else; never chosen by itself.
     Special,
 }
@@ -189,6 +194,16 @@ pub enum Style {
     Any,
 }
 
+/// The part a model can play in a palace, beside its own category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PalaceSize {
+    /// Stands in a row with others of its kind, wall to wall.
+    Big,
+    /// Is a small palace by itself.
+    Small,
+}
+
 /// One building model of the game, as the catalogue knows it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BuildingModel {
@@ -204,6 +219,9 @@ pub struct BuildingModel {
     pub weight: f64,
     /// Number of storeys, at least 1.
     pub storeys: u8,
+    /// The part it can play in a palace.
+    #[serde(default)]
+    pub palace: Option<PalaceSize>,
     /// The loot usages of its class in `mapgroupproto.xml`, in the order of the file.
     pub usage: Vec<String>,
     /// Whether the mission spawns loot in it: its class is a group of `mapgroupproto.xml`.

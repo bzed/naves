@@ -16,7 +16,8 @@
 //!
 //! `models` also gives each of them a model (design 6.5) from the catalogue of the installed DayZ Server, as if all
 //! buildings were chosen and every model taken for variety had room. It prints the categories, the most used models
-//! before and after variety, how many fit and random examples, to judge by eye.
+//! before and after variety, how many fit and random examples, to judge by eye. It lists every castle and palace with its
+//! models (a palace with where its parts stand) and counts the buildings inside a `historic=castle` area that is none.
 //!
 //! `streets` is rule 1 of design 6.6, the small streets: junction pieces by kind, overlays and joins, components, road
 //! length by family, the pieces of the 7 m road by colour, the steps at the ends of the decks, the pieces that lie off
@@ -58,8 +59,8 @@ use naves_core::buildings::network::{
     service_roads, street_classes,
 };
 use naves_core::buildings::{
-    BuildingModel, Category, Group, GroupKind, ModelSet, Role, Site, Standing, category, fits,
-    groups, provisional, read_sites, roles, touching, vary,
+    BuildingModel, Category, Group, GroupKind, ModelSet, Part, Role, Site, Standing, category,
+    fits, groups, palace, provisional, read_sites, roles, touching, vary, whole,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::edits::apply::apply_way_edits;
@@ -71,7 +72,7 @@ use naves_core::heightmap::MapGeo;
 use naves_core::lot::areas;
 use naves_core::netclean::components;
 use naves_core::objects::PlacedObject;
-use naves_core::osm::{land_from, ways_from};
+use naves_core::osm::{RawWay, assemble, land_from, ways_from};
 use naves_core::osmcopy::project_data;
 use naves_core::project::Project;
 use naves_core::rail::point_along;
@@ -80,6 +81,7 @@ use naves_core::surface::SurfaceClass;
 use naves_export::building_catalog::BuildingCatalog;
 use naves_export::generate::{BuiltSpan, Generated, Stages, StreetPieces, generate_with};
 use naves_export::tools::Tools;
+use naves_formats::osm::OsmData;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -714,6 +716,8 @@ struct Choice<'a> {
     standing: Standing,
     first: Option<&'a BuildingModel>,
     model: Option<&'a BuildingModel>,
+    /// Of a palace.
+    parts: Vec<Part<'a>>,
 }
 
 /// The category and the models of every site; all count as chosen.
@@ -774,11 +778,17 @@ fn choose<'a>(
             let at = standing[i];
             let wanted = category(site, at.group, at.role, first_on_farm[i], touches[i]);
             let first = provisional(site, wanted, at, set, seed);
+            let parts = if wanted == Category::Palace {
+                palace(site, &project.scale, set)
+            } else {
+                Vec::new()
+            };
             Choice {
                 wanted,
                 standing: at,
                 first,
                 model: first,
+                parts,
             }
         })
         .collect();
@@ -865,6 +875,10 @@ fn models(dir: &Path) -> Result<()> {
         {
             dwelling_landmarks += 1;
         }
+        if !choice.parts.is_empty() {
+            with += 1;
+            continue;
+        }
         let (Some(first), Some(model)) = (choice.first, choice.model) else {
             entry.2 += 1;
             continue;
@@ -897,6 +911,7 @@ fn models(dir: &Path) -> Result<()> {
     println!("landmarks with a house or barn category: {dwelling_landmarks}");
     print_most_used("before variety", choices.iter().filter_map(|c| c.first));
     print_most_used("after variety", choices.iter().filter_map(|c| c.model));
+    print_castles(&data, &frame, sites, &choices);
     println!("examples (site long x short -> model long x short):");
     let mut picks: Vec<usize> = (0..sites.len()).collect();
     picks.sort_by_key(|&i| hash_of(1, &["example", &sites[i].id.object().feature], (0, 0), 0));
@@ -924,6 +939,113 @@ fn models(dir: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Every castle and palace with what it gets.
+fn print_castles(data: &OsmData, frame: &MapGeo, sites: &[Site], choices: &[Choice]) {
+    println!("castles and palaces (real metres, long x short; parts along/across in map metres):");
+    for (site, choice) in sites.iter().zip(choices) {
+        if !matches!(choice.wanted, Category::Castle | Category::Palace) {
+            continue;
+        }
+        let tags: Vec<String> = ["name", "building", "historic", "castle_type", "ruins"]
+            .iter()
+            .filter_map(|&k| Some(format!("{k}={}", site.tags.get(k)?)))
+            .collect();
+        let (l, w) = size(site.rect.half);
+        println!(
+            "  {:?} {:?} {l:.0} x {w:.0}, {:.0} m2 [{}]",
+            site.id,
+            choice.wanted,
+            site.area_m2,
+            tags.join(" ")
+        );
+        if let Some(model) = choice.model {
+            let (a, b) = size(model.shape.rect.half);
+            println!("    {} {a:.1} x {b:.1}", file_name(model));
+        }
+        for part in &choice.parts {
+            let (a, b) = size(part.model.shape.rect.half);
+            println!(
+                "    {} {a:.2} x {b:.2} at {:.2} / {:.2}, turned {:.1} degrees",
+                file_name(part.model),
+                part.along,
+                part.across,
+                part.yaw.to_degrees()
+            );
+        }
+        if let Some(rect) = whole(&choice.parts) {
+            let (a, b) = size(rect.half);
+            println!("    together {a:.2} x {b:.2}");
+        }
+        if choice.model.is_none() && choice.parts.is_empty() {
+            println!("    no model");
+        }
+    }
+    let inside = inside_castle_areas(data, frame, sites);
+    println!(
+        "historic=castle areas that are no building: {}; buildings inside them: {}",
+        inside.0, inside.1
+    );
+}
+
+/// The areas with `historic=castle` that are no building themselves, and how many sites have their centre in one.
+fn inside_castle_areas(data: &OsmData, frame: &MapGeo, sites: &[Site]) -> (usize, usize) {
+    let castle = |tags: &BTreeMap<String, String>| {
+        tags.get("historic").is_some_and(|v| v == "castle") && !tags.contains_key("building")
+    };
+    let ways = |id: i64, inner: bool| {
+        data.ways.get(&id).map(|w| RawWay {
+            nodes: w.nodes.clone(),
+            inner,
+        })
+    };
+    let areas: Vec<Vec<RawWay>> = data
+        .ways
+        .values()
+        .filter(|w| castle(&w.tags))
+        .filter_map(|w| ways(w.id, false).map(|w| vec![w]))
+        .chain(
+            data.relations
+                .values()
+                .filter(|r| castle(&r.tags))
+                .map(|r| {
+                    r.members
+                        .iter()
+                        .filter_map(|m| ways(m.id, m.role == "inner"))
+                        .collect()
+                }),
+        )
+        .collect();
+    let nodes: BTreeMap<i64, (f64, f64)> = data
+        .nodes
+        .values()
+        .map(|n| (n.id, (n.lat, n.lon)))
+        .collect();
+    let rings: Vec<Vec<(f64, f64)>> = areas
+        .iter()
+        .flat_map(|ways| assemble(ways, &nodes).polygons)
+        .map(|(outer, _)| {
+            outer
+                .iter()
+                .filter_map(|&(lat, lon)| frame.to_map(lat, lon).ok())
+                .collect()
+        })
+        .collect();
+    let holds = |ring: &[(f64, f64)], (x, y): (f64, f64)| {
+        ring.iter()
+            .zip(ring.iter().cycle().skip(1))
+            .filter(|(a, b)| (a.1 > y) != (b.1 > y))
+            .filter(|(a, b)| x < a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0))
+            .count()
+            % 2
+            == 1
+    };
+    let inside = sites
+        .iter()
+        .filter(|s| rings.iter().any(|r| holds(r, s.rect.centre)))
+        .count();
+    (rings.len(), inside)
 }
 
 /// The builds that are compared: without the rule, and with it and the pieces its streets are laid with.

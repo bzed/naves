@@ -16,8 +16,9 @@ use std::collections::BTreeMap;
 
 use naves_core::buildings::{
     BUILDING_PRESET, BuildingId, BuildingModel, Category, Group, GroupKind, Landuse, ModelSet,
-    ReadSites, Role, Shape, Site, Standing, Style, category, groups, neighbours, provisional,
-    read_sites, roles, shorter, smaller, touching, vary,
+    PalaceSize, Part, ReadSites, Role, Shape, Site, Standing, Style, category, groups, neighbours,
+    palace, provisional, read_sites, roles, shorter, smaller, smaller_palace, touching, vary,
+    whole,
 };
 use naves_core::flat::Rect;
 use naves_core::heightmap::MapGeo;
@@ -257,7 +258,7 @@ fn a_roof_and_a_shed_of_11_m2_are_left_out() {
     let mut map = Map::new(0.5);
     map.house(1, (0.0, 0.0), 10.0, 8.0, &[("building", "roof")]);
     map.house(2, (100.0, 0.0), 11.0, 1.0, &[("building", "shed")]);
-    for (i, value) in ["ruins", "carport", "service", "construction", "no"]
+    for (i, value) in ["carport", "service", "construction", "no"]
         .into_iter()
         .enumerate()
     {
@@ -275,7 +276,7 @@ fn a_roof_and_a_shed_of_11_m2_are_left_out() {
     map.house(4, (-200.0, 0.0), 10.0, 8.0, &[("building:part", "yes")]);
     let read = map.read();
     assert_eq!(ids(&read), [BuildingId::Way(3)]);
-    assert_eq!(read.skipped.kind, 6);
+    assert_eq!(read.skipped.kind, 5);
     assert_eq!(read.skipped.small, 1);
 }
 
@@ -940,6 +941,7 @@ fn model(path: &str, category: Category, width: f64, depth: f64) -> BuildingMode
         style: Style::Any,
         weight: 1.0,
         storeys: 1,
+        palace: None,
         usage: Vec::new(),
         loot: false,
         archive: "a.pbo".to_string(),
@@ -955,6 +957,7 @@ fn site(n: i64, at: (f64, f64), width: f64, depth: f64, tags: &[(&str, &str)]) -
             along: (1.0, 0.0),
             half: (width / 2.0, depth / 2.0),
         },
+        long_m: width.max(depth),
         area_m2: width * depth,
         tags: tags_of(tags),
         around: None,
@@ -1733,4 +1736,395 @@ fn only_main_buildings_touch() {
     for other in [Role::Outbuilding, Role::Landmark] {
         assert_eq!(touch(at(0.0), at(10.2), other), [false, false], "{other:?}");
     }
+}
+
+/// What a building with these tags of `area` real square metres is, in a village.
+fn of_area(tags: &[(&str, &str)], area: f64) -> Category {
+    in_village(&site(1, (0.0, 0.0), area / 10.0, 10.0, tags))
+}
+
+#[test]
+fn a_stately_castle_is_a_palace() {
+    for tags in [
+        &[
+            ("building", "yes"),
+            ("historic", "castle"),
+            ("castle_type", "stately"),
+        ][..],
+        &[("building", "yes"), ("castle_type", "palace")],
+        &[("building", "house"), ("castle_type", "manor")],
+    ] {
+        assert_eq!(of_area(tags, 500.0), Category::Palace, "{tags:?}");
+    }
+}
+
+#[test]
+fn a_castle_without_a_type_is_a_palace() {
+    for tags in [
+        &[("building", "castle")][..],
+        &[("building", "palace")],
+        &[("building", "yes"), ("historic", "castle")],
+        &[("building", "yes"), ("historic", "manor")],
+        &[("building", "yes"), ("historic", "palace")],
+        // no type at all
+        &[("building", "castle"), ("castle_type", "no")],
+    ] {
+        assert_eq!(of_area(tags, 500.0), Category::Palace, "{tags:?}");
+    }
+}
+
+#[test]
+fn a_fortress_and_a_ruin_are_castles() {
+    for tags in [
+        &[("building", "castle"), ("castle_type", "defensive")][..],
+        &[("building", "yes"), ("castle_type", "fortress")],
+        &[("building", "yes"), ("castle_type", "something")],
+        &[("building", "yes"), ("historic", "fort")],
+        &[("building", "yes"), ("historic", "tower_house")],
+        &[("building", "castle"), ("historic", "fort")],
+        // a ruin, also of a palace
+        &[("building", "ruins"), ("castle_type", "stately")],
+        &[("building", "palace"), ("ruins", "yes")],
+        &[
+            ("building", "yes"),
+            ("historic", "ruins"),
+            ("castle_type", "palace"),
+        ],
+        &[("building", "castle"), ("historic", "ruins")],
+        // bare, but large
+        &[("building", "ruins")],
+        &[("building", "yes"), ("historic", "ruins")],
+    ] {
+        assert_eq!(of_area(tags, 500.0), Category::Castle, "{tags:?}");
+    }
+}
+
+#[test]
+fn a_small_ruin_gets_no_model() {
+    let models = [model("a", Category::Castle, 12.0, 10.0)];
+    let set = ModelSet::new(&models);
+    for tags in [
+        &[("building", "ruins")][..],
+        &[("building", "yes"), ("historic", "ruins")],
+    ] {
+        assert_eq!(of_area(tags, 100.0), Category::Castle, "{tags:?}");
+        let small = of_area(tags, 99.0);
+        assert_eq!(small, Category::Special, "{tags:?}");
+        let found = provisional(&plain(9.0, 11.0), small, village(), &set, 0);
+        assert_eq!(path_of(found), None);
+    }
+    // ruins=yes alone says nothing
+    assert_eq!(
+        of_area(&[("building", "yes"), ("ruins", "yes")], 99.0),
+        Category::House
+    );
+}
+
+#[test]
+fn a_palace_with_a_school_in_it_stays_a_palace() {
+    for (key, value) in [
+        ("amenity", "school"),
+        ("amenity", "hospital"),
+        ("amenity", "townhall"),
+        ("tourism", "hotel"),
+        ("building", "school"),
+    ] {
+        let mut tags = vec![("building", "yes"), ("castle_type", "stately")];
+        if key == "building" {
+            tags.remove(0);
+        }
+        tags.push((key, value));
+        assert_eq!(of_area(&tags, 500.0), Category::Palace, "{key}={value}");
+    }
+}
+
+#[test]
+fn a_chapel_of_a_castle_stays_a_chapel() {
+    for (building, expected) in [
+        ("chapel", Category::Chapel),
+        ("church", Category::Church),
+        ("cathedral", Category::Church),
+    ] {
+        let tags = [("building", building), ("historic", "castle")];
+        assert_eq!(of_area(&tags, 500.0), expected, "{building}");
+    }
+    // and a station its station
+    for tags in [
+        [("building", "castle"), ("railway", "station")],
+        [("building", "train_station"), ("historic", "castle")],
+    ] {
+        assert_eq!(of_area(&tags, 500.0), Category::Station, "{tags:?}");
+    }
+}
+
+#[test]
+fn castles_and_palaces_are_landmarks_and_small_ruins_are_not() {
+    let mut map = Map::new(0.5);
+    let tags: &[&[(&str, &str)]] = &[
+        &[("building", "palace")],
+        &[("building", "yes"), ("castle_type", "defensive")],
+        &[("building", "ruins")],
+    ];
+    for (i, tags) in (0..).zip(tags) {
+        map.house(
+            i + 1,
+            (200.0 * f64::from(u32::try_from(i).unwrap()), 0.0),
+            20.0,
+            10.0,
+            tags,
+        );
+    }
+    // small bare ruins
+    map.house(8, (1000.0, 0.0), 9.0, 9.0, &[("building", "ruins")]);
+    map.house(
+        9,
+        (1200.0, 0.0),
+        9.0,
+        9.0,
+        &[("building", "yes"), ("historic", "ruins")],
+    );
+    let read = map.read();
+    assert_eq!(read.sites.len(), 5);
+    assert_eq!(
+        roles_of(&map),
+        [
+            Role::Landmark,
+            Role::Landmark,
+            Role::Landmark,
+            Role::Main,
+            Role::Main
+        ]
+    );
+}
+
+#[test]
+fn a_double_hands_over_the_castle_type_and_the_ruin() {
+    let mut map = Map::new(0.5);
+    map.house(1, (0.0, 0.0), 20.0, 10.0, &[("building", "yes")]);
+    map.house(
+        2,
+        (0.0, 0.0),
+        20.0,
+        10.0,
+        &[
+            ("building", "yes"),
+            ("castle_type", "stately"),
+            ("ruins", "yes"),
+        ],
+    );
+    let read = map.read();
+    assert_eq!(read.sites.len(), 1);
+    assert_eq!(read.sites[0].tags.get("castle_type").unwrap(), "stately");
+    assert_eq!(read.sites[0].tags.get("ruins").unwrap(), "yes");
+}
+
+/// A model of `width` along the row and `depth` across, long side along its x axis as those of the game.
+fn palace_model(path: &str, size: PalaceSize, width: f64, depth: f64) -> BuildingModel {
+    let mut m = model(path, Category::RowHouse, width, depth);
+    m.shape.rect.along = (1.0, 0.0);
+    m.palace = Some(size);
+    m
+}
+
+/// The three models of the shipped tag file, with sizes a little different from each other.
+fn palace_models() -> [BuildingModel; 3] {
+    [
+        palace_model("f8", PalaceSize::Big, 20.04, 10.09),
+        palace_model("f9", PalaceSize::Big, 20.0, 10.17),
+        palace_model("h", PalaceSize::Small, 22.0, 18.0),
+    ]
+}
+
+/// A stately castle of `long` by `short` real metres.
+fn castle_site(long: f64, short: f64) -> Site {
+    site(1, (0.0, 0.0), long, short, &[("building", "castle")])
+}
+
+fn at_half_scale() -> Scale {
+    Map::new(0.5).scale().clone()
+}
+
+fn part_paths<'a>(parts: &[Part<'a>]) -> Vec<&'a str> {
+    parts.iter().map(|p| p.model.path.as_str()).collect()
+}
+
+/// The length of a part along and across the row, by the turn it has.
+fn part_size(part: &Part) -> (f64, f64) {
+    let (long, short) = part.model.shape.rect.half;
+    (2.0 * long, 2.0 * short)
+}
+
+#[test]
+fn a_big_palace_is_a_row_wall_to_wall() {
+    let models = palace_models();
+    let set = ModelSet::new(&models);
+    // 142 x 43 m real: 71 m on the map
+    let parts = palace(&castle_site(142.0, 43.0), &at_half_scale(), &set);
+    assert_eq!(part_paths(&parts), ["f8", "f9", "f8"]);
+    for pair in parts.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        let gap = (b.along - part_size(b).0 / 2.0) - (a.along + part_size(a).0 / 2.0);
+        assert!(gap.abs() <= 0.05, "{gap}");
+    }
+    let first = &parts[0];
+    for part in &parts {
+        // the same way round, and the front walls in one line
+        assert!((part.yaw - first.yaw).abs() < 1e-9);
+        let front = part.across - part_size(part).1 / 2.0;
+        assert!((front - (first.across - part_size(first).1 / 2.0)).abs() <= 0.05);
+    }
+    // their own x axis runs along the row
+    assert!(first.yaw.abs() < 1e-9);
+    let rect = whole(&parts).unwrap();
+    assert!((rect.half.0 - 30.04).abs() < 1e-6, "{rect:?}");
+    assert!((rect.half.1 - 10.17 / 2.0).abs() < 1e-6, "{rect:?}");
+    assert!(rect.centre.0.abs() < 1e-9 && rect.centre.1.abs() < 1e-9);
+    let left = parts[0].along - part_size(&parts[0]).0 / 2.0;
+    assert!((left + rect.half.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_big_palace_of_80_m_at_half_scale_has_two_parts() {
+    let models = palace_models();
+    let set = ModelSet::new(&models);
+    // 1600 m2; 40 m on the map is a hair short of the two, which is the least there is
+    let parts = palace(&castle_site(80.0, 20.0), &at_half_scale(), &set);
+    assert_eq!(part_paths(&parts), ["f8", "f8"]);
+    // never more than three
+    let parts = palace(&castle_site(400.0, 20.0), &at_half_scale(), &set);
+    assert_eq!(part_paths(&parts), ["f8", "f9", "f8"]);
+    // one kind alone is repeated
+    let set = ModelSet::new(&models[1..]);
+    let parts = palace(&castle_site(142.0, 43.0), &at_half_scale(), &set);
+    assert_eq!(part_paths(&parts), ["f9", "f9", "f9"]);
+}
+
+#[test]
+fn a_small_palace_is_one_house() {
+    let models = palace_models();
+    let set = ModelSet::new(&models);
+    // 760 m2
+    let parts = palace(&castle_site(40.0, 19.0), &at_half_scale(), &set);
+    assert_eq!(part_paths(&parts), ["h"]);
+    assert!(parts[0].along.abs() < 1e-9 && parts[0].across.abs() < 1e-9);
+    assert_eq!(whole(&parts).unwrap().half, (11.0, 9.0));
+    // the area decides, from 1500 m2
+    let parts = palace(&castle_site(75.0, 19.9), &at_half_scale(), &set);
+    assert_eq!(part_paths(&parts), ["h"]);
+    let parts = palace(&castle_site(75.0, 20.0), &at_half_scale(), &set);
+    assert_eq!(part_paths(&parts).len(), 2);
+}
+
+#[test]
+fn a_palace_gets_smaller_part_by_part() {
+    let models = palace_models();
+    let set = ModelSet::new(&models);
+    let three = palace(&castle_site(142.0, 43.0), &at_half_scale(), &set);
+    let two = smaller_palace(&three, &set);
+    assert_eq!(part_paths(&two), ["f8", "f8"]);
+    assert!((whole(&two).unwrap().half.0 - 20.04).abs() < 1e-6);
+    let one = smaller_palace(&two, &set);
+    assert_eq!(part_paths(&one), ["h"]);
+    assert_eq!(smaller_palace(&one, &set).len(), 0);
+    assert_eq!(smaller_palace(&[], &set).len(), 0);
+}
+
+#[test]
+fn without_the_models_a_palace_has_none() {
+    let site = castle_site(142.0, 43.0);
+    let small_site = castle_site(40.0, 19.0);
+    let [f8, _, h] = palace_models();
+    let small = [h];
+    let big = [f8];
+    assert_eq!(
+        palace(&site, &at_half_scale(), &ModelSet::new(&small)).len(),
+        0
+    );
+    assert_eq!(
+        palace(&small_site, &at_half_scale(), &ModelSet::new(&big)).len(),
+        0
+    );
+    assert_eq!(
+        palace(&site, &at_half_scale(), &ModelSet::new(&[])).len(),
+        0
+    );
+    assert!(whole(&[]).is_none());
+    // and a model of the category is not one by itself
+    let tagged = [model("p", Category::Palace, 20.0, 10.0)];
+    let set = ModelSet::new(&tagged);
+    let found = provisional(&site, Category::Palace, village(), &set, 0);
+    assert_eq!(path_of(found), None);
+    assert_eq!(palace(&site, &at_half_scale(), &set).len(), 0);
+}
+
+#[test]
+fn values_that_are_no_numbers_do_no_harm() {
+    let mut models = palace_models().to_vec();
+    models.push(palace_model("a-nan", PalaceSize::Big, f64::NAN, 10.0));
+    models.push(palace_model(
+        "b-inf",
+        PalaceSize::Small,
+        f64::INFINITY,
+        10.0,
+    ));
+    let set = ModelSet::new(&models);
+    let mut site = castle_site(142.0, 43.0);
+    site.area_m2 = f64::NAN;
+    let parts = palace(&site, &at_half_scale(), &set);
+    assert_eq!(part_paths(&parts), ["h"]);
+    let mut site = castle_site(f64::NAN, 43.0);
+    site.area_m2 = 3000.0;
+    let parts = palace(&site, &at_half_scale(), &set);
+    assert_eq!(part_paths(&parts), ["f8", "f8"]);
+    let mut scale = at_half_scale();
+    scale.horizontal = f64::NAN;
+    let parts = palace(&castle_site(142.0, 43.0), &scale, &set);
+    assert_eq!(part_paths(&parts), ["f8", "f8"]);
+    for part in parts {
+        assert!(part.along.is_finite() && part.across.is_finite() && part.yaw.is_finite());
+    }
+    let ruin = [("building", "ruins")];
+    assert_eq!(of_area(&ruin, f64::NAN), Category::Special);
+}
+
+#[test]
+fn variety_leaves_castles_and_palaces_alone() {
+    let models = [
+        model("a", Category::Castle, 10.0, 8.0),
+        model("b", Category::Castle, 10.0, 8.0),
+    ];
+    let set = ModelSet::new(&models);
+    let sites = [plain(10.0, 8.0), site(2, (20.0, 0.0), 10.0, 8.0, HOUSE)];
+    let standing = [village(), village()];
+    let chosen = [(0, &models[0]), (1, &models[0])];
+    let varied = vary(&chosen, &sites, &standing, &set, 0, &mut |_, _, _| true);
+    assert_eq!(paths(&varied), ["a", "a"]);
+}
+
+/// A palace with a courtyard open to one side fills little of the rectangle around it: the row goes by that one.
+#[test]
+fn the_row_goes_by_the_long_side_of_the_outline() {
+    let mut map = Map::new(0.5);
+    // a U of 142 x 43 m real with wings of 12 m
+    map.way(
+        1,
+        &[
+            (-71.0, -20.0),
+            (71.0, -20.0),
+            (71.0, 23.0),
+            (59.0, 23.0),
+            (59.0, -8.0),
+            (-59.0, -8.0),
+            (-59.0, 23.0),
+            (-71.0, 23.0),
+        ],
+        &[("building", "castle")],
+    );
+    let read = map.read();
+    let site = &read.sites[0];
+    assert!((site.long_m - 142.0).abs() < 1.0, "{}", site.long_m);
+    assert!(site.rect.half.0 * 2.0 < 120.0, "{:?}", site.rect);
+    let models = palace_models();
+    let set = ModelSet::new(&models);
+    assert_eq!(part_paths(&palace(site, map.scale(), &set)).len(), 3);
 }

@@ -8,8 +8,9 @@ use std::collections::BTreeMap;
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 
-use super::Site;
+use super::models::castle_or_palace;
 use super::read::boxed;
+use super::{Category, Site};
 use crate::flat::{LIMIT, Point, Rect, push};
 use crate::netclean::root;
 use crate::project::Scale;
@@ -166,6 +167,12 @@ pub fn groups(sites: &[Site], scale: &Scale) -> Vec<Group> {
 /// Whether the tags of a building, or for some uses of something in it, make it a landmark. What an outbuilding
 /// holds does not count: a garage that reaches under a school is still a garage.
 fn is_landmark(site: &Site) -> bool {
+    match castle_or_palace(&site.tags, site.area_m2) {
+        // a ruin too small for a castle
+        Some(Category::Special) => return false,
+        Some(_) => return true,
+        None => {}
+    }
     let own = |key: &str| site.tags.get(key).map(String::as_str);
     let outbuilding = own("building").is_some_and(|v| OUTBUILDING_KINDS.contains(&v));
     let inside = if outbuilding {
@@ -185,7 +192,6 @@ fn is_landmark(site: &Site) -> bool {
             "church"
                 | "chapel"
                 | "cathedral"
-                | "castle"
                 | "monastery"
                 | "school"
                 | "hospital"

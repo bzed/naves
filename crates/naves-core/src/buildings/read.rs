@@ -25,14 +25,25 @@ const NO_AREA_M2: f64 = 0.1;
 /// Two buildings are one when they share this part of the smaller one.
 const DOUBLE_SHARE: f64 = 0.6;
 /// The values of `building` that are no house.
-const NO_HOUSE: [&str; 6] = ["roof", "ruins", "carport", "service", "construction", "no"];
+const NO_HOUSE: [&str; 5] = ["roof", "carport", "service", "construction", "no"];
 /// The tags of a building that is left out as a double which the one that stays takes over where it says nothing
 /// itself (for `building`, nothing but `yes`): what decides the role and the category. `building` comes first.
-const HANDED_OVER: [&str; 9] = [
-    "building", "amenity", "craft", "historic", "name", "office", "railway", "shop", "tourism",
+const HANDED_OVER: [&str; 11] = [
+    "building",
+    "amenity",
+    "castle_type",
+    "craft",
+    "historic",
+    "name",
+    "office",
+    "railway",
+    "ruins",
+    "shop",
+    "tourism",
 ];
 /// The tags of these that an outbuilding does not take: they would make a landmark of it.
-const NOT_FOR_OUTBUILDINGS: [&str; 4] = ["amenity", "historic", "railway", "tourism"];
+const NOT_FOR_OUTBUILDINGS: [&str; 5] =
+    ["amenity", "castle_type", "historic", "railway", "tourism"];
 /// A double hands its tags over only if it has at least this part of the area of the one that stays: a small thing
 /// drawn inside a building says nothing about the whole of it.
 const HAND_OVER_SHARE: f64 = 0.6;
@@ -109,6 +120,9 @@ pub struct Site {
     /// The smallest rectangle around its outline, shrunk evenly to its area. The centre is in map metres, the half
     /// sides are in real metres.
     pub rect: Rect,
+    /// The long side of the smallest rectangle around the outline, in real metres: longer than that of `rect` where
+    /// the outline does not fill it.
+    pub long_m: f64,
     /// The real area in square metres, without its courtyards.
     pub area_m2: f64,
     /// The tags of the element, with those a double of it handed over.
@@ -126,7 +140,7 @@ pub struct Site {
 pub struct SkippedSites {
     /// Under 12 m².
     pub small: usize,
-    /// A roof, a ruin and the like.
+    /// A roof, a carport and the like.
     pub kind: usize,
     /// No ring without crossings and with an area can be made of it.
     pub broken: usize,
@@ -359,10 +373,12 @@ fn buildings(
             half: (boxed.half.0 * shrink, boxed.half.1 * shrink),
             ..boxed
         };
+        let long_m = 2.0 * boxed.half.0.max(boxed.half.1) / horizontal;
         found.push(Found {
             site: Site {
                 id,
                 rect,
+                long_m,
                 area_m2,
                 tags: tags.clone(),
                 around: None,

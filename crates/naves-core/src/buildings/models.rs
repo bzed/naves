@@ -7,13 +7,31 @@
 //!
 //! [`category`] asks, in this order; a value that is not listed here says nothing and the next one is asked:
 //!
-//! 1. The building's own tags: `railway=station` or `halt`, then `building`, `amenity`, `shop`, `tourism`, `office`,
-//!    `craft`, `historic`, `man_made`. The generic `building=public`, `civic` and `commercial` say less than the
-//!    others and count after `man_made`.
+//! 1. The building's own tags: `railway=station` or `halt`, then whether it is a castle or a palace (below), then
+//!    `building`, `amenity`, `shop`, `tourism`, `office`, `craft`, `historic`, `man_made`. The generic
+//!    `building=public`, `civic` and `commercial` say less than the others and count after `man_made`.
 //! 2. What is inside it (`amenity`, `shop`, `tourism`, `office`, `craft`): first a monastery, school, hospital,
 //!    town hall, fire station or hotel, then anything else. A place of worship inside makes no church.
 //! 3. The land use around it.
 //! 4. The group and the size.
+//!
+//! # Castles and palaces
+//!
+//! A building is one of them when it has `building=castle`, `palace` or `ruins`, `historic=castle`, `manor`,
+//! `palace`, `ruins`, `fort` or `tower_house`, or a `castle_type` (but `no`). Not so a church, chapel or cathedral
+//! (it stays what it is) or a station (`building=train_station`, `station`). What else it is used as, a school or a
+//! hotel, does not count: its look wins.
+//!
+//! | it has | category |
+//! |---|---|
+//! | a ruin (`building=ruins`, `historic=ruins`, `ruins=yes`), also of a palace | castle |
+//! | `castle_type=stately`, `palace`, `manor` | palace |
+//! | any other `castle_type` | castle |
+//! | no `castle_type`: `historic=fort`, `tower_house` | castle |
+//! | no `castle_type`: `building=castle`, `palace`, `historic=castle`, `manor`, `palace` | palace |
+//! | only `building=ruins` or `historic=ruins`, under 100 m² | special: no model, and no landmark |
+//!
+//! A palace is not one model but several ([`palace`]); [`provisional`] gives none for it.
 //!
 //! | `building` | category |
 //! |---|---|
@@ -66,7 +84,7 @@ use rstar::RTree;
 use rstar::primitives::GeomWithData;
 
 use super::read::{boxed, envelope};
-use super::{BuildingModel, Category, Group, GroupKind, Landuse, Role, Site, Style};
+use super::{BuildingModel, Category, Group, GroupKind, Landuse, PalaceSize, Role, Site, Style};
 use crate::fill::rng::hash_of;
 use crate::flat::{Rect, push};
 use crate::project::Scale;
@@ -95,6 +113,14 @@ const INDUSTRIAL_M2: f64 = 250.0;
 const SMALL_M2: f64 = 40.0;
 /// A house larger than this is an apartment house, or alone a barn.
 const HOUSE_M2: f64 = 250.0;
+/// A ruin without a castle tag is a castle from this size.
+const RUIN_M2: f64 = 100.0;
+/// A palace from this size is a row of big models, else one small one.
+const BIG_PALACE_M2: f64 = 1500.0;
+/// The fewest and the most parts of a row.
+const ROW_PARTS: (usize, usize) = (2, 3);
+/// So much longer than the building a row may be.
+const ROW_SLACK_M: f64 = 0.5;
 
 /// Where a building stands: its group and its part in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +148,8 @@ pub fn neighbours(category: Category) -> &'static [Category] {
         C::Workshop => &[C::Warehouse, C::Barn],
         C::Industrial => &[C::Warehouse],
         C::House
+        | C::Castle
+        | C::Palace
         | C::Shop
         | C::Church
         | C::Barn
@@ -213,6 +241,47 @@ fn of_use(key: &str, value: &str) -> Option<Says> {
     }))
 }
 
+/// The category of a building with these tags of `area_m2` square metres when it is a castle, a palace or a ruin:
+/// [`Category::Special`] for a ruin too small to be one. None for all else.
+pub(super) fn castle_or_palace(tags: &Tags, area_m2: f64) -> Option<Category> {
+    let value = |key: &str| tags.get(key).map(String::as_str);
+    let building = value("building");
+    let historic = value("historic");
+    if matches!(value("railway"), Some("station" | "halt"))
+        || matches!(
+            building,
+            Some("train_station" | "station" | "church" | "chapel" | "cathedral")
+        )
+    {
+        return None;
+    }
+    let kind = value("castle_type").filter(|v| !matches!(*v, "" | "no"));
+    let named = matches!(building, Some("castle" | "palace"))
+        || matches!(
+            historic,
+            Some("castle" | "manor" | "palace" | "fort" | "tower_house")
+        )
+        || kind.is_some();
+    let ruin = building == Some("ruins") || historic == Some("ruins");
+    if !named {
+        // NaN is no size
+        return ruin.then_some(if area_m2 >= RUIN_M2 {
+            Category::Castle
+        } else {
+            Category::Special
+        });
+    }
+    let defensive = match kind {
+        Some(kind) => !matches!(kind, "stately" | "palace" | "manor"),
+        None => matches!(historic, Some("fort" | "tower_house")),
+    };
+    Some(if ruin || value("ruins") == Some("yes") || defensive {
+        Category::Castle
+    } else {
+        Category::Palace
+    })
+}
+
 fn own(tags: &Tags) -> Option<Says> {
     let value = |key: &str| tags.get(key).map(String::as_str);
     if matches!(value("railway"), Some("station" | "halt")) {
@@ -298,7 +367,10 @@ pub fn category(
             otherwise
         }
     };
-    let says = own(&site.tags).or_else(|| inside(site));
+    let says = castle_or_palace(&site.tags, area)
+        .map(Says::Is)
+        .or_else(|| own(&site.tags))
+        .or_else(|| inside(site));
     match says {
         Some(Says::Is(category)) => category,
         Some(Says::House) => house,
@@ -490,7 +562,8 @@ fn take_best<'a>(
 }
 
 /// The model of `site` by rules 1 to 4 and 6 of 6.5, looking only at the site itself. None: neither the category
-/// nor a neighbour of it has a model.
+/// nor a neighbour of it has a model, or the category is [`Category::Palace`], which is no single model: ask
+/// [`palace`] for its parts.
 #[must_use]
 pub fn provisional<'a>(
     site: &Site,
@@ -499,6 +572,9 @@ pub fn provisional<'a>(
     set: &ModelSet<'a>,
     seed: u64,
 ) -> Option<&'a BuildingModel> {
+    if category == Category::Palace {
+        return None;
+    }
     let mut pool = set.or_neighbour(category).to_vec();
     if standing.role != Role::Landmark {
         if pool.iter().any(|m| fits(site, m)) {
@@ -521,8 +597,8 @@ fn close(of: &BuildingModel, to: &BuildingModel) -> bool {
 
 /// Rule 5: goes through the chosen sites (index into `sites`, its model) in the order of their ids. A model that one
 /// of the three nearest sites done has is replaced by the best other one of its category that none of them has, is
-/// within 10 % of its length and width and `fits` (site, the model now, the one instead). Row houses and landmarks
-/// keep theirs. `standing` is that of every site. Gives the models in the order of `chosen`.
+/// within 10 % of its length and width and `fits` (site, the model now, the one instead). Row houses, castles,
+/// palaces and landmarks keep theirs. `standing` is that of every site. Gives the models in the order of `chosen`.
 #[must_use]
 pub fn vary<'a>(
     chosen: &[(usize, &'a BuildingModel)],
@@ -544,7 +620,10 @@ pub fn vary<'a>(
         let centre = [site.rect.centre.0, site.rect.centre.1];
         if let (Some(&now), Some(&standing)) = (models.get(at), standing.get(i))
             && standing.role != Role::Landmark
-            && now.category != Category::RowHouse
+            && !matches!(
+                now.category,
+                Category::RowHouse | Category::Castle | Category::Palace
+            )
         {
             let near: Vec<&str> = done
                 .nearest_neighbor_iter(centre)
@@ -592,7 +671,8 @@ fn next_below<'a>(
         .max_by(|a, b| of(a).total_cmp(&of(b)).then_with(|| b.path.cmp(&a.path)))
 }
 
-/// The next smaller model of the category by area, for a landmark that does not fit.
+/// The next smaller model of the category by area, for a landmark that does not fit. Not for the parts of a palace
+/// ([`smaller_palace`]).
 #[must_use]
 pub fn smaller<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel> {
     next_below(than, set.of(than.category).iter().copied(), area)
@@ -610,4 +690,148 @@ pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a Build
     let all = || set.of(than.category).iter().copied();
     let height = |m: &BuildingModel| m.shape.height;
     next_below(than, all().filter(no_larger), height).or_else(|| next_below(than, all(), height))
+}
+
+/// One model of a building that is made of several. The frame of the whole has its x axis (along) on the long side
+/// of the building and its y axis (across) a quarter turn counter-clockwise from that; the front, with the doors,
+/// looks towards negative across.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Part<'a> {
+    /// The model.
+    pub model: &'a BuildingModel,
+    /// Where the middle of the model's rectangle is, in map metres from the middle of the whole: along.
+    pub along: f64,
+    /// And across.
+    pub across: f64,
+    /// The turn of the model in the frame of the whole, in radians clockwise: with 0 its x axis runs along and its z
+    /// axis across.
+    pub yaw: f64,
+}
+
+impl<'a> ModelSet<'a> {
+    /// The models that can be `size` in a palace and have a size, sorted by path.
+    fn of_palace(&self, size: PalaceSize) -> Vec<&'a BuildingModel> {
+        let has_size = |v: f64| v.is_finite() && v > 0.0;
+        let mut found: Vec<&'a BuildingModel> = self
+            .models
+            .values()
+            .flatten()
+            .copied()
+            .filter(|m| {
+                let (a, b) = m.shape.rect.half;
+                m.palace == Some(size) && has_size(a) && has_size(b)
+            })
+            .collect();
+        found.sort_by(|a, b| a.path.cmp(&b.path));
+        found
+    }
+}
+
+/// The turn that lays the long side of `model` along. The models of the game whose long side is their x axis have
+/// their front on the -z side, which this keeps towards negative across.
+fn turn(model: &BuildingModel) -> f64 {
+    let (x, z) = model.shape.rect.along;
+    let yaw = z.atan2(x);
+    if yaw.is_finite() { yaw } else { 0.0 }
+}
+
+/// `count` of the big models in a row, wall to wall, fronts in one line: the first at both ends, the second between.
+fn row<'a>(big: &[&'a BuildingModel], count: usize) -> Vec<Part<'a>> {
+    let Some(&end) = big.first() else {
+        return Vec::new();
+    };
+    let middle = big.get(1).copied().unwrap_or(end);
+    let models: Vec<&'a BuildingModel> = (0..count)
+        .map(|i| {
+            if i == 0 || i + 1 == count {
+                end
+            } else {
+                middle
+            }
+        })
+        .collect();
+    let length: f64 = models.iter().map(|m| 2.0 * m.shape.rect.half.0).sum();
+    let depth = models
+        .iter()
+        .map(|m| m.shape.rect.half.1)
+        .fold(0.0, f64::max);
+    let mut from = -length / 2.0;
+    models
+        .into_iter()
+        .map(|model| {
+            let (half, deep) = model.shape.rect.half;
+            let along = from + half;
+            from += 2.0 * half;
+            Part {
+                model,
+                along,
+                across: deep - depth,
+                yaw: turn(model),
+            }
+        })
+        .collect()
+}
+
+fn alone<'a>(small: &[&'a BuildingModel]) -> Vec<Part<'a>> {
+    small
+        .first()
+        .map(|&model| Part {
+            model,
+            along: 0.0,
+            across: 0.0,
+            yaw: turn(model),
+        })
+        .into_iter()
+        .collect()
+}
+
+/// The models of a palace at `site`: from 1500 m² real a row of two or three big ones, as many as fit into its long
+/// side on the map, else one small one. Empty when the set has no model for it: then it is a category without a
+/// model.
+#[must_use]
+pub fn palace<'a>(site: &Site, scale: &Scale, set: &ModelSet<'a>) -> Vec<Part<'a>> {
+    if site.area_m2.is_nan() || site.area_m2 < BIG_PALACE_M2 {
+        return alone(&set.of_palace(PalaceSize::Small));
+    }
+    let big = set.of_palace(PalaceSize::Big);
+    let long = site.long_m * scale.horizontal;
+    let fits = |count: &usize| {
+        let row = row(&big, *count);
+        whole(&row).is_some_and(|w| 2.0 * w.half.0 <= long + ROW_SLACK_M)
+    };
+    let (fewest, most) = ROW_PARTS;
+    let count = (fewest..=most).rev().find(fits).unwrap_or(fewest);
+    row(&big, count)
+}
+
+/// What a palace of these parts takes when there is no room: a row one part less down to two, then the small one,
+/// then nothing.
+#[must_use]
+pub fn smaller_palace<'a>(parts: &[Part<'a>], set: &ModelSet<'a>) -> Vec<Part<'a>> {
+    match parts {
+        [] => Vec::new(),
+        [only] if only.model.palace == Some(PalaceSize::Small) => Vec::new(),
+        _ if parts.len() > ROW_PARTS.0 => row(&set.of_palace(PalaceSize::Big), parts.len() - 1),
+        _ => alone(&set.of_palace(PalaceSize::Small)),
+    }
+}
+
+/// The rectangle around all parts, in their frame ([`Part`]), so that they can be placed as one thing. None without
+/// parts.
+#[must_use]
+pub fn whole(parts: &[Part]) -> Option<Rect> {
+    let mut half: Option<(f64, f64)> = None;
+    for part in parts {
+        let (long, deep) = part.model.shape.rect.half;
+        let (a, b) = half.unwrap_or_default();
+        half = Some((
+            a.max(part.along.abs() + long),
+            b.max(part.across.abs() + deep),
+        ));
+    }
+    half.map(|half| Rect {
+        centre: (0.0, 0.0),
+        along: (1.0, 0.0),
+        half,
+    })
 }

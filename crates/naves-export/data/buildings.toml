@@ -8,17 +8,22 @@
 #   [model.'dz\structures\...\name.p3d']
 #   category = "house"    # house, row_house, apartment, shop, office, hotel, church, chapel, school, hospital,
 #                         # fire_station, police, barn, stable, greenhouse, workshop, warehouse, industrial,
-#                         # garage, shed, hut, station, special
+#                         # garage, shed, hut, station, castle, palace, special
 #   style = "village"     # city, village, rural, any
 #   weight = 1.0          # 0 to 10
 #   storeys = 2           # 1 to 100
 #   enterable = false     # whether one can get in; without it: when there is an entrance that leads in
 #   floor = 0.1           # height of the lowest floor over the zero, -5 to 5 m
 #   exclude = true        # never chosen: not in the catalogue
+#   palace = "big"        # big or small: also a part of a palace, beside its category
 #   entrances = [{ at = [x, z], dir = [x, z], width = 1.0, sill = 0.1, stairs = false, kind = "door" }]
 #
 # `entrances` replaces the ones found in the model; `[]` means there is no way in. `enterable` wins over what follows from
 # the entrances: a closed block keeps the places of its painted doors, which show its front. `special` is never chosen by itself.
+#
+# A palace is built of the models with `palace`: a big one of a row of two or three `big` ones wall to wall (with their
+# front on their own -z side, which looks the same way for all), a small one of one `small` one. `category = "palace"` alone
+# gives none. A model of category `castle` is a castle or the ruin of one.
 #
 # `floor` replaces the one found in the model. Ground is kept under it, so it is the lowest floor on which ground or grass
 # would show: not that of a cellar, which is enclosed below the ground, and not a ramp outside.
@@ -511,3 +516,25 @@ entrances = [
     { at = [0.0, 17.6], dir = [0, 1], width = 18.9, sill = 0.0, kind = "opening" },
     { at = [0.0, -17.6], dir = [0, -1], width = 18.9, sill = 0.0, kind = "opening" },
 ]
+
+# Castles: the towers of the medieval castle. The gate, the bastions and the walls stay special.
+
+[model.'dz\structures\specific\castles\castle_bergfrit.p3d']
+category = "castle"
+
+[model.'dz\structures\specific\castles\castle_bergfrit2.p3d']
+category = "castle"
+
+[model.'dz\structures\specific\castles\castle_donjon.p3d']
+category = "castle"
+
+# Palaces: representative town houses, several wall to wall for a big one, a house alone for a small one.
+
+[model.'dz\structures\residential\houseblocks\houseblock_2f8.p3d']
+palace = "big"
+
+[model.'dz\structures\residential\houseblocks\houseblock_2f9.p3d']
+palace = "big"
+
+[model.'dz\structures\residential\houses\house_2b03.p3d']
+palace = "small"

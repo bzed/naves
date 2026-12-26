@@ -341,6 +341,19 @@ pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a Build
   `an_empty_category_uses_its_neighbour_and_then_none` (the install test of Task 6 then uses this table, not its copy); `special_is_never_chosen`; `a_city_model_goes_to_the_town_when_both_fit`; `a_lower_barn_is_found_although_both_have_one_storey`; `the_choice_does_not_depend_on_the_order`; `another_seed_gives_other_ties`; `neighbours_differ_when_a_similar_model_exists`; `vary_keeps_the_size_within_10_percent`.
 - [ ] **Step 2–5:** as before; commit `feat: choose a model for a building`.
 
+### Task 9b: Castles and palaces (done, between Task 10b and Task 11)
+
+`Category::{Castle, Palace}`, the tag file key `palace = "big" | "small"` (`BuildingModel::palace`), `Site::long_m` (ruins are read now) and, in `buildings/models.rs`:
+
+```rust
+pub struct Part<'a> { pub model: &'a BuildingModel, pub along: f64, pub across: f64, pub yaw: f64 } // map metres from the middle of the whole, frame of the long side, front to -across, yaw clockwise
+pub fn palace<'a>(site: &Site, scale: &Scale, set: &ModelSet<'a>) -> Vec<Part<'a>>;
+pub fn smaller_palace<'a>(parts: &[Part<'a>], set: &ModelSet<'a>) -> Vec<Part<'a>>;
+pub fn whole(parts: &[Part]) -> Option<Rect>; // centre (0, 0), along (1, 0)
+```
+
+`provisional` gives None for `Category::Palace`: callers ask `palace`; empty means a category without a model. Rules: design 6.5.
+
 ### Task 10: Roads that change with the buildings
 
 **Files:** create `buildings/network.rs`; modify `naves-core/src/netclean.rs` (only to share `rebuilt`), `naves-export/src/generate.rs` (`fitted_graph_switched` and its callers get `changes: &RoadChanges`); test `naves-core/tests/buildings_roads.rs`.
@@ -498,6 +511,7 @@ pub fn spread(items: &[Item], space: &Space) -> Vec<Fate>;
 - `spread` (the study's): 60 steps, then 25 per round; in a step every item moves by 1.3 × the mean of its pushes, half of each push between two items; then back into `reach_m` around its wish and never across a road. After each round, of the conflicts over 0.3 m left, the item with the least `worth / (1 + sum of pushes)` in each goes unless the one it lost to goes
   too; at most 60 rounds, after that every item still in conflict goes. `worth`: landmark 1e6, else min(area, 400), farm houses × 3. A dropped item tries its wish again once, on the final state.
 - Reach: farm and single 30 m.
+- A palace of several parts (Task 9b) is placed as one item with the rectangle of `whole`; its parts follow it, turned as a whole so that the front faces as `best_yaw` would.
 
 - [ ] **Step 1: Failing tests:** `two_houses_on_each_other_move_apart`; `a_house_on_a_road_moves_to_its_side`; `nobody_crosses_a_road`; `nobody_moves_over_30_m`; `the_shed_goes_before_the_house`; `a_farm_at_1_to_2_keeps_its_five_buildings`; `a_house_pushed_over_the_edge_of_the_map_comes_back_or_goes` (Review Focus 2);
   `the_door_faces_the_road_not_the_back`; `a_long_barn_keeps_its_direction`; `an_entrance_is_not_put_against_a_wall`; `an_upper_door_does_not_turn_the_house`; `an_open_side_is_no_door`; `on_a_farm_the_door_faces_the_yard`; `a_house_keeps_3_m_from_water_and_6_from_a_rail_bed`; property test `no_overlap_is_left` (random groups and roads).
@@ -562,6 +576,7 @@ Where in `generate_in_pool`:
 5. Placed outlines go into `around` as `KeepKind::Building`, the 2 m in front of entrances as the new `KeepKind::Entrance` (trees and bushes 0 m from its edge), and driveways are cut at the wall before the paths are painted.
 6. Objects: `PlacedObject { id: Some(id.object()), scale: 1.0, … }`, sorted into `objects`, height `zero_m`, pitch 0. `Chosen::general_archives` takes their models too, so the world requires the addons of their archives. Roofs (outline, zero + height) join the power stage as a new input `roofs: &[DeckSurface]` that a wire keeps 1 m above.
 
+- A palace (Task 9b) is placed as one rectangle (`whole`), its parts become one `PlacedBuilding` each; without room `smaller_palace` (not `smaller` or `shorter`), empty parts are a category without a model.
 - In this part `plan` chooses only singles and farms; bigger groups are `NotYet`, and their roads do not change. `place`: user's buildings, then groups in the order of their lowest id: landmarks of the group as items with their worth, `spread`, `best_yaw`, `Ground::seat`. No height: the nearest free place within reach, tried on rings of 2 m and 16 directions, then
   `shorter`, then `NoHeight`. The model of `shorter` can be another size: room, fit and budget are checked again.
 - Findings (`Rule`): `landmark_dropped`, `building_no_free_entrance`, `building_pad_at_limit` (over 2 m of the 2.5), `building_category_without_model`, `building_model_missing`, `building_step` (a user's building with a step over 0.4 m or a visible foundation), `building_check` (overlap, on a road, rail or water, ground inside, foundation in the air: a bug of ours).
@@ -666,6 +681,7 @@ pub fn landmark(wish: &Rect, m: &Shape, side: Option<&SideId>, reach_m: f64 /* 4
 - **Front**: the built line between the carried ends, less the ground of crossing roads, landmarks and obstacles with their distances; parts under 6 m are left out. An item goes to the part nearest to its wish; a part that is over its length gives its smallest loss (`sqrt(area) × gap`) to the next part of the side with room, else it is dropped (`NoRoom`).
 - **Distance to the road**: `away` held to 2 to 10 m (main road 3 to 10); neighbours in a row differ by at most 2 m unless the real ones differ by over 5 m: two passes that raise the smaller one. Rectangle square to the road at its own foot. Two that overlap on a curve: both back by 1 m up to 10 m, then the one with less worth goes.
 - **Landmarks**: rings of 2 m, 16 directions, up to 40 m, same side of the same road first; free, a height, the least distance wins. None: `smaller` until none, then dropped with `landmark_dropped`.
+- A palace of several parts (Task 9b) is placed as one rectangle (`whole`), made smaller with `smaller_palace`.
 - No height for a house in a row: further from the road in steps of 1 m up to 10 m, then `shorter`, then `NoHeight`; its neighbours are not moved again. The model of `shorter` is taken only if room, fit and budget still hold it.
 
 - [ ] **Step 1: Failing tests:** `wishes_that_fit_are_kept`; `crowded_wishes_are_shared_evenly`; `the_row_stays_inside_its_part`; `row_houses_touch`; property test `places_equals_brute_force` (up to 5 items on a 0.25 m grid: cost not above the search's); property test `order_and_gaps_hold`; `on_a_curve_nobody_overlaps`; `a_church_cuts_the_front_in_two`;
