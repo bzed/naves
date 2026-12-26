@@ -2404,6 +2404,24 @@ fn a_grey_road_piece_placed_by_hand_lies_like_the_brown_one() {
 }
 
 #[test]
+fn a_world_with_grey_road_pieces_requires_the_addon_of_their_archive() {
+    let catalog = naves_core::catalog::testing::synthetic_catalog();
+    let grey = &catalog.grey()[0];
+    let requires = |piece: &str| {
+        // the archive of the fake install has no config that would name the addon
+        let (_dir, env, proj) = setup();
+        let p = project(&proj, INSIDE);
+        place(&proj, &p, &[Place::at(piece, (375.0, 375.0))]);
+        build(&proj, &env.tools(), &quiet).unwrap();
+        let addons = required_addons_of(&proj);
+        assert!(addons.contains(&"DZ_Structures_Roads".to_string()));
+        addons.contains(&"DZ_Structures_Sakhal".to_string())
+    };
+    assert!(requires(&grey.model));
+    assert!(!requires(&catalog.brown_twin(grey).unwrap().model));
+}
+
+#[test]
 fn a_world_with_only_a_placed_road_piece_has_to_get_a_road_network() {
     let catalog = naves_core::catalog::testing::synthetic_catalog();
     let grey = &catalog.grey()[0];

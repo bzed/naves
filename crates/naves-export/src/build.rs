@@ -946,6 +946,9 @@ fn is_tower(object: &PlacedObject) -> bool {
     pole_model(&object.model).is_some_and(|m| m.path == HV_TOWER.path)
 }
 
+/// The addon of the archive with the grey road pieces.
+const SAKHAL_ADDON: &str = "DZ_Structures_Sakhal";
+
 /// The folders of the road pieces: those of the road archive and the grey ones of the Sakhal archive.
 const ROAD_PARTS: [&str; 2] = [PARTS_PREFIX, SAKHAL_PARTS_PREFIX];
 
@@ -1093,7 +1096,7 @@ struct WorldParts {
     /// The models of the build's own objects and of the wires.
     models: BTreeSet<String>,
     plants: BTreeSet<String>,
-    /// The addons the world requires for plants, poles and wires.
+    /// The addons the world requires for plants, poles and wires, and for grey road pieces.
     addons: Vec<&'static str>,
 }
 
@@ -1105,6 +1108,12 @@ fn world_parts(generated: &Generated) -> WorldParts {
     // with the stage off, a tower placed by hand is an object like any other
     if generated.power_report.is_some() && generated.objects.iter().any(is_tower) {
         addons.push(TOWER_ADDON);
+    }
+    // the road addon does not have the grey pieces, and those of the small streets are in no edit file
+    // (`Chosen::general_archives` names the archives of the models that are)
+    let is_grey = |o: &PlacedObject| model_key(&o.model).starts_with(SAKHAL_PARTS_PREFIX);
+    if generated.objects.iter().any(is_grey) {
+        addons.push(SAKHAL_ADDON);
     }
     // by the preset, not the model: a pole the user replaced is still of the power line stage
     let is_road_piece = |model: &str| {
@@ -1947,7 +1956,7 @@ struct ReadyWorld {
     has_roads: bool,
     /// See [`WorldParts::road_models`].
     road_models: bool,
-    /// The addons the world requires for plants, poles and wires.
+    /// The addons the world requires for plants, poles and wires, and for grey road pieces.
     addons: Vec<&'static str>,
     objects: Vec<WorldObject>,
     on_drive: GameModels,
