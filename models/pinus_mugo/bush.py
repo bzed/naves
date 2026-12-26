@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from plantkit.grow import Shoot, Stem, branching, cards, cone, fit, hull, pictures, stem_hull, strip, tube, unit
-from plantkit.mlod import Lod, Mesh, dressed, join, to_json
+from plantkit.mlod import Face, Lod, Mesh, dressed, join, to_json
 
 PATH = "naves\\plants\\pinus_mugo\\"
 # texture and material
@@ -79,6 +79,7 @@ _LEVELS = {
 
 # where the pictures of the whole bush are in the far texture, twice as wide as high: front, side, from above
 FAR_RECTS = ((0.01, 0.52, 0.49, 0.98), (0.01, 0.02, 0.49, 0.48), (0.51, 0.02, 0.99, 0.98))
+ROOF = 0.72  # how high the middle of the picture from above is in the far level, as a share of the height
 
 
 class Shape(NamedTuple):
@@ -476,8 +477,23 @@ def far_cards(shape):
             ((-w, -w, z), (w, -w, z), (w, w, z), (-w, w, z))]
 
 
+def _roof(shape):
+    """The picture from above, raised to a roof of four triangles that show their upper side only. From a slope it hides the
+    dark foot of the upright pictures, and none of the ground shows between them.
+
+    The game leaves out a face where its normal is square to the view. So these normals point straight up, and the roof is
+    gone for a viewer at eye level, who sees the upright pictures; and those keep one normal all over, because normals that
+    spread out like a crown's cut holes into both of them."""
+    corners, (u0, v0, u1, v1) = far_cards(shape)[2], FAR_RECTS[2]
+    points = [(0.0, 0.0, ROOF * shape.height), *corners]
+    uvs = [(0.5 * (u0 + u1), 0.5 * (v0 + v1)), (u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+    sides = [(0, k, k % 4 + 1) for k in range(1, 5)]
+    return Mesh(points, [Face(side, ((0.0, 0.0, 1.0),) * 3, tuple(uvs[i] for i in side), "", "") for side in sides])
+
+
 def _far(shape):
-    return dressed(pictures(far_cards(shape), FAR_RECTS), PATH + f"pinusmugo_{shape.name}_far_ca.paa", PATH + "far.rvmat")
+    return dressed(join(pictures(far_cards(shape)[:2], FAR_RECTS[:2]), _roof(shape)),
+                   PATH + f"pinusmugo_{shape.name}_far_ca.paa", PATH + "far.rvmat")
 
 
 def _crown_hull(shape, material):

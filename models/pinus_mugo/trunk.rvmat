@@ -3,11 +3,10 @@
 
 // Stems, levels 0 to 2.
 
-// Light: the numbers of the game's spruce bush, rounded, so that both react alike side by side. They are not plain
-// colours in this shader, and their meaning is not documented.
-ambient[] = {0.02, 0.56, 0.15, 0.15};
-// Grey, at the brightness of the spruce: the bark picture has its colour already.
-diffuse[] = {0.53, 0.53, 0.53, 1};
+// Light: our own numbers, chosen by the look in the game (leaves.rvmat says what they do).
+ambient[] = {0.05, 0.55, 0.2, 0.2};
+// Warm: with a grey here the wood looks blue in the shade.
+diffuse[] = {0.48, 0.38, 0.3, 1};
 forcedDiffuse[] = {0, 0, 0, 0};
 emmisive[] = {0, 0, 0, 1};
 specular[] = {0, 0, 0, 0};
@@ -28,7 +27,7 @@ class Stage1
 		pos[] = {0, 0, 0};
 	};
 };
-// Neutral: no colour factor, no occlusion.
+// One value all over: no occlusion. White would leave the colour as it is; this half darkens it, and diffuse is chosen for that.
 class Stage2
 {
 	texture = "#(argb,8,8,3)color(0.5,0.5,0.5,1,MCA)";

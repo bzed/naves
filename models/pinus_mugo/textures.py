@@ -31,10 +31,15 @@ SHEET_PX = SIZES["pinusmugo_ca"]
 SHOOT_PX_M = 4300.0
 GUTTER = 16  # pixels between two rectangles, and how far the colour goes beyond the alpha edge
 SAMPLES = 96
-# As in the pictures of the game's spruce bush: the mca nearly white, darker inside the crown, and the far picture dark,
-# because the material of the far level makes it several times brighter.
+# The mca is nearly white, darker inside the crown: white leaves the colour as it is.
 MCA_MEAN = 0.90
-FAR_MEAN = 23.0 / 255.0
+# How bright the far pictures of each bush are, the upright ones and the one from above, chosen in the game so that the bush
+# is as bright on both sides of the change of the level, from eye level and from a slope. The flat bush has more of its
+# crown in the sun; the roof with the picture from above gets more light than the crown does.
+FAR_MEAN = {"flat": (45.0 / 255.0, 30.0 / 255.0), "full": (35.0 / 255.0, 28.0 / 255.0)}
+# The light of the game shades the far pictures once more, so their own light and dark is drawn together: 1 leaves it, 0
+# makes them even.
+FAR_CONTRAST = 0.6
 GOLDEN = math.pi * (3.0 - math.sqrt(5.0))
 
 
@@ -206,12 +211,16 @@ def check(folder):
         problems += _sheet_problems(boxes, expected)
         if name in pictures:
             problems += _alpha_problems(pictures[name][..., 3], boxes, px_m)
-    for name in ("pinusmugo_flat_far_ca", "pinusmugo_full_far_ca"):
+    for bush, wanted in FAR_MEAN.items():
+        name = f"pinusmugo_{bush}_far_ca"
         if name in pictures:
-            solid = pictures[name][..., 3] >= 128
-            mean = float(pictures[name][solid][:, :3].mean()) if solid.any() else 0.0
-            if not 20.0 <= mean <= 25.0:
-                problems.append(f"{name}: the mean of the opaque part is {mean:.0f}, not 20 to 25")
+            # bush.FAR_RECTS: the picture from above has the right half
+            for what, half, bright in zip(("upright", "from above"), np.split(pictures[name], 2, axis=1), wanted):
+                solid = half[..., 3] >= 128
+                mean = float(half[solid][:, :3].mean()) if solid.any() else 0.0
+                if abs(mean - 255.0 * bright) > 3.0:
+                    problems.append(f"{name}, {what}: the mean of the opaque part is {mean:.0f}, "
+                                    f"not about {255.0 * bright:.0f}")
     for name in ("pinusmugo_bark_co", "pinusmugo_bark_no"):
         if name in pictures:
             problems += [f"{name}: {p}" for p in seam_problems(pictures[name])]
@@ -1111,6 +1120,14 @@ def _leaf_material(path):
     return material
 
 
+def far_light(picture, alpha, mean):
+    """The picture with its light and dark drawn together by FAR_CONTRAST, its hues kept, and `mean` as the mean of the
+    opaque part."""
+    bright = np.maximum(picture.mean(axis=2, keepdims=True), 1.0 / 255.0)
+    out = picture * bright ** (FAR_CONTRAST - 1.0)
+    return out * mean / out[alpha > 0.5].mean()
+
+
 def write_far(out):
     """The far picture of each bush: its cards of level 3, each with the bush as it is seen along the card's normal."""
     import bpy
@@ -1157,9 +1174,9 @@ def write_far(out):
             seen, solid = _render(scene, out, "far")
             place = np.s_[rows[0]:rows[1], columns[0]:columns[1]]
             colour[place], alpha[place] = seen, solid
-        picture = _to_srgb(bleed(colour, alpha))
-        known = alpha > 0.5
-        _save(out, name, np.dstack([picture * FAR_MEAN / picture[known].mean(), alpha]))
+        halves = zip(*(np.split(a, 2, axis=1) for a in (_to_srgb(bleed(colour, alpha)), alpha)), FAR_MEAN[shape.name])
+        picture = np.concatenate([far_light(*half) for half in halves], axis=1)
+        _save(out, name, np.dstack([picture, alpha]))
 
 
 # --- bark: numpy only, so that it tiles exactly --------------------------------------------------------------------

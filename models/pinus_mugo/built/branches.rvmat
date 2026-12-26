@@ -3,20 +3,22 @@
 
 // The branchlets and mats, levels 0 to 2. The same as leaves.rvmat, with the pictures of the other sheet.
 
-// Light: the numbers of the game's spruce bush, rounded, so that both react alike side by side. They are not plain
-// colours in this shader, and their meaning is not documented.
-ambient[] = {0.06, 0.54, 0.15, 0.15};
-diffuse[] = {0.37, 0.4, 0.2, 1};
-forcedDiffuse[] = {0.56, 0.42, 0.32, 0.52};
-emmisive[] = {1, 1, 1.5, 0.75};
+// Light: our own numbers, chosen by the look in the game beside its bushes and grass, at noon and at dusk. The shader is
+// not documented; this is what each number did there. ambient shapes the light of the sun, diffuse multiplies the colour
+// of the picture, forcedDiffuse is the light without the sun: most of what is left at dusk. emmisive shines through with
+// the sun behind the bush, treeColorization tints; the third number makes levels 1 and 2 lighter than level 0.
+ambient[] = {0.05, 0.55, 0.2, 0.2};
+diffuse[] = {0.28, 0.3, 0.26, 1};
+forcedDiffuse[] = {0.42, 0.3, 0.26, 0.52};
+emmisive[] = {1.5, 1.5, 1.5, 0.75};
 specular[] = {0, 0, 0, 0};
-specularPower = 300;
+specularPower = 100;
 PixelShaderID = "TreeAdv";
 VertexShaderID = "TreeAdv";
 // The first two numbers are the same in trunk.rvmat and far.rvmat, so that shoots stay on their stems. The other two
 // move the shoots by the wind mask.
-plantWind[] = {0.01, 0.01, 50.99, 2.5};
-treeColorization[] = {-0.08, -25, 8, 0};
+plantWind[] = {0.01, 0.01, 50, 2.5};
+treeColorization[] = {-0.1, -25, 4, 0};
 class Stage1
 {
 	texture = "naves\plants\pinus_mugo\pinusmugo_branch_no.paa";

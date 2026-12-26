@@ -3,19 +3,19 @@
 
 // The pictures of the whole bush, level 3.
 
-// Light: the numbers of the game's spruce bush for its own far level, rounded, so that both react alike side by side. They are not plain
-// colours in this shader, and their meaning is not documented.
-ambient[] = {1, 1, 1, 0.5};
-diffuse[] = {0.4, 0.5, 0.1, 0.6};
-forcedDiffuse[] = {1, 1, 1, 1};
-emmisive[] = {4, 4, 0, 0};
-specular[] = {0, 0, 0, 1};
-specularPower = 300;
+// Light: the numbers of leaves.rvmat, so that the bush keeps its colour when the level changes; what they do stands there.
+// Only forcedDiffuse is a twentieth higher: a flat picture gets less light from behind than a crown. It is a steep number: a
+// third more, and the pictures glow with the sun behind them. How bright the pictures are is FAR_MEAN in textures.py.
+ambient[] = {0.05, 0.55, 0.2, 0.2};
+diffuse[] = {0.28, 0.3, 0.26, 1};
+forcedDiffuse[] = {0.44, 0.315, 0.273, 0.52};
+emmisive[] = {1.5, 1.5, 1.5, 0.75};
+specular[] = {0, 0, 0, 0};
+specularPower = 100;
 PixelShaderID = "TreeAdv";
 VertexShaderID = "TreeAdv";
 plantWind[] = {0.01, 0.01, 1, 0.5};
-// As in leaves.rvmat, so that the bush keeps its colour when the level changes.
-treeColorization[] = {-0.08, -25, 8, 0};
+treeColorization[] = {-0.1, -25, 4, 0};
 // No bumps: a normal that points straight out.
 class Stage1
 {
@@ -29,10 +29,11 @@ class Stage1
 		pos[] = {0, 0, 0};
 	};
 };
-// Neutral: the pictures have the occlusion of the bush in their colour.
+// Neutral, and that is white: a half here makes the bush several times darker. The pictures have the occlusion of the bush
+// in their colour.
 class Stage2
 {
-	texture = "#(argb,8,8,3)color(0.5,0.5,0.5,1,MC)";
+	texture = "#(argb,8,8,3)color(1,1,1,1,MC)";
 	uvSource = "tex";
 	class uvTransform
 	{

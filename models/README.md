@@ -4,11 +4,12 @@ Our own plant models for DayZ and the scripts that make them. The files in `*/bu
 committed, so `naves build` needs none of the tools below.
 
 **Licence:** everything in this folder is [CC0-1.0](../LICENSES/CC0-1.0.txt), scripts included. Use it, change it and
-ship it in your own mod without conditions. No model, texture or script comes from a game file or a photo. Two things
-refer to the game: the light and wind numbers in the materials (`*.rvmat`) are those of its spruce bush, rounded, and the
-neutral grey of the two collision materials has the numbers of the game's files; and the materials name three of the
-game's files by their path: the texture `dz\plants\tree\data\t_piceaabies_lod1_dxt5.paa` and the surfaces
-`coniferFoliage.bisurf` and `wood.bisurf` in `dz\data\data\penetration\`.
+ship it in your own mod without conditions. No model, texture or script comes from a game file or a photo. The light
+numbers in the materials (`*.rvmat`) are our own, chosen by the look in the game beside its plants; `ambient` and the wind
+numbers came out close to those of its spruce bush, where we started. Two things refer to the game: the neutral grey of the
+two collision materials has the numbers of the game's files; and the materials name three of the game's files by their path:
+the texture `dz\plants\tree\data\t_piceaabies_lod1_dxt5.paa` and the surfaces `coniferFoliage.bisurf` and `wood.bisurf`
+in `dz\data\data\penetration\`.
 
 ## What is where
 
@@ -59,8 +60,13 @@ The scratch folder is made in `/var/tmp`, or in `NAVES_MODELS_TMP`.
   `textures.py`: a leader and shoots that turn up, their tips apart), made of the same needles, twigs and buds. A level has room for
   some 120 crosses of cards; behind them stand dark **thickets**, and **mats** close the crown for a view from above:
   small ones below the tips, large ones low inside. A test limits how much ground shows from above and from a slope.
-- **No card lies flat** in the near levels, and in the far one only the picture from above, at the height where the crown begins: a
-  lying card is a dark line from the side and shades what is below it with a straight edge.
+- **No card lies flat** in the near levels: a lying card is a dark line from the side and shades what is below it with a
+  straight edge. The far level has the picture from above as a roof over the two upright ones, for the view from a slope.
+  Its normals point straight up, so the game leaves it out at eye level.
+- **The light** of the far level must be that of the near ones: the same numbers in `far.rvmat` as in `leaves.rvmat`, and
+  `FAR_MEAN` in `textures.py` for the brightness of its pictures. After a change of either, look at both levels in the game
+  at the distance where they change (about 145 m for the flat bush, 195 m for the full one), at noon and at dusk, with the sun
+  in front and behind.
 - **The far pictures** `pinusmugo_*_far_ca` are level 0 as `bush.py` makes it, rendered by `textures.py`. Change the bush, and they
   change with the next build.
 - **Wood:** `branching` in `plantkit/grow.py` leads twigs from the stems to the foot of every branchlet, first to the farthest;

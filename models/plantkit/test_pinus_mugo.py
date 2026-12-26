@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import pathlib
+import re
 import unittest
 import zlib
 
@@ -50,6 +51,15 @@ OPAQUE = numpy.unpackbits(numpy.frombuffer(zlib.decompress(base64.b85decode(
     "Uoz_EjH&*D`{RScn@j%@Z{KBS_#^#3o9?Ci{QcMd_~+|y@tN3+")), numpy.uint8)).reshape(128, 128).astype(bool)
 LIMITS = {1.0: 2000, 2.0: 1000, 3.0: 450, 4.0: 12, 1e13: 60, 1e15: 0, 6e15: 30, 7e15: 60}
 VISUAL = 1.0, 2.0, 3.0
+
+
+MATERIALS = pathlib.Path(__file__).resolve().parents[1] / "pinus_mugo"
+
+
+def material(name):
+    """The lists of numbers in a material."""
+    found = re.findall(r"^(\w+)\[\] = \{(.*)\};", (MATERIALS / f"{name}.rvmat").read_text(), re.M)
+    return {key: tuple(float(n) for n in numbers.split(",")) for key, numbers in found}
 
 
 def used(mesh, keep=lambda face: True):
@@ -409,35 +419,43 @@ class Bush(unittest.TestCase):
         for shape, lods in self.each():
             mesh = lods[4.0].mesh
             self.assertEqual(lods[4.0].selections["lod4"], (list(range(len(mesh.points))), list(range(len(mesh.faces)))))
-            for front, back in zip(mesh.faces[::2], mesh.faces[1::2]):
+            upright = [f for f in mesh.faces if len(f.points) == 4]
+            self.assertEqual(len(upright), 2 * len(far_cards(shape)[:2]))
+            for front, back in zip(upright[::2], upright[1::2]):
                 self.assertEqual(front.points, back.points[::-1])
                 self.assertEqual(front.uvs, back.uvs[::-1])
-                self.assertEqual(front.normals[0], tuple(-c for c in back.normals[0]))
+                # one direction all over a side: the game leaves out what has its normal across the view
+                self.assertEqual({*front.normals}, {tuple(-c for c in n) for n in back.normals})
+                self.assertEqual(len({*front.normals}), 1)
             half = 0.5 * shape.width
             self.assertEqual(box(used(mesh))[:2], [(-half, half)] * 2)
-            self.assertEqual(len(mesh.faces), 2 * len(far_cards(shape)))
         for i, a in enumerate(FAR_RECTS):
             for b in FAR_RECTS[i + 1:]:
                 self.assertGreater(max(b[0] - a[2], a[0] - b[2], b[1] - a[3], a[1] - b[3]), 0.0)
 
-    def test_the_far_level_does_not_shade_itself(self):
-        """The lying picture, which fills the view from a slope, throws no straight shadow across the crown on the upright
-        ones, wherever the sun stands: only the lowest sixth, stems and the edge of the crown, may lie below it. The sixth
-        guards the present look, in which the picture lies where the crown begins; it is not a requirement."""
+    def test_the_far_level_has_a_roof_against_the_view_from_a_slope(self):
+        """The picture from above lies over the upright ones as a roof: closed from edge to edge, high in the middle, and
+        with normals that point up, so that the game leaves it out at eye level."""
         for shape, lods in self.each():
-            pictures = [[lods[4.0].mesh.points[i] for i in f.points] for f in lods[4.0].mesh.faces[::2]]
-            upright = [c for c in pictures if tilt(c) > 80.0]
-            lying = [c for c in pictures if tilt(c) <= 80.0]
-            self.assertEqual((len(upright), len(lying)), (2, 1))
-            for a, b, _, d in upright:
-                for across_, up in ((u / 8.0, v / 12.0 + 1.0 / 6.0) for u in range(9) for v in range(11)):
-                    place = tuple(p + across_ * (q - p) + up * (r - p) for p, q, r in zip(a, b, d))
-                    for turn in range(0, 360, 30):
-                        for high in (20, 45, 70):
-                            flat = math.cos(math.radians(high))
-                            sun = (flat * math.cos(math.radians(turn)), flat * math.sin(math.radians(turn)),
-                                   math.sin(math.radians(high)))
-                            self.assertFalse([c for c in lying if meets(c, place, sun)], (shape.name, place))
+            mesh, half = lods[4.0].mesh, 0.5 * shape.width
+            roof = [f for f in mesh.faces if len(f.points) == 3]
+            self.assertEqual(len(roof), 4)
+            self.assertEqual({n for f in roof for n in f.normals}, {(0.0, 0.0, 1.0)})
+            area = 0.0
+            for face in roof:
+                a, b, c = (mesh.points[i] for i in face.points)
+                turned = across(minus(b, a), minus(c, a))
+                self.assertGreater(turned[2], 0.0)
+                area += 0.5 * turned[2]
+                for (x, y, _), (u, v) in zip((a, b, c), face.uvs):
+                    u0, v0, u1, v1 = FAR_RECTS[2]
+                    self.assertAlmostEqual(u, u0 + (u1 - u0) * (x + half) / shape.width)
+                    self.assertAlmostEqual(v, v0 + (v1 - v0) * (y + half) / shape.width)
+            self.assertAlmostEqual(area, shape.width ** 2)
+            heights = sorted({mesh.points[i][2] for f in roof for i in f.points})
+            self.assertEqual(len(heights), 2)
+            self.assertAlmostEqual(heights[0], shape.skirt * shape.height)
+            self.assertTrue(0.6 < heights[1] / shape.height < 0.85, heights)
 
     def test_the_branchlets_stand_up_even_at_the_skirt(self):
         for shape, lods in self.each():
@@ -456,6 +474,19 @@ class Bush(unittest.TestCase):
                 # they look into all directions
                 for low in range(0, 180, 30):
                     self.assertGreater(sum(low <= t < low + 30 for t in turns), 0.08 * len(turns))
+
+    def test_the_materials_of_the_levels_react_alike_to_light_and_wind(self):
+        """Else the bush changes its colour where the level changes, or shoots leave their stems in the wind."""
+        near, sheet, far, trunk = (material(name) for name in ("leaves", "branches", "far", "trunk"))
+        for name in ("ambient", "diffuse", "treeColorization", "emmisive"):
+            self.assertEqual(near[name], sheet[name], name)
+            self.assertEqual(near[name], far[name], name)
+        self.assertEqual(near["forcedDiffuse"], sheet["forcedDiffuse"])
+        for of_near, of_far in zip(near["forcedDiffuse"][:3], far["forcedDiffuse"]):
+            self.assertTrue(1.0 <= of_far / of_near <= 1.15, (of_near, of_far))
+        self.assertEqual(len({m["plantWind"][:2] for m in (near, sheet, far, trunk)}), 1)
+        # white is what leaves the colour as it is; a half makes the picture several times darker
+        self.assertIn("color(1,1,1,1,MC)", (MATERIALS / "far.rvmat").read_text())
 
     def test_all_branchlets_of_the_sheet_are_used(self):
         for _, lods in self.each():

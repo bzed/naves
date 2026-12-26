@@ -244,8 +244,13 @@ class Folder(unittest.TestCase):
         self.sheet = {"shoot_sheet_m": 0.5, "shoots": shoots, "cones": cones, "branch_sheet_m": 1.0,
                       "branches": branches}
         for name, pixels in textures.SIZES.items():
-            mode, colour = ("RGBA", (23, 23, 23, 255)) if name.endswith("ca") else ("RGB", 90)
+            mode, colour = ("RGBA", (90, 90, 90, 255)) if name.endswith("ca") else ("RGB", 90)
             Image.new(mode, textures.both_sides(pixels), colour).save(self.out / f"{name}.png")
+        for bush, means in textures.FAR_MEAN.items():
+            picture = Image.new("RGBA", (1024, 512))
+            for left, mean in zip((0, 512), means):
+                picture.paste((*[round(255.0 * mean)] * 3, 255), (left, 0, left + 512, 512))
+            picture.save(self.out / f"pinusmugo_{bush}_far_ca.png")
         for name, channel in (("pinusmugo_ca", alpha), ("pinusmugo_branch_ca", branch_alpha)):
             Image.merge("RGBA", [*Image.new("RGB", (size, size)).split(), Image.fromarray(channel)]).save(
                 self.out / f"{name}.png")
@@ -305,7 +310,20 @@ class Folder(unittest.TestCase):
 
     def test_a_far_picture_that_is_too_bright_fails(self):
         Image.new("RGBA", (1024, 512), (64, 75, 45, 255)).save(self.out / "pinusmugo_flat_far_ca.png")
-        self.assertEqual(textures.check(self.out), ["pinusmugo_flat_far_ca: the mean of the opaque part is 61, not 20 to 25"])
+        self.assertEqual(textures.check(self.out), [
+            "pinusmugo_flat_far_ca, upright: the mean of the opaque part is 61, not about 45",
+            "pinusmugo_flat_far_ca, from above: the mean of the opaque part is 61, not about 30"])
+
+    def test_the_far_light_keeps_hues_and_order_and_draws_the_contrast_together(self):
+        picture = np.array([[[0.1, 0.2, 0.05], [0.3, 0.6, 0.15], [0.9, 0.9, 0.9]]])
+        alpha = np.array([[1.0, 1.0, 0.0]])
+        out = textures.far_light(picture, alpha, 0.2)
+        self.assertAlmostEqual(out[0, :2].mean(), 0.2)
+        dark, light = out[0, 0], out[0, 1]
+        np.testing.assert_allclose(light / dark, 3.0 ** textures.FAR_CONTRAST)
+        np.testing.assert_allclose(dark / dark[0], [1.0, 2.0, 0.5])
+        # a black pixel stays black
+        self.assertEqual(textures.far_light(np.zeros((1, 2, 3)) + [[[0.0], [0.5]]], np.ones((1, 2)), 0.2)[0, 0].max(), 0.0)
 
     def test_a_rectangle_outside_the_picture_is_named_once(self):
         size = textures.SHEET_PX
