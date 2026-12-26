@@ -289,38 +289,44 @@ and a weight that is chosen on more than this map. It is therefore a task of its
 ### The repair (2026-12-26)
 
 The causes and the search for them are in a study of the same day (branch `road-line-study`, not on `main`). Changed for
-roads only, rails as before, `FIT_EPOCH` 4: the score of a closed row counts 0.2 per metre the row lies more than 4 m
-from its line; the heading is pulled to the end's over the last 10 m (not 30 m), except to the deck of a bridge
-(`FitRules::road_to_deck`); and a row with the short pull that does not meet its fixed end (0.5 m, 1 degree) is searched
-once more with 30 m, the better of the two taken. The last is not from the study: without it a bridge approach whose port
-points 22 degrees off its road ended 8 degrees turned, and the deck of the test case was left 14 m off.
+roads only, rails as before, `FIT_EPOCH` 4:
+
+- The score of a closed row counts 0.2 per metre that the row lies more than 4 m from its line, and the same for how far
+  the line lies from the row (line that is left out).
+- The heading is pulled to the end's over the last 10 m (not 30 m), except to the deck of a bridge
+  (`FitRules::road_to_deck`). A row with the short pull that does not meet its fixed end (0.5 m, 1 degree) is searched
+  once more with 30 m, and the better of the two is taken: without that a bridge approach whose port points 22 degrees
+  off its road ended 8 degrees turned.
+- A row that has to end in a port may get 3 times (not 1.5 times) a piece's length along the line with one piece, and a
+  piece that gets further than 1.3 of its length and 2 m pays in the search for the line it passes over (squared distance
+  beyond 4 m, sampled every 4 m).
 
 The example map, small streets off, one build each:
 
 | | before | after |
 |---|---|---|
-| pieces more than 4 / 8 m off their line | 1089 / 204 | 756 / 140 |
-| line without a road, km | 11.1 | 8.8 |
-| line more than 15 m from any road, km | 2.77 | 2.73 |
-| `road_gap` / all findings | 68 / 7202 | 60 / 7172 |
-| not drivable, m | 2840 | 2622 |
+| pieces more than 4 / 8 m off their line | 1089 / 204 | 742 / 131 |
+| line without a road, km | 11.1 | 7.7 |
+| line more than 15 m from any road, km | 2.77 | 2.07 |
+| places more than 15 m from any road, new / gone | | 2 / 13 |
+| `road_gap` / all findings | 68 / 7202 | 59 / 7235 |
+| `road_misses_terrain` | 3451 | 3500 |
+| not drivable, m | 2840 | 2806 |
 | junction pieces / overlays | 180 / 873 | 180 / 873 |
-| `overlay_end_above` | 58 | 65 |
+| `overlay_end_above` | 58 | 63 |
 | steps over 0.5 m at deck ends | 14 | 14 |
-| CPU time of the build | 3:50 | 4:26 |
+| CPU time of the build | 3:50 | 4:37 |
 
 Rail findings and rail fits are unchanged. No game check was made.
 
-**The window of progress stays at 1.5.** The study's recommendation also let one piece get 3 times its length along the
-line, not 1.5 times. That gives far better figures (665 / 75 pieces off, 8.4 km without a road), but it was dropped: a
-wider window lets a row skip a hairpin, which the distance of the pieces from the line does not see. At 29 places the
-line was then newly more than 15 m from any road, for example the whole tip or loop at 6275, 7615 (way 51925871),
-1174, 5672 (235994653), 5918, 2991 (247142193) and 6886, 5300 (23458345), and a turning loop of the Königssee test data
-was left out. A window of 2 still had 7 new places and lost that loop. With 1.5 there are 3 new places and 3 others are
-gone; one of the new ones is a double bend of a track that is cut (6877, 5032). A score that also counts how far the
-*line* lies from the row is what is missing for a wider window.
+**What the choices are for.** The wide window without a price on passed line lets a row skip a hairpin, which the
+distance of the pieces from the line does not see: 29 places were newly more than 15 m from any road. The wide window
+for every row, with the price, gave 692 / 103 pieces off, but a row with a free end was finished as soon as it passed
+near the end of its line: a road that turns back just before its end lost the bend (7722, 7354), and of 300 made-up
+free ends that turn back 48 left more than 12 m of line out, against 8 with the window at 1.5. With the 10 m pull at
+decks, two approaches got a step of 1.4 and 2.1 m at the deck end (8139, 7695 and 1285, 6242): the row ended in one
+long straight piece that did not follow the ground. The fit knows no heights, so the placing says where a row ends at
+a deck.
 
-**Bridge approaches keep the 30 m pull.** With the 10 m pull two approaches of the example got a step of 1.4 and 2.1 m
-at the deck end (at 8139, 7695 and 1285, 6242): the row ended in one long straight piece that did not follow the ground up to the
-deck. The fit knows no heights, so the placing says where a row ends at a deck. With it no deck end of the example has a
-step more than 0.3 m larger than before the change.
+**What is still worse.** The counts of `road_misses_terrain`, `overlay_end_above` and the CPU time are higher than
+before, and the tip of a hairpin is still cut at some places (3153, 7633).

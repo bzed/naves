@@ -1359,3 +1359,68 @@ fn the_fit_of_a_long_line_is_as_good_as_the_whole_beam() {
         );
     }
 }
+
+/// A line east from (0, 0): 50 m, then each leg of `(length, turn before it in degrees)`.
+fn switchback(legs: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let (mut x, mut y, mut heading) = (50.0_f64, 0.0_f64, PI / 2.0);
+    let mut path = vec![(0.0, 0.0), (x, y)];
+    for &(length, turn) in legs {
+        heading += turn.to_radians();
+        x += length * heading.sin();
+        y += length * heading.cos();
+        path.push((x, y));
+    }
+    path
+}
+
+/// How far the line lies from the nearest piece of `fit`, at its farthest point.
+fn left_out_m(path: &[(f64, f64)], fit: &StretchFit) -> f64 {
+    let mut worst = 0.0_f64;
+    for (start, end) in path.iter().zip(path.iter().skip(1)) {
+        for i in 0..=20 {
+            let t = f64::from(i) / 20.0;
+            let p = (
+                start.0 + t * (end.0 - start.0),
+                start.1 + t * (end.1 - start.1),
+            );
+            let near = fit
+                .pieces
+                .iter()
+                .map(|q| {
+                    let (dx, dy) = (q.end.x - q.start.x, q.end.y - q.start.y);
+                    let along = (((p.0 - q.start.x) * dx + (p.1 - q.start.y) * dy)
+                        / (dx * dx + dy * dy))
+                        .clamp(0.0, 1.0);
+                    (p.0 - q.start.x - along * dx).hypot(p.1 - q.start.y - along * dy)
+                })
+                .fold(f64::INFINITY, f64::min);
+            worst = worst.max(near);
+        }
+    }
+    worst
+}
+
+/// 170 degrees in two bends 6 m apart, with 60 m of road after them, to a port. The narrow window lost the way back
+/// at the bend: the row ended 14 m from the port and left 48 m of the line without a road near it.
+#[test]
+fn a_row_to_a_port_goes_round_a_hairpin_and_does_not_leave_its_way_back_out() {
+    let path = switchback(&[(20.0, 0.0), (6.0, 85.0), (60.0, 85.0)]);
+    let [.., a, b] = path.as_slice() else {
+        panic!("a line has two points")
+    };
+    let goal = EndGoal::Fixed(at(b.0, b.1, (b.0 - a.0).atan2(b.1 - a.1)));
+    let fit = fit_line(&path, at(0.0, 0.0, PI / 2.0), goal, &pieces()).unwrap();
+    assert!(fit.gap_m <= GAP_CLOSED_M, "gap {}", fit.gap_m);
+    let left = left_out_m(&path, &fit);
+    assert!(left < 15.0, "{left} m of the line are left out");
+}
+
+/// A road that turns back 170 degrees 17 m before its free end: the end lies beside the line that leads to the
+/// turn, and a row must not stop there.
+#[test]
+fn a_dead_end_that_turns_back_is_not_cut_short() {
+    let path = switchback(&[(15.0, 0.0), (17.0, 170.0)]);
+    let fit = fit_line(&path, at(0.0, 0.0, PI / 2.0), EndGoal::Free, &pieces()).unwrap();
+    let left = left_out_m(&path, &fit);
+    assert!(left < 12.0, "{left} m of the line are left out");
+}

@@ -106,6 +106,56 @@ const RAIL_GOAL_PULL_M: f64 = 30.0;
 /// (and some slack). Wider, a row left out the loop or the tip of a hairpin, which nothing in the score counts
 /// (docs/research/2026-12-25-small-streets.md, "Streets that leave their line").
 const PROGRESS_FACTOR: f64 = 1.5;
+/// The same for a road row that has to end in a port: such a row can follow a bend that the narrow window loses, and
+/// pays for the line it passes over. A row with a free end keeps [`PROGRESS_FACTOR`]: with the wide window it
+/// would be finished as soon as it passes near the end of its line, and leave out the bend before it.
+const ROAD_PROGRESS_FACTOR: f64 = 3.0;
+/// A road piece is taken to pass over line, and pays for it, when it gets further along the line than this many
+/// chords of its own and [`PASSING_SLACK_M`].
+const PASSING_CHORDS: f64 = 1.3;
+/// See [`PASSING_CHORDS`].
+const PASSING_SLACK_M: f64 = 2.0;
+/// Spacing of the samples of the line that a road piece or row passes over.
+const LEFT_OUT_STEP_M: f64 = 4.0;
+
+/// How a search paces itself.
+#[derive(Clone, Copy)]
+struct Pace {
+    /// Over how many metres before a fixed end the heading is pulled to the end's.
+    pull_m: f64,
+    /// Whether a piece may pass over line and pay for it ([`ROAD_PROGRESS_FACTOR`]).
+    passing: bool,
+}
+
+/// The distance from `p` to the segment from `a` to `b`.
+fn from_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+}
+
+/// How far the line lies from the row of `pieces`, at its farthest sample.
+fn left_out(pieces: &[FitPiece], line: &Line) -> f64 {
+    let Some(first) = pieces.first() else {
+        return 0.0;
+    };
+    let mut points = vec![(first.start.x, first.start.y)];
+    points.extend(pieces.iter().map(|p| (p.end.x, p.end.y)));
+    let path = Line::new(&points);
+    let (total, length) = (line.length(), path.length());
+    let mut worst = 0.0_f64;
+    let mut at = 0.0;
+    while at < total {
+        worst = worst.max(path.nearest(line.point_at(at), 0.0, length).distance);
+        at += LEFT_OUT_STEP_M;
+    }
+    worst
+}
 /// A road row may lie this far from its line before the distance counts against it in the choice among the closed
 /// rows.
 const ROAD_OFF_LINE_FREE_M: f64 = 4.0;
@@ -464,6 +514,24 @@ impl Line {
 
     fn length(&self) -> f64 {
         self.along.last().copied().unwrap_or(0.0)
+    }
+
+    /// The point `station` metres along the line.
+    fn point_at(&self, station: f64) -> (f64, f64) {
+        let next = self.along.partition_point(|past| *past <= station).max(1);
+        match (
+            self.points.get(next - 1..=next),
+            self.along.get(next - 1..=next),
+        ) {
+            (Some(&[start, end]), Some(&[from, to])) if to > from => {
+                let part = ((station - from) / (to - from)).clamp(0.0, 1.0);
+                (
+                    start.0 + part * (end.0 - start.0),
+                    start.1 + part * (end.1 - start.1),
+                )
+            }
+            _ => self.points.last().copied().unwrap_or_default(),
+        }
     }
 
     /// Squared distance from `point` to the box of `block`: a lower bound of the squared distance to its segments.
@@ -923,7 +991,7 @@ fn expand(
     line: &Line,
     goal: Option<Pose>,
     vars: &[Variant],
-    pull_m: f64,
+    pace: Pace,
     out: &mut Vec<Candidate>,
 ) {
     let total = line.length();
@@ -938,7 +1006,12 @@ fn expand(
     for (index, v) in vars.iter().enumerate() {
         let end = v.end_from(state.pose);
         // a piece cannot get further along the line than its own length (and some slack)
-        let reach = (state.s + v.chord * PROGRESS_FACTOR + 5.0).min(total);
+        let factor = if pace.passing {
+            ROAD_PROGRESS_FACTOR
+        } else {
+            PROGRESS_FACTOR
+        };
+        let reach = (state.s + v.chord * factor + 5.0).min(total);
         let last = if reach.to_bits() == prev_reach.to_bits() {
             prev_last
         } else if from.is_nan() || reach.is_nan() || from > reach {
@@ -967,12 +1040,29 @@ fn expand(
         let dh = wrap(end.heading - near.tangent);
         // towards the end of a line that has to meet a pose, the heading is pulled to the pose's
         let pull = goal.map_or(0.0, |g| {
-            let weight = ((s - (total - pull_m)) / pull_m).clamp(0.0, 1.0);
+            let weight = ((s - (total - pace.pull_m)) / pace.pull_m).clamp(0.0, 1.0);
             weight * 100.0 * wrap(end.heading - g.heading).powi(2)
         });
         let lateral = f64::midpoint(mid.distance.powi(2), near.distance.powi(2));
-        let cost =
-            state.cost + v.chord * (pull + lateral + 100.0 * dh * dh) + 5.0 + 20.0 * v.turn.abs();
+        // a piece that gets further than its length pays for the line it passes over
+        let mut passed = 0.0;
+        if pace.passing && s - state.s > v.chord * PASSING_CHORDS + PASSING_SLACK_M {
+            let mut at = state.s + LEFT_OUT_STEP_M / 2.0;
+            while at < s {
+                let far = from_segment(
+                    line.point_at(at),
+                    (state.pose.x, state.pose.y),
+                    (end.x, end.y),
+                );
+                passed += LEFT_OUT_STEP_M * (far - ROAD_OFF_LINE_FREE_M).max(0.0).powi(2);
+                at += LEFT_OUT_STEP_M;
+            }
+        }
+        let cost = state.cost
+            + v.chord * (pull + lateral + 100.0 * dh * dh)
+            + passed
+            + 5.0
+            + 20.0 * v.turn.abs();
         let Ok(variant) = u16::try_from(index) else {
             continue;
         };
@@ -1006,12 +1096,12 @@ fn search(
     start: Pose,
     goal: Option<Pose>,
     vars: &[Variant],
-    pull_m: f64,
+    pace: Pace,
 ) -> Vec<Found> {
     if line.length() <= LINEAR_FROM_M {
-        search_beam(line, start, goal, vars, pull_m)
+        search_beam(line, start, goal, vars, pace)
     } else {
-        let swept = search_sweep(line, start, goal, vars, pull_m);
+        let swept = search_sweep(line, start, goal, vars, pace);
         tracing::debug!(
             states = swept.states,
             length_m = line.length(),
@@ -1042,7 +1132,7 @@ fn search_beam(
     start: Pose,
     goal: Option<Pose>,
     vars: &[Variant],
-    pull_m: f64,
+    pace: Pace,
 ) -> Vec<Found> {
     let _search_span = tracing::debug_span!("fn.roadfit.beam_search").entered();
     let total = line.length();
@@ -1068,7 +1158,7 @@ fn search_beam(
             break;
         }
         let _step_span = tracing::debug_span!("fn.roadfit.beam_step").entered();
-        let candidates = step_candidates(&frontier, line, goal, vars, pull_m);
+        let candidates = step_candidates(&frontier, line, goal, vars, pace);
         let _prune_span = tracing::debug_span!("fn.roadfit.beam_prune").entered();
         prune(
             candidates,
@@ -1139,7 +1229,7 @@ fn search_sweep(
     start: Pose,
     goal: Option<Pose>,
     vars: &[Variant],
-    pull_m: f64,
+    pace: Pace,
 ) -> Swept {
     let _search_span = tracing::debug_span!("fn.roadfit.sweep_search").entered();
     let root = State {
@@ -1155,12 +1245,12 @@ fn search_sweep(
         best_partial: root,
         waiting: BTreeMap::new(),
     };
-    for candidate in step_candidates(&[root], line, goal, vars, pull_m) {
+    for candidate in step_candidates(&[root], line, goal, vars, pace) {
         sweep.file(candidate, -1);
     }
     while let Some((bucket, batch)) = sweep.waiting.pop_first() {
         let states = sweep.keep(batch);
-        for candidate in step_candidates(&states, line, goal, vars, pull_m) {
+        for candidate in step_candidates(&states, line, goal, vars, pace) {
             sweep.file(candidate, bucket);
         }
     }
@@ -1257,7 +1347,7 @@ fn step_candidates(
     line: &Line,
     goal: Option<Pose>,
     vars: &[Variant],
-    pull_m: f64,
+    pace: Pace,
 ) -> Vec<Candidate> {
     let _span = tracing::debug_span!("fn.roadfit.candidates").entered();
     let mut candidates: Vec<Candidate> = Vec::new();
@@ -1266,7 +1356,7 @@ fn step_candidates(
             .par_iter()
             .map(|state| {
                 let mut out = Vec::with_capacity(vars.len());
-                expand(state, line, goal, vars, pull_m, &mut out);
+                expand(state, line, goal, vars, pace, &mut out);
                 out
             })
             .collect();
@@ -1277,7 +1367,7 @@ fn step_candidates(
         }
     } else {
         for state in frontier {
-            expand(state, line, goal, vars, pull_m, &mut candidates);
+            expand(state, line, goal, vars, pace, &mut candidates);
         }
     }
     candidates
@@ -2001,6 +2091,9 @@ impl Closing<'_> {
                     let (pieces, _) = assemble(self.start, &c.elems, self.vars, self.straights);
                     let (_, off_m) = deviations(&pieces, self.line);
                     c.score += ROAD_OFF_LINE_COST_PER_M * (off_m - ROAD_OFF_LINE_FREE_M).max(0.0);
+                    // both ways round: the pieces beside the line, and line that no piece is near
+                    c.score += ROAD_OFF_LINE_COST_PER_M
+                        * (left_out(&pieces, self.line) - ROAD_OFF_LINE_FREE_M).max(0.0);
                 }
                 if c.meets_goal {
                     return Some((c.score, c.elems, c.end));
@@ -2085,7 +2178,11 @@ pub fn fit_line_with(
         .map(|(_, v)| v.chord)
         .fold(f64::INFINITY, f64::min);
     let min_run = if exact { shortest } else { MIN_RUN_M };
-    let found_list = search(&line, start, goal_pose, &vars, rules.goal_pull_m);
+    let pace = Pace {
+        pull_m: rules.goal_pull_m,
+        passing: !exact && goal_pose.is_some(),
+    };
+    let found_list = search(&line, start, goal_pose, &vars, pace);
     let closing = Closing {
         start,
         vars: &vars,
@@ -2104,7 +2201,16 @@ pub fn fit_line_with(
         gap > GAP_TOLERATED_M || heading > KINK_TOLERATED_DEG
     });
     if missed && !exact && goal_pose.is_some() && rules.goal_pull_m < ROAD_LONG_PULL_M {
-        let again = closing.best(&search(&line, start, goal_pose, &vars, ROAD_LONG_PULL_M));
+        let again = closing.best(&search(
+            &line,
+            start,
+            goal_pose,
+            &vars,
+            Pace {
+                pull_m: ROAD_LONG_PULL_M,
+                passing: goal_pose.is_some(),
+            },
+        ));
         if let Some(again) = again
             && best.as_ref().is_some_and(|(score, _, _)| again.0 < *score)
         {
@@ -2949,7 +3055,10 @@ mod tests {
             start_of_winding_line(),
             None,
             &vars,
-            RAIL_GOAL_PULL_M,
+            Pace {
+                pull_m: RAIL_GOAL_PULL_M,
+                passing: false,
+            },
         );
         // a bucket of progress is 5 m; the last one of the line is not worked
         let buckets = usize::try_from(bucket_of(line.length())).unwrap_or(0) + 1;
@@ -2978,7 +3087,10 @@ mod tests {
             start_of_winding_line(),
             None,
             &vars,
-            RAIL_GOAL_PULL_M,
+            Pace {
+                pull_m: RAIL_GOAL_PULL_M,
+                passing: false,
+            },
         )
         .states;
         let b = search_sweep(
@@ -2986,7 +3098,10 @@ mod tests {
             start_of_winding_line(),
             None,
             &vars,
-            RAIL_GOAL_PULL_M,
+            Pace {
+                pull_m: RAIL_GOAL_PULL_M,
+                passing: false,
+            },
         )
         .states;
         // twice the line: about twice the states, where the beam's four times
@@ -3002,14 +3117,20 @@ mod tests {
             start_of_winding_line(),
             None,
             &vars,
-            RAIL_GOAL_PULL_M,
+            Pace {
+                pull_m: RAIL_GOAL_PULL_M,
+                passing: false,
+            },
         );
         let by_beam = search_beam(
             &line,
             start_of_winding_line(),
             None,
             &vars,
-            RAIL_GOAL_PULL_M,
+            Pace {
+                pull_m: RAIL_GOAL_PULL_M,
+                passing: false,
+            },
         );
         assert_eq!(by_search.len(), by_beam.len());
         for (x, y) in by_search.iter().zip(&by_beam) {
@@ -3034,7 +3155,10 @@ mod tests {
             start_of_winding_line(),
             None,
             &vars,
-            RAIL_GOAL_PULL_M,
+            Pace {
+                pull_m: RAIL_GOAL_PULL_M,
+                passing: false,
+            },
         );
         let buckets = usize::try_from(bucket_of(line.length())).unwrap_or(0) + 1;
         assert!(
