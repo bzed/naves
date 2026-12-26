@@ -24,7 +24,7 @@ use crate::objects::ObjectId;
 
 pub use ground::{
     EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, PAD_M, Placed,
-    SLOPE, Seat, check,
+    SLOPE, SLOPE_REACH_M, Seat, check,
 };
 pub use group::{Group, GroupKind, Role, groups, roles};
 pub use models::{

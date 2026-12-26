@@ -28,9 +28,11 @@
 //! Where the ground under the building fits as it is, the zero is the mean ground, held to the bounds. Else it is the
 //! one whose largest change of a height, under the building or in the slope, is smallest, and of those within 1 cm of
 //! it the nearest to the mean ground. So cut and fill are lopsided as the bounds are, and a building is only refused
-//! for too much earth when no zero can do it. Counted is what a building adds to the ground as it is now: what a
-//! neighbour has moved is not counted again. The slope reaches further or less far with another zero; a vertex met at
-//! a zero that was given up still counts, which can only make the answer more careful.
+//! for too much earth when no zero can do it. The move that is made smallest is what a building adds to the ground
+//! as it is. The limit is against the terrain: no vertex ends further from it than the building's limit, or than a
+//! neighbour has already taken it, so a row of houses does not add up. No ground changes further than
+//! [`SLOPE_REACH_M`] from the pad. The slope reaches further or less far with another zero; a vertex met at a zero
+//! that was given up still counts, which can only make the answer more careful.
 //!
 //! What the user put there ([`Ground::seat_anyway`]) may move as much as a landmark, and else leaves the ground.
 //!
@@ -53,6 +55,9 @@ use crate::heightmap::Heightmap;
 
 /// The steepest slope of the ground back to the terrain, rise per metre.
 pub const SLOPE: f64 = 1.0 / 1.5;
+/// How far from the pad the ground may be shaped, in map metres. The slope back to the terrain rises or falls by
+/// [`SLOPE`]; beside a natural slope of about 1:1.5 it never meets the terrain and would run to the end of the hill.
+pub const SLOPE_REACH_M: f64 = 40.0;
 /// How far around a building the ground keeps its bounds, in metres.
 pub const PAD_M: f64 = 1.5;
 /// The most free ground is cut or filled for a house, in metres.
@@ -533,13 +538,13 @@ struct Want {
 
 /// What the vertices seen so far ask of the zero `z`. A vertex that has to lie between `z - d` and `z + u` is moved
 /// from where it is now by `max(z - (now + d), (now - u) - z)`, at least 0. So the largest move of all is made of
-/// the same two terms, and convex in `z`.
+/// the same two terms, and convex in `z`. How far a vertex may go from the terrain is a range of `z` as well.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Limits {
-    /// The zero may not be under this, for held ground and neighbours.
-    from: f64,
-    /// Nor over this.
-    to: f64,
+    /// The zeros that held ground and neighbours leave.
+    held: (f64, f64),
+    /// The zeros that move no vertex too far.
+    earth: (f64, f64),
     /// The smallest `now + d`.
     cut: f64,
     /// The largest `now - u`.
@@ -549,17 +554,24 @@ struct Limits {
 impl Limits {
     fn new() -> Limits {
         Limits {
-            from: f64::NEG_INFINITY,
-            to: f64::INFINITY,
+            held: (f64::NEG_INFINITY, f64::INFINITY),
+            earth: (f64::NEG_INFINITY, f64::INFINITY),
             cut: f64::INFINITY,
             fill: f64::NEG_INFINITY,
         }
     }
 
-    /// Takes in a vertex at height `now` that may be between `lo` and `hi` and wants `want`.
-    fn add(&mut self, now: f64, (lo, hi): (f64, f64), want: Want) {
-        self.from = self.from.max(lo - want.over);
-        self.to = self.to.min(hi - want.under);
+    /// Takes in a vertex at height `now` that may be between `lo` and `hi`, wants `want`, and may end up between
+    /// `bottom` and `top`.
+    fn add(&mut self, now: f64, (lo, hi): (f64, f64), want: Want, (bottom, top): (f64, f64)) {
+        self.held = (
+            self.held.0.max(lo - want.over),
+            self.held.1.min(hi - want.under),
+        );
+        self.earth = (
+            self.earth.0.max(bottom - want.over),
+            self.earth.1.min(top - want.under),
+        );
         self.cut = self.cut.min(now - want.under);
         self.fill = self.fill.max(now - want.over);
     }
@@ -568,21 +580,27 @@ impl Limits {
         (z - self.cut).max(self.fill - z).max(0.0)
     }
 
-    /// The zero with the smallest largest move; of those within [`SAME_EARTH_M`] of it the nearest to `mean`.
-    fn best(&self, mean: f64, max_move_m: f64) -> Result<f64, NoHeight> {
-        if self.from > self.to + SAME_M {
+    /// The zeros there are.
+    fn zeros(&self) -> Result<(f64, f64), NoHeight> {
+        if self.held.0 > self.held.1 + SAME_M {
             return Err(NoHeight::Fixed);
         }
-        let to = self.to.max(self.from);
-        let middle = f64::midpoint(self.cut, self.fill).max(self.from).min(to);
-        let least = self.largest(middle);
-        if least > max_move_m + SAME_M {
+        let low = self.held.0.max(self.earth.0);
+        let high = self.held.1.max(self.held.0).min(self.earth.1);
+        if low > high + SAME_M {
             return Err(NoHeight::TooMuchEarth);
         }
-        let allowed = (least + SAME_EARTH_M).min(max_move_m.max(least));
+        Ok((low, high.max(low)))
+    }
+
+    /// The zero with the smallest largest move; of those within [`SAME_EARTH_M`] of it the nearest to `mean`.
+    fn best(&self, mean: f64) -> Result<f64, NoHeight> {
+        let (low, high) = self.zeros()?;
+        let middle = f64::midpoint(self.cut, self.fill).max(low).min(high);
+        let allowed = self.largest(middle) + SAME_EARTH_M;
         Ok(mean
-            .max((self.fill - allowed).max(self.from))
-            .min((self.cut + allowed).min(to)))
+            .max((self.fill - allowed).max(low))
+            .min((self.cut + allowed).min(high)))
     }
 }
 
@@ -749,8 +767,9 @@ impl<'a> Ground<'a> {
     ///
     /// # Errors
     ///
-    /// [`NoHeight`] when held ground or a neighbour is in the way, or a free vertex would move by more than
-    /// `max_move_m`.
+    /// [`NoHeight`] when held ground or a neighbour is in the way, or a free vertex would end further than
+    /// `max_move_m` from the terrain (where a neighbour has already taken it further: further still) or further than
+    /// [`SLOPE_REACH_M`] from the pad would change.
     pub fn seat(&self, parts: &[Placed], max_move_m: f64) -> Result<Seat, NoHeight> {
         let grid = Grid::of(self.base).ok_or(NoHeight::Fixed)?;
         let shapes = Self::shapes(parts).ok_or(NoHeight::Fixed)?;
@@ -853,23 +872,30 @@ impl<'a> Ground<'a> {
             .flat_map(|pad| pad.flat.keys())
             .map(|&v| (v, want(v)))
             .collect();
+        // further out than this the ground stays as it is
+        let beyond = |v: usize| {
+            !flat.contains_key(&v)
+                && pads
+                    .iter()
+                    .all(|pad| distance(&pad.rim, grid.position(v)) > SLOPE_REACH_M)
+        };
         let mut limits = Limits::new();
         for (&v, &w) in &flat {
             if !self.base_at(v).is_finite() {
                 return Err(NoHeight::Fixed);
             }
-            limits.add(self.now(v), self.range(v), w);
+            limits.add(self.now(v), self.range(v), w, self.reach(v, max_move_m));
         }
         // the slope reaches further or less far with another zero, and what it meets counts too: look again until
         // nothing new is asked
-        let mut zero = limits.best(mean, max_move_m)?;
+        let mut zero = limits.best(mean)?;
         let spread = loop {
             let before = limits;
-            let spread = self.spread(grid, &flat, &want, zero, &mut limits, mean, max_move_m)?;
+            let spread = self.spread(grid, &flat, &want, &beyond, zero, &mut limits, max_move_m)?;
             if limits == before {
                 break spread;
             }
-            zero = limits.best(mean, max_move_m)?;
+            zero = limits.best(mean)?;
         };
         let height = |v| spread.seen.get(&v).map_or_else(|| self.now(v), |s| s.2);
         Ok(Seat {
@@ -885,6 +911,13 @@ impl<'a> Ground<'a> {
         })
     }
 
+    /// The heights a vertex may end up at: within `max_move_m` of the terrain, or as far from it as it already is.
+    fn reach(&self, v: usize, max_move_m: f64) -> (f64, f64) {
+        let base = self.base_at(v);
+        let far = max_move_m.max((self.now(v) - base).abs());
+        (base - far, base + far)
+    }
+
     /// Outwards from the pad, as far as the ground changes with this zero. What every vertex met asks of the zero
     /// goes into `limits`; the error says that no zero can give them all.
     #[expect(
@@ -896,9 +929,9 @@ impl<'a> Ground<'a> {
         grid: Grid,
         flat: &BTreeMap<usize, Want>,
         want: &impl Fn(usize) -> Want,
+        beyond: &impl Fn(usize) -> bool,
         zero: f64,
         limits: &mut Limits,
-        mean: f64,
         max_move_m: f64,
     ) -> Result<Spread, NoHeight> {
         let mut queue: VecDeque<usize> = flat.keys().copied().collect();
@@ -914,17 +947,24 @@ impl<'a> Ground<'a> {
             }
             let w = flat.get(&v).copied().unwrap_or_else(|| want(v));
             let (lo, hi) = self.range(v);
+            let now = self.now(v);
             let before = *limits;
-            limits.add(self.now(v), (lo, hi), w);
+            let far = beyond(v);
+            let reach = if far {
+                (now, now)
+            } else {
+                self.reach(v, max_move_m)
+            };
+            limits.add(now, (lo, hi), w, reach);
             if *limits != before {
                 // ends the search where the slope would run up a mountain
-                limits.best(mean, max_move_m)?;
+                limits.zeros()?;
             }
             let (lo, hi) = (lo.max(zero + w.under), hi.min(zero + w.over));
             let hi = hi.max(lo);
             let new = base.max(lo).min(hi);
             found.seen.insert(v, (lo, hi, new));
-            if (new - self.now(v)).abs() > SAME_M {
+            if (new - now).abs() > SAME_M && !far {
                 found.changed = true;
                 let (col, row) = (v % grid.size, v / grid.size);
                 for r in row.saturating_sub(1)..=(row + 1).min(grid.size - 1) {

@@ -7,7 +7,7 @@
 
 use naves_core::buildings::{
     BuildingModel, Category, Entrance, EntranceKind, Ground, GroundFault, MOVE_MAX_LANDMARK_M,
-    MOVE_MAX_M, NoHeight, Placed, SLOPE, Seat, Shape, Style, check,
+    MOVE_MAX_M, NoHeight, Placed, SLOPE, SLOPE_REACH_M, Seat, Shape, Style, check,
 };
 use naves_core::flat::{Point, Rect, hull, segment_distance};
 use naves_core::heightmap::Heightmap;
@@ -633,6 +633,128 @@ fn a_house_beside_a_landmarks_pad_is_not_charged_its_earth() {
     assert!(earth.worst_m > 3.0, "{}", earth.worst_m);
     assert_eq!(check(&after, &put(&m, first), landmark.zero_m), None);
     assert_eq!(check(&after, &put(&m, second), seat.zero_m), None);
+}
+
+/// Held at 0 to the south; to the north a mound of 5 m under the first house, and beside it a hollow.
+fn mound_and_hollow() -> (Heightmap, Vec<bool>) {
+    let hm = terrain(4.0, |x, y| {
+        if y <= 128.0 {
+            0.0
+        } else if (120.0..=140.0).contains(&x) {
+            5.0
+        } else if (144.0..=152.0).contains(&x) {
+            -0.5
+        } else {
+            0.0
+        }
+    });
+    let fixed = fixed_where(&hm, |_, y| y <= 128.0);
+    (hm, fixed)
+}
+
+#[test]
+fn a_second_house_does_not_cut_deeper_what_a_landmark_has_cut() {
+    let (hm, fixed) = mound_and_hollow();
+    let m = house(0.6, Vec::new());
+    // its door needs the ground 1.4 m lower than the landmark left it, 4.5 m under the mound
+    let with_door = house(0.6, vec![south(0.2)]);
+    let second = (middle(4.0).0 + 14.0, middle(4.0).1);
+    let mut all = Ground::new(&hm, &fixed);
+    let landmark = all
+        .seat(&put(&m, middle(4.0)), MOVE_MAX_LANDMARK_M)
+        .unwrap();
+    all.take(&landmark);
+    assert_eq!(
+        all.seat(&put(&with_door, second), MOVE_MAX_M).err(),
+        Some(NoHeight::TooMuchEarth)
+    );
+}
+
+#[test]
+fn a_chain_of_houses_does_not_add_up() {
+    let m = house(0.6, vec![south(0.2)]);
+    let north = house(0.6, vec![door((0.0, 4.0), (0.0, 1.0), 0.2, false)]);
+    let bare = house(0.6, Vec::new());
+    let mut taken = 0;
+    for case in 2900..3000 {
+        let phase = f64::from(case);
+        let cell = CELLS[usize::from(case % 2 == 1)];
+        let hm = terrain(cell, |x, y| {
+            100.0
+                + 0.04 * f64::from(case % 9) * x
+                + 0.5 * f64::from(case % 11) * ((x + 7.0 * phase) / 9.0).sin()
+                + 0.4 * f64::from(case % 7) * ((y + 3.0 * phase) / 7.0).cos()
+        });
+        let mut all = Ground::new(&hm, &free(&hm));
+        let mut largest: f64 = 0.0;
+        for i in 0..14 {
+            let at = (60.0 + 11.0 * f64::from(i), 128.0 + f64::from(i % 3));
+            let (model, limit) = if i % 4 == 0 {
+                (&bare, MOVE_MAX_LANDMARK_M)
+            } else if i % 2 == 0 {
+                (&m, MOVE_MAX_M)
+            } else {
+                (&north, MOVE_MAX_M)
+            };
+            if let Ok(seat) = all.seat(&put(model, at), limit) {
+                all.take(&seat);
+                largest = largest.max(limit);
+                taken += 1;
+                let (_, earth) = all.clone().finish();
+                assert!(
+                    earth.worst_m <= largest + 2e-3,
+                    "case {case}, house {i}: {}",
+                    earth.worst_m
+                );
+            }
+        }
+    }
+    assert!(taken > 100, "{taken}");
+}
+
+/// A house of 3 x 3 m: its pad is small enough to stand on a slope of 1:1.5 within a landmark's earth.
+fn small() -> BuildingModel {
+    model(Category::House, (3.0, 3.0), Some(0.6), 1.8, Vec::new())
+}
+
+#[test]
+fn a_slope_that_never_meets_the_terrain_again_is_too_much_earth() {
+    let hm = terrain(4.0, |x, _| SLOPE * x);
+    let m = small();
+    let mut all = Ground::new(&hm, &free(&hm));
+    assert_eq!(
+        all.seat(&put(&m, middle(4.0)), MOVE_MAX_LANDMARK_M).err(),
+        Some(NoHeight::TooMuchEarth)
+    );
+    let seat = all.seat_anyway(&put(&m, middle(4.0)));
+    assert!(!seat.shaped);
+    all.take(&seat);
+    assert_eq!(all.finish().0, hm);
+}
+
+#[test]
+fn shaped_ground_ends_40_m_from_the_pad() {
+    let mut shaped = 0;
+    // flat, then falling at 1:1.5: the graded slope runs beside the terrain
+    for at in -16..=16 {
+        let hm = terrain(4.0, |x, _| 400.0 - SLOPE * (x - 128.0).max(0.0));
+        let m = house(0.6, Vec::new());
+        let at = (130.0 + f64::from(at), 130.0);
+        let Ok((seat, after)) = build(&hm, &put(&m, at), MOVE_MAX_LANDMARK_M) else {
+            continue;
+        };
+        shaped += usize::from(seat.shaped);
+        for (v, (before, after)) in hm.h.iter().zip(&after.h).enumerate() {
+            if (before - after).abs() > 1e-3 {
+                let size = hm.size as usize;
+                let (x, y) = (metres(v % size, 4.0), metres(v / size, 4.0));
+                // the pad reaches at most 11 m from the house's middle
+                let away = (x - at.0).hypot(y - at.1);
+                assert!(away <= SLOPE_REACH_M + 11.0, "{away} at {}", at.0);
+            }
+        }
+    }
+    assert!(shaped > 3, "{shaped}");
 }
 
 #[test]

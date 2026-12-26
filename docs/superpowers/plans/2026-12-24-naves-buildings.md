@@ -436,7 +436,7 @@ pub fn at_lots(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool;
 **Interfaces, produces:**
 
 ```rust
-pub const SLOPE: f64 = 1.0 / 1.5;  pub const PAD_M: f64 = 1.5;  pub const MOVE_MAX_M: f64 = 2.5;  pub const MOVE_MAX_LANDMARK_M: f64 = 4.0;
+pub const SLOPE: f64 = 1.0 / 1.5;  pub const SLOPE_REACH_M: f64 = 40.0;  pub const PAD_M: f64 = 1.5;  pub const MOVE_MAX_M: f64 = 2.5;  pub const MOVE_MAX_LANDMARK_M: f64 = 4.0;
 /// One model of a building where it stands (yaw in radians clockwise from north). The functions below take the standing
 /// parts of ONE building, one element for a house, several for a palace, and give one zero for all of them.
 pub struct Placed<'a> { pub model: &'a BuildingModel, pub at: Point, pub yaw: f64 }
@@ -480,7 +480,8 @@ wanted range of v for a zero z:  [ z − down − S·e(v),  z + up + S·e(v) ]
      z = the zero whose largest move of a free vertex, pad and slope, is smallest; of those within 1 cm of that the nearest to the mean ground.
      From its height now (not from the base: what a neighbour moved is not counted again) a vertex moves by max(z − (now + down), (now − up) − z, 0),
      so this is found exactly, again until the slope meets nothing new. Of several parts `down` is at least 0.1 − the smallest `up`.
-3. New height of a free vertex = base held to the intersection of its range and the wanted range. A largest move over `max_move_m` at that zero (so at every zero) → TooMuchEarth.
+3. New height of a free vertex = base held to the intersection of its range and the wanted range. A vertex may end at most max(`max_move_m`, what a neighbour has moved it) from the base, and
+   unchanged further than `SLOPE_REACH_M` from the pad: both narrow the interval of z; empty → TooMuchEarth.
    Outwards from the pad, only vertices the slope reaches change; a fixed vertex next to a changed one must lie in its wanted range, else Fixed.
 `take` narrows the ranges; `finish` holds every base height to its final range. So neighbours that touch are solved together.
 ```
@@ -488,7 +489,7 @@ wanted range of v for a zero z:  [ z − down − S·e(v),  z + up + S·e(v) ]
 - In step 2 a neighbour's vertices take part only where the pads touch the same cell. A shape with `depth < 0.2` uses `down = 0` (it stands on the ground, `up` as above).
 
 - [ ] **Step 1: Failing tests** (cells of 4 m and 16 m each): `flat_ground_stays`; `a_gentle_slope_stays_and_the_foundation_covers_it`; `a_steep_slope_gets_a_pad_within_the_slope_limit`; `a_house_beside_a_street_that_climbs_8_percent_stands` (street 7 m, house 10 × 8 m, 4 m from the edge, depth 1.8 m); `at_15_percent_it_has_no_height`;
-  `no_fixed_vertex_moves`; `a_cut_of_3_m_is_refused_and_allowed_for_a_landmark`; `the_step_at_a_door_is_at_most_0_4_m` and `stairs_allow_more`; `a_door_on_an_upper_floor_does_not_count`; `a_house_without_a_known_floor_uses_its_lowest_sill`; `a_low_floor_wins_over_a_high_sill` (floor 0.1 m, sill 1.0 m, flat ground: stands unshaped, floor 0.2 m clear, `step_m` over 0.4); `two_neighbours_on_a_slope_share_the_ground_between_them`; `no_ground_above_a_low_floor`; `a_house_with_a_floor_of_0_08_m_stands_0_12_m_over_the_highest_ground` and `a_barn_with_the_same_floor_stands_level`; `a_users_house_at_15_percent_stands_and_tells_its_step` (beside a street); `a_users_house_gets_its_free_ground_shaped_up_to_a_landmarks_limit`; `a_users_house_on_a_mountainside_leaves_the_mountain`;
+  `no_fixed_vertex_moves`; `a_cut_of_3_m_is_refused_and_allowed_for_a_landmark`; `the_step_at_a_door_is_at_most_0_4_m` and `stairs_allow_more`; `a_door_on_an_upper_floor_does_not_count`; `a_house_without_a_known_floor_uses_its_lowest_sill`; `a_low_floor_wins_over_a_high_sill` (floor 0.1 m, sill 1.0 m, flat ground: stands unshaped, floor 0.2 m clear, `step_m` over 0.4); `two_neighbours_on_a_slope_share_the_ground_between_them`; `no_ground_above_a_low_floor`; `a_house_with_a_floor_of_0_08_m_stands_0_12_m_over_the_highest_ground` and `a_barn_with_the_same_floor_stands_level`; `a_users_house_at_15_percent_stands_and_tells_its_step` (beside a street); `a_users_house_gets_its_free_ground_shaped_up_to_a_landmarks_limit`; `a_users_house_on_a_mountainside_leaves_the_mountain`; `a_chain_of_houses_does_not_add_up`; `shaped_ground_ends_40_m_from_the_pad`;
   `a_shaped_house_takes_the_zero_with_the_least_earth` (against a scan in 1 cm steps); `a_shaped_house_is_allowed_where_the_mean_would_ask_for_too_much`; `a_house_at_the_map_edge_does_not_panic`;
   `a_palace_stands_on_one_height`; property test `after_finish_check_is_clean` (random terrain, random places: every accepted seat passes `check` with 5 cm tolerance).
 - [ ] **Step 2–5:** as before; commit `feat: the height of a building and the ground under it`.
