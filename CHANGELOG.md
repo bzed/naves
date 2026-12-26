@@ -36,6 +36,7 @@ All notable changes to this project are documented here. The format follows
   that the banks hide the straight edges of its pieces, its pieces lie beside its line where the channel does, and small
   extra ones close the outside of its bends. Where a river, stream or creek starts or stops, its bed runs out and its last
   piece is tilted into the ground, or left out. Small streams have no plain sheets of water but at fords, and the shore of a lake is closed where a stream meets it.
+  The last piece of a stream no longer lies on the shore or reaches out over the lake.
 
 - **The new finding `bridge_painted`** (information, build only) tells the bridges for cars that are only painted on the
   ground: driveways and parking aisles that join no two roads, and tracks tagged as hiking trails.

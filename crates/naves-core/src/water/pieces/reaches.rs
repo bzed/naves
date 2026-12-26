@@ -34,7 +34,7 @@ use crate::water::crossings::{ReachSpan, SpanKind};
 use crate::water::levels::{Levels, RIVER_RAPID_PITCH_DEG, STREAM_MAX_PITCH_DEG};
 use crate::water::network::{NodeRef, Reach};
 use crate::water::pieces::Lengths;
-use crate::water::wet::{Sheets, WaterSheet};
+use crate::water::wet::{SEEN_M, Sheets, WaterSheet};
 
 /// What a metre of surface over the profile (past [`PROFILE_ABOVE_M`]) or under it (past [`PROFILE_BELOW_M`]) costs per
 /// metre of length, in objects: 0.5 m over the profile along 10 m costs 50 pieces, and a hundredth of a metre over the
@@ -1338,9 +1338,42 @@ impl Laid {
         (x + dx * self.slide, y + dy * self.slide)
     }
 
+    /// The place `along` metres downstream of its middle and `right` metres to the right of it, and the height of its plane there.
+    fn place(&self, along: f64, right: f64) -> (Pt, f64) {
+        let (dx, dy) = self.chord.direction();
+        let middle = self.centre(0.0);
+        (
+            (
+                middle.0 + dx * along + dy * right,
+                middle.1 + dy * along - dx * right,
+            ),
+            self.mid() + along * self.tan_pitch() + right * self.bank,
+        )
+    }
+
     /// The tangent of its pitch.
     fn tan_pitch(&self) -> f64 {
         (self.down - self.up) / self.chord.length_m().max(1e-6)
+    }
+
+    /// Makes a streambed `size` times as large about its middle.
+    fn resize(&mut self, size: f64) {
+        let (middle, half) = (self.mid(), self.chord.length_m() * size / 2.0);
+        let tan = self.tan_pitch();
+        let (dx, dy) = self.chord.direction();
+        let at = self.chord.middle(0.0);
+        self.chord = Chord {
+            a: (at.0 - dx * half, at.1 - dy * half),
+            b: (at.0 + dx * half, at.1 + dy * half),
+        };
+        let own = middle - self.slide * tan;
+        self.up = own - half * tan;
+        self.down = own + half * tan;
+        self.scale *= size;
+        self.plan *= size;
+        self.half_width *= size;
+        self.need = self.need.min(self.half_width);
+        self.below = bed_below(self.scale, tan, self.bank);
     }
 
     /// Tilts it to the slope `tan` about its upper end (`down`), or about its lower one.
@@ -2172,6 +2205,202 @@ pub(super) fn close_ends(base: &Heightmap, sheet: &mut Sheet, water: &Sheets<'_>
         }
     }
     sheet.stretches.retain(|stretch| !stretch.laid.is_empty());
+}
+
+/// How far under the surface of a lake the edge of a streambed has to lie not to be seen on it, in metres.
+const LAKE_OVER_M: f64 = 0.05;
+
+/// How far a streambed is pulled back from a lake at most, and in which steps, in metres.
+const BACK_M: f64 = 8.0;
+const BACK_STEP_M: f64 = 0.5;
+
+/// The steps it is tilted down in, as rise over run.
+const DIP_STEP: f64 = 0.03;
+
+/// The shares of its size it is tried at.
+const SMALLER: [f64; 3] = [1.0, 0.85, 0.7];
+
+/// How much of its edges may stay on a lake, in metres, and how much of the piece over its bed, in square metres: where a stream
+/// runs down into a lake, a strip of it shows in the lake before it dips into the bed.
+const ON_LAKE_MAX_M: f64 = 0.3;
+const OVER_LAKE_MAX_M2: f64 = 4.0;
+
+/// How far from its middle the shore of the lake is looked for, in metres.
+const SHORE_WITHIN_M: f64 = 20.0;
+
+/// What too much on the lake costs, a metre of an edge on it, a square metre over it, a metre an edge stands over the ground beside it
+/// (summed over the metres of the edge) and the same at the end that faces the lake, a metre between the end of the water and the
+/// lake, a metre it is pulled back, and making it half as large.
+const COST_BAD: f64 = 1000.0;
+const COST_ON_LAKE: f64 = 20.0;
+const COST_OVER_LAKE: f64 = 1.0;
+const COST_OVER_GROUND: f64 = 6.0;
+const COST_END_OVER_GROUND: f64 = 40.0;
+const COST_DRY: f64 = 2.0;
+const COST_BACK: f64 = 0.1;
+const COST_SMALLER: f64 = 2.0;
+
+/// Ends the streambeds of `sheet` before the `lakes` they meet: one that would lie on the seen water of a lake is
+/// pulled back and tilted about its other end, until its edge lies in the ground of the shore or under the lake. Where
+/// neither helps, it is left out if it is the first or the last one.
+pub(super) fn end_at_lakes(base: &Heightmap, sheet: &mut Sheet, lakes: &Sheets<'_>) {
+    for stretch in &mut sheet.stretches {
+        let mut bad = vec![false; stretch.laid.len()];
+        for (piece, bad) in stretch.laid.iter_mut().zip(&mut bad) {
+            if !piece.bed || !on_lake(base, piece, lakes, true).too_much() {
+                continue;
+            }
+            let mut best: Option<(f64, bool, Laid)> = None;
+            for down in [false, true] {
+                for (tried, cost) in before_a_lake(piece, down) {
+                    let lies = on_lake(base, &tried, lakes, down);
+                    let too_much = lies.too_much();
+                    let cost = cost
+                        + if too_much { COST_BAD } else { 0.0 }
+                        + COST_ON_LAKE * lies.edge_m
+                        + COST_OVER_LAKE * lies.over_m2
+                        + COST_OVER_GROUND * lies.over_ground
+                        + COST_END_OVER_GROUND * lies.end_over_ground
+                        + COST_DRY * dry_before(base, &tried, down, lakes);
+                    if best.as_ref().is_none_or(|(had, _, _)| cost < *had) {
+                        best = Some((cost, too_much, tried));
+                    }
+                }
+            }
+            if let Some((_, too_much, tried)) = best {
+                *piece = tried;
+                *bad = too_much;
+            }
+        }
+        let first = bad.iter().take_while(|bad| **bad).count();
+        let last = bad.iter().rev().take_while(|bad| **bad).count();
+        let kept = stretch.laid.len().saturating_sub(last);
+        stretch.laid.truncate(kept);
+        stretch.laid.drain(..first.min(kept));
+    }
+    sheet.stretches.retain(|stretch| !stretch.laid.is_empty());
+}
+
+/// `piece` pulled back from the lake at its lower end (`down`) or its upper one and tilted under it, in every step of both,
+/// at every size it may have, with what that costs. Its other end stays where it is as it gets smaller.
+fn before_a_lake(piece: &Laid, down: bool) -> impl Iterator<Item = (Laid, f64)> {
+    let sign = if down { 1.0 } else { -1.0 };
+    let steps = |step: f64, most: f64| {
+        std::iter::successors(Some(0.0), move |v| Some(v + step)).take_while(move |v| *v <= most)
+    };
+    let limit = (streambeds::BED_MAX_PITCH_DEG + BED_SINK_STEEPER_DEG)
+        .to_radians()
+        .tan();
+    let tan = piece.tan_pitch();
+    steps(DIP_STEP, SINK_DEG.to_radians().tan())
+        .filter(move |dip| (tan - sign * dip).abs() <= limit)
+        .flat_map(move |dip| steps(BACK_STEP_M, BACK_M).map(move |back| (dip, back)))
+        .flat_map(|(dip, back)| SMALLER.map(|size| (dip, back, size)))
+        .filter(|(_, _, size)| *size >= 1.0 || piece.scale * size >= streambeds::BED_MIN_SCALE)
+        .map(move |(dip, back, size)| {
+            let mut tried = piece.clone();
+            tried.resize(size);
+            tried.slide -= sign * (back + (piece.plan - tried.plan) / 2.0);
+            if dip > 0.0 {
+                tried.tilt_about_the_other_end(tan - sign * dip, down);
+            }
+            (tried, COST_BACK * back + 2.0 * COST_SMALLER * (1.0 - size))
+        })
+}
+
+/// How a streambed lies at a lake.
+#[derive(Default)]
+struct AtLake {
+    /// The metres of its outline on the seen water of the lake.
+    edge_m: f64,
+    /// The square metres of it over the bed of the lake: the water of the game is so clear that a piece shows under it too.
+    over_m2: f64,
+    /// How far the rest of its outline stands over the ground, summed over its metres.
+    over_ground: f64,
+    /// The same of the end that faces the lake.
+    end_over_ground: f64,
+}
+
+impl AtLake {
+    fn too_much(&self) -> bool {
+        self.edge_m > ON_LAKE_MAX_M || self.over_m2 > OVER_LAKE_MAX_M2
+    }
+}
+
+/// How the streambed `piece` lies, its slab and the bent ends beyond it. The lake is at its lower end (`down`) or its upper one.
+fn on_lake(base: &Heightmap, piece: &Laid, lakes: &Sheets<'_>, down: bool) -> AtLake {
+    const PARTS: i32 = 12;
+    let skirt = streambeds::SKIRT_M * piece.scale * piece.tan_pitch().atan().cos();
+    let drop = streambeds::SKIRT_DROP_M * piece.scale;
+    let flat = piece.plan.max(piece.chord.length_m()) / 2.0;
+    // how far the piece lies over the lake, where that is seen, and over the ground
+    let over = |along: f64, right: f64, low: f64| {
+        let (at, height) = piece.place(along, right);
+        let height = height - low;
+        let ground = base.sample_game(at.0, at.1);
+        match lakes.at(at) {
+            Some((level, _)) if level > ground + SEEN_M => (Some(height - level), height - ground),
+            _ => (None, height - ground),
+        }
+    };
+    let mut out = AtLake::default();
+    let shares = || (-PARTS..=PARTS).map(|k| f64::from(k) / f64::from(PARTS));
+    let ends = [(flat + skirt, down), (-flat - skirt, !down)];
+    for share in shares() {
+        let sides = [piece.half_width, -piece.half_width];
+        let edge = ends
+            .map(|(along, facing)| {
+                (
+                    along,
+                    share * piece.half_width,
+                    drop,
+                    piece.half_width,
+                    facing,
+                )
+            })
+            .into_iter()
+            .chain(sides.map(|right| (share * flat, right, 0.0, flat, false)));
+        for (along, right, low, half, facing) in edge {
+            let step = half / f64::from(PARTS);
+            match over(along, right, low) {
+                (Some(lake), _) if lake > -LAKE_OVER_M => out.edge_m += step,
+                (Some(_), _) => {}
+                (None, ground) if facing => out.end_over_ground += ground.max(0.0) * step,
+                (None, ground) => out.over_ground += (ground - END_OVER_M).max(0.0) * step,
+            }
+        }
+        for along in shares() {
+            let cell = flat * piece.half_width / f64::from(PARTS * PARTS);
+            if matches!(over(along * flat, share * piece.half_width, 0.0), (Some(_), ground) if ground > SEEN_M)
+            {
+                out.over_m2 += cell;
+            }
+        }
+    }
+    out
+}
+
+/// How many metres of the line of `piece` from its middle to the water of a lake beyond its lower end (`down`) or its upper one
+/// show no water. None where there is no lake.
+fn dry_before(base: &Heightmap, piece: &Laid, down: bool, lakes: &Sheets<'_>) -> f64 {
+    let sign = if down { 1.0 } else { -1.0 };
+    let mut dry = 0.0;
+    let mut out = 0.0;
+    while out <= SHORE_WITHIN_M {
+        let (at, height) = piece.place(sign * out, 0.0);
+        let ground = base.sample_game(at.0, at.1);
+        if lakes
+            .at(at)
+            .is_some_and(|(level, _)| level > ground + SEEN_M)
+        {
+            return dry;
+        }
+        if out > piece.plan / 2.0 || height < ground + SEEN_M {
+            dry += BACK_STEP_M;
+        }
+        out += BACK_STEP_M;
+    }
+    0.0
 }
 
 /// How much further a streambed is leant sideways to hide a corner, as rise over run, and in how many steps to
