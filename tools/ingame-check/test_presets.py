@@ -135,6 +135,12 @@ class Presets(unittest.TestCase):
         self.assert_restored(r)
         self.assertEqual(len(r.stdout.splitlines()), 1)
         self.assertEqual(os.listdir(self.docs), [PRESET])  # no temporary file left
+        # what the game had written is kept, and the line says where; the next run does not remove it
+        self.copy()
+        replaced = glob.glob(os.path.join(self.out, "documents-replaced.*", PRESET))
+        self.assertEqual(len(replaced), 1)
+        self.assertIn(replaced[0], r.stdout)
+        self.assertEqual(self.read(replaced[0]), GAME)
 
     def test_an_unchanged_preset_is_not_touched(self):
         self.our_client_writes({})
@@ -147,6 +153,7 @@ class Presets(unittest.TestCase):
     def test_a_preset_our_client_removed_comes_back(self):
         self.our_client_writes({PRESET: None})
         self.assert_restored(self.restore())
+        self.assertEqual(glob.glob(os.path.join(self.out, "documents-replaced.*")), [])  # there is nothing to keep
 
     def test_two_presets_one_with_a_space_in_the_name(self):
         other = "steamuser.dayz_preset_My keys.xml"
@@ -248,6 +255,19 @@ class Presets(unittest.TestCase):
         self.ok('start_preset_watch "${A[@]}"; kill -KILL "$PRESET_WATCH_PID"; sleep 0.2\n'
                 'stop_preset_watch "${A[1]}"; [ "$PRESET_WATCH_OK" = 0 ]')
 
+    def test_a_watch_that_cannot_be_told_to_stop_is_ended(self):
+        self.copy()
+        # the marker cannot be written: its name is a link into a folder that does not exist
+        self.ok('start_preset_watch "${A[@]}"; P=$PRESET_WATCH_PID; ln -s missing/stop "${A[1]}/presets-watch/stop"\n'
+                'stop_preset_watch "${A[1]}"; [ "$PRESET_WATCH_OK" = 0 ]; ! kill -0 "$P" 2>/dev/null')
+
+    def test_a_watch_that_does_not_stop_in_time_is_ended(self):
+        self.copy()
+        self.env.update(NAVES_PRESET_INTERVAL="8", NAVES_PRESET_STOP_WAIT="1")
+        self.ok('start_preset_watch "${A[@]}"; P=$PRESET_WATCH_PID; sleep 0.5; SECONDS=0\n'
+                'stop_preset_watch "${A[1]}"; [ "$SECONDS" -lt 6 ]\n'
+                '[ "$PRESET_WATCH_OK" = 0 ]; ! kill -0 "$P" 2>/dev/null')
+
     # --- the finder ---
     def counted(self):
         r = self.ok('mkdir -p "${A[1]}/presets-watch"; dayz_clients "${A[2]}" "${A[1]}/presets-watch"')
@@ -301,19 +321,39 @@ class Presets(unittest.TestCase):
         self.assert_kept(self.restore(), "appeared just now")
         self.assertEqual(os.listdir(self.docs), [PRESET])
 
-    # --- the lock ---
-    def test_a_second_run_is_refused_while_the_first_holds_the_folder(self):
-        fd = os.open(self.docs, os.O_RDONLY)
-        self.addCleanup(os.close, fd)
-        self.ok('lock_run "${A[0]}"')
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        r = self.sh('lock_run "${A[0]}"')
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("another in-game check", r.stderr)
+    def test_a_change_right_before_the_rename_keeps_the_file(self):
+        self.our_client_writes({PRESET: GAME})
+        self.stub("cp", f'case "$*" in *.naves-restore.*) echo later >"{self.docs}/{PRESET}" ;; esac\n'
+                        f'exec {shutil.which("cp")} "$@"')
+        self.assert_kept(self.restore(), "changed just now", now=b"later\n")
+        self.assertEqual(os.listdir(self.docs), [PRESET])
+        self.assertEqual(glob.glob(os.path.join(self.out, "documents-replaced.*")), [])
 
-    def test_the_watch_does_not_inherit_the_lock(self):
-        self.ok('lock_run "${A[0]}"; start_preset_watch "${A[@]}"; sleep 0.3\n'
-                '[ -e /proc/$$/fd/9 ]; [ ! -e "/proc/$PRESET_WATCH_PID/fd/9" ]; stop_preset_watch "${A[1]}"')
+    def test_a_file_whose_replaced_version_cannot_be_kept_stays(self):
+        self.our_client_writes({PRESET: GAME})
+        self.stub("cp", 'case "$*" in *documents-replaced.*) exit 1 ;; esac\n'
+                        f'exec {shutil.which("cp")} "$@"')
+        self.assert_kept(self.restore(), "could not be kept")
+        self.assertEqual(os.listdir(self.docs), [PRESET])
+
+    # --- the lock ---
+    def test_a_second_run_is_refused_while_the_first_holds_a_folder(self):
+        self.ok('lock_run "${A[0]}" "${A[1]}"')
+        for held in (self.docs, self.out):
+            with self.subTest(held=held):
+                fd = os.open(held, os.O_RDONLY)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    r = self.sh('lock_run "${A[0]}" "${A[1]}"')
+                finally:
+                    os.close(fd)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn(f"another in-game check is running with {held};", r.stderr)
+
+    def test_the_watch_does_not_inherit_the_locks(self):
+        self.ok('lock_run "${A[0]}" "${A[1]}"; start_preset_watch "${A[@]}"; sleep 0.3\n'
+                'for fd in 8 9; do [ -e /proc/$$/fd/$fd ]; [ ! -e "/proc/$PRESET_WATCH_PID/fd/$fd" ]; done\n'
+                'stop_preset_watch "${A[1]}"')
 
     # --- copies ---
     def test_a_copy_that_cannot_be_kept_is_not_deleted(self):

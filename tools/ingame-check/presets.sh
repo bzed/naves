@@ -6,25 +6,31 @@
 # the game then rewrites Documents/DayZ/*.dayz_preset_*.xml without the key entries of those mods. So the run copies
 # the folder first and puts such a file back afterwards, but only when nobody but the run's own client can have
 # written it. RUN_TOKEN is the run's mark: run.sh starts its client with NAVES_INGAME_RUN set to it. NAVES_PROC_ROOT
-# (default /proc), NAVES_PRESET_RECHECK and NAVES_PRESET_INTERVAL (seconds) exist for the tests.
+# (default /proc), NAVES_PRESET_RECHECK, NAVES_PRESET_INTERVAL and NAVES_PRESET_STOP_WAIT (seconds) exist for the tests.
 #
 # How "nobody else" is known. The client writes the file when it starts and may write it once more when it ends, so
 # the file's contents while the client runs say nothing. Instead a watch looks at the DayZ clients every two seconds
 # from the copy on, and when the run's own client is gone it records the presets as that client left them
 # (<out>/presets-watch/left). A preset is put back only if all of this holds: the watch ran to the end; no client
 # that is not this run's was seen at any time or runs now (it may have saved bindings the player wants, and have
-# ended again); the run's client was seen and has ended; the file is still as recorded. Anything else is doubt, and
-# then the file stays as it is, the copy is kept under a name no later run removes, and the run fails.
+# ended again); the run's client was seen and has ended; the file is still as recorded, also right before it is
+# replaced. Anything else is doubt, and then the file stays as it is, the copy is kept under a name no later run
+# removes, and the run fails. The file that a preset replaces is kept as well (<out>/documents-replaced.*): the record
+# is made up to two seconds after the client's end, and whatever was written until then would be in it.
 
-# lock_run <docs>: holds a lock on the folder itself, on descriptor 9, until the run's process ends: one run at a
-# time per user and profile folder, whatever its out folder. Children that stay (server, client, watch) must be
-# started with 9<&-.
+# lock_run <docs> <out>: holds a lock on each of the two folders themselves, on the descriptors 9 and 8, until the run's
+# process ends: one run at a time per user and profile folder, and one per out folder, whatever the other one is (two
+# runs in one out folder would mix their copies of the player's files). Children that stay (server, client, watch)
+# must be started with 8<&- 9<&-.
 lock_run() {
-  exec 9<"$1" || return 1
-  if ! flock -n 9; then
-    echo "error: another in-game check is running with $1; wait until it has ended" >&2
-    return 1
-  fi
+  exec 9<"$1" 8<"$2" || return 1
+  _lock_folder 9 "$1" && _lock_folder 8 "$2"
+}
+
+_lock_folder() {
+  flock -n "$1" && return 0
+  echo "error: another in-game check is running with $2; wait until it has ended" >&2
+  return 1
 }
 
 # Copies the files of <docs> to <out>/documents-before. An older copy with a preset that is not the same as the one
@@ -205,25 +211,46 @@ start_preset_watch() {
       preset_tick "$@"
       sleep "${NAVES_PRESET_INTERVAL:-2}"
     done
-  ) 9<&- &
+  ) 8<&- 9<&- &
   PRESET_WATCH_PID=$!
 }
 
-# stop_preset_watch <out>: sets PRESET_WATCH_OK=1 when the watch was still running, else 0.
+# stop_preset_watch <out>: ends the watch. Sets PRESET_WATCH_OK=1 when it was still running and ended by itself, else 0.
+# It never waits for long: when the marker cannot be written (the out folder is full or read-only) or the watch does not
+# heed it in time, the watch is killed, so that the cleanup goes on to the server and the links.
 stop_preset_watch() {
   PRESET_WATCH_OK=0
   [ -n "${PRESET_WATCH_PID:-}" ] || return 0
-  ! kill -0 "$PRESET_WATCH_PID" 2>/dev/null || PRESET_WATCH_OK=1
-  : >"$1/presets-watch/stop"
-  wait "$PRESET_WATCH_PID" 2>/dev/null || true # its status says nothing: a killed watch was not running above
+  if _watch_runs; then
+    if { : >"$1/presets-watch/stop"; } 2>/dev/null && _watch_ends "${NAVES_PRESET_STOP_WAIT:-30}"; then
+      PRESET_WATCH_OK=1
+    else
+      echo "warning: the watch of the clients could not be told to stop, killing it ($PRESET_WATCH_PID)" >&2
+      ! _watch_runs || kill -KILL "$PRESET_WATCH_PID" 2>/dev/null || true # it ignores TERM
+      _watch_ends 5 || true
+    fi
+  fi
   PRESET_WATCH_PID=
+}
+
+# Is the watch still running? Asked of the shell's own jobs, so that a pid used again by another process never counts.
+_watch_runs() { [[ $'\n'$(jobs -pr)$'\n' == *$'\n'"$PRESET_WATCH_PID"$'\n'* ]]; }
+
+# _watch_ends <seconds>: waits so long at most for the watch to end.
+_watch_ends() {
+  local i
+  for ((i = 0; i < $1 * 10; i++)); do
+    _watch_runs || return 0
+    sleep 0.1
+  done
+  ! _watch_runs
 }
 
 # restore_presets <docs> <out> <state>, after the run's client has ended and the watch is stopped: puts back every
 # preset of the copy that differs, with its time, or says why not (see the top of this file) and returns 1.
 restore_presets() {
   local docs=$1 out=$2 state=$3 watch=$2/presets-watch before=$2/documents-before f name now why='' tmp kept
-  local look
+  local look note
   local -a left_alone=() reasons=()
   mkdir -p "$watch"
   look=$(dayz_clients "$state" "$watch") # one look for everybody's clients
@@ -242,7 +269,7 @@ restore_presets() {
     name=${f##*/}
     now=$docs/$name
     [ -f "$now" ] && cmp -s -- "$f" "$now" && continue
-    tmp=
+    tmp='' note=''
     if [ -n "$why" ]; then
       reasons+=("$why")
     elif [ -L "$now" ]; then
@@ -251,14 +278,24 @@ restore_presets() {
       reasons+=("it changed after this run's client ended")
     elif ! { tmp=$(mktemp "$docs/.naves-restore.XXXXXX") && cp -p -- "$f" "$tmp"; }; then
       reasons+=("the copy could not be written back")
+    elif ! note=$(_keep_replaced "$now" "$out"); then
+      reasons+=("the version it would replace could not be kept")
     elif [ -n "$(dayz_clients "$state" "$watch")" ]; then # again, right before the rename
       reasons+=("a DayZ client appeared just now")
+    elif ! _as_left "$now" "$watch/left/$name"; then # again as well
+      reasons+=("it changed just now")
     elif mv -fT -- "$tmp" "$now"; then
-      echo "put back $name as it was before the run (the game had rewritten it)"
+      if [ -n "$note" ]; then
+        note="the game had rewritten it; that version is kept as $note"
+      else
+        note="the game had removed it"
+      fi
+      echo "put back $name as it was before the run ($note)"
       continue
     else
       reasons+=("the copy could not be written back")
     fi
+    [ -z "$note" ] || rm -rf -- "${note%/*}"
     [ -z "$tmp" ] || rm -f -- "$tmp"
     left_alone+=("$name")
   done
@@ -270,6 +307,19 @@ restore_presets() {
       "the run is $kept/${left_alone[$i]}" >&2
   done
   return 1
+}
+
+# _keep_replaced <file> <out>: copies a file that is about to be replaced into a new <out>/documents-replaced.*, which
+# no run removes, and prints the copy's path (nothing if there is no such file).
+_keep_replaced() {
+  local dir
+  [ -e "$1" ] || return 0
+  dir=$(mktemp -d "$2/documents-replaced.XXXXXX") || return 1
+  if ! cp -p -- "$1" "$dir/"; then
+    rm -rf -- "$dir"
+    return 1
+  fi
+  echo "$dir/${1##*/}"
 }
 
 _as_left() {

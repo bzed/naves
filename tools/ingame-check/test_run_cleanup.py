@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Runs run.sh itself against a fake Steam tree and stubs, to test its cleanup: no game, no server, no Wine."""
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -90,7 +91,7 @@ class RunCleanup(unittest.TestCase):
         self.script("scripts/make-server-tree.sh",
                     'mkdir -p "$1/keys" "$1/mpmissions" "$1/profiles"; cp "$FAKE/server.sh" "$1/DayZServer"')
         # the server notes, when it is stopped, whether the preset was back by then
-        self.script("server.sh", f'[ -e /proc/$$/fd/9 ] && : >"$FAKE/flags/server-has-lock"\n'
+        self.script("server.sh", f'[ -e /proc/$$/fd/8 ] || [ -e /proc/$$/fd/9 ] && : >"$FAKE/flags/server-has-lock"\n'
                                  f'trap \'cp "$DOCS/{PRESETS[0]}" "$FAKE/flags/at-server-stop"; exit 0\' TERM\n'
                                  'echo "Module: Mission; loaded" >profiles/script_1.log\n'
                                  'echo "Player has connected" >profiles/DayZServer_1.RPT\n'
@@ -100,7 +101,7 @@ class RunCleanup(unittest.TestCase):
         self.script("scripts/dayz-client-headless.sh", f'''case $1 in
 start)
   mkdir -p "$2"; echo wayland-9 >"$2/wayland-display"
-  [ -e /proc/$$/fd/9 ] && : >"$FAKE/flags/client-has-lock"
+  [ -e /proc/$$/fd/8 ] || [ -e /proc/$$/fd/9 ] && : >"$FAKE/flags/client-has-lock"
   WAYLAND_DISPLAY=wayland-9 nohup sleep 120 >/dev/null 2>&1 &
   p=$!; echo $p >"$2/sway.pid"; mkdir "$FAKE/proc/$p"
   WAYLAND_DISPLAY=wayland-9 env -0 >"$FAKE/proc/$p/environ"
@@ -149,12 +150,12 @@ esac''')
     def output(self, p):
         return p.communicate(timeout=90)[0].decode()
 
-    def assert_clean_end(self, out=""):
+    def assert_clean_end(self, out="", preset=PLAYER):
         for name in PRESETS:
             with open(os.path.join(self.docs, name), "rb") as f:
-                self.assertEqual(f.read(), PLAYER, name + "\n" + out)
+                self.assertEqual(f.read(), preset, name + "\n" + out)
         with open(self.path("flags/at-server-stop"), "rb") as f:
-            self.assertEqual(f.read(), PLAYER, "restored only after the server was stopped\n" + out)
+            self.assertEqual(f.read(), preset, "restored only after the server was stopped\n" + out)
         self.assertTrue(os.path.exists(self.path("flags/stopped")), out)
         with open(self.path("flags/server.pid")) as f:
             pid = f.read().strip()
@@ -180,6 +181,32 @@ esac''')
         self.assertFalse(os.path.exists(self.path("out2", "documents-before")))
         self.write("flags/go", "")
         self.output(p)
+
+    def test_a_second_run_into_the_same_out_folder_is_refused_with_another_profile(self):
+        p = self.driving()
+        other = self.path("steam2")
+        shutil.copytree(self.path("steam"), other, symlinks=True)
+        with open(self.path("out/documents-before", PRESETS[0]), "rb") as f:
+            before = f.read()
+        self.write(os.path.join(other, os.path.relpath(self.docs, self.path("steam")), PRESETS[0]), b"another player\n")
+        second = subprocess.run(["bash", RUN_SH, self.path("build"), self.path("sites.json"), self.path("out")],
+                                env={**self.env, "STEAM_ROOT": other}, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn(f"another in-game check is running with {self.path('out')};", second.stderr)
+        with open(self.path("out/documents-before", PRESETS[0]), "rb") as f:
+            self.assertEqual(f.read(), before)
+        self.write("flags/go", "")
+        self.assert_clean_end(self.output(p))
+
+    def test_a_watch_that_cannot_be_told_to_stop_does_not_hold_up_the_cleanup(self):
+        p = self.driving()
+        # nothing can be written at the marker's name
+        os.symlink("missing/stop", self.path("out/presets-watch/stop"))
+        self.write("flags/go", "")
+        out = self.output(p)
+        self.assertNotEqual(p.returncode, 0, out)
+        self.assert_clean_end(out, preset=GAME)
+        self.assertIn("watch of the clients did not run to the end", out)
 
     def test_the_sway_pid_of_a_killed_run_is_not_signalled(self):
         # a process of the test's own now has the number that the killed run's sway had
