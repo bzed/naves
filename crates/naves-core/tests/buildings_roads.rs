@@ -655,8 +655,10 @@ fn a_short_gap_between_two_places_is_grey_and_a_long_one_brown() {
             (685.0 + OUT - 705.0, 1000.0, false),
         ],
     );
-    // 177 m
-    assert_eq!(along_x(&greyed(&road, &two(560))).len(), 4);
+    // 197 m
+    assert_eq!(along_x(&greyed(&road, &two(580))).len(), 2);
+    // 217 m
+    assert_eq!(along_x(&greyed(&road, &two(600))).len(), 4);
     // the gap counts along the road, also where a track joins in the middle of it
     let mut crossed = vec![
         way(1, "tertiary", &[1, 2], &[(70.0, 500.0), (390.0, 500.0)]),
@@ -684,6 +686,139 @@ fn a_part_that_is_short_stays_brown() {
     // the same part is grey where it is most of a short road
     let after = greyed(&straight("tertiary", 480.0, 530.0), &north);
     assert_parts(&after, &[(480.0, 530.0, true)]);
+}
+
+/// Whether each stretch of a way is grey, in the order of the graph.
+fn grey_of(graph: &RoadGraph, way: i64) -> Vec<bool> {
+    let own = graph.stretches.iter().filter(|s| s.made_of() == [way]);
+    own.map(|s| s.look == RoadLook::Grey).collect()
+}
+
+#[test]
+fn a_short_brown_rest_at_the_end_of_a_grey_road_is_grey() {
+    // 48 m behind the edge the road ends, 52 m behind it
+    let after = greyed(&straight("tertiary", 300.0, OUT + 48.0), &village());
+    assert_parts(&after, &[(300.0, OUT + 48.0, true)]);
+    let after = greyed(&straight("tertiary", 300.0, OUT + 52.0), &village());
+    assert_parts(&after, &[(300.0, OUT, true), (OUT, OUT + 52.0, false)]);
+    // at both ends
+    let after = greyed(&straight("tertiary", IN - 40.0, OUT + 40.0), &village());
+    assert_parts(&after, &[(IN - 40.0, OUT + 40.0, true)]);
+    // a road that is brown elsewhere as well keeps its rest
+    let after = greyed(&straight("tertiary", 0.0, OUT + 48.0), &village());
+    assert_eq!(along_x(&after).len(), 3);
+    // it ends on a main road, or on a brown road that goes by
+    let end = OUT + 48.0;
+    for highway in ["primary", "tertiary"] {
+        let mut features = straight("tertiary", 300.0, end);
+        let by = [(end, 200.0), (end, 500.0), (end, 800.0)];
+        features.push(way(2, highway, &[5, 2, 6], &by));
+        let after = greyed(&features, &village());
+        assert_eq!(grey_of(&after, 1), [true], "{highway}");
+        assert!(!grey_of(&after, 2).contains(&true), "{highway}");
+    }
+}
+
+#[test]
+fn a_short_brown_rest_stays_where_the_road_goes_on_brown() {
+    let end = OUT + 48.0;
+    let first = way(1, "tertiary", &[1, 2], &[(300.0, 500.0), (end, 500.0)]);
+    // through a plain node: over a bridge, straight on or round a corner that is no through road
+    let bridge = [("highway", "tertiary"), ("bridge", "yes")];
+    for to in [(end + 200.0, 500.0), (end - 60.0, 300.0)] {
+        let on = road(2, &bridge, &[2, 3], &[(end, 500.0), to]);
+        let after = greyed(&[first.clone(), on], &village());
+        assert_eq!(grey_of(&after, 1), [true, false], "{to:?}");
+        assert_eq!(grey_of(&after, 2), [false]);
+    }
+    // as the through road at a crossing
+    let on = way(
+        2,
+        "tertiary",
+        &[2, 3],
+        &[(end, 500.0), (end + 200.0, 500.0)],
+    );
+    let track = way(3, "track", &[2, 4], &[(end, 500.0), (end, 300.0)]);
+    let after = greyed(&[first, on, track], &village());
+    assert_eq!(grey_of(&after, 1), [true, false]);
+    assert_eq!(grey_of(&after, 2), [false]);
+}
+
+/// Two places with a gap of 105 m in the middle of the road along y = 500, which is grey all the same, and a road of
+/// 40 m from the middle of the gap to the south. Nothing of that one is inside.
+fn road_from_a_gap() -> (Vec<Site>, Vec<Feature>) {
+    let sites = sites_at(row(100, 300).chain(row(480, 680)));
+    let along = [(100.0, 500.0), (390.0, 500.0), (700.0, 500.0)];
+    let features = vec![
+        way(1, "tertiary", &[1, 2, 3], &along),
+        way(2, "service", &[2, 4], &[(390.0, 500.0), (390.0, 460.0)]),
+    ];
+    (sites, features)
+}
+
+#[test]
+fn a_short_road_has_the_colour_of_the_roads_it_joins() {
+    let (sites, features) = road_from_a_gap();
+    let across = |highway| {
+        let line = [(350.0, 460.0), (390.0, 460.0), (430.0, 460.0)];
+        way(3, highway, &[5, 4, 6], &line)
+    };
+    let colour = |more: &[Feature], reversed: bool| {
+        let mut all = [&features, more].concat();
+        if reversed {
+            all.reverse();
+        }
+        let after = greyed(&all, &sites);
+        assert!(!grey_of(&after, 1).contains(&false));
+        grey_of(&after, 2)
+    };
+    for reversed in [false, true] {
+        // a dead end, and one that ends on a road of another family
+        assert_eq!(colour(&[], reversed), [true]);
+        assert_eq!(colour(&[across("track")], reversed), [true]);
+        assert_eq!(colour(&[across("primary")], reversed), [true]);
+        // one that joins a brown road at the other end
+        assert_eq!(colour(&[across("tertiary")], reversed), [false]);
+    }
+    // a road of 60 m is no short one
+    let mut long = features.clone();
+    long[1].points[1].1 = 440.0;
+    assert_eq!(grey_of(&greyed(&long, &sites), 2), [false]);
+    // a road kept as drawn does not change
+    let mut held = features.clone();
+    held[1] = road(
+        2,
+        &[("highway", "service"), ("naves:keep", "yes")],
+        &[2, 4],
+        &[(390.0, 500.0), (390.0, 460.0)],
+    );
+    assert_eq!(grey_of(&greyed(&held, &sites), 2), [false]);
+}
+
+#[test]
+fn a_short_road_between_two_grey_roads_is_grey() {
+    let (_, mut features) = road_from_a_gap();
+    let rows = row(100, 300).chain(row(480, 680));
+    let sites = sites_at(rows.flat_map(|(x, y)| [(x, y), (x, 440.0)]));
+    let along = [(100.0, 460.0), (390.0, 460.0), (700.0, 460.0)];
+    features.push(way(3, "tertiary", &[5, 4, 6], &along));
+    let after = greyed(&features, &sites);
+    assert!(after.stretches.iter().all(|s| s.look == RoadLook::Grey));
+}
+
+#[test]
+fn a_short_grey_road_on_a_brown_one_is_brown() {
+    // the road along y = 470 is 46 m from the walls; 24 m of its side road of 30 m are inside
+    let along = [(100.0, 470.0), (500.0, 470.0), (900.0, 470.0)];
+    let features = [
+        way(1, "tertiary", &[1, 2, 3], &along),
+        way(2, "service", &[2, 4], &[(500.0, 470.0), (500.0, 500.0)]),
+    ];
+    let after = greyed(&features, &village());
+    assert!(after.stretches.iter().all(|s| s.look == RoadLook::Own));
+    // one that nothing joins is grey
+    let after = greyed(&features[1..], &village());
+    assert_eq!(grey_of(&after, 2), [true]);
 }
 
 /// A road with a special part from `from` to `to`.

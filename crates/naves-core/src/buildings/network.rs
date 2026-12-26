@@ -21,15 +21,16 @@ use crate::project::Scale;
 use crate::rail::along_line;
 use crate::reroute::PLAN_CROSSING_END_M;
 use crate::roadnet::{
-    EPS_M, RoadGraph, Stretch, angle_between, chains, first_free_node, polyline_length, rings,
-    slice_points,
+    Chain, EPS_M, RoadGraph, Stretch, angle_between, chains, first_free_node, polyline_length,
+    rings, slice_points,
 };
 
 /// So near to a building of a village or town, in real metres from the wall, a road is inside.
 const INSIDE_M: f64 = 40.0;
 /// A shorter gap between two parts inside, in real metres along the road, is grey too.
-const GAP_M: f64 = 150.0;
-/// A shorter part, in map metres along the road, keeps the colour of the road around it.
+const GAP_M: f64 = 200.0;
+/// A shorter part, in map metres along the road, keeps the colour of the road around it, and so does a shorter road that
+/// joins only roads of the other colour.
 const SHORT_M: f64 = 50.0;
 /// An edge nearer than this to an end of its stretch, in map metres, moves to that end.
 const END_M: f64 = 25.0;
@@ -364,8 +365,11 @@ fn settled(s: &Stretch, total: f64, crossings: &[Part], at: f64) -> f64 {
 /// through road, not the stretch, so that a crossing changes nothing: a short gap between two parts is grey as well,
 /// and a short part is left brown unless it is at least half of its road. The colour changes neither on a bridge, in a
 /// tunnel, in a roundabout or in a small loop, which get the colour of their larger part, nor within
-/// [`PLAN_CROSSING_END_M`] of a level crossing, nor near an end of a stretch: the edge moves to the end of it. A held
-/// road is left out.
+/// [`PLAN_CROSSING_END_M`] of a level crossing, nor near an end of a stretch: the edge moves to the end of it.
+///
+/// Two more rules keep small remains from standing out, by the stretch: a short brown rest at an end of a stretch that
+/// is grey otherwise becomes grey, unless the road goes on there as a brown one; and a short stretch that joins only
+/// 7 m roads of the other colour takes theirs. A held road is left out and counts as brown.
 pub fn grey_roads(
     graph: &RoadGraph,
     sites: &[Site],
@@ -388,8 +392,10 @@ pub fn grey_roads(
             crossings.entry(road).or_default().push(around);
         }
     }
-    let mut grey: BTreeMap<usize, Vec<Part>> = BTreeMap::new();
+    let mut grey = Grey::new();
+    let mut meetings = Meetings::new(graph);
     for chain in chains(graph) {
+        meetings.go_through(&chain);
         // the stretches with where each starts along the road
         let mut links: Vec<(usize, &Stretch, bool, f64, f64)> = Vec::new();
         let mut length = 0.0;
@@ -442,18 +448,161 @@ pub fn grey_roads(
         }
     }
     of_one_colour(graph, &mut grey);
+    grey.retain(|i, parts| !parts.is_empty() && graph.stretches.get(*i).is_some_and(|s| !s.held));
+    let grey = meetings.with_short_roads(&meetings.with_short_rests(&grey));
     for (index, parts) in grey {
-        if let Some(s) = graph.stretches.get(index)
-            && !s.held
-            && !parts.is_empty()
-        {
+        if let Some(s) = graph.stretches.get(index) {
             out.stretches.entry(s.id.clone()).or_default().grey = parts;
         }
     }
 }
 
+/// The grey parts by stretch. Only roads that may change have an entry.
+type Grey = BTreeMap<usize, Vec<Part>>;
+
+/// An end of a stretch: its index, and whether it is the last point of its line.
+type End = (usize, bool);
+
+/// Where the roads of a graph meet.
+struct Meetings<'a> {
+    graph: &'a RoadGraph,
+    /// The ends of roads of any family at each node.
+    at: BTreeMap<i64, Vec<End>>,
+    /// The end a through road goes on with, for each end that is not the last of its road.
+    through: BTreeMap<End, End>,
+}
+
+impl<'a> Meetings<'a> {
+    fn new(graph: &'a RoadGraph) -> Self {
+        let mut at: BTreeMap<i64, Vec<End>> = BTreeMap::new();
+        for (i, s) in graph.stretches.iter().enumerate() {
+            if s.family.line_kind() == LineKind::Road {
+                at.entry(s.start).or_default().push((i, false));
+                at.entry(s.end).or_default().push((i, true));
+            }
+        }
+        Self {
+            graph,
+            at,
+            through: BTreeMap::new(),
+        }
+    }
+
+    fn go_through(&mut self, chain: &Chain) {
+        for pair in chain.links.windows(2) {
+            if let [a, b] = pair {
+                let (leaves, enters) = ((a.stretch, !a.reversed), (b.stretch, b.reversed));
+                self.through.insert(leaves, enters);
+                self.through.insert(enters, leaves);
+            }
+        }
+    }
+
+    /// The stretch, if it is a 7 m road.
+    fn road(&self, i: usize) -> Option<&'a Stretch> {
+        self.graph
+            .stretches
+            .get(i)
+            .filter(|s| s.family == Family::Asf3)
+    }
+
+    /// The other ends at the node of an end.
+    fn others(&self, (i, last): End) -> Vec<End> {
+        let node = self
+            .graph
+            .stretches
+            .get(i)
+            .map(|s| if last { s.end } else { s.start });
+        node.and_then(|n| self.at.get(&n))
+            .into_iter()
+            .flatten()
+            .filter(|&&end| end != (i, last))
+            .copied()
+            .collect()
+    }
+
+    /// Whether a 7 m road is grey at an end, None for another family.
+    fn is_grey(&self, grey: &Grey, (i, last): End) -> Option<bool> {
+        let total = polyline_length(&self.road(i)?.points);
+        Some(grey.get(&i).is_some_and(|parts| {
+            parts.iter().any(|&(from, to)| {
+                if last {
+                    total - to <= EPS_M
+                } else {
+                    from <= EPS_M
+                }
+            })
+        }))
+    }
+
+    /// Whether the road goes on behind an end as a brown 7 m road: at a node where only two roads meet, or as the
+    /// through road.
+    fn goes_on_brown(&self, grey: &Grey, end: End) -> bool {
+        let others = self.others(end);
+        let plain = if others.len() == 1 { &others[..] } else { &[] };
+        plain
+            .iter()
+            .chain(self.through.get(&end))
+            .any(|&other| self.is_grey(grey, other) == Some(false))
+    }
+
+    /// A road that is grey but for less than [`SHORT_M`] at an end is grey there too, unless it goes on brown.
+    fn with_short_rests(&self, grey: &Grey) -> Grey {
+        let mut out = grey.clone();
+        for (&i, parts) in &mut out {
+            let ([(from, to)], Some(s)) = (&mut parts[..], self.road(i)) else {
+                continue;
+            };
+            let total = polyline_length(&s.points);
+            if *from >= SHORT_M || total - *to >= SHORT_M {
+                continue;
+            }
+            if !self.goes_on_brown(grey, (i, false)) {
+                *from = 0.0;
+            }
+            if !self.goes_on_brown(grey, (i, true)) {
+                *to = total;
+            }
+        }
+        out
+    }
+
+    /// A road shorter than [`SHORT_M`] takes the colour of the 7 m roads at its ends if none of them has its own. All
+    /// are judged by the colours before.
+    fn with_short_roads(&self, grey: &Grey) -> Grey {
+        let mut out = grey.clone();
+        for (i, s) in self.graph.stretches.iter().enumerate() {
+            let total = polyline_length(&s.points);
+            if self.road(i).is_none() || s.held || total >= SHORT_M {
+                continue;
+            }
+            let (Some(own), Some(at_end)) = (
+                self.is_grey(grey, (i, false)),
+                self.is_grey(grey, (i, true)),
+            ) else {
+                continue;
+            };
+            let mut around = [(i, false), (i, true)]
+                .into_iter()
+                .flat_map(|end| self.others(end))
+                .filter(|other| other.0 != i)
+                .filter_map(|other| self.is_grey(grey, other))
+                .peekable();
+            if own != at_end || around.peek().is_none() || around.any(|colour| colour == own) {
+                continue;
+            }
+            if own {
+                out.remove(&i);
+            } else {
+                out.insert(i, vec![(0.0, total)]);
+            }
+        }
+        out
+    }
+}
+
 /// Gives every stretch that is not split, and the stretches of a roundabout together, the colour of the larger part.
-fn of_one_colour(graph: &RoadGraph, grey: &mut BTreeMap<usize, Vec<Part>>) {
+fn of_one_colour(graph: &RoadGraph, grey: &mut Grey) {
     let mut units: Vec<Vec<usize>> = rings(graph).into_iter().map(|r| r.stretches).collect();
     let in_ring: BTreeSet<usize> = units.iter().flatten().copied().collect();
     units.extend(
