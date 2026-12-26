@@ -905,6 +905,7 @@ pub(super) fn place(
         let tiles: Vec<Tile> = todo.iter().copied().filter(|t| colour(*t) == c).collect();
         let results: Vec<(Tile, Vec<Vec<Tree>>)> = tiles
             .par_iter()
+            .filter(|_| !ctx.stop.asked())
             .map(|t| {
                 let per_stream = streams
                     .iter()

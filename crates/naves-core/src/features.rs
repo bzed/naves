@@ -19,10 +19,17 @@ use crate::catalog::{Family, RoadLook};
 use crate::corridor::{MAX_BED_M, WaterClass};
 use crate::edits::ElementId;
 use crate::heightmap::MapGeo;
+use crate::lot::{LotArea, line_in_lots};
 use crate::lot::{Paving, paving};
 use crate::osm::{OsmWaterNode, OsmWay, OsmWays};
 use crate::rail::{STANDARD_GAUGE_MM, TRACKBED_PATH_M};
 use crate::water::{MAX_STEP_M, WaterArea, WaterAreaKind};
+
+mod streets;
+
+pub use streets::{
+    JOINED_ROAD_M, JOINED_ROAD_TIMES, LINK_WAYS_MAX, painted_bridges, streets_over_bridges,
+};
 
 /// How far inside the map's edge ways are cut, in metres: half the longest straight piece (12.5 m)
 /// and a little more.
@@ -537,17 +544,49 @@ fn clipped_runs(way: &OsmWay, frame: &MapGeo, lo: f64, hi: f64) -> Option<Vec<Ru
     clip_polyline(&points, &way.nodes, lo, hi, way.id)
 }
 
+/// [`road_features_beside`] on a map without lots.
+#[must_use]
+pub fn road_features(ways: &OsmWays, frame: &MapGeo, map_size_m: f64) -> Vec<Feature> {
+    road_features_beside(ways, frame, map_size_m, &[])
+}
+
 /// The roads and paths of `ways` that lie on the map, in map coordinates, in way id order.
 ///
 /// `map_size_m` is the side of the square map. Ways are cut [`CLIP_INSET_M`] inside its edge; the cut ends
 /// get negative node ids that depend only on the way and the place on it (`-(way * 4096 + n + 1)` for the
 /// `n`-th cut of the way), so that adding or removing other ways does not change them. A way that cannot be
 /// projected, or that needs a cut end and has no positive id or one that is too large, is left out.
+///
+/// The kind is that of [`classify`], but a driveway or a parking aisle that carries a road over a bridge
+/// ([`streets_over_bridges`]) is a service road and no path. `lots` are the lots of the map: what lies in one of them is
+/// no road.
 #[must_use]
-pub fn road_features(ways: &OsmWays, frame: &MapGeo, map_size_m: f64) -> Vec<Feature> {
+pub fn road_features_beside(
+    ways: &OsmWays,
+    frame: &MapGeo,
+    map_size_m: f64,
+    lots: &[LotArea],
+) -> Vec<Feature> {
+    let in_lot = |way: &OsmWay| {
+        let points: Result<Vec<(f64, f64)>, _> = way
+            .points
+            .iter()
+            .map(|&(lat, lon)| frame.to_map(lat, lon))
+            .collect();
+        points.is_ok_and(|points| line_in_lots(&points, lots))
+    };
+    let over_bridges = streets_over_bridges(&ways.ways, &in_lot);
     features_of_ways(&ways.ways, frame, map_size_m, |way| {
+        let kind = if over_bridges.contains(&way.id) {
+            // a service road like any other
+            let mut tags = way.tags.clone();
+            tags.remove("service");
+            classify(&tags)
+        } else {
+            classify(&way.tags)
+        };
         // the ways of roads never are lines of rails: railways are kept apart ([`crate::osm::rail_ways_from`])
-        classify(&way.tags).filter(|kind| !matches!(kind, FeatureKind::Rail { .. }))
+        kind.filter(|kind| !matches!(kind, FeatureKind::Rail { .. }))
     })
 }
 

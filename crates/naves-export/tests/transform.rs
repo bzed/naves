@@ -20,7 +20,7 @@ use naves_core::rocks::ROCK_PRESET;
 use naves_core::vegetation::TREE_PRESET;
 use naves_export::build::has_own_origin;
 use naves_export::transform::{
-    Orientation, object_matrix, object_transform, orientation_of, placed_height,
+    Orientation, object_matrix, object_transform, orientation_of, placed_height, roll_of_bank,
 };
 use naves_export::vegetation_stage::{Tilt, plant_transform};
 use naves_formats::odol::synthetic::boxed_model_bytes;
@@ -379,4 +379,39 @@ fn zero_pitch_roll_are_not_written() {
     let tilted = ObjectEdits::parse(&model_entry("pitch_deg = 5.0\nroll_deg = -2.5\n")).unwrap();
     tilted.save(dir.path()).unwrap();
     assert_eq!(ObjectEdits::load(dir.path()).unwrap(), tilted);
+}
+
+#[test]
+fn a_tilted_piece_lies_in_the_plane_of_its_ground() {
+    let object = PlacedObject {
+        id: None,
+        model: "m".to_string(),
+        x: 100.0,
+        y: 200.0,
+        yaw: 0.7,
+        scale: 0.8,
+    };
+    let (pitch, bank) = (0.6_f64, 0.35_f64);
+    assert_eq!(roll_of_bank(pitch, 0.0).to_bits(), 0.0_f64.to_bits());
+    let turned = Orientation::Free {
+        pitch_rad: pitch,
+        roll_rad: roll_of_bank(pitch, bank),
+    };
+    let t = object_transform(&object, 42.5, turned, None).map(f64::from);
+    let axis = |i: usize| [t[i], t[i + 1], t[i + 2]];
+    let (right, up, forward) = (axis(0), axis(3), axis(6));
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    for (a, b) in [(right, up), (up, forward), (forward, right)] {
+        assert!(dot(a, b).abs() < 1e-6, "{t:?}");
+    }
+    for a in [right, up, forward] {
+        assert!((dot(a, a).sqrt() - 0.8).abs() < 1e-6, "{t:?}");
+    }
+    // the plane rises by the pitch along the heading and by the bank for every metre to the right of it on the map
+    let (sin, cos) = 0.7_f64.sin_cos();
+    let rise = |x: f64, z: f64| -(up[0] * x + up[2] * z) / up[1];
+    assert!((rise(sin, cos) - pitch.tan()).abs() < 1e-6);
+    assert!((rise(cos, -sin) - bank).abs() < 1e-6);
+    // and the heading on the map is the object's own
+    assert!((forward[0].atan2(forward[2]) - 0.7).abs() < 1e-6);
 }

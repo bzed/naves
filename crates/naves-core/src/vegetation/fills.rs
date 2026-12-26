@@ -24,6 +24,7 @@ use crate::heightmap::{Heightmap, MapGeo};
 use crate::objects::GeneratedObject;
 use crate::osmkind::{self, ElementRef, Kind};
 use crate::project::{FillForm, Project};
+use crate::stop::Stop;
 use crate::surface::{ROCK_SLOPE_DEG, SurfaceClass, SurfaceGrid, osm_leaf, species_key};
 use crate::surround::{
     Earthwork, ExclusionMask, Followed, Followers, KeepKind, LineKind, Outline, Surroundings,
@@ -263,6 +264,8 @@ pub struct VegetationInput<'a> {
     pub crowns: &'a BTreeMap<String, f64>,
     /// The measured tree cover of the forest; `None` without tree cover files, the density is random then.
     pub measured: Option<&'a MeasuredCover>,
+    /// Asked, the placement ends early with a part of the plants: the caller throws them away.
+    pub stop: Stop,
 }
 
 /// Per band whether a dense stand (design 9.6) can grow in it: the band has a tree that the profile's stand rule
@@ -1751,6 +1754,7 @@ pub fn place_fills(
             stand: &stand,
             radius_m: &radius,
         }),
+        stop: input.stop.clone(),
     };
     let mut objects = fill(&ctx, &fills.areas, &fills.lines, &fills.points, tiles);
     let is_tree = |model: &str| {
