@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Buildings are in the code and switched off in this release (`BUILDINGS_ENABLED`): Náves can read the buildings of
+  OpenStreetMap and group them into single houses, farms, villages and towns, but no map gets them yet. `naves.toml`
+  has a table `[buildings]` (`enabled`, `density`, `seed`) for it, which changes nothing until then.
 - Small streets are in the code and switched off in this release (`SMALL_STREETS_ENABLED`): with it, `residential`,
   `living_street` and `service` roads are built 7 m wide instead of 10 m, so that houses fit beside them. They are laid
   with the grey 7 m road of the Sakhal archive (`asf3sakhal`), not with the brown `asf3` of the tertiary roads; without

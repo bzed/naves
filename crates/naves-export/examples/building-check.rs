@@ -6,6 +6,10 @@
 //! the project's data and the DayZ tools.
 //!
 //! `cargo run --release -p naves-export --example building-check streets <project dir> [dump dir]`
+//! `cargo run --release -p naves-export --example building-check sites <project dir>`
+//!
+//! `sites` reads and groups the buildings of the project's copy of OpenStreetMap (design 6.3; without the user's
+//! edits, and without the DayZ tools) and prints how many there are, what is left out and the groups and roles.
 //!
 //! `streets` is rule 1 of design 6.6, the small streets: junction pieces by kind, overlays and joins, components, road
 //! length by family, the pieces of the 7 m road by colour, the steps at the ends of the decks, the pieces that lie off
@@ -33,7 +37,10 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
 
+use naves_core::buildings::{groups, read_sites, roles};
 use naves_core::features::FeatureKind;
+use naves_core::heightmap::MapGeo;
+use naves_core::osmcopy::project_data;
 use naves_core::project::Project;
 use naves_core::surface::SurfaceClass;
 use naves_export::generate::{Generated, Stages, StreetPieces, generate_with};
@@ -41,7 +48,7 @@ use naves_export::tools::Tools;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "usage: building-check streets <project dir> [dump dir]";
+const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | sites <project dir>";
 
 /// A piece further from its line than this is off it, in metres.
 const OFF_LINE_M: f64 = 4.0;
@@ -53,11 +60,51 @@ const WORST: usize = 15;
 /// A rise of the findings of a rule by more than this share is to be looked into.
 const LOOK_INTO: f64 = 0.05;
 
+/// Prints what the buildings of the project are.
+fn sites(dir: &Path) -> Result<()> {
+    let project = Project::load(dir)?;
+    let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
+    let frame = MapGeo::new(&project)?;
+    let started = Instant::now();
+    let read = read_sites(&data, &frame, &project.scale);
+    let read_s = started.elapsed().as_secs_f64();
+    let started = Instant::now();
+    let found = groups(&read.sites, &project.scale);
+    let groups_s = started.elapsed().as_secs_f64();
+    let started = Instant::now();
+    let roles = roles(&read.sites, &found, &project.scale);
+    let roles_s = started.elapsed().as_secs_f64();
+    println!("sites: {}, skipped: {:?}", read.sites.len(), read.skipped);
+    let mut kinds: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for group in &found {
+        let entry = kinds.entry(format!("{:?}", group.kind)).or_default();
+        entry.0 += 1;
+        entry.1 += group.members.len();
+    }
+    println!(
+        "groups: {}; (groups, buildings) by kind: {kinds:?}",
+        found.len()
+    );
+    let mut by_role: BTreeMap<String, usize> = BTreeMap::new();
+    for role in &roles {
+        *by_role.entry(format!("{role:?}")).or_default() += 1;
+    }
+    println!("roles: {by_role:?}");
+    let around = read.sites.iter().filter(|s| s.around.is_some()).count();
+    let inside = read.sites.iter().filter(|s| !s.inside.is_empty()).count();
+    println!("with a land use around: {around}, with something inside: {inside}");
+    println!("time: read {read_s:.3} s, groups {groups_s:.3} s, roles {roles_s:.3} s");
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (Some(command), Some(dir)) = (args.next(), args.next()) else {
         return Err(USAGE.into());
     };
+    if command == "sites" {
+        return sites(Path::new(&dir));
+    }
     if command != "streets" {
         return Err(USAGE.into());
     }

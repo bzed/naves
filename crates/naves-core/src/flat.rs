@@ -202,6 +202,41 @@ fn nearest_way((a, of_a): (&Rect, [Point; 2]), (b, of_b): (&Rect, [Point; 2])) -
     best
 }
 
+/// The area that two rectangles share; 0 for a rectangle that [`contains`](Rect::contains) nothing.
+#[must_use]
+pub fn overlap_area(a: &Rect, b: &Rect) -> f64 {
+    if !(a.usable() && b.usable()) {
+        return 0.0;
+    }
+    // Sutherland and Hodgman: `a` cut by the four sides of `b`, both counter-clockwise.
+    let mut shape = a.corners().to_vec();
+    let corners = b.corners();
+    for (&from, &to) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+        // above zero to the left of the side, that is inside
+        let side = |p: Point| (to.0 - from.0) * (p.1 - from.1) - (to.1 - from.1) * (p.0 - from.0);
+        let mut kept = Vec::with_capacity(shape.len() + 1);
+        for (&p, &q) in shape.iter().zip(shape.iter().cycle().skip(1)) {
+            let (at_p, at_q) = (side(p), side(q));
+            if at_p >= 0.0 {
+                kept.push(p);
+            }
+            if (at_p >= 0.0) != (at_q >= 0.0) {
+                let part = at_p / (at_p - at_q);
+                kept.push((p.0 + part * (q.0 - p.0), p.1 + part * (q.1 - p.1)));
+            }
+        }
+        shape = kept;
+    }
+    // Measured from a corner, to keep the precision of rectangles far from zero.
+    let origin = corners[0];
+    let twice: f64 = shape
+        .iter()
+        .zip(shape.iter().cycle().skip(1))
+        .map(|(p, q)| (p.0 - origin.0) * (q.1 - origin.1) - (q.0 - origin.0) * (p.1 - origin.1))
+        .sum();
+    (twice / 2.0).max(0.0)
+}
+
 /// The convex hull, counter-clockwise from the westmost (then southmost) corner, no point twice; empty
 /// when there are fewer than 3 corners or a coordinate is not finite or beyond [`LIMIT`].
 ///

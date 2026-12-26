@@ -70,6 +70,9 @@ pub struct Project {
     /// How many rocks the map gets and which big ones (`[rocks]`).
     #[serde(default, skip_serializing_if = "RockSettings::is_default")]
     pub rocks: RockSettings,
+    /// How the buildings are built (`[buildings]`). The stage is off in this release.
+    #[serde(default, skip_serializing_if = "BuildingSettings::is_default")]
+    pub buildings: BuildingSettings,
     /// The mods the models may come from (`[[mods]]`), in load order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mods: Vec<ModRef>,
@@ -182,6 +185,48 @@ impl RockSettings {
         // a number that is none is in no range
         if !ROCK_DENSITY.contains(&self.density) {
             return invalid("rocks.density must be between 0 and 4");
+        }
+        Ok(())
+    }
+}
+
+/// How the buildings of OpenStreetMap are built.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct BuildingSettings {
+    /// Whether the map gets buildings.
+    pub enabled: bool,
+    /// The share of the built-up ground of a village or town that its buildings may cover, 0 to 0.4.
+    pub density: f64,
+    /// The seed: the same seed and the same inputs give the same buildings. At most `i64::MAX`.
+    pub seed: u64,
+}
+
+/// The values [`BuildingSettings::density`] accepts.
+pub const BUILDING_DENSITY: RangeInclusive<f64> = 0.0..=0.4;
+
+impl Default for BuildingSettings {
+    fn default() -> Self {
+        BuildingSettings {
+            enabled: true,
+            density: 0.155,
+            seed: 0,
+        }
+    }
+}
+
+impl BuildingSettings {
+    fn is_default(&self) -> bool {
+        *self == BuildingSettings::default()
+    }
+
+    fn validate(&self) -> Result<(), ProjectError> {
+        // a number that is none is in no range
+        if !BUILDING_DENSITY.contains(&self.density) {
+            return invalid("buildings.density must be between 0 and 0.4");
+        }
+        if i64::try_from(self.seed).is_err() {
+            return invalid("buildings.seed must be at most 9223372036854775807");
         }
         Ok(())
     }
@@ -811,6 +856,7 @@ impl Project {
             fills: Vec::new(),
             forest_objects: ForestObjectSettings::default(),
             rocks: RockSettings::default(),
+            buildings: BuildingSettings::default(),
             mods: Vec::new(),
         }
     }
@@ -952,6 +998,10 @@ impl Project {
                     serde_json::to_value(ForestObjectSettings::default()),
                 ),
                 ("rocks", serde_json::to_value(RockSettings::default())),
+                (
+                    "buildings",
+                    serde_json::to_value(BuildingSettings::default()),
+                ),
             ] {
                 let defaults = defaults.map_err(|e| bad(&e.to_string()))?;
                 root.entry(key).or_insert(defaults);
@@ -1088,6 +1138,7 @@ impl Project {
         validate_fills(&self.fills)?;
         self.forest_objects.validate()?;
         self.rocks.validate()?;
+        self.buildings.validate()?;
         validate_mods(&self.mods)?;
         Ok(())
     }

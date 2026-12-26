@@ -1323,3 +1323,44 @@ fn with_value_sets_forest_objects_and_rocks_of_a_default_project() {
             .is_ok()
     );
 }
+
+#[test]
+fn buildings_have_defaults_and_a_table_of_them_does_no_harm() {
+    let project = Project::new("Test", 47.5, 12.9, 8192.0);
+    assert!(project.buildings.enabled);
+    assert!(close(project.buildings.density, 0.155));
+    assert_eq!(project.buildings.seed, 0);
+    assert!(
+        !toml::to_string_pretty(&project)
+            .unwrap()
+            .contains("[buildings]")
+    );
+    let set = Project::parse(&format!(
+        "{}\n[buildings]\nenabled = false\ndensity = 0.4\nseed = 7\n",
+        base()
+    ))
+    .unwrap();
+    assert!(!set.buildings.enabled);
+    assert!(close(set.buildings.density, 0.4));
+    assert_eq!(set.buildings.seed, 7);
+    let changed = project
+        .with_value("buildings.density", serde_json::json!(0.2))
+        .unwrap();
+    assert!(close(changed.buildings.density, 0.2));
+}
+
+#[test]
+fn density_over_0_4_is_an_error() {
+    for bad in ["0.41", "-0.1", "nan", "inf"] {
+        invalid_field(
+            &format!("{}\n[buildings]\ndensity = {bad}\n", base()),
+            "buildings.density",
+        );
+    }
+    let mut project = Project::new("Test", 47.5, 12.9, 8192.0);
+    project.buildings.seed = u64::MAX;
+    let dir = tempfile::tempdir().unwrap();
+    let error = project.save(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("buildings.seed"), "{error}");
+    assert!(Project::parse(&format!("{}\n[buildings]\nhouses = 3\n", base())).is_err());
+}

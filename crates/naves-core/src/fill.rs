@@ -230,7 +230,7 @@ fn tiles_of(b: Bounds, size: f64, grow: f64) -> Vec<Tile> {
     out
 }
 
-fn in_rings(rings: &[Vec<(f64, f64)>], x: f64, y: f64) -> bool {
+pub(crate) fn in_rings(rings: &[Vec<(f64, f64)>], x: f64, y: f64) -> bool {
     let mut inside = false;
     for ring in rings {
         for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {

@@ -1,14 +1,74 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Building models as plain data: what is read from the files of the game and kept in the cache.
+//! Buildings: the models of the game as plain data, and the buildings of OpenStreetMap that they are chosen for.
 //!
-//! Lengths are metres in the frame of the model's author: x and z are the plane, y is up, and zero is the
+//! The models are read from the files of the game and kept in the cache. The buildings of OpenStreetMap are read
+//! ([`read_sites`]), put into groups ([`groups`]) and given their roles ([`roles`]). Nothing of this is in a build
+//! while [`BUILDINGS_ENABLED`] is off.
+//!
+//! In a model, lengths are metres in the frame of the model's author: x and z are the plane, y is up, and zero is the
 //! author's zero. A [`Point`] is (x, z).
+
+mod group;
+mod read;
 
 use serde::{Deserialize, Serialize};
 
 use crate::flat::{Point, Rect};
+use crate::objects::ObjectId;
+
+pub use group::{Group, GroupKind, Role, groups, roles};
+pub use read::{Landuse, ReadSites, Site, SkippedSites, read_sites};
+
+/// Whether a build places buildings. Off until the maintainer has seen the result in the game.
+pub const BUILDINGS_ENABLED: bool = false;
+
+/// The preset of the object ids of buildings.
+pub const BUILDING_PRESET: &str = "building";
+
+/// The OpenStreetMap element a building comes from. In order: ways before relations, then by number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BuildingId {
+    /// A way.
+    Way(i64),
+    /// A relation.
+    Relation(i64),
+}
+
+impl BuildingId {
+    /// The id of the building's object: `building/way/<n>/0` or `building/relation/<n>/0`.
+    #[must_use]
+    pub fn object(self) -> ObjectId {
+        let feature = match self {
+            Self::Way(n) => format!("way/{n}"),
+            Self::Relation(n) => format!("relation/{n}"),
+        };
+        ObjectId {
+            feature,
+            preset: BUILDING_PRESET.to_string(),
+            slot: 0,
+        }
+    }
+
+    /// The building an object id names; None for the id of anything else, also for another spelling of a number.
+    #[must_use]
+    pub fn of(id: &ObjectId) -> Option<BuildingId> {
+        if id.preset != BUILDING_PRESET || id.slot != 0 {
+            return None;
+        }
+        let (kind, number) = id.feature.split_once('/')?;
+        let n: i64 = number.parse().ok()?;
+        if n.to_string() != number {
+            return None;
+        }
+        match kind {
+            "way" => Some(Self::Way(n)),
+            "relation" => Some(Self::Relation(n)),
+            _ => None,
+        }
+    }
+}
 
 /// How one gets in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -519,6 +519,25 @@ know the geology. On a bright map the big rocks are two of the game's wall rocks
 only. Forests keep their mossy stones. Under snow the snow models are used, as the game has no snow version of the wall
 rocks. The seed is `[vegetation] seed`.
 
+## `[buildings]`
+
+How the buildings of OpenStreetMap are built. The building stage is in the code and switched off in this release
+(`BUILDINGS_ENABLED` in `crates/naves-core/src/buildings.rs`), so no map gets buildings and the table changes nothing
+yet. A project without it has the defaults.
+
+```toml
+[buildings]
+enabled = true
+density = 0.155
+seed = 0
+```
+
+| Field | Default | Valid values |
+|---|---|---|
+| `enabled` | `true` | `true` or `false`; whether the map gets buildings |
+| `density` | 0.155 | 0 to 0.4; the share of the built-up ground of a village or town that its buildings may cover |
+| `seed` | 0 | a whole number from 0; the same seed and the same inputs give the same buildings |
+
 ## `[weather]`
 
 The weather of the map: the temperature limits the base temperature is clamped into, and the real monthly weather of
