@@ -384,11 +384,11 @@ pub(super) fn envelope(points: &[Point]) -> AABB<[f64; 2]> {
     AABB::from_corners(low, high)
 }
 
-pub(super) fn boxed(points: &[Point], index: usize) -> GeomWithData<Rectangle<[f64; 2]>, usize> {
+pub(super) fn boxed<T>(points: &[Point], data: T) -> GeomWithData<Rectangle<[f64; 2]>, T> {
     let envelope = envelope(points);
     GeomWithData::new(
         Rectangle::from_corners(envelope.lower(), envelope.upper()),
-        index,
+        data,
     )
 }
 

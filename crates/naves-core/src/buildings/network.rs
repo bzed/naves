@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The roads that change with the buildings (design 6.6): the list of changes and how it is applied to the road graph,
-//! and the first rule that fills it, the grey roads inside villages and towns.
+//! and the rules that fill it: the grey roads inside villages and towns, and those that follow the choice of the
+//! buildings (`served`).
 //!
 //! All lengths along a stretch are map metres from its start, as the stretch was before any change.
 
@@ -23,6 +24,12 @@ use crate::reroute::PLAN_CROSSING_END_M;
 use crate::roadnet::{
     Chain, EPS_M, RoadGraph, Stretch, angle_between, chains, first_free_node, polyline_length,
     rings, slice_points,
+};
+
+mod served;
+
+pub use served::{
+    Served, StreetClass, driveways, exempt, farm_roads, service_roads, street_classes,
 };
 
 /// So near to a building of a village or town, in real metres from the wall, a road is inside.
@@ -100,11 +107,14 @@ pub struct StretchChange {
     pub grey: Vec<(f64, f64)>,
 }
 
-/// The changes, by the ids of the stretches of [`crate::roadnet::build_graph`].
+/// The changes of the roads and driveways.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct RoadChanges {
-    /// By stretch id.
+    /// By the ids of the stretches of [`crate::roadnet::build_graph`].
     pub stretches: BTreeMap<String, StretchChange>,
+    /// What stays of the driveways, by the ids of their features ([`Feature::id`]), in metres along the points of the
+    /// feature. [`apply`] does not read them: a driveway is a painted path and in no road graph.
+    pub driveways: BTreeMap<String, Extent>,
 }
 
 /// A road that changed, for the report.
@@ -499,24 +509,38 @@ pub fn in_colours(graph: &RoadGraph, colours: &Colours) -> RoadGraph {
     apply(graph, &changes)
 }
 
-/// The buildings of the villages and towns, at their real places.
+/// The rectangle of a building at its real place.
+fn real_rect(site: &Site, horizontal: f64) -> Rect {
+    let (x, y) = site.rect.centre;
+    Rect {
+        centre: (x / horizontal, y / horizontal),
+        ..site.rect
+    }
+}
+
+/// The buildings of the places a road can be inside of, at their real places.
 struct Places(RTree<GeomWithData<Rectangle<[f64; 2]>, usize>>, Vec<Rect>);
 
 impl Places {
-    fn new(sites: &[Site], groups: &[Group], horizontal: f64) -> Places {
+    /// The buildings of the groups of the kinds that `is_place` names.
+    fn new(
+        sites: &[Site],
+        groups: &[Group],
+        horizontal: f64,
+        is_place: impl Fn(GroupKind) -> bool,
+    ) -> Places {
         let rects: Vec<Rect> = groups
             .iter()
-            .filter(|g| matches!(g.kind, GroupKind::Village | GroupKind::Town))
+            .filter(|g| is_place(g.kind))
             .flat_map(|g| &g.members)
             .filter_map(|&i| sites.get(i))
-            .map(|site| Rect {
-                centre: (
-                    site.rect.centre.0 / horizontal,
-                    site.rect.centre.1 / horizontal,
-                ),
-                ..site.rect
-            })
+            .map(|site| real_rect(site, horizontal))
             .collect();
+        Self::of(rects)
+    }
+
+    /// Buildings at their real places.
+    fn of(rects: Vec<Rect>) -> Places {
         let boxes = rects
             .iter()
             .enumerate()
@@ -527,6 +551,26 @@ impl Places {
             .map(|(i, r)| boxed(&r.corners(), i))
             .collect();
         Places(RTree::bulk_load(boxes), rects)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.size() == 0
+    }
+
+    /// Whether a point (map metres) is inside.
+    fn near(&self, p: Point, horizontal: f64) -> bool {
+        let p = (p.0 / horizontal, p.1 / horizontal);
+        if !(p.0.abs() <= LIMIT && p.1.abs() <= LIMIT) {
+            return false;
+        }
+        let around = AABB::from_corners(
+            [p.0 - INSIDE_M, p.1 - INSIDE_M],
+            [p.0 + INSIDE_M, p.1 + INSIDE_M],
+        );
+        self.0
+            .locate_in_envelope_intersecting(around)
+            .filter_map(|r| self.1.get(r.data))
+            .any(|rect| rect.distance(p) <= INSIDE_M)
     }
 
     /// The parts of `line` (map metres) that are inside.
@@ -606,6 +650,22 @@ fn settled(s: &Stretch, total: f64, crossings: &[Part], at: f64) -> f64 {
         .unwrap_or(at)
 }
 
+/// The parts of each road within [`PLAN_CROSSING_END_M`] of a level crossing, by the index of its stretch.
+fn level_crossings(graph: &RoadGraph) -> BTreeMap<usize, Vec<Part>> {
+    let mut crossings: BTreeMap<usize, Vec<Part>> = BTreeMap::new();
+    for crossing in &graph.crossings {
+        if let (&(LineKind::Road, LineKind::Rail), Some(&road)) =
+            (&crossing.kinds, crossing.stretches.first())
+            && let Some(s) = graph.stretches.get(road)
+        {
+            let at = along_line(&s.points, crossing.point);
+            let around = (at - PLAN_CROSSING_END_M, at + PLAN_CROSSING_END_M);
+            crossings.entry(road).or_default().push(around);
+        }
+    }
+    crossings
+}
+
 /// The grey roads inside villages and towns (design 6.6, rule 1): the parts of the 7 m roads near a building of a
 /// [`GroupKind::Village`] or [`GroupKind::Town`], whether it is chosen or not.
 ///
@@ -626,21 +686,13 @@ pub fn grey_roads(
     scale: &Scale,
     out: &mut RoadChanges,
 ) {
-    let places = Places::new(sites, groups, scale.horizontal);
-    if places.0.size() == 0 {
+    let places = Places::new(sites, groups, scale.horizontal, |kind| {
+        matches!(kind, GroupKind::Village | GroupKind::Town)
+    });
+    if places.is_empty() {
         return;
     }
-    let mut crossings: BTreeMap<usize, Vec<Part>> = BTreeMap::new();
-    for crossing in &graph.crossings {
-        if let (&(LineKind::Road, LineKind::Rail), Some(&road)) =
-            (&crossing.kinds, crossing.stretches.first())
-            && let Some(s) = graph.stretches.get(road)
-        {
-            let at = along_line(&s.points, crossing.point);
-            let around = (at - PLAN_CROSSING_END_M, at + PLAN_CROSSING_END_M);
-            crossings.entry(road).or_default().push(around);
-        }
-    }
+    let mut crossings = level_crossings(graph);
     let mut grey = Grey::new();
     let mut meetings = Meetings::new(graph);
     for chain in chains(graph) {
@@ -936,7 +988,7 @@ fn segment_key(p: Point, q: Point) -> SegmentKey {
 /// Every road that the rules changed, once, with the metres of each rule, in the order of the features (which is the
 /// order of the ways). `features` are those `graph` was built from, after [`crate::features::small_streets`], and
 /// `graph` is the one the `changes` were made for. `name` gives the name of a way. The rule that makes streets small
-/// is told as `small_street`.
+/// is told as `small_street`. A driveway is told with the metres that go.
 #[must_use]
 pub fn changed_roads(
     features: &[Feature],
@@ -985,8 +1037,23 @@ pub fn changed_roads(
         }
         tell(&s.points, &s.made_of(), &owners, &rules, &mut told);
     }
+    let paths = features
+        .iter()
+        .filter(|f| matches!(f.kind, FeatureKind::Path { .. }));
+    for f in paths {
+        let total = polyline_length(&f.points);
+        let gone = match changes.driveways.get(&f.id) {
+            Some(Extent::Remove) => total,
+            Some(&Extent::Cut { from_m, to_m }) if from_m.is_finite() && to_m.is_finite() => {
+                total - (to_m.min(total) - from_m.max(0.0)).max(0.0)
+            }
+            _ => continue,
+        };
+        let metres = told.entry(f.way_id).or_default();
+        *metres.entry(RoadRule::Driveway.id()).or_default() += gone;
+    }
     let mut list = Vec::with_capacity(told.len());
-    for (f, _) in roads() {
+    for f in features {
         // the first part of a way takes what is told of all of it
         if let Some(rules) = told.remove(&f.way_id) {
             let road = f.id.rsplit_once('/').map_or(f.id.as_str(), |(way, _)| way);

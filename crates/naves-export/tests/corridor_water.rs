@@ -318,6 +318,7 @@ fn a_road_that_changes_its_colour_moves_like_one_that_does_not() {
         };
         let split = fitted(&RoadChanges {
             stretches: [(id.to_owned(), change)].into(),
+            ..RoadChanges::default()
         });
         let [one] = &whole.built.stretches[..] else {
             panic!("{:?}", whole.built)

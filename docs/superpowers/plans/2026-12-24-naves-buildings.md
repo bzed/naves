@@ -356,19 +356,20 @@ pub struct StretchChange { pub gravel: Option<RoadRule>, pub extent: Option<(Roa
     /// The parts inside villages and towns, in metres along the stretch as it was: ascending, apart from each other.
     pub grey: Vec<(f64, f64)> }
 /// By the stretch ids of `build_graph(features)`.
-pub struct RoadChanges { pub stretches: BTreeMap<String, StretchChange>, /// Driveway features: the length that stays, from the road.
-    pub driveways: BTreeMap<String, f64> }
+pub struct RoadChanges { pub stretches: BTreeMap<String, StretchChange>, /// Driveway features by `Feature::id`: removed, or the part that stays, in metres along the feature's points.
+    pub driveways: BTreeMap<String, Extent> }
 /// Right after `build_graph`/`split_rails`, before anything else reads the graph. Changes that name no stretch are ignored.
 pub fn apply(graph: &RoadGraph, changes: &RoadChanges) -> RoadGraph;
 pub enum StreetClass { Service, LivingStreet, Residential, Unclassified, Tertiary, Track, Main }    // Ord: least important first
 /// By way id, from the `highway` tags after the user's way edits. A stretch has the highest class of its ways (`Stretch::made_of`).
 pub fn street_classes(ways: &OsmWays) -> BTreeMap<i64, StreetClass>;
-pub struct Served<'a> { pub sites: &'a [Site], pub groups: &'a [Group], pub chosen: &'a [bool], pub classes: &'a BTreeMap<i64, StreetClass> }
+pub struct Served<'a> { pub sites: &'a [Site], pub groups: &'a [Group], pub chosen: &'a [bool], pub classes: &'a BTreeMap<i64, StreetClass>,
+    pub scale: &'a Scale }
 /// Needs only the groups, not who was chosen.
 pub fn grey_roads(graph: &RoadGraph, sites: &[Site], groups: &[Group], scale: &Scale, out: &mut RoadChanges);
 pub fn farm_roads(graph: &RoadGraph, served: &Served, exempt: &dyn Fn(&Stretch) -> bool, out: &mut RoadChanges);
 pub fn service_roads(graph: &RoadGraph, served: &Served, exempt: &dyn Fn(&Stretch) -> bool, out: &mut RoadChanges);
-pub fn driveways(features: &[Feature], served: &Served, out: &mut RoadChanges);
+pub fn driveways(features: &[Feature], served: &Served, lots: &[LotArea], out: &mut RoadChanges);
 /// Never changed: held by the user, bridge, tunnel, roundabout, main road; inside a lot, or as near to one as `lot::paving::beside` looks
 /// (`core_reach_m(half width, cell) + cell`).
 pub fn exempt(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool;
@@ -378,8 +379,12 @@ pub fn exempt(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool;
 
 - All lengths in a `StretchChange` are along the stretch **before** any change. Order in `apply`: `Remove` wins over everything; then the cut; then gravel, which drops the grey parts; then the split at the ends of the grey parts that are left.
 - `apply` rebuilds the crossings; a cut end gets a new node id like the lot step's cut access; two stretches that meet in a plain node after a removal stay two (the clean-up handles that). It is the identity for empty changes.
-- **Farm road**: a `service`, `residential` or `unclassified` stretch with a farm's building nearest to it, that ends there: without it, what lies on its far side from the group's main road (highest rank, then longest) holds only stretches that serve this group or nothing. The class comes from `street_classes`, because after Task 7 a residential and a tertiary road have the same family and may be one stretch.
-- **Service road** (groups of 3 and more): stays when it is the nearest road (not a driveway, 40 m real from the wall) of a chosen building, when a lot is within `exempt`'s reach, or when its removal grows `netclean::components`. Dead ends are cut 2 m behind the foot point of the last building they serve. Judged in the order of stretch ids, on the graph with the removals so far.
+- **What a building stands at** (all three rules): the nearest road that vehicles use, at most 40 m from its wall; of roads that are equally near, the most important. The 40 m are real metres: the sites and the lines are taken back to their real places by `Served::scale`. Bridges and tunnels serve nothing.
+- **`street_classes`** gives no class to a way with an unknown or missing `highway` value, to one marked `naves:keep=yes` and to a parking aisle. A stretch made partly of such a way is never changed.
+- **Farm road**: a `service`, `residential` or `unclassified` stretch that only buildings of one farm stand at, and that ends there: all that can be reached from it without passing one of its two end nodes serves this farm or nothing. That end is where the farm hangs on the network (it takes the place of the "main road of the group").
+  It goes on if this leads to a building of another group, a `tertiary` road or above, a lot, the edge of the map or more than 200 stretches. What lies behind the end is judged at once, so a yard with a ring of roads has one surface. All buildings count, chosen or not. The class comes from `street_classes`, because after Task 7 a residential and a tertiary road have the same family and may be one stretch.
+- **Service road** (farms, villages, towns): stays when a chosen building stands at it, when a lot is within `exempt`'s reach, or when it joins paved roads that are not joined otherwise (a track is no way round; the search gives up after 5000 stretches, and the road then stays). Dead ends are cut 2 m behind the foot point of the last building they serve, never shorter than 15 m, never on a level crossing, and only if that saves 10 m.
+  Judged in the order of stretch ids, on the graph with the changes so far; when one goes, the roads at its ends are judged again. Only what lies at least half beside buildings of a place goes, or a dead end that ends at such buildings with no chosen one near: a road from a village into the mountains stays. A road stays if a bridge or tunnel would end in nothing without it.
 - **The default is brown** (maintainer, 2026-12-26: "stick to the livonia/chernarus version, we can decide later"): `StreetPieces::Brown`, no grey parts and no split, also with small streets on; the report then lists the small streets with `small_street` only.
   The grey roads below stay in the code as an option that is off (`StreetPieces::Grey`, `GreyBrownSideArms`), chosen by tests and `building-check`, not by a project. The choice is made later.
 - **Grey roads inside villages and towns** (the option; maintainer, 2026-12-25; design 6.6, rule 1): there every road of the 7 m family gets `RoadLook::Grey`, also `tertiary` and `unclassified`. Those two do not get the
@@ -397,11 +402,11 @@ pub fn exempt(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool;
   keeps it would still count as a town street.
 - **`exempt`** takes the width of `City` for a small street, as `paving::beside` does, so that both see the same roads near a lot.
 - **Report**: each street that was changed is listed with its rule (design 6.6), also those of rule 1. This has to be there **before `SMALL_STREETS_ENABLED` can go on**.
-- **Driveways** of dropped buildings go; one that passes a chosen building ends at that building's foot point here and at the wall in Task 14.
+- **Driveways** of dropped buildings go; one that passes a chosen building ends at that building's foot point here and at the wall in Task 14. One stays as far as the last driveway that hangs on it and stays. One that comes back to the road, or is joined to no road, stays whole or goes whole. Those at a lot, at the edge of the map or without a class are not touched.
 
 - [ ] **Step 1: Failing tests:** for each rule one case that applies and one that must not: `a_farm_lane_becomes_gravel`, `a_road_to_the_next_village_stays_paved`; `a_service_road_of_a_dropped_house_goes`, `one_of_a_chosen_house_is_cut_behind_it`, `one_that_joins_two_roads_stays_only_if_needed`; `a_kept_road_is_untouched`; `a_main_road_is_untouched`;
   `aisles_of_a_farm_car_park_are_untouched` and `the_lot_keeps_its_surface` (`surfaces_with_sources` equal with and without); `a_residential_road_that_is_one_stretch_with_a_tertiary_one_is_no_farm_road`; `a_driveway_ends_at_its_house`; `every_7_m_road_in_a_village_is_grey`, `a_tertiary_road_in_a_town_keeps_its_rank_and_barriers`, `a_7_m_road_outside_stays_brown`, `a_road_is_split_at_the_edge_of_the_village`;
-  `a_gravel_road_is_no_small_street_and_has_no_look`, `a_gravel_road_ranks_as_gravel`; `a_small_street_is_exempt_as_far_from_a_lot_as_a_town_street`; `each_changed_street_is_in_the_report_with_its_rule`; `no_changes_is_the_same_graph`; property test `the_network_never_falls_apart` (random graphs and choices: `components(after) <= components(before)`).
+  `a_gravel_road_is_no_small_street_and_has_no_look`, `a_gravel_road_ranks_as_gravel`; `a_small_street_is_exempt_as_far_from_a_lot_as_a_town_street`; `each_changed_street_is_in_the_report_with_its_rule`; `no_changes_is_the_same_graph`; property tests `the_network_never_falls_apart` and `the_network_never_falls_apart_with_the_choice_of_the_buildings` (random graphs and choices: `components(after) <= components(before)`).
 - [ ] **Step 2–5:** as before; commit `feat: farm roads, service roads and driveways follow the buildings`.
 
 ### Task 11: Height and ground
@@ -545,7 +550,7 @@ keep which farmyard it is.
 
 Where in `generate_in_pool`:
 
-1. `BuildingCatalog::open`, `read_sites`, `user_sites` and `plan` after the lots are read and before `place_roads`. Only when `stages.buildings && project.buildings.enabled` and there is a site. The graph is made from the features **after** `small_streets`, as the build's own graph is, else the stretch ids differ. `place_roads` gets `&plan.changes`; the driveways are cut in `read.features`.
+1. `BuildingCatalog::open`, `read_sites`, `user_sites` and `plan` after the lots are read and before `place_roads`. Only when `stages.buildings && project.buildings.enabled` and there is a site. The graph is made from the features **after** `small_streets`, as the build's own graph is, else the stretch ids differ. `place_roads` gets `&plan.changes`; the driveways are cut in `read.features` by `changes.driveways` (an `Extent` along the points of the feature).
 2. `overrides.edits` of the preset `building` are taken out where those of `power` are; with the stage off they wait in the file with a warning.
 3. `around` is also made for this stage, without the `KeepKind::Building` rings of OpenStreetMap. `place` runs right after it, before the power lines. Its heightmap replaces `heightmap`; no earlier object stands on ground it may change, as roads, rails, water, lots and the outlines of placed models are fixed.
 4. **Fixed ground**: vertices within `conform::core_reach_m` of a road or rail strip, `Dug::water`, lot areas with their shoulder, the held masks of both `apply_terrain_edits` stages and of the fit pads, footprints of placed models. A function `fixed_ground(...) -> Vec<bool>` in `building_stage.rs`.

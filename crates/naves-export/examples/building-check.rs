@@ -7,6 +7,7 @@
 //!
 //! `cargo run --release -p naves-export --example building-check streets <project dir> [dump dir]`
 //! `cargo run --release -p naves-export --example building-check colours <project dir>`
+//! `cargo run --release -p naves-export --example building-check follow <project dir> [dump dir]`
 //! `cargo run --release -p naves-export --example building-check sites <project dir>`
 //! `cargo run --release -p naves-export --example building-check models <project dir>`
 //!
@@ -29,6 +30,12 @@
 //! `colours` shows where the 7 m roads would be grey with the grey pieces, without a build: their length by colour,
 //! where the colour changes, the changes near another one, and the short roads of one colour between roads of the other.
 //!
+//! `follow` is rules 2 to 4 of design 6.6, the farm roads, service roads and driveways, without a build: once as if all main
+//! buildings and landmarks were built, and once with every third of them in villages and towns, as long as the choice
+//! itself does not exist. It prints the roads and metres of each rule with the longest, the connected parts of the network
+//! before and after, the chosen buildings that lost their nearest road (there must be none) and the time. With a
+//! dump directory it writes every change to `<choice>-follow.tsv` there, and the roads and buildings to `<choice>-map.tsv`.
+//!
 //! The builds have no vegetation, forest objects and rocks ([`Stages::NO_PLANTS`]): no figure here is about them, and
 //! planting the map in every build takes long.
 //!
@@ -46,19 +53,28 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
 
-use naves_core::buildings::network::{RoadChanges, apply, grey_roads};
+use naves_core::buildings::network::{
+    Extent, RoadChanges, Served, apply, driveways, exempt, farm_roads, grey_roads, service_roads,
+    street_classes,
+};
 use naves_core::buildings::{
     BuildingModel, Category, Group, GroupKind, ModelSet, Role, Site, Standing, category, fits,
     groups, provisional, read_sites, roles, touching, vary,
 };
-use naves_core::catalog::{Family, RoadLook};
-use naves_core::features::{FeatureKind, road_features, small_streets};
+use naves_core::catalog::{Family, LineKind, RoadLook};
+use naves_core::edits::apply::apply_way_edits;
+use naves_core::edits::ways::WayEdits;
+use naves_core::features::{Feature, FeatureKind, road_features, small_streets};
 use naves_core::fill::rng::hash_of;
+use naves_core::flat::{Rect, segment_distance};
 use naves_core::heightmap::MapGeo;
+use naves_core::lot::areas;
+use naves_core::netclean::components;
 use naves_core::objects::PlacedObject;
-use naves_core::osm::ways_from;
+use naves_core::osm::{land_from, ways_from};
 use naves_core::osmcopy::project_data;
 use naves_core::project::Project;
+use naves_core::rail::point_along;
 use naves_core::roadnet::{RoadGraph, build_graph, chains, polyline_length, split_rails};
 use naves_core::surface::SurfaceClass;
 use naves_export::building_catalog::BuildingCatalog;
@@ -67,7 +83,7 @@ use naves_export::tools::Tools;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | sites <project dir> | models <project dir>";
+const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir>";
 
 /// A piece further from its line than this is off it, in metres.
 const OFF_LINE_M: f64 = 4.0;
@@ -282,6 +298,357 @@ fn print_runs(title: &str, runs: &[&Run]) {
     }
 }
 
+/// So far from a wall, in real metres, roads are looked for.
+const AWAY_M: f64 = 150.0;
+
+/// A road or driveway that a rule changed.
+struct Told {
+    rule: &'static str,
+    length_m: f64,
+    ends: [(f64, f64); 2],
+    ways: Vec<i64>,
+}
+
+/// The network without the railways: only roads join.
+fn road_components(graph: &RoadGraph) -> usize {
+    components(&split_rails(graph).0)
+}
+
+/// How far each of the buildings `of` is from the nearest road a vehicle uses, in real metres from the wall, to a
+/// quarter of a metre; None for one without a road within [`AWAY_M`]. Not the search of the rules, to check them.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a developer tool; windows of two and one entry a building"
+)]
+fn away(graph: &RoadGraph, sites: &[Site], of: &[bool], horizontal: f64) -> Vec<Option<f64>> {
+    let roads: Vec<Vec<(f64, f64)>> = graph
+        .stretches
+        .iter()
+        .filter(|s| s.family.line_kind() == LineKind::Road)
+        .filter(|s| s.drivable && !s.bridge && !s.tunnel)
+        .map(|s| {
+            let line = s.points.windows(2).flat_map(|pair| {
+                let (a, b) = (pair[0], pair[1]);
+                let steps = (polyline_length(pair) / horizontal / 0.25).ceil().max(1.0);
+                let places = (0_u32..).map(f64::from).take_while(move |k| *k <= steps);
+                places.map(move |k| {
+                    let t = k / steps;
+                    let on = |a: f64, b: f64| (a + t * (b - a)) / horizontal;
+                    (on(a.0, b.0), on(a.1, b.1))
+                })
+            });
+            line.collect()
+        })
+        .collect();
+    let boxes: Vec<_> = roads
+        .iter()
+        .map(|line| {
+            line.iter()
+                .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| {
+                    [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]
+                })
+        })
+        .collect();
+    let distance = |site: &Site| {
+        let centre = (
+            site.rect.centre.0 / horizontal,
+            site.rect.centre.1 / horizontal,
+        );
+        let rect = Rect {
+            centre,
+            ..site.rect
+        };
+        let reach = rect.half.0.hypot(rect.half.1) + AWAY_M;
+        let near = roads.iter().zip(&boxes).filter(|(_, b)| {
+            b[0] <= centre.0 + reach
+                && b[2] >= centre.0 - reach
+                && b[1] <= centre.1 + reach
+                && b[3] >= centre.1 - reach
+        });
+        let nearest = near
+            .flat_map(|(line, _)| line)
+            .map(|p| rect.distance(*p))
+            .fold(f64::INFINITY, f64::min);
+        (nearest <= AWAY_M).then_some(nearest)
+    };
+    sites
+        .iter()
+        .zip(of)
+        .map(|(site, of)| of.then(|| distance(site)).flatten())
+        .collect()
+}
+
+/// Prints what the rules for farm roads, service roads and driveways change (design 6.6, rules 2 to 4) for two choices
+/// of buildings, without a build. With a dump directory every change is written there, with the map to look it up.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a developer tool; one entry a building"
+)]
+fn follow(dir: &Path, dump: Option<&Path>) -> Result<()> {
+    let project = Project::load(dir)?;
+    let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
+    let frame = MapGeo::new(&project)?;
+    let window = frame.window(100.0)?;
+    let ways = ways_from(&data, window);
+    let (ways, _) = apply_way_edits(&ways, &WayEdits::load(dir)?);
+    let mut features = road_features(&ways, &frame, project.map_size_m());
+    small_streets(&mut features);
+    let graph = build_graph(&features);
+    let (lots, _) = areas(&land_from(&data, window), &frame);
+    let sites = read_sites(&data, &frame, &project.scale).sites;
+    let found = groups(&sites, &project.scale);
+    let roles = roles(&sites, &found, &project.scale);
+    let classes = street_classes(&ways);
+    let main: Vec<bool> = roles.iter().map(|r| *r != Role::Outbuilding).collect();
+    let mut third = main.clone();
+    let towns = found
+        .iter()
+        .filter(|g| matches!(g.kind, GroupKind::Village | GroupKind::Town));
+    let mut of_towns: Vec<usize> = towns.flat_map(|g| g.members.iter().copied()).collect();
+    of_towns.retain(|&i| main[i]);
+    of_towns.sort_unstable();
+    for (n, i) in of_towns.into_iter().enumerate() {
+        third[i] = n % 3 == 0;
+    }
+    println!(
+        "roads: {} in {} parts, lots: {}, buildings: {}",
+        graph.stretches.len(),
+        road_components(&graph),
+        lots.len(),
+        sites.len()
+    );
+    for (name, chosen) in [("all", &main), ("third", &third)] {
+        let served = Served {
+            sites: &sites,
+            groups: &found,
+            chosen,
+            classes: &classes,
+            scale: &project.scale,
+        };
+        let untouched = exempt(
+            &lots,
+            project.map_size_m() / f64::from(project.grid.terrain_size),
+        );
+        let mut out = RoadChanges::default();
+        let started = Instant::now();
+        farm_roads(&graph, &served, &untouched, &mut out);
+        let farm_s = started.elapsed().as_secs_f64();
+        service_roads(&graph, &served, &untouched, &mut out);
+        let service_s = started.elapsed().as_secs_f64() - farm_s;
+        driveways(&features, &served, &lots, &mut out);
+        let all_s = started.elapsed().as_secs_f64();
+        let after = apply(&graph, &out);
+        println!(
+            "\n{name}: {} buildings chosen; components {} before, {} after",
+            chosen.iter().filter(|c| **c).count(),
+            road_components(&graph),
+            road_components(&after)
+        );
+        let horizontal = project.scale.horizontal;
+        let before = away(&graph, &sites, chosen, horizontal);
+        let now = away(&after, &sites, chosen, horizontal);
+        print_lost(&sites, &before, &now);
+        let told = told(&features, &graph, &out);
+        print_told(&told);
+        let orphans = orphans(&features, &graph, &after, &out);
+        println!("driveways that stay but begin at no road any more: {orphans:?}");
+        println!(
+            "time: {all_s:.3} s (farm roads {farm_s:.3}, service roads {service_s:.3}, driveways {:.3})",
+            all_s - farm_s - service_s
+        );
+        if let Some(dump) = dump {
+            write_changes(dump, name, &told)?;
+            write_map(dump, name, &sites, chosen, &features)?;
+        }
+    }
+    Ok(())
+}
+
+/// Prints the chosen buildings whose nearest road is farther away than before.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a developer tool; one entry a building"
+)]
+fn print_lost(sites: &[Site], before: &[Option<f64>], now: &[Option<f64>]) {
+    for (what, from, to) in [
+        ("within 40 m, there must be none", 0.0, 40.0),
+        ("farther away", 40.0, AWAY_M),
+    ] {
+        let lost: Vec<usize> = (0..sites.len())
+            .filter(|&i| {
+                before[i].is_some_and(|b| {
+                    (b > from || from <= 0.0) && b <= to && now[i].is_none_or(|n| n > b + 0.3)
+                })
+            })
+            .collect();
+        println!(
+            "chosen buildings that lost their nearest road ({what}): {}",
+            lost.len()
+        );
+        for &i in lost.iter().take(WORST) {
+            let (id, (x, y)) = (sites[i].id, sites[i].rect.centre);
+            println!(
+                "  {id:?} at ({x:.0}, {y:.0}): {:?} m, then {:?} m",
+                before[i], now[i]
+            );
+        }
+    }
+}
+
+/// Prints the number and length of the changes of each rule, with the longest.
+fn print_told(told: &[Told]) {
+    let mut by_rule: BTreeMap<&str, Vec<&Told>> = BTreeMap::new();
+    for t in told {
+        by_rule.entry(t.rule).or_default().push(t);
+    }
+    for (rule, list) in &by_rule {
+        let metres: f64 = list.iter().map(|t| t.length_m).sum();
+        println!(
+            "{rule}: {}, {:.2} km; the longest:",
+            list.len(),
+            metres / 1000.0
+        );
+        for t in list.iter().take(10) {
+            let [a, b] = t.ends;
+            println!(
+                "  {:5.0} m ({:.0}, {:.0}) to ({:.0}, {:.0}), ways {:?}",
+                t.length_m, a.0, a.1, b.0, b.1, t.ways
+            );
+        }
+    }
+}
+
+/// Writes every change to `<name>-follow.tsv`.
+fn write_changes(dump: &Path, name: &str, told: &[Told]) -> Result<()> {
+    let mut text = String::from("rule\tmetres\tx0\ty0\tx1\ty1\tways\n");
+    for t in told {
+        let [a, b] = t.ends;
+        writeln!(
+            text,
+            "{}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:?}",
+            t.rule, t.length_m, a.0, a.1, b.0, b.1, t.ways
+        )?;
+    }
+    std::fs::create_dir_all(dump)?;
+    std::fs::write(dump.join(format!("{name}-follow.tsv")), text)?;
+    Ok(())
+}
+
+/// Writes the map around the changes to `<name>-map.tsv`, to draw a place: ways with their points, buildings with their
+/// real sizes.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a developer tool; one entry a building"
+)]
+fn write_map(
+    dump: &Path,
+    name: &str,
+    sites: &[Site],
+    chosen: &[bool],
+    features: &[Feature],
+) -> Result<()> {
+    let mut text = String::new();
+    for (i, site) in sites.iter().enumerate() {
+        let state = if chosen[i] { "built" } else { "dropped" };
+        writeln!(text, "{state}\t{:?}\t{:?}", site.id, site.rect.corners())?;
+    }
+    for f in features {
+        let kind = match f.kind {
+            FeatureKind::Road { family, .. } => format!("{family:?}"),
+            FeatureKind::Path { street, .. } => format!("path {street}"),
+            _ => continue,
+        };
+        writeln!(text, "{kind}\t{}\t{:?}", f.way_id, f.points)?;
+    }
+    std::fs::write(dump.join(format!("{name}-map.tsv")), text)?;
+    Ok(())
+}
+
+/// The changes, the longest first. Of a cut the part that goes is told.
+fn told(features: &[Feature], graph: &RoadGraph, out: &RoadChanges) -> Vec<Told> {
+    let mut told = Vec::new();
+    let mut add = |name: [&'static str; 2], points: &[(f64, f64)], extent, ways: Vec<i64>| {
+        let total = polyline_length(points);
+        let (rule, (from, to)) = match extent {
+            Extent::Remove => (name[0], (0.0, total)),
+            Extent::Cut { from_m, to_m } if from_m > 0.0 && total - to_m < 0.01 => {
+                (name[1], (0.0, from_m))
+            }
+            Extent::Cut { to_m, .. } => (name[1], (to_m, total)),
+        };
+        told.push(Told {
+            rule,
+            length_m: to - from,
+            ends: [point_along(points, from), point_along(points, to)],
+            ways,
+        });
+    };
+    for s in &graph.stretches {
+        let Some(change) = out.stretches.get(&s.id) else {
+            continue;
+        };
+        if change.gravel.is_some() {
+            add(["gravel", ""], &s.points, Extent::Remove, s.made_of());
+        }
+        if let Some((_, extent)) = change.extent {
+            add(
+                ["service road removed", "service road cut"],
+                &s.points,
+                extent,
+                s.made_of(),
+            );
+        }
+    }
+    for f in features {
+        if let Some(extent) = out.driveways.get(&f.id) {
+            add(
+                ["driveway removed", "driveway cut"],
+                &f.points,
+                *extent,
+                vec![f.way_id],
+            );
+        }
+    }
+    told.sort_by(|a, b| {
+        a.rule
+            .cmp(b.rule)
+            .then(b.length_m.total_cmp(&a.length_m))
+            .then(a.ways.cmp(&b.ways))
+    });
+    told
+}
+
+/// The driveways that stay (all or in part) and began at a road that is no longer there.
+#[expect(clippy::indexing_slicing, reason = "a developer tool; windows of two")]
+fn orphans(
+    features: &[Feature],
+    graph: &RoadGraph,
+    after: &RoadGraph,
+    out: &RoadChanges,
+) -> Vec<i64> {
+    let on = |graph: &RoadGraph, p: (f64, f64)| {
+        let roads = graph.stretches.iter();
+        roads
+            .filter(|s| s.family.line_kind() == LineKind::Road)
+            .any(|s| {
+                s.points
+                    .windows(2)
+                    .any(|w| segment_distance(p, w[0], w[1]) < 0.1)
+            })
+    };
+    let paths = features.iter().filter(|f| {
+        matches!(f.kind, FeatureKind::Path { street: true, .. })
+            && out.driveways.get(&f.id) != Some(&Extent::Remove)
+    });
+    paths
+        .filter(|f| {
+            let begins: Vec<_> = f.points.iter().filter(|p| on(graph, **p)).collect();
+            !begins.is_empty() && !begins.iter().any(|p| on(after, **p))
+        })
+        .map(|f| f.way_id)
+        .collect()
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (Some(command), Some(dir)) = (args.next(), args.next()) else {
@@ -292,6 +659,9 @@ fn main() -> Result<()> {
     }
     if command == "colours" {
         return colours(Path::new(&dir));
+    }
+    if command == "follow" {
+        return follow(Path::new(&dir), args.next().as_deref().map(Path::new));
     }
     if command == "models" {
         return models(Path::new(&dir));

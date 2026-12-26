@@ -179,10 +179,10 @@ The plan hands a list to the road stage, applied before the clean-up:
    the colour changes. Outside villages and towns the 7 m family stays brown. A road that crosses the edge of a village or town changes its colour there.
    A gap under 200 m (real) between two places is grey as well. A brown rest under 50 m (map) between a grey part and the end of a road becomes grey, unless the road goes on there as a brown one. Each end is judged on its own: a road that comes from outside and ends 48 m behind the village is brown up to the village and grey from there to its end. A road under 50 m that joins only roads of the other colour takes their colour.
 2. **Farm roads**: in a farm or hamlet, `service` roads and those `residential` or `unclassified` roads that end there become `grav` (6 m). A road that
-   goes on to another place keeps its surface. A road ends there if it leads, away from the group's main road, to no building of another group
-   and to no other road.
+   goes on to another place keeps its surface. A road ends there if all that can be reached
+   from it without passing one of its two ends serves this farm or nothing.
 3. **Service roads** in villages, towns and farms go unless they serve something that stays: they are the nearest vehicle road of a chosen building, lead to a lot,
-   or join two roads that are otherwise not joined within the place. Dead ends are cut back to the last building they serve. 
+   or join two roads that no other paved road joins. Dead ends are cut back to the last building they serve. A road that mostly lies away from the buildings of the place stays.
 4. **Driveways** (painted paths) stay only up to a building that stays, and end at its wall after placing.
 5. **Blocks too narrow for houses**: where the free ground between streets is less than 16 m wide, the least important small street that separates the block from the next
    one is removed. Taking out an edge between two blocks never cuts the network. Main roads and streets with a landmark on them are never taken.
