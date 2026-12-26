@@ -252,7 +252,8 @@ keep a mask of what the user shaped; today it does not.
    A model without a known floor counts with its lowest sill. The models of a palace share one zero, within the bounds of all of them. The bounds are first taken from the fixed ground alone, as the free ground can follow. With a foundation of 1.5 to 2 m a house can so
    stand along a street that climbs about 8 to 10 %.
 2. If the bounds from all the ground leave room, the zero is the mean ground, held to them, and the terrain stays as it is. Official maps do the same: the ground differs by 0.4 m under a typical house.
-3. Else the free ground under the building and 1.5 m around it is brought within the bounds, with the least earth and a slope of at most 1:1.5 back to the terrain. In a row the free ground of neighbours is solved together where it touches.
+3. Else the free ground under the building and 1.5 m around it is brought within the bounds, with the least earth and a slope of at most 1:1.5 back to the terrain. The zero is then the one whose largest change of a height, under the building or in the slope, is smallest (of those within 1 cm of it the nearest to the mean ground), so that a
+   building is refused only when no zero can do it. In a row the free ground of neighbours is solved together where it touches.
 4. **No height is possible**, or free ground would be cut or filled by more than 2.5 m (a landmark: 4 m). In this order: another place within the allowed distance, further from the road if that helps; a shorter model of the category; then the building is dropped and counted under
    this reason. A foundation is never left hanging in the air, and houses never change the road.
 5. The check that no ground shows inside and no foundation hangs is made on the terrain as written, over every cell the outline touches. Terrain cells are 4 m in the example and up to 16 m on other maps; on coarse cells more buildings

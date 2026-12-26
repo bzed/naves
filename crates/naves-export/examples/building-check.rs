@@ -13,7 +13,8 @@
 //! `cargo run --release -p naves-export --example building-check heights <project dir>`
 //!
 //! `heights` gives every main building a height (design 6.8) where it is on the map, alone, with all ground free (no
-//! roads), and counts those that need no earth, some, or get none.
+//! roads), and counts by kind of group those that need no earth, some, or get none; a refused one is tried up to
+//! 30 m away, then with lower and smaller models.
 //!
 //! `sites` reads and groups the buildings of the project's copy of OpenStreetMap (design 6.3; without the user's
 //! edits, and without the DayZ tools) and prints how many there are, what is left out and the groups and roles.
@@ -64,8 +65,8 @@ use naves_core::buildings::network::{
 };
 use naves_core::buildings::{
     BuildingModel, Category, Ground, Group, GroupKind, MOVE_MAX_M, ModelSet, NoHeight, Part,
-    Placed, Role, Site, Standing, category, fits, groups, palace, provisional, read_sites, roles,
-    touching, vary, whole,
+    Placed, Role, Site, Standing, category, check, fits, groups, palace, provisional, read_sites,
+    roles, shorter, smaller, touching, vary, whole,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::dem::Dem;
@@ -74,7 +75,7 @@ use naves_core::edits::ways::WayEdits;
 use naves_core::features::{Feature, FeatureKind, road_features, small_streets};
 use naves_core::fill::rng::hash_of;
 use naves_core::flat::{Rect, segment_distance};
-use naves_core::heightmap::{MapGeo, build_heightmap};
+use naves_core::heightmap::{Heightmap, MapGeo, build_heightmap};
 use naves_core::lot::areas;
 use naves_core::netclean::components;
 use naves_core::objects::PlacedObject;
@@ -735,7 +736,108 @@ fn scaled_place<'a>(site: &Site, model: &'a BuildingModel) -> Placed<'a> {
     }
 }
 
-/// Gives every main building a height where it is, alone, with all ground free (design 6.8), and counts.
+/// How far a refused building is tried elsewhere, the distance of the rings and the directions on each.
+const MOVE_REACH_M: f64 = 30.0;
+const RING_M: f64 = 2.0;
+const DIRECTIONS: u32 = 16;
+
+/// The places on rings around the one of `part`, the nearest first.
+fn rings(part: Placed<'_>) -> impl Iterator<Item = Placed<'_>> {
+    (1..)
+        .map(|ring| RING_M * f64::from(ring))
+        .take_while(|r| *r <= MOVE_REACH_M)
+        .flat_map(move |r| {
+            (0..DIRECTIONS).map(move |d| {
+                let turn = f64::from(d) * std::f64::consts::TAU / f64::from(DIRECTIONS);
+                let (sin, cos) = turn.sin_cos();
+                Placed {
+                    at: (part.at.0 + r * sin, part.at.1 + r * cos),
+                    ..part
+                }
+            })
+        })
+}
+
+/// The models `next` gives after `model`, one after the other, until none is left.
+fn after<'a>(
+    model: &'a BuildingModel,
+    set: &ModelSet<'a>,
+    next: impl Fn(&BuildingModel, &ModelSet<'a>) -> Option<&'a BuildingModel>,
+) -> Vec<&'a BuildingModel> {
+    std::iter::successors(next(model, set), |m| next(m, set))
+        .take(2000)
+        .collect()
+}
+
+/// What became of the main buildings of one kind of group.
+#[derive(Default)]
+struct Tally {
+    all: usize,
+    unshaped: usize,
+    shaped: usize,
+    without: usize,
+    /// By [`NoHeight`]: refused, of those stand moved, of the rest stand with another model.
+    too_much: [usize; 3],
+    fixed: [usize; 3],
+    step_m: f64,
+    over_step: usize,
+}
+
+impl Tally {
+    fn add(&mut self, other: &Tally) {
+        self.all += other.all;
+        self.unshaped += other.unshaped;
+        self.shaped += other.shaped;
+        self.without += other.without;
+        self.over_step += other.over_step;
+        self.step_m = self.step_m.max(other.step_m);
+        for (sum, n) in self.too_much.iter_mut().zip(other.too_much) {
+            *sum += n;
+        }
+        for (sum, n) in self.fixed.iter_mut().zip(other.fixed) {
+            *sum += n;
+        }
+    }
+}
+
+/// The lowest ground of `map` under the rectangle of `part`.
+fn lowest_under(map: &Heightmap, part: &Placed) -> f64 {
+    const STEPS: u32 = 24;
+    let (sin, cos) = part.yaw.sin_cos();
+    let [first, second, third, fourth] = part.model.shape.rect.corners();
+    let mix = |a: f64, b: f64, t: u32| a + (b - a) * f64::from(t) / f64::from(STEPS);
+    let mut lowest = f64::INFINITY;
+    for i in 0..=STEPS {
+        for j in 0..=STEPS {
+            let x = mix(mix(first.0, second.0, i), mix(fourth.0, third.0, i), j);
+            let z = mix(mix(first.1, second.1, i), mix(fourth.1, third.1, i), j);
+            let h = map.sample_game(part.at.0 + x * cos + z * sin, part.at.1 + z * cos - x * sin);
+            lowest = lowest.min(h);
+        }
+    }
+    lowest
+}
+
+fn print_heights(name: &str, mut heights: Vec<f64>) {
+    heights.sort_by(f64::total_cmp);
+    let at = |share: usize| {
+        let i = heights.len().saturating_sub(1) * share / 100;
+        heights.get(i).copied().unwrap_or(0.0)
+    };
+    let over = |m: f64| heights.iter().filter(|h| **h > m).count();
+    println!(
+        "zero over the lowest ground, {name} ({}): median {:.2}, 90 % {:.2}, max {:.2} m; over 1 m {}, over 1.5 m {}",
+        heights.len(),
+        at(50),
+        at(90),
+        at(100),
+        over(1.0),
+        over(1.5)
+    );
+}
+
+/// Gives every main building a height where it is, alone, with all ground free (design 6.8), and counts. A refused
+/// one is tried on the rings around it, then with the lower and the smaller models of its category.
 fn heights(dir: &Path) -> Result<()> {
     let project = Project::load(dir)?;
     let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
@@ -751,39 +853,90 @@ fn heights(dir: &Path) -> Result<()> {
     let set = ModelSet::new(catalog.models());
     let choices = choose(sites, &found, &all_roles, &project, &set);
     let ground = Ground::new(&map, &vec![false; map.h.len()]);
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    let (mut step, mut seated, mut over) = (0.0_f64, 0_usize, 0_usize);
-    let mut seconds = 0.0;
+    let mut tallies: BTreeMap<String, Tally> = BTreeMap::new();
+    let (mut seconds, mut tried) = (0.0, 0_u32);
+    let (mut unshaped, mut shaped, mut faults) = (Vec::new(), Vec::new(), 0_usize);
     for (site, choice) in sites.iter().zip(&choices) {
         if choice.standing.role != Role::Main {
             continue;
         }
+        let tally = tallies
+            .entry(format!("{:?}", choice.standing.group))
+            .or_default();
+        tally.all += 1;
         let Some(model) = choice.model else {
-            *counts.entry("without a model").or_default() += 1;
+            tally.without += 1;
             continue;
         };
-        let parts = [scaled_place(site, model)];
+        let part = scaled_place(site, model);
         let started = Instant::now();
-        let found = ground.seat(&parts, MOVE_MAX_M);
+        let outcome = ground.seat(&[part], MOVE_MAX_M);
         seconds += started.elapsed().as_secs_f64();
-        let name = match &found {
-            Ok(found) if found.shaped => "shaped",
-            Ok(_) => "unshaped",
-            Err(NoHeight::TooMuchEarth) => "TooMuchEarth",
-            Err(NoHeight::Fixed) => "Fixed",
+        tried += 1;
+        let why = match outcome {
+            Ok(found) => {
+                tally.step_m = tally.step_m.max(found.step_m);
+                tally.over_step += usize::from(found.step_m > 0.4 + 1e-3);
+                let finished = found.shaped.then(|| {
+                    let mut own = ground.clone();
+                    own.take(&found);
+                    own.finish().0
+                });
+                let terrain = finished.as_ref().unwrap_or(&map);
+                faults += usize::from(check(terrain, &[part], found.zero_m).is_some());
+                let height = found.zero_m - lowest_under(terrain, &part);
+                if found.shaped {
+                    tally.shaped += 1;
+                    shaped.push(height);
+                } else {
+                    tally.unshaped += 1;
+                    unshaped.push(height);
+                }
+                continue;
+            }
+            Err(why) => why,
         };
-        *counts.entry(name).or_default() += 1;
-        if let Ok(seat) = found {
-            seated += 1;
-            step = step.max(seat.step_m);
-            over += usize::from(seat.step_m > 0.4 + 1e-3);
+        let stands = |part: Placed| ground.seat(&[part], MOVE_MAX_M).is_ok();
+        let moved = rings(part).any(stands);
+        // another model only for one that cannot just move: where it is, then on the rings
+        let other = !moved
+            && after(model, &set, shorter)
+                .into_iter()
+                .chain(after(model, &set, smaller))
+                .any(|m| {
+                    let part = scaled_place(site, m);
+                    stands(part) || rings(part).any(stands)
+                });
+        let counts = match why {
+            NoHeight::TooMuchEarth => &mut tally.too_much,
+            NoHeight::Fixed => &mut tally.fixed,
+        };
+        for (count, add) in counts.iter_mut().zip([true, moved, other]) {
+            *count += usize::from(add);
         }
     }
-    println!("main buildings: {counts:?}");
-    println!("largest step at a door: {step:.2} m; over 0.4 m: {over} of {seated}");
+    let mut sum = Tally::default();
+    for tally in tallies.values() {
+        sum.add(tally);
+    }
+    tallies.insert("all".to_string(), sum);
     println!(
-        "seat: {:.1} us each on {} m cells",
-        seconds * 1e6 / counts.values().sum::<usize>().max(1) as f64,
+        "main buildings by group: all, unshaped, shaped, without a model | refused, stands moved, then with another \
+         model: TooMuchEarth, Fixed, both | largest step, over 0.4 m"
+    );
+    for (name, t) in &tallies {
+        let both: Vec<usize> = t.too_much.iter().zip(t.fixed).map(|(a, b)| a + b).collect();
+        println!(
+            "  {name}: {}, {}, {}, {} | {:?}, {:?}, {both:?} | {:.2}, {}",
+            t.all, t.unshaped, t.shaped, t.without, t.too_much, t.fixed, t.step_m, t.over_step
+        );
+    }
+    print_heights("unshaped", unshaped);
+    print_heights("shaped", shaped);
+    println!("seated buildings that check finds at fault: {faults}");
+    println!(
+        "seat: {:.1} us each at the own place, {} m cells",
+        seconds * 1e6 / f64::from(tried.max(1)),
         map.cell_m
     );
     Ok(())

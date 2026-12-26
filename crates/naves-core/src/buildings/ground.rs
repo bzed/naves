@@ -22,6 +22,13 @@
 //! entrance lies in: the ground there is made of them, so they keep the bounds. Further out the bounds widen by
 //! [`SLOPE`] times the distance from the pad, the way back to the terrain.
 //!
+//! # The zero
+//!
+//! Where the ground under the building fits as it is, the zero is the mean ground, held to the bounds. Else it is the
+//! one whose largest change of a height, under the building or in the slope, is smallest, and of those within 1 cm of
+//! it the nearest to the mean ground. So cut and fill are lopsided as the bounds are, and a building is only refused
+//! for too much earth when no zero can do it.
+//!
 //! # Several parts
 //!
 //! A palace is several models ([`Placed`]) with one zero: the bounds are those of all parts at once.
@@ -66,6 +73,8 @@ const FRONT_M: f64 = 2.0;
 const SAMPLE_M: f64 = 0.5;
 /// A side of a building longer than this is no building.
 const SIDE_MAX_M: f64 = 1000.0;
+/// Zeros whose largest changes of a height differ by less than this are as good as each other.
+const SAME_EARTH_M: f64 = 0.01;
 /// Heights and ranges closer than this are the same.
 const SAME_M: f64 = 1e-3;
 /// How far the ground may be beyond a bound before [`check`] calls it a fault.
@@ -511,6 +520,71 @@ struct Want {
     over: f64,
 }
 
+/// What the vertices seen so far ask of the zero `z`. A vertex that has to lie between `z - d` and `z + u` moves
+/// by `max(held, z - (base + d), (base - u) - z)`, at least 0, where `held` is what a neighbour already asks of it.
+/// So the largest move of all is made of the same three terms, and convex in `z`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Limits {
+    /// The zero may not be under this, for held ground and neighbours.
+    from: f64,
+    /// Nor over this.
+    to: f64,
+    /// The smallest `base + d`.
+    cut: f64,
+    /// The largest `base - u`.
+    fill: f64,
+    /// The largest `held`.
+    held: f64,
+}
+
+impl Limits {
+    fn new() -> Limits {
+        Limits {
+            from: f64::NEG_INFINITY,
+            to: f64::INFINITY,
+            cut: f64::INFINITY,
+            fill: f64::NEG_INFINITY,
+            held: 0.0,
+        }
+    }
+
+    /// Takes in a vertex of height `base` that may be between `lo` and `hi` and wants `want`.
+    fn add(&mut self, base: f64, (lo, hi): (f64, f64), want: Want) {
+        self.from = self.from.max(lo - want.over);
+        self.to = self.to.min(hi - want.under);
+        self.cut = self.cut.min(base - want.under);
+        self.fill = self.fill.max(base - want.over);
+        self.held = self.held.max(lo - base).max(base - hi);
+    }
+
+    fn largest(&self, z: f64) -> f64 {
+        self.held.max(z - self.cut).max(self.fill - z).max(0.0)
+    }
+
+    /// The zero with the smallest largest move; of those within [`SAME_EARTH_M`] of it the nearest to `mean`.
+    fn best(&self, mean: f64, max_move_m: f64) -> Result<f64, NoHeight> {
+        if self.from > self.to + SAME_M {
+            return Err(NoHeight::Fixed);
+        }
+        let to = self.to.max(self.from);
+        let middle = f64::midpoint(self.cut, self.fill).max(self.from).min(to);
+        let least = self.largest(middle);
+        if least > max_move_m + SAME_M {
+            return Err(NoHeight::TooMuchEarth);
+        }
+        let allowed = (least + SAME_EARTH_M).min(max_move_m.max(least));
+        Ok(mean
+            .max((self.fill - allowed).max(self.from))
+            .min((self.cut + allowed).min(to)))
+    }
+}
+
+/// The vertices a zero changes or looks at: their range and new height.
+struct Spread {
+    seen: BTreeMap<usize, (f64, f64, f64)>,
+    changed: bool,
+}
+
 /// What a part asks of the vertices around it.
 struct Pad {
     /// The vertices of the pad and how far down each may be.
@@ -744,41 +818,78 @@ impl<'a> Ground<'a> {
             .flat_map(|pad| pad.flat.keys())
             .map(|&v| (v, want(v)))
             .collect();
-        let (mut from, mut to) = (f64::NEG_INFINITY, f64::INFINITY);
-        for (&v, w) in &flat {
+        let mut limits = Limits::new();
+        for (&v, &w) in &flat {
             if !self.base_at(v).is_finite() {
                 return Err(NoHeight::Fixed);
             }
-            let (lo, hi) = self.range(v);
-            from = from.max(lo - w.over);
-            to = to.min(hi - w.under);
+            limits.add(self.base_at(v), self.range(v), w);
         }
-        if from > to + SAME_M {
-            return Err(NoHeight::Fixed);
-        }
-        let zero = mean.max(from).min(to.max(from));
-        // outwards from the pad, as far as the ground changes
+        // the slope reaches further or less far with another zero, and what it meets counts too: look again until
+        // nothing new is asked
+        let mut zero = limits.best(mean, max_move_m)?;
+        let spread = loop {
+            let before = limits;
+            let spread = self.spread(grid, &flat, &want, zero, &mut limits, mean, max_move_m)?;
+            if limits == before {
+                break spread;
+            }
+            zero = limits.best(mean, max_move_m)?;
+        };
+        let height = |v| spread.seen.get(&v).map_or_else(|| self.now(v), |s| s.2);
+        Ok(Seat {
+            zero_m: zero,
+            shaped: spread.changed,
+            step_m: step(grid, self.base, shapes, zero, &height),
+            ranges: spread
+                .seen
+                .iter()
+                .map(|(&v, &(lo, hi, _))| (v, narrow(lo), narrow(hi)))
+                .collect(),
+        })
+    }
+
+    /// Outwards from the pad, as far as the ground changes with this zero. What every vertex met asks of the zero
+    /// goes into `limits`; the error says that no zero can give them all.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one step of the search for the zero"
+    )]
+    fn spread(
+        &self,
+        grid: Grid,
+        flat: &BTreeMap<usize, Want>,
+        want: &impl Fn(usize) -> Want,
+        zero: f64,
+        limits: &mut Limits,
+        mean: f64,
+        max_move_m: f64,
+    ) -> Result<Spread, NoHeight> {
         let mut queue: VecDeque<usize> = flat.keys().copied().collect();
-        let mut seen: BTreeMap<usize, (f64, f64, f64)> = BTreeMap::new();
-        let mut changed = false;
         let mut waiting: BTreeSet<usize> = flat.keys().copied().collect();
+        let mut found = Spread {
+            seen: BTreeMap::new(),
+            changed: false,
+        };
         while let Some(v) = queue.pop_front() {
-            if !self.base_at(v).is_finite() {
+            let base = self.base_at(v);
+            if !base.is_finite() {
                 continue;
             }
             let w = flat.get(&v).copied().unwrap_or_else(|| want(v));
             let (lo, hi) = self.range(v);
+            let before = *limits;
+            limits.add(base, (lo, hi), w);
+            if *limits != before {
+                // ends the search where the slope would run up a mountain
+                limits.best(mean, max_move_m)?;
+            }
             let (lo, hi) = (lo.max(zero + w.under), hi.min(zero + w.over));
-            if lo > hi + SAME_M {
-                return Err(NoHeight::Fixed);
-            }
-            let new = self.base_at(v).max(lo).min(hi.max(lo));
-            if (new - self.base_at(v)).abs() > max_move_m + SAME_M {
-                return Err(NoHeight::TooMuchEarth);
-            }
-            seen.insert(v, (lo, hi.max(lo), new));
+            let hi = hi.max(lo);
+            let new = base.max(lo).min(hi);
+            found.seen.insert(v, (lo, hi, new));
             if (new - self.now(v)).abs() > SAME_M {
-                changed = true;
+                found.changed = true;
                 let (col, row) = (v % grid.size, v / grid.size);
                 for r in row.saturating_sub(1)..=(row + 1).min(grid.size - 1) {
                     for c in col.saturating_sub(1)..=(col + 1).min(grid.size - 1) {
@@ -790,22 +901,19 @@ impl<'a> Ground<'a> {
                 }
             }
         }
-        let height = |v| seen.get(&v).map_or_else(|| self.now(v), |s| s.2);
-        Ok(Seat {
-            zero_m: zero,
-            shaped: changed,
-            step_m: step(grid, self.base, shapes, zero, &height),
-            ranges: seen
-                .iter()
-                .map(|(&v, &(lo, hi, _))| (v, narrow(lo), narrow(hi)))
-                .collect(),
-        })
+        Ok(found)
     }
 
-    /// For what the user put there: never fails; just high enough that no ground shows inside. The ground under it
-    /// stays as it is. Without data there the zero is 0.
+    /// For what the user put there: never fails. Its free ground is shaped as for any building, however much earth
+    /// that takes. Where no height satisfies the bounds, it stands just high enough that no ground shows inside and
+    /// the ground stays as it is; without data there the zero is 0.
     #[must_use]
     pub fn seat_anyway(&self, parts: &[Placed]) -> Seat {
+        self.seat(parts, f64::INFINITY)
+            .unwrap_or_else(|_| self.seat_as_it_is(parts))
+    }
+
+    fn seat_as_it_is(&self, parts: &[Placed]) -> Seat {
         let shapes = Self::shapes(parts).unwrap_or_default();
         let grid = Grid::of(self.base);
         let now = |v| self.now(v);

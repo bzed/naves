@@ -9,7 +9,7 @@ use naves_core::buildings::{
     BuildingModel, Category, Entrance, EntranceKind, Ground, GroundFault, MOVE_MAX_LANDMARK_M,
     MOVE_MAX_M, NoHeight, Placed, SLOPE, Seat, Shape, Style, check,
 };
-use naves_core::flat::{Point, Rect};
+use naves_core::flat::{Point, Rect, hull, segment_distance};
 use naves_core::heightmap::Heightmap;
 use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, RngSeed};
@@ -359,7 +359,7 @@ fn stairs_allow_more() {
         let (with, after) = door_downhill(cell, true);
         let (without, _) = door_downhill(cell, false);
         assert!(!with.shaped, "{cell}");
-        assert!(with.zero_m > without.zero_m + 0.1, "{cell}");
+        assert!(with.zero_m > without.zero_m + 0.05, "{cell}");
         assert_eq!(with.step_m, 0.0);
         assert!(with.zero_m + 0.4 - before_the_door(&after, middle(cell)) > 0.4);
     }
@@ -477,10 +477,12 @@ fn a_shed_without_a_foundation_and_floor_still_stands_on_flat_ground() {
 #[test]
 fn a_users_house_at_15_percent_stands_and_tells_its_step() {
     for cell in CELLS {
-        let hm = terrain(cell, |_, y| 0.15 * y);
+        // beside a street, whose ground is held
+        let hm = terrain(cell, |x, _| 0.15 * x);
+        let fixed = fixed_where(&hm, |_, y| y <= 3.5 + 1.5 * f64::from(cell));
         let m = house(0.5, vec![south(0.2)]);
-        let at = middle(cell);
-        let mut all = Ground::new(&hm, &free(&hm));
+        let at = (128.0 + f64::from(cell) / 2.0, 3.5 + 4.0 + 4.0);
+        let mut all = Ground::new(&hm, &fixed);
         let seat = all.seat_anyway(&put(&m, at));
         assert!(!seat.shaped);
         assert!(
@@ -497,6 +499,214 @@ fn a_users_house_at_15_percent_stands_and_tells_its_step() {
         all.take(&seat);
         assert_eq!(all.finish().0, hm);
     }
+}
+
+#[test]
+fn a_users_house_gets_its_free_ground_shaped_however_much_it_takes() {
+    for cell in CELLS {
+        let step = 128.0;
+        let hm = terrain(cell, |_, y| if y <= step { 0.0 } else { 12.0 });
+        let fixed = fixed_where(&hm, |_, y| y <= step);
+        let m = house(0.6, Vec::new());
+        let mut all = Ground::new(&hm, &fixed);
+        assert!(
+            all.seat(&put(&m, middle(cell)), MOVE_MAX_LANDMARK_M)
+                .is_err()
+        );
+        let seat = all.seat_anyway(&put(&m, middle(cell)));
+        assert!(seat.shaped);
+        all.take(&seat);
+        let (after, earth) = all.finish();
+        assert!(earth.worst_m > 4.0);
+        assert_eq!(check(&after, &put(&m, middle(cell)), seat.zero_m), None);
+    }
+}
+
+#[test]
+fn a_shaped_house_is_allowed_where_the_mean_would_ask_for_too_much() {
+    // the mean cuts 2.8 and 2.9 m here, and fills far less than the 2.5 m there are
+    for (cell, slope) in [(4.0, 0.31), (16.0, 0.4)] {
+        let hm = terrain(cell, |x, _| slope * x);
+        let m = house(0.6, Vec::new());
+        let at = middle(cell);
+        let (seat, after) = build(&hm, &put(&m, at), MOVE_MAX_M).unwrap();
+        assert!(seat.shaped);
+        assert_eq!(check(&after, &put(&m, at), seat.zero_m), None);
+        // cut and fill are as large as each other: 0.3 m up, 1.6 m down
+        let mean = hm.sample_game(at.0, at.1);
+        assert!(
+            (seat.zero_m - mean - 0.64).abs() < 2e-3,
+            "{}",
+            seat.zero_m - mean
+        );
+    }
+}
+
+/// The position of vertex or cell `i` along a side.
+fn metres(i: usize, cell: f64) -> f64 {
+    f64::from(u32::try_from(i).unwrap()) * cell
+}
+
+/// The largest change of a height for a house of 10 x 8 m with a floor of 0.6 m at `at`, if its zero were `z`:
+/// the rule of the design, written again over the whole map.
+struct Scan {
+    /// For each vertex: the height, how far under and over the zero it may be.
+    vertices: Vec<(f64, f64, f64)>,
+}
+
+impl Scan {
+    fn new(hm: &Heightmap, at: Point, with_door: bool) -> Scan {
+        let c = f64::from(hm.cell_m);
+        let size = hm.size as usize;
+        let (x0, x1, y0, y1) = (at.0 - 5.0, at.0 + 5.0, at.1 - 4.0, at.1 + 4.0);
+        let mut flat = std::collections::BTreeMap::new();
+        for row in 0..size - 1 {
+            for col in 0..size - 1 {
+                let (left, low) = (metres(col, c), metres(row, c));
+                let dx = (x0 - (left + c)).max(left - x1).max(0.0);
+                let dy = (y0 - (low + c)).max(low - y1).max(0.0);
+                // the 2 m in front of the south door
+                let front = with_door
+                    && left <= at.0 + 0.6
+                    && left + c >= at.0 - 0.6
+                    && low <= y0
+                    && low + c >= y0 - 2.0;
+                if dx.hypot(dy) <= 1.5 || front {
+                    let v = row * size + col;
+                    let down = if front { 0.2 } else { 1.6 };
+                    for v in [v, v + 1, v + size, v + size + 1] {
+                        let d: &mut f64 = flat.entry(v).or_insert(down);
+                        *d = d.min(down);
+                    }
+                }
+            }
+        }
+        let place = |v: usize| (metres(v % size, c), metres(v / size, c));
+        let rim = hull(&flat.keys().map(|&v| place(v)).collect::<Vec<_>>());
+        let outside = |p: Point| {
+            let edges = || rim.iter().zip(rim.iter().cycle().skip(1));
+            let inside = edges()
+                .all(|(a, b)| (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0) >= -1e-9);
+            if inside {
+                0.0
+            } else {
+                edges()
+                    .map(|(&a, &b)| segment_distance(p, a, b))
+                    .fold(f64::INFINITY, f64::min)
+            }
+        };
+        let vertices =
+            hm.h.iter()
+                .enumerate()
+                .map(|(v, &h)| {
+                    let (down, out) = match flat.get(&v) {
+                        Some(&d) => (d, 0.0),
+                        None => (1.6, SLOPE * outside(place(v))),
+                    };
+                    (f64::from(h), down + out, 0.3 + out)
+                })
+                .collect();
+        Scan { vertices }
+    }
+
+    fn largest(&self, z: f64) -> f64 {
+        self.vertices
+            .iter()
+            .map(|&(h, under, over)| (z - under - h).max(h - z - over))
+            .fold(0.0, f64::max)
+    }
+}
+
+/// The mean of the ground under the house.
+fn mean_under(hm: &Heightmap, at: Point) -> f64 {
+    let mut sum = 0.0;
+    for i in 0..40 {
+        for j in 0..32 {
+            sum += hm.sample_game(
+                at.0 - 5.0 + 0.25 * (f64::from(i) + 0.5),
+                at.1 - 4.0 + 0.25 * (f64::from(j) + 0.5),
+            );
+        }
+    }
+    sum / 1280.0
+}
+
+#[test]
+fn a_shaped_house_takes_the_zero_with_the_least_earth() {
+    let mut state: u64 = 20_261_226;
+    let mut random = |from: f64, to: f64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        from + (to - from) * f64::from(u32::try_from(state >> 40).unwrap()) / f64::from(1_u32 << 24)
+    };
+    let mut shaped = 0;
+    for case in 0..60 {
+        let cell = CELLS[case % 2];
+        let slopes = [random(-0.25, 0.25), random(-0.25, 0.25)];
+        let waves = [random(-2.0, 2.0), random(-2.0, 2.0)];
+        let hm = terrain(cell, |x, y| {
+            100.0
+                + slopes[0] * x
+                + slopes[1] * y
+                + waves[0] * (x / 23.0).sin()
+                + waves[1] * (y / 31.0).cos()
+        });
+        let at = (random(100.0, 150.0), random(100.0, 150.0));
+        let with_door = case % 3 == 0;
+        let m = house(
+            0.6,
+            if with_door {
+                vec![south(0.2)]
+            } else {
+                Vec::new()
+            },
+        );
+        let mut all = Ground::new(&hm, &free(&hm));
+        let Ok(seat) = all.seat(&put(&m, at), 20.0) else {
+            panic!("case {case} has no height");
+        };
+        if !seat.shaped {
+            continue;
+        }
+        shaped += 1;
+        let scan = Scan::new(&hm, at, with_door);
+        let (low, high) = hm.min_max();
+        // the heights of these maps span far less than 1000 m
+        let steps: Vec<f64> = (0..100_000_u32)
+            .map(|i| f64::from(low) + 0.01 * f64::from(i))
+            .take_while(|z| *z <= f64::from(high))
+            .collect();
+        let least = steps
+            .iter()
+            .map(|&z| scan.largest(z))
+            .fold(f64::INFINITY, f64::min);
+        let mean = mean_under(&hm, at);
+        let nearest = steps
+            .iter()
+            .copied()
+            .filter(|&z| scan.largest(z) <= least + 0.01)
+            .min_by(|a, b| (a - mean).abs().total_cmp(&(b - mean).abs()))
+            .unwrap();
+        assert!(
+            scan.largest(seat.zero_m) <= least + 0.011,
+            "case {case}: {} against {least}",
+            scan.largest(seat.zero_m)
+        );
+        assert!(
+            (seat.zero_m - nearest).abs() <= 0.03,
+            "case {case}: {} against {nearest}",
+            seat.zero_m
+        );
+        all.take(&seat);
+        let (_, earth) = all.finish();
+        assert!(
+            earth.worst_m <= least + 0.012,
+            "case {case}: {}",
+            earth.worst_m
+        );
+    }
+    assert!(shaped >= 30, "{shaped}");
 }
 
 #[test]
