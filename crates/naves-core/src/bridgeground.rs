@@ -460,6 +460,8 @@ mod tests {
             earthwork: true,
             link: false,
             unclassified: false,
+            small_street: false,
+            look: crate::catalog::RoadLook::Own,
             path: false,
             ways: Vec::new(),
         }

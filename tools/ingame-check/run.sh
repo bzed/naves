@@ -14,14 +14,18 @@
 # /var/tmp or /tmp and gets the shots, index.md, contact sheets (sheet1.png ...), the server tree and logs.
 # The same sites.json gives the same sites, so a later run is comparable with an earlier one.
 #
-# What it never does: edit, replace or delete a file of the player's settings (it only compares
-# Documents/DayZ/steamuser_settings.DayZProfile before and after and fails on any difference but the
-# lastMP* lines the game writes by itself); pass -name= or -profiles= to the client; start a game
-# while one is running; use the default ports. Its own files in the client's profile folder (nc_*.txt)
-# are removed again, and so is every symlink it made in the DayZ install. Client, server and sway are
-# stopped when it ends, also on failure.
+# What it never does: edit, replace or delete a file of the player's settings, with one exception: a key
+# preset (*.dayz_preset_*.xml) that the run's own client rewrote is put back from the copy made at the start
+# (see presets.sh). It only compares Documents/DayZ/steamuser_settings.DayZProfile before and after and fails
+# on any difference but the lastMP* lines the game writes by itself.
 #
-# Needs: dayzmake 2.0.0 or newer, sway, grim, ImageMagick (montage), python3, a DayZ client (app 221100),
+# It also never passes -name= or -profiles= to the client, starts a game while one is running or uses the
+# default ports. Its own files in the client's profile folder (nc_*.txt) are removed again, and so is every
+# symlink it made in the DayZ install. Client, server and sway are stopped when it ends, also on failure.
+# One run at a time for a player's profile folder, and for an out folder (flock).
+#
+# Needs: dayzmake 2.0.0 or newer, sway, grim, ImageMagick (montage), python3, coreutils 9.5 or newer
+# (mv --exchange, also supported by the file system of the player's profile folder), a DayZ client (app 221100),
 # the DayZ Server (app 223350) and Proton as for dayz-client-headless.sh of the dayz-dev skill.
 # Environment: STEAM_ROOT (default ~/.steam/debian-installation), DAYZ_DEV_SCRIPTS (the dayz-dev skill's
 # scripts folder, default ~/.claude/skills/dayz-dev/scripts), RES (the headless output's size; defaults to the
@@ -52,6 +56,10 @@ HERE=$(cd "$(dirname "$0")" && pwd -P)
 . "$HERE/client_env.sh"
 # shellcheck source=tools/ingame-check/mods.sh
 . "$HERE/mods.sh"
+# shellcheck source=tools/ingame-check/presets.sh
+. "$HERE/presets.sh"
+# shellcheck source=tools/ingame-check/traps.sh
+. "$HERE/traps.sh"
 STEAM_ROOT=${STEAM_ROOT:-$HOME/.steam/debian-installation}
 SCRIPTS=${DAYZ_DEV_SCRIPTS:-$HOME/.claude/skills/dayz-dev/scripts}
 INSTALL=$STEAM_ROOT/steamapps/common/DayZ
@@ -60,7 +68,7 @@ DOCS=$PFX/Documents/DayZ
 CLIENT_PROFILE=$PFX/AppData/Local/DayZ
 SETTINGS=steamuser_settings.DayZProfile
 
-for tool in dayzmake sway grim montage python3 free; do
+for tool in dayzmake sway grim montage python3 free flock pgrep; do
   command -v "$tool" >/dev/null || die "$tool not found"
 done
 for s in free-ports.sh make-server-tree.sh dayz-client-headless.sh find-dayzserver.sh; do
@@ -68,6 +76,10 @@ for s in free-ports.sh make-server-tree.sh dayz-client-headless.sh find-dayzserv
 done
 [ -f "$DOCS/$SETTINGS" ] || die "no $DOCS/$SETTINGS: has the game been started once?"
 [ -d "$CLIENT_PROFILE" ] || die "no client profile folder $CLIENT_PROFILE"
+# before the check for a running client and the copy of the player's files: no second run beside this one
+lock_run "$DOCS" "$OUT" || exit 1
+exchange_works "$DOCS" || die "two files in $DOCS cannot be exchanged (mv --exchange), which the run needs to put the" \
+  "player's key presets back: it takes coreutils 9.5 or newer and a file system that can do it"
 
 MODS=("$BUILD"/@naves_*)
 [ ${#MODS[@]} -eq 1 ] && [ -d "${MODS[0]}" ] || die "$BUILD must hold exactly one @naves_<world> folder"
@@ -83,7 +95,7 @@ check_mod_links "$INSTALL" || exit 1
 # the game needs memory; one game at a time (the client script refuses a second one itself)
 avail=$(free -g | awk '/^Mem:/ {print $7}')
 [ "$avail" -ge "${MIN_FREE_GB:-20}" ] || die "only $avail GB of memory available (MIN_FREE_GB=${MIN_FREE_GB:-20})"
-"$SCRIPTS/dayz-client-headless.sh" status >/dev/null || die "a DayZ client is already running; one game at a time"
+[ -z "$(running_clients)" ] || die "a DayZ client is already running; one game at a time"
 for f in nc_cam.txt nc_cam.txt.tmp nc_ack.txt nc_client.txt; do
   [ ! -e "$CLIENT_PROFILE/$f" ] || die "$CLIENT_PROFILE/$f exists and is not ours; look at it before running"
 done
@@ -103,14 +115,14 @@ STATE=$OUT/client-state
 CAM=$OUT/cam
 LINKS=()
 LINK_TARGETS=()
+# the mark of this run's client and everything it starts (presets.sh)
+RUN_TOKEN=$$-$(date +%s%N)-$RANDOM$RANDOM
 SERVER_PID=
 START_OUTCOME=
 START_TIME=
 
 # --- the player's settings: copy before, compare after -------------------------------------------------
-rm -rf "$OUT/documents-before"
-mkdir -p "$OUT/documents-before"
-for f in "$DOCS"/*; do [ -f "$f" ] && cp -p "$f" "$OUT/documents-before/"; done
+copy_documents "$DOCS" "$OUT"
 
 check_settings() {
   local changed=0 f
@@ -123,6 +135,7 @@ check_settings() {
   fi
   for f in "$OUT"/documents-before/*; do
     [ "$(basename "$f")" = "$SETTINGS" ] && continue
+    case $f in *.dayz_preset_*.xml) continue ;; esac # restore_presets
     cmp -s "$f" "$DOCS/$(basename "$f")" || echo "note: the game itself rewrote $(basename "$f")" >&2
   done
   return $changed
@@ -134,15 +147,17 @@ own_clients() {
   display=$(cat "$STATE/wayland-display" 2>/dev/null) || return 0
   [ -n "$display" ] || return 0
   for pid in $(pgrep -f '[D]ayZ_x64\.exe'); do
-    tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qxF "WAYLAND_DISPLAY=$display" && echo "$pid"
+    tr '\0' '\n' < "${NAVES_PROC_ROOT:-/proc}/$pid/environ" 2>/dev/null | grep -qxF "WAYLAND_DISPLAY=$display" && echo "$pid"
   done
   return 0
 }
 
 # --- clean up: always ----------------------------------------------------------------------------------
+# Called once, by the traps of traps.sh, with the signals ignored (what it starts inherits that, and none of it
+# needs them).
 cleanup() {
-  local status=$? pid alive
-  trap - EXIT INT TERM
+  local status=$1 pid alive
+  trap - EXIT
   set +e
   # the one line of this start for starts.tsv; a client that connected and is gone before a failed end crashed
   if [ -n "$START_OUTCOME" ]; then
@@ -152,22 +167,32 @@ cleanup() {
     record_start "$OUT" "$START_OUTCOME" "$STATE/game.log" "$START_TIME" "$CLIENT_PROFILE"
   fi
   "$SCRIPTS/dayz-client-headless.sh" stop "$STATE" 2>/dev/null
+  # Only the client of this run's own session: the player may be running DayZ at the same time, and a name match
+  # (pgrep DayZ_x64.exe) would kill their game too. Ours is the one whose WAYLAND_DISPLAY is our sway's.
+  for _ in $(seq 1 30); do [ -z "$(own_clients)" ] && break; sleep 1; done
+  for pid in $(own_clients); do echo "warning: the client of this run is still running, killing $pid" >&2; kill -9 "$pid"; done
+  # the player's files now, while little can get in between: the server is stopped afterwards
+  wait_own_gone "$STATE" "$OUT"
+  stop_preset_watch "$OUT"
+  check_settings || status=1
+  # after check_settings: it may rename the copy
+  restore_presets "$DOCS" "$OUT" "$STATE" || status=1
+  report_clients "$OUT"
   if [ -n "$SERVER_PID" ]; then
     kill -- "-$SERVER_PID" 2>/dev/null || kill "$SERVER_PID" 2>/dev/null
     for _ in $(seq 1 20); do kill -0 "$SERVER_PID" 2>/dev/null || break; sleep 1; done
     kill -9 -- "-$SERVER_PID" 2>/dev/null || kill -9 "$SERVER_PID" 2>/dev/null
   fi
-  # Only the client of this run's own session: the player may be running DayZ at the same time, and a name match
-  # (pgrep DayZ_x64.exe) would kill their game too. Ours is the one whose WAYLAND_DISPLAY is our sway's.
-  for _ in $(seq 1 30); do [ -z "$(own_clients)" ] && break; sleep 1; done
-  for pid in $(own_clients); do echo "warning: the client of this run is still running, killing $pid" >&2; kill -9 "$pid"; done
   unlink_ours
   rm -f "$CLIENT_PROFILE/nc_cam.txt" "$CLIENT_PROFILE/nc_cam.txt.tmp" "$CLIENT_PROFILE/nc_ack.txt" \
     "$CLIENT_PROFILE/nc_client.txt"
-  check_settings || status=1
-  exit $status
+  exit "$status"
 }
-trap cleanup EXIT INT TERM
+# Of a killed run in this out folder, before anything can call the cleanup: its stop would send TERM to whatever has
+# the number in sway.pid now; and until our client runs, every client is a foreign one, whatever display it names.
+rm -f -- "$STATE/sway.pid" "$STATE/wayland-display"
+set_cleanup_traps
+start_preset_watch "$DOCS" "$OUT" "$STATE"
 
 # --- the helper mod, signed with a key made here -------------------------------------------------------
 rm -rf "$CAM"
@@ -241,7 +266,7 @@ CFG
 
 # --- start the server ----------------------------------------------------------------------------------
 (cd "$TREE" && ulimit -c 0 && exec setsid ./DayZServer -config=serverDZ.cfg -profiles=profiles \
-  "$(mod_option "$MOD_NAME" @NavesCam)" -port="$GAME" -nosplash -nopause -dologs >"$OUT/server.log" 2>&1) &
+  "$(mod_option "$MOD_NAME" @NavesCam)" -port="$GAME" -nosplash -nopause -dologs >"$OUT/server.log" 2>&1) 8<&- 9<&- &
 SERVER_PID=$!
 echo "server pid $SERVER_PID"
 ready=0
@@ -298,7 +323,8 @@ done
 rm -rf "$STATE"
 START_TIME=$(date +%s)
 START_OUTCOME=failed_to_start
-"$SCRIPTS/dayz-client-headless.sh" start "$STATE" "$(mod_option "$MOD_NAME" @NavesCam)" -connect=127.0.0.1 -port="$GAME"
+NAVES_INGAME_RUN=$RUN_TOKEN "$SCRIPTS/dayz-client-headless.sh" start "$STATE" "$(mod_option "$MOD_NAME" @NavesCam)" \
+  -connect=127.0.0.1 -port="$GAME" 8<&- 9<&-
 START_OUTCOME=timeout
 connected=0
 seen=0

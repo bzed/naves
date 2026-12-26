@@ -34,8 +34,8 @@ use crate::netclean::carriageway::{KeptCarriageways, MergedCarriageways, merge_c
 use crate::netclean::island::{CollapsedIsland, KeptIsland, collapse_islands};
 use crate::netclean::square::{NotSquared, SquaredJoin, square_joins};
 use crate::roadnet::{
-    Ring, RoadGraph, Stretch, crossings_of, family_rank, join_rails, line_crossings,
-    polyline_length, split_rails, through_arms,
+    Ring, RoadGraph, Stretch, crossings_of, join_rails, line_crossings, polyline_length,
+    split_rails, stretch_rank, through_arms,
 };
 
 /// The furthest a sidepath runs from its road, in map metres.
@@ -737,7 +737,7 @@ fn judge(
             .stretches
             .iter()
             .filter(|s| (s.start == n || s.end == n) && !inside(s))
-            .map(|s| family_rank(s.family))
+            .map(stretch_rank)
             .min()
             .unwrap_or(u8::MAX)
     };
@@ -1409,6 +1409,8 @@ mod tests {
                 earthwork: true,
                 link: false,
                 unclassified: false,
+                small_street: false,
+                look: crate::catalog::RoadLook::Own,
                 path: false,
                 ways: Vec::new(),
             }],

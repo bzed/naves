@@ -21,7 +21,9 @@ use crate::heightmap::Heightmap;
 use crate::limits::{CROSS_FALL_AIM, grade_ceiling};
 use crate::lot::LotSurface;
 use crate::netclean::CutAccess;
-use crate::profile::{ON_ROAD_M, RoadStrip, chain_holds, meeting_bounds, meeting_on, rank};
+use crate::profile::{
+    ON_ROAD_M, RoadStrip, chain_holds, meeting_bounds, meeting_on, rank, rank_small_streets,
+};
 use crate::roadnet::{Levelled, Ring, RoadGraph, polyline_length};
 use crate::roadplace::{Overlay, PlacedKind, PlacedNetwork};
 
@@ -779,7 +781,8 @@ fn find_root(parent: &[usize], mut i: usize) -> usize {
 #[must_use]
 pub fn find_junctions(net: &PlacedNetwork, graph: &RoadGraph, base: &Heightmap) -> Junctions {
     let _span = tracing::debug_span!("fn.junctions.find_junctions").entered();
-    let lines = lines_of(net);
+    let mut lines = lines_of(net);
+    rank_small_streets(lines.iter_mut().map(|l| &mut l.strip), net, graph);
     let mut claimed = BTreeSet::new();
     let mut raw = crossing_junctions(graph, &net.overlays, &lines, &mut claimed);
     end_junctions(&lines, &claimed, &mut raw);
@@ -1186,7 +1189,7 @@ fn one_junction(
             .arms
             .iter()
             .filter_map(|a| lines.get(a.line))
-            .map(|l| rank(l.family))
+            .map(|l| l.strip.rank)
             .fold(top_rank, u8::max);
         let own_patch = if r.kind == JunctionKind::Piece {
             r.arms.iter().map(|a| a.half).fold(0.0, f64::max)

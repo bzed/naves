@@ -17,6 +17,7 @@ fn straight(top_half: f64) -> EndUnder {
         top: vec![(-50.0, 0.0), (50.0, 0.0)],
         top_half,
         top_family: None,
+        top_look: naves_core::catalog::RoadLook::Own,
     }
 }
 
@@ -64,6 +65,7 @@ fn the_band_of_a_bent_road_follows_the_bend() {
         top: vec![(-50.0, 0.0), (0.0, 0.0), (50.0 * a.cos(), 50.0 * a.sin())],
         top_half: 3.5,
         top_family: None,
+        top_look: naves_core::catalog::RoadLook::Own,
     };
     let (x, y) = (20.0 * a.cos() - a.sin(), 20.0 * a.sin() + a.cos());
     // square to the second leg, pointing into it
@@ -78,6 +80,7 @@ fn bad_input_is_never_covered() {
         top: vec![(0.0, 0.0)],
         top_half: 2.5,
         top_family: None,
+        top_look: naves_core::catalog::RoadLook::Own,
     };
     assert!(exposure(end(0.0, 0.0, 180.0), 2.5, &point).is_infinite());
     assert!(exposure(end(0.0, 0.0, 180.0), f64::NAN, &straight(2.5)).is_infinite());
@@ -402,6 +405,7 @@ fn a_cap_whose_visible_line_never_reaches_the_road_is_no_cap() {
         top: vec![(0.0, 0.0)],
         top_half: 2.5,
         top_family: None,
+        top_look: naves_core::catalog::RoadLook::Own,
     };
     assert!(!cap_fits(from_the_north(3.0), cap, 1.0, &nowhere));
     assert!(cap_miss(from_the_north(3.0), cap, 1.0, &nowhere).is_infinite());
@@ -432,6 +436,7 @@ fn a_cap_goes_deep_under_a_road_that_looks_like_its_own() {
     ] {
         let under = EndUnder {
             top_family,
+            top_look: naves_core::catalog::RoadLook::Own,
             ..straight(3.5)
         };
         let cap = cap_of(Family::City);
@@ -447,4 +452,30 @@ fn a_cap_goes_deep_under_a_road_that_looks_like_its_own() {
         assert!((reach - wanted).abs() < 0.1, "{top_family:?}: {reach}");
         assert!(cap_fits(join, cap, 1.0, &under));
     }
+}
+
+#[test]
+fn the_depth_of_a_cap_is_not_searched_past_where_the_road_has_left_the_one_above() {
+    // a loop that ends under its own beginning: it leaves the road above and comes back to it 40 m further on, where
+    // a cap would lie exactly right. A cap there would cut the whole loop off.
+    let under = straight(2.5);
+    let cap = cap_of(Family::City);
+    let looped = |depth: f64| match depth {
+        d if d < 3.0 => from_the_north(d),
+        d if d < 40.0 => from_the_north(d),
+        d if d < 44.0 => from_the_north(3.97),
+        d => from_the_north(d),
+    };
+    let straight_line = best_cap_depth(20.0, cap, 1.0, &under, from_the_north).expect("searched");
+    let found = best_cap_depth(80.0, cap, 1.0, &under, looped).expect("searched");
+    assert!((found.1 - straight_line.1).abs() < 1e-9, "{found:?}");
+
+    // and where the loop leaves before the best place, the depth stays short of it
+    let early = |depth: f64| match depth {
+        d if d < 2.0 => from_the_north(d),
+        d if d < 40.0 => from_the_north(d + 20.0),
+        _ => from_the_north(3.97),
+    };
+    let found = best_cap_depth(80.0, cap, 1.0, &under, early).expect("searched");
+    assert!(found.1 < 2.0, "{found:?}");
 }

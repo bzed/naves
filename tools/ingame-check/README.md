@@ -96,11 +96,38 @@ loaded: a mod that they require, but that no model of the map comes from, is not
 
 ## What it protects
 
-- It refuses to start while a DayZ client runs, with less than 20 GB of free memory, or if it would overwrite
+- It refuses to start while a DayZ client runs (also `DayZDiag`), with less than 20 GB of free memory, or if it would overwrite
   a file it did not make.
-- It copies the player's files in `Documents/DayZ/` before and compares `steamuser_settings.DayZProfile` after:
-  any difference apart from the `lastMP*` lines that the game writes when it connects fails the run. It never
-  edits, replaces or deletes those files.
+- It copies the player's files in `Documents/DayZ/` to `documents-before/` in the out folder before and compares
+  `steamuser_settings.DayZProfile` after: any difference apart from the `lastMP*` lines that the game writes when it
+  connects fails the run. It never edits, replaces or deletes those files, apart from the key presets below.
+- The key presets (`*.dayz_preset_*.xml`) hold the player's key bindings. The run starts the client without the
+  player's mods, and the game then rewrites such a file without the mods' keys. After the run's client has ended,
+  every preset that differs from the copy, or is gone, is put back from it, byte for byte and with its time, with one
+  line of output (`presets.sh`). The line names where the version it replaces is kept (`documents-replaced.*/` in the
+  out folder; no run removes such a folder). The two files are exchanged in one step (`mv --exchange`: coreutils 9.5
+  or newer; the run tries it before anything else and stops if it does not work), so a version that the player saves
+  in the last moment is noticed and goes back; if that cannot be done, the run names where it is. Presets that did not
+  exist before stay.
+- A preset is **not** put back when a version of the player's could be lost: a DayZ client that is not the run's was
+  seen at any time during the run or runs at its end, the file changed after the run's client ended, the run's client
+  was never seen or is still running, the version it would replace cannot be kept, or the watch of the clients did not
+  run to the end (also when it could not note what it saw, or had to be killed, because the out folder is full or
+  read-only). The run then fails and names the player's version, moved to `documents-kept.*/` in the out folder. No
+  run removes such a folder; delete it by hand. A copy that differs from the player's presets when the next run starts
+  (e.g. after a killed run) is kept the same way, and if it cannot be renamed, the run stops without touching it.
+- After a run that was killed hard, nothing is put back. A later run into **another** out folder takes the rewritten
+  preset for the player's: before you run again, copy the preset from the killed run's `documents-before/` back to
+  `Documents/DayZ/`. A file `.naves-restore.<preset>.*` there is left from a run that was killed while it put that
+  preset back, or that could not keep a version elsewhere. It may be the only copy of something the player saved in
+  that moment: compare it with the preset before you remove it. The next run names it and leaves it.
+- One run at a time for a profile folder, whatever the out folder, and one for an out folder, whatever the profile: the
+  run holds a `flock` on `Documents/DayZ/` and on the out folder.
+- Which processes are the run's own client decides what is put back. Its own are those with the display of its
+  headless sway or its mark (`NAVES_INGAME_RUN`) in the environment, and their children; a shell that only names the
+  program in a command string is not counted; every other one is somebody else's. The run ends with one line that
+  lists both.
+- Ctrl-C, `TERM`, `HUP` and a closed output pipe are ignored while the run cleans up.
 - Its only files in the client's profile folder are `nc_cam.txt`, `nc_ack.txt` and `nc_client.txt`, removed
   at the end.
 - A run that was killed hard leaves its `@naves_<world>` and `@NavesCam` symlinks in the install. A new run removes

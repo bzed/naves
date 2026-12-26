@@ -2376,6 +2376,110 @@ fn a_road_part_placed_by_hand_keeps_its_position() {
 }
 
 #[test]
+fn a_grey_road_piece_placed_by_hand_lies_like_the_brown_one() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, INSIDE);
+    let catalog = naves_core::catalog::testing::synthetic_catalog();
+    // an arc: its middle is beside its author's zero in both directions
+    let grey = catalog
+        .grey()
+        .iter()
+        .find(|p| p.model.ends_with("_30 25.p3d"))
+        .unwrap();
+    let brown = catalog.brown_twin(grey).unwrap();
+    let at = (375.0, 375.0);
+    let mut placed = [Place::at(&grey.model, at), Place::at(&brown.model, at)];
+    for one in &mut placed {
+        one.yaw_deg = 30.0;
+    }
+    place(&proj, &p, &placed);
+    build(&proj, &env.tools(), &quiet).unwrap();
+    let grey_at = staged_transforms(&proj, &grey.model)[0];
+    let brown_at = staged_transforms(&proj, &brown.model)[0];
+    assert!(kept::same(grey_at, brown_at), "{grey_at:?} {brown_at:?}");
+    assert!(
+        (grey_at[9] - 375.0).abs() < 0.01 && (grey_at[11] - 375.0).abs() < 0.01,
+        "its middle is at the point: {grey_at:?}"
+    );
+}
+
+#[test]
+fn a_world_with_grey_road_pieces_requires_the_addon_of_their_archive() {
+    let catalog = naves_core::catalog::testing::synthetic_catalog();
+    let grey = &catalog.grey()[0];
+    let requires = |piece: &str| {
+        // the archive of the fake install has no config that would name the addon
+        let (_dir, env, proj) = setup();
+        let p = project(&proj, INSIDE);
+        place(&proj, &p, &[Place::at(piece, (375.0, 375.0))]);
+        build(&proj, &env.tools(), &quiet).unwrap();
+        let addons = required_addons_of(&proj);
+        assert!(addons.contains(&"DZ_Structures_Roads".to_string()));
+        addons.contains(&"DZ_Structures_Sakhal".to_string())
+    };
+    assert!(requires(&grey.model));
+    assert!(!requires(&catalog.brown_twin(grey).unwrap().model));
+}
+
+#[test]
+fn a_world_with_only_a_placed_road_piece_has_to_get_a_road_network() {
+    let catalog = naves_core::catalog::testing::synthetic_catalog();
+    let grey = &catalog.grey()[0];
+    for piece in [&catalog.brown_twin(grey).unwrap().model, &grey.model] {
+        let (_dir, env, proj) = setup();
+        let p = project(&proj, INSIDE);
+        place(&proj, &p, &[Place::at(piece, (375.0, 375.0))]);
+        // binarize finds no road in the world
+        recording_proton(&env, 0);
+        let result = build(&proj, &env.tools(), &quiet);
+        assert!(
+            matches!(result, Err(BuildError::NoRoadNetwork { .. })),
+            "{piece}: {result:?}"
+        );
+    }
+}
+
+/// Writes a damaged model over the grey piece named `name` in the server's archive.
+fn damage_grey_piece(env: &FakeEnv, name: &str) -> String {
+    let file = env
+        .root
+        .join("pbo-trees/structures_sakhal/roads/parts")
+        .join(name);
+    assert!(file.is_file(), "{}", file.display());
+    std::fs::write(&file, b"ODOL damaged").unwrap();
+    env.repack().unwrap();
+    format!("{}{name}", naves_core::catalog::SAKHAL_PARTS_PREFIX).to_lowercase()
+}
+
+#[test]
+fn a_damaged_grey_piece_stops_only_the_build_that_places_it() {
+    let (_dir, env, proj) = setup();
+    let p = roads_project(&proj);
+    let damaged = damage_grey_piece(&env, "Asf3sakhal_25.p3d");
+    // the small streets are off, and nothing uses the piece
+    let mark = |out: &naves_export::generate::Generated| {
+        out.warnings
+            .iter()
+            .filter(|w| w.contains("asf3sakhal"))
+            .count()
+    };
+    let other = naves_core::catalog::testing::synthetic_catalog().grey()[0]
+        .model
+        .clone();
+    assert_ne!(other, damaged);
+    place(&proj, &p, &[Place::at(&other, (375.0, 375.0))]);
+    let out = generate(&proj, &p, &env.tools(), &|_| {}).unwrap();
+    assert_eq!(mark(&out), 0, "{:?}", out.warnings);
+    build(&proj, &env.tools(), &quiet).unwrap();
+    // the user placed it: it is reported, and the build cannot use it, like any other model
+    place(&proj, &p, &[Place::at(&damaged, (375.0, 375.0))]);
+    let out = generate(&proj, &p, &env.tools(), &|_| {}).unwrap();
+    assert_eq!(mark(&out), 1, "{:?}", out.warnings);
+    let error = build(&proj, &env.tools(), &quiet).unwrap_err();
+    assert!(error.to_string().contains("asf3sakhal_25"), "{error}");
+}
+
+#[test]
 fn road_catalogue_parts_keep_their_position_and_a_placed_pipe_does_not() {
     let (_dir, env, proj) = setup();
     let p = roads_project(&proj);

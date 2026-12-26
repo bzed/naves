@@ -178,9 +178,11 @@ pub fn carriageway_pairs(
             .iter()
             .filter(|(j, _)| {
                 **j != *i
-                    && by_index
-                        .get(j)
-                        .is_some_and(|o| o.family == own.family && o.layer == own.layer)
+                    && by_index.get(j).is_some_and(|o| {
+                        o.family == own.family
+                            && o.small_street == own.small_street
+                            && o.layer == own.layer
+                    })
             })
             .map(|(_, p)| p)
             .collect();

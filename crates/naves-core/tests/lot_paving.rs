@@ -88,6 +88,8 @@ fn road(way: i64, points: &[Pt], family: Family, paving: Option<Paving>) -> Feat
             earthwork: true,
             link: false,
             unclassified: false,
+            small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
         },
         points: points.to_vec(),
         nodes: (0..points.len())

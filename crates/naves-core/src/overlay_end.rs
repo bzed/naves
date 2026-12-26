@@ -24,7 +24,7 @@
 
 use std::cmp::Ordering;
 
-use crate::catalog::Family;
+use crate::catalog::{Family, RoadLook};
 use crate::lot::segment_distance;
 use crate::roadfit::Pose;
 
@@ -110,14 +110,31 @@ pub fn surface_lab(family: Family) -> [f64; 3] {
     }
 }
 
+/// [`surface_lab`] of the grey 7 m road ([`RoadLook::Grey`]): `asf3_sakhal_ca` of `structures_sakhal.pbo`, measured in
+/// the same way on 2026-12-25. It is much lighter than every other surface, so only a grey road looks like it.
+pub const GREY_SURFACE_LAB: [f64; 3] = [48.6, -0.5, 3.4];
+
+/// The mean colour of a road of `family` that looks like `look`.
+fn look_lab(family: Family, look: RoadLook) -> [f64; 3] {
+    match (family, look) {
+        (Family::Asf3, RoadLook::Grey) => GREY_SURFACE_LAB,
+        _ => surface_lab(family),
+    }
+}
+
 /// Whether the surfaces of `a` and `b` look alike: their mean colours ([`surface_lab`]) differ by no more than
 /// [`SURFACES_ALIKE_DE`]. Over a surface like its own the half-faded part of a cap does not show, so the cap can go
 /// deep and the join reads as one road; over a different one it shows as a line and the cap stays near the edge.
 #[must_use]
 pub fn surfaces_look_alike(a: Family, b: Family) -> bool {
-    let delta_e = surface_lab(a)
+    labs_alike(surface_lab(a), surface_lab(b))
+}
+
+/// Whether two mean colours differ by no more than [`SURFACES_ALIKE_DE`].
+fn labs_alike(a: [f64; 3], b: [f64; 3]) -> bool {
+    let delta_e = a
         .iter()
-        .zip(surface_lab(b))
+        .zip(b)
         .map(|(x, y)| (x - y).powi(2))
         .sum::<f64>()
         .sqrt();
@@ -143,6 +160,8 @@ pub struct EndUnder {
     /// Its surface, where it is known: a cap goes deeper under a road whose surface looks like its own
     /// ([`surfaces_look_alike`]).
     pub top_family: Option<Family>,
+    /// Which set of pieces that road is laid with.
+    pub top_look: RoadLook,
 }
 
 /// The default distance of an end from the crossing under a road of half width `top_half`: [`SIDE_OVERLAP_M`]
@@ -431,6 +450,11 @@ pub fn cap_visible_m(family: Family) -> f64 {
     }
 }
 
+/// [`cap_visible_m`] of the grey cap of the 7 m road (`asf3sakhal_6konec`). It fades out later than the brown one, in
+/// a ragged shape: measured in the same way on 2026-12-25 from `structures_sakhal.pbo` (`asf3_sakhal_konec_ca` against
+/// `asf3_sakhal_ca`), its alpha begins to fall at 2.8 m and is down to a tenth of the road's at 5.3 m.
+pub const GREY_CAP_VISIBLE_M: f64 = 3.89;
+
 /// What an end cap is as far as its place under another road goes: its length from the opaque edge to the fully faded
 /// one, how far along it its road is still visible, and which of the two places it ([`CapAnchor`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -443,6 +467,8 @@ pub struct CapShape {
     pub by: CapAnchor,
     /// The surface it belongs to.
     pub family: Family,
+    /// Which set of pieces of that surface.
+    pub look: RoadLook,
 }
 
 impl CapShape {
@@ -454,6 +480,23 @@ impl CapShape {
             visible_m: cap_visible_m(family),
             by: cap_anchor(family),
             family,
+            look: RoadLook::Own,
+        }
+    }
+
+    /// The cap `model` of `family`, `len` metres long: the grey cap of the 7 m road stays visible for longer
+    /// ([`GREY_CAP_VISIBLE_M`]) and has another colour than the brown one.
+    #[must_use]
+    pub fn of_model(family: Family, model: &str, len: f64) -> CapShape {
+        let own = CapShape::of(family, len);
+        if family == Family::Asf3 && RoadLook::of_model(model) == RoadLook::Grey {
+            CapShape {
+                visible_m: GREY_CAP_VISIBLE_M,
+                look: RoadLook::Grey,
+                ..own
+            }
+        } else {
+            own
         }
     }
 
@@ -481,16 +524,23 @@ impl CapShape {
     }
 
     /// Where the line placing the cap goes, as a distance from the centre line of a road of half width `top_half`
-    /// and surface `top_family`: for the visible line the middle of the band inside that road's edge where the two
-    /// surfaces look alike ([`cap_deep_reach`]), [`CAP_VISIBLE_INSIDE_M`] inside that road's near edge otherwise or
-    /// where that surface is not known ([`cap_visible_reach`]); [`CAP_FADE_SHARE`] of the half width for the faded
-    /// edge; kept within [`CapShape::anchor_range`].
+    /// and surface `top_family`, laid with the pieces of `top_look`: for the visible line the middle of the band inside
+    /// that road's edge where the two surfaces look alike ([`cap_deep_reach`]), [`CAP_VISIBLE_INSIDE_M`] inside that
+    /// road's near edge otherwise or where that surface is not known ([`cap_visible_reach`]); [`CAP_FADE_SHARE`] of the
+    /// half width for the faded edge; kept within [`CapShape::anchor_range`].
     #[must_use]
-    pub fn anchor_reach(&self, top_half: f64, top_family: Option<Family>) -> f64 {
+    pub fn anchor_reach(
+        &self,
+        top_half: f64,
+        top_family: Option<Family>,
+        top_look: RoadLook,
+    ) -> f64 {
         let (lower, upper) = self.anchor_range(top_half);
         let wanted = match self.by {
             CapAnchor::Visible
-                if top_family.is_some_and(|top| surfaces_look_alike(self.family, top)) =>
+                if top_family.is_some_and(|top| {
+                    labs_alike(look_lab(self.family, self.look), look_lab(top, top_look))
+                }) =>
             {
                 cap_deep_reach(top_half)
             }
@@ -623,12 +673,14 @@ pub fn cap_miss(join: Pose, cap: CapShape, along: f64, under: &EndUnder) -> f64 
     let (lower, upper) = cap.anchor_range(under.top_half);
     let lower = lower - CAP_OVER_TOLERATED_M;
     let outside = (reach - upper).max(0.0) + (lower - reach).max(0.0);
-    (reach - cap.anchor_reach(under.top_half, under.top_family)).abs() + CAP_BAND_WEIGHT * outside
+    let wanted = cap.anchor_reach(under.top_half, under.top_family, under.top_look);
+    (reach - wanted).abs() + CAP_BAND_WEIGHT * outside
 }
 
 /// The depth at which the opaque edge of a cap `cap` is cut so that the cap lies nearest where its surface's caps
 /// belong ([`cap_miss`]), and how far it misses there: the depths from [`MIN_UNDER_M`] to `max_join` are swept in
-/// steps of [`FINE_DEPTH_STEP_M`], `pose_at(depth)` being the pose a cut at that depth gives. `None` for a
+/// steps of [`FINE_DEPTH_STEP_M`], `pose_at(depth)` being the pose a cut at that depth gives. The sweep stops where
+/// the line, after it was under that road, is more than its half width and the cap's length from it. `None` for a
 /// `max_join` that leaves nothing to search.
 #[must_use]
 pub fn best_cap_depth(
@@ -644,8 +696,17 @@ pub fn best_cap_depth(
     }
     let mut best: Option<(f64, f64)> = None;
     let mut depth = MIN_UNDER_M;
+    // a road that has left the one above may come back to it (a loop that ends under its own beginning): a cap there
+    // would cut off all that lies between
+    let left = under.top_half + cap.len;
+    let mut was_under = false;
     loop {
         let join = pose_at(depth);
+        match distance_to((join.x, join.y), &under.top) {
+            Some(d) if d <= left => was_under = true,
+            Some(_) if was_under => break,
+            _ => {}
+        }
         let miss = cap_miss(join, cap, along, under);
         if best.is_none_or(|(before, _)| miss < before) {
             best = Some((miss, depth));

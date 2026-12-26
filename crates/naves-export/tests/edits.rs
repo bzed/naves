@@ -2177,6 +2177,22 @@ fn ground_with_placed(model: &str, earthwork: Option<Earthwork>) -> (Vec<f32>, V
 }
 
 #[test]
+fn a_placed_grey_road_piece_shapes_the_ground_like_the_brown_one() {
+    let catalog = synthetic_catalog();
+    let grey = catalog
+        .grey()
+        .iter()
+        .find(|p| p.model.ends_with("_25.p3d") && p.kind == PieceKind::Straight)
+        .unwrap();
+    let brown = catalog.brown_twin(grey).unwrap();
+    // not asked for: a road part is fitted
+    let (with_grey, plain) = ground_with_placed(&grey.model, None);
+    assert!(with_grey != plain, "the ground is not shaped");
+    let (with_brown, _) = ground_with_placed(&brown.model, None);
+    assert!(with_grey == with_brown, "the ground is shaped otherwise");
+}
+
+#[test]
 fn a_placed_rail_model_shapes_the_ground_only_with_earthwork_fit() {
     // a piece of track and a rail bridge, which the catalog has an outline of; the road bridge of the same kind of entry
     // is the control: a placed bridge model shapes the ground under its outline when it is asked to, like any model
