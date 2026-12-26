@@ -544,6 +544,9 @@ pub struct Generated {
     /// The junction pieces of the placed roads and the crossings without one: what a change of the road widths is
     /// measured with (not part of `build/report.json`).
     pub junctions: JunctionCounts,
+    /// How far the road pieces lie from the lines of their roads, and the parts of the lines without a road: for the
+    /// same comparison (not part of `build/report.json`, and nothing is reported from it).
+    pub line_fit: naves_core::roadline::LineFit,
     /// Things worth knowing about the ground and the roads that are not violations.
     pub warnings: Vec<String>,
     /// The land cover was used.
@@ -10938,6 +10941,7 @@ pub(crate) fn generate_in_pool(
         violations,
         stats,
         junctions: JunctionCounts::of(&roads.net),
+        line_fit: naves_core::roadline::measure(&roads.net, &roads.graph),
         warnings,
         used_land_cover: sources.land_cover.is_some(),
         used_osm: sources.osm.is_some(),

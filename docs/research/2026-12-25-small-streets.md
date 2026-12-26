@@ -113,7 +113,7 @@ deserve a task of their own. The count samples up to 1.2 m from the middle of th
 - The loop street around the car park at 6356, 7329 (way 51582515) was cut off after its first 20 m in the pictured build. A
   road that ended under its own start got its end cap where it crosses itself. This is fixed; it was not checked in the game again.
 - Way 229417072 at 5556, 5487 is still wrong with the rule and no finding says so: its pieces leave the street's line, run a circle up to
-  30 m east of it and come back. The cause is not traced.
+  30 m east of it and come back. The cause is under [streets that leave their line](#streets-that-leave-their-line).
 - The car park at 6230, 7074 is `tarmac` in both reports, but it has 30 m² and gets no slot among the four materials of its terrain tile, so it
   is drawn as soil, as the manual says for small lots. The rule does not change that.
 
@@ -196,8 +196,83 @@ Bold numbers are more than 5 % above the brown variant:
 - **`road_in_water`**, A only: the short bridge at 6838, 7677. The road over its end is overlaid instead of joined with a piece, the road
   stops 2.9 m before the deck, and the end stands in the water.
 - **Deck ends**: 5550, 5276 is new, 1.5 m in both variants and 0.01 m in brown. The road after the deck is laid with one 13 m arc there
-  instead of four short ones, and that piece misses the terrain by 1.8 m. Why the ground does not follow it is not traced.
+  instead of four short ones, and that piece misses the terrain by 1.8 m. The terrain step (`core_vertices` in `conform.rs`) leaves every
+  terrain point behind the port of a deck alone for the first piece after it, so that no ground rises under the span. The point 1.6 m
+  behind this port (5552, 5276) then stays at the old 295.7 m beside a road at 299.7 m. In brown the first piece is 3.1 m long and the
+  pieces after it reach that point. With the exception taken out for a test the step is 0.04 m. This can happen at any deck that a long
+  piece follows, whatever its colour; the repair belongs to the bridge task and is not made here.
 
 The two defects of the first game run: the street end at 4886, 6855 has no finding in A and is as before in B. The deck at 2456, 6104 is
 0.08 m off in A and still 1.0 m in B, because B keeps the junction piece that causes it. The way 229417072 at 5556, 5487 follows its line
 in both.
+
+### Streets that leave their line
+
+The table above does not see a street that ends where it should and takes another way there. `building-check streets` now measures it
+for all variants (`naves_core::roadline`): how far each straight and arc lies from the cleaned line of its road (the furthest of its two
+ends and its middle), and the metres of line with no road within half that road's width. No finding is made of it.
+
+| | Without | Brown | Grey A | Grey B |
+|---|---|---|---|---|
+| straights and arcs | 22612 | 23048 | 22212 | 22391 |
+| more than 4 m off their line | 1110 | 1176 | 1146 | **1238** |
+| more than 8 m off their line | 201 | 266 | 204 | 232 |
+| roads with a piece more than 4 m off | 266 | 292 | 256 | 273 |
+| line without a road | 11.7 km | 13.4 km | 14.0 km | **15.0 km** |
+| of it in parts over 10 m | 9.9 km | 11.2 km | 11.9 km | **12.9 km** |
+
+So the map has such streets without the rule too, and **the grey variants leave more line bare than brown does** (4 % in A, 12 % in B).
+Part of the difference between "without" and the other three is the width: half a street is 5 m for `city` and 3.5 m for the 7 m road, so
+the same deviation counts as bare sooner. The difference between brown and grey is no matter of width. In B 650 m of it are the road
+23480297, which lies 5 m beside its line; the rest was not looked at road by road. A line that another road covers is not bare.
+
+The worst places, metres off the line:
+
+| Place | Way | Without | Brown | A | B |
+|---|---|---|---|---|---|
+| 5706, 5118 | 70599770 | 8 | 4 | **34** | **34** |
+| 7208, 5660 | 144555821 | 3 | 4 | **21** | **21** |
+| 4885, 6027 | 331370107 | 1 | 1 | **14** | **14** |
+| 6037, 5909 | 268502758 | 1 | 5 | 1 | **19** |
+| 6133, 6224 | 706632659 | 4 | 6 | 2 | **18** |
+| 5581, 5466 | 229417072 | 3 | **32** | 3 | 3 |
+| 4879, 6852 | 52168715 | 2 | **26** | 2 | **26** |
+| 7381, 6165 | 113546394 | 22 | 22 | 22 | 22 |
+| 5353, 6203 | 164359662 | 20 | 3 | 4 | 4 |
+| 6471, 6462 | 156115206 | 13 | 9 | 13 | 13 |
+
+At 5706, 5118 the street runs up to 34 m south, over a car park and another street,
+and about 100 m of its own line have no road. The road 113546394 is another case: only 7 of its pieces are laid and 525 m of it are missing
+in every variant; `road_gap` reports it (109 m short).
+
+**Cause**, the same for 70599770 and 229417072. It is a weakness of the fit, not of the grey pieces. The search finds up to 300 rows of
+pieces along the line. Each is then closed onto the place where the road has to end, by making its straight runs longer or shorter
+(`close` in `roadfit.rs`), which moves everything between two runs sideways. The best is chosen by the gap, 0.2 per degree of heading
+error, and a thousandth of the search cost per metre (`Closing::close_one`). That cost is from before the closing and counts next to
+nothing, and nobody looks at how far the closed row lies from the line:
+
+| Way | Row | Ends off by | Heading error | Off the line | Score |
+|---|---|---|---|---|---|
+| 70599770 | chosen | 0 m | 0.8° | 33.5 m (9 m before the closing) | 0.17 |
+| | the cheapest | 0 m | 2.3° | 5.2 m | 0.47 |
+| 229417072, brown | chosen | 0 m | 2.0° | 31.7 m (22 m before the closing) | 0.67 |
+| | the cheapest | 2.4 m | 7.0° | 3.7 m | 3.83 |
+
+So 1.5° of heading outweigh 28 m of detour. Which streets are hit depends on where their ends lie, which is why other ones are hit in
+each variant. The search for the depth of an end cap does not notice either: it judges the end only.
+
+**What a repair would take.** The score has to count how far the closed row lies from the line. A trial (not in the code) added 0.2 per
+metre beyond 4 m:
+
+| | Without | Brown | Grey A | Grey B |
+|---|---|---|---|---|
+| more than 8 m off their line, now → trial | 201 → 155 | 266 → 173 | 204 → 143 | 232 → 155 |
+| line without a road, km | 11.7 → 10.3 | 13.4 → 12.3 | 14.0 → 12.3 | 15.0 → 12.8 |
+| `road_gap` | 68 → 68 | 90 → 91 | 18 → 18 | 32 → 32 |
+| all findings | 7202 → 7173 | 6557 → 6573 | 6040 → 6040 | 6132 → 6129 |
+| build time, s | 115 → 182 | 108 → 173 | 140 → 221 | 132 → 197 |
+
+Way 70599770 stays within 4.5 m of its line then, and the first five places of the table above are within 6.2 m in A and B. Way 229417072
+follows its line and gets a `road_gap` of 1.2 m instead: it cannot do both. The times were taken with half the processor share, so they say
+nothing about the cost. It changes the roads of every map, also with the rule off, needs a new `FIT_EPOCH` (all kept fits are made again)
+and a weight that is chosen on more than this map. It is therefore a task of its own.

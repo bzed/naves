@@ -8,12 +8,13 @@
 //! `cargo run --release -p naves-export --example building-check streets <project dir> [dump dir]`
 //!
 //! `streets` is rule 1 of design 6.6, the small streets: junction pieces by kind, overlays and joins, components, road
-//! length by family, the pieces of the 7 m road by colour, the steps at the ends of the decks, lots by surface and every
-//! lot whose surface changes (the rule must change none), findings by rule and the time. It is built with the brown 7 m
+//! length by family, the pieces of the 7 m road by colour, the steps at the ends of the decks, the pieces that lie off
+//! the line of their road and the metres of line without a road, with the worst places of each build, lots by surface and
+//! every lot whose surface changes (the rule must change none), findings by rule and the time. It is built with the brown 7 m
 //! road and with the grey one in its two variants ([`StreetPieces`]), and a number of a grey one more than 5 % above the
 //! brown one's is marked `A` or `B`. With a dump directory it also writes `<run>-*.tsv` there: the findings, the roads
-//! of the features, the measured pieces, the junction pieces with the end caps and the steps at the
-//! deck ends, to look places up.
+//! of the features, the measured pieces, the junction pieces with the end caps, the steps at the deck ends, the pieces
+//! off their line and the lines without a road, to look places up.
 //!
 //! The project is built from, never written to by this tool; work on a copy all the same.
 
@@ -38,6 +39,13 @@ use naves_export::tools::Tools;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "usage: building-check streets <project dir> [dump dir]";
+
+/// A piece further from its line than this is off it, in metres.
+const OFF_LINE_M: f64 = 4.0;
+/// A line without a road for longer than this is more than a rounded corner, in metres.
+const BARE_M: f64 = 10.0;
+/// Up to so many of the worst places are printed for each build; the dump has them all.
+const WORST: usize = 15;
 
 /// A rise of the findings of a rule by more than this share is to be looked into.
 const LOOK_INTO: f64 = 0.05;
@@ -284,6 +292,65 @@ fn print_decks(outs: &[&Generated]) {
     }
 }
 
+/// The stretches with pieces off their line, the furthest first: how many pieces lie more than 4 m off, the largest
+/// distance and its place.
+fn off_line(out: &Generated) -> Vec<(&str, usize, f64, (f64, f64))> {
+    let mut by_stretch: BTreeMap<&str, (usize, f64, (f64, f64))> = BTreeMap::new();
+    for piece in out.line_fit.pieces.iter().filter(|p| p.off_m > OFF_LINE_M) {
+        let entry = by_stretch
+            .entry(piece.stretch.as_str())
+            .or_insert((0, 0.0, piece.at));
+        entry.0 += 1;
+        if piece.off_m > entry.1 {
+            entry.1 = piece.off_m;
+            entry.2 = piece.at;
+        }
+    }
+    let mut all: Vec<_> = by_stretch
+        .into_iter()
+        .map(|(id, (count, off, at))| (id, count, off, at))
+        .collect();
+    all.sort_by(|a, b| b.2.total_cmp(&a.2));
+    all
+}
+
+/// The pieces off the line of their road and the lines without a road. A piece may lie half a road's width beside the
+/// line before the line counts as bare: 5 m for the streets, 3.5 m for the 7 m road.
+fn print_line_fit(outs: &[&Generated]) {
+    head("pieces and their lines");
+    let count = |of: &dyn Fn(&Generated) -> usize| outs.iter().map(|o| of(o)).collect::<Vec<_>>();
+    row("straights and arcs", &count(&|o| o.line_fit.pieces.len()));
+    for limit in [OFF_LINE_M, 8.0] {
+        let title = format!("more than {limit} m off the line");
+        row(&title, &count(&|o| o.line_fit.off_by(limit)));
+    }
+    row("roads with such a piece", &count(&|o| off_line(o).len()));
+    reals("line without a road, m", outs, 0, &|o| o.line_fit.bare_m());
+    let long = |o: &Generated| {
+        let parts = o.line_fit.bare.iter().filter(|b| b.length_m > BARE_M);
+        parts.map(|b| b.length_m).sum::<f64>()
+    };
+    reals("  in parts over 10 m, m", outs, 0, &long);
+    for (out, (name, _)) in outs.iter().zip(RUNS) {
+        println!("\nfurthest off the line, {name}:");
+        for (id, count, off, at) in off_line(out).into_iter().take(WORST) {
+            println!(
+                "  {off:>5.1} m at ({:.0}, {:.0}), {count} pieces, {id}",
+                at.0, at.1
+            );
+        }
+        println!("longest lines without a road, {name}:");
+        let mut bare: Vec<_> = out.line_fit.bare.iter().collect();
+        bare.sort_by(|a, b| b.length_m.total_cmp(&a.length_m));
+        for part in bare.into_iter().take(WORST) {
+            println!(
+                "  {:>5.1} m at ({:.0}, {:.0}), {}",
+                part.length_m, part.at.0, part.at.1, part.stretch
+            );
+        }
+    }
+}
+
 fn print_table(runs: &[(Generated, f64)]) {
     let outs: Vec<&Generated> = runs.iter().map(|r| &r.0).collect();
     let print = |title: &str, of: &dyn Fn(&Generated) -> BTreeMap<String, usize>| {
@@ -313,6 +380,7 @@ fn print_table(runs: &[(Generated, f64)]) {
         ])
     });
     print_decks(&outs);
+    print_line_fit(&outs);
     head("length by family, km");
     let families: BTreeSet<&String> = outs
         .iter()
@@ -415,5 +483,23 @@ fn write_dump(dir: &Path, name: &str, out: &Generated, first: &Generated) -> Res
         writeln!(decks, "{step:.3}\t{:.1}\t{:.1}", at.0, at.1)?;
     }
     std::fs::write(dir.join(format!("{name}-decks.tsv")), decks)?;
+    let mut off = String::new();
+    for p in &out.line_fit.pieces {
+        writeln!(
+            off,
+            "{:.2}\t{:.1}\t{:.1}\t{}",
+            p.off_m, p.at.0, p.at.1, p.stretch
+        )?;
+    }
+    std::fs::write(dir.join(format!("{name}-offline.tsv")), off)?;
+    let mut bare = String::new();
+    for b in &out.line_fit.bare {
+        writeln!(
+            bare,
+            "{:.1}\t{:.1}\t{:.1}\t{}",
+            b.length_m, b.at.0, b.at.1, b.stretch
+        )?;
+    }
+    std::fs::write(dir.join(format!("{name}-bare.tsv")), bare)?;
     Ok(())
 }
