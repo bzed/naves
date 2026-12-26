@@ -1049,6 +1049,97 @@ fn a_road_split_for_its_colour_is_put_together_and_split_again() {
     assert_eq!(greys, [false, true, false]);
 }
 
+/// A 7 m road along `line` split at its grey parts. A line that ends where it starts is a loop.
+fn split_at(line: &[(f64, f64)], grey: &[(f64, f64)]) -> RoadGraph {
+    let mut nodes: Vec<i64> = (1..).take(line.len()).collect();
+    if line.first() == line.last() {
+        *nodes.last_mut().unwrap() = 1;
+    }
+    let graph = greyed_at(&[way(1, "tertiary", &nodes, line)], &[], &FULL).0;
+    let [road] = &graph.stretches[..] else {
+        panic!("one road: {graph:?}");
+    };
+    let change = StretchChange {
+        grey: grey.to_vec(),
+        ..StretchChange::default()
+    };
+    let split = apply(&graph, &changes([(road.id.as_str(), change)]));
+    assert!(split.stretches.len() > 1);
+    split
+}
+
+/// The length of each part of the road and whether it is grey, in the order along it.
+fn parts_of(graph: &RoadGraph) -> Vec<(f64, bool)> {
+    let part = |s: &Stretch| (polyline_length(&s.points), s.look == RoadLook::Grey);
+    graph.stretches.iter().map(part).collect()
+}
+
+/// Puts a split road together, moves it with `moved` and splits it again: every part is grey or brown as before and as
+/// long as before but for `slack` metres.
+fn assert_round_trip(split: &RoadGraph, moved: impl Fn((f64, f64)) -> (f64, f64), slack: f64) {
+    let (mut whole, colours) = one_piece(split);
+    assert_eq!(whole.stretches.len(), 1, "{whole:?}");
+    for p in whole.stretches.iter_mut().flat_map(|s| &mut s.points) {
+        *p = moved(*p);
+    }
+    let (was, now) = (parts_of(split), parts_of(&in_colours(&whole, &colours)));
+    assert_eq!(was.len(), now.len(), "{was:?} became {now:?}");
+    for (a, b) in was.iter().zip(&now) {
+        let same = a.1 == b.1 && (a.0 - b.0).abs() <= slack;
+        assert!(same, "{was:?} became {now:?}");
+    }
+}
+
+#[test]
+fn a_loop_keeps_its_colours() {
+    let ring = [
+        (0.0, 0.0),
+        (200.0, 0.0),
+        (200.0, 200.0),
+        (0.0, 200.0),
+        (0.0, 0.0),
+    ];
+    for grey in [
+        // around the node where it starts and ends, on one side of it only, and away from it
+        &[(0.0, 150.0), (700.0, 800.0)][..],
+        &[(0.0, 150.0)],
+        &[(700.0, 800.0)],
+        &[(150.0, 650.0)],
+    ] {
+        let split = split_at(&ring, grey);
+        assert_round_trip(&split, |p| p, 1e-6);
+        // every side moved out by 4 m, and all of it to one side
+        let out = |v: f64| 100.0 + (v - 100.0) * 1.04;
+        assert_round_trip(&split, |p| (out(p.0), out(p.1)), 32.0);
+        assert_round_trip(&split, |p| (p.0 + 4.0, p.1 + 3.0), 11.0);
+    }
+}
+
+#[test]
+fn a_road_that_passes_near_itself_keeps_its_colours() {
+    // it comes back 8 m beside itself; moved 5 m, its first leg is nearer to where the edge on the second one was
+    let back = [(0.0, 0.0), (400.0, 0.0), (400.0, 8.0), (0.0, 8.0)];
+    // it crosses itself, on a bridge or in the drawing, right where the colour changes
+    let over = [
+        (0.0, 0.0),
+        (300.0, 0.0),
+        (300.0, 100.0),
+        (150.0, 100.0),
+        (150.0, -200.0),
+    ];
+    for (line, grey) in [
+        (&back[..], (500.0, 808.0)),
+        (&back, (100.0, 500.0)),
+        (&over, (650.0, 850.0)),
+        (&over, (150.0, 650.0)),
+    ] {
+        let split = split_at(line, &[grey]);
+        assert_round_trip(&split, |p| p, 1e-6);
+        assert_round_trip(&split, |p| (p.0, p.1 + 5.0), 11.0);
+        assert_round_trip(&split, |p| (p.0 + 3.0, p.1 - 5.0), 11.0);
+    }
+}
+
 #[test]
 fn only_a_road_that_changes_nothing_but_its_colour_is_put_together() {
     // nothing is split

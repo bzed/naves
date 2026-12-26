@@ -269,11 +269,54 @@ pub fn apply(graph: &RoadGraph, changes: &RoadChanges) -> RoadGraph {
     rebuilt(stretches)
 }
 
+/// A place on a road: how far along its line, and where.
+type Place = (f64, Point);
+
+/// A road that [`one_piece`] put together again.
+#[derive(Debug, Clone, PartialEq)]
+struct Coloured {
+    /// Its length then.
+    length: f64,
+    /// The two ends of each grey part.
+    grey: Vec<(Place, Place)>,
+}
+
+impl Coloured {
+    /// The grey parts on the line the road has now. Its length changed only a little and its ends are the same, so a
+    /// place is looked for near its share of the length: the nearest one of the whole line can be the other end of a
+    /// loop, or another leg of a line that comes near itself.
+    fn on(&self, points: &[Point]) -> Vec<Part> {
+        let total = polyline_length(points);
+        let place = |(at, point): Place| {
+            if at <= EPS_M {
+                0.0
+            } else if self.length - at <= EPS_M {
+                total
+            } else {
+                let share = at / self.length * total;
+                let from = (share - SHORT_M).max(0.0);
+                let near = slice_points(points, from, (share + SHORT_M).min(total));
+                from + along_line(&near, point)
+            }
+        };
+        let parts = self.grey.iter();
+        parts.map(|&(from, to)| (place(from), place(to))).collect()
+    }
+
+    /// The grey parts on what is left of a road that was cut. Its share of the length is not known, so each end is at the
+    /// nearest place.
+    fn on_a_rest(&self, points: &[Point]) -> Vec<Part> {
+        let place = |(_, point): Place| along_line(points, point);
+        let parts = self.grey.iter();
+        parts.map(|&(from, to)| (place(from), place(to))).collect()
+    }
+}
+
 /// Where the colour changes on the roads that [`one_piece`] put together again.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Colours {
-    /// The two ends of each grey part, by the id of the road.
-    grey: BTreeMap<String, Vec<(Point, Point)>>,
+    /// The roads by id.
+    roads: BTreeMap<String, Coloured>,
     /// The ids of the stretches that are none of these roads.
     others: BTreeSet<String>,
 }
@@ -301,30 +344,32 @@ fn alike(a: &Stretch, b: &Stretch) -> bool {
     plain(a) == plain(b)
 }
 
-/// The parts of a split stretch as one, and the ends of its grey parts. None where they no longer are one road that
-/// only changes its colour: a part is gone or was changed alone, or another road joins where two of them meet.
+/// The parts of a split stretch as one, and where it is grey. None where they no longer are one road that only changes
+/// its colour: a part is gone or was changed alone, or another road joins where two of them meet.
 fn in_one_piece(
     id: &str,
     parts: &[&Stretch],
     arms: &BTreeMap<i64, usize>,
-) -> Option<(Stretch, Vec<(Point, Point)>)> {
+) -> Option<(Stretch, Coloured)> {
     let (first, rest) = parts.split_first()?;
     let next = rest.first()?;
     let plain = |node: i64| arms.get(&node) == Some(&2);
     let mut whole = (*first).clone();
-    // it runs towards the next part
-    if plain(whole.start) && [next.start, next.end].contains(&whole.start) {
-        if [next.start, next.end].contains(&whole.end) {
-            return None;
-        }
+    // it runs towards the next part; of a loop in two parts, where both ends meet it, it already does
+    let meets = |node: i64| [next.start, next.end].contains(&node);
+    if plain(whole.start) && meets(whole.start) && !meets(whole.end) {
         whole.turn_around();
     }
-    let ends = |s: &Stretch| Some((*s.points.first()?, *s.points.last()?));
-    let is_grey = |s: &Stretch| s.look == RoadLook::Grey;
-    let mut grey: Vec<(Point, Point)> = ends(&whole)
-        .filter(|_| is_grey(&whole))
-        .into_iter()
-        .collect();
+    let mut length = 0.0;
+    let mut grey = Vec::new();
+    let mut add = |s: &Stretch| {
+        let from = length;
+        length += polyline_length(&s.points);
+        if let (RoadLook::Grey, Some(&a), Some(&b)) = (s.look, s.points.first(), s.points.last()) {
+            grey.push(((from, a), (length, b)));
+        }
+    };
+    add(&whole);
     for part in rest {
         let mut part = (*part).clone();
         if part.start != whole.end {
@@ -333,9 +378,7 @@ fn in_one_piece(
         if part.start != whole.end || !plain(whole.end) || !alike(&whole, &part) {
             return None;
         }
-        if is_grey(&part) {
-            grey.extend(ends(&part));
-        }
+        add(&part);
         whole.points.pop();
         // the point that only the split made is no point of the road
         if let (Some(&a), Some(&at), Some(&b)) =
@@ -355,8 +398,11 @@ fn in_one_piece(
     whole.look = RoadLook::Own;
     if whole.start > whole.end {
         whole.turn_around();
+        for (from, to) in &mut grey {
+            (*from, *to) = ((length - to.0, to.1), (length - from.0, from.1));
+        }
     }
-    Some((whole, grey))
+    Some((whole, Coloured { length, grey }))
 }
 
 /// The graph with every road that [`apply`] split only for its colour in one piece again, for a stage that would treat
@@ -380,15 +426,18 @@ pub fn one_piece(graph: &RoadGraph) -> (RoadGraph, Colours) {
             let n = s.id.strip_prefix(id).and_then(|n| n.strip_prefix("/look"));
             n.and_then(|n| n.parse::<u32>().ok()).unwrap_or(0)
         });
-        if let Some((whole, grey)) = in_one_piece(id, &parts, &arms) {
+        if let Some((whole, coloured)) = in_one_piece(id, &parts, &arms) {
             stretches.push(whole);
-            colours.grey.insert(id.to_string(), grey);
+            colours.roads.insert(id.to_string(), coloured);
         } else {
+            if parts.len() > 1 || parts.iter().any(|s| s.id != id) {
+                tracing::debug!(stretch = id, "a road split for its colour stays in parts");
+            }
             colours.others.extend(parts.iter().map(|s| s.id.clone()));
             stretches.extend(parts.into_iter().cloned());
         }
     }
-    if colours.grey.is_empty() {
+    if colours.roads.is_empty() {
         return (graph.clone(), Colours::default());
     }
     (rebuilt(stretches), colours)
@@ -398,26 +447,36 @@ pub fn one_piece(graph: &RoadGraph) -> (RoadGraph, Colours) {
 /// was cut meanwhile (`<id>/...`) keeps the colours of what is left.
 #[must_use]
 pub fn in_colours(graph: &RoadGraph, colours: &Colours) -> RoadGraph {
-    if colours.grey.is_empty() {
+    if colours.roads.is_empty() {
         return graph.clone();
     }
-    let mut changes = RoadChanges::default();
+    // each road and the stretches it is now
+    let mut now: BTreeMap<&str, (&Coloured, Vec<&Stretch>)> = BTreeMap::new();
     for s in &graph.stretches {
         let own = |id: &str| {
             s.id.strip_prefix(id)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         };
-        let Some((_, parts)) = colours
-            .grey
-            .iter()
-            .find(|(id, _)| own(id) && !colours.others.contains(&s.id))
-        else {
-            continue;
+        if let Some((id, road)) = colours.roads.iter().find(|(id, _)| own(id))
+            && !colours.others.contains(&s.id)
+        {
+            let (_, list) = now.entry(id).or_insert_with(|| (road, Vec::new()));
+            list.push(s);
+        }
+    }
+    let mut changes = RoadChanges::default();
+    let all = now
+        .iter()
+        .flat_map(|(id, (road, list))| list.iter().map(move |s| (*s, *road, *id, list.len())));
+    for (s, road, id, count) in all {
+        let parts = if s.id == id && count == 1 {
+            road.on(&s.points)
+        } else {
+            road.on_a_rest(&s.points)
         };
         let total = polyline_length(&s.points);
         let grey: Vec<Part> = parts
-            .iter()
-            .map(|&(a, b)| (along_line(&s.points, a), along_line(&s.points, b)))
+            .into_iter()
             .map(|(a, b)| (a.min(b), a.max(b)))
             .filter(|(from, to)| to - from > EPS_M)
             .map(|(from, to)| {

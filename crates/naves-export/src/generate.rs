@@ -3015,6 +3015,9 @@ pub fn fitted_graph_switched(
     // a family without a curve piece has nothing that counts as tight
     let radius =
         |s: &naves_core::roadnet::Stretch| min_radius(catalog, s.family).unwrap_or(f64::INFINITY);
+    // both stages below are off in the build, and they do not know yet that a road can change its colour: before one is
+    // switched on, it must get such a road in one piece, as the corridor step does (`one_piece`, `in_colours`), or it
+    // plans and smooths each part on its own, with fixed ends where only the colour changes
     let (built, reroute, reroute_time) = if stages.reroute {
         let _span = tracing::debug_span!("stage.reroute").entered();
         let started = std::time::Instant::now();

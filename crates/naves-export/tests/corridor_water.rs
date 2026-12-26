@@ -16,6 +16,7 @@ use naves_core::corridor::{Cause, Channel, Kind, WaterClass};
 use naves_core::features::{Feature, FeatureKind, Oneway, Source, WaterKind, WaterLine, WaterStep};
 use naves_core::heightmap::Heightmap;
 use naves_core::netclean::Switches;
+use naves_core::roadnet::polyline_length;
 use naves_core::water::levels::water_levels;
 use naves_core::water::network::{Confluence, FlowNetwork, Lake, NodeRef, Reach};
 use naves_export::corridor_stage::CorridorReport;
@@ -268,40 +269,82 @@ fn a_stream_and_a_road_on_a_valley_floor_both_move() {
 fn a_road_that_changes_its_colour_moves_like_one_that_does_not() {
     let network = net(vec![reach("60#0", [10, 11], &STREAM)], Vec::new());
     let y = 256.0 + 1.0 + Family::Asf3.width_m() / 2.0;
-    let mut feature = road(40, [1, 2], &[(150.0, y), (300.0, y)]);
-    if let FeatureKind::Road { family, .. } = &mut feature.kind {
-        *family = Family::Asf3;
+    let mut single = road(40, [1, 2], &[(150.0, y), (300.0, y)]);
+    // a loop that starts and ends beside the stream
+    let ring = [
+        (150.0, y),
+        (300.0, y),
+        (300.0, y + 150.0),
+        (150.0, y + 150.0),
+        (150.0, y),
+    ];
+    let mut round = road(40, [1, 1], &ring);
+    round.nodes = vec![1, 2, 3, 4, 1];
+    for f in [&mut single, &mut round] {
+        if let FeatureKind::Road { family, .. } = &mut f.kind {
+            *family = Family::Asf3;
+        }
     }
-    let fitted = |changes: &RoadChanges| {
-        run_changed(
-            &floor(),
-            &[feature.clone()],
-            changes,
-            &network,
-            &[],
-            false,
-            true,
-        )
-    };
-    let whole = fitted(&RoadChanges::default());
-    let grey = StretchChange {
-        grey: vec![(0.0, 73.0)],
-        ..StretchChange::default()
-    };
-    let split = fitted(&RoadChanges {
-        stretches: [("40:1-2".to_owned(), grey)].into(),
-    });
-    let [one] = &whole.built.stretches[..] else {
-        panic!("{:?}", whole.built)
-    };
-    assert!(one.points.iter().any(|p| (p.1 - y).abs() > 1.0), "it moves");
-    let [first, second] = &split.built.stretches[..] else {
-        panic!("{:?}", split.built)
-    };
-    assert_eq!((first.look, second.look), (RoadLook::Grey, RoadLook::Own));
-    let lies = |p: &Pt| distance(*p, &one.points) < 1e-6;
-    assert!(first.points.iter().chain(&second.points).all(lies));
-    assert_eq!(whole.water_lines, split.water_lines);
+    let (grey, own) = (RoadLook::Grey, RoadLook::Own);
+    for (feature, id, parts, expected) in [
+        (
+            single,
+            "40:1-2",
+            vec![(0.0, 73.0)],
+            &[(grey, 73.0), (own, 77.0)][..],
+        ),
+        (
+            round,
+            "40:1-1",
+            vec![(0.0, 73.0), (560.0, 600.0)],
+            &[(grey, 73.0), (own, 487.0), (grey, 40.0)],
+        ),
+    ] {
+        let fitted = |changes: &RoadChanges| {
+            run_changed(
+                &floor(),
+                std::slice::from_ref(&feature),
+                changes,
+                &network,
+                &[],
+                false,
+                true,
+            )
+        };
+        let whole = fitted(&RoadChanges::default());
+        let change = StretchChange {
+            grey: parts,
+            ..StretchChange::default()
+        };
+        let split = fitted(&RoadChanges {
+            stretches: [(id.to_owned(), change)].into(),
+        });
+        let [one] = &whole.built.stretches[..] else {
+            panic!("{:?}", whole.built)
+        };
+        let moved = |p: &Pt| (150.0..=300.0).contains(&p.0) && p.1 - y > 1.0 && p.1 - y < 20.0;
+        assert!(one.points.iter().any(moved), "it moves");
+        let found: Vec<(RoadLook, f64)> = split
+            .built
+            .stretches
+            .iter()
+            .map(|s| (s.look, polyline_length(&s.points)))
+            .collect();
+        assert_eq!(found.len(), expected.len(), "{found:?}");
+        for (a, b) in found.iter().zip(expected) {
+            assert!(a.0 == b.0 && (a.1 - b.1).abs() < 15.0, "{found:?}");
+        }
+        let lies = |p: &Pt| distance(*p, &one.points) < 1e-6;
+        assert!(
+            split
+                .built
+                .stretches
+                .iter()
+                .flat_map(|s| &s.points)
+                .all(lies)
+        );
+        assert_eq!(whole.water_lines, split.water_lines);
+    }
 }
 
 #[test]
