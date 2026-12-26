@@ -159,10 +159,10 @@ pub struct ModelInfo {
 pub struct ModelCatalog {
     catalogue: Catalogue,
     /// The game's and the mods' config merged, cut down to what a scene of a model asks for
-    /// ([`keep_what_a_scene_needs`]): the classes of `CfgVehicles` with the classes they inherit from. A scene
-    /// takes the selections, textures and materials of its class from here ([`crate::model_mesh`]). The whole
-    /// merge is neither kept, because it is about ten times as large, nor cached, so it cannot be made again
-    /// from the catalogue.
+    /// ([`keep_what_a_scene_needs`]): every class at the top level, and `CfgVehicles` with all its direct classes
+    /// and with the direct classes of its own bases. A scene takes the selections, textures and materials of its
+    /// class from here ([`crate::model_mesh`]). The whole merge is neither kept, because it is about ten times as
+    /// large, nor cached, so it cannot be made again from the catalogue.
     config: ConfigLayer,
     files: GameFiles,
     /// The classes of `CfgVehicles` by lower-case name, as indexes into the entries of the catalogue.
@@ -830,13 +830,16 @@ impl ModelCatalog {
 }
 
 /// Cuts `config` down to what a scene of a model asks for, so that the catalog does not hold the whole merged
-/// config: of the classes those that a class of a model can be or inherit from.
+/// config.
 ///
 /// A scene reads `hiddenSelections`, `hiddenSelectionsTextures` and `hiddenSelectionsMaterials` of the class of
-/// its model and nothing else of the config ([`dayzmake_core::render::entry_scene_options`]). `ClassView` of the
-/// core looks for the base class of a class among the classes of its scope first and else at the top level
-/// ([`dayzmake_core::index::config_query`]), so `CfgVehicles`, its own bases, the direct children of each and
-/// the classes at the top level stay; the properties of each are kept whole, about a tenth of the merge.
+/// its model and nothing else of the config ([`dayzmake_core::render::entry_scene_options`]), and `ClassView` of
+/// the core follows the base classes of that class. So what stays is every class at the top level, and
+/// `CfgVehicles` with all its direct classes and with the direct classes of the bases that it inherits from: a
+/// base class is looked for among the classes of the scope of a class and else at the top level
+/// ([`dayzmake_core::index::config_query`]). The properties of a class that stays are kept whole, which is about
+/// a tenth of the merge; [`ConfigLayer::prop_count`] stays the count of the whole merge, which nothing reads
+/// once the catalogue is made.
 fn keep_what_a_scene_needs(config: &mut ConfigLayer) {
     let mut scopes = BTreeSet::from([String::new(), CFG_VEHICLES.to_string()]);
     let mut base = config
@@ -937,14 +940,16 @@ mod tests {
         "hiddenselectionmaterials",
     ];
 
-    /// A config of two classes of `CfgVehicles` with a base two steps up, a base at the top level and a class
-    /// outside `CfgVehicles` that has the same properties.
+    /// A config of classes of `CfgVehicles` with a base two steps up, a base at the top level, a base inside a
+    /// class that `CfgVehicles` itself inherits from, and a class outside `CfgVehicles` with the same properties.
     const TEXT: &str = "\
-class CfgVehicles {
+class VehiclesBase { class InBase { hiddenSelections[] = {\"shed\"}; }; };
+class CfgVehicles: VehiclesBase {
     class HouseBase { hiddenSelections[] = {\"body\"}; hiddenSelectionsTextures[] = {\"a_co.paa\"}; };
     class Middle: HouseBase { };
     class Land_House: Middle { scope = 2; model = \"\\dz\\house.p3d\"; };
     class Land_Barn: TopBase { scope = 2; model = \"\\dz\\barn.p3d\"; };
+    class Land_Shed: InBase { scope = 2; model = \"\\dz\\shed.p3d\"; };
 };
 class TopBase { hiddenSelections[] = {\"door\"}; hiddenSelectionsMaterials[] = {\"a.rvmat\"}; };
 class CfgWeapons { class Rifle { hiddenSelectionsTextures[] = {\"b_co.paa\"}; }; };
@@ -1001,8 +1006,8 @@ class CfgWeapons { class Rifle { hiddenSelectionsTextures[] = {\"b_co.paa\"}; };
         let mut kept = full.clone();
         keep_what_a_scene_needs(&mut kept);
 
-        // the four classes of `CfgVehicles`, each with the three names
-        assert_eq!(compare_answers(&full, &kept), 4 * SCENE_PROPS.len());
+        // the five classes of `CfgVehicles`, each with the three names
+        assert_eq!(compare_answers(&full, &kept), 5 * SCENE_PROPS.len());
         // what a scene does not ask about is gone, with the classes below it
         assert!(!kept.nodes.contains_key("cfgweapons/rifle"));
         // the classes at the top level stay: a base class of a model is looked for there too
@@ -1010,6 +1015,8 @@ class CfgWeapons { class Rifle { hiddenSelectionsTextures[] = {\"b_co.paa\"}; };
         assert!(kept.nodes.contains_key("topbase"));
         // and so does the base of a class of `CfgVehicles`
         assert!(kept.nodes.contains_key("cfgvehicles/housebase"));
+        // and the class inside a base of `CfgVehicles`, which is a base of `Land_Shed` too
+        assert!(kept.nodes.contains_key("vehiclesbase/inbase"));
     }
 
     #[test]
@@ -1040,16 +1047,7 @@ class CfgWeapons { class Rifle { hiddenSelectionsTextures[] = {\"b_co.paa\"}; };
             .keys()
             .filter(|key| is_a_class_of_a_model(key))
             .count();
-        let nested = full
-            .nodes
-            .iter()
-            .filter(|(key, node)| {
-                key.starts_with("cfgvehicles/")
-                    && key.matches('/').count() > 1
-                    && node.props.contains_key("model")
-            })
-            .count();
-        println!("{model_classes} classes of CfgVehicles, {nested} of them nested with a model");
+        println!("{model_classes} classes of CfgVehicles");
         println!("{answers} answers compared");
         assert_eq!(answers, model_classes * SCENE_PROPS.len());
     }
