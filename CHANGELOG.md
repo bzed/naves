@@ -656,6 +656,9 @@ All notable changes to this project are documented here. The format follows
 - A grey piece of the 7 m road (`asf3sakhal_*`) that is placed by hand lies like the brown one of its shape: its middle is
   at the point it was placed at, and the ground is shaped to it unless the model says otherwise. It lay up to 12.5 m
   beside the point. A world with such pieces and no other road is checked for a road network like one with brown pieces. **A map that has such pieces already gets them in another place**: check them after the next build.
+- A track, path or service road with `naves:earthwork=no` (**Shape the ground to fit** unticked) that the build cuts out of
+  the bed of a railway keeps its ground on both sides of the cut. Before, the ground was shaped to the parts that were left
+  all the same. With the water stage on, this also holds for one cut out of a river's or stream's bed.
 - A grey piece of the 7 m road that is placed by hand and that the game's files lack is named in the build's warnings, also
   with the small streets off.
 - A road that ends under a road it has left before, such as a loop that comes back under its own start, is laid to its
