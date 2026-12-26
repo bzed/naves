@@ -99,7 +99,7 @@ triangles that the design allows.
 ## Before and after
 
 Mean colour (red, green, blue, 0 to 255) of the bush. The spruce bush, as a control, differs by at most 1 between the two runs. "After" is
-the first round of changes. The second one (the far rim and the wind numbers) changed level 3 only a little: see the next table.
+the first round of changes. The second one (the far rim and the wind numbers) changed the far level only a little: see the next table.
 
 | View | Full before | Full after | Flat before | Flat after | Spruce |
 |---|---|---|---|---|---|
@@ -165,14 +165,31 @@ standard error of the mean of the ten pairs.
 | first run, first materials | 0.03 ± 0.18 ms | 0.02 ± 0.13 ms |
 | run while tuning, colours almost final | -0.45 ± 0.37 ms | -0.12 ± 0.14 ms |
 
-A frame took about 5 ms in the first run and 6 to 7 ms in the second. No extra cost can be seen. The figures are weak all the
+A frame took about 5 ms in the first run; in the second 6 to 7 ms inside the group and 5.6 to 5.8 ms in front of it. No extra cost can be seen. The figures are weak all the
 same: other programs kept the machine busy (load 13 to 18), the clock of the graphics card changed, and in the single runs the empty
-place took between 3.9 and 6.2 ms. A difference below about 0.4 ms (twice the standard error) would not be noticed. They were not
+place took between 3.9 and 6.2 ms. A difference below about twice the standard error (0.3 to 0.4 ms in the first run, 0.7 ms inside the group in the second) would not be noticed. They were not
 measured again with the final models; those have the same limits of triangles.
 
 ## Frame times of the belt
 
-Still to be measured.
+Measured with builds of the merged branch (commit e08fded7) and the final models: 286 700 plants in the belt with ours, 451 319 with
+the stand-ins. Seven of the places above, eye level, mean of three runs each, in ms. The builds ran one after the other, in
+the order old, new, new, old, each in a game of its own.
+
+| Id | old, 1st | new, 1st | new, 2nd | old, 2nd |
+|---:|---:|---:|---:|---:|
+| 1 | 5.8 | 4.9 | 4.7 | 5.1 |
+| 2 | 5.2 | 4.7 | 4.8 | 4.5 |
+| 3 | 6.6 | 5.5 | 4.7 | 5.3 |
+| 4 | 5.4 | 4.8 | 4.7 | 4.7 |
+| 7 | 4.4 | 4.0 | 3.8 | 4.2 |
+| 8 | 5.0 | 4.5 | 4.5 | 4.9 |
+| 14 | 4.6 | 5.0 | 3.9 | 4.7 |
+| mean | 5.3 | 4.8 | 4.4 | 4.8 |
+
+With our plants a frame was 0.5 ms shorter on average in the first round and 0.3 ms in the second. At 11 of the 14 pairs it was shorter,
+at 3 longer. Other programs kept the machine busy (load 8 to 15), and one build differs between its two games by up to
+1.3 ms at a place, so the size of the gain means little. No extra cost of our plants can be seen.
 
 ## What is still not good
 
@@ -190,6 +207,4 @@ Still to be measured.
 - The final materials on the single bushes at all distances: the full set of those pictures is from before the last round.
 - 683 plants have a crown that reaches over the box of a big rock (no foot is inside one). Two such places were looked at, not all.
 - The belt with other scales, terrain sizes or `[vegetation] density` settings.
-- The belt built by the merged main branch. Its other vegetation is meant to be the same, but the counts above are from the build
-  named under *Set-up*.
 - A walk through the belt in person.
