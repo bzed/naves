@@ -1189,6 +1189,12 @@ fn the_model_at_the_pointer_is_read_first() {
         )
     };
     // the pointer on the far one, which a camera would read last
+    // a reader thread has to have brought it: two frames say nothing about that
+    run_until(&mut s.h, |app| {
+        let scene = app.views.active().scene().expect("a scene");
+        let scene = scene.read().unwrap();
+        scene.models.contains_key(&*far_path)
+    });
     let before = {
         let scene = s.h.state().views.active().scene().expect("a scene");
         let scene = scene.read().unwrap();
@@ -1199,6 +1205,19 @@ fn the_model_at_the_pointer_is_read_first() {
         let roof = (corners[4] + corners[6]) / 2.0;
         screen_of(&camera(&s.h), s.h.state().seen_rect, roof)
     };
+    // the choice of a frame reads the marks of the frame before it: the pointer is on the house before the new
+    // catalogue is there, or the new library asks for the models without it
+    let deadline = Instant::now() + HANG_GUARD;
+    while marks(&s.h).hovered != Some(far.clone()) {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for the pointer to be on the house"
+        );
+        if let Some(pos) = on_the_house(&s) {
+            s.h.hover_at(pos);
+        }
+        s.h.run_steps(1);
+    }
     // the catalogue is read again: the library of the new one starts empty and reads in the order of the pointer
     s.h.state_mut().reload_models();
     let deadline = Instant::now() + HANG_GUARD;

@@ -6,7 +6,7 @@
 //! readable over bright relief, and it sits in the corner of the map rather than in a toolbar, so that it reads as part
 //! of the map.
 
-use eframe::egui::{self, Align2, FontId, Sense, WidgetInfo};
+use eframe::egui::{self, Align2, CornerRadius, FontId, Sense, WidgetInfo};
 use naves_render::ViewPreset;
 
 use super::NavesApp;
@@ -18,7 +18,14 @@ const BUTTON: f32 = 28.0;
 /// How far the corner stays from the edges of the map, in pixels.
 const EDGE: f32 = 8.0;
 /// The radius of the rectangle behind the buttons, in pixels.
-const RADIUS: f32 = 4.0;
+const RADIUS: u8 = 4;
+/// That radius on the two lower corners only: the switch covers the veil there and keeps its shape.
+const LOWER: CornerRadius = CornerRadius {
+    nw: 0,
+    ne: 0,
+    sw: RADIUS,
+    se: RADIUS,
+};
 /// How opaque that rectangle is: the letters stay readable over bright relief, the map shows through.
 const VEIL: f32 = 0.92;
 /// The width of the outline of a hovered, focused or last used button, in pixels.
@@ -211,7 +218,7 @@ fn switch(app: &NavesApp, ui: &egui::Ui, at: egui::Pos2) -> bool {
             response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, on, MODELS));
             let painter = ui.painter();
             let colour = ui.visuals().text_color();
-            painter.rect_filled(cell, 0.0, ui.visuals().faint_bg_color);
+            painter.rect_filled(cell, LOWER, ui.visuals().faint_bg_color);
             // the mark and the word stand together in the middle of the button
             let word =
                 painter.layout_no_wrap(MODELS.to_owned(), FontId::proportional(FONT), colour);
@@ -241,7 +248,7 @@ fn switch(app: &NavesApp, ui: &egui::Ui, at: egui::Pos2) -> bool {
                         egui::pos2(cell.left(), cell.bottom() - BAR),
                         cell.right_bottom(),
                     ),
-                    0.0,
+                    LOWER,
                     accent(ui.visuals()),
                 );
             }
@@ -333,7 +340,7 @@ fn paint(painter: &egui::Painter, cell: egui::Rect, mark: Mark, colour: egui::Co
             painter.line_segment(
                 [
                     egui::pos2(body.center().x, body.bottom()),
-                    egui::pos2(body.center().x, body.bottom() - body.height() * 0.3),
+                    egui::pos2(body.center().x, body.bottom() - body.height() * 0.45),
                 ],
                 line,
             );

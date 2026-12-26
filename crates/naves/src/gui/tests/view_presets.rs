@@ -4,8 +4,6 @@
 //! The corner of the map top right: the compass rose of the 3D view, the switch under it between models and plain
 //! boxes, and the whole-map button of the map.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use egui::accesskit::Role;
@@ -252,22 +250,22 @@ fn the_switch_is_kept_and_repaints() {
     h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
     h.run_steps(3);
     assert_eq!(h.state().views.active().name(), "3D view");
-    // the frame that shows the boxes has to come without a move of the mouse
-    let frames = Arc::new(AtomicUsize::new(0));
-    let seen = Arc::clone(&frames);
-    h.ctx.set_repaint_observer(move |_| {
-        seen.fetch_add(1, Ordering::SeqCst);
-    });
-    let before = frames.load(Ordering::SeqCst);
+    // the frame that shows the boxes has to come without a move of the mouse: egui asks for one of its own while
+    // the pointer sends events, so only the cause says who wants it
     h.get_by_role_and_label(Role::Button, "Models").click();
-    h.run_steps(1);
+    // the click is taken in the pass of the release, and its causes are those of the pass after it
+    h.step();
+    h.step();
+    let causes = h.ctx.repaint_causes();
+    assert!(
+        causes
+            .iter()
+            .any(|cause| cause.file.ends_with("view_presets.rs")),
+        "the switch asks for no frame of its own: {causes:?}"
+    );
     assert!(
         Preferences::load(&path).unwrap().map.plain_boxes,
         "the switch is not written to the settings file"
-    );
-    assert!(
-        frames.load(Ordering::SeqCst) > before,
-        "nothing asks for the frame that shows the boxes"
     );
     h.get_by_role_and_label(Role::Button, "Models").click();
     h.run_steps(1);
@@ -314,9 +312,11 @@ fn without_models_nothing_is_read_and_every_object_is_a_box() {
         scene.models.keys().collect::<Vec<_>>()
     );
     drop(scene);
+    let drawn = boxes(&s.h);
+    let house = drawn.get(&key).expect("the house is not drawn as a box");
     assert!(
-        boxes(&s.h).contains_key(&key),
-        "the house is not drawn as a box"
+        house.model.is_some(),
+        "the house has no model path, so an empty choice would say nothing"
     );
 }
 
