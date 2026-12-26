@@ -1201,13 +1201,15 @@ fn a_row_goes_on_to_a_junction_that_less_road_than_a_piece_would_be_left_to() {
 
 /// The farthest a piece of the road turns from east in its last 20 m before x = 400.
 fn turn_before_the_deck(net: &PlacedNetwork) -> f64 {
-    net.roads
+    let turns: Vec<f64> = net
+        .roads
         .iter()
         .filter(|r| r.kind == PlacedKind::Piece && r.start.x < 399.0 && r.end.x > 380.0)
         .filter(|r| r.end.x < 401.0)
         .map(|r| wrap((r.end.x - r.start.x).atan2(r.end.y - r.start.y) - FRAC_PI_2).abs())
-        .fold(0.0, f64::max)
-        .to_degrees()
+        .collect();
+    assert!(!turns.is_empty(), "no road piece before the deck");
+    turns.into_iter().fold(0.0, f64::max).to_degrees()
 }
 
 #[test]

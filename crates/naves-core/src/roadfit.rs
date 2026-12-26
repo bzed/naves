@@ -52,7 +52,7 @@ pub const FIT_HISTORY: [(u32, &str); 4] = [
     ),
     (
         4,
-        "734ef576aff10613d2f24a55f96f91b26aec7036776da650721e48d6a1b7689e",
+        "96dfa7056558c982da4741c762be936954f8764b23437c04b7afc3b946323720",
     ),
 ];
 /// Most pieces a fit read from a [`FitStore`] may have: anything longer is not the fit of a map's road or rail.
