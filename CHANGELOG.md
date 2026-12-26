@@ -13,12 +13,26 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **Rivers without edges in their rapids** (with the water stage, which is still off): the sheets of a river are fitted to
-  each other where it falls and bends: tilted, moved a little or narrowed until no edge stands over the ground or the
-  water below, and small steep sheets lead down where one still would. The banks of a river rise evenly with the distance
-  from its line, so that its shore is much less of a saw where it runs aslant to the terrain's grid.
+- **Every build now has the rivers, streams and lakes of OpenStreetMap**, with beds dug into the terrain, the game's own
+  water in them, and bridges, culverts, pipes and fords where roads and railways cross ([Water](docs/manual/src/water.md)).
+  - **What to expect:** roads, streams and rivers give way to each other by some metres. Small streams are as narrow and
+    stony as on Chernarus, a creek that does not run all year is a dry bed. A river steeper than a rapid is dry, and where a
+    road crosses a river with too short a bridge, its fill still closes the river. What does not fit is under **Problems** and
+    in the report of the build.
+  - Trees, bushes, forest objects and rocks keep out of the water and of dry beds; banks and shores are planted.
+  - **It takes longer:** generating the Berchtesgaden example (`terrain_size` 2048, four cores) takes
+    5 to 6 1/2 minutes instead of a little over one, and the whole build about 8. Nearly all of it is the step that finds room for
+    roads, tracks and water beside each other.
+  - **A map without water:** `[water] build = false` in `naves.toml`.
+  - The agent in the editor waits for the roads as long as they take, up to 30 minutes.
 
-- **No edge of the water stands in the air** (with the water stage, which is still off): a river lies 0.6 m lower in its channel, so
+- **Rivers without edges in their rapids**: the sheets of a river are fitted to
+  each other where it falls and bends: tilted, moved a little or narrowed until no edge stands over the ground or the
+  water below, and small steep sheets lead down where one still would. Where two sheets of different tilt pass
+  through each other, the game still shows a thin line. The banks of a river rise evenly with the distance from its line, so
+  that its shore is much less of a saw where it runs aslant to the terrain's grid.
+
+- **No edge of the water stands in the air**: a river lies 0.6 m lower in its channel, so
   that the banks hide the straight edges of its pieces, its pieces lie beside its line where the channel does, and small
   extra ones close the outside of its bends. Where a river, stream or creek starts or stops, its bed runs out and its last
   piece is tilted into the ground, or left out. Small streams have no plain sheets of water but at fords, and the shore of a lake is closed where a stream meets it.
@@ -26,76 +40,76 @@ All notable changes to this project are documented here. The format follows
 - **The new finding `bridge_painted`** (information, build only) tells the bridges for cars that are only painted on the
   ground: driveways and parking aisles that join no two roads, and tracks tagged as hiking trails.
 
-- **Streams lie in the ground** (with the water stage, which is still off): a stream or creek with a bed under 8 m is a narrow V cut into
+- **Streams lie in the ground**: a stream or creek with a bed under 8 m is a narrow V cut into
   the ground, with no banks built up, and carries the stony streambed pieces of the game as on Chernarus, in sand, moss or
   leaves like the land around, in bends the short, narrow piece of them. The pieces lie in the plane of their ground, sideways too, so that a stream keeps its water down slopes
   of up to 66°. Rivers and wide streams stand no higher than the ground on their lower side, or where a lake backs them up. The new finding
   `water_corner` tells the corners of water pieces that are left over the ground.
 
-- **Streams run into the fill of a road through a pipe** (with the water stage, which is still off): where the fill at a
+- **Streams run into the fill of a road through a pipe**: where the fill at a
   culvert is high and steep enough, a concrete pipe sticks out of it on both sides with the stream in it. No pipe is
   laid where no water is seen before the fill.
 
-- **Water makes room beside the roads and tracks as they are built** (with the water stage, which is still off): a river
+- **Water makes room beside the roads and tracks as they are built**: a river
   or stream with no room for its bed moves up to 10 m to the side once the pieces are laid, without its level rising, and
   an abandoned railway gives way to a river (`trackbed_gives_way`). Fewer rivers are cut into pools. A river drawn as an
   area stays and is told (`road_water_conflict`), and so does the water at the pipes of a bridge built as a culvert.
 
-- **No road is raised beside a dry creek or ditch** (with the water stage, which is still off): only a river or a stream
+- **No road is raised beside a dry creek or ditch**: only a river or a stream
   holds the road beside it above its bank.
 
-- **Streams and rivers without steps** (with the water stage, which is still off): the water follows its bed without a
+- **Streams and rivers without steps**: the water follows its bed without a
   ladder of strips, a wide stream up to 35° and a river up to 30°, mostly under 15°. A river's steeper bed is a dry gully with boulders, and the water
   ends under the bed there. A stream that simply stops runs out smoothly. No water is laid over the carriageway of a
   road that is no ford and no bridge, nor over a track or lot. Stones are tilted with their ground, keep off roads, and
   flat slabs no longer lie on slopes, rock or snow. The new finding `water_step` tells steps over 0.3 m that are left.
 
-- **The road at the end of a bridge has ground under it** (with the water stage, which is still off): where the bed took
+- **The road at the end of a bridge has ground under it**: where the bed took
   the ground from under the road beside the deck, it is raised to the road again. `bridge_end_hole` tells what stays open.
 
-- **No ferns in the water** (with the water stage, which is still off): the ground under rivers, streams and lakes is
+- **No ferns in the water**: the ground under rivers, streams and lakes is
   the stony one, the only one without plants. It takes one of the four materials of a terrain tile
   before the ground the map data gives.
 
-- **Fewer edges and islands in the water** (with the water stage, which is still off): a streambed leans to the side until
+- **Fewer edges and islands in the water**: a streambed leans to the side until
   its corners lie in the ground, thin ridges between two waters of a river are dug under the water, but not ground
   you shaped by hand, and a pond whose shore was opened by more than 50 cm stays dry (`lake_left_out`); a stream that
   meets it ends in the ground before it.
 
-- **A stream is seen to run into its lake** (with the water stage, which is still off): its water is led over the sill at
+- **A stream is seen to run into its lake**: its water is led over the sill at
   the shore instead of ending under the ground some metres before it.
 
-- **Lakes have a natural shore** (with the water stage, which is still off): the shore is the line where the ground meets
+- **Lakes have a natural shore**: the shore is the line where the ground meets
   the water, no longer the edge of a square plane, and no corner of one stands more than 5 cm out of the ground. A lake
   comes down by up to 1 m for it, and ground beside it is raised by at most 30 cm. A small lake, or one on a slope, that
   gets no such shore gets neither water nor bed (`lake_left_out`).
 
-- **No water above a road beside it** (with the water stage, which is still off): where a river or stream would stand
+- **No water above a road beside it**: where a river or stream would stand
   more than 0.5 m above a road right beside it or past its end with no room for a bank, it is left out there; `water_above_road` tells it.
   A stream that would end more than 1 m over the ground there or at a culvert is left out for up to 20 m more.
 
-- **More of the water on roads is told** (with the water stage, which is still off): `road_in_water` counts the outer edge
+- **More of the water on roads is told**: `road_in_water` counts the outer edge
   of a road from 0.3 m of water on, and tells a ford whose water came down for another road.
 
-- **Lakes stand at the low side of their shore** (with the water stage, which is still off): the level is the height a
+- **Lakes stand at the low side of their shore**: the level is the height a
   tenth of the outline lies under, no longer the median of it, so that a pond on a slope hangs over less dry ground.
 
-- **Water comes down under the roads** (with the water stage, which is still off): the levels are solved a second time
+- **Water comes down under the roads**: the levels are solved a second time
   once the roads, tracks and lots are built, and keep 10 cm under those that lie lower, a river or stream by at most 2 m
   and a lake by at most 1 m. A lake that would have to go deeper keeps its level and has no water around the road.
 
-- **Roads keep their own ground beside water** (with the water stage, which is still off): no bed, bank or lake is dug or
+- **Roads keep their own ground beside water**: no bed, bank or lake is dug or
   held under a road, a track or a lot and one terrain cell on either side, so that a road beside a stream is no longer
   tilted into it. A ford and the ground under a bridge stay the water's. `rail_in_water` tells the water that lies on a
   track as `road_in_water` does on a road.
 
-- **Water measured on the road** (with the water stage, which is still off): `road_in_water` tells the water that is laid
+- **Water measured on the road**: `road_in_water` tells the water that is laid
   on a road or lot, against the finished ground between its edges and more than 5 cm deep, once for each stretch with its
   length and depth, lakes included. It replaces the findings that compared the road's planned height with the bed or the
   bank. The build report has the rivers and streams that show no water (`hidden_km`, `hidden`).
 
 - Every build now plants the vegetation (forests, scrub, hedges and trees), the forest objects and the rocks. Power lines
-  and water stay off.
+  stay off.
   - **It takes longer:** builds, and every time the editor builds the roads again (also by itself, after a terrain edit).
     On the Berchtesgaden example, generating the map takes about 92 s instead of 50 s.
   - **A map without plants:** set the densities in `[vegetation]`, `[forest_objects]` and `[rocks]` to 0. The hunting
@@ -165,12 +179,12 @@ All notable changes to this project are documented here. The format follows
   footprint of a result is given relative to the point the model is placed at.
 - The in-game road check (`tools/ingame-check`) loads the mods of a build's `build/mods.json` into the test server and
   the client, before the map, with their keys.
-- **Streams move off spurs** (with the water stage): where OpenStreetMap draws a waterway over a rise of more than 5 m,
+- **Streams move off spurs**: where OpenStreetMap draws a waterway over a rise of more than 5 m,
   the line is moved up to 20 m into lower ground where that means a shallower trench, without changing its ends, its
   confluences, its fords or its crossings with roads and railways, and keeping the corridor step's room beside those it
   does not cross. The build report counts them (`water.spur_moves`).
 
-- **Roads and water share one bank** (with the water stage, which is still off): a road beside a river or stream is held at
+- **Roads and water share one bank**: a road beside a river or stream is held at
   or above the top of its bank and no higher above it than the slope between them takes, as far as its own limits allow
   (joint height solve only). `road_in_water` says so where it still stands in the water with no bank holding the water
   off, and `corridor_exception` where it stays more than 2 m above its slope, once for each road stretch. A track is
@@ -178,10 +192,10 @@ All notable changes to this project are documented here. The format follows
   than 6 m where it was moved is a `corridor_earthwork_large`. A ford with no joint near now holds its road at its own
   place.
 
-- **Bridges, culverts, dips and the surroundings follow moved water** (with the water stage): what reads a stream,
+- **Bridges, culverts, dips and the surroundings follow moved water**: what reads a stream,
   river or canal after the corridor step reads it where it was built, power lines and vegetation keep off the moved
   channel at the width of its banks.
-- **Streams and roads share the room** (with the water stage, which is still off): the corridor step may move a stream,
+- **Streams and roads share the room**: the corridor step may move a stream,
   creek or river sideways (10 m, a river 6 m) as it moves roads and railways, also with the rail stage off; lakes, rivers
   drawn as areas and water held by a weir, waterfall, ford, culvert or crossing stay. Runs it cannot explain are the new
   findings `road_water_conflict` and `rail_water_conflict`, held ones are a `corridor_exception` with the new causes.
@@ -196,14 +210,14 @@ All notable changes to this project are documented here. The format follows
   A short connector across a river area takes the river's width, no longer its length along the river, and a water
   area that holds or wraps a road is named as its cause.
 
-- **Measures of the water** (with the water stage, which is still off): `water` in `build/report.json` and `Water
+- **Measures of the water**: `water` in `build/report.json` and `Water
   measures:` lines in the log hold the kilometres of rivers, streams and creeks with water, bed and culvert, the lakes,
   the earth the beds move, the ten deepest cuttings and the crossings by kind. The manual has a page on water.
 
-- **No cutting behind a source** (with the water stage, which is still off): where the water starts or stops, the banks
+- **No cutting behind a source**: where the water starts or stops, the banks
   are no longer cut into the ground behind the end.
 
-- **Roads and railways meet the water** (with the water stage, which is still off): where one crosses a river, a stream
+- **Roads and railways meet the water**: where one crosses a river, a stream
   or a creek, the crossing is taken as an OpenStreetMap bridge, a ford (`ford` on the road or on a node of both ways),
   or a culvert. A stream or creek without a bridge, a `tunnel=culvert` run of the water and a bridge that is built as a
   fill take the bed and the water pieces out under the line, so that the road stays on its own ground; a ford raises the
@@ -236,8 +250,7 @@ All notable changes to this project are documented here. The format follows
   stay dry, with stone groups along the bed seeded from the project's seed, and water only on stretches whose bed runs
   under 2 % for more than 20 m. Two findings are added. `river_wider_than_pieces` names a river that even 4 rows cannot
   cover over 20 m or more of its length; `water_leak` names a lake (one finding with the area and the worst place) or a
-  reach whose visible piece edges, as laid, stand more than 1 m over dry ground for 10 m or more (a lake: 0.3 m and 16 m2). The water stage is
-  still off, so nothing of this reaches a build yet. The profile the pieces follow is limited by the ground the build
+  reach whose visible piece edges, as laid, stand more than 1 m over dry ground for 10 m or more (a lake: 0.3 m and 16 m2). The profile the pieces follow is limited by the ground the build
   finished: where a deeper channel beside a reach dug its bed away, the surface is taken down to the bed that is there plus
   the channel's own water depth, with a pit holding its water up to its sill downstream (a bed that is intact again past a
   dug-away stretch carries its own water), never rises downstream, and ends where the reach it flows into begins (not under a
@@ -248,49 +261,44 @@ All notable changes to this project are documented here. The format follows
 - **A `lake_too_shallow` finding stands on the map**: its place was the first point of the lake's outline, which can lie
   beyond the map's edge (2 of 68 on a real map). It is now the first point of the outline the map holds, or where an edge
   of the outline enters the map; a lake wholly off the map gets no finding at all, since there is nowhere to walk to.
-  The water stage is still off, so nothing of this reaches a build yet.
 
 - **A lake's shore runs 1:5 for its first 5 m and then 1:2 down to the bed**: the shore used to run at 1:5 all the way
   down, so the bed of a lake 3 m deep lay 15 m inside its outline and a pond 14 m across never reached the depth a player
   swims in. The first 5 m from the outline now drop 1 m at 1:5, and the rest of the way to the bed is at 1:2, so a 3 m bed
   is reached 9 m inside and only lakes with no place that far in are reported by `lake_too_shallow`. Both parts are named
-  constants (`SHORE_RUN`, `SHORE_SHALLOW_M`, `SHORE_RUN_DEEP`). The water stage is still off, so nothing of this reaches
-  a build yet.
+  constants (`SHORE_RUN`, `SHORE_SHALLOW_M`, `SHORE_RUN_DEEP`).
 
 - **A bed narrower than two cells takes every vertex of the cells its centre line crosses**: a stream or creek drawn
   between two rows of terrain vertices, or on a diagonal, used to be dug into the vertices on one side of its line only,
   so the ground under the water could stand a whole channel depth above the bed (68 % of the stream samples of a real map
   were above the bed, 7 % by more than 25 cm). The V of a narrow channel is now as wide as the cells the line crosses on
-  both sides. The water stage is still off, so nothing of this reaches a build yet.
+  both sides.
 
 - **A reach on a cross slope comes down instead of a bank going up beside it, and a built bank is low**: the level solve
   now samples the ground at the lower of a reach's two bank tops as well as at its centre line, so the banks of a channel
   on a hillside hold the water down rather than being filled up. What is left to build is capped at
   `BANK_BUILD_MAX_M` (1.0 m) above the vertex's own ground, and a bank that is built falls away outside the channel at its
-  class's slope to the ground instead of standing as a wall one cell wide. The water stage is still off, so nothing of
-  this reaches a build yet.
+  class's slope to the ground instead of standing as a wall one cell wide.
 
 - **`road_in_water` and `rail_in_water` report a line whose height parts from a bed the water dug**: the beds the water
   stage carves are held ground, as hand-shaped ground is, but a place where one of them keeps its height is the water's
   finding and not "ground you shaped by hand". Where hand-shaped ground and a bed hold the same vertex, the hand's stays
-  and the finding is yours. The water stage is still off, so nothing of this reaches a build yet.
+  and the finding is yours.
 - **A road is tied to the water where it crosses a reach, and where it runs inside one's channel**: the height solve holds
   a road to the bank top at each point where the road's line crosses a reach's centre line, and at samples taken while the
   road lies inside the channel of a reach up to the top of its banks (half the top width, not half the bed). A tie holds at
   its own place on the road, and a tie that lands on no joint of the road profile is reported with `road_in_water` when the
-  road ends up under the bank top there instead of being dropped in silence. Bridges and tunnels are not tied. The water
-  stage is still off, so nothing of this reaches a build yet.
+  road ends up under the bank top there instead of being dropped in silence. Bridges and tunnels are not tied.
 - **`carve` takes the spans of a reach it leaves undug** (water plan Task 7): `beds::carve` takes the parts of a reach a
   crossing takes, by reach id and in metres along it, and digs no bed, bank or cut there. The build gives none yet, so
   every reach is dug over its whole length.
 - **New project setting `[water] lake_depth_m` (default 3.0, 1.5 to 30)**: how far a lake's bed lies below its level, in
   metres. The bed is dug inside the lake's outline and its shore runs down to it at 1:5 for its first 5 m — which drop
   1 m — and then at 1:2, so a 3 m bed is reached 9 m inside the outline and the bed is flat where the lake is wider than
-  that; the shallowest value is the depth a player swims in (~1.5 m). The water stage is still off, so the setting has no
-  effect on a build yet.
+  that; the shallowest value is the depth a player swims in (~1.5 m).
 - **New finding `lake_too_shallow` (warning, build only)**: a lake with no place deep enough for a player to swim, because
   its outline is too small for the two runs of its shore to reach the depth the project asks for. It names the lake, the
-  depth its water reaches and the depth of its bed. Only the build reports it, and only with the water stage on.
+  depth its water reaches and the depth of its bed.
 - **New finding `rail_stretch_lost` (warning, build only)**: a railway stretch that carried track in the build's first fit
   and of which nothing is laid when the track is fitted again after bridge spans were cut into the lines is reported with
   the stretch (or the part of it, such as the one after a new bridge) and its length; the `rail_gap` alone did not say that
@@ -326,7 +334,7 @@ All notable changes to this project are documented here. The format follows
   along that road and stopping short of any part of it that is held. A build in which two
   members run side by side adds a `corridor` section to `build/report.json` (`before`, `after` measured again on the lines
   the step made, `moved`, `dropped`) and a warning once for each moved stretch that has object edits; a build in which
-  nothing runs side by side is byte for byte what it was. Without the water stage (the default) water moves, holds and
+  nothing runs side by side is byte for byte what it was. With the water turned off water moves, holds and
   cuts no road and no track: how close they run to the rivers and streams of OpenStreetMap is only measured, and a map with no track (no
   railway, or abandoned trackbeds only) is built as without the step. A run that stays short
   because a lake or a river area keeps a road out of it is a `corridor_exception` naming the water.
@@ -614,17 +622,16 @@ All notable changes to this project are documented here. The format follows
   that starts from the same lines, with the same output.
 - The corridor step measures its roads, railways and reaches on all threads, with the same output for any number of them.
 - The search for a way of the streams off the spurs they are drawn over is faster, with the same output: it asks only the
-  lines and lakes near a place, and gives a line up as soon as it is sure to be worse than the best one. The water stage is
-  still off.
+  lines and lakes near a place, and gives a line up as soon as it is sure to be worse than the best one.
 - Planting is faster: the Berchtesgaden example is generated in about 92 s instead of 126 s on two threads, with the
   same plants. This helps every build and every **Ctrl+R** in the editor.
 - The count of OpenStreetMap features (the build report's `osm.kinds` and the MCP `osm_kinds`) has feeding places
   (`amenity=game_feeding`) and hunting stands mapped as areas in `point_object`. Nothing is built from them yet.
 - The water's banks stand at most a metre above the ground at their crest on the terrain grid, whatever the grid, the cross slope or the angle of the river (a lake backing a reach up excepts); the cut beyond a bank starts at its crest so no ditch forms behind it; only the bed, the banks within the channel's top width and every lake vertex are held, and a road or track that shapes the ring outside it under the surface is reported as `road_in_water` / `rail_in_water`.
-- On a steep reach the ground on the centre line of a stream or a creek no longer stands over its water: a vertex of the bank's crest holds the bank top where it lies along the reach instead of the nearest sample only, and the bed is dug to its full depth under the bank top at the places where the mesh of the game would read the ground higher (the bank top falls fast there). The Berchtesgaden example at `terrain_size = 2048`: stream samples over the surface 653 to 0 of 19,793, creek samples over the bank top 1,669 to 0 of 28,678, 0.37 million m3 more cut. The water stage is still off, so nothing of this reaches a build yet.
-- In the grid height solve a track beside a river keeps the height it has without water: the corners of every cell the track's bed crosses are the track's wherever the water holds one of them, not only the vertices within the half width of the bed, so a river bed held beside the track no longer pulls it (36 of 296 joints of the active lines moved by more than a centimetre, up to 0.97 m, on the Berchtesgaden example; now none by more than 0.3 m). Without water nothing changes. The water stage is still off, so nothing of this reaches a build yet.
-- The water's finding that a road or a track shaped the bank beside a channel (`road_in_water`, `rail_in_water`) is made only where the road or the track lowered the bank, no longer where the carve itself left it under the surface and the road raised it. The water stage is still off, so nothing of this reaches a build yet.
-- The crest of a channel's banks takes the diagonal neighbours of its bed as well as the four beside it, in the level solve and in the carve alike, so that an oblique bed that steps from vertex to vertex on a diagonal has no gap in its crest. On the Berchtesgaden example at `terrain_size = 2048` it costs 0.8 million m3 more cut (13.2 million m3) and the lowest crest lowers the levels a little further (the most 22.1 m on a stream, 20.5 m on a creek). The water stage is still off, so nothing of this reaches a build yet.
+- On a steep reach the ground on the centre line of a stream or a creek no longer stands over its water: a vertex of the bank's crest holds the bank top where it lies along the reach instead of the nearest sample only, and the bed is dug to its full depth under the bank top at the places where the mesh of the game would read the ground higher (the bank top falls fast there). The Berchtesgaden example at `terrain_size = 2048`: stream samples over the surface 653 to 0 of 19,793, creek samples over the bank top 1,669 to 0 of 28,678, 0.37 million m3 more cut.
+- In the grid height solve a track beside a river keeps the height it has without water: the corners of every cell the track's bed crosses are the track's wherever the water holds one of them, not only the vertices within the half width of the bed, so a river bed held beside the track no longer pulls it (36 of 296 joints of the active lines moved by more than a centimetre, up to 0.97 m, on the Berchtesgaden example; now none by more than 0.3 m). Without water nothing changes.
+- The water's finding that a road or a track shaped the bank beside a channel (`road_in_water`, `rail_in_water`) is made only where the road or the track lowered the bank, no longer where the carve itself left it under the surface and the road raised it.
+- The crest of a channel's banks takes the diagonal neighbours of its bed as well as the four beside it, in the level solve and in the carve alike, so that an oblique bed that steps from vertex to vertex on a diagonal has no gap in its crest. On the Berchtesgaden example at `terrain_size = 2048` it costs 0.8 million m3 more cut (13.2 million m3) and the lowest crest lowers the levels a little further (the most 22.1 m on a stream, 20.5 m on a creek).
 
 - **A road keeps its side of an abandoned trackbed when the corridor step moves it**: the trackbed (laid as a path on the
   old line) is a member of the step, held where it is drawn, and asks the roads for the room of a path. Before, the step did
@@ -725,10 +732,10 @@ All notable changes to this project are documented here. The format follows
 - **`bridge_culverted` counts the pipes that were laid**: a build no longer says "with 4 culvert pipes" where the road
   as built was too low for any. This changes the text also without water.
 
-- **A culvert fill gets its pipes with water on** (water stage): the road beside the stream was held to the water's bank
+- **A culvert fill gets its pipes**: the road beside the stream was held to the water's bank
   top right up to the fill, which lowered the fill by 2 m, so that no pipe could be laid under it.
 
-- **A road is not moved across a railway for water** (water stage): where the widened curve of a railway already cut a
+- **A road is not moved across a railway for water**: where the widened curve of a railway already cut a
   road, the corridor step could move the road for a river across the line OpenStreetMap draws for the track, and two
   false level crossings were made. It now holds such a road, and a level crossing is made only where the road as drawn
   crosses the track as drawn.
@@ -764,81 +771,78 @@ All notable changes to this project are documented here. The format follows
   road named.
 
 - **A road cut out of a water's channel says so**: `corridor_road_dropped` named it a railway stretch, with the track's
-  clearance. With the water stage on only.
+  clearance.
 
 - A map with water builds in a real install: the game's water models (`addons/water.pbo`, `addons/water_bliss.pbo`) are
   unpacked for `binarize`, which else stops at `Cannot open object`.
 
 - **A water sheet that ends in the air at a `tunnel=culvert` way is told**: only the ends a road's culvert made were
   read. An end that lies under another piece of water is not told, and the finding says how many ends of the reach are
-  open. With the water stage on only.
+  open.
 
 - **A culvert inside the bed of a wide river leaves no ridge there**: the ground on the culvert's line was kept out of
-  the river's bed and stood 2 m over it. With the water stage on only.
+  the river's bed and stood 2 m over it.
 
 - **The stream pieces beside a culvert no longer move with the maths library**: where a road crosses a stream squarely,
   the end of the stretch left out fell exactly on its limit, and the last bits decided it, so two machines built worlds
-  whose pieces stood 0.25 m apart. With the water stage on only.
+  whose pieces stood 0.25 m apart.
 
 - **A road zigzagging on a stream no longer wipes it out**: the stretches that close crossings join end at most 80 m
   from where the first one starts; beyond that only the water under each road itself is left out, so the stream stays
-  between them and no road is dug through. With the water stage on only.
+  between them and no road is dug through.
 
 - **A road or railway beside a pipe is not held to water that is not there**: a `tunnel=culvert` run of a stream or
   river raises no road towards a bank top and reports no track as standing under it; the open rest of the same waterway
-  still does. With the water stage on only.
+  still does.
 
 - **A finding of a road below the water at a culvert no longer says that it stands in the water's bed**: there is no bed
-  there; it lies below the water beside it. With the water stage on only.
+  there; it lies below the water beside it.
 
 - **A catalog without a water piece of a class says so for each class**: the message was de-duplicated on "holds no"
   alone, so a catalog that held no river piece and no stream piece told the reader only of the river, and the stream's
-  reaches were laid without water without a word. One line per class now, as the field's doc already said. With the
-  water stage on only.
+  reaches were laid without water without a word. One line per class now, as the field's doc already said.
 
 - **The findings of the visible water reach the build's report**: the pieces stage made its `water_leak` findings — the
   trough that does not close within the crest of its channel — and its `river_wider_than_pieces`, and they were dropped
   on the way into the report: on a real map 184 of the one and 244 of the other were made and none was said. They are
-  the build's findings now, sorted with the rest. With the water stage on only.
+  the build's findings now, sorted with the rest.
 
 - **The water of a map with nothing to place is laid as well**: a project with no road and no lots to shape never read
   the catalog of the game's pieces, so the water stage's pieces and lake planes were made against no model at all and the
-  map came out with no visible water: the catalog is now read for the water stage alone too. With the water stage on
-  only.
+  map came out with no visible water: the catalog is now read for the water stage alone too.
 
 - **A water tie the grid height solve cannot keep is the water's finding, not the corridor's**: a tie of the water that
   the solve gave way on was reported through the rule of the corridor's bank ties, as a road that cannot come to a
   track's height, with the track's words (40 of the 66 such findings of a real map stood at a water tie). It has its own
-  slack rule now, `road_in_water`, and says how far the road lies below the bank top. With the water stage on only.
+  slack rule now, `road_in_water`, and says how far the road lies below the bank top.
 
 - **A railway's height does not depend on the water in the grid height solve**: the solve bound every footprint vertex
   to the water surface, railways included, and gave the railways' own solve the vertices the water holds, so the ground
   under a track followed a river's bed (371 of 416 rail joints of a real map differed from a build without water, up to
   5.72 m; 2.00 m at the river on the test map). A track is a constant for the water and for the roads: the water gives
   its bed no row, the beds hold none of its vertices, and the build leaves its bed as the solve made it. Where the
-  track's bed lies under the water surface, `rail_in_water` says where and how high. With the water stage on only.
+  track's bed lies under the water surface, `rail_in_water` says where and how high.
 
 - **The grid height solve reports a road or a track over a bed the water holds**: it cannot move such a vertex, and said
   nothing where the joint solve reports `road_in_water` / `rail_in_water` (a line's height more than 0.3 m from the bed).
   The build now compares what each line wants over the held beds with the ground the water dug, with the joint solve's
-  tolerance and words, one finding per 50 m square. With the water stage on only.
+  tolerance and words, one finding per 50 m square.
 
 - **The grid height solve reports a water tie that lands on no joint**: a tie of the water more than 4 m from any joint of
   the road made no row and was dropped in silence (92 of the 360 ties of a real map), while the joint solve reports it. The
-  grid solve now says `road_in_water` where the solved ground at the tie's place lies under the bank top of the water. With
-  the water stage on only.
+  grid solve now says `road_in_water` where the solved ground at the tie's place lies under the bank top of the water.
 
 - **The ground the water dug away from the roads stands in a grid build**: the grid height solve reads the original
   ground, and outside the ground it held for the water the build took the original ground as well, so a cutting the carve
   dug through a rise was put back (8 of the 2,417 vertices a river cut through a crest on a test map, the worst 1.09 m
   over its bed; 74 of 5,642 on the map of the review, the worst 0.94 m). The solve now returns the vertices the corridor
-  shaped, and everywhere else the build takes the dug ground. With the water stage on only.
+  shaped, and everywhere else the build takes the dug ground.
 
 - **The slope between a railway's bed and the road beside it keeps the beds it crosses**: that ground is shaped to one
   slope from the one to the other after the grid height solve, and it read only the ground the user shaped by hand, so the
   vertices the water had dug under it were filled back to the ground's height (30 of the 72 the water holds there on the
   fixture of the fix, the bed 2 m deep). It now reads the water's beds as well, and a bed keeps the height the water gave
-  it. With the water stage on only.
+  it.
 
 - **A bank on a hillside stands on the first vertices outside its bed, and the apron falls from there**: the crest of a
   channel used to be wherever the class's 1:1 or 1:1.5 profile reached the grid, so on a cross slope of 20 % or more the
@@ -846,20 +850,19 @@ All notable changes to this project are documented here. The format follows
   water more than 0.5 m over the lower side). The crest now lies on the ring of vertices just outside the bed, at the bank
   top and at most `BANK_BUILD_MAX_M` above their own ground, and the apron of a built bank falls from it at the class's
   slope. Where a lake's backwater holds the water above the ground the cap does not apply: the channel is built to the
-  water's own surface, which is the lake's. With the water stage on only.
+  water's own surface, which is the lake's.
 
 - **A lake's dug bed and shore are held against the roads and the rails**: the carve dug the bed, but no lake vertex was
   marked as the water's ground, so a road across a lake filled the bed back up (972 lake vertices by more than 0.3 m on a
   real map, 717 of them above the lake's level) and a road beside it shaped the shore, with nothing said about it. A lake's
-  dug vertices now stand as a channel's bed does, and a road that fills one is reported as `road_in_water`. With the water
-  stage on only.
+  dug vertices now stand as a channel's bed does, and a road that fills one is reported as `road_in_water`.
 
 - **The water's bank ties reach the height solve of a build with no railway**: they were handed to the solve only when a
   track was placed, so in a build with no railway no tie of the water reached any road: a road cut through a
   stream's bank top stood in the water with nothing holding it and nothing said. They now reach that solve in every
   build, in the second solve of a build with dips as well, and a tie the road cannot keep is reported as
-  `road_in_water`. The corridor's own ties between two roads stay the track's solve's alone, so a build the water stage
-  has not touched is unchanged byte for byte. With the water stage on only.
+  `road_in_water`. The corridor's own ties between two roads stay the track's solve's alone, so a build without
+  water is unchanged byte for byte.
 
 - **A line of any length is fitted, and a long one costs seconds**: a fit refuses nothing for its length, so a stretch of
   kilometres on a large map — terrains go up to 131 km a side and 32 km is common — is fitted where a length cap used

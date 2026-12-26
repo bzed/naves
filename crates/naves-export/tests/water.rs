@@ -8,12 +8,7 @@
 //! wiring task of the water plan runs this test again and has to leave it as it is (pre-flight ruling F3).
 
 #![cfg(unix)]
-#![expect(
-    clippy::assertions_on_constants,
-    clippy::unwrap_used,
-    reason = "the switch the water stage is built behind is a constant, and checking it is the point; test code fails \
-              loudly"
-)]
+#![expect(clippy::unwrap_used, reason = "test code fails loudly")]
 
 mod common;
 
@@ -37,8 +32,9 @@ use naves_export::generate::{Stages, generate_with};
 #[test]
 fn the_default_follows_the_constant() {
     assert_eq!(Stages::DEFAULT.water, WATER_ENABLED);
-    // the water stage is built behind its switch; the maintainer turns it on when it was checked in the game
-    assert!(!WATER_ENABLED, "the water stage is off");
+    const { assert!(WATER_ENABLED, "the water stage is on") };
+    // the tests of the other stages build without it
+    const { assert!(!Stages::NO_PLANTS.water) };
 }
 
 #[test]
@@ -107,6 +103,40 @@ fn with_water_off_the_build_is_unchanged() {
         build_digests(&again, &proj, &env, water_on),
         "two builds with the water stage on are the same bytes"
     );
+}
+
+#[test]
+fn a_project_with_water_turned_off_is_built_as_with_the_water_stage_off() {
+    let (_dir, env, proj) = setup();
+    let mut p = project_water(&proj);
+    p.water.build = false;
+    p.save(&proj).unwrap();
+    let on = Stages {
+        water: true,
+        ..Stages::NO_PLANTS
+    };
+    let note = |w: &String| w.contains("[water] build");
+    let off = generate_with(&proj, &p, &env.tools(), on, &quiet).unwrap();
+    assert!(off.water_report.is_none());
+    assert_eq!(
+        off.warnings.iter().filter(|w| note(w)).count(),
+        1,
+        "{:?}",
+        off.warnings
+    );
+    let without = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
+    assert!(!without.warnings.iter().any(note));
+    let but_the_note = |text: String| {
+        text.lines()
+            .filter(|line| !line.contains("[water] build"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        but_the_note(golden_text(&off)),
+        but_the_note(golden_text(&without))
+    );
+    assert_eq!(off.heightmap, without.heightmap);
 }
 
 /// Whether a rule is one the water stage reports (the network, the levels and the beds).

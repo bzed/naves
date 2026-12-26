@@ -334,6 +334,8 @@ impl EditorCalls {
 const ASK_DEADLINE: Duration = Duration::from_secs(10);
 /// How long a call waits for the map data.
 const SOURCE_DEADLINE: Duration = Duration::from_secs(120);
+/// How long a call waits for the generated roads: with the water and the plants that takes minutes on a large map.
+const ROADS_DEADLINE: Duration = Duration::from_mins(30);
 /// How often a call asks again while the map data is not there.
 const SOURCE_RETRY: Duration = Duration::from_millis(200);
 
@@ -480,8 +482,12 @@ impl EditorHost {
 
     /// Asks again until the editor has what the request asks for, or the deadline passes (then the words of
     /// the last `NotYet` are the error).
-    async fn wait<T>(&self, make: impl Fn(Reply<Ready<T>>) -> EditorRequest) -> Result<T, String> {
-        let deadline = tokio::time::Instant::now() + SOURCE_DEADLINE;
+    async fn wait<T>(
+        &self,
+        limit: Duration,
+        make: impl Fn(Reply<Ready<T>>) -> EditorRequest,
+    ) -> Result<T, String> {
+        let deadline = tokio::time::Instant::now() + limit;
         loop {
             match self.ask(&make).await? {
                 Ready::Now(value) => return Ok(value),
@@ -498,12 +504,18 @@ impl EditorHost {
 
     /// The source layer; waits while the editor reads it.
     pub(super) async fn source(&self) -> Result<Arc<Source>, String> {
-        self.wait(EditorRequest::Source).await
+        self.wait(SOURCE_DEADLINE, EditorRequest::Source).await
     }
 
     /// The heightmap and what `needs` asks for; waits while the editor loads or generates it.
     pub(super) async fn map(&self, needs: MapNeeds) -> Result<MapData, String> {
-        self.wait(|reply| EditorRequest::Map { needs, reply }).await
+        let limit = if needs.roads {
+            ROADS_DEADLINE
+        } else {
+            SOURCE_DEADLINE
+        };
+        self.wait(limit, |reply| EditorRequest::Map { needs, reply })
+            .await
     }
 
     /// Builds as the Build button does; waits for the end of the build (it has its own deadline).
@@ -636,7 +648,7 @@ impl EditorHost {
 
     /// The game's models; waits while the editor reads them.
     pub(super) async fn catalog(&self) -> Result<Arc<PieceCatalog>, String> {
-        self.wait(EditorRequest::Catalog).await
+        self.wait(SOURCE_DEADLINE, EditorRequest::Catalog).await
     }
 
     /// Asks the editor for the terrain edit `op`. When the wait runs out the edit is given up for good.
@@ -763,5 +775,51 @@ impl EditorHost {
             reply,
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Asks for the map while an editor needs `busy` to make it; the text the call ends with.
+    async fn asked_while_busy(needs: MapNeeds, busy: Duration) -> Option<String> {
+        let (host, calls) = editor_link(egui::Context::default());
+        let ready = tokio::time::Instant::now() + busy;
+        let editor = tokio::spawn(async move {
+            loop {
+                while let Ok(request) = calls.rx.try_recv() {
+                    if let EditorRequest::Map { reply, .. } = request {
+                        let answer = if tokio::time::Instant::now() < ready {
+                            Ready::NotYet("still being made".to_string())
+                        } else {
+                            Ready::Failed("made".to_string())
+                        };
+                        // a call that gave up needs no answer
+                        reply.send(answer).ok();
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        let end = host.map(needs).await.err();
+        editor.abort();
+        end
+    }
+
+    /// With the water and the plants the roads of a large map take minutes; a call for them does not give up
+    /// before they are there.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_waits_for_roads_that_take_minutes() {
+        let busy = Duration::from_mins(10);
+        let roads = MapNeeds {
+            roads: true,
+            ..MapNeeds::default()
+        };
+        assert_eq!(asked_while_busy(roads, busy).await.as_deref(), Some("made"));
+        assert_eq!(
+            asked_while_busy(MapNeeds::default(), busy).await.as_deref(),
+            Some("still being made")
+        );
     }
 }

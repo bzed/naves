@@ -11,7 +11,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 > installed). Without `plants.pbo`, or when a listed [tree cover file](#measured-tree-cover) cannot be read, a build stops
 > and names the file; the editor and the MCP server still make the map, without all three, and say so in a warning. With
 > the densities at 0 the files are not needed, see [Turning them off](#turning-them-off). They make the map slower to
-> build: on the Berchtesgaden example, generating it takes about 92 seconds instead of 50, also each time the editor
+> build: on the Berchtesgaden example they take about 40 seconds, also each time the editor
 > builds the roads again.
 
 Náves plants forests, scrub, orchards, hedges, tree rows and single trees from land cover and OpenStreetMap, on the map

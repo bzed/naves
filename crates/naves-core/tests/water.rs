@@ -2765,9 +2765,8 @@ fn node_of(place: usize, count: usize) -> i64 {
 }
 
 #[test]
-fn the_switch_is_off() {
-    // the maintainer turns it on when the water stage has been checked in the game
-    const { assert!(!WATER_ENABLED) };
+fn the_switch_is_on() {
+    const { assert!(WATER_ENABLED) };
 }
 
 // --- the water levels of the water ---------------------------------------------------------------------------------

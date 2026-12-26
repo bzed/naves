@@ -266,7 +266,7 @@ const SHEET_STEPS_MAX: f64 = 2000.0;
 const WET_EDGE_M: f64 = 0.1;
 
 /// What the water keeps free as it is built, as [`KeepKind::WaterBank`] strips: the bed of every reach of `network`, dry or
-/// not, and the water of `sheets` where it stands over `ground` or no more than [`WET_EDGE_M`] under it. What of a sheet
+/// not, and the water of `sheets` where it stands over `ground` or no more than a few centimetres under it. What of a sheet
 /// lies deeper in the ground, under the bank or beside a lake, keeps nothing free. No input makes it panic.
 #[must_use]
 pub fn water_surroundings(

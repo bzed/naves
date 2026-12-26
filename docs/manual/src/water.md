@@ -6,10 +6,14 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Water
 
-**The water stage is off.** It is built and tested behind a switch (`WATER_ENABLED` in
-`crates/naves-core/src/water.rs`), and a build with it off makes no beds, water objects or water findings. There is no
-project setting or command line option for it. It will be switched on by changing that constant once maps built with it
-have been checked in the game. This page describes what the stage does with the switch on.
+Náves builds the rivers, streams and lakes of OpenStreetMap: it digs their beds into the terrain, lays the game's own water
+pieces in them and fits roads and railways to them. This page says what is read and what is built.
+
+> **It takes longer.** Generating the Berchtesgaden example (`terrain_size` 2048, four cores) takes 5 to 6 1/2 minutes with the
+> water and a little over one without it, a whole build about 8 minutes. This holds for the editor too: Ctrl+R, and the roads after each
+> terrain edit. Switch the water off while you shape the terrain.
+>
+> **A map without water:** `[water] build = false` in the [project file](project-file.md#water).
 
 ## What is read from OpenStreetMap
 
@@ -77,7 +81,8 @@ no water.
   the square planes (`lake_50x50`). The pieces are tilted with the bed, a wide stream up to 35°. The water of a river lies 0.6 m
   lower in its channel than the bank would allow, so that the banks hide the straight edges of the pieces, but not at a
   ford. Where a river falls and bends, its pieces are fitted to each other: tilted, moved by up to 3 m and narrowed until
-  their edges lie in the ground or on the water below, never over a road. What would still show an edge there gets a small extra
+  their edges lie in the ground or on the water below, never over a road. Where two pieces of different tilt pass through each
+  other, the game shows the ground along that line, as a thin line some metres long. What would still show an edge there gets a small extra
   piece that goes on in its plane or falls from its edge to the next water, as a short rapid. Ahead
   of a fall or weir the water of a river comes down before it, so that it runs no steeper than 8° or, for a higher one,
   15°; where that does not do, it is a rapid of up to 30°. **A
@@ -138,6 +143,11 @@ stream in its lower part, and so it does on the other side. A lower or a flatter
 The bed under a bridge goes up to its deck. Where that takes the ground from under the road at the end of the deck, the
 ground is raised to the road again, but not over another road. What stays open is a `bridge_end_hole`.
 
+Where the bridge is shorter than the river is wide, or other roads run close beside it, the ground under and beside the deck can
+close the river: the water ends before the road and goes on behind it. No finding tells this place. It gets rarer with a finer terrain: on
+the Berchtesgaden example 1.6 km of 13.7 km of river are closed at `terrain_size` 1024, 0.5 km at 2048 and 60 m at 4096, which
+takes no longer to generate there.
+
 ## Room for roads and railways
 
 Before the levels are solved, the corridor step may move a stream, creek or river sideways (at most 10 m, a river at most
@@ -185,13 +195,12 @@ All are explained in [Troubleshooting](troubleshooting.md).
 | `road_over_water`, `rail_bridge_not_built` | a causeway, with the reason no bridge was built |
 | `road_water_conflict`, `rail_water_conflict` | a road or track still lacks room to a channel and the corridor step has no cause for it |
 
-The waterway, lake, river, leak, step, corner and clearance findings come from the build alone. The GUI and the MCP tools, which do
-not dig the beds, also list `road_in_water` and `road_over_water`: there the first means a road in a water area of
-OpenStreetMap, and the second a road left standing over water in a low spot without a bridge.
+The editor and the MCP tools dig the same beds and list the same findings. With the water turned off, `road_in_water` means a
+road in a water area of OpenStreetMap, and `road_over_water` a road left standing over water in a low spot without a bridge.
 
 ## Measures
 
-A build with the stage on and water on its map writes them to `water` in `build/report.json` and as `Water measures:`
+A build with water on its map writes them to `water` in `build/report.json` and as `Water measures:`
 lines in its log. Without water they are absent.
 
 | Field | What it is |

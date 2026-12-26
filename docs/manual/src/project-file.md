@@ -331,12 +331,12 @@ track has a solved profile (not in a tunnel); an abandoned line (a trackbed) get
 
 ## `[water]`
 
-How the [water](water.md) of the map is built. The water stage itself is off (`WATER_ENABLED` in
-`crates/naves-core/src/water.rs`), so nothing of it reaches a build yet and the section only sets what the stage will do
-once it is turned on. A project without the section has the defaults.
+How the [water](water.md) of the map is built. It is built by default, also for a project without this section or from an
+older version of Náves.
 
 | Field | Default | Valid values |
 |---|---|---|
+| `build` | `true` | `true` or `false`; `false` turns rivers, streams and lakes off: no bed, no water, no bridge or culvert that only the water asks for, and nothing makes room for it. The build is the one of a map without them, takes less time, and warns when the map has water |
 | `lake_depth_m` | 3.0 | 1.5 to 30, finite; how far a lake's bed lies below its level, in metres |
 
 A reach's level follows the ground it runs on, and it follows the **lower** of its two bank tops as well as its centre
@@ -359,7 +359,7 @@ depth there.
 
 `lake_depth_m` is the depth of every lake's bed below the lake's level: the bed is dug inside the outline and the shore
 runs down to it — at 1:5 for its first 5 m from the outline, then at 1:2 — and a lake whose water cannot reach 1.5 m — the
-depth a player swims in — is reported ([`lake_too_shallow`](troubleshooting.md)) once the stage is on. 1.5 is the
+depth a player swims in — is reported ([`lake_too_shallow`](troubleshooting.md)). 1.5 is the
 shallowest value; a deeper bed is a longer shore, since the shore's run grows with the depth (a 3 m bed is reached 9 m
 inside the outline, a 30 m one at 63 m).
 

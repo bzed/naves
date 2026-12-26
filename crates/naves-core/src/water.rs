@@ -36,10 +36,9 @@ use crate::osm::{RawWay, Rings, assemble};
 
 /// Whether the water stage runs in a build (spec 2026-11-28, 5.1).
 ///
-/// The switch is a constant, not a project setting, as the rail and the corridor stage have theirs. It is off: the
-/// water stage is built and checked behind it, and a build with it off is byte for byte the build it was before
-/// (`with_water_off_the_build_is_unchanged`).
-pub const WATER_ENABLED: bool = false;
+/// A project turns its own water off with [`crate::project::WaterSettings::build`]. A build with the stage off is byte for
+/// byte the build it was before there was one (`with_water_off_the_build_is_unchanged`).
+pub const WATER_ENABLED: bool = true;
 
 /// The tallest step a waterfall's `height` tag is believed to name, in metres: a higher one is a broken tag, not a
 /// cliff, and the level solve takes the terrain's own step instead (spec 2026-11-28, 5.4).

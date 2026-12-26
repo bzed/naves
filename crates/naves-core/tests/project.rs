@@ -1281,6 +1281,26 @@ fn the_depth_of_a_lake_bed_is_a_bounded_setting() {
 }
 
 #[test]
+fn water_is_built_unless_the_project_turns_it_off() {
+    let mut p = Project::new("x", 47.0, 12.0, 4000.0);
+    assert!(p.water.build);
+    // a file that says only the depth, as an older one, builds it
+    p.water.lake_depth_m = 4.0;
+    let text = toml::to_string(&p).unwrap();
+    assert!(!text.contains("build"), "{text}");
+    assert!(toml::from_str::<Project>(&text).unwrap().water.build);
+    for p in [p, Project::new("y", 47.0, 12.0, 4000.0)] {
+        let off = p
+            .with_value("water.build", serde_json::json!(false))
+            .unwrap();
+        assert!(!off.water.build);
+        let text = toml::to_string(&off).unwrap();
+        assert!(text.contains("build = false"), "{text}");
+        assert!(!toml::from_str::<Project>(&text).unwrap().water.build);
+    }
+}
+
+#[test]
 fn the_depth_of_a_lake_bed_round_trips() {
     let text = format!("{}\n[water]\nlake_depth_m = 4.0\n", base());
     let p = Project::parse(&text).unwrap();

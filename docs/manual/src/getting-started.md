@@ -87,8 +87,8 @@ Mission: berchtesgaden/build/missions/dayzOffline.berchtesgaden
 
 The server log shows `Loading landscape 'berchtesgaden'` when the map loads. New characters spawn in the middle
 of the map. Without land cover or OpenStreetMap data the ground is procedural (grass, and rock on steep slopes and
-above 2100 m real altitude); see [Ground from real data](#ground-from-real-data). Roads and paths come from OpenStreetMap, see [Roads](#roads); there are no houses or
-water planes yet (a lake is only soil-coloured ground). Forests, hedges, forest objects and rocks are placed; see [Vegetation](vegetation.md). Infected and animals only move once the project
+above 2100 m real altitude); see [Ground from real data](#ground-from-real-data). Roads and paths come from OpenStreetMap, see [Roads](#roads); rivers, streams
+and lakes too, see [Water](water.md). There are no houses yet. Forests, hedges, forest objects and rocks are placed; see [Vegetation](vegetation.md). Infected and animals only move once the project
 has a [navigation mesh](navmesh.md): `naves navmesh berchtesgaden` makes it, and `naves build berchtesgaden` packs it
 into the mod.
 
@@ -889,13 +889,13 @@ set each stretch was fitted with (`sets` counts them, `stretch_sets` names them)
 A railway is the stiffest line on the map, and at a 1:2 scale the land is half as wide: where OpenStreetMap draws a road
 2 m from a track, the two cannot both stay where they are. The **corridor step** (on with the rail stage, `CORRIDOR_ENABLED`)
 fits the track plainly first, then moves the road aside, and where the roads cannot make the room the railway moves as a
-whole, so that the track keeps its 6 m to the road's edge with the road's own verge in between. Without the water
-stage it runs only on a map that has a track: one with no railway, or with abandoned trackbeds only, is built as
+whole, so that the track keeps its 6 m to the road's edge with the road's own verge in between. Without
+water on the map it runs only on a map that has a track: one with no railway, or with abandoned trackbeds only, is built as
 without the step. What it does:
 
 - **Roads give way first.** A road beside a track is moved off its line by as much as the room needs, at most 20 m
   sideways from its drawn line (the move of a junction can slide a point a little along the line on top); a junction of moved roads moves with them, no further than the road at it with the least move left.
-- **Water gives way too** (with the water stage on; it is still off). A stream or creek may move up to 10 m and a river
+- **Water gives way too** (where the project builds the water). A stream or creek may move up to 10 m and a river
   up to 6 m, whichever of road, railway and water is cheapest to move; streams meeting at a node move it together. A
   lake, a river drawn as an area, a waterfall, weir, dam, lock gate, ford, culvert, a crossing and an end at the map's
   edge or at a lake's shore hold the water where it is, and the step never lets a line leave the map, enter a lake it did
@@ -903,11 +903,11 @@ without the step. What it does:
   other where they were clear before is given back. Beside water the room a slope takes between the two follows the
   move: a line that would end higher over the water asks more room there. The water levels are worked out afterwards, on the moved lines. With the rail stage off
   the step runs for roads and water alone.
-- **With the water stage off water moves nothing.** The rivers and streams OpenStreetMap draws then move, hold and cut
+- **With `[water] build = false` water moves nothing.** The rivers and streams OpenStreetMap draws then move, hold and cut
   no road and no track; how close the two run to them is only measured, in `report.json`. A lake or a river drawn as an
   area causes no move either: it only keeps a road that moves for a track out of the water, and a run that stays short
   for that is a `corridor_exception` naming the water.
-- **Short links keep their direction** (with the water stage on). The two ends of a road of at most 30 m between two
+- **Short links keep their direction** (where the water is built). The two ends of a road of at most 30 m between two
   junctions move at most 15 % of its length against each other, east-west and north-south each: a short piece of road
   whose ends move apart turns round its own middle, no road pieces fit it and the roads at its junctions meet it at
   other angles than drawn (`road_gap`, `join_without_junction`).

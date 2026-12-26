@@ -927,10 +927,12 @@ fn plant_inputs(
     Ok(found)
 }
 
-/// `stages` as `project` lets them run: `[rail] build = false` takes the rail stage out.
+/// `stages` as `project` lets them run: `[rail] build = false` takes the rail stage out, `[water] build = false` the water
+/// stage.
 fn built_stages(stages: Stages, project: &Project) -> Stages {
     Stages {
         rail: stages.rail && project.rail.build,
+        water: stages.water && project.water.build,
         ..stages
     }
 }
@@ -942,6 +944,16 @@ fn has_railway(data: Option<&OsmData>, frame: &MapGeo) -> Result<bool, BuildErro
     };
     let window = frame.window(WAY_MARGIN_M).map_err(HeightmapError::from)?;
     Ok(!rail_ways_from(data, window).is_empty())
+}
+
+/// Whether the OpenStreetMap copy has a waterway or a lake in the window of the map.
+fn has_water(data: Option<&OsmData>, frame: &MapGeo) -> Result<bool, BuildError> {
+    let Some(data) = data else {
+        return Ok(false);
+    };
+    let window = frame.window(0.0).map_err(HeightmapError::from)?;
+    Ok(!naves_core::osm::water_ways_from(data, window).is_empty()
+        || !naves_core::water::water_areas(data, frame).is_empty())
 }
 
 /// The ids of the road ways tagged `ford` other than `no`, read with the water stage on.
@@ -993,6 +1005,7 @@ fn read_features(
     progress: &dyn Fn(&str),
 ) -> Result<Read, BuildError> {
     let rail = rail && project.rail.build;
+    let water = water && project.water.build;
     let source = if let Some(source) = source {
         source
     } else {
@@ -3239,8 +3252,8 @@ pub struct Stages {
     /// The corridor step: roads give way to the railway beside them (`CORRIDOR_ENABLED`). Without the water stage it runs
     /// only where a railway has a track: a map with none, or with abandoned trackbeds only, is built as without it.
     pub corridor: bool,
-    /// The water stage: the rivers, streams, creeks and lakes of the map (`WATER_ENABLED`, which is off). With it off no
-    /// water-derived feature reaches the build and no water warning is its concern.
+    /// The water stage: the rivers, streams, creeks and lakes of the map (`WATER_ENABLED`). With it off no water-derived
+    /// feature reaches the build and no water warning is its concern.
     pub water: bool,
     /// The lot stage: car parks, camp sites and similar areas (`LOTS_ENABLED`).
     pub lots: bool,
@@ -3265,8 +3278,8 @@ pub struct Stages {
 }
 
 impl Stages {
-    /// The stages as their switches say: road planning, the smoothing, the water and the power lines are off until they
-    /// were judged; the lots, the vegetation, the forest objects and the rocks are on (`REROUTE_ENABLED`,
+    /// The stages as their switches say: road planning, the smoothing and the power lines are off until they
+    /// were judged; the water, the lots, the vegetation, the forest objects and the rocks are on (`REROUTE_ENABLED`,
     /// `SMOOTH_ENABLED`, `WATER_ENABLED`, `POWER_ENABLED`, `LOTS_ENABLED`, `VEGETATION_ENABLED`,
     /// `FOREST_OBJECTS_ENABLED`, `ROCKS_ENABLED`).
     pub const DEFAULT: Stages = Stages {
@@ -3286,8 +3299,10 @@ impl Stages {
     };
 
     /// [`Stages::DEFAULT`] without the vegetation, the forest objects and the rocks, as on a map that needs no plant
-    /// archives of the game: for tests and measurements of the other stages.
+    /// archives of the game, and without the water: for tests and measurements of the other stages. A test of the water
+    /// says `water: true`.
     pub const NO_PLANTS: Stages = Stages {
+        water: false,
         vegetation: false,
         forest_objects: false,
         rocks: false,
@@ -9012,7 +9027,9 @@ fn place_roads(
     // the water's pieces are read off the same catalog the roads take, and a map of water only, of water and rails or of
     // water and lots has no road stage to read it: without it the water would have no model to lay (water plan Task 6,
     // item 2), and the plan of the lake planes would not know whether the catalog holds a plane (fix round 1)
-    let no_roads_catalog = if !has_roads && stages.water {
+    // a map with no water in it needs no catalog, and so no game
+    let has_water = !(read.water_features.is_empty() && read.water_areas.is_empty());
+    let no_roads_catalog = if !has_roads && stages.water && has_water {
         progress("Reading the road pieces of the game");
         Some(catalog_with_fits(
             road_catalog(tools, &tools.cache_dir)?,
@@ -11026,8 +11043,9 @@ pub(crate) fn generate_in_pool(
     if project.sources.dem.is_empty() {
         return Err(BuildError::NoDem);
     }
-    // `[rail] build = false` is the rail stage off, for the whole build
+    // `[rail] build = false` is the rail stage off, for the whole build, and `[water] build = false` the water stage
     let rail_turned_off = stages.rail && !project.rail.build;
+    let water_turned_off = stages.water && !project.water.build;
     let stages = built_stages(stages, project);
     progress("Reading the elevation data");
     let dem = {
@@ -11660,6 +11678,12 @@ pub(crate) fn generate_in_pool(
     if rail_turned_off && has_railway(osm_data.as_deref(), &frame)? {
         warnings.push(
             "the map has railways and they are not built: they are turned off in the project (`[rail] build = false`)"
+                .to_owned(),
+        );
+    }
+    if water_turned_off && has_water(osm_data.as_deref(), &frame)? {
+        warnings.push(
+            "the map has water and it is not built: it is turned off in the project (`[water] build = false`)"
                 .to_owned(),
         );
     }
