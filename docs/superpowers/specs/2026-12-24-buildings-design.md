@@ -172,7 +172,9 @@ The plan hands a list to the road stage, applied before the clean-up:
 1. **Small streets**: `residential`, `living_street` and `service` become `asf3` (7 m, the narrowest paved family) instead of `city` (10 m).
    `tertiary` and `unclassified` already are. `motorway`, `trunk`, `primary` and `secondary` keep their width. This holds in and out of towns,
    as such streets hardly occur outside.
-   **Colour** (maintainer, 2026-12-25): the brown `asf3` looks like a dirt track in a town. Inside villages and towns (the groups of 6.3) **every** road of the 7 m family is therefore laid
+   **Colour, the default** (maintainer, 2026-12-26: "stick to the livonia/chernarus version, we can decide later"): the 7 m roads keep the brown `asf3` pieces of Chernarus and Livonia, with
+   their junction pieces, everywhere. No road is split at the edge of a village, and nothing of the Sakhal archive is needed. The choice between this and the option below is made later.
+   **Colour, the option, off** (maintainer, 2026-12-25): the brown `asf3` looks like a dirt track in a town. Inside villages and towns (the groups of 6.3) **every** road of the 7 m family is therefore laid
    with the game's grey pieces (`asf3sakhal`): the small streets and also `tertiary` and `unclassified` roads. These two keep their rank and their barriers at level crossings; only
    the colour changes. Outside villages and towns the 7 m family stays brown. A road that crosses the edge of a village or town changes its colour there.
    A gap under 200 m (real) between two places is grey as well. A brown rest under 50 m (map) between a grey part and the end of a road becomes grey, unless the road goes on there as a brown one. Each end is judged on its own: a road that comes from outside and ends 48 m behind the village is brown up to the village and grey from there to its end. A road under 50 m that joins only roads of the other colour takes their colour.

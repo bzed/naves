@@ -21,13 +21,13 @@
 //! length by family, the pieces of the 7 m road by colour, the steps at the ends of the decks, the pieces that lie off
 //! the line of their road and the metres of line without a road, with the worst places of each build, lots by surface and
 //! every lot whose surface changes (the rule must change none), findings by rule and the time. It is built with the brown 7 m
-//! road and with the grey one in its two variants ([`StreetPieces`]), and a number of a grey one more than 5 % above the
-//! brown one's is marked `A` or `B`. With a dump directory it also writes `<run>-*.tsv` there: the findings, the roads
+//! road, which is what the build takes, and with the grey one in its two variants ([`StreetPieces`]), and a number of a
+//! grey one more than 5 % above the brown one's is marked `A` or `B`. With a dump directory it also writes `<run>-*.tsv` there: the findings, the roads
 //! of the features, the measured pieces, the junction pieces with the end caps, the steps at the deck ends, the pieces
 //! off their line and the lines without a road, to look places up.
 //!
-//! `colours` shows where the 7 m roads are grey, without a build: their length by colour, where the colour changes,
-//! the changes near another one, and the short roads of one colour between roads of the other.
+//! `colours` shows where the 7 m roads would be grey with the grey pieces, without a build: their length by colour,
+//! where the colour changes, the changes near another one, and the short roads of one colour between roads of the other.
 //!
 //! The builds have no vegetation, forest objects and rocks ([`Stages::NO_PLANTS`]): no figure here is about them, and
 //! planting the map in every build takes long.

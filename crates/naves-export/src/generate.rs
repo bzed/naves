@@ -1186,7 +1186,7 @@ fn change_streets(
 
 /// Reads the project like the build does (`edits/ways.toml` applied; the railways only with `rail`, the water only with
 /// `water`), for [`plan_roads_as_built`]. The town streets are made small where the build's switch is on
-/// (`SMALL_STREETS_ENABLED`), and the 7 m roads inside villages and towns grey.
+/// (`SMALL_STREETS_ENABLED`), with the pieces of [`StreetPieces::default`].
 ///
 /// # Errors
 /// [`BuildError`] as the build's own read: a damaged edits file, a projection that cannot be made.
@@ -2641,16 +2641,18 @@ impl FittedGraph {
     }
 }
 
-/// What the 7 m roads inside villages and towns are laid with ([`Stages::small_streets`]). The build takes [`StreetPieces::Grey`]; the others
-/// are for measurements (the `building-check` example) and no setting of a project.
+/// What the 7 m roads inside villages and towns are laid with ([`Stages::small_streets`]). The build takes
+/// [`StreetPieces::Brown`], as the game's own Chernarus and Livonia do (maintainer, 2026-12-26; he decides later whether
+/// it stays so). The grey ones are for tests and measurements (the `building-check` example) and no setting of a project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StreetPieces {
-    /// The brown pieces of the 7 m road (`asf3_*`).
-    Brown,
-    /// The grey ones (`asf3sakhal_*`), overlaid wherever the junction piece would have a brown arm.
+    /// The brown pieces of the 7 m road (`asf3_*`) with their junction pieces, as everywhere else: no road changes its
+    /// colour, and nothing of the Sakhal archive is needed.
     #[default]
+    Brown,
+    /// Variant A: the grey ones (`asf3sakhal_*`), overlaid wherever the junction piece would have a brown arm.
     Grey,
-    /// The grey ones, but a bigger road keeps its junction piece, whose side arm is brown
+    /// Variant B: the grey ones, but a bigger road keeps its junction piece, whose side arm is brown
     /// ([`PieceCatalog::with_brown_side_arms`]).
     GreyBrownSideArms,
 }
@@ -2700,9 +2702,9 @@ pub struct Stages {
     /// The power line stage: poles and wires (`POWER_ENABLED`).
     pub power: bool,
     /// The small streets: `residential`, `living_street` and `service` roads are built 7 m wide
-    /// ([`naves_core::features::small_streets`], `SMALL_STREETS_ENABLED`), and every 7 m road inside a village or town is
-    /// grey ([`grey_roads`]). The build does both where it reads the features, so the planning functions that take
-    /// features ([`plan_roads`], [`fitted_graph`]) do not look at it.
+    /// ([`naves_core::features::small_streets`], `SMALL_STREETS_ENABLED`), and with grey `street_pieces` every 7 m road
+    /// inside a village or town is grey ([`grey_roads`]). The build does both where it reads the features, so the
+    /// planning functions that take features ([`plan_roads`], [`fitted_graph`]) do not look at it.
     pub small_streets: bool,
     /// The pieces of the 7 m roads inside villages and towns; read only where the small streets are on.
     pub street_pieces: StreetPieces,
@@ -2732,7 +2734,7 @@ impl Stages {
         vegetation: VEGETATION_ENABLED,
         power: POWER_ENABLED,
         small_streets: SMALL_STREETS_ENABLED,
-        street_pieces: StreetPieces::Grey,
+        street_pieces: StreetPieces::Brown,
         forest_objects: FOREST_OBJECTS_ENABLED,
         rocks: ROCKS_ENABLED,
     };
@@ -11300,7 +11302,7 @@ pub(crate) fn generate_in_pool(
                 .filter(|w| stages.rail || !crate::catalog_read::is_rail_warning(w))
                 .filter(|w| stages.water || !crate::catalog_read::is_water_warning(w))
                 .filter(|w| {
-                    stages.small_streets
+                    (stages.small_streets && stages.street_pieces.has_grey())
                         || !crate::catalog_read::is_grey_warning(w)
                         || placed_grey.iter().any(|key| w.contains(key.as_str()))
                 })

@@ -18,8 +18,8 @@ All notable changes to this project are documented here. The format follows
   has a table `[buildings]` (`enabled`, `density`, `seed`) for it, which changes nothing until then.
 - Small streets are in the code and switched off in this release (`SMALL_STREETS_ENABLED`): with it, `residential`,
   `living_street` and `service` roads are built 7 m wide instead of 10 m, so that houses fit beside them. They are laid
-  with the grey 7 m road of the Sakhal archive (`asf3sakhal`), not with the brown `asf3` of the tertiary roads; without
-  that archive they are brown and the build says so.
+  with the 7 m road of Chernarus and Livonia (`asf3`) and its junction pieces, like the tertiary roads. Grey roads inside
+  villages and towns (`asf3sakhal`) are in the code as an option that is off; which of the two stays is decided later.
   A road with `naves:keep=yes` keeps its width. Such a street still has no barriers at a level crossing and paves the
   car parks it paved before; beside a tertiary or unclassified road it gives way (at junctions, and where the two run
   side by side only the tertiary road stays, and in heights the tertiary road comes first). Switched off, the rule

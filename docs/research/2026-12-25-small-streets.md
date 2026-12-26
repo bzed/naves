@@ -7,7 +7,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 Task 7 of the [buildings plan](../superpowers/plans/2026-12-24-naves-buildings.md): `residential`, `living_street` and `service` roads are
 built from the 7 m `asf3` pieces instead of the 10 m `city` pieces. The rule is in the code and switched off (`SMALL_STREETS_ENABLED`).
-The first sections are about the brown pieces, which were in the pictures; the rule now takes the grey ones, see [the grey road](#the-grey-road).
+The first sections are about the brown pieces, which were in the pictures. **They are the default** (maintainer, 2026-12-26: "stick to the
+livonia/chernarus version, we can decide later"): the column "Brown" of the tables below is what the build lays with the switch on. The
+[grey road](#the-grey-road) stays in the code as an option that is off; the choice is made later.
 Checked on 2026-12-25 on a copy of the Berchtesgaden example (1:2, terrain size 2048), built twice with the real tools: once
 without the rule, once with it. The same cameras photographed both maps in the game (local server, headless client). At 16 of the cameras the height of the drivable surface was read every
 0.25 m over 30 m, in three lanes 1.2 m apart.
@@ -122,8 +124,9 @@ Maintainer, 2026-12-25: towns need paved-looking streets, asf3 looks like a dirt
 ## The grey road
 
 The game has a second set of 7 m road pieces, `asf3sakhal_*` in `dz\structures_sakhal\roads\parts\` (archive
-`sakhal/addons/structures_sakhal.pbo`, which Náves already reads for two bridges). With the switch on, small streets are laid with it.
-Tertiary and unclassified roads stay brown. The switch is still off. Nothing in this section was seen in the game yet.
+`sakhal/addons/structures_sakhal.pbo`, which Náves already reads for two bridges). It is an option for the
+small streets, off by default. In this section and its tables up to "Grey only inside villages and towns" the small streets are grey everywhere
+and tertiary and unclassified roads stay brown. Nothing in this section was seen in the game yet.
 
 **The look is a property of its own.** `RoadLook` stands beside the family and says only which set of pieces a road is laid with. Width, fit,
 rank, barriers and car parks do not change with it. It cuts a stretch, not a road that goes through: where a road goes on from grey to
@@ -154,8 +157,8 @@ build warns once.
 
 ### Junctions: two variants
 
-- **A** (what the switch would build): a crossing with a grey arm gets no junction piece; the lesser road ends on the other with its cap.
-- **B** (`StreetPieces::GreyBrownSideArms`, for measuring only): a primary or secondary road keeps its junction piece with the short brown
+- **A** (`StreetPieces::Grey`): a crossing with a grey arm gets no junction piece; the lesser road ends on the other with its cap.
+- **B** (`StreetPieces::GreyBrownSideArms`): a primary or secondary road keeps its junction piece with the short brown
   side arm (`kr_t_asf1_asf3`, `kr_t_asf2_asf3`, `kr_x_asf1_asf3`, `kr_x_asf2_asf3`). All other crossings as in A.
 
 ### Figures
@@ -208,7 +211,7 @@ in both.
 
 ### Grey only inside villages and towns
 
-2026-12-26, task 10a of the buildings plan. The colour now comes from the buildings (`grey_roads` in
+2026-12-26, task 10a of the buildings plan. This is how the option works now; the default is brown. The colour comes from the buildings (`grey_roads` in
 `crates/naves-core/src/buildings/network.rs`), not from the tags: every 7 m road inside a village or town is grey, also tertiary and
 unclassified ones, and small streets outside are brown. "Everywhere" is the state of the table above. "First" is the rule with gaps
 up to 150 m, "now" the one with gaps up to 200 m, without short remains and with splits that change no line (all below). The same project,
