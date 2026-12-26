@@ -4056,7 +4056,7 @@ fn led_judge(
     for piece in pieces {
         for p in [
             (piece.start.x, piece.start.y),
-            piece_middle(piece),
+            piece_middle(&piece.start, &piece.end),
             (piece.end.x, piece.end.y),
         ] {
             let d = distance_to_path(led.line, p);
@@ -4080,17 +4080,14 @@ fn led_judge(
 
 /// The middle of a piece along its own track: of an arc the point halfway round it, which lies off the chord's middle by the
 /// sagitta (L²/8R, 0.3 to 0.7 m on a 25 m rail arc); of a straight the middle of its chord.
-fn piece_middle(piece: &crate::roadfit::FitPiece) -> (f64, f64) {
-    let (sx, sy) = (piece.start.x, piece.start.y);
-    let (dx, dy) = (piece.end.x - sx, piece.end.y - sy);
+pub(crate) fn piece_middle(start: &Pose, end: &Pose) -> (f64, f64) {
+    let (sx, sy) = (start.x, start.y);
+    let (dx, dy) = (end.x - sx, end.y - sy);
     let chord = dx.hypot(dy);
-    let turn = wrap(piece.end.heading - piece.start.heading);
+    let turn = wrap(end.heading - start.heading);
     let quarter = turn / 4.0;
     if chord < 1e-9 || turn.abs() < 1e-9 || quarter.cos() <= 0.0 {
-        return (
-            f64::midpoint(sx, piece.end.x),
-            f64::midpoint(sy, piece.end.y),
-        );
+        return (f64::midpoint(sx, end.x), f64::midpoint(sy, end.y));
     }
     // the chord to the middle of an arc that turns by `turn` is turned back by a quarter of it from the whole chord, and is
     // 2R sin(turn/4) = chord / (2 cos(turn/4)) long

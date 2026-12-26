@@ -4,11 +4,11 @@
 //! How well the placed pieces follow the lines of their roads: a fit may close its end exactly and still leave its
 //! line on the way there. This is for comparing builds; no finding is made of it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::flat::segment_distance;
-use crate::roadnet::{RoadGraph, chains};
-use crate::roadplace::{PlacedKind, PlacedNetwork};
+use crate::roadnet::{RoadGraph, polyline_length, through_arms};
+use crate::roadplace::{PlacedKind, PlacedNetwork, piece_middle};
 
 type Point = (f64, f64);
 /// The axis of a placed object and half its width.
@@ -66,9 +66,10 @@ impl LineFit {
 
 /// Measures the roads of `net` against the lines of `graph` they were placed on.
 ///
-/// The line of a piece is that of its stretch and of the stretches before and after it on its through road, since a
-/// piece may reach over the end of its stretch. A part of a line is bare where no placed object (of any road: a crossing
-/// is covered by the road that runs on) has its axis within half its own width. Tunnels have no pieces and are left out.
+/// The line of a piece is that of its stretch and of its through road as far as the piece is long before and after it,
+/// since a piece may reach over the end of its stretch, and over several short ones. A part of a line is bare where no
+/// placed object (of any road: a crossing is covered by the road that runs on) has its axis within half its own width.
+/// Tunnels have no pieces and are left out.
 #[must_use]
 pub fn measure(net: &PlacedNetwork, graph: &RoadGraph) -> LineFit {
     LineFit {
@@ -84,29 +85,22 @@ fn pieces_off(net: &PlacedNetwork, graph: &RoadGraph) -> Vec<PieceOffLine> {
         .enumerate()
         .map(|(i, s)| (s.id.as_str(), i))
         .collect();
-    // the stretches next to each one on its through road
-    let mut near: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    for chain in chains(graph) {
-        for (a, b) in chain.links.iter().zip(chain.links.iter().skip(1)) {
-            near.entry(a.stretch).or_default().insert(b.stretch);
-            near.entry(b.stretch).or_default().insert(a.stretch);
-        }
-    }
+    let goes_on = through_arms(graph);
     let mut found = Vec::new();
     for road in net.roads.iter().filter(|r| r.kind == PlacedKind::Piece) {
-        let Some(own) = index.get(road.slot.stretch.as_str()) else {
+        let Some(&own) = index.get(road.slot.stretch.as_str()) else {
             continue;
         };
-        let lines: Vec<&[Point]> = near
-            .get(own)
+        let (a, b) = ((road.start.x, road.start.y), (road.end.x, road.end.y));
+        let middle = piece_middle(&road.start, &road.end);
+        let length = polyline_length(&[a, middle, b]);
+        let lines: Vec<&[Point]> = [true, false]
             .into_iter()
-            .flatten()
+            .flat_map(|at_start| beyond(graph, &goes_on, (own, at_start), length))
             .chain([own])
-            .filter_map(|s| graph.stretches.get(*s))
+            .filter_map(|s| graph.stretches.get(s))
             .map(|s| s.points.as_slice())
             .collect();
-        let (a, b) = ((road.start.x, road.start.y), (road.end.x, road.end.y));
-        let middle = (f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1));
         let furthest = [a, middle, b]
             .into_iter()
             .map(|p| {
@@ -124,6 +118,31 @@ fn pieces_off(net: &PlacedNetwork, graph: &RoadGraph) -> Vec<PieceOffLine> {
                 off_m,
             });
         }
+    }
+    found
+}
+
+/// The stretches that go on from `from`, an end of a stretch (`true` for its start), along its through road, until they
+/// are `length` metres long together or, on a closed road, back at the stretch.
+fn beyond(
+    graph: &RoadGraph,
+    goes_on: &BTreeMap<(usize, bool), (usize, bool)>,
+    from: (usize, bool),
+    length: f64,
+) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut reached = 0.0;
+    let mut end = from;
+    while reached < length
+        && let Some(&(stretch, at_start)) = goes_on.get(&end)
+        && stretch != from.0
+    {
+        found.push(stretch);
+        reached += graph
+            .stretches
+            .get(stretch)
+            .map_or(0.0, |s| polyline_length(&s.points));
+        end = (stretch, !at_start);
     }
     found
 }

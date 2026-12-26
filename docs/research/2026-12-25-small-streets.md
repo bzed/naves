@@ -206,20 +206,25 @@ The two defects of the first game run: the street end at 4886, 6855 has no findi
 0.08 m off in A and still 1.0 m in B, because B keeps the junction piece that causes it. The way 229417072 at 5556, 5487 follows its line
 in both.
 
+Later a tertiary road that is a small street on one side only got its full rank at islands and square joins. This is one more squared
+join in the three variants with the rule, and it moves the findings little: 6552 instead of 6557 for brown, one more in A and in B. The
+tables are from before it, except the next two.
+
 ### Streets that leave their line
 
 The table above does not see a street that ends where it should and takes another way there. `building-check streets` now measures it
 for all variants (`naves_core::roadline`): how far each straight and arc lies from the cleaned line of its road (the furthest of its two
-ends and its middle), and the metres of line with no road within half that road's width. No finding is made of it.
+ends and its middle), and the metres of line with no road within half that road's width. No finding is made of it. An arc is measured
+at its own middle, not at that of its chord, and the line of a piece goes on along the through road as far as the piece is long.
 
 | | Without | Brown | Grey A | Grey B |
 |---|---|---|---|---|
-| straights and arcs | 22612 | 23048 | 22212 | 22391 |
-| more than 4 m off their line | 1110 | 1176 | 1146 | **1238** |
-| more than 8 m off their line | 201 | 266 | 204 | 232 |
-| stretches with a piece more than 4 m off | 266 | 292 | 256 | 273 |
+| straights and arcs | 22612 | 23051 | 22213 | 22392 |
+| more than 4 m off their line | 1089 | 1160 | 1126 | **1222** |
+| more than 8 m off their line | 204 | 268 | 208 | 235 |
+| stretches with a piece more than 4 m off | 260 | 287 | 253 | 274 |
 | line without a road | 11.7 km | 13.4 km | 14.0 km | **15.0 km** |
-| of it in parts over 10 m | 9.9 km | 11.2 km | 11.9 km | **12.9 km** |
+| of it in parts over 10 m | 9.9 km | 11.1 km | 11.9 km | **12.9 km** |
 
 So the map has such streets without the rule too, and **the grey variants leave more line bare than brown does** (4 % in A, 12 % in B).
 Part of the difference between "without" and the other three is the width: half a street is 5 m for `city` and 3.5 m for the 7 m road, so
@@ -235,11 +240,11 @@ The worst places, metres off the line:
 | 4885, 6027 | 331370107 | 1 | 1 | **14** | **14** |
 | 6037, 5909 | 268502758 | 1 | 5 | 1 | **19** |
 | 6133, 6224 | 706632659 | 4 | 6 | 2 | **18** |
-| 5581, 5466 | 229417072 | 3 | **32** | 3 | 3 |
-| 4879, 6852 | 52168715 | 2 | **26** | 2 | **26** |
+| 5581, 5466 | 229417072 | 2 | **32** | 2 | 2 |
+| 4879, 6852 | 52168715 | 2 | **26** | 1 | **26** |
 | 7381, 6165 | 113546394 | 22 | 22 | 22 | 22 |
-| 5353, 6203 | 164359662 | 20 | 3 | 4 | 4 |
-| 6471, 6462 | 156115206 | 13 | 9 | 13 | 13 |
+| 5353, 6203 | 164359662 | 20 | 2 | 3 | 3 |
+| 6471, 6462 | 156115206 | 14 | 9 | 13 | 13 |
 
 At 5706, 5118 the street runs up to 34 m south, over a car park and another street,
 and about 100 m of its own line have no road. The road 113546394 is another case: only 7 of its pieces are laid and 525 m of it are missing
@@ -275,5 +280,6 @@ metre beyond 4 m:
 Way 70599770 stays within 4.5 m of its line then, and the first five places of the table above are within 6.2 m in A and B. Way 229417072
 follows its line and gets a `road_gap` of 1.2 m instead: it cannot do both. The trial leaves 4879, 6852 (way 52168715) and 7381, 6165
 (way 113546394) as they are. The times were taken with half the processor share, so they say
-nothing about the cost. It changes the roads of every map, also with the rule off, needs a new `FIT_EPOCH` (all kept fits are made again)
+nothing about the cost. The trial was measured before the middle of an arc and the short stretches were taken as described above, which
+moves the counts by up to 4 pieces over 8 m; it was not repeated. It changes the roads of every map, also with the rule off, needs a new `FIT_EPOCH` (all kept fits are made again)
 and a weight that is chosen on more than this map. It is therefore a task of its own.

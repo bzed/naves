@@ -3,14 +3,74 @@
 
 //! How well the placed roads follow their lines.
 
+#![expect(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "test helper code; failing loudly is the point"
+)]
+
 mod common;
 
 use common::road_of;
 use naves_core::catalog::Family;
 use naves_core::catalog::testing::synthetic_catalog;
+use naves_core::features::{Feature, FeatureKind};
+use naves_core::roadfit::Pose;
 use naves_core::roadline::measure;
-use naves_core::roadnet::build_graph;
-use naves_core::roadplace::place_network;
+use naves_core::roadnet::{RoadGraph, build_graph};
+use naves_core::roadplace::{PlacedKind, PlacedNetwork, place_network};
+
+/// One road drawn as a way for each part of `line`, every second one a small street, so that each part stays a stretch
+/// of its own. Way `n` runs from point `n` to the next; with `closed` the last one ends at the first point.
+fn road_in_parts(line: &[(f64, f64)], closed: bool) -> RoadGraph {
+    let count = if closed { line.len() } else { line.len() - 1 };
+    let parts: Vec<Feature> = (0..count)
+        .map(|i| {
+            let next = (i + 1) % line.len();
+            let id = |n: usize| i64::try_from(n + 1).expect("small");
+            let ends = [line[i], line[next]];
+            let mut part = road_of(Family::Asf3, id(i), &[id(i), id(next)], &ends);
+            if let FeatureKind::Road { small_street, .. } = &mut part.kind {
+                *small_street = i % 2 == 1;
+            }
+            part
+        })
+        .collect();
+    let graph = build_graph(&parts);
+    assert_eq!(graph.stretches.len(), count);
+    graph
+}
+
+/// A network of one piece that belongs to way `way` and runs from `start` to `end` (east, north, heading in degrees).
+fn one_piece(
+    graph: &RoadGraph,
+    way: i64,
+    start: (f64, f64, f64),
+    end: (f64, f64, f64),
+) -> PlacedNetwork {
+    let mut net = place_network(graph, &synthetic_catalog()).expect("placed");
+    let pose = |(x, y, deg): (f64, f64, f64)| Pose {
+        x,
+        y,
+        heading: deg.to_radians(),
+    };
+    let mut piece = net
+        .roads
+        .iter()
+        .find(|r| r.kind == PlacedKind::Piece)
+        .expect("a piece")
+        .clone();
+    let prefix = format!("{way}:");
+    let stretch = graph.stretches.iter().find(|s| s.id.starts_with(&prefix));
+    piece
+        .slot
+        .stretch
+        .clone_from(&stretch.expect("the stretch").id);
+    piece.start = pose(start);
+    piece.end = pose(end);
+    net.roads = vec![piece];
+    net
+}
 
 #[test]
 fn a_road_on_its_line_is_not_off_it_and_leaves_no_line_bare() {
@@ -70,4 +130,43 @@ fn a_line_without_pieces_is_bare_and_a_tunnel_is_not_measured() {
         stretch.tunnel = true;
     }
     assert_eq!(measure(&net, &graph).bare.len(), 0);
+}
+
+#[test]
+fn a_piece_that_covers_several_short_stretches_is_on_their_line() {
+    let line = [100.0, 200.0, 204.0, 208.0, 212.0, 300.0].map(|x| (x, 100.0));
+    let graph = road_in_parts(&line, false);
+    let off = |way, from, to| {
+        let net = one_piece(&graph, way, (from, 100.0, 90.0), (to, 100.0, 90.0));
+        measure(&net, &graph).pieces[0].off_m
+    };
+    assert!(off(1, 192.0, 216.0) < 1e-9, "onwards");
+    assert!(off(5, 192.0, 216.0) < 1e-9, "back");
+    // a stretch further along the road than the piece is long is not its line
+    assert!((off(1, 202.5, 210.5) - 2.5).abs() < 1e-9);
+}
+
+#[test]
+fn an_arc_is_measured_at_its_own_middle_also_where_a_closed_road_begins() {
+    // a square with a side of 100 m; at each corner an arc of 10 m radius from one side to the next
+    let corners = [
+        (100.0, 100.0),
+        (100.0, 200.0),
+        (200.0, 200.0),
+        (200.0, 100.0),
+    ];
+    let graph = road_in_parts(&corners, true);
+    let arcs = [
+        (1, (100.0, 190.0, 0.0), (110.0, 200.0, 90.0)),
+        (2, (190.0, 200.0, 90.0), (200.0, 190.0, 180.0)),
+        (3, (200.0, 110.0, 180.0), (190.0, 100.0, 270.0)),
+        (4, (110.0, 100.0, 270.0), (100.0, 110.0, 0.0)),
+    ];
+    // halfway round, the arc is 10 (1 - cos 45 degrees) from both sides; the middle of its chord is 5 m from them
+    let expected = 10.0 * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
+    for (way, start, end) in arcs {
+        let fit = measure(&one_piece(&graph, way, start, end), &graph);
+        let off = fit.pieces[0].off_m;
+        assert!((off - expected).abs() < 1e-6, "way {way}: {off}");
+    }
 }
