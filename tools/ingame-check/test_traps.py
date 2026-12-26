@@ -35,19 +35,23 @@ echo ending
 SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 
 
+def children_heed_signals(test):
+    """A signal that is ignored when a shell starts cannot be trapped in it, and tests started with `&` from a script
+    inherit SIGINT like that (with nohup SIGHUP). A handler that does nothing is the same for this process, and its
+    children start with the default."""
+    for sig in SIGNALS:
+        if signal.getsignal(sig) == signal.SIG_IGN:
+            signal.signal(sig, lambda *_: None)
+            test.addCleanup(signal.signal, sig, signal.SIG_IGN)
+
+
 class Traps(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.log = os.path.join(tmp.name, "log")
         self.random = random.Random(7)
-        # A signal that is ignored when a shell starts cannot be trapped in it, and tests started with `&` from a script
-        # inherit SIGINT like that (with nohup SIGHUP). A handler that does nothing is the same for this process, and
-        # its children start with the default.
-        for sig in SIGNALS:
-            if signal.getsignal(sig) == signal.SIG_IGN:
-                signal.signal(sig, lambda *_: None)
-                self.addCleanup(signal.signal, sig, signal.SIG_IGN)
+        children_heed_signals(self)
 
     def round(self, mode, sends):
         """Starts the script, sends the signals at their delays once it says it is at the point, returns what the

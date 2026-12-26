@@ -10,11 +10,15 @@ import tempfile
 import time
 import unittest
 
+from test_traps import children_heed_signals
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN_SH = os.path.join(HERE, "run.sh")
 PRESETS = ("steamuser.dayz_preset_User.xml", "steamuser.dayz_preset_Two.xml")
 PLAYER = b"player keys\n"
 GAME = b"stripped\n"
+# for the stubs: the test still runs and has not taken its folder away
+ALIVE = '[ -d "$FAKE" ] && kill -0 "$TEST_PID" 2>/dev/null'
 TIMEOUT = 300  # seconds; only a broken run comes near it
 
 
@@ -32,6 +36,7 @@ class RunCleanup(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = tmp.name
         self.addCleanup(self.kill_ours)
+        children_heed_signals(self)
         r = self.root
         steam = self.path("steam")
         pfx = f"{steam}/steamapps/compatdata/221100/pfx/drive_c/users/steamuser"
@@ -59,6 +64,7 @@ class RunCleanup(unittest.TestCase):
         self.env = {
             "PATH": self.path("bin") + ":" + os.environ["PATH"], "HOME": self.path("home"), "STEAM_ROOT": steam,
             "DAYZ_DEV_SCRIPTS": self.path("scripts"), "NAVES_PROC_ROOT": self.path("proc"), "FAKE": r,
+            "TEST_PID": str(os.getpid()),
             "NAVES_SYSFS_ROOT": self.path("sys"), "NAVES_DEV_ROOT": self.path("dev"),
             "NAVES_PRESET_INTERVAL": "0.1", "NAVES_PRESET_RECHECK": "0", "DOCS": self.docs,
         }
@@ -83,10 +89,10 @@ class RunCleanup(unittest.TestCase):
         self.script("bin/dayzmake", 'if [ "$1" = keygen ]; then echo k >NavesCam.bikey; echo k >NavesCam.biprivatekey; fi')
         self.script("bin/pgrep", 'while read -r p; do tr "\\0" " " <"$FAKE/proc/$p/cmdline" 2>/dev/null |\n'
                                  '  grep -Eq -- "$2" && echo "$p"; done <"$FAKE/pids"; exit 0')
-        # the stubs that stay (drive.py, server, client) live until they are ended or the test's folder is gone
+        # the stubs that stay (drive.py, server, client) live until they are ended or the test is gone
         # drive.py waits for the test, everything else is the real python3
         self.script("bin/python3", f'case "$*" in *drive.py*) : >"$FAKE/flags/driving"\n'
-                                   '  until [ -e "$FAKE/flags/go" ]; do [ -d "$FAKE" ] || exit 1; sleep 0.1; done\n'
+                                   f'  until [ -e "$FAKE/flags/go" ]; do {ALIVE} || exit 1; sleep 0.1; done\n'
                                    f'  exit 0 ;; esac\nexec "{sys.executable}" "$@"')
         self.script("scripts/free-ports.sh", "echo 23000 23001 23002")
         self.script("scripts/find-dayzserver.sh", 'echo "$FAKE"')
@@ -98,13 +104,13 @@ class RunCleanup(unittest.TestCase):
                                  'echo "Module: Mission; loaded" >profiles/script_1.log\n'
                                  'echo "Player has connected" >profiles/DayZServer_1.RPT\n'
                                  'echo $$ >"$FAKE/flags/server.pid"\n'
-                                 'while [ -d "$FAKE" ]; do sleep 0.1; done')
+                                 f'while {ALIVE}; do sleep 0.1; done')
         rewrite = "".join(f'printf "stripped\\n" >"$DOCS/{n}"; ' for n in PRESETS)
         self.script("scripts/dayz-client-headless.sh", f'''case $1 in
 start)
   mkdir -p "$2"; echo wayland-9 >"$2/wayland-display"
   [ -e /proc/$$/fd/8 ] || [ -e /proc/$$/fd/9 ] && : >"$FAKE/flags/client-has-lock"
-  WAYLAND_DISPLAY=wayland-9 nohup bash -c 'while [ -d "$FAKE" ]; do sleep 0.1; done' >/dev/null 2>&1 &
+  WAYLAND_DISPLAY=wayland-9 nohup bash -c 'while {ALIVE}; do sleep 0.1; done' >/dev/null 2>&1 &
   p=$!; echo $p >"$2/sway.pid"; mkdir "$FAKE/proc/$p"
   WAYLAND_DISPLAY=wayland-9 env -0 >"$FAKE/proc/$p/environ"
   printf 'DayZ_x64.exe\\0' >"$FAKE/proc/$p/cmdline"
@@ -113,7 +119,7 @@ start)
   {rewrite}echo new >"$DOCS/steamuser.core.xml" ;;
 stop)
   : >"$FAKE/flags/stopping"
-  while [ -e "$FAKE/flags/hold-stop" ]; do sleep 0.1; done
+  while [ -e "$FAKE/flags/hold-stop" ] && {ALIVE}; do sleep 0.1; done
   p=$(cat "$2/sway.pid" 2>/dev/null) || exit 1
   kill "$p" 2>/dev/null; : >"$FAKE/pids"; rm -rf "$FAKE/proc/$p" "$2/sway.pid"; : >"$FAKE/flags/stopped" ;;
 esac''')
@@ -244,6 +250,22 @@ esac''')
 
     def test_a_hangup_cleans_up(self):
         self.interrupted(signal.SIGHUP, [signal.SIGHUP])
+
+    def test_the_stubs_end_when_the_test_process_is_gone(self):
+        # a process that stands for the test, and is killed as a test may be: nothing is cleaned up
+        test = subprocess.Popen(["sleep", "3600"])
+        self.addCleanup(test.wait)
+        self.addCleanup(test.kill)
+        self.env["TEST_PID"] = str(test.pid)
+        self.driving()
+        pids = []
+        for note in ("flags/server.pid", "out/client-state/sway.pid"):
+            with open(self.path(note)) as f:
+                pids.append(int(f.read()))
+        test.kill()
+        test.wait()
+        wait_for("the stubs' end", lambda: not any(os.path.exists(f"/proc/{pid}") for pid in pids))
+        self.output(self.run_proc)  # drive.py's stub has ended as well, so the run ends
 
     def test_a_closed_pipe_does_not_stop_the_cleanup(self):
         p = self.driving()
