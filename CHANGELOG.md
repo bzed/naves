@@ -766,6 +766,7 @@ All notable changes to this project are documented here. The format follows
 - **A cancelled call of an agent leaves no stale roads**: when it had started the generation, the roads from before
   your last edit came back and passed for the current ones, so that `objects_list` and `object_edit` worked on
   old objects. They ask for the roads to be built again now.
+- Many short bridges over one closed stretch of a river no longer slow the build down: slabs are tried at eight ends of decks at most.
 - Rivers that OpenStreetMap draws right beside each other no longer keep the build busy for minutes: the fitting of the water's
   pieces has a limit.
 - **Roads no longer stop at a river where the bridge is tagged as a driveway**: a driveway or parking aisle with a

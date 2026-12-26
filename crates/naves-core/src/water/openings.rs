@@ -59,6 +59,9 @@ const EDGE_M: f64 = 0.1;
 const APRON_STEPS: usize = 3;
 const APRON_STEPS_ALL: usize = 4;
 
+/// At how many ends of decks over one closed place slabs are tried: the choices grow with the fourth power of it.
+const APRON_ENDS: usize = 8;
+
 /// How far under the lowest place of the road a slab lies, and how far apart the lowest and the highest may be, in metres.
 const APRON_UNDER_M: f64 = 0.03;
 const APRON_FALL_M: f64 = 0.2;
@@ -641,8 +644,14 @@ fn apron_choices(
             }
         }
     }
+    choices_of(&rows)
+}
+
+/// Every way to take up to [`APRON_STEPS_ALL`] slabs from the start of the first [`APRON_ENDS`] of `rows`, the fewest first.
+fn choices_of(rows: &[Vec<BridgeSpan>]) -> Vec<Vec<BridgeSpan>> {
     let mut choices: Vec<Vec<usize>> = vec![Vec::new()];
-    for row in &rows {
+    let rows = rows.get(..APRON_ENDS).unwrap_or(rows);
+    for row in rows {
         choices = choices
             .into_iter()
             .flat_map(|had| {
@@ -903,7 +912,9 @@ fn columns(ground: &Heightmap) -> usize {
     usize::try_from(ground.size).unwrap_or(0).max(1)
 }
 
-fn place_of(ground: &Heightmap, vertex: usize) -> Pt {
+/// Where the `vertex` of `ground` lies, in map metres.
+#[must_use]
+pub fn place_of(ground: &Heightmap, vertex: usize) -> Pt {
     let size = columns(ground);
     let at = |index: usize| {
         f64::from(u32::try_from(index).unwrap_or(u32::MAX)) * f64::from(ground.cell_m)
@@ -941,4 +952,29 @@ fn neighbours(ground: &Heightmap, vertex: usize) -> impl Iterator<Item = usize> 
         };
         Some(on(row, dr)? * size + on(col, dc)?)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_short_bridges_over_one_closed_stretch_are_no_endless_search() {
+        let slab = |n: usize| BridgeSpan {
+            stretch: n.to_string(),
+            first: (0.0, 0.0, 0.0),
+            second: (3.0, 0.0, 0.0),
+            shape: PartShape::level(3.0, 0.25, 2.0),
+            own_strips: Vec::new(),
+        };
+        let rows = |n: usize| -> Vec<Vec<BridgeSpan>> {
+            (0..n).map(|n| vec![slab(n); APRON_STEPS]).collect()
+        };
+        // two bridges: every choice, the fewest slabs first
+        let few = choices_of(&rows(4));
+        assert_eq!(few.len(), 65);
+        assert!(few.windows(2).all(|pair| pair[0].len() <= pair[1].len()));
+        assert_eq!(few.last().map(Vec::len), Some(APRON_STEPS_ALL));
+        assert!(choices_of(&rows(30)).len() <= 500);
+    }
 }
