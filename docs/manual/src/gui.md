@@ -36,8 +36,8 @@ Every level but the project ends with *Earthwork shapes* (see [Earthwork](#earth
 Every level is generated in the background when the project opens and again when its inputs change (an import, a
 fetch, a change of the sources or the area in the project settings); you never press a key for it. While a level is being generated, its row shows a
 spinner in place of its number and ends with *generating*; the head of the left panel says the stage, for the roads
-for example "Placing the roads, 3 of 5 stages" (reading the data, reading the road pieces, placing the roads,
-shaping the terrain, checking the roads). The roads and the objects come out of the same generation, so levels 4
+for example "Placing the roads, 3 of 6 stages" (reading the data, reading the road pieces, placing the roads,
+shaping the terrain, planting the vegetation, checking the roads). The roads and the objects come out of the same generation, so levels 4
 and 7 show it together. A level that could not be generated shows `▲` and *failed*; hover the row, or open the
 level, to read why.
 
@@ -61,8 +61,7 @@ Level 7, **Objects**, has **Objects**: every object the generation placed (road 
 models you placed) as its outline in the dark road ink over a light fill, the way the game's map draws buildings,
 and the deck of every bridge. An object the game's catalogue does not know is a small square. **Trees** shows the
 generated trees, bushes and hedge plants as a small dark green mark each, once the view shows less than 2 m in a
-pixel (zoomed out there is none); in the 3D view each is a box. It shows something only once the vegetation stage is switched on, which it is not
-yet; see [Vegetation](vegetation.md). The trees are not in the list of objects. In a close view of the map, or in the 3D view, a click on a tree
+pixel (zoomed out there is none); in the 3D view each is a box. See [Vegetation](vegetation.md). The trees are not in the list of objects. In a close view of the map, or in the 3D view, a click on a tree
 selects it (its id begins with `veg/`), **G** moves it and **X** takes it away, like any generated object; **Reset**
 in its properties brings it back. The layer is listed in Settings, Map, with the other layers you can start with.
 
@@ -126,7 +125,7 @@ The fields of [`naves.toml`](project-file.md), in five sections:
 - **Satellite imagery**: the brightness of the imagery, its files, and the imagery you can fetch for the area.
 - **Sources**: the elevation, land cover, tree cover and OpenStreetMap files. They are edited in `naves.toml` for now; see
   [the project file](project-file.md#sources). Changing a list reloads the map. The tree cover files are for the forests
-  of the [vegetation stage](vegetation.md#measured-tree-cover), which is not switched on yet.
+  of the [vegetation](vegetation.md#measured-tree-cover).
 - **Mods**: see below.
 
 A change is checked at once and saved to `naves.toml` when it is valid. A value that is out of range is **not**
@@ -239,7 +238,9 @@ bridge approaches), before that the DEM with your terrain edits. While you drag 
 result at once, on the tiles under the brush only. When you let go, the roads are fitted to the new terrain again in
 the background when the roads could be placed (otherwise press Ctrl+R); the old roads stay on the map until the new
 ones are there, and the view keeps the shaping of the old roads and your stroke meanwhile, then switches to the
-terrain the new roads shaped.
+terrain the new roads shaped. This starts by itself after every terrain edit. It also makes the plants, forest objects
+and rocks again and so takes longer than the roads alone: on the Berchtesgaden example about 92 seconds instead of 50. To work faster,
+[turn them off](vegetation.md#turning-them-off) while you shape the terrain.
 
 The whole map is draped as one picture of up to 4096 pixels on a side; layers and the base map are drawn again when
 the map changes (an edit, a new build), not when you fade a layer.
@@ -273,7 +274,7 @@ What a bridge has above the deck, such as the truss of the metal bridge or a rai
 
 The boxes belong to the layers **Objects** and **Trees** of level 7: switch a layer off and its boxes are gone, and on
 another level they fade with it. The [forest objects](vegetation.md#forest-objects) go with **Objects** and the
-[rocks](vegetation.md#rocks) with **Trees**, once those stages are switched on. The outlines that the Objects layer draws on the map are left out in 3D. With the Select
+[rocks](vegetation.md#rocks) with **Trees**. The outlines that the Objects layer draws on the map are left out in 3D. With the Select
 tool, the box under the pointer gets a blue outline when a click would select it, and a selected one is blue all over; a
 bridge is marked as a whole. A click takes the box in front, not the ground behind it.
 
@@ -628,8 +629,8 @@ model then turns with **Alt+wheel** or in its properties.
 ## Changing what the build made
 
 The objects the build placed — road pieces, junctions, bridge parts, and the poles and towers of the
-[power lines](power-lines.md#editing-poles-and-towers) and the [forest objects](vegetation.md#forest-objects) once those
-stages are switched on — are the build's, not yours, so they are
+[power lines](power-lines.md#editing-poles-and-towers) (once that stage is switched on) and the
+[forest objects](vegetation.md#forest-objects) — are the build's, not yours, so they are
 edited where they are instead of being deleted: an edit follows its object when the roads are placed again. They are there
 once the roads are built; until then the Objects level has only the models you placed and says so.
 
@@ -640,7 +641,7 @@ once the roads are built; until then the Objects level has only the models you p
   its lines. **X** (or **Delete**) takes it away. Each gesture is one edit, saved at once to `edits/objects.toml`, and
   one undo step.
 - A forest object says *Placed in the forest*, or *From OpenStreetMap way/70* (the element it was mapped as).
-- A [rock](vegetation.md#rocks), once rocks are switched on, is not on the Objects list: it has a mark like a tree
+- A [rock](vegetation.md#rocks) is not on the Objects list: it has a mark like a tree
   (a box in the 3D view), drawn and picked only where the trees are shown, and says *Placed as a big rock* or *Placed as a stone*.
 - The properties name the model, the road stretch the build made it for, and **Replace with the picked model**: pick a
   model in the list and press it. **Reset** drops the edit and the build generates the object again. An object has one
@@ -745,8 +746,8 @@ The road edits and the terrain edits (`edits/terrain.toml`) are one history: an 
 road also deletes the earthwork shapes attached to it) is one step, and **Ctrl+Z** brings both back. If you change
 `edits/ways.toml` or `edits/terrain.toml` with another program while the project is open, the next edit that would
 write that file is refused (the problems list names the file) and Náves reads the files again; nothing you did
-outside is overwritten. A terrain edit shows on the map as soon as the heights are recomputed; the roads layer keeps
-the last build until **Ctrl+R**.
+outside is overwritten. A terrain edit shows on the map as soon as the heights are recomputed; the roads are then fitted
+to it again in the background, and the roads layer keeps the old ones until the new ones are there.
 
 ## The agent chat (side panel)
 
@@ -776,7 +777,8 @@ fails they give the reason (a missing tool is named together with the variable t
 [Installation](installation.md)). The button is disabled while a build is running or while the settings hold an
 invalid value.
 
-**Problems** lists what is wrong: the warnings and the error of the last build, the notes of the imagery merge,
+**Problems** lists what is wrong: the warnings and the error of the last build, the warnings about the map in the editor
+(for example why it has no plants), the notes of the imagery merge,
 a missing mod and a placed model that neither the game nor a chosen mod has,
 a setting that was not saved, and a level that could not be generated (a terrain that cannot be read, roads and
 objects that could not be generated, for example because the DayZ tools are missing); those last ones are listed

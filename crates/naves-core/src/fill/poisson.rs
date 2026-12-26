@@ -42,76 +42,70 @@ fn index_of(v: f64, n: usize) -> usize {
     }
 }
 
-/// The cells around a point's own (0 is two cells before it, 2 the point's), the nearest first: a stored point that is
-/// too near is mostly found in the first few. The order does not change what [`Grid::is_free`] answers.
-const NEAR_CELLS: [(usize, usize); 25] = [
-    (2, 2),
-    (1, 2),
-    (2, 1),
-    (2, 3),
-    (3, 2),
-    (1, 1),
-    (1, 3),
-    (3, 1),
-    (3, 3),
-    (0, 2),
-    (2, 0),
-    (2, 4),
-    (4, 2),
-    (0, 1),
-    (0, 3),
-    (1, 0),
-    (1, 4),
-    (3, 0),
-    (3, 4),
-    (4, 1),
-    (4, 3),
-    (0, 0),
-    (0, 4),
-    (4, 0),
-    (4, 4),
-];
+/// `v` as a whole number, 0 for a negative one and for NaN. (By way of an `u32`: the processor has no conversion to an
+/// `u64`, and this is in the innermost loop.)
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the cast saturates, and the caller bounds the result"
+)]
+fn whole(v: f64) -> usize {
+    usize::try_from(v as u32).unwrap_or(usize::MAX)
+}
 
+/// How many empty cells lie around the grid, so that a look at the cells around a point needs no test for its border.
+const MARGIN: usize = 2;
+/// The side of the square of cells around a point's own that can hold a point that is too near.
+const NEAR_SIDE: usize = 2 * MARGIN + 1;
+/// What an empty cell holds: a point that is near to none.
+const EMPTY: (f64, f64) = (f64::INFINITY, f64::INFINITY);
+
+/// The stored points by cell. A cell is `spacing / sqrt(2)` wide, so that it holds one point at most.
 struct Grid {
     n: usize,
     cell: f64,
-    slots: Vec<u32>,
+    /// The cells of a row with those of the margin.
+    width: usize,
+    slots: Vec<(f64, f64)>,
 }
 
 impl Grid {
+    fn new(n: usize, cell: f64) -> Self {
+        let width = n + 2 * MARGIN;
+        Grid {
+            n,
+            cell,
+            width,
+            slots: vec![EMPTY; width * width],
+        }
+    }
+
     fn index(&self, v: f64) -> usize {
-        index_of(v / self.cell, self.n)
+        whole(v / self.cell).min(self.n - 1)
     }
 
     /// No stored point is nearer than `r` to `p`.
-    fn is_free(&self, points: &[(f64, f64)], p: (f64, f64), r: f64) -> bool {
+    fn is_free(&self, p: (f64, f64), r: f64) -> bool {
         let (cx, cy) = (self.index(p.0), self.index(p.1));
-        for (dx, dy) in NEAR_CELLS {
-            // below 2 the cell lies before the grid, from n + 2 on behind it
-            let (Some(x), Some(y)) = ((cx + dx).checked_sub(2), (cy + dy).checked_sub(2)) else {
-                continue;
-            };
-            if x >= self.n || y >= self.n {
-                continue;
-            }
-            let Some(&slot) = self.slots.get(y * self.n + x) else {
-                continue;
-            };
-            if slot == u32::MAX {
-                continue;
-            }
-            let near = usize::try_from(slot)
-                .ok()
-                .and_then(|i| points.get(i))
-                .is_some_and(|q| {
-                    let (dx, dy) = (q.0 - p.0, q.1 - p.1);
-                    dx * dx + dy * dy < r * r
-                });
-            if near {
-                return false;
-            }
+        // (with the margin, the first near cell of a row has the column that the point's own has without it)
+        let row = |dy: usize| -> &[(f64, f64); NEAR_SIDE] {
+            self.slots
+                .get((cy + dy).wrapping_mul(self.width).wrapping_add(cx)..)
+                .and_then(<[(f64, f64)]>::first_chunk)
+                .unwrap_or(&[EMPTY; NEAR_SIDE])
+        };
+        let near = |q: &(f64, f64)| {
+            let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+            dx * dx + dy * dy < r * r
+        };
+        // A point that is too near is mostly found in the 3 x 3 cells in the middle, but in any of them: they are
+        // looked at together, without a branch for each.
+        let inner = |[_, a, b, c, _]: &[(f64, f64); NEAR_SIDE]| near(a) | near(b) | near(c);
+        if inner(row(2)) | inner(row(1)) | inner(row(3)) {
+            return false;
         }
-        true
+        let sides = |[a, _, _, _, b]: &[(f64, f64); NEAR_SIDE]| near(a) | near(b);
+        !(sides(row(1)) | sides(row(2)) | sides(row(3))) && !row(0).iter().chain(row(4)).any(near)
     }
 }
 
@@ -130,11 +124,7 @@ pub fn sample_square(rng: &mut FillRng, size: f64, spacing: f64) -> Vec<(f64, f6
         reason = "size / cell is positive and small (a tile of at most a few thousand cells)"
     )]
     let n = ((size / cell).ceil() as usize).clamp(1, 8192);
-    let mut grid = Grid {
-        n,
-        cell,
-        slots: vec![u32::MAX; n * n],
-    };
+    let mut grid = Grid::new(n, cell);
     let mut points: Vec<(f64, f64)> = Vec::new();
     let mut active: Vec<usize> = Vec::new();
     let first = (unit(rng) * size, unit(rng) * size);
@@ -159,12 +149,7 @@ pub fn sample_square(rng: &mut FillRng, size: f64, spacing: f64) -> Vec<(f64, f6
                 continue;
             }
             let p = (origin.0 + dx, origin.1 + dy);
-            if p.0 >= 0.0
-                && p.0 < size
-                && p.1 >= 0.0
-                && p.1 < size
-                && grid.is_free(&points, p, spacing)
-            {
+            if p.0 >= 0.0 && p.0 < size && p.1 >= 0.0 && p.1 < size && grid.is_free(p, spacing) {
                 found = Some(p);
                 break;
             }
@@ -180,10 +165,69 @@ pub fn sample_square(rng: &mut FillRng, size: f64, spacing: f64) -> Vec<(f64, f6
 }
 
 fn place(grid: &mut Grid, points: &mut Vec<(f64, f64)>, active: &mut Vec<usize>, p: (f64, f64)) {
-    let slot = grid.index(p.1) * grid.n + grid.index(p.0);
-    if let (Some(entry), Ok(id)) = (grid.slots.get_mut(slot), u32::try_from(points.len())) {
-        *entry = id;
+    let slot = (grid.index(p.1) + MARGIN) * grid.width + grid.index(p.0) + MARGIN;
+    if let Some(entry) = grid.slots.get_mut(slot) {
+        *entry = p;
         active.push(points.len());
         points.push(p);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rand_core::Rng;
+
+    use super::super::rng::rng_for;
+    use super::{ATTEMPTS, index_of, sample_square, unit};
+
+    /// Bridson's sampler without a grid: a candidate is compared with every point.
+    fn plain_sampler(rng: &mut super::FillRng, size: f64, spacing: f64) -> Vec<(f64, f64)> {
+        let mut points = vec![(unit(rng) * size, unit(rng) * size)];
+        let mut active = vec![0];
+        while !active.is_empty() {
+            let count = f64::from(u32::try_from(active.len()).unwrap());
+            let at = index_of(unit(rng) * count, active.len());
+            let origin = points[active[at]];
+            let found = (0..ATTEMPTS).find_map(|_| {
+                let dx = (unit(rng) * 4.0 - 2.0) * spacing;
+                let dy = (unit(rng) * 4.0 - 2.0) * spacing;
+                let d2 = dx * dx + dy * dy;
+                let p = (origin.0 + dx, origin.1 + dy);
+                let fits = d2 >= spacing * spacing
+                    && d2 <= 4.0 * spacing * spacing
+                    && (0.0..size).contains(&p.0)
+                    && (0.0..size).contains(&p.1)
+                    && points.iter().all(|q| {
+                        let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+                        dx * dx + dy * dy >= spacing * spacing
+                    });
+                fits.then_some(p)
+            });
+            if let Some(p) = found {
+                active.push(points.len());
+                points.push(p);
+            } else {
+                active.swap_remove(at);
+            }
+        }
+        points
+    }
+
+    #[test]
+    fn the_grid_finds_what_a_look_at_every_point_finds() {
+        for spacing in [0.5, 0.77, 1.2, 2.5, 3.0, 11.0, 39.9, 41.0, 100.0] {
+            // (few points for the narrow spacings: the plain sampler compares all with all)
+            let size = f64::min(40.0, spacing * 25.0);
+            for tile in 0..6 {
+                let (mut a, mut b) = (
+                    rng_for(7, &["test"], (tile, 3)),
+                    rng_for(7, &["test"], (tile, 3)),
+                );
+                let points = sample_square(&mut a, size, spacing);
+                assert_eq!(points, plain_sampler(&mut b, size, spacing), "{spacing} m");
+                // and the stream of the numbers is at the same place
+                assert_eq!(a.next_u64(), b.next_u64(), "{spacing} m");
+            }
+        }
     }
 }

@@ -13,6 +13,7 @@ pub(super) use choose::{band_species, has_tree_model, stand_weights};
 use std::collections::{BTreeMap, BTreeSet};
 
 use naves_formats::osm::OsmData;
+use rayon::prelude::*;
 
 use crate::climate::Climate;
 use crate::fill::{
@@ -31,9 +32,10 @@ use crate::surround::{
 use crate::vegetation::bands::{
     Band, DWARF_PINE_SPECIES, StandRule, TreeLine, TreeLineProfile, Wander, band_index_for,
     belt_may_hold_between, clump_noise, clumped_factor, density_variation_factor,
-    dwarf_patch_depth_real_m, edge_shift_real_m, effective_height_m, effective_margin_m,
-    faces_away_from_sun, has_trees, horizontal, in_dense_stand, in_dwarf_patch, in_edge_clump,
-    is_belt, position_roll, size_line_m, tree_line_at, tree_line_m, unit_of,
+    dwarf_patch_around, dwarf_patch_depth_real_m, edge_shift_real_m, effective_height_m,
+    effective_margin_m, effective_shift_around_m, faces_away_from_sun, has_trees, horizontal,
+    in_dense_stand, in_dwarf_patch, in_edge_clump, is_belt, position_roll, size_line_m,
+    tree_line_at, tree_line_m, unit_of,
 };
 use crate::vegetation::forest::Forest;
 use crate::vegetation::measured::{self, MeasuredCover, spacing_for_cover};
@@ -378,18 +380,21 @@ impl Builder<'_, '_> {
 
     fn map_wide(&mut self) {
         let size = self.input.frame.map_size_m();
-        for id in ["forest", "forest_edge", "undergrowth"] {
+        let in_tiles = |id: &str, tiles: BTreeSet<(i32, i32)>| FillArea {
+            tiles: Some(tiles),
+            ..area(id.to_owned(), vec![shapes::square(size)], id, 1.0)
+        };
+        let forest = ForestTiles::of(self.input);
+        self.out.areas.push(in_tiles("forest", forest.inside));
+        for id in ["forest_edge", "undergrowth"] {
             self.out
                 .areas
-                .push(area(id.to_owned(), vec![shapes::square(size)], id, 1.0));
+                .push(in_tiles(id, forest.with_the_edge.clone()));
         }
         let belt_tiles = belt_tiles(self.input);
         if !belt_tiles.is_empty() {
-            let belt_area = |id: &str| FillArea {
-                tiles: Some(belt_tiles.clone()),
-                ..area(id.to_owned(), vec![shapes::square(size)], id, 1.0)
-            };
-            self.out.areas.push(belt_area("dwarf_pine"));
+            let belt = BeltTiles::among(self.input, &belt_tiles);
+            self.out.areas.push(in_tiles("dwarf_pine", belt.ground));
             if Wander::of(self.input.project).profile.data().belt_thickets {
                 // the closed thickets of the belt (design 9.6): the plants touch, at the spacing of a hedge
                 let key = THICKET_PRESET;
@@ -408,7 +413,7 @@ impl Builder<'_, '_> {
                     thicket.density_per_ha = base.density_per_ha / (close * close);
                     self.out.extra_presets.insert(key.to_owned(), thicket);
                 }
-                self.out.areas.push(belt_area(key));
+                self.out.areas.push(in_tiles(key, belt.thickets));
             }
             // the plants of the patches have a fill of their own, at 2.4 to 4.8 times the density of the belt
             // (measured density design 10), so that the single trees of the Kampfzone and the thickets stay as they are
@@ -422,16 +427,15 @@ impl Builder<'_, '_> {
                 self.out
                     .extra_presets
                     .insert(PATCH_PRESET.to_owned(), patch);
-                self.out.areas.push(belt_area(PATCH_PRESET));
+                self.out.areas.push(in_tiles(PATCH_PRESET, belt.patches));
             }
         }
-        if has_class(self.input.surfaces, SurfaceClass::Scrub) {
-            self.out.areas.push(area(
-                "scrub".to_owned(),
-                vec![shapes::square(size)],
-                "scrub",
-                1.0,
-            ));
+        let grid = self.input.surfaces;
+        let scrub = tiles_where(size, |low, high| {
+            cells_between(grid, low, high).any(|(class, _, _)| class == SurfaceClass::Scrub)
+        });
+        if !scrub.is_empty() {
+            self.out.areas.push(in_tiles("scrub", scrub));
         }
     }
 
@@ -709,25 +713,12 @@ fn belt_tiles(input: &VegetationInput<'_>) -> BTreeSet<(i32, i32)> {
     if !(input.bands.iter().any(is_belt) && cell > 0.0 && side > 0.0 && side.is_finite()) {
         return tiles;
     }
-    // (the vertices around the tile: the height inside it is between them)
-    let vertices = |from_m: f64| -> (u32, u32) {
-        let at = |m: f64| u32::try_from(cell_floor(m / cell)).unwrap_or(0);
-        (at(from_m), at(from_m + TILE_M).saturating_add(1))
-    };
     let n = u32::try_from(cell_floor(side / TILE_M - 1.0e-9) + 1).unwrap_or(0);
     for tx in 0..n {
         for ty in 0..n {
-            let (c0, c1) = vertices(f64::from(tx) * TILE_M);
-            let (r0, r1) = vertices(f64::from(ty) * TILE_M);
-            let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
-            for row in r0..=r1.min(hm.size.saturating_sub(1)) {
-                for col in c0..=c1.min(hm.size.saturating_sub(1)) {
-                    let h = hm.at(col, row);
-                    low = low.min(h);
-                    high = high.max(h);
-                }
-            }
-            if low <= high
+            let from = (f64::from(tx) * TILE_M, f64::from(ty) * TILE_M);
+            // (the vertices around the tile: the height inside it is between them)
+            if let Some((low, high)) = heights_between(hm, from, (from.0 + TILE_M, from.1 + TILE_M))
                 && belt_may_hold_between(
                     input.bands,
                     f64::from(low) / scale - margin,
@@ -752,9 +743,195 @@ fn cell_floor(v: f64) -> i64 {
     i
 }
 
-fn has_class(grid: &SurfaceGrid, class: SurfaceClass) -> bool {
-    let count = usize::try_from(grid.size).map_or(0, |n| n.saturating_mul(n));
-    (0..count).any(|i| grid.class_of(i) == Some(class))
+/// The tiles of a map of `size` x `size` metres for whose box, from its south-west to its north-east corner, `holds`
+/// says yes.
+///
+/// The areas as large as the map are drawn only in the tiles where a plant of theirs can stand: the candidates are most
+/// of the work of a fill, and a tile where the share of every place is 0 draws them, and those of its neighbours, for
+/// nothing. A set may hold a tile too many, never one too few.
+fn tiles_where(
+    size: f64,
+    holds: impl Fn((f64, f64), (f64, f64)) -> bool + Sync,
+) -> BTreeSet<(i32, i32)> {
+    let n = if size > 0.0 && size.is_finite() {
+        i32::try_from(cell_floor(size / TILE_M).saturating_add(1)).unwrap_or(0)
+    } else {
+        0
+    };
+    let found: Vec<(i32, i32)> = (0..n)
+        .into_par_iter()
+        .flat_map_iter(|x| (0..n).map(move |y| (x, y)))
+        .filter(|&(x, y)| {
+            let low = (f64::from(x) * TILE_M, f64::from(y) * TILE_M);
+            holds(low, (low.0 + TILE_M, low.1 + TILE_M))
+        })
+        .collect();
+    found.into_iter().collect()
+}
+
+/// The ground cells that meet the box from `low` to `high`: the class and the corners of each.
+fn cells_between(
+    grid: &SurfaceGrid,
+    low: (f64, f64),
+    high: (f64, f64),
+) -> impl Iterator<Item = (SurfaceClass, (f64, f64), (f64, f64))> + '_ {
+    let ((c0, r0), (c1, r1)) = (grid.cell_at(low.0, low.1), grid.cell_at(high.0, high.1));
+    let cell = grid.cell_m;
+    (r0..=r1).flat_map(move |row| {
+        (c0..=c1).filter_map(move |col| {
+            let class = grid.class_of(grid.cell_index(col, row)?)?;
+            let low = (f64::from(col) * cell, f64::from(row) * cell);
+            Some((class, low, (low.0 + cell, low.1 + cell)))
+        })
+    })
+}
+
+/// The tiles in which the forest can have a plant.
+struct ForestTiles {
+    /// Those with forest cells or right beside them: the trees of the forest stand 10 m real or more inside the shifted
+    /// outline, farther than the noise moves it.
+    inside: BTreeSet<(i32, i32)>,
+    /// Those that the edge and its hedge can reach too.
+    with_the_edge: BTreeSet<(i32, i32)>,
+}
+
+impl ForestTiles {
+    fn of(input: &VegetationInput<'_>) -> ForestTiles {
+        /// More than any rounding of a distance.
+        const ROUNDING_M: f64 = 0.01;
+        let reach = (HEDGE_OUT_REAL_M + crate::vegetation::bands::EDGE_SHIFT_REAL_M)
+            * horizontal(&input.project.scale);
+        let from = |least_m: f64| {
+            tiles_where(input.frame.map_size_m(), |low, high| {
+                input.forest.most_signed_edge_m(low, high) >= least_m - ROUNDING_M
+            })
+        };
+        ForestTiles {
+            inside: from(0.0),
+            with_the_edge: from(-reach),
+        }
+    }
+}
+
+/// The tiles in which the dwarf-pine belt can have a plant, by its fills: a tile of the closed thickets draws tens of
+/// thousands of candidates, so it is worth a close look.
+struct BeltTiles {
+    /// Those with ground that the belt grows on.
+    ground: BTreeSet<(i32, i32)>,
+    /// Those where the belt can have a patch there.
+    patches: BTreeSet<(i32, i32)>,
+    /// Those where it can have a closed thicket there.
+    thickets: BTreeSet<(i32, i32)>,
+}
+
+impl BeltTiles {
+    /// The tiles among those that the heights allow ([`belt_tiles`]).
+    fn among(input: &VegetationInput<'_>, tiles: &BTreeSet<(i32, i32)>) -> BeltTiles {
+        let scale = &input.project.scale;
+        let with = |fill: BeltFill| -> BTreeSet<(i32, i32)> {
+            let found: Vec<(i32, i32)> = tiles
+                .par_iter()
+                .copied()
+                .filter(|&(x, y)| {
+                    let low = (f64::from(x) * TILE_M, f64::from(y) * TILE_M);
+                    let high = (low.0 + TILE_M, low.1 + TILE_M);
+                    cells_between(input.surfaces, low, high).any(|(class, low, high)| {
+                        belt_class(input, class) && belt_fill_may_stand(input, fill, low, high)
+                    })
+                })
+                .collect();
+            found.into_iter().collect()
+        };
+        // the thresholds of the patches are made once, not by the first of many threads while the others wait
+        let _ = in_dwarf_patch(0, scale, 0.5, (0.0, 0.0));
+        BeltTiles {
+            ground: with(BeltFill::Singles),
+            patches: with(BeltFill::Patches),
+            thickets: with(BeltFill::Thickets),
+        }
+    }
+}
+
+/// Whether [`dwarf_pine_share`] can be above 0 in the ground cell from `low` to `high`, by its cover, its height and the
+/// noises.
+fn belt_fill_may_stand(
+    input: &VegetationInput<'_>,
+    fill: BeltFill,
+    low: (f64, f64),
+    high: (f64, f64),
+) -> bool {
+    /// More than any rounding of the border of a cell or of a height.
+    const ROUNDING_M: f64 = 0.001;
+    let low = (low.0 - ROUNDING_M, low.1 - ROUNDING_M);
+    let high = (high.0 + ROUNDING_M, high.1 + ROUNDING_M);
+    let cover = || input.measured.and_then(|m| m.most_belt_cover(low, high));
+    // (without a cover a noise decides, which can be anything)
+    let covered = match fill {
+        BeltFill::Singles => true,
+        BeltFill::Thickets => cover().is_none_or(|c| c >= measured::THICKET_FROM),
+        BeltFill::Patches => cover().is_none_or(|c| {
+            c > 0.0
+                && dwarf_patch_around(
+                    input.project.vegetation.seed,
+                    &input.project.scale,
+                    c,
+                    middle(low, high),
+                    apart_m(low, high),
+                )
+        }),
+    };
+    covered && belt_may_hold_in(input, low, high)
+}
+
+fn middle(low: (f64, f64), high: (f64, f64)) -> (f64, f64) {
+    (f64::midpoint(low.0, high.0), f64::midpoint(low.1, high.1))
+}
+
+/// The distances from the middle of a box to its corner along the two axes, summed up.
+fn apart_m(low: (f64, f64), high: (f64, f64)) -> f64 {
+    f64::midpoint(high.0 - low.0, high.1 - low.1)
+}
+
+/// Whether the effective height of a place in the box from `low` to `high` can lie in a belt of bushes.
+fn belt_may_hold_in(input: &VegetationInput<'_>, low: (f64, f64), high: (f64, f64)) -> bool {
+    let Some((lowest, highest)) = heights_between(input.heightmap, low, high) else {
+        return false;
+    };
+    let scale = if input.project.scale.height > 0.0 {
+        input.project.scale.height
+    } else {
+        1.0
+    };
+    let (down, up) = effective_shift_around_m(
+        &input.project.scale,
+        middle(low, high),
+        apart_m(low, high),
+        Wander::of(input.project),
+    );
+    // (a centimetre for the rounding of the interpolation)
+    belt_may_hold_between(
+        input.bands,
+        (f64::from(lowest) - 0.01) / scale + down,
+        (f64::from(highest) + 0.01) / scale + up,
+    )
+}
+
+/// The lowest and the highest vertex around the box from `low` to `high`: the ground in it lies between them. `None`
+/// without a height that is a number.
+fn heights_between(hm: &Heightmap, low: (f64, f64), high: (f64, f64)) -> Option<(f32, f32)> {
+    let cell = f64::from(hm.cell_m);
+    let last = hm.size.saturating_sub(1);
+    let at = |m: f64| u32::try_from(cell_floor(m / cell)).unwrap_or(0).min(last);
+    let range = |from: f64, to: f64| at(from)..=at(to).saturating_add(1).min(last);
+    let (mut lowest, mut highest) = (f32::INFINITY, f32::NEG_INFINITY);
+    for row in range(low.1, high.1) {
+        for col in range(low.0, high.0) {
+            let h = hm.at(col, row);
+            lowest = lowest.min(h);
+            highest = highest.max(h);
+        }
+    }
+    (lowest <= highest).then_some((lowest, highest))
 }
 
 /// The share of the candidates of the dwarf-pine belt outside its patches that stay, in the lowest Kampfzone of the
@@ -995,15 +1172,37 @@ pub(super) fn stand_key_of_place(
 /// The measured cover that the default forest follows at `at` (measured density design 5.4), at least 10 % near the
 /// edge of the outline (25 m real) unless the place is near or above the tree line; `None` where the density is random (no file, no measurement, or a
 /// `[[fill]]` of `forest` in the project).
-fn measured_cover(input: &VegetationInput<'_>, at: (f64, f64)) -> Option<f64> {
+fn measured_cover(input: &VegetationInput<'_>, place: &Place<'_, '_>) -> Option<f64> {
     if !crowned(input, "forest") {
         return None;
     }
-    let cover = input.measured?.forest_cover(at)?;
-    let inside = input.forest.signed_edge_m(at) / horizontal(&input.project.scale);
+    let cover = input.measured?.forest_cover(place.at)?;
+    let inside = input.forest.signed_edge_m(place.at) / horizontal(&input.project.scale);
     Some(measured::floored(cover, inside, || {
-        near_tree_line(input.project, input.bands, site(input, at))
+        near_tree_line(input.project, input.bands, place.site())
     }))
+}
+
+/// A place and its [`site`], which is made when it is first asked for and then kept: it costs several noises, and the
+/// questions about one place mostly need it more than once.
+struct Place<'a, 'b> {
+    input: &'a VegetationInput<'b>,
+    at: (f64, f64),
+    site: std::cell::OnceCell<Site>,
+}
+
+impl<'a, 'b> Place<'a, 'b> {
+    fn new(input: &'a VegetationInput<'b>, at: (f64, f64)) -> Self {
+        Place {
+            input,
+            at,
+            site: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn site(&self) -> Site {
+        *self.site.get_or_init(|| site(self.input, self.at))
+    }
 }
 
 /// The stand of a place and how closely its trees stand, for the preset key `key` (`forest`, `tree_group`): the
@@ -1013,42 +1212,45 @@ fn measured_cover(input: &VegetationInput<'_>, at: (f64, f64)) -> Option<f64> {
 /// grows) where the forest has no share at all.
 fn spacing_at(input: &VegetationInput<'_>, key: &str, at: (f64, f64)) -> StandSpacing {
     let base = key.split('/').next().unwrap_or(key);
+    let in_forest = base == "forest";
+    if in_forest && zone(input, at).real_m < FOREST_FROM_REAL_M {
+        // nothing grows here: the rest is not asked
+        return StandSpacing {
+            key: 0,
+            closeness: 0.0,
+            measured: false,
+            shrink: 1.0,
+            least_m: None,
+        };
+    }
+    let place = Place::new(input, at);
     let stand = stand_for(input, base, at);
     let thinned = || {
         stand.closeness(input.project.vegetation.density_variation)
             / climate_density(input.project.climate).sqrt()
     };
-    let measured = if base == "forest" {
-        measured_cover(input, at)
+    let measured = if in_forest {
+        measured_cover(input, &place)
     } else {
         None
     };
-    let closeness = if base == "forest" {
-        if zone(input, at).real_m < FOREST_FROM_REAL_M {
-            0.0
-        } else if let Some(cover) = measured {
-            spacing_for_cover(cover).closeness
-        } else if in_forest_stand(input, site(input, at), at) {
-            CLOSEST
-        } else {
-            thinned()
-        }
+    let closeness = if let Some(cover) = measured {
+        spacing_for_cover(cover).closeness
+    } else if in_forest && in_forest_stand(input, place.site(), at) {
+        CLOSEST
     } else {
         thinned()
     };
-    let small_only = Wander::of(input.project).profile == TreeLineProfile::Alpine
-        && size_tree_line(input, site(input, at).effective_m).max_size == 1;
+    let line = size_tree_line(input, place.site().effective_m);
+    let small_only =
+        Wander::of(input.project).profile == TreeLineProfile::Alpine && line.max_size == 1;
     StandSpacing {
         least_m: small_only.then_some(SMALL_SPACING_M),
         key: stand.key,
         closeness,
         measured: measured.is_some(),
         // where the cover is measured, smaller trees towards the size line stand closer (design 10)
-        shrink: if measured.is_some() {
-            size_tree_line(input, site(input, at).effective_m).scale
-        } else {
-            1.0
-        },
+        shrink: if measured.is_some() { line.scale } else { 1.0 },
     }
 }
 
@@ -1165,10 +1367,9 @@ fn edge_zone(real_m: f64) -> f64 {
     }
 }
 
-/// The density of the altitude band at `at`; 0 above the last band with trees.
-fn tree_band_density(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
-    site(input, at)
-        .band
+/// The density of the altitude band of `site`; 0 above the last band with trees.
+fn tree_band_density(input: &VegetationInput<'_>, site: Site) -> f64 {
+    site.band
         .and_then(|i| input.bands.get(i))
         .filter(|b| has_trees(b))
         .map_or(0.0, |b| b.density)
@@ -1261,10 +1462,17 @@ fn scrub_share(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
 /// map or with the boreal profile, whose belt lies above its snow line (the snow line and the top of the cold tree band
 /// are both 1200 m).
 fn belt_ground(input: &VegetationInput<'_>, class: SurfaceClass, at: (f64, f64)) -> bool {
-    let tundra = input.project.climate == Climate::Cold
-        || Wander::of(input.project).profile == TreeLineProfile::Boreal;
-    let rock = class == SurfaceClass::Rock
-        && input.heightmap.sample(at.0, at.1).slope_deg() <= ROCK_SLOPE_DEG;
+    belt_class(input, class)
+        && (class != SurfaceClass::Rock
+            || input.heightmap.sample(at.0, at.1).slope_deg() <= ROCK_SLOPE_DEG)
+}
+
+/// Whether the dwarf-pine belt can grow on ground of `class` ([`belt_ground`]), on rock where it is not too steep.
+fn belt_class(input: &VegetationInput<'_>, class: SurfaceClass) -> bool {
+    let tundra = || {
+        input.project.climate == Climate::Cold
+            || Wander::of(input.project).profile == TreeLineProfile::Boreal
+    };
     matches!(
         class,
         SurfaceClass::Grass
@@ -1272,8 +1480,8 @@ fn belt_ground(input: &VegetationInput<'_>, class: SurfaceClass, at: (f64, f64))
             | SurfaceClass::Scrub
             | SurfaceClass::ForestConifer
             | SurfaceClass::ForestDeciduous
-    ) || rock
-        || (tundra && class == SurfaceClass::Snow)
+            | SurfaceClass::Rock
+    ) || (class == SurfaceClass::Snow && tundra())
 }
 
 /// Which of the fills of the dwarf-pine belt asks: the single trees of the Kampfzone, the patches or the thickets.
@@ -1334,14 +1542,15 @@ pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f6
         "forest" => {
             // (outside the forest cells the shifted distance is below 10 m: no tree stands there)
             let ramp = forest_zone(zone(input, at).real_m);
+            let place = Place::new(input, at);
             if ramp <= 0.0 {
                 0.0
-            } else if let Some(cover) = measured_cover(input, at) {
+            } else if let Some(cover) = measured_cover(input, &place) {
                 // the data holds the tree line, the climate and the gaps already: only the band's density and, in
                 // open woods, the clumps of its own thinning
                 let clump =
                     measured::clump(input.project.vegetation.seed, &input.project.scale, at);
-                ramp * tree_band_density(input, at)
+                ramp * tree_band_density(input, place.site())
                     * clumped_factor(spacing_for_cover(cover).share, clump)
             } else {
                 ramp * band_density_by(input, at, !crowned(input, "forest"))

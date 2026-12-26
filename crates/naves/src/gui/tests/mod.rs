@@ -77,6 +77,7 @@ fn project_at(root: &Path, horizontal: f64) -> PathBuf {
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/dem/koenigssee.tif");
     std::fs::copy(fixture, dir.join("dem/koenigssee.tif")).unwrap();
+    naves_export::testing::without_forest_objects_and_rocks(&mut p);
     p.save(&dir).unwrap();
     dir
 }
@@ -116,7 +117,10 @@ fn assert_no_edits(edits: &naves_core::edits::WayEdits) {
 
 fn app(root: &Path, dir: &Path) -> NavesApp {
     let tools = FakeEnv::new(&root.join("fake")).unwrap().tools();
-    NavesApp::open(dir, Box::new(move || Ok(tools.clone()))).unwrap()
+    let mut app = NavesApp::open(dir, Box::new(move || Ok(tools.clone()))).unwrap();
+    // the maps without the vegetation, which these tests do not look at, and much faster
+    app.road_stages = naves_export::generate::Stages::NO_PLANTS;
+    app
 }
 
 /// The project with the OSM highways of the area listed as a source.

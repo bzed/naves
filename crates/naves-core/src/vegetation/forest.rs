@@ -399,17 +399,34 @@ impl Forest {
         };
         let (c0, c1, tx) = axis(at.0);
         let (r0, r1, ty) = axis(at.1);
-        let v = |c: usize, r: usize| {
-            let i = r * self.size + c;
-            if self.flags(c, r) & FOREST != 0 {
-                f64::from(self.dist.get(i).copied().unwrap_or(0)) - 0.5
-            } else {
-                0.5 - f64::from(self.outside.get(i).copied().unwrap_or(0))
-            }
-        };
+        let v = |c: usize, r: usize| self.signed_cell_edge(c, r);
         let south = v(c0, r0) * (1.0 - tx) + v(c1, r0) * tx;
         let north = v(c0, r1) * (1.0 - tx) + v(c1, r1) * tx;
         (south * (1.0 - ty) + north * ty) * self.cell_m
+    }
+
+    /// The most that [`Forest::signed_edge_m`] gives in the box from `low` to `high`, up to rounding.
+    pub(super) fn most_signed_edge_m(&self, low: (f64, f64), high: (f64, f64)) -> f64 {
+        let last = self.last();
+        let axis = |v: f64| to_index((v / self.cell_m - 0.5).max(0.0).floor(), last);
+        let range = |from: f64, to: f64| axis(from)..=(axis(to) + 1).min(last);
+        let mut most = f64::NEG_INFINITY;
+        for row in range(low.1, high.1) {
+            for col in range(low.0, high.0) {
+                most = most.max(self.signed_cell_edge(col, row));
+            }
+        }
+        most * self.cell_m
+    }
+
+    /// The distance of the centre of a cell to the outline in cells, positive inside the forest.
+    fn signed_cell_edge(&self, col: usize, row: usize) -> f64 {
+        let i = row * self.size + col;
+        if self.flags(col, row) & FOREST != 0 {
+            f64::from(self.dist.get(i).copied().unwrap_or(0)) - 0.5
+        } else {
+            0.5 - f64::from(self.outside.get(i).copied().unwrap_or(0))
+        }
     }
 
     /// The distances inside and outside, and the woods.

@@ -324,7 +324,7 @@ fn add_track(edits: &mut WayEdits, from: (f64, f64), to: (f64, f64)) -> ElementI
 fn edits_change_the_built_roads() {
     let (_dir, env, proj) = setup();
     let p = project(&proj, true);
-    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let before = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert!(before.features.iter().any(|f| f.way_id == 10));
     assert!(before.stats.pieces > 0);
     assert_eq!(before.edits.applied, 0);
@@ -332,7 +332,7 @@ fn edits_change_the_built_roads() {
     let mut edits = WayEdits::default();
     edits.delete_way(&original(), By::User).unwrap();
     edits.save(&proj).unwrap();
-    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let after = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert!(after.features.iter().all(|f| f.way_id != 10));
     assert_eq!(after.stats.pieces, 0);
     assert_eq!(after.edits.applied, 1);
@@ -346,7 +346,7 @@ fn custom_map_without_osm() {
     let mut edits = WayEdits::default();
     let way = add_track(&mut edits, (100.0, 500.0), (400.0, 500.0));
     edits.save(&proj).unwrap();
-    let generated = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let generated = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(generated.edits.applied, 1);
     assert_eq!(generated.features.len(), 1);
     assert!(
@@ -366,7 +366,7 @@ fn edit_outside_map_is_reported() {
     let mut edits = WayEdits::default();
     let way = add_track(&mut edits, (100.0, 5500.0), (400.0, 5500.0));
     edits.save(&proj).unwrap();
-    let generated = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let generated = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let found: Vec<_> = generated
         .violations
         .iter()
@@ -394,7 +394,7 @@ fn broken_edit_does_not_stop_the_build() {
         .add_way(highway("track"), vec![a, ElementId::Osm(987_654)], By::User)
         .unwrap();
     edits.save(&proj).unwrap();
-    let generated = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let generated = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let found: Vec<_> = generated
         .violations
         .iter()
@@ -425,7 +425,7 @@ fn damaged_edits_file_stops_the_build() {
         })
         .collect();
     std::fs::write(&file, damaged.join("\n")).unwrap();
-    let err = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap_err();
+    let err = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap_err();
     assert!(matches!(err, BuildError::Edits { .. }), "{err}");
     let text = err.to_string();
     assert!(text.contains("ways.toml"), "{text}");
@@ -439,7 +439,7 @@ fn the_report_counts_the_edits() {
     let mut edits = WayEdits::default();
     add_track(&mut edits, (100.0, 500.0), (400.0, 500.0));
     edits.save(&proj).unwrap();
-    let out = build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let out = build_with(&proj, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let report: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(proj.join("build/report.json")).unwrap())
             .unwrap();
@@ -508,13 +508,13 @@ fn generate_from_does_not_read_the_extract_again() {
         &proj,
         &p,
         &env.tools(),
-        Stages::default(),
+        Stages::NO_PLANTS,
         Some(source),
         &quiet,
     )
     .unwrap();
     assert!(again.features.iter().any(|f| f.way_id == 10));
-    let fresh = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let fresh = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert!(fresh.features.iter().all(|f| f.way_id != 10));
 }
 
@@ -581,7 +581,7 @@ fn a_ground_pad_lifts_the_ground_the_roads_are_fitted_on() {
         &proj,
         vec![pad(square(750.0, 750.0, 40.0), 5.0, Stage::Ground)],
     );
-    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let (dem, base, hm) = (
         height(&g.dem, &p, &proj, (750.0, 750.0)),
         height(&g.base, &p, &proj, (750.0, 750.0)),
@@ -602,7 +602,7 @@ fn a_pad_under_a_road_is_a_conflict() {
         &proj,
         vec![pad(square(250.0, 500.0, 40.0), 5.0, Stage::Ground)],
     );
-    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert!(
         g.violations
             .iter()
@@ -619,12 +619,12 @@ fn a_pad_under_a_road_is_a_conflict() {
 fn a_finish_shape_comes_after_the_roads() {
     let (_dir, env, proj) = setup();
     let p = project(&proj, true);
-    let without = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let without = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     shapes(
         &proj,
         vec![pit(square(250.0, 500.0, 40.0), 4.0, Stage::Finish)],
     );
-    let with = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let with = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let a = height(&without.heightmap, &p, &proj, (250.0, 500.0));
     let b = height(&with.heightmap, &p, &proj, (250.0, 500.0));
     assert!(b < a - 3.0, "{a} {b}");
@@ -648,7 +648,7 @@ fn a_terrain_edit_outside_the_map_is_kept() {
     );
     let file = proj.join("edits/terrain.toml");
     let before = std::fs::read(&file).unwrap();
-    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let found: Vec<_> = g
         .violations
         .iter()
@@ -671,7 +671,7 @@ fn a_shape_of_a_missing_way_is_broken() {
     let mut shape = pad(square(750.0, 750.0, 40.0), 5.0, Stage::Ground);
     shape.attached = Some(Attached::Way(ElementId::Osm(424_242)));
     shapes(&proj, vec![shape]);
-    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let found: Vec<_> = g
         .violations
         .iter()
@@ -700,7 +700,7 @@ fn earthwork_off_leaves_the_ground() {
     tags.insert("naves:earthwork".into(), "no".into());
     edits.add_way(tags, vec![a, b], By::User).unwrap();
     edits.save(&proj).unwrap();
-    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert!(g.stats.pieces > 0);
     assert_eq!(g.heightmap.h, g.base.h);
     // the control: the same way with earthwork shapes the ground
@@ -715,7 +715,7 @@ fn earthwork_off_leaves_the_ground() {
         .add_way(highway("track"), vec![a, b], By::User)
         .unwrap();
     edits.save(&proj).unwrap();
-    let control = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let control = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_ne!(control.heightmap.h, control.base.h);
 }
 
@@ -723,11 +723,11 @@ fn earthwork_off_leaves_the_ground() {
 fn a_build_without_terrain_edits_is_unchanged() {
     let (_dir, env, proj) = setup();
     let p = project(&proj, true);
-    let none = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let none = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(none.base.h, none.dem.h);
     assert_eq!(none.terrain.applied, 0);
     TerrainEdits::default().save(&proj).unwrap();
-    let empty = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let empty = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(empty.heightmap.h, none.heightmap.h);
     assert_eq!(empty.objects, none.objects);
     assert_eq!(empty.violations, none.violations);
@@ -744,7 +744,7 @@ fn the_report_counts_terrain_edits() {
             pit(square(500.0, 5500.0, 40.0), 2.0, Stage::Finish),
         ],
     );
-    let out = build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let out = build_with(&proj, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let report: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(proj.join("build/report.json")).unwrap())
             .unwrap();
@@ -804,7 +804,7 @@ fn edge_at(grid: &naves_core::surface::SurfaceGrid, x: f64, y: f64) -> u8 {
 fn build_applies_ground_edits() {
     let (_dir, env, proj) = setup();
     let p = project(&proj, false);
-    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let before = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(before.surfaces.at(750.0, 750.0), SurfaceClass::Grass);
     assert_eq!(before.ground, GroundReport::default(), "no file, no edits");
 
@@ -819,7 +819,7 @@ fn build_applies_ground_edits() {
             Some(EdgeSet::Metres(0.0)),
         )],
     );
-    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let after = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(after.surfaces.at(750.0, 750.0), SurfaceClass::Tarmac);
     assert_eq!(edge_at(&after.surfaces, 750.0, 750.0), 0, "the edit's edge");
     assert_eq!(
@@ -848,7 +848,7 @@ fn build_applies_ground_edits() {
 fn road_bed_wins_over_ground_edit() {
     let (_dir, env, proj) = setup();
     let p = project(&proj, true);
-    let plain = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let plain = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     // the middle of the built road: the pieces are fitted, so its line is where the feature is
     let road = plain.features.first().expect("the service road");
     let (first, last) = (road.points.first(), road.points.last());
@@ -874,7 +874,7 @@ fn road_bed_wins_over_ground_edit() {
             None,
         )],
     );
-    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert!(g.stats.pieces > 0);
     assert_eq!(
         g.surfaces.at(mid.0, mid.1),
@@ -937,7 +937,7 @@ fn lot_project(proj: &Path) -> Project {
 fn ground_edit_wins_over_lot_and_path() {
     let (_dir, env, proj) = setup();
     let p = lot_project(&proj);
-    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let before = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let lots = before.lots.as_ref().expect("the lot stage ran");
     assert_eq!(lots.class_of("osm/way/100"), Some(SurfaceClass::Tarmac));
     assert_eq!(
@@ -962,7 +962,7 @@ fn ground_edit_wins_over_lot_and_path() {
             None,
         )],
     );
-    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let after = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(
         after.surfaces.at(500.0, 520.0),
         SurfaceClass::Sand,
@@ -1005,7 +1005,7 @@ fn report_counts_ground_edits() {
             ),
         ],
     );
-    let out = build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let out = build_with(&proj, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let report: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(proj.join("build/report.json")).unwrap())
             .unwrap();
@@ -1052,7 +1052,7 @@ fn damaged_ground_file_stops_the_build() {
         })
         .collect();
     std::fs::write(&file, damaged.join("\n")).unwrap();
-    let err = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap_err();
+    let err = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap_err();
     assert!(matches!(err, BuildError::Edits { .. }), "{err}");
     let text = err.to_string();
     assert!(text.contains("ground.toml"), "{text}");
@@ -1073,7 +1073,7 @@ fn pinned_edit(object: &PlacedObject, what: Override) -> PinnedEdit {
 fn a_build_with_only_overrides_is_unchanged() {
     let (_dir, env, proj) = setup();
     let p = project(&proj, true);
-    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let before = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let object = before.objects.first().unwrap().clone();
 
     let mut overrides = Overrides::default();
@@ -1082,7 +1082,7 @@ fn a_build_with_only_overrides_is_unchanged() {
         .push(pinned_edit(&object, Override::Deleted));
     overrides.save(&proj).unwrap();
 
-    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let after = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert!(
         after.objects.iter().all(|o| o.id != object.id),
         "{:?}",
@@ -1103,7 +1103,7 @@ fn a_build_with_only_overrides_is_unchanged() {
 fn objects_win_over_old_overrides() {
     let (_dir, env, proj) = setup();
     let p = project(&proj, true);
-    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let before = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let object = before.objects.first().unwrap().clone();
     let frame = read_source(&proj, &p).unwrap().frame;
     let (lat, lon) = frame.to_geo(object.x, object.y).unwrap();
@@ -1131,7 +1131,7 @@ fn objects_win_over_old_overrides() {
         .unwrap();
     objects.save(&proj).unwrap();
 
-    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let after = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let found: Vec<&PlacedObject> = after.objects.iter().filter(|o| o.id == object.id).collect();
     assert_eq!(found.len(), 1, "{:?}", after.objects);
     assert_eq!(after.objects.len(), before.objects.len());
@@ -1265,8 +1265,8 @@ fn a_generated_junction_keeps_its_position() {
     ];
     std::fs::write(proj.join("osm/bridge.osm.pbf"), pbf(&nodes, &ways)).unwrap();
     naves_export::osm_import::import(&proj, &p, true).unwrap();
-    let generated = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
-    build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let generated = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
+    build_with(&proj, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let seen = kept::assert_kept(&proj, &generated, |_| true);
     let catalog = synthetic_catalog();
     assert!(
@@ -1292,7 +1292,7 @@ fn a_placed_model_is_in_the_world() {
     );
     edits.save(&proj).unwrap();
 
-    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     // the placed models come after the generated ones, by id
     let placed: Vec<usize> = g
         .objects
@@ -1380,7 +1380,7 @@ fn a_placed_model_is_turned_in_the_world_and_a_road_part_stays_upright() {
     edits.add_model(road).unwrap();
     edits.save(&proj).unwrap();
 
-    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let last = g.objects.len() - 1;
     let (rock_at, road_at) = (last - 1, last);
     assert_eq!(g.objects[rock_at].model, ROCK);
@@ -1404,7 +1404,7 @@ fn a_placed_model_is_turned_in_the_world_and_a_road_part_stays_upright() {
     let ground = g.heightmap.sample_game(x, y);
     assert!((f64::from(g.heights[rock_at]) - ground).abs() < 1e-4);
 
-    build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    build_with(&proj, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let world = kept::staged(&proj);
     let free = Orientation::Free {
         pitch_rad: g.pitches[rock_at],
@@ -1434,7 +1434,7 @@ fn a_turned_road_part_stays_upright_on_a_map_without_roads() {
     edits.add_model(road).unwrap();
     edits.save(&proj).unwrap();
 
-    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert!(g.features.is_empty(), "{:?}", g.features);
     assert_eq!(g.objects.len(), 1);
     assert_eq!((g.pitches[0], g.rolls[0]), (0.0, 0.0));
@@ -1446,7 +1446,7 @@ fn a_turned_road_part_stays_upright_on_a_map_without_roads() {
         g.warnings
     );
 
-    build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    build_with(&proj, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let world = kept::staged(&proj);
     assert_eq!(world[0].1, piece_transform(&g.objects[0], g.heights[0]));
 }
@@ -1493,7 +1493,7 @@ fn a_turned_road_part_without_a_server_install_is_a_warning() {
     let mut tools = env.tools();
     tools.dayz_server = dir.path().join("no server");
 
-    let g = generate_with(&proj, &p, &tools, Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &tools, Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(g.objects.len(), 3);
     let warnings: Vec<&String> = g
         .warnings
@@ -1510,7 +1510,7 @@ fn a_turned_road_part_without_a_server_install_is_a_warning() {
 fn a_bridge_replacement_takes_the_whole_span() {
     let (_dir, env, proj) = setup();
     let p = bridge_project(&proj);
-    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let before = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(before.spans.len(), 1, "{:?}", before.spans);
     let span = before.spans.first().unwrap().clone();
     assert_eq!(span.ways, vec![11], "{}", span.id);
@@ -1532,7 +1532,7 @@ fn a_bridge_replacement_takes_the_whole_span() {
         .unwrap();
     edits.save(&proj).unwrap();
 
-    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let after = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     // none of the span's objects remains
     for id in &span.objects {
         assert!(
@@ -1582,7 +1582,7 @@ fn a_bridge_replacement_takes_the_whole_span() {
 fn a_bridge_replacement_among_the_objects_names_its_entry() {
     let (_dir, env, proj) = setup();
     let p = bridge_project(&proj);
-    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let before = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(before.bridge_entries, []);
     let span = before.spans.first().unwrap().clone();
     let frame = read_source(&proj, &p).unwrap().frame;
@@ -1596,7 +1596,7 @@ fn a_bridge_replacement_among_the_objects_names_its_entry() {
         .unwrap();
     assert_ne!(house, bridge);
     edits.save(&proj).unwrap();
-    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let after = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let of_the_model: Vec<usize> = (0..after.objects.len())
         .filter(|&i| after.objects[i].model == model)
         .collect();
@@ -1610,7 +1610,7 @@ fn a_bridge_replacement_among_the_objects_names_its_entry() {
 fn a_scale_of_an_old_file_does_not_stretch_the_model() {
     let (_dir, env, proj) = setup();
     let p = bridge_project(&proj);
-    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let before = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let span = before.spans.first().unwrap().clone();
     let frame = read_source(&proj, &p).unwrap().frame;
     let model = catalog_bridge("metal_25");
@@ -1632,7 +1632,7 @@ fn a_scale_of_an_old_file_does_not_stretch_the_model() {
     assert_ne!(scaled, text, "the file has a bridge entry: {text}");
     std::fs::write(&file, &scaled).unwrap();
 
-    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let after = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(after.objects_report.replaced_bridges, 1);
     let placed: Vec<&PlacedObject> = after.objects.iter().filter(|o| o.model == model).collect();
     assert_eq!(placed.len(), 1, "{:?}", after.objects);
@@ -1648,7 +1648,7 @@ fn a_scale_of_an_old_file_does_not_stretch_the_model() {
 fn a_replacement_without_its_bridge_is_kept() {
     let (_dir, env, proj) = setup();
     let p = bridge_project(&proj);
-    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let before = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let span = before.spans.first().unwrap().clone();
     let frame = read_source(&proj, &p).unwrap().frame;
     // 40 m along the road from the span's middle: no bridge there
@@ -1662,7 +1662,7 @@ fn a_replacement_without_its_bridge_is_kept() {
     let file = proj.join("edits/objects.toml");
     let bytes = std::fs::read(&file).unwrap();
 
-    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let after = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let found: Vec<&Violation> = after
         .violations
         .iter()
@@ -1702,7 +1702,7 @@ fn a_model_outside_the_map_is_kept_and_not_built() {
     let file = proj.join("edits/objects.toml");
     let bytes = std::fs::read(&file).unwrap();
 
-    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert!(g.objects.iter().all(|o| o.model != ROCK), "{:?}", g.objects);
     let found: Vec<&Violation> = g
         .violations
@@ -1823,7 +1823,7 @@ fn a_span_ends_where_its_stretch_ends() {
 fn the_report_counts_object_edits() {
     let (_dir, env, proj) = setup();
     let p = bridge_project(&proj);
-    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let before = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let span = before.spans.first().unwrap().clone();
     let frame = read_source(&proj, &p).unwrap().frame;
     let model = catalog_bridge("metal_25");
@@ -1856,7 +1856,7 @@ fn the_report_counts_object_edits() {
             naves_formats::odol::synthetic::boxed_model_bytes([-1.0; 3], [1.0; 3], [0.0; 3]),
         )],
     );
-    let out = build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let out = build_with(&proj, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let report: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(proj.join("build/report.json")).unwrap())
             .unwrap();
@@ -1873,7 +1873,7 @@ fn the_report_counts_object_edits() {
 fn the_report_counts_the_object_edits_it_applied() {
     let (_dir, env, proj) = setup();
     let p = project(&proj, true);
-    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let before = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let frame = read_source(&proj, &p).unwrap().frame;
     let moved = before.objects[0].clone();
     let deleted = before.objects[1].clone();
@@ -1922,7 +1922,7 @@ fn the_report_counts_the_object_edits_it_applied() {
         .unwrap();
     edits.save(&proj).unwrap();
 
-    let out = build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let out = build_with(&proj, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let report: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(proj.join("build/report.json")).unwrap())
             .unwrap();
@@ -1990,7 +1990,7 @@ fn a_placed_piece_flattens_its_footprint() {
     );
     edits.save(&proj).unwrap();
 
-    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(g.objects_report.placed, 1);
     // the pad is the ground at the origin, which the pad leaves as it was
     let target = f64::from(g.heightmap.sample(origin.0, origin.1).height);
@@ -2062,7 +2062,7 @@ fn a_fitted_piece_keeps_its_game_size_on_a_half_scale_map() {
     );
     edits.save(&proj).unwrap();
 
-    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(g.objects_report.placed, 1);
     let target = f64::from(g.heightmap.sample(origin.0, origin.1).height);
     let cell = f64::from(g.heightmap.cell_m);
@@ -2096,7 +2096,7 @@ fn earthwork_none_leaves_the_ground() {
     let (_dir, env, proj) = setup();
     let p = slope_project(&proj);
     let frame = read_source(&proj, &p).unwrap().frame;
-    let plain = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let plain = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let piece = straight_piece(Family::Asf3, "_25");
     let at = frame.to_geo(600.0, 700.0).unwrap();
     let mut edits = ObjectEdits::default();
@@ -2105,7 +2105,7 @@ fn earthwork_none_leaves_the_ground() {
     edits.add_model(entry).unwrap();
     edits.save(&proj).unwrap();
 
-    let off = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let off = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(off.objects_report.placed, 1);
     assert_eq!(
         off.heightmap.h, plain.heightmap.h,
@@ -2118,7 +2118,7 @@ fn other_models_have_no_fit() {
     let (_dir, env, proj) = setup();
     let p = slope_project(&proj);
     let frame = read_source(&proj, &p).unwrap().frame;
-    let plain = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let plain = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let mut edits = ObjectEdits::default();
     // a model the catalog does not know, and a bridge model: the catalog knows it, but it is no road part
     edits
@@ -2140,7 +2140,7 @@ fn other_models_have_no_fit() {
         .unwrap();
     edits.save(&proj).unwrap();
 
-    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(g.objects_report.placed, 2);
     assert_eq!(
         g.heightmap.h, plain.heightmap.h,
@@ -2165,13 +2165,13 @@ fn ground_with_placed(model: &str, earthwork: Option<Earthwork>) -> (Vec<f32>, V
     let (_dir, env, proj) = setup();
     let p = slope_project(&proj);
     let frame = read_source(&proj, &p).unwrap().frame;
-    let plain = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let plain = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let mut edits = ObjectEdits::default();
     let mut entry = new_model(model, frame.to_geo(600.0, 700.0).unwrap(), 30.0, 1.0);
     entry.earthwork = earthwork;
     edits.add_model(entry).unwrap();
     edits.save(&proj).unwrap();
-    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(g.objects_report.placed, 1);
     (g.heightmap.h, plain.heightmap.h)
 }
@@ -2240,7 +2240,7 @@ fn a_placed_piece_of_track_flattens_the_ground_it_lies_on() {
 fn a_replaced_bridge_meets_the_ground_at_its_ports() {
     let (_dir, env, proj) = setup();
     let p = bridge_project(&proj);
-    let before = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let before = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let span = before.spans.first().unwrap().clone();
     let frame = read_source(&proj, &p).unwrap().frame;
     let model = catalog_bridge("metal_25");
@@ -2251,7 +2251,7 @@ fn a_replaced_bridge_meets_the_ground_at_its_ports() {
         .unwrap();
     edits.save(&proj).unwrap();
 
-    let after = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let after = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert_eq!(after.objects_report.replaced_bridges, 1);
     let (sin, cos) = span.heading.sin_cos();
     for (port, deck) in span.ports.iter().zip(span.port_decks) {
@@ -2300,7 +2300,7 @@ fn a_fit_without_an_outline_is_a_warning_per_model() {
     }
     edits.save(&proj).unwrap();
 
-    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let told: Vec<&String> = g
         .warnings
         .iter()

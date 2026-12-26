@@ -30,7 +30,7 @@ fn built(
     let stages = Stages {
         water: true,
         rail: true,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap()
 }
@@ -202,7 +202,7 @@ fn a_bridge_of_two_ways_over_a_river_covers_the_crossing_of_either() {
     let stages = Stages {
         water: true,
         rail: true,
-        ..Stages::DEFAULT
+        ..Stages::NO_PLANTS
     };
     generate_with(&proj, &p, &env.tools(), stages, &|line| {
         lines.borrow_mut().push(line.to_string());

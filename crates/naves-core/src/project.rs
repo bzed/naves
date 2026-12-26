@@ -115,15 +115,20 @@ impl ForestObjectSettings {
         *self == ForestObjectSettings::default()
     }
 
-    fn validate(&self) -> Result<(), ProjectError> {
-        for (name, density) in [
+    /// The setting and the density of each kind.
+    fn densities(&self) -> [(&'static str, f64); 6] {
+        [
             ("hunting_stand", self.hunting_stand),
             ("feed_shack", self.feed_shack),
             ("feed_rack", self.feed_rack),
             ("beetle_trap", self.beetle_trap),
             ("anthill", self.anthill),
             ("wood_piles", self.wood_piles),
-        ] {
+        ]
+    }
+
+    fn validate(&self) -> Result<(), ProjectError> {
+        for (name, density) in self.densities() {
             // a number that is none is in no range
             if !FOREST_OBJECT_DENSITY.contains(&density) {
                 return invalid(format!(
@@ -753,6 +758,19 @@ fn is_world_ident(s: &str) -> bool {
 }
 
 impl Project {
+    /// Whether the densities of the plants, the random forest objects and the rocks are all 0: the map gets none of
+    /// them, only the hunting stands and feeding places that OpenStreetMap maps.
+    #[must_use]
+    pub fn plants_nothing(&self) -> bool {
+        self.vegetation.density <= 0.0
+            && self.rocks.density <= 0.0
+            && self
+                .forest_objects
+                .densities()
+                .iter()
+                .all(|&(_, density)| density <= 0.0)
+    }
+
     /// A project with the default scale and grid and no DEM files.
     #[must_use]
     pub fn new(name: &str, center_lat: f64, center_lon: f64, real_extent_m: f64) -> Project {

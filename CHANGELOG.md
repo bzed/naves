@@ -13,17 +13,30 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Every build now plants the vegetation (forests, scrub, hedges and trees), the forest objects and the rocks. Power lines
+  and water stay off.
+  - **It takes longer:** builds, and every time the editor builds the roads again (also by itself, after a terrain edit).
+    On the Berchtesgaden example, generating the map takes about 92 s instead of 50 s.
+  - **A map without plants:** set the densities in `[vegetation]`, `[forest_objects]` and `[rocks]` to 0. The hunting
+    stands and feeding places that OpenStreetMap maps are still built, and the ground keeps the forest floor and the
+    rock or grass on earthwork.
+  - **It needs** `addons/plants.pbo` of the DayZ Server install (with `[vegetation] density = 0` only for trees you moved
+    or replaced) and every file listed in `sources.tree_cover` (not with all densities at 0). Without one a build stops
+    and names it. The editor and the MCP server make the map without plants, forest objects and rocks and warn; the edits
+    of these wait in their file.
+- The editor shows the warnings about its map, such as why the plants are left out, in the log and under **Problems**. The
+  MCP tools `roads_stats` and `validation_list` have them as `warnings`. While it plants, the editor says so.
 - `naves.toml` has a table `[forest_objects]`: how many hunting stands, feeding shacks, feeding racks, beetle traps,
-  anthills and rows of wood piles the map gets per km² of forest (0 to 50). Forest objects are not switched on yet:
-  the build places none. They also need the vegetation.
+  anthills and rows of wood piles the map gets per km² of forest (0 to 50). They need the
+  vegetation.
 - `naves.toml` has a table `[rocks]`: `density` (0 to 4, default 1) and `colour` (`"grey"` or `"bright"`, as limestone).
-  Rocks are not switched on yet: the build places none. Bright maps get two of the game's wall rocks as big rocks and
-  grey bare stones.
-- The build places rocks (switched off in this version): big rocks before the trees, which keep 1 m from them, and
+  Bright maps get two of the game's wall rocks as big rocks and
+  grey bare stones. A rock does not lie where its underside would show over a ledge.
+- The build places rocks: big rocks before the trees, which keep 1 m from them, and
   stones between the trunks, with edits in the editor (shown with the trees), `object_edit` over MCP, a `rocks`
   section in `build/report.json`, their addons and a check of the installed models. The Berchtesgaden example asks for
   bright rocks.
-- The build places the forest objects (switched off in this version): hunting stands and feeding places of
+- The build places the forest objects: hunting stands and feeding places of
   OpenStreetMap and random ones, beetle traps, anthills and rows of 2 to 5 wood piles (mostly 3), with the trees kept
   off them (dead and untagged models of a `[[fill]]` of trees too), edits in the editor, a `forest_objects` section in
   `build/report.json`, their addons, a check of the installed models and loot entries for stands and shacks.
@@ -33,8 +46,8 @@ All notable changes to this project are documented here. The format follows
   the chosen mods have is a grey cube with an orange mark over it, and the box of a bridge ends at its deck. The boxes
   come and go with the layers *Objects* and *Trees*, and the one under the pointer and the selected ones are
   highlighted. They stay while the roads are built again with **Ctrl+R**.
-- The 3D view shows the forest objects (with the layer *Objects*) and the rocks (with the layer *Trees*) as boxes too, once
-  they are switched on. They can be selected, moved, turned and taken away there, and models can be placed on them.
+- The 3D view shows the forest objects (with the layer *Objects*) and the rocks (with the layer *Trees*) as boxes too.
+  They can be selected, moved, turned and taken away there, and models can be placed on them.
 - Models can be placed in the 3D view: the picked model hangs at the pointer as a see-through box, turned with
   **Alt+wheel**, and a click puts it exactly there, on the ground or on top of a building, bridge, panel or prop, with
   the height above the ground that this takes. A road piece or junction goes on the ground below such a top, where the
@@ -313,7 +326,7 @@ All notable changes to this project are documented here. The format follows
   rail bed), the deck of a rail bridge (2 m beside it, like the deck of a road bridge) and the bed of a line that got no
   track; an abandoned line is kept free as a path is. The catalog now knows the size of a piece of track, a turnout and a
   rail bridge, so that their outline in the editor and in the keep-free mask is the piece and not a 2 m square (before,
-  plants stood on the track between two pieces). The stage is still switched off.
+  plants stood on the track between two pieces).
 - A placed rail model (a piece of track, a turnout, a ramp or a rail bridge) with `earthwork = "fit"` in `edits/objects.toml` now
   gets the ground levelled under its outline, also with the vegetation stage off, as a placed road bridge does: the catalog knows
   the size of the rail pieces (before, such a model had no outline and got no shape). Without the setting nothing changes.
@@ -325,8 +338,7 @@ All notable changes to this project are documented here. The format follows
   the least height over what runs below, a strip through the forest (no tree crown over a small line, 15 m to each
   side of a high-voltage one), editable poles and towers, a `power` section in `report.json` and the `power_*`
   findings.
-- Measured tree cover for the forests of the vegetation stage (the stage is not switched on yet, so a build of this
-  version does not read the files). A project lists GeoTIFF files in `[[sources.tree_cover]]` (0 to 100 percent of the
+- Measured tree cover for the forests of the vegetation stage. A project lists GeoTIFF files in `[[sources.tree_cover]]` (0 to 100 percent of the
   ground under crowns, above 100 no measurement) with their credit, licence, `non_commercial` and `low_growth` flags.
   `naves treecover fetch` downloads the tree cover of the map into the `treecover` folder and lists it: in Europe the
   Copernicus Tree Cover Density 2018 (10 m, `--source eu`), listed first, and everywhere the worldwide Hansen Global
@@ -409,14 +421,13 @@ All notable changes to this project are documented here. The format follows
   `vegetation_model_untagged` report tags and game models that do not match. It is read when the vegetation stage runs.
 - The vegetation stage (forests, scrub, orchards, vineyards, parks, tree rows, hedges, tree groups, single trees,
   riparian strips and scrub under power lines, placed on the map as built, hedges and roadside trees moving with the
-  roads, edits of trees kept by place) is built but **switched off** in this version; the Vegetation chapter of the manual
+  roads, edits of trees kept by place) is built; the Vegetation chapter of the manual
   documents it. Its settings in `naves.toml` are read and checked when the project is loaded: `[vegetation]` with `seed` and `density` (`naves new` writes it),
   `[[vegetation.band]]` (which trees grow at which real height; replaces the default bands of the climate) and
   `[[fill]]` (replaces one of the thirteen presets), and the build checks the result with `tree_on_road`,
   `tree_in_water`, `tree_on_rail`, `tree_in_building`, `tree_above_tree_line` and `vegetation_followers_dropped`.
 - The map has a **Trees** layer (Objects level) that draws the generated trees as marks when the view is closer than
-  2 m per pixel, and a tree can be selected, moved and taken away there; it shows something once the vegetation stage
-  is switched on.
+  2 m per pixel, and a tree can be selected, moved and taken away there.
 - Short loops that leave a road and come back to it are not placed (`road_bypass_dropped`; `road_bypass_kept` names
   a loop that stays and why).
 - The finding `overlay_end_above` names the end of a road that does not lie the 5 cm under the road that runs on
@@ -516,6 +527,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Planting is faster: the Berchtesgaden example is generated in about 92 s instead of 126 s on two threads, with the
+  same plants. This helps every build and every **Ctrl+R** in the editor.
 - The count of OpenStreetMap features (the build report's `osm.kinds` and the MCP `osm_kinds`) has feeding places
   (`amenity=game_feeding`) and hunting stands mapped as areas in `point_object`. Nothing is built from them yet.
 - The water's banks stand at most a metre above the ground at their crest on the terrain grid, whatever the grid, the cross slope or the angle of the river (a lake backing a reach up excepts); the cut beyond a bank starts at its crest so no ditch forms behind it; only the bed, the banks within the channel's top width and every lake vertex are held, and a road or track that shapes the ring outside it under the surface is reported as `road_in_water` / `rail_in_water`.

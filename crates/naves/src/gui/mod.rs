@@ -107,6 +107,8 @@ enum AfterJob {
 
 /// The application state.
 pub struct NavesApp {
+    /// The stages the editor makes its maps with: those of the release, others only in tests.
+    road_stages: naves_export::generate::Stages,
     form: SettingsForm,
     views: ViewportSet,
     /// Counts up with every new `MapData` and every change of what the pictures show.
@@ -283,6 +285,9 @@ pub struct NavesApp {
     edit_problems: Vec<problems::Problem>,
     /// What is wrong with the roads, with positions.
     road_problems: Vec<problems::Problem>,
+    /// What the last generation of the roads warned about, such as why the plants are left out. The log has each once,
+    /// however often the roads are built again.
+    road_warnings: Vec<String>,
     /// What has to be read again when `job` ends, because it changed while the job was running.
     after_job: AfterJob,
     /// The project values the current heightmap depends on.
@@ -492,6 +497,7 @@ impl NavesApp {
             sources_read: 0,
             edit_problems: Vec::new(),
             road_problems: Vec::new(),
+            road_warnings: Vec::new(),
             job: None,
             after_job: AfterJob::Nothing,
             preview_job: None,
@@ -529,6 +535,7 @@ impl NavesApp {
             osm: osm_import::OsmImportState::default(),
             missing: missing_inputs::MissingInputsState::default(),
             log: Vec::new(),
+            road_stages: naves_export::generate::Stages::DEFAULT,
             locate_tools,
             locate_game,
             fetch: None,
@@ -716,6 +723,7 @@ impl NavesApp {
             self.form.dir(),
             (self.locate_tools)(),
             source,
+            self.road_stages,
         ));
     }
 
@@ -1065,6 +1073,7 @@ impl NavesApp {
                     self.tree_index = trees;
                     self.rock_index = rocks;
                     self.road_problems = levels::roads::problems(&generated);
+                    self.take_in_road_warnings(&generated.warnings);
                     // the 3D view shows the terrain the roads shaped; the serial says which edits it was made from
                     self.shaped = Some((Arc::new(generated.heightmap.clone()), self.roads_serial));
                     RoadsState::Ready(Arc::new(*generated))
@@ -1082,6 +1091,18 @@ impl NavesApp {
             self.old_roads = None;
             self.generation += 1;
         }
+    }
+
+    /// The warnings of a new map: as problems, and in the log those that the map before did not have.
+    fn take_in_road_warnings(&mut self, warnings: &[String]) {
+        for warning in warnings {
+            if !self.road_warnings.contains(warning) {
+                self.log.push(Line::Warning(warning.clone()));
+            }
+        }
+        self.road_warnings = warnings.to_vec();
+        self.road_problems
+            .extend(warnings.iter().cloned().map(problems::Problem::note));
     }
 
     fn poll_source(&mut self) {
@@ -1496,7 +1517,12 @@ impl NavesApp {
     fn refresh_problems(&mut self) {
         let mut rows: Vec<problems::Problem> = self.build_problems.clone();
         rows.extend(self.merge_problems.iter().cloned());
-        rows.extend(self.road_problems.iter().cloned());
+        // a build warns about the same things as the roads of the editor: each is listed once
+        for problem in &self.road_problems {
+            if !self.build_problems.contains(problem) {
+                rows.push(problem.clone());
+            }
+        }
         rows.extend(self.edit_problems.iter().cloned());
         rows.extend(self.agent_problems.rows());
         rows.extend(self.mod_problems());
@@ -1756,6 +1782,8 @@ impl NavesApp {
         }
         self.osm.build_needs = false;
         self.log.clear();
+        // the new log says again what the next map warns about
+        self.road_warnings.clear();
         self.build_problems.clear();
         self.build_progress.clear();
         self.log.push(Line::Info("Starting the build".to_string()));

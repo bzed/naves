@@ -39,12 +39,12 @@ fn a_level_being_generated_says_its_stage_in_the_stack() {
     h.run_steps(3);
     assert_eq!(
         value_of(&h, "4 Roads and paths"),
-        "Generating: placing the roads, 3 of 5 stages"
+        "Generating: placing the roads, 3 of 6 stages"
     );
     // the objects come out of the same generation
     assert_eq!(
         value_of(&h, "7 Objects"),
-        "Generating: placing the roads, 3 of 5 stages"
+        "Generating: placing the roads, 3 of 6 stages"
     );
     assert_eq!(value_of(&h, "0 Project"), "");
 }
@@ -60,7 +60,7 @@ fn the_level_head_says_what_is_happening() {
     h.get_by_label("4 Roads and paths").click();
     h.run_steps(3);
     assert!(
-        h.query_by_label("Placing the roads, 3 of 5 stages")
+        h.query_by_label("Placing the roads, 3 of 6 stages")
             .is_some(),
         "a step inside a stage names the stage"
     );
@@ -68,7 +68,7 @@ fn the_level_head_says_what_is_happening() {
         .unwrap();
     h.run_steps(3);
     assert!(
-        h.query_by_label("Checking the roads, 5 of 5 stages")
+        h.query_by_label("Checking the roads, 6 of 6 stages")
             .is_some()
     );
 }

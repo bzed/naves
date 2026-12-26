@@ -218,7 +218,7 @@ fn plan_of(features: &[Feature], base: &Heightmap) -> RoadPlan {
         &[],
         &[],
         &frame(),
-        Stages::DEFAULT,
+        Stages::NO_PLANTS,
         &[],
         &|_| {},
     )
@@ -267,7 +267,7 @@ fn fitted(base: &Heightmap, water: &[WaterLine]) -> FittedGraph {
         &features,
         &catalog,
         base,
-        Stages::DEFAULT,
+        Stages::NO_PLANTS,
         &|_| false,
         &[],
         &[],
@@ -389,7 +389,7 @@ fn fitted_over_stream(base: &Heightmap, features: &[Feature], water: &[WaterLine
         features,
         &synthetic_catalog(),
         base,
-        Stages::DEFAULT,
+        Stages::NO_PLANTS,
         &|_| false,
         &[],
         &[],
@@ -741,7 +741,7 @@ mod culvert_build {
     /// A gravel track east to west at y = 500 whose middle (30 m, or what a test asks for) is a bridge over the gully, with a stream in the
     /// gully's bottom.
     fn built(dir: &Path, depth: f64) -> Generated {
-        built_with(dir, depth, Stages::DEFAULT)
+        built_with(dir, depth, Stages::NO_PLANTS)
     }
 
     fn built_with(dir: &Path, depth: f64, stages: Stages) -> Generated {
@@ -876,7 +876,7 @@ mod culvert_build {
         let generated = built(dir.path(), 5.0);
         let env = FakeEnv::new(&dir.path().join("fake")).unwrap();
         let proj = dir.path().join("proj");
-        build_with(&proj, &env.tools(), Stages::default(), &|_| {}).unwrap();
+        build_with(&proj, &env.tools(), Stages::NO_PLANTS, &|_| {}).unwrap();
         let seen = super::kept::assert_kept(&proj, &generated, |_| true);
         let pipe = &synthetic_catalog().pipe().unwrap().model.clone();
         assert!(seen.contains(pipe), "{seen:?}");
@@ -889,7 +889,7 @@ mod culvert_build {
         let dir = tempfile::tempdir().unwrap();
         let water = Stages {
             water: true,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         };
         let lines = std::sync::Mutex::new(Vec::new());
         let generated = built_over(dir.path(), 0.0, 2.8, water, "river", &|step| {
@@ -925,7 +925,7 @@ mod culvert_build {
         let dir = tempfile::tempdir().unwrap();
         let water = Stages {
             water: true,
-            ..Stages::DEFAULT
+            ..Stages::NO_PLANTS
         };
         checked_pipes(&built_with(dir.path(), 5.0, water));
     }

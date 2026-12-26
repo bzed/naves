@@ -372,4 +372,37 @@ impl MeasuredCover {
         // (a height that is no number leaves the data)
         Some(mean.max(fade * (0.5 + noise)))
     }
+
+    /// The most that [`MeasuredCover::belt_cover`] gives in the box from `low` to `high`, whatever the heights there;
+    /// `None` where it may have no answer at a place of the box.
+    pub(in crate::vegetation) fn most_belt_cover(
+        &self,
+        low: (f64, f64),
+        high: (f64, f64),
+    ) -> Option<f64> {
+        let belt = self.belt.as_ref()?;
+        let near = |v: f64| cell_of(v, belt.near_m, belt.near_side);
+        let all_near = (near(low.1)..=near(high.1)).all(|row| {
+            let first = row * belt.near_side;
+            belt.near
+                .get(first + near(low.0)..=first + near(high.0))
+                .is_some_and(|cells| cells.iter().all(|&n| n))
+        });
+        let cell = |v: f64| cell_of(v, self.cell_m, self.size);
+        let mut most = 0;
+        for row in cell(low.1)..=cell(high.1) {
+            let first = row * self.size;
+            let cells = belt
+                .mean
+                .get(first + cell(low.0)..=first + cell(high.0))?
+                .iter();
+            most = cells.copied().fold(most, u8::max);
+        }
+        let most = f64::from(most) / 100.0;
+        if all_near {
+            return Some(most);
+        }
+        // the assumed belt: its largest cover with the largest noise
+        belt.limit_m.map(|_| most.max(BELT_AT_LIMIT * 1.5))
+    }
 }

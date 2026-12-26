@@ -24,7 +24,7 @@ use naves_core::surface::{SurfaceGrid, SurfaceSources};
 use naves_core::surround::{
     Earthwork, ExclusionMask, Followers, KeepKind, KeptShape, Surroundings, earthwork_ground,
 };
-use naves_core::treecover::TreeCover;
+use naves_core::treecover::{TreeCover, TreeCoverError};
 use naves_core::validate::{Rule, VegetationChecks, Violation, check_vegetation};
 use naves_core::vegetation::VegetationReport;
 use naves_core::vegetation::bands::{
@@ -43,9 +43,9 @@ use naves_core::vegetation::tags::{Kind, TreeTags, project_tags, usable};
 use naves_formats::osm::OsmData;
 
 use crate::build::BuildError;
-use crate::generate::WAY_MARGIN_M;
+use crate::generate::{WAY_MARGIN_M, missing_plants};
 use crate::tools::Tools;
-use crate::tree_catalog::tree_catalog;
+use crate::tree_catalog::{TreeCatalog, tree_catalog};
 
 /// How deep a tree stands in the ground per unit of slope (rise per metre), in metres, so that the downhill side of
 /// the trunk is not in the air.
@@ -94,6 +94,41 @@ pub struct GroundInput<'a> {
     pub edited: &'a SurfaceGrid,
 }
 
+/// The tree cover files of the project around the map.
+///
+/// # Errors
+/// [`BuildError::TreeCover`] if a listed file is missing or cannot be read, [`BuildError::Heightmap`] if the map
+/// cannot be projected.
+fn open_tree_cover(project_dir: &Path, project: &Project) -> Result<TreeCover, BuildError> {
+    let window = MapGeo::new(project)
+        .and_then(|frame| frame.window(WAY_MARGIN_M))
+        .map_err(HeightmapError::from)?;
+    Ok(TreeCover::open(
+        project_dir,
+        &project.sources.tree_cover,
+        window,
+    )?)
+}
+
+/// Why a listed tree cover file cannot be read, or `None` when all can. The vegetation reads them only after the
+/// roads and the terrain, so this is asked first: reading the window of the map takes milliseconds.
+///
+/// # Errors
+/// [`BuildError::Heightmap`] if the map cannot be projected.
+pub(crate) fn unreadable_tree_cover(
+    project_dir: &Path,
+    project: &Project,
+) -> Result<Option<TreeCoverError>, BuildError> {
+    if project.sources.tree_cover.is_empty() {
+        return Ok(None);
+    }
+    match open_tree_cover(project_dir, project) {
+        Ok(_) => Ok(None),
+        Err(BuildError::TreeCover(error)) => Ok(Some(error)),
+        Err(other) => Err(other),
+    }
+}
+
 /// The measured cover of `outline` from the tree cover files of the project and the height of the highest trees
 /// (measured density design 5.3 to 5.5), with the tree line of `bands` moved to it. Nothing is read when the project
 /// lists no file.
@@ -103,14 +138,10 @@ fn measured_cover(
     bands: &mut Vec<Band>,
 ) -> Result<(Option<MeasuredCover>, Option<f64>), BuildError> {
     let project = input.project;
-    let files = &project.sources.tree_cover;
-    if files.is_empty() {
+    if project.sources.tree_cover.is_empty() {
         return Ok((None, None));
     }
-    let window = MapGeo::new(project)
-        .and_then(|frame| frame.window(WAY_MARGIN_M))
-        .map_err(HeightmapError::from)?;
-    let cover = TreeCover::open(input.project_dir, files, window)?;
+    let cover = open_tree_cover(input.project_dir, project)?;
     let measured = MeasuredCover::new(project, &cover, outline)?.with_highest_trees(
         project,
         &cover,
@@ -309,6 +340,29 @@ fn share(count: usize, total: usize) -> f64 {
     share
 }
 
+/// The plants of the game, and whether they were not read: a map with a density of 0 is made without them when the
+/// install has none.
+fn game_plants(p: &VegetationParams<'_>) -> Result<(TreeCatalog, bool), BuildError> {
+    if p.project.vegetation.density <= 0.0 && missing_plants(p.tools).is_some() {
+        let none = TreeCatalog {
+            models: Vec::new(),
+            warnings: Vec::new(),
+        };
+        return Ok((none, true));
+    }
+    Ok((tree_catalog(p.tools, &p.tools.cache_dir)?, false))
+}
+
+/// The fills and where they put their plants; none at all at a density of 0.
+fn filled(input: &VegetationInput<'_>) -> (Fills, Vec<GeneratedObject>) {
+    if input.project.vegetation.density <= 0.0 {
+        return (Fills::default(), Vec::new());
+    }
+    let fills = vegetation_fills(input);
+    let placed = place_fills(input, &fills, None);
+    (fills, placed)
+}
+
 /// The trees, bushes and hedges of the map as built (design 9): the fills of the forest, the OpenStreetMap features
 /// and the tree groups, kept off everything the build placed ([`ExclusionMask`]) and put beside the roads, rails and
 /// waterways as built ([`Followers`]). A tree stands at the terrain height of its trunk, sunk by
@@ -318,11 +372,14 @@ fn share(count: usize, total: usize) -> f64 {
 ///
 /// The plant models are read from the game's server install; the tag file ([`project_tags`]) says what each is.
 ///
+/// A `[vegetation] density` of 0 is no plant at all, also none of the rows, hedges and single trees, whose number no
+/// density sets. It needs no plant archive.
+///
 /// # Errors
-/// [`BuildError::Catalog`] if `plants.pbo` is missing or an archive cannot be read, [`BuildError::Vegetation`] if
+/// [`BuildError::Catalog`] if `plants.pbo` is missing and the map gets plants, or if an archive cannot be read, [`BuildError::Vegetation`] if
 /// the tag file of the project is not valid.
 pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildError> {
-    let catalog = tree_catalog(p.tools, &p.tools.cache_dir)?;
+    let (catalog, unread) = game_plants(p)?;
     let sizes: Vec<(String, f64)> = catalog
         .models
         .iter()
@@ -330,6 +387,10 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         .collect();
     let (tags, mut violations) = usable(&project_tags(p.project_dir)?, &sizes);
     let project = fills_with_game_models(p.project, &sizes, &mut violations);
+    if unread {
+        // nothing was read, so no model can be said to be missing
+        violations.clear();
+    }
     let project = &project;
     // the fills place as if nothing were kept free for the forest objects and big rocks: `Forms::clear` takes the
     // plants there away at the end, so that no other plant moves and none fills in (forest objects design 7)
@@ -363,8 +424,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         crowns: &crowns,
         measured: p.ground.measured.as_ref(),
     };
-    let fills = vegetation_fills(&input);
-    let placed = place_fills(&input, &fills, None);
+    let (fills, placed) = filled(&input);
 
     let mut presets = project_presets(project);
     presets.extend(fills.extra_presets.clone());
