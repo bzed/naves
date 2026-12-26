@@ -67,7 +67,9 @@ fn vs_model(in: ModelIn, instance: InstanceIn) -> ModelOut {
     let forward = instance.forward.xyz;
     let at = from_eye(instance.at.xyz) + right * in.at.x + up * in.at.y + forward * in.at.z;
     // The cofactor matrix turns a normal with the model, also when that is leaned, scaled or mirrored: it is the
-    // inverse transpose up to its length, which the fragment shader takes away.
+    // determinant times the inverse transpose, so the fragment shader takes its length away. A matrix of the game has a
+    // negative determinant, so the normal points inwards until the fragment shader turns it towards the eye; the sign is
+    // left to that turn, not to this matrix.
     let turned = cross(up, forward) * in.normal.x + cross(forward, right) * in.normal.y
         + cross(right, up) * in.normal.z;
     var out: ModelOut;

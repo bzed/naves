@@ -161,8 +161,9 @@ struct SetGpu {
     count: u32,
     /// The marks per box, in the order of `boxes`.
     marks: wgpu::Buffer,
-    /// The same on the CPU, to write only the range that changed.
-    written: Vec<u32>,
+    /// The marks that the buffer holds, for the boxes that have one: written again are only those that change, so
+    /// that a map with hundreds of thousands of boxes costs what its marked ones cost.
+    written: BTreeMap<usize, u32>,
     /// What the set had as gone when the marks were written.
     gone: Arc<BTreeSet<ObjectKey>>,
     /// The places of the markers.
@@ -357,10 +358,9 @@ impl ObjectsGpu {
         for (draw, gpu) in self.drawn() {
             gpu.paint(pass, draw.opacity, &draw.boxes.roads);
         }
-        // the full sets: the boxes and the models of each, both write the depth, so the order between them is invisible
+        // the full sets: the models of a set first, so that the lines of a marked box stand on the walls of its model;
+        // both write the depth, so the order between the sets is invisible
         for (draw, gpu) in self.drawn().filter(|(draw, _)| draw.opacity >= 1.0) {
-            pass.set_pipeline(&self.colour);
-            gpu.paint(pass, draw.opacity, &draw.boxes.rest);
             models.paint(
                 pass,
                 &self.bind_group,
@@ -368,18 +368,31 @@ impl ObjectsGpu {
                 draw.opacity,
                 ModelsPass::Colour,
             );
+            // the models set a pipeline of their own
+            pass.set_pipeline(&self.colour);
+            gpu.paint(pass, draw.opacity, &draw.boxes.rest);
         }
         // the faded ones last, over what is behind them: the depth of the whole set first, so that it does not show its
-        // own inside, then its colours
+        // own inside, then its colours, the models of the set before the boxes for the same reason as above
         for (draw, gpu) in self.drawn().filter(|(draw, _)| draw.opacity < 1.0) {
-            for (kind, pipeline) in [
-                (ModelsPass::Depth, &self.depth_only),
-                (ModelsPass::Colour, &self.colour),
-            ] {
-                pass.set_pipeline(pipeline);
-                gpu.paint(pass, draw.opacity, &draw.boxes.rest);
-                models.paint(pass, &self.bind_group, draw.scene_set, draw.opacity, kind);
-            }
+            pass.set_pipeline(&self.depth_only);
+            gpu.paint(pass, draw.opacity, &draw.boxes.rest);
+            models.paint(
+                pass,
+                &self.bind_group,
+                draw.scene_set,
+                draw.opacity,
+                ModelsPass::Depth,
+            );
+            models.paint(
+                pass,
+                &self.bind_group,
+                draw.scene_set,
+                draw.opacity,
+                ModelsPass::Colour,
+            );
+            pass.set_pipeline(&self.colour);
+            gpu.paint(pass, draw.opacity, &draw.boxes.rest);
         }
         // after the boxes of all sets: a marker leaves no depth, and a box behind it would cover it
         pass.set_pipeline(&self.marker);
@@ -453,7 +466,7 @@ impl SetGpu {
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
-            written: vec![0; boxes.len()],
+            written: BTreeMap::new(),
             gone: Arc::default(),
             markers: (!markers.is_empty())
                 .then(|| vertices("naves box markers", bytemuck::cast_slice(&markers))),
@@ -503,28 +516,19 @@ impl SetGpu {
                 *mark |= MODEL;
             }
         }
-        // one range of the buffer, from the first box that changed to the last
-        let mut wanted = vec![0_u32; self.written.len()];
-        for (index, &mark) in &bits {
-            if let Some(cell) = wanted.get_mut(*index) {
-                *cell = mark;
+        // only the boxes whose mark differs are written, a run at a time
+        let count = usize::try_from(self.count).unwrap_or(usize::MAX);
+        let mut wanted: BTreeMap<usize, u32> = BTreeMap::new();
+        for (&index, &mark) in &bits {
+            if index < count {
+                wanted.insert(index, mark);
             }
         }
-        let mut lowest: Option<usize> = None;
-        let mut highest = 0_usize;
-        for (index, (&want, &had)) in wanted.iter().zip(&self.written).enumerate() {
-            if want != had {
-                lowest.get_or_insert(index);
-                highest = index;
-            }
+        for (start, values) in mark_runs(&self.written, &wanted) {
+            let offset = u64::try_from(start.saturating_mul(size_of::<u32>())).unwrap_or(u64::MAX);
+            queue.write_buffer(&self.marks, offset, bytemuck::cast_slice(&values));
         }
-        if let Some(lowest) = lowest {
-            let offset = u64::try_from(lowest.saturating_mul(size_of::<u32>())).unwrap_or(u64::MAX);
-            if let Some(range) = wanted.get(lowest..=highest) {
-                queue.write_buffer(&self.marks, offset, bytemuck::cast_slice(range));
-            }
-            self.written = wanted;
-        }
+        self.written = wanted;
         let mut hidden: Vec<usize> = hidden()
             .flat_map(|key| objects.find(key))
             .filter_map(|index| self.marker_of.binary_search(&index).ok())
@@ -547,6 +551,32 @@ fn markers(instances: &[Instance], limit: usize) -> (Vec<usize>, Vec<[f32; 3]>) 
             Some((index, narrow((a + b + c + d) / 4.0)))
         })
         .unzip()
+}
+
+/// The runs of marks that differ between what the buffer of a set holds and what the frame wants, each with the place of
+/// its first box. Both are sparse, so this costs what the marked boxes cost, and two changes that lie far apart are two
+/// short runs instead of one over everything between them.
+fn mark_runs(
+    written: &BTreeMap<usize, u32>,
+    wanted: &BTreeMap<usize, u32>,
+) -> Vec<(usize, Vec<u32>)> {
+    let mut runs: Vec<(usize, Vec<u32>)> = Vec::new();
+    let mut keys: BTreeSet<usize> = written.keys().copied().collect();
+    keys.extend(wanted.keys().copied());
+    for index in keys {
+        let had = written.get(&index).copied().unwrap_or(0);
+        let want = wanted.get(&index).copied().unwrap_or(0);
+        if had == want {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((start, values)) if start.saturating_add(values.len()) == index => {
+                values.push(want);
+            }
+            _ => runs.push((index, vec![want])),
+        }
+    }
+    runs
 }
 
 /// The numbers from 0 to `count` without the `hidden` ones, which are sorted, as ranges.
@@ -833,5 +863,46 @@ mod tests {
             assert_eq!(of, marked, "{limit}");
             assert_eq!(places.len(), marked.len());
         }
+    }
+
+    #[test]
+    fn only_the_marks_that_changed_are_written() {
+        let marks =
+            |pairs: &[(usize, u32)]| pairs.iter().copied().collect::<BTreeMap<usize, u32>>();
+        let runs = |written: &[(usize, u32)], wanted: &[(usize, u32)]| {
+            mark_runs(&marks(written), &marks(wanted))
+        };
+        // nothing to write
+        assert_eq!(runs(&[], &[]), [], "no mark, no write");
+        assert_eq!(runs(&[(7, SELECTED)], &[(7, SELECTED)]), [], "unchanged");
+        // one box, then two next to each other: one run each
+        assert_eq!(
+            runs(&[], &[(7, SELECTED)]),
+            [(7, vec![SELECTED])],
+            "one box"
+        );
+        assert_eq!(
+            runs(&[], &[(7, SELECTED), (8, MODEL)]),
+            [(7, vec![SELECTED, MODEL])],
+            "two boxes in one run"
+        );
+        // a mark that left is written back to 0, and one that stays is not touched
+        assert_eq!(
+            runs(&[(7, SELECTED), (8, HIDDEN)], &[(7, SELECTED)]),
+            [(8, vec![0])],
+            "a mark that left"
+        );
+        // two changes far apart: two short runs, not one over all the boxes between them
+        let far = 900_000;
+        assert_eq!(
+            runs(&[], &[(7, SELECTED), (far, SELECTED)]),
+            [(7, vec![SELECTED]), (far, vec![SELECTED])],
+            "one run per change"
+        );
+        assert_eq!(
+            runs(&[(7, MODEL), (far, MODEL)], &[(7, SELECTED)]),
+            [(7, vec![SELECTED]), (far, vec![0])],
+            "the same the other way round"
+        );
     }
 }

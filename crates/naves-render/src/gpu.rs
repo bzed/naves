@@ -205,6 +205,12 @@ impl Renderer {
         self.models.is_sending_models()
     }
 
+    /// How often a new instance buffer of the models went to the card (for tests: a camera move alone adds none).
+    #[must_use]
+    pub fn instance_writes(&self) -> u64 {
+        self.models.instance_writes()
+    }
+
     /// Brings the GPU up to date for this frame: uploads the tiles in view and the drapes whose generation changed,
     /// and writes the camera and the opacities.
     pub fn prepare(
@@ -676,6 +682,12 @@ impl OffscreenRenderer {
     #[must_use]
     pub fn is_sending_models(&self) -> bool {
         self.renderer.is_sending_models()
+    }
+
+    /// See [`Renderer::instance_writes`].
+    #[must_use]
+    pub fn instance_writes(&self) -> u64 {
+        self.renderer.instance_writes()
     }
 
     /// Draws the scene into an RGBA picture of `size` (width, height).

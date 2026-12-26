@@ -124,6 +124,13 @@ fn vs_box(in: BoxIn) -> BoxOut {
     );
     out.normal = normalize(normal);
     out.clip = globals.view_proj * vec4<f32>(at, 1.0);
+    if (in.marks & MODEL) != 0u {
+        // Only the lines of this box are left, and they lie on the walls of its model: the two depths come from
+        // different arithmetic, so the box counts as a little nearer than it is, as if its distance were 0.2 % less,
+        // which with reversed z is a depth 0.2 % larger. What is not a line is discarded, so nothing else of the box
+        // shadows its model.
+        out.clip.z *= 1.002;
+    }
     if (in.flags & KIND_MASK) == KIND_ROAD {
         // the depth is a + b / w, with b in the last column
         out.clip.z += globals.view_proj[3].z * (1.0 / raised_share(p0, out.normal) - 1.0);

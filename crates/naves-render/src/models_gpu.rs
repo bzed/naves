@@ -164,11 +164,12 @@ pub(crate) struct ModelsGpu {
     models: BTreeMap<u64, ModelGpu>,
     /// The models that the device cannot take: they stay boxes and are not tried again.
     refused: BTreeSet<u64>,
-    /// What the last frame chose, so that the instances are written only when it changed.
-    chosen: Chosen,
     marks: Marks,
     /// The [`Objects`](crate::Objects) of the sets that the last frame had: a new list of them is not the old one.
     sets: Vec<u64>,
+    /// What the last frame drew as its model, by set, mesh and index: a model that was read again under the same path
+    /// is another list, and so are two paths that swap their meshes.
+    listed: Vec<(usize, u64, usize)>,
     groups: Vec<Group>,
     instances: Option<wgpu::Buffer>,
     /// The instances that are drawn as their model, by set and index: their boxes step back.
@@ -177,6 +178,7 @@ pub(crate) struct ModelsGpu {
     drawn_triangles: u64,
     sending: bool,
     uploads: u64,
+    instance_writes: u64,
 }
 
 impl ModelsGpu {
@@ -243,9 +245,9 @@ impl ModelsGpu {
             textures: BTreeMap::new(),
             models: BTreeMap::new(),
             refused: BTreeSet::new(),
-            chosen: Chosen::default(),
             marks: Marks::default(),
             sets: Vec::new(),
+            listed: Vec::new(),
             groups: Vec::new(),
             instances: None,
             drawn: BTreeSet::new(),
@@ -253,12 +255,18 @@ impl ModelsGpu {
             drawn_triangles: 0,
             sending: false,
             uploads: 0,
+            instance_writes: 0,
         }
     }
 
     /// How many models and pictures have been sent to the card so far.
     pub(crate) fn uploads(&self) -> u64 {
         self.uploads
+    }
+
+    /// How often a new instance buffer went to the card (for tests: a camera move alone adds none).
+    pub(crate) fn instance_writes(&self) -> u64 {
+        self.instance_writes
     }
 
     /// How many objects the last frame drew as their model.
@@ -303,14 +311,17 @@ impl ModelsGpu {
                 !self.models.contains_key(&mesh.id()) && !self.refused.contains(&mesh.id())
             })
         });
-        // the same choice of the same objects is drawn from the same instances
+        // The instances are written again only when the list of what the frame draws changes: the same instances with
+        // the same meshes are that list in whatever order the camera sees them by distance, while a mesh that was read
+        // again under the same path, or two paths that swap their meshes, are another one.
+        let listed = self.listed(scene, &chosen);
         let sets: Vec<u64> = scene.objects.iter().map(|set| set.objects.id()).collect();
-        if self.chosen == chosen && self.marks == scene.marks && self.sets == sets {
+        if self.marks == scene.marks && self.sets == sets && self.listed == listed {
             return;
         }
         self.marks.clone_from(&scene.marks);
-        self.rebuild(device, scene, &chosen);
-        self.chosen = chosen;
+        self.rebuild(device, scene, &listed);
+        self.listed = listed;
         self.sets = sets;
     }
 
@@ -365,6 +376,34 @@ impl ModelsGpu {
             &on_card,
             TRIANGLE_BUDGET,
         )
+    }
+
+    /// The instances that this frame draws as their model, each with the mesh that it shows, by set: sorted, so that
+    /// each model of a set is one run of instances.
+    fn listed(&self, scene: &Scene, chosen: &Chosen) -> Vec<(usize, u64, usize)> {
+        let mut listed: Vec<(usize, u64, usize)> = Vec::new();
+        for &(set, index) in &chosen.drawn {
+            let Some(instance) = scene
+                .objects
+                .get(set)
+                .and_then(|group| group.objects.instances().get(index))
+            else {
+                continue;
+            };
+            let Some(mesh) = instance
+                .model
+                .as_ref()
+                .and_then(|path| scene.models.get(path))
+            else {
+                continue;
+            };
+            if !self.models.contains_key(&mesh.id()) {
+                continue;
+            }
+            listed.push((set, mesh.id(), index));
+        }
+        listed.sort_unstable();
+        listed
     }
 
     /// Sends the wanted models that are not on the card yet, in their order, up to [`BYTES_PER_FRAME`] and at least
@@ -498,39 +537,18 @@ impl ModelsGpu {
     }
 
     /// Writes the instances of what this frame draws, in the order of the sets and of the models.
-    fn rebuild(&mut self, device: &wgpu::Device, scene: &Scene, chosen: &Chosen) {
+    fn rebuild(&mut self, device: &wgpu::Device, scene: &Scene, listed: &[(usize, u64, usize)]) {
         let selected: BTreeSet<&crate::ObjectKey> = scene.marks.selected.iter().collect();
         let hovered = scene.marks.hovered.as_ref();
-        // by set and model, so that each model of a set is one run of instances
-        let mut listed: Vec<(usize, u64, usize)> = Vec::new();
-        for &(set, index) in &chosen.drawn {
-            let Some(group) = scene.objects.get(set) else {
-                continue;
-            };
-            let Some(instance) = group.objects.instances().get(index) else {
-                continue;
-            };
-            let Some(mesh) = instance
-                .model
-                .as_ref()
-                .and_then(|path| scene.models.get(path))
-            else {
-                continue;
-            };
-            if !self.models.contains_key(&mesh.id()) {
-                continue;
-            }
-            listed.push((set, mesh.id(), index));
-        }
-        listed.sort_unstable();
         let mut groups: Vec<Group> = Vec::new();
         let mut packed: Vec<Packed> = Vec::with_capacity(listed.len());
         let mut drawn: BTreeSet<(usize, usize)> = BTreeSet::new();
-        for (set, model, index) in listed {
-            let Some(group) = scene.objects.get(set) else {
-                continue;
-            };
-            let Some(instance) = group.objects.instances().get(index) else {
+        for &(set, model, index) in listed {
+            let Some(instance) = scene
+                .objects
+                .get(set)
+                .and_then(|group| group.objects.instances().get(index))
+            else {
                 continue;
             };
             let start = u32::try_from(packed.len()).unwrap_or(u32::MAX);
@@ -571,13 +589,18 @@ impl ModelsGpu {
             })
             .sum();
         self.drawn_objects = u64::try_from(packed.len()).unwrap_or(u64::MAX);
-        self.instances = (!packed.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("naves model instances"),
-                contents: bytemuck::cast_slice(&packed),
-                usage: wgpu::BufferUsages::VERTEX,
-            })
-        });
+        if packed.is_empty() {
+            self.instances = None;
+        } else {
+            self.instance_writes = self.instance_writes.saturating_add(1);
+            self.instances = Some(
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("naves model instances"),
+                    contents: bytemuck::cast_slice(&packed),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }),
+            );
+        }
         self.groups = groups;
         self.drawn = drawn;
     }

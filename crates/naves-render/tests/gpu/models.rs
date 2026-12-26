@@ -42,6 +42,10 @@ const MAP_UP: [f32; 3] = [0.0, 0.0, 1.0];
 /// The colour of the flat ground of the tests.
 const GROUND_COLOUR: [u8; 3] = [40, 90, 40];
 
+/// The colour of the south wall alone, and of the tower: neither is a colour of a mark.
+const WALL: [u8; 3] = [0, 128, 255];
+const TOWER: [u8; 3] = [128, 128, 0];
+
 /// `v` scaled to length 1.
 fn unit(v: [f32; 3]) -> [f32; 3] {
     let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
@@ -347,6 +351,94 @@ fn small_block() -> ModelScene {
     ModelScene::new(triangles, vec![colour([128, 128, 128])])
 }
 
+/// The south wall of a house alone: a plate of 8 × 4 m at model z = -4, so that the lines of its box lie on it.
+fn south_wall() -> ModelScene {
+    ModelScene::new(
+        quad(
+            [
+                [-4.0, 0.0, -4.0],
+                [4.0, 0.0, -4.0],
+                [4.0, 4.0, -4.0],
+                [-4.0, 4.0, -4.0],
+            ],
+            [0.0, 0.0, -1.0],
+            1.0,
+            0,
+        )
+        .to_vec(),
+        vec![colour(WALL)],
+    )
+}
+
+/// A closed block of 8 × 8 × 16 m: a tower that hides what stands behind it.
+fn tower() -> ModelScene {
+    let mut triangles = Vec::new();
+    let walls = [
+        (
+            [
+                [-4.0, 0.0, -4.0],
+                [4.0, 0.0, -4.0],
+                [4.0, 16.0, -4.0],
+                [-4.0, 16.0, -4.0],
+            ],
+            [0.0, 0.0, -1.0],
+        ),
+        (
+            [
+                [-4.0, 0.0, 4.0],
+                [4.0, 0.0, 4.0],
+                [4.0, 16.0, 4.0],
+                [-4.0, 16.0, 4.0],
+            ],
+            [0.0, 0.0, 1.0],
+        ),
+        (
+            [
+                [-4.0, 0.0, -4.0],
+                [-4.0, 0.0, 4.0],
+                [-4.0, 16.0, 4.0],
+                [-4.0, 16.0, -4.0],
+            ],
+            [-1.0, 0.0, 0.0],
+        ),
+        (
+            [
+                [4.0, 0.0, -4.0],
+                [4.0, 0.0, 4.0],
+                [4.0, 16.0, 4.0],
+                [4.0, 16.0, -4.0],
+            ],
+            [1.0, 0.0, 0.0],
+        ),
+    ];
+    for (corners, towards) in walls {
+        triangles.extend(quad(corners, towards, 1.0, 0));
+    }
+    triangles.extend(quad(
+        [
+            [-4.0, 16.0, -4.0],
+            [4.0, 16.0, -4.0],
+            [4.0, 16.0, 4.0],
+            [-4.0, 16.0, 4.0],
+        ],
+        UP,
+        1.0,
+        0,
+    ));
+    triangles.extend(quad(
+        [
+            [-4.0, 0.0, -4.0],
+            [4.0, 0.0, -4.0],
+            [4.0, 0.0, 4.0],
+            [-4.0, 0.0, 4.0],
+        ],
+        [0.0, -1.0, 0.0],
+        1.0,
+        0,
+    ));
+    ModelScene::new(triangles, vec![colour(TOWER)])
+}
+
 /// A model of about ten megabytes of geometry: `side` by `side` quads over 8 × 8 m.
 fn big_model(side: u16) -> Arc<ModelMesh> {
     let step = 8.0 / f32::from(side);
@@ -448,6 +540,17 @@ fn looking(eye: DVec3, at: DVec3) -> Camera {
         yaw: towards.x.atan2(towards.y),
         pitch: towards.z.asin(),
         ..Camera::default()
+    }
+}
+
+/// 200 m south of the house and 35 m up, looking down at its south wall through a lens that keeps it large: far enough
+/// that the box and its model are a few pixels apart, and the ground is still behind the house from there.
+fn from_far_away() -> Camera {
+    let at = DVec3::new(32.0, 28.0, f64::from(GROUND) + 2.0);
+    let eye = DVec3::new(32.0, 32.0 - 200.0, f64::from(GROUND) + 35.0);
+    Camera {
+        fov_y: 10.0_f64.to_radians(),
+        ..looking(eye, at)
     }
 }
 
@@ -1005,4 +1108,228 @@ fn a_model_far_from_the_corner_of_the_map_does_not_shake() {
             "step {step}: the edge is at pixel {found}, not at {expected:.1}"
         );
     }
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_replaced_model_is_drawn() {
+    // the model under the path is read again between two frames: the instance, the set and the marks stay the same
+    let camera = from_the_south();
+    let mut scene = scene_with(vec![house_at(1, [32.0, 32.0, GROUND], 0.0)]);
+    scene.models = loaded(&[(HOUSE, mesh(&l_block()))]);
+    let Some(mut r) = super::gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let before = r.render(&scene, &camera, SIZE).unwrap();
+    let wall = DVec3::new(32.0, 28.0, 12.0);
+    assert!(
+        is(
+            pixel(&before, &camera, wall),
+            modelled(bright(SOUTH), [0.0, -1.0, 0.0])
+        ),
+        "the L-shaped block first"
+    );
+    scene.models = loaded(&[(HOUSE, mesh(&south_wall()))]);
+    let after = r.render(&scene, &camera, SIZE).unwrap();
+    assert_eq!(r.models_drawn(), 1, "the new model is drawn");
+    let want = modelled(bright(WALL), [0.0, -1.0, 0.0]);
+    let got = pixel(&after, &camera, wall);
+    assert!(is(got, want), "the new model of the path: {got:?}");
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn the_models_of_two_paths_can_swap() {
+    // the same two instances, the same choice, but the pictures under the two paths change places
+    let camera = from_the_south();
+    let paths = ["one", "two"];
+    let instances = vec![
+        of(
+            block(
+                1,
+                StandInKind::Building,
+                [24.0, 32.0, GROUND],
+                0.0,
+                [4.0, 4.0],
+                4.0,
+            ),
+            paths[0],
+        ),
+        of(
+            block(
+                2,
+                StandInKind::Building,
+                [40.0, 32.0, GROUND],
+                0.0,
+                [4.0, 4.0],
+                4.0,
+            ),
+            paths[1],
+        ),
+    ];
+    let mut scene = scene_with(instances);
+    let l = mesh(&l_block());
+    let wall = mesh(&south_wall());
+    scene.models = loaded(&[(paths[0], Arc::clone(&l)), (paths[1], Arc::clone(&wall))]);
+    let Some(mut r) = super::gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let first = r.render(&scene, &camera, SIZE).unwrap();
+    let left = DVec3::new(24.0, 28.0, 12.0);
+    let right = DVec3::new(40.0, 28.0, 12.0);
+    assert!(
+        is(
+            pixel(&first, &camera, left),
+            modelled(bright(SOUTH), [0.0, -1.0, 0.0])
+        ),
+        "the L-shaped block on the left"
+    );
+    assert!(
+        is(
+            pixel(&first, &camera, right),
+            modelled(bright(WALL), [0.0, -1.0, 0.0])
+        ),
+        "the wall on the right"
+    );
+    scene.models = loaded(&[(paths[0], wall), (paths[1], l)]);
+    let second = r.render(&scene, &camera, SIZE).unwrap();
+    let got = pixel(&second, &camera, left);
+    let want = modelled(bright(WALL), [0.0, -1.0, 0.0]);
+    assert!(is(got, want), "the wall on the left now: {got:?}");
+    let got = pixel(&second, &camera, right);
+    let want = modelled(bright(SOUTH), [0.0, -1.0, 0.0]);
+    assert!(
+        is(got, want),
+        "the L-shaped block on the right now: {got:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_camera_move_does_not_write_the_instances_again() {
+    // two houses whose order by distance swaps while both stay in view: the same instances, another order
+    let mut scene = scene_with(vec![
+        house_at(1, [24.0, 32.0, GROUND], 0.0),
+        house_at(2, [40.0, 32.0, GROUND], 0.0),
+    ]);
+    scene.models = loaded(&[(HOUSE, mesh(&l_block()))]);
+    let west = looking(DVec3::new(26.0, 2.0, 30.0), DVec3::new(32.0, 32.0, 12.0));
+    let east = looking(DVec3::new(38.0, 2.0, 30.0), DVec3::new(32.0, 32.0, 12.0));
+    let Some(mut r) = super::gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let first = r.render(&scene, &west, SIZE).unwrap();
+    assert_eq!(r.models_drawn(), 2);
+    let writes = r.instance_writes();
+    let second = r.render(&scene, &east, SIZE).unwrap();
+    assert_eq!(r.models_drawn(), 2, "both are drawn from both sides");
+    assert_eq!(
+        r.instance_writes(),
+        writes,
+        "the same instances in another order"
+    );
+    assert_ne!(first.as_raw(), second.as_raw(), "the camera did move");
+}
+
+/// Which mark, how a scene says it, the colour of its lines, and how far it tints the model of the object.
+type Mark = (&'static str, fn(&mut Marks), [u8; 3], f32);
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn the_lines_of_a_marked_model_stand_on_its_walls() {
+    // the edges of the box of the south wall lie on that wall of the model: the lines have to show there, a little
+    // inside the edge, because the line is a few pixels wide
+    let inside = 0.15;
+    let edges = [
+        (
+            "the top edge",
+            DVec3::new(32.0, 28.0, f64::from(GROUND) + 4.0 - inside),
+        ),
+        (
+            "the bottom edge",
+            DVec3::new(32.0, 28.0, f64::from(GROUND) + inside),
+        ),
+    ];
+    let mut cases: [Mark; 2] = [
+        (
+            "selected",
+            |marks| marks.selected = vec![ObjectKey::Placed(1)],
+            bytes(look().selected),
+            0.25,
+        ),
+        (
+            "hovered",
+            |marks| marks.hovered = Some(ObjectKey::Placed(1)),
+            bytes(look().hovered),
+            0.10,
+        ),
+    ];
+    let Some(mut r) = super::gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    // the ground is behind the house from both cameras
+    let behind = lit(bright(GROUND_COLOUR), MAP_UP);
+    for (far, camera) in [("near", from_the_south()), ("200 m", from_far_away())] {
+        for (opacity, set) in [(1.0, "a full set"), (0.45, "a faded set")] {
+            for (name, marked, mark, share) in &mut cases {
+                let mut scene = scene_with(vec![house_at(1, [32.0, 32.0, GROUND], 0.0)]);
+                scene.models = loaded(&[(HOUSE, mesh(&south_wall()))]);
+                scene.objects[0].opacity = opacity;
+                marked(&mut scene.marks);
+                let img = r.render(&scene, &camera, SIZE).unwrap();
+                let line: [f32; 3] = mark.map(f32::from);
+                let want = if opacity < 1.0 {
+                    // the line of a faded set over the tinted model of the same set, which is over what is behind it
+                    let model =
+                        modelled(mixed(bright(WALL), bright(*mark), *share), [0.0, -1.0, 0.0]);
+                    mixed(mixed(behind, model, opacity), line, opacity)
+                } else {
+                    line
+                };
+                for (edge, at) in edges {
+                    let p = pixel(&img, &camera, at);
+                    assert!(
+                        is(p, want),
+                        "{far}, {set}, {name}, {edge}: {p:?} for {want:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_marked_model_behind_another_house_shows_no_lines() {
+    // a tower hides the marked house behind it: neither its lines nor its tint may come through
+    let camera = from_the_south();
+    let mut scene = scene_with(vec![
+        of(
+            block(
+                1,
+                StandInKind::Building,
+                [32.0, 24.0, GROUND],
+                0.0,
+                [4.0, 4.0],
+                16.0,
+            ),
+            "tower",
+        ),
+        house_at(2, [32.0, 48.0, GROUND], 0.0),
+    ]);
+    scene.models = loaded(&[("tower", mesh(&tower())), (HOUSE, mesh(&l_block()))]);
+    scene.marks.selected = vec![ObjectKey::Placed(2)];
+    let Some(mut r) = super::gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let img = r.render(&scene, &camera, SIZE).unwrap();
+    assert_eq!(r.models_drawn(), 2);
+    let line = bytes(look().selected);
+    let count = img.pixels().filter(|p| p.0[..3] == line).count();
+    assert_eq!(count, 0, "{count} pixels of the lines of the hidden house");
+    // and what is in front of it is the tower
+    let wall = DVec3::new(32.0, 24.0, 12.0);
+    let got = pixel(&img, &camera, wall);
+    let want = modelled(bright(TOWER), [0.0, -1.0, 0.0]);
+    assert!(is(got, want), "the tower in front: {got:?}");
 }
