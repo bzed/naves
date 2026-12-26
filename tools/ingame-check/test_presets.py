@@ -289,6 +289,15 @@ class Presets(unittest.TestCase):
         self.ok('start_preset_watch "${A[@]}"; P=$PRESET_WATCH_PID; until_ok [ -e "$R/pausing" ]\n'
                 'stop_preset_watch "${A[1]}"; [ "$PRESET_WATCH_OK" = 0 ]; until_ok gone "$P"')
 
+    def test_a_watch_that_is_killed_while_it_is_told_to_stop_has_not_run_to_the_end(self):
+        self.copy()
+        self.endless_pause()
+        self.env["NAVES_PRESET_STOP_WAIT"] = "240"
+        # the marker is written after the look whether the watch still runs; nothing but the kill can end the watch then
+        self.ok('start_preset_watch "${A[@]}"; P=$PRESET_WATCH_PID; until_ok [ -e "$R/pausing" ]\n'
+                '(until_ok [ -e "$W/stop" ]; kill -KILL "$P") &\n'
+                'stop_preset_watch "${A[1]}"; [ "$PRESET_WATCH_OK" = 0 ]')
+
     # --- the finder ---
     def counted(self):
         r = self.ok('mkdir -p "${A[1]}/presets-watch"; dayz_clients "${A[2]}" "${A[1]}/presets-watch"')

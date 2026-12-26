@@ -211,6 +211,7 @@ start_preset_watch() {
       preset_tick "$@"
       sleep "${NAVES_PRESET_INTERVAL:-2}"
     done
+    exit 0 # by itself: a watch that somebody killed has another status
   ) 8<&- 9<&- &
   PRESET_WATCH_PID=$!
 }
@@ -223,7 +224,8 @@ stop_preset_watch() {
   [ -n "${PRESET_WATCH_PID:-}" ] || return 0
   if _watch_runs; then
     if { : >"$1/presets-watch/stop"; } 2>/dev/null && _watch_ends "${NAVES_PRESET_STOP_WAIT:-30}"; then
-      PRESET_WATCH_OK=1
+      # it has ended, so this does not wait; it may have been killed only now
+      if wait "$PRESET_WATCH_PID" 2>/dev/null; then PRESET_WATCH_OK=1; fi
     else
       echo "warning: the watch of the clients could not be told to stop, killing it ($PRESET_WATCH_PID)" >&2
       ! _watch_runs || kill -KILL "$PRESET_WATCH_PID" 2>/dev/null || true # it ignores TERM
