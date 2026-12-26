@@ -16,6 +16,7 @@ use common::{
     project_water, project_with, quiet, setup, stages, tree,
 };
 use naves_core::catalog::Family;
+use naves_core::edits::{By, ElementId, WayAction, WayEdit, WayEdits};
 use naves_core::features::{FeatureKind, SMALL_STREETS_ENABLED};
 use naves_core::project::Project;
 use naves_core::rail::RAIL_ENABLED;
@@ -234,6 +235,46 @@ fn a_build_lays_the_roads_of_a_village_with_the_grey_pieces_and_brings_their_arc
     // nothing of it without the small streets
     build_with(&proj, &env.tools(), stages(true), &quiet).unwrap();
     assert!(report()["roads"].get("streets").is_none());
+}
+
+#[test]
+fn a_road_the_user_drew_is_told_by_its_own_name_or_by_none() {
+    let (_dir, env, proj) = setup();
+    let p = project_village(&proj);
+    let drawn = |n: u64, nodes: [i64; 2], tags: &[(&str, &str)]| WayEdit {
+        id: ElementId::User(n),
+        action: WayAction::Add,
+        tags: tags
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+        nodes: nodes.map(ElementId::Osm).to_vec(),
+        base: None,
+        by: By::User,
+    };
+    let street = ("highway", "residential");
+    let edits = WayEdits {
+        next_id: 3,
+        ways: vec![
+            drawn(1, [500, 504], &[street, ("name", "Neue Gasse")]),
+            drawn(2, [502, 505], &[street]),
+        ],
+        ..WayEdits::default()
+    };
+    edits.save(&proj).unwrap();
+    let out = generate_with(&proj, &p, &env.tools(), with_small_streets(), &quiet).unwrap();
+    let changed = out.changed_roads.unwrap();
+    let names: Vec<(&str, Option<&str>)> = changed
+        .iter()
+        .map(|road| (road.road.as_str(), road.name.as_deref()))
+        .collect();
+    for told in [
+        ("osm/way/700", Some("Dorfstraße")),
+        ("user/way/1", Some("Neue Gasse")),
+        ("user/way/2", None),
+    ] {
+        assert!(names.contains(&told), "{told:?} in {names:?}");
+    }
 }
 
 #[test]

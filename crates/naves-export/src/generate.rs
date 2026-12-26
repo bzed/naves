@@ -1170,7 +1170,17 @@ fn change_streets(
         let found = groups(&sites, scale);
         grey_roads(&graph, &sites, &found, scale, &mut read.changes);
     }
-    let name = |way: i64| data?.ways.get(&way)?.tags.get("name").cloned();
+    // a way the user drew has its name in the edits, and so has a way whose edit names it
+    let edited: BTreeMap<i64, &String> = read
+        .way_edits
+        .ways
+        .iter()
+        .filter_map(|edit| Some((edit.id.raw()?, edit.tags.get("name")?)))
+        .collect();
+    let name = |way: i64| {
+        let in_osm = || data?.ways.get(&way)?.tags.get("name");
+        edited.get(&way).copied().or_else(in_osm).cloned()
+    };
     changed_roads(&read.features, &graph, &read.changes, &name)
 }
 
