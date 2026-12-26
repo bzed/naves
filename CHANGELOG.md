@@ -13,6 +13,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Rivers without edges in their rapids** (with the water stage, which is still off): the sheets of a river are fitted to
+  each other where it falls and bends: tilted, moved a little or narrowed until no edge stands over the ground or the
+  water below, and small steep sheets lead down where one still would.
+
 - **No edge of the water stands in the air** (with the water stage, which is still off): a river lies 0.6 m lower in its channel, so
   that the banks hide the straight edges of its pieces, its pieces lie beside its line where the channel does, and small
   extra ones close the outside of its bends. Where a river, stream or creek starts or stops, its bed runs out and its last

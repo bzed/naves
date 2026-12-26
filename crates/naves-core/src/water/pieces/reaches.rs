@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use super::clamp::on_map;
 use super::keep::{DryPlace, Keep, ROAD_WET_TOL_M};
 use super::stones::Stones;
-use super::{corner_sheets, streambeds};
+use super::{corner_sheets, fit, streambeds};
 
 use super::{
     CHORD_SIDEWAYS_M, CREEK_WATER_MAX_GRADE, CREEK_WATER_MIN_RUN_M, END_OVERSHOOT_M,
@@ -20,6 +20,7 @@ use super::{
     STEP_JOINT_M, STREAM_MAX_SCALE, STREAM_MIN_SCALE, STREAM_ORIGIN_BELOW_SURFACE_M, Surfaces,
     WIDTH_SURPLUS_M, line_at, line_length,
 };
+use rayon::prelude::*;
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 
@@ -142,6 +143,9 @@ pub(super) const TURN_MAX: f64 = 2.0 * std::f64::consts::FRAC_PI_3;
 
 /// The turn assumed where a river goes on in another reach, in radians: the sheets of the two have to meet there.
 const TURN_ONWARD: f64 = 0.6;
+
+/// The smallest scale a river's sheet is narrowed to where it is fitted to its neighbours.
+const RIVER_FIT_MIN_SCALE: f64 = 0.5;
 
 /// A straight chord of a line: the span a piece is laid over.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1353,6 +1357,65 @@ impl Laid {
         }
     }
 
+    /// The piece for [`fit`]: only the sheets of a river are moved.
+    fn to_fit(&self) -> fit::Fitted {
+        let scales = (
+            RIVER_FIT_MIN_SCALE / self.scale,
+            RIVER_MAX_SCALE / self.scale,
+        );
+        fit::Fitted {
+            plate: fit::Plate {
+                middle: self.centre(0.0),
+                dir: self.chord.direction(),
+                half: (self.plan.max(self.chord.length_m()) / 2.0, self.half_width),
+                surface: self.mid(),
+                slope: self.tan_pitch(),
+                bank: self.bank,
+            },
+            sizes: self.river.then_some((scales.0.min(1.0), scales.1.max(1.0))),
+            row: (self.rows > 1).then_some(self.half_width - self.rows_apart() / 2.0),
+            along: true,
+            spare: false,
+            gone: false,
+            span: Some((self.chord.a, self.chord.b)),
+        }
+    }
+
+    /// Lies as [`fit`] has laid it, which was given `given`.
+    fn fit_to(&mut self, new: &fit::Fitted, given: &fit::Fitted) {
+        if new.plate == given.plate {
+            return;
+        }
+        let plate = &new.plate;
+        let size = plate.size_against(&given.plate);
+        self.scale *= size;
+        self.row_step *= size;
+        if given
+            .row
+            .is_some_and(|row| (row * size - plate.half.1).abs() < 0.01)
+        {
+            self.rows = 1;
+        }
+        self.half_width = plate.half.1;
+        self.plan = 2.0 * plate.half.0;
+        let half = self.chord.length_m().min(self.plan) / 2.0;
+        let at = |along: f64| plate.place(along, 0.0);
+        self.chord = Chord {
+            a: at(-half),
+            b: at(half),
+        };
+        self.up = plate.surface - half * plate.slope;
+        self.down = plate.surface + half * plate.slope;
+        self.bank = plate.bank;
+        self.aside = 0.0;
+        self.slide = 0.0;
+    }
+
+    /// How far apart the middles of its first and its last row lie, in metres.
+    fn rows_apart(&self) -> f64 {
+        f64::from(u32::try_from(self.rows.saturating_sub(1)).unwrap_or(0)) * self.row_step
+    }
+
     /// Its surface at its own middle.
     fn mid(&self) -> f64 {
         f64::midpoint(self.up, self.down) + self.slide * self.tan_pitch()
@@ -1627,7 +1690,8 @@ impl Sheet {
         let height_of = |piece: &Laid, p: Pt| {
             let (dx, dy) = piece.chord.direction();
             let middle = piece.centre(0.0);
-            piece.mid() + ((p.0 - middle.0) * dx + (p.1 - middle.1) * dy) * piece.tan_pitch()
+            let (x, y) = (p.0 - middle.0, p.1 - middle.1);
+            piece.mid() + (x * dx + y * dy) * piece.tan_pitch() + (x * dy - y * dx) * piece.bank
         };
         let worst = [(before, 1.0, after), (after, -1.0, before)]
             .into_iter()
@@ -1937,7 +2001,8 @@ fn lay_objects(reach: &Reach, laid: &[Laid], first_slot: u32, out: &mut Surfaces
             out.levels.insert(
                 id.clone(),
                 Level {
-                    height: piece.height(),
+                    // a row to the left of a sheet that leans stands lower than its middle
+                    height: piece.height() - across * piece.bank,
                     pitch: (piece.down - piece.up).atan2(piece.chord.length_m().max(1e-6)),
                     bank: piece.bank,
                 },
@@ -2187,78 +2252,212 @@ fn sides_over(
     shown
 }
 
-/// Lays the sheets that close the outside of the bends of a river. `water` is all the water of the map as laid so far, that of
-/// `sheet` from the place `first` of its list on, and `model` the shortest river piece.
-pub(super) fn close_corners(
-    base: &Heightmap,
-    sheet: &mut Sheet,
-    keep: &Keep<'_>,
-    water: &Sheets<'_>,
-    first: usize,
-    model: &LineModel,
-) {
-    let mut closing = Vec::new();
-    let laid = sheet.stretches.iter().flat_map(|stretch| &stretch.laid);
-    for (own, piece) in (first..).zip(laid).filter(|(_, piece)| piece.river) {
-        let (dx, dy) = piece.chord.direction();
-        let middle = piece.centre(0.0);
-        let half_length = piece.plan.max(piece.chord.length_m()) / 2.0;
-        let out = half_length + piece.half_width + model.width_m;
-        // a closing sheet may lean, so it stands higher at its edge than the piece does anywhere: every road beside counts
-        let dry = keep.dry_places(base, std::iter::once(middle), out, f64::INFINITY);
-        for (sign, arc) in [(-1.0, piece.arc.0), (1.0, piece.arc.1)] {
-            let end = corner_sheets::End {
-                middle: (
-                    middle.0 + sign * dx * half_length,
-                    middle.1 + sign * dy * half_length,
-                ),
-                out: (sign * dx, sign * dy),
-                half_width: piece.half_width,
-                surface: piece.mid() + sign * half_length * piece.tan_pitch(),
-                tan: sign * piece.tan_pitch(),
-                own,
-            };
-            let size = (model.length_m, model.width_m);
-            if let Some(found) = corner_sheets::closing(base, water, &dry, &end, size) {
-                closing.push(closing_piece(&found, model, arc));
-            }
-        }
-    }
-    sheet.closing.append(&mut closing);
-}
-
-/// The piece of the closing sheet `found` at `arc` metres along the reach.
-fn closing_piece(found: &corner_sheets::Closing, model: &LineModel, arc: f64) -> Laid {
-    let plan = model.length_m * found.scale * found.tan.atan().cos();
-    let (half, half_width) = (plan / 2.0, model.width_m * found.scale / 2.0);
-    let at = |sign: f64| {
-        (
-            found.middle.0 + sign * half * found.dir.0,
-            found.middle.1 + sign * half * found.dir.1,
-        )
-    };
+/// The piece of a closing sheet that lies as `plate`, at `arc` metres along the reach.
+fn closing_piece(plate: &fit::Plate, model: &LineModel, arc: f64) -> Laid {
+    let half = plate.half.0;
+    let at = |along: f64| plate.place(along, 0.0);
     Laid {
         model: model.model.clone(),
         bed: false,
         river: true,
-        bank: found.bank,
+        bank: plate.bank,
         below: origin_below(WaterClass::River),
-        scale: found.scale,
+        scale: 2.0 * plate.half.1 / model.width_m,
         chord: Chord {
-            a: at(-1.0),
-            b: at(1.0),
+            a: at(-half),
+            b: at(half),
         },
         arc: (arc, arc),
-        up: found.surface - half * found.tan,
-        down: found.surface + half * found.tan,
-        plan,
+        up: plate.surface - half * plate.slope,
+        down: plate.surface + half * plate.slope,
+        plan: 2.0 * half,
         rows: 1,
         row_step: 0.0,
-        half_width,
+        half_width: plate.half.1,
         short_rows: false,
-        need: half_width,
+        need: plate.half.1,
         aside: 0.0,
         slide: 0.0,
+    }
+}
+
+/// The tangent of the steepest pitch of a river's sheet.
+pub(super) fn river_tan() -> f64 {
+    max_pitch(WaterClass::River).tan()
+}
+
+/// How much lower than the water that is told beside a road a sheet is kept there, in metres.
+const HIGH_ROOM_M: f64 = 0.1;
+
+/// How often what the fitting leaves open is closed with small sheets and fitted again.
+const CLOSING_ROUNDS: usize = 3;
+
+/// Fits the sheets of the rivers among `sheets` to each other ([`fit`]), beside the water that stays as it is: that of the
+/// streams, and that of the `lakes`. What still hangs gets small sheets of `model`, the shortest river piece.
+pub(super) fn fit_rivers(
+    base: &Heightmap,
+    sheets: &mut [Sheet],
+    keep: &Keep<'_>,
+    lakes: &[WaterSheet],
+    model: &LineModel,
+) {
+    let mut pieces: Vec<(usize, &mut Laid)> = Vec::new();
+    let mut closing: Vec<&mut Vec<Laid>> = Vec::new();
+    for (index, sheet) in sheets.iter_mut().enumerate() {
+        let laid = sheet.stretches.iter_mut().flat_map(|one| &mut one.laid);
+        pieces.extend(laid.map(|piece| (index, piece)));
+        closing.push(&mut sheet.closing);
+    }
+    let given: Vec<fit::Fitted> = pieces
+        .iter()
+        .map(|(_, piece)| piece.to_fit())
+        .chain(lakes.iter().map(fit::Fitted::fixed))
+        .collect();
+    if given.iter().all(|sheet| sheet.sizes.is_none()) {
+        return;
+    }
+    let (fitted, more) = fit_and_close(base, &given, keep, model);
+    for (sheet, (own, down)) in more {
+        if let Some((index, piece)) = pieces.get(own)
+            && let Some(closing) = closing.get_mut(*index)
+        {
+            let arc = if down { piece.arc.1 } else { piece.arc.0 };
+            closing.push(closing_piece(&sheet.plate, model, arc));
+        }
+    }
+    for ((_, piece), (new, given)) in pieces.iter_mut().zip(fitted.iter().zip(&given)) {
+        piece.fit_to(new, given);
+    }
+}
+
+/// The end of a sheet: its place in a list, and whether it is the one the sheet's direction points to.
+type EndOf = (usize, bool);
+
+/// The sheets `given` as they are fitted, and the small sheets that close them, each with the end it is laid for.
+fn fit_and_close(
+    base: &Heightmap,
+    given: &[fit::Fitted],
+    keep: &Keep<'_>,
+    model: &LineModel,
+) -> (Vec<fit::Fitted>, Vec<(fit::Fitted, EndOf)>) {
+    let count = given.len();
+    let mut given = given.to_vec();
+    let mut ends: Vec<EndOf> = Vec::new();
+    let mut fitted = fit::fit(base, given.clone(), &beside_roads(base, &given, keep));
+    for _ in 0..CLOSING_ROUNDS {
+        let more = closing_sheets(base, &fitted, keep, model);
+        if more.is_empty() {
+            break;
+        }
+        let fresh = fitted.len();
+        for (sheet, end) in more {
+            // one that closes the end of a closing one belongs where that does
+            let end = end
+                .0
+                .checked_sub(count)
+                .map_or(Some(end), |closing| ends.get(closing).copied());
+            if let Some(end) = end {
+                ends.push(end);
+                given.push(sheet.clone());
+                fitted.push(sheet);
+            }
+        }
+        fitted = fit::refit(
+            base,
+            &given,
+            (fitted, fresh),
+            &beside_roads(base, &given, keep),
+        );
+    }
+    let closing = fitted.split_off(count);
+    let closing = closing
+        .into_iter()
+        .zip(ends)
+        .filter(|(sheet, _)| !sheet.gone);
+    (fitted, closing.collect())
+}
+
+/// The small sheets that close what hangs at the ends of the sheets of the rivers among `all`, each with the place of the sheet
+/// it closes in the list and whether it does so at the end that lies on.
+fn closing_sheets(
+    base: &Heightmap,
+    all: &[fit::Fitted],
+    keep: &Keep<'_>,
+    model: &LineModel,
+) -> Vec<(fit::Fitted, EndOf)> {
+    let list: Vec<WaterSheet> = all.iter().map(fit::Fitted::water).collect();
+    let water = Sheets::of(&list);
+    let found: Vec<Vec<(fit::Fitted, EndOf)>> = all
+        .par_iter()
+        .enumerate()
+        .filter(|(_, sheet)| sheet.sizes.is_some() && !sheet.gone)
+        .map(|(own, sheet)| {
+            let plate = &sheet.plate;
+            let out = plate.half.0 + plate.half.1 + model.width_m;
+            // a closing sheet may lean, so it stands higher at its edge than the piece does anywhere: every road beside counts
+            let dry = std::cell::LazyCell::new(|| {
+                keep.dry_places(base, std::iter::once(plate.middle), out, f64::INFINITY)
+            });
+            let size = (model.length_m, model.width_m);
+            corner_sheets::End::all_of(plate, own)
+                .into_iter()
+                .zip([true, false, true, true])
+                .filter_map(|(end, down)| {
+                    let found = corner_sheets::closing(base, &water, &dry, &end, size)?;
+                    let scale = 2.0 * found.half.1 / model.width_m;
+                    let sizes = (RIVER_FIT_MIN_SCALE / scale, RIVER_MAX_SCALE / scale);
+                    Some((fit::Fitted::closing(found, sizes), (own, down)))
+                })
+                .collect()
+        })
+        .collect();
+    found.into_iter().flatten().collect()
+}
+
+/// Whether a sheet of `given`, by its place in the list, would lie on a road, a track or a lot, close beside one, or high over
+/// one a cell away, as a plate. What a sheet was given as it may stay.
+fn beside_roads<'a>(
+    base: &'a Heightmap,
+    given: &'a [fit::Fitted],
+    keep: &'a Keep<'_>,
+) -> impl Fn(usize, &fit::Plate) -> bool + 'a {
+    // how far from its edges a sheet counts, and how much is added to its height there: the last is what a build tells as
+    // water above a road, with a little room
+    let rooms = [
+        (0.0, 0.0),
+        (streambeds::ROAD_BESIDE_M, streambeds::ROAD_UNDER_M),
+        (
+            f64::from(base.cell_m),
+            HIGH_ROOM_M - crate::water::beside::HIGH_MIN_M,
+        ),
+    ];
+    let on_road = |dry: &RTree<DryPlace>, plate: &fit::Plate, (beside, under): (f64, f64)| {
+        on_a_road(
+            dry,
+            (plate.middle, plate.dir),
+            (plate.half.0 + beside, plate.half.1 + beside),
+            (plate.surface + under, plate.slope, plate.bank),
+        )
+    };
+    let roads: Vec<std::cell::OnceCell<(RTree<DryPlace>, [bool; 3])>> =
+        given.iter().map(|_| std::cell::OnceCell::new()).collect();
+    move |index: usize, plate: &fit::Plate| -> bool {
+        let Some((roads, given)) = roads.get(index).zip(given.get(index)) else {
+            return true;
+        };
+        let (dry, had) = roads.get_or_init(|| {
+            let given = &given.plate;
+            let out =
+                2.0 * given.half.0.hypot(given.half.1) + fit::MOVED_MAX_M + f64::from(base.cell_m);
+            let dry = keep.dry_places(base, std::iter::once(given.middle), out, f64::INFINITY);
+            let had = rooms.map(|room| on_road(&dry, given, room));
+            (dry, had)
+        });
+        rooms
+            .into_iter()
+            .zip(had)
+            .enumerate()
+            .any(|(k, (room, had))| (k == 0 || !had) && on_road(dry, plate, room))
     }
 }
 

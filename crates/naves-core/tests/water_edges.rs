@@ -16,7 +16,10 @@ use naves_core::water::beside::hanging_edges;
 use naves_core::water::crossings::{ReachSpan, SpanKind, Spans};
 use naves_core::water::levels::Levels;
 use naves_core::water::network::{FlowNetwork, NodeRef};
-use naves_core::water::pieces::{Beside, Surfaces, lake_planes, surface_objects_beside};
+use naves_core::water::pieces::{
+    Beside, Carriageway, RIVER_ORIGIN_BELOW_SURFACE_M, Surfaces, lake_planes,
+    surface_objects_beside,
+};
 use naves_core::water::wet::WaterSheet;
 use waterfix::{bent_line, boxed, catalog_with, circle, grid, lake_of, levels_of, one_reach};
 
@@ -115,19 +118,135 @@ fn both_edges_of_a_river_lie_in_its_banks() {
     assert!(over <= 0.15, "an edge {over:.2} m in the air at {at:?}");
 }
 
+/// A river of four bends of `turn` degrees over ground that falls by `fall` to the north, with its line.
+fn falling_bends(fall: f64, turn: f64) -> (FlowNetwork, Heightmap, Vec<Pt>) {
+    let base = grid(4.0, 600.0, |_, y| 500.0 - fall * y);
+    let points = bent_line((150.0, 100.0), &[0.0, turn, 0.0, turn], 60.0);
+    (river(points.clone()), base, points)
+}
+
 #[test]
-fn the_outside_of_a_bend_of_a_falling_river_is_closed() {
-    for fall in [0.01, 0.04] {
+fn no_sheet_of_a_falling_river_shows_its_edge_at_a_bend() {
+    for fall in [0.01, 0.04, 0.1, 0.2] {
         for turn in [15.0, 25.0, 40.0] {
-            let base = grid(4.0, 600.0, |_, y| 500.0 - fall * y);
-            let points = bent_line((150.0, 100.0), &[0.0, turn, 0.0, turn], 60.0);
-            let net = river(points.clone());
+            let (net, base, points) = falling_bends(fall, turn);
             let (surfaces, ground, _) = lay(&net, &base);
             let (over, at) = hangs(&surfaces.sheets, &ground, &points, 20.0);
             assert!(
-                over <= 0.25,
+                over <= 0.15,
                 "fall {fall}, turn {turn}: {over:.2} m in the air at {at:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn a_river_fitted_at_its_bends_stays_wet() {
+    for fall in [0.04, 0.1, 0.2] {
+        let (net, base, points) = falling_bends(fall, 40.0);
+        let (surfaces, ground, _) = lay(&net, &base);
+        for pair in points.windows(2) {
+            for k in 0..30 {
+                let share = f64::from(k) / 30.0;
+                let p = (
+                    pair[0].0 + (pair[1].0 - pair[0].0) * share,
+                    pair[0].1 + (pair[1].1 - pair[0].1) * share,
+                );
+                // the water starts and ends in the ground
+                if [points[0], points[points.len() - 1]]
+                    .iter()
+                    .any(|end| (end.0 - p.0).hypot(end.1 - p.1) < 20.0)
+                {
+                    continue;
+                }
+                let water = surfaces
+                    .sheets
+                    .iter()
+                    .filter_map(|sheet| sheet.surface_at(p))
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let deep = water - ground.sample_game(p.0, p.1);
+                assert!(deep > 0.05, "fall {fall}: {deep:.2} m of water at {p:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_piece_of_a_river_lies_in_the_sheet_it_shows() {
+    let mut leaning = 0;
+    // the wide one has rows side by side
+    for (fall, bed) in [(0.04, 15.0), (0.1, 15.0), (0.04, 30.0), (0.1, 30.0)] {
+        let (_, base, points) = falling_bends(fall, 40.0);
+        let net = one_reach("1#0", WaterClass::River, bed, points);
+        let (surfaces, _, _) = lay(&net, &base);
+        for object in &surfaces.objects {
+            if !object.model.contains("river_24_") {
+                continue;
+            }
+            let level = &surfaces.levels[&object.id];
+            leaning += usize::from(level.bank.abs() > 0.01);
+            let p = (object.x, object.y);
+            let height = level.height + RIVER_ORIGIN_BELOW_SURFACE_M;
+            let off = surfaces
+                .sheets
+                .iter()
+                .filter(|sheet| (sheet.bank - level.bank).abs() < 1e-6)
+                .filter_map(|sheet| sheet.surface_at(p))
+                .map(|surface| (surface - height).abs())
+                .fold(f64::INFINITY, f64::min);
+            assert!(off < 0.05, "a piece {off:.2} m off its sheet at {p:?}");
+        }
+    }
+    assert!(leaning > 0, "no piece leans");
+}
+
+#[test]
+fn a_river_is_not_fitted_onto_a_road() {
+    let (net, base, points) = falling_bends(0.1, 40.0);
+    let levels = levels_of(&net, &base);
+    let planes = lake_planes(&base, &net, &levels, &catalog());
+    let (carved, _) = carve(&base, &net, &levels, &BTreeMap::new(), 3.0, &planes);
+    // a road past the bends on either side, on the ground as it is dug
+    for aside in [-16.0, -13.0, 13.0, 16.0] {
+        for bend in &points[1..4] {
+            let roads: Vec<Carriageway> = (-25..=25)
+                .map(|k| {
+                    let at = (bend.0 + aside, bend.1 + f64::from(k));
+                    Carriageway {
+                        at,
+                        half_m: 2.0,
+                        height_m: carved.heightmap.sample_game(at.0, at.1),
+                        ford: false,
+                    }
+                })
+                .collect();
+            let beside = Beside {
+                roads: &roads,
+                ..Beside::NOTHING
+            };
+            let surfaces = surface_objects_beside(
+                &carved.heightmap,
+                &net,
+                &levels,
+                &planes,
+                &catalog(),
+                7,
+                &BTreeMap::new(),
+                &beside,
+            );
+            for road in &roads {
+                let over = surfaces
+                    .sheets
+                    .iter()
+                    .filter_map(|sheet| sheet.surface_at(road.at))
+                    .fold(f64::NEG_INFINITY, f64::max)
+                    - road.height_m;
+                assert!(
+                    over <= 0.03,
+                    "{over:.2} m of water on the road at {:?}, {aside} m aside",
+                    road.at
+                );
+            }
         }
     }
 }

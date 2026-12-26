@@ -889,8 +889,8 @@ fn a_reach_longer_than_the_nodes_can_follow_gives_a_warning() {
 
 #[test]
 fn a_river_with_one_open_side_covers_its_bed_and_a_stream_takes_the_closed_side() {
-    // The ground closes 3 m east of the line and never to the west. A river's piece reaches over the 7 m of its bed there and
-    // not much further, as its edge shows wherever it ends; a stream takes the closed side alone.
+    // The ground closes 3 m east of the line and never to the west. The water of a river reaches over the 7 m of its bed
+    // there, and is led down to the open ground from there; a stream takes the closed side alone.
     for (class, bed, open_ground, wide) in [
         (WaterClass::River, 14.0, 100.0, true),
         (WaterClass::Stream, 12.0, 100.6, false),
@@ -907,13 +907,23 @@ fn a_river_with_one_open_side_covers_its_bed_and_a_stream_takes_the_closed_side(
             .insert("1#0".to_string(), vec![(0.0, 101.0), (200.0, 101.0)]);
         let surfaces = lay_raw(&net, &base, &levels);
         assert!(surfaces.sheets.len() > 3, "{class:?}");
-        for sheet in &surfaces.sheets {
-            // a river's piece may lie beside its line, where its two sides need different widths
-            let west = 300.0 - (sheet.centre.0 - sheet.half_width_m);
+        for along in [130.0, 171.0, 200.0, 244.0] {
+            let west = (0..60)
+                .map(|k| f64::from(k) * 0.5)
+                .take_while(|west| {
+                    let p = (300.0 - west, along);
+                    surfaces.sheets.iter().any(|sheet| {
+                        sheet
+                            .surface_at(p)
+                            .is_some_and(|water| water > base.sample_game(p.0, p.1))
+                    })
+                })
+                .last()
+                .unwrap_or(0.0);
             assert_eq!(
-                (7.0..=10.0).contains(&west),
+                (7.0..=18.0).contains(&west),
                 wide,
-                "{class:?}: a piece reaches {west:.2} m to the west",
+                "{class:?}: the water reaches {west:.2} m to the west at {along}",
             );
         }
     }

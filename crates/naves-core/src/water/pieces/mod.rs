@@ -41,8 +41,11 @@
 //! far is left out. An end over other water stays: it falls into it.
 //!
 //! **A river lies low in its trough** (`RIVER_DRAWN_M` under the level its channel is planned for), so that the banks hide
-//! the edges of its flat sheets, and a sheet lies beside its line where the trough does. What a bend of a falling river still
-//! opens on its outside is closed with a small sheet.
+//! the edges of its flat sheets, and a sheet lies beside its line where the trough does. The chain lays the sheets level across, so
+//! that two of them differ at a joint in a bend of a falling river, by metres at the ends of the wide ones. The sheets are
+//! therefore fitted to each other after that (`fit`): tilted, leant, moved a little and narrowed until their edges lie in the
+//! ground or on other water, but not onto a road and with the line of the river as wet as before. What still opens is closed
+//! with small sheets, which go on in the plane of the one that hangs or lead down from its edge (`corner_sheets`).
 //!
 //! **No corner is to be seen.** An edge over the ground costs a piece dearly, and what corners are left over
 //! [`CORNER_OVER_M`] with no other water over them are told ([`crate::validate::Rule::WaterCorner`], [`shown_corners`]).
@@ -84,6 +87,7 @@
 mod clamp;
 mod corner_sheets;
 mod corners;
+mod fit;
 mod keep;
 mod lakes;
 mod reaches;
@@ -586,9 +590,6 @@ fn all_water(
         .collect()
 }
 
-/// How often the outsides of the bends are looked at for what still hangs.
-const CLOSING_ROUNDS: usize = 2;
-
 /// The levels of the lakes with water that the start and the end of `reach` lie in, for a small stream.
 fn lakes_beyond(
     net: &FlowNetwork,
@@ -645,18 +646,7 @@ fn close_sheets(
     else {
         return;
     };
-    // what one of them leaves open the next round closes
-    for _ in 0..CLOSING_ROUNDS {
-        let all = all_water(net, sheets, lakes);
-        let water = crate::water::wet::Sheets::of(&all);
-        let starts = firsts(sheets);
-        sheets
-            .par_iter_mut()
-            .zip(&starts)
-            .for_each(|(sheet, &first)| {
-                reaches::close_corners(base, sheet, keep, &water, first, shortest);
-            });
-    }
+    reaches::fit_rivers(base, sheets, keep, lakes, shortest);
 }
 
 /// The nodes where two reaches or more meet: the water goes on there.

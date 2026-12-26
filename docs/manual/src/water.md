@@ -75,7 +75,9 @@ no water.
 - Rivers and wide streams are laid with the straight water pieces (`river_24`, `stream_14`), lakes with
   the square planes (`lake_50x50`). The pieces are tilted with the bed, a wide stream up to 35°. The water of a river lies 0.6 m
   lower in its channel than the bank would allow, so that the banks hide the straight edges of the pieces, but not at a
-  ford; and small extra pieces close the outside of a bend where the river falls. Ahead
+  ford. Where a river falls and bends, its pieces are fitted to each other: tilted, moved by up to 3 m and narrowed until
+  their edges lie in the ground or on the water below, never over a road. What would still show an edge there gets a small extra
+  piece that goes on in its plane or falls from its edge to the next water, as a short rapid. Ahead
   of a fall or weir the water of a river comes down before it, so that it runs no steeper than 8° or, for a higher one,
   15°; where that does not do, it is a rapid of up to 30°. **A
   steeper bed of a river or wide stream has no water**: it is a dry rocky gully with groups of boulders, and the water above and below ends under

@@ -511,13 +511,13 @@ fn a_stream_that_ends_in_nothing_runs_out() {
 
 #[test]
 fn a_river_that_flows_into_lower_water_is_a_step_that_is_told() {
-    // the river ends at the shore of a lake half a metre lower; the ground beside both stands over the water, so that the lake
+    // the river ends at the shore of a lake two and a half metres lower, more than its last sheet can come down; the ground beside both stands over the water, so that the lake
     // has a shore and the river no edge that shows
     let base = grid(1.0, 600.0, |x, y| {
         let river = (x - 300.0).abs() < 6.0 && y <= 200.0;
         let lake = (x - 300.0).abs() < 40.0 && (199.5..=240.5).contains(&y);
         if lake {
-            499.0
+            497.0
         } else if river {
             // the bed runs out where the river starts
             499.0 + 2.3 * ((115.0 - y) / 15.0).clamp(0.0, 1.0)
@@ -535,7 +535,7 @@ fn a_river_that_flows_into_lower_water_is_a_step_that_is_told() {
     net.lakes
         .push(lake_of("lake", rectangle((300.0, 220.0), 80.0, 41.0, 0.0)));
     let mut levels = levels_of(&net, &base);
-    levels.lake_level.insert("lake".to_string(), 500.5);
+    levels.lake_level.insert("lake".to_string(), 498.5);
     levels
         .reach_surface
         .insert("1#0".to_string(), vec![(0.0, 501.0), (100.0, 501.0)]);
@@ -553,7 +553,11 @@ fn a_river_that_flows_into_lower_water_is_a_step_that_is_told() {
         .filter(|v| v.rule == Rule::WaterStep)
         .collect();
     assert_eq!(told.len(), 1, "{:?}", surfaces.findings);
-    assert!(told[0].message.contains("0.50 m"), "{}", told[0].message);
+    assert!(
+        told[0].message.contains("steps down"),
+        "{}",
+        told[0].message
+    );
     assert!((told[0].at.1 - 200.0).abs() < 1.0);
     assert_eq!(surfaces.counts.steps, 1);
     const { assert!(STEP_JOINT_M < 0.5) };
