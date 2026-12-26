@@ -95,6 +95,8 @@ mod shore;
 mod stones;
 mod streambeds;
 
+pub(crate) use reaches::profile_at;
+
 pub use clamp::{
     LOWER_MIN_M, LOWER_STATION_M, LOWER_STATIONS_MAX, RIVER_DRAWN_M, lowered_levels,
     lowered_surface,
@@ -621,6 +623,10 @@ fn close_sheets(
         .par_iter_mut()
         .zip(&starts)
         .for_each(|(sheet, &first)| reaches::hide_corners(base, sheet, &water, first));
+    let shores = crate::water::wet::Sheets::of(lakes);
+    sheets
+        .par_iter_mut()
+        .for_each(|sheet| reaches::end_at_lakes(base, sheet, &shores));
     let Some(shortest) = models
         .get(&WaterClass::River)
         .and_then(|found| found.last())

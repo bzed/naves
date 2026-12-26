@@ -114,8 +114,6 @@ fn no_pipe_lies_where_one_does_or_where_no_culvert_is() {
     let both = of(&net, &spans, &[]);
     assert!(of(&net, &spans, &[(192.5, 200.0)]) < both);
     assert_eq!(of(&net, &Spans::new(), &[]), 0);
-    let (river, _, _) = stream(WaterClass::River, 8.0);
-    assert_eq!(of(&river, &spans, &[]), 0);
     // ground with no height
     let none = pipe_mouths(
         &net,
@@ -149,4 +147,50 @@ fn no_pipe_lies_where_no_water_is_seen_before_the_fill() {
     };
     assert!(west(1.0));
     assert!(!west(6.0));
+}
+
+#[test]
+fn a_river_that_the_ground_closes_runs_through_pipes_at_its_own_height() {
+    let (net, levels, spans) = stream(WaterClass::River, 10.0);
+    // the pieces of a river lie 0.6 m under its level
+    let water = levels.reach_surface["w"][0].1 - 0.6;
+    let ground = fill(water, 2.5, 1.0);
+    let pipes = pipe_mouths(&net, &levels, &spans, &pipe(), &ground, &|_| true, &[]);
+    let (west, east): (Vec<_>, Vec<_>) = pipes.iter().partition(|p| p.object.x < 200.0);
+    assert!(!west.is_empty() && !east.is_empty(), "{pipes:?}");
+    for pipe_at in &pipes {
+        let bottom = pipe_at.height - 0.23 * pipe_at.object.scale;
+        let width = pipe_at.object.scale * 2.46;
+        assert!(
+            bottom < water && bottom + width > water + 0.4,
+            "{pipe_at:?}"
+        );
+    }
+}
+
+#[test]
+fn a_river_runs_into_a_flatter_bank_than_a_stream() {
+    for (class, bed_m, under, expected) in [
+        (WaterClass::Stream, 4.0, 0.0, false),
+        (WaterClass::River, 10.0, 0.6, true),
+    ] {
+        let (net, levels, spans) = stream(class, bed_m);
+        let water = levels.reach_surface["w"][0].1 - under;
+        let ground = fill(water, 1.0, 3.0);
+        let pipes = pipe_mouths(&net, &levels, &spans, &pipe(), &ground, &|_| true, &[]);
+        assert_eq!(!pipes.is_empty(), expected, "{class:?}: {pipes:?}");
+    }
+}
+
+#[test]
+fn no_row_of_pipes_lies_bare_on_a_flat_before_the_bank() {
+    let (net, levels, spans) = stream(WaterClass::River, 10.0);
+    let water = levels.reach_surface["w"][0].1 - 0.6;
+    // 4.5 m of ground just over the water, and a wall behind it
+    let ground = |p: Pt| {
+        let off = (p.0 - 200.0).abs();
+        water + (13.0 - off).clamp(-0.5, 0.15) + (8.5 - off).clamp(0.0, 0.5) * 6.0
+    };
+    let pipes = pipe_mouths(&net, &levels, &spans, &pipe(), &ground, &|_| true, &[]);
+    assert_eq!(pipes, Vec::new());
 }

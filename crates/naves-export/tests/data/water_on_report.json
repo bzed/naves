@@ -104,7 +104,7 @@
       "city": 0.30064734098492885,
       "mud": 0.04006520099053907
     },
-    "largest_miss_m": 0.0010725634224968417,
+    "largest_miss_m": 0.07760036380318525,
     "lots": {
       "access_cut": 0,
       "enabled": true,
@@ -129,7 +129,7 @@
     },
     "max_cut_m": 0.81817626953125,
     "max_fill_m": 1.471099853515625,
-    "max_grade": 0.0018146221454326931,
+    "max_grade": 0.006806640624999989,
     "median_deviation_m": 4.412378852824695e-14,
     "not_drivable_m": 0.0,
     "open": 0,
@@ -186,10 +186,22 @@
       "y": 882.1267452712694
     },
     {
-      "message": "the water of 404#0 stands up to 1.72 m over the ground at the edge of its pieces along 16 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
+      "message": "the water of 400#0 stands up to 1.68 m over the ground at the edge of its pieces along 60 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
       "rule": "water_leak",
-      "x": 777.0216605666942,
-      "y": 880.5182811935572
+      "x": 740.9459095390533,
+      "y": 866.6228641414317
+    },
+    {
+      "message": "the water of 404#0 stands up to 1.70 m over the ground at the edge of its pieces along 16 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
+      "rule": "water_leak",
+      "x": 779.020982337125,
+      "y": 880.4661999274315
+    },
+    {
+      "message": "the water of 404#0 steps down more than 0.3 m at 1 joint of its pieces, 0.62 m at the worst",
+      "rule": "water_step",
+      "x": 750.2060480285883,
+      "y": 890.7153751234949
     }
   ],
   "water": {
@@ -222,13 +234,6 @@
     "deepest_cuts": [],
     "hidden": [
       {
-        "length_m": 2.997728154955493,
-        "river": true,
-        "water": "400#0",
-        "x": 959.222866697379,
-        "y": 868.7408183987658
-      },
-      {
         "length_m": 2.9751442664060512,
         "river": false,
         "water": "407#0",
@@ -241,20 +246,6 @@
         "water": "407#0",
         "x": 248.2715822208594,
         "y": 457.9622295594793
-      },
-      {
-        "length_m": 2.9453184701409922,
-        "river": true,
-        "water": "404#0",
-        "x": 750.8308263595356,
-        "y": 892.7317896429723
-      },
-      {
-        "length_m": 2.9453184701409922,
-        "river": true,
-        "water": "404#0",
-        "x": 749.6036590389883,
-        "y": 845.6226749373326
       },
       {
         "length_m": 2.930789323197005,
@@ -286,7 +277,7 @@
     },
     "rivers": {
       "culvert_km": 0.0,
-      "hidden_km": 0.008888365095237478,
+      "hidden_km": 0.0,
       "streambed_km": 0.0,
       "water_km": 0.40080460812218954
     },

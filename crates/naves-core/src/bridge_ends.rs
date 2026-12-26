@@ -310,7 +310,7 @@ fn road_at(strip: &RoadStrip, p: Pt, beside_m: f64) -> Option<f64> {
 }
 
 /// Whether the deck of `span` lies at `p` at about the height `road`.
-fn on_deck(span: &BridgeSpan, p: Pt, road: f64) -> bool {
+pub(crate) fn on_deck(span: &BridgeSpan, p: Pt, road: f64) -> bool {
     span.locate(p).is_some_and(|(along, across)| {
         along >= -DECK_EDGE_M
             && along <= span.length() + DECK_EDGE_M

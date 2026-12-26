@@ -254,39 +254,45 @@ fn a_river_is_not_fitted_onto_a_road() {
 #[test]
 fn the_shore_of_a_river_aslant_to_the_grid_is_no_saw() {
     let base = grid(4.0, 600.0, |_, y| 500.0 - 0.002 * y);
-    for turn in [20.0, 35.0, 45.0_f64] {
-        // the line of a river 15 m wide
-        let points = bent_line((150.0, 100.0), &[turn], 350.0);
-        let net = river(points);
-        let (surfaces, ground, _) = lay(&net, &base);
-        let (sin, cos) = turn.to_radians().sin_cos();
-        // how far from the line the water reaches, metre by metre
-        let shore: Vec<f64> = (60..290)
-            .map(|along| {
-                let along = f64::from(along);
-                (0..100)
-                    .map(|k| f64::from(k) * 0.2)
-                    .take_while(|out| {
-                        let p = (
-                            150.0 + along * sin + out * cos,
-                            100.0 + along * cos - out * sin,
-                        );
-                        let ground = ground.sample_game(p.0, p.1);
-                        surfaces
-                            .sheets
-                            .iter()
-                            .any(|sheet| sheet.surface_at(p).is_some_and(|water| water > ground))
-                    })
-                    .last()
-                    .unwrap_or(0.0)
-            })
-            .collect();
-        let narrow = shore.iter().copied().fold(f64::INFINITY, f64::min);
-        let wide = shore.iter().copied().fold(0.0, f64::max);
-        assert!(
-            narrow > 6.0 && wide - narrow <= 4.0,
-            "turn {turn}: the shore lies {narrow:.1} to {wide:.1} m from the line"
-        );
+    // a wide river and one two cells wide: its bed, and where the shore lies at least and how far it wanders at most
+    for (bed_m, least, wander) in [
+        (15.0, 6.0, 4.0),
+        (8.0, 3.2, 3.6),
+        (7.9, 3.2, 3.6),
+        (6.8, 2.8, 3.6),
+    ] {
+        for turn in [20.0, 35.0, 45.0_f64] {
+            let points = bent_line((150.0, 100.0), &[turn], 350.0);
+            let net = one_reach("1#0", WaterClass::River, bed_m, points);
+            let (surfaces, ground, _) = lay(&net, &base);
+            let (sin, cos) = turn.to_radians().sin_cos();
+            // how far from the line the water reaches, metre by metre
+            let shore: Vec<f64> = (60..290)
+                .map(|along| {
+                    let along = f64::from(along);
+                    (0..100)
+                        .map(|k| f64::from(k) * 0.2)
+                        .take_while(|out| {
+                            let p = (
+                                150.0 + along * sin + out * cos,
+                                100.0 + along * cos - out * sin,
+                            );
+                            let ground = ground.sample_game(p.0, p.1);
+                            surfaces.sheets.iter().any(|sheet| {
+                                sheet.surface_at(p).is_some_and(|water| water > ground)
+                            })
+                        })
+                        .last()
+                        .unwrap_or(0.0)
+                })
+                .collect();
+            let narrow = shore.iter().copied().fold(f64::INFINITY, f64::min);
+            let wide = shore.iter().copied().fold(0.0, f64::max);
+            assert!(
+                narrow > least && wide - narrow <= wander,
+                "bed {bed_m}, turn {turn}: the shore lies {narrow:.1} to {wide:.1} m from the line"
+            );
+        }
     }
 }
 
@@ -438,9 +444,94 @@ fn a_stream_is_seen_to_run_into_its_lake() {
                     water < ground.sample_game(p.0, p.1) + 0.03
                 })
                 .collect();
-            assert_eq!(dry, Vec::<i32>::new(), "fall {fall}, heading {heading}");
+            // its last piece ends in the ground of the shore
+            assert!(dry.len() <= 3, "fall {fall}, heading {heading}: {dry:?}");
         }
     }
+}
+
+/// The metres of the outline of the streambeds of `water` that lie on seen water of the lake: no more than 2 cm under its
+/// surface. A bed goes on 2 m past its flat part at either end and comes down by 0.6 m there, at scale 1. And the square metres of
+/// their flat parts over the bed of the lake, which show under its clear water too.
+fn over_the_lake(surfaces: &Surfaces, ground: &Heightmap, water: &str, lake: &str) -> (f64, f64) {
+    let level = |p: Pt| {
+        let of_lake = surfaces.sheets.iter().filter(|sheet| sheet.water == lake);
+        of_lake
+            .filter_map(|sheet| sheet.surface_at(p))
+            .find(|level| *level > ground.sample_game(p.0, p.1) + 0.02)
+    };
+    let (mut metres, mut square) = (0.0, 0.0);
+    for sheet in surfaces.sheets.iter().filter(|sheet| sheet.water == water) {
+        let (long, wide) = (sheet.half_length_m, sheet.half_width_m);
+        // the piece of the bends is 6 m wide and 8 m long without its ends, the others are 14 m wide
+        let bend = (long / wide - 4.0 / 3.0).abs() < 0.04;
+        let scale = if bend { wide / 3.0 } else { wide / 7.0 };
+        let end = long + 2.0 * scale;
+        for k in -20..=20 {
+            let share = f64::from(k) / 20.0;
+            for (along, across, drop, step) in [
+                (end, share * wide, 0.6 * scale, wide / 20.0),
+                (-end, share * wide, 0.6 * scale, wide / 20.0),
+                (share * long, wide, 0.0, long / 20.0),
+                (share * long, -wide, 0.0, long / 20.0),
+            ] {
+                let p = (
+                    sheet.centre.0 + sheet.along.0 * along - sheet.along.1 * across,
+                    sheet.centre.1 + sheet.along.1 * along + sheet.along.0 * across,
+                );
+                let own = sheet.surface_m + along * sheet.slope - across * sheet.bank - drop;
+                if level(p).is_some_and(|level| own > level - 0.02) {
+                    metres += step;
+                }
+            }
+            for step in -20..=20 {
+                let (along, across) = (f64::from(step) / 20.0 * long, share * wide);
+                let p = (
+                    sheet.centre.0 + sheet.along.0 * along - sheet.along.1 * across,
+                    sheet.centre.1 + sheet.along.1 * along + sheet.along.0 * across,
+                );
+                let own = sheet.surface_m + along * sheet.slope - across * sheet.bank;
+                if level(p).is_some() && own > ground.sample_game(p.0, p.1) + 0.02 {
+                    square += long * wide / 400.0;
+                }
+            }
+        }
+    }
+    (metres, square)
+}
+
+#[test]
+fn no_edge_of_a_stream_lies_on_the_lake_it_meets() {
+    let centre = (300.0, 300.0);
+    let mut on_the_lake = Vec::new();
+    for fall in [0.0, 0.01, 0.05, 0.2] {
+        for heading in [0.0, 20.0, 45.0_f64] {
+            for offset in [0.0, 25.0, 45.0_f64] {
+                let (sin, cos) = heading.to_radians().sin_cos();
+                let base = grid(4.0, 600.0, |x, y| {
+                    let along = (x - centre.0) * sin + (y - centre.1) * cos;
+                    500.0 + fall * (-60.0 - along).max(0.0)
+                });
+                let half_chord = (60.0_f64 * 60.0 - offset * offset).sqrt();
+                let start = (
+                    centre.0 + offset * cos - 200.0 * sin,
+                    centre.1 - offset * sin - 200.0 * cos,
+                );
+                let line = bent_line(start, &[heading], 200.5 - half_chord);
+                let mut net = one_reach("1#0", WaterClass::Stream, 3.0, line);
+                net.lakes = vec![lake_of("osm/way/9", circle(centre, 60.0, 60))];
+                net.reaches[0].downstream = Some(NodeRef::Lake("osm/way/9".to_owned()));
+                let (surfaces, ground, _) = lay(&net, &base);
+                let (metres, square) = over_the_lake(&surfaces, &ground, "1#0", "osm/way/9");
+                if metres > 0.5 || square > 7.0 {
+                    on_the_lake.push(format!(
+                        "{fall} {heading} {offset}: {metres:.1} m, {square:.1} m2"
+                    ));
+                }
+            }
+        }
+    }
+    assert_eq!(on_the_lake, Vec::<String>::new());
 }
 
 #[test]

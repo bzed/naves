@@ -146,8 +146,8 @@ fn v_height(distance: f64, bed: f64, bank_top: f64, slope: f64) -> f64 {
 }
 
 /// Half the width of the narrowest bed of a river that gets even banks, in metres: in a narrower one the banks of both sides
-/// would leave no floor.
-const EVEN_BANK_MIN_M: f64 = 6.0;
+/// would leave no floor of a cell.
+const EVEN_BANK_MIN_M: f64 = 3.3;
 
 /// How far outside the edge of the bed such a bank reaches the bank top, in metres: the water keeps its width with it.
 const EVEN_BANK_OUT_M: f64 = 1.6;
@@ -1357,7 +1357,8 @@ fn dig_reach(
                 .get(&vertex)
                 .is_none_or(|&(_, along)| !taken.clears(vertex, along, SpanKind::LeftOut))
     });
-    let bank = Bank::of(reach, bed_half, cell);
+    // the V of a river that is hardly narrower than two cells has the banks of its own width
+    let bank = Bank::of(reach, bed_m / 2.0, cell);
     for (&vertex, &(distance, along)) in &nearest {
         if left_out(along) || roads.contains(&vertex) {
             continue;

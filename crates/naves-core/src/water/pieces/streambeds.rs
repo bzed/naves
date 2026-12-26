@@ -21,7 +21,7 @@ const SLAB_BELOW_M: f64 = 0.14;
 
 /// How far the slab and its water bend down towards either end, and over how many metres, at scale 1.
 pub(super) const SKIRT_M: f64 = 2.0;
-const SKIRT_DROP_M: f64 = 0.6;
+pub(super) const SKIRT_DROP_M: f64 = 0.6;
 
 /// The scales a streambed is laid at: Chernarus uses 0.51 to 1.55, nine in ten of them between 0.76 and 1.26.
 pub(super) const BED_MIN_SCALE: f64 = 0.55;

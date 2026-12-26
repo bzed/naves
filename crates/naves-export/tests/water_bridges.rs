@@ -181,6 +181,10 @@ fn a_crossing_with_no_room_is_a_causeway() {
         let ground = f64::from(built.heightmap.sample(q.0, q.1).height);
         assert!(ground > SURFACE_M, "at dx {dx}: {ground:.2} m");
     }
+    // which closes the river, and that is told
+    let closed = found(&built, Rule::RiverClosed);
+    let near = |v: &&&Violation| (v.at.0 - place.0).hypot(v.at.1 - place.1) < 10.0;
+    assert_eq!(closed.iter().filter(near).count(), 1, "{closed:?}");
     assert!(
         found(&built, Rule::RoadInWater).is_empty(),
         "{:?}",
