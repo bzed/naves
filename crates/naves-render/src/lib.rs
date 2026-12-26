@@ -4,6 +4,7 @@
 //! Náves 3D view: the camera, the terrain tiles and the wgpu renderer.
 mod camera;
 mod gpu;
+mod models;
 mod objects;
 mod objects_gpu;
 mod terrain;
@@ -13,6 +14,10 @@ pub use glam::{DVec2, DVec3};
 pub use gpu::{
     AMBIENT, DEPTH_CLEAR, Drape, MAX_LAYERS, OffscreenRenderer, RenderError, Renderer,
     SUN_ELEVATION_DEG, Scene, render_offscreen,
+};
+pub use models::{
+    MAX_TEXTURE_SIDE, MeshError, MeshSurface, ModelMesh, ModelTexture, ModelVertex, SurfaceLook,
+    TextureUse,
 };
 pub use objects::{
     Hit, Instance, Marks, ObjectKey, ObjectSet, Objects, Picked, StandInKind, Tile, Tiling, pick,
