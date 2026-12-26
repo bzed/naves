@@ -224,20 +224,19 @@ pub const SMALL_STREETS_ENABLED: bool = false;
 /// them. Bridges and roundabouts too. A road with `naves:keep=yes` stays. A street made small is marked as
 /// `small_street`: it has the width of the 7 m family and counts as a town street otherwise (rank, level crossings, car
 /// parks). [`classify`] is not changed: the editor sees the classes of OpenStreetMap, and the build
-/// calls this where its switch is on. The streets are laid with the pieces of `look`: the build takes the grey ones.
-pub fn small_streets(features: &mut [Feature], look: RoadLook) {
+/// calls this where its switch is on. The colour is not decided here: which roads are grey depends on the villages and
+/// towns (see [`crate::buildings::network::grey_roads`]).
+pub fn small_streets(features: &mut [Feature]) {
     for feature in features {
         if let FeatureKind::Road {
             family: family @ Family::City,
             held: false,
             small_street,
-            look: own_look,
             ..
         } = &mut feature.kind
         {
             *family = Family::Asf3;
             *small_street = true;
-            *own_look = look;
         }
     }
 }

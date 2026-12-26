@@ -27,6 +27,7 @@ use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::sign::{BIPrivateKey, BISignVersion, signature_path};
 use dayzmake_core::warning::Warnings;
 use naves_core::bridgekind::{BridgeFit, BridgeKind};
+use naves_core::buildings::network::ChangedRoad;
 use naves_core::catalog::{
     PARTS_PREFIX, PieceCatalog, SAKHAL_PARTS_PREFIX, model_key, rail, water,
 };
@@ -1559,6 +1560,43 @@ fn simplify_json(clean: &CleanReport) -> serde_json::Value {
     })
 }
 
+/// `roads.streets` of `build/report.json`: how many roads each rule of the buildings changed and over what length, and
+/// every road that changed.
+fn streets_json(changed: &[ChangedRoad]) -> serde_json::Value {
+    let mut totals: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
+    for (rule, metres) in changed.iter().flat_map(|road| &road.rules) {
+        let entry = totals.entry(rule).or_default();
+        entry.0 += 1;
+        entry.1 += metres;
+    }
+    let tenth = |metres: f64| (metres * 10.0).round() / 10.0;
+    let list: Vec<serde_json::Value> = changed
+        .iter()
+        .map(|road| {
+            let metres: BTreeMap<&str, f64> = road
+                .rules
+                .iter()
+                .map(|(rule, metres)| (*rule, tenth(*metres)))
+                .collect();
+            let mut entry = serde_json::json!({ "road": road.road, "metres_by_rule": metres });
+            if let (Some(name), Some(object)) = (&road.name, entry.as_object_mut()) {
+                object.insert("name".to_string(), name.clone().into());
+            }
+            entry
+        })
+        .collect();
+    let rules: BTreeMap<&str, serde_json::Value> = totals
+        .into_iter()
+        .map(|(rule, (roads, metres))| {
+            (
+                rule,
+                serde_json::json!({ "roads": roads, "metres": tenth(metres) }),
+            )
+        })
+        .collect();
+    serde_json::json!({ "rules": rules, "changed": list })
+}
+
 /// `roads.lots` of `build/report.json`: what the lot stage did, or that it is off. `clean` is the clean-up of the
 /// same graph: it holds the roads the lot step removed, the access roads it cut and the stretches that stay as through
 /// roads. Figures that need a surface are `null` for a lot that has none.
@@ -1743,6 +1781,11 @@ fn write_report(
             "lots".to_string(),
             lots_json(generated.lots.as_ref(), &generated.clean),
         );
+    }
+    if let (Some(object), Some(changed)) =
+        (roads.as_object_mut(), generated.changed_roads.as_deref())
+    {
+        object.insert("streets".to_string(), streets_json(changed));
     }
     let mut report = serde_json::json!({
         "height_solve": project.roads.height_solve.as_str(),

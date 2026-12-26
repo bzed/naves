@@ -141,6 +141,7 @@ fn run_on(
     };
     fitted_graph_switched(
         features,
+        &naves_core::buildings::network::RoadChanges::default(),
         &synthetic_catalog(),
         ground,
         stages,

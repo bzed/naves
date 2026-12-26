@@ -19,8 +19,10 @@ use naves_core::bridgekind::{
     BridgeFit, BridgeLine, BridgeWater, choose, crossing_thickness, deck_thickness,
     fit_bridges_with_rails, fit_spanning_bridges,
 };
+use naves_core::buildings::network::{ChangedRoad, RoadChanges, apply, changed_roads, grey_roads};
+use naves_core::buildings::{groups, read_sites};
 use naves_core::catalog::{
-    BridgeModel, Family, PieceCatalog, RoadLook, SAKHAL_PARTS_PREFIX, model_key, same_model,
+    BridgeModel, Family, PieceCatalog, SAKHAL_PARTS_PREFIX, model_key, same_model,
 };
 use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_walkable};
 use naves_core::conform::{
@@ -566,6 +568,8 @@ pub struct Generated {
     pub violations: Vec<Violation>,
     /// The numbers.
     pub stats: RoadStats,
+    /// The roads that the rules of the buildings changed; `None` with the small streets off.
+    pub changed_roads: Option<Vec<ChangedRoad>>,
     /// The junction pieces of the placed roads and the crossings without one: what a change of the road widths is
     /// measured with (not part of `build/report.json`).
     pub junctions: JunctionCounts,
@@ -668,6 +672,8 @@ struct Roads {
 /// The roads and streams read from OpenStreetMap, with the hand-made edits applied.
 struct Read {
     features: Vec<Feature>,
+    /// What the rules of the buildings change on the roads of `features`: nothing without the small streets.
+    changes: RoadChanges,
     /// Streams, rivers and canals in map metres: what road planning crosses only as often as the drawn line does.
     water: Vec<Vec<(f64, f64)>>,
     /// The water under bridges and dips: the lines of `water` and the ditches and drains, each with its kind and
@@ -1048,6 +1054,7 @@ fn read_features(
     };
     Ok(Read {
         features,
+        changes: RoadChanges::default(),
         water_features,
         water_areas,
         ford_ways: ford_ways(data, water),
@@ -1124,6 +1131,12 @@ impl BuildRead {
         &mut self.read.features
     }
 
+    /// What the rules of the buildings change on the roads of [`BuildRead::features`].
+    #[must_use]
+    pub fn changes(&self) -> &RoadChanges {
+        &self.read.changes
+    }
+
     /// The streams, rivers and canals in map metres: what road planning crosses only as often as the drawn line does.
     #[must_use]
     pub fn water(&self) -> &[Vec<(f64, f64)>] {
@@ -1137,9 +1150,31 @@ impl BuildRead {
     }
 }
 
+/// Rule 1 of the buildings design (6.6): makes the town streets of `read` small and, unless `pieces` are the brown
+/// ones, notes which parts of its 7 m roads are grey. The villages and towns come from the buildings of OpenStreetMap,
+/// whether the build places buildings or not; without `data` every road is brown. Returns every road that changed.
+fn change_streets(
+    read: &mut Read,
+    pieces: StreetPieces,
+    data: Option<&OsmData>,
+    frame: &MapGeo,
+    scale: &naves_core::project::Scale,
+) -> Vec<ChangedRoad> {
+    let _span = tracing::debug_span!("stage.change_streets").entered();
+    small_streets(&mut read.features);
+    let graph = build_graph(&read.features);
+    if let Some(data) = data.filter(|_| pieces.has_grey()) {
+        let sites = read_sites(data, frame, scale).sites;
+        let found = groups(&sites, scale);
+        grey_roads(&graph, &sites, &found, scale, &mut read.changes);
+    }
+    let name = |way: i64| data?.ways.get(&way)?.tags.get("name").cloned();
+    changed_roads(&read.features, &graph, &read.changes, &name)
+}
+
 /// Reads the project like the build does (`edits/ways.toml` applied; the railways only with `rail`, the water only with
 /// `water`), for [`plan_roads_as_built`]. The town streets are made small where the build's switch is on
-/// (`SMALL_STREETS_ENABLED`).
+/// (`SMALL_STREETS_ENABLED`), and the 7 m roads inside villages and towns grey.
 ///
 /// # Errors
 /// [`BuildError`] as the build's own read: a damaged edits file, a projection that cannot be made.
@@ -1164,7 +1199,13 @@ pub fn read_as_built(
     )
     .map(|mut read| {
         if SMALL_STREETS_ENABLED {
-            small_streets(&mut read.features, RoadLook::Grey);
+            change_streets(
+                &mut read,
+                StreetPieces::default(),
+                data,
+                frame,
+                &project.scale,
+            );
         }
         BuildRead { read }
     })
@@ -1229,6 +1270,7 @@ pub fn plan_roads_as_built_switched(
         .flatten();
     plan_roads_from(
         &read.features,
+        &read.changes,
         catalog,
         base,
         &read.water,
@@ -2587,7 +2629,7 @@ impl FittedGraph {
     }
 }
 
-/// What the small streets are laid with ([`Stages::small_streets`]). The build takes [`StreetPieces::Grey`]; the others
+/// What the 7 m roads inside villages and towns are laid with ([`Stages::small_streets`]). The build takes [`StreetPieces::Grey`]; the others
 /// are for measurements (the `building-check` example) and no setting of a project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StreetPieces {
@@ -2602,11 +2644,9 @@ pub enum StreetPieces {
 }
 
 impl StreetPieces {
-    fn look(self) -> RoadLook {
-        match self {
-            StreetPieces::Brown => RoadLook::Own,
-            StreetPieces::Grey | StreetPieces::GreyBrownSideArms => RoadLook::Grey,
-        }
+    /// Whether the roads inside villages and towns are grey.
+    fn has_grey(self) -> bool {
+        self != StreetPieces::Brown
     }
 }
 
@@ -2648,10 +2688,11 @@ pub struct Stages {
     /// The power line stage: poles and wires (`POWER_ENABLED`).
     pub power: bool,
     /// The small streets: `residential`, `living_street` and `service` roads are built 7 m wide
-    /// ([`naves_core::features::small_streets`], `SMALL_STREETS_ENABLED`). The build applies it where it reads the
-    /// features, so the planning functions that take features ([`plan_roads`], [`fitted_graph`]) do not look at it.
+    /// ([`naves_core::features::small_streets`], `SMALL_STREETS_ENABLED`), and every 7 m road inside a village or town is
+    /// grey ([`grey_roads`]). The build does both where it reads the features, so the planning functions that take
+    /// features ([`plan_roads`], [`fitted_graph`]) do not look at it.
     pub small_streets: bool,
-    /// The pieces the small streets are laid with; read only where they are on.
+    /// The pieces of the 7 m roads inside villages and towns; read only where the small streets are on.
     pub street_pieces: StreetPieces,
     /// The forest object stage: hunting stands, feeding places, wood piles, beetle traps and anthills
     /// (`FOREST_OBJECTS_ENABLED`). It needs the forest outline: without `vegetation` it has no effect.
@@ -2826,6 +2867,7 @@ pub fn fitted_graph_with_rail(
 ) -> FittedGraph {
     fitted_graph_switched(
         features,
+        &RoadChanges::default(),
         catalog,
         base,
         stages,
@@ -2857,6 +2899,8 @@ fn squared_if(
 /// [`fitted_graph_from`] with the switches of the clean-up's simplification steps as an argument instead of the
 /// constants (`ISLANDS_ENABLED` and the others of [`netclean`]). For tests and measurement of a step before it is
 /// switched on; there is no command line or project option for it.
+///
+/// `changes` is what the buildings change on the roads, by the stretches of the graph of `features` ([`apply`]).
 #[must_use]
 #[expect(
     clippy::too_many_arguments,
@@ -2865,6 +2909,7 @@ fn squared_if(
 )]
 pub fn fitted_graph_switched(
     features: &[Feature],
+    changes: &RoadChanges,
     catalog: &PieceCatalog,
     base: &Heightmap,
     stages: Stages,
@@ -2879,6 +2924,8 @@ pub fn fitted_graph_switched(
     // The railways are put aside while the road stages run (they get the join step when the graph is built and the cut at
     // the map's edge when the features are made, nothing else), and come back with the final graph. rails: Task 5.
     let (road_graph, rails) = split_rails(&build_graph(features));
+    // what the buildings change on the roads, before anything reads the graph
+    let road_graph = apply(&road_graph, changes);
     // a roundabout smaller than `ROUNDABOUT_KEEP_M` or than the tightest arc of its surface is a plain crossing
     let (roundabouts_collapsed, roundabouts) =
         collapse_small_rings(&road_graph, &|f| catalog.tightest_arc(f));
@@ -3506,6 +3553,7 @@ pub fn plan_roads_switched(
     let catalog = catalog.with_fresh_fits();
     plan_roads_from(
         features,
+        &RoadChanges::default(),
         &catalog,
         base,
         water,
@@ -3569,7 +3617,8 @@ fn water_areas(lakes: &[LandPolygon], frame: &MapGeo) -> Vec<naves_core::corrido
 /// under the OpenStreetMap bridges ([`bridge_water_lines`]): a line that crosses a bridge is something underneath
 /// it, so the bridge is split around the part that spans it (see [`fit_bridges_with_water`]), and a dip over one is
 /// reported rather than filled ([`naves_core::dips::decide`]; with no `bridge_water` the dips read `water`). After the
-/// corridor step every reader takes these lines as built ([`FittedGraph::water_as_built`]).
+/// corridor step every reader takes these lines as built ([`FittedGraph::water_as_built`]). `changes` is as for
+/// [`fitted_graph_switched`].
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -3577,6 +3626,7 @@ fn water_areas(lakes: &[LandPolygon], frame: &MapGeo) -> Vec<naves_core::corrido
 )]
 fn plan_roads_from(
     features: &[Feature],
+    changes: &RoadChanges,
     catalog: &PieceCatalog,
     base: &Heightmap,
     water: &[Vec<(f64, f64)>],
@@ -3618,6 +3668,7 @@ fn plan_roads_from(
             .map(|input| lines_off_spurs(bridge_water, input));
         fitted_graph_switched(
             features,
+            changes,
             catalog,
             base,
             stages,
@@ -8469,6 +8520,7 @@ fn place_roads(
         let _span = tracing::debug_span!("stage.place_roads").entered();
         plan_roads_from(
             features,
+            &read.changes,
             &catalog,
             base,
             &read.water,
@@ -10291,9 +10343,15 @@ pub(crate) fn generate_in_pool(
         progress,
     )?;
     // the town streets are made small before anything reads them: the roads, the lots, the ground and the plants
-    if stages.small_streets {
-        small_streets(&mut read.features, stages.street_pieces.look());
-    }
+    let changed_roads = stages.small_streets.then(|| {
+        change_streets(
+            &mut read,
+            stages.street_pieces,
+            osm_data.as_deref(),
+            &frame,
+            &project.scale,
+        )
+    });
     let (mut overrides, unprojected) = generated_edits(project_dir, &read.objects, &frame)?;
     let new_ids: BTreeSet<&ObjectId> = read.objects.objects.iter().map(|e| &e.object).collect();
     // what can be planted, before the long steps
@@ -11316,6 +11374,7 @@ pub(crate) fn generate_in_pool(
         pieces,
         violations,
         stats,
+        changed_roads,
         junctions: JunctionCounts::of(&roads.net),
         line_fit: naves_core::roadline::measure(&roads.net, &roads.graph),
         warnings,

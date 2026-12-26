@@ -776,6 +776,43 @@ fn write_project(
     p
 }
 
+/// A village of 21 houses at (500, 500): a tertiary road (way 700) runs through it from west to east, a residential
+/// street (way 701) from it to the south, and another one (way 702) lies far outside.
+pub fn project_village(proj: &Path) -> Project {
+    let mut nodes: Vec<(i64, f64, f64)> = vec![
+        (500, 50.0, 500.0),
+        (501, 500.0, 500.0),
+        (502, 950.0, 500.0),
+        (503, 500.0, 300.0),
+        (504, 100.0, 900.0),
+        (505, 300.0, 900.0),
+    ];
+    let mut ways: Vec<DrawnWay<'_>> = vec![
+        (
+            700,
+            vec![500, 501, 502],
+            vec![("highway", "tertiary"), ("name", "Dorfstraße")],
+        ),
+        (701, vec![501, 503], vec![("highway", "residential")]),
+        (702, vec![504, 505], vec![("highway", "residential")]),
+    ];
+    let north = (0..12).map(|k| (400.0 + 20.0 * f64::from(k), 520.0));
+    let south = (0..9).map(|k| (520.0, 470.0 - 20.0 * f64::from(k)));
+    for ((x, y), way) in north.chain(south).zip(800..) {
+        let first = way * 10;
+        let corners = [(-5.0, -4.0), (5.0, -4.0), (5.0, 4.0), (-5.0, 4.0)];
+        nodes.extend(
+            corners
+                .iter()
+                .zip(first..)
+                .map(|(d, node)| (node, x + d.0, y + d.1)),
+        );
+        let ring = vec![first, first + 1, first + 2, first + 3, first];
+        ways.push((way, ring, vec![("building", "yes")]));
+    }
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
+}
+
 /// Two rivers 45 m apart, the eastern one 25 m higher than the western, and a road fording both: no road can come down
 /// to the beds of both.
 pub fn project_water_fords_apart(proj: &Path) -> Project {

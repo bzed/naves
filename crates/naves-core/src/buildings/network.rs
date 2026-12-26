@@ -1,0 +1,599 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The roads that change with the buildings (design 6.6): the list of changes and how it is applied to the road graph,
+//! and the first rule that fills it, the grey roads inside villages and towns.
+//!
+//! All lengths along a stretch are map metres from its start, as the stretch was before any change.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rstar::primitives::{GeomWithData, Rectangle};
+use rstar::{AABB, RTree};
+
+use super::read::boxed;
+use super::{Group, GroupKind, Site};
+use crate::catalog::{Family, LineKind, RoadLook};
+use crate::features::{Feature, FeatureKind};
+use crate::flat::{LIMIT, Point, Rect};
+use crate::netclean::rebuilt;
+use crate::project::Scale;
+use crate::rail::along_line;
+use crate::reroute::PLAN_CROSSING_END_M;
+use crate::roadnet::{
+    EPS_M, RoadGraph, Stretch, angle_between, chains, first_free_node, polyline_length, rings,
+    slice_points,
+};
+
+/// So near to a building of a village or town, in real metres from the wall, a road is inside.
+const INSIDE_M: f64 = 40.0;
+/// A shorter gap between two parts inside, in real metres along the road, is grey too.
+const GAP_M: f64 = 150.0;
+/// A shorter part, in map metres along the road, keeps the colour of the road around it.
+const SHORT_M: f64 = 50.0;
+/// An edge nearer than this to an end of its stretch, in map metres, moves to that end.
+const END_M: f64 = 25.0;
+/// A closed loop shorter than this, in map metres, is of one colour: split, it would no longer be found as a turning
+/// loop that is too small to be built ([`crate::roadnet::collapse_small_rings`]).
+const LOOP_M: f64 = 200.0;
+/// An edge moves by up to twice this, in map metres, away from a place where the road turns back.
+const HAIRPIN_STEP_M: f64 = 5.0;
+
+/// A part of a line, in metres along it.
+type Part = (f64, f64);
+
+/// Why a road is changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoadRule {
+    /// Every 7 m road inside a village or town is laid with the grey pieces.
+    GreyRoad,
+    /// A road that ends in a farm or hamlet is gravel.
+    FarmRoad,
+    /// A service road stays only as far as something needs it.
+    ServiceRoad,
+    /// A driveway stays only up to a building that stays.
+    Driveway,
+    /// A street that leaves a block too narrow for houses goes.
+    NarrowBlock,
+}
+
+impl RoadRule {
+    /// The name in the report.
+    #[must_use]
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::GreyRoad => "grey_road",
+            Self::FarmRoad => "farm_road",
+            Self::ServiceRoad => "service_road",
+            Self::Driveway => "driveway",
+            Self::NarrowBlock => "narrow_block",
+        }
+    }
+}
+
+/// The name in the report of the rule that makes town streets small ([`crate::features::small_streets`]).
+const SMALL_STREET: &str = "small_street";
+
+/// What stays of a stretch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Extent {
+    /// Nothing.
+    Remove,
+    /// Only this part. An empty part removes the stretch; one that is no number changes nothing.
+    Cut {
+        /// Where it starts.
+        from_m: f64,
+        /// Where it ends.
+        to_m: f64,
+    },
+}
+
+/// What changes on one stretch.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StretchChange {
+    /// It becomes gravel.
+    pub gravel: Option<RoadRule>,
+    /// It is removed or cut.
+    pub extent: Option<(RoadRule, Extent)>,
+    /// The parts laid with the grey pieces ([`RoadRule::GreyRoad`]).
+    pub grey: Vec<(f64, f64)>,
+}
+
+/// The changes, by the ids of the stretches of [`crate::roadnet::build_graph`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RoadChanges {
+    /// By stretch id.
+    pub stretches: BTreeMap<String, StretchChange>,
+}
+
+/// A road that changed, for the report.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChangedRoad {
+    /// The way: `osm/way/<id>` or `user/way/<n>`.
+    pub road: String,
+    /// Its name.
+    pub name: Option<String>,
+    /// The metres each rule changed, by rule.
+    pub rules: BTreeMap<&'static str, f64>,
+}
+
+/// `parts` in ascending order, those less than `gap` apart made one. Empty parts are left out.
+fn joined(parts: impl IntoIterator<Item = Part>, gap: f64) -> Vec<Part> {
+    let mut sorted: Vec<Part> = parts.into_iter().filter(|(a, b)| b - a > EPS_M).collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut out: Vec<Part> = Vec::new();
+    for (from, to) in sorted {
+        match out.last_mut() {
+            Some(last) if from - last.1 < gap.max(EPS_M) => last.1 = last.1.max(to),
+            _ => out.push((from, to)),
+        }
+    }
+    out
+}
+
+fn clipped(parts: &[Part], (low, high): Part) -> impl Iterator<Item = Part> + '_ {
+    parts
+        .iter()
+        .map(move |&(from, to)| (from.max(low), to.min(high)))
+}
+
+/// The length of `parts` together.
+fn sum(parts: &[Part]) -> f64 {
+    parts.iter().map(|(from, to)| to - from).sum()
+}
+
+/// Whether the colour never changes on a stretch: a deck, a tunnel, a part of a roundabout and a small loop.
+fn is_whole(s: &Stretch, total: f64) -> bool {
+    s.bridge || s.tunnel || s.roundabout || (s.start == s.end && total < LOOP_M)
+}
+
+/// What a change makes of a stretch.
+struct Outcome {
+    /// What stays of it.
+    kept: Part,
+    gravel: Option<RoadRule>,
+    /// The grey parts of what stays, ascending and apart from each other.
+    grey: Vec<Part>,
+}
+
+/// What `change` makes of `s`, None if nothing of it stays. A held road stays as it is.
+fn outcome(s: &Stretch, change: &StretchChange) -> Option<Outcome> {
+    let total = polyline_length(&s.points);
+    let mut kept = (0.0, total);
+    if s.held {
+        return Some(Outcome {
+            kept,
+            gravel: None,
+            grey: Vec::new(),
+        });
+    }
+    match change.extent {
+        Some((_, Extent::Remove)) => return None,
+        Some((_, Extent::Cut { from_m, to_m })) if from_m.is_finite() && to_m.is_finite() => {
+            kept = (from_m.max(0.0), to_m.min(total));
+            if kept.1 - kept.0 <= EPS_M {
+                return None;
+            }
+        }
+        _ => {}
+    }
+    // only the 7 m family has grey pieces
+    let grey = if change.gravel.is_some() || s.family != Family::Asf3 {
+        Vec::new()
+    } else {
+        joined(clipped(&change.grey, kept), 0.0)
+    };
+    let grey = match grey[..] {
+        [] => grey,
+        // the edge moves to the nearer end
+        _ if is_whole(s, total) && 2.0 * sum(&grey) < kept.1 - kept.0 => Vec::new(),
+        _ if is_whole(s, total) => vec![kept],
+        _ => grey,
+    };
+    Some(Outcome {
+        kept,
+        gravel: change.gravel,
+        grey,
+    })
+}
+
+/// The graph with the changes made, for right after [`crate::roadnet::build_graph`] and
+/// [`crate::roadnet::split_rails`], before anything else reads it.
+///
+/// Of one stretch, a removal wins over everything else; then it is cut; then it becomes gravel, which also makes it no
+/// small street and drops its grey parts; then it is split at the ends of the grey parts. The parts of a split stretch
+/// are `<id>`, `<id>/look1`, `<id>/look2` in its direction. A bridge, a tunnel, a part of a roundabout and a small loop
+/// are never split: they are grey if at least half of what stays of them is. New ends get node ids above all others, in
+/// the order of the stretch ids and along each stretch. A held road is never changed. Changes that name no stretch are
+/// ignored; without changes the graph is the same.
+#[must_use]
+pub fn apply(graph: &RoadGraph, changes: &RoadChanges) -> RoadGraph {
+    if changes.stretches.is_empty() {
+        return graph.clone();
+    }
+    let mut next = first_free_node(graph);
+    let mut new_node = || {
+        let node = next;
+        next = next.saturating_add(1);
+        node
+    };
+    let mut stretches = Vec::with_capacity(graph.stretches.len());
+    for s in &graph.stretches {
+        let Some(change) = changes.stretches.get(&s.id) else {
+            stretches.push(s.clone());
+            continue;
+        };
+        let Some(Outcome { kept, gravel, grey }) = outcome(s, change) else {
+            continue;
+        };
+        let total = polyline_length(&s.points);
+        let mut s = s.clone();
+        if gravel.is_some() {
+            s.family = Family::Grav;
+            s.small_street = false;
+            s.look = RoadLook::Own;
+        }
+        // where the parts meet, and what each is
+        let mut edges: Vec<f64> = grey.iter().flat_map(|&(from, to)| [from, to]).collect();
+        edges.retain(|d| d - kept.0 > EPS_M && kept.1 - d > EPS_M);
+        edges.push(kept.1);
+        let mut start = if kept.0 > EPS_M { new_node() } else { s.start };
+        let mut from = kept.0;
+        for (n, to) in edges.into_iter().enumerate() {
+            let end = if total - to > EPS_M {
+                new_node()
+            } else {
+                s.end
+            };
+            let middle = f64::midpoint(from, to);
+            let mut part = s.clone();
+            if grey.iter().any(|&(a, b)| a < middle && middle < b) {
+                part.look = RoadLook::Grey;
+            }
+            if n > 0 {
+                part.id = format!("{}/look{n}", s.id);
+            }
+            (part.start, part.end) = (start, end);
+            if from > EPS_M || total - to > EPS_M {
+                part.points = slice_points(&s.points, from, to);
+                part.rescale(total);
+            }
+            if part.start > part.end {
+                part.turn_around();
+            }
+            stretches.push(part);
+            (start, from) = (end, to);
+        }
+    }
+    rebuilt(stretches)
+}
+
+/// The buildings of the villages and towns, at their real places.
+struct Places(RTree<GeomWithData<Rectangle<[f64; 2]>, usize>>, Vec<Rect>);
+
+impl Places {
+    fn new(sites: &[Site], groups: &[Group], horizontal: f64) -> Places {
+        let rects: Vec<Rect> = groups
+            .iter()
+            .filter(|g| matches!(g.kind, GroupKind::Village | GroupKind::Town))
+            .flat_map(|g| &g.members)
+            .filter_map(|&i| sites.get(i))
+            .map(|site| Rect {
+                centre: (
+                    site.rect.centre.0 / horizontal,
+                    site.rect.centre.1 / horizontal,
+                ),
+                ..site.rect
+            })
+            .collect();
+        let boxes = rects
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                let usable = |p: &Point| p.0.abs() <= LIMIT && p.1.abs() <= LIMIT;
+                r.corners().iter().all(usable)
+            })
+            .map(|(i, r)| boxed(&r.corners(), i))
+            .collect();
+        Places(RTree::bulk_load(boxes), rects)
+    }
+
+    /// The parts of `line` (map metres) that are inside.
+    fn along(&self, line: &[Point], horizontal: f64) -> Vec<Part> {
+        let mut found = Vec::new();
+        let mut run = 0.0;
+        for pair in line.windows(2) {
+            let &[p, q] = pair else { continue };
+            let length = polyline_length(pair);
+            let [a, b] = [p, q].map(|p| (p.0 / horizontal, p.1 / horizontal));
+            if [a.0, a.1, b.0, b.1].iter().all(|v| v.abs() <= LIMIT) {
+                let near = AABB::from_corners(
+                    [a.0.min(b.0) - INSIDE_M, a.1.min(b.1) - INSIDE_M],
+                    [a.0.max(b.0) + INSIDE_M, a.1.max(b.1) + INSIDE_M],
+                );
+                found.extend(
+                    self.0
+                        .locate_in_envelope_intersecting(near)
+                        .filter_map(|r| self.1.get(r.data)?.chord(a, b, INSIDE_M))
+                        .map(|(from, to)| (run + from * length, run + to * length)),
+                );
+            }
+            run += length;
+        }
+        joined(found, 0.0)
+    }
+}
+
+/// How sharply the line turns `at` metres along it, in radians, looking 4 m each way as the search for through roads
+/// does.
+fn turn(line: &[Point], total: f64, at: f64) -> f64 {
+    let heading = |from: f64, to: f64| {
+        let part = slice_points(line, from, to);
+        match (part.first(), part.last()) {
+            (Some(a), Some(b)) => (b.0 - a.0).atan2(b.1 - a.1),
+            _ => 0.0,
+        }
+    };
+    angle_between(
+        heading((at - 4.0).max(0.0), at),
+        heading(at, (at + 4.0).min(total)),
+    )
+}
+
+/// The place where the colour may change for an edge that is `at` metres along the stretch.
+fn settled(s: &Stretch, total: f64, crossings: &[Part], at: f64) -> f64 {
+    let nearer = |(low, high): Part| if at - low <= high - at { low } else { high };
+    let at = crossings
+        .iter()
+        .find(|c| c.0 < at && at < c.1)
+        .map_or(at, |&c| nearer(c));
+    if at < END_M || total - at < END_M {
+        return if at <= total - at { 0.0 } else { total };
+    }
+    [0.0, -1.0, 1.0, -2.0, 2.0]
+        .into_iter()
+        .map(|k| at + k * HAIRPIN_STEP_M)
+        .find(|&d| turn(&s.points, total, d) < std::f64::consts::FRAC_PI_2)
+        .unwrap_or(at)
+}
+
+/// The grey roads inside villages and towns (design 6.6, rule 1): the parts of the 7 m roads near a building of a
+/// [`GroupKind::Village`] or [`GroupKind::Town`], whether it is chosen or not.
+///
+/// `graph` is the one of [`crate::roadnet::build_graph`], with the railways. Gaps and lengths are measured along the
+/// through road, not the stretch, so that a crossing changes nothing: a short gap between two parts is grey as well,
+/// and a short part is left brown unless it is at least half of its road. The colour changes neither on a bridge, in a
+/// tunnel, in a roundabout or in a small loop, which get the colour of their larger part, nor within
+/// [`PLAN_CROSSING_END_M`] of a level crossing, nor near an end of a stretch: the edge moves to the end of it. A held
+/// road is left out.
+pub fn grey_roads(
+    graph: &RoadGraph,
+    sites: &[Site],
+    groups: &[Group],
+    scale: &Scale,
+    out: &mut RoadChanges,
+) {
+    let places = Places::new(sites, groups, scale.horizontal);
+    if places.0.size() == 0 {
+        return;
+    }
+    let mut crossings: BTreeMap<usize, Vec<Part>> = BTreeMap::new();
+    for crossing in &graph.crossings {
+        if let (&(LineKind::Road, LineKind::Rail), Some(&road)) =
+            (&crossing.kinds, crossing.stretches.first())
+            && let Some(s) = graph.stretches.get(road)
+        {
+            let at = along_line(&s.points, crossing.point);
+            let around = (at - PLAN_CROSSING_END_M, at + PLAN_CROSSING_END_M);
+            crossings.entry(road).or_default().push(around);
+        }
+    }
+    let mut grey: BTreeMap<usize, Vec<Part>> = BTreeMap::new();
+    for chain in chains(graph) {
+        // the stretches with where each starts along the road
+        let mut links: Vec<(usize, &Stretch, bool, f64, f64)> = Vec::new();
+        let mut length = 0.0;
+        for link in &chain.links {
+            if let Some(s) = graph.stretches.get(link.stretch) {
+                let total = polyline_length(&s.points);
+                links.push((link.stretch, s, link.reversed, length, total));
+                length += total;
+            }
+        }
+        if !length.is_finite() || links.iter().any(|l| l.1.family != Family::Asf3) {
+            continue;
+        }
+        let turned = |reversed: bool, total: f64, (from, to): Part| {
+            if reversed {
+                (total - to, total - from)
+            } else {
+                (from, to)
+            }
+        };
+        let inside = links.iter().flat_map(|&(_, s, reversed, start, total)| {
+            let parts = places.along(&s.points, scale.horizontal);
+            parts.into_iter().map(move |part| {
+                let (from, to) = turned(reversed, total, part);
+                (start + from, start + to)
+            })
+        });
+        // what is of one colour, such as a ring, is judged by what is inside alone
+        let road = if links.iter().all(|l| is_whole(l.1, l.4)) {
+            joined(inside, 0.0)
+        } else {
+            // a gap is never shorter than a part has to be, whatever the scale
+            let mut road = joined(inside, (GAP_M * scale.horizontal).max(SHORT_M));
+            road.retain(|(from, to)| to - from >= SHORT_M || 2.0 * (to - from) >= length);
+            road
+        };
+        for &(index, s, reversed, start, total) in &links {
+            let around = joined(crossings.remove(&index).unwrap_or_default(), 0.0);
+            let parts = clipped(&road, (start, start + total)).filter(|(from, to)| from < to);
+            let parts = parts.map(|(from, to)| {
+                let (from, to) = turned(reversed, total, (from - start, to - start));
+                if is_whole(s, total) {
+                    (from, to)
+                } else {
+                    let edge = |at| settled(s, total, &around, at);
+                    (edge(from), edge(to))
+                }
+            });
+            grey.insert(index, joined(parts, 0.0));
+        }
+    }
+    of_one_colour(graph, &mut grey);
+    for (index, parts) in grey {
+        if let Some(s) = graph.stretches.get(index)
+            && !s.held
+            && !parts.is_empty()
+        {
+            out.stretches.entry(s.id.clone()).or_default().grey = parts;
+        }
+    }
+}
+
+/// Gives every stretch that is not split, and the stretches of a roundabout together, the colour of the larger part.
+fn of_one_colour(graph: &RoadGraph, grey: &mut BTreeMap<usize, Vec<Part>>) {
+    let mut units: Vec<Vec<usize>> = rings(graph).into_iter().map(|r| r.stretches).collect();
+    let in_ring: BTreeSet<usize> = units.iter().flatten().copied().collect();
+    units.extend(
+        grey.keys()
+            .filter(|i| !in_ring.contains(i))
+            .map(|&i| vec![i]),
+    );
+    for unit in units {
+        let of = |i: &usize| {
+            graph
+                .stretches
+                .get(*i)
+                .map(|s| (s, polyline_length(&s.points)))
+        };
+        let whole = unit
+            .iter()
+            .filter_map(of)
+            .all(|(s, total)| is_whole(s, total));
+        if !whole {
+            continue;
+        }
+        let total: f64 = unit.iter().filter_map(of).map(|(_, total)| total).sum();
+        let inside: f64 = unit
+            .iter()
+            .filter_map(|i| grey.get(i))
+            .map(|p| sum(p))
+            .sum();
+        for i in &unit {
+            if let (Some(parts), Some((_, length))) = (grey.get_mut(i), of(i)) {
+                *parts = if 2.0 * inside >= total && inside > 0.0 {
+                    vec![(0.0, length)]
+                } else {
+                    Vec::new()
+                };
+            }
+        }
+    }
+}
+
+/// The bits of the two ends of a segment.
+type SegmentKey = ((u64, u64), (u64, u64));
+
+/// The metres of `line` in each of `rules`, given to the ways its segments come from.
+fn tell(
+    line: &[Point],
+    ways: &[i64],
+    owners: &BTreeMap<SegmentKey, BTreeSet<i64>>,
+    rules: &[(RoadRule, Vec<Part>)],
+    told: &mut BTreeMap<i64, BTreeMap<&'static str, f64>>,
+) {
+    let mut run = 0.0;
+    for pair in line.windows(2) {
+        let &[p, q] = pair else { continue };
+        let own = (run, run + polyline_length(pair));
+        run = own.1;
+        // two ways drawn over each other share the segment: the one this stretch is made of
+        let Some(way) = owners
+            .get(&segment_key(p, q))
+            .and_then(|of| of.iter().find(|way| ways.contains(way)))
+        else {
+            continue;
+        };
+        for (rule, parts) in rules {
+            let metres = sum(&joined(clipped(parts, own), 0.0));
+            if metres > 0.0 {
+                *told.entry(*way).or_default().entry(rule.id()).or_default() += metres;
+            }
+        }
+    }
+}
+
+/// The two ends of a segment, whichever way it is drawn.
+fn segment_key(p: Point, q: Point) -> SegmentKey {
+    let key = |p: Point| (p.0.to_bits(), p.1.to_bits());
+    (key(p).min(key(q)), key(p).max(key(q)))
+}
+
+/// Every road that the rules changed, once, with the metres of each rule, in the order of the features (which is the
+/// order of the ways). `features` are those `graph` was built from, after [`crate::features::small_streets`], and
+/// `graph` is the one the `changes` were made for. `name` gives the name of a way. The rule that makes streets small
+/// is told as `small_street`.
+#[must_use]
+pub fn changed_roads(
+    features: &[Feature],
+    graph: &RoadGraph,
+    changes: &RoadChanges,
+    name: &dyn Fn(i64) -> Option<String>,
+) -> Vec<ChangedRoad> {
+    let roads = || {
+        features.iter().filter_map(|f| match f.kind {
+            FeatureKind::Road { small_street, .. } => Some((f, small_street)),
+            _ => None,
+        })
+    };
+    let mut told: BTreeMap<i64, BTreeMap<&'static str, f64>> = BTreeMap::new();
+    let mut owners: BTreeMap<SegmentKey, BTreeSet<i64>> = BTreeMap::new();
+    for (f, small) in roads() {
+        if small {
+            let metres = told.entry(f.way_id).or_default();
+            *metres.entry(SMALL_STREET).or_default() += polyline_length(&f.points);
+        }
+        for pair in f.points.windows(2) {
+            if let &[p, q] = pair {
+                owners
+                    .entry(segment_key(p, q))
+                    .or_default()
+                    .insert(f.way_id);
+            }
+        }
+    }
+    for s in &graph.stretches {
+        let Some(change) = changes.stretches.get(&s.id).filter(|_| !s.held) else {
+            continue;
+        };
+        let total = polyline_length(&s.points);
+        let mut rules = Vec::new();
+        if let Some((rule, _)) = change.extent {
+            let gone = match outcome(s, change) {
+                None => vec![(0.0, total)],
+                Some(o) => vec![(0.0, o.kept.0), (o.kept.1, total)],
+            };
+            rules.push((rule, gone));
+        }
+        if let Some(o) = outcome(s, change) {
+            rules.extend(o.gravel.map(|rule| (rule, vec![o.kept])));
+            rules.push((RoadRule::GreyRoad, o.grey));
+        }
+        tell(&s.points, &s.made_of(), &owners, &rules, &mut told);
+    }
+    let mut list = Vec::with_capacity(told.len());
+    for (f, _) in roads() {
+        // the first part of a way takes what is told of all of it
+        if let Some(rules) = told.remove(&f.way_id) {
+            let road = f.id.rsplit_once('/').map_or(f.id.as_str(), |(way, _)| way);
+            list.push(ChangedRoad {
+                road: road.to_string(),
+                name: name(f.way_id),
+                rules,
+            });
+        }
+    }
+    list
+}

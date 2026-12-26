@@ -13,6 +13,7 @@
 
 mod group;
 mod models;
+pub mod network;
 mod read;
 
 use serde::{Deserialize, Serialize};
