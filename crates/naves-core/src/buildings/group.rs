@@ -22,6 +22,8 @@ const CELL_M: f64 = 38.8;
 const OUTBUILDING_M2: f64 = 40.0;
 /// How far, wall to wall in real metres, "beside" reaches.
 const BESIDE_M: f64 = 25.0;
+/// The values of `building` that make an outbuilding whatever its size.
+pub(super) const OUTBUILDING_KINDS: [&str; 4] = ["shed", "garage", "garages", "farm_auxiliary"];
 /// Areas that differ by less than this, in square metres, are equal.
 const SAME_M2: f64 = 0.01;
 
@@ -213,10 +215,11 @@ pub fn roles(sites: &[Site], groups: &[Group], scale: &Scale) -> Vec<Role> {
         .map(|site| {
             if is_landmark(site) {
                 Role::Landmark
-            } else if matches!(
-                site.tags.get("building").map(String::as_str),
-                Some("shed" | "garage" | "garages" | "farm_auxiliary")
-            ) {
+            } else if site
+                .tags
+                .get("building")
+                .is_some_and(|v| OUTBUILDING_KINDS.contains(&v.as_str()))
+            {
                 Role::Outbuilding
             } else {
                 Role::Main

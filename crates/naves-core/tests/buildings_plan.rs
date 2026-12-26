@@ -792,3 +792,100 @@ fn many_buildings_on_one_spot_are_read_fast() {
     assert_eq!(read.sites.len(), 1);
     assert_eq!(read.skipped.double, 19_999);
 }
+
+#[test]
+fn a_small_double_does_not_make_the_large_house_what_it_is() {
+    let mut map = Map::new(0.5);
+    // 20 m2 of garage in 200 m2 of house
+    map.house(1, (0.0, 0.0), 20.0, 10.0, HOUSE);
+    map.house(2, (0.0, 0.0), 5.0, 4.0, &[("building", "garage")]);
+    // a chapel of 30 m2 in a nursing home of 3000 m2
+    map.house(3, (200.0, 0.0), 60.0, 50.0, &[("building", "yes")]);
+    map.house(4, (200.0, 0.0), 6.0, 5.0, &[("building", "chapel")]);
+    // a garage of 48 m2 round a house of 20 m2 with a place of worship
+    map.house(5, (400.0, 0.0), 8.0, 6.0, &[("building", "garage")]);
+    map.house(
+        6,
+        (400.0, 0.0),
+        5.0,
+        4.0,
+        &[("building", "yes"), ("amenity", "place_of_worship")],
+    );
+    let read = map.read();
+    assert_eq!(
+        ids(&read),
+        [BuildingId::Way(1), BuildingId::Way(3), BuildingId::Way(5)]
+    );
+    assert_eq!(read.skipped.double, 3);
+    assert_eq!(read.sites[0].tags.get("building").unwrap(), "yes");
+    assert_eq!(read.sites[1].tags.get("building").unwrap(), "yes");
+    assert_eq!(roles_of(&map), [Role::Main, Role::Main, Role::Outbuilding]);
+}
+
+#[test]
+fn tags_are_handed_over_from_60_percent_of_the_area() {
+    let mut map = Map::new(0.5);
+    for (id, east, width) in [(1, 0.0, 6.1), (3, 200.0, 5.9)] {
+        map.house(id, (east, 0.0), 10.0, 10.0, HOUSE);
+        map.house(id + 1, (east, 0.0), width, 10.0, &[("building", "church")]);
+    }
+    let read = map.read();
+    assert_eq!(ids(&read), [BuildingId::Way(1), BuildingId::Way(3)]);
+    assert_eq!(read.sites[0].tags.get("building").unwrap(), "church");
+    assert_eq!(read.sites[1].tags.get("building").unwrap(), "yes");
+}
+
+#[test]
+fn an_outbuilding_takes_no_use_from_its_double() {
+    for kind in ["garage", "garages", "shed", "farm_auxiliary"] {
+        let mut map = Map::new(0.5);
+        map.house(1, (0.0, 0.0), 8.0, 6.0, &[("building", kind)]);
+        map.house(
+            2,
+            (0.0, 0.0),
+            8.0,
+            5.0,
+            &[
+                ("building", "yes"),
+                ("amenity", "place_of_worship"),
+                ("historic", "yes"),
+                ("railway", "station"),
+                ("tourism", "information"),
+                ("name", "Kept"),
+            ],
+        );
+        let read = map.read();
+        let tags = &read.sites[0].tags;
+        for key in ["amenity", "historic", "railway", "tourism"] {
+            assert_eq!(tags.get(key), None, "{kind} {key}");
+        }
+        assert_eq!(tags.get("name").unwrap(), "Kept");
+        assert_eq!(roles_of(&map), [Role::Outbuilding], "{kind}");
+    }
+}
+
+#[test]
+fn a_crossed_land_use_ring_does_not_pass_for_a_small_one() {
+    let mut map = Map::new(0.5);
+    // a figure eight, 400 m across, whose halves all but cancel
+    map.way(
+        10,
+        &[
+            (-200.0, -200.0),
+            (200.0, 200.0),
+            (200.0, -200.0),
+            (-200.0, 190.0),
+        ],
+        &[("landuse", "farmyard")],
+    );
+    map.house(
+        11,
+        (150.0, 0.0),
+        100.0,
+        100.0,
+        &[("landuse", "residential")],
+    );
+    map.house(1, (150.0, 0.0), 10.0, 8.0, HOUSE);
+    let read = map.read();
+    assert_eq!(read.sites[0].around, Some(Landuse::Residential));
+}

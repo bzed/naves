@@ -10,6 +10,7 @@ use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 
 use super::BuildingId;
+use super::group::OUTBUILDING_KINDS;
 use crate::fill::in_rings;
 use crate::flat::{LIMIT, Point, Rect, overlap_area, smallest_rect};
 use crate::heightmap::MapGeo;
@@ -26,14 +27,21 @@ const DOUBLE_SHARE: f64 = 0.6;
 /// The values of `building` that are no house.
 const NO_HOUSE: [&str; 6] = ["roof", "ruins", "carport", "service", "construction", "no"];
 /// The tags of a building that is left out as a double which the one that stays takes over where it says nothing
-/// itself (for `building`, nothing but `yes`): what decides the role and the category.
+/// itself (for `building`, nothing but `yes`): what decides the role and the category. `building` comes first.
 const HANDED_OVER: [&str; 9] = [
-    "amenity", "building", "craft", "historic", "name", "office", "railway", "shop", "tourism",
+    "building", "amenity", "craft", "historic", "name", "office", "railway", "shop", "tourism",
 ];
+/// The tags of these that an outbuilding does not take: they would make a landmark of it.
+const NOT_FOR_OUTBUILDINGS: [&str; 4] = ["amenity", "historic", "railway", "tourism"];
+/// A double hands its tags over only if it has at least this part of the area of the one that stays: a small thing
+/// drawn inside a building says nothing about the whole of it.
+const HAND_OVER_SHARE: f64 = 0.6;
 /// The keys that say what is inside a building.
 const INSIDE_KEYS: [&str; 5] = ["shop", "office", "amenity", "tourism", "craft"];
 /// An area inside a building is at most this much larger than it, for the rounding of equal outlines.
 const INSIDE_SLACK: f64 = 1.01;
+/// The most corners of a land use ring that is checked for crossing itself.
+const CHECKED_POINTS: usize = 2000;
 /// So many buildings near one are looked at, which bounds the work on data made to overlap.
 const MOST_NEAR: usize = 256;
 
@@ -445,10 +453,15 @@ fn without_doubles(
         }
     }
     for (gone, stays) in doubles {
-        let Some(tags) = found.get(gone).map(|f| f.site.tags.clone()) else {
+        let Some((tags, area)) = found
+            .get(gone)
+            .map(|f| (f.site.tags.clone(), f.site.area_m2))
+        else {
             continue;
         };
-        if let Some(f) = found.get_mut(stays) {
+        if let Some(f) = found.get_mut(stays)
+            && area >= HAND_OVER_SHARE * f.site.area_m2
+        {
             hand_over(&tags, &mut f.site.tags);
         }
     }
@@ -462,6 +475,12 @@ fn without_doubles(
 /// Gives `to` the telling tags of `from` that it lacks.
 fn hand_over(from: &BTreeMap<String, String>, to: &mut BTreeMap<String, String>) {
     for key in HANDED_OVER {
+        let outbuilding = to
+            .get("building")
+            .is_some_and(|v| OUTBUILDING_KINDS.contains(&v.as_str()));
+        if outbuilding && NOT_FOR_OUTBUILDINGS.contains(&key) {
+            continue;
+        }
         let lacks = to.get(key).is_none_or(|v| key == "building" && v == "yes");
         if lacks && let Some(value) = from.get(key) {
             to.insert(key.to_string(), value.clone());
@@ -499,19 +518,34 @@ fn area_of(rect: &Rect) -> f64 {
     4.0 * rect.half.0 * rect.half.1
 }
 
+/// The size a land use area counts with when the smallest is asked for, in map square metres: its own, but that of
+/// its bounding box where its outer ring crosses or touches itself, as the halves of a figure eight cancel each other
+/// in its area. A ring too long to check, which no way of OpenStreetMap is, counts with its box too.
+fn rank(outline: &Outline) -> f64 {
+    let Some(outer) = outline.rings.first() else {
+        return outline.area;
+    };
+    if outer.len() <= CHECKED_POINTS && !crosses_itself(outer) {
+        return outline.area;
+    }
+    let around = envelope(outer);
+    let (low, high) = (around.lower(), around.upper());
+    (high[0] - low[0]) * (high[1] - low[1])
+}
+
 /// Sets [`Site::around`]: the land use areas, the smallest first, take the centres they hold.
 fn find_around(osm: &OsmData, frame: &MapGeo, found: &mut [Found]) {
-    let mut uses: Vec<(Landuse, Outline)> = areas(osm)
+    let mut uses: Vec<(f64, Landuse, Outline)> = areas(osm)
         .filter_map(|(id, tags)| Some((id, Landuse::of(tags.get("landuse")?)?)))
         .flat_map(|(id, landuse)| {
             outlines(osm, frame, id, LANDUSE_LIMITS)
                 .unwrap_or_default()
                 .into_iter()
-                .map(move |outline| (landuse, outline))
+                .map(move |outline| (rank(&outline), landuse, outline))
         })
         .collect();
     // stable: equal areas stay in the order of their ids
-    uses.sort_by(|a, b| a.1.area.total_cmp(&b.1.area));
+    uses.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut free = RTree::bulk_load(
         found
             .iter()
@@ -519,7 +553,7 @@ fn find_around(osm: &OsmData, frame: &MapGeo, found: &mut [Found]) {
             .map(|(i, f)| GeomWithData::new([f.site.rect.centre.0, f.site.rect.centre.1], i))
             .collect(),
     );
-    for (landuse, outline) in uses {
+    for (_, landuse, outline) in uses {
         let Some(outer) = outline.rings.first() else {
             continue;
         };
