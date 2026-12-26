@@ -15,17 +15,195 @@ use common::{
     MAP_M, Ways, assert_golden, copy_dir, golden_text, project, project_full, project_water,
     project_with, quiet, setup, stages, tree,
 };
-use naves_core::features::FeatureKind;
+use naves_core::catalog::Family;
+use naves_core::features::{FeatureKind, SMALL_STREETS_ENABLED};
 use naves_core::project::Project;
 use naves_core::rail::RAIL_ENABLED;
 use naves_export::build::build_with;
-use naves_export::generate::{Stages, generate_with};
+use naves_export::generate::{Stages, StreetPieces, generate_with};
 
 #[test]
 fn the_default_follows_the_constant() {
     assert_eq!(Stages::DEFAULT.rail, RAIL_ENABLED);
     // railways are built: the maintainer switched the stage on (spec 5.9, 2026-12-13)
     assert_eq!(format!("{RAIL_ENABLED}"), "true");
+}
+
+/// The families of the roads of way `way_id` in the features of a build.
+fn families(out: &naves_export::generate::Generated, way_id: i64) -> Vec<Family> {
+    out.features
+        .iter()
+        .filter(|f| f.way_id == way_id)
+        .filter_map(|f| match f.kind {
+            FeatureKind::Road { family, .. } => Some(family),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn small_streets_are_made_by_the_build_only_where_their_switch_is_on() {
+    assert_eq!(Stages::DEFAULT.small_streets, SMALL_STREETS_ENABLED);
+    let (_dir, env, proj) = setup();
+    // way 41 is a residential street across the track and way 40 a tertiary road across it, way 10 a service road
+    let p = project_full(
+        &proj,
+        Ways {
+            rail: true,
+            short: false,
+            beside: false,
+            road: true,
+            crossing: true,
+            bridges: false,
+            grade: false,
+            lake: false,
+            tunnel: false,
+            edge: None,
+            deep: false,
+            kinked: false,
+            trackbed_crossed: false,
+            hillside: None,
+            station: None,
+            tilt: None,
+            corridor: false,
+            water: false,
+        },
+    );
+    let build = |small_streets: bool| {
+        let stages = Stages {
+            small_streets,
+            ..stages(true)
+        };
+        generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap()
+    };
+    let (off, on) = (build(false), build(true));
+    for street in [41, 10] {
+        assert!(families(&off, street).iter().all(|&f| f == Family::City));
+        assert_ne!(families(&on, street).len(), 0);
+        assert!(families(&on, street).iter().all(|&f| f == Family::Asf3));
+    }
+    assert_eq!(families(&off, 40), families(&on, 40));
+    assert!(off.stats.km_by_family.contains_key("city"));
+    assert!(!on.stats.km_by_family.contains_key("city"));
+    let length =
+        |out: &naves_export::generate::Generated| -> f64 { out.stats.km_by_family.values().sum() };
+    assert!((length(&off) - length(&on)).abs() < 0.05);
+    // a street made small still has no barriers where it crosses the track
+    let barriers = |out: &naves_export::generate::Generated| {
+        out.objects
+            .iter()
+            .filter(|o| o.model.to_ascii_lowercase().contains("barrier"))
+            .map(|o| (format!("{:.0}", o.x), format!("{:.0}", o.y)))
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(barriers(&off).len(), 0, "the tertiary road has barriers");
+    assert_eq!(barriers(&off), barriers(&on));
+    // and the junction pieces are told by their models: none of them is one of a wide street any more
+    assert!(
+        on.junctions
+            .pieces
+            .keys()
+            .all(|name| !name.contains("city")),
+        "{:?}",
+        on.junctions
+    );
+}
+
+/// A project of a railway with a tertiary road, a residential street and a service road over it.
+fn streets_project(proj: &Path) -> Project {
+    project_full(
+        proj,
+        Ways {
+            rail: true,
+            short: false,
+            beside: false,
+            road: true,
+            crossing: true,
+            bridges: false,
+            grade: false,
+            lake: false,
+            tunnel: false,
+            edge: None,
+            deep: false,
+            kinked: false,
+            trackbed_crossed: false,
+            hillside: None,
+            station: None,
+            tilt: None,
+            corridor: false,
+            water: false,
+        },
+    )
+}
+
+/// The stages of a build with the small streets.
+fn with_small_streets() -> Stages {
+    Stages {
+        small_streets: true,
+        ..stages(true)
+    }
+}
+
+/// The names of the road pieces of a build.
+fn piece_names(out: &naves_export::generate::Generated) -> Vec<&str> {
+    out.objects
+        .iter()
+        .filter_map(|o| o.model.rsplit_once("\\parts\\"))
+        .map(|(_, name)| name)
+        .collect()
+}
+
+#[test]
+fn a_build_lays_the_small_streets_with_the_grey_pieces_and_brings_their_archive() {
+    assert_eq!(Stages::DEFAULT.street_pieces, StreetPieces::Grey);
+    let (_dir, env, proj) = setup();
+    let p = streets_project(&proj);
+    let build = |street_pieces| {
+        let stages = Stages {
+            street_pieces,
+            ..with_small_streets()
+        };
+        generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap()
+    };
+    let (brown, grey) = (build(StreetPieces::Brown), build(StreetPieces::Grey));
+    let is_grey = |name: &&str| name.starts_with("asf3sakhal_");
+    assert_eq!(piece_names(&brown).iter().filter(|n| is_grey(n)).count(), 0);
+    let names = piece_names(&grey);
+    assert!(names.iter().any(is_grey), "{names:?}");
+    // the tertiary road stays brown, and nothing else of the 7 m road is left
+    assert!(names.iter().any(|n| n.starts_with("asf3_")), "{names:?}");
+    assert_eq!(
+        grey.warnings.iter().filter(|w| w.contains("grey")).count(),
+        0,
+        "{:?}",
+        grey.warnings
+    );
+    // the archive of the grey pieces is unpacked for binarize
+    let out = build_with(&proj, &env.tools(), with_small_streets(), &quiet).unwrap();
+    let log = std::fs::read_to_string(proj.join("build/logs/binarize.log")).unwrap();
+    assert!(log.contains("sakhal models on P: yes"), "{log}");
+    assert!(out.mod_dir.is_dir());
+}
+
+#[test]
+fn without_the_archive_of_the_grey_road_the_small_streets_are_brown_and_the_build_says_so() {
+    let (_dir, env, proj) = setup();
+    let p = streets_project(&proj);
+    std::fs::remove_file(env.server.join("sakhal/addons/structures_sakhal.pbo")).unwrap();
+    let told = |out: &naves_export::generate::Generated| {
+        out.warnings
+            .iter()
+            .filter(|w| w.contains("grey") && w.contains("structures_sakhal.pbo"))
+            .count()
+    };
+    let out = generate_with(&proj, &p, &env.tools(), with_small_streets(), &quiet).unwrap();
+    let names = piece_names(&out);
+    assert!(names.iter().any(|n| n.starts_with("asf3_")));
+    assert!(names.iter().all(|n| !n.contains("sakhal")), "{names:?}");
+    assert_eq!(told(&out), 1, "{:?}", out.warnings);
+    // a map without small streets needs none of it
+    let out = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    assert_eq!(told(&out), 0, "{:?}", out.warnings);
 }
 
 #[test]
@@ -2046,6 +2224,33 @@ fn a_road_only_build_does_not_warn_about_missing_rail_archives() {
 }
 
 #[test]
+fn an_incomplete_grey_set_concerns_only_a_build_with_small_streets() {
+    let (_dir, env, proj) = setup();
+    let p = streets_project(&proj);
+    let parts = env.root.join("pbo-trees/structures_sakhal/roads/parts");
+    // one piece is missing, one cannot be read
+    std::fs::remove_file(parts.join("Asf3sakhal_12.p3d")).unwrap();
+    std::fs::write(parts.join("Asf3sakhal_6.p3d"), b"ODOL damaged").unwrap();
+    env.repack().unwrap();
+    let about = |stages: Stages| {
+        let out = generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap();
+        out.warnings
+            .into_iter()
+            .filter(|w| naves_export::catalog_read::is_grey_warning(w))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(about(stages(true)), Vec::<String>::new());
+    let on = about(with_small_streets());
+    for name in ["\\asf3_12.p3d", "\\asf3_6.p3d", "\\asf3sakhal_6.p3d"] {
+        assert_eq!(
+            on.iter().filter(|w| w.contains(name)).count(),
+            1,
+            "{name}: {on:?}"
+        );
+    }
+}
+
+#[test]
 fn two_builds_with_one_catalog_each_start_with_a_fresh_memo() {
     use naves_core::catalog::testing::synthetic_catalog;
     use naves_core::dem::Dem;
@@ -2087,6 +2292,8 @@ fn two_builds_with_one_catalog_each_start_with_a_fresh_memo() {
             earthwork: true,
             link: false,
             unclassified: false,
+            small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
         },
         points: vec![(100.0, 200.0), (500.0, 200.0), (800.0, 400.0)],
         nodes: vec![1, 2, 3],

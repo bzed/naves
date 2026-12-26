@@ -304,6 +304,14 @@ fn catalog_models_are_listed_once_the_catalog_is_read() {
         .collect();
     assert!(families.len() > 1, "{families:?}");
     assert!(families.contains("Pieces, asphalt"), "{families:?}");
+    // the grey pieces of the 7 m road have a group of their own, with the same pieces as the brown ones
+    let names_of = |group: &str| {
+        let of = models.iter().filter(|i| i.group == group);
+        of.map(|i| i.name.as_str()).collect::<Vec<_>>()
+    };
+    let grey = names_of("Pieces, narrow asphalt, grey");
+    assert!(grey.len() > 5, "{families:?}");
+    assert_eq!(grey, names_of("Pieces, narrow asphalt"));
     for item in &models {
         assert!(
             matches!(item.thumbnail, Thumbnail::Plan { .. }),

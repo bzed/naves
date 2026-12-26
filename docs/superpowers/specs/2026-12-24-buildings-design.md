@@ -172,6 +172,9 @@ The plan hands a list to the road stage, applied before the clean-up:
 1. **Small streets**: `residential`, `living_street` and `service` become `asf3` (7 m, the narrowest paved family) instead of `city` (10 m).
    `tertiary` and `unclassified` already are. `motorway`, `trunk`, `primary` and `secondary` keep their width. This holds in and out of towns,
    as such streets hardly occur outside.
+   **Colour** (maintainer, 2026-12-25): the brown `asf3` looks like a dirt track in a town. Inside villages and towns (the groups of 6.3) **every** road of the 7 m family is therefore laid
+   with the game's grey pieces (`asf3sakhal`): the small streets and also `tertiary` and `unclassified` roads. These two keep their rank and their barriers at level crossings; only
+   the colour changes. Outside villages and towns the 7 m family stays brown. A road that crosses the edge of a village or town changes its colour there.
 2. **Farm roads**: in a farm or hamlet, `service` roads and those `residential` or `unclassified` roads that end there become `grav` (6 m). A road that
    goes on to another place keeps its surface. A road ends there if it leads, away from the group's main road, to no building of another group
    and to no other road.
@@ -182,7 +185,9 @@ The plan hands a list to the road stage, applied before the clean-up:
    one is removed. Taking out an edge between two blocks never cuts the network. Main roads and streets with a landmark on them are never taken.
 
 **Junction pieces.** The game has a crossroads piece for two `city` streets but none for two `asf3` streets, and no junction with `grav` at all. Rules 1 and 2 therefore turn such
-junctions into overlays, as Náves already builds them where no piece exists. Before either rule is switched on, the lost pieces and the new road findings are counted on the example, and a small crossroads and a farm turn-off
+junctions into overlays, as Náves already builds them where no piece exists. The **grey set has no junction piece at all**, so inside villages and towns every crossing with a grey road is an overlay.
+There are two variants: **A**, no junction piece at any crossing with a grey arm; **B**, a primary or secondary road keeps its piece, whose short side arm is brown. The maintainer decides between them from the
+pictures of the game. Before either rule is switched on, the lost pieces and the new road findings are counted on the example, and a small crossroads and a farm turn-off
 are looked at in the game.
 
 **Lots.** A road inside a lot or touching one is not changed or removed by any of the rules 2 to 5. The lot step decides from these roads, and from the streets beside a lot without roads, whether the lot is paved, and it removes the inner ones itself.

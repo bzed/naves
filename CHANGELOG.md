@@ -13,6 +13,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Small streets are in the code and switched off in this release (`SMALL_STREETS_ENABLED`): with it, `residential`,
+  `living_street` and `service` roads are built 7 m wide instead of 10 m, so that houses fit beside them. They are laid
+  with the grey 7 m road of the Sakhal archive (`asf3sakhal`), not with the brown `asf3` of the tertiary roads; without
+  that archive they are brown and the build says so.
+  A road with `naves:keep=yes` keeps its width. Such a street still has no barriers at a level crossing and paves the
+  car parks it paved before; beside a tertiary or unclassified road it gives way (at junctions, and where the two run
+  side by side only the tertiary road stays, and in heights the tertiary road comes first). Switched off, the rule
+  changes nothing in a map.
+- The editor's list of models and the MCP tool `catalog_search` show the grey pieces of the 7 m road with their names and
+  sizes, in the group *Pieces, narrow asphalt, grey*.
 - Two plant models of our own for the dwarf-pine belt, in `models/pinus_mugo/`: a flat, creeping *Pinus mugo* of 1.0 x 3.0 m
   and a full-grown one of 2.5 x 3.5 m, with textures and scripts, all CC0. They are part of the program, which grows
   by about 11.5 MB.
@@ -640,6 +650,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A grey piece of the 7 m road (`asf3sakhal_*`) that is placed by hand lies like the brown one of its shape: its middle is
+  at the point it was placed at, and the ground is shaped to it unless the model says otherwise. It lay up to 12.5 m
+  beside the point. A world with such pieces and no other road is checked for a road network like one with brown pieces. **A map that has such pieces already gets them in another place**: check them after the next build.
+- A road that ends under a road it has left before, such as a loop that comes back under its own start, is laid to its
+  end. It could stop after a few pieces at the place where it crosses itself, without a finding.
 - The models of a `[[fill]]` may be written with `/` as well as with `\`. Before, a model with `/` was planted, but its tags
   were not found: trees kept the distances of bushes, and beetle traps stood in forests of broadleaved models.
 - A model placed by hand stands on the ground as the game draws it (two triangles per cell). At sharp edges of the
@@ -962,6 +977,10 @@ All notable changes to this project are documented here. The format follows
 - A road beside a bridge keeps a model off it only where its ground really stands above the deck's: that height was compared with the deck's at the road's map coordinate instead of at its station along the deck, so on a map far from the origin (a bridge at 1700 m easting and beyond) a deck that is not level was measured far past its ends. A road at the deck's level was then reported tens of metres above or below it, a model was kept off a bridge it fits, or laid over that road's ground, and `build/report.json` said `<model> would lie under the ground of the road <id> beside it` for a road that is level with the deck. Such a road is now measured where it enters the deck's footprint.
 - The finding `bridge_buried` names the road that holds the ground above a bridge: it said that it was the first three roads of the strip of the chain that was solved last, which can be roads a kilometre from the place it names. It now names the up to three roads of that strip nearest to that place, nearest first, and never one of them twice.
 - The in-game check takes usable shots again with the DayZ client of 2026-11-30: the client draws its window at the size of the player's `DayZ.cfg`, so the check makes its headless output that size and scales the shots, instead of photographing the window's top-left corner.
+- The in-game check (`tools/ingame-check`) puts the player's key presets back: the game started without the player's mods
+  rewrites them without the mods' keys. A preset that anybody else may have changed stays as it is, and the player's
+  version is kept in the out folder. Only one check runs at a time for a profile folder and for an out folder. It needs
+  coreutils 9.5 or newer.
 - One imagery file that is missing or unreadable no longer costs the editor its map: the map opens without the
   satellite base, a banner over the map names the file, and the Problems tab lists it.
 - The map no longer shows stripes beside the map: where the view reaches past the map's edge, the base map is one plain dark colour instead of the edge rows and columns drawn over and over, and the Too steep to walk and Terrain changes layers draw nothing there. `render_topdown` of `naves mcp` draws the same.

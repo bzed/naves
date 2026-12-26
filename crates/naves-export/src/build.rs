@@ -29,7 +29,9 @@ use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::sign::{BIPrivateKey, BISignVersion, signature_path};
 use dayzmake_core::warning::Warnings;
 use naves_core::bridgekind::{BridgeFit, BridgeKind};
-use naves_core::catalog::{PieceCatalog, model_key, rail, water};
+use naves_core::catalog::{
+    PARTS_PREFIX, PieceCatalog, SAKHAL_PARTS_PREFIX, model_key, rail, water,
+};
 use naves_core::conform::ConformError;
 use naves_core::culvert::PIPE_PRESET;
 use naves_core::dem::DemError;
@@ -974,8 +976,11 @@ fn is_tower(object: &PlacedObject) -> bool {
     pole_model(&object.model).is_some_and(|m| m.path == HV_TOWER.path)
 }
 
-/// The folder of the road pieces in the road archive.
-const ROAD_PARTS: &str = "dz\\structures\\roads\\parts\\";
+/// The addon of the archive with the grey road pieces.
+const SAKHAL_ADDON: &str = "DZ_Structures_Sakhal";
+
+/// The folders of the road pieces: those of the road archive and the grey ones of the Sakhal archive.
+const ROAD_PARTS: [&str; 2] = [PARTS_PREFIX, SAKHAL_PARTS_PREFIX];
 
 /// The preset of the objects of the rail stage.
 pub(crate) const RAIL_PRESET: &str = "rail";
@@ -1123,7 +1128,7 @@ struct WorldParts {
     plants: BTreeSet<String>,
     /// An object of any kind has a model of our plant library.
     library: bool,
-    /// The addons the world requires for plants, poles and wires.
+    /// The addons the world requires for plants, poles and wires, and for grey road pieces.
     addons: Vec<&'static str>,
 }
 
@@ -1155,11 +1160,21 @@ fn world_parts(generated: &Generated) -> WorldParts {
     if generated.power_report.is_some() && generated.objects.iter().any(is_tower) {
         addons.push(TOWER_ADDON);
     }
+    // the road addon does not have the grey pieces, and those of the small streets are in no edit file
+    // (`Chosen::general_archives` names the archives of the models that are)
+    let is_grey = |o: &PlacedObject| model_key(&o.model).starts_with(SAKHAL_PARTS_PREFIX);
+    if generated.objects.iter().any(is_grey) {
+        addons.push(SAKHAL_ADDON);
+    }
     // by the preset, not the model: a pole the user replaced is still of the power line stage
+    let is_road_piece = |model: &str| {
+        let key = model_key(model);
+        ROAD_PARTS.iter().any(|folder| key.starts_with(folder))
+    };
     let has_roads = generated.objects.iter().any(|o| {
         o.id.as_ref().is_some_and(|id| {
             id.preset != POWER_PRESET && id.preset != RAIL_PRESET && !is_water_preset(&id.preset)
-        }) || model_key(&o.model).starts_with(ROAD_PARTS)
+        }) || is_road_piece(&o.model)
     });
     let models: BTreeSet<String> = generated
         .objects
@@ -2001,7 +2016,7 @@ struct ReadyWorld {
     road_models: bool,
     /// See [`WorldParts::library`].
     library: bool,
-    /// The addons the world requires for plants, poles and wires.
+    /// The addons the world requires for plants, poles and wires, and for grey road pieces.
     addons: Vec<&'static str>,
     objects: Vec<WorldObject>,
     on_drive: GameModels,

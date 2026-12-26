@@ -201,7 +201,8 @@ List OpenStreetMap extracts in `sources.osm` and `naves build` also builds the *
 map become the game's own road pieces (asphalt, streets, gravel and dirt tracks, with junctions, end caps and
 bridges), laid along the OSM line, and the terrain is shaped to fit them. The pieces are read from the game: the
 DayZ Server install needs its `addons/structures_roads.pbo` (the road pieces, the bridges and the concrete
-panels); `sakhal/addons/structures_sakhal.pbo` (the bridges `bridge_wood2` and `bridge_concrete3`) and
+panels); `sakhal/addons/structures_sakhal.pbo` (the bridges `bridge_wood2` and `bridge_concrete3`, and the grey pieces
+of the 7 m road, `asf3sakhal_*`, which you can place by hand) and
 `addons/structures_industrial.pbo` (the concrete pipe) are read too, and a build without them says so and goes on
 without those parts. The rail archives (`addons/structures_rail.pbo`, `addons/structures_rail_bliss.pbo`) are read
 for the railways of the map; a build says when they are missing. Folder names are found

@@ -18,8 +18,8 @@ use std::collections::BTreeSet;
 use crate::catalog::Family;
 use crate::roadnet::{
     RoadGraph, Stretch, T_ARM_MAX_DEG, T_ARM_MIN_DEG, T_ARM_REACH_M, T_BEND_REACH_M,
-    T_THROUGH_BEND_MAX_DEG, bounds, crossings_of, family_rank, heading_between, junction_angles,
-    line_crossings, polyline_length, reach_point, slice_points, through_arms,
+    T_THROUGH_BEND_MAX_DEG, bounds, crossings_of, heading_between, junction_angles, line_crossings,
+    polyline_length, reach_point, slice_points, stretch_rank, through_arms,
 };
 use crate::roadplace::JUNCTION_SPACING_M;
 
@@ -456,8 +456,9 @@ fn consider(
     ) else {
         return Verdict::Skip;
     };
-    // the side road must be of the same or a lower rank than the through road
-    if family_rank(ss.family) < family_rank(sa.family) {
+    // the side road must be of the same or a lower rank than the through road, which counts by its better arm: the two
+    // are of one family, but one of them may be a street made small
+    if stretch_rank(ss) < stretch_rank(sa).min(stretch_rank(sb)) {
         return Verdict::Skip;
     }
     let at = line_a.first().copied().unwrap_or_default();

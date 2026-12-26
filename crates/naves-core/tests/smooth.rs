@@ -364,6 +364,8 @@ fn stretch(id: &str, start: i64, end: i64, points: &[P]) -> Stretch {
         earthwork: true,
         link: false,
         unclassified: false,
+        small_street: false,
+        look: naves_core::catalog::RoadLook::Own,
         path: false,
         ways: Vec::new(),
     }

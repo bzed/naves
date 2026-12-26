@@ -19,8 +19,8 @@ use super::{
 };
 use crate::catalog::Family;
 use crate::roadnet::{
-    Chain, Ring, RoadGraph, Stretch, angle_between, arm_heading, chains_with, family_rank,
-    overlay_rank, polyline_length, rings, slice_points,
+    Chain, Ring, RoadGraph, Stretch, angle_between, arm_heading, chain_rank, chains_with,
+    overlay_rank, polyline_length, rings, slice_points, stretch_rank,
 };
 use crate::roadplace::JUNCTION_SPACING_M;
 
@@ -304,7 +304,11 @@ impl Ctx<'_> {
     fn candidates(&self, face: &Face) -> Vec<Run> {
         let mut runs = runs_of(self.graph, &face.boundary, &self.chain_of, &self.chains);
         let key = |run: &Run| {
-            let first = run.stretches.first().and_then(|&i| self.stretch(i));
+            // the road's rank, not that of its part here: a tertiary road may be small beside the island only
+            let rank = self
+                .chains
+                .get(run.chain)
+                .map_or(u8::MAX, |c| chain_rank(self.graph, c));
             let bad = run
                 .stretches
                 .iter()
@@ -318,11 +322,7 @@ impl Ctx<'_> {
                 .min()
                 .unwrap_or_default()
                 .to_string();
-            (
-                first.map_or(u8::MAX, |s| family_rank(s.family)),
-                bad,
-                lowest,
-            )
+            (rank, bad, lowest)
         };
         runs.sort_by(|a, b| {
             b.goes_on
@@ -429,9 +429,14 @@ impl Ctx<'_> {
         let first = all.first()?;
         if n < 2
             || nodes.iter().collect::<BTreeSet<_>>().len() != n
-            || all
-                .iter()
-                .any(|s| s.family != first.family || s.held || s.roundabout || s.bridge || s.tunnel)
+            || all.iter().any(|s| {
+                s.family != first.family
+                    || s.small_street != first.small_street
+                    || s.held
+                    || s.roundabout
+                    || s.bridge
+                    || s.tunnel
+            })
         {
             return None;
         }
@@ -639,8 +644,8 @@ impl Ctx<'_> {
         let highest = leading
             .iter()
             .min_by(|a, b| {
-                family_rank(a.family)
-                    .cmp(&family_rank(b.family))
+                stretch_rank(a)
+                    .cmp(&stretch_rank(b))
                     .then_with(|| a.id.cmp(&b.id))
             })
             .ok_or("too_far")?;
@@ -1164,6 +1169,8 @@ mod tests {
                 earthwork: true,
                 link: false,
                 unclassified: false,
+                small_street: false,
+                look: crate::catalog::RoadLook::Own,
             },
             points: points.to_vec(),
             nodes: nodes.to_vec(),

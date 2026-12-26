@@ -19,7 +19,9 @@ use naves_core::bridgekind::{
     BridgeFit, BridgeLine, BridgeWater, choose, crossing_thickness, deck_thickness,
     fit_bridges_with_rails, fit_spanning_bridges,
 };
-use naves_core::catalog::{BridgeModel, Family, PieceCatalog, model_key, same_model};
+use naves_core::catalog::{
+    BridgeModel, Family, PieceCatalog, RoadLook, SAKHAL_PARTS_PREFIX, model_key, same_model,
+};
 use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_walkable};
 use naves_core::conform::{
     AreaPatch, Conformed, LevelPatch, buried_in_decks, conform_held, floating_posts,
@@ -35,7 +37,8 @@ use naves_core::edits::{
     apply_lot_edits, apply_terrain_edits, apply_way_edits,
 };
 use naves_core::features::{
-    Feature, FeatureKind, WaterLine, bridge_water_lines, rail_features, road_features, water_lines,
+    Feature, FeatureKind, SMALL_STREETS_ENABLED, WaterLine, bridge_water_lines, rail_features,
+    road_features, small_streets, water_lines,
 };
 use naves_core::forestry::edits::{EditedForest, apply_forest_edits};
 use naves_core::forestry::mapped::LeftOut;
@@ -499,6 +502,35 @@ pub struct ObjectsReport {
     pub broken: Vec<u64>,
 }
 
+/// The crossings of a placed road network: see [`Generated::junctions`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JunctionCounts {
+    /// How many junction pieces were placed, by the file name of their model in lower case, without folder and
+    /// extension.
+    pub pieces: BTreeMap<String, usize>,
+    /// Crossings without a junction piece where one road lies on top of the others.
+    pub overlays: usize,
+    /// Crossings without a junction piece where no road lies on top: all end there.
+    pub joins: usize,
+}
+
+impl JunctionCounts {
+    fn of(net: &PlacedNetwork) -> JunctionCounts {
+        let mut pieces = BTreeMap::new();
+        for road in net.roads.iter().filter(|r| r.kind == PlacedKind::Junction) {
+            let file = road.model.rsplit(['\\', '/']).next().unwrap_or(&road.model);
+            let file = file.to_ascii_lowercase();
+            let name = file.strip_suffix(".p3d").unwrap_or(&file);
+            *pieces.entry(name.to_string()).or_insert(0) += 1;
+        }
+        JunctionCounts {
+            pieces,
+            overlays: net.overlays.len(),
+            joins: net.joins_without_junction.len(),
+        }
+    }
+}
+
 /// Everything the build needs, and the editor shows.
 #[derive(Debug, Clone)]
 pub struct Generated {
@@ -535,6 +567,12 @@ pub struct Generated {
     pub violations: Vec<Violation>,
     /// The numbers.
     pub stats: RoadStats,
+    /// The junction pieces of the placed roads and the crossings without one: what a change of the road widths is
+    /// measured with (not part of `build/report.json`).
+    pub junctions: JunctionCounts,
+    /// How far the road pieces lie from the lines of their roads, and the parts of the lines without a road: for the
+    /// same comparison (not part of `build/report.json`, and nothing is reported from it).
+    pub line_fit: naves_core::roadline::LineFit,
     /// Things worth knowing about the ground and the roads that are not violations.
     pub warnings: Vec<String>,
     /// The land cover was used.
@@ -1101,7 +1139,8 @@ impl BuildRead {
 }
 
 /// Reads the project like the build does (`edits/ways.toml` applied; the railways only with `rail`, the water only with
-/// `water`), for [`plan_roads_as_built`].
+/// `water`), for [`plan_roads_as_built`]. The town streets are made small where the build's switch is on
+/// (`SMALL_STREETS_ENABLED`).
 ///
 /// # Errors
 /// [`BuildError`] as the build's own read: a damaged edits file, a projection that cannot be made.
@@ -1124,7 +1163,12 @@ pub fn read_as_built(
         data,
         progress,
     )
-    .map(|read| BuildRead { read })
+    .map(|mut read| {
+        if SMALL_STREETS_ENABLED {
+            small_streets(&mut read.features, RoadLook::Grey);
+        }
+        BuildRead { read }
+    })
 }
 
 /// [`plan_roads_with`] with exactly the inputs the build gives its placement: the water under bridges, the railways and
@@ -2544,6 +2588,29 @@ impl FittedGraph {
     }
 }
 
+/// What the small streets are laid with ([`Stages::small_streets`]). The build takes [`StreetPieces::Grey`]; the others
+/// are for measurements (the `building-check` example) and no setting of a project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StreetPieces {
+    /// The brown pieces of the 7 m road (`asf3_*`).
+    Brown,
+    /// The grey ones (`asf3sakhal_*`), overlaid wherever the junction piece would have a brown arm.
+    #[default]
+    Grey,
+    /// The grey ones, but a bigger road keeps its junction piece, whose side arm is brown
+    /// ([`PieceCatalog::with_brown_side_arms`]).
+    GreyBrownSideArms,
+}
+
+impl StreetPieces {
+    fn look(self) -> RoadLook {
+        match self {
+            StreetPieces::Brown => RoadLook::Own,
+            StreetPieces::Grey | StreetPieces::GreyBrownSideArms => RoadLook::Grey,
+        }
+    }
+}
+
 /// Which of the stages that change the roads run: road planning (`reroute_graph`), the smoothing of the road lines
 /// (`smooth_graph_in_water`), the lot stage and the railways. Each is on or off as its switch says, but they can be chosen per
 /// call, so `road-analysis` runs the combinations with the same binary. The switches are constants, not project
@@ -2581,6 +2648,12 @@ pub struct Stages {
     pub vegetation: bool,
     /// The power line stage: poles and wires (`POWER_ENABLED`).
     pub power: bool,
+    /// The small streets: `residential`, `living_street` and `service` roads are built 7 m wide
+    /// ([`naves_core::features::small_streets`], `SMALL_STREETS_ENABLED`). The build applies it where it reads the
+    /// features, so the planning functions that take features ([`plan_roads`], [`fitted_graph`]) do not look at it.
+    pub small_streets: bool,
+    /// The pieces the small streets are laid with; read only where they are on.
+    pub street_pieces: StreetPieces,
     /// The forest object stage: hunting stands, feeding places, wood piles, beetle traps and anthills
     /// (`FOREST_OBJECTS_ENABLED`). It needs the forest outline: without `vegetation` it has no effect.
     pub forest_objects: bool,
@@ -2590,10 +2663,10 @@ pub struct Stages {
 }
 
 impl Stages {
-    /// The stages as their switches say: road planning, the smoothing, the water and the power lines are off until they
-    /// were judged; the lots, the vegetation, the forest objects and the rocks are on (`REROUTE_ENABLED`,
-    /// `SMOOTH_ENABLED`, `WATER_ENABLED`, `POWER_ENABLED`, `LOTS_ENABLED`, `VEGETATION_ENABLED`,
-    /// `FOREST_OBJECTS_ENABLED`, `ROCKS_ENABLED`).
+    /// The stages as their switches say: road planning, the smoothing, the water, the power lines and the small
+    /// streets are off until they were judged; the lots, the vegetation, the forest objects and the rocks are on
+    /// (`REROUTE_ENABLED`, `SMOOTH_ENABLED`, `WATER_ENABLED`, `POWER_ENABLED`, `SMALL_STREETS_ENABLED`; `LOTS_ENABLED`,
+    /// `VEGETATION_ENABLED`, `FOREST_OBJECTS_ENABLED`, `ROCKS_ENABLED`).
     pub const DEFAULT: Stages = Stages {
         rail: RAIL_ENABLED,
         reroute: REROUTE_ENABLED,
@@ -2606,6 +2679,8 @@ impl Stages {
         cache: true,
         vegetation: VEGETATION_ENABLED,
         power: POWER_ENABLED,
+        small_streets: SMALL_STREETS_ENABLED,
+        street_pieces: StreetPieces::Grey,
         forest_objects: FOREST_OBJECTS_ENABLED,
         rocks: ROCKS_ENABLED,
     };
@@ -8382,7 +8457,12 @@ fn place_roads(
     progress("Reading the road pieces of the game");
     let catalog = {
         let _span = tracing::debug_span!("stage.road_catalog").entered();
-        catalog_with_fits(road_catalog(tools, &tools.cache_dir)?, fits.as_ref())
+        let catalog = catalog_with_fits(road_catalog(tools, &tools.cache_dir)?, fits.as_ref());
+        if stages.street_pieces == StreetPieces::GreyBrownSideArms {
+            catalog.with_brown_side_arms()
+        } else {
+            catalog
+        }
     };
     progress("Placing the roads");
     let areas = water_areas(lakes, frame);
@@ -10211,6 +10291,10 @@ pub(crate) fn generate_in_pool(
         osm_data.as_deref(),
         progress,
     )?;
+    // the town streets are made small before anything reads them: the roads, the lots, the ground and the plants
+    if stages.small_streets {
+        small_streets(&mut read.features, stages.street_pieces.look());
+    }
     let (mut overrides, unprojected) = generated_edits(project_dir, &read.objects, &frame)?;
     let new_ids: BTreeSet<&ObjectId> = read.objects.objects.iter().map(|e| &e.object).collect();
     // what can be planted, before the long steps
@@ -11128,13 +11212,24 @@ pub(crate) fn generate_in_pool(
     };
     if let Some(catalog) = roads.catalog.as_ref() {
         // with the rail or the water stage off no model of it is used: a missing or damaged archive of it is no
-        // concern of the build
+        // concern of the build; nor is the grey set of the 7 m road with the small streets off, except for a piece of it
+        // that the user placed
+        let placed_grey: BTreeSet<String> = objects
+            .iter()
+            .map(|object| model_key(&object.model))
+            .filter(|key| key.starts_with(SAKHAL_PARTS_PREFIX))
+            .collect();
         warnings.extend(
             catalog
                 .warnings()
                 .iter()
                 .filter(|w| stages.rail || !crate::catalog_read::is_rail_warning(w))
                 .filter(|w| stages.water || !crate::catalog_read::is_water_warning(w))
+                .filter(|w| {
+                    stages.small_streets
+                        || !crate::catalog_read::is_grey_warning(w)
+                        || placed_grey.iter().any(|key| w.contains(key.as_str()))
+                })
                 .cloned(),
         );
     }
@@ -11222,6 +11317,8 @@ pub(crate) fn generate_in_pool(
         pieces,
         violations,
         stats,
+        junctions: JunctionCounts::of(&roads.net),
+        line_fit: naves_core::roadline::measure(&roads.net, &roads.graph),
         warnings,
         used_land_cover: sources.land_cover.is_some(),
         used_osm: sources.osm.is_some(),
@@ -13214,6 +13311,8 @@ mod tests {
                 earthwork: true,
                 link: false,
                 unclassified: false,
+                small_street: false,
+                look: naves_core::catalog::RoadLook::Own,
             },
             points: vec![(0.0, 0.0), (50.0, 0.0)],
             nodes: vec![id * 10, id * 10 + 1],
@@ -13527,6 +13626,8 @@ mod tests {
             earthwork,
             link: false,
             unclassified: false,
+            small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
             path: false,
             ways: Vec::new(),
         }

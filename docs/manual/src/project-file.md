@@ -802,7 +802,9 @@ upright model, and its earthwork is made for that outline.
 
 What stands at `at` is the model's origin, the point its author built it around (for a house the floor level at its
 door or middle). The world file holds the model's bounding centre, which `naves build` computes from the model. Road
-pieces, junctions, bridges and panels keep their own rule, also when you place them. So do the poles, towers, culvert
+pieces, junctions, bridges and panels keep their own rule, also when you place them: what stands at `at` is their middle
+(the centre of the box around the model), as in the game's own maps. That goes for the grey pieces of the 7 m road
+(`asf3sakhal_*`) as for the brown ones (`asf3_*`), so one can take the place of the other without moving. So do the poles, towers, culvert
 pipes, wires, rails and water that the build generates; one that you place from the list, or put in the place of a road
 object, stands at its origin like any other model. A
 generated pole that you replace by another pole model keeps the generated rule.

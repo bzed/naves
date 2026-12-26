@@ -68,6 +68,9 @@ class Mods(unittest.TestCase):
         self.out = self.path("out")
         os.makedirs(self.install)
         write(self.path("rec/steam-server.bikey"), "the game's")
+        # no look at the machine's processes: a game that runs there is none of the test's
+        os.makedirs(self.path("proc"))
+        write(self.path("bin/pgrep"), "#!/bin/sh\nexit 1\n", 0o755)
         for name, body in TOOLS.items():
             write(self.path("bin", name), f"#!/bin/sh\n{body}\n", 0o755)
         for name, body in SCRIPTS.items():
@@ -100,7 +103,7 @@ class Mods(unittest.TestCase):
         env = {"PATH": self.path("bin") + ":" + os.environ["PATH"], "HOME": self.path("home"), "REC": self.rec,
                "STEAM_ROOT": self.steam, "DAYZ_DEV_SCRIPTS": self.path("scripts"), "MIN_FREE_GB": "0",
                "NAVES_GAME_GPU": "0000:03:00.0", "NAVES_SYSFS_ROOT": self.path("sys"),
-               "NAVES_DEV_ROOT": self.path("dev")}
+               "NAVES_DEV_ROOT": self.path("dev"), "NAVES_PROC_ROOT": self.path("proc")}
         return subprocess.run(["bash", os.path.join(HERE, "run.sh"), self.build, self.path("sites.json"), self.out],
                               env=env, capture_output=True, text=True, timeout=120)
 

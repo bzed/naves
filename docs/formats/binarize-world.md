@@ -136,6 +136,13 @@ The ratio `(p.y - ground) / (scale * c.y)` has the median 1.00 for all of them. 
 places, 45 k and 106 k objects): 99 % and 98 % of them are within 2 cm of the ground at `p - M c`, 0 % at `p`. Road
 parts are draped by their centre (`p.y` is the ground at `p`), and rocks are sunk at many different depths.
 
+The grey pieces of the 7 m road (`asf3sakhal_*`) follow the same rule as the brown ones (2026-12-26). Their models have
+the same bounding centres as their brown twins, to 0.02 m. The world that uses them cannot be read, so the check is on
+other sets: if `p` is the centre, the ends of an arc must meet its neighbour. They do in `cherno.wrp` for `asf3` (99 % of
+13 252 arc ends within 0.1 m; 2 % if `p` were the origin), in `enoch.wrp` for `asf2enoch` (100 % and 7 %), and in a
+published community map for `asf2sakhal`, a set of the same archive as `asf3sakhal` (81 % within 0.5 m, laid by hand;
+14 % if `p` were the origin).
+
 The points `rail-water-objects.md` gives for the rail and water models, and with them the positions the rail and water
 stages work out, are relative to the centre already: the build writes them as they are. Track is not draped, so a
 piece of track placed by hand is put down by its origin like a house.

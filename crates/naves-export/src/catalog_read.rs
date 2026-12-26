@@ -4,7 +4,8 @@
 //! Reads the catalog of road pieces, bridge parts, rail pieces and water pieces from the game's archives.
 //!
 //! Seven archives of the DayZ Server install are read: `addons/structures_roads.pbo` (the road pieces, the
-//! bridges and the concrete panels), `sakhal/addons/structures_sakhal.pbo` (`bridge_wood2`, `bridge_concrete3`),
+//! bridges and the concrete panels), `sakhal/addons/structures_sakhal.pbo` (`bridge_wood2`, `bridge_concrete3` and
+//! the grey pieces of the 7 m road),
 //! `addons/structures_industrial.pbo` (the concrete pipe), the rail models of `addons/structures_rail.pbo`
 //! (standard gauge) and `addons/structures_rail_bliss.pbo` (narrow gauge) and the water models of
 //! `addons/water.pbo` and `addons/water_bliss.pbo` (Livonia's, which holds only its own `enoch_*` models: they are
@@ -21,7 +22,10 @@ use std::time::UNIX_EPOCH;
 
 use dayzmake_core::pbo::{PBO, TolerantRead, UnpackOptions, unpack};
 use dayzmake_core::warning::Warnings;
-use naves_core::catalog::{CatalogError, PieceCatalog, is_catalog_model, model_key, rail, water};
+use naves_core::catalog::{
+    CatalogError, GREY_PIECE_WARNING, NO_GREY_PIECE_WARNING, PieceCatalog, SAKHAL_PARTS_PREFIX,
+    is_catalog_model, model_key, rail, water,
+};
 use naves_core::power::models::{HV_TOWER, MODELS, pole_model};
 use naves_formats::odol::{OdolError, OdolModel, read_odol};
 use serde::de::DeserializeOwned;
@@ -37,8 +41,9 @@ use naves_core::seat::ModelBox;
 /// Bumped when the cached shape changes, or when the model reader reads more or other models (6 to 7: the
 /// models are read with `dayzmake-core`; 7 to 8: the dirt-track T is left out; 8 to 9: the road enters an end cap
 /// at `le`/`pe`; 9 to 10: the rail archives; 10 to 11: the water archives; 11 to 12: the streambeds of the water
-/// archives, whose ground is in the file name; 12 to 13: the bounding centres of the rail models).
-const CACHE_FORMAT: u32 = 13;
+/// archives, whose ground is in the file name; 12 to 13: the bounding centres of the rail models;
+/// 13 to 14: the grey pieces of the 7 m road).
+const CACHE_FORMAT: u32 = 14;
 
 /// Errors from reading the catalog.
 #[derive(Debug, thiserror::Error)]
@@ -185,7 +190,15 @@ fn roads_needs(path: &str) -> Need {
     }
 }
 
+/// The two bridges and the pieces of the grey 7 m road. One that cannot be read is a warning.
 fn sakhal_needs(path: &str) -> Need {
+    if let Some(file) = path.strip_prefix("roads\\parts\\") {
+        return if !file.contains('\\') && is_catalog_model(file) {
+            Need::Part
+        } else {
+            Need::No
+        };
+    }
     match path {
         "roads\\bridges\\bridge_wood2.p3d" | "roads\\bridges\\bridge_concrete3.p3d" => Need::Part,
         _ => Need::No,
@@ -256,6 +269,16 @@ const MODEL_WARNING: [&str; 2] = ["rail model ", "water model "];
 pub fn is_rail_warning(warning: &str) -> bool {
     warning.starts_with(MODEL_WARNING[0])
         || RAIL_ARCHIVES.iter().any(|label| warning.starts_with(label))
+}
+
+/// Whether `warning` of [`PieceCatalog::warnings`] is about the grey set of the 7 m road: a piece of it that cannot be
+/// read or used, or a brown piece it has no grey one for. A build without small streets lays no grey road and leaves
+/// these out of its warnings, except about a piece the user placed.
+#[must_use]
+pub fn is_grey_warning(warning: &str) -> bool {
+    warning.starts_with(SAKHAL_PARTS_PREFIX)
+        || warning.starts_with(GREY_PIECE_WARNING)
+        || warning.contains(NO_GREY_PIECE_WARNING)
 }
 
 /// The archives of the water models, as their labels (the path in the install) spell them: what a warning about them
@@ -937,6 +960,17 @@ mod tests {
             sakhal_needs("roads\\bridges\\bridge_wood2_pillar.p3d"),
             Need::No
         );
+        // the grey 7 m road; its winter twin and other parts are not used
+        assert_eq!(sakhal_needs("roads\\parts\\asf3sakhal_25.p3d"), Need::Part);
+        assert_eq!(
+            sakhal_needs("roads\\parts\\asf3sakhal_6konec.p3d"),
+            Need::Part
+        );
+        assert_eq!(
+            sakhal_needs("roads\\parts\\asf3sakhal_snow_25.p3d"),
+            Need::No
+        );
+        assert_eq!(sakhal_needs("roads\\parts\\data\\x.p3d"), Need::No);
         assert_eq!(rail_needs("tracks\\rail_tracke_25.p3d"), Need::Part);
         assert_eq!(rail_needs("bridges\\rail_bridge_15.p3d"), Need::Part);
         assert_eq!(rail_needs("misc\\rail_signals.p3d"), Need::Part);

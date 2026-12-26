@@ -17,12 +17,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use naves_core::catalog::RoadLook;
 use naves_core::dem::Dem;
-use naves_core::features::FeatureKind;
 use naves_core::features::road_features;
 use naves_core::features::water_lines;
+use naves_core::features::{Feature, FeatureKind, SMALL_STREETS_ENABLED, small_streets};
 use naves_core::heightmap::{MapGeo, build_heightmap};
-use naves_core::osm::ways_from;
+use naves_core::osm::{OsmWays, ways_from};
 use naves_core::osmcopy::project_data;
 use naves_core::project::Project;
 use naves_core::surface::LoadedSources;
@@ -56,6 +57,15 @@ const FIXED: [(&str, f64, f64, &str); 4] = [
     ),
 ];
 
+/// The road features as the build makes them.
+fn features_as_built(ways: &OsmWays, frame: &MapGeo, map_size_m: f64) -> Vec<Feature> {
+    let mut features = road_features(ways, frame, map_size_m);
+    if SMALL_STREETS_ENABLED {
+        small_streets(&mut features, RoadLook::Grey);
+    }
+    features
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (Some(dir), Some(out)) = (args.next(), args.next()) else {
@@ -80,7 +90,7 @@ fn main() -> Result<()> {
         .as_deref()
         .map(|d| ways_from(d, window))
         .unwrap_or_default();
-    let features = road_features(&ways, &frame, project.map_size_m());
+    let features = features_as_built(&ways, &frame, project.map_size_m());
     let catalog = road_catalog(&tools, &tools.cache_dir)?;
     let sources = LoadedSources::open_with(&project, dir, &|_| {}, data.as_deref())?;
     let lakes = sources

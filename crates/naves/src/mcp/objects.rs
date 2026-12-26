@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use naves_core::catalog::{Family, PieceCatalog};
+use naves_core::catalog::PieceCatalog;
 use naves_core::edits::{BridgeReplacement, HeightMode, ObjectAction, ObjectEdit, PlacedModel};
 use naves_export::build::has_own_origin;
 use naves_export::generate::{BuiltSpan, Source};
@@ -245,12 +245,8 @@ pub fn catalog_json(catalog: &PieceCatalog, path: &str, group: &str) -> Value {
 #[must_use]
 pub fn catalog_entries(catalog: &PieceCatalog) -> Vec<(String, String)> {
     let mut entries = Vec::new();
-    for family in Family::ALL {
-        let group = format!(
-            "Pieces, {}",
-            crate::gui::levels::roads::family_name(family).to_lowercase()
-        );
-        for piece in catalog.pieces(family) {
+    for (_, group, pieces) in crate::gui::levels::roads::piece_groups(catalog) {
+        for piece in pieces {
             entries.push((piece.model.clone(), group.clone()));
         }
     }

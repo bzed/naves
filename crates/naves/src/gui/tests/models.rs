@@ -195,6 +195,9 @@ fn search(h: &mut Harness<'_, NavesApp>, text: &str) {
 fn model_rows_show_name_class_and_size() {
     let root = tempfile::tempdir().unwrap();
     let mut h = on_objects(open_with(root.path(), write_game));
+    // the folded groups of road pieces above leave the rows below them too little room in the usual window
+    h.set_size(egui::vec2(1180.0, 900.0));
+    h.run_steps(3);
     assert!(h.query_by_label("Red house").is_some(), "the in-game name");
     // the row is named by the model; what its tooltip says is its description
     assert!(

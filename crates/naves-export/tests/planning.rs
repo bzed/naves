@@ -45,6 +45,8 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
             earthwork: true,
             link: false,
             unclassified: false,
+            small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),

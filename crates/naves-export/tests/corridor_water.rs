@@ -58,6 +58,8 @@ fn road(way: i64, nodes: [i64; 2], line: &[Pt]) -> Feature {
             earthwork: true,
             link: false,
             unclassified: false,
+            small_street: false,
+            look: naves_core::catalog::RoadLook::Own,
         },
         points: line.to_vec(),
         nodes: nodes.to_vec(),
