@@ -1052,8 +1052,9 @@ bridge; draw the road or the water apart in OpenStreetMap, or shape the ground b
 `rail_in_water` tells the same of a track, and also a track whose height is below the bank top beside it, because a track
 is never raised for water. A road that runs beside a river or stream without crossing it
 is held at or above the bank top, and no higher above it than the slope to the bank takes; this gives way to the road's own
-limits (the joint height solve only; the grid height solve does not do this). Ground you shaped by hand wins over a bed where both hold a
-vertex, and such a place is still reported as yours. `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once
+limits (the joint height solve only; the grid height solve does not do this). Ground you shaped in the *Finish* stage wins over a bed
+where both hold a vertex, and such a place is still reported as yours; ground of the *Ground* stage is what roads and water are
+shaped into, so a river digs its bed through a mound you put in its way there. `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once
 per square), `orphaned_edit` an edit that outlived its object (the road it was made on was removed, replaced or moved to
 another stretch), `join_without_junction` roads that all end at one point without a junction piece, `tunnel_omitted` a
 tunnel that got no pieces, `tunnel_made_underpass` a tunnel of at most 40 m that a bridge crosses and that is built as
