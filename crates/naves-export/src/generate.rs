@@ -19,7 +19,9 @@ use naves_core::bridgekind::{
     BridgeFit, BridgeLine, BridgeWater, choose, crossing_thickness, deck_thickness,
     fit_bridges_with_rails, fit_spanning_bridges,
 };
-use naves_core::buildings::network::{ChangedRoad, RoadChanges, apply, changed_roads, grey_roads};
+use naves_core::buildings::network::{
+    ChangedRoad, RoadChanges, apply, changed_roads, grey_roads, in_colours, one_piece,
+};
 use naves_core::buildings::{groups, read_sites};
 use naves_core::catalog::{
     BridgeModel, Family, PieceCatalog, SAKHAL_PARTS_PREFIX, model_key, same_model,
@@ -3072,7 +3074,9 @@ pub fn fitted_graph_switched(
         );
         if stages.corridor && (network.is_some() || has_track(&rails, features)) {
             let _span = tracing::debug_span!("stage.corridor").entered();
-            let platforms = platform_lines(&built, &rails, (rail_nodes, rail_platforms, features));
+            // a road that changes its colour is one line here
+            let (whole, colours) = one_piece(&built);
+            let platforms = platform_lines(&whole, &rails, (rail_nodes, rail_platforms, features));
             let strict = strict_nodes(&rails, rail_nodes);
             let spec = crate::corridor_stage::RailSpec {
                 small_ok: &|stretch| spur_or_industrial(stretch, features, industrial),
@@ -3085,7 +3089,7 @@ pub fn fitted_graph_switched(
                     .unwrap_or(crate::corridor_stage::CROSSING_ROUNDS),
             };
             let (moved, moved_rails, report, carry) = crate::corridor_stage::run(
-                &built,
+                &whole,
                 &rails,
                 bridge_water,
                 catalog,
@@ -3095,7 +3099,7 @@ pub fn fitted_graph_switched(
                 &spec,
             );
             (
-                moved,
+                in_colours(&moved, &colours),
                 moved_rails,
                 report.touched().then_some(report),
                 carry.rail_fit,

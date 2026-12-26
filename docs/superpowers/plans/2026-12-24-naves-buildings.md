@@ -390,6 +390,7 @@ pub fn exempt(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool;
 - **A road marked `naves:keep`** keeps its colour too: the design does not touch it by any rule.
 - **Small streets without buildings**: villages and towns are read from OpenStreetMap whenever small streets are on, also with buildings off (no game file is needed). Rules 2 to 5 need the choice of buildings and stay off then.
 - **A road that crosses the edge** of a village or town is split there with a new node, because `look` belongs to a whole stretch. The two parts stay one road: rank, heights and pieces run on, only the colour changes.
+  A split changes no line: it is put on a point of the line that is nearer than `SPECK_M`, and the corridor step gets the road in one piece (`one_piece`, `in_colours`).
 - **`Change::Gravel`** sets the family and also clears `small_street` and `look`. `stretch_rank` (`roadnet.rs`), `stretch_height_rank` (`profile.rs`) and `beside` (`lot/paving.rs`) read the mark before the family, so a gravel road that
   keeps it would still count as a town street.
 - **`exempt`** takes the width of `City` for a small street, as `paving::beside` does, so that both see the same roads near a lot.

@@ -9,8 +9,9 @@
 )]
 
 use naves_core::bridgekind::BridgeKind;
-use naves_core::catalog::Family;
+use naves_core::buildings::network::{RoadChanges, StretchChange};
 use naves_core::catalog::testing::synthetic_catalog;
+use naves_core::catalog::{Family, RoadLook};
 use naves_core::corridor::{Cause, Channel, Kind, WaterClass};
 use naves_core::features::{Feature, FeatureKind, Oneway, Source, WaterKind, WaterLine, WaterStep};
 use naves_core::heightmap::Heightmap;
@@ -59,7 +60,7 @@ fn road(way: i64, nodes: [i64; 2], line: &[Pt]) -> Feature {
             link: false,
             unclassified: false,
             small_street: false,
-            look: naves_core::catalog::RoadLook::Own,
+            look: RoadLook::Own,
         },
         points: line.to_vec(),
         nodes: nodes.to_vec(),
@@ -133,6 +134,28 @@ fn run_on(
     rail: bool,
     corridor: bool,
 ) -> FittedGraph {
+    let changes = RoadChanges::default();
+    run_changed(
+        ground,
+        features,
+        &changes,
+        network,
+        bridge_water,
+        rail,
+        corridor,
+    )
+}
+
+/// [`run_on`] with changes of the roads.
+fn run_changed(
+    ground: &Heightmap,
+    features: &[Feature],
+    changes: &RoadChanges,
+    network: &FlowNetwork,
+    bridge_water: &[WaterLine],
+    rail: bool,
+    corridor: bool,
+) -> FittedGraph {
     let stages = Stages {
         rail,
         water: true,
@@ -141,7 +164,7 @@ fn run_on(
     };
     fitted_graph_switched(
         features,
-        &naves_core::buildings::network::RoadChanges::default(),
+        changes,
         &synthetic_catalog(),
         ground,
         stages,
@@ -239,6 +262,46 @@ fn a_stream_and_a_road_on_a_valley_floor_both_move() {
         .filter(|run| (175.0..=275.0).contains(&run.at.0))
         .collect();
     assert!(short.is_empty(), "{short:?}");
+}
+
+#[test]
+fn a_road_that_changes_its_colour_moves_like_one_that_does_not() {
+    let network = net(vec![reach("60#0", [10, 11], &STREAM)], Vec::new());
+    let y = 256.0 + 1.0 + Family::Asf3.width_m() / 2.0;
+    let mut feature = road(40, [1, 2], &[(150.0, y), (300.0, y)]);
+    if let FeatureKind::Road { family, .. } = &mut feature.kind {
+        *family = Family::Asf3;
+    }
+    let fitted = |changes: &RoadChanges| {
+        run_changed(
+            &floor(),
+            &[feature.clone()],
+            changes,
+            &network,
+            &[],
+            false,
+            true,
+        )
+    };
+    let whole = fitted(&RoadChanges::default());
+    let grey = StretchChange {
+        grey: vec![(0.0, 73.0)],
+        ..StretchChange::default()
+    };
+    let split = fitted(&RoadChanges {
+        stretches: [("40:1-2".to_owned(), grey)].into(),
+    });
+    let [one] = &whole.built.stretches[..] else {
+        panic!("{:?}", whole.built)
+    };
+    assert!(one.points.iter().any(|p| (p.1 - y).abs() > 1.0), "it moves");
+    let [first, second] = &split.built.stretches[..] else {
+        panic!("{:?}", split.built)
+    };
+    assert_eq!((first.look, second.look), (RoadLook::Grey, RoadLook::Own));
+    let lies = |p: &Pt| distance(*p, &one.points) < 1e-6;
+    assert!(first.points.iter().chain(&second.points).all(lies));
+    assert_eq!(whole.water_lines, split.water_lines);
 }
 
 #[test]

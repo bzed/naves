@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 use naves_core::buildings::network::{
     ChangedRoad, Extent, RoadChanges, RoadRule, StretchChange, apply, changed_roads, grey_roads,
+    in_colours, one_piece,
 };
 use naves_core::buildings::{BuildingId, Site, groups};
 use naves_core::catalog::testing::synthetic_catalog;
@@ -970,6 +971,105 @@ fn a_loop_that_leaves_the_village_is_split_and_a_small_one_is_not() {
     // a small one can still become a plain end of the road (`collapse_small_rings`)
     let after = greyed(&with_loop(25.0), &village());
     assert_eq!(after.stretches.len(), 2);
+}
+
+#[test]
+fn an_edge_next_to_a_point_of_the_line_is_put_on_it() {
+    // 0.3 m from the edge the road bends; the clean-up takes out a point so near to the end of a stretch
+    for bend in [OUT - 0.3, OUT + 0.3] {
+        let line = [(300.0, 500.0), (bend, 500.0), (1000.0, 530.0)];
+        let features = [way(1, "tertiary", &[1, 2, 3], &line)];
+        let after = greyed(&features, &village());
+        assert_eq!(grey_of(&after, 1), [true, false]);
+        let (cleaned, _) = netclean::clean_with(&after, &|f| f.width_m(), 4.0, &[]);
+        let points: Vec<_> = cleaned.stretches.iter().map(|s| s.points.clone()).collect();
+        // the second part runs from the lower node, the end of the road, to the new one
+        assert_eq!(points, [vec![line[0], line[1]], vec![line[2], line[1]]]);
+    }
+}
+
+/// A road with a bend, brown for 300 m, grey and brown again, whose ids run against the line for some parts.
+fn in_three_colours() -> (RoadGraph, RoadGraph) {
+    let line = [(0.0, 500.0), (500.0, 500.0), (1000.0, 600.0)];
+    let mut feature = way(1, "tertiary", &[1, 3, 2], &line);
+    if let FeatureKind::Road { paving, .. } = &mut feature.kind {
+        *paving = Some(Paving::Paved);
+    }
+    let graph = greyed_at(&[feature], &[], &FULL).0;
+    let split = apply(&graph, &grey_part("1:1-2", (300.0, 700.0)));
+    assert_eq!(split.stretches.len(), 3);
+    (graph, split)
+}
+
+#[test]
+fn a_road_split_for_its_colour_is_put_together_and_split_again() {
+    let (graph, split) = in_three_colours();
+    let (whole, colours) = one_piece(&split);
+    let (was, now) = (&graph.stretches[0], &whole.stretches[0]);
+    assert_eq!(whole.stretches.len(), 1);
+    assert!((was.paved_m - now.paved_m).abs() < 1e-6 && was.paved_m > 1000.0);
+    let same = naves_core::roadnet::Stretch {
+        paved_m: was.paved_m,
+        ..now.clone()
+    };
+    assert_eq!(&same, was);
+    let looks = |graph: &RoadGraph| {
+        let parts = along_x(graph).into_iter();
+        parts
+            .map(|(a, b, grey)| (a.round(), b.round(), grey))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(looks(&in_colours(&whole, &colours)), looks(&split));
+    // the line moved a little, and its end is another place
+    let mut moved = whole.clone();
+    for p in &mut moved.stretches[0].points {
+        p.1 += 4.0;
+    }
+    moved.stretches[0].points[0].0 = 3.0;
+    let after = in_colours(&moved, &colours);
+    let found = looks(&after);
+    assert_eq!(found.len(), 3);
+    assert_eq!((found[0].0, found[2].1), (3.0, 1000.0));
+    assert_eq!(
+        found.iter().map(|p| p.2).collect::<Vec<_>>(),
+        [false, true, false]
+    );
+    assert!((found[0].1 - 300.0).abs() < 5.0, "{found:?}");
+    // a part of it was cut out: what is left keeps its colours
+    let mut cut = moved;
+    let mut rest = cut.stretches[0].clone();
+    rest.id = "1:1-2/part1".to_string();
+    rest.points = vec![(600.0, 520.0), (1000.0, 600.0)];
+    (rest.start, rest.end) = (9, 2);
+    cut.stretches[0].points = vec![(0.0, 500.0), (200.0, 500.0)];
+    cut.stretches[0].end = 8;
+    cut.stretches.push(rest);
+    let after = in_colours(&cut, &colours);
+    let greys: Vec<bool> = along_x(&after).iter().map(|p| p.2).collect();
+    assert_eq!(greys, [false, true, false]);
+}
+
+#[test]
+fn only_a_road_that_changes_nothing_but_its_colour_is_put_together() {
+    // nothing is split
+    let (graph, split) = in_three_colours();
+    assert_eq!(one_piece(&graph).0, graph);
+    assert_eq!(in_colours(&graph, &one_piece(&graph).1), graph);
+    // another road joins where two parts meet
+    let mut joined = split.clone();
+    let mut other = graph.stretches[0].clone();
+    other.id = "7:3-9".to_string();
+    (other.start, other.end) = (3, 9);
+    joined.stretches.push(other);
+    assert_eq!(one_piece(&joined).0, joined);
+    // one part was changed alone
+    let mut held = split.clone();
+    held.stretches[1].held = true;
+    assert_eq!(one_piece(&held).0, held);
+    // one part is gone
+    let mut gone = split;
+    gone.stretches.remove(1);
+    assert_eq!(one_piece(&gone).0, gone);
 }
 
 #[test]

@@ -16,7 +16,7 @@ use super::{Group, GroupKind, Site};
 use crate::catalog::{Family, LineKind, RoadLook};
 use crate::features::{Feature, FeatureKind};
 use crate::flat::{LIMIT, Point, Rect};
-use crate::netclean::rebuilt;
+use crate::netclean::{SPECK_M, rebuilt};
 use crate::project::Scale;
 use crate::rail::along_line;
 use crate::reroute::PLAN_CROSSING_END_M;
@@ -269,6 +269,175 @@ pub fn apply(graph: &RoadGraph, changes: &RoadChanges) -> RoadGraph {
     rebuilt(stretches)
 }
 
+/// Where the colour changes on the roads that [`one_piece`] put together again.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Colours {
+    /// The two ends of each grey part, by the id of the road.
+    grey: BTreeMap<String, Vec<(Point, Point)>>,
+    /// The ids of the stretches that are none of these roads.
+    others: BTreeSet<String>,
+}
+
+/// The id of the stretch that a part of a split one was, as [`apply`] names the parts.
+fn whole_id(id: &str) -> &str {
+    match id.rsplit_once("/look") {
+        Some((whole, n)) if n.parse::<u32>().is_ok() => whole,
+        _ => id,
+    }
+}
+
+/// Whether two parts that meet differ in nothing but their place and colour.
+fn alike(a: &Stretch, b: &Stretch) -> bool {
+    let plain = |s: &Stretch| Stretch {
+        id: String::new(),
+        points: Vec::new(),
+        start: 0,
+        end: 0,
+        look: RoadLook::Own,
+        paved_m: 0.0,
+        unpaved_m: 0.0,
+        ..s.clone()
+    };
+    plain(a) == plain(b)
+}
+
+/// The parts of a split stretch as one, and the ends of its grey parts. None where they no longer are one road that
+/// only changes its colour: a part is gone or was changed alone, or another road joins where two of them meet.
+fn in_one_piece(
+    id: &str,
+    parts: &[&Stretch],
+    arms: &BTreeMap<i64, usize>,
+) -> Option<(Stretch, Vec<(Point, Point)>)> {
+    let (first, rest) = parts.split_first()?;
+    let next = rest.first()?;
+    let plain = |node: i64| arms.get(&node) == Some(&2);
+    let mut whole = (*first).clone();
+    // it runs towards the next part
+    if plain(whole.start) && [next.start, next.end].contains(&whole.start) {
+        if [next.start, next.end].contains(&whole.end) {
+            return None;
+        }
+        whole.turn_around();
+    }
+    let ends = |s: &Stretch| Some((*s.points.first()?, *s.points.last()?));
+    let is_grey = |s: &Stretch| s.look == RoadLook::Grey;
+    let mut grey: Vec<(Point, Point)> = ends(&whole)
+        .filter(|_| is_grey(&whole))
+        .into_iter()
+        .collect();
+    for part in rest {
+        let mut part = (*part).clone();
+        if part.start != whole.end {
+            part.turn_around();
+        }
+        if part.start != whole.end || !plain(whole.end) || !alike(&whole, &part) {
+            return None;
+        }
+        if is_grey(&part) {
+            grey.extend(ends(&part));
+        }
+        whole.points.pop();
+        // the point that only the split made is no point of the road
+        if let (Some(&a), Some(&at), Some(&b)) =
+            (whole.points.last(), part.points.first(), part.points.get(1))
+        {
+            let straight = polyline_length(&[a, at, b]) - polyline_length(&[a, b]);
+            if straight > EPS_M {
+                whole.points.push(at);
+            }
+        }
+        whole.points.extend(part.points.iter().skip(1));
+        whole.end = part.end;
+        whole.paved_m += part.paved_m;
+        whole.unpaved_m += part.unpaved_m;
+    }
+    id.clone_into(&mut whole.id);
+    whole.look = RoadLook::Own;
+    if whole.start > whole.end {
+        whole.turn_around();
+    }
+    Some((whole, grey))
+}
+
+/// The graph with every road that [`apply`] split only for its colour in one piece again, for a stage that would treat
+/// two parts another way than one road although the colour is no matter to it: the corridor step solves the lines of all roads
+/// together, sampled by the stretch. [`in_colours`] splits them again. Without such a road the graph is the same.
+#[must_use]
+pub fn one_piece(graph: &RoadGraph) -> (RoadGraph, Colours) {
+    let mut families: BTreeMap<&str, Vec<&Stretch>> = BTreeMap::new();
+    let mut arms: BTreeMap<i64, usize> = BTreeMap::new();
+    for s in &graph.stretches {
+        families.entry(whole_id(&s.id)).or_default().push(s);
+        for node in [s.start, s.end] {
+            *arms.entry(node).or_default() += 1;
+        }
+    }
+    let mut colours = Colours::default();
+    let mut stretches = Vec::with_capacity(graph.stretches.len());
+    for (id, mut parts) in families {
+        // the parts are numbered along the road
+        parts.sort_by_key(|s| {
+            let n = s.id.strip_prefix(id).and_then(|n| n.strip_prefix("/look"));
+            n.and_then(|n| n.parse::<u32>().ok()).unwrap_or(0)
+        });
+        if let Some((whole, grey)) = in_one_piece(id, &parts, &arms) {
+            stretches.push(whole);
+            colours.grey.insert(id.to_string(), grey);
+        } else {
+            colours.others.extend(parts.iter().map(|s| s.id.clone()));
+            stretches.extend(parts.into_iter().cloned());
+        }
+    }
+    if colours.grey.is_empty() {
+        return (graph.clone(), Colours::default());
+    }
+    (rebuilt(stretches), colours)
+}
+
+/// The graph with the roads of [`one_piece`] split at their colours again, wherever their lines are now. A road that
+/// was cut meanwhile (`<id>/...`) keeps the colours of what is left.
+#[must_use]
+pub fn in_colours(graph: &RoadGraph, colours: &Colours) -> RoadGraph {
+    if colours.grey.is_empty() {
+        return graph.clone();
+    }
+    let mut changes = RoadChanges::default();
+    for s in &graph.stretches {
+        let own = |id: &str| {
+            s.id.strip_prefix(id)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        let Some((_, parts)) = colours
+            .grey
+            .iter()
+            .find(|(id, _)| own(id) && !colours.others.contains(&s.id))
+        else {
+            continue;
+        };
+        let total = polyline_length(&s.points);
+        let grey: Vec<Part> = parts
+            .iter()
+            .map(|&(a, b)| (along_line(&s.points, a), along_line(&s.points, b)))
+            .map(|(a, b)| (a.min(b), a.max(b)))
+            .filter(|(from, to)| to - from > EPS_M)
+            .map(|(from, to)| {
+                // an end that moved with the line
+                let from = if from < END_M { 0.0 } else { from };
+                let to = if total - to < END_M { total } else { to };
+                (from, to)
+            })
+            .collect();
+        if !grey.is_empty() {
+            let change = StretchChange {
+                grey,
+                ..StretchChange::default()
+            };
+            changes.stretches.insert(s.id.clone(), change);
+        }
+    }
+    apply(graph, &changes)
+}
+
 /// The buildings of the villages and towns, at their real places.
 struct Places(RTree<GeomWithData<Rectangle<[f64; 2]>, usize>>, Vec<Rect>);
 
@@ -341,6 +510,24 @@ fn turn(line: &[Point], total: f64, at: f64) -> f64 {
     )
 }
 
+/// `at`, or where the nearest point of the line lies if that is less than [`SPECK_M`] away: the clean-up takes out a
+/// point so near to the end of a stretch, and then the road has another line than it has in one piece.
+fn on_a_point(line: &[Point], at: f64) -> f64 {
+    let mut run = 0.0;
+    let mut nearest = f64::INFINITY;
+    for pair in line.windows(2) {
+        run += polyline_length(pair);
+        if (run - at).abs() < (nearest - at).abs() {
+            nearest = run;
+        }
+    }
+    if (nearest - at).abs() <= SPECK_M {
+        nearest
+    } else {
+        at
+    }
+}
+
 /// The place where the colour may change for an edge that is `at` metres along the stretch.
 fn settled(s: &Stretch, total: f64, crossings: &[Part], at: f64) -> f64 {
     let nearer = |(low, high): Part| if at - low <= high - at { low } else { high };
@@ -353,7 +540,7 @@ fn settled(s: &Stretch, total: f64, crossings: &[Part], at: f64) -> f64 {
     }
     [0.0, -1.0, 1.0, -2.0, 2.0]
         .into_iter()
-        .map(|k| at + k * HAIRPIN_STEP_M)
+        .map(|k| on_a_point(&s.points, at + k * HAIRPIN_STEP_M))
         .find(|&d| turn(&s.points, total, d) < std::f64::consts::FRAC_PI_2)
         .unwrap_or(at)
 }
