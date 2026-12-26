@@ -96,7 +96,7 @@ pub struct StretchChange {
     pub gravel: Option<RoadRule>,
     /// It is removed or cut.
     pub extent: Option<(RoadRule, Extent)>,
-    /// The parts laid with the grey pieces ([`RoadRule::GreyRoad`]).
+    /// The parts laid with the grey pieces ([`RoadRule::GreyRoad`]). One with an end that is not finite is left out.
     pub grey: Vec<(f64, f64)>,
 }
 
@@ -132,9 +132,11 @@ fn joined(parts: impl IntoIterator<Item = Part>, gap: f64) -> Vec<Part> {
     out
 }
 
+/// What of `parts` lies between two places. A part with an end that is not finite is left out.
 fn clipped(parts: &[Part], (low, high): Part) -> impl Iterator<Item = Part> + '_ {
     parts
         .iter()
+        .filter(|(from, to)| from.is_finite() && to.is_finite())
         .map(move |&(from, to)| (from.max(low), to.min(high)))
 }
 

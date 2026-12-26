@@ -113,7 +113,8 @@ impl Rect {
         let way = (end.0 - start.0, end.1 - start.1);
         // where the line is between -half and half on one axis
         let between = |start: f64, way: f64, half: f64| {
-            if way == 0.0 {
+            // so flat that it stays on its side of the edge, or no way at all: the quotients would not be finite
+            if way.abs() < f64::MIN_POSITIVE {
                 (start.abs() <= half).then_some((f64::NEG_INFINITY, f64::INFINITY))
             } else {
                 let ends = ((-half - start) / way, (half - start) / way);
@@ -130,7 +131,7 @@ impl Rect {
         let around = |corner: Point| {
             let to = (start.0 - corner.0, start.1 - corner.1);
             let rest = dot(to, to) - reach * reach;
-            if square == 0.0 {
+            if square < f64::MIN_POSITIVE {
                 return (rest <= 0.0).then_some((f64::NEG_INFINITY, f64::INFINITY));
             }
             let half = dot(to, way) / square;

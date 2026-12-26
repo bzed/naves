@@ -1152,6 +1152,24 @@ fn a_road_that_passes_near_itself_keeps_its_colours() {
 }
 
 #[test]
+fn a_grey_part_without_a_finite_end_is_left_out() {
+    let (graph, _) = greyed_at(&straight("tertiary", 0.0, 1000.0), &[], &FULL);
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for part in [(bad, 500.0), (500.0, bad), (bad, bad)] {
+            assert_eq!(apply(&graph, &grey_part("1:1-2", part)), graph, "{part:?}");
+            // the others stay
+            let mut both = grey_part("1:1-2", (700.0, 1000.0));
+            let change = both.stretches.get_mut("1:1-2").unwrap();
+            change.grey.insert(0, part);
+            assert_parts(
+                &apply(&graph, &both),
+                &[(0.0, 700.0, false), (700.0, 1000.0, true)],
+            );
+        }
+    }
+}
+
+#[test]
 fn only_a_road_that_changes_nothing_but_its_colour_is_put_together() {
     // nothing is split
     let (graph, split) = in_three_colours();
