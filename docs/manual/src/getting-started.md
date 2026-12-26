@@ -371,7 +371,8 @@ another one for at least 25 m is not placed at all.
 
 **How a row of pieces follows its line.** The pieces are fixed models, the tightest curve has a radius of 10 m, and
 OpenStreetMap draws bends tighter than that. A row is chosen for how well it meets what the road ends on, how far it
-lies from the line and how much of the line it leaves without a road near it (distances beyond 4 m count against it).
+lies from the line at its worst place and how far the line lies from the row at its worst place (distances beyond 4 m
+count against it).
 At a bend that no row can follow, the road runs a few metres beside the line or cuts the tip of the bend. Check hairpins
 on the map and, if the road matters there, change its line (see [Editing road lines](gui.md#editing-road-lines)). Over
 the last metres a row turns towards the heading it has to end at: over 10 m, and over 30 m to the deck of a bridge,

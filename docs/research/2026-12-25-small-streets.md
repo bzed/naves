@@ -295,8 +295,8 @@ roads only, rails as before, `FIT_EPOCH` 4:
   the line lies from the row (line that is left out).
 - The heading is pulled to the end's over the last 10 m (not 30 m), except to the deck of a bridge
   (`FitRules::road_to_deck`). A row with the short pull that does not meet its fixed end (0.5 m, 1 degree) is searched
-  once more with 30 m, and the better of the two is taken: without that a bridge approach whose port points 22 degrees
-  off its road ended 8 degrees turned.
+  once more with 30 m, and the better of the two is taken. This is for junction ports and other fixed ends (decks use
+  30 m directly): without it a fixed end that points 22 degrees off its road was left turned by 8 degrees.
 - A row that has to end in a port may get 3 times (not 1.5 times) a piece's length along the line with one piece, and a
   piece that gets further than 1.3 of its length and 2 m pays in the search for the line it passes over (squared distance
   beyond 4 m, sampled every 4 m).
@@ -315,7 +315,7 @@ The example map, small streets off, one build each:
 | junction pieces / overlays | 180 / 873 | 180 / 873 |
 | `overlay_end_above` | 58 | 63 |
 | steps over 0.5 m at deck ends | 14 | 14 |
-| CPU time of the build | 3:50 | 4:37 |
+| CPU time of the build | 3:50 | 4:37 to 5:05 |
 
 Rail findings and rail fits are unchanged. No game check was made.
 
@@ -324,9 +324,11 @@ distance of the pieces from the line does not see: 29 places were newly more tha
 for every row, with the price, gave 692 / 103 pieces off, but a row with a free end was finished as soon as it passed
 near the end of its line: a road that turns back just before its end lost the bend (7722, 7354), and of 300 made-up
 free ends that turn back 48 left more than 12 m of line out, against 8 with the window at 1.5. With the 10 m pull at
-decks, two approaches got a step of 1.4 and 2.1 m at the deck end (8139, 7695 and 1285, 6242): the row ended in one
+decks, two approaches got a worse step at the deck end, 2.1 m at 8139, 7695 and 1.4 m at 1285, 6242: the row ended in one
 long straight piece that did not follow the ground. The fit knows no heights, so the placing says where a row ends at
 a deck.
 
-**What is still worse.** The counts of `road_misses_terrain`, `overlay_end_above` and the CPU time are higher than
-before, and the tip of a hairpin is still cut at some places (3153, 7633).
+**What is still worse.** `road_misses_terrain` (3451 to 3500), `road_not_drivable` (127 to 129, though fewer
+metres), `overlay_end_above` (58 to 63), `overlay_end_shows` (27 to 28), `road_in_water` (7 to 8) and all findings
+together (7202 to 7235) are higher than before, the CPU time is longer, and the tip of a hairpin is still cut at some
+places (3153, 7633).

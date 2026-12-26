@@ -280,8 +280,9 @@ fn the_heading_of_the_end_pulls_over_the_last_metres_only() {
     assert!(fit.max_deviation_m < 2.0, "{} m off", fit.max_deviation_m);
 }
 
-/// A port that points 22 degrees off its road, as a bridge deck's can: the last metres alone cannot turn the row
-/// that far, so it is searched again with a longer pull.
+/// A fixed end that points 22 degrees off its road, as a junction port's can: the last metres alone cannot turn the
+/// row that far, so it is searched again with a longer pull. (An approach to a bridge deck asks for the longer pull at
+/// once.)
 #[test]
 fn a_port_far_off_its_road_is_still_met() {
     let path = vec![(100.0, 500.0), (300.0, 500.0), (400.0, 540.0)];

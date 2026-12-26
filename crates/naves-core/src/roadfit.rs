@@ -96,14 +96,15 @@ const PAR_MIN_STATES: usize = 8;
 /// row left a bend short of the end to turn towards a heading the line does not have there: 149 pieces over 4 m off on
 /// the example map (docs/research/2026-12-25-small-streets.md, "Streets that leave their line").
 const ROAD_GOAL_PULL_M: f64 = 10.0;
-/// A road row that does not meet its fixed end with the short pull is searched once more with this one. A port that
-/// points far off its road, as at a bridge deck, needs more than a few metres of turning: with the short pull alone
-/// the approach of such a deck ended turned by 8 degrees and the deck was left 14 m off its road.
+/// The pull of a road to the deck of a bridge ([`FitRules::road_to_deck`]), and of the second search of a road row that
+/// does not meet its fixed end with the short pull: at the port of a junction, or another fixed end, that points far off
+/// its road, the last metres alone cannot turn the row (a port 22 degrees off was left turned by 8 degrees).
 const ROAD_LONG_PULL_M: f64 = 30.0;
 /// The same for a rail: kept at what it was, the repair above was measured on roads only.
 const RAIL_GOAL_PULL_M: f64 = 30.0;
 /// How far along the line one piece may get, as a multiple of its length: a piece cannot get further than it is long
-/// (and some slack). Wider, a row left out the loop or the tip of a hairpin, which nothing in the score counts
+/// (and some slack). Wider for every row, a row left out the loop or the tip of a hairpin; the wide window is only for a
+/// road row that has to end in a port, which pays for passed line ([`ROAD_PROGRESS_FACTOR`])
 /// (docs/research/2026-12-25-small-streets.md, "Streets that leave their line").
 const PROGRESS_FACTOR: f64 = 1.5;
 /// The same for a road row that has to end in a port: such a row can follow a bend that the narrow window loses, and
