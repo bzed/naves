@@ -1976,15 +1976,24 @@ fn the_findings_of_the_visible_water_reach_the_build() {
         for finding in made {
             assert!(
                 on.violations.iter().any(|violation| {
-                    // the build digs the thin land in a river after it has measured the pieces: how long a leak is may
-                    // differ by that, not where it is nor how high
-                    let place = |v: &naves_core::validate::Violation| {
-                        v.message.split(" along ").next().map(str::to_owned)
+                    // the build digs the thin land in a river after it has measured the pieces, and they are fitted to the
+                    // centimetre: which place of a leak is its worst may differ by that, not which water leaks nor how high
+                    let water = |v: &naves_core::validate::Violation| {
+                        v.message.split(" stands ").next().map(str::to_owned)
+                    };
+                    let height = |v: &naves_core::validate::Violation| {
+                        let text = v.message.split("up to ").nth(1)?;
+                        text.split(' ').next()?.parse::<f64>().ok()
+                    };
+                    let as_high = match (height(violation), height(finding)) {
+                        (Some(a), Some(b)) => (a - b).abs() <= 0.1,
+                        (a, b) => a == b,
                     };
                     violation.rule == finding.rule
                         && (violation.at.0 - finding.at.0).hypot(violation.at.1 - finding.at.1)
-                            < 0.01
-                        && place(violation) == place(finding)
+                            < 20.0
+                        && water(violation) == water(finding)
+                        && as_high
                 }),
                 "{name}: the water's finding is not in the build: {finding:?}"
             );

@@ -15,7 +15,8 @@ All notable changes to this project are documented here. The format follows
 
 - **Rivers without edges in their rapids** (with the water stage, which is still off): the sheets of a river are fitted to
   each other where it falls and bends: tilted, moved a little or narrowed until no edge stands over the ground or the
-  water below, and small steep sheets lead down where one still would. The banks of a river rise evenly with the distance
+  water below, and small steep sheets lead down where one still would. Where two sheets meet, the step between them is 2 cm
+  or less nearly everywhere, so that no thin line crosses the water. The banks of a river rise evenly with the distance
   from its line, so that its shore is much less of a saw where it runs aslant to the terrain's grid.
 
 - **No edge of the water stands in the air** (with the water stage, which is still off): a river lies 0.6 m lower in its channel, so

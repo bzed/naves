@@ -2369,6 +2369,7 @@ fn fit_and_close(
             &beside_roads(base, &given, keep),
         );
     }
+    let mut fitted = fit::settle(base, &given, fitted, &beside_roads(base, &given, keep));
     let closing = fitted.split_off(count);
     let closing = closing
         .into_iter()
