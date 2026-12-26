@@ -171,7 +171,13 @@ error that lists the known ones. The layers that show the roads generate them (t
 until the project or `edits/ways.toml` changes), which needs the DayZ Server install and, with
 the [water](water.md) and the plants, takes minutes on a large map: the call waits for it, in the editor up to 30 minutes. If your client gives up
 before that, ask again later, or give its tool calls more time; a render without those layers never
-does.
+does, and is not held up by a generation that runs. A call that ends before the roads are there says so (*The roads are being
+generated ... call again*).
+
+One generation runs at a time. Edits do not start one: in the editor the next call that needs the roads does, with every edit made
+until then. When you edit while one runs, it is stopped and one new one starts. A call your client cancels stops waiting, and with
+the last one the generation it asked for stops as well; the editor then shows the roads from before, marked as older than the
+edits. A cancelled `build` stops while it generates the map; once it writes files it goes on to its end.
 
 **`roads_list`** takes the rectangle like `render_topdown` (an inverted, empty or non-finite one is an error) and
 an optional `limit` (1 to 1000, the default; 0 is an error). Points are `[x, y]` in map metres from the
@@ -266,7 +272,8 @@ is a multiplier. Where the spans come from: `naves mcp <dir>` lists the spans of
 (`roads_stats`, `validation_list` or a `render_topdown` with a road layer), as long as `naves.toml` and
 `edits/ways.toml` are as they were; it generates nothing for `objects_list` alone, so until then `spans` is empty and
 the answer carries the note "build the roads to list the bridges". The editor lists the spans it has generated (open
-the Roads level, or press Ctrl+R); before that the note is there too.
+the Roads level, or press Ctrl+R); before that, and after an edit of the roads, the note is there too. While the roads are
+being generated the note says that instead, and `object_edit` and `bridge_replace` refuse with the same words: call again.
 
 ```json
 {"query": "asf1 6"}
@@ -309,8 +316,9 @@ the earthwork shapes attached to it, in one step.
 empty numbers and no violations, not an error. `warnings` is a list of texts: what the generation warns about, for
 example that the plants are left out because [a file is missing](troubleshooting.md#vegetation). `validation_list` takes an optional `rule` (`road_not_drivable`,
 `road_misses_terrain`, `path_too_steep`, `road_grade`, `road_gap`, `road_kink`, `road_in_water`, `road_conflict`,
-`earthworks_capped`, `bank_too_steep`, `orphaned_edit`, `join_without_junction`, `junction_angle_overlaid`, `overlay_end_shows`, `overlay_end_above`, `tunnel_omitted`, `tunnel_made_underpass`, `bridge_levelled`, `bridge_culverted`, `ramp_dropped`, `junction_too_steep`, `road_far_from_ground`, `road_over_water`, `road_duplicate_dropped`, `bridge_clearance`, `bridge_blocks_road`, `bridge_not_built`, `bridge_buried`, `bridge_post_floats`, `bridge_end_step`, `road_roundabout_collapsed`, `road_loop_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_island_collapsed`, `road_island_kept`, `road_bypass_dropped`, `road_bypass_kept`, `road_carriageways_merged`, `road_carriageways_kept`, `road_join_squared`, `road_join_not_squared`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made`, `bridge_end_at_junction`, `road_curve_widened`, `road_curve_too_tight`, `road_curve_planned`, `road_curve_not_planned`, `lot_smoothed`, `lot_surface_only`, `lot_excluded`, `lot_steep`, `lot_move_limited`, `road_in_lot_dropped`, `edit_broken`, `edit_original_changed`, `edit_outside_map`, and the rules of [Water](troubleshooting.md#water) and [Railways](troubleshooting.md#railways)) and then lists only that rule. The findings that only a build makes
-(`power_*`, `vegetation_*`, `tree_*`, `osm_source*`) are not listed here; `build` writes them to `build/report.json`. If
+`earthworks_capped`, `bank_too_steep`, `orphaned_edit`, `join_without_junction`, `junction_angle_overlaid`, `overlay_end_shows`, `overlay_end_above`, `tunnel_omitted`, `tunnel_made_underpass`, `bridge_levelled`, `bridge_culverted`, `ramp_dropped`, `junction_too_steep`, `road_far_from_ground`, `road_over_water`, `road_duplicate_dropped`, `bridge_clearance`, `bridge_blocks_road`, `bridge_not_built`, `bridge_buried`, `bridge_post_floats`, `bridge_end_step`, `road_roundabout_collapsed`, `road_loop_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_island_collapsed`, `road_island_kept`, `road_bypass_dropped`, `road_bypass_kept`, `road_carriageways_merged`, `road_carriageways_kept`, `road_join_squared`, `road_join_not_squared`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made`, `bridge_end_at_junction`, `road_curve_widened`, `road_curve_too_tight`, `road_curve_planned`, `road_curve_not_planned`, `lot_smoothed`, `lot_surface_only`, `lot_excluded`, `lot_steep`, `lot_move_limited`, `road_in_lot_dropped`, `edit_broken`, `edit_original_changed`, `edit_outside_map`) and then lists only that rule. The findings that only a build makes
+(`water_*`, `waterway_*`, `lake_*`, `river_*`, `rail_*` and `corridor_*`, see [Water](troubleshooting.md#water) and
+[Railways](troubleshooting.md#railways); `power_*`, `vegetation_*`, `tree_*`, `osm_source*`) are not listed here; `build` writes them to `build/report.json`. If
 the tools are missing, the error starts with "Roads need the game's files" and says what is missing.
 
 **`build`** runs the same build as [`naves build`](cli.md), which can take minutes. The result lists the

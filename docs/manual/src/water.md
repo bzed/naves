@@ -11,9 +11,10 @@ pieces in them and fits roads and railways to them. This page says what is read 
 
 > **It takes longer.** Generating the Berchtesgaden example (`terrain_size` 2048, four cores) takes 5 to 6 1/2 minutes with the
 > water and a little over one without it, a whole build about 8 minutes. This holds for the editor too: Ctrl+R, and the roads after each
-> terrain edit. Switch the water off while you shape the terrain.
+> terrain edit. Switch the water off while you shape the terrain: **Water and railways** in the [project
+> settings](gui.md#project-settings-level-0-left) of the editor.
 >
-> **A map without water:** `[water] build = false` in the [project file](project-file.md#water).
+> **A map without water:** the same switch, or `[water] build = false` in the [project file](project-file.md#water).
 
 ## What is read from OpenStreetMap
 

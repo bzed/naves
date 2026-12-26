@@ -25,7 +25,7 @@ the thick row in its own colour. A level appears when it can do something; today
 
 | Key | Level | The left panel shows |
 |---|---|---|
-| 0 | Project | the project settings in four sections (below) |
+| 0 | Project | the project settings (below) |
 | 1 | Terrain | *Heights* (map size, vertex spacing, lowest and highest point), *Elevation files* |
 | 2 | Ground | *Ground cover* (the share of the map for each ground class), *Sources* (land cover, tree cover and OpenStreetMap files) |
 | 4 | Roads and paths | *Items* (the classes of line and every model of the game), *Road network* (length and numbers of the placed roads) |
@@ -40,6 +40,11 @@ for example "Placing the roads, 3 of 6 stages" (reading the data, reading the ro
 shaping the terrain, planting the vegetation, checking the roads). The roads and the objects come out of the same generation, so levels 4
 and 7 show it together. A level that could not be generated shows `▲` and *failed*; hover the row, or open the
 level, to read why.
+
+One generation of the roads runs at a time. When you press Ctrl+R, edit a road, the terrain or an object, or change a setting
+the roads depend on while one runs, it is stopped and a new one starts with everything you changed; however often you do that
+meanwhile, one follows. Stopping takes a second or two as a rule, and up to a minute on a large map while the streams are laid; the level says *Stopping the last
+generation* for that time.
 
 Hover a row to see its key; **F1** lists all [keyboard shortcuts](shortcuts.md) of the level you are in, and **Ctrl+B** builds.
 
@@ -117,11 +122,14 @@ is too long; hover a name to see the whole path.
 
 ## Project settings (level 0, left)
 
-The fields of [`naves.toml`](project-file.md), in five sections:
+The fields of [`naves.toml`](project-file.md), in six sections:
 
 - **Place**: name, centre (latitude, longitude) and real extent.
 - **Map size**, with the size of the map in metres at its right: both scales and the two grid sizes, and under them the
   distance between heightmap vertices.
+- **Water and railways**: two switches, **Build rivers, streams and lakes** (`[water] build`) and **Build railways** (`[rail]
+  build`). A change generates the roads again. With the water the generation takes several times as long, so switch it off
+  while you shape the terrain and on again before you build; see [Water](water.md).
 - **Satellite imagery**: the brightness of the imagery, its files, and the imagery you can fetch for the area.
 - **Sources**: the elevation, land cover, tree cover and OpenStreetMap files. They are edited in `naves.toml` for now; see
   [the project file](project-file.md#sources). Changing a list reloads the map. The tree cover files are for the forests

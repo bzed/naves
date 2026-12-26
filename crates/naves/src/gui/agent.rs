@@ -20,7 +20,7 @@ use crate::mcp::editor::{
     BuildReply, EditClaim, EditorRequest, Ready, ViewRect, ViewSelection, ViewState, ViewTarget,
     round_cm,
 };
-use crate::mcp::host::{MapData, MapNeeds};
+use crate::mcp::host::{BuiltRoads, MapData, MapNeeds};
 use naves_core::edits::ElementId;
 
 /// How many map sizes outside the map the view may be sent, and how large a rectangle may be: far enough for
@@ -29,6 +29,16 @@ const VIEW_REACH: f64 = 10.0;
 
 /// How many requests one frame answers; the rest wait for the next frame.
 const PER_FRAME: usize = 32;
+
+/// The roads and what goes with them as they were before a generation that only an agent's call wants.
+pub(super) struct RoadsBefore {
+    roads: RoadsState,
+    problems: Vec<super::problems::Problem>,
+    serial: u64,
+}
+
+/// What a call that needs the roads hears while they are made.
+const BEING_MADE: &str = "The roads are being generated";
 
 /// What an edit request hears when the agent gave it up before the editor ran it.
 const GIVEN_UP: &str = "The edit was given up.";
@@ -79,6 +89,9 @@ impl NavesApp {
             }
             EditorRequest::Map { needs, reply } => {
                 reply.send(self.map_for_agent(needs)).ok();
+            }
+            EditorRequest::BuiltRoads(reply) => {
+                reply.send(self.built_for_agent()).ok();
             }
             EditorRequest::Build(reply) => self.build_for_agent(reply),
             EditorRequest::OsmImport { refresh, reply } => {
@@ -403,10 +416,22 @@ impl NavesApp {
             ));
         }
         let roads = if needs.roads {
+            // a generation that runs or waits has the edits of now ([`NavesApp::restart_outdated_roads`]): the call waits
+            // for it, and starts none
+            if let Some(what) = self.roads_being_made() {
+                return Ready::NotYet(what);
+            }
             if self.edit.session().is_some_and(|s| s.dirty) {
+                let before = RoadsBefore {
+                    roads: self.roads.clone(),
+                    problems: self.road_problems.clone(),
+                    serial: self.roads_serial,
+                };
                 self.regenerate();
+                self.roads_before_agent = Some(before);
                 return Ready::NotYet(
-                    "The roads are being generated again after the edits".to_string(),
+                    self.roads_being_made()
+                        .unwrap_or_else(|| BEING_MADE.to_string()),
                 );
             }
             match &self.roads {
@@ -418,9 +443,7 @@ impl NavesApp {
                             .to_string(),
                     );
                 }
-                RoadsState::Generating => {
-                    return Ready::NotYet("The roads are being generated".to_string());
-                }
+                RoadsState::Generating => return Ready::NotYet(BEING_MADE.to_string()),
                 RoadsState::ToolsMissing(tools) => {
                     return Ready::Failed(format!("Roads need the game's files: {tools}"));
                 }
@@ -436,6 +459,62 @@ impl NavesApp {
             imagery: data.imagery.clone(),
             roads,
         })
+    }
+
+    /// What the generation of the roads that runs or waits is doing; none when there is none.
+    fn roads_being_made(&self) -> Option<String> {
+        if self.roads_job.is_none() && !self.roads_due {
+            return None;
+        }
+        Some(if self.roads_stopping.is_some() {
+            format!("{BEING_MADE} (the last generation is being stopped)")
+        } else if self.roads_job.is_none() {
+            format!("{BEING_MADE} (the map data is being read)")
+        } else {
+            format!("{BEING_MADE} ({})", self.roads_progress.text())
+        })
+    }
+
+    /// The roads of the last generation for a call that does not wait for one and starts none. Roads that the way edits
+    /// have changed since do not count; an edit of the terrain or the objects leaves the ids of what was built.
+    fn built_for_agent(&self) -> BuiltRoads {
+        if let Some(what) = self.roads_being_made() {
+            return BuiltRoads::BeingMade(what);
+        }
+        let ways = self.edit.session().map(|s| &s.source.edits);
+        let same = match (&self.roads_edits, ways) {
+            (Some(edits), Some(ways)) => edits.ways == *ways,
+            _ => true,
+        };
+        match &self.roads {
+            RoadsState::Ready(generated) if same => BuiltRoads::Ready(Arc::clone(generated)),
+            _ => BuiltRoads::None,
+        }
+    }
+
+    /// Ends what only agents' calls wanted that were all given up: the generation of the roads (the map goes back to the
+    /// roads before it, marked as older than the edits) and the generating part of a build.
+    pub(super) fn drop_given_up_work(&mut self) {
+        let given_up = self
+            .agent_calls
+            .as_ref()
+            .is_some_and(crate::mcp::editor::EditorCalls::take_roads_given_up);
+        if given_up && let Some(before) = self.roads_before_agent.take() {
+            self.stop_roads();
+            self.roads = before.roads;
+            self.road_problems = before.problems;
+            self.roads_serial = before.serial;
+            self.old_roads = None;
+            if let Some(session) = self.edit.session_mut() {
+                session.dirty = true;
+            }
+        }
+        if !self.build_replies.is_empty()
+            && self.build_replies.iter().all(BuildReply::is_closed)
+            && let Some(worker) = &self.worker
+        {
+            worker.stop();
+        }
     }
 
     /// Starts a build as the Build button does and keeps the reply for the end of the build.

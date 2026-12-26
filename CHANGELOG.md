@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Switches for the water and the railways** in the project settings of the editor. Changing them there, or with `project_set` over
+  MCP, generates the roads again at once; before, a change of `[water]` or `[rail]` showed only after Ctrl+R.
+
 - **Every build now has the rivers, streams and lakes of OpenStreetMap**, with beds dug into the terrain, the game's own
   water in them, and bridges, culverts, pipes and fords where roads and railways cross ([Water](docs/manual/src/water.md)).
   - **What to expect:** roads, streams and rivers give way to each other by some metres. Small streams are as narrow and
@@ -23,7 +26,8 @@ All notable changes to this project are documented here. The format follows
   - **It takes longer:** generating the Berchtesgaden example (`terrain_size` 2048, four cores) takes
     5 to 6 1/2 minutes instead of a little over one, and the whole build about 8. Nearly all of it is the step that finds room for
     roads, tracks and water beside each other.
-  - **A map without water:** `[water] build = false` in `naves.toml`.
+  - **A map without water:** **Build rivers, streams and lakes** in the project settings of the editor, or `[water] build =
+    false` in `naves.toml`.
   - The agent in the editor waits for the roads as long as they take, up to 30 minutes.
 
 - **Rivers without edges in their rapids**: the sheets of a river are fitted to
@@ -641,6 +645,13 @@ All notable changes to this project are documented here. The format follows
   with white-noise dithering (the game draws one layer per point), and the satellite image blends their colours.
 
 ### Changed
+
+- **One generation of the roads runs at a time in the editor.** Ctrl+R, a road edit or a changed setting while one runs stops
+  it, and one new one starts with all changes. Before, each ran to its end beside the others. The level says when it waits for the
+  stopped one.
+- **MCP:** a call that the client cancels stops waiting, and stops the generation or build that only it wanted.
+  `objects_list`, `object_edit` and `bridge_replace` no longer start a generation; they say when the roads are being generated.
+  With `naves mcp`, calls that need no roads no longer wait for a generation.
 
 - The corridor step finds the lines, lakes and water areas near a place by their boxes, with the same output: a map with
   many streams, roads or lakes no longer pays for every pair of them.

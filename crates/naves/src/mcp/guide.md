@@ -89,6 +89,11 @@ Here they are by what they are for:
 - Imagery: `imagery_options`, `imagery_fetch` (the only download).
 - Build: `build`, the last step, when the map is right; it takes minutes.
 
+What needs the generated roads (`roads_stats`, `validation_list`, `render_topdown` with a road layer) takes minutes too on a large
+map, above all with the water: make all your edits first, then ask once. An answer that says the roads are still being
+generated means call again later. `project_set` of `water.build` to `false` makes it much quicker while you work; tell the
+user, and set it back.
+
 Look first, then change, then check, and build last: read what a `_list` tool gives before you change it, and after
 a change look again with `render_topdown` (with the road layers on after a road change) and `validation_list`.
 
