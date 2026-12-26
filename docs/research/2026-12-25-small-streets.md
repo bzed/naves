@@ -217,7 +217,7 @@ ends and its middle), and the metres of line with no road within half that road'
 | straights and arcs | 22612 | 23048 | 22212 | 22391 |
 | more than 4 m off their line | 1110 | 1176 | 1146 | **1238** |
 | more than 8 m off their line | 201 | 266 | 204 | 232 |
-| roads with a piece more than 4 m off | 266 | 292 | 256 | 273 |
+| stretches with a piece more than 4 m off | 266 | 292 | 256 | 273 |
 | line without a road | 11.7 km | 13.4 km | 14.0 km | **15.0 km** |
 | of it in parts over 10 m | 9.9 km | 11.2 km | 11.9 km | **12.9 km** |
 
@@ -273,6 +273,7 @@ metre beyond 4 m:
 | build time, s | 115 → 182 | 108 → 173 | 140 → 221 | 132 → 197 |
 
 Way 70599770 stays within 4.5 m of its line then, and the first five places of the table above are within 6.2 m in A and B. Way 229417072
-follows its line and gets a `road_gap` of 1.2 m instead: it cannot do both. The times were taken with half the processor share, so they say
+follows its line and gets a `road_gap` of 1.2 m instead: it cannot do both. The trial leaves 4879, 6852 (way 52168715) and 7381, 6165
+(way 113546394) as they are. The times were taken with half the processor share, so they say
 nothing about the cost. It changes the roads of every map, also with the rule off, needs a new `FIT_EPOCH` (all kept fits are made again)
 and a weight that is chosen on more than this map. It is therefore a task of its own.
