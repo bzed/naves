@@ -24,7 +24,8 @@ use naves_core::buildings::network::{
 };
 use naves_core::buildings::{groups, read_sites};
 use naves_core::catalog::{
-    BridgeModel, Family, PieceCatalog, SAKHAL_PARTS_PREFIX, model_key, same_model,
+    BridgeModel, Family, GREY_PREFIX, PARTS_PREFIX, PieceCatalog, SAKHAL_PARTS_PREFIX, model_key,
+    same_model,
 };
 use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_walkable};
 use naves_core::conform::{
@@ -11289,12 +11290,20 @@ pub(crate) fn generate_in_pool(
     };
     if let Some(catalog) = roads.catalog.as_ref() {
         // with the rail or the water stage off no model of it is used: a missing or damaged archive of it is no
-        // concern of the build; nor is the grey set of the 7 m road with the small streets off, except for a piece of it
-        // that the user placed
+        // concern of the build; nor is the grey set of the 7 m road where no grey pieces are chosen for the
+        // small streets (`StreetPieces::has_grey`), except for a piece of it that the user placed. A warning names that
+        // piece, or the brown one of its shape where it is missing
+        let grey_set = format!("{SAKHAL_PARTS_PREFIX}{GREY_PREFIX}");
+        let brown_set = format!("{PARTS_PREFIX}{}", Family::Asf3.prefix());
         let placed_grey: BTreeSet<String> = objects
             .iter()
             .map(|object| model_key(&object.model))
             .filter(|key| key.starts_with(SAKHAL_PARTS_PREFIX))
+            .flat_map(|key| {
+                let brown = key.strip_prefix(&grey_set);
+                let brown = brown.map(|shape| format!("{brown_set}{shape}"));
+                [Some(key), brown].into_iter().flatten()
+            })
             .collect();
         warnings.extend(
             catalog
