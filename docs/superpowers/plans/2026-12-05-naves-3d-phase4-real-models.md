@@ -7,6 +7,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **Changed 2026-12-26:** Tasks 1 to 4 and 7 are replaced by the smaller
+> `docs/superpowers/specs/2026-12-26-simple-models-design.md` (maintainer's decision). Tasks 5 and 6 stay open.
+
 **Goal:** Every object in the 3D view is drawn with the game's visual mesh, textures and proxies in its resting pose,
 with LOD choice, instancing and a per-user cache; the browser shows rendered thumbnails and a turning preview; agents
 get `model_info` and `model_preview`.
