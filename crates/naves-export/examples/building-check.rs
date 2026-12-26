@@ -55,13 +55,14 @@ use naves_core::catalog::{Family, RoadLook};
 use naves_core::features::{FeatureKind, road_features, small_streets};
 use naves_core::fill::rng::hash_of;
 use naves_core::heightmap::MapGeo;
+use naves_core::objects::PlacedObject;
 use naves_core::osm::ways_from;
 use naves_core::osmcopy::project_data;
 use naves_core::project::Project;
 use naves_core::roadnet::{RoadGraph, build_graph, chains, polyline_length, split_rails};
 use naves_core::surface::SurfaceClass;
 use naves_export::building_catalog::BuildingCatalog;
-use naves_export::generate::{Generated, Stages, StreetPieces, generate_with};
+use naves_export::generate::{BuiltSpan, Generated, Stages, StreetPieces, generate_with};
 use naves_export::tools::Tools;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -661,15 +662,19 @@ fn row(key: &str, line: &[usize]) {
         .map(|n| format!(" {n:>9}"))
         .collect::<Vec<_>>()
         .concat();
-    let brown = line.get(1).copied().unwrap_or(0) as f64;
-    let marks: String = line
-        .iter()
+    let values: Vec<f64> = line.iter().map(|n| *n as f64).collect();
+    println!("{key:<40}{numbers}{}", marks(&values));
+}
+
+/// The marks of the grey builds (the third and the fourth value) that are too far above the brown one (the second).
+fn marks(line: &[f64]) -> String {
+    let brown = line.get(1).copied().unwrap_or(0.0);
+    line.iter()
         .skip(2)
         .zip(["  A", "  B"])
-        .filter(|(n, _)| **n as f64 > brown * (1.0 + LOOK_INTO))
+        .filter(|(n, _)| **n > brown * (1.0 + LOOK_INTO))
         .map(|(_, mark)| mark)
-        .collect();
-    println!("{key:<40}{numbers}{marks}");
+        .collect()
 }
 
 /// The pieces of the 7 m road by colour, and the end caps of all roads.
@@ -694,11 +699,27 @@ fn piece_colours(out: &Generated) -> BTreeMap<String, usize> {
     ])
 }
 
+/// Whether the user replaced the bridge whose middle is `at`: its model, one of those that `entries` lists by their
+/// index in `objects`, stands there.
+fn replaced(at: (f64, f64), objects: &[PlacedObject], entries: &[(usize, u64)]) -> bool {
+    // the build puts the model exactly there
+    let bits = |p: (f64, f64)| (p.0.to_bits(), p.1.to_bits());
+    entries
+        .iter()
+        .filter_map(|(index, _)| objects.get(*index))
+        .any(|o| bits((o.x, o.y)) == bits(at))
+}
+
+fn is_replaced(out: &Generated, span: &BuiltSpan) -> bool {
+    replaced(span.at, &out.objects, &out.bridge_entries)
+}
+
 /// The steps between a deck's ends and the final ground 0.25 m past them, in metres: the worst of the axis and 1.2 m to
-/// both sides of it, at the ends that have a road of the first build within 5 m. With their places.
+/// both sides of it, at the ends that have a road of the first build within 5 m. With their places. A bridge
+/// that the user replaced is left out: `out.spans` has the deck it had before.
 fn deck_steps(out: &Generated, first: &Generated) -> Vec<(f64, (f64, f64))> {
     let mut steps = Vec::new();
-    for span in &out.spans {
+    for span in out.spans.iter().filter(|span| !is_replaced(out, span)) {
         for (p, q, deck) in [
             (span.ports[0], span.ports[1], span.port_decks[0]),
             (span.ports[1], span.ports[0], span.port_decks[1]),
@@ -737,6 +758,14 @@ fn print_decks(outs: &[&Generated]) {
     };
     let all: Vec<Vec<(f64, (f64, f64))>> = outs.iter().map(|o| deck_steps(o, first)).collect();
     head("steps at deck ends");
+    let count = |o: &&Generated| {
+        let replaced = o.spans.iter().filter(|span| is_replaced(o, span));
+        replaced.count()
+    };
+    row(
+        "bridges replaced by the user, left out",
+        &outs.iter().map(count).collect::<Vec<_>>(),
+    );
     row(
         "deck ends with a road",
         &all.iter().map(Vec::len).collect::<Vec<_>>(),
@@ -869,14 +898,15 @@ fn print_table(runs: &[(Generated, f64)]) {
     println!("{:<40}{times}", "time, s");
 }
 
-/// One row of numbers with `digits` decimals.
+/// One row of numbers with `digits` decimals. The marks go by the numbers as they are, not as they are printed.
 fn reals(key: &str, outs: &[&Generated], digits: usize, of: &dyn Fn(&Generated) -> f64) {
-    let line = outs
+    let values: Vec<f64> = outs.iter().map(|out| of(out)).collect();
+    let line = values
         .iter()
-        .map(|out| format!(" {:>9.digits$}", of(out)))
+        .map(|n| format!(" {n:>9.digits$}"))
         .collect::<Vec<_>>()
         .concat();
-    println!("{key:<40}{line}");
+    println!("{key:<40}{line}{}", marks(&values));
 }
 
 fn write_dump(dir: &Path, name: &str, out: &Generated, first: &Generated) -> Result<()> {
@@ -963,4 +993,38 @@ fn write_dump(dir: &Path, name: &str, out: &Generated, first: &Generated) -> Res
     }
     std::fs::write(dir.join(format!("{name}-bare.tsv")), bare)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_grey_build_more_than_5_percent_above_the_brown_one_is_marked() {
+        // the first value is the build without small streets, which counts for nothing
+        assert_eq!(marks(&[1.0, 100.0, 105.0, 105.1]), "  B");
+        assert_eq!(marks(&[1.0, 12.7, 14.3, 14.3]), "  A  B");
+        assert_eq!(marks(&[900.0, 100.0, 99.0, 0.0]), "");
+        // as they are, not as they are printed: both are 0 m
+        assert_eq!(marks(&[0.0, 0.1, 0.4, 0.1]), "  A");
+        assert_eq!(marks(&[0.0, 0.0, 0.0, 1.0]), "  B");
+    }
+
+    #[test]
+    fn a_bridge_is_replaced_where_the_model_of_an_entry_stands() {
+        let object = |x: f64| PlacedObject {
+            id: None,
+            model: "m".to_string(),
+            x,
+            y: 5.0,
+            yaw: 0.0,
+            scale: 1.0,
+        };
+        let objects = [object(1.0), object(2.0), object(3.0)];
+        let entries = [(1, 7)];
+        assert!(replaced((2.0, 5.0), &objects, &entries));
+        assert!(!replaced((2.0, 6.0), &objects, &entries));
+        // something else stands there
+        assert!(!replaced((3.0, 5.0), &objects, &entries));
+    }
 }
