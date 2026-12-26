@@ -57,7 +57,9 @@ no letter. The rail shows `Esc` over "Select".
 left, back and right, `Q` down and `E` up, with `Shift` and `Ctrl` for faster and slower. The mouse is as in
 Workbench: the right button looks (with the wheel it sets the fly speed), the middle button moves the camera sideways,
 `Alt` and the left button orbit, the wheel moves towards the point under the pointer. `F` and `Shift+F` look at the
-selection or the whole map from above at 45°.
+selection or the whole map from above at 45°. With Move, Rotate and Scale the left button drags the
+[handles](gui.md#moving-turning-and-scaling-in-3d) of the selected object; `Shift+X` turns them along the object or the
+world and does nothing on the map.
 
 | Input | Map | 3D view |
 |---|---|---|

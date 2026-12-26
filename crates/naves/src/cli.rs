@@ -937,8 +937,7 @@ fn closing_line(report: &FetchReport) -> &'static str {
     } else if report.kinds.iter().any(KindOutcome::nothing_measured) {
         "No tree cover is measured here; every other input is there, and `naves build` uses them."
     } else if tree_cover_added {
-        "The project has every input now; `naves build` uses them. The tree cover is for the vegetation stage, \
-         which is not switched on yet."
+        "The project has every input now; `naves build` uses them. The tree cover is for the forests."
     } else {
         "The project has every input now; `naves build` uses them."
     }
@@ -1219,9 +1218,7 @@ fn treecover_fetch(dir: &Path, source: Option<TreecoverSource>, refresh: bool) -
         output::result(&format!("Tree cover in {}", file.display()));
     }
     if !files.is_empty() {
-        output::result(
-            "naves.toml lists the files for the forests of the vegetation stage, which is not switched on yet.",
-        );
+        output::result("naves.toml lists the files for the forests.");
     }
     Ok(())
 }
@@ -1279,8 +1276,7 @@ mod tests {
         );
         assert_eq!(
             closing_line(&tree_cover_run(&["treecover/a.tif"])),
-            "The project has every input now; `naves build` uses them. The tree cover is for the vegetation \
-             stage, which is not switched on yet."
+            "The project has every input now; `naves build` uses them. The tree cover is for the forests."
         );
     }
 

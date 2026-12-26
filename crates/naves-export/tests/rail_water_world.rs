@@ -32,7 +32,7 @@ const TRACK: &str = "dz\\structures\\rail\\tracks\\rail_tracke_25.p3d";
 const ON: Stages = Stages {
     rail: true,
     water: true,
-    ..Stages::DEFAULT
+    ..Stages::NO_PLANTS
 };
 
 /// Tracks of both sets, a bridge on a slope, a station and water; with `road` a road and level crossings too.
@@ -197,6 +197,8 @@ fn a_chosen_model_among_the_rails_stands_on_its_zero() {
             model: TRACK.to_string(),
             at: frame.to_geo(450.0, 430.0).unwrap(),
             yaw_deg: 30.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
             scale: 1.0,
             height: HeightMode::Ground,
             earthwork: None,

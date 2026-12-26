@@ -64,9 +64,127 @@ pub struct Project {
     /// Vegetation presets of the project (`[[fill]]`): each replaces the default preset with the same `id`.
     #[serde(default, rename = "fill", skip_serializing_if = "Vec::is_empty")]
     pub fills: Vec<FillSetting>,
+    /// How many forest objects the map gets (`[forest_objects]`).
+    #[serde(default, skip_serializing_if = "ForestObjectSettings::is_default")]
+    pub forest_objects: ForestObjectSettings,
+    /// How many rocks the map gets and which big ones (`[rocks]`).
+    #[serde(default, skip_serializing_if = "RockSettings::is_default")]
+    pub rocks: RockSettings,
     /// The mods the models may come from (`[[mods]]`), in load order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mods: Vec<ModRef>,
+}
+
+/// How many forest objects of each kind the map gets, per km² of forest, each 0 to 50; 0 for none. It counts the
+/// random ones: what OpenStreetMap maps is placed anyway and taken off the number.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ForestObjectSettings {
+    /// Hunting stands.
+    pub hunting_stand: f64,
+    /// Big feeding shacks.
+    pub feed_shack: f64,
+    /// Small feeding racks.
+    pub feed_rack: f64,
+    /// Beetle traps.
+    pub beetle_trap: f64,
+    /// Anthills (hills, not groups of them).
+    pub anthill: f64,
+    /// Rows of wood piles.
+    pub wood_piles: f64,
+}
+
+/// The values a density of [`ForestObjectSettings`] accepts.
+pub const FOREST_OBJECT_DENSITY: RangeInclusive<f64> = 0.0..=50.0;
+
+impl Default for ForestObjectSettings {
+    fn default() -> Self {
+        ForestObjectSettings {
+            hunting_stand: 2.0,
+            feed_shack: 1.2,
+            feed_rack: 3.0,
+            beetle_trap: 1.7,
+            anthill: 10.0,
+            wood_piles: 2.0,
+        }
+    }
+}
+
+impl ForestObjectSettings {
+    fn is_default(&self) -> bool {
+        *self == ForestObjectSettings::default()
+    }
+
+    /// The setting and the density of each kind.
+    fn densities(&self) -> [(&'static str, f64); 6] {
+        [
+            ("hunting_stand", self.hunting_stand),
+            ("feed_shack", self.feed_shack),
+            ("feed_rack", self.feed_rack),
+            ("beetle_trap", self.beetle_trap),
+            ("anthill", self.anthill),
+            ("wood_piles", self.wood_piles),
+        ]
+    }
+
+    fn validate(&self) -> Result<(), ProjectError> {
+        for (name, density) in self.densities() {
+            // a number that is none is in no range
+            if !FOREST_OBJECT_DENSITY.contains(&density) {
+                return invalid(format!(
+                    "forest_objects.{name} must be between 0 and 50 (per km² of forest)"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How many rocks the map gets, and their colour. The seed is that of `[vegetation]`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct RockSettings {
+    /// A factor on the number of rocks, 0 to 4; 0 for none.
+    pub density: f64,
+    /// Which of the game's rock models are used.
+    pub colour: RockColour,
+}
+
+/// The colour of the rocks of a map.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RockColour {
+    /// Grey rock.
+    #[default]
+    Grey,
+    /// Bright grey rock, as limestone.
+    Bright,
+}
+
+/// The values [`RockSettings::density`] accepts.
+pub const ROCK_DENSITY: RangeInclusive<f64> = 0.0..=4.0;
+
+impl Default for RockSettings {
+    fn default() -> Self {
+        RockSettings {
+            density: 1.0,
+            colour: RockColour::Grey,
+        }
+    }
+}
+
+impl RockSettings {
+    fn is_default(&self) -> bool {
+        *self == RockSettings::default()
+    }
+
+    fn validate(&self) -> Result<(), ProjectError> {
+        // a number that is none is in no range
+        if !ROCK_DENSITY.contains(&self.density) {
+            return invalid("rocks.density must be between 0 and 4");
+        }
+        Ok(())
+    }
 }
 
 /// The seed every random choice of the vegetation fills starts from, and their overall density.
@@ -89,7 +207,7 @@ pub struct VegetationSettings {
     /// How deep the small Scots pines of the dwarf-pine belt stand in the ground, in metres below the terrain
     /// (design 9.8): the smallest and the largest depth, `0 <= smallest <= largest <= 20`, on top of the sink by the
     /// slope. Each pine gets a depth in the range from the seed and its place. `[0, 0]` sinks nothing. Default
-    /// `[0.6, 1.0]`.
+    /// `[2.5, 2.9]`.
     #[serde(
         default = "default_belt_pine_sink_m",
         skip_serializing_if = "is_default_belt_pine_sink_m"
@@ -141,7 +259,7 @@ fn default_band_density() -> f64 {
 pub const VEGETATION_DENSITY: RangeInclusive<f64> = 0.0..=4.0;
 
 /// The default of [`VegetationSettings::belt_pine_sink_m`], in metres.
-pub const BELT_PINE_SINK_DEFAULT_M: (f64, f64) = (0.6, 1.0);
+pub const BELT_PINE_SINK_DEFAULT_M: (f64, f64) = (2.5, 2.9);
 /// The default of [`VegetationSettings::belt_pine_scale`].
 pub const BELT_PINE_SCALE_DEFAULT: (f64, f64) = (1.0, 1.0);
 
@@ -640,6 +758,19 @@ fn is_world_ident(s: &str) -> bool {
 }
 
 impl Project {
+    /// Whether the densities of the plants, the random forest objects and the rocks are all 0: the map gets none of
+    /// them, only the hunting stands and feeding places that OpenStreetMap maps.
+    #[must_use]
+    pub fn plants_nothing(&self) -> bool {
+        self.vegetation.density <= 0.0
+            && self.rocks.density <= 0.0
+            && self
+                .forest_objects
+                .densities()
+                .iter()
+                .all(|&(_, density)| density <= 0.0)
+    }
+
     /// A project with the default scale and grid and no DEM files.
     #[must_use]
     pub fn new(name: &str, center_lat: f64, center_lon: f64, real_extent_m: f64) -> Project {
@@ -678,6 +809,8 @@ impl Project {
             weather: None,
             vegetation: VegetationSettings::default(),
             fills: Vec::new(),
+            forest_objects: ForestObjectSettings::default(),
+            rocks: RockSettings::default(),
             mods: Vec::new(),
         }
     }
@@ -813,6 +946,16 @@ impl Project {
                     "edge_m": DEFAULT_EDGE_M,
                 })
             });
+            for (key, defaults) in [
+                (
+                    "forest_objects",
+                    serde_json::to_value(ForestObjectSettings::default()),
+                ),
+                ("rocks", serde_json::to_value(RockSettings::default())),
+            ] {
+                let defaults = defaults.map_err(|e| bad(&e.to_string()))?;
+                root.entry(key).or_insert(defaults);
+            }
             // A map has no weather table until one is set or fetched: an entry here would give a map that never
             // asked for one a weather of its own, and change what the mission script does.
             if path == "weather" || path.starts_with("weather.") {
@@ -943,6 +1086,8 @@ impl Project {
         }
         validate_vegetation(&self.vegetation)?;
         validate_fills(&self.fills)?;
+        self.forest_objects.validate()?;
+        self.rocks.validate()?;
         validate_mods(&self.mods)?;
         Ok(())
     }

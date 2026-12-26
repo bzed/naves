@@ -8,6 +8,7 @@
 #![cfg(unix)]
 #![expect(
     clippy::unwrap_used,
+    clippy::indexing_slicing,
     clippy::cast_possible_truncation,
     reason = "test helper code; failing loudly is the point"
 )]
@@ -37,8 +38,8 @@ use naves_core::vegetation::tags::{SHIPPED_TAGS, read_tags};
 use naves_export::build::build_with;
 use naves_export::generate::{Generated, Stages, generate_with, read_source};
 use naves_export::testing::FakeEnv;
-use naves_export::vegetation_stage::{Tilt, plant_transform};
-use naves_formats::odol::synthetic::model_bytes;
+use naves_export::vegetation_stage::{SINK_PER_SLOPE_M, Tilt, plant_transform};
+use naves_formats::odol::synthetic::{boxed_model_bytes, model_bytes};
 use naves_formats::wrp8::EditableWorld;
 use osm_map::{CENTRE, FLAT_M, MAP_M, dem, lat_of, lon_of, pbf};
 use tiff::encoder::{TiffEncoder, colortype};
@@ -340,6 +341,8 @@ fn project_with(proj: &Path, opts: Opts) -> Project {
             model: "dz\\rocks\\rock_big.p3d".to_string(),
             at: (lat_of(MODEL_AT.1), lon_of(MODEL_AT.0)),
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
             scale: 1.0,
             height: HeightMode::Ground,
             earthwork: None,
@@ -352,13 +355,20 @@ fn project_with(proj: &Path, opts: Opts) -> Project {
 
 /// A model whose bounding box is a tree's: `half` m to either side of its foot and 10 m above and below it.
 fn plant_model_of(half: f32) -> Vec<u8> {
-    let mut bytes = model_bytes(&[("x", [0.0; 3])]);
+    with_box(
+        model_bytes(&[("x", [0.0; 3])]),
+        [-half, -10.0, -half, half, 10.0, half],
+    )
+}
+
+/// The model file `bytes` with the visual box `min`, `max` in its header, which the tree catalogue reads.
+fn with_box(mut bytes: Vec<u8>, min_max: [f32; 6]) -> Vec<u8> {
     let lods = usize::try_from(u32::from_le_bytes(
         bytes.get(8..12).unwrap().try_into().unwrap(),
     ))
     .unwrap();
     let at = 12 + 4 * lods + 48;
-    for (i, v) in [-half, -10.0, -half, half, 10.0, half].iter().enumerate() {
+    for (i, v) in min_max.iter().enumerate() {
         bytes
             .get_mut(at + 4 * i..at + 4 * i + 4)
             .unwrap()
@@ -370,11 +380,11 @@ fn plant_model_of(half: f32) -> Vec<u8> {
 /// The archive `rel` of the fake server, with prefix `prefix` and a model for every tag of the shipped tag file that
 /// lies in `inside` (the model path's start).
 fn write_archive(server: &Path, rel: &str, prefix: &str, models: &str) {
-    write_archive_of(server, rel, prefix, models, 3.0);
+    write_archive_of(server, rel, prefix, models, &plant_model_of(3.0));
 }
 
-/// [`write_archive`] with models of `half` m to either side of their foot.
-fn write_archive_of(server: &Path, rel: &str, prefix: &str, models: &str, half: f32) {
+/// [`write_archive`] with the model file `model` for every tag.
+fn write_archive_of(server: &Path, rel: &str, prefix: &str, models: &str, model: &[u8]) {
     let tree = tempfile::tempdir().unwrap();
     std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
     for path in read_tags(SHIPPED_TAGS).unwrap().keys() {
@@ -383,7 +393,7 @@ fn write_archive_of(server: &Path, rel: &str, prefix: &str, models: &str, half: 
         };
         let file = tree.path().join(inside.replace('\\', "/"));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, plant_model_of(half)).unwrap();
+        std::fs::write(file, model).unwrap();
     }
     let mut warnings = Warnings::new();
     let packed =
@@ -444,14 +454,14 @@ fn setup_with(opts: Opts) -> (tempfile::TempDir, FakeEnv, PathBuf, Project) {
 fn on() -> Stages {
     Stages {
         vegetation: true,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
 fn off() -> Stages {
     Stages {
         vegetation: false,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
@@ -923,15 +933,15 @@ fn digest_stages() -> Stages {
     Stages {
         vegetation: false,
         rail: false,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
 #[test]
 fn with_vegetation_off_the_build_is_unchanged() {
     let (_dir, env, proj, p) = setup();
-    // the default of this release is off
-    assert!(!Stages::default().vegetation);
+    // the release has the stage on; off is tested here
+    assert!(Stages::default().vegetation);
     let stages = digest_stages();
     let generated = generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap();
     assert_eq!(generated.vegetation.len(), 0);
@@ -974,8 +984,8 @@ fn with_vegetation_off_no_plant_archive_is_read_and_the_files_have_no_plants() {
     std::fs::create_dir_all(&proj).unwrap();
     project(&proj);
     write_rock_archive(&env);
-    assert!(!env.server.join("addons/plants.pbo").exists());
-    build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    std::fs::remove_file(env.server.join("addons/plants.pbo")).unwrap();
+    build_with(&proj, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     let text = std::fs::read_to_string(proj.join("build/report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert!(report.get("vegetation").is_none(), "{text}");
@@ -983,7 +993,7 @@ fn with_vegetation_off_no_plant_archive_is_read_and_the_files_have_no_plants() {
         &proj,
         &Project::load(&proj).unwrap(),
         &env.tools(),
-        Stages::default(),
+        Stages::NO_PLANTS,
         &quiet,
     )
     .unwrap();
@@ -1003,8 +1013,17 @@ fn with_vegetation_on_and_no_plants_archive_the_build_says_which() {
     let proj = dir.path().join("proj");
     std::fs::create_dir_all(&proj).unwrap();
     let p = project(&proj);
-    let error = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap_err();
+    std::fs::remove_file(env.server.join("addons/plants.pbo")).unwrap();
+    let error = build_with(&proj, &env.tools(), on(), &quiet).unwrap_err();
     assert!(error.to_string().contains("plants.pbo"), "{error}");
+    // the editor still gets its map
+    let generated = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(generated.vegetation, []);
+    assert!(
+        generated.warnings.iter().any(|w| w.contains("plants.pbo")),
+        "{:?}",
+        generated.warnings
+    );
 }
 
 // --- what is kept free ----------------------------------------------------------------------------------------------
@@ -1376,6 +1395,35 @@ fn a_fill_model_the_install_lacks_is_dropped_and_reported() {
         "{:?}",
         g.violations
     );
+}
+
+/// `[vegetation] density = 0` is how a map gets no plants: not those of rows, hedges and single trees either.
+#[test]
+fn a_density_of_0_plants_nothing() {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        density: 0.0,
+        extras: Extras::Typed,
+        ..Opts::default()
+    });
+    let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(g.vegetation, []);
+}
+
+/// Without plants no hedge or row follows a line or loses a part, so nothing is counted and no finding is made.
+#[test]
+fn a_density_of_0_counts_no_followers() {
+    let followers = |density: f64| {
+        let (_dir, env, proj, p) = setup_with(Opts {
+            density,
+            extras: Extras::RailCorner,
+            ..Opts::default()
+        });
+        let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+        let report = g.vegetation_report.unwrap();
+        (report.followers_moved, report.followers_dropped)
+    };
+    assert_ne!(followers(1.0), (0, 0));
+    assert_eq!(followers(0.0), (0, 0));
 }
 
 #[test]
@@ -1890,7 +1938,7 @@ fn the_export_sinks_the_belt_pines_by_the_set_depth() {
 
 #[test]
 fn the_export_sinks_the_belt_pines_by_a_depth_in_the_range() {
-    // the default range 0.6 to 1.0 m against no sink at all: every belt pine stands in the range below, and they differ
+    // the default range 2.5 to 2.9 m against no sink at all: every belt pine stands in the range below, and they differ
     let (_dir, env, proj, p) = setup_with(Opts {
         slope: 0.6,
         base_m: 1400.0,
@@ -1918,7 +1966,7 @@ fn the_export_sinks_the_belt_pines_by_a_depth_in_the_range() {
         let is_pine = o.model.to_lowercase().contains("t_pinussylvestris_1")
             && o.id.as_ref().unwrap().feature.starts_with("dwarf_pine");
         if is_pine {
-            assert!((0.6 - 1e-3..=1.0 + 1e-3).contains(&drop), "{drop}");
+            assert!((2.5 - 1e-3..=2.9 + 1e-3).contains(&drop), "{drop}");
             drops.push(drop);
         } else {
             assert!(drop.abs() < 1e-6, "{} sinks by {drop}", o.model);
@@ -2000,7 +2048,7 @@ fn forest_with_models_of(half: f32) -> Vec<PlacedObject> {
         "addons/plants.pbo",
         "DZ\\plants",
         "dz\\plants\\",
-        half,
+        &plant_model_of(half),
     );
     let proj = dir.path().join("proj");
     std::fs::create_dir_all(&proj).unwrap();
@@ -2237,15 +2285,19 @@ fn a_missing_tree_cover_file_stops_the_build() {
         .tree_cover
         .push(listed("gone.tif", "CC BY 4.0", false));
     p.save(&proj).unwrap();
-    let steps = std::cell::Cell::new(0);
-    let progress = |_: &str| steps.set(steps.get() + 1);
-    let error = generate_with(&proj, &p, &env.tools(), on(), &progress).unwrap_err();
+    let steps = std::sync::Mutex::new(Vec::new());
+    let progress = |line: &str| steps.lock().unwrap().push(line.to_owned());
+    let error = build_with(&proj, &env.tools(), on(), &progress).unwrap_err();
     assert!(error.to_string().contains("treecover/gone.tif"), "{error}");
     assert!(
         error.to_string().contains("cannot read the file"),
         "{error}"
     );
-    assert_eq!(steps.get(), 0, "found before any work");
+    assert_eq!(
+        *steps.lock().unwrap(),
+        ["Loading the project"],
+        "found before any work"
+    );
     // one that is no GeoTIFF
     p.sources.tree_cover.clear();
     list_cover(
@@ -2259,6 +2311,31 @@ fn a_missing_tree_cover_file_stops_the_build() {
         error.to_string().contains("treecover/broken.tif"),
         "{error}"
     );
+}
+
+/// A file that goes after the build has looked for it stops the build too: no map without the plants is installed.
+#[test]
+fn a_build_stops_when_the_plants_go_while_it_runs() {
+    let (_dir, env, proj, mut p) = setup();
+    let entry = listed("goes.tif", "CC BY 4.0", false);
+    let cover = proj.join(&entry.path);
+    list_cover(&proj, &mut p, entry, &cover_tiff(WEST, |_| 60));
+    let plants = env.server.join("addons/plants.pbo");
+    for path in [cover, plants] {
+        let bytes = std::fs::read(&path).unwrap();
+        let progress = |line: &str| {
+            if line == "Reading the elevation data" {
+                std::fs::remove_file(&path).unwrap();
+            }
+        };
+        let built = build_with(&proj, &env.tools(), on(), &progress);
+        assert!(!path.exists(), "the build came to the elevation data");
+        let error = built.unwrap_err().to_string();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(error.contains(name), "{error}");
+        assert!(!proj.join("build").exists());
+        std::fs::write(&path, bytes).unwrap();
+    }
 }
 
 /// The cells of the forest between `from` and `to` (map metres, west to east) with a deciduous floor.
@@ -2404,4 +2481,92 @@ fn the_belt_is_assumed_above_the_highest_trees() {
     let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     let (without, with) = (high(&without), high(&with));
     assert!(with * 2 < without, "{with} of {without}");
+}
+
+/// The bounding centre of the plant models of [`sunk_plants`]: above the author's zero, and beside it.
+const PLANT_CENTRE: [f32; 3] = [0.5, 5.0, 0.0];
+
+/// A built map on a slope whose plant models have their bounding centre at [`PLANT_CENTRE`], with what was generated
+/// and every plant's transform in the staged world.
+fn sunk_plants() -> (Generated, Vec<[f32; 12]>) {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        slope: 0.2,
+        ..Opts::default()
+    });
+    let model = with_box(
+        boxed_model_bytes([-1.0, -6.0, -1.0], [1.0, 6.0, 1.0], PLANT_CENTRE),
+        [-1.0, -6.0, -1.0, 1.0, 6.0, 1.0],
+    );
+    write_archive_of(
+        &env.server,
+        "addons/plants.pbo",
+        "DZ\\plants",
+        "dz\\plants\\",
+        &model,
+    );
+    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    let generated = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let written = staged_world(&proj)
+        .objects
+        .split_off(generated.objects.len())
+        .into_iter()
+        .map(|o| o.transform)
+        .collect();
+    (generated, written)
+}
+
+/// Fails unless each plant that `wanted` picks has its author's zero, `position - M * centre`, at the place the
+/// stage gave it, on the ground less the sink by the slope.
+fn assert_zero_on_the_ground(
+    generated: &Generated,
+    written: &[[f32; 12]],
+    wanted: impl Fn(&PlacedObject, Tilt) -> bool,
+) {
+    assert_eq!(written.len(), generated.vegetation.len());
+    let mut checked = 0;
+    let mut scaled = 0;
+    for ((object, tilt), transform) in generated
+        .vegetation
+        .iter()
+        .zip(&generated.vegetation_tilts)
+        .zip(written)
+    {
+        if !wanted(object, *tilt) {
+            continue;
+        }
+        let zero: [f64; 3] = std::array::from_fn(|row| {
+            let turned: f32 = (0..3)
+                .map(|axis| transform[3 * axis + row] * PLANT_CENTRE[axis])
+                .sum();
+            f64::from(transform[9 + row] - turned)
+        });
+        assert!((zero[0] - object.x).abs() < 0.01, "{object:?}: {zero:?}");
+        assert!((zero[2] - object.y).abs() < 0.01, "{object:?}: {zero:?}");
+        let ground = generated.heightmap.sample(zero[0], zero[2]);
+        let slope = f64::from(ground.dz_dx.hypot(ground.dz_dy));
+        let height = generated.heightmap.sample_game(zero[0], zero[2]) - slope * SINK_PER_SLOPE_M;
+        assert!(
+            (zero[1] - height).abs() < 0.01,
+            "{object:?}: zero at {} instead of {height}",
+            zero[1]
+        );
+        checked += 1;
+        scaled += usize::from((object.scale - 1.0).abs() > 0.05);
+    }
+    assert!(
+        checked > 0 && scaled > 0,
+        "{checked} checked, {scaled} scaled"
+    );
+}
+
+#[test]
+fn a_tree_stands_with_its_zero_on_the_ground() {
+    let (generated, written) = sunk_plants();
+    assert_zero_on_the_ground(&generated, &written, |o, _| o.model.contains("\\t_"));
+}
+
+#[test]
+fn a_leaning_bush_stands_with_its_zero_on_the_ground() {
+    let (generated, written) = sunk_plants();
+    assert_zero_on_the_ground(&generated, &written, |_, tilt| tilt.angle > 0.0);
 }

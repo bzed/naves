@@ -907,7 +907,7 @@ impl OsmLayer {
 
 /// The ground areas of OpenStreetMap as a class per cell: among the areas that cover a cell the smallest decides, and
 /// of two equal areas the one that was read first.
-struct GroundLayer<T: Copy> {
+pub(crate) struct GroundLayer<T: Copy> {
     size: usize,
     filled: Vec<bool>,
     class: Vec<T>,
@@ -915,7 +915,7 @@ struct GroundLayer<T: Copy> {
 
 impl<T: Copy> GroundLayer<T> {
     /// Projects and sorts the areas, then paints them: `None` when there is no area at all.
-    fn new(
+    pub(crate) fn new(
         project: &Project,
         areas: &[(LandPolygon, T)],
         size: u32,
@@ -991,8 +991,12 @@ impl<T: Copy> GroundLayer<T> {
         }
     }
 
-    fn at(&self, col: u32, row: u32) -> Option<T> {
-        let at = usize::try_from(row).ok()? * self.size + usize::try_from(col).ok()?;
+    pub(crate) fn at(&self, col: u32, row: u32) -> Option<T> {
+        let (col, row) = (usize::try_from(col).ok()?, usize::try_from(row).ok()?);
+        if col >= self.size || row >= self.size {
+            return None;
+        }
+        let at = row * self.size + col;
         self.filled
             .get(at)
             .copied()

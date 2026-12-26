@@ -904,7 +904,10 @@ pub fn action_exists(action: Action, app: &NavesApp) -> bool {
         Action::Tool(tool) => app.has_tool(tool),
         Action::SearchItems => app.has_palette(),
         Action::Duplicate => app.selected_model().is_some(),
-        Action::WorldAxes | Action::FollowGround => false,
+        // only the gizmo of the 3D view has axes
+        Action::WorldAxes => app.is_in_3d(),
+        // of an object that cannot follow the ground the status line says why
+        Action::FollowGround => app.selected_model().is_some() || app.selected_built().is_some(),
         Action::Finish => !app.drawing.points.is_empty(),
         Action::Delete => app.selection.as_ref().is_some_and(|s| s.target.is_some()),
         // while a line is being drawn Ctrl+Z takes back its last point
@@ -1278,7 +1281,8 @@ pub fn action_built(action: Action, app: &NavesApp) -> bool {
         | Action::AgentChat
         | Action::AgentMove
         | Action::EarthworkShape
-        | Action::Duplicate => true,
-        Action::WorldAxes | Action::FollowGround => false,
+        | Action::Duplicate
+        | Action::WorldAxes
+        | Action::FollowGround => true,
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The generated trees on the map: an index of them by the 256 m tiles of the fill (made once, when the build
+//! The generated trees and rocks on the map: an index of them by the 256 m tiles of the fill (made once, when the build
 //! arrives), the marks of the trees in view, and the pick of one tree. The marks and the pick come from the tiles
 //! that touch the view, never from a walk over all trees.
 
@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use naves_core::fill::TILE_M;
 use naves_core::objects::{ObjectId, PlacedObject};
 use naves_core::render::MapLayer;
+use naves_core::rocks::ROCK_PRESET;
 use naves_core::vegetation::TREE_PRESET;
 
 use super::NavesApp;
@@ -38,9 +39,14 @@ fn tile_of(v: f64) -> i32 {
     }
 }
 
-/// The trees of a build by tile: the position of each in the build's list of trees.
+/// The side of the tiles that the ids of rocks name, in map metres.
+const ROCK_ID_TILE_M: f64 = 32.0;
+
+/// The trees or the rocks of a build by tile: the position of each in the build's list of them.
 #[derive(Debug, Default)]
 pub struct TreeIndex {
+    /// The preset of the ids in the list, and the side of the tiles they name.
+    ids: (&'static str, f64),
     tiles: BTreeMap<Tile, Vec<u32>>,
     /// How many times [`TreeIndex::find`] walked the whole list of trees.
     walks: AtomicUsize,
@@ -58,6 +64,16 @@ impl TreeIndex {
     /// The index of `trees`, which the positions it hands out refer to.
     #[must_use]
     pub fn new(trees: &[PlacedObject]) -> Self {
+        Self::of(trees, (TREE_PRESET, TILE_M))
+    }
+
+    /// The index of `rocks`, which the positions it hands out refer to.
+    #[must_use]
+    pub fn rocks(rocks: &[PlacedObject]) -> Self {
+        Self::of(rocks, (ROCK_PRESET, ROCK_ID_TILE_M))
+    }
+
+    fn of(trees: &[PlacedObject], ids: (&'static str, f64)) -> Self {
         let mut tiles: BTreeMap<Tile, Vec<u32>> = BTreeMap::new();
         for (i, tree) in trees.iter().enumerate() {
             // more than u32::MAX trees do not fit a map
@@ -69,6 +85,7 @@ impl TreeIndex {
             }
         }
         Self {
+            ids,
             tiles,
             walks: AtomicUsize::new(0),
             walked: Mutex::new(Vec::new()),
@@ -95,11 +112,15 @@ impl TreeIndex {
     /// it a little), then, for one that went further, in the whole list.
     #[must_use]
     pub fn find<'a>(&self, trees: &'a [PlacedObject], id: &ObjectId) -> Option<&'a PlacedObject> {
-        if id.preset != TREE_PRESET {
+        let (preset, id_tile_m) = self.ids;
+        if id.preset != preset {
             return None;
         }
         let is_it = |tree: &&PlacedObject| tree.id.as_ref() == Some(id);
         if let Some((column, row)) = tile_of_id(id) {
+            // the tile of the index that the middle of the id's tile is in
+            let at = |v: i32| tile_of((f64::from(v) + 0.5) * id_tile_m);
+            let (column, row) = (at(column), at(row));
             // an id from the project file may name any tile: the neighbours stop at the end of the range
             let columns = column.saturating_sub(1)..=column.saturating_add(1);
             let (first, last) = (row.saturating_sub(1), row.saturating_add(1));
@@ -241,7 +262,7 @@ impl NavesApp {
         })
     }
 
-    /// The marks of the trees in view: one shape with a point each, nothing when none is in view.
+    /// The marks of the trees and rocks in view: one shape with a point each, nothing when none is in view.
     #[must_use]
     pub(super) fn tree_shapes(&self) -> Vec<OverlayShape> {
         let (Some(view), Some(generated)) = (self.tree_view(), self.generated_roads()) else {
@@ -250,6 +271,10 @@ impl NavesApp {
         let points: Vec<WorldPoint> = self
             .tree_index
             .within(&generated.vegetation, view.from, view.to)
+            .chain(
+                self.rock_index
+                    .within(&generated.rocks.objects, view.from, view.to),
+            )
             .map(|tree| WorldPoint {
                 x: tree.x,
                 y: tree.y,
@@ -265,10 +290,13 @@ impl NavesApp {
         }]
     }
 
-    /// The tree with the id `id` of the last build.
+    /// The tree or rock with the id `id` of the last build.
     #[must_use]
-    pub(super) fn tree(&self, id: &ObjectId) -> Option<PlacedObject> {
+    pub(super) fn marked(&self, id: &ObjectId) -> Option<PlacedObject> {
         let generated = self.generated_roads()?;
-        self.tree_index.find(&generated.vegetation, id).cloned()
+        self.tree_index
+            .find(&generated.vegetation, id)
+            .or_else(|| self.rock_index.find(&generated.rocks.objects, id))
+            .cloned()
     }
 }

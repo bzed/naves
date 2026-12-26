@@ -8,16 +8,16 @@ use egui_kittest::Harness;
 use naves_render::ViewPreset;
 
 use super::*;
-use crate::gui::viewport::{GpuInfo, ViewEvent, default_views};
+use crate::gui::viewport::{GpuInfo, Pointed, ViewEvent, ViewKind, WorldPoint, default_views};
 
-fn gpu() -> GpuInfo {
+pub(super) fn gpu() -> GpuInfo {
     GpuInfo {
         format: eframe::wgpu::TextureFormat::Rgba8Unorm,
         depth: eframe::wgpu::TextureFormat::Depth24Plus,
     }
 }
 
-fn run_until(harness: &mut Harness<'_, NavesApp>, done: impl Fn(&NavesApp) -> bool) {
+pub(super) fn run_until(harness: &mut Harness<'_, NavesApp>, done: impl Fn(&NavesApp) -> bool) {
     let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
     while !done(harness.state()) {
         assert!(Instant::now() < deadline, "timed out waiting for the GUI");
@@ -40,11 +40,11 @@ fn in_3d(root: &Path, invert: bool) -> Harness<'static, NavesApp> {
     h
 }
 
-fn camera(h: &Harness<'_, NavesApp>) -> naves_render::Camera {
+pub(super) fn camera(h: &Harness<'_, NavesApp>) -> naves_render::Camera {
     h.state().views.active().camera().expect("a camera")
 }
 
-fn press(
+pub(super) fn press(
     h: &mut Harness<'_, NavesApp>,
     button: egui::PointerButton,
     pos: egui::Pos2,
@@ -185,15 +185,22 @@ fn a_click_in_3d_reports_the_ground_point() {
         false,
     );
     h.run_steps(2);
-    let at = h
+    let (at, on) = h
         .state()
         .seen_events
         .iter()
         .find_map(|e| match e {
-            ViewEvent::Click { at, .. } => Some(*at),
+            ViewEvent::Click { at, on, .. } => Some((*at, on.clone())),
             _ => None,
         })
         .expect("a click was reported");
+    assert_eq!((on.at, on.hit), (at, naves_render::Hit::Terrain));
+    let ground = h.state().views.active().terrain_height(at).unwrap();
+    assert!(
+        on.z.is_some_and(|z| (z - ground).abs() < 0.01),
+        "{:?} on ground {ground}",
+        on.z
+    );
     let off = ((at.x - focus.center.x).powi(2) + (at.y - focus.center.y).powi(2)).sqrt();
     assert!(off < 1.0, "{at:?} is {off} m from {:?}", focus.center);
 }
@@ -241,6 +248,42 @@ fn alt_left_drag_orbits() {
             .iter()
             .any(|e| matches!(e, ViewEvent::Press { .. } | ViewEvent::Drag { .. })),
         "the tools get nothing"
+    );
+}
+
+#[test]
+fn an_orbit_after_a_drag_that_ended_on_the_map_sends_no_release() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d(root.path(), false);
+    let at = start_stroke(&mut h, egui::vec2(40.0, 0.0));
+    let events = &h.state().seen_events;
+    assert!(
+        events.iter().any(|e| matches!(e, ViewEvent::Press { .. })),
+        "{events:?}"
+    );
+    // to the map with the button down, where it is let go, and back
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(h.state().views.active().kind(), ViewKind::Map);
+    finish_stroke(&mut h, at);
+    h.key_press_modifiers(egui::Modifiers::CTRL, egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(h.state().views.active().kind(), ViewKind::ThreeD);
+    let before = camera(&h);
+    h.state_mut().seen_events.clear();
+    drag_by(
+        &mut h,
+        egui::PointerButton::Primary,
+        egui::vec2(80.0, 0.0),
+        egui::Modifiers::ALT,
+    );
+    assert_ne!(camera(&h), before, "it orbits");
+    let events = &h.state().seen_events;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, ViewEvent::Release { .. })),
+        "{events:?}"
     );
 }
 
@@ -341,7 +384,6 @@ fn above_the_south() -> (naves_render::Camera, egui::Rect) {
 
 #[test]
 fn the_brush_circle_lies_on_the_ground_in_3d() {
-    use crate::gui::viewport::WorldPoint;
     use crate::gui::viewport::terrain::{ground_runs, screen_of};
     let (camera, rect) = above_the_south();
     let at = WorldPoint { x: 100.0, y: 100.0 };
@@ -371,7 +413,6 @@ fn the_brush_circle_lies_on_the_ground_in_3d() {
 
 #[test]
 fn markers_behind_the_camera_are_not_drawn() {
-    use crate::gui::viewport::WorldPoint;
     use crate::gui::viewport::terrain::{ground_runs, screen_of};
     let (camera, rect) = above_the_south();
     let behind = naves_render::DVec3::new(100.0, -200.0, 0.0);
@@ -423,7 +464,7 @@ fn in_3d_with_roads(root: &Path) -> Harness<'static, NavesApp> {
     h
 }
 
-fn shown_height(h: &Harness<'_, NavesApp>, at: crate::gui::viewport::WorldPoint) -> f64 {
+fn shown_height(h: &Harness<'_, NavesApp>, at: WorldPoint) -> f64 {
     h.state()
         .views
         .active()
@@ -440,7 +481,7 @@ fn tile_revision(h: &Harness<'_, NavesApp>, tile: (u32, u32)) -> u64 {
 }
 
 /// The first drag point of the events since the last clear.
-fn drag_points(h: &Harness<'_, NavesApp>) -> Vec<crate::gui::viewport::WorldPoint> {
+fn drag_points(h: &Harness<'_, NavesApp>) -> Vec<WorldPoint> {
     h.state()
         .seen_events
         .iter()
@@ -452,7 +493,7 @@ fn drag_points(h: &Harness<'_, NavesApp>) -> Vec<crate::gui::viewport::WorldPoin
 }
 
 /// Starts a stroke at the centre of the view and drags it by `by` pixels, without letting go.
-fn start_stroke(h: &mut Harness<'_, NavesApp>, by: egui::Vec2) -> egui::Pos2 {
+pub(super) fn start_stroke(h: &mut Harness<'_, NavesApp>, by: egui::Vec2) -> egui::Pos2 {
     let from = h.state().seen_rect.center();
     h.state_mut().seen_events.clear();
     h.hover_at(from);
@@ -470,7 +511,7 @@ fn start_stroke(h: &mut Harness<'_, NavesApp>, by: egui::Vec2) -> egui::Pos2 {
     from + by
 }
 
-fn finish_stroke(h: &mut Harness<'_, NavesApp>, at: egui::Pos2) {
+pub(super) fn finish_stroke(h: &mut Harness<'_, NavesApp>, at: egui::Pos2) {
     press(
         h,
         egui::PointerButton::Primary,
@@ -483,7 +524,6 @@ fn finish_stroke(h: &mut Harness<'_, NavesApp>, at: egui::Pos2) {
 
 #[test]
 fn the_3d_view_shows_the_road_shaped_terrain() {
-    use crate::gui::viewport::WorldPoint;
     let root = tempfile::tempdir().unwrap();
     let h = in_3d_with_roads(root.path());
     let roads = h.state().generated_roads().expect("the roads are there");
@@ -588,13 +628,13 @@ fn a_brush_stroke_in_3d_stores_the_same_edit_as_in_2d() {
         .state()
         .seen_events
         .iter()
-        .copied()
         .filter(|e| {
             matches!(
                 e,
                 ViewEvent::Press { .. } | ViewEvent::Drag { .. } | ViewEvent::Release { .. }
             )
         })
+        .cloned()
         .collect();
     assert!(events.len() >= 3, "{events:?}");
     let in_3d = std::fs::read_to_string(dir3.join("edits/terrain.toml")).unwrap();
@@ -686,7 +726,7 @@ fn a_saved_stroke_fits_the_roads_again_in_the_background() {
 }
 
 /// A vertex the roads moved, away from the edge: its column, row, shaped and unshaped height.
-fn a_cut_vertex(h: &Harness<'_, NavesApp>) -> (crate::gui::viewport::WorldPoint, f64, f64) {
+fn a_cut_vertex(h: &Harness<'_, NavesApp>) -> (WorldPoint, f64, f64) {
     let (shaped_map, _) = h
         .state()
         .shaped
@@ -704,7 +744,7 @@ fn a_cut_vertex(h: &Harness<'_, NavesApp>) -> (crate::gui::viewport::WorldPoint,
             let (s, u) = (shaped_map.h[i], data.heightmap.h[i]);
             ((s - u).abs() > 0.2).then(|| {
                 (
-                    crate::gui::viewport::WorldPoint {
+                    WorldPoint {
                         x: f64::from(c) * cell,
                         y: f64::from(r) * cell,
                     },
@@ -848,4 +888,342 @@ fn a_right_click_in_3d_reports_the_ground_point() {
         "{:?}",
         h.state().seen_events
     );
+}
+
+#[test]
+fn a_release_over_the_horizon_ends_the_drag_at_the_last_hit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d(root.path(), false);
+    let rect = h.state().seen_rect;
+    let from = rect.center();
+    let ground = from + egui::vec2(40.0, 0.0);
+    // the camera looks down on the whole map: the top of the view is past its north edge
+    let beyond = egui::pos2(from.x, rect.top() + 4.0);
+    h.state_mut().seen_events.clear();
+    h.hover_at(from);
+    h.run_steps(1);
+    let none = egui::Modifiers::NONE;
+    press(&mut h, egui::PointerButton::Primary, from, none, true);
+    h.run_steps(1);
+    h.hover_at(ground);
+    h.run_steps(2);
+    h.hover_at(beyond);
+    h.run_steps(2);
+    press(&mut h, egui::PointerButton::Primary, beyond, none, false);
+    h.run_steps(2);
+    let events = &h.state().seen_events;
+    let last_drag = events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            ViewEvent::Drag { at, .. } => Some(*at),
+            _ => None,
+        })
+        .expect("a drag over the ground");
+    let releases: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Release { at, .. } => Some(*at),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(releases, vec![last_drag], "{events:?}");
+    let on = events.iter().find_map(|e| match e {
+        ViewEvent::Release { on, .. } => Some(on.clone()),
+        _ => None,
+    });
+    let nothing = Pointed {
+        at: last_drag,
+        z: None,
+        hit: naves_render::Hit::None,
+        footing: crate::gui::viewport::Footing::Here,
+        has_ground: false,
+    };
+    assert_eq!(on, Some(nothing));
+}
+
+/// A box of 4 by 4 by 4 m round `middle`, standing for the placed model 7.
+pub(super) fn box_round(middle: naves_render::DVec3) -> naves_render::Instance {
+    #[expect(clippy::cast_possible_truncation, reason = "small test coordinates")]
+    let [x, y, z] = middle.to_array().map(|v| v as f32);
+    naves_render::Instance {
+        key: naves_render::ObjectKey::Placed(7),
+        matrix: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [x, y, z, 1.0],
+        ],
+        bbox_min: [-2.0; 3],
+        bbox_max: [2.0; 3],
+        kind: naves_render::StandInKind::Prop,
+        lift: [0.0; 4],
+    }
+}
+
+/// Clicks at `pos` and returns the point and what was pointed at.
+pub(super) fn click_at(h: &mut Harness<'_, NavesApp>, pos: egui::Pos2) -> (WorldPoint, Pointed) {
+    h.state_mut().seen_events.clear();
+    h.hover_at(pos);
+    h.run_steps(1);
+    let none = egui::Modifiers::NONE;
+    press(h, egui::PointerButton::Primary, pos, none, true);
+    h.run_steps(1);
+    press(h, egui::PointerButton::Primary, pos, none, false);
+    h.run_steps(2);
+    h.state()
+        .seen_events
+        .iter()
+        .find_map(|e| match e {
+            ViewEvent::Click { at, on, .. } => Some((*at, on.clone())),
+            _ => None,
+        })
+        .expect("a click was reported")
+}
+
+#[test]
+fn a_click_on_an_object_reports_it_and_the_ground_behind_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d(root.path(), false);
+    let pos = h.state().seen_rect.center();
+    let (ground, _) = click_at(&mut h, pos);
+    let camera = camera(&h);
+    // half way between the eye and the ground in the middle of the view
+    let height = h.state().views.active().terrain_height(ground).unwrap();
+    let target = naves_render::DVec3::new(ground.x, ground.y, height);
+    let middle = camera.eye.lerp(target, 0.5);
+    h.state_mut()
+        .views
+        .active_mut()
+        .set_objects(vec![box_round(middle)]);
+    let (at, on) = click_at(&mut h, pos);
+    let placed = naves_render::Hit::Object(naves_render::ObjectKey::Placed(7));
+    assert_eq!(on.hit, placed);
+    assert!(
+        (at.x - ground.x).hypot(at.y - ground.y) < 0.01,
+        "the tools keep the ground point: {at:?} {ground:?}"
+    );
+    assert!(
+        on.z.is_some_and(|z| (z - middle.z).abs() <= 2.01),
+        "{:?} on the box round {middle}",
+        on.z
+    );
+    assert!((on.at.y - middle.y).abs() <= 2.01, "{:?}", on.at);
+    let pointed = h.state().pointed.clone().expect("the app keeps the hover");
+    assert_eq!(pointed.hit, placed);
+}
+
+#[test]
+fn a_box_with_no_ground_behind_it_is_reported_at_its_own_point() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d(root.path(), false);
+    let rect = h.state().seen_rect;
+    // near the top of the view the ray passes the north edge of the map
+    let pos = egui::pos2(rect.center().x, rect.top() + 4.0);
+    let camera = camera(&h);
+    let ndc = naves_render::DVec2::new(0.0, 1.0 - 8.0 / f64::from(rect.height()));
+    let ray = camera.ray(ndc, f64::from(rect.width()) / f64::from(rect.height()));
+    let middle = ray.origin + ray.dir * 300.0;
+    h.state_mut()
+        .views
+        .active_mut()
+        .set_objects(vec![box_round(middle)]);
+    let (at, on) = click_at(&mut h, pos);
+    assert!(matches!(on.hit, naves_render::Hit::Object(_)), "{on:?}");
+    assert_eq!(at, on.at);
+}
+
+#[test]
+fn a_box_before_the_near_plane_is_not_under_the_pointer() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d(root.path(), false);
+    let rect = h.state().seen_rect;
+    let camera = camera(&h);
+    // the depth along the view counts, not the way along the ray, which is longer near the corners
+    for (x, y) in [(0.0, 0.0), (0.9, -0.9)] {
+        let ndc = naves_render::DVec2::new(x, y);
+        let ray = camera.ray(ndc, f64::from(rect.width()) / f64::from(rect.height()));
+        let per_depth = 1.0 / ray.dir.dot(camera.direction());
+        let half = rect.size() / 2.0;
+        #[expect(clippy::cast_possible_truncation, reason = "a place on the screen")]
+        let pos = rect.center() + egui::vec2(x as f32 * half.x, -y as f32 * half.y);
+        for (depth, is_seen) in [(0.3, false), (0.47, false), (0.53, true), (0.7, true)] {
+            let mut small = box_round(ray.origin + ray.dir * (depth * per_depth));
+            for corner in [&mut small.bbox_min, &mut small.bbox_max] {
+                *corner = corner.map(|v| v * 0.002);
+            }
+            h.state_mut().views.active_mut().set_objects(vec![small]);
+            let (_, on) = click_at(&mut h, pos);
+            let is_hit = matches!(on.hit, naves_render::Hit::Object(_));
+            assert_eq!(is_hit, is_seen, "{depth} m ahead at {x} {y}: {on:?}");
+        }
+    }
+}
+
+/// The 3D view with a box against the sky near the top of the view; returns where on the screen it is.
+fn with_a_box_in_the_sky(h: &mut Harness<'_, NavesApp>) -> egui::Pos2 {
+    let rect = h.state().seen_rect;
+    let pos = egui::pos2(rect.center().x, rect.top() + 4.0);
+    let camera = camera(h);
+    let ndc = naves_render::DVec2::new(0.0, 1.0 - 8.0 / f64::from(rect.height()));
+    let ray = camera.ray(ndc, f64::from(rect.width()) / f64::from(rect.height()));
+    h.state_mut()
+        .views
+        .active_mut()
+        .set_objects(vec![box_round(ray.origin + ray.dir * 300.0)]);
+    pos
+}
+
+#[test]
+fn a_click_without_ground_is_for_the_tools_of_objects_only() {
+    use crate::gui::levels::Level;
+    use crate::gui::shortcuts::ToolId;
+    use naves_core::edits::terrain::ShapeKind;
+
+    /// What the ground tools have made or begun: strokes of the terrain and of the ground, shapes, areas, and points.
+    fn made(h: &Harness<'_, NavesApp>) -> [usize; 5] {
+        let app = h.state();
+        let source = &app.edit.session().unwrap().source;
+        let (terrain, ground) = (&source.terrain, &source.ground);
+        [
+            terrain.strokes.len(),
+            terrain.shapes.len(),
+            ground.strokes.len(),
+            ground.areas.len(),
+            app.drawing.points.len(),
+        ]
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d_with_roads(root.path());
+    let none = egui::Modifiers::NONE;
+    let secondary = egui::PointerButton::Secondary;
+    for (level, tool, shape) in [
+        (Level::Terrain, ToolId::BRUSH, None),
+        (Level::Ground, ToolId::BRUSH, None),
+        (Level::Ground, ToolId::AREA, None),
+        (Level::Roads, ToolId::LINE, None),
+        (Level::Terrain, ToolId::AREA, Some(ShapeKind::Pad)),
+        (Level::Terrain, ToolId::LINE, Some(ShapeKind::Ditch)),
+    ] {
+        let app = h.state_mut();
+        app.panel.active = level;
+        app.item = None;
+        app.item_level = None;
+        if let Some(shape) = shape {
+            app.pick_shape(shape);
+        }
+        app.tool = tool;
+        app.drawing.points.clear();
+        h.run_steps(2);
+        assert_eq!(h.state().tool, tool, "{level:?}");
+        // the panels beside the view differ
+        let sky = with_a_box_in_the_sky(&mut h);
+        let middle = h.state().seen_rect.center();
+        let before = made(&h);
+        let (_, on) = click_at(&mut h, sky);
+        assert!(matches!(on.hit, naves_render::Hit::Object(_)), "{on:?}");
+        assert_eq!(made(&h), before, "{level:?}, {tool:?}, {shape:?}: the sky");
+        // over the ground the tool works
+        for by in [0.0, 60.0] {
+            click_at(&mut h, middle + egui::vec2(by, 0.0));
+        }
+        let after = made(&h);
+        assert_ne!(after, before, "{level:?}, {tool:?}, {shape:?}: the ground");
+        // nor does the other button end there what has been begun
+        h.hover_at(sky);
+        h.run_steps(1);
+        press(&mut h, secondary, sky, none, true);
+        h.run_steps(1);
+        press(&mut h, secondary, sky, none, false);
+        h.run_steps(2);
+        assert_eq!(made(&h), after, "{level:?}, {tool:?}, {shape:?}: the end");
+    }
+}
+
+#[test]
+fn a_drag_over_a_box_in_the_sky_keeps_to_the_ground() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d(root.path(), false);
+    let sky = with_a_box_in_the_sky(&mut h);
+    let from = h.state().seen_rect.center();
+    let none = egui::Modifiers::NONE;
+    h.state_mut().seen_events.clear();
+    h.hover_at(from);
+    h.run_steps(1);
+    press(&mut h, egui::PointerButton::Primary, from, none, true);
+    h.run_steps(1);
+    h.hover_at(from + egui::vec2(40.0, 0.0));
+    h.run_steps(2);
+    h.hover_at(sky);
+    h.run_steps(2);
+    press(&mut h, egui::PointerButton::Primary, sky, none, false);
+    h.run_steps(2);
+    let events = &h.state().seen_events;
+    let drags: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Drag { at, on, .. } => Some((*at, on.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_ne!(drags.len(), 0);
+    for (at, on) in &drags {
+        assert_eq!(on.hit, naves_render::Hit::Terrain, "{at:?} {events:?}");
+    }
+    let last = drags.last().unwrap().0;
+    let releases: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            ViewEvent::Release { at, on, .. } => Some((*at, on.hit.clone())),
+            _ => None,
+        })
+        .collect();
+    let placed = naves_render::Hit::Object(naves_render::ObjectKey::Placed(7));
+    assert_eq!(releases, vec![(last, placed)], "{events:?}");
+}
+
+#[test]
+fn a_press_on_a_box_in_the_sky_is_not_sent() {
+    let root = tempfile::tempdir().unwrap();
+    let mut h = in_3d(root.path(), false);
+    let sky = with_a_box_in_the_sky(&mut h);
+    let ground = h.state().seen_rect.center();
+    let none = egui::Modifiers::NONE;
+    h.state_mut().seen_events.clear();
+    h.hover_at(sky);
+    h.run_steps(1);
+    press(&mut h, egui::PointerButton::Primary, sky, none, true);
+    h.run_steps(1);
+    h.hover_at(sky + egui::vec2(20.0, 0.0));
+    h.run_steps(2);
+    // over the ground too the drag stays unsent, and so does its end
+    h.hover_at(ground);
+    h.run_steps(2);
+    press(&mut h, egui::PointerButton::Primary, ground, none, false);
+    h.run_steps(2);
+    let of_a_drag = |h: &Harness<'_, NavesApp>| -> Vec<&'static str> {
+        let events = h.state().seen_events.iter();
+        events
+            .filter_map(|e| match e {
+                ViewEvent::Press { .. } => Some("press"),
+                ViewEvent::Drag { .. } => Some("drag"),
+                ViewEvent::Release { .. } => Some("release"),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(of_a_drag(&h), Vec::<&str>::new());
+    // the next one, from the ground, is sent
+    press(&mut h, egui::PointerButton::Primary, ground, none, true);
+    h.run_steps(1);
+    h.hover_at(ground + egui::vec2(20.0, 0.0));
+    h.run_steps(1);
+    press(&mut h, egui::PointerButton::Primary, ground, none, false);
+    h.run_steps(1);
+    let sent = of_a_drag(&h);
+    assert_eq!(
+        (sent.first(), sent.last()),
+        (Some(&"press"), Some(&"release"))
+    );
+    assert!(sent.contains(&"drag"), "{sent:?}");
 }

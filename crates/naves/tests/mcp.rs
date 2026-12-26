@@ -65,6 +65,7 @@ async fn start_with(sources: bool) -> Fixture {
         p.sources.land_cover = vec!["landcover/koenigssee.tif".into()];
         p.sources.osm = vec!["osm/koenigssee.osm.pbf".into()];
     }
+    naves_export::testing::without_forest_objects_and_rocks(&mut p);
     p.save(&proj).unwrap();
     if sources {
         naves_export::osm_import::import(&proj, &p, false).unwrap();
@@ -128,6 +129,7 @@ async fn start_roads_scaled(tools: bool, height: f64) -> Fixture {
     )
     .unwrap();
     p.sources.osm = vec!["osm/roads.osm.pbf".into()];
+    naves_export::testing::without_forest_objects_and_rocks(&mut p);
     p.save(&proj).unwrap();
     naves_export::osm_import::import(&proj, &p, false).unwrap();
 
@@ -894,6 +896,50 @@ async fn roads_stats_counts_the_network() {
     assert!(stats["pieces"].as_u64().unwrap() > 20, "{stats}");
     assert!(stats["stretches"].as_u64().unwrap() >= 1);
     assert!(stats["km_by_family"]["grav"].as_f64().unwrap() > 0.1);
+}
+
+/// The answers about the generated roads carry the warnings of the generation, such as why the plants are left out: a
+/// tree cover file that is gone does not make them fail. Once it is back, they are made again.
+#[tokio::test]
+async fn the_answers_say_what_is_left_out() {
+    let f = start_roads(true).await;
+    let mut p = naves_core::project::Project::load(&f.proj).unwrap();
+    p.sources.tree_cover = vec![naves_core::project::TreeCoverFile {
+        path: "treecover/gone.tif".into(),
+        attribution: "Test".to_string(),
+        licence: "CC0".to_string(),
+        non_commercial: false,
+        low_growth: false,
+    }];
+    p.save(&f.proj).unwrap();
+    for tool in ["roads_stats", "validation_list"] {
+        let answer = json_of(&call(&f, tool, json!({})).await);
+        let warnings = answer["warnings"].to_string();
+        assert!(
+            warnings.contains("left out") && warnings.contains("gone.tif"),
+            "{tool}: {warnings}"
+        );
+    }
+    // the file comes, and nothing else changes: it is looked at again
+    std::fs::create_dir_all(f.proj.join("treecover")).unwrap();
+    std::fs::write(f.proj.join("treecover/gone.tif"), b"no tiff").unwrap();
+    let answer = json_of(&call(&f, "roads_stats", json!({})).await);
+    let warnings = answer["warnings"].to_string();
+    assert!(warnings.contains("cannot decode"), "{warnings}");
+}
+
+/// A server that runs while the game's plant archive is restored makes the map again, with the plants.
+#[tokio::test]
+async fn a_restored_plant_archive_is_noticed() {
+    let f = start_roads(true).await;
+    let plants = f.fakes.server.join("addons/plants.pbo");
+    let bytes = std::fs::read(&plants).unwrap();
+    std::fs::remove_file(&plants).unwrap();
+    let warnings = json_of(&call(&f, "roads_stats", json!({})).await)["warnings"].to_string();
+    assert!(warnings.contains("plants.pbo"), "{warnings}");
+    std::fs::write(&plants, bytes).unwrap();
+    let warnings = json_of(&call(&f, "roads_stats", json!({})).await)["warnings"].to_string();
+    assert!(!warnings.contains("left out"), "{warnings}");
 }
 
 #[tokio::test]
@@ -1988,6 +2034,132 @@ async fn an_agent_places_a_model_found_by_search() {
 }
 
 #[tokio::test]
+async fn a_model_can_be_pitched_and_rolled_but_a_road_part_cannot() {
+    // with the fake game, so that there is a road catalogue to ask
+    let f = start_roads(true).await;
+    let rock = "dz\\rocks\\rock_big.p3d";
+    let road = "dz\\structures\\roads\\parts\\asf1_25.p3d";
+    let placed = json_of(
+        &call(
+            &f,
+            "model_place",
+            json!({"model": rock, "point": [700, 700], "pitch_deg": 10.0, "roll_deg": -20.0}),
+        )
+        .await,
+    );
+    assert_eq!(placed["pitch_deg"], 10.0);
+    assert_eq!(placed["roll_deg"], -20.0);
+    let id = placed["id"].clone();
+    // what is left out stays
+    let turned = json_of(&call(&f, "model_change", json!({"id": id, "yaw_deg": 90.0})).await);
+    assert_eq!(turned["pitch_deg"], 10.0);
+    assert_eq!(turned["roll_deg"], -20.0);
+    let saved = object_edits(&f);
+    assert_eq!(saved.models[0].pitch_deg, 10.0);
+    assert_eq!(saved.models[0].roll_deg, -20.0);
+
+    for (tool, args) in [
+        (
+            "model_place",
+            json!({"model": road, "point": [800, 800], "pitch_deg": 5.0}),
+        ),
+        (
+            "model_place",
+            json!({"model": road, "point": [800, 800], "roll_deg": 5.0}),
+        ),
+        // the pitched rock cannot become a road part
+        ("model_change", json!({"id": id, "model": road})),
+        ("model_change", json!({"id": id, "roll_deg": 200.0})),
+    ] {
+        let refused = call(&f, tool, args.clone()).await;
+        assert_eq!(refused.is_error, Some(true), "{tool} {args}");
+        let message = text(&refused);
+        let expected = if args["roll_deg"] == 200.0 {
+            "roll_deg is outside"
+        } else {
+            "built upright"
+        };
+        assert!(message.contains(expected), "{tool} {args}: {message}");
+    }
+    assert_eq!(object_edits(&f), saved);
+
+    // taken back to upright, it can
+    let upright = json!({"id": id, "model": road, "pitch_deg": 0.0, "roll_deg": 0.0});
+    let changed = json_of(&call(&f, "model_change", upright).await);
+    assert_eq!(changed["pitch_deg"], 0.0);
+    assert_eq!(changed["model"], road);
+}
+
+#[tokio::test]
+async fn without_a_road_catalogue_only_models_of_its_folders_cannot_be_turned() {
+    // no DayZ Server install, so the catalogue cannot be read
+    let f = start_roads(false).await;
+    let rock = "dz\\rocks\\rock_big.p3d";
+    let road = "dz\\structures\\roads\\parts\\asf1_25.p3d";
+    let placed = json_of(
+        &call(
+            &f,
+            "model_place",
+            json!({"model": rock, "point": [700, 700], "pitch_deg": 10.0}),
+        )
+        .await,
+    );
+    assert_eq!(placed["pitch_deg"], 10.0);
+    let refused = call(
+        &f,
+        "model_change",
+        json!({"id": placed["id"], "model": road}),
+    )
+    .await;
+    assert_eq!(refused.is_error, Some(true));
+    let message = text(&refused);
+    assert!(message.contains("road catalogue is needed"), "{message}");
+    // why it cannot be read
+    assert!(message.contains("The game's models"), "{message}");
+    // upright, the same change needs no catalogue
+    let changed = json_of(
+        &call(
+            &f,
+            "model_change",
+            json!({"id": placed["id"], "model": road, "pitch_deg": 0.0}),
+        )
+        .await,
+    );
+    assert_eq!(changed["model"], road);
+}
+
+#[tokio::test]
+async fn a_house_cannot_be_pitched_or_rolled() {
+    // no DayZ Server install: a house needs no road catalogue
+    let f = start_roads(false).await;
+    let rock = "dz\\rocks\\rock_big.p3d";
+    let house = "dz\\structures\\residential\\houses\\house_1w01.p3d";
+    let turned = json!({"model": rock, "point": [700, 700], "roll_deg": 10.0});
+    let turned = json_of(&call(&f, "model_place", turned).await);
+    let straight = json!({"model": house, "point": [750, 700], "yaw_deg": 45.0});
+    let straight = json_of(&call(&f, "model_place", straight).await);
+    assert_eq!(straight["yaw_deg"], 45.0);
+    let saved = object_edits(&f);
+    for (tool, args) in [
+        (
+            "model_place",
+            json!({"model": house, "point": [800, 800], "pitch_deg": 5.0}),
+        ),
+        (
+            "model_change",
+            json!({"id": straight["id"], "roll_deg": 5.0}),
+        ),
+        ("model_change", json!({"id": turned["id"], "model": house})),
+    ] {
+        let refused = call(&f, tool, args.clone()).await;
+        assert_eq!(refused.is_error, Some(true), "{tool} {args}");
+        let message = text(&refused);
+        assert!(message.contains("a house"), "{tool} {args}: {message}");
+    }
+    assert_eq!(object_edits(&f), saved);
+}
+
+#[tokio::test]
 async fn a_bad_model_path_is_refused_and_nothing_is_saved() {
     let f = start_roads(false).await;
     let result = call(
@@ -2382,6 +2554,8 @@ async fn an_outside_object_edit_is_not_overwritten() {
             model: "dz\\structures\\roads\\parts\\asf3_6.p3d".to_string(),
             at: (47.552, 12.977),
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
             scale: 1.0,
             height: HeightMode::Ground,
             earthwork: None,

@@ -278,14 +278,14 @@ impl Map {
 fn on() -> Stages {
     Stages {
         power: true,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
 fn off() -> Stages {
     Stages {
         power: false,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     }
 }
 
@@ -345,6 +345,8 @@ fn switched_off_the_world_is_unchanged() {
                 model: HV_TOWER.path.to_string(),
                 at: geo(map, 494.0, 270.0),
                 yaw_deg: 0.0,
+                pitch_deg: 0.0,
+                roll_deg: 0.0,
                 scale: 1.0,
                 height: HeightMode::Ground,
                 earthwork: None,
@@ -353,13 +355,13 @@ fn switched_off_the_world_is_unchanged() {
             .unwrap();
         edits.save(&map.proj).unwrap();
     }
-    with.build(Stages::default());
-    without.build(Stages::default());
+    with.build(Stages::NO_PLANTS);
+    without.build(Stages::NO_PLANTS);
     assert_eq!(with.staged("test.wrp"), without.staged("test.wrp"));
     assert_eq!(with.config(), without.config());
     assert!(!with.config().contains(TOWER_ADDON), "{}", with.config());
     assert!(with.report().get("power").is_none());
-    let generated = with.generate(Stages::default());
+    let generated = with.generate(Stages::NO_PLANTS);
     assert_eq!(generated.wires.len(), 0);
     assert!(generated.power_report.is_none());
     assert_eq!(poles(&generated).len(), 0);
@@ -422,7 +424,7 @@ fn a_map_without_lines_has_the_same_forest_with_the_stage_on_and_off() {
         map.build(Stages {
             vegetation: true,
             power,
-            ..Stages::default()
+            ..Stages::NO_PLANTS
         });
         (map.staged("test.wrp"), map.config())
     };
@@ -598,6 +600,8 @@ fn a_hand_placed_pole_and_a_model_in_place_of_a_pole_stand_on_their_zero() {
             model: WOOD5.to_string(),
             at: geo(&map, 600.0, 600.0),
             yaw_deg: 30.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
             scale: 1.0,
             height: HeightMode::Ground,
             earthwork: None,
@@ -1144,6 +1148,8 @@ fn a_users_model_under_the_wires_is_reported() {
             model: "dz\\rocks\\rock_big.p3d".to_string(),
             at: geo(&map, 494.0, 270.0),
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
             scale: 1.0,
             height: HeightMode::Ground,
             earthwork: None,
@@ -1332,7 +1338,7 @@ fn a_power_pole_keeps_off_a_railway_the_build_moved() {
         power: true,
         rail: true,
         corridor: true,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     });
     let project = Project::load(&map.proj).unwrap();
     let frame = MapGeo::new(&project).unwrap();
@@ -1426,7 +1432,7 @@ fn a_power_pole_keeps_off_a_stream_the_build_moved() {
         power: true,
         water: true,
         corridor: true,
-        ..Stages::default()
+        ..Stages::NO_PLANTS
     });
     let moved = out
         .corridor

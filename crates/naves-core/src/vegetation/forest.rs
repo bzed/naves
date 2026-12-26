@@ -174,12 +174,12 @@ impl Forest {
     }
 
     /// The cells of a side.
-    pub(super) fn size(&self) -> usize {
+    pub(crate) fn size(&self) -> usize {
         self.size
     }
 
     /// The side of a cell (map metres).
-    pub(super) fn cell_m(&self) -> f64 {
+    pub(crate) fn cell_m(&self) -> f64 {
         self.cell_m
     }
 
@@ -190,7 +190,7 @@ impl Forest {
     }
 
     /// Whether the cell is forest.
-    pub(super) fn is_forest_cell(&self, col: u32, row: u32) -> bool {
+    pub(crate) fn is_forest_cell(&self, col: u32, row: u32) -> bool {
         let index = |v: u32| usize::try_from(v).unwrap_or(0);
         self.flags(index(col), index(row)) & FOREST != 0
     }
@@ -348,15 +348,38 @@ impl Forest {
     }
 
     fn wood_of_cell(&self, col: usize, row: usize) -> Option<Wood> {
-        let from = usize::try_from(*self.row_start.get(row)?).ok()?;
-        let to = usize::try_from(*self.row_start.get(row + 1)?).ok()?;
-        let runs = self.runs.get(from..to)?;
-        let col = u32::try_from(col).ok()?;
-        let run = runs.get(runs.partition_point(|r| r.to <= col))?;
-        if run.from > col {
-            return None;
-        }
+        let run = run_at(&self.row_start, &self.runs, col, row)?;
         self.woods.get(usize::try_from(run.wood).ok()?).copied()
+    }
+
+    /// The connected areas (4-neighbours) that are no forest, computed anew at every call.
+    pub(crate) fn open_areas(&self) -> OpenAreas {
+        let (row_start, mut runs, mut parent) =
+            connected_runs(self.size, |col, row| self.flags(col, row) & FOREST == 0);
+        let mut cells: Vec<u64> = Vec::new();
+        // a root comes before every other run of its area
+        for i in 0..runs.len() {
+            let root = find(&mut parent, i);
+            let id = if root == i {
+                cells.push(0);
+                u32::try_from(cells.len() - 1).unwrap_or(u32::MAX)
+            } else {
+                runs.get(root).map_or(0, |r| r.wood)
+            };
+            if let Some(run) = runs.get_mut(i) {
+                run.wood = id;
+                if let Some(n) = usize::try_from(id).ok().and_then(|k| cells.get_mut(k)) {
+                    *n += u64::from(run.to - run.from);
+                }
+            }
+        }
+        OpenAreas {
+            cell_m: self.cell_m,
+            size: self.size,
+            row_start,
+            runs,
+            cells,
+        }
     }
 
     /// The distance to the forest outline in map metres, positive inside the forest and negative outside, bilinear
@@ -376,17 +399,34 @@ impl Forest {
         };
         let (c0, c1, tx) = axis(at.0);
         let (r0, r1, ty) = axis(at.1);
-        let v = |c: usize, r: usize| {
-            let i = r * self.size + c;
-            if self.flags(c, r) & FOREST != 0 {
-                f64::from(self.dist.get(i).copied().unwrap_or(0)) - 0.5
-            } else {
-                0.5 - f64::from(self.outside.get(i).copied().unwrap_or(0))
-            }
-        };
+        let v = |c: usize, r: usize| self.signed_cell_edge(c, r);
         let south = v(c0, r0) * (1.0 - tx) + v(c1, r0) * tx;
         let north = v(c0, r1) * (1.0 - tx) + v(c1, r1) * tx;
         (south * (1.0 - ty) + north * ty) * self.cell_m
+    }
+
+    /// The most that [`Forest::signed_edge_m`] gives in the box from `low` to `high`, up to rounding.
+    pub(super) fn most_signed_edge_m(&self, low: (f64, f64), high: (f64, f64)) -> f64 {
+        let last = self.last();
+        let axis = |v: f64| to_index((v / self.cell_m - 0.5).max(0.0).floor(), last);
+        let range = |from: f64, to: f64| axis(from)..=(axis(to) + 1).min(last);
+        let mut most = f64::NEG_INFINITY;
+        for row in range(low.1, high.1) {
+            for col in range(low.0, high.0) {
+                most = most.max(self.signed_cell_edge(col, row));
+            }
+        }
+        most * self.cell_m
+    }
+
+    /// The distance of the centre of a cell to the outline in cells, positive inside the forest.
+    fn signed_cell_edge(&self, col: usize, row: usize) -> f64 {
+        let i = row * self.size + col;
+        if self.flags(col, row) & FOREST != 0 {
+            f64::from(self.dist.get(i).copied().unwrap_or(0)) - 0.5
+        } else {
+            0.5 - f64::from(self.outside.get(i).copied().unwrap_or(0))
+        }
     }
 
     /// The distances inside and outside, and the woods.
@@ -396,57 +436,15 @@ impl Forest {
         self.refresh_woods();
     }
 
-    /// The connected woods as runs per row: runs of consecutive forest cells, joined where a run overlaps one of the
-    /// row before (union-find over the runs, the earliest run is the root).
+    /// The connected woods as runs per row.
     fn refresh_woods(&mut self) {
         let side = self.size;
         let cell_area = self.cell_m * self.cell_m;
-        self.runs.clear();
+        let (row_start, runs, mut parent) =
+            connected_runs(side, |col, row| self.flags(col, row) & FOREST != 0);
+        self.row_start = row_start;
+        self.runs = runs;
         self.woods.clear();
-        self.row_start.clear();
-        let mut parent: Vec<u32> = Vec::new();
-        let mut prev = 0..0;
-        for row in 0..side {
-            let start = self.runs.len();
-            self.row_start
-                .push(u32::try_from(start).unwrap_or(u32::MAX));
-            let mut col = 0;
-            while col < side {
-                if self.flags(col, row) & FOREST == 0 {
-                    col += 1;
-                    continue;
-                }
-                let from = col;
-                while col < side && self.flags(col, row) & FOREST != 0 {
-                    col += 1;
-                }
-                let id = u32::try_from(self.runs.len()).unwrap_or(u32::MAX);
-                parent.push(id);
-                self.runs.push(WoodRun {
-                    from: u32::try_from(from).unwrap_or(u32::MAX),
-                    to: u32::try_from(col).unwrap_or(u32::MAX),
-                    wood: 0,
-                });
-            }
-            let current = start..self.runs.len();
-            let mut p = prev.start;
-            for i in current.clone() {
-                let Some(&run) = self.runs.get(i) else {
-                    continue;
-                };
-                while p < prev.end && self.runs.get(p).is_some_and(|r| r.to <= run.from) {
-                    p += 1;
-                }
-                let mut k = p;
-                while k < prev.end && self.runs.get(k).is_some_and(|o| o.from < run.to) {
-                    join(&mut parent, k, i);
-                    k += 1;
-                }
-            }
-            prev = current;
-        }
-        self.row_start
-            .push(u32::try_from(self.runs.len()).unwrap_or(u32::MAX));
         // number the woods in the order of their first runs
         for row in 0..side {
             let from = self.row_start.get(row).copied().unwrap_or(0);
@@ -476,6 +474,100 @@ impl Forest {
                 }
             }
         }
+    }
+}
+
+/// The cells of `inside` as runs per row (`row_start` as in [`Forest`]) and the union-find of the runs: runs of
+/// consecutive cells, joined where a run overlaps one of the row before. The earliest run of a part is its root.
+fn connected_runs(
+    side: usize,
+    inside: impl Fn(usize, usize) -> bool,
+) -> (Vec<u32>, Vec<WoodRun>, Vec<u32>) {
+    let mut row_start = Vec::new();
+    let mut runs: Vec<WoodRun> = Vec::new();
+    let mut parent: Vec<u32> = Vec::new();
+    let mut prev = 0..0;
+    for row in 0..side {
+        let start = runs.len();
+        row_start.push(u32::try_from(start).unwrap_or(u32::MAX));
+        let mut col = 0;
+        while col < side {
+            if !inside(col, row) {
+                col += 1;
+                continue;
+            }
+            let from = col;
+            while col < side && inside(col, row) {
+                col += 1;
+            }
+            let id = u32::try_from(runs.len()).unwrap_or(u32::MAX);
+            parent.push(id);
+            runs.push(WoodRun {
+                from: u32::try_from(from).unwrap_or(u32::MAX),
+                to: u32::try_from(col).unwrap_or(u32::MAX),
+                wood: 0,
+            });
+        }
+        let current = start..runs.len();
+        let mut p = prev.start;
+        for i in current.clone() {
+            let Some(&run) = runs.get(i) else {
+                continue;
+            };
+            while p < prev.end && runs.get(p).is_some_and(|r| r.to <= run.from) {
+                p += 1;
+            }
+            let mut k = p;
+            while k < prev.end && runs.get(k).is_some_and(|o| o.from < run.to) {
+                join(&mut parent, k, i);
+                k += 1;
+            }
+        }
+        prev = current;
+    }
+    row_start.push(u32::try_from(runs.len()).unwrap_or(u32::MAX));
+    (row_start, runs, parent)
+}
+
+/// The run of the row `row` that holds the column `col`.
+fn run_at<'a>(
+    row_start: &[u32],
+    runs: &'a [WoodRun],
+    col: usize,
+    row: usize,
+) -> Option<&'a WoodRun> {
+    let from = usize::try_from(*row_start.get(row)?).ok()?;
+    let to = usize::try_from(*row_start.get(row + 1)?).ok()?;
+    let runs = runs.get(from..to)?;
+    let col = u32::try_from(col).ok()?;
+    let run = runs.get(runs.partition_point(|r| r.to <= col))?;
+    (run.from <= col).then_some(run)
+}
+
+/// The connected areas of a [`Forest`] that are no forest.
+#[derive(Debug, Clone)]
+pub(crate) struct OpenAreas {
+    cell_m: f64,
+    size: usize,
+    row_start: Vec<u32>,
+    runs: Vec<WoodRun>,
+    /// The cells of every area.
+    cells: Vec<u64>,
+}
+
+impl OpenAreas {
+    /// The size in square map metres of the open area that holds the position; 0 for a forest cell.
+    pub(crate) fn area_m2(&self, at: (f64, f64)) -> f64 {
+        if !(at.0.is_finite() && at.1.is_finite()) || self.size == 0 {
+            return 0.0;
+        }
+        let last = self.size - 1;
+        let col = to_index((at.0 / self.cell_m).floor(), last);
+        let row = to_index((at.1 / self.cell_m).floor(), last);
+        let cells = run_at(&self.row_start, &self.runs, col, row)
+            .and_then(|r| usize::try_from(r.wood).ok())
+            .and_then(|i| self.cells.get(i));
+        cells.map_or(0.0, |&n| u64_f64(n) * self.cell_m * self.cell_m)
     }
 }
 

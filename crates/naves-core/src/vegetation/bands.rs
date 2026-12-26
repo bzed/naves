@@ -506,25 +506,36 @@ pub fn effective_margin_m(profile: TreeLineProfile) -> f64 {
     data.wander_m + data.aspect_m.abs()
 }
 
+/// `v` rounded down, clamped to a range that fits in an `i32` (0 for NaN), and what the rounding took off.
+fn cell_and_part(v: f64) -> (i32, f64) {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "clamped to a range that fits in an i32; NaN becomes 0"
+    )]
+    let whole = |v: f64| v.clamp(-1.0e9, 1.0e9) as i32;
+    if v.abs() < 1.0e9 {
+        // without a call of `floor`, which is a function of the C library on the baseline processor
+        let towards_0 = whole(v);
+        let i = if f64::from(towards_0) > v {
+            towards_0 - 1
+        } else {
+            towards_0
+        };
+        return (i, v - f64::from(i));
+    }
+    (whole(v.floor()), v - v.floor())
+}
+
 /// The smooth value noise in 0..1 of a lattice with the given wavelength (map metres): the hash of the corners
 /// is blended with the smoothstep, so that the result is a pure function of the seed, the lattice and the place.
-pub(super) fn value_noise(seed: u64, lattice: u32, at: (f64, f64), wavelength_m: f64) -> f64 {
+pub(crate) fn value_noise(seed: u64, lattice: u32, at: (f64, f64), wavelength_m: f64) -> f64 {
     let wave = if wavelength_m > 0.0 {
         wavelength_m
     } else {
         1.0
     };
     let (gx, gy) = (at.0 / wave, at.1 / wave);
-    let (fx, fy) = (gx - gx.floor(), gy - gy.floor());
-    let cell = |v: f64| -> i32 {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "clamped to a range that fits in an i32; NaN becomes 0"
-        )]
-        let i = v.floor().clamp(-1.0e9, 1.0e9) as i32;
-        i
-    };
-    let (i, j) = (cell(gx), cell(gy));
+    let ((i, fx), (j, fy)) = (cell_and_part(gx), cell_and_part(gy));
     let prefix = HashPrefix::new(seed, &["tree_line"]);
     let corner = |di: i32, dj: i32| -> f64 {
         let h = prefix.hash((i.saturating_add(di), j.saturating_add(dj)), lattice);
@@ -566,9 +577,13 @@ pub fn clumped_factor(factor: f64, clump: f64) -> f64 {
     (factor + (n - 0.5) * 2.0 * room).clamp(0.0, 1.0)
 }
 
+/// The wavelengths of the noise of the patches (real metres).
+const PATCH_WAVES_M: (f64, f64) = (120.0, 40.0);
+
 /// The noise of the patches of the dwarf-pine belt: 0 to 1, wavelengths 120 m and 40 m real.
 fn patch_noise(seed: u64, h: f64, at: (f64, f64)) -> f64 {
-    0.65 * value_noise(seed, 3, at, 120.0 * h) + 0.35 * value_noise(seed, 4, at, 40.0 * h)
+    0.65 * value_noise(seed, 3, at, PATCH_WAVES_M.0 * h)
+        + 0.35 * value_noise(seed, 4, at, PATCH_WAVES_M.1 * h)
 }
 
 /// The noise of the dense stands (design 9.6): its own lattices (lattices 6 and 7), wavelengths 150 m and 50 m real.
@@ -762,6 +777,54 @@ pub fn faces_away_from_sun(hm: &Heightmap, scale: &Scale, southern: bool, at: (f
         .is_some_and(|(south, strength)| sign * south < -0.25 && strength >= 0.2)
 }
 
+/// The part of the noise in [`effective_height_m`], up to the profile's wander either way.
+fn wander_noise_m(scale: &Scale, at: (f64, f64), wander: Wander) -> f64 {
+    let h = horizontal(scale);
+    let long = value_noise(wander.seed, 0, at, LONG_WAVE_M * h);
+    let short = value_noise(wander.seed, 1, at, SHORT_WAVE_M * h);
+    wander.profile.data().wander_m * (0.6 * (2.0 * long - 1.0) + 0.4 * (2.0 * short - 1.0))
+}
+
+/// The most that a [`value_noise`] of the wavelength `wave_m` differs between two places whose distances along the two
+/// axes sum up to `apart_m`: the smoothstep between two corners of 0 to 1 rises by 1.5 a wavelength at most.
+fn noise_change(wave_m: f64, apart_m: f64) -> f64 {
+    1.5 * apart_m / wave_m
+}
+
+/// The least and the most of [`effective_height_m`] minus the real height of the place, at the places whose distances to
+/// `at` along the two axes sum up to `apart_m` at most.
+pub(super) fn effective_shift_around_m(
+    scale: &Scale,
+    at: (f64, f64),
+    apart_m: f64,
+    wander: Wander,
+) -> (f64, f64) {
+    let data = wander.profile.data();
+    let h = horizontal(scale);
+    let change = data.wander_m
+        * 2.0
+        * (0.6 * noise_change(LONG_WAVE_M * h, apart_m)
+            + 0.4 * noise_change(SHORT_WAVE_M * h, apart_m));
+    let noise = wander_noise_m(scale, at, wander);
+    let reach = change + data.aspect_m.abs();
+    (noise - reach, noise + reach)
+}
+
+/// Whether one of the places whose distances to `at` along the two axes sum up to `apart_m` at most can lie in a patch
+/// ([`in_dwarf_patch`]) of a belt of this `cover` or less.
+pub(super) fn dwarf_patch_around(
+    seed: u64,
+    scale: &Scale,
+    cover: f64,
+    at: (f64, f64),
+    apart_m: f64,
+) -> bool {
+    let h = horizontal(scale);
+    let change = 0.65 * noise_change(PATCH_WAVES_M.0 * h, apart_m)
+        + 0.35 * noise_change(PATCH_WAVES_M.1 * h, apart_m);
+    patch_noise(seed, h, at) + change > patch_threshold(cover)
+}
+
 /// The height at which a plant at `at` counts for the altitude bands: the real height, plus a smooth seeded noise
 /// (two octaves of 400 m and 120 m real, up to the profile's wander, 60 m), plus up to the profile's aspect (80 m
 /// alpine) on a slope that faces the sun and minus that on one that faces away, in proportion to the slope (full
@@ -776,11 +839,8 @@ pub fn effective_height_m(hm: &Heightmap, scale: &Scale, at: (f64, f64), wander:
     } else {
         1.0
     };
-    let h = horizontal(scale);
     let real = f64::from(hm.sample(at.0, at.1).height) / height_scale;
-    let long = value_noise(wander.seed, 0, at, LONG_WAVE_M * h);
-    let short = value_noise(wander.seed, 1, at, SHORT_WAVE_M * h);
-    let noise = data.wander_m * (0.6 * (2.0 * long - 1.0) + 0.4 * (2.0 * short - 1.0));
+    let noise = wander_noise_m(scale, at, wander);
     let aspect = facing_of(hm, scale, at).map_or(0.0, |(facing_south, strength)| {
         let sign = if wander.southern { -1.0 } else { 1.0 };
         data.aspect_m * sign * facing_south * strength

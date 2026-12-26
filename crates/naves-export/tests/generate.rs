@@ -267,7 +267,7 @@ fn the_rail_fixture_builds_the_golden() {
     // the fixture carries every kind of water besides the railway and the road, so that a water stage has something of
     // each kind to read and a build with it off has to leave all of it as it is
     let p = project_water(&proj);
-    let out = generate_with(&proj, &p, &env.tools(), Stages::DEFAULT, &quiet).unwrap();
+    let out = generate_with(&proj, &p, &env.tools(), Stages::NO_PLANTS, &quiet).unwrap();
     assert!(
         out.features
             .iter()

@@ -120,8 +120,8 @@ Give the full path of the project folder. The environment variables from [Instal
 | `road_modify` | `id`, `points`?, `tags`? | the way after the change; what is left out stays. At least one of `points` and `tags` is needed |
 | `road_delete` | `id` | `{"deleted": id}` |
 | `road_reset` | `id` | the way as OpenStreetMap has it, or `{"removed": id}` for a way that was added; the edit is dropped, nodes that were moved stay moved |
-| `roads_stats` | none | the numbers of the generated roads: `km_by_family`, `pieces`, `stretches`, `open`, `median_deviation_m`, `max_grade`, `max_cut_m`, `max_fill_m`, `not_drivable_m`, `largest_miss_m`, `paths_too_steep_m` |
-| `validation_list` | `rule`? | `{violations}`: what is wrong with the roads, each with `rule`, `x`, `y` (map metres) and `message` |
+| `roads_stats` | none | the numbers of the generated roads: `km_by_family`, `pieces`, `stretches`, `open`, `median_deviation_m`, `max_grade`, `max_cut_m`, `max_fill_m`, `not_drivable_m`, `largest_miss_m`, `paths_too_steep_m`; and `warnings` |
+| `validation_list` | `rule`? | `{violations, warnings}`: what is wrong with the roads, each with `rule`, `x`, `y` (map metres) and `message`, and the warnings |
 | `terrain_list` | `x0, y0, x1, y1`, `limit`? | `{shapes, strokes, more}`: the earthwork shapes and brush strokes of `edits/terrain.toml` that touch the rectangle, each as the edit tools return it |
 | `terrain_shape_add` | `kind`, `points`, `width_m`?, `target`?, `from`?, `to`?, `height_m`?, `blend_m`?, `stage`? | the new earthwork shape; `kind` is `pad`, `cut`, `fill`, `mound`, `pit`, `ramp`, `ditch`, `embankment` or `terrace`, `points` are `[x, y]` in map metres, a height is `{"offset": metres}` or `{"level": metres}`, `stage` is `ground` (before the roads, the default) or `finish` |
 | `terrain_shape_change` | `id`, and any of the above | the shape after the change; what is left out stays |
@@ -133,9 +133,9 @@ Give the full path of the project folder. The environment variables from [Instal
 | `ground_area_change` | `id`, and any of the above | the area after the change; what is left out stays |
 | `ground_delete` | `id` | `{"deleted": id}` |
 | `objects_list` | `x0, y0, x1, y1`, `limit`? | `{models, objects, bridges, spans, more}`: what `edits/objects.toml` places and replaces in the rectangle, and the bridge spans of the last build (`id`, `at`, `ways`, `length`, `width`, `kind`); `spans` is empty with a `note` until the roads are built |
-| `model_place` | `model`, `point`, `yaw_deg`?, `scale`?, `height`? | the placed model; `model` is a path from `catalog_search`, `point` is `[x, y]` in map metres, `height` in metres above the ground (default: on the ground) |
+| `model_place` | `model`, `point`, `yaw_deg`?, `pitch_deg`?, `roll_deg`?, `scale`?, `height`? | the placed model; `model` is a path from `catalog_search`, `point` is `[x, y]` in map metres, `height` in metres above the ground (default: on the ground) |
 | `model_change` | `id`, and any of the above | the model after the change; what is left out stays |
-| `object_edit` | `object`, `action`, `point`?, `yaw_deg`?, `model`? | the entry as `objects_list` shows it; `object` is the id the build gave it (`road/123:1-5/4`), `action` is `moved`, `deleted` or `replaced` |
+| `object_edit` | `object`, `action`, `point`?, `yaw_deg`?, `model`? | the entry as `objects_list` shows it; `object` is the id the build gave it (`road/123:1-5/4`; a forest object is `forest/way/70/0` or `forest/beetle_trap:1:2/3`, a rock `rock/stone:3:4/0`), `action` is `moved`, `deleted` or `replaced` |
 | `bridge_replace` | `span`, `model`, `offset_m`? | the entry as `objects_list` shows it, with the `span` it took; the model is laid at its own size, never stretched to the span |
 | `object_delete` | `id` | `{"deleted": id}`; the earthwork attached to it goes in the same step |
 | `catalog_search` | `query`, `limit`? | `{models, total, more, missing?}`: the models of the game and of the project's mods that match every word, each with `path`, `name`, `category`, `classes`, `description`, `mod`, `group`, `length_m`, `width_m`, `height_m` and `footprint`; at most 50 |
@@ -256,8 +256,8 @@ at the next `build`.
 
 **`objects_list`, `model_place`, `model_change`, `object_edit`, `bridge_replace` and `object_delete`** work on
 `edits/objects.toml`. `objects_list` takes the rectangle like `roads_list` and answers `{models, objects, bridges,
-spans, more}`: the placed models (`{id, model, point, yaw_deg, scale, height, earthwork, by}`), the edits of
-generated objects (`{id, object, model, at, action, by}`), the bridge replacements (`{id, at, ways, model,
+spans, more}`: the placed models (`{id, model, point, yaw_deg, pitch_deg, roll_deg, scale, height, earthwork, by}`),
+the edits of generated objects (`{id, object, model, at, action, by}`), the bridge replacements (`{id, at, ways, model,
 yaw_deg, offset_m, earthwork, by}`) and the bridge spans of the last build (`{id, at, ways, length, width, kind}`).
 Ids are numbers; `height` is `"ground"` or `{"offset": metres}`; `yaw_deg` is degrees clockwise from north; `scale`
 is a multiplier. Where the spans come from: `naves mcp <dir>` lists the spans of the roads it generated last
@@ -285,6 +285,12 @@ server reads the other models in the background when it is first asked, and agai
 settings change. A mod that Steam updates while the server runs is not noticed: restart the server. While that runs, or when it fails or a mod is not there, the road items still come and `missing`
 says why: ask again. The road pieces need the DayZ Server install, the other models the DayZ game.
 
+`pitch_deg` (nose up) and `roll_deg` (right side down), from -180 to 180 and 0 when left out, turn a placed model out
+of the upright, as in [`objects.toml`](project-file.md#what-the-build-does-with-the-models-and-bridges). A house, road
+piece, junction, bridge or panel takes only 0: any other value is an error, and so is making a turned model into one.
+To turn a model that lies in the folders of the road models, both calls need the road pieces of the DayZ Server
+install, to tell which models those are; without it they say why they cannot be read.
+
 `model_place {"model": "dz\\structures\\roads\\parts\\asf1_6.p3d", "point": [700, 700], "yaw_deg": 45, "scale":
 1.5}` places a model, `model_change {"id": 3, "point": [720, 700]}` moves it, `object_edit {"object":
 "road/123:1-5/4", "action": "moved", "point": [700, 700], "yaw_deg": 90}` moves an object of the last build
@@ -298,7 +304,8 @@ were built. `object_delete {"id": 3}` deletes a placed model, an object edit or 
 the earthwork shapes attached to it, in one step.
 
 **`roads_stats`** and **`validation_list`** generate the roads too. A project without OpenStreetMap files has
-empty numbers and no violations, not an error. `validation_list` takes an optional `rule` (`road_not_drivable`,
+empty numbers and no violations, not an error. `warnings` is a list of texts: what the generation warns about, for
+example that the plants are left out because [a file is missing](troubleshooting.md#vegetation). `validation_list` takes an optional `rule` (`road_not_drivable`,
 `road_misses_terrain`, `path_too_steep`, `road_grade`, `road_gap`, `road_kink`, `road_in_water`, `road_conflict`,
 `earthworks_capped`, `bank_too_steep`, `orphaned_edit`, `join_without_junction`, `junction_angle_overlaid`, `overlay_end_shows`, `overlay_end_above`, `tunnel_omitted`, `tunnel_made_underpass`, `bridge_levelled`, `bridge_culverted`, `ramp_dropped`, `junction_too_steep`, `road_far_from_ground`, `road_over_water`, `road_duplicate_dropped`, `bridge_clearance`, `bridge_blocks_road`, `bridge_not_built`, `bridge_buried`, `bridge_post_floats`, `bridge_end_step`, `road_roundabout_collapsed`, `road_loop_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_island_collapsed`, `road_island_kept`, `road_bypass_dropped`, `road_bypass_kept`, `road_carriageways_merged`, `road_carriageways_kept`, `road_join_squared`, `road_join_not_squared`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made`, `bridge_end_at_junction`, `road_curve_widened`, `road_curve_too_tight`, `road_curve_planned`, `road_curve_not_planned`, `lot_smoothed`, `lot_surface_only`, `lot_excluded`, `lot_steep`, `lot_move_limited`, `road_in_lot_dropped`, `edit_broken`, `edit_original_changed`, `edit_outside_map`) and then lists only that rule. The findings that only a build makes
 (`power_*`, `vegetation_*`, `tree_*`, `osm_source*`) are not listed here; `build` writes them to `build/report.json`. If

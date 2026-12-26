@@ -446,6 +446,7 @@ fn path_feature(points: &[(f64, f64)]) -> Feature {
 
 fn piece(state: DriveState, from: (f64, f64), to: (f64, f64)) -> PieceCheck {
     PieceCheck {
+        id: "road/test/0".parse().unwrap(),
         slot: 0,
         family: Family::Asf3,
         start: from,

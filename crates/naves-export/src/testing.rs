@@ -17,6 +17,10 @@ use dayzmake_core::navmesh::testing::synthetic_world;
 use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::warning::Warnings;
 
+use naves_core::project::{ForestObjectSettings, Project};
+
+use crate::build::{BuildError, BuildOutput, build_with};
+use crate::generate::{Generated, Stages, generate_with};
 use crate::model_catalog::ModPlaces;
 use crate::tools::{BinarizeBridge, Tools};
 
@@ -193,7 +197,20 @@ impl FakeEnv {
             server,
         };
         env.repack()?;
+        env.empty_plants()?;
         Ok(env)
+    }
+
+    /// `addons/plants.pbo` of the server install, which the vegetation needs, without a plant in it: a test with
+    /// plants writes its own over it.
+    fn empty_plants(&self) -> std::io::Result<()> {
+        let tree = tempfile::tempdir()?;
+        std::fs::write(tree.path().join("$PBOPREFIX$"), "DZ\\plants")?;
+        let mut warnings = Warnings::new();
+        let packed = PBO::from_directory(tree.path(), &PackOptions::pack(), None, &mut warnings)?;
+        let mut bytes = Vec::new();
+        packed.write(&mut bytes)?;
+        std::fs::write(self.server.join("addons/plants.pbo"), bytes)
     }
 
     /// Packs the trees below `<root>/pbo-trees/` into the road archives of the fake server (real PBOs, with the
@@ -401,4 +418,44 @@ pub fn synthetic_capture(path: &Path) -> std::io::Result<()> {
         writer.add(tile)?;
     }
     Ok(())
+}
+
+/// [`crate::build::build`] without the plants ([`Stages::NO_PLANTS`]): for tests that do not look at them, as it is
+/// much faster.
+///
+/// # Errors
+/// As [`crate::build::build`].
+pub fn build_without_plants(
+    project_dir: &Path,
+    tools: &Tools,
+    progress: &dyn Fn(&str),
+) -> Result<BuildOutput, BuildError> {
+    build_with(project_dir, tools, Stages::NO_PLANTS, progress)
+}
+
+/// [`crate::generate::generate`] without the plants, as [`build_without_plants`].
+///
+/// # Errors
+/// As [`crate::generate::generate`].
+pub fn generate_without_plants(
+    project_dir: &Path,
+    project: &Project,
+    tools: &Tools,
+    progress: &dyn Fn(&str),
+) -> Result<Generated, BuildError> {
+    generate_with(project_dir, project, tools, Stages::NO_PLANTS, progress)
+}
+
+/// Sets `project` to get no forest objects and no rocks: for tests of other things on a fake install, which has none
+/// of their models.
+pub fn without_forest_objects_and_rocks(project: &mut Project) {
+    project.forest_objects = ForestObjectSettings {
+        hunting_stand: 0.0,
+        feed_shack: 0.0,
+        feed_rack: 0.0,
+        beetle_trap: 0.0,
+        anthill: 0.0,
+        wood_piles: 0.0,
+    };
+    project.rocks.density = 0.0;
 }

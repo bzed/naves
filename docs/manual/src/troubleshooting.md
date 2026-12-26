@@ -554,14 +554,26 @@ Only the build reports it, not the GUI or the MCP tools.
 
 ## Vegetation
 
-The vegetation stage is not switched on yet (see [Vegetation](vegetation.md)); these findings and errors are those it
-will give.
+These are the findings and errors of the [vegetation](vegetation.md).
+
+**`.../addons/plants.pbo not found; the vegetation is read from the plant archives of the DayZ Server install ...`
+(the build stops)**
+The DayZ Server install is missing, incomplete or not where Náves looks. Set `DAYZ_SERVER`, or the path in
+**Settings**, **External tools**, or verify the game files in Steam. The editor and the MCP server make the map without
+the vegetation, forest objects and rocks and warn about it (*the vegetation, the forest objects and the rocks are left
+out: ...*, in the log and under **Problems**). Your edits of trees, forest objects and
+rocks wait meanwhile (*... edit(s) of trees wait until the vegetation is built*); nothing is lost. With
+`[vegetation] density = 0` the file is needed only when you moved or replaced a tree.
 
 **`<file>: cannot read the file: ...`, `<file>: cannot decode GeoTIFF: ...` or `<file>: unsupported tree cover file: ...`
 (the build stops)**
 A file listed in `sources.tree_cover` is missing, damaged or not a [tree cover file](project-file.md#sourcestree_cover).
-The message names the file. Restore it, fetch it again with
-[`naves treecover fetch`](cli.md#naves-treecover-fetch)` --refresh`, or take its entry out of `naves.toml`.
+The message names the file. If `naves treecover fetch` made it, fetch it again with `--refresh` (see
+[`naves treecover fetch`](cli.md#naves-treecover-fetch)). A file of your own is not fetched: restore it. Or take the entry
+out of `naves.toml`. The editor and the MCP server make the map without the vegetation, forest objects and rocks and warn
+about it (*... are left out: `<file>`: cannot read the file ...*); press **Ctrl+R** once the file is there. When
+[all the densities are 0](vegetation.md#turning-them-off), a build goes on without the tree cover files and warns
+(*the tree cover files are not used: ...*).
 For `parts of the image are missing (a sparse file)`, first make sure that the file has a NoData value above 100
 (`gdal_edit.py -a_nodata 255 in.tif` sets one; without it the gaps are filled with 0, no trees), then rewrite it with
 `gdal_translate -co SPARSE_OK=FALSE in.tif out.tif`.
@@ -652,6 +664,21 @@ After an edit of yours a wire hangs lower than it should (6 m over a road, lot o
 over the ground, 1 m over another line) or, on a small line, is longer than the 126 m of the official maps. It is built all the same:
 look at it and decide. The finding also tells of wires that pass over a model you placed, or one you put in the place
 of a generated one, with their height above the ground; check that they clear it. Nothing is changed there.
+
+## Forest objects and rocks
+
+The error comes from the build only. The finding also comes when the roads are generated, so the editor lists it too.
+
+**`the model ... of a forest object or a rock cannot be read from the DayZ install: ...`** or
+**`the installed model ... is ..., Náves knows it with ...; its box has to be measured again`**
+The build stands the forest objects and rocks on the ground by the measured boxes of the game's models. A model that
+the DayZ install lacks, cannot be read, or has a box more than 5 cm off (a game update, or a mod that overrides it)
+stops the build. Verify the game files in Steam, take the overriding mod out of the project, or report it to Náves.
+
+**`forest_object_left_out` (warning)**
+A hunting stand or feeding place of OpenStreetMap (`amenity=hunting_stand`, `amenity=game_feeding`) has no free
+place within 25 m of where it is mapped: a road, water, a building, a lot or the like is in the way, or, for a stand,
+the wires of a power line or an aerialway. It is left out. The finding names the OpenStreetMap element.
 
 ## Roads
 

@@ -970,6 +970,8 @@ pub(crate) fn object_edits(check: &Check<'_>) -> ObjectCheck {
         model: piece.clone(),
         at,
         yaw_deg,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
         scale: 1.0,
         height: HeightMode::Ground,
         earthwork: None,
@@ -1348,7 +1350,7 @@ pub(crate) fn object_edits(check: &Check<'_>) -> ObjectCheck {
         after_agent.objects.len() - 1,
         "every moved entry of edits/objects.toml is in the build"
     );
-    // every placed model stands on the ground at its origin, which the fit pad flattens
+    // every placed model stands on the ground at its origin, as the game reads it there
     let placed: [(P, &str); 4] = [
         (points[0], piece.as_str()),
         (points[1], piece.as_str()),
@@ -1359,9 +1361,9 @@ pub(crate) fn object_edits(check: &Check<'_>) -> ObjectCheck {
     for (at, model) in placed {
         let (object, height) = placed_at(&g, model, at)
             .unwrap_or_else(|| panic!("no {model} placed at ({:.1}, {:.1})", at.0, at.1));
-        let ground = g.heightmap.sample(at.0, at.1).height;
+        let ground = g.heightmap.sample_game(at.0, at.1);
         assert!(
-            (height - ground).abs() < 0.01,
+            (f64::from(height) - ground).abs() < 0.01,
             "the model at ({:.1}, {:.1}) stands at {height:.2} m, the ground at {ground:.2} m",
             at.0,
             at.1

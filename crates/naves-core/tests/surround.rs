@@ -763,6 +763,7 @@ fn road_world(built_y: Option<f64>) -> (Surroundings, ExclusionMask) {
         original: vec![(0.0, 100.0), (200.0, 100.0)],
         built: built.clone(),
         half_width_m: 3.5,
+        unpaved: false,
     });
     for run in &built {
         s.kept.push(strip_shape(run, 3.5));
@@ -799,6 +800,7 @@ fn a_tree_too_close_to_a_real_width_road_is_pushed_to_its_edge() {
         original: vec![(0.0, 100.0), (200.0, 100.0)],
         built: vec![vec![(0.0, 100.0), (200.0, 100.0)]],
         half_width_m: 3.5,
+        unpaved: false,
     });
     s.kept
         .push(strip_shape(&[(0.0, 100.0), (200.0, 100.0)], 3.5));
@@ -1105,6 +1107,7 @@ fn a_built_line_that_runs_the_other_way_keeps_the_side() {
         original: vec![(0.0, 100.0), (200.0, 100.0)],
         built: vec![vec![(200.0, 120.0), (0.0, 120.0)]],
         half_width_m: 3.5,
+        unpaved: false,
     });
     s.kept
         .push(strip_shape(&[(0.0, 120.0), (200.0, 120.0)], 3.5));
@@ -1131,6 +1134,7 @@ fn rails_and_waterways_are_followed_with_their_own_strips() {
             original: vec![(0.0, 100.0), (200.0, 100.0)],
             built: vec![vec![(0.0, 110.0), (200.0, 110.0)]],
             half_width_m: 2.0,
+            unpaved: false,
         });
         s.kept.push(KeptShape {
             kind: keep,
@@ -1160,6 +1164,7 @@ fn rails_and_waterways_are_followed_with_their_own_strips() {
         original: vec![(0.0, 100.0), (200.0, 100.0)],
         built: vec![vec![(0.0, 110.0), (200.0, 110.0)]],
         half_width_m: 1.0,
+        unpaved: false,
     });
     let mask = ExclusionMask::new(&s, 400.0);
     assert_eq!(
@@ -1188,6 +1193,7 @@ fn followers_find_their_line_fast() {
             original: vec![(x, y), (x + dx, y + dy)],
             built: vec![vec![(x + 3.0, y + 3.0), (x + dx + 3.0, y + dy + 3.0)]],
             half_width_m: 3.5,
+            unpaved: false,
         });
     }
     let mask = ExclusionMask::new(&s, size);
@@ -2224,4 +2230,47 @@ fn a_line_crossing_a_built_one_keeps_its_strip_as_it_was() {
     let plain = strips_of(&around, false);
     assert_eq!(plain.len(), 1, "{plain:#?}");
     assert!(osm.kept.contains(plain[0]), "{plain:#?}");
+}
+
+#[test]
+fn a_road_line_says_whether_it_is_unpaved() {
+    use naves_core::lot::Paving;
+    let cases = [
+        (Family::Grav, None, true),
+        (Family::Mud, None, true),
+        (Family::Asf3, None, false),
+        (Family::City, None, false),
+        (Family::Grav, Some(Paving::Paved), false),
+        (Family::Mud, Some(Paving::Paved), false),
+        (Family::Asf2, Some(Paving::Unpaved), true),
+    ];
+    let mut features: Vec<Feature> = cases
+        .iter()
+        .zip(1_u16..)
+        .map(|(&(family, tag, _), way)| {
+            let y = f64::from(way) * 50.0;
+            let mut f = road_feature(i64::from(way), family, false, &[(0.0, y), (100.0, y)]);
+            if let FeatureKind::Road { paving, .. } = &mut f.kind {
+                *paving = tag;
+            }
+            f
+        })
+        .collect();
+    let mut path = road_feature(100, Family::Mud, false, &[(0.0, 900.0), (100.0, 900.0)]);
+    path.kind = FeatureKind::Path {
+        width_m: 1.0,
+        street: false,
+        trackbed: false,
+    };
+    features.push(path);
+    let graph = build_graph(&features);
+    let s = road_surroundings(&graph, &PlacedNetwork::default(), &features, None);
+    let unpaved = |way: i64| {
+        let id = format!("osm/way/{way}/0");
+        s.lines.iter().find(|l| l.id == id).unwrap().unpaved
+    };
+    for (&(family, tag, want), way) in cases.iter().zip(1_i64..) {
+        assert_eq!(unpaved(way), want, "{family:?} {tag:?}");
+    }
+    assert!(!unpaved(100), "a footpath is never an unpaved road");
 }

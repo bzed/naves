@@ -113,13 +113,13 @@ line), else the shorter one.
 
 ## Power lines in the forest
 
-With the [vegetation stage](vegetation.md#power-lines-and-the-crown-rule) (also not switched on yet), trees are kept
+With the power line stage on, [trees are kept](vegetation.md#power-lines-and-the-crown-rule)
 off the lines as they are built: no crown hangs over the wires of a small line, and a high-voltage line has a strip
 of 15 m to each side.
 
 ## Editing poles and towers
 
-Poles and towers are objects of the build like road pieces: you can move, turn, replace and delete them in the
+Poles and towers are objects of the build like road pieces: you can move, turn, replace and delete them (a replaced one is not moved or turned as well) in the
 [editor](gui.md#changing-what-the-build-made) or with the MCP tool `object_edit`. Wires cannot be edited; they are
 made after your edits, from the poles as they stand then.
 

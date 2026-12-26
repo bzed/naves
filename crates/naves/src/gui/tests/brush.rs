@@ -13,7 +13,7 @@ use super::*;
 use crate::gui::edit::overlay::{Dash, OverlayShape};
 use crate::gui::shortcuts::ToolId;
 use crate::gui::testing::{FakeHandle, FakeViewport};
-use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
+use crate::gui::viewport::{Pointed, ViewEvent, ViewFocus, Viewport, WorldPoint};
 use crate::gui::worker::HeightmapState;
 
 fn at(x: f64, y: f64) -> WorldPoint {
@@ -78,14 +78,17 @@ impl Setup {
             ViewEvent::Press {
                 at: at(from.0, from.1),
                 modifiers,
+                on: Pointed::flat(at(from.0, from.1)),
             },
             ViewEvent::Drag {
                 at: at(to.0, to.1),
                 modifiers,
+                on: Pointed::flat(at(to.0, to.1)),
             },
             ViewEvent::Release {
                 at: at(to.0, to.1),
                 modifiers,
+                on: Pointed::flat(at(to.0, to.1)),
             },
         ]);
     }
@@ -169,6 +172,7 @@ fn a_click_is_a_stroke_of_one_point() {
     s.send(&[ViewEvent::Click {
         at: at(620.0, 610.0),
         modifiers: Modifiers::NONE,
+        on: Pointed::flat(at(620.0, 610.0)),
     }]);
     let saved = s.saved();
     assert_eq!(saved.strokes.len(), 1);
@@ -182,6 +186,7 @@ fn a_click_that_cannot_be_placed_on_the_map_is_reported_and_stores_nothing() {
     s.send(&[ViewEvent::Click {
         at: at(f64::NAN, 610.0),
         modifiers: Modifiers::NONE,
+        on: Pointed::flat(at(f64::NAN, 610.0)),
     }]);
     assert_eq!(s.saved().strokes.len(), 0);
     assert!(
@@ -311,7 +316,10 @@ fn the_brush_ring_follows_the_pointer() {
     let mut s = setup();
     assert_eq!(s.circles().len(), 0);
     s.key(Key::B);
-    s.send(&[ViewEvent::Hover(at(640.0, 580.0))]);
+    s.send(&[ViewEvent::Hover {
+        at: at(640.0, 580.0),
+        on: Pointed::flat(at(640.0, 580.0)),
+    }]);
     let circles = s.circles();
     assert_eq!(circles.len(), 2, "outer and inner ring");
     let r = 20.0 * s.scale();
@@ -333,7 +341,10 @@ fn the_brush_ring_follows_the_pointer() {
     // it goes with the pointer and with the tool
     s.send(&[ViewEvent::Left]);
     assert_eq!(s.circles().len(), 0);
-    s.send(&[ViewEvent::Hover(at(640.0, 580.0))]);
+    s.send(&[ViewEvent::Hover {
+        at: at(640.0, 580.0),
+        on: Pointed::flat(at(640.0, 580.0)),
+    }]);
     s.key(Key::Escape);
     assert_eq!(s.circles().len(), 0);
 }
@@ -406,7 +417,10 @@ fn wheel(s: &mut Setup, delta: f32, modifiers: Modifiers) {
 fn alt_and_the_wheel_change_the_radius_and_ctrl_the_strength() {
     let mut s = setup();
     s.key(Key::B);
-    s.send(&[ViewEvent::Hover(at(640.0, 580.0))]);
+    s.send(&[ViewEvent::Hover {
+        at: at(640.0, 580.0),
+        on: Pointed::flat(at(640.0, 580.0)),
+    }]);
     wheel(&mut s, 10.0, Modifiers::ALT);
     assert!((s.app().prefs.map.brush.radius_m - 25.0).abs() < 1e-9);
     wheel(&mut s, -10.0, Modifiers::ALT);

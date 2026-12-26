@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c9664fb6d2f111c82454cf2a7ea9648b8ea5925b747c5048faa84bc170ba2756 # shrinks to yaw = 144.44483533705963, pitch = -158.17817341003234, roll = 0.0, axis = 2, deg = 80.67381764278161

@@ -93,7 +93,7 @@ fn plan(tunnel: f64) -> naves_export::generate::RoadPlan {
         &[],
         &[],
         &frame,
-        Stages::DEFAULT,
+        Stages::NO_PLANTS,
         &[],
         &|_| {},
     )

@@ -6,12 +6,13 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Vegetation
 
-> **Not switched on yet.** The vegetation stage is built, but it is off in this version (`VEGETATION_ENABLED` is
-> `false` in the code): a build places no trees, bushes or hedges, and the objects, ground classes, terrain and
-> report keys it makes are what they were without the stage (a test pins a digest of them). This page documents what
-> the stage does and how it is set, so that you can prepare a project. The settings in `naves.toml` are read and
-> checked when the project is loaded; `vegetation-tags.toml` is read only when the stage runs, so for now nothing
-> reads it.
+> Every build plants the vegetation, the [forest objects](#forest-objects) and the [rocks](#rocks). They need the
+> plant archives of the DayZ Server install (`addons/plants.pbo`, and `plants_bliss.pbo` and the DLC archives where
+> installed). Without `plants.pbo`, or when a listed [tree cover file](#measured-tree-cover) cannot be read, a build stops
+> and names the file; the editor and the MCP server still make the map, without all three, and say so in a warning. With
+> the densities at 0 the files are not needed, see [Turning them off](#turning-them-off). They make the map slower to
+> build: on the Berchtesgaden example, generating it takes about 92 seconds instead of 50, also each time the editor
+> builds the roads again.
 
 Náves plants forests, scrub, orchards, hedges, tree rows and single trees from land cover and OpenStreetMap, on the map
 **as built**: after the roads, rails, waterways, buildings, lots and your own objects are placed. Nothing is placed
@@ -174,7 +175,7 @@ has them. There is no forest in a belt of bushes, and no tree of a mapped `natur
 where the bands let none grow (the Kampfzone excepted). The game has no *Pinus mugo*.
 
 The plants of the alpine belt are chosen by code from the tag file: about 35 % are small Scots pines
-(`t_pinussylvestris_1f`, size 1, at `belt_pine_scale`, 1.0 by default, and sunk 0.6 to 1.0 m; any small Scots pine
+(`t_pinussylvestris_1f`, size 1, at `belt_pine_scale`, 1.0 by default, and sunk 2.5 to 2.9 m; any small Scots pine
 where that model is missing) as stand-ins for the dwarf pine, the rest are the bushes of the belt's band
 (`b_piceaabies_1f` and `b_piceaabies_1fb` by default, a bush at 0.9 to 1.1 of its scale, 1.4 to 1.8 in a thicket). The
 pines need a tagged `pinussylvestris` of the climate; where a model is missing its share becomes bushes of the band,
@@ -272,7 +273,7 @@ below): it is not spaced by crowns, and the climate does not thin it.
 - **Young growth and rock on earthwork.** Where the build moved the ground by 1 m or more, only small trees (size
   classes 1 and 2) stand, not full-grown ones. *This rule is provisional: it is an open question with the maintainer
   and may change.* From 0.5 m of earthwork the ground itself changes, and on steep earthwork it is rock. See
-  [Ground](ground.md#ground-under-the-vegetation-not-yet-switched-on).
+  [Ground](ground.md#ground-under-the-vegetation).
 
 ## Power lines and the crown rule
 
@@ -290,6 +291,74 @@ lines:
 Single trees elsewhere in a stand can change when a line is built or moved. The trees of a stand are drawn one
 after the other, so where one place is kept free, the trees drawn after it can be others and stand elsewhere. The
 density and the spacing of the forest do not change.
+
+## Forest objects
+
+Hunting stands, feeding shacks and racks, beetle traps, anthills and rows of wood piles are placed in the forest, the
+mapped ones (`amenity=hunting_stand`, `amenity=game_feeding`) and random ones by the densities of
+[`[forest_objects]`](project-file.md#forest_objects). They are placed on the finished terrain before the trees, which
+keep off each of them; a hunting stand also has an open view in front and a feeding shack a free strip before its
+ladder. Plants in these places are only taken away: every other plant is the same as without the objects, and nothing
+fills in. The objects change no terrain, ground class or forest outline. The build adds the addons of their models to the world
+and checks the installed models against the boxes it was made for; another size stops the build. Stands and shacks
+get a loot entry, as every building of the map does.
+
+In the GUI they are [edited like the poles](gui.md#changing-what-the-build-made), and each is a box in the 3D view. `report.json` has a
+`forest_objects` section with `mapped`, `random`, `wanted`, `moved` and `left_out` per kind. A mapped object without
+a free place is the finding [`forest_object_left_out`](troubleshooting.md#forest-objects-and-rocks).
+
+## Rocks
+
+Big rocks (about 6 to 18 m) and stones (1 to 4 m) are placed in the forest, in the dwarf-pine belt, above it, on rock and
+scree and on steep open grass. There are more of them higher up and below rock faces. Above the tree line, grass
+goes by height, also where OpenStreetMap maps it as `natural=grassland`. Fields, farmed meadows (`landuse=meadow`),
+pastures, orchards, lots, settlements and water get none, also where the same area has `natural=grassland`, and a grassland below the tree line gets none either. Ground that is too steep
+for a rock gets none and adds none to the flatter ground beside it. The amount and the colour (grey, or bright for limestone) are in
+[`[rocks]`](project-file.md#rocks); the seed is `[vegetation] seed`.
+
+The big rocks are placed after the forest objects and before the trees. Trees keep 1 m from their outline and bushes
+0.5 m; plants there are only taken away, and every other plant is the same as without the rocks. The stones come after
+the trees and lie between the trunks and bushes, so they change no plant. No rock lies on a road, path, rail bed, water, lot,
+building, runway, piste or forest object; stones keep 1 m from a road and big rocks 4 m. Each rock lies on the finished
+terrain, leaned with the slope by at most 25 degrees. No rock lies across a step such as a road bank or with its underside over a ledge, and one stone
+model (`stone8`) is not used on ground steeper than 22 degrees, where it would stand on one end. The build adds the addons of their models to the world and checks
+the installed models against the boxes it was made for; another size stops the build.
+
+In the GUI a rock has a mark like a tree, in a close view of the map only, and a box in the 3D view. It is picked, moved,
+replaced and removed like a tree. An
+edit is followed by place, within 3 m. A moved or replaced rock is laid on the ground where it now is; a model that is
+not a rock stands upright with its zero on the ground. A big rock put in the place of a stone takes the plants under
+it away as a big rock does; no stone moves for it, and other stones may lie in it. `report.json` has a `rocks` section: for `stones` and
+`big_rocks` the `total` and the number on each ground (`forest_low`, `forest_high`, `belt`, `high_grass`, `high_rock`,
+`low_rock`, `high_snow`, `steep_grass`, and `other` for rocks you put elsewhere).
+
+## Turning them off
+
+There is no switch in `naves.toml` for a whole stage, but the densities can be set to 0:
+
+```toml
+[vegetation]
+density = 0.0
+
+[forest_objects]
+hunting_stand = 0.0
+feed_shack = 0.0
+feed_rack = 0.0
+beetle_trap = 0.0
+anthill = 0.0
+wood_piles = 0.0
+
+[rocks]
+density = 0.0
+```
+
+`[vegetation] density = 0` plants no trees or bushes, also none of mapped hedges, rows and single trees. The mapped
+hunting stands and feeding places of OpenStreetMap are still built. The ground stays as with plants: the forest floor is
+painted, and [steep earthwork is rock](ground.md#ground-under-the-vegetation).
+
+A tree that you moved or replaced yourself stays at density 0. `plants.pbo` is needed then only for such a tree, if its
+model is in that archive. With all the densities above at 0, a listed tree cover file that cannot be read is no error
+either, only a warning. The files are still credited.
 
 ## Hedges and roadside trees move with the road
 
@@ -313,12 +382,15 @@ their density, and so do the dense stands and the thickets of the belt. The thin
 on slopes multiply with it. The noise depends on the place and the seed only, so the same project gives the same
 plants.
 
+**On the ground.** Every plant stands with its foot on the finished terrain. On a slope it is sunk a little, by
+0.3 m times the slope: 0.15 m where the ground rises 1 m over 2 m.
+
 **Sunk dwarf pines.** The game has no *Pinus mugo*; the small Scots pines of the dwarf-pine belt (`pinussylvestris`,
 size 1) read as thin upright trees. The belt therefore uses the forest model `t_pinussylvestris_1f` at full size
-(`belt_pine_scale`, default `[1.0, 1.0]`) and sinks each pine into the ground by a random depth between 0.6 and 1.0 m
-(`belt_pine_sink_m`, a smallest and largest depth, default `[0.6, 1.0]`, `[0, 0]` for none). The depth follows from the
+(`belt_pine_scale`, default `[1.0, 1.0]`) and sinks each pine into the ground by a random depth between 2.5 and 2.9 m
+(`belt_pine_sink_m`, a smallest and largest depth, default `[2.5, 2.9]`, `[0, 0]` for none). The depth follows from the
 seed and the place of the pine, so a build repeats. The box of the `1f` model is 4.85 m high and about 2 m of crown
-shows, so a sink of 1.6 m already hides it. Both are for the belt's small pines only; bushes and other trees are not
+shows at the default depth. Both are for the belt's small pines only; bushes and other trees are not
 touched. The scale applies to generated pines only, not to plants you place or replace in the editor. A plant you move or
 replace in the editor is sunk by what it is and where it stands now: a small Scots pine (size 1) standing in the belt
 gets the depth of that place, one anywhere else is not sunk, whichever fill it came from.
@@ -336,7 +408,9 @@ All of them are in `naves.toml`; see [Project file](project-file.md#vegetation) 
 ## Your edits
 
 A tree you moved, replaced or removed in the GUI is an edit with the id of the tree. A rebuild finds the tree again by
-its id (and by place, within 3 m, if the id changed) and applies the edit. An edit that finds no tree is reported like
+its id (and by place, within 3 m, if the id changed) and applies the edit. This holds too for a tree in a place that
+a forest object, the view of a hunting stand or a big rock keeps free: a tree you moved or replaced stays, also there,
+and only trees you did not touch are taken away. An edit that finds no tree is reported like
 an edit of any object (`orphaned_edit`) and kept as an object of its own.
 
 ## The report

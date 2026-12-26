@@ -952,8 +952,7 @@ fn project_stays_portable() {
 #[cfg(unix)]
 #[test]
 fn fetched_project_builds_offline() {
-    use naves_export::build::build;
-    use naves_export::testing::FakeEnv;
+    use naves_export::testing::{FakeEnv, build_without_plants as build};
     let dir = tempfile::tempdir().unwrap();
     let proj = dir.path().join("proj");
     std::fs::create_dir_all(&proj).unwrap();

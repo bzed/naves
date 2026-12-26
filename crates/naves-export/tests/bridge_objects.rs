@@ -30,8 +30,10 @@ use naves_core::objects::{PlacedObject, piece_transform};
 use naves_core::project::Project;
 use naves_core::roadnet::{RoadGraph, build_graph};
 use naves_export::build::build_with;
-use naves_export::generate::{Placed, Stages, generate, place_once_with, read_source};
-use naves_export::testing::FakeEnv;
+use naves_export::generate::{Placed, Stages, place_once_with, read_source};
+use naves_export::testing::{
+    FakeEnv, build_without_plants as build, generate_without_plants as generate,
+};
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
 
@@ -200,7 +202,7 @@ fn bridges_panels_and_pieces_keep_their_positions_in_the_world() {
         let dir = tempfile::tempdir().unwrap();
         let (proj, p, env) = track_with_a_bridge(dir.path(), below);
         let generated = generate(&proj, &p, &env.tools(), &|_| {}).unwrap();
-        build_with(&proj, &env.tools(), Stages::default(), &|_| {}).unwrap();
+        build_with(&proj, &env.tools(), Stages::NO_PLANTS, &|_| {}).unwrap();
         kinds.extend(kept::assert_kept(&proj, &generated, |_| true));
     }
     for kind in ["\\bridges\\", "\\panels\\", "\\parts\\"] {
@@ -328,7 +330,7 @@ fn a_bridge_between_two_junctions_without_room_is_an_embankment() {
 fn the_archive_of_the_sakhal_bridges_is_on_the_p_drive_for_binarize_and_removed_again() {
     let dir = tempfile::tempdir().unwrap();
     let (proj, _, env) = track_with_a_wooden_bridge(dir.path());
-    let out = naves_export::build::build(&proj, &env.tools(), &|_| {}).unwrap();
+    let out = build(&proj, &env.tools(), &|_| {}).unwrap();
     let log = std::fs::read_to_string(proj.join("build/logs/binarize.log")).unwrap();
     assert!(log.contains("sakhal models on P: yes"), "{log}");
     assert!(log.contains("road models on P: yes"), "{log}");
@@ -341,7 +343,7 @@ fn the_archive_of_the_sakhal_bridges_is_on_the_p_drive_for_binarize_and_removed_
 fn the_report_and_the_summary_say_what_every_bridge_was_built_from() {
     let dir = tempfile::tempdir().unwrap();
     let (proj, _, env) = track_with_a_wooden_bridge(dir.path());
-    let out = naves_export::build::build(&proj, &env.tools(), &|_| {}).unwrap();
+    let out = build(&proj, &env.tools(), &|_| {}).unwrap();
     assert_eq!(out.bridges.len(), 1, "{:?}", out.bridges);
     assert!(
         out.bridges[0].contains("bridge_wood2 x 1"),
@@ -376,7 +378,7 @@ fn the_report_and_the_summary_say_what_every_bridge_was_built_from() {
 fn a_road_below_a_bridge_is_in_the_report_with_what_it_needs_and_what_is_missing() {
     let dir = tempfile::tempdir().unwrap();
     let (proj, _, env) = track_with_a_bridge(dir.path(), true);
-    naves_export::build::build(&proj, &env.tools(), &|_| {}).unwrap();
+    build(&proj, &env.tools(), &|_| {}).unwrap();
     let report: serde_json::Value =
         serde_json::from_slice(&std::fs::read(proj.join("build/report.json")).unwrap()).unwrap();
     let below = report["bridges"][0]["below"].as_array().unwrap();

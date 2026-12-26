@@ -74,6 +74,10 @@ fn new_project(home: &Path) -> PathBuf {
         // 1500 m on 256 vertices: cells of 5.9 m, which the game client shows
         .replace("horizontal = 0.5", "horizontal = 1.0");
     std::fs::write(proj.join("naves.toml"), toml).unwrap();
+    // the fake install has no forest object or rock models
+    let mut project = naves_core::project::Project::load(&proj).unwrap();
+    naves_export::testing::without_forest_objects_and_rocks(&mut project);
+    project.save(&proj).unwrap();
     proj
 }
 

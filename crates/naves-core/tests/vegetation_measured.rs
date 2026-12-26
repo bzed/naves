@@ -30,7 +30,7 @@ use naves_core::vegetation::bands::{
     position_roll, with_tree_line,
 };
 use naves_core::vegetation::fills::{
-    VegetationInput, choose_model, project_presets, share_at, stand_bands,
+    VegetationInput, choose_model, project_presets, share_at, stand_bands, vegetation_fills,
 };
 use naves_core::vegetation::measured::{
     MeasuredCover, highest_trees_m, spacing_for_cover, tree_limit_m,
@@ -1086,6 +1086,112 @@ fn hansen_fills_what_the_eu_misses() {
     );
     let points = belt_points(&v);
     assert!(!points.is_empty() && thickets(&points) >= 1.0);
+}
+
+/// Whether each fill as large as the map has a share above 0 at a place in no tile of its area; the places are 1.9 m
+/// apart. Returns the number of the tiles of each fill and of its tiles with a share.
+fn tiles_of_the_fills(v: &Veg) -> BTreeMap<String, (usize, usize)> {
+    let input = v.input();
+    let fills = vegetation_fills(&input);
+    [
+        "forest",
+        "forest_edge",
+        "undergrowth",
+        "scrub",
+        "dwarf_pine",
+        "dwarf_pine/patch",
+        "dwarf_pine/thicket",
+    ]
+    .into_iter()
+    .map(|key| {
+        // (without an area the fill has no tile)
+        let tiles = fills
+            .areas
+            .iter()
+            .find(|a| a.id == key)
+            .map(|a| a.tiles.clone().unwrap())
+            .unwrap_or_default();
+        let mut with_share = std::collections::BTreeSet::new();
+        for (row, col) in (0..526).flat_map(|r| (0..526).map(move |c| (r, c))) {
+            let at = (f64::from(col) * 1.9 + 0.3, f64::from(row) * 1.9 + 0.3);
+            if share_at(&input, key, at) > 0.0 {
+                let tile = ((at.0 / 256.0) as i32, (at.1 / 256.0) as i32);
+                assert!(tiles.contains(&tile), "{key} has a share at {at:?}");
+                with_share.insert(tile);
+            }
+        }
+        (key.to_owned(), (tiles.len(), with_share.len()))
+    })
+    .collect()
+}
+
+/// A map with a round hill of `top_m` on ground of `foot_m`, a small wood and a small piece of scrub.
+fn hill(foot_m: f32, top_m: f32) -> Veg {
+    let mut hm = flat_sized(1000.0);
+    for (i, h) in hm.h.iter_mut().enumerate() {
+        let from_top = ((i % 256) as f32 - 150.0).hypot((i / 256) as f32 - 140.0);
+        *h = foot_m + (top_m - foot_m) * (1.0 - from_top / 100.0).max(0.0);
+    }
+    let cover = |x: f64, y: f64| {
+        if (30.0..250.0).contains(&x) && (30.0..250.0).contains(&y) {
+            10
+        } else if (800.0..840.0).contains(&x) && (100.0..140.0).contains(&y) {
+            20
+        } else {
+            30
+        }
+    };
+    Veg::new(
+        project(),
+        Some(&cover),
+        OsmData::default(),
+        Surroundings::default(),
+        hm,
+    )
+}
+
+#[test]
+fn the_fills_are_drawn_in_every_tile_where_they_have_a_share() {
+    // the noise decides the belt
+    let v = hill(1500.0, 2150.0);
+    let noise = tiles_of_the_fills(&v);
+    println!("noise {noise:?}");
+    // the wood ends 6 m before the next tiles: its hedge reaches them and its trees do not
+    assert_eq!(noise["forest"].1, 1);
+    assert!(noise["forest"].0 <= 4 && noise["forest_edge"].0 <= 4);
+    assert_eq!(noise["scrub"], (1, 1));
+
+    // a measured belt with two small patches, one of them a thicket
+    let mut v = hill(1500.0, 2250.0);
+    let value = |x: f64, y: f64| {
+        if (x - 560.0).hypot(y - 480.0) < 30.0 {
+            90
+        } else if (x - 660.0).hypot(y - 600.0) < 40.0 {
+            45
+        } else {
+            0
+        }
+    };
+    measure_belt(&mut v, vec![file(true, value)], None);
+    let measured = tiles_of_the_fills(&v);
+    println!("measured {measured:?}");
+    for key in ["dwarf_pine/patch", "dwarf_pine/thicket"] {
+        let (drawn, with_share) = measured[key];
+        assert!(with_share > 0, "{key}");
+        assert!(drawn < measured["dwarf_pine"].0, "{key}: {drawn} tiles");
+    }
+
+    // the assumed belt above the highest trees
+    let mut v = hill(1500.0, 2250.0);
+    move_tree_line(&mut v, 1700.0);
+    measure_belt(&mut v, vec![file(false, |_, _| 0)], Some(1700.0));
+    let assumed = tiles_of_the_fills(&v);
+    println!("assumed {assumed:?}");
+    assert!(assumed["dwarf_pine/patch"].1 > 0);
+
+    // a map without a belt, a wood or scrub has none of their tiles
+    let bare = tiles_of_the_fills(&plain(project(), Some(&|_, _| 30)));
+    assert!(bare.values().all(|t| *t == (0, 0)), "{bare:?}");
 }
 
 #[test]

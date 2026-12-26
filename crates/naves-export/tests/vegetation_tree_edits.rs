@@ -13,7 +13,7 @@ use naves_core::objects::{ObjectId, Override, PinnedEdit, PlacedObject};
 use naves_core::vegetation::VegetationReport;
 use naves_core::vegetation::tags::{Kind, SHIPPED_TAGS, read_tags};
 use naves_export::vegetation_stage::{
-    SINK_PER_SLOPE_M, Tilt, VegetationBuilt, apply_tree_edits_to,
+    Feet, SINK_PER_SLOPE_M, Tilt, VegetationBuilt, apply_tree_edits_to,
 };
 
 fn ramp() -> Heightmap {
@@ -82,6 +82,7 @@ fn each_origin_gets_its_height_and_lean() {
     };
     let stale = |x: f64| terrain(&hm, x) + 7.0;
     let mut built = VegetationBuilt {
+        feet: Feet::default(),
         objects: vec![
             plant(1, &tree, 100.0),
             plant(2, &bush, 200.0),
@@ -177,6 +178,7 @@ fn sunk_pine_with(
     #[expect(clippy::cast_possible_truncation, reason = "a height")]
     let sunk = terrain(hm, 100.0) - BELT_SINK_M as f32;
     let mut built = VegetationBuilt {
+        feet: Feet::default(),
         objects: vec![plant(1, BELT_PINE, 100.0)],
         heights: vec![sunk],
         tilts: vec![Tilt::default()],

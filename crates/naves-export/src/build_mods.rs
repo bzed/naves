@@ -11,10 +11,12 @@ use std::path::{Path, PathBuf};
 
 use naves_core::catalog::model_key;
 use naves_core::edits::{ObjectAction, ObjectEdits};
+use naves_core::forestry::models::forest_model;
 use naves_core::heightmap::MapGeo;
 use naves_core::modref::ModRef;
 use naves_core::objects::{Override, Overrides};
 use naves_core::project::Project;
+use naves_core::rocks::rock_model;
 use serde::Serialize;
 
 use crate::build::{BuildError, LostMod};
@@ -295,27 +297,21 @@ impl Chosen {
         let chosen = chosen_models(project_dir);
         let mut archives = BTreeSet::new();
         let mut warnings = Vec::new();
-        if chosen.is_empty() {
-            return Ok((archives, warnings));
-        }
         // without mods a road part is the game's, and the road parts alone open nothing
         let no_mods = self.mods.is_empty();
         let general: BTreeSet<String> = world
             .into_iter()
             .map(model_key)
-            .filter(|key| chosen.contains(key))
+            // the forest objects and rocks are the build's own, of addons that no world requires otherwise
+            .filter(|key| {
+                chosen.contains(key) || forest_model(key).is_some() || rock_model(key).is_some()
+            })
             .filter(|key| !(no_mods && key.starts_with(ROADS_FOLDER)))
             .collect();
         if general.is_empty() {
             return Ok((archives, warnings));
         }
-        let files = if let Some(files) = &mut self.files {
-            files
-        } else {
-            let (files, found) = GameFiles::open(&tools.binarize.dayz, &[])?;
-            warnings = found;
-            self.files.insert(files)
-        };
+        let files = self.files(tools, &mut warnings)?;
         for key in &general {
             let Some(entry) = files.get(key) else {
                 continue;
@@ -326,6 +322,28 @@ impl Chosen {
             archives.insert((entry.pbo.source.clone(), entry.pbo.pbo.clone()));
         }
         Ok((archives, warnings))
+    }
+
+    /// The files of the game and the mods, listed now unless they are already; what was wrong goes to `warnings`.
+    ///
+    /// # Errors
+    ///
+    /// The game's files cannot be listed.
+    pub(crate) fn files(
+        &mut self,
+        tools: &Tools,
+        warnings: &mut Vec<String>,
+    ) -> Result<&GameFiles, CatalogReadError> {
+        if self.files.is_none() {
+            let (files, found) = GameFiles::open(&tools.binarize.dayz, &[])?;
+            warnings.extend(found);
+            self.files = Some(files);
+        }
+        // just set
+        self.files.as_ref().ok_or_else(|| CatalogReadError::Io {
+            path: tools.binarize.dayz.clone(),
+            source: std::io::Error::other("the game's files are not listed"),
+        })
     }
 
     /// What the world declares for the `archives` its models were taken from.
