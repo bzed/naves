@@ -35,7 +35,8 @@ use naves_core::edits::{
     apply_lot_edits, apply_terrain_edits, apply_way_edits,
 };
 use naves_core::features::{
-    Feature, FeatureKind, WaterLine, bridge_water_lines, rail_features, road_features, water_lines,
+    Feature, FeatureKind, WaterLine, bridge_water_lines, rail_features, road_features_beside,
+    water_lines,
 };
 use naves_core::forestry::edits::{EditedForest, apply_forest_edits};
 use naves_core::forestry::mapped::LeftOut;
@@ -49,8 +50,7 @@ use naves_core::junctions::{
     Junction, JunctionKind, Junctions, add_lot_entries, find_junctions, hold_levelled_crossings,
 };
 use naves_core::lot::{
-    Assessed, LOT_INSIDE_TOL_M, LOTS_ENABLED, LotArea, LotReport, LotSurface, SurfaceSource,
-    contains, edge_distance,
+    Assessed, LOTS_ENABLED, LotArea, LotReport, LotSurface, SurfaceSource, line_in_lots,
 };
 use naves_core::netclean::{self, CleanReport, CutAccess, surviving_entries};
 use naves_core::objects::Leaning;
@@ -818,6 +818,26 @@ fn ford_ways(data: Option<&OsmData>, water: bool) -> BTreeSet<i64> {
     })
 }
 
+/// The outlines of the lots of the OpenStreetMap copy with the edits of `source`: a driveway with a bridge in a lot is no
+/// road. The lots are assessed later.
+fn drawn_lots(
+    data: Option<&OsmData>,
+    source: &Source,
+    frame: &MapGeo,
+) -> Result<Vec<LotArea>, BuildError> {
+    let Some(data) = data.filter(|_| LOTS_ENABLED) else {
+        return Ok(Vec::new());
+    };
+    let window = frame.window(WAY_MARGIN_M).map_err(HeightmapError::from)?;
+    let read = naves_core::osm::land_from(data, window).lots;
+    let (lots, _) = apply_lot_edits(&read, &source.extract, &source.edits);
+    let land = OsmLand {
+        lots,
+        ..OsmLand::default()
+    };
+    Ok(naves_core::lot::areas(&land, frame).0)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "one input per source and switch, as the reads of the build need them"
@@ -842,7 +862,8 @@ fn read_features(
         read_source_with(project_dir, project, data, rail)?
     };
     let map_size = project.map_size_m();
-    let mut features = road_features(&source.ways, frame, map_size);
+    let lots = drawn_lots(data, &source, frame)?;
+    let mut features = road_features_beside(&source.ways, frame, map_size, &lots);
     let painted_bridges = naves_core::features::painted_bridges(&source.ways.ways, &features);
     // with the rail stage off no rail-derived feature, not even the path of an abandoned trackbed, is made
     if rail {
@@ -10437,36 +10458,9 @@ fn paint_under_water(
     }
 }
 
-/// Whether every point of a path, sampled every metre along the line (its vertices included), lies in some lot of
-/// `lots` or within [`LOT_INSIDE_TOL_M`] of its edge. It may pass from one lot into another that touches it: the lots
-/// of one group share one surface.
-fn path_in_lot(points: &[(f64, f64)], lots: &[LotArea]) -> bool {
-    let mut samples: Vec<(f64, f64)> = points.to_vec();
-    for pair in points.windows(2) {
-        if let [a, b] = pair {
-            let length = (b.0 - a.0).hypot(b.1 - a.1);
-            if !length.is_finite() {
-                return false;
-            }
-            let steps = length.ceil().clamp(1.0, 1.0e5);
-            let mut i = 1.0;
-            while i < steps {
-                let f = i / steps;
-                samples.push((a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f));
-                i += 1.0;
-            }
-        }
-    }
-    !samples.is_empty()
-        && samples.iter().all(|&p| {
-            lots.iter()
-                .any(|lot| contains(lot, p) || edge_distance(lot, p) <= LOT_INSIDE_TOL_M)
-        })
-}
-
 /// Paints the paths with lots: a path that is a street of a lot (`street: true`: a driveway or a parking aisle) and lies
 /// wholly in the lots (every point of its line, not only its vertices, in some lot of `lots` or within
-/// [`LOT_INSIDE_TOL_M`] of its edge) is not painted, the lot's own surface is the ground there. A street may pass from
+/// [`naves_core::lot::LOT_INSIDE_TOL_M`] of its edge) is not painted, the lot's own surface is the ground there. A street may pass from
 /// one lot into another that touches it. Every other path, a footway through a lot included, a street that leaves the
 /// lots and one that runs between two lots with a gap, is painted as before. `lots` are the lots that are painted (those
 /// with a decision): pass no lot that is excluded. Paint the lots first.
@@ -10477,7 +10471,7 @@ pub fn paint_paths_with(surfaces: &mut SurfaceGrid, features: &[Feature], lots: 
             width_m, street, ..
         } = feature.kind
         {
-            if street && path_in_lot(&feature.points, lots) {
+            if street && line_in_lots(&feature.points, lots) {
                 continue;
             }
             surfaces.stroke_hard(&feature.points, width_m, SurfaceClass::Soil);

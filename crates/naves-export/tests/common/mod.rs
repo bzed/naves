@@ -1067,6 +1067,41 @@ pub fn project_water_bridges(proj: &Path, what: Bridges) -> Project {
     write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
 }
 
+/// Two roads along y = 500 and y = 430 that do not meet, a car park (way 720) between them and an aisle through it from the one
+/// to the other, whose middle (way 713) is tagged as a bridge.
+pub fn project_bridge_in_car_park(proj: &Path) -> Project {
+    let nodes = vec![
+        (510, 200.0, 500.0),
+        (511, 500.0, 500.0),
+        (512, 800.0, 500.0),
+        (520, 200.0, 430.0),
+        (521, 500.0, 430.0),
+        (522, 800.0, 430.0),
+        (530, 500.0, 480.0),
+        (531, 500.0, 450.0),
+        (540, 450.0, 490.0),
+        (541, 550.0, 490.0),
+        (542, 550.0, 440.0),
+        (543, 450.0, 440.0),
+    ];
+    let aisle = || vec![("highway", "service"), ("service", "parking_aisle")];
+    let mut bridge = aisle();
+    bridge.push(("bridge", "yes"));
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (710, vec![510, 511, 512], vec![("highway", "service")]),
+        (711, vec![520, 521, 522], vec![("highway", "service")]),
+        (712, vec![511, 530], aisle()),
+        (713, vec![530, 531], bridge),
+        (714, vec![531, 521], aisle()),
+        (
+            720,
+            vec![540, 541, 542, 543, 540],
+            vec![("amenity", "parking")],
+        ),
+    ];
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
+}
+
 /// A river to the south at x = 300 on level ground, and a road across it at an angle, with an OpenStreetMap bridge 22 m long
 /// over it: the bed takes the ground from under the road beside the slanting ends of the deck.
 pub fn project_water_slanting_bridge(proj: &Path) -> Project {

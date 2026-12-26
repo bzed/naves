@@ -359,3 +359,19 @@ fn a_lake_comes_down_to_the_low_end_of_its_shore() {
     // most of the shore lies at 500 m
     assert!(planes.iter().all(|height| *height < 499.6), "{planes:?}");
 }
+
+#[test]
+fn a_bridge_on_an_aisle_in_a_car_park_is_no_road() {
+    let (_dir, env, proj) = setup();
+    let p = common::project_bridge_in_car_park(&proj);
+    let built = generate_with(&proj, &p, &env.tools(), water_stages(false), &quiet).unwrap();
+    let place = at(&p, 500.0, 465.0);
+    let in_lot: Vec<&str> = built
+        .objects
+        .iter()
+        .filter(|o| (o.x - place.0).abs() < 45.0 && (o.y - place.1).abs() < 20.0)
+        .map(|o| o.model.as_str())
+        .collect();
+    assert_eq!(in_lot, Vec::<&str>::new());
+    assert_eq!(found(&built, Rule::BridgePainted).len(), 1);
+}
