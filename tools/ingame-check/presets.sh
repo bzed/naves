@@ -34,13 +34,32 @@ _lock_folder() {
   return 1
 }
 
+# exchange_works <folder>: tries `mv --exchange` on two files of its own in a new folder in <folder>, as it depends on
+# the coreutils (9.5 or newer) and on the file system. Returns 1 if it does not exchange them.
+exchange_works() {
+  local try ok=1
+  try=$(mktemp -d "$1/.naves-try.XXXXXX") || return 1
+  if echo a >"$try/a" && echo b >"$try/b" && mv --exchange -T -- "$try/a" "$try/b" 2>/dev/null \
+    && [ "$(cat "$try/a" 2>/dev/null)" = b ] && [ "$(cat "$try/b" 2>/dev/null)" = a ]; then
+    ok=0
+  fi
+  rm -rf -- "$try"
+  return "$ok"
+}
+
 # Copies the files of <docs> to <out>/documents-before. An older copy with a preset that is not the same as the one
 # in <docs> (not put back, or the run was killed) may be the only one left of the player's version: it is renamed to
-# <out>/documents-kept.* first, and when that fails nothing is done. Names what a killed run left of a restore.
+# <out>/documents-kept.* first, and when that fails nothing is done. Names what an earlier run
+# left of a restore: that can be the only copy of a version the player saved while the run put the preset back.
 copy_documents() {
-  local docs=$1 before=$2/documents-before f kept
+  local docs=$1 before=$2/documents-before f kept name
   for f in "$docs"/.naves-restore.*; do
-    [ ! -e "$f" ] || echo "note: $f is left from a run that was killed while it put a preset back; remove it by hand"
+    [ -e "$f" ] || continue
+    # .naves-restore.<preset>.<six characters>
+    name=${f##*/.naves-restore.}
+    case $name in *.dayz_preset_*.xml.*) name=$docs/${name%.*} ;; *) name='the preset it belongs to' ;; esac
+    echo "note: $f is left from a run that could not finish putting a preset back. It may be a version of the" \
+      "player's that is nowhere else: compare it with $name before you remove it by hand"
   done
   for f in "$before"/*.dayz_preset_*.xml; do
     [ -f "$f" ] || continue
@@ -288,7 +307,7 @@ restore_presets() {
       reasons+=("it is a link")
     elif ! _as_left "$now" "$watch/left/$name"; then
       reasons+=("it changed after this run's client ended")
-    elif ! { tmp=$(mktemp "$docs/.naves-restore.XXXXXX") && cp -p -- "$f" "$tmp"; }; then
+    elif ! { tmp=$(mktemp "$docs/.naves-restore.$name.XXXXXX") && cp -p -- "$f" "$tmp"; }; then
       reasons+=("the copy could not be written back")
     elif ! note=$(_keep_replaced "$now" "$out"); then
       reasons+=("the version it would replace could not be kept")
@@ -330,11 +349,12 @@ restore_presets() {
 
 # _swap_in <tmp> <preset> <kept> <copy> <out>: puts <tmp>, which is the same as <copy>, in the place of the preset, if
 # that is still the same as <kept>. The two are exchanged in one step (`mv --exchange`, coreutils 9.5 or newer; it
-# changes nothing where the system cannot do it), so there is a preset at any time, and what it really displaced can be
-# looked at. A version that somebody saved in the last moment goes back the same way. If that fails, or displaces a yet
-# newer one, that version is kept in the out folder. Returns 1 with the reason in SWAP_WHY.
+# changes nothing where the system cannot do it), so there is a preset at any time, and what it really displaced can
+# be looked at. A version that somebody saved in the last moment goes back the same way, or by a link when the preset
+# has been removed since. If that fails, or displaces a yet newer one, that version is kept in the out folder. Returns
+# 1 with the reason in SWAP_WHY.
 _swap_in() {
-  local tmp=$1 now=$2 kept=$3 copy=$4 out=$5 rescued
+  local tmp=$1 now=$2 kept=$3 copy=$4 out=$5 rescued back=0
   if ! mv --exchange -T -- "$tmp" "$now"; then
     SWAP_WHY="the copy could not be written back"
     rm -f -- "$tmp"
@@ -345,7 +365,12 @@ _swap_in() {
     return 0
   fi
   SWAP_WHY="it changed just now"
-  if ! mv --exchange -T -- "$tmp" "$now" || ! cmp -s -- "$tmp" "$copy"; then
+  if mv --exchange -T -- "$tmp" "$now"; then
+    ! cmp -s -- "$tmp" "$copy" || back=1
+  elif [ ! -e "$now" ] && ln -T -- "$tmp" "$now"; then
+    back=1
+  fi
+  if [ "$back" = 0 ]; then
     if rescued=$(_keep_replaced "$tmp" "$out" "${now##*/}"); then
       rm -f -- "$tmp"
     else

@@ -24,7 +24,8 @@
 # symlink it made in the DayZ install. Client, server and sway are stopped when it ends, also on failure.
 # One run at a time for a player's profile folder, and for an out folder (flock).
 #
-# Needs: dayzmake 2.0.0 or newer, sway, grim, ImageMagick (montage), python3, a DayZ client (app 221100),
+# Needs: dayzmake 2.0.0 or newer, sway, grim, ImageMagick (montage), python3, coreutils 9.5 or newer
+# (mv --exchange, also supported by the file system of the player's profile folder), a DayZ client (app 221100),
 # the DayZ Server (app 223350) and Proton as for dayz-client-headless.sh of the dayz-dev skill.
 # Environment: STEAM_ROOT (default ~/.steam/debian-installation), DAYZ_DEV_SCRIPTS (the dayz-dev skill's
 # scripts folder, default ~/.claude/skills/dayz-dev/scripts), RES (the headless output's size; defaults to the
@@ -77,6 +78,8 @@ done
 [ -d "$CLIENT_PROFILE" ] || die "no client profile folder $CLIENT_PROFILE"
 # before the check for a running client and the copy of the player's files: no second run beside this one
 lock_run "$DOCS" "$OUT" || exit 1
+exchange_works "$DOCS" || die "two files in $DOCS cannot be exchanged (mv --exchange), which the run needs to put the" \
+  "player's key presets back: it takes coreutils 9.5 or newer and a file system that can do it"
 
 MODS=("$BUILD"/@naves_*)
 [ ${#MODS[@]} -eq 1 ] && [ -d "${MODS[0]}" ] || die "$BUILD must hold exactly one @naves_<world> folder"

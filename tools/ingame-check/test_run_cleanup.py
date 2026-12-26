@@ -192,6 +192,19 @@ esac''')
         self.write("flags/go", "")
         self.output(p)
 
+    def test_a_system_that_cannot_exchange_files_stops_the_run_before_the_game(self):
+        self.script("bin/mv", 'case "$*" in *--exchange*) echo "mv: unrecognized option" >&2; exit 1 ;; esac\n'
+                              f'exec "{shutil.which("mv")}" "$@"')
+        before = sorted(os.listdir(self.docs))
+        p = self.start()
+        out = self.output(p)
+        self.assertNotEqual(p.returncode, 0, out)
+        self.assertIn("coreutils 9.5", out)
+        self.assertEqual(sorted(os.listdir(self.docs)), before)
+        self.assertFalse(os.path.exists(self.path("out/documents-before")), out)
+        self.assertFalse(os.path.exists(self.path("flags/server.pid")), out)
+        self.assertFalse(os.path.exists(self.path("out/client-state")), out)
+
     def test_a_second_run_into_the_same_out_folder_is_refused_with_another_profile(self):
         p = self.driving()
         other = self.path("steam2")

@@ -16,6 +16,7 @@ PLAYER = b"<keys>\r\n mods \xff\r\n</keys>\r\n"
 GAME = b"<keys/>\r\n"
 MTIME_NS = 1_600_000_000_123_456_789
 OURS = "wayland-7"
+REMOVED = object()
 
 
 class Presets(unittest.TestCase):
@@ -369,11 +370,12 @@ class Presets(unittest.TestCase):
     # --- a save of the player's in the last moment ---
     def gap(self, tool, *steps):
         """Replaces <tool> (mv or ln): its n-th call on the preset does the n-th step before (or instead of) its work:
-        a version is saved first, None is a call that fails, "" one that only works."""
+        a version is saved first, REMOVED removes the preset first, None is a call that fails, "" one that
+        only works."""
         count = os.path.join(self.root, "calls")
         cases = ""
         for n, step in enumerate(steps, 1):
-            work = "exit 1" if step is None else f"printf %s '{step}' >\"$P\"" if step else ":"
+            work = {REMOVED: 'rm "$P"', None: "exit 1", "": ":"}.get(step, f"printf %s '{step}' >\"$P\"")
             cases += f"{n}) {work} ;; "
         self.stub(tool, f'P="{self.docs}/{PRESET}"\n'
                         f'case "$*" in *.naves-restore.*" $P") echo x >>"{count}"\n'
@@ -404,6 +406,13 @@ class Presets(unittest.TestCase):
         self.assertEqual(self.rescued(), [b"latest"])
         self.assertIn(glob.glob(os.path.join(self.out, "documents-replaced.*", PRESET))[0], r.stderr)
         self.assertEqual(os.listdir(self.docs), [PRESET])
+
+    def test_a_save_whose_place_is_empty_by_then_is_put_in_place(self):
+        self.our_client_writes({PRESET: GAME})
+        self.gap("mv", "later", REMOVED)
+        self.assert_kept(self.restore(), "changed just now", now=b"later")
+        self.assertEqual(os.listdir(self.docs), [PRESET])
+        self.assertEqual(self.rescued(), [])
 
     def test_a_swap_that_fails_leaves_the_preset(self):
         for left, tool in ((GAME, "mv"), (None, "ln")):
@@ -445,6 +454,27 @@ class Presets(unittest.TestCase):
         [hidden] = glob.glob(os.path.join(self.docs, ".naves-restore.*"))
         self.assertEqual(self.read(hidden), b"later")
         self.assertIn(hidden, r.stderr)
+        # the next run says what it may be
+        os.remove(os.path.join(self.stub_dir, "cp"))
+        r = self.ok('copy_documents "${A[0]}" "${A[1]}"')
+        self.assert_leftover_named(r, hidden)
+        self.assertIn(f"compare it with {os.path.join(self.docs, PRESET)} before", r.stdout)
+        self.assertEqual(self.read(hidden), b"later")
+
+    # --- the system ---
+    def test_the_exchange_is_tried_and_leaves_nothing(self):
+        self.ok('exchange_works "${A[0]}"')
+        self.assertEqual(os.listdir(self.docs), [PRESET])
+
+    def test_an_exchange_that_does_not_work_is_noticed(self):
+        real = shutil.which("mv")
+        # an option that is not known, and one that is taken for a plain rename
+        for body in ("exit 1", f'shift; exec {real} "$@"'):
+            with self.subTest(body=body):
+                self.stub("mv", f'case "$1" in --exchange) {body} ;; esac\nexec {real} "$@"')
+                self.assertNotEqual(self.sh('exchange_works "${A[0]}"').returncode, 0)
+                self.assertEqual(os.listdir(self.docs), [PRESET])
+                self.assertEqual(self.doc(), PLAYER)
 
     # --- what cannot be noted ---
     def unwritable(self, name):
@@ -524,10 +554,15 @@ class Presets(unittest.TestCase):
                 self.assertEqual(self.read(os.path.join(self.out, "documents-before", PRESET)), PLAYER)
                 self.assertEqual(glob.glob(os.path.join(self.out, "documents-kept.*")), [])
 
+    def assert_leftover_named(self, r, path):
+        self.assertIn(path, r.stdout)
+        self.assertIn("may be a version of the player's", r.stdout)
+        self.assertIn("compare it", r.stdout)
+
     def test_a_leftover_of_a_killed_restore_is_mentioned_and_stays(self):
         self.put(".naves-restore.Ab12", b"left")
         r = self.ok('copy_documents "${A[0]}" "${A[1]}"')
-        self.assertIn(os.path.join(self.docs, ".naves-restore.Ab12"), r.stdout)
+        self.assert_leftover_named(r, os.path.join(self.docs, ".naves-restore.Ab12"))
         self.assertEqual(self.doc(".naves-restore.Ab12"), b"left")
 
     def test_a_kept_copy_survives_the_next_run(self):
