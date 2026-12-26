@@ -139,8 +139,9 @@ fn from_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
 }
 
-/// How far the line lies from the row of `pieces`, at its farthest sample.
-fn left_out(pieces: &[FitPiece], line: &Line) -> f64 {
+/// How far the line lies from the row of `pieces`, at its farthest sample. Stops at the first sample that is `enough`
+/// far: the caller wants no more than that.
+fn left_out(pieces: &[FitPiece], line: &Line, enough: f64) -> f64 {
     let Some(first) = pieces.first() else {
         return 0.0;
     };
@@ -150,7 +151,7 @@ fn left_out(pieces: &[FitPiece], line: &Line) -> f64 {
     let (total, length) = (line.length(), path.length());
     let mut worst = 0.0_f64;
     let mut at = 0.0;
-    while at < total {
+    while at < total && worst < enough {
         worst = worst.max(path.nearest(line.point_at(at), 0.0, length).distance);
         at += LEFT_OUT_STEP_M;
     }
@@ -2065,6 +2066,22 @@ impl Closing<'_> {
         })
     }
 
+    /// The score of the closed road row `c` with what it pays for its distance from the line, both ways round: the
+    /// pieces beside the line, and line that no piece is near. A row that reaches `limit` cannot win, and is not measured
+    /// further.
+    fn score_off_line(&self, c: &Closed, limit: f64) -> f64 {
+        let (pieces, _) = assemble(self.start, &c.elems, self.vars, self.straights);
+        let (_, off_m) = deviations(&pieces, self.line);
+        let score = c.score + ROAD_OFF_LINE_COST_PER_M * (off_m - ROAD_OFF_LINE_FREE_M).max(0.0);
+        if score >= limit {
+            return score;
+        }
+        let enough = ROAD_OFF_LINE_FREE_M + (limit - score) / ROAD_OFF_LINE_COST_PER_M;
+        score
+            + ROAD_OFF_LINE_COST_PER_M
+                * (left_out(&pieces, self.line, enough) - ROAD_OFF_LINE_FREE_M).max(0.0)
+    }
+
     /// The best of the candidates, which come in the order of their cost. For a rail the first that closes is the
     /// cheapest that does, and it is taken over a cheaper one that does not. For a road the lowest score wins: the gap,
     /// the heading error, the distance from the line beyond [`ROAD_OFF_LINE_FREE_M`] and, barely, the cost.
@@ -2085,16 +2102,23 @@ impl Closing<'_> {
             } else {
                 chunk.iter().map(|f| self.close_one(f)).collect()
             };
-            for mut c in tried.into_iter().flatten() {
-                // the distance from the line only adds, so it is measured only for a road row that can still win
-                if !self.exact && best.as_ref().is_none_or(|(s, _, _)| c.score < *s) {
-                    let (pieces, _) = assemble(self.start, &c.elems, self.vars, self.straights);
-                    let (_, off_m) = deviations(&pieces, self.line);
-                    c.score += ROAD_OFF_LINE_COST_PER_M * (off_m - ROAD_OFF_LINE_FREE_M).max(0.0);
-                    // both ways round: the pieces beside the line, and line that no piece is near
-                    c.score += ROAD_OFF_LINE_COST_PER_M
-                        * (left_out(&pieces, self.line) - ROAD_OFF_LINE_FREE_M).max(0.0);
+            // the distance from the line only adds, so it is measured only for a road row that can still win; the rows
+            // of a batch against the best before it, on the threads, which changes no choice
+            let mut tried: Vec<Closed> = tried.into_iter().flatten().collect();
+            if !self.exact {
+                let limit = best.as_ref().map_or(f64::INFINITY, |(s, _, _)| *s);
+                let off_line = |c: &mut Closed| {
+                    if c.score < limit {
+                        c.score = self.score_off_line(c, limit);
+                    }
+                };
+                if batch > 1 {
+                    tried.par_iter_mut().for_each(off_line);
+                } else {
+                    tried.iter_mut().for_each(off_line);
                 }
+            }
+            for c in tried {
                 if c.meets_goal {
                     return Some((c.score, c.elems, c.end));
                 }
