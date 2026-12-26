@@ -534,7 +534,8 @@ three reasons:
   edge of its water would hang in the air over most of it, also after the lake came down by 1 m. Level the ground around
   it with a height edit.
 - "what is built and dug beside it leaves its edge ... m in the air": its shore was closed, but the bed of a stream or a
-  road built beside it opened it by more than half a metre (ponds of less than 1000 m² on the map only). It has its bed, but no water.
+  road built beside it opened it by more than half a metre (ponds of less than 1000 m² on the map only). It has its bed, but no water,
+  and a stream that meets it ends in the ground before it.
 
 Only the build reports it, not the GUI or the MCP tools.
 

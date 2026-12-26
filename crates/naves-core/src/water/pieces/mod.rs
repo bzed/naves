@@ -318,25 +318,6 @@ pub struct Surfaces {
 }
 
 impl Surfaces {
-    /// Takes the water of the lake `id` away again: its planes, with what is counted of them.
-    pub fn take_out_lake(&mut self, id: &str) {
-        let (planes, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.objects)
-            .into_iter()
-            .partition(|object| object.id.feature == id);
-        self.objects = rest;
-        for plane in &planes {
-            self.levels.remove(&plane.id);
-            if let Some(count) = self.counts.pieces.get_mut(&plane.model) {
-                *count = count.saturating_sub(1);
-            }
-        }
-        self.sheets.retain(|sheet| sheet.water != id);
-        self.counts.planes = self.counts.planes.saturating_sub(planes.len());
-        if !planes.is_empty() {
-            self.counts.lakes_with_plane = self.counts.lakes_with_plane.saturating_sub(1);
-        }
-    }
-
     /// Adds what was laid of one reach.
     fn take(&mut self, part: Surfaces) {
         self.objects.extend(part.objects);

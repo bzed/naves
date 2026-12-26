@@ -1273,6 +1273,27 @@ pub fn project_water_lake_pit(proj: &Path) -> Project {
     write_project(proj, dem_with(4.0, 60.0), &by_place(&nodes), &[], &ways)
 }
 
+/// A pond 28 m wide at (500, 500) (way 620) on level ground, with a stream (way 630) that runs into it from the north, and no road.
+pub fn project_water_pond_stream(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (220, 486.0, 486.0),
+        (221, 514.0, 486.0),
+        (222, 514.0, 514.0),
+        (223, 486.0, 514.0),
+        (230, 500.0, 300.0),
+        (231, 500.0, 495.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            620,
+            vec![220, 221, 222, 223, 220],
+            vec![("natural", "water")],
+        ),
+        (630, vec![230, 231], vec![("waterway", "stream")]),
+    ];
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
+}
+
 /// [`project_water_lake_pit`] with a railway in the place of the road, and with `road` a road far from both.
 pub fn project_water_lake_pit_rail(proj: &Path, road: bool) -> Project {
     let nodes: Vec<(i64, f64, f64)> = vec![

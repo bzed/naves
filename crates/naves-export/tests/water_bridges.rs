@@ -12,6 +12,7 @@ mod common;
 use common::{Bridges, project_water_bridges, quiet, setup};
 use naves_core::edits::{By, NewShape, ShapeKind, Stage, TerrainEdits};
 use naves_core::heightmap::MapGeo;
+use naves_core::objects::PlacedObject;
 use naves_core::project::{HeightSolve, Project};
 use naves_core::validate::{Rule, Violation};
 use naves_core::water::{WATER_CLEARANCE_M, WATER_CLEARANCE_ROW_M};
@@ -374,4 +375,46 @@ fn a_bridge_on_an_aisle_in_a_car_park_is_no_road() {
         .collect();
     assert_eq!(in_lot, Vec::<&str>::new());
     assert_eq!(found(&built, Rule::BridgePainted).len(), 1);
+}
+
+#[test]
+fn a_stream_does_not_climb_to_the_rim_of_a_pond_that_is_left_dry() {
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_pond_stream(&proj);
+    // the shore on the lower side is dug away
+    pit(&proj, 500.0, 522.0, 8.0);
+    let built = generate_with(&proj, &p, &env.tools(), water_stages(true), &quiet).unwrap();
+    assert_eq!(found(&built, Rule::LakeLeftOut).len(), 1);
+    assert!(built.objects.iter().all(|o| !o.model.contains("lake_")));
+    let place = at(&p, 500.0, 500.0);
+    let stream: Vec<(&PlacedObject, f64, f64)> = built
+        .objects
+        .iter()
+        .zip(built.heights.iter().zip(&built.pitches))
+        .filter(|(o, _)| o.model.contains("streambed_") && o.model.contains("straight"))
+        .map(|(o, (height, pitch))| (o, f64::from(*height), *pitch))
+        .collect();
+    // it runs to the south, and no piece rises that way
+    assert!(
+        stream.iter().all(|(_, _, pitch)| *pitch < 1e-6),
+        "{stream:?}"
+    );
+    // the last piece ends in the ground before the hollow: half the length of the water of the long and the short piece
+    // away from its middle, which stands 0.34 m under the water
+    let (last, height, pitch) = stream
+        .iter()
+        .min_by(|a, b| (a.0.y - place.1).total_cmp(&(b.0.y - place.1)))
+        .unwrap();
+    let half = last.scale
+        * if last.model.contains("long") {
+            10.0
+        } else {
+            4.0
+        };
+    let water = height + 0.34 + pitch.tan() * half;
+    let ground = built.heightmap.sample_game(last.x, last.y - half);
+    assert!(
+        water < ground,
+        "{water:.2} m over the ground at {ground:.2} m"
+    );
 }
