@@ -8,7 +8,7 @@
 #   [model.'dz\structures\...\name.p3d']
 #   category = "house"    # house, row_house, apartment, shop, office, hotel, church, chapel, school, hospital,
 #                         # fire_station, police, barn, stable, greenhouse, workshop, warehouse, industrial,
-#                         # garage, shed, hut, station, castle, palace, special
+#                         # garage, shed, hut, station, castle, special (no palace: see `palace`)
 #   style = "village"     # city, village, rural, any
 #   weight = 1.0          # 0 to 10
 #   storeys = 2           # 1 to 100
@@ -22,8 +22,8 @@
 # the entrances: a closed block keeps the places of its painted doors, which show its front. `special` is never chosen by itself.
 #
 # A palace is built of the models with `palace`: a big one of a row of two or three `big` ones wall to wall (with their
-# front on their own -z side, which looks the same way for all), a small one of one `small` one. `category = "palace"` alone
-# gives none. A model of category `castle` is a castle or the ruin of one.
+# front on their own -z side, which looks the same way for all), a small one of one `small` one. `category = "palace"` is
+# refused. A model of category `castle` is a castle or the ruin of one.
 #
 # `floor` replaces the one found in the model. Ground is kept under it, so it is the lowest floor on which ground or grass
 # would show: not that of a cellar, which is enclosed below the ground, and not a ramp outside.

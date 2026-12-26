@@ -835,3 +835,10 @@ fn the_palace_of_a_tag_is_in_the_catalogue() {
         Err(BuildingCatalogError::Tags { line: 2, .. })
     ));
 }
+
+#[test]
+fn a_model_cannot_be_tagged_a_palace() {
+    let (line, why) = tag_error("# one\n[model.'a.p3d']\ncategory = \"palace\"\n");
+    assert_eq!(line, 3, "{why}");
+    assert!(why.contains("`palace = \"big\"`"), "{why}");
+}

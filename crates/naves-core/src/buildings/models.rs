@@ -17,10 +17,10 @@
 //!
 //! # Castles and palaces
 //!
-//! A building is one of them when it has `building=castle`, `palace` or `ruins`, `historic=castle`, `manor`,
-//! `palace`, `ruins`, `fort` or `tower_house`, or a `castle_type` (but `no`). Not so a church, chapel or cathedral
-//! (it stays what it is) or a station (`building=train_station`, `station`). What else it is used as, a school or a
-//! hotel, does not count: its look wins.
+//! A building is one of them when its own tags say so: `building=castle` or `palace`, `historic=castle`, `manor`,
+//! `palace`, `fort` or `tower_house`, or a `castle_type` (but `no`). Not so a church, chapel or cathedral (it stays
+//! what it is) or a station (`building=train_station`, `station`). What else it is used as, a school or a hotel, does
+//! not count: its look wins.
 //!
 //! | it has | category |
 //! |---|---|
@@ -29,7 +29,10 @@
 //! | any other `castle_type` | castle |
 //! | no `castle_type`: `historic=fort`, `tower_house` | castle |
 //! | no `castle_type`: `building=castle`, `palace`, `historic=castle`, `manor`, `palace` | palace |
-//! | only `building=ruins` or `historic=ruins`, under 100 m² | special: no model, and no landmark |
+//!
+//! A ruin without any of these tags, a church or a house too, gets no model ([`Category::Special`]), is no landmark
+//! and does not count for the size of its group. [`read_sites`](super::read_sites) reads `building=ruins` only with
+//! such a tag.
 //!
 //! A palace is not one model but several ([`palace`]); [`provisional`] gives none for it.
 //!
@@ -113,8 +116,6 @@ const INDUSTRIAL_M2: f64 = 250.0;
 const SMALL_M2: f64 = 40.0;
 /// A house larger than this is an apartment house, or alone a barn.
 const HOUSE_M2: f64 = 250.0;
-/// A ruin without a castle tag is a castle from this size.
-const RUIN_M2: f64 = 100.0;
 /// A palace from this size is a row of big models, else one small one.
 const BIG_PALACE_M2: f64 = 1500.0;
 /// The fewest and the most parts of a row.
@@ -241,41 +242,59 @@ fn of_use(key: &str, value: &str) -> Option<Says> {
     }))
 }
 
-/// The category of a building with these tags of `area_m2` square metres when it is a castle, a palace or a ruin:
-/// [`Category::Special`] for a ruin too small to be one. None for all else.
-pub(super) fn castle_or_palace(tags: &Tags, area_m2: f64) -> Option<Category> {
+/// The `castle_type`, but not one that says there is none.
+fn castle_type(tags: &Tags) -> Option<&str> {
+    let kind = tags.get("castle_type").map(String::as_str);
+    kind.filter(|v| !matches!(*v, "" | "no"))
+}
+
+/// Whether the tags say that the building is, or was, a castle or a palace.
+pub(super) fn has_castle_tag(tags: &Tags) -> bool {
     let value = |key: &str| tags.get(key).map(String::as_str);
-    let building = value("building");
-    let historic = value("historic");
-    if matches!(value("railway"), Some("station" | "halt"))
+    matches!(value("building"), Some("castle" | "palace"))
         || matches!(
-            building,
-            Some("train_station" | "station" | "church" | "chapel" | "cathedral")
+            value("historic"),
+            Some("castle" | "manor" | "palace" | "fort" | "tower_house")
         )
+        || castle_type(tags).is_some()
+}
+
+fn is_station(tags: &Tags) -> bool {
+    let value = |key: &str| tags.get(key).map(String::as_str);
+    matches!(value("railway"), Some("station" | "halt"))
+        || matches!(value("building"), Some("train_station" | "station"))
+}
+
+fn is_ruin(tags: &Tags) -> bool {
+    let value = |key: &str| tags.get(key).map(String::as_str);
+    value("building") == Some("ruins")
+        || value("historic") == Some("ruins")
+        || value("ruins") == Some("yes")
+}
+
+/// Whether the building is a ruin that was no castle: it gets nothing.
+pub(super) fn is_bare_ruin(tags: &Tags) -> bool {
+    is_ruin(tags) && !has_castle_tag(tags) && !is_station(tags)
+}
+
+/// The category of a building with these tags when it is a castle, a palace or a bare ruin
+/// ([`Category::Special`]). None for all else.
+pub(super) fn castle_or_palace(tags: &Tags) -> Option<Category> {
+    if is_bare_ruin(tags) {
+        return Some(Category::Special);
+    }
+    let value = |key: &str| tags.get(key).map(String::as_str);
+    if !has_castle_tag(tags)
+        || is_station(tags)
+        || matches!(value("building"), Some("church" | "chapel" | "cathedral"))
     {
         return None;
     }
-    let kind = value("castle_type").filter(|v| !matches!(*v, "" | "no"));
-    let named = matches!(building, Some("castle" | "palace"))
-        || matches!(
-            historic,
-            Some("castle" | "manor" | "palace" | "fort" | "tower_house")
-        )
-        || kind.is_some();
-    let ruin = building == Some("ruins") || historic == Some("ruins");
-    if !named {
-        // NaN is no size
-        return ruin.then_some(if area_m2 >= RUIN_M2 {
-            Category::Castle
-        } else {
-            Category::Special
-        });
-    }
-    let defensive = match kind {
+    let defensive = match castle_type(tags) {
         Some(kind) => !matches!(kind, "stately" | "palace" | "manor"),
-        None => matches!(historic, Some("fort" | "tower_house")),
+        None => matches!(value("historic"), Some("fort" | "tower_house")),
     };
-    Some(if ruin || value("ruins") == Some("yes") || defensive {
+    Some(if is_ruin(tags) || defensive {
         Category::Castle
     } else {
         Category::Palace
@@ -367,7 +386,7 @@ pub fn category(
             otherwise
         }
     };
-    let says = castle_or_palace(&site.tags, area)
+    let says = castle_or_palace(&site.tags)
         .map(Says::Is)
         .or_else(|| own(&site.tags))
         .or_else(|| inside(site));

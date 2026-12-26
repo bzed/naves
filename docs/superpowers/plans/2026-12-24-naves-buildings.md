@@ -343,7 +343,7 @@ pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a Build
 
 ### Task 9b: Castles and palaces (done, between Task 10b and Task 11)
 
-`Category::{Castle, Palace}`, the tag file key `palace = "big" | "small"` (`BuildingModel::palace`), `Site::long_m` (ruins are read now) and, in `buildings/models.rs`:
+`Category::{Castle, Palace}`, the tag file key `palace = "big" | "small"` (`BuildingModel::palace`), `Site::long_m` (a ruin is read and a castle only with a castle tag; bare ruins get nothing and do not count for group sizes) and, in `buildings/models.rs`:
 
 ```rust
 pub struct Part<'a> { pub model: &'a BuildingModel, pub along: f64, pub across: f64, pub yaw: f64 } // map metres from the middle of the whole, frame of the long side, front to -across, yaw clockwise

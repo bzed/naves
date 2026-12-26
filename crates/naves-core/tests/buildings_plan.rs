@@ -258,7 +258,7 @@ fn a_roof_and_a_shed_of_11_m2_are_left_out() {
     let mut map = Map::new(0.5);
     map.house(1, (0.0, 0.0), 10.0, 8.0, &[("building", "roof")]);
     map.house(2, (100.0, 0.0), 11.0, 1.0, &[("building", "shed")]);
-    for (i, value) in ["carport", "service", "construction", "no"]
+    for (i, value) in ["ruins", "carport", "service", "construction", "no"]
         .into_iter()
         .enumerate()
     {
@@ -276,7 +276,7 @@ fn a_roof_and_a_shed_of_11_m2_are_left_out() {
     map.house(4, (-200.0, 0.0), 10.0, 8.0, &[("building:part", "yes")]);
     let read = map.read();
     assert_eq!(ids(&read), [BuildingId::Way(3)]);
-    assert_eq!(read.skipped.kind, 5);
+    assert_eq!(read.skipped.kind, 6);
     assert_eq!(read.skipped.small, 1);
 }
 
@@ -1791,33 +1791,61 @@ fn a_fortress_and_a_ruin_are_castles() {
             ("castle_type", "palace"),
         ],
         &[("building", "castle"), ("historic", "ruins")],
-        // bare, but large
-        &[("building", "ruins")],
-        &[("building", "yes"), ("historic", "ruins")],
     ] {
         assert_eq!(of_area(tags, 500.0), Category::Castle, "{tags:?}");
     }
 }
 
 #[test]
-fn a_small_ruin_gets_no_model() {
-    let models = [model("a", Category::Castle, 12.0, 10.0)];
+fn a_ruin_without_a_castle_tag_gets_no_model() {
+    let models = [
+        model("a", Category::Castle, 12.0, 10.0),
+        model("b", Category::House, 12.0, 10.0),
+    ];
     let set = ModelSet::new(&models);
     for tags in [
         &[("building", "ruins")][..],
         &[("building", "yes"), ("historic", "ruins")],
+        &[("building", "house"), ("ruins", "yes")],
+        &[("building", "church"), ("historic", "ruins")],
     ] {
-        assert_eq!(of_area(tags, 100.0), Category::Castle, "{tags:?}");
-        let small = of_area(tags, 99.0);
-        assert_eq!(small, Category::Special, "{tags:?}");
-        let found = provisional(&plain(9.0, 11.0), small, village(), &set, 0);
-        assert_eq!(path_of(found), None);
+        // however large
+        for area in [50.0, 5000.0] {
+            let got = of_area(tags, area);
+            assert_eq!(got, Category::Special, "{tags:?} {area}");
+            let found = provisional(&plain(10.0, 10.0), got, village(), &set, 0);
+            assert_eq!(path_of(found), None);
+        }
     }
-    // ruins=yes alone says nothing
     assert_eq!(
-        of_area(&[("building", "yes"), ("ruins", "yes")], 99.0),
+        of_area(&[("building", "yes"), ("ruins", "no")], 90.0),
         Category::House
     );
+}
+
+#[test]
+fn a_ruin_that_was_a_castle_is_a_castle() {
+    for tags in [
+        &[("building", "ruins"), ("castle_type", "stately")][..],
+        &[("building", "ruins"), ("historic", "castle")],
+        &[("building", "ruins"), ("historic", "manor")],
+        &[("building", "castle"), ("historic", "ruins")],
+        &[("building", "palace"), ("ruins", "yes")],
+        &[
+            ("building", "yes"),
+            ("historic", "ruins"),
+            ("castle_type", "palace"),
+        ],
+        &[
+            ("building", "yes"),
+            ("historic", "tower_house"),
+            ("ruins", "yes"),
+        ],
+    ] {
+        for area in [50.0, 500.0] {
+            assert_eq!(of_area(tags, area), Category::Castle, "{tags:?} {area}");
+        }
+    }
 }
 
 #[test]
@@ -1858,33 +1886,19 @@ fn a_chapel_of_a_castle_stays_a_chapel() {
 }
 
 #[test]
-fn castles_and_palaces_are_landmarks_and_small_ruins_are_not() {
+fn castles_and_palaces_are_landmarks_and_bare_ruins_are_not() {
     let mut map = Map::new(0.5);
     let tags: &[&[(&str, &str)]] = &[
         &[("building", "palace")],
         &[("building", "yes"), ("castle_type", "defensive")],
-        &[("building", "ruins")],
+        &[("building", "ruins"), ("historic", "castle")],
+        &[("building", "yes"), ("historic", "ruins")],
+        &[("building", "school"), ("ruins", "yes")],
     ];
     for (i, tags) in (0..).zip(tags) {
-        map.house(
-            i + 1,
-            (200.0 * f64::from(u32::try_from(i).unwrap()), 0.0),
-            20.0,
-            10.0,
-            tags,
-        );
+        let at = (200.0 * f64::from(u32::try_from(i).unwrap()), 0.0);
+        map.house(i + 1, at, 20.0, 10.0, tags);
     }
-    // small bare ruins
-    map.house(8, (1000.0, 0.0), 9.0, 9.0, &[("building", "ruins")]);
-    map.house(
-        9,
-        (1200.0, 0.0),
-        9.0,
-        9.0,
-        &[("building", "yes"), ("historic", "ruins")],
-    );
-    let read = map.read();
-    assert_eq!(read.sites.len(), 5);
     assert_eq!(
         roles_of(&map),
         [
@@ -1895,6 +1909,61 @@ fn castles_and_palaces_are_landmarks_and_small_ruins_are_not() {
             Role::Main
         ]
     );
+}
+
+#[test]
+fn building_ruins_is_read_only_with_a_castle_tag() {
+    let mut map = Map::new(0.5);
+    let tags: &[&[(&str, &str)]] = &[
+        &[("building", "ruins")],
+        &[
+            ("building", "ruins"),
+            ("historic", "ruins"),
+            ("ruins", "yes"),
+        ],
+        &[("building", "ruins"), ("castle_type", "no")],
+        &[("building", "ruins"), ("castle_type", "defensive")],
+        &[("building", "ruins"), ("historic", "castle")],
+        &[("building", "ruins"), ("historic", "fort")],
+    ];
+    for (i, tags) in (0..).zip(tags) {
+        let at = (200.0 * f64::from(u32::try_from(i).unwrap()), 0.0);
+        map.house(i + 1, at, 20.0, 10.0, tags);
+    }
+    let read = map.read();
+    assert_eq!(
+        ids(&read),
+        [BuildingId::Way(4), BuildingId::Way(5), BuildingId::Way(6)]
+    );
+    assert_eq!(read.skipped.kind, 3);
+}
+
+#[test]
+fn a_bare_ruin_does_not_count_for_the_size_of_its_group() {
+    let mut map = Map::new(0.5);
+    for (i, tags) in [
+        &[("building", "house")][..],
+        &[("building", "house")],
+        &[("building", "yes"), ("historic", "ruins")],
+        &[("building", "yes"), ("ruins", "yes")],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let i = u32::try_from(i).unwrap();
+        map.house(
+            i64::from(i) + 1,
+            (30.0 * f64::from(i), 0.0),
+            10.0,
+            8.0,
+            tags,
+        );
+    }
+    let read = map.read();
+    let found = groups(&read.sites, map.scale());
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].members.len(), 4);
+    assert_eq!(found[0].kind, GroupKind::Single);
 }
 
 #[test]

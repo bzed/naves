@@ -11,6 +11,7 @@ use rstar::{AABB, RTree};
 
 use super::BuildingId;
 use super::group::OUTBUILDING_KINDS;
+use super::models::has_castle_tag;
 use crate::fill::in_rings;
 use crate::flat::{LIMIT, Point, Rect, overlap_area, smallest_rect};
 use crate::heightmap::MapGeo;
@@ -25,7 +26,7 @@ const NO_AREA_M2: f64 = 0.1;
 /// Two buildings are one when they share this part of the smaller one.
 const DOUBLE_SHARE: f64 = 0.6;
 /// The values of `building` that are no house.
-const NO_HOUSE: [&str; 5] = ["roof", "carport", "service", "construction", "no"];
+const NO_HOUSE: [&str; 6] = ["roof", "ruins", "carport", "service", "construction", "no"];
 /// The tags of a building that is left out as a double which the one that stays takes over where it says nothing
 /// itself (for `building`, nothing but `yes`): what decides the role and the category. `building` comes first.
 const HANDED_OVER: [&str; 11] = [
@@ -140,7 +141,7 @@ pub struct Site {
 pub struct SkippedSites {
     /// Under 12 m².
     pub small: usize,
-    /// A roof, a carport and the like.
+    /// A roof, a carport, a ruin that was no castle and the like.
     pub kind: usize,
     /// No ring without crossings and with an area can be made of it.
     pub broken: usize,
@@ -359,7 +360,8 @@ fn buildings(
             skipped.outside += 1;
             continue;
         }
-        if NO_HOUSE.contains(&building.as_str()) {
+        // a ruin of a castle is read
+        if NO_HOUSE.contains(&building.as_str()) && !(building == "ruins" && has_castle_tag(tags)) {
             skipped.kind += 1;
             continue;
         }

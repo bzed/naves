@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 
-use super::models::castle_or_palace;
+use super::models::{castle_or_palace, is_bare_ruin};
 use super::read::boxed;
 use super::{Category, Site};
 use crate::flat::{LIMIT, Point, Rect, push};
@@ -28,7 +28,7 @@ pub(super) const OUTBUILDING_KINDS: [&str; 4] = ["shed", "garage", "garages", "f
 /// Areas that differ by less than this, in square metres, are equal.
 const SAME_M2: f64 = 0.01;
 
-/// What a group of buildings is, by their number.
+/// What a group of buildings is, by their number; bare ruins do not count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupKind {
     /// One or two buildings.
@@ -153,7 +153,12 @@ pub fn groups(sites: &[Site], scale: &Scale) -> Vec<Group> {
     members
         .into_values()
         .map(|members| Group {
-            kind: match members.len() {
+            // a bare ruin stands there, but nobody lives in it
+            kind: match members
+                .iter()
+                .filter(|&&i| sites.get(i).is_some_and(|s| !is_bare_ruin(&s.tags)))
+                .count()
+            {
                 0..=2 => GroupKind::Single,
                 3..=8 => GroupKind::Farm,
                 9..=60 => GroupKind::Village,
@@ -167,8 +172,8 @@ pub fn groups(sites: &[Site], scale: &Scale) -> Vec<Group> {
 /// Whether the tags of a building, or for some uses of something in it, make it a landmark. What an outbuilding
 /// holds does not count: a garage that reaches under a school is still a garage.
 fn is_landmark(site: &Site) -> bool {
-    match castle_or_palace(&site.tags, site.area_m2) {
-        // a ruin too small for a castle
+    match castle_or_palace(&site.tags) {
+        // a ruin that was no castle
         Some(Category::Special) => return false,
         Some(_) => return true,
         None => {}

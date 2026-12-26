@@ -69,7 +69,7 @@ struct File {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
-    category: Option<Category>,
+    category: Option<Spanned<Category>>,
     style: Option<Style>,
     weight: Option<Spanned<f64>>,
     storeys: Option<Spanned<u8>>,
@@ -160,6 +160,14 @@ impl Entry {
         {
             return Err((Some(weight.span().start), "the weight is 0 to 10"));
         }
+        if let Some(category) = &self.category
+            && *category.get_ref() == Category::Palace
+        {
+            return Err((
+                Some(category.span().start),
+                "no model is a palace by itself; give `palace = \"big\"` or `palace = \"small\"` instead",
+            ));
+        }
         if let Some(storeys) = &self.storeys
             && !(1..=100).contains(storeys.get_ref())
         {
@@ -193,7 +201,7 @@ impl Entry {
             None => None,
         };
         Ok(Tag {
-            category: self.category,
+            category: self.category.map(Spanned::into_inner),
             style: self.style,
             weight: self.weight.map(Spanned::into_inner),
             storeys: self.storeys.map(Spanned::into_inner),
