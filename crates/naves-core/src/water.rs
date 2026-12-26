@@ -20,6 +20,7 @@ pub mod islands;
 pub mod levels;
 pub mod mouths;
 pub mod network;
+pub mod openings;
 pub mod pieces;
 pub mod spurs;
 pub mod stands;

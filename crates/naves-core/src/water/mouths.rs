@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The mouths of the culverts: a concrete pipe where a small stream runs into the fill of a road or a track, and one where
-//! it comes out again.
+//! The mouths of the culverts: a concrete pipe where a small stream runs into the fill of a road or a track, or a river into
+//! ground that closes it, and one where it comes out again.
 //!
 //! The terrain has no holes, so nothing runs under the road: the water ends at the fill. [`pipe_mouths`] reads the finished
 //! ground along the stream from each end of a culvert's span, finds the place where the ground comes up through the water,
@@ -21,6 +21,7 @@ use crate::water::beds::is_small;
 use crate::water::crossings::{SpanKind, Spans};
 use crate::water::levels::Levels;
 use crate::water::network::{FlowNetwork, NodeRef, Reach};
+use crate::water::pieces::RIVER_DRAWN_M;
 
 /// The narrowest pipe that is laid, by its outer diameter in metres.
 pub const MOUTH_MIN_M: f64 = 0.8;
@@ -43,8 +44,13 @@ const STEP_M: f64 = 0.25;
 /// How far the pipe sticks out over the place where the ground comes up through the water, in metres.
 const OUT_M: f64 = 0.3;
 
-/// The most pipes one behind the other at a mouth.
+/// The most pipes one behind the other at a mouth of a stream, and of a river: that runs against a flatter bank.
 const PIPES_MAX: u32 = 2;
+const RIVER_PIPES_MAX: u32 = 4;
+
+/// The share of its width the second pipe of three or four has in the ground at least, at its middle: the row lies bare on the bank
+/// otherwise.
+const ROW_IN_GROUND: f64 = 0.75;
 
 /// How far two mouths, or a mouth and a pipe that is laid already, are apart, in metres.
 const APART_M: f64 = 3.0;
@@ -55,7 +61,7 @@ const DRY_M: f64 = 3.0;
 /// The step the width of a pipe is tried in, in metres.
 const WIDTH_STEP_M: f64 = 0.1;
 
-/// A stream with the ones it comes from and runs on into: its line and the height of its water along it.
+/// A stream or a river with the ones it comes from and runs on into: its line and the height of its water along it.
 struct Way {
     points: Vec<Pt>,
     water: Vec<(f64, f64)>,
@@ -79,6 +85,12 @@ impl Way {
             from: 0.0,
             length: reach.length_m(),
         };
+        // the pieces of a river lie under the level that was solved
+        let under = if reach.class == WaterClass::River {
+            RIVER_DRAWN_M
+        } else {
+            0.0
+        };
         let mut met = 0.0;
         for part in [before, Some(reach), after].into_iter().flatten() {
             let Some(knots) = levels.reach_surface.get(&part.id) else {
@@ -88,7 +100,8 @@ impl Way {
                 way.from = met;
             }
             way.points.extend(&part.points);
-            way.water.extend(knots.iter().map(|&(at, z)| (met + at, z)));
+            way.water
+                .extend(knots.iter().map(|&(at, z)| (met + at, z - under)));
             met += part.length_m();
         }
         met.is_finite().then_some(way)
@@ -132,13 +145,13 @@ struct Mouth {
 }
 
 /// The mouth of the culvert at `edge` metres along `way`, looked for against `inward` (1 where the culvert lies downstream
-/// of it, -1 upstream) and no further into it than `room` metres.
+/// of it, -1 upstream) and no further into it than `room` metres. At most `pipes` lie one behind the other.
 fn mouth(
     way: &Way,
     edge: f64,
     inward: f64,
     room: f64,
-    pipe: &Pipe,
+    (pipe, pipes): (&Pipe, u32),
     ground: &dyn Fn(Pt) -> f64,
 ) -> Option<Mouth> {
     let over = |along: f64| Some(ground(point_along(&way.points, along)) - way.water_at(along)?);
@@ -162,7 +175,7 @@ fn mouth(
     let at = point_along(&way.points, shore - inward * OUT_M);
     let deep = point_along(
         &way.points,
-        (shore + inward * MOUTH_MAX_M * 2.0).clamp(0.0, way.end()),
+        (shore + inward * MOUTH_MAX_M * f64::from(pipes)).clamp(0.0, way.end()),
     );
     let (dx, dy) = (deep.0 - at.0, deep.1 - at.1);
     let length = dx.hypot(dy);
@@ -184,25 +197,31 @@ fn mouth(
         }
         true
     };
-    let mut width = MOUTH_MAX_M.min(pipe.diameter);
-    while width >= MOUTH_MIN_M {
-        let bottom = water - IN_WATER * width;
-        let top = bottom + width + COVER_M;
-        for count in 1..=PIPES_MAX {
-            // the inner end lies in the fill, with half a pipe's width of it before that
-            let inner = width * ratio * f64::from(count);
-            if covered(inner - width / 2.0, inner, top) {
-                return Some(Mouth {
-                    at,
-                    shore,
-                    into,
-                    width,
-                    bottom,
-                    count,
-                });
+    // a third and a fourth pipe lie bare on a flat bank: only where no two of any width do
+    for counts in [1..=PIPES_MAX.min(pipes), PIPES_MAX + 1..=pipes] {
+        let mut width = MOUTH_MAX_M.min(pipe.diameter);
+        while width >= MOUTH_MIN_M - 1e-6 {
+            let bottom = water - IN_WATER * width;
+            let top = bottom + width + COVER_M;
+            for count in counts.clone() {
+                // the inner end lies in the fill, with half a pipe's width of it before that
+                let inner = width * ratio * f64::from(count);
+                let second = width * ratio * 1.5;
+                let bare =
+                    count > PIPES_MAX && !covered(second, second, bottom + ROW_IN_GROUND * width);
+                if !bare && covered(inner - width / 2.0, inner, top) {
+                    return Some(Mouth {
+                        at,
+                        shore,
+                        into,
+                        width,
+                        bottom,
+                        count,
+                    });
+                }
             }
+            width -= WIDTH_STEP_M;
         }
-        width -= WIDTH_STEP_M;
     }
     None
 }
@@ -215,7 +234,8 @@ fn before_it(way: &Way, mouth: &Mouth, inward: f64, seen: &dyn Fn(Pt) -> bool) -
 }
 
 /// The pipes at the mouths of the culverts of the small streams of `net`: the spans of `spans` that a road or a track takes,
-/// or OpenStreetMap draws in a culvert. `ground` is the finished terrain, `seen` whether water is seen at a place, and `laid`
+/// or OpenStreetMap draws in a culvert. The spans of a river are the places where the ground closes it
+/// ([`crate::water::openings::closed_rivers`]). `ground` is the finished terrain, `seen` whether water is seen at a place, and `laid`
 /// where pipes lie already. The order is that of the reaches, and along each that of its spans.
 #[must_use]
 pub fn pipe_mouths(
@@ -233,12 +253,10 @@ pub fn pipe_mouths(
         return Vec::new();
     }
     let by_id: BTreeMap<&str, &Reach> = net.reaches.iter().map(|r| (r.id.as_str(), r)).collect();
-    let mut into: BTreeMap<&str, &Reach> = BTreeMap::new();
+    let mut into: BTreeMap<(&str, WaterClass), &Reach> = BTreeMap::new();
     for reach in &net.reaches {
-        if let Some(NodeRef::Reach(below, _)) = &reach.downstream
-            && reach.class == WaterClass::Stream
-        {
-            into.entry(below.as_str()).or_insert(reach);
+        if let Some(NodeRef::Reach(below, _)) = &reach.downstream {
+            into.entry((below.as_str(), reach.class)).or_insert(reach);
         }
     }
     let mut taken: Vec<Pt> = laid.to_vec();
@@ -246,7 +264,7 @@ pub fn pipe_mouths(
     for reach in net
         .reaches
         .iter()
-        .filter(|r| r.class == WaterClass::Stream && is_small(r))
+        .filter(|r| r.class == WaterClass::River || (r.class == WaterClass::Stream && is_small(r)))
     {
         let Some(spans) = spans.get(&reach.id) else {
             continue;
@@ -256,11 +274,16 @@ pub fn pipe_mouths(
             _ => None,
         };
         let before = into
-            .get(reach.id.as_str())
+            .get(&(reach.id.as_str(), reach.class))
             .copied()
             .filter(|b| b.id != reach.id);
         let Some(way) = Way::of(reach, before, after, levels) else {
             continue;
+        };
+        let pipes = if reach.class == WaterClass::River {
+            RIVER_PIPES_MAX
+        } else {
+            PIPES_MAX
         };
         let mut slot = 0_u32;
         for span in spans.iter().filter(|span| span.kind == SpanKind::LeftOut) {
@@ -270,7 +293,8 @@ pub fn pipe_mouths(
             }
             let room = (to - from) / 2.0;
             for (edge, inward) in [(from, 1.0), (to, -1.0)] {
-                let Some(mouth) = mouth(&way, way.from + edge, inward, room, pipe, ground) else {
+                let Some(mouth) = mouth(&way, way.from + edge, inward, room, (pipe, pipes), ground)
+                else {
                     continue;
                 };
                 let near = |p: &Pt| (p.0 - mouth.at.0).hypot(p.1 - mouth.at.1) < APART_M;

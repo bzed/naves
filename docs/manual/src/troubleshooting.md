@@ -548,6 +548,13 @@ bury another road, so this is left mostly where a second road passes close to th
 bridge, how much of the road is open and how deep. Look at the place in the game, and shape the ground by hand where a
 wheel would fall in.
 
+**`river_closed` (warning)**
+A river has no water to see over more than 2 m of its line. Mostly the ground of roads and tracks closes it, under a bridge that is
+short for the river or between roads that run close beside each other, and there was no way to dig it open without a hole in a road
+([water](water.md#crossings)). The finding names the river, how many metres, and whether it runs through a pipe there or just stops
+and goes on behind. A larger `terrain_size` has fewer such places. In OpenStreetMap a longer bridge or a river drawn further
+from the road helps.
+
 **`river_wider_than_pieces` (warning)**
 A river is wider than the rows of the game's water pieces can cover. Each piece is as wide as the trough of its own
 stretch needs (the ground's width at the water level plus 0.3 m a side); a side that does not close within the top of

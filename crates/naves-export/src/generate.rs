@@ -628,6 +628,10 @@ struct Roads {
     corridor: Option<crate::corridor_stage::CorridorReport>,
     /// The water of the map as the stage read, solved and dug it; `None` with the water stage off.
     water: Option<WaterPlan>,
+    /// The slabs under the roads before the ends of decks that are too short for the river under them.
+    aprons: Vec<BridgeSpan>,
+    /// The vertices dug under them, with the height each had before.
+    under_aprons: BTreeMap<usize, f32>,
 }
 
 /// The roads and streams read from OpenStreetMap, with the hand-made edits applied.
@@ -2541,6 +2545,43 @@ fn lay_water(
     (surfaces, findings)
 }
 
+/// Leads the rivers of `water` through the places where the ground of the roads closes them
+/// ([`naves_core::water::openings`]), but not through the bed of a track, a lot or the ground the user shaped (`by_hand`).
+fn open_rivers(
+    water: &WaterPlan,
+    (roads, track, lots): (&[RoadStrip], Option<&RailTrack>, &[AreaPatch]),
+    (decks, slab): (&[BridgeSpan], Option<&naves_core::catalog::Slab>),
+    by_hand: &[bool],
+    ground: &mut Heightmap,
+    progress: &dyn Fn(&str),
+) -> naves_core::water::openings::Opened {
+    let _span = tracing::debug_span!("fn.open_rivers").entered();
+    let rails = track.map_or_else(Vec::new, |track| track.bed_strips(&track.strips, true));
+    let built = naves_core::water::openings::Built {
+        roads,
+        rails: &rails,
+        decks,
+        slab,
+    };
+    // a lot is as level as the vertices of every cell it touches
+    let in_lots = naves_core::conform::footprint(ground, &[], lots, f64::from(ground.cell_m));
+    let is = |flags: &[bool], vertex: usize| flags.get(vertex).copied().unwrap_or(false);
+    let held = |vertex: usize| is(by_hand, vertex) || is(&in_lots, vertex);
+    let opened = naves_core::water::openings::open_rivers(
+        ground,
+        &water.network,
+        &water.levels,
+        &built,
+        &held,
+    );
+    progress(&format!(
+        "Rivers led through the ground of the roads: {} vertices dug, {} slabs under the roads before short decks",
+        opened.dug.len(),
+        opened.aprons.len()
+    ));
+    opened
+}
+
 /// Digs the thin land between the waters of the rivers of `network` ([`naves_core::water::islands`]), but not beside what is
 /// `built` and not where `by_hand` has the ground the user shaped (one flag per vertex).
 fn dig_river_islands(
@@ -2765,6 +2806,149 @@ fn hanging_lake_findings(
         .collect()
 }
 
+/// The preset of the slabs under a road before the end of a deck.
+const APRON_PRESET: &str = "apron";
+
+/// The slabs that carry a road before the end of a deck ([`naves_core::water::openings`]) with their heights: as many side by
+/// side as the deck is wide.
+fn apron_objects(roads: &Roads) -> Vec<(PlacedObject, f64)> {
+    let slab = roads
+        .catalog
+        .as_ref()
+        .and_then(naves_core::bridgekind::panel_slab);
+    let mut slots: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut out = Vec::new();
+    for (apron, slab) in slab
+        .into_iter()
+        .flat_map(|slab| roads.aprons.iter().map(move |apron| (apron, slab)))
+    {
+        let width = 2.0 * apron.shape.deck_half_width;
+        let heading = (apron.second.0 - apron.first.0).atan2(apron.second.1 - apron.first.1);
+        let turn = if slab.along_x {
+            std::f64::consts::FRAC_PI_2
+        } else {
+            0.0
+        };
+        let slot = slots.entry(apron.stretch.as_str()).or_default();
+        // the first lies along the left edge, and the last one ends at the right one
+        let mut left = width / 2.0;
+        while left > -width / 2.0 + 0.01 {
+            let across = (left - slab.across / 2.0).max((slab.across - width) / 2.0);
+            left -= slab.across;
+            let Some(at) = apron.point(apron.length() / 2.0, across) else {
+                break;
+            };
+            out.push((
+                PlacedObject {
+                    id: Some(ObjectId {
+                        feature: apron.stretch.clone(),
+                        preset: APRON_PRESET.to_owned(),
+                        slot: *slot,
+                    }),
+                    model: slab.model.clone(),
+                    x: at.0,
+                    y: at.1,
+                    yaw: heading + turn,
+                    scale: 1.0,
+                },
+                panel_object_height(apron.deck_at(0.0), 1.0),
+            ));
+            *slot = slot.saturating_add(1);
+        }
+    }
+    out
+}
+
+/// How long a stretch of a river without water has to be to be told and to get pipes, in metres: less is a narrow place.
+const CLOSED_TOLD_M: f64 = 2.0;
+
+/// The pipes where the water of the streams and rivers runs into the ground of a road and out again
+/// ([`naves_core::water::mouths`]) on the finished `ground`, beside the `culverts` that are laid already, and the
+/// `river_closed` findings: every place where the ground closes a river, with its pipes. `sheets` is the water that is laid.
+fn water_mouths(
+    roads: &Roads,
+    sheets: &[naves_core::water::wet::WaterSheet],
+    culverts: &[naves_core::culvert::PlacedPipe],
+    ground: &Heightmap,
+) -> (Vec<naves_core::culvert::PlacedPipe>, Vec<Violation>) {
+    use naves_core::corridor::WaterClass;
+    use naves_core::water::crossings::ReachSpan;
+    let _span = tracing::debug_span!("fn.water_mouths").entered();
+    let Some(plan) = roads.water.as_ref() else {
+        return (Vec::new(), Vec::new());
+    };
+    let water = naves_core::water::wet::Sheets::of(sheets);
+    let seen = |p: (f64, f64)| {
+        water
+            .at(p)
+            .is_some_and(|(surface, _)| surface > ground.sample_game(p.0, p.1))
+    };
+    let extent = f64::from(ground.size.saturating_sub(1)) * f64::from(ground.cell_m);
+    let closed =
+        naves_core::water::openings::closed_rivers(&plan.network, &plan.levels, extent, &|p, _| {
+            seen(p)
+        });
+    let told =
+        |place: &&naves_core::water::openings::Closed| place.to_m - place.from_m > CLOSED_TOLD_M;
+    // a river runs into the ground where it is closed, whatever its crossings take
+    let mut spans = plan.spans.clone();
+    for reach in &plan.network.reaches {
+        if reach.class == WaterClass::River {
+            spans.remove(&reach.id);
+        }
+    }
+    for place in closed.iter().filter(told) {
+        spans
+            .entry(place.reach.clone())
+            .or_default()
+            .push(ReachSpan::left_out(place.from_m, place.to_m));
+    }
+    let laid: Vec<(f64, f64)> = culverts.iter().map(|p| (p.object.x, p.object.y)).collect();
+    let pipes = roads
+        .catalog
+        .as_ref()
+        .and_then(|catalog| catalog.pipe())
+        .map_or_else(Vec::new, |pipe| {
+            naves_core::water::mouths::pipe_mouths(
+                &plan.network,
+                &plan.levels,
+                &spans,
+                pipe,
+                &|p| ground.sample_game(p.0, p.1),
+                &seen,
+                &laid,
+            )
+        });
+    let findings = closed
+        .iter()
+        .filter(told)
+        .map(|place| {
+            let length = place.to_m - place.from_m;
+            let beside = pipes.iter().any(|pipe| {
+                (pipe.object.x - place.at.0).hypot(pipe.object.y - place.at.1)
+                    <= length / 2.0 + CLOSED_PIPE_M
+            });
+            Violation {
+                rule: Rule::RiverClosed,
+                at: place.at,
+                message: format!(
+                    "The river {} has no water over {length:.0} m: {}",
+                    place.reach,
+                    if beside {
+                        "it runs through the ground in a pipe there"
+                    } else {
+                        "it stops and goes on behind that"
+                    }
+                ),
+            }
+        })
+        .collect();
+    (pipes, findings)
+}
+
+/// How far from the end of a closed stretch a pipe of it lies at most, in metres.
+const CLOSED_PIPE_M: f64 = 10.0;
+
 /// The `bridge_end_hole` findings: every end of a bridge where the carriageway has neither the deck nor ground under it
 /// ([`naves_core::bridge_ends`]), on the finished `ground`.
 fn bridge_end_findings(
@@ -2776,7 +2960,8 @@ fn bridge_end_findings(
     let Some(catalog) = roads.catalog.as_ref() else {
         return Vec::new();
     };
-    let spans = bridge_spans(&roads.net, &roads.profiles.strips, catalog, &roads.graph);
+    let mut spans = bridge_spans(&roads.net, &roads.profiles.strips, catalog, &roads.graph);
+    spans.extend(roads.aprons.iter().cloned());
     let holes = naves_core::bridge_ends::end_holes(
         &roads.profiles.strips,
         &spans,
@@ -9429,6 +9614,17 @@ fn place_roads(
             raised.len()
         ));
     }
+    let mut opened = naves_core::water::openings::Opened::default();
+    if let Some(water) = dug.plan.as_ref() {
+        opened = open_rivers(
+            water,
+            (&profiles.strips, rail_track.as_ref(), &lot_patches),
+            (&spans, naves_core::bridgekind::panel_slab(&catalog)),
+            held,
+            &mut conformed.heightmap,
+            progress,
+        );
+    }
     // every bridge over water, measured on the heights the build ends up with (water plan Task 7)
     let under = water_at.as_ref().map(|water| {
         let decks = water_under_decks(&plan.graph, &plan.rails, water, &catalog);
@@ -9449,8 +9645,12 @@ fn place_roads(
     let mut water = dug.plan;
     if let (Some(plan), Some(carved)) = (water.as_mut(), dug.carved.as_ref()) {
         let rails = rail_track.as_ref().map_or(&[][..], |track| &track.strips);
-        plan.findings
-            .extend(ring_findings(carved, &conformed.heightmap, rails));
+        plan.findings.extend(ring_findings(
+            carved,
+            &conformed.heightmap,
+            rails,
+            &opened.dug,
+        ));
     }
     if let Some(plan) = water.as_mut() {
         plan.findings.extend(under.into_iter().flatten());
@@ -9473,6 +9673,8 @@ fn place_roads(
         grid_findings,
         corridor: plan.corridor,
         water,
+        aprons: opened.aprons,
+        under_aprons: opened.carried,
     })
 }
 
@@ -9498,12 +9700,13 @@ type Lowest = (f64, (f64, f64), f64, f64);
 /// where the final ground `ground` ends more than [`RING_UNDER_M`] under the surface the bank keeps in, and lower than what
 /// the carve made of it, and a railway of `rails` lies by it, the track shaped it so, and the water stands out of its bank
 /// there. Where the carve itself left it under the surface, and the track raised it or left it be, the track is not the
-/// reason and there is no finding. One `rail_in_water` per 50 m square, at the lowest place. A road is told where water
+/// reason and there is no finding, nor is there one where a river is `led_through` the ground. One `rail_in_water` per 50 m square, at the lowest place. A road is told where water
 /// lies on it ([`wet_findings`]).
 fn ring_findings(
     carved: &naves_core::water::beds::Carved,
     ground: &Heightmap,
     rails: &[RoadStrip],
+    led_through: &BTreeSet<usize>,
 ) -> Vec<Violation> {
     let size = usize::try_from(ground.size).unwrap_or(0);
     let cell = f64::from(ground.cell_m);
@@ -9513,6 +9716,9 @@ fn ring_findings(
     // the lowest place of every 50 m square: how far under the surface, where, and the surface there
     let mut squares: BTreeMap<(i64, i64), Lowest> = BTreeMap::new();
     for &(vertex, surface) in &carved.ring {
+        if led_through.contains(&vertex) {
+            continue;
+        }
         let (Some(&now), Some(&dug)) = (ground.h.get(vertex), carved.heightmap.h.get(vertex))
         else {
             continue;
@@ -9851,6 +10057,8 @@ fn empty_roads() -> Roads {
         rail_track: None,
         corridor: None,
         water: None,
+        aprons: Vec::new(),
+        under_aprons: BTreeMap::new(),
     }
 }
 
@@ -11476,41 +11684,26 @@ pub(crate) fn generate_in_pool(
     let pipes = pipe_objects(&roads.net.bridge_fits, &road_at);
     // what the build tells about its culverts follows the pipes that are laid
     let culverts_told = culvert_violations(&roads.net, &pipes);
-    // and the streams run into the fill of a road through a pipe of their own
-    let mouths = match (
-        &roads.water,
-        roads.catalog.as_ref().and_then(|catalog| catalog.pipe()),
-    ) {
-        (Some(plan), Some(pipe)) => {
-            let laid: Vec<(f64, f64)> = pipes.iter().map(|p| (p.object.x, p.object.y)).collect();
-            let sheets = water_surfaces.as_ref().map_or(&[][..], |w| &w.sheets);
-            let water = naves_core::water::wet::Sheets::of(sheets);
-            let seen = |p: (f64, f64)| {
-                water
-                    .at(p)
-                    .is_some_and(|(surface, _)| surface > heightmap.sample_game(p.0, p.1))
-            };
-            naves_core::water::mouths::pipe_mouths(
-                &plan.network,
-                &plan.levels,
-                &plan.spans,
-                pipe,
-                &road_at,
-                &seen,
-                &laid,
-            )
-        }
-        _ => Vec::new(),
-    };
+    // and the streams run into the fill of a road through a pipe of their own, and the rivers where the ground closes them
+    let (mouths, mut closed_water) = water_mouths(
+        &roads,
+        water_surfaces.as_ref().map_or(&[][..], |w| &w.sheets),
+        &pipes,
+        &heightmap,
+    );
     if !mouths.is_empty() {
         progress(&format!(
-            "Culvert mouths: {} pipes where streams run into the fill of a road or a track",
+            "Culvert mouths: {} pipes where streams and rivers run into the fill of a road or a track",
             mouths.len()
         ));
     }
     for pipe in pipes.into_iter().chain(mouths) {
         objects.push(pipe.object);
         heights.push(narrow(pipe.height));
+    }
+    for (slab, height) in apron_objects(&roads) {
+        objects.push(slab);
+        heights.push(narrow(height));
     }
     // the ground is painted below: the decided ground, then the lots (largest first), then the paths (a street that
     // lies in painted lots is not painted), then the road beds. The classes are the ones `paint_lots` is given: exactly
@@ -11909,12 +12102,15 @@ pub(crate) fn generate_in_pool(
     progress("Checking the roads");
     let (pieces, steep_paths, violations) = {
         let _span = tracing::debug_span!("stage.check_roads").entered();
-        let pieces = check_roads_on_terrain(
-            &roads.net,
-            &heightmap,
-            &base,
-            &side_slopes(&roads.net, &base),
-        );
+        // where slabs carry a road over the river, it is driven as on the ground that was dug away under them
+        let mut driven = std::borrow::Cow::Borrowed(&heightmap);
+        for (&vertex, &height) in &roads.under_aprons {
+            if let Some(h) = driven.to_mut().h.get_mut(vertex) {
+                *h = height;
+            }
+        }
+        let pieces =
+            check_roads_on_terrain(&roads.net, &driven, &base, &side_slopes(&roads.net, &base));
         let steep_paths = check_walkable(&features, &heightmap);
         let empty = Conformed {
             heightmap: heightmap.clone(),
@@ -12005,6 +12201,7 @@ pub(crate) fn generate_in_pool(
             let sheets = naves_core::water::wet::Sheets::of(&surfaces.sheets);
             tie_findings.extend(wet_findings(&roads, &rail_track, &sheets, &heightmap));
             tie_findings.append(&mut left_out_water);
+            tie_findings.append(&mut closed_water);
             tie_findings.extend(hanging_lake_findings(
                 &roads,
                 &surfaces.sheets,
@@ -12883,9 +13080,9 @@ mod tests {
             rank: naves_core::profile::RAIL_RANK,
         };
         // without a track beside it there is no finding: a road is told where water lies on it
-        let none = ring_findings(&carved, &flat(final_height), &[]);
+        let none = ring_findings(&carved, &flat(final_height), &[], &BTreeSet::new());
         assert!(none.is_empty(), "{none:?}");
-        ring_findings(&carved, &flat(final_height), &[track])
+        ring_findings(&carved, &flat(final_height), &[track], &BTreeSet::new())
     }
 
     fn beside_excess(a: &str, x: f64, over_m: f64) -> naves_core::corridor::BankExcess {

@@ -95,6 +95,7 @@ mod shore;
 mod stones;
 mod streambeds;
 
+pub(crate) use reaches::profile_at;
 
 pub use clamp::{
     LOWER_MIN_M, LOWER_STATION_M, LOWER_STATIONS_MAX, RIVER_DRAWN_M, lowered_levels,

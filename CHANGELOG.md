@@ -16,8 +16,8 @@ All notable changes to this project are documented here. The format follows
 - **Every build now has the rivers, streams and lakes of OpenStreetMap**, with beds dug into the terrain, the game's own
   water in them, and bridges, culverts, pipes and fords where roads and railways cross ([Water](docs/manual/src/water.md)).
   - **What to expect:** roads, streams and rivers give way to each other by some metres. Small streams are as narrow and
-    stony as on Chernarus, a creek that does not run all year is a dry bed. A river steeper than a rapid is dry, and where a
-    road crosses a river with too short a bridge, its fill still closes the river. What does not fit is under **Problems** and
+    stony as on Chernarus, a creek that does not run all year is a dry bed. A river steeper than a rapid is dry, and at a few places
+    the ground of roads still closes a river (`river_closed`). What does not fit is under **Problems** and
     in the report of the build.
   - Trees, bushes, forest objects and rocks keep out of the water and of dry beds; banks and shores are planted.
   - **It takes longer:** generating the Berchtesgaden example (`terrain_size` 2048, four cores) takes
@@ -25,6 +25,10 @@ All notable changes to this project are documented here. The format follows
     roads, tracks and water beside each other.
   - **A map without water:** `[water] build = false` in `naves.toml`.
   - The agent in the editor waits for the roads as long as they take, up to 30 minutes.
+
+- **Rivers run on where the ground of roads closed them**: under a short bridge, between two roads or
+  beside one the ground is dug open as far as no road gets a hole, and before a deck that is too short slabs carry the road.
+  Where that does not do, the river runs into the ground through a pipe on either side, and the new finding `river_closed` tells the place.
 
 - **Rivers without edges in their rapids**: the sheets of a river are fitted to
   each other where it falls and bends: tilted, moved a little or narrowed until no edge stands over the ground or the

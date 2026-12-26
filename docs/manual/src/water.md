@@ -140,14 +140,17 @@ not held down to the water beside it, so that the fill stands high enough for th
 The terrain has no holes, so at a culvert the water ends at the fill. Where a stream under 8 m runs into a fill that
 stands high and steep enough over the water, a concrete pipe 0.8 to 1.6 m wide sticks out of the fill there and has the
 stream in its lower part, and so it does on the other side. A lower or a flatter fill has no pipe: the stream ends under its bank.
+Where the ground closes a river, it gets such pipes too, against a flatter bank as well, up to four one behind the other where the bank covers them.
 
 The bed under a bridge goes up to its deck. Where that takes the ground from under the road at the end of the deck, the
 ground is raised to the road again, but not over another road. What stays open is a `bridge_end_hole`.
 
-Where the bridge is shorter than the river is wide, or other roads run close beside it, the ground under and beside the deck can
-close the river: the water ends before the road and goes on behind it. No finding tells this place. It gets rarer with a finer terrain: on
-the Berchtesgaden example 1.6 km of 13.7 km of river are closed at `terrain_size` 1024, 0.5 km at 2048 and 60 m at 4096, which
-takes no longer to generate there.
+Where a bridge is shorter than the river is wide, or roads run close beside each other, their ground can close the
+river. It is opened again: from the open water on one side to that on the other a way is dug over the heights of the terrain, up to 10 m beside
+the river's line, through ground that no track, lot or shape of yours stands on. Under a road it goes only so far that the ground lies at most
+30 cm under the carriageway. Where the deck itself is too short for that, up to three more slabs carry the road before it.
+Where all this finds no way the river stays closed, with a pipe on either side where the bank has room for one, and `river_closed` tells the place.
+A finer terrain has fewer of them.
 
 ## Room for roads and railways
 
@@ -191,6 +194,7 @@ All are explained in [Troubleshooting](troubleshooting.md).
 | `water_clearance` | a bridge deck is less than 2 m over the water |
 | `water_above_road` | water beside a road and above it was left out, or still stands there |
 | `bridge_end_hole` | the road at the end of a bridge has neither deck nor ground under it |
+| `river_closed` | a river has no water over more than 2 m, mostly because the ground of roads closes it |
 | `road_in_water`, `rail_in_water` | water lies on a road, lot or track (more than 5 cm over the finished ground), or a track is below the bank beside it |
 | `trackbed_gives_way` | the trackbed of an abandoned railway is interrupted, because a river across it or beside it needs the ground for its bed |
 | `road_over_water`, `rail_bridge_not_built` | a causeway, with the reason no bridge was built |
