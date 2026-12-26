@@ -51,6 +51,12 @@ const RISE_MAX: f64 = 0.0;
 /// How often all sheets are gone through at most.
 const ROUNDS: usize = 12;
 
+/// How much work goes into one sheet at most, over all rounds, and into each sheet on average. Counted in places looked at in one
+/// plane, never timed, so that every machine stops at the same place. Rivers that keep clear of each other are far below both; where many lie
+/// on top of each other, the sheets are left as they lie then.
+const WORK_OF_ONE: u64 = 20_000_000;
+const WORK_OF_EACH: u64 = 2_000_000;
+
 /// How much a sheet is changed at a time: its height in metres, its slope and its lean, its direction in degrees, its place in
 /// metres, and its size.
 const HEIGHTS_M: [f64; 8] = [0.05, -0.05, 0.1, -0.1, 0.2, -0.2, 0.4, -0.4];
@@ -219,6 +225,23 @@ struct Wet {
     line: bool,
 }
 
+/// A place on the edge of a sheet that may show: how high the edge stands over the ground there, its height, and the highest water
+/// beside it of the sheets that stay as they are.
+struct Shown {
+    at: Pt,
+    height: f64,
+    over: f64,
+    water: f64,
+}
+
+/// What stays the same however one sheet lies, so that each way of it is looked at quickly.
+struct Around {
+    /// Of each sheet near it, in their order: the length of edge a place stands for, and the places. `None` for the sheet itself.
+    edges: Vec<Option<Vec<(f64, Shown)>>>,
+    /// The places that would be dry without it, and the water there.
+    wet: Vec<(Wet, f64)>,
+}
+
 /// A sheet, by its place in the list, that is looked at as if it lay so, or as if it were left out.
 type Tried = Option<(usize, Option<Plate>)>;
 
@@ -260,14 +283,11 @@ impl Scene<'_> {
         best
     }
 
-    /// What the edges of the sheet `own` cost.
-    fn edges(&self, own: usize, tried: Tried) -> f64 {
-        let (Some(plate), Some(near)) = (self.plate(own, tried), self.near.get(own)) else {
-            return 0.0;
-        };
-        let mut cost = 0.0;
+    /// Hands `each` the places on the edge of `plate` that stand over the ground: the length of edge a place stands for, where it is, its
+    /// height, and how high over the ground.
+    fn along_edges(&self, plate: &Plate, mut each: impl FnMut(f64, Pt, f64, f64)) {
         for (length, across) in [(plate.half.0, false), (plate.half.1, true)] {
-            let steps = (2.0 * length / EDGE_STEP_M).ceil().clamp(2.0, 200.0);
+            let steps = edge_steps(length);
             let metres = 2.0 * length / steps;
             let mut k = 0.0;
             while k <= steps {
@@ -288,43 +308,124 @@ impl Scene<'_> {
                     if over.is_nan() || over <= GROUND_FREE_M {
                         continue;
                     }
-                    let step = height - self.water(near, own, p, TOUCH_M, tried);
-                    if step > WATER_FREE_M {
-                        cost += metres * (EDGE_SHOWN + over.min(step));
-                    }
+                    each(metres, p, height, over);
                 }
             }
         }
+    }
+
+    /// What the edges of the sheet `own` cost where it lies as `plate`.
+    fn edges(&self, own: usize, plate: &Plate, near: &[usize]) -> f64 {
+        let mut cost = 0.0;
+        self.along_edges(plate, |metres, p, height, over| {
+            let step = height - self.water(near, own, p, TOUCH_M, None);
+            if step > WATER_FREE_M {
+                cost += metres * (EDGE_SHOWN + over.min(step));
+            }
+        });
         cost
     }
 
-    /// What it costs that the places near the sheet `own` are dry now.
-    fn dried(&self, own: usize, tried: Tried) -> f64 {
-        let (Some(wet), Some(near)) = (self.wet.get(own), self.near.get(own)) else {
-            return 0.0;
-        };
-        let mut cost = 0.0;
-        for place in wet {
-            let depth = self.water(near, usize::MAX, place.at, 0.0, tried) - place.ground;
-            cost += match place.line {
-                true => DRY_ON_THE_LINE * (1.0 - depth / LINE_DEPTH_M).clamp(0.0, 1.0),
-                false if depth <= super::super::wet::SEEN_M => DRY_ELSEWHERE,
-                false => 0.0,
-            };
-        }
-        cost
+    /// What stays the same around the sheet `own` however it lies.
+    fn around(&self, own: usize) -> Around {
+        let near = self.near_of(own);
+        let without = Some((own, None));
+        let edges = near
+            .par_iter()
+            .map(|&index| {
+                if index == own {
+                    return None;
+                }
+                let mut places = Vec::new();
+                if let Some(plate) = self.plate(index, None) {
+                    let beside = self.near_of(index);
+                    self.along_edges(&plate, |metres, at, height, over| {
+                        let water = self.water(beside, index, at, TOUCH_M, without);
+                        // more water beside it only hides more of it
+                        if height - water > WATER_FREE_M {
+                            places.push((
+                                metres,
+                                Shown {
+                                    at,
+                                    height,
+                                    over,
+                                    water,
+                                },
+                            ));
+                        }
+                    });
+                }
+                Some(places)
+            })
+            .collect();
+        let wet = self.wet.get(own).map_or(&[][..], Vec::as_slice);
+        let wet = wet
+            .iter()
+            .map(|place| {
+                let water = self.water(near, usize::MAX, place.at, 0.0, without);
+                (*place, water)
+            })
+            .filter(|(place, water)| dry_costs(place, *water) > 0.0)
+            .collect();
+        Around { edges, wet }
     }
 
     /// What everything costs that the sheet `own` has a part in, where it lies as `plate`, or is left out.
-    fn cost(&self, own: usize, plate: Option<Plate>) -> f64 {
+    fn cost(&self, own: usize, plate: Option<Plate>, around: &Around) -> f64 {
         let Some(given) = self.given.get(own) else {
             return f64::INFINITY;
         };
-        let tried = Some((own, plate));
         let raised = plate.map_or(0.0, |plate| plate.surface - given.surface);
-        let near = self.near.get(own).map_or(&[][..], Vec::as_slice);
-        let edges: f64 = near.iter().map(|&index| self.edges(index, tried)).sum();
-        edges + self.dried(own, tried) + RAISED * raised.max(0.0) + LOWERED * (-raised).max(0.0)
+        let over = |at: Pt, past: f64, water: f64| {
+            plate
+                .and_then(|plate| plate.at(at, past))
+                .map_or(water, |own| water.max(own))
+        };
+        let of_edge = |places: &Option<Vec<(f64, Shown)>>| {
+            let Some(places) = places else {
+                return plate.map_or(0.0, |plate| self.edges(own, &plate, self.near_of(own)));
+            };
+            let mut cost = 0.0;
+            for (metres, place) in places {
+                let step = place.height - over(place.at, TOUCH_M, place.water);
+                if step > WATER_FREE_M {
+                    cost += metres * (EDGE_SHOWN + place.over.min(step));
+                }
+            }
+            cost
+        };
+        let edges: f64 = around.edges.iter().map(of_edge).sum();
+        let mut dried = 0.0;
+        for (place, water) in &around.wet {
+            dried += dry_costs(place, over(place.at, 0.0, *water));
+        }
+        edges + dried + RAISED * raised.max(0.0) + LOWERED * (-raised).max(0.0)
+    }
+
+    /// The sheets near the sheet `own`, itself among them.
+    fn near_of(&self, own: usize) -> &[usize] {
+        self.near.get(own).map_or(&[][..], Vec::as_slice)
+    }
+
+    /// The work of [`Scene::around`] and of one [`Scene::cost`] of the sheet `own`, at most, in places looked at in one plane.
+    fn work(&self, own: usize) -> (u64, u64) {
+        let near = self.near_of(own);
+        let wet = count(self.wet.get(own).map_or(0, Vec::len));
+        let (mut around, mut cost) = (wet.saturating_mul(count(near.len())), wet);
+        for &index in near {
+            let Some(plate) = self.plate(index, None) else {
+                continue;
+            };
+            let places = edge_places(&plate);
+            let beside = places.saturating_mul(count(self.near_of(index).len()));
+            if index == own {
+                cost = cost.saturating_add(beside);
+            } else {
+                around = around.saturating_add(beside);
+                cost = cost.saturating_add(places);
+            }
+        }
+        (around, cost)
     }
 
     /// Whether the sheet `own` may lie as `plate`.
@@ -365,8 +466,7 @@ impl Scene<'_> {
         let Some((plate, row)) = self.sheets.get(own).map(|sheet| (sheet.plate, sheet.row)) else {
             return;
         };
-        let near = self.near.get(own).map_or(&[][..], Vec::as_slice);
-        for other in near.iter().filter(|&&index| index != own) {
+        for other in self.near_of(own).iter().filter(|&&index| index != own) {
             let Some(other) = self.sheets.get(*other).filter(|sheet| !sheet.gone) else {
                 continue;
             };
@@ -436,22 +536,37 @@ impl Scene<'_> {
         }
     }
 
-    /// Changes the sheet `own` to the best way there is. Whether it got better.
-    fn improve(&mut self, own: usize, barred: &dyn Fn(usize, &Plate) -> bool) -> bool {
+    /// Changes the sheet `own` to the best way there is. Whether it got better. What it takes is taken off `work`; a sheet that has not
+    /// enough of it left stays as it lies.
+    fn improve(
+        &mut self,
+        own: usize,
+        work: &mut Work,
+        barred: &dyn Fn(usize, &Plate) -> bool,
+    ) -> bool {
         let Some(had) = self.sheets.get(own).filter(|sheet| !sheet.gone) else {
             return false;
         };
-        let before = self.cost(own, Some(had.plate));
+        let (plate, spare) = (had.plate, had.spare);
+        let (first, each) = self.work(own);
+        if !work.take(own, first.saturating_add(each)) {
+            return false;
+        }
+        let around = self.around(own);
+        let before = self.cost(own, Some(plate), &around);
         if before < BETTER {
             return false;
         }
-        let mut ways = vec![None; usize::from(had.spare)];
+        let mut ways = vec![None; usize::from(spare)];
         self.ways(own, &mut ways);
+        ways.retain(|way| way.is_none_or(|way| self.allowed(own, &way)));
+        if !work.take(own, each.saturating_mul(count(ways.len()))) {
+            return false;
+        }
         let mut better: Vec<(f64, usize, Option<Plate>)> = ways
             .into_par_iter()
             .enumerate()
-            .filter(|(_, way)| way.is_none_or(|way| self.allowed(own, &way)))
-            .map(|(index, way)| (self.cost(own, way), index, way))
+            .map(|(index, way)| (self.cost(own, way, &around), index, way))
             .filter(|(cost, _, _)| *cost < before - BETTER)
             .collect();
         better.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -469,11 +584,69 @@ impl Scene<'_> {
     }
 }
 
+/// How many steps an edge of half the length `half` is read in.
+fn edge_steps(half: f64) -> f64 {
+    (2.0 * half / EDGE_STEP_M).ceil().clamp(2.0, 200.0)
+}
+
+/// How many places the edges of `plate` are read at.
+fn edge_places(plate: &Plate) -> u64 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "from 2 to 200, or no number, which becomes 0"
+    )]
+    let places = |half: f64| 2 * (edge_steps(half) as u64 + 1);
+    places(plate.half.0) + places(plate.half.1)
+}
+
+fn count(of: usize) -> u64 {
+    u64::try_from(of).unwrap_or(u64::MAX)
+}
+
+/// What it costs that `place` has its water at the height `water` only.
+fn dry_costs(place: &Wet, water: f64) -> f64 {
+    let depth = water - place.ground;
+    match place.line {
+        true => DRY_ON_THE_LINE * (1.0 - depth / LINE_DEPTH_M).clamp(0.0, 1.0),
+        false if depth <= super::super::wet::SEEN_M => DRY_ELSEWHERE,
+        false => 0.0,
+    }
+}
+
+/// The work that is left for each sheet and for all together.
+struct Work {
+    each: Vec<u64>,
+    all: u64,
+}
+
+impl Work {
+    fn of(sheets: usize, one: u64, average: u64) -> Work {
+        Work {
+            each: vec![one; sheets],
+            all: average.saturating_mul(count(sheets)),
+        }
+    }
+
+    /// Takes `work` for the sheet `own`. `false`, and nothing taken, where there is not enough left.
+    fn take(&mut self, own: usize, work: u64) -> bool {
+        let Some(own) = self.each.get_mut(own) else {
+            return false;
+        };
+        let (Some(one), Some(all)) = (own.checked_sub(work), self.all.checked_sub(work)) else {
+            return false;
+        };
+        (*own, self.all) = (one, all);
+        true
+    }
+}
+
 /// The places near each sheet that are wet now: a lattice, and the lines the sheets were laid for.
 fn wet_places(scene: &Scene<'_>, own: usize) -> Vec<Wet> {
-    let (Some(sheet), Some(near)) = (scene.sheets.get(own), scene.near.get(own)) else {
+    let Some(sheet) = scene.sheets.get(own) else {
         return Vec::new();
     };
+    let near = scene.near_of(own);
     if sheet.sizes.is_none() {
         return Vec::new();
     }
@@ -534,6 +707,18 @@ pub(super) fn refit(
     base: &Heightmap,
     given: &[Fitted],
     (sheets, fresh): (Vec<Fitted>, usize),
+    barred: &dyn Fn(usize, &Plate) -> bool,
+) -> Vec<Fitted> {
+    let mut work = Work::of(sheets.len(), WORK_OF_ONE, WORK_OF_EACH);
+    refit_within(base, given, (sheets, fresh), &mut work, barred)
+}
+
+/// [`refit`] with no more than `work`.
+fn refit_within(
+    base: &Heightmap,
+    given: &[Fitted],
+    (sheets, fresh): (Vec<Fitted>, usize),
+    work: &mut Work,
     barred: &dyn Fn(usize, &Plate) -> bool,
 ) -> Vec<Fitted> {
     let count = sheets.len();
@@ -602,11 +787,11 @@ pub(super) fn refit(
             if !waiting.get_mut(own).is_some_and(std::mem::take) {
                 continue;
             }
-            if !scene.improve(own, barred) {
+            if !scene.improve(own, work, barred) {
                 continue;
             }
             any = true;
-            for &index in scene.near.get(own).map_or(&[][..], Vec::as_slice) {
+            for &index in scene.near_of(own) {
                 let moves = scene.sheets.get(index).is_some_and(|s| s.sizes.is_some());
                 if let Some(slot) = waiting.get_mut(index) {
                     *slot = moves;
@@ -618,4 +803,93 @@ pub(super) fn refit(
         }
     }
     scene.sheets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `rivers` side by side, `apart` metres from each other, of `pieces` sheets each that step down and turn a little.
+    fn rivers(rivers: u32, apart: f64, pieces: u32) -> (Heightmap, Vec<Fitted>) {
+        let base = Heightmap {
+            size: 257,
+            cell_m: 2.0,
+            h: vec![100.0; 257 * 257],
+        };
+        let mut sheets = Vec::new();
+        for river in 0..rivers {
+            for piece in 0..pieces {
+                let turn = (f64::from(piece * 7 % 5) - 2.0) * 0.12;
+                let along = 40.0 + f64::from(piece) * 11.0;
+                let middle = (150.0 + f64::from(river) * apart, along);
+                sheets.push(Fitted {
+                    plate: Plate {
+                        middle,
+                        dir: (turn.sin(), turn.cos()),
+                        half: (6.0, 12.0),
+                        surface: 101.0 - f64::from(piece) * 0.1 + f64::from(river) * 0.17,
+                        slope: -0.02,
+                        bank: 0.0,
+                    },
+                    sizes: Some((0.7, 1.3)),
+                    row: None,
+                    along: true,
+                    spare: false,
+                    gone: false,
+                    span: Some(((middle.0, along - 5.5), (middle.0, along + 5.5))),
+                });
+            }
+        }
+        (base, sheets)
+    }
+
+    fn run(base: &Heightmap, sheets: &[Fitted], work: &mut Work) -> Vec<Plate> {
+        refit_within(base, sheets, (sheets.to_vec(), 0), work, &|_, _| false)
+            .iter()
+            .map(|sheet| sheet.plate)
+            .collect()
+    }
+
+    #[test]
+    fn a_river_on_its_own_is_fitted_far_below_the_limit() {
+        let (base, sheets) = rivers(1, 0.0, 20);
+        let (mut limited, mut free) = (
+            Work::of(sheets.len(), WORK_OF_ONE, WORK_OF_EACH),
+            Work::of(sheets.len(), u64::MAX, u64::MAX),
+        );
+        let had = limited.all;
+        let fitted = run(&base, &sheets, &mut limited);
+        assert_eq!(fitted, run(&base, &sheets, &mut free));
+        assert_ne!(fitted, sheets.iter().map(|s| s.plate).collect::<Vec<_>>());
+        assert!(
+            had - limited.all < had / 3,
+            "{} of {had}",
+            had - limited.all
+        );
+    }
+
+    #[test]
+    fn the_work_on_rivers_on_top_of_each_other_ends_at_the_limit_at_the_same_place_every_time() {
+        let (base, sheets) = rivers(4, 2.0, 12);
+        let work = || Work::of(sheets.len(), 3_000_000, 1_500_000);
+        let (mut one, mut two) = (work(), work());
+        let fitted = run(&base, &sheets, &mut one);
+        assert_eq!(fitted, run(&base, &sheets, &mut two));
+        assert_eq!(one.all, two.all);
+        let mut free = Work::of(sheets.len(), u64::MAX / 2, u64::MAX);
+        let had = free.all;
+        run(&base, &sheets, &mut free);
+        assert!(
+            had - free.all > work().all,
+            "the limit was not reached: {}",
+            had - free.all
+        );
+    }
+
+    #[test]
+    fn a_sheet_without_work_left_stays_as_it_lies() {
+        let (base, sheets) = rivers(2, 2.0, 6);
+        let fitted = run(&base, &sheets, &mut Work::of(sheets.len(), 10, 10));
+        assert_eq!(fitted, sheets.iter().map(|s| s.plate).collect::<Vec<_>>());
+    }
 }

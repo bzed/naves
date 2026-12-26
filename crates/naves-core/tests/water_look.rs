@@ -562,3 +562,52 @@ fn a_river_that_flows_into_lower_water_is_a_step_that_is_told() {
     assert_eq!(surfaces.counts.steps, 1);
     const { assert!(STEP_JOINT_M < 0.5) };
 }
+
+/// `rivers` rivers `apart` metres from each other, `length` metres long, that wind side by side and fall by 6 %.
+fn side_by_side(rivers: u32, apart: f64, length: f64) -> (FlowNetwork, Heightmap) {
+    let base = grid(2.0, length + 200.0, |_, y| 500.0 - 0.06 * y);
+    let bends = [0.0, 35.0, -20.0, 40.0, -35.0, 10.0, -45.0];
+    let turns: Vec<f64> = (45..)
+        .step_by(45)
+        .take_while(|&at| f64::from(at) <= length)
+        .zip(bends.into_iter().cycle())
+        .map(|(_, turn)| turn)
+        .collect();
+    let mut reaches = Vec::new();
+    for river in 0..rivers {
+        let line = bent_line(
+            (length / 2.0 + f64::from(river) * apart, 100.0),
+            &turns,
+            45.0,
+        );
+        let id = format!("{}#0", river + 1);
+        let mut reach = one_reach(&id, WaterClass::River, 14.0, line).reaches;
+        let nodes = [i64::from(river) * 2 + 1, i64::from(river) * 2 + 2];
+        for reach in &mut reach {
+            reach.nodes = nodes;
+        }
+        reaches.append(&mut reach);
+    }
+    let net = FlowNetwork {
+        reaches,
+        lakes: Vec::new(),
+        confluences: Vec::new(),
+    };
+    (net, base)
+}
+
+/// Every sheet of these rivers has many others near it, which is what the fit has its limit of work for. No place may be dry
+/// for it.
+#[test]
+fn rivers_that_run_on_top_of_each_other_have_water_all_along() {
+    let (net, base) = side_by_side(5, 2.0, 300.0);
+    let (surfaces, _) = lay(&net, &base, &Beside::NOTHING);
+    for reach in &net.reaches {
+        let dry = reach
+            .points
+            .iter()
+            .filter(|&&p| water_at(&surfaces.sheets, p).is_none())
+            .count();
+        assert_eq!(dry, 0, "{} is dry at {dry} of its points", reach.id);
+    }
+}

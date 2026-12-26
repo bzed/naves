@@ -746,6 +746,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Rivers that OpenStreetMap draws right beside each other no longer keep the build busy for minutes: the fitting of the water's
+  pieces has a limit.
 - **Roads no longer stop at a river where the bridge is tagged as a driveway**: a driveway or parking aisle with a
   bridge that is the way from one road to another is built as a road, with the driveways that lead to it. An aisle in a
   car park, or one that only comes back to its own road, stays painted. It used to be
