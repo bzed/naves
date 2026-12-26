@@ -39,7 +39,7 @@ Maintainer's decisions (2026-12-24):
   the model to place an object. `pack_mod` writes one archive, `addons/naves_<world>.pbo`, and signs it with the key
   of the project. The world's `requiredAddons` come from `plant_archives_of`.
 - **Lean.** A bush leans by a small random angle (`bush_tilt`). No plant follows the slope of the ground.
-- **The vegetation stage is off** (`VEGETATION_ENABLED = false`) until railways and water are done.
+- **The vegetation stage is off** (`VEGETATION_ENABLED = false`) until railways and water are done. (State of 2026-12-24; it is on since 2026-12-25.)
 - **dayzmake** reads and writes MLOD models. Its MLOD toolkit is being built now: JSON import, conversion from
   Blender axes, mass and memory points, and `model check`. Issue dayzmake#181 asks for a check that collision parts
   are convex.

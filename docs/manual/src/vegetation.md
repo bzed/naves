@@ -8,11 +8,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 > Every build plants the vegetation, the [forest objects](#forest-objects) and the [rocks](#rocks). They need the
 > plant archives of the DayZ Server install (`addons/plants.pbo`, and `plants_bliss.pbo` and the DLC archives where
-> installed). Without `plants.pbo`, or when a listed [tree cover file](#measured-tree-cover) cannot be read, a build stops
-> and names the file; the editor and the MCP server still make the map, without all three, and say so in a warning. With
-> the densities at 0 the files are not needed, see [Turning them off](#turning-them-off). They make the map slower to
-> build: on the Berchtesgaden example, generating it takes about 92 seconds instead of 50, also each time the editor
-> builds the roads again.
+> installed; the *Pinus mugo* that come with Náves do not replace them). Without `plants.pbo`, or when a listed
+> [tree cover file](#measured-tree-cover) cannot be read, a build stops and names the file; the editor and the MCP
+> server still make the map, without all three, and say so in a warning. With the densities at 0 the files are not
+> needed, see [Turning them off](#turning-them-off). They make the map slower to build: on the Berchtesgaden example,
+> generating it takes about 92 seconds instead of 50, also each time the editor builds the roads again.
 
 Náves plants forests, scrub, orchards, hedges, tree rows and single trees from land cover and OpenStreetMap, on the map
 **as built**: after the roads, rails, waterways, buildings, lots and your own objects are placed. Nothing is placed
@@ -206,7 +206,8 @@ and when your `vegetation-tags.toml` [takes one of the two models away](#taking-
 `naves\plants\pinus_mugo\b_pinusmugo_full.p3d`, the same paths in every world. The tag file marks both with `belt`, so
 nothing but the belt chooses them automatically; a `[[fill]]` that names one plants it anywhere, and a tree edit may put
 one in the place of any plant. When a world has at least one of them, the build puts a second archive beside that of the
-world, `addons/naves_plants.pbo`, signed with the same key, and the world requires its addon `Naves_Plants`. A world
+world, `addons/naves_plants.pbo`, signed with the same key, and the world requires its addon `Naves_Plants`. The archive
+is part of the mod of the world: players and servers need nothing more than that mod and its key. A world
 without them has no second archive. A world with the name `plants` cannot use them, because its own archive has that
 file name. The models, their textures and the scripts that make them are in the folder `models/` of the source code
 under CC0: you may take, change and use them elsewhere, without naming anyone.
@@ -430,8 +431,8 @@ hunting stands and feeding places of OpenStreetMap are still built. The ground s
 painted, and [steep earthwork is rock](ground.md#ground-under-the-vegetation).
 
 A tree that you moved or replaced yourself stays at density 0. `plants.pbo` is needed then only for such a tree, if its
-model is in that archive. With all the densities above at 0, a listed tree cover file that cannot be read is no error
-either, only a warning. The files are still credited.
+model is in that archive; Náves' own plants need none of the game's. With all the densities above at 0, a listed tree
+cover file that cannot be read is no error either, only a warning. The files are still credited.
 
 ## Hedges and roadside trees move with the road
 

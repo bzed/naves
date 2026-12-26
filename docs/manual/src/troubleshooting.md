@@ -563,7 +563,8 @@ The DayZ Server install is missing, incomplete or not where Náves looks. Set `D
 the vegetation, forest objects and rocks and warn about it (*the vegetation, the forest objects and the rocks are left
 out: ...*, in the log and under **Problems**). Your edits of trees, forest objects and
 rocks wait meanwhile (*... edit(s) of trees wait until the vegetation is built*); nothing is lost. With
-`[vegetation] density = 0` the file is needed only when you moved or replaced a tree.
+`[vegetation] density = 0` the file is needed only when you moved a tree or replaced it with one of the game's. Náves' own
+plants are left out with the others.
 
 **`<file>: cannot read the file: ...`, `<file>: cannot decode GeoTIFF: ...` or `<file>: unsupported tree cover file: ...`
 (the build stops)**
