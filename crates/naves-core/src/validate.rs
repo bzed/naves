@@ -357,7 +357,8 @@ pub enum Rule {
     /// names the bridge, how much of the road is open and how deep.
     BridgeEndHole,
     /// The ground closes a river ([`crate::water::openings::closed_rivers`]): no water is seen over a stretch of it. The message
-    /// names the river, how long the stretch is and whether pipes lead in and out of it.
+    /// names the river, how long the stretch is and whether a pipe at the mouth of a river or stream lies near it, on one side at
+    /// least.
     RiverClosed,
     /// A power line that is not built through at a place: a pole found no place, or an edit took one (warning).
     PowerLineInterrupted,

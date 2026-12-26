@@ -763,6 +763,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Edits of concrete pipes work**: a pipe under a road, or a slab that carries a road before a short deck,
+  is gone when you delete it, and is that one object at its height when you move, turn or replace it. Before, the pipe
+  stayed, a moved one stood there twice, and an `orphaned_edit` came with it.
 - **A cancelled call of an agent leaves no stale roads**: when it had started the generation, the roads from before
   your last edit came back and passed for the current ones, so that `objects_list` and `object_edit` worked on
   old objects. They ask for the roads to be built again now.

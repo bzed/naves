@@ -780,6 +780,11 @@ without a warning.
 
 The same rules apply to the entries of `edits/overrides.toml`, which is the old form of the same edits.
 
+The concrete pipes (`culvert/`) and the slabs that carry a road before a short deck (`apron/`) stay at the height the build laid
+them at when you move, turn or replace them, as bridges do; for a pipe at quite another height delete it and place the model there.
+Their numbers run on along a bridge or a river: when a build lays one more pipe before the one you edited, the edit goes with
+the number, so look at your edits there after a change of the roads.
+
 The poles and towers of [power lines](power-lines.md#editing-poles-and-towers) (names that start with `power/`) are different: their edits
 match by name only, whatever the model and however far they have moved, and an edit whose pole is gone places
 nothing. While the power line stage is off, as it is now, these edits wait in the file.

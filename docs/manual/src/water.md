@@ -153,6 +153,10 @@ the river's line, through ground that no track, lot or shape of yours stands on.
 Where all this finds no way the river stays closed, with a pipe on either side where the bank has room for one, and `river_closed` tells the place.
 A finer terrain has fewer of them.
 
+The pipes and the slabs can be moved, turned, replaced and deleted like any object
+([Changing what the build made](gui.md#changing-what-the-build-made)). They keep the height they were laid at. The ground is dug
+all the same: without its slab the road has a hole there, which `bridge_end_hole` tells.
+
 ## Room for roads and railways
 
 Before the levels are solved, the corridor step may move a stream, creek or river sideways (at most 10 m, a river at most

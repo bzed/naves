@@ -2860,26 +2860,26 @@ fn hanging_lake_findings(
 /// The preset of the slabs under a road before the end of a deck.
 const APRON_PRESET: &str = "apron";
 
-/// The slabs that carry a road before the end of a deck ([`naves_core::water::openings`]) with their heights: as many side by
-/// side as the deck is wide.
-fn apron_objects(roads: &Roads) -> Vec<(PlacedObject, f64)> {
-    let slab = roads
-        .catalog
-        .as_ref()
-        .and_then(naves_core::bridgekind::panel_slab);
+/// How far the model of `slab` is turned from the heading of the road it lies along.
+fn slab_turn(slab: &naves_core::catalog::Slab) -> f64 {
+    if slab.along_x {
+        std::f64::consts::FRAC_PI_2
+    } else {
+        0.0
+    }
+}
+
+/// The slabs that carry a road before the end of a deck ([`naves_core::water::openings`]), each with its height and the number
+/// of its apron: as many side by side as the deck is wide.
+fn apron_objects(
+    aprons: &[BridgeSpan],
+    slab: &naves_core::catalog::Slab,
+) -> Vec<(PlacedObject, f64, usize)> {
     let mut slots: BTreeMap<&str, u32> = BTreeMap::new();
     let mut out = Vec::new();
-    for (apron, slab) in slab
-        .into_iter()
-        .flat_map(|slab| roads.aprons.iter().map(move |apron| (apron, slab)))
-    {
+    for (index, apron) in aprons.iter().enumerate() {
         let width = 2.0 * apron.shape.deck_half_width;
         let heading = (apron.second.0 - apron.first.0).atan2(apron.second.1 - apron.first.1);
-        let turn = if slab.along_x {
-            std::f64::consts::FRAC_PI_2
-        } else {
-            0.0
-        };
         let slot = slots.entry(apron.stretch.as_str()).or_default();
         // the first lies along the left edge, and the last one ends at the right one
         let mut left = width / 2.0;
@@ -2899,10 +2899,11 @@ fn apron_objects(roads: &Roads) -> Vec<(PlacedObject, f64)> {
                     model: slab.model.clone(),
                     x: at.0,
                     y: at.1,
-                    yaw: heading + turn,
+                    yaw: heading + slab_turn(slab),
                     scale: 1.0,
                 },
                 panel_object_height(apron.deck_at(0.0), 1.0),
+                index,
             ));
             *slot = slot.saturating_add(1);
         }
@@ -2910,18 +2911,154 @@ fn apron_objects(roads: &Roads) -> Vec<(PlacedObject, f64)> {
     out
 }
 
+/// What still carries the road before the decks once the user has edited the slabs.
+#[derive(Default)]
+struct Carrying {
+    /// The aprons whose slabs lie as they were laid, and each slab that is left of the others, where it lies now.
+    spans: Vec<BridgeSpan>,
+    /// The places the slabs are gone from, each as the slab that lay there.
+    gaps: Vec<BridgeSpan>,
+}
+
+impl Carrying {
+    /// Of the `slabs` of `aprons` ([`apron_objects`]), whose objects are now the ones of `placed`.
+    fn of(
+        aprons: &[BridgeSpan],
+        slab: &naves_core::catalog::Slab,
+        slabs: &[(PlacedObject, f64, usize)],
+        placed: &[PlacedObject],
+    ) -> Carrying {
+        let mut carrying = Carrying {
+            spans: Vec::new(),
+            gaps: Vec::new(),
+        };
+        let now: BTreeMap<&ObjectId, &PlacedObject> = placed
+            .iter()
+            .filter_map(|object| Some((object.id.as_ref()?, object)))
+            .collect();
+        for (index, apron) in aprons.iter().enumerate() {
+            let of_it: Vec<(&PlacedObject, Option<&PlacedObject>)> = slabs
+                .iter()
+                .filter(|(.., of)| *of == index)
+                .map(|(laid, ..)| (laid, laid.id.as_ref().and_then(|id| now.get(id).copied())))
+                .collect();
+            if of_it.iter().all(|(laid, left)| *left == Some(*laid)) {
+                carrying.spans.push(apron.clone());
+                continue;
+            }
+            // the part of the apron that one slab is; another model carries nothing that is known
+            let part = |object: &PlacedObject| {
+                let (sin, cos) = (object.yaw - slab_turn(slab)).sin_cos();
+                let half = slab.along / 2.0;
+                let mut span = apron.clone();
+                (span.first.0, span.first.1) = (object.x - sin * half, object.y - cos * half);
+                (span.second.0, span.second.1) = (object.x + sin * half, object.y + cos * half);
+                span.shape.deck_half_width = slab.across / 2.0;
+                span
+            };
+            let left = of_it.iter().filter_map(|(_, left)| *left);
+            let left: Vec<BridgeSpan> = left
+                .filter(|object| object.model == slab.model)
+                .map(part)
+                .collect();
+            // a slab that was only pushed a little still lies over its place
+            let covered = |at: (f64, f64)| {
+                left.iter().any(|span| {
+                    span.locate(at).is_some_and(|(along, across)| {
+                        (0.0..=span.length()).contains(&along)
+                            && across.abs() <= span.shape.deck_half_width
+                    })
+                })
+            };
+            let gone = of_it.iter().filter(|(laid, _)| !covered((laid.x, laid.y)));
+            carrying.gaps.extend(gone.map(|(laid, _)| part(laid)));
+            carrying.spans.extend(left);
+        }
+        carrying
+    }
+
+    /// Whether the ground at `p` can be seen by a road over a gap, on a terrain with cells of `cell_m`.
+    fn is_open(&self, p: (f64, f64), cell_m: f64) -> bool {
+        self.gaps.iter().any(|gap| {
+            gap.locate(p).is_some_and(|(along, across)| {
+                (-cell_m..=gap.length() + cell_m).contains(&along)
+                    && across.abs() <= gap.shape.deck_half_width + cell_m
+            })
+        })
+    }
+}
+
+/// What the build lays last, the pipes and the slabs, with the user's edits of them.
+struct LaidLast {
+    /// The objects with the heights they stand at.
+    placed: Vec<(PlacedObject, f64)>,
+    /// The edits that found no object.
+    orphans: Vec<naves_core::objects::OrphanedEdit>,
+    /// The ids of the edits that took one.
+    applied: Vec<ObjectId>,
+}
+
+/// Applies `edits` to the `laid` objects. One that is moved, turned or replaced stays at its height, as a bridge and a track do:
+/// a pipe lies in the ground and a slab over a hole, so the ground does not say how high. An edit that found no object stands on the
+/// `ground`.
+fn edit_laid_last(
+    laid: Vec<(PlacedObject, f64)>,
+    edits: Vec<PinnedEdit>,
+    ground: &Heightmap,
+) -> LaidLast {
+    if edits.is_empty() {
+        return LaidLast {
+            placed: laid,
+            orphans: Vec::new(),
+            applied: Vec::new(),
+        };
+    }
+    let mut heights: BTreeMap<ObjectId, f64> = BTreeMap::new();
+    let mut generated = Vec::with_capacity(laid.len());
+    for (object, height) in laid {
+        let Some(id) = object.id else { continue };
+        heights.insert(id.clone(), height);
+        generated.push(GeneratedObject {
+            id,
+            model: object.model,
+            x: object.x,
+            y: object.y,
+            yaw: object.yaw,
+            scale: object.scale,
+        });
+    }
+    let (placed, orphans, applied) = apply_overrides(&generated, &Overrides { edits });
+    let placed = placed
+        .into_iter()
+        .map(|object| {
+            let height = object.id.as_ref().and_then(|id| heights.get(id).copied());
+            let height =
+                height.unwrap_or_else(|| f64::from(ground.sample(object.x, object.y).height));
+            (object, height)
+        })
+        .collect();
+    LaidLast {
+        placed,
+        orphans,
+        applied,
+    }
+}
+
 /// How long a stretch of a river without water has to be to be told and to get pipes, in metres: less is a narrow place.
 const CLOSED_TOLD_M: f64 = 2.0;
 
 /// The pipes where the water of the streams and rivers runs into the ground of a road and out again
-/// ([`naves_core::water::mouths`]) on the finished `ground`, beside the `culverts` that are laid already, and the
-/// `river_closed` findings: every place where the ground closes a river, with its pipes. `sheets` is the water that is laid.
+/// ([`naves_core::water::mouths`]) on the finished `ground`, beside the `culverts` that are laid already, and the places
+/// where the ground closes a river over more than [`CLOSED_TOLD_M`]. `sheets` is the water that is laid.
 fn water_mouths(
     roads: &Roads,
     sheets: &[naves_core::water::wet::WaterSheet],
     culverts: &[naves_core::culvert::PlacedPipe],
     ground: &Heightmap,
-) -> (Vec<naves_core::culvert::PlacedPipe>, Vec<Violation>) {
+) -> (
+    Vec<naves_core::culvert::PlacedPipe>,
+    Vec<naves_core::water::openings::Closed>,
+) {
     use naves_core::corridor::WaterClass;
     use naves_core::water::crossings::ReachSpan;
     let _span = tracing::debug_span!("fn.water_mouths").entered();
@@ -2935,12 +3072,11 @@ fn water_mouths(
             .is_some_and(|(surface, _)| surface > ground.sample_game(p.0, p.1))
     };
     let extent = f64::from(ground.size.saturating_sub(1)) * f64::from(ground.cell_m);
-    let closed =
+    let mut closed =
         naves_core::water::openings::closed_rivers(&plan.network, &plan.levels, extent, &|p, _| {
             seen(p)
         });
-    let told =
-        |place: &&naves_core::water::openings::Closed| place.to_m - place.from_m > CLOSED_TOLD_M;
+    closed.retain(|place| place.to_m - place.from_m > CLOSED_TOLD_M);
     // a river runs into the ground where it is closed, whatever its crossings take
     let mut spans = plan.spans.clone();
     for reach in &plan.network.reaches {
@@ -2948,7 +3084,7 @@ fn water_mouths(
             spans.remove(&reach.id);
         }
     }
-    for place in closed.iter().filter(told) {
+    for place in &closed {
         spans
             .entry(place.reach.clone())
             .or_default()
@@ -2970,14 +3106,28 @@ fn water_mouths(
                 &laid,
             )
         });
-    let findings = closed
+    (pipes, closed)
+}
+
+/// The `river_closed` findings of the `closed` places, with what is left of the pipes of the mouths among the `placed` objects.
+fn closed_water_findings(
+    closed: &[naves_core::water::openings::Closed],
+    placed: &[PlacedObject],
+) -> Vec<Violation> {
+    let pipes: Vec<&PlacedObject> = placed
         .iter()
-        .filter(told)
+        .filter(|object| {
+            object.id.as_ref().is_some_and(|id| {
+                id.preset == naves_core::culvert::PIPE_PRESET && id.feature.starts_with("mouth/")
+            })
+        })
+        .collect();
+    closed
+        .iter()
         .map(|place| {
             let length = place.to_m - place.from_m;
             let beside = pipes.iter().any(|pipe| {
-                (pipe.object.x - place.at.0).hypot(pipe.object.y - place.at.1)
-                    <= length / 2.0 + CLOSED_PIPE_M
+                (pipe.x - place.at.0).hypot(pipe.y - place.at.1) <= length / 2.0 + CLOSED_PIPE_M
             });
             Violation {
                 rule: Rule::RiverClosed,
@@ -2993,17 +3143,17 @@ fn water_mouths(
                 ),
             }
         })
-        .collect();
-    (pipes, findings)
+        .collect()
 }
 
 /// How far from the end of a closed stretch a pipe of it lies at most, in metres.
 const CLOSED_PIPE_M: f64 = 10.0;
 
 /// The `bridge_end_hole` findings: every end of a bridge where the carriageway has neither the deck nor ground under it
-/// ([`naves_core::bridge_ends`]), on the finished `ground`.
+/// ([`naves_core::bridge_ends`]), on the finished `ground`. `slabs` are those that carry a road before a deck.
 fn bridge_end_findings(
     roads: &Roads,
+    slabs: &[BridgeSpan],
     ground: &Heightmap,
     progress: &dyn Fn(&str),
 ) -> Vec<Violation> {
@@ -3012,7 +3162,7 @@ fn bridge_end_findings(
         return Vec::new();
     };
     let mut spans = bridge_spans(&roads.net, &roads.profiles.strips, catalog, &roads.graph);
-    spans.extend(roads.aprons.iter().cloned());
+    spans.extend_from_slice(slabs);
     let holes = naves_core::bridge_ends::end_holes(
         &roads.profiles.strips,
         &spans,
@@ -11767,6 +11917,13 @@ pub(crate) fn generate_in_pool(
         .into_iter()
         .partition(|edit: &PinnedEdit| edit.id.preset == TREE_PRESET);
     overrides.edits = rest;
+    // and those of the pipes and the slabs, which are laid after the other objects
+    let (last_edits, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut overrides.edits)
+        .into_iter()
+        .partition(|edit: &PinnedEdit| {
+            edit.id.preset == naves_core::culvert::PIPE_PRESET || edit.id.preset == APRON_PRESET
+        });
+    overrides.edits = rest;
     let mut water_findings: Vec<Violation> = Vec::new();
     let mut water_warnings: Vec<String> = Vec::new();
     if let Some(surfaces) = water_surfaces.as_ref() {
@@ -11823,11 +11980,60 @@ pub(crate) fn generate_in_pool(
             *height -= narrow(rail_track.sink_of(id));
         }
     }
+    // the pipes of the culverts come last, each scaled and at the height of its bottom
+    // the road as built is what the pipes lie under: the finished terrain under it
+    let road_at = |p: (f64, f64)| f64::from(heightmap.sample(p.0, p.1).height);
+    let pipes = pipe_objects(&roads.net.bridge_fits, &road_at);
+    // what the build tells about its culverts follows the pipes that are laid
+    let culverts_told = culvert_violations(&roads.net, &pipes);
+    // and the streams run into the fill of a road through a pipe of their own, and the rivers where the ground closes them
+    let (mouths, closed) = water_mouths(
+        &roads,
+        water_surfaces.as_ref().map_or(&[][..], |w| &w.sheets),
+        &pipes,
+        &heightmap,
+    );
+    if !mouths.is_empty() {
+        progress(&format!(
+            "Culvert mouths: {} pipes where streams and rivers run into the fill of a road or a track",
+            mouths.len()
+        ));
+    }
+    let slab = roads
+        .catalog
+        .as_ref()
+        .and_then(naves_core::bridgekind::panel_slab);
+    let slabs = slab.map_or_else(Vec::new, |slab| apron_objects(&roads.aprons, slab));
+    let laid_last = pipes
+        .into_iter()
+        .chain(mouths)
+        .map(|pipe| (pipe.object, pipe.height))
+        .chain(
+            slabs
+                .iter()
+                .map(|(slab, height, _)| (slab.clone(), *height)),
+        )
+        .collect();
+    let last = edit_laid_last(laid_last, last_edits.clone(), &heightmap);
+    orphans.extend(last.orphans.iter().cloned());
+    edited += last
+        .applied
+        .iter()
+        .filter(|id| new_ids.contains(id))
+        .count();
+    let (mut closed_water, carrying) = {
+        let placed: Vec<PlacedObject> = last.placed.iter().map(|(o, _)| o.clone()).collect();
+        let carrying = slab.map_or_else(Carrying::default, |slab| {
+            Carrying::of(&roads.aprons, slab, &slabs, &placed)
+        });
+        (closed_water_findings(&closed, &placed), carrying)
+    };
     // what the user placed or replaced, of all objects: what the wires are reported over
     let users: Vec<PlacedObject> = if stages.power {
         let replaced: BTreeMap<&ObjectId, &str> = overrides
             .edits
             .iter()
+            .chain(&last_edits)
             .filter_map(|edit| match &edit.edit {
                 Override::Replaced { model } => Some((&edit.id, model.as_str())),
                 _ => None,
@@ -11835,6 +12041,7 @@ pub(crate) fn generate_in_pool(
             .collect();
         objects
             .iter()
+            .chain(last.placed.iter().map(|(object, _)| object))
             .filter(|o| {
                 o.id.as_ref()
                     .is_some_and(|id| replaced.get(id) == Some(&o.model.as_str()))
@@ -11852,31 +12059,8 @@ pub(crate) fn generate_in_pool(
         .collect();
     objects.extend(placed_edits.objects);
     heights.extend(placed_edits.heights);
-    // the pipes of the culverts come last, each scaled and at the height of its bottom
-    // the road as built is what the pipes lie under: the finished terrain under it
-    let road_at = |p: (f64, f64)| f64::from(heightmap.sample(p.0, p.1).height);
-    let pipes = pipe_objects(&roads.net.bridge_fits, &road_at);
-    // what the build tells about its culverts follows the pipes that are laid
-    let culverts_told = culvert_violations(&roads.net, &pipes);
-    // and the streams run into the fill of a road through a pipe of their own, and the rivers where the ground closes them
-    let (mouths, mut closed_water) = water_mouths(
-        &roads,
-        water_surfaces.as_ref().map_or(&[][..], |w| &w.sheets),
-        &pipes,
-        &heightmap,
-    );
-    if !mouths.is_empty() {
-        progress(&format!(
-            "Culvert mouths: {} pipes where streams and rivers run into the fill of a road or a track",
-            mouths.len()
-        ));
-    }
-    for pipe in pipes.into_iter().chain(mouths) {
-        objects.push(pipe.object);
-        heights.push(narrow(pipe.height));
-    }
-    for (slab, height) in apron_objects(&roads) {
-        objects.push(slab);
+    for (object, height) in last.placed {
+        objects.push(object);
         heights.push(narrow(height));
     }
     // the ground is painted below: the decided ground, then the lots (largest first), then the paths (a street that
@@ -12295,9 +12479,17 @@ pub(crate) fn generate_in_pool(
     progress("Checking the roads");
     let (pieces, steep_paths, violations) = {
         let _span = tracing::debug_span!("stage.check_roads").entered();
-        // where slabs carry a road over the river, it is driven as on the ground that was dug away under them
+        // where slabs carry a road over the river, it is driven as on the ground that was dug away under them, but not where
+        // the user took a slab away
         let mut driven = std::borrow::Cow::Borrowed(&heightmap);
+        let cell_m = f64::from(heightmap.cell_m);
         for (&vertex, &height) in &roads.under_aprons {
+            if carrying.is_open(
+                naves_core::water::openings::place_of(&heightmap, vertex),
+                cell_m,
+            ) {
+                continue;
+            }
             if let Some(h) = driven.to_mut().h.get_mut(vertex) {
                 *h = height;
             }
@@ -12405,7 +12597,12 @@ pub(crate) fn generate_in_pool(
         }
         // a map without water keeps the report and the log it had
         if roads.water.is_some() {
-            tie_findings.extend(bridge_end_findings(&roads, &heightmap, progress));
+            tie_findings.extend(bridge_end_findings(
+                &roads,
+                &carrying.spans,
+                &heightmap,
+                progress,
+            ));
         }
         if !tie_findings.is_empty() {
             violations.append(&mut tie_findings);
@@ -12530,6 +12727,7 @@ pub(crate) fn generate_in_pool(
         let edited: BTreeSet<&str> = overrides
             .edits
             .iter()
+            .chain(&last_edits)
             .map(|edit| edit.id.feature.as_str())
             .collect();
         for moved in &corridor.moved {
@@ -12847,6 +13045,141 @@ fn earthwork_strips(
 
 #[cfg(test)]
 mod tests {
+    /// A road to the north that a deck 6 m long carries from y = 100 and two slabs side by side from y = 97.
+    fn deck_and_apron() -> (Vec<BridgeSpan>, Vec<BridgeSpan>, naves_core::catalog::Slab) {
+        let slab = naves_core::catalog::Slab {
+            model: "slab.p3d".to_owned(),
+            along: 3.0,
+            across: 4.0,
+            along_x: true,
+            top: 0.1,
+            thickness: 0.25,
+        };
+        let span = |from: f64, to: f64| BridgeSpan {
+            stretch: "deck".to_owned(),
+            first: (50.0, from, 10.0),
+            second: (50.0, to, 10.0),
+            shape: naves_core::catalog::PartShape::level(to - from, 0.25, 4.0),
+            own_strips: vec![0],
+        };
+        (vec![span(100.0, 106.0)], vec![span(97.0, 100.0)], slab)
+    }
+
+    /// An edit of the slab `slot` of [`deck_and_apron`].
+    fn slab_edit(slabs: &[(PlacedObject, f64, usize)], slot: usize, edit: Override) -> PinnedEdit {
+        let object = &slabs[slot].0;
+        PinnedEdit {
+            id: object.id.clone().expect("a slab has an id"),
+            generated_model: object.model.clone(),
+            generated_at: (object.x, object.y),
+            generated_yaw: object.yaw,
+            edit,
+        }
+    }
+
+    #[test]
+    fn an_edited_slab_leaves_a_hole_that_is_told() {
+        let (decks, aprons, slab) = deck_and_apron();
+        let slabs = apron_objects(&aprons, &slab);
+        assert_eq!(slabs.len(), 2);
+        // the ground is dug 1 m deep all around
+        let ground = Heightmap {
+            size: 33,
+            cell_m: 4.0,
+            h: vec![9.0; 33 * 33],
+        };
+        let road = [RoadStrip {
+            slots: vec![0],
+            joints: vec![(50.0, 97.0, 10.0), (50.0, 106.0, 10.0)],
+            bridge: vec![false],
+            junction: vec![false],
+            side_slope: vec![0.0],
+            half_width: 4.0,
+            rank: 0,
+        }];
+        let after = |edits: Vec<PinnedEdit>| {
+            let laid = slabs.iter().map(|(o, h, _)| (o.clone(), *h)).collect();
+            let last = edit_laid_last(laid, edits, &ground);
+            assert_eq!(last.orphans.len(), 0);
+            let placed: Vec<PlacedObject> = last.placed.iter().map(|(o, _)| o.clone()).collect();
+            let carrying = Carrying::of(&aprons, &slab, &slabs, &placed);
+            let mut spans = decks.clone();
+            spans.extend(carrying.spans.iter().cloned());
+            let holes = naves_core::bridge_ends::end_holes(
+                &road,
+                &spans,
+                &|p| ground.sample_game(p.0, p.1),
+                1.0,
+            );
+            let open: f64 = holes.iter().map(|hole| hole.area_m2).sum();
+            (last, carrying, open)
+        };
+        let (last, carrying, open) = after(Vec::new());
+        assert_eq!((last.placed.len(), last.applied.len()), (2, 0));
+        assert_eq!(carrying.spans, aprons);
+        assert!(carrying.gaps.is_empty() && open < 1e-9, "{open}");
+
+        // one of the two is gone: half of the road before the deck has nothing under it
+        let (last, carrying, open) = after(vec![slab_edit(&slabs, 0, Override::Deleted)]);
+        assert_eq!((last.placed.len(), last.applied.len()), (1, 1));
+        assert!((open - 12.0).abs() < 1.0, "{open}");
+        let (gone, left) = (&slabs[0].0, &slabs[1].0);
+        assert!(
+            carrying.is_open((gone.x, gone.y), 0.5) && !carrying.is_open((left.x, left.y), 0.5)
+        );
+
+        // turned to lie along the road again and pushed a little it still carries most of it, at its height
+        let nudged = Override::Moved {
+            x: gone.x,
+            y: gone.y - 0.5,
+            yaw: gone.yaw + std::f64::consts::PI,
+        };
+        let (last, carrying, open) = after(vec![slab_edit(&slabs, 0, nudged)]);
+        assert_eq!(last.placed.len(), 2);
+        assert!((last.placed[0].1 - slabs[0].1).abs() < 1e-9);
+        assert!(
+            carrying.gaps.is_empty() && (open - 2.0).abs() < 0.7,
+            "{open}"
+        );
+
+        // far away, and as another model, it carries nothing here
+        let away = Override::Moved {
+            x: gone.x + 20.0,
+            y: gone.y,
+            yaw: gone.yaw,
+        };
+        let other = Override::Replaced {
+            model: "other.p3d".to_owned(),
+        };
+        for edit in [away, other] {
+            let (last, carrying, open) = after(vec![slab_edit(&slabs, 0, edit)]);
+            assert_eq!((last.placed.len(), carrying.gaps.len()), (2, 1));
+            assert!((open - 12.0).abs() < 1.0, "{open}");
+        }
+    }
+
+    #[test]
+    fn a_closed_river_is_told_with_the_pipes_that_are_left() {
+        let closed = [naves_core::water::openings::Closed {
+            reach: "7#0".to_owned(),
+            from_m: 10.0,
+            to_m: 20.0,
+            at: (50.0, 50.0),
+        }];
+        let pipe = PlacedObject {
+            id: Some("culvert/mouth/7#0/0".parse().expect("an id")),
+            model: "pipe.p3d".to_owned(),
+            x: 50.0,
+            y: 56.0,
+            yaw: 0.0,
+            scale: 1.0,
+        };
+        let told =
+            |placed: &[PlacedObject]| closed_water_findings(&closed, placed)[0].message.clone();
+        assert!(told(&[pipe]).ends_with("it runs through the ground in a pipe there"));
+        assert!(told(&[]).ends_with("it stops and goes on behind that"));
+    }
+
     #[test]
     fn an_unexplained_run_against_water_is_a_road_or_rail_water_conflict() {
         use naves_core::corridor::{Kind, Run};

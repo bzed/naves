@@ -644,7 +644,7 @@ model then turns with **Alt+wheel** or in its properties.
 
 ## Changing what the build made
 
-The objects the build placed — road pieces, junctions, bridge parts, and the poles and towers of the
+The objects the build placed — road pieces, junctions, bridge parts, the water with its [pipes and slabs](water.md#crossings), and the poles and towers of the
 [power lines](power-lines.md#editing-poles-and-towers) (once that stage is switched on) and the
 [forest objects](vegetation.md#forest-objects) — are the build's, not yours, so they are
 edited where they are instead of being deleted: an edit follows its object when the roads are placed again. They are there

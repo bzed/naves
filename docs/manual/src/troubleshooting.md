@@ -547,13 +547,14 @@ The road at the end of a bridge has neither the deck nor ground under it: at lea
 of the deck lie more than 0.3 m above the ground. The build raises the ground there to the road, except where that would
 bury another road, so this is left mostly where a second road passes close to the end of the deck. The finding names the
 bridge, how much of the road is open and how deep. Look at the place in the game, and shape the ground by hand where a
-wheel would fall in.
+wheel would fall in. It also comes where you deleted, replaced or moved away a slab that carried the road before a
+short deck ([water](water.md#crossings)): reset that edit.
 
 **`river_closed` (warning)**
 A river has no water to see over more than 2 m of its line. Mostly the ground of roads and tracks closes it, under a bridge that is
 short for the river or between roads that run close beside each other, and there was no way to dig it open without a hole in a road
-([water](water.md#crossings)). The finding names the river, how many metres, and whether it runs through a pipe there or just stops
-and goes on behind. A larger `terrain_size` has fewer such places. In OpenStreetMap a longer bridge or a river drawn further
+([water](water.md#crossings)). The finding names the river, how many metres, and whether a pipe lies there (it may be on one side
+only) or the river just stops and goes on behind. A larger `terrain_size` has fewer such places. In OpenStreetMap a longer bridge or a river drawn further
 from the road helps.
 
 **`river_wider_than_pieces` (warning)**

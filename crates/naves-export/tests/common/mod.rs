@@ -1128,6 +1128,30 @@ pub fn project_water_slanting_bridge(proj: &Path) -> Project {
     write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
 }
 
+/// [`project_water_fill`] with an OpenStreetMap bridge 20 m long over the stream: a low one is built as a fill with pipes.
+pub fn project_water_culvert(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (500, 500.0, 300.0),
+        (501, 500.0, 850.0),
+        (510, 300.0, 600.0),
+        (511, 490.0, 600.0),
+        (512, 510.0, 600.0),
+        (513, 700.0, 600.0),
+    ];
+    let road = || vec![("highway", "tertiary")];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (600, vec![500, 501], vec![("waterway", "stream")]),
+        (610, vec![510, 511], road()),
+        (
+            611,
+            vec![511, 512],
+            vec![("highway", "tertiary"), ("bridge", "yes"), ("layer", "1")],
+        ),
+        (612, vec![512, 513], road()),
+    ];
+    write_project(proj, dem_with(4.0, 30.0), &by_place(&nodes), &[], &ways)
+}
+
 /// A river to the south at x = 300 on level ground, a street across it at y = 500 whose bridge is 8 m long and tagged as a
 /// driveway (way 713), and another driveway with a bridge over the river to a yard at y = 700 (way 716).
 pub fn project_water_driveway_bridge(proj: &Path) -> Project {
