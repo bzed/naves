@@ -210,43 +210,76 @@ in both.
 
 2026-12-26, task 10a of the buildings plan. The colour now comes from the buildings (`grey_roads` in
 `crates/naves-core/src/buildings/network.rs`), not from the tags: every 7 m road inside a village or town is grey, also tertiary and
-unclassified ones, and small streets outside are brown. "Everywhere" is the state of the table above. The same project, not seen in the
-game.
+unclassified ones, and small streets outside are brown. "Everywhere" is the state of the table above. "First" is the rule with gaps
+up to 150 m, "now" the one with gaps up to 200 m, without short remains and with splits that change no line (all below). The same project,
+not seen in the game.
 
-| | Brown | A everywhere | A inside | B everywhere | B inside |
-|---|---|---|---|---|---|
-| grey 7 m pieces | 0 | 7356 | 4929 | 7303 | 4907 |
-| brown 7 m pieces | 10735 | 2933 | 5821 | 2937 | 5837 |
-| junction pieces | 261 | 20 | 91 | 81 | 129 |
-| crossings overlaid | 813 | 1054 | 983 | 993 | 945 |
-| all findings | 6557 | 6040 | 6176 | 6132 | 6239 |
-| `road_gap` | 90 | 18 | 27 | 32 | 39 |
-| pieces more than 8 m off their line | 266 | 204 | 215 | 232 | 234 |
-| line without a road, km | 13.4 | 14.0 | 12.9 | 15.0 | 13.3 |
-| not drivable, m | 2687 | 2787 | 2862 | 2740 | 2916 |
+| | Brown | A everywhere | A first | A now | B everywhere | B first | B now |
+|---|---|---|---|---|---|---|---|
+| grey 7 m pieces | 0 | 7356 | 4929 | 5064 | 7303 | 4907 | 5038 |
+| brown 7 m pieces | 10735 | 2933 | 5821 | 5688 | 2937 | 5837 | 5700 |
+| junction pieces | 261 | 20 | 91 | 88 | 81 | 129 | 129 |
+| crossings overlaid | 813 | 1054 | 983 | 986 | 993 | 945 | 945 |
+| all findings | 6557 | 6040 | 6176 | 6171 | 6132 | 6239 | 6242 |
+| `road_gap` | 90 | 18 | 27 | 26 | 32 | 39 | 39 |
+| pieces more than 8 m off their line | 266 | 204 | 215 | 214 | 232 | 234 | 237 |
+| line without a road, km | 13.4 | 14.0 | 12.9 | 12.8 | 15.0 | 13.3 | 13.3 |
+| not drivable, m | 2687 | 2787 | 2862 | 2810 | 2740 | 2916 | 2923 |
 
-Most figures lie between all brown and all grey, as they should. Not drivable is above both (3 % to 9 %).
+The colours, before the clean-up:
 
-Before the clean-up 47.0 km of the 7 m roads are grey and 61.4 km brown. The colour changes 144 times along a road; 80 of the changes
-needed a split, the others are at an end of a stretch. 76 changes are within 100 m of another one on any road, but only 14 parts between two changes are
-shorter than 100 m. `building-check colours` lists them. What looks odd:
-
-| Place | Way | What |
+| | First | Now |
 |---|---|---|
-| 5933, 7105 | 257338903 | a road of 55 m is half grey, half brown |
-| 4722, 7197 | 96032929 | a road of 62 m is half grey, half brown |
-| 6794, 7200 | 144659043 | 75 m brown between grey |
-| 5757, 6310 | 174774800 | 89 m brown between grey |
-| 5822, 5111 | 182281465 | 97 m brown between grey |
-| 6278, 5708 | 177339064 | 55 m grey between brown |
-| 2184, 6581 | 23554971 | 56 m grey between brown |
-| 7045, 8015 | 51747044 | 56 m grey between brown |
-| 5786, 5786 | 28885464 | the last 14 m of a grey road are brown |
-| 4900, 6170 | 243835623 | a road of 4 m is grey between brown ones |
+| grey, km | 47.0 | 48.2 |
+| brown, km | 61.4 | 60.2 |
+| splits | 80 | 59 |
+| changes along a road | 144 | 114 |
+| of them within 100 m of another one, on any road | 76 | 47 |
+| parts between two changes | 50 | 42 |
+| of them under 100 m | 14 | 8 |
+| roads that meet only the other colour | 24 | 22 |
 
-40 m around a building, 50 m for the shortest grey part and 25 m at the ends do what they are meant to. 150 m for the gap is 75 m on a
-1:2 map: 200 m would probably close the three brown gaps above as well. The rule says nothing about a short brown rest at the end of a road; making a rest under
-50 m grey would remove the first two rows and the ninth.
+**Short remains.** A brown rest under 50 m at the end of a road that is grey otherwise becomes grey: 17 places. It stays where the road goes on
+brown: 11 places. That distinction decides only whether the colour changes at the edge of the village or up to 49 m
+further on at the next stretch, so on this map it is worth little. A whole road under 50 m that joins only the other colour takes it: 13 places, 11 of them
+grey now.
+
+What still looks odd: short grey parts between brown at 2184, 6581 (56 m, way 23554971), 7045, 8015 (56 m, 51747044) and 6559, 6870
+(68 m, 144585825); brown last bits at 5784, 5786 (14 m, 28885464), 2456, 6104 (13 m, 23480359) and 5820, 5792 (18 m, 23458026). The
+last bits are short stretches of their own, and a road of their own colour joins them.
+
+**A split changes no line.** The first version moved roads. Two causes, both repaired:
+
+- The clean-up takes out a point of a line closer than 0.5 m to the end of a stretch. A split so near to a bend took the bend away. The
+  line moved by 0.16 m at most, but the fit is so sensitive that 2.4 km of road around 2231, 6682 were laid with other pieces. The split is now put on the bend.
+- The corridor step solves the lines of all roads together and samples them by the stretch. A split near a railway moved roads by up to 4.8 m
+  (4751, 7609 and 6888, 7747), and by a few millimetres far away from any split. It now gets the road in one piece (`one_piece`), and the colours are put back after
+  it (`in_colours`).
+
+The proof is a build with all the splits and no colour: all 23238 pieces lie where they lie without a split. Before the repair such a build
+had one place that was undrivable for longer, 3748, 4754 (26 m, then 45 m), 1.4 km from the nearest split.
+
+**The longer length that cannot be driven** against "everywhere" is the sum of 28 places that are longer (A 506 m, B 534 m) and 27 or 21
+that are shorter (A 483 m, B 349 m). No split makes any of them. At 25 of the 28 places the all-brown build cannot be driven either. The pieces of both colours have the same shape, so a row of pieces differs only by a junction piece or
+an end cap on the same road:
+
+| Place | Everywhere | Now | All brown | What differs on the road |
+|---|---|---|---|---|
+| 4264, 5880 | 77 m | 151 m | 151 m | T piece `kr_t_asf3_mud`, 99 m away |
+| 5500, 4979 | 0 | 64 m | 64 m | brown end cap, 117 m away |
+| 6766, 7814 | 0 | 47 m | 0 | end cap, 56 m away |
+| 6738, 7788 (B; A 12 m) | 0 | 38 m | 0 | end cap, 18 m away |
+| 2601, 7194 | 0 | 34 m | 34 m | end cap at 23 m, T piece `kr_t_asf3_asf3` at 473 m |
+| 2412, 6201 | 10 m | 34 m | 24 m | end cap, 136 m away |
+| 7191, 7635 | 0 | 20 m | 20 m | end cap, 207 m away |
+| 6152, 6967 | 0 | 20 m | 9 m | nothing on this road |
+| 6066, 6492 | 28 m | 47 m | 47 m | end cap within 3 m |
+| 2248, 6701 | 0 | 19 m | 19 m | end cap at 147 m, T piece at 340 m |
+| 6917, 5296 | 13 m | 31 m | 31 m | end cap at 65 m, T piece at 957 m |
+| 4169, 6698 | 0 | 17 m | 0 | end cap within 1 m |
+
+The other 16 are longer by 13 m or less each. The brown and the grey cap are placed by different lines, so a road that ends with the other cap has its pieces
+shifted. That these are the causes is read from what differs on the road; no place was built with only that one changed.
 
 ### Streets that leave their line
 

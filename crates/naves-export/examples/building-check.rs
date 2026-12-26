@@ -183,13 +183,17 @@ fn alone<'a>(graph: &RoadGraph, runs: &'a [Run]) -> Vec<&'a Run> {
                 .push(s.look == RoadLook::Grey);
         }
     }
-    let at = |p: &(f64, f64)| meeting.get(&key(*p)).map_or(&[][..], Vec::as_slice);
+    // how many roads of a colour meet at a place
+    let count = |p: &(f64, f64), grey: bool| {
+        let at = meeting.get(&key(*p)).map_or(&[][..], Vec::as_slice);
+        at.iter().filter(|g| **g == grey).count()
+    };
     runs.iter()
         .filter(|r| {
-            let meets = |p: &(f64, f64)| at(p).iter().any(|grey| *grey != r.grey);
+            // the road itself is the one of its colour at each of its ends
             r.goes_on == [false, false]
-                && r.ends.iter().any(meets)
-                && r.ends.iter().all(|p| at(p).len() == 1 || meets(p))
+                && r.ends.iter().all(|p| count(p, r.grey) == 1)
+                && r.ends.iter().any(|p| count(p, !r.grey) > 0)
         })
         .collect()
 }
