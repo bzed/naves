@@ -170,3 +170,53 @@ fn an_arc_is_measured_at_its_own_middle_also_where_a_closed_road_begins() {
         assert!((off - expected).abs() < 1e-6, "way {way}: {off}");
     }
 }
+
+/// The points of the circle around (110, 100) with `radius`, from its west side 60 degrees to the north, one each degree.
+fn sixty_degrees_at(radius: f64) -> Vec<(f64, f64)> {
+    (0..=60)
+        .map(|deg| {
+            let (sin, cos) = f64::from(deg).to_radians().sin_cos();
+            (110.0 - radius * cos, 100.0 + radius * sin)
+        })
+        .collect()
+}
+
+#[test]
+fn a_line_is_covered_by_an_arc_and_not_by_its_chord() {
+    // an arc of 60 degrees, 10 m radius and 7 m width, laid beside a line on a circle around the same middle
+    let bare = |radius: f64| {
+        let points = sixty_degrees_at(radius);
+        let nodes: Vec<i64> = (1..=61).collect();
+        let graph = build_graph(&[road_of(Family::Asf3, 1, &nodes, &points)]);
+        let arc = sixty_degrees_at(10.0);
+        let (start, end) = (arc[0], arc[60]);
+        let mut net = one_piece(&graph, 1, (start.0, start.1, 0.0), (end.0, end.1, 60.0));
+        net.roads[0].width = 7.0;
+        measure(&net, &graph).bare_m()
+    };
+    assert!(bare(13.0) < 1e-9, "3 m outside: {}", bare(13.0));
+    assert!(bare(7.0) < 1e-9, "3 m inside: {}", bare(7.0));
+    let length = 5.5 * 60.0_f64.to_radians();
+    assert!(
+        (bare(5.5) - length).abs() < 0.01,
+        "4.5 m inside, beyond the edge: {} of {length}",
+        bare(5.5)
+    );
+}
+
+#[test]
+fn a_bare_part_is_placed_at_the_middle_of_its_length() {
+    let line = [(100.0, 100.0), (201.0, 100.0)];
+    let mut graph = build_graph(&[road_of(Family::Asf3, 1, &[1, 2], &line)]);
+    let mut net = place_network(&graph, &synthetic_catalog()).expect("placed");
+    net.roads.clear();
+    // 100 m in one segment, then one hundred of 0.01 m
+    let fine = (0..=100).map(|i| (200.0 + f64::from(i) * 0.01, 100.0));
+    graph.stretches[0].points = [line[0]].into_iter().chain(fine).collect();
+    let fit = measure(&net, &graph);
+    let [bare] = fit.bare.as_slice() else {
+        panic!("one bare part: {fit:?}");
+    };
+    assert!((bare.length_m - 101.0).abs() < 1e-6, "{bare:?}");
+    assert!((bare.at.0 - 150.5).abs() <= 1.0, "{bare:?}");
+}

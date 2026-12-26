@@ -215,7 +215,8 @@ tables are from before it, except the next two.
 The table above does not see a street that ends where it should and takes another way there. `building-check streets` now measures it
 for all variants (`naves_core::roadline`): how far each straight and arc lies from the cleaned line of its road (the furthest of its two
 ends and its middle), and the metres of line with no road within half that road's width. No finding is made of it. An arc is measured
-at its own middle, not at that of its chord, and the line of a piece goes on along the through road as far as the piece is long.
+at its own middle and covers the line along its curve, not along its chord, and the line of a piece
+goes on along the through road as far as the piece is long.
 
 | | Without | Brown | Grey A | Grey B |
 |---|---|---|---|---|
@@ -223,10 +224,10 @@ at its own middle, not at that of its chord, and the line of a piece goes on alo
 | more than 4 m off their line | 1089 | 1160 | 1126 | **1222** |
 | more than 8 m off their line | 204 | 268 | 208 | 235 |
 | stretches with a piece more than 4 m off | 260 | 287 | 253 | 274 |
-| line without a road | 11.7 km | 13.4 km | 14.0 km | **15.0 km** |
-| of it in parts over 10 m | 9.9 km | 11.1 km | 11.9 km | **12.9 km** |
+| line without a road | 11.1 km | 12.7 km | 13.2 km | **14.3 km** |
+| of it in parts over 10 m | 9.7 km | 10.9 km | 11.6 km | **12.7 km** |
 
-So the map has such streets without the rule too, and **the grey variants leave more line bare than brown does** (4 % in A, 12 % in B).
+So the map has such streets without the rule too, and **the grey variants leave more line bare than brown does** (4 % in A, 13 % in B).
 Part of the difference between "without" and the other three is the width: half a street is 5 m for `city` and 3.5 m for the 7 m road, so
 the same deviation counts as bare sooner. The difference between brown and grey is no matter of width. In B 650 m of it are the road
 23480297, which lies 5 m beside its line; the rest was not looked at road by road. A line that another road covers is not bare.
@@ -280,6 +281,7 @@ metre beyond 4 m:
 Way 70599770 stays within 4.5 m of its line then, and the first five places of the table above are within 6.2 m in A and B. Way 229417072
 follows its line and gets a `road_gap` of 1.2 m instead: it cannot do both. The trial leaves 4879, 6852 (way 52168715) and 7381, 6165
 (way 113546394) as they are. The times were taken with half the processor share, so they say
-nothing about the cost. The trial was measured before the middle of an arc and the short stretches were taken as described above, which
-moves the counts by up to 4 pieces over 8 m; it was not repeated. It changes the roads of every map, also with the rule off, needs a new `FIT_EPOCH` (all kept fits are made again)
+nothing about the cost. The trial was measured before arcs and short stretches were taken as described above, which
+moves the counts by up to 4 pieces over 8 m and takes 0.6 to 0.8 km off the line without a road; it was not
+repeated. It changes the roads of every map, also with the rule off, needs a new `FIT_EPOCH` (all kept fits are made again)
 and a weight that is chosen on more than this map. It is therefore a task of its own.

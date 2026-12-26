@@ -449,7 +449,8 @@ fn swapped(j: &Junction) -> Junction {
     }
 }
 
-fn wrap(a: f64) -> f64 {
+/// The angle `a`, in radians, as one of more than -π and at most π.
+pub(crate) fn wrap(a: f64) -> f64 {
     let r = a.rem_euclid(TAU);
     if r > PI { r - TAU } else { r }
 }

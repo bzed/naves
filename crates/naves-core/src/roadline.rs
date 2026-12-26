@@ -7,15 +7,18 @@
 use std::collections::BTreeMap;
 
 use crate::flat::segment_distance;
+use crate::roadfit::Pose;
 use crate::roadnet::{RoadGraph, polyline_length, through_arms};
-use crate::roadplace::{PlacedKind, PlacedNetwork, piece_middle};
+use crate::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, piece_middle, wrap};
 
 type Point = (f64, f64);
-/// The axis of a placed object and half its width.
+/// A part of the axis of a placed object and half the object's width.
 type Axis = (Point, Point, f64);
 
 /// The distance between two samples along a line, in metres.
 const STEP_M: f64 = 1.0;
+/// How far the axis of an arc may lie from the arc where it is followed in short parts, in metres.
+const ARC_ERROR_M: f64 = 0.01;
 /// The side of a cell of the grid the placed objects are looked up in, in metres.
 const CELL_M: f64 = 25.0;
 
@@ -159,19 +162,51 @@ fn cell(p: Point) -> (i64, i64) {
     ((p.0 / CELL_M).floor() as i64, (p.1 / CELL_M).floor() as i64)
 }
 
+/// The axis of a placed object: of an arc a line that lies within [`ARC_ERROR_M`] of it, of anything else its chord.
+fn axis_of(road: &PlacedRoad) -> Vec<Point> {
+    let mut points = vec![(road.start.x, road.start.y)];
+    if road.kind == PlacedKind::Piece {
+        follow_arc(&road.start, &road.end, &mut points);
+    }
+    points.push((road.end.x, road.end.y));
+    points
+}
+
+/// Adds the points between `start` and `end`, halving the arc until it is flat enough.
+fn follow_arc(start: &Pose, end: &Pose, points: &mut Vec<Point>) {
+    let chord = (end.x - start.x).hypot(end.y - start.y);
+    let turn = wrap(end.heading - start.heading);
+    // how far the middle of the arc lies from that of its chord; each half has a quarter of it
+    let off = chord * (turn / 4.0).tan().abs() / 2.0;
+    if !off.is_finite() || off <= ARC_ERROR_M {
+        return;
+    }
+    let (x, y) = piece_middle(start, end);
+    let middle = Pose {
+        x,
+        y,
+        heading: start.heading + turn / 2.0,
+    };
+    follow_arc(start, &middle, points);
+    points.push((x, y));
+    follow_arc(&middle, end, points);
+}
+
 fn bare_lines(net: &PlacedNetwork, graph: &RoadGraph) -> Vec<BareLine> {
-    // the axes of the objects by every cell they come near
+    // the parts of the axes of the objects by every cell they come near
     let mut grid: BTreeMap<(i64, i64), Vec<Axis>> = BTreeMap::new();
     for road in &net.roads {
-        let (a, b) = ((road.start.x, road.start.y), (road.end.x, road.end.y));
+        let axis = axis_of(road);
         let reach = road.width / 2.0;
-        let (low, high) = (
-            cell((a.0.min(b.0) - reach, a.1.min(b.1) - reach)),
-            cell((a.0.max(b.0) + reach, a.1.max(b.1) + reach)),
-        );
-        for x in low.0..=high.0 {
-            for y in low.1..=high.1 {
-                grid.entry((x, y)).or_default().push((a, b, reach));
+        for (&a, &b) in axis.iter().zip(axis.iter().skip(1)) {
+            let (low, high) = (
+                cell((a.0.min(b.0) - reach, a.1.min(b.1) - reach)),
+                cell((a.0.max(b.0) + reach, a.1.max(b.1) + reach)),
+            );
+            for x in low.0..=high.0 {
+                for y in low.1..=high.1 {
+                    grid.entry((x, y)).or_default().push((a, b, reach));
+                }
             }
         }
     }
@@ -186,11 +221,18 @@ fn bare_lines(net: &PlacedNetwork, graph: &RoadGraph) -> Vec<BareLine> {
         // each sample stands for the same part of its segment
         let mut run: Vec<(Point, f64)> = Vec::new();
         let mut close = |run: &mut Vec<(Point, f64)>| {
-            if let Some((at, _)) = run.get(run.len() / 2) {
+            let length_m: f64 = run.iter().map(|r| r.1).sum();
+            // the samples stand for parts of different lengths: the middle one is where half of the length is reached
+            let mut reached = 0.0;
+            let middle = run.iter().find(|(_, part)| {
+                reached += part;
+                reached >= length_m / 2.0
+            });
+            if let Some(&(at, _)) = middle {
                 found.push(BareLine {
                     stretch: stretch.id.clone(),
-                    at: *at,
-                    length_m: run.iter().map(|r| r.1).sum(),
+                    at,
+                    length_m,
                 });
             }
             run.clear();
