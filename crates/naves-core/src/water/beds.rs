@@ -2316,10 +2316,12 @@ fn nearest_by_vertex(
     cell: f64,
     reach_out: f64,
 ) -> BTreeMap<usize, (f64, f64)> {
-    let mut nearest: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
     if points.is_empty() || !reach_out.is_finite() || reach_out < 0.0 {
-        return nearest;
+        return BTreeMap::new();
     }
+    // every place found, in the order of the line; the nearest of each vertex is taken at the end
+    let mut found: Vec<(usize, (f64, f64))> = Vec::new();
+    let surely_out = reach_out * reach_out * (1.0 + 1e-12);
     let mut met = 0.0_f64;
     for pair in points.windows(2) {
         let &[a, b] = pair else {
@@ -2345,7 +2347,11 @@ fn nearest_by_vertex(
                         / (span * span))
                         .clamp(0.0, 1.0);
                     let on = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
-                    ((at.0 - on.0).hypot(at.1 - on.1), t)
+                    let (dx, dy) = (at.0 - on.0, at.1 - on.1);
+                    if dx * dx + dy * dy > surely_out {
+                        continue;
+                    }
+                    (dx.hypot(dy), t)
                 } else {
                     ((at.0 - a.0).hypot(at.1 - a.1), 0.0)
                 };
@@ -2353,12 +2359,7 @@ fn nearest_by_vertex(
                     continue;
                 }
                 let along = met + span * t;
-                match nearest.get(&vertex) {
-                    Some(&(closest, _)) if closest <= distance => {}
-                    _ => {
-                        nearest.insert(vertex, (distance, along));
-                    }
-                }
+                found.push((vertex, (distance, along)));
             }
         }
         met += span;
@@ -2366,26 +2367,29 @@ fn nearest_by_vertex(
     if points.len() == 1 {
         // a reach of one point is that place, and the distance to it
         let Some(&first) = points.first() else {
-            return nearest;
+            return BTreeMap::new();
         };
         let Some(box_) = grid_box(
             base,
             (first.0 - reach_out, first.1 - reach_out),
             (first.0 + reach_out, first.1 + reach_out),
         ) else {
-            return nearest;
+            return BTreeMap::new();
         };
         for row in box_.rows.0..=box_.rows.1 {
             for col in box_.cols.0..=box_.cols.1 {
                 let at = (f64::from(col) * cell, f64::from(row) * cell);
                 let distance = (at.0 - first.0).hypot(at.1 - first.1);
                 if distance <= reach_out {
-                    nearest.insert(vertex_index(base, col, row), (distance, 0.0));
+                    found.push((vertex_index(base, col, row), (distance, 0.0)));
                 }
             }
         }
     }
-    nearest
+    // of one vertex the nearest first, and of equally near ones the first along the line: the sort is stable
+    found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.0.total_cmp(&b.1.0)));
+    found.dedup_by_key(|(vertex, _)| *vertex);
+    found.into_iter().collect()
 }
 
 /// Where the segments `a`–`b` and `c`–`d` cross, if they do at a single point: `None` for parallel segments and for
