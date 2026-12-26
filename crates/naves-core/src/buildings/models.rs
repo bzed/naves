@@ -19,8 +19,9 @@
 //!
 //! A building is one of them when its own tags say so: `building=castle` or `palace`, `historic=castle`, `manor`,
 //! `palace`, `fort` or `tower_house`, or a `castle_type` (but `no`). Not so a church, chapel or cathedral (it stays
-//! what it is) or a station (`building=train_station`, `station`). What else it is used as, a school or a hotel, does
-//! not count: its look wins.
+//! what it is), a station (`building=train_station`, `station`) or an outbuilding (`building=shed`, `garage`,
+//! `garages`, `farm_auxiliary`, `barn`, `stable`, `sty` or `cowshed`), which also is no landmark for it. What else it
+//! is used as, a school or a hotel, does not count: its look wins.
 //!
 //! | it has | category |
 //! |---|---|
@@ -86,6 +87,7 @@ use std::collections::BTreeMap;
 use rstar::RTree;
 use rstar::primitives::GeomWithData;
 
+use super::group::OUTBUILDING_KINDS;
 use super::read::{boxed, envelope};
 use super::{BuildingModel, Category, Group, GroupKind, Landuse, PalaceSize, Role, Site, Style};
 use crate::fill::rng::hash_of;
@@ -265,6 +267,19 @@ fn is_station(tags: &Tags) -> bool {
         || matches!(value("building"), Some("train_station" | "station"))
 }
 
+/// Whether the building's own `building` tag makes it a shed, a garage or a farm building.
+fn is_farm_or_outbuilding(tags: &Tags) -> bool {
+    tags.get("building").is_some_and(|v| {
+        OUTBUILDING_KINDS.contains(&v.as_str())
+            || matches!(v.as_str(), "barn" | "stable" | "sty" | "cowshed")
+    })
+}
+
+/// Whether the castle tags of a building count for nothing: an outbuilding stays what it is.
+pub(super) fn castle_tag_of_an_outbuilding(tags: &Tags) -> bool {
+    is_farm_or_outbuilding(tags) && has_castle_tag(tags)
+}
+
 fn is_ruin(tags: &Tags) -> bool {
     let value = |key: &str| tags.get(key).map(String::as_str);
     value("building") == Some("ruins")
@@ -285,6 +300,7 @@ pub(super) fn castle_or_palace(tags: &Tags) -> Option<Category> {
     }
     let value = |key: &str| tags.get(key).map(String::as_str);
     if !has_castle_tag(tags)
+        || castle_tag_of_an_outbuilding(tags)
         || is_station(tags)
         || matches!(value("building"), Some("church" | "chapel" | "cathedral"))
     {
@@ -805,7 +821,8 @@ fn alone<'a>(small: &[&'a BuildingModel]) -> Vec<Part<'a>> {
 }
 
 /// The models of a palace at `site`: from 1500 m² real a row of two or three big ones, as many as fit into its long
-/// side on the map, else one small one. Empty when the set has no model for it: then it is a category without a
+/// side on the map (the row may be 0.5 m longer than that side; two also where not even they fit), else one small
+/// one. Empty when the set has no model for it: then it is a category without a
 /// model.
 #[must_use]
 pub fn palace<'a>(site: &Site, scale: &Scale, set: &ModelSet<'a>) -> Vec<Part<'a>> {

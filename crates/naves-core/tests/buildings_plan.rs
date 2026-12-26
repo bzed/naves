@@ -2084,6 +2084,74 @@ fn a_small_palace_is_one_house() {
     assert_eq!(part_paths(&parts).len(), 2);
 }
 
+/// The three of the models above are 60.08 m on the map, and may be 0.5 m longer than the building.
+#[test]
+fn a_row_may_be_half_a_metre_longer_than_the_building() {
+    let models = palace_models();
+    let set = ModelSet::new(&models);
+    for (map_long, parts) in [
+        (59.5, 2),
+        (59.57, 2),
+        (59.59, 3),
+        (60.0, 3),
+        (60.08, 3),
+        (61.0, 3),
+    ] {
+        let found = palace(&castle_site(2.0 * map_long, 43.0), &at_half_scale(), &set);
+        assert_eq!(found.len(), parts, "{map_long}");
+    }
+}
+
+#[test]
+fn an_outbuilding_with_a_castle_tag_stays_what_its_building_tag_says() {
+    for (building, expected) in [
+        ("garage", Category::Garage),
+        ("garages", Category::Garage),
+        ("shed", Category::Shed),
+        ("barn", Category::Barn),
+        ("stable", Category::Stable),
+        ("cowshed", Category::Workshop),
+        ("farm_auxiliary", Category::Workshop),
+    ] {
+        for extra in [
+            ("historic", "castle"),
+            ("historic", "manor"),
+            ("historic", "palace"),
+            ("castle_type", "defensive"),
+            ("castle_type", "stately"),
+        ] {
+            let tags = [("building", building), extra];
+            assert_eq!(of_area(&tags, 90.0), expected, "{tags:?}");
+        }
+        // a ruin of one too
+        let tags = [
+            ("building", building),
+            ("historic", "castle"),
+            ("ruins", "yes"),
+        ];
+        assert_eq!(of_area(&tags, 90.0), expected, "{tags:?}");
+    }
+}
+
+#[test]
+fn an_outbuilding_with_a_castle_tag_is_no_landmark() {
+    let mut map = Map::new(0.5);
+    let tags: &[&[(&str, &str)]] = &[
+        &[("building", "garage"), ("historic", "castle")],
+        &[("building", "barn"), ("castle_type", "stately")],
+        &[("building", "shed"), ("historic", "manor")],
+        &[("building", "stable"), ("historic", "palace")],
+    ];
+    for (i, tags) in (0..).zip(tags) {
+        let at = (200.0 * f64::from(u32::try_from(i).unwrap()), 0.0);
+        map.house(i + 1, at, 20.0, 10.0, tags);
+    }
+    assert_eq!(
+        roles_of(&map),
+        [Role::Outbuilding, Role::Main, Role::Outbuilding, Role::Main]
+    );
+}
+
 #[test]
 fn a_palace_gets_smaller_part_by_part() {
     let models = palace_models();

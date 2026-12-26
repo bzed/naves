@@ -116,7 +116,7 @@ It extends the `ModelCatalog` of the `model-catalog` branch. A mod's models can 
 2. **Groups**: buildings whose centres are within 55 m of each other in reality, directly or through others. A group of 1 or 2 is
    *single*, up to 8 *farm or hamlet*, up to 60 *village*, more is a *town*.
 3. **Role**: a *landmark* (church, chapel, castle, palace, monastery, school, hospital, town hall, fire station, station, hotel, a named mountain hut, or tagged
-   `historic`); an *outbuilding* (tagged as shed, garage or farm auxiliary, or under 40 m² beside a larger building of the same group); else a *main building*.
+   `historic`; a ruin that was no castle (6.5) is none, nor is an outbuilding for a castle tag); an *outbuilding* (tagged as shed, garage or farm auxiliary, or under 40 m² beside a larger building of the same group); else a *main building*.
    Stations are reserved for the railway work and only keep their ground free.
 4. **Street side**: one side of a road between two junctions, **as the network is after the removals of 6.6**. In villages and towns a main building belongs to the side of the
    nearest such road that vehicles use, driveways excepted, within 40 m of its wall in reality. Its place in the row is its foot point along that road. A corner building belongs
@@ -166,10 +166,11 @@ stay are gone through in the order of their OpenStreetMap ids, and rule 5 may re
 6. A tie is broken by a random number made from the project's seed and the OpenStreetMap id, so a choice does not depend on the order of work.
 
 **Castles and palaces** (maintainer, 2026-12-26). A building with `building=castle` or `palace`, `historic=castle`, `manor`, `palace`, `fort` or `tower_house`, or a `castle_type` is one; its look wins over a school or hotel
-in it, a chapel or church and a station stay what they are. A **palace** is `castle_type=stately`, `palace` or `manor`, or without a type `building=castle|palace` or `historic=castle|manor|palace`; a **castle** is any other type,
+in it, a chapel or church and a station stay what they are, and so does a building whose own `building` tag is that of an outbuilding or a farm building (`shed`, `garage`, `garages`, `farm_auxiliary`, `barn`, `stable`, `sty`, `cowshed`): a castle tag makes no
+castle, palace or landmark of it. A **palace** is `castle_type=stately`, `palace` or `manor`, or without a type `building=castle|palace` or `historic=castle|manor|palace`; a **castle** is any other type,
 `historic=fort|tower_house` and every ruin, also of a palace. A ruin without one of these tags (`building=ruins`, `historic=ruins`, `ruins=yes`) gets no model, is no landmark and does not count for the size of its group (maintainer: a medieval tower on a coal bunker is worse than nothing). A castle takes a tower of the game's medieval castle (tag file: `castle`; gate, walls, stairs and bastions stay
 `special`). A palace takes town houses (tag file: `palace = "big" | "small"`, beside the model's own category): from 1500 m² real a row of two or three big ones wall to wall with their fronts in one line, as many as fit into the long side
-of the outline on the map (the ends equal), else one small one. A row is placed as one rectangle. Without room it loses one part, down to two, then takes the small one, then is dropped. Variety leaves castles and palaces alone.
+of the outline on the map (the row may be 0.5 m longer than it, and is two also where not even they fit; the ends equal), else one small one. A row is placed as one rectangle. Without room it loses one part, down to two, then takes the small one, then is dropped. Variety leaves castles and palaces alone.
 
 ### 6.6 What changes for the roads
 
