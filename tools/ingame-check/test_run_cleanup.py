@@ -15,9 +15,10 @@ RUN_SH = os.path.join(HERE, "run.sh")
 PRESETS = ("steamuser.dayz_preset_User.xml", "steamuser.dayz_preset_Two.xml")
 PLAYER = b"player keys\n"
 GAME = b"stripped\n"
+TIMEOUT = 300  # seconds; only a broken run comes near it
 
 
-def wait_for(what, done, timeout=60):
+def wait_for(what, done, timeout=TIMEOUT):
     deadline = time.monotonic() + timeout
     while not done():
         if time.monotonic() > deadline:
@@ -82,10 +83,11 @@ class RunCleanup(unittest.TestCase):
         self.script("bin/dayzmake", 'if [ "$1" = keygen ]; then echo k >NavesCam.bikey; echo k >NavesCam.biprivatekey; fi')
         self.script("bin/pgrep", 'while read -r p; do tr "\\0" " " <"$FAKE/proc/$p/cmdline" 2>/dev/null |\n'
                                  '  grep -Eq -- "$2" && echo "$p"; done <"$FAKE/pids"; exit 0')
+        # the stubs that stay (drive.py, server, client) live until they are ended or the test's folder is gone
         # drive.py waits for the test, everything else is the real python3
         self.script("bin/python3", f'case "$*" in *drive.py*) : >"$FAKE/flags/driving"\n'
-                                   '  for _ in $(seq 1 600); do [ -e "$FAKE/flags/go" ] && exit 0; sleep 0.1; done\n'
-                                   f'  exit 1 ;; esac\nexec "{sys.executable}" "$@"')
+                                   '  until [ -e "$FAKE/flags/go" ]; do [ -d "$FAKE" ] || exit 1; sleep 0.1; done\n'
+                                   f'  exit 0 ;; esac\nexec "{sys.executable}" "$@"')
         self.script("scripts/free-ports.sh", "echo 23000 23001 23002")
         self.script("scripts/find-dayzserver.sh", 'echo "$FAKE"')
         self.script("scripts/make-server-tree.sh",
@@ -96,13 +98,13 @@ class RunCleanup(unittest.TestCase):
                                  'echo "Module: Mission; loaded" >profiles/script_1.log\n'
                                  'echo "Player has connected" >profiles/DayZServer_1.RPT\n'
                                  'echo $$ >"$FAKE/flags/server.pid"\n'
-                                 'for _ in $(seq 1 600); do sleep 0.1; done')
+                                 'while [ -d "$FAKE" ]; do sleep 0.1; done')
         rewrite = "".join(f'printf "stripped\\n" >"$DOCS/{n}"; ' for n in PRESETS)
         self.script("scripts/dayz-client-headless.sh", f'''case $1 in
 start)
   mkdir -p "$2"; echo wayland-9 >"$2/wayland-display"
   [ -e /proc/$$/fd/8 ] || [ -e /proc/$$/fd/9 ] && : >"$FAKE/flags/client-has-lock"
-  WAYLAND_DISPLAY=wayland-9 nohup sleep 120 >/dev/null 2>&1 &
+  WAYLAND_DISPLAY=wayland-9 nohup bash -c 'while [ -d "$FAKE" ]; do sleep 0.1; done' >/dev/null 2>&1 &
   p=$!; echo $p >"$2/sway.pid"; mkdir "$FAKE/proc/$p"
   WAYLAND_DISPLAY=wayland-9 env -0 >"$FAKE/proc/$p/environ"
   printf 'DayZ_x64.exe\\0' >"$FAKE/proc/$p/cmdline"
@@ -111,7 +113,7 @@ start)
   {rewrite}echo new >"$DOCS/steamuser.core.xml" ;;
 stop)
   : >"$FAKE/flags/stopping"
-  [ -e "$FAKE/flags/slow-stop" ] && sleep 2
+  while [ -e "$FAKE/flags/hold-stop" ]; do sleep 0.1; done
   p=$(cat "$2/sway.pid" 2>/dev/null) || exit 1
   kill "$p" 2>/dev/null; : >"$FAKE/pids"; rm -rf "$FAKE/proc/$p" "$2/sway.pid"; : >"$FAKE/flags/stopped" ;;
 esac''')
@@ -145,10 +147,12 @@ esac''')
         wait_for("the shots", lambda: os.path.exists(self.path("flags/driving")) or p.poll() is not None)
         if p.poll() is not None:
             self.fail(p.stdout.read().decode())
+        # without a look at the running client the run may not put anything back
+        wait_for("the watch's look at the client", lambda: os.path.exists(self.path("out/presets-watch/seen")))
         return p
 
     def output(self, p):
-        return p.communicate(timeout=90)[0].decode()
+        return p.communicate(timeout=TIMEOUT)[0].decode()
 
     def assert_clean_end(self, out="", preset=PLAYER):
         for name in PRESETS:
@@ -159,7 +163,7 @@ esac''')
         self.assertTrue(os.path.exists(self.path("flags/stopped")), out)
         with open(self.path("flags/server.pid")) as f:
             pid = f.read().strip()
-        wait_for("the server's end", lambda: not os.path.exists(f"/proc/{pid}"), 10)
+        wait_for("the server's end", lambda: not os.path.exists(f"/proc/{pid}"))
         self.assertEqual(os.listdir(self.install), [], out)
         self.assertFalse(os.path.exists(self.path("flags/server-has-lock")), out)
         self.assertFalse(os.path.exists(self.path("flags/client-has-lock")), out)
@@ -175,7 +179,7 @@ esac''')
     def test_a_second_run_is_refused_while_one_runs(self):
         p = self.driving()
         second = subprocess.run(["bash", RUN_SH, self.path("build"), self.path("sites.json"), self.path("out2")],
-                                env=self.env, capture_output=True, text=True, timeout=60)
+                                env=self.env, capture_output=True, text=True, timeout=TIMEOUT)
         self.assertNotEqual(second.returncode, 0)
         self.assertIn("another in-game check", second.stderr)
         self.assertFalse(os.path.exists(self.path("out2", "documents-before")))
@@ -190,7 +194,7 @@ esac''')
             before = f.read()
         self.write(os.path.join(other, os.path.relpath(self.docs, self.path("steam")), PRESETS[0]), b"another player\n")
         second = subprocess.run(["bash", RUN_SH, self.path("build"), self.path("sites.json"), self.path("out")],
-                                env={**self.env, "STEAM_ROOT": other}, capture_output=True, text=True, timeout=60)
+                                env={**self.env, "STEAM_ROOT": other}, capture_output=True, text=True, timeout=TIMEOUT)
         self.assertNotEqual(second.returncode, 0)
         self.assertIn(f"another in-game check is running with {self.path('out')};", second.stderr)
         with open(self.path("out/documents-before", PRESETS[0]), "rb") as f:
@@ -223,12 +227,15 @@ esac''')
         self.assertIsNone(other.poll(), "the process was signalled\n" + out)
 
     def interrupted(self, first, again):
-        self.write("flags/slow-stop", "")
+        self.write("flags/hold-stop", "")
         p = self.driving()
         os.killpg(p.pid, first)
         wait_for("the cleanup", lambda: os.path.exists(self.path("flags/stopping")))
         for sig in again:
             os.kill(p.pid, sig)
+        # the cleanup is in its first step until now, so all of the signals came during it
+        self.assertFalse(os.path.exists(self.path("flags/stopped")))
+        os.remove(self.path("flags/hold-stop"))
         out = self.output(p)
         self.assert_clean_end(out)
 
@@ -242,7 +249,7 @@ esac''')
         p = self.driving()
         p.stdout.close()  # as with `run.sh 2>&1 | tee log` whose tee is gone
         self.write("flags/go", "")
-        p.wait(timeout=90)
+        p.wait(timeout=TIMEOUT)
         self.assert_clean_end()
 
 

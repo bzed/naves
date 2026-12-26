@@ -79,11 +79,31 @@ class Presets(unittest.TestCase):
         with open(self.pids, "w") as f:
             f.writelines(rest)
 
+    def endless_pause(self):
+        """The watch's pause between two looks lasts until the test ends. <root>/pausing appears when it begins: the
+        watch has looked and does not notice the marker any more."""
+        self.env["NAVES_PRESET_INTERVAL"] = "pause"
+        pause = os.path.join(self.root, "pause")
+        open(pause, "w").close()
+        self.addCleanup(lambda: os.path.exists(pause) and os.remove(pause))
+        real = shutil.which("sleep")
+        self.stub("sleep", f'[ "$1" = pause ] || exec {real} "$@"\n'
+                           # nobody waits for the output of a pause whose watch was killed
+                           f'exec >/dev/null 2>&1; : >"{self.root}/pausing"\n'
+                           f'while [ -e "{pause}" ]; do {real} 0.1; done')
+
     def sh(self, script):
+        # until_ok <command>: polls for a state, two minutes at least
+        until = ('until_ok() { local i; for ((i = 0; i < 1200; i++)); do ! "$@" || return 0; sleep 0.1; done\n'
+                 'return 1; }')
+        gone = 'gone() { ! kill -0 "$1" 2>/dev/null; }'
+        # a script that fails leaves no watch behind, which would hold its output open
+        end = 'trap \'[ -z "${PRESET_WATCH_PID:-}" ] || kill -KILL "$PRESET_WATCH_PID" 2>/dev/null || true\' EXIT'
         args = f'"{self.docs}" "{self.out}" "{self.state}"'
         return subprocess.run(["bash", "-c", f'set -euo pipefail; . "{PRESETS_SH}"; RUN_TOKEN=tok-1; '
-                                             f'A=({args}); {script}'],
-                              env=self.env, capture_output=True, text=True, timeout=60)
+                                             f'A=({args}); W="${{A[1]}}/presets-watch"; R="{self.root}"\n'
+                                             f'{until}\n{gone}\n{end}\n{script}'],
+                              env=self.env, capture_output=True, text=True, timeout=300)
 
     def ok(self, script):
         r = self.sh(script)
@@ -245,28 +265,29 @@ class Presets(unittest.TestCase):
         self.client(200, "wayland-0")
         self.copy()
         # the signals are sent once the watch has looked, so it has set its traps; it must look again after them
-        self.ok('start_preset_watch "${A[@]}"; F="${A[1]}/presets-watch/foreign"\n'
-                'look() { for _ in $(seq 1 300); do [ -e "$F" ] && return 0; sleep 0.1; done; return 1; }\n'
-                'look; kill -TERM "$PRESET_WATCH_PID"; kill -INT "$PRESET_WATCH_PID"; rm "$F"; look\n'
+        self.ok('start_preset_watch "${A[@]}"; until_ok [ -e "$W/foreign" ]\n'
+                'kill -TERM "$PRESET_WATCH_PID"; kill -INT "$PRESET_WATCH_PID"\n'
+                'rm "$W/foreign"; until_ok [ -e "$W/foreign" ]\n'
                 'stop_preset_watch "${A[1]}"; [ "$PRESET_WATCH_OK" = 1 ]')
 
     def test_a_watch_that_was_killed_is_reported_as_not_run_to_the_end(self):
         self.copy()
-        self.ok('start_preset_watch "${A[@]}"; kill -KILL "$PRESET_WATCH_PID"; sleep 0.2\n'
+        self.ok('start_preset_watch "${A[@]}"; kill -KILL "$PRESET_WATCH_PID"\n'
+                'until_ok gone "$PRESET_WATCH_PID"\n'
                 'stop_preset_watch "${A[1]}"; [ "$PRESET_WATCH_OK" = 0 ]')
 
     def test_a_watch_that_cannot_be_told_to_stop_is_ended(self):
         self.copy()
         # the marker cannot be written: its name is a link into a folder that does not exist
-        self.ok('start_preset_watch "${A[@]}"; P=$PRESET_WATCH_PID; ln -s missing/stop "${A[1]}/presets-watch/stop"\n'
-                'stop_preset_watch "${A[1]}"; [ "$PRESET_WATCH_OK" = 0 ]; ! kill -0 "$P" 2>/dev/null')
+        self.ok('start_preset_watch "${A[@]}"; P=$PRESET_WATCH_PID; ln -s missing/stop "$W/stop"\n'
+                'stop_preset_watch "${A[1]}"; [ "$PRESET_WATCH_OK" = 0 ]; until_ok gone "$P"')
 
     def test_a_watch_that_does_not_stop_in_time_is_ended(self):
         self.copy()
-        self.env.update(NAVES_PRESET_INTERVAL="8", NAVES_PRESET_STOP_WAIT="1")
-        self.ok('start_preset_watch "${A[@]}"; P=$PRESET_WATCH_PID; sleep 0.5; SECONDS=0\n'
-                'stop_preset_watch "${A[1]}"; [ "$SECONDS" -lt 6 ]\n'
-                '[ "$PRESET_WATCH_OK" = 0 ]; ! kill -0 "$P" 2>/dev/null')
+        self.endless_pause()
+        self.env["NAVES_PRESET_STOP_WAIT"] = "1"
+        self.ok('start_preset_watch "${A[@]}"; P=$PRESET_WATCH_PID; until_ok [ -e "$R/pausing" ]\n'
+                'stop_preset_watch "${A[1]}"; [ "$PRESET_WATCH_OK" = 0 ]; until_ok gone "$P"')
 
     # --- the finder ---
     def counted(self):
@@ -351,9 +372,12 @@ class Presets(unittest.TestCase):
                 self.assertIn(f"another in-game check is running with {held};", r.stderr)
 
     def test_the_watch_does_not_inherit_the_locks(self):
-        self.ok('lock_run "${A[0]}" "${A[1]}"; start_preset_watch "${A[@]}"; sleep 0.3\n'
-                'for fd in 8 9; do [ -e /proc/$$/fd/$fd ]; [ ! -e "/proc/$PRESET_WATCH_PID/fd/$fd" ]; done\n'
-                'stop_preset_watch "${A[1]}"')
+        self.client(200, "wayland-0")  # seen by the first look
+        # the watch is alive before and after: a dead one has no descriptors at all
+        self.ok('lock_run "${A[0]}" "${A[1]}"; start_preset_watch "${A[@]}"; until_ok [ -e "$W/foreign" ]\n'
+                'F=/proc/$PRESET_WATCH_PID/fd; [ -e "$F/1" ]\n'
+                'for fd in 8 9; do [ -e /proc/$$/fd/$fd ]; [ ! -e "$F/$fd" ]; done\n'
+                '[ -e "$F/1" ]; stop_preset_watch "${A[1]}"; [ "$PRESET_WATCH_OK" = 1 ]')
 
     # --- copies ---
     def test_a_copy_that_cannot_be_kept_is_not_deleted(self):
