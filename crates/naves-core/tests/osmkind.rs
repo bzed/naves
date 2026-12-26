@@ -677,3 +677,17 @@ fn every_kind_is_found_again_by_its_id() {
     assert_eq!(sorted, Kind::ALL, "ALL is in the order of the table");
     assert_eq!(Kind::from_id("no_such_kind"), None);
 }
+
+#[test]
+fn game_feeding_is_a_point_object() {
+    for value in ["game_feeding", "hunting_stand"] {
+        for shape in [Shape::Node, Shape::ClosedWay, Shape::AreaRelation] {
+            assert_eq!(
+                kinds_of(&[("amenity", value)], shape),
+                [Kind::PointObject],
+                "{value} {shape:?}"
+            );
+        }
+        assert_eq!(kinds_of(&[("amenity", value)], Shape::Way), []);
+    }
+}

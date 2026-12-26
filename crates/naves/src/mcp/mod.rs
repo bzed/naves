@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine as _;
+use naves_core::catalog::{PieceCatalog, model_key};
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::imagery::TileImagery;
 use naves_core::imagery::catalog::{SourceKind, catalog, options_for, user_catalog_path};
@@ -30,8 +31,10 @@ use naves_core::objects::ObjectId;
 use naves_core::osm::OsmWay;
 use naves_core::validate::Rule;
 use naves_export::build::BuildOutput;
+use naves_export::catalog_read::in_road_catalog_folder;
 use naves_export::generate::Source;
 use naves_export::imagery_fetch::FetchRequest;
+use naves_export::transform::built_upright;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities};
@@ -267,6 +270,44 @@ fn invalid(what: &str, problem: &'static str) -> EditsError {
     EditsError::Invalid {
         what: what.to_string(),
         problem,
+    }
+}
+
+/// Whether only the road catalogue can say that `model` takes `tilt` (pitch and roll): there is a tilt, and the model
+/// lies in the catalogue's folders.
+fn needs_catalog(model: &str, tilt: (f64, f64)) -> bool {
+    tilt != (0.0, 0.0) && in_road_catalog_folder(&model_key(model))
+}
+
+/// Refuses a pitch or roll for a model the build stands upright. `catalog` is what the call read where
+/// [`needs_catalog`] asked for it, before it had the file to itself.
+fn check_tilt(
+    what: &str,
+    catalog: Option<&Result<Arc<PieceCatalog>, String>>,
+    model: &str,
+    tilt: (f64, f64),
+) -> Result<(), EditsError> {
+    let known = catalog.and_then(|catalog| catalog.as_deref().ok());
+    if tilt != (0.0, 0.0) && built_upright(known, model) {
+        return Err(invalid(
+            what,
+            "pitch_deg and roll_deg: a house, road part, junction, bridge or panel is built upright; leave them out or \
+             set them to 0",
+        ));
+    }
+    if !needs_catalog(model, tilt) {
+        return Ok(());
+    }
+    match catalog {
+        Some(Ok(_)) => Ok(()),
+        Some(Err(error)) => Err(invalid(
+            &format!("{what}: {error}"),
+            "pitch_deg and roll_deg: the road catalogue is needed to tell whether this model can be turned",
+        )),
+        None => Err(invalid(
+            what,
+            "pitch_deg and roll_deg: the model was changed while the call ran; call again",
+        )),
     }
 }
 
@@ -1277,20 +1318,33 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Places a model of the game's files, as catalog_search gives its path: `point` is [x, y] in map metres, `yaw_deg` the rotation in degrees clockwise from north (default 0), `scale` the uniform scale (0.1 to 10, default 1), `height` how high it stands above the ground in real metres (default: on the ground). Written to edits/objects.toml at once; there is no undo here. Returns the model as objects_list shows it."
+        description = "Places a model of the game's files, as catalog_search gives its path: `point` is [x, y] in map metres, `yaw_deg` the rotation in degrees clockwise from north (default 0), `pitch_deg` (nose up) and `roll_deg` (right side down) from -180 to 180 (default 0; only 0 for a house, road part, junction, bridge or panel), `scale` the uniform scale (0.1 to 10, default 1), `height` how high it stands above the ground in real metres (default: on the ground). Written to edits/objects.toml at once; there is no undo here. Returns the model as objects_list shows it."
     )]
     async fn model_place(
         &self,
         Parameters(params): Parameters<objects::PlaceParams>,
     ) -> Result<CallToolResult, McpError> {
+        let tilt = (
+            params.pitch_deg.unwrap_or(0.0),
+            params.roll_deg.unwrap_or(0.0),
+        );
+        // the road catalogue says which models cannot be turned that way; it is read only when that matters
+        let catalog = if needs_catalog(&params.model, tilt) {
+            Some(self.host.catalog().await)
+        } else {
+            None
+        };
         let result = self
             .host
             .edit_objects("Placed a model".to_string(), move |edits, source| {
                 let what = "new model";
+                check_tilt(what, catalog.as_ref(), &params.model, tilt)?;
                 let id = edits.add_model(NewModel {
                     model: params.model,
                     at: geo_point(source, what, params.point)?,
                     yaw_deg: params.yaw_deg.unwrap_or(0.0),
+                    pitch_deg: tilt.0,
+                    roll_deg: tilt.1,
                     scale: params.scale.unwrap_or(1.0),
                     height: objects::height_of(params.height),
                     earthwork: None,
@@ -1308,12 +1362,38 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Changes a placed model, by the id objects_list gives. What is left out stays as it is: `model` (as catalog_search gives its path), `point` ([x, y] in map metres), `yaw_deg`, `scale` and `height` (0 puts it on the ground). Returns the model as objects_list shows it."
+        description = "Changes a placed model, by the id objects_list gives. What is left out stays as it is: `model` (as catalog_search gives its path), `point` ([x, y] in map metres), `yaw_deg`, `pitch_deg`, `roll_deg` (only 0 for a house, road part, junction, bridge or panel), `scale` and `height` (0 puts it on the ground). Returns the model as objects_list shows it."
     )]
     async fn model_change(
         &self,
         Parameters(params): Parameters<objects::ChangeParams>,
     ) -> Result<CallToolResult, McpError> {
+        // only a new tilt or a new model can turn what is built upright, and only the entry says what the call
+        // results in
+        let turns =
+            params.pitch_deg.is_some() || params.roll_deg.is_some() || params.model.is_some();
+        let stored = if turns {
+            // an error here is the error of the edit below
+            self.host.source().await.ok().and_then(|source| {
+                let found = source.objects.models.iter().find(|m| m.id == params.id);
+                found.cloned()
+            })
+        } else {
+            None
+        };
+        let asked = stored.is_some_and(|stored| {
+            let model = params.model.as_deref().unwrap_or(&stored.model);
+            let tilt = (
+                params.pitch_deg.unwrap_or(stored.pitch_deg),
+                params.roll_deg.unwrap_or(stored.roll_deg),
+            );
+            needs_catalog(model, tilt)
+        });
+        let catalog = if asked {
+            Some(self.host.catalog().await)
+        } else {
+            None
+        };
         let result = self
             .host
             .edit_objects(
@@ -1330,6 +1410,8 @@ impl NavesMcp {
                         model: model.model,
                         at: model.at,
                         yaw_deg: model.yaw_deg,
+                        pitch_deg: model.pitch_deg,
+                        roll_deg: model.roll_deg,
                         scale: model.scale,
                         height: model.height,
                         earthwork: model.earthwork,
@@ -1344,8 +1426,18 @@ impl NavesMcp {
                     if let Some(yaw_deg) = params.yaw_deg {
                         changed.yaw_deg = yaw_deg;
                     }
+                    if let Some(pitch_deg) = params.pitch_deg {
+                        changed.pitch_deg = pitch_deg;
+                    }
+                    if let Some(roll_deg) = params.roll_deg {
+                        changed.roll_deg = roll_deg;
+                    }
                     if let Some(scale) = params.scale {
                         changed.scale = scale;
+                    }
+                    if turns {
+                        let tilt = (changed.pitch_deg, changed.roll_deg);
+                        check_tilt(&what, catalog.as_ref(), &changed.model, tilt)?;
                     }
                     if let Some(height) = params.height {
                         changed.height = objects::height_of(Some(height));
@@ -1364,7 +1456,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Edits an object of the last build, by the id the build gave it (`road/123:1-5/4`, as the editor shows it): `action` is moved (needs `point`, [x, y] in map metres, and takes `yaw_deg`, default: as generated), deleted or replaced (needs `model`, as catalog_search gives its path). One entry per object: an edit of the same object again replaces it. The objects are the last build's, so build the roads first. Returns the entry as objects_list shows it."
+        description = "Edits an object of the last build, by the id the build gave it (`road/123:1-5/4`, as the editor shows it; a forest object is `forest/way/70/0` or `forest/beetle_trap:1:2/3`, a rock `rock/stone:3:4/0`): `action` is moved (needs `point`, [x, y] in map metres, and takes `yaw_deg`, default: as generated), deleted or replaced (needs `model`, as catalog_search gives its path). One entry per object: an edit of the same object again replaces it. The objects are the last build's, so build the roads first. Returns the entry as objects_list shows it."
     )]
     async fn object_edit(
         &self,
@@ -1382,6 +1474,8 @@ impl NavesMcp {
         let placed = built
             .objects
             .iter()
+            .chain(&built.forestry.objects)
+            .chain(&built.rocks.objects)
             .find(|placed| placed.id.as_ref() == Some(&object))
             .cloned();
         let Some(placed) = placed else {
@@ -1641,7 +1735,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "What is wrong with the generated roads: a list of violations, each with its rule, a position in map metres and a message. Optional rule (road_not_drivable, road_misses_terrain, path_too_steep, road_grade, road_gap, road_kink, road_in_water, road_conflict, earthworks_capped, bank_too_steep, orphaned_edit, join_without_junction, junction_angle_overlaid, overlay_end_shows, overlay_end_above, tunnel_omitted, tunnel_made_underpass, bridge_levelled, bridge_culverted, ramp_dropped, junction_too_steep, road_far_from_ground, road_over_water, road_duplicate_dropped, bridge_clearance, bridge_blocks_road, bridge_not_built, bridge_buried, bridge_post_floats, bridge_end_step, road_roundabout_collapsed, road_loop_collapsed, road_sidepath_dropped, road_stub_dropped, road_island_collapsed, road_island_kept, road_bypass_dropped, road_bypass_kept, road_carriageways_merged, road_carriageways_kept, road_join_squared, road_join_not_squared, road_junctions_merged, road_junctions_not_merged, bridge_approach_made, bridge_end_at_junction, road_curve_widened, road_curve_too_tight, road_curve_planned, road_curve_not_planned, lot_smoothed, lot_surface_only, lot_excluded, lot_steep, lot_move_limited, road_in_lot_dropped, edit_broken, edit_original_changed, edit_outside_map) keeps only that rule. Generates the roads. The findings that only a build makes (power_*, vegetation_*, tree_*, osm_source*) are not listed here; `build` writes them to build/report.json."
+        description = "What is wrong with the generated roads: a list of violations, each with its rule, a position in map metres and a message. Optional rule (road_not_drivable, road_misses_terrain, path_too_steep, road_grade, road_gap, road_kink, road_in_water, road_conflict, earthworks_capped, bank_too_steep, orphaned_edit, join_without_junction, junction_angle_overlaid, overlay_end_shows, overlay_end_above, tunnel_omitted, tunnel_made_underpass, bridge_levelled, bridge_culverted, ramp_dropped, junction_too_steep, road_far_from_ground, road_over_water, road_duplicate_dropped, bridge_clearance, bridge_blocks_road, bridge_not_built, bridge_buried, bridge_post_floats, bridge_end_step, road_roundabout_collapsed, road_loop_collapsed, road_sidepath_dropped, road_stub_dropped, road_island_collapsed, road_island_kept, road_bypass_dropped, road_bypass_kept, road_carriageways_merged, road_carriageways_kept, road_join_squared, road_join_not_squared, road_junctions_merged, road_junctions_not_merged, bridge_approach_made, bridge_end_at_junction, road_curve_widened, road_curve_too_tight, road_curve_planned, road_curve_not_planned, lot_smoothed, lot_surface_only, lot_excluded, lot_steep, lot_move_limited, road_in_lot_dropped, edit_broken, edit_original_changed, edit_outside_map) keeps only that rule. Generates the roads. The findings that only a build makes (power_*, forest_object_*, vegetation_*, tree_*, osm_source*) are not listed here; `build` writes them to build/report.json."
     )]
     async fn validation_list(
         &self,

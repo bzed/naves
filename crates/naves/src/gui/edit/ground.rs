@@ -240,7 +240,7 @@ impl NavesApp {
 /// Press starts a stroke, Drag extends it, Release saves it; a click is a stroke of one point.
 pub fn ground_event(app: &mut NavesApp, event: &ViewEvent) {
     match *event {
-        ViewEvent::Press { at, modifiers } => {
+        ViewEvent::Press { at, modifiers, .. } => {
             app.ground_drag = Some(GroundDrag {
                 points: vec![at],
                 erase: modifiers.shift,
@@ -259,7 +259,7 @@ pub fn ground_event(app: &mut NavesApp, event: &ViewEvent) {
                 add_stroke(app, &drag.points, drag.erase);
             }
         }
-        ViewEvent::Click { at, modifiers } => add_stroke(app, &[at], modifiers.shift),
+        ViewEvent::Click { at, modifiers, .. } => add_stroke(app, &[at], modifiers.shift),
         _ => {}
     }
 }
@@ -334,15 +334,15 @@ fn add_stroke(app: &mut NavesApp, points: &[WorldPoint], erase: bool) {
 /// what the map decided.
 pub fn area_event(app: &mut NavesApp, event: &ViewEvent) {
     match *event {
-        ViewEvent::Press { at, modifiers } => {
+        ViewEvent::Press { at, modifiers, .. } => {
             app.shape_drag = Some(Drag::new(at, modifiers.alt));
         }
-        ViewEvent::Drag { at, modifiers } => {
+        ViewEvent::Drag { at, modifiers, .. } => {
             if let Some(drag) = &mut app.shape_drag {
                 drag.reach(at, modifiers.alt);
             }
         }
-        ViewEvent::Release { at, modifiers } => {
+        ViewEvent::Release { at, modifiers, .. } => {
             if let Some(mut drag) = app.shape_drag.take() {
                 drag.reach(at, modifiers.alt);
                 let ring = drag.outline();
@@ -352,7 +352,7 @@ pub fn area_event(app: &mut NavesApp, event: &ViewEvent) {
                 }
             }
         }
-        ViewEvent::Click { at, modifiers } => {
+        ViewEvent::Click { at, modifiers, .. } => {
             if app.drawing.points.is_empty() {
                 app.drawing.erase = modifiers.shift;
             }

@@ -19,7 +19,7 @@ use naves_core::catalog::RailPart;
 use naves_core::catalog::rail::classify;
 use naves_core::edits::{By, HeightMode, NewModel, NewObjectEdit, ObjectAction, ObjectEdits};
 use naves_core::heightmap::MapGeo;
-use naves_core::objects::{piece_transform, piece_transform_tilted};
+use naves_core::objects::piece_transform;
 use naves_core::project::Project;
 use naves_export::build::build_with;
 use naves_export::generate::{Stages, generate_with};
@@ -197,6 +197,8 @@ fn a_chosen_model_among_the_rails_stands_on_its_zero() {
             model: TRACK.to_string(),
             at: frame.to_geo(450.0, 430.0).unwrap(),
             yaw_deg: 30.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
             scale: 1.0,
             height: HeightMode::Ground,
             earthwork: None,
@@ -209,21 +211,18 @@ fn a_chosen_model_among_the_rails_stands_on_its_zero() {
     let world = kept::staged(&proj);
     let mut rocks = 0;
     for (n, object) in generated.objects.iter().enumerate() {
-        let (height, pitch, bank) = (
+        let (height, pitch, roll) = (
             generated.heights[n],
             generated.pitches[n],
-            generated.banks[n],
+            generated.rolls[n],
         );
         let expected = if object.id.is_none() && object.model == TRACK {
             kept::to_centre(piece_transform(object, height), SYNTHETIC_CENTRE)
         } else if object.model == ROCK {
             rocks += 1;
-            kept::to_centre(
-                piece_transform_tilted(object, height, pitch, bank),
-                ROCK_CENTRE,
-            )
+            kept::to_centre(kept::turned(object, height, pitch, roll), ROCK_CENTRE)
         } else {
-            piece_transform_tilted(object, height, pitch, bank)
+            kept::turned(object, height, pitch, roll)
         };
         assert_eq!(world[n].0, object.model);
         assert!(

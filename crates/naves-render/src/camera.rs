@@ -5,6 +5,8 @@
 
 use glam::{DVec2, DVec3, Mat4};
 
+use crate::gpu::NEAR_M;
+
 /// Degrees of turn per pixel of mouse movement.
 const LOOK_DEG_PER_PX: f64 = 0.15;
 /// The pitch is limited to this many degrees up or down.
@@ -193,6 +195,22 @@ impl Camera {
         Ray {
             origin: self.eye,
             dir: dir.normalize_or_zero(),
+        }
+    }
+
+    /// As [`Camera::ray`], but from where the picture begins: what is nearer to the eye is not drawn, so it is not under the
+    /// pointer either.
+    #[must_use]
+    pub fn seen_ray(&self, ndc: DVec2, aspect: f64) -> Ray {
+        let ray = self.ray(ndc, aspect);
+        // the picture begins at a depth, which is reached later beside the middle
+        let begin = NEAR_M / ray.dir.dot(self.direction());
+        if !begin.is_finite() {
+            return ray;
+        }
+        Ray {
+            origin: ray.origin + ray.dir * begin,
+            ..ray
         }
     }
 

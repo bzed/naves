@@ -35,7 +35,7 @@ use naves_core::heightmap::{Heightmap, HeightmapError};
 use naves_core::imagery::{ImageryError, TileImagery, load_imagery};
 use naves_core::lot::{LotReport, SurfaceSource, centre};
 use naves_core::netclean::CleanReport;
-use naves_core::objects::{OverridesError, PlacedObject, piece_transform_tilted};
+use naves_core::objects::{OverridesError, PlacedObject};
 use naves_core::profile::ProfileError;
 use naves_core::project::{ImageryFile, Project, ProjectError, TreeCoverFile};
 use naves_core::reroute::{Candidate, RerouteReport, ZoneOutcome};
@@ -49,6 +49,7 @@ use rayon::prelude::*;
 
 use crate::bridge::copy_tree;
 use crate::build_mods::{Chosen, ModList};
+use crate::catalog_read::check_forest_models;
 use crate::catalog_read::{
     CatalogReadError, ROADS_FOLDER, find_ci, in_road_catalog_folder, road_catalog, unpack_roads,
     unpack_used,
@@ -63,15 +64,21 @@ use crate::staged_models::{
     ModelError, StagedModels, bounding_centre, check_model_paths, model_file,
 };
 use crate::tools::{ToolError, Tools};
+use crate::transform::{Orientation, object_transform, orientation_of};
 use crate::tree_catalog::{plant_archives_of, unpack_plants};
-use crate::vegetation_stage::{Tilt, plant_transform};
+use crate::vegetation_stage::Tilt;
 use crate::weather_fetch::SOURCE as WEATHER_SOURCE;
 use naves_core::edits::{EditIssue, TerrainIssue};
+use naves_core::forestry::FOREST_PRESET;
+use naves_core::forestry::models::forest_model;
+use naves_core::objects::Leaning;
 use naves_core::osmkind::PlaceName;
 use naves_core::power::POWER_PRESET;
 use naves_core::power::models::{HV_TOWER, pole_model};
 use naves_core::power::wires::WirePiece;
+use naves_core::rocks::{ROCK_PRESET, rock_model};
 use naves_core::validate::sort_violations;
+use naves_core::vegetation::TREE_PRESET;
 
 /// The length of the generated signing keys in bits (what the game and Arma 3 use).
 const KEY_BITS: u32 = 1024;
@@ -885,9 +892,12 @@ fn navmesh_warning(layout: &Layout, generated: &Generated) -> Option<String> {
         .project_dir
         .join("navmesh")
         .join(format!("{}.nm", layout.world));
-    (!generated.objects.is_empty() && navmesh.is_file()).then(|| {
+    let objects = !generated.objects.is_empty()
+        || !generated.forestry.objects.is_empty()
+        || !generated.rocks.objects.is_empty();
+    (objects && navmesh.is_file()).then(|| {
         "the world has objects the navigation mesh of the project may not know (roads and their earthworks, \
-         bridges, placed models, poles): run `naves navmesh <project>` and then `naves build` again"
+         bridges, placed models, poles, forest objects, rocks): run `naves navmesh <project>` and then `naves build` again"
             .to_string()
     })
 }
@@ -931,14 +941,40 @@ fn is_tower(object: &PlacedObject) -> bool {
 const ROAD_PARTS: &str = "dz\\structures\\roads\\parts\\";
 
 /// The preset of the objects of the rail stage.
-const RAIL_PRESET: &str = "rail";
+pub(crate) const RAIL_PRESET: &str = "rail";
 
 /// Whether `preset` is one of the water stage: `water` for the planes and the first row of a river's pieces,
 /// `water-1` and on for the rows beside it, `water-stones` for the stones.
-fn is_water_preset(preset: &str) -> bool {
+pub(crate) fn is_water_preset(preset: &str) -> bool {
     preset
         .strip_prefix("water")
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
+/// Whether `preset` generates the pieces of a line, the ones [`crate::generate::Generated::pieces`] checks: road,
+/// track and water.
+#[must_use]
+pub fn is_piece_preset(preset: &str) -> bool {
+    is_road_preset(preset) || preset == RAIL_PRESET || is_water_preset(preset)
+}
+
+/// Whether `preset` is one of the road objects: `road`, and `road-1` and on for the other rows of a panel grid.
+#[must_use]
+pub fn is_road_preset(preset: &str) -> bool {
+    preset.strip_prefix("road").is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .strip_prefix('-')
+                .is_some_and(|row| row.parse::<u32>().is_ok())
+    })
+}
+
+/// Whether `preset` is one whose objects stand on the height of their author's zero and may lean with the ground,
+/// whatever model they have: the plants, the forest objects and the rocks. They are never made upright, and the build
+/// adds the bounding centre of every one.
+#[must_use]
+pub fn leans(preset: Option<&str>) -> bool {
+    preset.is_some_and(|p| p == TREE_PRESET || p == FOREST_PRESET || p == ROCK_PRESET)
 }
 
 /// Whether the build positions a `model` it generated with `preset` ([`None`]: the user placed it) itself, so that its
@@ -946,9 +982,14 @@ fn is_water_preset(preset: &str) -> bool {
 /// however it got there, and a pole, tower, culvert pipe, rail part or piece of water that the build generated at its
 /// own height. The places and heights of the rail and water stages are those of the
 /// models' bounding centres, as their catalogue has the models. The same model that the user placed, or put in the
-/// place of a road object, is positioned like any other: track is a rigid model in the game and is not draped.
+/// place of a road object, is positioned like any other: track is a rigid model in the game and is not draped. The
+/// plants, the forest objects and the rocks never have an origin of their own, whatever model they have (see [`leans`]):
+/// the build adds the bounding centre of every one.
 #[must_use]
 pub fn has_own_origin(catalog: Option<&PieceCatalog>, preset: Option<&str>, model: &str) -> bool {
+    if leans(preset) {
+        return false;
+    }
     let key = model_key(model);
     // `classify` looks at the file name only, and a mod may use any
     let stage_part = in_road_catalog_folder(&key)
@@ -969,15 +1010,43 @@ pub(crate) fn preset_of(object: &PlacedObject) -> Option<&str> {
     object.id.as_ref().map(|id| id.preset.as_str())
 }
 
+/// The bounding centre of `model`, read from its file on the `P:` drive; [`None`] when it is the author's zero.
+fn model_centre(drive: &Path, model: &str) -> Result<Option<[f32; 3]>, BuildError> {
+    let file = model_file(drive, model).ok_or_else(|| ModelError::NotFound {
+        model: model.to_string(),
+    })?;
+    let bytes = std::fs::read(&file).map_err(io_err(&file))?;
+    let centre = bounding_centre(&bytes).map_err(|why| ModelError::Unreadable {
+        model: model.to_string(),
+        why,
+    })?;
+    Ok(centre.iter().any(|c| c.abs() > 0.0).then_some(centre))
+}
+
+/// The centres of the models of `plants` (see [`model_centre`]), one per model and not one per plant: a world has a
+/// million plants of a few hundred models.
+fn plant_centres(
+    drive: &Path,
+    plants: &BTreeSet<String>,
+) -> Result<BTreeMap<String, Option<[f32; 3]>>, BuildError> {
+    plants
+        .iter()
+        .map(|model| Ok((model.clone(), model_centre(drive, model)?)))
+        .collect()
+}
+
+/// The road catalogue, where an object lies in its folders, and the bounding centre of every object's model.
+type Centres = (Option<PieceCatalog>, Vec<Option<[f32; 3]>>);
+
 /// For every object of `objects`, in their order, the bounding centre of its model that the build has to add,
 /// turned and scaled like the model, because the world file positions that centre: read from the files on the `P:`
 /// drive, and [`None`] for an object with an origin rule of its own (see [`has_own_origin`]) and for a model whose
-/// centre is its author's zero.
+/// centre is its author's zero. The catalogue read for that comes with them.
 fn centres_of(
     drive: &Path,
     tools: &Tools,
     objects: &[PlacedObject],
-) -> Result<Vec<Option<[f32; 3]>>, BuildError> {
+) -> Result<Centres, BuildError> {
     let catalog = if objects
         .iter()
         .any(|o| in_road_catalog_folder(&model_key(&o.model)))
@@ -998,19 +1067,11 @@ fn centres_of(
             centres.push(*centre);
             continue;
         }
-        let file = model_file(drive, model).ok_or_else(|| ModelError::NotFound {
-            model: model.to_string(),
-        })?;
-        let bytes = std::fs::read(&file).map_err(io_err(&file))?;
-        let centre = bounding_centre(&bytes).map_err(|why| ModelError::Unreadable {
-            model: model.to_string(),
-            why,
-        })?;
-        let centre = centre.iter().any(|c| c.abs() > 0.0).then_some(centre);
+        let centre = model_centre(drive, model)?;
         read.insert(model, centre);
         centres.push(centre);
     }
-    Ok(centres)
+    Ok((catalog, centres))
 }
 
 /// What the world is made of, for the addons it requires and the models binarize needs.
@@ -1046,6 +1107,8 @@ fn world_parts(generated: &Generated) -> WorldParts {
         .objects
         .iter()
         .map(|o| o.model.clone())
+        .chain(generated.forestry.objects.iter().map(|o| o.model.clone()))
+        .chain(generated.rocks.objects.iter().map(|o| o.model.clone()))
         .chain(generated.wires.iter().map(|w| w.model.to_string()))
         .collect();
     WorldParts {
@@ -1060,52 +1123,61 @@ fn world_parts(generated: &Generated) -> WorldParts {
     }
 }
 
-/// Moves the position of `transform` from the author's zero of a model to its bounding `centre`, turned and scaled
-/// as `transform` turns and scales the model.
-fn to_centre(mut transform: [f32; 12], centre: [f32; 3]) -> [f32; 12] {
-    // column by column: the images of the model's x, y and z axes, then the position
-    let (axes, position) = transform.split_at_mut(9);
-    for (row, at) in position.iter_mut().enumerate() {
-        *at += axes
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .zip(centre)
-            .map(|(axis, c)| axis.get(row).copied().unwrap_or_default() * c)
-            .sum::<f32>();
-    }
-    transform
-}
-
 /// The objects of the world file, numbered from 1: the build's `objects` with their `heights` (of their author's
 /// zero, and of their position for the models with an origin rule of their own) in the order of their
-/// ids, then the plants of the vegetation stage in theirs, then the wires with their own transforms. The plants are
-/// consumed, so that their model names are not held twice while the world is written.
+/// ids, then the forest objects, the rocks and the plants of the vegetation stage in theirs, moved to the centres of their
+/// models (`plant_centres`), then the wires with their own transforms. The plants are consumed, so that their model
+/// names are not held twice while the world is written.
 fn world_objects(
-    objects: &[PlacedObject],
+    (objects, forestry, rocks): (&[PlacedObject], &Leaning, &Leaning),
     heights: &[f32],
-    (pitches, banks): (&[f64], &[f64]),
-    centres: &[Option<[f32; 3]>],
+    (pitches, rolls): (&[f64], &[f64]),
+    (catalog, centres): (Option<&PieceCatalog>, &[Option<[f32; 3]>]),
     (trees, tree_heights, tilts): (Vec<PlacedObject>, Vec<f32>, Vec<Tilt>),
+    plant_centres: &BTreeMap<String, Option<[f32; 3]>>,
     wires: &[WirePiece],
 ) -> Vec<WorldObject> {
-    let slopes = pitches.iter().zip(banks);
-    let roads = objects.iter().zip(heights).zip(slopes).zip(centres).map(
-        |(((object, height), (pitch, bank)), centre)| {
-            let transform = piece_transform_tilted(object, *height, *pitch, *bank);
-            let transform = centre.map_or(transform, |centre| to_centre(transform, centre));
+    let roads = objects
+        .iter()
+        .zip(heights)
+        .zip(pitches.iter().zip(rolls))
+        .zip(centres)
+        .map(|(((object, height), (&pitch_rad, &roll_rad)), centre)| {
+            // most objects are not tilted: the search in the catalogue would say the same for them
+            let orientation = if pitch_rad.abs() > 0.0 || roll_rad.abs() > 0.0 {
+                orientation_of(
+                    preset_of(object),
+                    &object.model,
+                    catalog,
+                    pitch_rad,
+                    roll_rad,
+                )
+            } else {
+                Orientation::Upright
+            };
+            let transform = object_transform(object, *height, orientation, *centre);
             (object.model.clone(), transform)
-        },
-    );
+        });
+    let standing = |object: &PlacedObject, zero: f32, tilt: Tilt| {
+        let centre = plant_centres.get(&object.model).copied().flatten();
+        object_transform(object, zero, Orientation::Leaning(tilt), centre)
+    };
+    let forest = [forestry, rocks].into_iter().flat_map(|leaning| {
+        (leaning.objects.iter())
+            .zip(&leaning.zeros_m)
+            .zip(&leaning.tilts)
+            .map(|((object, &zero), &tilt)| (object.model.clone(), standing(object, zero, tilt)))
+    });
     let plants = trees
         .into_iter()
         .zip(tree_heights)
         .zip(tilts)
         .map(|((object, height), tilt)| {
-            let transform = plant_transform(&object, height, tilt);
+            let transform = standing(&object, height, tilt);
             (object.model, transform)
         });
     roads
+        .chain(forest)
         .chain(plants)
         .chain(wires.iter().map(|w| (w.model.to_string(), w.transform)))
         .enumerate()
@@ -1706,7 +1778,14 @@ fn add_stage_sections(
         "vegetation",
         generated.vegetation_report.as_ref(),
     )?;
-    add_section(layout, report, "power", generated.power_report.as_ref())
+    add_section(layout, report, "power", generated.power_report.as_ref())?;
+    add_section(
+        layout,
+        report,
+        "forest_objects",
+        generated.forestry_report.as_ref(),
+    )?;
+    add_section(layout, report, "rocks", generated.rock_report.as_ref())
 }
 
 /// `value` with the keys of every object in sorted order. The report keeps its byte layout whether or
@@ -1884,13 +1963,24 @@ fn ready_world(
         std::mem::take(&mut generated.vegetation_tilts),
     );
     let (on_drive, warnings) = put_models(layout, tools, road_models, &models, &plants, chosen)?;
-    let centres = centres_of(&layout.staging.join("P"), tools, &generated.objects)?;
+    let drive = layout.staging.join("P");
+    let (catalog, centres) = centres_of(&drive, tools, &generated.objects)?;
+    let zeroed: BTreeSet<String> = generated
+        .forestry
+        .objects
+        .iter()
+        .chain(&generated.rocks.objects)
+        .map(|o| o.model.clone())
+        .chain(plants.iter().cloned())
+        .collect();
+    let plant_centres = plant_centres(&drive, &zeroed)?;
     let objects = world_objects(
-        &generated.objects,
+        (&generated.objects, &generated.forestry, &generated.rocks),
         &generated.heights,
-        (&generated.pitches, &generated.banks),
-        &centres,
+        (&generated.pitches, &generated.rolls),
+        (catalog.as_ref(), &centres),
         trees,
+        &plant_centres,
         &generated.wires,
     );
     Ok(ReadyWorld {
@@ -2105,11 +2195,12 @@ fn build_with_in_pool(
         imagery.as_ref(),
     );
     warnings.extend(chosen.warnings.iter().cloned());
+
+    check_forest_objects(&generated, &mut chosen, tools, &mut warnings)?;
     layout.clean()?;
 
-    let world = (generated.objects.iter().map(|o| o.model.as_str()))
-        .chain(generated.vegetation.iter().map(|o| o.model.as_str()));
-    let (general, listing) = chosen.general_archives(project_dir, world, tools)?;
+    let (general, listing) =
+        chosen.general_archives(project_dir, world_models(&generated), tools)?;
     warnings.extend(listing);
 
     progress("Writing the world and converting the images");
@@ -2172,6 +2263,42 @@ fn build_with_in_pool(
         warnings,
         declared.list.as_ref(),
     ))
+}
+
+/// Checks the installed models of the forest objects and rocks the build placed against their tables, before anything is
+/// written (see [`check_forest_models`]).
+fn check_forest_objects(
+    generated: &Generated,
+    chosen: &mut Chosen,
+    tools: &Tools,
+    warnings: &mut Vec<String>,
+) -> Result<(), BuildError> {
+    let used: BTreeSet<String> = generated
+        .forestry
+        .objects
+        .iter()
+        .filter_map(|o| forest_model(&o.model).map(|m| m.path))
+        .chain(
+            // (a forest object replaced by a rock model is checked too)
+            (generated.rocks.objects.iter())
+                .chain(&generated.forestry.objects)
+                .filter_map(|o| rock_model(&o.model).map(|m| m.path)),
+        )
+        .map(str::to_string)
+        .collect();
+    if !used.is_empty() {
+        check_forest_models(chosen.files(tools, warnings)?, &used)?;
+    }
+    Ok(())
+}
+
+/// The models of every object of the world.
+fn world_models(generated: &Generated) -> impl Iterator<Item = &str> {
+    (generated.objects.iter())
+        .chain(&generated.forestry.objects)
+        .chain(&generated.rocks.objects)
+        .chain(&generated.vegetation)
+        .map(|o| o.model.as_str())
 }
 
 /// What the finished build of `layout` hands back.

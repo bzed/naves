@@ -10116,7 +10116,7 @@ fn build_digest(generated: &naves_export::generate::Generated) -> u64 {
         hasher.write_u32(height.to_bits());
     }
     hasher.write(format!("{:?}", generated.objects).as_bytes());
-    for tilt in generated.pitches.iter().chain(&generated.banks) {
+    for tilt in generated.pitches.iter().chain(&generated.rolls) {
         hasher.write_u64(tilt.to_bits());
     }
     hasher.write(format!("{:?}", generated.surfaces).as_bytes());

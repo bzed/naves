@@ -15,6 +15,7 @@ use crate::conform::{Buried, Conformed, Holder, POST_FLOATS_M, PostFloat};
 use crate::culvert::PlacedPipe;
 use crate::dips::{Dip, DipAction};
 use crate::edits::{EditIssue, EditReport, ElementId, TerrainIssue, TerrainReport};
+use crate::forestry::FOREST_PRESET;
 use crate::heightmap::{Heightmap, MapGeo};
 use crate::junctions::{HOLD_M, Junction, JunctionKind, Junctions};
 use crate::limits::{CROSS_FALL_LIMIT, RAMP_JOINT_MIN_M, earthwork_allowance_m};
@@ -33,6 +34,7 @@ use crate::roadnet::{
 use crate::roadplace::{
     JunctionRefused, OVERLAY_DROP_M, PlacedKind, PlacedNetwork, RailLine, Underpass,
 };
+use crate::rocks::ROCK_PRESET;
 use crate::smooth::SmoothReport;
 use crate::surface::SurfaceClass;
 use crate::surround::{ExclusionMask, KeepKind};
@@ -363,11 +365,13 @@ pub enum Rule {
     PowerWireLow,
     /// Wires that pass through a tower they do not end at (warning).
     PowerWireThroughTower,
+    /// A hunting stand or feeding place of OpenStreetMap that has no free place near where it is mapped (warning).
+    ForestObjectLeftOut,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 112] = [
+    pub const ALL: [Rule; 113] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -480,6 +484,7 @@ impl Rule {
         Rule::PowerSpanWithoutWires,
         Rule::PowerWireLow,
         Rule::PowerWireThroughTower,
+        Rule::ForestObjectLeftOut,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -541,6 +546,7 @@ impl Rule {
                 | Rule::PowerSpanWithoutWires
                 | Rule::PowerWireLow
                 | Rule::PowerWireThroughTower
+                | Rule::ForestObjectLeftOut
         )
     }
 
@@ -661,6 +667,7 @@ impl Rule {
             Rule::PowerSpanWithoutWires => "power_span_without_wires",
             Rule::PowerWireLow => "power_wire_low",
             Rule::PowerWireThroughTower => "power_wire_through_tower",
+            Rule::ForestObjectLeftOut => "forest_object_left_out",
         }
     }
 }
@@ -739,7 +746,11 @@ pub fn check_vegetation(
                 | KeepKind::MinorPowerLine
                 | KeepKind::Aerialway
                 | KeepKind::Cutline
-                | KeepKind::PowerPole => None,
+                | KeepKind::PowerPole
+                // the stage takes the plants there away itself; a tree the user put there stays
+                | KeepKind::ForestObject
+                | KeepKind::Rock
+                | KeepKind::StandView => None,
             });
         if let Some((rule, what)) = inside {
             out.push(violation(
@@ -3085,6 +3096,18 @@ pub fn check_roads(
         let message = if o.id.preset == POWER_PRESET {
             format!(
                 "The edit of {} matches no power pole that it can change; it is kept in the file and places nothing",
+                o.id
+            )
+        } else if o.id.preset == FOREST_PRESET {
+            // the object is kept on its own or nothing is built: the words are true for both (forest objects 5.7)
+            format!(
+                "The edit of {} has lost its forest object or puts it where it cannot be built; it is kept in the \
+                 file",
+                o.id
+            )
+        } else if o.id.preset == ROCK_PRESET {
+            format!(
+                "The edit of {} has lost its rock or puts it where it cannot be built; it is kept in the file",
                 o.id
             )
         } else {

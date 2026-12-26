@@ -374,7 +374,7 @@ seed of a map is visible in its file.
 | `seed` | 0 | 0 to 9223372036854775807; every random choice of the fills starts from it, so the same seed and the same inputs give the same trees |
 | `density` | 1.0 | 0 to 4; factor on the density of every fill, 0 plants nothing. The forest and the tree groups are spaced by their crowns: `density` divides the closeness `k` by its square root, so 2 packs the trees closer and 0.5 spreads them. A cold or dry climate thins them in the same way by 0.8 or 0.48 |
 | `density_variation` | 0.5 | 0 to 1; how much the density varies across the map. In the forest and the tree groups it makes the stands looser: the closeness `k` of a stand lies between 0.65 and 0.65 + 0.4 times `density_variation` (at most 0.85), and 0 gives every stand the closest `k`. The forest edge, the undergrowth and the scrub get a factor between `1 - density_variation` and 1 on their density (`density` is the upper end), and so does a `[[fill]]` of the forest or the tree groups |
-| `belt_pine_sink_m` | `[0.6, 1.0]` | two numbers, `0 <= smallest <= largest <= 20`; how deep, in metres below the terrain, the small Scots pines of the dwarf-pine belt stand, on top of the sink by the slope. Each pine gets a depth in the range, from the seed and its place, so a build repeats. `[0, 0]` sinks nothing. The depth is in metres whatever `belt_pine_scale` is. The belt's pines are the forest model `t_pinussylvestris_1f` (4.85 m box, about 2 m of crown show); where the model catalogue has no such model the belt takes every small Scots pine. Other plants are never sunk. A plant you move or replace in the editor is sunk by what it is and where it stands now: a small Scots pine (size 1) standing in the belt gets the depth of that place, anywhere else, and any other plant, it does not |
+| `belt_pine_sink_m` | `[2.5, 2.9]` | two numbers, `0 <= smallest <= largest <= 20`; how deep, in metres below the terrain, the small Scots pines of the dwarf-pine belt stand, on top of the sink by the slope. Each pine gets a depth in the range, from the seed and its place, so a build repeats. `[0, 0]` sinks nothing. The depth is in metres whatever `belt_pine_scale` is. The belt's pines are the forest model `t_pinussylvestris_1f` (4.85 m box, about 2 m of crown show); where the model catalogue has no such model the belt takes every small Scots pine. Other plants are never sunk. A plant you move or replace in the editor is sunk by what it is and where it stands now: a small Scots pine (size 1) standing in the belt gets the depth of that place, anywhere else, and any other plant, it does not |
 | `belt_pine_scale` | `[1.0, 1.0]` | two numbers, `0 < smallest <= largest <= 10`; the scale of the belt's small Scots pines. It applies to the generated belt pines only, not to plants you place or replace in the editor |
 | `tree_line_profile` | from the climate | `"alpine"`, `"boreal"` or `"dry"`; how the tree line wanders, thins out and ends, and how dense its stands are (the Vegetation chapter has the table). Without it a temperate climate uses `alpine`, a cold one `boreal` and a dry one `dry` |
 
@@ -478,6 +478,52 @@ A name longer than 256 characters, a file with more than 100 000 models or a siz
 names the file and the line. Models of the game that the file does not tag are never used (see
 [`vegetation_model_untagged`](troubleshooting.md)); a tagged model that the installed game does not have is skipped
 (`vegetation_model_missing`).
+
+## `[forest_objects]`
+
+How many [forest objects](vegetation.md#forest-objects) the map gets: hunting stands, feeding places, beetle traps,
+anthills and wood piles. Forest objects are not switched on yet: the values are read and checked, and take effect when
+they are. They also need the [vegetation](vegetation.md), which has the forest outline.
+
+Each value is a density per km² of forest, 0 to 50, and counts the random ones; 0 places none of them. Forest is the
+forest outline without the dwarf-pine belt and the tree groups. What OpenStreetMap maps (`amenity=hunting_stand`,
+`amenity=game_feeding`) is placed anyway and taken off the number. A map with too few good places gets fewer. The seed is
+`[vegetation] seed`.
+
+An edit of a forest object is kept in `edits/objects.toml` with an id of the preset `forest`, as
+`forest/way/70/0` (a mapped one) or `forest/beetle_trap:1:2/3` (a random one). While the stage is off such edits wait
+there, and the build warns. An edited object stays where you put it, also when the build would no longer choose that
+place. A model of yours that replaces one stands with its zero on the ground.
+
+A road counts as unpaved when its `surface` tag says so. Without that tag a gravel or dirt road is unpaved.
+
+| Field | Default | Valid values |
+|---|---|---|
+| `hunting_stand` | 2.0 | 0 to 50; hunting stands, at clearings and forest lines, at least 300 m apart |
+| `feed_shack` | 1.2 | 0 to 50; big feeding shacks, 10 m or more inside the forest, 10 to 100 m from a road or path, the ladder towards it, at least 400 m apart |
+| `feed_rack` | 3.0 | 0 to 50; small feeding racks, 5 m or more inside the forest, 10 m or more from a road or path, at least 150 m apart |
+| `beetle_trap` | 1.7 | 0 to 50; beetle traps, 5 m or more inside the forest, in stands that are at least half conifers, at least 100 m apart |
+| `anthill` | 10.0 | 0 to 50; anthills, in conifer stands, in groups of 1 to 3 within 25 m |
+| `wood_piles` | 2.0 | 0 to 50; rows of 2 to 5 wood piles (mostly 3) beside an unpaved road or a track with forest on both sides, 1 m from it, up to 2.5 m where something is in the way and up to 4 m on a bend, at least 150 m apart |
+
+## `[rocks]`
+
+How many [rocks](vegetation.md#rocks) the map gets: big rocks, and stones between the trees. Rocks are not switched on
+yet: the values are read and checked, and take effect when they are. They need the [vegetation](vegetation.md).
+
+```toml
+[rocks]
+density = 1.0
+colour = "grey"
+```
+
+`density` is a factor on the number of rocks, 0 to 4; 0 places none. The default is 1. The Berchtesgaden example gets
+about 78 000 rocks at density 1; a high density on a large alpine map can reach several hundred thousand.
+
+`colour` is the colour of the rocks: `"grey"` (default) or `"bright"`, the bright grey of limestone. Náves does not
+know the geology. On a bright map the big rocks are two of the game's wall rocks, and the bare stones are the grey ones
+only. Forests keep their mossy stones. Under snow the snow models are used, as the game has no snow version of the wall
+rocks. The seed is `[vegetation] seed`.
 
 ## `[weather]`
 
@@ -660,6 +706,8 @@ id = 1
 model = "dz\\rocks\\rock_big.p3d"
 at = [47.5500, 12.9700]
 yaw_deg = 90.0
+pitch_deg = 10.0
+roll_deg = -5.0
 scale = 2.5
 height = { offset = 1.5 }
 earthwork = "none"
@@ -694,6 +742,8 @@ offset_m = -1.25
 | `model.model` | a model path: relative, `/` or `\\` between its parts, 1 to 256 bytes of printable ASCII, no empty part, no `..`, no drive letter |
 | `model.at` | `[lat, lon]`, where it stands |
 | `model.yaw_deg` | degrees clockwise from north, -360 to 720; the editor writes 0 to 360 |
+| `model.pitch_deg` | nose up, -180 to 180, default 0; left out of the file when 0 |
+| `model.roll_deg` | right side down, -180 to 180, default 0; left out of the file when 0 |
 | `model.scale` | 0.1 to 10, default 1 |
 | `model.height` | `"ground"` (default) or `{ offset = metres }`, -100 to 100, above (or below) the ground |
 | `model.earthwork` | `"fit"` or `"none"`; left out for the default of the kind |
@@ -740,7 +790,17 @@ model 1, `attached = { bridge = 2 }` with the bridge replacement 2, and deleting
 
 A **placed model** stands where its `at` is, turned by its `yaw_deg` and scaled by its `scale`, on the finished terrain
 at that point; `height = { offset = m }` lifts it by real metres, so with a height scale of 0.5 an offset of 2 m lifts it
-1 map metre. The placed models come after the objects the build generates in the world file, in the order of their ids.
+1 map metre. "On the terrain" is the height the game reads there, from the two triangles of a terrain cell. The placed
+models come after the objects the build generates in the world file, in the order of their ids.
+
+`pitch_deg` and `roll_deg` turn a model out of the upright. The roll is made first, about the axis the model faces
+along, then the pitch, then the yaw. The model turns about its origin, which stays where the upright model has it.
+Houses, road pieces, junctions, bridges and panels are built upright: a value set for one of them is ignored and
+`naves build` warns, naming the entry. Náves tells a house by the names of its model file and folder (house, barn, shed,
+garage, church, barracks and the like), so that also holds for the models of a mod. On a map without roads Náves reads
+the road models only to tell whether such a model is one of them; when it cannot read them, it generates the map with
+the values as they are set and warns, naming the entry and the reason. The editor's 2D map draws the outline of the
+upright model, and its earthwork is made for that outline.
 
 What stands at `at` is the model's origin, the point its author built it around (for a house the floor level at its
 door or middle). The world file holds the model's bounding centre, which `naves build` computes from the model. Road

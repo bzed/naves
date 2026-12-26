@@ -156,6 +156,7 @@ fn crossing_road(x: f64) -> Surroundings {
             original: course.clone(),
             built: vec![course.clone()],
             half_width_m: 3.0,
+            unpaved: false,
         }],
         kept: vec![strip(KeepKind::Road, &course, 3.0)],
     }

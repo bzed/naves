@@ -1014,6 +1014,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tiff",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "ureq",

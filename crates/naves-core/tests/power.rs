@@ -1448,6 +1448,7 @@ fn road(original: &[(f64, f64)], built: &[(f64, f64)]) -> Surroundings {
             original: original.to_vec(),
             built: vec![built.to_vec()],
             half_width_m: 3.0,
+            unpaved: false,
         }],
         kept: vec![strip_of(KeepKind::Road, built, 3.0)],
     }

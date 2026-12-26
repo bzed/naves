@@ -508,7 +508,7 @@ pub fn effective_margin_m(profile: TreeLineProfile) -> f64 {
 
 /// The smooth value noise in 0..1 of a lattice with the given wavelength (map metres): the hash of the corners
 /// is blended with the smoothstep, so that the result is a pure function of the seed, the lattice and the place.
-pub(super) fn value_noise(seed: u64, lattice: u32, at: (f64, f64), wavelength_m: f64) -> f64 {
+pub(crate) fn value_noise(seed: u64, lattice: u32, at: (f64, f64), wavelength_m: f64) -> f64 {
     let wave = if wavelength_m > 0.0 {
         wavelength_m
     } else {

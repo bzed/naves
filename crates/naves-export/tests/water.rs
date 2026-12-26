@@ -1353,12 +1353,12 @@ fn water_that_would_stand_high_beside_a_road_is_left_out_and_told() {
 /// The laid pieces of the rivers and streams of a build, as the middle, the direction, the half length and width on the map,
 /// the height of the water in the middle and its rise along and to the right.
 fn laid_water(on: &naves_export::generate::Generated) -> Vec<naves_core::water::wet::WaterSheet> {
-    let tilts = on.pitches.iter().zip(&on.banks);
+    let tilts = on.pitches.iter().zip(&on.rolls);
     on.objects
         .iter()
         .zip(&on.heights)
         .zip(tilts)
-        .filter_map(|((object, height), (pitch, bank))| {
+        .filter_map(|((object, height), (pitch, roll))| {
             // the models are named after their class, their width and their length
             let name = object.model.strip_suffix(".p3d").unwrap_or(&object.model);
             let name = name.rsplit('\\').next()?;
@@ -1379,7 +1379,7 @@ fn laid_water(on: &naves_export::generate::Generated) -> Vec<naves_core::water::
                 half_width_m: width * object.scale / 2.0,
                 surface_m: f64::from(*height) + below * object.scale,
                 slope: pitch.tan(),
-                bank: *bank,
+                bank: -roll.tan() / pitch.cos(),
             })
         })
         .collect()

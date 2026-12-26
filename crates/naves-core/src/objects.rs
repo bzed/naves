@@ -492,6 +492,53 @@ pub fn road_object_id(road: &PlacedRoad, column: usize) -> ObjectId {
     }
 }
 
+/// A tilt of an object away from the vertical: the angle and the compass direction it leans to, both in radians.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Tilt {
+    /// The angle from the vertical.
+    pub angle: f64,
+    /// The direction it leans to, clockwise from north.
+    pub azimuth: f64,
+}
+
+/// Placed objects that may lean: each with the height of its author's zero and its tilt, in step.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Leaning {
+    /// The objects.
+    pub objects: Vec<PlacedObject>,
+    /// The height of the author's zero of each object, in metres.
+    pub zeros_m: Vec<f32>,
+    /// The tilt of each object.
+    pub tilts: Vec<Tilt>,
+}
+
+/// The images of a model's x, y and z axes, each as (east, up, north), of an object turned by `yaw` radians
+/// clockwise from north, then leaned by `tilt` (after the yaw, so that its up axis leans towards the compass
+/// direction of the tilt) and scaled by `scale`.
+#[must_use]
+pub fn leaned_axes(yaw: f64, scale: f64, tilt: Tilt) -> [[f64; 3]; 3] {
+    // Rodrigues' rotation by `angle` about the horizontal axis (lean_z, 0, -lean_x), which turns the up axis
+    // towards (lean_x, 0, lean_z)
+    let (lean_x, lean_z) = tilt.azimuth.sin_cos();
+    let (ax, az) = (lean_z, -lean_x);
+    let (s, c) = tilt.angle.sin_cos();
+    let k = 1.0 - c;
+    let lean = [
+        [c + ax * ax * k, -az * s, ax * az * k],
+        [az * s, c, -ax * s],
+        [ax * az * k, ax * s, c + az * az * k],
+    ];
+    let (sin_y, cos_y) = yaw.sin_cos();
+    // the images under the yaw alone
+    let turned = [[cos_y, 0.0, -sin_y], [0.0, 1.0, 0.0], [sin_y, 0.0, cos_y]];
+    turned.map(|axis| {
+        lean.map(|line| {
+            let value: f64 = line.iter().zip(axis).map(|(l, a)| l * a).sum();
+            value * scale
+        })
+    })
+}
+
 fn narrow(v: f64) -> f32 {
     #[expect(
         clippy::cast_possible_truncation,
@@ -547,43 +594,6 @@ pub fn piece_transform_pitched(object: &PlacedObject, ground_height: f32, pitch:
     }
     for (slot, value) in transform[6..9].iter_mut().zip(forward) {
         *slot = narrow(value * scale);
-    }
-    transform
-}
-
-/// [`piece_transform_pitched`] of a piece that also lies on ground that falls sideways: `bank` is how much its plane rises for
-/// every metre to the right of its heading. Its heading on the map stays as it is. With a bank of zero it is
-/// [`piece_transform_pitched`], bit for bit.
-#[must_use]
-pub fn piece_transform_tilted(
-    object: &PlacedObject,
-    ground_height: f32,
-    pitch: f64,
-    bank: f64,
-) -> [f32; 12] {
-    let mut transform = piece_transform_pitched(object, ground_height, pitch);
-    if !bank.is_finite() || bank.abs() <= f64::EPSILON {
-        return transform;
-    }
-    let (sin, cos) = object.yaw.sin_cos();
-    let (p_sin, p_cos) = pitch.sin_cos();
-    let forward = [p_cos * sin, p_sin, p_cos * cos];
-    // the direction in the plane to the right of the heading, square to the heading in the plane
-    let along = bank * p_sin;
-    let right = [
-        cos - along * forward[0],
-        bank - along * forward[1],
-        -sin - along * forward[2],
-    ];
-    let length = right.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let right = right.map(|v| v / length);
-    let up = [
-        forward[1] * right[2] - forward[2] * right[1],
-        forward[2] * right[0] - forward[0] * right[2],
-        forward[0] * right[1] - forward[1] * right[0],
-    ];
-    for (slot, value) in transform[..6].iter_mut().zip(right.into_iter().chain(up)) {
-        *slot = narrow(value * object.scale);
     }
     transform
 }
