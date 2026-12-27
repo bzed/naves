@@ -426,6 +426,54 @@ fn what_is_taken_is_kept_free_and_row_houses_touch() {
 }
 
 #[test]
+fn a_dropped_house_takes_the_free_place_beside_it() {
+    // two lots 6 m apart hold no 10 m house between them, so it is pressed by both and goes; beyond the end of the
+    // lots, 8 m north, there is a place
+    let square =
+        |x: f64, y: f64, w: f64, h: f64| vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+    let mut around = Surroundings::default();
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &square(80.0, 80.0, 17.0, 12.0),
+        Vec::new(),
+    ));
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &square(103.0, 80.0, 17.0, 12.0),
+        Vec::new(),
+    ));
+    let space = Space::new(&around, MAP);
+    let items = [item(1, house_at(100.0, 90.0), 30.0, 80.0)];
+    let fates = spread(&items, &space, &always);
+    let p = at(fates[0]);
+    assert!(distance(p, (100.0, 98.0)) < 1e-6, "{p:?}");
+    assert_clean(&items, &fates, &space);
+}
+
+#[test]
+fn a_house_pushed_too_far_comes_back() {
+    // the shed cannot get out of the road (it may move 0.3 m) and pushes the house north before it goes; the house
+    // then comes back to its wish, which is free again
+    let around = road(&[(0.0, 100.0), (500.0, 100.0)], 1.5);
+    let space = Space::new(&around, MAP);
+    let items = [
+        item(1, house_at(100.0, 108.0), 30.0, 240.0),
+        item(2, rect((100.0, 102.0), EAST, 5.0, 4.0), 0.3, 20.0),
+    ];
+    let fates = spread(&items, &space, &always);
+    assert_eq!(
+        fates[1],
+        Fate::Dropped(WhyDropped::NoRoom),
+        "{:?}",
+        fates[1]
+    );
+    let p = at(fates[0]);
+    let off = distance(p, items[0].wish.centre);
+    assert!(off < 0.01, "{p:?}, {off} m from the wish");
+    assert_clean(&items, &fates, &space);
+}
+
+#[test]
 fn a_house_on_a_cliff_finds_the_ledge() {
     let items = [item(7, house_at(100.0, 100.0), 30.0, 80.0)];
     let calls = Cell::new(0);
@@ -439,7 +487,8 @@ fn a_house_on_a_cliff_finds_the_ledge() {
     assert!((112.0..=120.0).contains(&p.0), "{p:?}");
     // the nearest place of the rings to the wish
     assert!(distance(p, (100.0, 100.0)) < 12.5, "{p:?}");
-    assert!(calls.get() < 150, "{} calls", calls.get());
+    // there, and the 5 rings nearer again in the pull back, which keeps it where it is
+    assert!(calls.get() < 200, "{} calls", calls.get());
 
     let calls = Cell::new(0);
     let nowhere = |_, _| {
@@ -450,8 +499,8 @@ fn a_house_on_a_cliff_finds_the_ledge() {
         spread(&items, &empty(), &nowhere),
         [Fate::Dropped(WhyDropped::NoStanding)]
     );
-    // the wish, then each place of the 15 rings once
-    assert!(calls.get() <= 1 + 15 * 16, "{} calls", calls.get());
+    // the wish and each place of the 15 rings, once in settle and once more in again
+    assert!(calls.get() <= 2 * (1 + 15 * 16), "{} calls", calls.get());
 }
 
 #[test]

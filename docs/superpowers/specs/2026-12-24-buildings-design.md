@@ -233,7 +233,10 @@ distances below, and through a group that grows or joins another, but not furthe
    - what does not fit into its part goes to the next part of the same side, else it is dropped, smallest loss first as in 6.4.
 3. **Singles, farms and hamlets**: spread as in the study. Buildings push each other apart and obstacles push them, up to 30 m from their place. They do not cross
    to the other side of a road. Of the conflicts that are left the less important building goes, and the step repeats until none is left. A place where the ground takes no
-   building (6.8) counts as taken: the building goes to the nearest free place where it stands. Which way it faces is settled at its wished place, before spreading.
+   building (6.8) counts as taken: the building goes to the nearest free place where it stands. A building that goes tries its wish and the rings around it once more on
+   what is left, the more important first. At the very end every building that stands takes the nearest place of those rings that is free and where it stands, if that is
+   at least 1 m nearer than where the pushes left it, the more important first; the step of 1.3 times the pushes overshoots. Which way it faces is settled at its wished
+   place, before spreading.
 4. **Yards**: main buildings without a street and then outbuildings, spread the same way within their block, up to 15 m. An outbuilding stays behind the front
    line of its row.
 

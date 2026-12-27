@@ -7,7 +7,10 @@
 //! half each. It then goes back within its reach around its wish and, where it would have crossed the centre line of
 //! a road, stays. After 60 steps, and then after every 25 more, of the two of a conflict over 0.3 m (for two row
 //! houses, which may touch, over 0.01 m) the less important one goes, unless the other one goes too; at most 60
-//! rounds, after which every item in a conflict goes. An item that goes tries its wish once more on what is left.
+//! rounds, after which every item in a conflict goes. An item that goes tries its wish and then the rings around it
+//! once more on what is left, the more important first. At the very end each placed item, the more important first,
+//! takes the nearest ring place to its wish that is free and stands, if that is at least [`BACK_M`] nearer than where
+//! the pushes left it: they overshoot.
 //!
 //! An item's rectangle is moved, never turned: its yaw is chosen before ([`super::best_yaw`] at the wish), so that
 //! what [`Space::take`] books with the place of [`Fate::At`] is what stands.
@@ -33,6 +36,8 @@ const TOUCHING_M: f64 = 0.01;
 /// The rings and directions on which an item that may not stand somewhere is tried.
 const RING_M: f64 = 2.0;
 const DIRECTIONS: u32 = 16;
+/// How much nearer to its wish a placed item comes at the end, at the least.
+const BACK_M: f64 = 1.0;
 /// The most an item moves from its wish, whatever it says.
 const REACH_MAX_M: f64 = 100.0;
 /// An item with a longer diagonal is no building.
@@ -275,8 +280,36 @@ impl Field<'_> {
         })
     }
 
-    /// Asks the caller about the place of `i` unless it did already. A place refused is left for the nearest free
-    /// one to the wish where it stands, on rings around the wish; without one it goes.
+    /// The wish of `i`, then the places on rings of [`RING_M`] around it within its reach, nearest first, sixteen
+    /// around each ring.
+    fn rings(&self, i: usize) -> impl Iterator<Item = Point> + '_ {
+        let body = self.bodies.get(i);
+        let (wish, reach) = body.map_or(((0.0, 0.0), 0.0), |b| (b.item.wish.centre, b.reach));
+        (0_u32..)
+            .map(|k| (k, RING_M * f64::from(k)))
+            .take_while(move |(_, r)| *r <= reach)
+            .flat_map(move |(k, r)| {
+                let ways = if k == 0 { 1 } else { DIRECTIONS };
+                (0..ways).map(move |d| {
+                    let turn = f64::from(d) * std::f64::consts::TAU / f64::from(DIRECTIONS);
+                    (wish.0 + r * turn.sin(), wish.1 + r * turn.cos())
+                })
+            })
+    }
+
+    /// Whether `i` may stand at `p`: it is free there, the way from the wish does not cross a road, and the caller
+    /// says it stands.
+    fn ok(&self, i: usize, p: Point, stands: &dyn Fn(usize, Point) -> bool) -> bool {
+        let Some(body) = self.bodies.get(i) else {
+            return false;
+        };
+        !self.space.crosses_road(body.item.wish.centre, p)
+            && self.free(i, p)
+            && stands(body.index, p)
+    }
+
+    /// Asks the caller about the place of `i` unless it did already. A place refused is left for the nearest place of
+    /// the rings where it may stand; without one it goes.
     fn settle(&mut self, i: usize, stands: &dyn Fn(usize, Point) -> bool) {
         let (Some(body), Some(&at)) = (self.bodies.get(i), self.at.get(i)) else {
             return;
@@ -284,25 +317,10 @@ impl Field<'_> {
         if self.stood.get(i).copied().flatten() == Some(at) {
             return;
         }
-        let (index, reach, wish) = (body.index, body.reach, body.item.wish.centre);
+        let index = body.index;
         let found = stands(index, at).then_some(at).or_else(|| {
-            let rings = (0_u32..)
-                .map(|r| RING_M * f64::from(r))
-                .take_while(|r| *r <= reach);
-            rings
-                .flat_map(|r| {
-                    let ways = if r > 0.0 { DIRECTIONS } else { 1 };
-                    (0..ways).map(move |d| {
-                        let turn = f64::from(d) * std::f64::consts::TAU / f64::from(DIRECTIONS);
-                        (wish.0 + r * turn.sin(), wish.1 + r * turn.cos())
-                    })
-                })
-                .find(|&p| {
-                    distance(p, at) > 1e-9
-                        && !self.space.crosses_road(wish, p)
-                        && self.free(i, p)
-                        && stands(index, p)
-                })
+            self.rings(i)
+                .find(|&p| distance(p, at) > 1e-9 && self.ok(i, p, stands))
         });
         match found {
             Some(p) => {
@@ -386,24 +404,48 @@ impl Field<'_> {
         }
     }
 
-    /// Each item that had no room tries its wish once more, the more important first.
+    /// Each item without a place tries its wish and the rings around it once more on what is left, the more important
+    /// first.
     fn again(&mut self, stands: &dyn Fn(usize, Point) -> bool) {
         let mut left: Vec<usize> = (0..self.bodies.len())
-            .filter(|&i| self.gone.get(i) == Some(&Some(WhyDropped::NoRoom)))
+            .filter(|&i| self.gone.get(i).is_some_and(Option::is_some))
             .collect();
         let worth = |i: usize| self.bodies.get(i).map_or(0.0, |b| b.worth);
         left.sort_by(|&a, &b| worth(b).total_cmp(&worth(a)).then(a.cmp(&b)));
         for i in left {
-            let Some(body) = self.bodies.get(i) else {
-                continue;
-            };
-            let (wish, index) = (body.item.wish.centre, body.index);
-            if self.free(i, wish)
-                && stands(index, wish)
+            let found = self.rings(i).find(|&p| self.ok(i, p, stands));
+            if let Some(p) = found
                 && let (Some(slot), Some(gone)) = (self.at.get_mut(i), self.gone.get_mut(i))
             {
-                *slot = wish;
+                *slot = p;
                 *gone = None;
+            }
+        }
+    }
+
+    /// Each placed item takes the nearest place of the rings to its wish where it may stand, if that is at least
+    /// [`BACK_M`] nearer than where the pushes left it. One pass, the more important first.
+    fn pull_back(&mut self, stands: &dyn Fn(usize, Point) -> bool) {
+        let mut placed: Vec<usize> = (0..self.bodies.len()).filter(|&i| self.alive(i)).collect();
+        let worth = |i: usize| self.bodies.get(i).map_or(0.0, |b| b.worth);
+        placed.sort_by(|&a, &b| worth(b).total_cmp(&worth(a)).then(a.cmp(&b)));
+        for i in placed {
+            let (Some(body), Some(&at)) = (self.bodies.get(i), self.at.get(i)) else {
+                continue;
+            };
+            let wish = body.item.wish.centre;
+            let near = distance(at, wish) - BACK_M;
+            if near <= 0.0 {
+                continue;
+            }
+            let found = self
+                .rings(i)
+                .take_while(|p| distance(*p, wish) <= near)
+                .find(|&p| self.ok(i, p, stands));
+            if let Some(p) = found
+                && let Some(slot) = self.at.get_mut(i)
+            {
+                *slot = p;
             }
         }
     }
@@ -507,9 +549,10 @@ fn field<'a>(items: &[Item], space: &'a Space) -> Field<'a> {
 /// Places the items where there is room (see the module): the fate of each, in their order.
 ///
 /// `stands(item, centre)` says whether the item of that number can be there; it is asked only about free places, once
-/// for each place where an item comes to rest (again if it is pushed away from it). Where it says no, the item takes
-/// the nearest free place to its wish, on rings 2 m apart and 16 directions within its reach, where it says yes, and
-/// goes if there is none. An item that is no numbers, or larger than 2 km, is dropped.
+/// for each place where an item comes to rest (again if it is pushed away from it), and once more for each place of
+/// the rings of an item that goes and of an item that is pulled back. Where it says no, the item takes the nearest
+/// free place to its wish, on rings 2 m apart and 16 directions within its reach, where it says yes, and goes if there
+/// is none. An item that is no numbers, or larger than 2 km, is dropped.
 #[must_use]
 pub fn spread(items: &[Item], space: &Space, stands: &dyn Fn(usize, Point) -> bool) -> Vec<Fate> {
     let mut field = field(items, space);
@@ -526,6 +569,7 @@ pub fn spread(items: &[Item], space: &Space, stands: &dyn Fn(usize, Point) -> bo
         field.give_up(stands);
     }
     field.again(stands);
+    field.pull_back(stands);
     let mut fates = vec![Fate::Dropped(WhyDropped::NoRoom); items.len()];
     for (i, body) in field.bodies.iter().enumerate() {
         let (Some(fate), Some(&at)) = (fates.get_mut(body.index), field.at.get(i)) else {
