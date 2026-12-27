@@ -19,9 +19,20 @@
 //!
 //! # A vertex
 //!
-//! The pad is every vertex of a cell that comes within [`PAD_M`] of the outline, or that the ground in front of an
-//! entrance lies in: the ground there is made of them, so they keep the bounds. Further out the bounds widen by
-//! [`SLOPE`] times the distance from the pad, the way back to the terrain.
+//! The pad is every free vertex of a cell that comes within [`PAD_M`] of the outline, or that the ground in front of
+//! an entrance lies in, and every held one of a cell the building stands on whose ground may still change: the ground
+//! there is made of them, so they keep the bounds. Further out the bounds widen by [`SLOPE`] times the distance from
+//! the pad, the way back to the terrain.
+//!
+//! A held vertex is one whose range is not unbounded: road, rail, water, lot, or taken by a neighbour. Two of them
+//! keep less than the pad does, as the design asks the [`PAD_M`] of the free ground only:
+//!
+//! - a corner of no cell the outline or the front of an entrance touches lies beside the building, not under it. It
+//!   keeps the bounds of the slope instead, and those start at the ground the building stands on, not at the pad;
+//! - in a cell the building stands on whose corners all stand at one height, the ground cannot change, so what counts
+//!   is the real ground in that cell under the outline (under the front, for a door): its lowest and highest limit the
+//!   zero itself, instead of the heights of the corners. A corner of such a cell that no cell with ground which may
+//!   change touches says nothing of the zero.
 //!
 //! # The zero
 //!
@@ -369,6 +380,32 @@ fn apart(a: &[Point], b: &[Point]) -> f64 {
     from(a, b).min(from(b, a))
 }
 
+/// The part of a convex polygon where `side` is not negative.
+fn cut_off(polygon: &[Point], side: impl Fn(Point) -> f64) -> Vec<Point> {
+    let mut out = Vec::with_capacity(polygon.len() + 4);
+    for (a, b) in edges(polygon) {
+        let (from, to) = (side(a), side(b));
+        if from >= 0.0 {
+            out.push(a);
+        }
+        if (from >= 0.0) != (to >= 0.0) {
+            let t = from / (from - to);
+            if t.is_finite() {
+                out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+            }
+        }
+    }
+    out
+}
+
+/// The part of a convex polygon inside the cell whose south-west corner is `low` and whose side is `cell`.
+fn in_cell(polygon: &[Point], low: Point, cell: f64) -> Vec<Point> {
+    let mut out = cut_off(polygon, |p| p.0 - low.0);
+    out = cut_off(&out, |p| low.0 + cell - p.0);
+    out = cut_off(&out, |p| p.1 - low.1);
+    cut_off(&out, |p| low.1 + cell - p.1)
+}
+
 /// The grid of a heightmap: its vertices and cells.
 #[derive(Clone, Copy)]
 struct Grid {
@@ -389,6 +426,19 @@ fn index(v: f64, last: usize) -> usize {
 
 fn float(i: usize) -> f64 {
     f64::from(u32::try_from(i).unwrap_or(u32::MAX))
+}
+
+/// Queues the eight neighbours of a vertex that were not queued before.
+fn around_vertex(grid: Grid, v: usize, queue: &mut VecDeque<usize>, waiting: &mut BTreeSet<usize>) {
+    let (col, row) = (v % grid.size, v / grid.size);
+    for r in row.saturating_sub(1)..=(row + 1).min(grid.size - 1) {
+        for c in col.saturating_sub(1)..=(col + 1).min(grid.size - 1) {
+            let next = r * grid.size + c;
+            if waiting.insert(next) {
+                queue.push_back(next);
+            }
+        }
+    }
 }
 
 impl Grid {
@@ -414,6 +464,18 @@ impl Grid {
             float(vertex % self.size) * self.cell,
             float(vertex / self.size) * self.cell,
         )
+    }
+
+    /// The corners of a cell, from its south-west vertex.
+    fn square(self, cell: [usize; 4]) -> [Point; 4] {
+        // a cell always has four corners
+        let low = self.position(cell.first().copied().unwrap_or(0));
+        [
+            low,
+            (low.0 + self.cell, low.1),
+            (low.0 + self.cell, low.1 + self.cell),
+            (low.0, low.1 + self.cell),
+        ]
     }
 
     /// The vertices of the cells that come within `within` of the polygon.
@@ -581,6 +643,14 @@ impl Limits {
         (z - self.cut).max(self.fill - z).max(0.0)
     }
 
+    /// Takes in a cell whose ground cannot change: the lowest and highest of it under the building hold the zero.
+    fn seal(&mut self, sealed: Sealed, up: f64) {
+        self.held = (
+            self.held.0.max(sealed.highest - up),
+            self.held.1.min(sealed.lowest + sealed.down),
+        );
+    }
+
     /// The zeros there are.
     fn zeros(&self) -> Result<(f64, f64), NoHeight> {
         if self.held.0 > self.held.1 + SAME_M {
@@ -613,41 +683,81 @@ struct Spread {
 
 /// What a part asks of the vertices around it.
 struct Pad {
-    /// The vertices of the pad and how far down each may be.
+    /// The vertices that keep the bounds at `e = 0`, with how far down each may be.
     flat: BTreeMap<usize, f64>,
-    /// The hull around them.
+    /// The hull around the pad, from which the slope back to the terrain starts.
     rim: Vec<Point>,
+    /// The hull around the ground the building stands on, from which the slope beside it starts.
+    core: Vec<Point>,
+    /// The cells whose ground cannot change: their ground under the building holds the zero.
+    sealed: Vec<Sealed>,
+    /// The corners of those cells that no cell with ground which may change touches.
+    quiet: BTreeSet<usize>,
+}
+
+/// The ground in a cell that cannot change, under the part of the building in it.
+#[derive(Debug, Clone, Copy)]
+struct Sealed {
+    /// The lowest ground there.
+    lowest: f64,
+    /// The highest.
+    highest: f64,
+    /// How far down the zero may be below the lowest.
+    down: f64,
+}
+
+/// The cells the ground around a part may have to change in, with how far down their vertices may be.
+fn pad_cells(grid: Grid, shape: &Shape) -> BTreeMap<[usize; 4], f64> {
+    let down = shape.bounds.down;
+    let mut cells: BTreeMap<[usize; 4], f64> = BTreeMap::new();
+    grid.cells(&shape.outline, PAD_M, |c| {
+        cells
+            .entry(c)
+            .and_modify(|d| *d = d.min(down))
+            .or_insert(down);
+    });
+    for front in &shape.fronts {
+        grid.cells(&front.polygon, 0.0, |c| {
+            cells
+                .entry(c)
+                .and_modify(|d| *d = d.min(front.down))
+                .or_insert(front.down);
+        });
+    }
+    cells
+}
+
+/// The cells a part stands on: those its outline and the ground in front of its entrances touch.
+fn on_ground(grid: Grid, shape: &Shape) -> BTreeSet<[usize; 4]> {
+    let mut on: BTreeSet<[usize; 4]> = BTreeSet::new();
+    grid.cells(&shape.outline, 0.0, |c| {
+        on.insert(c);
+    });
+    for front in &shape.fronts {
+        grid.cells(&front.polygon, 0.0, |c| {
+            on.insert(c);
+        });
+    }
+    on
+}
+
+/// The corners of the cells, for a hull.
+fn corners_of(grid: Grid, cells: &BTreeSet<[usize; 4]>) -> Vec<Point> {
+    cells
+        .iter()
+        .flat_map(|c| c.iter().map(|&v| grid.position(v)))
+        .collect()
 }
 
 impl Pad {
-    fn of(grid: Grid, shape: &Shape) -> Pad {
-        let mut flat = BTreeMap::new();
-        let down = shape.bounds.down;
-        let mut add = |cell: [usize; 4], down: f64| {
-            for v in cell {
-                flat.entry(v)
-                    .and_modify(|d: &mut f64| *d = d.min(down))
-                    .or_insert(down);
-            }
-        };
-        grid.cells(&shape.outline, PAD_M, |c| add(c, down));
-        for front in &shape.fronts {
-            grid.cells(&front.polygon, 0.0, |c| add(c, front.down));
-        }
-        let corners: Vec<Point> = flat.keys().map(|&v| grid.position(v)).collect();
-        Pad {
-            rim: hull(&corners),
-            flat,
-        }
-    }
-
-    /// The bounds of a vertex, without the zero.
-    fn want(&self, grid: Grid, shape: &Shape, v: usize) -> Want {
+    /// The bounds of a vertex, without the zero. `held`: the vertex may take only the height it has, so a cell beside
+    /// the building measures the slope from the ground the building stands on, and not from the pad.
+    fn want(&self, grid: Grid, shape: &Shape, v: usize, held: bool) -> Want {
         let (down, out) = match self.flat.get(&v) {
             Some(&down) => (down, 0.0),
             None => (
                 shape.bounds.down,
-                SLOPE * distance(&self.rim, grid.position(v)),
+                SLOPE * distance(if held { &self.core } else { &self.rim }, grid.position(v)),
             ),
         };
         Want {
@@ -743,6 +853,18 @@ impl<'a> Ground<'a> {
         }
     }
 
+    /// Whether a vertex is held: road, rail, water, lot, or taken by a neighbour.
+    fn held(&self, v: usize) -> bool {
+        let (lo, hi) = self.range(v);
+        lo.is_finite() || hi.is_finite()
+    }
+
+    /// Whether a vertex may take one height only, so that the ground in its cell cannot change.
+    fn still(&self, v: usize) -> bool {
+        let (lo, hi) = self.range(v);
+        lo.is_finite() && hi - lo <= SAME_M
+    }
+
     /// The parts on the map. The floor wins also across them: none asks for ground nearer to the zero than the
     /// part that lets it stand lowest.
     fn shapes(parts: &[Placed]) -> Option<Vec<Shape>> {
@@ -762,6 +884,116 @@ impl<'a> Ground<'a> {
             }
         }
         Some(shapes)
+    }
+
+    /// What a part asks of the ground around it (see the module).
+    fn pad(&self, grid: Grid, shape: &Shape) -> Pad {
+        let cells = pad_cells(grid, shape);
+        let corners: Vec<Point> = cells
+            .keys()
+            .flat_map(|c| c.iter().map(|&v| grid.position(v)))
+            .collect();
+        let rim = hull(&corners);
+        // free ground all around: the pad is every corner of every cell, and the cells ask nothing more
+        if !cells.keys().flatten().any(|&v| self.held(v)) {
+            return Pad {
+                flat: self.pad_flat(&cells, &BTreeSet::new(), &BTreeSet::new()),
+                rim: rim.clone(),
+                core: rim,
+                sealed: Vec::new(),
+                quiet: BTreeSet::new(),
+            };
+        }
+        let on = on_ground(grid, shape);
+        // the cells the building stands on whose ground cannot change, and the corners of those that a cell with
+        // ground which may change touches
+        let sealed_cells: BTreeSet<[usize; 4]> = cells
+            .iter()
+            .filter(|(c, _)| on.contains(*c) && c.iter().all(|&v| self.still(v)))
+            .map(|(&c, _)| c)
+            .collect();
+        let mut mixed: BTreeSet<usize> = BTreeSet::new();
+        for &c in on.difference(&sealed_cells) {
+            mixed.extend(c);
+        }
+        let mut quiet: BTreeSet<usize> = BTreeSet::new();
+        for &c in &sealed_cells {
+            for v in c {
+                if self.held(v) && !mixed.contains(&v) {
+                    quiet.insert(v);
+                }
+            }
+        }
+        Pad {
+            flat: self.pad_flat(&cells, &on, &sealed_cells),
+            rim,
+            core: hull(&corners_of(grid, &on)),
+            sealed: self.sealed(grid, shape, &sealed_cells, &on),
+            quiet,
+        }
+    }
+
+    /// The ground in the cells the building stands on whose ground cannot change.
+    fn sealed(
+        &self,
+        grid: Grid,
+        shape: &Shape,
+        sealed_cells: &BTreeSet<[usize; 4]>,
+        on: &BTreeSet<[usize; 4]>,
+    ) -> Vec<Sealed> {
+        let mut sealed: Vec<Sealed> = Vec::new();
+        for &c in sealed_cells {
+            let low = grid.position(c.first().copied().unwrap_or(0));
+            let square = grid.square(c);
+            let mut parts: Vec<(&[Point], f64)> = Vec::new();
+            if on.contains(&c) && apart(&shape.outline, &square) <= 1e-9 {
+                parts.push((&shape.outline, shape.bounds.down));
+            }
+            for front in &shape.fronts {
+                if apart(&front.polygon, &square) <= 1e-9 {
+                    parts.push((&front.polygon, front.down));
+                }
+            }
+            for (polygon, down) in parts {
+                let inside = in_cell(polygon, low, grid.cell);
+                let (lowest, highest) = extremes(grid, self.base, &inside, &|v| self.now(v));
+                if lowest.is_finite() && highest.is_finite() {
+                    sealed.push(Sealed {
+                        lowest,
+                        highest,
+                        down,
+                    });
+                }
+            }
+        }
+        sealed
+    }
+
+    /// The vertices that keep the bounds at `e = 0`, with how far down each may be: every free one of a cell within
+    /// the pad's reach, and every one of a cell the building stands on whose ground may change. A held corner of a
+    /// cell whose ground cannot change is left out, and so is a held one beside the building.
+    fn pad_flat(
+        &self,
+        cells: &BTreeMap<[usize; 4], f64>,
+        on: &BTreeSet<[usize; 4]>,
+        sealed: &BTreeSet<[usize; 4]>,
+    ) -> BTreeMap<usize, f64> {
+        let mut flat: BTreeMap<usize, f64> = BTreeMap::new();
+        for (&c, &down) in cells {
+            if sealed.contains(&c) {
+                continue;
+            }
+            let touched = on.contains(&c);
+            for v in c {
+                if !touched && self.held(v) {
+                    continue;
+                }
+                flat.entry(v)
+                    .and_modify(|d: &mut f64| *d = d.min(down))
+                    .or_insert(down);
+            }
+        }
+        flat
     }
 
     /// The height for the parts of one building, and the ground it asks for.
@@ -852,15 +1084,16 @@ impl<'a> Ground<'a> {
         mean: f64,
         max_move_m: f64,
     ) -> Result<Seat, NoHeight> {
-        let pads: Vec<Pad> = shapes.iter().map(|s| Pad::of(grid, s)).collect();
+        let pads: Vec<Pad> = shapes.iter().map(|s| self.pad(grid, s)).collect();
         let want = |v: usize| {
+            let held = self.held(v);
             shapes.iter().zip(&pads).fold(
                 Want {
                     under: f64::NEG_INFINITY,
                     over: f64::INFINITY,
                 },
                 |all, (shape, pad)| {
-                    let one = pad.want(grid, shape, v);
+                    let one = pad.want(grid, shape, v, held);
                     Want {
                         under: all.under.max(one.under),
                         over: all.over.min(one.over),
@@ -873,6 +1106,12 @@ impl<'a> Ground<'a> {
             .flat_map(|pad| pad.flat.keys())
             .map(|&v| (v, want(v)))
             .collect();
+        // the corners of cells that cannot change say nothing of the zero; the ground in those cells holds it
+        let quiet: BTreeSet<usize> = pads
+            .iter()
+            .flat_map(|pad| pad.quiet.iter().copied())
+            .filter(|v| !flat.contains_key(v))
+            .collect();
         // further out than this the ground stays as it is
         let beyond = |v: usize| {
             !flat.contains_key(&v)
@@ -881,6 +1120,11 @@ impl<'a> Ground<'a> {
                     .all(|pad| distance(&pad.rim, grid.position(v)) > SLOPE_REACH_M)
         };
         let mut limits = Limits::new();
+        for (shape, pad) in shapes.iter().zip(&pads) {
+            for &sealed in &pad.sealed {
+                limits.seal(sealed, shape.bounds.up);
+            }
+        }
         for (&v, &w) in &flat {
             if !self.base_at(v).is_finite() {
                 return Err(NoHeight::Fixed);
@@ -892,7 +1136,16 @@ impl<'a> Ground<'a> {
         let mut zero = limits.best(mean)?;
         let spread = loop {
             let before = limits;
-            let spread = self.spread(grid, &flat, &want, &beyond, zero, &mut limits, max_move_m)?;
+            let spread = self.spread(
+                grid,
+                &flat,
+                &want,
+                &beyond,
+                &quiet,
+                zero,
+                &mut limits,
+                max_move_m,
+            )?;
             if limits == before {
                 break spread;
             }
@@ -920,7 +1173,8 @@ impl<'a> Ground<'a> {
     }
 
     /// Outwards from the pad, as far as the ground changes with this zero. What every vertex met asks of the zero
-    /// goes into `limits`; the error says that no zero can give them all.
+    /// goes into `limits`; the error says that no zero can give them all. The vertices in `quiet` stand in cells that
+    /// cannot change and are held for the zero by those cells: the search walks past them and asks them nothing.
     #[expect(
         clippy::too_many_arguments,
         reason = "one step of the search for the zero"
@@ -931,6 +1185,7 @@ impl<'a> Ground<'a> {
         flat: &BTreeMap<usize, Want>,
         want: &impl Fn(usize) -> Want,
         beyond: &impl Fn(usize) -> bool,
+        quiet: &BTreeSet<usize>,
         zero: f64,
         limits: &mut Limits,
         max_move_m: f64,
@@ -944,6 +1199,10 @@ impl<'a> Ground<'a> {
         while let Some(v) = queue.pop_front() {
             let base = self.base_at(v);
             if !base.is_finite() {
+                continue;
+            }
+            if quiet.contains(&v) {
+                around_vertex(grid, v, &mut queue, &mut waiting);
                 continue;
             }
             let w = flat.get(&v).copied().unwrap_or_else(|| want(v));
@@ -967,15 +1226,7 @@ impl<'a> Ground<'a> {
             found.seen.insert(v, (lo, hi, new));
             if (new - now).abs() > SAME_M && !far {
                 found.changed = true;
-                let (col, row) = (v % grid.size, v / grid.size);
-                for r in row.saturating_sub(1)..=(row + 1).min(grid.size - 1) {
-                    for c in col.saturating_sub(1)..=(col + 1).min(grid.size - 1) {
-                        let next = r * grid.size + c;
-                        if waiting.insert(next) {
-                            queue.push_back(next);
-                        }
-                    }
-                }
+                around_vertex(grid, v, &mut queue, &mut waiting);
             }
         }
         Ok(found)

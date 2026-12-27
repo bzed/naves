@@ -1001,6 +1001,83 @@ fn a_house_at_the_map_edge_does_not_panic() {
     }
 }
 
+/// The ground climbs to the north by 30 %, and the vertices east of the cells the house touches are held and lie
+/// 1 m under it: a bank beside the house, not under it. 4 m cells only, where a corner of a cell the outline touches is
+/// beside the house; on 16 m cells every corner is one of a cell the outline touches.
+fn bank_beside_the_house() -> (Heightmap, Vec<bool>) {
+    let hm = terrain(4.0, |x, y| if x >= 140.0 { 0.3 * y - 1.0 } else { 0.3 * y });
+    let fixed = fixed_where(&hm, |x, _| x >= 140.0);
+    (hm, fixed)
+}
+
+#[test]
+fn a_held_bank_beside_the_house_does_not_count() {
+    let (hm, fixed) = bank_beside_the_house();
+    let m = house(0.6, Vec::new());
+    let at = middle(4.0);
+    let mut all = Ground::new(&hm, &fixed);
+    let seat = all.seat(&put(&m, at), MOVE_MAX_M).unwrap();
+    all.take(&seat);
+    let (after, _) = all.finish();
+    assert_eq!(check(&after, &put(&m, at), seat.zero_m), None);
+    for ((before, after), held) in hm.h.iter().zip(&after.h).zip(&fixed) {
+        if *held {
+            assert_eq!(before.to_bits(), after.to_bits());
+        }
+    }
+}
+
+#[test]
+fn held_ground_under_a_corner_counts_only_where_the_house_is() {
+    // the ground climbs to the east, and the far corner of the held cell north-east of the house is 3 m under it: were
+    // the cell to count with its corners, the zero would have to go down there, though no wall stands near it
+    let at = middle(4.0);
+    let hole = (136.0, 136.0);
+    let hm = terrain(4.0, |x, y| {
+        if (x - hole.0).abs() < 1e-9 && (y - hole.1).abs() < 1e-9 {
+            9.75
+        } else {
+            10.0 + 0.25 * (x - 125.0)
+        }
+    });
+    let fixed = fixed_where(&hm, |x, y| x >= 132.0 && y >= 132.0);
+    let m = house(0.6, Vec::new());
+    let mut all = Ground::new(&hm, &fixed);
+    let seat = all.seat(&put(&m, at), MOVE_MAX_M).unwrap();
+    all.take(&seat);
+    let (after, _) = all.finish();
+    assert_eq!(check(&after, &put(&m, at), seat.zero_m), None);
+    // 3 m over the hole, and as high as the ground under the walls needs
+    assert!(seat.zero_m > 12.0, "{}", seat.zero_m);
+    for ((before, after), held) in hm.h.iter().zip(&after.h).zip(&fixed) {
+        if *held {
+            assert_eq!(before.to_bits(), after.to_bits());
+        }
+    }
+}
+
+#[test]
+fn a_street_through_the_house_still_refuses_it() {
+    // a street 5 m under the ground, held, through the middle of the house: no zero fits it and the ground under
+    // the walls that is not the street
+    let at = middle(4.0);
+    let hm = terrain(4.0, |_, y| {
+        if (128.0..=132.0).contains(&y) {
+            5.0
+        } else {
+            10.0
+        }
+    });
+    let fixed = fixed_where(&hm, |_, y| (124.0..=136.0).contains(&y));
+    let m = house(0.6, Vec::new());
+    assert_eq!(
+        Ground::new(&hm, &fixed)
+            .seat(&put(&m, at), MOVE_MAX_M)
+            .err(),
+        Some(NoHeight::Fixed)
+    );
+}
+
 #[test]
 fn check_tells_ground_inside_and_a_hanging_foundation() {
     let hm = terrain(4.0, |_, _| 10.0);
@@ -1074,10 +1151,18 @@ proptest! {
         shape in [-0.2..0.2f64, -0.2..0.2f64, -3.0..3.0f64, -3.0..3.0f64, -0.4..0.4f64],
         places in prop::collection::vec((20.0..236.0f64, 20.0..236.0f64, 0.0..6.3f64, 0..4usize), 1..12),
         fixed_from in 0.0..400.0f64,
+        // held strips of road and rail: where a wall may not go and the ground may not change
+        bands in prop::collection::vec((20.0..236.0f64, 20.0..236.0f64, 0.0..6.3f64, 1.0..24.0f64), 0..3),
     ) {
         let cell = if coarse { 16.0 } else { 4.0 };
         let hm = waves(cell, shape);
-        let fixed = fixed_where(&hm, |x, y| x + y > fixed_from && x + y < fixed_from + 20.0);
+        let fixed = fixed_where(&hm, |x, y| {
+            (x + y > fixed_from && x + y < fixed_from + 20.0)
+                || bands.iter().any(|&(bx, by, turn, wide)| {
+                    let (sin, cos) = turn.sin_cos();
+                    ((x - bx) * cos + (y - by) * sin).abs() <= wide / 2.0
+                })
+        });
         let models = [
             house(0.6, vec![south(0.2)]),
             house(0.08, Vec::new()),
