@@ -15,8 +15,9 @@
     reason = "a developer check on real data: it reports what it measured"
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 
 use egui::Key;
 use egui_kittest::Harness;
@@ -85,6 +86,27 @@ struct Shots {
     out: PathBuf,
 }
 
+/// What some pictures took, in milliseconds.
+struct Took {
+    median: f64,
+    p99: f64,
+    max: f64,
+}
+
+impl Took {
+    /// Read off the sorted times.
+    fn of(mut times: Vec<f64>) -> Took {
+        times.sort_by(f64::total_cmp);
+        let half = times.len() / 2;
+        let near = times.len() * 99 / 100;
+        Took {
+            median: times.get(half).copied().unwrap_or(0.0),
+            p99: times.get(near).copied().unwrap_or(0.0),
+            max: times.last().copied().unwrap_or(0.0),
+        }
+    }
+}
+
 impl Shots {
     fn save(&mut self, scene: &Scene, camera: &Camera, name: &str) {
         let picture = self.renderer.render(scene, camera, SIZE).unwrap();
@@ -92,18 +114,41 @@ impl Shots {
         println!("{name}: {} boxes drawn", self.renderer.boxes_drawn());
     }
 
-    /// The median time of a picture in milliseconds, with the copy back to the CPU; the first ones upload.
-    fn time(&mut self, scene: &Scene, camera: &Camera) -> f64 {
-        let mut times: Vec<f64> = (0..45)
-            .map(|_| {
-                let start = Instant::now();
-                self.renderer.render(scene, camera, SIZE).unwrap();
-                start.elapsed().as_secs_f64() * 1e3
-            })
-            .skip(5)
-            .collect();
-        times.sort_by(f64::total_cmp);
-        times[times.len() / 2]
+    /// Renders until the card holds every model of `scene`, so that the next picture shows them.
+    fn settle(&mut self, scene: &Scene, camera: &Camera, size: (u32, u32)) {
+        for _ in 0..40 {
+            self.renderer.render(scene, camera, size).unwrap();
+            if !self.renderer.is_sending_models() {
+                return;
+            }
+        }
+        panic!("the models of the scene do not reach the card");
+    }
+
+    /// The times of `runs` pictures of `size` from `camera` in milliseconds, after `warm_up` ones, the camera turning
+    /// by `spin_deg` in each picture. With the copy back to the CPU, which the renderer always does.
+    fn times(
+        &mut self,
+        scene: &Scene,
+        camera: &Camera,
+        size: (u32, u32),
+        warm_up: u32,
+        runs: u32,
+        spin_deg: f64,
+    ) -> Took {
+        let mut times = Vec::new();
+        for i in 0..warm_up.saturating_add(runs) {
+            let turned = Camera {
+                yaw: camera.yaw + (f64::from(i) * spin_deg).to_radians(),
+                ..*camera
+            };
+            let start = Instant::now();
+            self.renderer.render(scene, &turned, size).unwrap();
+            if i >= warm_up {
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+        Took::of(times)
     }
 }
 
@@ -277,6 +322,23 @@ fn open_in_3d() -> Harness<'static, NavesApp> {
     h
 }
 
+/// The busiest place of the road network that is well inside the map: where things stand best.
+fn busiest_place(app: &NavesApp) -> (f64, f64) {
+    let generated = app.generated_roads().expect("the roads are built");
+    let extent = app.form.project.map_size_m();
+    let inside = |v: f64| (0.2 * extent..0.8 * extent).contains(&v);
+    let near = |x: f64, y: f64, r: f64| {
+        let of = generated.objects.iter();
+        of.filter(|o| (o.x - x).hypot(o.y - y) < r).count()
+    };
+    let candidates = generated.objects.iter().step_by(7);
+    candidates
+        .filter(|o| inside(o.x) && inside(o.y))
+        .max_by_key(|o| near(o.x, o.y, 60.0))
+        .map(|o| (o.x, o.y))
+        .expect("a place inside the map")
+}
+
 #[test]
 #[ignore = "needs DayZ"]
 #[expect(clippy::too_many_lines, reason = "one walk through a real project")]
@@ -290,18 +352,12 @@ fn boxes_of_a_real_project() {
     println!("{count} objects of the build, with the placed ones of an earlier run");
 
     // the busiest place of the network that is well inside the map
+    let centre = busiest_place(h.state());
     let extent = h.state().form.project.map_size_m();
-    let inside = |v: f64| (0.2 * extent..0.8 * extent).contains(&v);
     let near = |x: f64, y: f64, r: f64| {
         let of = generated.objects.iter();
         of.filter(|o| (o.x - x).hypot(o.y - y) < r).count()
     };
-    let candidates = generated.objects.iter().step_by(7);
-    let centre = candidates
-        .filter(|o| inside(o.x) && inside(o.y))
-        .max_by_key(|o| near(o.x, o.y, 60.0))
-        .map(|o| (o.x, o.y))
-        .unwrap();
     println!("the busiest place: {centre:?}");
     let models = {
         let read = h.state().browser.shared().expect("the models");
@@ -503,9 +559,10 @@ fn boxes_of_a_real_project() {
         let mut row = Vec::new();
         for objects in [Vec::new(), sets.clone(), many.clone()] {
             scene.objects = objects;
-            let ms = shots.time(&scene, &camera);
+            let took = shots.times(&scene, &camera, SIZE, 5, 40, 0.0);
             row.push(format!(
-                "{ms:.2} ms ({} drawn)",
+                "{:.2} ms ({} drawn)",
+                took.median,
                 shots.renderer.boxes_drawn()
             ));
         }
@@ -979,7 +1036,7 @@ fn the_gizmo_in_a_real_project() {
 const BOX_SLACK_M: f32 = 0.05;
 
 /// The catalogue of the installed game, with the cache that keeps its indexes.
-fn real_catalogue() -> ModelCatalog {
+pub(super) fn real_catalogue() -> ModelCatalog {
     let dirs = crate::user_prefs::locate_game().expect("the game is installed");
     ModelCatalog::open(&dirs.dayz, &[], "english", &dirs.cache_dir.join("catalog"))
         .expect("the models of the game")
@@ -1400,4 +1457,327 @@ fn houses_of_a_real_game() {
         renderer.models_drawn() >= 10,
         "the houses are drawn as models"
     );
+}
+
+// ---- the village: how fast the view draws 400 houses of the game ----
+
+/// The size of the pictures of the measurement.
+const BIG: (u32, u32) = (2560, 1440);
+
+/// How far apart the houses of the village stand, in metres.
+const SPACED_M: f64 = 30.0;
+
+/// The houses along one side of the village; 20 of them are 400.
+const SIDE: u32 = 20;
+
+/// The paths of the models of the houses of the game.
+fn house_models(app: &NavesApp) -> Vec<String> {
+    let read = app.browser.shared().expect("the models");
+    let houses = "dz\\structures\\residential\\houses\\";
+    let mut found: Vec<String> = read
+        .catalog
+        .models()
+        .iter()
+        .filter(|model| model.path.contains(houses))
+        .map(|model| model.path.clone())
+        .collect();
+    found.sort();
+    found.dedup();
+    assert!(!found.is_empty(), "no house of the game");
+    found
+}
+
+/// Puts [`SIDE`] times [`SIDE`] houses around `centre`, [`SPACED_M`] apart, each a different model where there are
+/// that many; how many were placed.
+fn village(h: &mut Harness<'_, NavesApp>, centre: (f64, f64), houses: &[String]) -> usize {
+    let half = f64::from(SIDE.saturating_sub(1)) / 2.0;
+    let mut placed = 0;
+    for row in 0..SIDE {
+        for column in 0..SIDE {
+            let i = row * SIDE + column;
+            let Some(model) = houses
+                .get(usize::try_from(i).unwrap_or(0) % houses.len())
+                .cloned()
+            else {
+                continue;
+            };
+            let (x, y) = (
+                centre.0 + (f64::from(column) - half) * SPACED_M,
+                centre.1 + (f64::from(row) - half) * SPACED_M,
+            );
+            let session = h.state().edit.session().expect("a session");
+            let Some(at) = session.source.frame.to_geo(x, y).ok() else {
+                continue;
+            };
+            let new = NewModel {
+                model,
+                at,
+                yaw_deg: (f64::from(i) * 13.0) % 360.0,
+                pitch_deg: 0.0,
+                roll_deg: 0.0,
+                scale: 1.0,
+                height: HeightMode::Ground,
+                earthwork: None,
+                by: By::User,
+            };
+            let app = h.state_mut();
+            app.edit_objects(|objects, _| objects.add_model(new))
+                .expect("a house");
+            placed += 1;
+        }
+    }
+    placed
+}
+
+/// How many models the 3D view holds, and whether a thread of it still reads one.
+fn models_of_the_view(app: &NavesApp) -> (usize, bool) {
+    match app.views.active().model_library() {
+        Some(library) => (library.loaded().len(), library.is_reading()),
+        None => (0, false),
+    }
+}
+
+/// Steps until the 3D view reads no model any more; the seconds from the first picture to the last model.
+fn wait_for_the_models(h: &mut Harness<'_, NavesApp>) -> f64 {
+    let start = Instant::now();
+    loop {
+        h.step();
+        let (loaded, reading) = models_of_the_view(h.state());
+        if loaded > 0 && !reading {
+            break;
+        }
+        assert!(
+            start.elapsed() < 6 * crate::gui::testing::HANG_GUARD,
+            "the models of the village: {loaded} read"
+        );
+        std::thread::yield_now();
+    }
+    start.elapsed().as_secs_f64()
+}
+
+/// The bytes of the geometry of the models of `scene`, and of their pictures, each picture counted once.
+fn bytes_loaded(scene: &Scene) -> (u64, u64) {
+    let mut geometry = 0_u64;
+    let mut pictures: BTreeMap<u64, u64> = BTreeMap::new();
+    for mesh in scene.models.values() {
+        geometry = geometry.saturating_add(mesh.geometry_bytes());
+        for texture in mesh.textures() {
+            pictures
+                .entry(texture.hash())
+                .or_insert_with(|| texture.bytes());
+        }
+    }
+    (geometry, pictures.values().sum())
+}
+
+/// `bytes` in megabytes.
+fn mb(bytes: u64) -> f64 {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "megabytes of a few hundred million"
+    )]
+    let megabytes = bytes as f64 / (1024.0 * 1024.0);
+    megabytes
+}
+
+/// The window at 2560 x 1440 with 400 houses of the game placed 30 m apart around the busiest place of the map, with
+/// every model that the 3D view wants read in: the centre of the village and its scene.
+fn a_village(h: &mut Harness<'_, NavesApp>) -> ((f64, f64), Arc<RwLock<Scene>>) {
+    h.set_size(egui::vec2(2560.0, 1440.0));
+    h.run_steps(3);
+    let centre = busiest_place(h.state());
+    let houses = house_models(h.state());
+    println!(
+        "{} different models of houses, {SPACED_M} m apart, around {centre:?}",
+        houses.len()
+    );
+    let placed = village(h, centre, &houses);
+    println!("{placed} houses placed");
+    h.state_mut().views.active_mut().set_focus(ViewFocus {
+        center: WorldPoint {
+            x: centre.0,
+            y: centre.1,
+        },
+        span_m: 700.0,
+    });
+    let seconds = wait_for_the_models(h);
+    let (loaded, _) = models_of_the_view(h.state());
+    println!(
+        "the first picture to the last model: {seconds:.1} s, {loaded} models held by the view"
+    );
+    (centre, h.state().views.active().scene().expect("a scene"))
+}
+
+#[test]
+#[ignore = "needs DayZ"]
+fn the_village_of_a_real_game() {
+    let mut h = open_in_3d();
+    let (centre, scene) = a_village(&mut h);
+    let scene = scene.read().expect("the scene");
+    let (geometry, pictures) = bytes_loaded(&scene);
+    println!(
+        "{} models in the scene, {:.1} MB of geometry and {:.1} MB of pictures",
+        scene.models.len(),
+        mb(geometry),
+        mb(pictures)
+    );
+    let camera = h.state().views.active().camera().expect("a camera");
+    let mut shots = Shots {
+        renderer: OffscreenRenderer::new().expect("a graphics device"),
+        out: env_path("NAVES_3D_OUT"),
+    };
+    println!("adapter: {}", shots.renderer.adapter_name());
+    shots.settle(&scene, &camera, BIG);
+    let saved = shots
+        .renderer
+        .render(&scene, &camera, SIZE)
+        .expect("a picture");
+    saved
+        .save(shots.out.join("village.png"))
+        .expect("a picture");
+    let drawn = shots.renderer.models_drawn();
+    println!(
+        "village at 1920x1080: {drawn} models drawn with {} triangles, {} boxes",
+        shots.renderer.triangles_drawn(),
+        shots.renderer.boxes_drawn()
+    );
+    assert!(drawn > 50, "the village is drawn as models");
+    let house = nearest(&scene, centre);
+    let at = DVec3::new(
+        f64::from(house.matrix[3][0]),
+        f64::from(house.matrix[3][1]),
+        f64::from(house.matrix[3][2]),
+    );
+    let near = look_at(at + DVec3::new(-9.0, -13.0, 6.5), at + DVec3::Z * 3.0);
+    let face = look_at(at + DVec3::new(-4.0, -6.0, 1.7), at + DVec3::Z * 1.5);
+    for (name, camera) in [("house", near), ("house-face", face)] {
+        let picture = shots
+            .renderer
+            .render(&scene, &camera, SIZE)
+            .expect("a picture");
+        picture
+            .save(shots.out.join(format!("{name}.png")))
+            .expect("a picture");
+    }
+    println!(
+        "one house near: {} models drawn with {} triangles",
+        shots.renderer.models_drawn(),
+        shots.renderer.triangles_drawn()
+    );
+}
+
+#[test]
+#[ignore = "needs DayZ"]
+fn the_times_of_the_village_of_a_real_game() {
+    let mut h = open_in_3d();
+    let (_centre, scene) = a_village(&mut h);
+    let scene = scene.read().expect("the scene");
+    let camera = h.state().views.active().camera().expect("a camera");
+    let mut shots = Shots {
+        renderer: OffscreenRenderer::new().expect("a graphics device"),
+        out: env_path("NAVES_3D_OUT"),
+    };
+    println!("adapter: {}", shots.renderer.adapter_name());
+
+    // the frames in which the models go to the card
+    let mut arriving = Vec::new();
+    for _ in 0..40 {
+        let start = Instant::now();
+        shots
+            .renderer
+            .render(&scene, &camera, BIG)
+            .expect("a picture");
+        arriving.push(start.elapsed().as_secs_f64() * 1e3);
+        if !shots.renderer.is_sending_models() {
+            break;
+        }
+    }
+    let longest = arriving.iter().copied().fold(0.0, f64::max);
+    let together: f64 = arriving.iter().sum();
+    println!(
+        "the models arrive in {} pictures of {:.1} ms at the longest, {:.0} ms together; {} models drawn with {} triangles",
+        arriving.len(),
+        longest,
+        together,
+        shots.renderer.models_drawn(),
+        shots.renderer.triangles_drawn()
+    );
+
+    // at rest, and with the camera turning a little in each picture
+    for (what, spin) in [("at rest", 0.0), ("turning", 0.04)] {
+        let took = shots.times(&scene, &camera, BIG, 30, 300, spin);
+        println!(
+            "village {what}, 2560x1440: median {:.2} ms, 99 % {:.2} ms, longest {:.2} ms; {} models drawn, {} triangles",
+            took.median,
+            took.p99,
+            took.max,
+            shots.renderer.models_drawn(),
+            shots.renderer.triangles_drawn()
+        );
+    }
+
+    // a jump from an empty side to the village: the choice changes for every box, so their marks change as well
+    let away = Camera {
+        yaw: camera.yaw + std::f64::consts::PI,
+        ..camera
+    };
+    shots.times(&scene, &away, BIG, 2, 1, 0.0);
+    let jump = shots.times(&scene, &camera, BIG, 0, 1, 0.0);
+    println!(
+        "the jump from the empty side to the village: {:.1} ms for its picture, {} models drawn, {} triangles, {} boxes",
+        jump.max,
+        shots.renderer.models_drawn(),
+        shots.renderer.triangles_drawn(),
+        shots.renderer.boxes_drawn()
+    );
+}
+
+/// How far from a place of the map the picture of one house looks for room, in metres.
+const CLEAR_M: f64 = 25.0;
+
+/// The cell of [`CLEAR_M`] that a place of the map is in.
+fn cell(x: f64, y: f64) -> (i64, i64) {
+    #[expect(clippy::cast_possible_truncation, reason = "cells of a map")]
+    let cell = |v: f64| (v / CLEAR_M).floor() as i64;
+    (cell(x), cell(y))
+}
+
+/// The building of `scene` that stands nearest to `centre` and alone, so that nothing hides it from the camera; the
+/// nearest building when none does.
+fn nearest(scene: &Scene, centre: (f64, f64)) -> Instance {
+    let mut taken: BTreeMap<(i64, i64), usize> = BTreeMap::new();
+    let mut placed: Vec<(f64, &Instance)> = Vec::new();
+    for instance in scene.objects.iter().flat_map(|set| set.objects.instances()) {
+        let (x, y) = (
+            f64::from(instance.matrix[3][0]),
+            f64::from(instance.matrix[3][1]),
+        );
+        *taken.entry(cell(x, y)).or_default() += 1;
+        let longest = (0..3)
+            .map(|axis| instance.bbox_max[axis] - instance.bbox_min[axis])
+            .fold(0.0_f32, f32::max);
+        // a house, not a barrel: what is drawn as a model and stands as tall as a house
+        if instance.model.is_some() && instance.kind == StandInKind::Building && longest > 8.0 {
+            placed.push(((x - centre.0).hypot(y - centre.1), instance));
+        }
+    }
+    let alone = |instance: &Instance| {
+        let (cx, cy) = cell(
+            f64::from(instance.matrix[3][0]),
+            f64::from(instance.matrix[3][1]),
+        );
+        let near: usize = (cx - 1..=cx + 1)
+            .flat_map(|x| (cy - 1..=cy + 1).map(move |y| (x, y)))
+            .filter_map(|at| taken.get(&at))
+            .sum();
+        near == 1
+    };
+    placed.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+    let house = placed
+        .iter()
+        .find(|(_, instance)| alone(instance))
+        .or_else(|| placed.first())
+        .map(|(_, instance)| *instance)
+        .expect("a house of the village");
+    house.clone()
 }

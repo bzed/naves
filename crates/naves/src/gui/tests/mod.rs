@@ -29,6 +29,7 @@ mod dock;
 mod e2e;
 mod earthwork;
 mod edit;
+mod game_photos;
 mod gizmo;
 mod gizmo_tool;
 mod ground_edit;
