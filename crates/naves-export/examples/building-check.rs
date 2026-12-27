@@ -74,10 +74,11 @@ use naves_core::buildings::network::{
     service_roads, street_classes,
 };
 use naves_core::buildings::{
-    BuildingId, BuildingModel, BuildingPlan, BuildingsBuilt, Built, Category, Fault, Ground, Group,
-    GroupKind, MOVE_MAX_M, ModelSet, NoHeight, Part, PlaceInput, Placed, PlanInput, ReadSites,
-    Role, Site, Standing, UserSites, check, check_built, fits, groups, held_ground, place, plan,
-    provisional, read_sites, roles, shorter, smaller, whole,
+    BuildingId, BuildingModel, BuildingPlan, BuildingsBuilt, Built, Category, DropReason,
+    EarthReport, Fault, Ground, Group, GroupKind, MOVE_MAX_M, ModelSet, NoHeight, Part, PlaceInput,
+    Placed, PlacedBuilding, PlanInput, ReadSites, Role, Site, Standing, UserSites, check,
+    check_built, fits, groups, held_ground, place, plan, provisional, read_sites, roles, shorter,
+    smaller, whole,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::dem::Dem;
@@ -1125,17 +1126,20 @@ fn plan_figures(
         .collect()
 }
 
-/// The figures of [`place`]: what stands by kind of group, how far it moved, the ground under it, what it dropped and
-/// what [`check_built`] finds.
+/// The figures of [`place`]: what stands by kind of group, how far it moved, the ground under it and what it dropped.
+/// Gives what stands by kind, so that two runs can be compared. `chosen_by_kind` is the line of the plan, which a run
+/// of the build's own stage does not give here.
 fn print_placed(
-    built: &BuildingsBuilt,
+    buildings: &[PlacedBuilding],
+    dropped_buildings: &[(BuildingId, DropReason)],
+    earth: &EarthReport,
     kind_of: &BTreeMap<BuildingId, Option<GroupKind>>,
-    chosen_by_kind: &BTreeMap<String, usize>,
-) {
+    chosen_by_kind: Option<&BTreeMap<String, usize>>,
+) -> BTreeMap<String, usize> {
     let mut placed: BTreeMap<String, usize> = BTreeMap::new();
     let mut moved: Vec<f64> = Vec::new();
     let (mut gap, mut step) = (0.0_f64, 0.0_f64);
-    for building in &built.buildings {
+    for building in buildings {
         *placed
             .entry(kind_name(kind_of.get(&building.id).copied().flatten()))
             .or_default() += 1;
@@ -1143,7 +1147,10 @@ fn print_placed(
         gap = gap.max(building.gap_m);
         step = step.max(building.step_m);
     }
-    println!("chosen {chosen_by_kind:?}, standing {placed:?}");
+    if let Some(chosen) = chosen_by_kind {
+        print!("chosen {chosen:?}, ");
+    }
+    println!("standing {placed:?}");
     moved.sort_by(f64::total_cmp);
     let at = |share: usize| {
         moved
@@ -1158,7 +1165,7 @@ fn print_placed(
         at(100)
     );
     let mut dropped: BTreeMap<String, usize> = BTreeMap::new();
-    for (id, reason) in &built.dropped {
+    for (id, reason) in dropped_buildings {
         *dropped
             .entry(format!(
                 "{} {reason:?}",
@@ -1169,8 +1176,9 @@ fn print_placed(
     println!("dropped, by kind and reason: {dropped:?}");
     println!(
         "earth: {} pads, {:.0} m3 cut, {:.0} m3 filled, worst {:.2} m",
-        built.earth.pads, built.earth.cut_m3, built.earth.fill_m3, built.earth.worst_m
+        earth.pads, earth.cut_m3, earth.fill_m3, earth.worst_m
     );
+    placed
 }
 
 /// The two steps of the stage on the whole map, as the build will call them: `plan` and `place`, with the ground, the
@@ -1232,7 +1240,13 @@ fn stage(dir: &Path) -> Result<()> {
     })?;
     let place_s = started.elapsed().as_secs_f64();
     println!("time: plan {plan_s:.3} s, place {place_s:.3} s");
-    print_placed(&built, &kind_of, &chosen_by_kind);
+    let by_kind = print_placed(
+        &built.buildings,
+        &built.dropped,
+        &built.earth,
+        &kind_of,
+        Some(&chosen_by_kind),
+    );
     let faults = check_built(&built, around, models, project.map_size_m());
     let mut by_fault: BTreeMap<&'static str, usize> = BTreeMap::new();
     for (_, fault) in &faults {
@@ -1244,6 +1258,127 @@ fn stage(dir: &Path) -> Result<()> {
         *by_fault.entry(name).or_default() += 1;
     }
     println!("check: {} faults, by kind: {by_fault:?}", faults.len());
+    compare_with_the_stage(
+        dir,
+        &project,
+        &tools,
+        stages,
+        &inputs.read.sites,
+        &built,
+        &by_kind,
+    )?;
+    Ok(())
+}
+
+/// The same map with the building stage on, as the build itself runs it, and every difference of its figures from the
+/// ones measured without the stage: `read` is the buildings of OpenStreetMap, `sites` who they are, `by_kind` what
+/// stood without it.
+fn compare_with_the_stage(
+    dir: &Path,
+    project: &Project,
+    tools: &Tools,
+    stages: Stages,
+    sites: &[Site],
+    built: &BuildingsBuilt,
+    by_kind: &BTreeMap<String, usize>,
+) -> Result<()> {
+    // the same map with the stage on, as the build itself runs it: the figures must be the ones measured here
+    let started = Instant::now();
+    let on = generate_with(
+        dir,
+        project,
+        tools,
+        Stages {
+            buildings: true,
+            ..stages
+        },
+        &|_| {},
+    )?;
+    println!(
+        "map built with the building stage on in {:.0} s",
+        started.elapsed().as_secs_f64()
+    );
+    let stage_on = on
+        .buildings
+        .as_ref()
+        .ok_or("the building stage did not run")?;
+    let staged_kinds: BTreeMap<BuildingId, Option<GroupKind>> = {
+        let mut kinds: Vec<Option<GroupKind>> = vec![None; sites.len()];
+        for group in &stage_on.groups {
+            for &i in &group.members {
+                if let Some(slot) = kinds.get_mut(i) {
+                    *slot = Some(group.kind);
+                }
+            }
+        }
+        sites
+            .iter()
+            .enumerate()
+            .map(|(i, site)| (site.id, kinds.get(i).copied().flatten()))
+            .collect()
+    };
+    println!("the stage of the build:");
+    println!(
+        "sites: {} read, {} chosen, {} standing, {} groups by kind: {:?}",
+        stage_on.read,
+        stage_on.chosen,
+        stage_on.buildings.len(),
+        stage_on.groups.len(),
+        stage_on.group_counts
+    );
+    let by_kind_on = print_placed(
+        &stage_on.buildings,
+        &stage_on.dropped,
+        &stage_on.earth,
+        &staged_kinds,
+        None,
+    );
+    println!(
+        "check: {} faults, by kind: {:?}",
+        stage_on.faults.len(),
+        stage_on
+            .faults
+            .iter()
+            .map(|(_, fault)| match fault {
+                Fault::Overlap(_) => "overlap with the one before it",
+                Fault::On(_) => "on a road, a rail, water or a lot",
+                Fault::Ground(_) => "the ground under it",
+            })
+            .collect::<Vec<_>>()
+    );
+    // and every difference, with its cause where one is known
+    let mut differs: Vec<String> = Vec::new();
+    if by_kind_on != *by_kind {
+        differs.push(format!(
+            "standing by kind: {by_kind_on:?} by the stage, {by_kind:?} here"
+        ));
+    }
+    if stage_on.buildings.len() != built.buildings.len() {
+        differs.push(format!(
+            "standing: {} by the stage, {} here",
+            stage_on.buildings.len(),
+            built.buildings.len()
+        ));
+    }
+    if stage_on.dropped.len() != built.dropped.len() {
+        differs.push(format!(
+            "dropped: {} by the stage, {} here",
+            stage_on.dropped.len(),
+            built.dropped.len()
+        ));
+    }
+    if (stage_on.earth.pads, stage_on.earth.worst_m) != (built.earth.pads, built.earth.worst_m) {
+        differs.push(format!(
+            "earth: {} pads and {:.2} m by the stage, {} and {:.2} m here",
+            stage_on.earth.pads, stage_on.earth.worst_m, built.earth.pads, built.earth.worst_m
+        ));
+    }
+    if differs.is_empty() {
+        println!("the stage and this measurement agree in everything");
+    }
+    for what in &differs {
+        println!("differs: {what}");
+    }
     Ok(())
 }
 
