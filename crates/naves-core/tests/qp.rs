@@ -365,6 +365,31 @@ fn a_fixed_unknown_inside_a_row_and_inside_a_square() {
     }
 }
 
+/// The program of `at` alone: a target of 4 and a slope of at most `limit` to a neighbour at `held`.
+fn beside_a_held_one(limit: f64, held: f64) -> Problem {
+    let mut p = Problem::new(1);
+    p.add_square(1.0, &[(0, 1.0)], -4.0);
+    p.add_square(0.5, &[(0, 1.0)], -held);
+    p.rows.push(row(&[(0, 1.0)], held - limit, held + limit));
+    p
+}
+
+#[test]
+fn a_fixed_unknown_does_not_tie_the_parts_on_its_two_sides() {
+    // 0 and 2 both have a row and a square with 1, which is held: each is solved as if it were alone, bit for bit
+    let mut p = Problem::new(3);
+    p.rows.push(row(&[(1, 1.0)], 2.0, 2.0));
+    for (k, limit) in [(0, 0.25), (2, 10.0)] {
+        p.add_square(1.0, &[(k, 1.0)], -4.0);
+        p.add_square(0.5, &[(k, 1.0), (1, -1.0)], 0.0);
+        p.rows.push(row(&[(k, 1.0), (1, -1.0)], -limit, limit));
+    }
+    let x = solve_parts_until(&p, &Stop::NEVER).unwrap();
+    let left = solve(&beside_a_held_one(0.25, 2.0)).unwrap();
+    let right = solve(&beside_a_held_one(10.0, 2.0)).unwrap();
+    assert_eq!(bits_of(&x), bits_of(&[left[0], 2.0, right[0]]));
+}
+
 #[test]
 fn contradicting_fixes_are_not_solved() {
     let mut p = Problem::new(1);

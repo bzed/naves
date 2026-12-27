@@ -4,9 +4,10 @@
 //! [`solve_parts_until`]: a program that falls apart, solved part by part.
 //!
 //! The unknowns of a corridor group's program fall into parts that share no unknown once the unknowns a row
-//! pins to a single value are put in as that value: one part per road piece that no room, no bend and no
-//! grade ties to another. Each part is a program of its own and is solved on its own, so a program of 80 000
-//! unknowns is solved as a thousand programs of eighty, side by side in the rayon pool.
+//! pins to a single value are put in as that value: the samples that are held separate the stretches that
+//! may move. Each part is a program of its own and is solved on its own, side by side in the rayon pool. On
+//! the Berchtesgaden example a program of 80 000 unknowns falls into some 1000 parts, the largest of a few
+//! thousand unknowns.
 
 use rayon::prelude::*;
 
@@ -128,12 +129,16 @@ fn parts_of(problem: &Problem, pinned: &[Option<f64>]) -> (Named, Place) {
         .map(|row| &row.terms)
         .chain(problem.squares.iter().map(|square| &square.terms));
     for terms in lists {
-        // the terms that add up to zero are dropped by `Merging`, and with them nothing has to be tied
-        let free = merging.run(terms);
-        let Some(&(first, _)) = free.first() else {
+        // an unknown that is put in as a value ties nothing: what stands on its two sides are parts of their own
+        let mut free = merging
+            .run(terms)
+            .iter()
+            .map(|&(k, _)| k)
+            .filter(|&k| pinned.get(k).copied().flatten().is_none());
+        let Some(first) = free.next() else {
             continue;
         };
-        for &(k, _) in free.iter().skip(1) {
+        for k in free {
             forest.join(first, k);
         }
     }
