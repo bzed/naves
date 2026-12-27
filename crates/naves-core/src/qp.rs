@@ -9,6 +9,15 @@
 //! positive semidefinite by construction. [`solve`] checks the input first and hands the problem to the
 //! interior point solver of the `clarabel` crate (`QDLDL` factorisation, one thread, no time limit, a fixed
 //! iteration limit), so the same problem always gives the same result, bit for bit.
+//!
+//! [`solve_parts_until`] is the same for a problem that falls apart: once the unknowns that a row pins to a
+//! single value are put in as that value, the rest are often many parts that share no unknown, and each part
+//! is a program of its own that [`solve_until`] solves on its own, side by side in the rayon pool. Its result
+//! does not depend on the number of threads.
+
+mod parts;
+
+pub use parts::solve_parts_until;
 
 use std::collections::BTreeMap;
 

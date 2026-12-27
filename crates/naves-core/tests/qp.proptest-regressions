@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 725ddbb3897cabcd7b9bb44065d6a6e1a26196d82dae58d0a4b34bb51b657f93 # shrinks to p = Problem { unknowns: 2, rows: [Row { terms: [(0, 0.0)], lo: 0.0, hi: 0.0 }], squares: [Square { weight: 0.1, terms: [(0, 1.0)], constant: -0.0 }, Square { weight: 0.1, terms: [(1, 1.0)], constant: 0.2999379954052719 }], linear: [] }
