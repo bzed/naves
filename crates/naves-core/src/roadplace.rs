@@ -1831,10 +1831,23 @@ impl<'a> Placer<'a> {
         set: PieceSet,
         stretch: &str,
     ) -> Result<(Vec<FitPiece>, Pose), PlaceError> {
+        self.fit_ruled(path, pose, goal, set, stretch, &FitRules::road())
+    }
+
+    /// [`Self::fit_quiet`] as `rules` say.
+    fn fit_ruled(
+        &self,
+        path: &[(f64, f64)],
+        pose: Pose,
+        goal: EndGoal,
+        set: PieceSet,
+        stretch: &str,
+        rules: &FitRules,
+    ) -> Result<(Vec<FitPiece>, Pose), PlaceError> {
         let fit = self
             .catalog
             .fits()
-            .fit(path, pose, goal, self.pieces(set), &FitRules::road())
+            .fit(path, pose, goal, self.pieces(set), rules)
             .map_err(|source| PlaceError::Fit {
                 stretch: stretch.to_string(),
                 source,
@@ -2733,7 +2746,14 @@ impl<'a> Placer<'a> {
             },
             _ => first_step,
         };
-        let (pieces, end) = self.fit_quiet(&path, *pose, EndGoal::Fixed(arrive), set, id)?;
+        let (pieces, end) = self.fit_ruled(
+            &path,
+            *pose,
+            EndGoal::Fixed(arrive),
+            set,
+            id,
+            &FitRules::road_to_deck(),
+        )?;
         let miss = (end.x - arrive.x).hypot(end.y - arrive.y);
         let back = row.start - line.project((end.x, end.y)).max(*s_cur);
         if shortest.is_some_and(|s| miss > GAP_TOLERATED_M && back > 0.0 && back <= s) {
@@ -2922,7 +2942,10 @@ impl<'a> Placer<'a> {
                 },
                 _ => first,
             };
-            let (pieces, end) = self.fit_part(&path, *pose, EndGoal::Fixed(arrive), set, id)?;
+            let rules = FitRules::road_to_deck();
+            let (pieces, end) =
+                self.fit_ruled(&path, *pose, EndGoal::Fixed(arrive), set, id, &rules)?;
+            self.report_gap(id, arrive, end);
             self.report_kink(id, first, end);
             out.fit = pieces;
             *pose = end;
@@ -3005,7 +3028,7 @@ impl<'a> Placer<'a> {
                         pose,
                         EndGoal::Fixed(goal),
                         self.pieces(set),
-                        &FitRules::road(),
+                        &FitRules::road_to_deck(),
                     )
                     .map_err(|source| PlaceError::Fit {
                         stretch: stretch.to_string(),
@@ -3022,13 +3045,15 @@ impl<'a> Placer<'a> {
             }
         }
         // no slide closes: the deck stays at its place and starts where the approach ends
-        let (pieces, end) = self.fit_part(
+        let (pieces, end) = self.fit_ruled(
             &line.slice(s_cur, s0),
             pose,
             EndGoal::Fixed(at(0.0)),
             set,
             stretch,
+            &FitRules::road_to_deck(),
         )?;
+        self.report_gap(stretch, at(0.0), end);
         Ok((pieces, end, None))
     }
 

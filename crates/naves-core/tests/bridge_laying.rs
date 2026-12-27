@@ -1198,3 +1198,47 @@ fn a_row_goes_on_to_a_junction_that_less_road_than_a_piece_would_be_left_to() {
         assert!(net.gaps.is_empty(), "{beyond:.1}: {:?}", net.gaps);
     }
 }
+
+/// The farthest a piece of the road turns from east in its last 20 m before x = 400.
+fn turn_before_the_deck(net: &PlacedNetwork) -> f64 {
+    let turns: Vec<f64> = net
+        .roads
+        .iter()
+        .filter(|r| r.kind == PlacedKind::Piece && r.start.x < 399.0 && r.end.x > 380.0)
+        .filter(|r| r.end.x < 401.0)
+        .map(|r| wrap((r.end.x - r.start.x).atan2(r.end.y - r.start.y) - FRAC_PI_2).abs())
+        .collect();
+    assert!(!turns.is_empty(), "no road piece before the deck");
+    turns.into_iter().fold(0.0, f64::max).to_degrees()
+}
+
+#[test]
+fn a_road_turns_towards_a_deck_early_and_not_in_its_last_metres() {
+    // the road bends by 40 degrees 22 m before the bridge
+    let knee = (378.0, 500.0);
+    let (dx, dy) = (40.0_f64.to_radians().cos(), 40.0_f64.to_radians().sin());
+    let start = (knee.0 - 150.0 * dx, knee.1 - 150.0 * dy);
+    let mut features = bridged(Family::Grav, 9.0);
+    features[0] = feature(
+        1,
+        Family::Grav,
+        false,
+        &[1, 5, 2],
+        &[start, knee, (400.0, 500.0)],
+    );
+    // a model, laid over a stream
+    let (model, _, _) = fitted_over_a_stream(&features, &flat);
+    assert!(
+        turn_before_the_deck(&model) < 20.0,
+        "model: {}",
+        turn_before_the_deck(&model)
+    );
+    // a panel grid
+    let (n, _, _) = panel_grid(9.0, 6.0, &slab(&synthetic_catalog()));
+    let (_, panels, _) = panelled(&features, (n, 1));
+    assert!(
+        turn_before_the_deck(&panels) < 20.0,
+        "panels: {}",
+        turn_before_the_deck(&panels)
+    );
+}
