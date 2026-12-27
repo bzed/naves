@@ -248,7 +248,7 @@ the background when the roads could be placed (otherwise press Ctrl+R); the old 
 ones are there, and the view keeps the shaping of the old roads and your stroke meanwhile, then switches to the
 terrain the new roads shaped. This starts by itself after every terrain edit. It also makes the plants, forest objects
 and rocks again and so takes longer than the roads alone: on the Berchtesgaden example by about 40 seconds. The rivers, streams and
-lakes take longer still, about five minutes there. To work faster, turn off [the plants](vegetation.md#turning-them-off) and
+lakes take about another minute there. To work faster, turn off [the plants](vegetation.md#turning-them-off) and
 [the water](water.md) while you shape the terrain.
 
 The whole map is draped as one picture of up to 4096 pixels on a side; layers and the base map are drawn again when
