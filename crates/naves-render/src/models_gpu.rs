@@ -314,7 +314,9 @@ impl ModelsGpu {
         // The instances are written again only when the list of what the frame draws changes: the same instances with
         // the same meshes are that list in whatever order the camera sees them by distance, while a mesh that was read
         // again under the same path, or two paths that swap their meshes, are another one.
-        let listed = self.listed(scene, &chosen);
+        let mut listed = self.listed(scene, &chosen);
+        // what one buffer of the device cannot hold keeps its box, and the groups and counts follow what is left
+        cut_to_one_buffer(&mut listed, &limits);
         let sets: Vec<u64> = scene.objects.iter().map(|set| set.objects.id()).collect();
         if self.marks == scene.marks && self.sets == sets && self.listed == listed {
             return;
@@ -775,6 +777,13 @@ fn upload_texture(
         .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
+/// Cuts `listed` to the instances that one buffer of the device holds: the ones that are left keep their box.
+fn cut_to_one_buffer(listed: &mut Vec<(usize, u64, usize)>, limits: &wgpu::Limits) {
+    let packed = u64::try_from(size_of::<Packed>()).unwrap_or(u64::MAX);
+    let hold = usize::try_from(limits.max_buffer_size / packed).unwrap_or(usize::MAX);
+    listed.truncate(hold);
+}
+
 /// Whether `mesh` can go to the card: its buffers and its pictures are within the limits of the device.
 fn fits(mesh: &ModelMesh, limits: &wgpu::Limits) -> bool {
     let vertices = mesh
@@ -815,6 +824,23 @@ mod tests {
             panic!("the mesh of the test is sound");
         };
         mesh
+    }
+
+    #[test]
+    fn only_the_instances_that_one_buffer_holds_are_drawn() {
+        // a device whose instance buffer takes three instances
+        let limits = wgpu::Limits {
+            max_buffer_size: 3 * u64::try_from(size_of::<Packed>()).unwrap_or(1),
+            ..wgpu::Limits::default()
+        };
+        let listed = [(0, 1, 0), (0, 1, 1), (1, 2, 0), (1, 2, 1)];
+        let mut cut = listed.to_vec();
+        cut_to_one_buffer(&mut cut, &limits);
+        assert_eq!(cut, listed[..3], "the fourth instance does not fit");
+        // what fits is left as it is
+        let mut room = listed.to_vec();
+        cut_to_one_buffer(&mut room, &wgpu::Limits::default());
+        assert_eq!(room, listed);
     }
 
     #[test]
