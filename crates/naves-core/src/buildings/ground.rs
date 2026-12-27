@@ -122,6 +122,8 @@ pub fn held_ground(map: &Heightmap, around: &Surroundings) -> Vec<bool> {
             (Outline::Ring { outer, .. }, KeepKind::Lot | KeepKind::WaterBank) => {
                 hold_area(grid, &mut held, outer, grid.cell);
             }
+            // everything else holds no terrain: also the ground in front of a door, which the earthwork of its own
+            // building shapes
             _ => {}
         }
     }

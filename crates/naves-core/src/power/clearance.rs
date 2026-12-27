@@ -127,6 +127,7 @@ impl<'a> Under<'a> {
     #[must_use]
     pub fn new(ground: &PoleGround<'a>, decks: &'a [DeckSurface]) -> Under<'a> {
         let size = ground.map_size_m;
+        // what asks for a height under a wire: the ground in front of a door asks for none
         let road = mask(ground.surroundings, size, |s| match s.kind {
             KeepKind::Road | KeepKind::Lot | KeepKind::Deck => true,
             KeepKind::Path => {

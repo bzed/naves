@@ -1089,6 +1089,43 @@ fn no_tree_in_a_house_and_a_tree_where_a_dropped_one_was() {
 }
 
 #[test]
+fn no_plant_stands_in_front_of_a_door() {
+    let map = Map::new(Opts {
+        forest: true,
+        ..ALL
+    });
+    map.with_buildings();
+    map.with_plants();
+    let generated = map.generate(Stages {
+        vegetation: true,
+        ..stages(true)
+    });
+    let stage = generated.buildings.as_ref().expect("the stage ran");
+    assert!(
+        !generated.vegetation.is_empty(),
+        "the forest is planted: {:?}",
+        generated.vegetation_report
+    );
+    // the ground in front of a door keeps the plants out, as the outline of the building does
+    let mut fronts = 0;
+    for building in &stage.buildings {
+        for front in &building.fronts {
+            fronts += 1;
+            for plant in &generated.vegetation {
+                assert!(
+                    !front.contains((plant.x, plant.y)),
+                    "{} stands in front of a door of {} at {:?}",
+                    plant.model,
+                    building.model,
+                    (plant.x, plant.y)
+                );
+            }
+        }
+    }
+    assert!(fronts > 0, "the house of the farm has a door: {stage:?}");
+}
+
+#[test]
 fn no_pole_in_a_house() {
     let map = Map::new(Opts { line: true, ..ALL });
     map.with_buildings();

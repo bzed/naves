@@ -67,7 +67,8 @@ fn margin(kind: KeepKind, model: ObjectKind) -> Option<f64> {
         KeepKind::PowerLine => tall.then(|| arm_reach_m(LineClass::High) + MARGIN_M),
         KeepKind::Aerialway => tall.then_some(AERIALWAY_REACH_M + MARGIN_M),
         KeepKind::StandView => tall.then_some(MARGIN_M),
-        KeepKind::Cutline => None,
+        // a cutline's width is in `trees_m`, and no forest object stands in the ground in front of a door
+        KeepKind::Cutline | KeepKind::Entrance => None,
     }
 }
 

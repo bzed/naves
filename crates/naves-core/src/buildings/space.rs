@@ -269,6 +269,8 @@ impl Space {
                 KeepKind::WaterBank => Obstacle::Water,
                 KeepKind::Lot => Obstacle::Lot,
                 KeepKind::PlacedModel => Obstacle::PlacedModel,
+                // everything else is no obstacle for a building: a path, a piste, a place a plant may stand, and the
+                // ground in front of a door, which every building keeps for its own entrances
                 _ => continue,
             };
             match &shape.outline {

@@ -742,6 +742,10 @@ pub fn check_vegetation(
                 KeepKind::WaterBank => Some((Rule::TreeInWater, "water")),
                 KeepKind::RailBed => Some((Rule::TreeOnRail, "a rail bed")),
                 KeepKind::Building => Some((Rule::TreeInBuilding, "a building")),
+                KeepKind::Entrance => Some((
+                    Rule::TreeInBuilding,
+                    "the ground in front of an entrance",
+                )),
                 KeepKind::Lot => Some((Rule::TreeInBuilding, "a lot")),
                 KeepKind::Deck => Some((Rule::TreeInBuilding, "a bridge deck")),
                 KeepKind::PlacedModel => Some((Rule::TreeInBuilding, "a placed model")),

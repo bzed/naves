@@ -90,6 +90,9 @@ pub enum KeepKind {
     Lot,
     /// A building.
     Building,
+    /// The 2 m in front of an entrance of a building that stands (its `fronts`): nothing grows there, and nothing is
+    /// kept free beyond it.
+    Entrance,
     /// The deck of a bridge.
     Deck,
     /// A placed model of `edits/objects.toml`.
@@ -176,6 +179,8 @@ pub fn keep_free_m(kind: KeepKind, form: Form) -> f64 {
         KeepKind::Aeroway => (10.0, 10.0),
         // the shape itself is what is kept open: any distance above 0 keeps its inside
         KeepKind::StandView => (0.01, 0.0),
+        // the 2 m in front of a door: no plant in it, and no distance beyond it
+        KeepKind::Entrance => (0.01, 0.01),
     };
     match form {
         Form::Tree => trees,

@@ -118,7 +118,8 @@ impl Kind {
             KeepKind::Aerialway => big.then_some(AERIALWAY_REACH_M),
             // the view of a stand and the way to a shack's ladder
             KeepKind::StandView => big.then_some(TOUCH_M),
-            KeepKind::Cutline => None,
+            // a cutline's width is in `trees_m`, and no stone stands in the ground in front of a door
+            KeepKind::Cutline | KeepKind::Entrance => None,
         }
     }
 }

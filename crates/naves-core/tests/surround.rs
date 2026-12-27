@@ -188,6 +188,8 @@ fn keep_free_m_is_the_table() {
         (KeepKind::Piste, 15.0, 15.0),
         (KeepKind::Cutline, 4.0, 0.0),
         (KeepKind::Aeroway, 10.0, 10.0),
+        // the 2 m in front of an entrance: nothing of the shape itself, and nothing beyond it
+        (KeepKind::Entrance, 0.01, 0.01),
     ];
     for (kind, trees, bushes) in rows {
         assert!(
@@ -197,6 +199,38 @@ fn keep_free_m_is_the_table() {
         assert!(
             (keep_free_m(kind, Form::Bush) - bushes).abs() < 1e-12,
             "{kind:?} bushes"
+        );
+    }
+}
+
+#[test]
+fn the_ground_in_front_of_an_entrance_is_kept_free() {
+    // the 2 m in front of a door of the house of a farm: a tree and a bush keep out of it, and nothing needs to be
+    // kept beyond it
+    let front = KeepKind::Entrance;
+    let s = Surroundings {
+        lines: Vec::new(),
+        kept: vec![KeptShape {
+            kind: front,
+            outline: Outline::Ring {
+                outer: square(10.0, 10.0, 2.0),
+                holes: Vec::new(),
+            },
+            trees_m: keep_free_m(front, Form::Tree),
+            bushes_m: keep_free_m(front, Form::Bush),
+            way: None,
+            crown_air_m: None,
+        }],
+    };
+    let mask = ExclusionMask::new(&s, MAP);
+    for form in [Form::Tree, Form::Bush] {
+        assert!(
+            mask.blocked((11.0, 11.0), form),
+            "{form:?} inside the front"
+        );
+        assert!(
+            !mask.blocked((12.1, 11.0), form),
+            "{form:?} 0.1 m beside the front"
         );
     }
 }

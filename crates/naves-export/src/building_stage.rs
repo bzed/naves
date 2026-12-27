@@ -334,21 +334,29 @@ fn edit_warnings(user: &UserSites, sites: &[Site]) -> Vec<String> {
     warnings
 }
 
-/// The rings of the outlines, as what is kept free of trees and bushes where a building stands.
-fn kept_rings<'a>(outlines: impl Iterator<Item = &'a [(f64, f64)]>) -> Vec<KeptShape> {
-    outlines
-        .map(|outline| KeptShape {
-            kind: KeepKind::Building,
-            outline: Outline::Ring {
-                outer: outline.to_vec(),
-                holes: Vec::new(),
-            },
-            trees_m: keep_free_m(KeepKind::Building, Form::Tree),
-            bushes_m: keep_free_m(KeepKind::Building, Form::Bush),
-            crown_air_m: None,
-            way: None,
-        })
-        .collect()
+/// What the buildings that stand keep free of trees and bushes: the ring of each outline (where a building stands) and
+/// the ring in front of each of its entrances ([`KeepKind::Entrance`]), which keeps what stands in front of a door out
+/// and needs no distance beyond itself.
+fn kept_rings(buildings: &[PlacedBuilding]) -> Vec<KeptShape> {
+    let ground_floor = |kind: KeepKind, outer: Vec<(f64, f64)>| KeptShape {
+        kind,
+        outline: Outline::Ring {
+            outer,
+            holes: Vec::new(),
+        },
+        trees_m: keep_free_m(kind, Form::Tree),
+        bushes_m: keep_free_m(kind, Form::Bush),
+        crown_air_m: None,
+        way: None,
+    };
+    let mut out = Vec::with_capacity(buildings.len());
+    for building in buildings {
+        out.push(ground_floor(KeepKind::Building, building.outline.clone()));
+        for front in &building.fronts {
+            out.push(ground_floor(KeepKind::Entrance, front.corners().to_vec()));
+        }
+    }
+    out
 }
 
 /// The ground that the buildings may not change, one flag per vertex of `map`: what a road, a rail bed, water or a lot
@@ -420,10 +428,9 @@ pub fn stand(
         });
         heights.push(narrow(building.zero_m));
     }
-    // what stands keeps its ground free now, where the buildings of OpenStreetMap did
-    around.kept.extend(kept_rings(
-        stage.buildings.iter().map(|b| b.outline.as_slice()),
-    ));
+    // what stands keeps its ground free now, where the buildings of OpenStreetMap did, and the ground in front of its
+    // doors too
+    around.kept.extend(kept_rings(&stage.buildings));
     for (id, fault) in &stage.faults {
         let by_user = stage
             .buildings
