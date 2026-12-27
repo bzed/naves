@@ -2390,3 +2390,57 @@ fn a_sheet_of_no_sense_keeps_nothing_free() {
         );
     }
 }
+
+#[test]
+fn the_buildings_of_openstreetmap_can_be_forgotten_and_the_rest_stays() {
+    let (geo, scale) = frame(1.0);
+    let mut data = OsmData::default();
+    add_nodes(
+        &mut data,
+        &geo,
+        &[
+            (1, (100.0, 100.0)),
+            (2, (200.0, 100.0)),
+            (3, (200.0, 200.0)),
+            (4, (100.0, 200.0)),
+            (11, (100.0, 400.0)),
+            (12, (900.0, 400.0)),
+            (13, (900.0, 940.0)),
+        ],
+    );
+    // a house, a road beside it and a river
+    let mut house = open_way(20, &[1, 2, 3, 4, 1]);
+    house.tags = tags(&[("building", "yes")]);
+    let mut road = open_way(21, &[11, 12]);
+    road.tags = tags(&[("power", "minor_line")]);
+    let mut river = open_way(22, &[12, 13]);
+    river.tags = tags(&[("waterway", "river")]);
+    data.ways.insert(20, house);
+    data.ways.insert(21, road);
+    data.ways.insert(22, river);
+
+    let mut s = osm_surroundings(&data, &OsmLand::default(), &geo, &scale, false);
+    let before = s.kept.clone();
+    let houses = kinds_of(&s, KeepKind::Building).len();
+    assert_eq!(houses, 1, "one house");
+    // the power line keeps a strip free beside it
+    assert!(s.kept.len() > houses, "{:?}", s.kept);
+
+    s.drop_kind(KeepKind::Building);
+    assert_eq!(kinds_of(&s, KeepKind::Building).len(), 0);
+    // nothing else went, and nothing else changed
+    let rest: Vec<KeptShape> = before
+        .into_iter()
+        .filter(|shape| shape.kind != KeepKind::Building)
+        .collect();
+    assert_eq!(s.kept, rest);
+    assert_eq!(
+        s.lines.len(),
+        osm_surroundings(&data, &OsmLand::default(), &geo, &scale, false)
+            .lines
+            .len()
+    );
+    // the ground inside the house is no longer kept free of trees
+    let mask = ExclusionMask::new(&s, MAP);
+    assert!(!mask.blocked((150.0, 150.0), Form::Tree));
+}

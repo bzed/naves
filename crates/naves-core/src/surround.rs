@@ -226,6 +226,12 @@ impl Surroundings {
         self.kept.extend(other.kept);
     }
 
+    /// Forgets every shape of `kind` that this keeps free, and nothing else: the buildings of OpenStreetMap, where the
+    /// build places its own and what stands keeps its ground free instead ([`KeepKind::Building`]).
+    pub fn drop_kind(&mut self, kind: KeepKind) {
+        self.kept.retain(|shape| shape.kind != kind);
+    }
+
     /// Puts the waterways of OpenStreetMap ([`osm_surroundings`]) where the build put them: a water line with a stretch
     /// that a reach of `moved` was drawn on keeps that line as its [`BuiltLine::original`], is built on the moved line
     /// and is as wide as the reach's channel at the top of its banks. Water that did not move keeps the line and the
