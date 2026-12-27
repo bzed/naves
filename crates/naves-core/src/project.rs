@@ -422,16 +422,24 @@ pub const MIN_LAKE_DEPTH_M: f64 = crate::water::SWIM_DEPTH_M;
 /// a lake.
 pub const MAX_LAKE_DEPTH_M: f64 = 30.0;
 
-/// How the water is built. The water stage is off in this version, so the settings have no effect on a build yet.
+/// How the water is built.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct WaterSettings {
+    /// Whether the rivers, streams and lakes of OpenStreetMap are built: `true` by default. With `false` the build has no
+    /// bed, no water, no culvert mouth and no bridge that only a waterway asks for, and nothing makes room for water.
+    #[serde(default = "default_water_build", skip_serializing_if = "is_built")]
+    pub build: bool,
     /// How far a lake's bed lies below its level, in metres: `1.5..=30`, 3 by default. The bed is dug inside the lake's
     /// outline and its shore runs down to it, at 1:5 for its first 5 m from the outline — which drop 1 m — and at 1:2
     /// from there, so a 3 m bed is reached 9 m inside and a lake with no place that far in has less than the depth a
     /// player swims in ([`crate::validate::Rule::LakeTooShallow`]).
     #[serde(default = "default_lake_depth_m")]
     pub lake_depth_m: f64,
+}
+
+fn default_water_build() -> bool {
+    true
 }
 
 fn default_lake_depth_m() -> f64 {
@@ -441,6 +449,7 @@ fn default_lake_depth_m() -> f64 {
 impl Default for WaterSettings {
     fn default() -> Self {
         WaterSettings {
+            build: default_water_build(),
             lake_depth_m: default_lake_depth_m(),
         }
     }
@@ -937,6 +946,11 @@ impl Project {
             root.entry("water").or_insert_with(
                 || serde_json::json!({ "lake_depth_m": crate::water::DEFAULT_LAKE_DEPTH_M }),
             );
+            if let Some(water) = root.get_mut("water").and_then(|w| w.as_object_mut()) {
+                water
+                    .entry("build")
+                    .or_insert_with(|| serde_json::json!(true));
+            }
             root.entry("climate")
                 .or_insert_with(|| serde_json::json!(Climate::Temperate));
             root.entry("ground").or_insert_with(|| {

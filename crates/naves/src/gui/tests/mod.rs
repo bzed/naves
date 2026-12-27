@@ -39,6 +39,7 @@ mod model_library;
 mod models;
 mod mods;
 mod objects;
+mod one_generation;
 mod osm_import;
 mod palette;
 mod place;
@@ -175,6 +176,8 @@ fn step_until_settled(harness: &mut Harness<'_, NavesApp>) {
         let app = h.state();
         app.job.is_none()
             && app.roads_job.is_none()
+            && app.roads_stopping.is_none()
+            && !app.roads_due
             && app.source_job.is_none()
             && app.preview_job.is_none()
             && app.catalog_job.is_none()

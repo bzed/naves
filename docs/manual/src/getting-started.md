@@ -87,8 +87,8 @@ Mission: berchtesgaden/build/missions/dayzOffline.berchtesgaden
 
 The server log shows `Loading landscape 'berchtesgaden'` when the map loads. New characters spawn in the middle
 of the map. Without land cover or OpenStreetMap data the ground is procedural (grass, and rock on steep slopes and
-above 2100 m real altitude); see [Ground from real data](#ground-from-real-data). Roads and paths come from OpenStreetMap, see [Roads](#roads); there are no houses or
-water planes yet (a lake is only soil-coloured ground). Forests, hedges, forest objects and rocks are placed; see [Vegetation](vegetation.md). Infected and animals only move once the project
+above 2100 m real altitude); see [Ground from real data](#ground-from-real-data). Roads and paths come from OpenStreetMap, see [Roads](#roads); rivers, streams
+and lakes too, see [Water](water.md). There are no houses yet. Forests, hedges, forest objects and rocks are placed; see [Vegetation](vegetation.md). Infected and animals only move once the project
 has a [navigation mesh](navmesh.md): `naves navmesh berchtesgaden` makes it, and `naves build berchtesgaden` packs it
 into the mod.
 
@@ -221,10 +221,18 @@ What is built, from the `highway` tag:
 | `track` with `tracktype` `grade1` or `grade2`, or a hard `surface` | gravel, 6 m |
 | `track` otherwise | dirt track, 5 m |
 | `track` with `tracktype` `grade4`, `grade5` or a very bad `smoothness` | dirt track that must only be walkable |
+| `service` with `service=driveway` or `parking_aisle` | only painted on the ground, 3 m (but see bridges below) |
 | `path`, `footway`, `cycleway`, `steps`, `sac_scale=hiking` | only painted on the ground, 1.6 m |
 | `sac_scale=alpine_hiking` or harder, `trail_visibility=bad` | nothing |
 
 `access` and `motor_vehicle` tags do not matter: a forestry road in a national park is still physically a road.
+
+**A driveway with a bridge is a road** where the bridge is the way from one road to another: OpenStreetMap often tags the short
+bridge in the middle of a road as a driveway. The driveways that lead to it (up to four on each side) become
+streets with it. A driveway bridge stays painted where it leads only to a yard, where it lies in
+a car park or another lot, and where the roads join its two ends by a short way themselves (300 m, or three times the way over the
+bridge). So does a track with a bridge tagged as a hiking trail. The build
+tells them as `bridge_painted`.
 
 The terrain is **held to a slope limit around every road**: a road on a valley side gets a bench, a road across a
 valley an embankment, a road through a ridge a cutting. On gentle ground a cutting is 45° and an embankment 34°; on a
@@ -479,7 +487,7 @@ the game), the roads inside it are removed, and an access road is kept and ends 
 before every other step of the clean-up:
 - The streets inside a lot are not built, whatever their tags: aisles, driveways and yard roads become neither road
   pieces nor painted paths. A footway or cycleway through a lot stays painted, on top of the lot's surface, and a
-  bridge or a tunnel in a lot keeps its stretch.
+  bridge or a tunnel of a road in a lot keeps its stretch. The bridge of an aisle or driveway in a lot is only painted.
 - A road that only reaches into a lot (a dead end after the removal) is cut where it enters and ends 4 m inside, so
   its last joint stands on the lot's ground; a road whose part inside is shorter than that is left as it is. A road
   that enters, leaves and enters again is cut only at its last entry. Where the cut leaves too little of the road for
@@ -866,7 +874,7 @@ railways harm; see [`[rail]`](project-file.md#rail).
 
 The checks of the rail stage are findings of their own, listed in [Troubleshooting](troubleshooting.md#railways), whose
 [Known limits](troubleshooting.md#known-limits) name what is still open:
-`rail_gap`, `rail_stretch_lost`, `rail_kink`, `rail_switch_plain`, `rail_point_lost`, `rail_piece_on_road`, `rail_in_water`, `rail_tunnel_omitted`, `rail_grade`, `rail_grade_change`,
+`rail_gap`, `rail_stretch_lost`, `rail_kink`, `rail_switch_plain`, `rail_point_lost`, `rail_piece_on_road`, `rail_in_water`, `trackbed_gives_way`, `rail_tunnel_omitted`, `rail_grade`, `rail_grade_change`,
 `rail_earthwork_large`, `rail_bridge_not_built`, `rail_clearance`, `rail_level_crossing_step` and `road_rail_conflict`.
 No railway object is placed outside the map: what a chain of bridge models would reach past the map's edge is left out
 and reported as `rail_gap`.
@@ -882,13 +890,13 @@ set each stretch was fitted with (`sets` counts them, `stretch_sets` names them)
 A railway is the stiffest line on the map, and at a 1:2 scale the land is half as wide: where OpenStreetMap draws a road
 2 m from a track, the two cannot both stay where they are. The **corridor step** (on with the rail stage, `CORRIDOR_ENABLED`)
 fits the track plainly first, then moves the road aside, and where the roads cannot make the room the railway moves as a
-whole, so that the track keeps its 6 m to the road's edge with the road's own verge in between. Without the water
-stage it runs only on a map that has a track: one with no railway, or with abandoned trackbeds only, is built as
+whole, so that the track keeps its 6 m to the road's edge with the road's own verge in between. Without
+water on the map it runs only on a map that has a track: one with no railway, or with abandoned trackbeds only, is built as
 without the step. What it does:
 
 - **Roads give way first.** A road beside a track is moved off its line by as much as the room needs, at most 20 m
   sideways from its drawn line (the move of a junction can slide a point a little along the line on top); a junction of moved roads moves with them, no further than the road at it with the least move left.
-- **Water gives way too** (with the water stage on; it is still off). A stream or creek may move up to 10 m and a river
+- **Water gives way too** (where the project builds the water). A stream or creek may move up to 10 m and a river
   up to 6 m, whichever of road, railway and water is cheapest to move; streams meeting at a node move it together. A
   lake, a river drawn as an area, a waterfall, weir, dam, lock gate, ford, culvert, a crossing and an end at the map's
   edge or at a lake's shore hold the water where it is, and the step never lets a line leave the map, enter a lake it did
@@ -896,11 +904,11 @@ without the step. What it does:
   other where they were clear before is given back. Beside water the room a slope takes between the two follows the
   move: a line that would end higher over the water asks more room there. The water levels are worked out afterwards, on the moved lines. With the rail stage off
   the step runs for roads and water alone.
-- **With the water stage off water moves nothing.** The rivers and streams OpenStreetMap draws then move, hold and cut
+- **With `[water] build = false` water moves nothing.** The rivers and streams OpenStreetMap draws then move, hold and cut
   no road and no track; how close the two run to them is only measured, in `report.json`. A lake or a river drawn as an
   area causes no move either: it only keeps a road that moves for a track out of the water, and a run that stays short
   for that is a `corridor_exception` naming the water.
-- **Short links keep their direction** (with the water stage on). The two ends of a road of at most 30 m between two
+- **Short links keep their direction** (where the water is built). The two ends of a road of at most 30 m between two
   junctions move at most 15 % of its length against each other, east-west and north-south each: a short piece of road
   whose ends move apart turns round its own middle, no road pieces fit it and the roads at its junctions meet it at
   other angles than drawn (`road_gap`, `join_without_junction`).

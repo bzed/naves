@@ -30,7 +30,7 @@ pub struct PlacedPipe {
 }
 
 /// The rotation, clockwise from north, that lays the axis of `pipe` along `heading` (east, north).
-fn yaw_for(pipe: &Pipe, heading: (f64, f64)) -> f64 {
+pub(crate) fn yaw_for(pipe: &Pipe, heading: (f64, f64)) -> f64 {
     let along = heading.0.atan2(heading.1);
     // the model's z axis points at the yaw, its x axis a quarter turn clockwise of it
     if pipe.axis_x {

@@ -17,6 +17,8 @@ use clarabel::solver::{
     DefaultSettingsBuilder, DefaultSolver, IPSolver, SolverStatus, SupportedConeT,
 };
 
+use crate::stop::Stop;
+
 /// The tolerance of the solver: absolute and relative, on the duality gap and on feasibility.
 const TOLERANCE: f64 = 1e-7;
 /// The iteration limit of the solver.
@@ -324,6 +326,15 @@ pub struct SolveReport {
 ///
 /// As [`solve`].
 pub fn solve_reported(problem: &Problem) -> Result<(Vec<f64>, SolveReport), QpError> {
+    solve_until(problem, &Stop::NEVER)
+}
+
+/// [`solve_reported`] that ends early once `stop` is asked: the solver looks at it in each of its iterations.
+///
+/// # Errors
+///
+/// As [`solve`]; [`QpError::NotSolved`] as well where it was stopped.
+pub fn solve_until(problem: &Problem, stop: &Stop) -> Result<(Vec<f64>, SolveReport), QpError> {
     problem.validate()?;
     let unknowns = problem.unknowns;
     if unknowns == 0 {
@@ -362,6 +373,8 @@ pub fn solve_reported(problem: &Problem) -> Result<(Vec<f64>, SolveReport), QpEr
         .map_err(|e| QpError::Invalid {
             what: format!("solver input: {e}"),
         })?;
+    let stop = stop.clone();
+    solver.set_termination_callback(move |_| stop.asked());
     solver.solve();
     match solver.solution.status {
         status @ (SolverStatus::Solved | SolverStatus::AlmostSolved) => {

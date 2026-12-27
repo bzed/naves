@@ -120,7 +120,15 @@ impl NavesApp {
                 HeightmapState::Failed(error) => LevelWork::Failed(error.clone()),
                 HeightmapState::NoDem | HeightmapState::Ready(_) => LevelWork::Idle,
             },
+            // roads that are there while new ones are made (after an edit of the terrain) stay on the map, and the level
+            // still says what goes on
             Level::Roads | Level::Objects => match &self.roads {
+                RoadsState::Generating | RoadsState::Ready(_) if self.roads_stopping.is_some() => {
+                    LevelWork::Working("Stopping the last generation".to_owned())
+                }
+                RoadsState::Ready(_) if self.roads_job.is_some() => {
+                    LevelWork::Working(self.roads_progress.text())
+                }
                 RoadsState::Generating => LevelWork::Working(self.roads_progress.text()),
                 RoadsState::Failed(error) | RoadsState::ToolsMissing(error) => {
                     LevelWork::Failed(error.clone())

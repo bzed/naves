@@ -6,13 +6,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use naves_core::corridor::{Cause, Ground, Hold, Kind, Member, Obstacle, Run, STEP_M};
+use naves_core::boxes::{Boxes, bounds_of};
+use naves_core::corridor::{Cause, Ground, Hold, Kind, Member, Obstacle, Run, STEP_M, conflicts};
 use naves_core::rail::{along_line, point_along};
 use naves_core::railclear::distance_to;
 use naves_core::roadnet::{NO_NODE, lines_cross_at};
 
 use super::{
-    GuardLog, MemberHold, NODE_REACH_M, Place, Pt, TAPER_M, allowed_move_m, along_nearest, box_of,
+    GuardLog, MemberHold, NODE_REACH_M, Place, Pt, TAPER_M, allowed_move_m, along_nearest,
     facing_side, node_shortfalls, polyline_length, shortfall_places,
 };
 
@@ -141,10 +142,16 @@ pub(super) struct Explain<'a> {
     pub(super) blocked: &'a BTreeMap<String, Vec<Hold>>,
 }
 
-/// What a bound on a road's move is worked out from.
-struct Bounds {
+/// What is worked out once for all the places looked at.
+struct Known {
+    /// What a bound on a road's move is worked out from.
     places: Vec<Vec<Place>>,
     at_nodes: BTreeMap<i64, f64>,
+    /// The ends at each node: the member, and whether the node is its last point.
+    arms: BTreeMap<i64, Vec<(usize, bool)>>,
+    /// The boxes of the areas, and the widest margin of one.
+    areas: Boxes,
+    margin_m: f64,
 }
 
 impl Explain<'_> {
@@ -161,12 +168,22 @@ impl Explain<'_> {
                 ..member.clone()
             })
             .collect();
-        let places = shortfall_places(&drawn, Some(self.ground));
-        let bounds = Bounds {
+        let places = shortfall_places(&drawn, &conflicts(&drawn, &[], Some(self.ground)));
+        let mut arms: BTreeMap<i64, Vec<(usize, bool)>> = BTreeMap::new();
+        for (i, member) in self.members.iter().enumerate() {
+            for (node, last) in member.nodes.into_iter().zip([false, true]) {
+                if node != NO_NODE {
+                    arms.entry(node).or_default().push((i, last));
+                }
+            }
+        }
+        let known = Known {
             at_nodes: node_shortfalls(&drawn, &places),
             places,
+            arms,
+            areas: Boxes::of(self.areas.iter().map(|a| a.outline.as_slice())),
+            margin_m: self.areas.iter().map(|a| a.margin_m).fold(0.0, f64::max),
         };
-        let boxes: Vec<_> = self.areas.iter().map(|a| box_of(&a.outline)).collect();
         let mut out = Vec::new();
         for (index, run) in after.iter().enumerate() {
             let Some(along) = self.members.get(run.a) else {
@@ -183,7 +200,7 @@ impl Explain<'_> {
                 let at = point_along(&along.line, s);
                 let mut found = BTreeSet::new();
                 for (own, other) in [(run.a, run.b), (run.b, run.a)] {
-                    self.causes_at(own, other, at, run.short_m, &bounds, &boxes, &mut found);
+                    self.causes_at(own, other, at, run.short_m, &known, &mut found);
                 }
                 // the guard's hold at a lake is the lake's doing: the lake is named, not the hold
                 if found.iter().any(|(cause, _)| *cause == Cause::WaterArea) {
@@ -219,12 +236,12 @@ impl Explain<'_> {
     fn bound_by_bend(
         &self,
         own: usize,
-        drawn: &[Pt],
+        arms: &BTreeMap<i64, Vec<(usize, bool)>>,
         t: f64,
         moved: f64,
         found: &mut BTreeSet<(Cause, String)>,
     ) {
-        let Some(member) = self.members.get(own) else {
+        let (Some(member), Some(drawn)) = (self.members.get(own), self.drawn.get(own)) else {
             return;
         };
         if !(member.min_radius_m > 0.0 && member.min_radius_m.is_finite()) {
@@ -248,24 +265,21 @@ impl Explain<'_> {
             if *node == NO_NODE {
                 continue;
             }
-            for (arm, line) in self.members.iter().zip(self.drawn) {
+            for &(other, last) in arms.get(node).into_iter().flatten() {
+                let Some((arm, line)) = self.members.get(other).zip(self.drawn.get(other)) else {
+                    continue;
+                };
                 if arm.id == member.id || arm.kind != member.kind {
                     continue;
                 }
-                for (other_end, _) in arm.nodes.iter().enumerate().filter(|(_, n)| *n == node) {
-                    let there = if other_end == 0 {
-                        0.0
-                    } else {
-                        polyline_length(line)
-                    };
-                    stay.extend(
-                        self.holds_of(arm)
-                            .filter(|h| {
-                                h.from_m <= there + NODE_REACH_M && there - NODE_REACH_M <= h.to_m
-                            })
-                            .map(|h| (at, at, h.cause, h.by.as_str())),
-                    );
-                }
+                let there = if last { polyline_length(line) } else { 0.0 };
+                stay.extend(
+                    self.holds_of(arm)
+                        .filter(|h| {
+                            h.from_m <= there + NODE_REACH_M && there - NODE_REACH_M <= h.to_m
+                        })
+                        .map(|h| (at, at, h.cause, h.by.as_str())),
+                );
             }
         }
         for (from, to, cause, by) in stay {
@@ -290,18 +304,13 @@ impl Explain<'_> {
     }
 
     /// Adds what holds the member `own` at the place of its line nearest `at`, where it is `short` of `other`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one place of one run: what it is, and what is worked out once for all of them"
-    )]
     fn causes_at(
         &self,
         own: usize,
         other: usize,
         at: Pt,
         short: f64,
-        bounds: &Bounds,
-        boxes: &[(f64, f64, f64, f64)],
+        known: &Known,
         found: &mut BTreeSet<(Cause, String)>,
     ) {
         let (Some(member), Some(drawn)) = (self.members.get(own), self.drawn.get(own)) else {
@@ -346,18 +355,18 @@ impl Explain<'_> {
             if moved >= member.max_move_m - BOUND_M && moved > 0.0 {
                 found.insert((Cause::AtLimit, member.id.clone()));
             } else if member.kind == Kind::Road
-                && let Some(places) = bounds.places.get(own)
+                && let Some(places) = known.places.get(own)
                 && moved > BOUND_M
                 && near_a_place(t, places)
                 && moved
-                    >= allowed_move_m(member, polyline_length(drawn), t, places, &bounds.at_nodes)
+                    >= allowed_move_m(member, polyline_length(drawn), t, places, &known.at_nodes)
                         - BOUND_M
             {
                 found.insert((Cause::Detour, member.id.clone()));
             }
         }
         if member.free {
-            self.bound_by_bend(own, drawn, t, moved, found);
+            self.bound_by_bend(own, &known.arms, t, moved, found);
         }
         if member.kind == Kind::Water {
             return;
@@ -365,8 +374,13 @@ impl Explain<'_> {
         let Some(partner) = self.members.get(other) else {
             return;
         };
-        for (area, b) in self.areas.iter().zip(boxes) {
+        let reach = member.half_m + member.margin_m + short + 1.0;
+        for k in known.areas.near(bounds_of(&[here], reach + known.margin_m)) {
+            let Some(area) = self.areas.get(k) else {
+                continue;
+            };
             let reach = member.half_m + member.margin_m + area.margin_m + short + 1.0;
+            let b = bounds_of(&area.outline, 0.0);
             if here.0 < b.0 - reach
                 || here.0 > b.2 + reach
                 || here.1 < b.1 - reach

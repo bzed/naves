@@ -10,11 +10,11 @@
 //!   positions (`sound_waterstream_1`), and a pond or a lake plane has unnamed corner points. The ends are therefore
 //!   the bounding box's ends along z, on the centre line across x; a model without a usable box takes its size from
 //!   its name (the width and the length of `river_24_24`, the square of `lake_50x50`) or from the set it belongs to
-//!   (a long bed is 24 m long, a short one 12 m, both 14 m wide).
+//!   (a long bed is 24 m long, a short one 12 m, both 14 m wide; the arrow is 12 m long and 6 m wide).
 //! - **Which models are pieces.** The straights: `river_24_{6,12,24}`, `stream_14_{6,12,24}`, the straight beds
-//!   (`streambed_<ground>_long_straight` and `..._short_straight`, in the three grounds, the moss and leaf sets also as
-//!   `_2`), the stone groups, and the planes (`lake_*`, `pond_*`) as pieces of the size an area is covered with.
-//!   Everything else is left out: a curve, a snake, an arrow and a slanted bed need their exit edge measured, and that
+//!   (`streambed_<ground>_long_straight`, `..._short_straight` and the narrow `..._short_arrow`, in the three grounds, the
+//!   moss and leaf sets also as `_2`), the stone groups, and the planes (`lake_*`, `pond_*`) as pieces of the size an area is covered with.
+//!   Everything else is left out: a curve, a snake and a slanted bed need their exit edge measured, and that
 //!   was not done for water (as it was for the rail curves in section 3), so they are not pieces until it is; a `_water`
 //!   model is the sheet of water a bed carries as its proxy (section 6, and section 9.5 for what it holds in the game),
 //!   not a piece of its own; Livonia's own models (`enoch_*`, its lakes and its river) are shaped for Livonia's terrain
@@ -63,14 +63,15 @@ impl BedGround {
     const ALL: [BedGround; 3] = [BedGround::Sand, BedGround::Moss, BedGround::Leaf];
 }
 
-/// The shape of a streambed piece. Only the straights are pieces: the ends of a curved or a slanted bed were never
-/// measured (see the module doc).
+/// The shape of a streambed piece. Only the ones whose line runs straight through them are pieces (see the module doc).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BedShape {
     /// `long_straight`: 14 m wide, 24 m along.
     LongStraight,
     /// `short_straight`: 14 m wide, 12 m along.
     ShortStraight,
+    /// `short_arrow`: 6 m wide, 12 m along, its corners cut off.
+    ShortArrow,
 }
 
 impl BedShape {
@@ -80,6 +81,7 @@ impl BedShape {
         match self {
             BedShape::LongStraight => "long_straight",
             BedShape::ShortStraight => "short_straight",
+            BedShape::ShortArrow => "short_arrow",
         }
     }
 
@@ -89,13 +91,18 @@ impl BedShape {
         match self {
             BedShape::LongStraight => (14.0, 24.0),
             BedShape::ShortStraight => (14.0, 12.0),
+            BedShape::ShortArrow => (6.0, 12.0),
         }
     }
 
     fn of(name: &str) -> Option<BedShape> {
-        [BedShape::LongStraight, BedShape::ShortStraight]
-            .into_iter()
-            .find(|shape| shape.name() == name)
+        [
+            BedShape::LongStraight,
+            BedShape::ShortStraight,
+            BedShape::ShortArrow,
+        ]
+        .into_iter()
+        .find(|shape| shape.name() == name)
     }
 }
 
