@@ -21,6 +21,7 @@ mod plan;
 mod read;
 mod space;
 mod spread;
+mod stage;
 
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +31,7 @@ use crate::objects::ObjectId;
 mod edits;
 
 pub use edits::{UserSite, UserSites, user_sites};
-pub use face::{best_yaw, footprint, fronts, palace_places, palace_shape, zero_at};
+pub use face::{best_yaw, centre_at, footprint, fronts, palace_places, palace_shape, zero_at};
 pub use ground::{
     EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, PAD_M, Placed,
     ROAD_HOLD_M, SLOPE, SLOPE_REACH_M, Seat, check, held_ground,
@@ -45,6 +46,10 @@ pub use plan::{BuildingPlan, Chosen, DropReason, PlanInput, Put, plan};
 pub use read::{Landuse, ReadSites, Site, SkippedSites, read_sites};
 pub use space::{Obstacle, Space};
 pub use spread::{Fate, Item, WhyDropped, spread, worth};
+pub use stage::{
+    BuildingsBuilt, Fault, LANDMARK_REACH_M, PlaceInput, PlacedBuilding, REACH_M, check_built,
+    place, way_to_road,
+};
 
 /// Whether a build places buildings. Off until the maintainer has seen the result in the game.
 pub const BUILDINGS_ENABLED: bool = false;

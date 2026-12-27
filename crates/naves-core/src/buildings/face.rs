@@ -47,6 +47,14 @@ pub fn zero_at(shape: &Shape, centre: Point, yaw: f64) -> Point {
     (centre.0 - off.0, centre.1 - off.1)
 }
 
+/// Where the middle of the rectangle of `shape` is when the zero of its model stands at `zero`: [`zero_at`] the other
+/// way round.
+#[must_use]
+pub fn centre_at(shape: &Shape, zero: Point, yaw: f64) -> Point {
+    let off = turned(shape.rect.centre, yaw);
+    (zero.0 + off.0, zero.1 + off.1)
+}
+
 /// Whether the entrance is on the ground floor and its values are numbers.
 fn ground_floor(e: &Entrance) -> bool {
     e.sill <= UPPER_SILL_M && e.dir.0.hypot(e.dir.1) > 0.0

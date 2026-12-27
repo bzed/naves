@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Which buildings stand and as what, and what that does to the roads (design 6.4 to 6.6 of the buildings): `plan`.
+//! The two steps of the buildings stage: which buildings stand and as what and what that does to the roads (design 6.4
+//! to 6.6 of the buildings, `plan`), and where they stand and how high (6.7 to 6.9, `place`).
 //!
-//! Positions are metres east and north of the south-west corner of the map, at 1:1, where a real metre is a map metre.
+//! Positions are metres east and north of the south-west corner of the map. The map is 2048 m a side at 1:1, where a
+//! real metre is a map metre.
 
 #![expect(
+    clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     clippy::expect_used,
     clippy::indexing_slicing,
@@ -16,15 +19,20 @@ use std::collections::BTreeMap;
 
 use naves_core::buildings::network::{RoadRule, StreetClass, street_classes};
 use naves_core::buildings::{
-    BuildingId, BuildingModel, BuildingPlan, Category, DropReason, Entrance, EntranceKind,
-    GroupKind, PlanInput, ReadSites, Role, Site, SkippedSites, UserSite, UserSites, plan,
+    BuildingId, BuildingModel, BuildingPlan, BuildingsBuilt, Category, DropReason, Entrance,
+    EntranceKind, GroupKind, LANDMARK_REACH_M, PlaceInput, PlacedBuilding, PlanInput, REACH_M,
+    ReadSites, Role, Site, SkippedSites, UserSite, UserSites, centre_at, check_built, place, plan,
 };
 use naves_core::features::{Feature, Source, classify, small_streets};
-use naves_core::flat::{Point, Rect};
+use naves_core::flat::{Point, Rect, overlap_area};
+use naves_core::heightmap::Heightmap;
 use naves_core::osm::{OsmWay, OsmWays};
 use naves_core::project::{BuildingSettings, Scale};
 use naves_core::roadnet::{RoadGraph, build_graph, stretch_ways};
+use naves_core::stop::{Stop, Stopped};
+use naves_core::surround::{BuiltLine, KeepKind, KeptShape, LineKind, Outline, Surroundings};
 
+const MAP_M: f64 = 2048.0;
 const CELL_M: f32 = 4.0;
 const EAST: Point = (1.0, 0.0);
 const SOUTH: Point = (0.0, -1.0);
@@ -73,6 +81,32 @@ fn house_model(path: &str, category: Category, width: f64, depth: f64) -> Buildi
     }
 }
 
+/// A terrain of [`MAP_M`] a side whose height is `height` of the place in metres.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a height of a few hundred metres fits an f32"
+)]
+fn terrain(height: impl Fn(f64, f64) -> f64) -> Heightmap {
+    let size = 513_u32;
+    let cell = f64::from(CELL_M);
+    let count = usize::try_from(size).unwrap_or(0);
+    let mut h = Vec::with_capacity(count.saturating_mul(count));
+    for row in 0..size {
+        for col in 0..size {
+            h.push(height(f64::from(col) * cell, f64::from(row) * cell) as f32);
+        }
+    }
+    Heightmap {
+        size,
+        cell_m: CELL_M,
+        h,
+    }
+}
+
+fn flat(height: f64) -> Heightmap {
+    terrain(|_, _| height)
+}
+
 /// The models a test needs: one for each category a building of it may get.
 fn models() -> Vec<BuildingModel> {
     vec![
@@ -82,6 +116,20 @@ fn models() -> Vec<BuildingModel> {
         house_model("shed.p3d", Category::Shed, 6.0, 5.0),
         house_model("hut.p3d", Category::Hut, 7.0, 6.0),
     ]
+}
+
+/// The same model with its rectangle off its zero, as many models of the game have it.
+fn off_centre(mut model: BuildingModel) -> BuildingModel {
+    let (a, b) = model.shape.rect.half;
+    let (x, z) = (3.0, -2.0);
+    model.shape.rect.centre = (x, z);
+    model.shape.outline = vec![
+        (x - a, z - b),
+        (x + a, z - b),
+        (x + a, z + b),
+        (x - a, z + b),
+    ];
+    model
 }
 
 /// The building way `n` of `width` by `depth` metres around `at`, in map metres.
@@ -109,6 +157,18 @@ fn in_farmyard(mut site: Site, number: usize) -> Site {
     site
 }
 
+/// A shape the roads or the water keep, for the surroundings of `place`.
+fn kept(kind: KeepKind, outline: Outline) -> KeptShape {
+    KeptShape {
+        kind,
+        outline,
+        trees_m: 0.0,
+        bushes_m: 0.0,
+        crown_air_m: None,
+        way: None,
+    }
+}
+
 /// What `plan` is given.
 struct Bed {
     read: ReadSites,
@@ -118,13 +178,18 @@ struct Bed {
     features: Vec<Feature>,
     graph: RoadGraph,
     classes: BTreeMap<i64, StreetClass>,
+    map: Heightmap,
+    fixed: Vec<bool>,
+    around: Surroundings,
     scale: Scale,
+
     settings: BuildingSettings,
 }
 
 impl Bed {
-    /// Buildings and roads, at 1:1.
+    /// An empty map at 1:1, flat.
     fn new() -> Bed {
+        let map = flat(100.0);
         Bed {
             read: ReadSites {
                 sites: Vec::new(),
@@ -136,6 +201,9 @@ impl Bed {
             features: Vec::new(),
             graph: build_graph(&[]),
             classes: BTreeMap::new(),
+            fixed: vec![false; map.h.len()],
+            map,
+            around: Surroundings::default(),
             scale: Scale {
                 horizontal: 1.0,
                 height: 1.0,
@@ -188,7 +256,23 @@ impl Bed {
             nodes,
         });
         small_streets(&mut self.features);
-        let _ = highway;
+        let half = if highway == "service" { 3.0 } else { 3.5 };
+        self.around.kept.push(kept(
+            KeepKind::Road,
+            Outline::Strip {
+                line: points.to_vec(),
+                half_m: half,
+            },
+        ));
+        self.around.lines.push(BuiltLine {
+            id: format!("osm/way/{way}"),
+            kind: LineKind::Road,
+            original: points.to_vec(),
+            built: vec![points.to_vec()],
+            half_width_m: half,
+            unpaved: false,
+            main: false,
+        });
         self.classes = street_classes(&OsmWays {
             ways: self.ways.clone(),
             skipped: 0,
@@ -212,12 +296,56 @@ impl Bed {
         })
     }
 
+    fn place<'s>(
+        &'s self,
+        plan: &'s BuildingPlan<'s>,
+        stop: &Stop,
+    ) -> Result<BuildingsBuilt, Stopped> {
+        place(&PlaceInput {
+            plan,
+            sites: &self.read,
+            models: &self.models,
+            user: &self.user,
+            around: &self.around,
+            base: &self.map,
+            fixed: &self.fixed,
+            scale: &self.scale,
+            map_m: MAP_M,
+            stop,
+        })
+    }
+
+    /// The plan and the placing in one, not stopped.
+    fn built(&self) -> (BuildingPlan<'_>, BuildingsBuilt) {
+        let plan = self.plan();
+        let built = self.place(&plan, &Stop::NEVER).expect("not stopped");
+        (plan, built)
+    }
+
     /// The category of each site the plan chose, `None` for the ones it did not.
     fn categories(&self, plan: &BuildingPlan<'_>) -> Vec<Option<Category>> {
         (0..self.read.sites.len())
             .map(|i| plan.chosen[i].as_ref().map(|chosen| chosen.category))
             .collect()
     }
+}
+
+/// The buildings of `id` in what stands.
+fn placed(built: &BuildingsBuilt, id: BuildingId) -> Vec<&PlacedBuilding> {
+    built
+        .buildings
+        .iter()
+        .filter(|building| building.id == id)
+        .collect()
+}
+
+/// Why `id` was dropped.
+fn why_dropped(built: &BuildingsBuilt, id: BuildingId) -> Option<DropReason> {
+    built
+        .dropped
+        .iter()
+        .find(|(dropped, _)| *dropped == id)
+        .map(|(_, why)| *why)
 }
 
 // --- plan
@@ -392,9 +520,10 @@ fn a_wanted_building_in_a_village_is_placed() {
         bed.house(i + 1, (1000.0 + 25.0 * i as f64, 1000.0), 10.0, 8.0);
     }
     bed.user.by_id.insert(BuildingId::Way(5), UserSite::Wanted);
-    let plan = bed.plan();
+    let (plan, built) = bed.built();
     let chosen = plan.chosen[4].as_ref().expect("the wanted one is chosen");
     assert_eq!(chosen.role, Role::Landmark, "a wish counts like a landmark");
+    assert_eq!(placed(&built, BuildingId::Way(5)).len(), 1);
     assert_eq!(
         plan.dropped
             .iter()
@@ -403,4 +532,404 @@ fn a_wanted_building_in_a_village_is_placed() {
         8,
         "the rest of the village is still not chosen"
     );
+}
+
+// --- place
+
+#[test]
+fn a_single_building_may_be_spread_60_m_and_a_landmark_40() {
+    // Ruling 66: the maintainer was shown the figures of the example, where 81 % of the farm buildings stand at 60 m
+    // and 67 % at 30 m
+    assert_eq!(REACH_M.to_bits(), 60.0_f64.to_bits());
+    assert_eq!(LANDMARK_REACH_M.to_bits(), 40.0_f64.to_bits());
+}
+
+#[test]
+fn a_deleted_building_is_dropped_and_its_neighbour_takes_the_room() {
+    let mut bed = Bed::new();
+    // two on each other: one of them has to give way
+    bed.house(1, (1000.0, 1000.0), 10.0, 8.0);
+    bed.house(2, (1004.0, 1000.0), 10.0, 8.0);
+    let (_, before) = bed.built();
+    assert_eq!(placed(&before, BuildingId::Way(1)).len(), 1);
+    assert_eq!(placed(&before, BuildingId::Way(2)).len(), 1);
+    let pushed = placed(&before, BuildingId::Way(2))[0].moved_m;
+    assert!(pushed > 0.0, "the second house did not make room");
+    // the user takes the first one away: the second stands where it wanted to
+    bed.user.by_id.insert(BuildingId::Way(1), UserSite::Gone);
+    let (plan, after) = bed.built();
+    assert!(plan.chosen[0].is_none(), "the deleted building is chosen");
+    assert_eq!(
+        why_dropped(&after, BuildingId::Way(1)),
+        Some(DropReason::UserDeleted)
+    );
+    let alone = placed(&after, BuildingId::Way(2));
+    assert_eq!(alone.len(), 1);
+    assert!(
+        alone[0].moved_m < 0.01,
+        "the house moved {:.2} m: the room of the deleted one was not free",
+        alone[0].moved_m
+    );
+}
+
+#[test]
+fn the_users_building_stands_where_it_was_put_and_the_others_make_room() {
+    let mut bed = Bed::new();
+    bed.house(1, (1000.0, 1000.0), 10.0, 8.0);
+    bed.house(2, (1030.0, 1000.0), 12.0, 9.0);
+    // the first is put where the second wants to stand
+    let put_at = (1030.0, 1000.0);
+    bed.user.by_id.insert(
+        BuildingId::Way(1),
+        UserSite::Put {
+            at: put_at,
+            yaw: 0.0,
+            model: "house.p3d".to_string(),
+        },
+    );
+    let (_, built) = bed.built();
+    let mine = placed(&built, BuildingId::Way(1));
+    assert_eq!(mine.len(), 1);
+    assert!(mine[0].by_user, "it is not the user's building");
+    assert_eq!(mine[0].at.0.to_bits(), put_at.0.to_bits());
+    assert_eq!(mine[0].at.1.to_bits(), put_at.1.to_bits());
+    assert_eq!(mine[0].moved_m.to_bits(), 0.0_f64.to_bits());
+    // the neighbour makes room for it instead of standing on it
+    let other = placed(&built, BuildingId::Way(2));
+    assert_eq!(other.len(), 1, "the neighbour was dropped instead of moved");
+    assert!(other[0].moved_m > 0.0, "the neighbour did not move");
+    let (a, b) = (box_of(mine[0]), box_of(other[0]));
+    assert!(
+        overlap_area(&a, &b) < 0.01,
+        "the two buildings overlap: {a:?} and {b:?}"
+    );
+    // nothing overlaps, and nothing stands on a road: there is no road here
+    assert_eq!(
+        check_built(&built, &bed.around, &bed.models, MAP_M),
+        Vec::new()
+    );
+}
+
+/// The box around the outline of a placed building.
+fn box_of(building: &PlacedBuilding) -> Rect {
+    let mut low = (f64::INFINITY, f64::INFINITY);
+    let mut high = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for point in &building.outline {
+        low = (low.0.min(point.0), low.1.min(point.1));
+        high = (high.0.max(point.0), high.1.max(point.1));
+    }
+    Rect {
+        centre: (f64::midpoint(low.0, high.0), f64::midpoint(low.1, high.1)),
+        along: EAST,
+        half: ((high.0 - low.0) / 2.0, (high.1 - low.1) / 2.0),
+    }
+}
+
+#[test]
+fn a_users_building_on_a_street_of_15_percent_stands() {
+    let mut bed = Bed::new();
+    // a street climbing 15 % to the north
+    bed.map = terrain(|_, y| 100.0 + 0.15 * y);
+    bed.road(1, "residential", &[(1000.0, 900.0), (1000.0, 1100.0)]);
+    // the road holds the ground it lies on, and a house of the user beside it may not move that
+    let cell = f64::from(CELL_M);
+    bed.fixed = (0..bed.map.h.len())
+        .map(|i| {
+            let size = bed.map.size as usize;
+            let (col, row) = (i % size, i / size);
+            let x = f64::from(u32::try_from(col).unwrap_or(0)) * cell;
+            let y = f64::from(u32::try_from(row).unwrap_or(0)) * cell;
+            (x - 1000.0).abs() <= 4.0 && (900.0..=1100.0).contains(&y)
+        })
+        .collect();
+    bed.house(1, (1010.0, 1000.0), 10.0, 8.0);
+    bed.user.by_id.insert(
+        BuildingId::Way(1),
+        UserSite::Put {
+            at: (1010.0, 1000.0),
+            yaw: 0.0,
+            model: "house.p3d".to_string(),
+        },
+    );
+    let (_, built) = bed.built();
+    let mine = placed(&built, BuildingId::Way(1));
+    assert_eq!(mine.len(), 1, "the user's building was dropped");
+    assert!(mine[0].by_user);
+    assert!(mine[0].zero_m.is_finite(), "no height");
+    // what the ground costs is told, as it may stand with a step or a foundation in the air (design 6.9)
+    assert!(mine[0].step_m >= 0.0 && mine[0].gap_m >= 0.0);
+    // and the ground of the street itself did not move
+    for (i, fixed) in bed.fixed.iter().enumerate() {
+        if *fixed {
+            assert_eq!(
+                built.heightmap.h[i].to_bits(),
+                bed.map.h[i].to_bits(),
+                "a held vertex moved"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_users_model_outside_the_catalogue_moves_no_ground() {
+    let mut bed = Bed::new();
+    bed.map = terrain(|_, _| 100.0);
+    bed.house(1, (1000.0, 1000.0), 10.0, 8.0);
+    bed.user.by_id.insert(
+        BuildingId::Way(1),
+        UserSite::Put {
+            at: (1000.0, 1000.0),
+            yaw: 0.0,
+            model: "dz/something_else.p3d".to_string(),
+        },
+    );
+    let (_, built) = bed.built();
+    let mine = placed(&built, BuildingId::Way(1));
+    assert_eq!(mine.len(), 1, "the user's object was dropped");
+    assert_eq!(mine[0].model, "dz/something_else.p3d");
+    // the zero is the terrain there, and its outline is a square of 2 m
+    assert_eq!(mine[0].zero_m.to_bits(), 100.0_f64.to_bits());
+    let (a, b) = (box_of(mine[0]).half.0, box_of(mine[0]).half.1);
+    assert_eq!(
+        (a.to_bits(), b.to_bits()),
+        (1.0_f64.to_bits(), 1.0_f64.to_bits())
+    );
+    // nothing of the ground changed, not even by a pad
+    assert_eq!(built.earth.pads, 0, "the ground was shaped for it");
+    for (i, height) in built.heightmap.h.iter().enumerate() {
+        assert_eq!(height.to_bits(), bed.map.h[i].to_bits(), "a vertex moved");
+    }
+}
+
+#[test]
+fn the_parts_of_a_palace_have_slots_and_one_height() {
+    let mut bed = Bed::new();
+    bed.models = vec![
+        palace_model("big_a.p3d", 20.0, 10.0),
+        palace_model("big_b.p3d", 20.0, 10.5),
+        palace_model("small.p3d", 22.0, 18.0),
+    ];
+    // 60 x 40 m of a stately castle: three big models in a row fit into its long side
+    bed.tagged(
+        1,
+        (1000.0, 1000.0),
+        60.0,
+        40.0,
+        &[("building", "castle"), ("castle_type", "stately")],
+    );
+    let (plan, built) = bed.built();
+    assert_eq!(
+        plan.chosen[0].as_ref().expect("chosen").category,
+        Category::Palace
+    );
+    let parts = placed(&built, BuildingId::Way(1));
+    assert!(parts.len() >= 2, "a palace is more than one model");
+    let slots: Vec<u32> = parts.iter().map(|part| part.slot).collect();
+    assert_eq!(slots, (0..slots.len() as u32).collect::<Vec<u32>>());
+    // one zero for all its parts
+    assert!(
+        parts
+            .iter()
+            .all(|part| part.zero_m.to_bits() == parts[0].zero_m.to_bits()),
+        "the parts have no common zero"
+    );
+    // and they stand beside each other, not on each other
+    for (i, one) in parts.iter().enumerate() {
+        for other in &parts[i + 1..] {
+            assert!(overlap_area(&box_of(one), &box_of(other)) < 0.01);
+        }
+    }
+}
+
+/// A model that can be one part of a palace.
+fn palace_model(path: &str, width: f64, depth: f64) -> BuildingModel {
+    use naves_core::buildings::PalaceSize;
+    let mut model = house_model(path, Category::RowHouse, width, depth);
+    model.shape.rect.along = EAST;
+    model.palace = Some(if width > 21.0 {
+        PalaceSize::Small
+    } else {
+        PalaceSize::Big
+    });
+    model
+}
+
+#[test]
+fn every_site_is_placed_or_dropped_once() {
+    let mut bed = Bed::new();
+    // a farm, a single house, a village that is not chosen yet, a church without a model of its category and a
+    // building the user deleted
+    bed.house(1, (1000.0, 1000.0), 10.0, 8.0);
+    bed.house(2, (1030.0, 1000.0), 12.0, 8.0);
+    bed.house(3, (1060.0, 1000.0), 8.0, 6.0);
+    bed.house(4, (500.0, 500.0), 10.0, 8.0);
+    for i in 0..9_i64 {
+        bed.house(10 + i, (1500.0 + 25.0 * i as f64, 1000.0), 10.0, 8.0);
+    }
+    bed.tagged(30, (900.0, 900.0), 20.0, 12.0, &[("building", "church")]);
+    let (plan, built) = bed.built();
+    for site in &bed.read.sites {
+        let stands = placed(&built, site.id);
+        let dropped = why_dropped(&built, site.id);
+        assert!(
+            stands.len() + usize::from(dropped.is_some()) >= 1,
+            "{:?} is neither placed nor dropped",
+            site.id
+        );
+        assert!(
+            stands.is_empty() || dropped.is_none(),
+            "{:?} is placed and dropped at once",
+            site.id
+        );
+    }
+    // the church of a category without a model is dropped for that, and counted
+    assert_eq!(
+        why_dropped(&built, BuildingId::Way(30)),
+        Some(DropReason::NoModel)
+    );
+    // and the plan's list is by id
+    let mut sorted = plan.dropped.clone();
+    sorted.sort_by_key(|(id, _)| *id);
+    assert_eq!(plan.dropped, sorted);
+    let mut buildings = built.buildings.clone();
+    buildings.sort_by_key(|building| (building.id, building.slot));
+    assert_eq!(built.buildings, buildings);
+}
+
+#[test]
+fn fixed_ground_does_not_move() {
+    let mut bed = Bed::new();
+    // a gentle slope: the pad is flat only if the free vertices leave their ground
+    bed.map = terrain(|x, y| 100.0 + 0.02 * x + 0.01 * y);
+    // every second vertex holds: the pad may only use the others
+    let size = bed.map.size as usize;
+    bed.fixed = (0..bed.map.h.len())
+        .map(|i| (i % size).is_multiple_of(2))
+        .collect();
+    bed.house(1, (1000.0, 1000.0), 10.0, 8.0);
+    let (_, built) = bed.built();
+    assert_eq!(placed(&built, BuildingId::Way(1)).len(), 1);
+    let mut moved = 0;
+    for (i, fixed) in bed.fixed.iter().enumerate() {
+        if *fixed {
+            assert_eq!(
+                built.heightmap.h[i].to_bits(),
+                bed.map.h[i].to_bits(),
+                "a fixed vertex moved"
+            );
+        } else if built.heightmap.h[i].to_bits() != bed.map.h[i].to_bits() {
+            moved += 1;
+        }
+    }
+    assert!(moved > 0, "the ground was not shaped at all");
+}
+
+#[test]
+fn the_zero_of_the_model_is_the_position() {
+    let mut bed = Bed::new();
+    // a model whose rectangle lies 3 m east and 2 m south of its zero
+    bed.models = vec![off_centre(house_model(
+        "off.p3d",
+        Category::House,
+        10.0,
+        8.0,
+    ))];
+    bed.house(1, (1000.0, 1000.0), 10.0, 8.0);
+    let (_, built) = bed.built();
+    let mine = placed(&built, BuildingId::Way(1));
+    assert_eq!(mine.len(), 1);
+    let model = bed.models.first().expect("a model");
+    // the place of the building is the middle of its rectangle, which is not its zero
+    let centre = centre_at(&model.shape, mine[0].at, mine[0].yaw);
+    assert!(
+        (centre.0 - 1000.0).abs() < 1e-6 && (centre.1 - 1000.0).abs() < 1e-6,
+        "the zero is not the offset of the rectangle: {centre:?}"
+    );
+    assert!(
+        (mine[0].at.0 - 1000.0).abs() > 1.0,
+        "the position is the middle of the rectangle, not the zero: {:?}",
+        mine[0].at
+    );
+    // and it is turned: a quarter turn moves the offset with it
+    let turned = centre_at(
+        &model.shape,
+        mine[0].at,
+        mine[0].yaw + std::f64::consts::FRAC_PI_2,
+    );
+    assert!(
+        (turned.0 - centre.0).hypot(turned.1 - centre.1) > 1.0,
+        "the zero does not follow the turn"
+    );
+}
+
+#[test]
+fn the_order_of_the_input_does_not_count() {
+    let mut bed = Bed::new();
+    bed.house(1, (1000.0, 1000.0), 10.0, 8.0);
+    bed.house(2, (1030.0, 1000.0), 12.0, 8.0);
+    bed.house(3, (1060.0, 1000.0), 8.0, 6.0);
+    bed.house(4, (500.0, 500.0), 10.0, 8.0);
+    let (_, first) = bed.built();
+    // the same buildings, read the other way round
+    bed.read.sites.reverse();
+    let (_, second) = bed.built();
+    let shapes = |built: &BuildingsBuilt| -> Vec<(BuildingId, u32, String, u64, u64)> {
+        built
+            .buildings
+            .iter()
+            .map(|building| {
+                (
+                    building.id,
+                    building.slot,
+                    building.model.clone(),
+                    building.at.0.to_bits(),
+                    building.at.1.to_bits(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        shapes(&first),
+        shapes(&second),
+        "the order of the input counts"
+    );
+}
+
+#[test]
+fn a_group_far_away_changes_nothing_here() {
+    let mut bed = Bed::new();
+    bed.house(1, (500.0, 500.0), 10.0, 8.0);
+    bed.house(2, (530.0, 500.0), 12.0, 8.0);
+    bed.house(3, (560.0, 500.0), 8.0, 6.0);
+    let (_, before) = bed.built();
+    // a group 1.5 km away
+    bed.house(4, (1500.0, 1500.0), 10.0, 8.0);
+    bed.house(5, (1530.0, 1500.0), 12.0, 8.0);
+    let (_, after) = bed.built();
+    let here = |built: &BuildingsBuilt| -> Vec<(BuildingId, u64)> {
+        built
+            .buildings
+            .iter()
+            .filter(|building| building.at.0 < 1000.0)
+            .map(|building| (building.id, building.at.0.to_bits()))
+            .collect()
+    };
+    assert_eq!(
+        here(&before),
+        here(&after),
+        "a far group moved a building here"
+    );
+}
+
+#[test]
+fn a_stop_ends_it() {
+    let mut bed = Bed::new();
+    bed.house(1, (1000.0, 1000.0), 10.0, 8.0);
+    bed.house(2, (530.0, 500.0), 12.0, 8.0);
+    let plan = bed.plan();
+    let stop = Stop::new();
+    stop.ask();
+    assert_eq!(bed.place(&plan, &stop).err(), Some(Stopped));
+    // and one that is never asked does not
+    assert!(bed.place(&plan, &Stop::NEVER).is_ok());
 }

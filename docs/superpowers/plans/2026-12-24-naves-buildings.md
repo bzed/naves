@@ -548,7 +548,7 @@ pub fn place_group<'a>(items: &[GroupItem<'a>], space: &mut Space, ground: &mut 
   the very end each placed item takes the nearest ring place where it stands if that is at least 1 m nearer than where
   the pushes left it, one pass, the more important first.
 - `stands(item, centre)` is asked for the places that are free after a round, once per place; where it says no, the item takes the nearest free place to its wish on rings of 2 m and 16 directions within its reach where it says yes, else it goes (`NoStanding`). Items are worked on in the order of (site, wish, reach, worth, row), so their given order does not count.
-- Reach: farm and single 30 m.
+- Reach: farm and single 60 m (Ruling 66: 81 % of them stand instead of 67 % at 30 m); a landmark 40 m.
 - A palace of several parts (Task 9b) is placed as one item with `palace_shape` (the rectangle of `whole`, without the entrances between two parts); `palace_places` gives its parts.
 - For Task 14: `place_group` instead of `spread` and a `seat` loop. Its first round spreads with the ground as before the
   group, so that the buildings do not refuse each other for ground they will take; then each is seated and taken, ground

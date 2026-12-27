@@ -40,7 +40,7 @@ railway or river moved for a house; game data in the repository or the mod.
    and driveways go with their buildings.
 5. **Roads between farm buildings** may become gravel, even if paved in reality.
 6. **Towns are built as street rows.**
-7. How far a farm building may move was left to the tests: 30 m in the game.
+7. How far a farm building may move was left to the tests: **60 m** in the game (Ruling 66).
 
 ## 4. Constraints
 
@@ -242,7 +242,7 @@ distances below, and through a group that grows or joins another, but not furthe
      real ones differ by more than 5 m;
    - on a curve a building stands square to the road at its own foot point, and the distances are checked on the real rectangles;
    - what does not fit into its part goes to the next part of the same side, else it is dropped, smallest loss first as in 6.4.
-3. **Singles, farms and hamlets**: spread as in the study. Buildings push each other apart and obstacles push them, up to 30 m from their place. They do not cross
+3. **Singles, farms and hamlets**: spread as in the study. Buildings push each other apart and obstacles push them, up to 60 m from their place (Ruling 66: 81 % of the farm buildings stand instead of 67 % at 30 m). They do not cross
    to the other side of a road. Of the conflicts that are left the less important building goes, and the step repeats until none is left. A place where the ground takes no
    building (6.8) counts as taken: the building goes to the nearest free place where it stands. A building that goes tries its wish and the rings around it once more on
    what is left, the more important first. At the very end every building that stands takes the nearest place of those rings that is free and where it stands, if that is
@@ -325,7 +325,7 @@ buildings find a height beside their street (6.8), and pictures from above for t
 - Plan: group sizes at the borders; corner buildings; a budget that removes from the dense stretch first; nine large houses standing far apart, each with a shed 5 m away, lose none; two streets 14 m apart with full rows become one street without losing the budget of the other; a group under budget loses nothing; a landmark over budget stays.
 - Roads: each rule with a case that applies and one that must not; `naves:keep`; the network never falls apart (property test).
 - Rows: order kept, distances kept, result equals a brute-force search on small cases (property test); curve; front cut by a landmark; a road that was moved.
-- Spreading: no overlap left on random input (property test); nobody crosses a road; the 30 m hold.
+- Spreading: no overlap left on random input (property test); nobody crosses a road; the 60 m hold.
 - Ground: flat, gentle, steep, beside a street that climbs 8 % and one that climbs 15 %; 4 m and 16 m cells; no road vertex and no vertex the user shaped is changed; the foundation reaches the ground.
 - Loot entries match the placed objects in position and rotation, checked against the convention the study verified on 17 432 official entries.
 - Models: the town is the same whatever the order in which provisional models are worked out.
