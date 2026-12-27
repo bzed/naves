@@ -32,7 +32,8 @@ use crate::stop::Stop;
 ///
 /// # Errors
 ///
-/// [`QpError::Invalid`] for everything [`super::solve`] rejects, and for a value a row pins an unknown to
+/// [`QpError::Invalid`] for everything [`super::solve`] rejects, except a square of pinned unknowns alone whose
+/// cost overflows (it is a constant and moves no minimum), and for a value a row pins an unknown to
 /// that no `f64` holds; [`QpError::NotSolved`] as [`super::solve`] reports it, for rows that contradict each
 /// other, for one part without a solution, for a row that the pinned values do not keep, and where `stop`
 /// was asked.
@@ -49,6 +50,12 @@ pub fn solve_parts_until(problem: &Problem, stop: &Stop) -> Result<Vec<f64>, QpE
         return solve_until(problem, stop).map(|(x, _)| x);
     }
     let programs = split_into(problem, &pinned, &named, &place)?;
+    if programs.is_empty() && stop.asked() {
+        // every unknown is pinned: no solver runs that would look at `stop`
+        return Err(QpError::NotSolved {
+            status: "stopped".to_string(),
+        });
+    }
     // each part stands for itself, so the order the threads take them in changes nothing
     let solved: Vec<Result<Vec<f64>, QpError>> = programs
         .par_iter()
@@ -306,7 +313,8 @@ impl Merging {
     fn run(&mut self, terms: &[(usize, f64)]) -> &[(usize, f64)] {
         self.sorted.clear();
         self.sorted.extend_from_slice(terms);
-        self.sorted.sort_unstable_by_key(|&(k, _)| k);
+        // a stable sort: the terms of one unknown add up in the order they are given, as in `super::merged`
+        self.sorted.sort_by_key(|&(k, _)| k);
         self.merged.clear();
         for run in self.sorted.chunk_by(|a, b| a.0 == b.0) {
             let sum: f64 = run.iter().map(|&(_, coefficient)| coefficient).sum();

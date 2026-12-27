@@ -572,6 +572,34 @@ fn a_stop_that_is_already_asked_ends_the_parts() {
 }
 
 #[test]
+fn a_stop_counts_where_every_unknown_is_fixed() {
+    let mut p = Problem::new(1);
+    p.rows.push(row(&[(0, 1.0)], 1.0, 1.0));
+    let stop = Stop::new();
+    stop.ask();
+    assert!(solve_parts_until(&p, &stop).is_err());
+}
+
+#[test]
+fn terms_of_one_unknown_add_up_in_the_order_they_are_given() {
+    // the sum of these depends on the order: 1e16 swallows the 1 that is added to it
+    let mut terms = Vec::new();
+    for k in 0..40_i32 {
+        terms.push((1, if k % 2 == 0 { 1.0 } else { -1.0 }));
+        terms.push((0, [1e16, 1.0, -1e16, 3.0][usize::try_from(k % 4).unwrap()]));
+    }
+    let sum = terms
+        .iter()
+        .filter(|(k, _)| *k == 0)
+        .fold(0.0, |sum, (_, c)| sum + c);
+    let mut p = Problem::new(2);
+    p.add_square(1.0, &[(1, 1.0)], 0.0);
+    p.rows.push(row(&terms, 6.0, 6.0));
+    let x = solve_parts_until(&p, &Stop::NEVER).unwrap();
+    assert_eq!(x[0].to_bits(), (6.0_f64 / sum).to_bits());
+}
+
+#[test]
 fn an_unknown_that_nothing_names_takes_the_value_that_solve_gives_it() {
     let mut p = Problem::new(3);
     p.add_square(1.0, &[(0, 1.0)], -2.0);
