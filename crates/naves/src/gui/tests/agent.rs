@@ -252,6 +252,8 @@ fn an_agent_delete_clears_a_stale_selection() {
 #[test]
 fn the_status_line_says_edited_after_an_agent_edit() {
     let mut a = agent(true);
+    // an edit during a generation starts it anew and is in it, so nothing is left to rebuild
+    step_until_settled(&mut a.h);
     let (way, _) = a.roads();
     json_of(&a.call("road_delete", &json!({"id": way.id.to_string()})));
     assert!(a.app().edit.session().unwrap().dirty);

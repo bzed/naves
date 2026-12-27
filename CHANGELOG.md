@@ -11,6 +11,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Roads lie nearer to their streets at tight bends and follow more of them: a row of pieces that stays near its line is
+  preferred over one that swings wide to end at a slightly better heading, and line that a row leaves without a road
+  counts against it. A road before a bridge turns towards the deck as early as before.
+  **Every map's roads change with the next build.** Look at the hairpins of your map: at a few places a road now cuts a
+  bend it went round before. Also look at your edits of road pieces (`edits/objects.toml`) after the build: an edit is
+  matched to the piece of the same model within 25 m of the one it was made on, so it may now sit on another piece; a
+  moved or replaced piece that finds none stays where it was as an object of its own (`orphaned_edit`), and a deletion
+  that finds none is dropped, so the piece is there again. Edits of the road lines (`edits/ways.toml`) are not
+  affected. Railways are laid as before. Some findings become more frequent (above all roads that are not drivable,
+  `road_not_drivable`, and end caps that lie above the road they end on, `overlay_end_above`), also because a track that
+  was laid straight across its hairpins now follows them up the slope. Generating a map takes longer.
+
 ### Added
 
 - **Switches for the water and the railways** in the project settings of the editor. Changing them there, or with `project_set` over

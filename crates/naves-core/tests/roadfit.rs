@@ -206,6 +206,147 @@ fn progress_does_not_jump_across_a_hairpin() {
     }
 }
 
+/// A line from legs of `(straight before, turn in degrees, radius of the turn)`, starting at the origin towards
+/// north, and the heading it ends with. A turn to the right is positive.
+fn bent_line(legs: &[(f64, f64, f64)]) -> (Vec<(f64, f64)>, f64) {
+    let mut path = vec![(0.0, 0.0)];
+    let (mut x, mut y, mut heading) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for &(length, turn, radius) in legs {
+        x += length * heading.sin();
+        y += length * heading.cos();
+        path.push((x, y));
+        let steps = (turn.abs() / 5.0).ceil();
+        let mut left = steps;
+        while left > 0.5 {
+            let step = turn.to_radians() / steps;
+            let chord = 2.0 * radius * (step.abs() / 2.0).sin();
+            heading += step / 2.0;
+            x += chord * heading.sin();
+            y += chord * heading.cos();
+            heading += step / 2.0;
+            path.push((x, y));
+            left -= 1.0;
+        }
+    }
+    (path, heading)
+}
+
+/// The fit of a bent line from north at the origin to its end, the end's heading turned by `off_deg`.
+fn fit_bent(legs: &[(f64, f64, f64)], off_deg: f64) -> StretchFit {
+    let (path, heading) = bent_line(legs);
+    let end = *path.last().unwrap();
+    let goal = EndGoal::Fixed(at(end.0, end.1, heading + off_deg.to_radians()));
+    let start = at(0.0, 0.0, 0.0);
+    let fit = fit_line(&path, start, goal, &pieces()).unwrap();
+    assert_joined(&fit, start);
+    fit
+}
+
+/// 180 degrees at a radius of 8 m, tighter than the tightest arc. A row that swung 31 m wide ended with a degree
+/// less heading error than the one that stays with the line.
+#[test]
+fn a_hairpin_tighter_than_any_arc_stays_near_its_line() {
+    let fit = fit_bent(&[(30.0, 180.0, 8.0), (60.0, 0.0, 1.0)], 0.0);
+    assert!(fit.gap_m <= GAP_CLOSED_M, "gap {}", fit.gap_m);
+    assert!(fit.max_deviation_m < 5.0, "{} m off", fit.max_deviation_m);
+}
+
+/// The score counts the metres off the line: without them a row 17 m beside its line beats one that stays with it
+/// for a degree and a half of heading.
+#[test]
+fn a_row_near_its_line_beats_a_far_one_with_less_heading_error() {
+    let fit = fit_bent(
+        &[(50.0, 90.0, 8.0), (60.0, -60.0, 20.0), (30.0, 0.0, 1.0)],
+        8.0,
+    );
+    assert!(fit.gap_m <= GAP_CLOSED_M, "gap {}", fit.gap_m);
+    assert!(fit.max_deviation_m < 4.0, "{} m off", fit.max_deviation_m);
+    assert!(
+        fit.heading_error_deg < 3.0,
+        "heading {}",
+        fit.heading_error_deg
+    );
+}
+
+/// The heading is pulled to the end's only near the end: pulled over a longer way, the row leaves the bend before
+/// it (5 m off its line here).
+#[test]
+fn the_heading_of_the_end_pulls_over_the_last_metres_only() {
+    let fit = fit_bent(
+        &[(40.0, 90.0, 30.0), (80.0, 45.0, 12.0), (35.0, 0.0, 1.0)],
+        8.0,
+    );
+    assert!(fit.gap_m <= GAP_CLOSED_M, "gap {}", fit.gap_m);
+    assert!(fit.max_deviation_m < 2.0, "{} m off", fit.max_deviation_m);
+}
+
+/// A fixed end that points 22 degrees off its road, as a junction port's can: the last metres alone cannot turn the
+/// row that far, so it is searched again with a longer pull. (An approach to a bridge deck asks for the longer pull at
+/// once.)
+#[test]
+fn a_port_far_off_its_road_is_still_met() {
+    let path = vec![(100.0, 500.0), (300.0, 500.0), (400.0, 540.0)];
+    let fit = fit_line(
+        &path,
+        at(100.0, 500.0, PI / 2.0),
+        EndGoal::Fixed(at(400.0, 540.0, PI / 2.0)),
+        &pieces(),
+    )
+    .unwrap();
+    assert!(fit.gap_m <= GAP_CLOSED_M, "gap {}", fit.gap_m);
+    // with the short pull alone it arrives turned by 8 degrees
+    assert!(
+        fit.heading_error_deg < 2.5,
+        "turned by {}",
+        fit.heading_error_deg
+    );
+}
+
+/// The names of the models of a fit, without folder and ending.
+fn models(fit: &StretchFit) -> Vec<&str> {
+    fit.pieces
+        .iter()
+        .map(|p| {
+            let name = p.model.rsplit('\\').next().unwrap();
+            name.strip_suffix(".p3d").unwrap()
+        })
+        .collect()
+}
+
+/// A straight line and a plain curve have the rows they always had.
+#[test]
+fn a_straight_and_a_plain_curve_keep_their_rows() {
+    let straight = fit_straight(300.0);
+    assert_eq!(models(&straight), vec!["asf3_25"; 12]);
+
+    let curve = fit_bent(&[(0.0, 90.0, 100.0)], 0.0);
+    let (seven, ten) = ("asf3_7 100", "asf3_10 100");
+    assert_eq!(
+        models(&curve),
+        [seven, ten, ten, ten, ten, ten, seven, seven, ten, seven]
+    );
+}
+
+#[test]
+fn tight_bends_are_the_same_on_one_and_on_eight_threads() {
+    let on = |threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                [
+                    fit_bent(&[(30.0, 180.0, 8.0), (60.0, 0.0, 1.0)], 0.0),
+                    fit_bent(
+                        &[(50.0, 90.0, 8.0), (60.0, -60.0, 20.0), (30.0, 0.0, 1.0)],
+                        8.0,
+                    ),
+                ]
+            })
+    };
+    assert_eq!(on(1), on(8));
+}
+
 #[test]
 fn the_same_input_gives_the_same_pieces() {
     let path = vec![(0.0, 0.0), (30.0, 100.0), (80.0, 160.0), (150.0, 180.0)];
@@ -458,11 +599,12 @@ fn the_key_changes_with_every_input() {
             "piece change {k}"
         );
     }
-    let rule_changes: [fn(&mut FitRules); 4] = [
+    let rule_changes: [fn(&mut FitRules); 5] = [
         |r| r.straights.push(1.0),
         |r| r.max_overlap_m += 0.1,
         |r| r.lateral_tolerance_m += 0.1,
         |r| r.end_closure_m += 0.1,
+        |r| r.goal_pull_m += 0.1,
     ];
     for (k, change) in rule_changes.iter().enumerate() {
         let mut changed = rules.clone();
@@ -715,6 +857,27 @@ fn golden_fits_text() -> String {
             },
         );
     }
+    // road hairpins to a port, where the wide window, the price for passed line and both score terms decide: their
+    // own lines, so that the cases above keep theirs
+    for (case, legs) in [
+        (201, [(25.0, 0.0), (50.0, 165.0), (45.0, 15.0)]),
+        (202, [(35.0, 0.0), (40.0, -175.0), (35.0, 45.0)]),
+    ] {
+        let path = legs_line(&legs);
+        golden_row(
+            &mut out,
+            &Golden {
+                case,
+                is_rail: false,
+                target_len: legs.iter().map(|leg| leg.0).sum(),
+                path: &path,
+                start: at(0.0, 0.0, PI / 2.0),
+                goal: port_at_end(&path, 0.0),
+                pcs: &road_p,
+                rules: &road_r,
+            },
+        );
+    }
     out
 }
 
@@ -819,7 +982,7 @@ fn a_golden_row_tolerates_the_last_bits_only() {
     assert!(!same("rail_tracke_r30_20.p3d", moved));
 }
 
-/// The pieces of 200 random road and rail fits, and of one rail line of 6 km, stay unchanged: the same pieces in the
+/// The pieces of 200 random road and rail fits, of one rail line of 6 km and of two road hairpins stay unchanged: the same pieces in the
 /// same order (see [`same_row`]), with their numbers within [`FIT_TOLERANCE`] (`NAVES_BLESS_GOLDEN=<path>` rewrites the golden).
 ///
 /// Only on Linux `x86_64`: the golden was written there and the tolerance is measured there.
@@ -1217,4 +1380,141 @@ fn the_fit_of_a_long_line_is_as_good_as_the_whole_beam() {
             q.mean_max_m
         );
     }
+}
+
+/// A line from (0, 0): each leg of `(length, turn before it in degrees)`, the first starting east.
+fn legs_line(legs: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let (mut x, mut y, mut heading) = (0.0_f64, 0.0_f64, PI / 2.0);
+    let mut path = vec![(x, y)];
+    for &(length, turn) in legs {
+        heading += turn.to_radians();
+        x += length * heading.sin();
+        y += length * heading.cos();
+        path.push((x, y));
+    }
+    path
+}
+
+/// A line east from (0, 0): 50 m, then `legs` (see [`legs_line`]).
+fn switchback(legs: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let all: Vec<(f64, f64)> = [(50.0, 0.0)]
+        .into_iter()
+        .chain(legs.iter().copied())
+        .collect();
+    legs_line(&all)
+}
+
+/// The end of `path` as a port, its heading that of the last leg turned by `off_deg`.
+fn port_at_end(path: &[(f64, f64)], off_deg: f64) -> EndGoal {
+    let b = path.last().unwrap();
+    let a = path.iter().rev().nth(1).unwrap();
+    let heading = (b.0 - a.0).atan2(b.1 - a.1) + off_deg.to_radians();
+    EndGoal::Fixed(at(b.0, b.1, heading))
+}
+
+/// The road fit of a line of legs, to a port at its end or to a free end.
+fn fit_legs(legs: &[(f64, f64)], to_port: bool) -> (Vec<(f64, f64)>, StretchFit) {
+    let path = legs_line(legs);
+    let goal = if to_port {
+        port_at_end(&path, 0.0)
+    } else {
+        EndGoal::Free
+    };
+    let start = at(0.0, 0.0, PI / 2.0);
+    let fit = fit_line(&path, start, goal, &pieces()).unwrap();
+    assert_joined(&fit, start);
+    (path, fit)
+}
+
+/// How far the line lies from the nearest piece of `fit`, at its farthest point.
+fn left_out_m(path: &[(f64, f64)], fit: &StretchFit) -> f64 {
+    let mut worst = 0.0_f64;
+    for (start, end) in path.iter().zip(path.iter().skip(1)) {
+        for i in 0..=20 {
+            let t = f64::from(i) / 20.0;
+            let p = (
+                start.0 + t * (end.0 - start.0),
+                start.1 + t * (end.1 - start.1),
+            );
+            let near = fit
+                .pieces
+                .iter()
+                .map(|q| {
+                    let (dx, dy) = (q.end.x - q.start.x, q.end.y - q.start.y);
+                    let along = (((p.0 - q.start.x) * dx + (p.1 - q.start.y) * dy)
+                        / (dx * dx + dy * dy))
+                        .clamp(0.0, 1.0);
+                    (p.0 - q.start.x - along * dx).hypot(p.1 - q.start.y - along * dy)
+                })
+                .fold(f64::INFINITY, f64::min);
+            worst = worst.max(near);
+        }
+    }
+    worst
+}
+
+/// 170 degrees in two bends 6 m apart, with 60 m of road after them, to a port. The narrow window lost the way back
+/// at the bend: the row ended 14 m from the port and left 48 m of the line without a road near it.
+#[test]
+fn a_row_to_a_port_goes_round_a_hairpin_and_does_not_leave_its_way_back_out() {
+    let path = switchback(&[(20.0, 0.0), (6.0, 85.0), (60.0, 85.0)]);
+    let goal = port_at_end(&path, 0.0);
+    let fit = fit_line(&path, at(0.0, 0.0, PI / 2.0), goal, &pieces()).unwrap();
+    assert!(fit.gap_m <= GAP_CLOSED_M, "gap {}", fit.gap_m);
+    let left = left_out_m(&path, &fit);
+    assert!(left < 15.0, "{left} m of the line are left out");
+}
+
+/// A road that turns back 170 degrees 17 m before its free end: the end lies beside the line that leads to the
+/// turn, and a row must not stop there.
+#[test]
+fn a_dead_end_that_turns_back_is_not_cut_short() {
+    let path = switchback(&[(15.0, 0.0), (17.0, 170.0)]);
+    let fit = fit_line(&path, at(0.0, 0.0, PI / 2.0), EndGoal::Free, &pieces()).unwrap();
+    let left = left_out_m(&path, &fit);
+    assert!(left < 12.0, "{left} m of the line are left out");
+}
+
+/// A road turns by 110 degrees 20 m on. Without the price a piece pays in the search for the line it passes over,
+/// the row left 10.5 m of the line out.
+#[test]
+fn a_row_pays_in_the_search_for_the_line_it_passes_over() {
+    let (path, fit) = fit_legs(&[(20.0, 0.0), (55.0, 110.0)], true);
+    assert!(fit.gap_m <= GAP_CLOSED_M, "gap {}", fit.gap_m);
+    let left = left_out_m(&path, &fit);
+    assert!(left < 8.0, "{left} m of the line are left out");
+}
+
+/// Back by 175 degrees and on at 45: a piece passes over line when it gets further than 1.3 of its chord and 2 m.
+/// With a gate of 1.6 chords the row missed its port and left 11.6 m out.
+#[test]
+fn a_piece_that_gets_a_third_further_than_its_length_pays() {
+    let (path, fit) = fit_legs(&[(35.0, 0.0), (40.0, -175.0), (35.0, 45.0)], true);
+    assert!(fit.gap_m <= GAP_CLOSED_M, "gap {}", fit.gap_m);
+    let left = left_out_m(&path, &fit);
+    assert!(left < 8.0, "{left} m of the line are left out");
+}
+
+/// The score's term for line that is left out: without it the row for this hairpin, which is not one the pieces can
+/// follow, left 18 m out.
+#[test]
+fn the_score_counts_line_that_is_left_out() {
+    let path = legs_line(&[(35.0, 0.0), (30.0, -170.0), (55.0, -10.0)]);
+    let fit = fit_line(
+        &path,
+        at(0.0, 0.0, PI / 2.0),
+        port_at_end(&path, 8.0),
+        &pieces(),
+    )
+    .unwrap();
+    let left = left_out_m(&path, &fit);
+    assert!(left < 10.0, "{left} m of the line are left out");
+}
+
+/// The score's term for pieces beside the line: a road that turns back 5 m before its free end. Without it the row
+/// went 16 m beside the line, which leaves no line out.
+#[test]
+fn the_score_counts_pieces_beside_the_line() {
+    let (_, fit) = fit_legs(&[(20.0, 0.0), (5.0, -105.0)], false);
+    assert!(fit.max_deviation_m < 8.0, "{} m off", fit.max_deviation_m);
 }
