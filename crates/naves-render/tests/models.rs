@@ -693,16 +693,36 @@ fn a_mostly_solid_picture_keeps_its_levels() {
 
 #[test]
 fn a_picture_without_a_solid_pixel_keeps_its_levels() {
-    // water, glass and smoke: their alpha is below the shader's cut already, and the rule that reads a model leaves
-    // them alone
+    // water, glass and smoke have no solid pixel: a model that shows such a picture beside a solid surface has it with
+    // plain levels, although one that keeps its coverage would differ here
     let image = RgbaImage::from_fn(64, 64, |x, y| {
-        let step = u8::try_from((x * 3 + y * 5) % 82).unwrap_or(0);
-        Rgba([128, 128, 255, 128 + step])
+        let alpha = if x % 2 == 0 && y % 2 == 0 { 200 } else { 0 };
+        Rgba([128, 128, 255, alpha])
     });
-    assert_eq!(
-        ModelTexture::cut_out(&image).levels(),
-        ModelTexture::new(&image).levels()
+    let averaged = ModelTexture::new(&image);
+    assert_ne!(ModelTexture::cut_out(&image).levels(), averaged.levels());
+    let scene = Scene::new(
+        vec![triangle(FLAT, 0), triangle(FLAT, 1)],
+        vec![Surface::Texture(Arc::new(image)), grey()],
     );
+    let mesh = mesh(&scene).unwrap();
+    assert_eq!(mesh.textures()[0].levels(), averaged.levels());
+}
+
+#[test]
+fn pictures_with_other_smaller_levels_are_not_the_same() {
+    // the largest levels are equal, and only one of the two keeps its coverage below them
+    let image = one_in_four();
+    let (one, other) = (ModelTexture::cut_out(&image), ModelTexture::new(&image));
+    assert_eq!(one.levels()[0], other.levels()[0]);
+    assert_ne!(one.levels()[1], other.levels()[1]);
+    assert!(!one.is_same_as(&other));
+    assert_ne!(
+        one.hash(),
+        other.hash(),
+        "each of them takes its own memory"
+    );
+    assert!(one.is_same_as(&ModelTexture::cut_out(&image)));
 }
 
 #[test]

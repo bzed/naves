@@ -63,7 +63,7 @@ pub struct ModelVertex {
 pub struct ModelTexture {
     /// Unique among the textures of the process.
     id: u64,
-    /// The hash of the sides and pixels of the largest level, for telling pictures apart quickly.
+    /// The hash of the sides and pixels of the levels, for telling pictures apart quickly.
     hash: u64,
     /// The picture, halved again and again; the first level is at most [`MAX_TEXTURE_SIDE`] pixels a side.
     levels: Vec<RgbaImage>,
@@ -99,7 +99,6 @@ impl ModelTexture {
         while largest.width() > MAX_TEXTURE_SIDE || largest.height() > MAX_TEXTURE_SIDE {
             largest = halve(&largest);
         }
-        let hash = hash_of(&largest);
         let mut levels = vec![largest];
         while let Some(last) = levels.last() {
             if last.width() <= 1 && last.height() <= 1 {
@@ -111,6 +110,7 @@ impl ModelTexture {
         if keep_coverage {
             keep_the_coverage(&mut levels);
         }
+        let hash = hash_of(&levels);
         ModelTexture {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             hash,
@@ -130,7 +130,7 @@ impl ModelTexture {
         &self.levels
     }
 
-    /// The hash of the sides and pixels of the largest level: a picture is looked up by it quickly, and
+    /// The hash of the sides and pixels of the levels: a picture is looked up by it quickly, and
     /// [`ModelTexture::is_same_as`] tells the ones it collides with apart.
     #[must_use]
     pub const fn hash(&self) -> u64 {
@@ -148,15 +148,11 @@ impl ModelTexture {
         total
     }
 
-    /// Whether `other` draws the same picture. Compares the hash first, then the pixels of the largest level.
+    /// Whether `other` draws the same picture. Compares the hash first, then the pixels of all levels: two pictures with
+    /// the same largest level differ below it when only one of them keeps its coverage.
     #[must_use]
     pub fn is_same_as(&self, other: &ModelTexture) -> bool {
-        self.hash == other.hash
-            && self
-                .levels
-                .first()
-                .zip(other.levels.first())
-                .is_some_and(|(one, other)| one == other)
+        self.hash == other.hash && self.levels == other.levels
     }
 }
 
@@ -734,11 +730,13 @@ fn mean(sum: u32, count: u32) -> u8 {
     u8::try_from(rounded).unwrap_or(u8::MAX)
 }
 
-/// The hash of the sides and the pixels of the largest level of a picture.
-fn hash_of(image: &RgbaImage) -> u64 {
-    let hash = fnv(FNV_OFFSET, image.width().to_le_bytes());
-    let hash = fnv(hash, image.height().to_le_bytes());
-    fnv(hash, image.as_raw().iter().copied())
+/// The hash of the sides and the pixels of the levels of a picture.
+fn hash_of(levels: &[RgbaImage]) -> u64 {
+    levels.iter().fold(FNV_OFFSET, |hash, level| {
+        let hash = fnv(hash, level.width().to_le_bytes());
+        let hash = fnv(hash, level.height().to_le_bytes());
+        fnv(hash, level.as_raw().iter().copied())
+    })
 }
 
 /// The FNV-1a hash of `bytes`, after `hash`.
