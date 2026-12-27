@@ -243,19 +243,20 @@ fn switch(app: &NavesApp, ui: &egui::Ui, at: egui::Pos2) -> bool {
                 colour,
             );
             if on {
-                painter.rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(cell.left(), cell.bottom() - BAR),
-                        cell.right_bottom(),
-                    ),
-                    LOWER,
-                    accent(ui.visuals()),
+                // the bar follows the corners of the switch: the whole cell in the accent, cut to the strip of the bar, as
+                // a radius larger than that strip would round the bar away
+                let strip = egui::Rect::from_min_max(
+                    egui::pos2(cell.left(), cell.bottom() - BAR),
+                    cell.right_bottom(),
                 );
+                painter
+                    .with_clip_rect(strip)
+                    .rect_filled(cell, LOWER, accent(ui.visuals()));
             }
             if response.hovered() || response.has_focus() {
                 painter.rect_stroke(
                     cell,
-                    0.0,
+                    LOWER,
                     egui::Stroke::new(OUTLINE, accent(ui.visuals())),
                     egui::StrokeKind::Inside,
                 );

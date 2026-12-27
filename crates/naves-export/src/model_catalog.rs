@@ -937,7 +937,7 @@ mod tests {
     const SCENE_PROPS: [&str; 3] = [
         "hiddenselections",
         "hiddenselectionstextures",
-        "hiddenselectionmaterials",
+        "hiddenselectionsmaterials",
     ];
 
     /// A config of classes of `CfgVehicles` with a base two steps up, a base at the top level, a base inside a
@@ -945,7 +945,7 @@ mod tests {
     const TEXT: &str = "\
 class VehiclesBase { class InBase { hiddenSelections[] = {\"shed\"}; }; };
 class CfgVehicles: VehiclesBase {
-    class HouseBase { hiddenSelections[] = {\"body\"}; hiddenSelectionsTextures[] = {\"a_co.paa\"}; };
+    class HouseBase { hiddenSelections[] = {\"body\"}; hiddenSelectionsTextures[] = {\"a_co.paa\"}; hiddenSelectionsMaterials[] = {\"a.rvmat\"}; };
     class Middle: HouseBase { };
     class Land_House: Middle { scope = 2; model = \"\\dz\\house.p3d\"; };
     class Land_Barn: TopBase { scope = 2; model = \"\\dz\\barn.p3d\"; };
@@ -983,19 +983,29 @@ class CfgWeapons { class Rifle { hiddenSelectionsTextures[] = {\"b_co.paa\"}; };
 
     /// Compares what `other` answers with what `full` answers for every class that a scene can ask about: the
     /// number of answers compared.
+    ///
+    /// A name that no class of `full` answers fails: a misspelt one is answered with `None` by both sides for every
+    /// class, which would compare as equal and stay unnoticed.
     fn compare_answers(full: &ConfigLayer, other: &ConfigLayer) -> usize {
         let mut whole = ClassView::new(full);
         let mut kept = ClassView::new(other);
         let mut compared = 0;
+        let mut answered: BTreeMap<&str, usize> = BTreeMap::new();
         for key in full.nodes.keys().filter(|key| is_a_class_of_a_model(key)) {
             for name in SCENE_PROPS {
-                assert_eq!(
-                    whole.property(key, name),
-                    kept.property(key, name),
-                    "{key}: {name}"
-                );
+                let answer = whole.property(key, name);
+                assert_eq!(answer, kept.property(key, name), "{key}: {name}");
+                if answer.is_some() {
+                    *answered.entry(name).or_default() += 1;
+                }
                 compared += 1;
             }
+        }
+        for name in SCENE_PROPS {
+            assert!(
+                answered.get(name).copied().unwrap_or(0) > 0,
+                "no class answers {name}"
+            );
         }
         compared
     }
