@@ -279,7 +279,8 @@ the screen, the box says what stands there and the model is not read at all. A m
 not be read (a file that is damaged or missing), and one beyond what a frame may draw (10 million triangles of models) or
 beyond the memory for them (512 MiB, about a hundred large houses) keeps its box as well. So does a model without a
 single solid pixel in its pictures, such as the surface of a river, a lake or a pond: such pictures are see-through or
-hold no colour at all. The nearest models come first; where the memory fills, the models that are out of sight go first,
+hold no colour at all. A selected object and the one under the pointer are the exception: they show their model
+whatever their size and the budget say, so that a click always shows what was clicked. The nearest models come first; where the memory fills, the models that are out of sight go first,
 the one that has been out of sight longest before the others, and then the farthest of those that are in sight, and a
 model that went is not read again while there is no room for it. Nothing of this is in a file: the view reads the models
 from the game and the mods.

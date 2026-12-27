@@ -27,8 +27,9 @@ graphics card, as it does with the object sets now.
 - Constants: textures at most 256 pixels a side; box at least 12 pixels on the screen; 10,000,000 triangles per frame;
   512 MiB of loaded models; at most 1,000,000 triangles per model; at most 4 threads and half of the cores.
 - Texture format `Rgba8Unorm`, never sRGB: the values are written as they are, as everywhere in `naves-render`.
-- Light: `SUN_ELEVATION_DEG` and `AMBIENT` as for the boxes. Before the light the tone curve of dayzmake-core per channel,
-  `v' = (v + sqrt(v)) / 2` for `v` from 0 to 1. Textures with cut-outs drop pixels with alpha below 0.5; layers ignore alpha.
+- Light: `SUN_ELEVATION_DEG` and `AMBIENT` as for the boxes, and after it the tone curve of dayzmake-core per channel,
+  `v' = (v + sqrt(v)) / 2` for `v` from 0 to 1, as `models.wgsl` has it. Textures with cut-outs drop pixels with alpha
+  below 0.5; layers ignore alpha.
 - Nothing of a model is written to disk.
 - Selecting, moving, placing and picking keep using the box; `pick` is not changed.
 - The window has the default wgpu limits (egui): at most 4 bind groups and 16 textures per shader stage.

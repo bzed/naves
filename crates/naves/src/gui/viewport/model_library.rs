@@ -22,7 +22,8 @@ use naves_render::{LoadedModels, MeshError, ModelMesh, ModelTexture};
 
 use crate::gui::models::Read;
 
-/// The memory that the loaded models may take.
+/// The memory that the models that are loaded may take. What the threads have read and nobody took yet comes on top,
+/// at most [`JOBS_PER_THREAD`] models for each thread.
 pub const MEMORY: u64 = 512 * 1024 * 1024;
 
 /// The jobs that one thread has at once.

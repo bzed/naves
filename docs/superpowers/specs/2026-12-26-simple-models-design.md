@@ -66,7 +66,8 @@ frame, so that it does not stall. A new game folder or mod list starts over.
 **Limits.** An object is drawn as its model when all of these hold, else as its box:
 
 - its model is loaded;
-- its box is at least 12 pixels high or wide on the screen;
+- its box is at least 12 pixels high or wide on the screen, unless it is selected or under the pointer, which show
+  their model whatever their size;
 - the models nearer than it leave room in a budget of 10 million triangles per frame, about 550 houses and 20 ms on the
   weak chip above. The model at the pointer and the selected ones always have room.
 
@@ -85,7 +86,9 @@ the other view settings.
 
 **When something fails.** A model that does not read, has no triangles, or has more than 1 million keeps its box; one
 warning per model goes to the log. A model without a single solid pixel in its pictures (the surface of a river, a lake
-or a pond) keeps its box as well, and the log says that at debug level only, because it is ordinary. A texture that is
+or a pond) keeps its box as well, and the log says that at debug level only, because it is ordinary. The rule looks at
+the plain surfaces of a model only: a layered one, a `Multi` material, always shows, because a layer draws its whole
+picture and ignores the alpha of it. A texture that is
 missing is grey, as the core draws it. Model files are untrusted: sizes, indexes and numbers are checked before anything
 goes to the graphics card.
 
