@@ -774,6 +774,48 @@ fn a_project_opens_with_the_roads_and_paths_and_an_empty_choice_is_kept() {
 }
 
 #[test]
+fn old_preferences_have_models_on() {
+    assert!(
+        !Preferences::default().map.plain_boxes,
+        "a fresh install draws the buildings and props as models"
+    );
+    // a file of before the switch has no key for it
+    let old = "[map]\ninvert_zoom = true\nfade_percent = 25\n";
+    let prefs = Preferences::parse(old).unwrap();
+    assert!(
+        !prefs.map.plain_boxes,
+        "the models of an old file are switched off"
+    );
+    assert!(prefs.map.invert_zoom, "the rest of the section is read");
+    assert_eq!(prefs.map.fade_percent, 25);
+}
+
+#[test]
+fn plain_boxes_is_kept_in_the_preferences() {
+    let d = dir();
+    let path = default_path(d.path());
+    Preferences::default().save(&path).unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !written.contains("plain_boxes"),
+        "the switch that is on is written: {written}"
+    );
+    let mut prefs = Preferences::default();
+    prefs.map.plain_boxes = true;
+    prefs.save(&path).unwrap();
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("plain_boxes = true"),
+        "the switch that is off is not written"
+    );
+    assert!(
+        Preferences::load(&path).unwrap().map.plain_boxes,
+        "the switch that is off is not kept"
+    );
+}
+
+#[test]
 fn model_prefs_round_trip_and_a_bad_language_falls_back() {
     let dir = dir();
     let path = dir.path().join("settings.toml");

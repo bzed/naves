@@ -269,6 +269,8 @@ view falls back to whenever a model's mesh is not (yet) readable.
 
 **Real models** (phase 4):
 
+**Changed 2026-12-26:** `2026-12-26-simple-models-design.md` replaces this list.
+
 - **The visual LODs** from dayzmake-core (5.0 item 1): vertices, normals, UV set 0, faces and sections (each with
   its texture and material), and the proxies. Animations, skeletons and the other UV sets are not used.
 - **Proxies** (windows, doors and fittings of houses are proxies) are resolved recursively up to a depth limit and

@@ -2,38 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // The objects as boxes, one instance per box and no vertex buffer: the vertex shader makes the 36 corners of the 12
-// triangles. All colours come from the caller and are written as they are.
-
-struct Globals {
-    view_proj: mat4x4<f32>,
-    // The eye in two parts: its f32 value and what that leaves of the f64 one.
-    eye_hi: vec4<f32>,
-    eye_lo: vec4<f32>,
-    // xyz: unit vector towards the sun, w: ambient light.
-    sun: vec4<f32>,
-    // x, y: size of the picture in pixels, z: pixels per point.
-    screen: vec4<f32>,
-    // How a road is compared with the ground: x: metres higher than it is, y: the least share of its distance, z: how much
-    // coarser the ground is drawn per metre of distance, w: metres higher per vertex of the ground that is left out.
-    road: vec4<f32>,
-    // One colour per kind: road, bridge, building, plant, prop, unknown.
-    kinds: array<vec4<f32>, 6>,
-    edge: vec4<f32>,
-    selected: vec4<f32>,
-    hovered: vec4<f32>,
-    marker: vec4<f32>,
-    marker_edge: vec4<f32>,
-}
-
-@group(0) @binding(0) var<uniform> globals: Globals;
+// triangles. All colours come from the caller and are written as they are. Included after `globals.wgsl`.
 
 const KIND_ROAD: u32 = 0u;
 const KIND_MASK: u32 = 0xffu;
-// The matrix of the instance mirrors: its triangles turn the other way round.
-const MIRRORED: u32 = 0x100u;
-const SELECTED: u32 = 1u;
-const HOVERED: u32 = 2u;
-const HIDDEN: u32 = 4u;
 
 // The strength of the lines along the edges of a box that is not marked.
 const EDGE_ALPHA: f32 = 0.65;
@@ -77,10 +49,6 @@ fn face_corner(face: u32, i: u32) -> u32 {
         vec4<u32>(3u, 7u, 4u, 0u),
     );
     return faces[face][i];
-}
-
-fn from_eye(at: vec3<f32>) -> vec3<f32> {
-    return (at - globals.eye_hi.xyz) - globals.eye_lo.xyz;
 }
 
 fn corner_at(in: BoxIn, base: vec3<f32>, corner: u32) -> vec3<f32> {
@@ -134,8 +102,9 @@ fn vs_box(in: BoxIn) -> BoxOut {
     var out: BoxOut;
     out.flags = in.flags;
     out.marks = in.marks;
-    if dot(normal, p0) >= 0.0 || (in.marks & HIDDEN) != 0u {
-        // seen from behind, without an area or hidden: outside the view
+    let behind = (in.marks & MODEL) != 0u && (in.marks & (SELECTED | HOVERED)) == 0u;
+    if dot(normal, p0) >= 0.0 || (in.marks & HIDDEN) != 0u || behind {
+        // seen from behind, without an area, hidden or drawn by its model: outside the view
         out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
         out.uv = vec2<f32>(0.0, 0.0);
         out.normal = vec3<f32>(0.0, 0.0, 1.0);
@@ -155,6 +124,13 @@ fn vs_box(in: BoxIn) -> BoxOut {
     );
     out.normal = normalize(normal);
     out.clip = globals.view_proj * vec4<f32>(at, 1.0);
+    if (in.marks & MODEL) != 0u {
+        // Only the lines of this box are left, and they lie on the walls of its model: the two depths come from
+        // different arithmetic, so the box counts as a little nearer than it is, as if its distance were 0.2 % less,
+        // which with reversed z is a depth 0.2 % larger. What is not a line is discarded, so nothing else of the box
+        // shadows its model.
+        out.clip.z *= 1.002;
+    }
     if (in.flags & KIND_MASK) == KIND_ROAD {
         // the depth is a + b / w, with b in the last column
         out.clip.z += globals.view_proj[3].z * (1.0 / raised_share(p0, out.normal) - 1.0);
@@ -191,8 +167,24 @@ fn fs_box(in: BoxOut) -> @location(0) vec4<f32> {
     width *= globals.screen.z;
     let away = min(in.uv, 1.0 - in.uv) * size;
     let lines = (1.0 - smoothstep(vec2<f32>(width - 0.5), vec2<f32>(width + 0.5), away)) * shown;
-    let painted = mix(colour * light, line, max(lines.x, lines.y) * strength);
-    return vec4<f32>(painted, 1.0);
+    let coverage = max(lines.x, lines.y) * strength;
+    if (in.marks & MODEL) != 0u {
+        // the model stands in its place: only the lines of the box are left, around it
+        if coverage < 0.5 {
+            discard;
+        }
+        return vec4<f32>(line, 1.0);
+    }
+    return vec4<f32>(mix(colour * light, line, coverage), 1.0);
+}
+
+@fragment
+fn fs_box_depth(in: BoxOut) -> @location(0) vec4<f32> {
+    // the model of an object writes the depth of its own shape
+    if (in.marks & MODEL) != 0u {
+        discard;
+    }
+    return vec4<f32>(0.0);
 }
 
 struct MarkerOut {

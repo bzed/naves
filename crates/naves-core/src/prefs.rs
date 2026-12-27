@@ -452,6 +452,9 @@ pub struct MapPrefs {
     /// The wheel zooms the other way.
     #[serde(skip_serializing_if = "is_false")]
     pub invert_zoom: bool,
+    /// The buildings and props of the 3D view are drawn as plain boxes instead of their models.
+    #[serde(skip_serializing_if = "is_false")]
+    pub plain_boxes: bool,
     /// How strongly the levels you are not working on are drawn, in percent.
     #[serde(skip_serializing_if = "is_default_fade")]
     pub fade_percent: u8,
@@ -622,6 +625,7 @@ impl Default for MapPrefs {
     fn default() -> Self {
         Self {
             invert_zoom: false,
+            plain_boxes: false,
             fade_percent: 40,
             interface_scale: 1.0,
             no_unfold_animation: false,

@@ -60,6 +60,8 @@ pub struct ObjectInputs<'a> {
     pub roads: Option<&'a Arc<PieceCatalog>>,
     /// The general catalogue, once it is read.
     pub models: Option<&'a Arc<Read>>,
+    /// Whether the buildings and props are drawn as their models; when this is off, every object is its box.
+    pub models_on: bool,
     /// The project's data with the edits of the session, and a number that changes with every edit and every read.
     pub source: Option<(&'a Source, (u64, u64))>,
     /// What is acted on now and not saved yet.
@@ -97,7 +99,7 @@ pub struct Catalogues {
 }
 
 /// What the box of a model is made from.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Shape {
     kind: StandInKind,
     /// The box around the point the world file positions, in model space.
@@ -107,6 +109,9 @@ struct Shape {
     centre: Option<[f32; 3]>,
     /// The build puts it upright whatever its entry says; it is a search in the road catalogue too.
     upright: bool,
+    /// The path of the model, for a building or a prop that the game or a mod has: it is drawn as that model
+    /// instead of its box when the view has read it.
+    model: Option<Arc<str>>,
 }
 
 /// The cube that stands for a model nothing is known about: 1 m, on the ground.
@@ -116,6 +121,7 @@ const UNKNOWN: Shape = Shape {
     max: [0.5, 1.0, 0.5],
     centre: None,
     upright: true,
+    model: None,
 };
 
 /// The shapes of the models met so far: a search in the road catalogue goes through all of it.
@@ -133,10 +139,10 @@ impl<'a> Shapes<'a> {
     }
 
     fn of(&mut self, preset: Option<&'a str>, model: &'a str) -> Shape {
-        *self
-            .known
+        self.known
             .entry((preset, model))
             .or_insert_with(|| shape_of(self.catalogues, preset, model))
+            .clone()
     }
 }
 
@@ -157,6 +163,9 @@ fn shape_of(catalogues: &Catalogues, preset: Option<&str>, model: &str) -> Shape
         if let Some(deck) = deck.filter(|deck| (info.bounds.min[1]..max[1]).contains(deck)) {
             max[1] = deck;
         }
+        // only a building and a prop of the catalogue are drawn as their model, and only these two are read
+        let drawn_as = matches!(kind, StandInKind::Building | StandInKind::Prop)
+            .then(|| Arc::from(info.path.as_str()));
         return Shape {
             kind,
             min: info.bounds.min,
@@ -164,6 +173,7 @@ fn shape_of(catalogues: &Catalogues, preset: Option<&str>, model: &str) -> Shape
             centre: Some(info.centre)
                 .filter(|centre| !own_origin && centre.iter().any(|c| c.abs() > 0.0)),
             upright,
+            model: drawn_as,
         };
     }
     match roads.and_then(|roads| box_of_a_road_model(roads, model, own_origin)) {
@@ -173,6 +183,7 @@ fn shape_of(catalogues: &Catalogues, preset: Option<&str>, model: &str) -> Shape
             max,
             centre: None,
             upright,
+            model: None,
         },
         None => library_model(model).map_or(UNKNOWN, |plant| Shape {
             kind: StandInKind::Plant,
@@ -180,6 +191,7 @@ fn shape_of(catalogues: &Catalogues, preset: Option<&str>, model: &str) -> Shape
             max: plant.bbox_max,
             centre: Some(plant.centre),
             upright,
+            model: None,
         }),
     }
 }
@@ -348,7 +360,7 @@ fn instance(
     key: ObjectKey,
     object: &PlacedObject,
     height: f32,
-    shape: Shape,
+    shape: &Shape,
     orientation: Orientation,
     ground: &Heightmap,
 ) -> Instance {
@@ -372,6 +384,7 @@ fn instance(
         bbox_max: shape.max,
         kind: shape.kind,
         lift: [0.0; 4],
+        model: shape.model.clone(),
     };
     if shape.kind == StandInKind::Road
         && let Some([a, b, c, d, ..]) = instance.corners()
@@ -408,7 +421,7 @@ pub(in crate::gui) fn built(
             let preset = object.id.as_ref().map(|id| id.preset.as_str());
             let shape = shapes.of(preset, &object.model);
             let turned = free(pitch, roll);
-            Some(instance(key, object, height, shape, turned, ground))
+            Some(instance(key, object, height, &shape, turned, ground))
         })
         .collect();
     boxes.extend(leaning(
@@ -455,7 +468,7 @@ fn leaning<'a>(
         let shape = shapes.of(Some(id.preset.as_str()), &object.model);
         let key = ObjectKey::Built(id.clone());
         let turned = Orientation::Leaning(tilt);
-        Some(instance(key, object, height, shape, turned, ground))
+        Some(instance(key, object, height, &shape, turned, ground))
     })
 }
 
@@ -534,7 +547,7 @@ fn dragged(
                 GHOST,
                 object,
                 height,
-                shape,
+                &shape,
                 built.orientation,
                 ground,
             )]
@@ -557,7 +570,7 @@ fn placed(
             let shape = shapes.of(None, &entry.model);
             let turned = free(entry.pitch_deg.to_radians(), entry.roll_deg.to_radians());
             let key = ObjectKey::Placed(entry.id);
-            Some(instance(key, &object, height, shape, turned, ground))
+            Some(instance(key, &object, height, &shape, turned, ground))
         })
         .collect()
 }
@@ -573,10 +586,11 @@ fn narrow(v: f64) -> f32 {
 
 /// Names a value by the memory it is in. A weak handle: a part that is not shown must not keep an old build, but the
 /// address is not given to another value while the handle is there.
-struct Same<T>(Option<Weak<T>>);
+pub(in crate::gui) struct Same<T>(Option<Weak<T>>);
 
 impl<T> Same<T> {
-    fn of(value: Option<&Arc<T>>) -> Self {
+    /// The identity of `value`, which the 3D view keeps to know when to make a part, or its models, again.
+    pub(in crate::gui) fn of(value: Option<&Arc<T>>) -> Self {
         Self(value.map(Arc::downgrade))
     }
 }

@@ -19,6 +19,10 @@ use naves_render::{
 #[path = "gpu/objects.rs"]
 mod objects;
 
+/// The models that stand in those boxes.
+#[path = "gpu/models.rs"]
+mod models;
+
 const SIZE: (u32, u32) = (64, 64);
 
 fn flat_scene(base: [u8; 4]) -> Scene {
@@ -39,6 +43,7 @@ fn flat_scene(base: [u8; 4]) -> Scene {
         objects: Vec::new(),
         look: ObjectLook::default(),
         marks: Marks::default(),
+        models: naves_render::LoadedModels::default(),
     }
 }
 
