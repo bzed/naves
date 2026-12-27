@@ -31,19 +31,18 @@ use naves_core::osm::{OsmWay, OsmWays};
 use naves_core::project::{BuildingSettings, Scale};
 use naves_core::roadnet::{RoadGraph, build_graph, stretch_ways};
 use naves_core::stop::{Stop, Stopped};
-use naves_core::surround::{BuiltLine, KeepKind, KeptShape, LineKind, Outline, Surroundings};
+use naves_core::surround::{BuiltLine, KeepKind, LineKind, Outline, Surroundings};
+
+#[path = "common/buildings.rs"]
+mod buildings;
+
+use buildings::{kept, site, tags_of};
 
 const MAP_M: f64 = 2048.0;
 const CELL_M: f32 = 4.0;
 const EAST: Point = (1.0, 0.0);
 const SOUTH: Point = (0.0, -1.0);
 const HOUSE: &[(&str, &str)] = &[("building", "yes")];
-
-fn tags_of(tags: &[(&str, &str)]) -> BTreeMap<String, String> {
-    tags.iter()
-        .map(|&(k, v)| (k.to_string(), v.to_string()))
-        .collect()
-}
 
 /// A model of `width` by `depth` metres whose rectangle is around its zero, its long side east, with a door in the
 /// middle of its south side.
@@ -83,25 +82,8 @@ fn house_model(path: &str, category: Category, width: f64, depth: f64) -> Buildi
 }
 
 /// A terrain of [`MAP_M`] a side whose height is `height` of the place in metres.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "a height of a few hundred metres fits an f32"
-)]
 fn terrain(height: impl Fn(f64, f64) -> f64) -> Heightmap {
-    let size = 513_u32;
-    let cell = f64::from(CELL_M);
-    let count = usize::try_from(size).unwrap_or(0);
-    let mut h = Vec::with_capacity(count.saturating_mul(count));
-    for row in 0..size {
-        for col in 0..size {
-            h.push(height(f64::from(col) * cell, f64::from(row) * cell) as f32);
-        }
-    }
-    Heightmap {
-        size,
-        cell_m: CELL_M,
-        h,
-    }
+    buildings::terrain(MAP_M as f32, CELL_M, height)
 }
 
 fn flat(height: f64) -> Heightmap {
@@ -133,41 +115,11 @@ fn off_centre(mut model: BuildingModel) -> BuildingModel {
     model
 }
 
-/// The building way `n` of `width` by `depth` metres around `at`, in map metres.
-fn site(n: i64, at: Point, width: f64, depth: f64, tags: &[(&str, &str)]) -> Site {
-    Site {
-        id: BuildingId::Way(n),
-        rect: Rect {
-            centre: at,
-            along: EAST,
-            half: (width / 2.0, depth / 2.0),
-        },
-        long_m: width.max(depth),
-        area_m2: width * depth,
-        tags: tags_of(tags),
-        around: None,
-        farmyard: None,
-        inside: Vec::new(),
-    }
-}
-
 /// The same site, inside the farmyard `number`.
 fn in_farmyard(mut site: Site, number: usize) -> Site {
     site.around = Some(naves_core::buildings::Landuse::Farmyard);
     site.farmyard = Some(number);
     site
-}
-
-/// A shape the roads or the water keep, for the surroundings of `place`.
-fn kept(kind: KeepKind, outline: Outline) -> KeptShape {
-    KeptShape {
-        kind,
-        outline,
-        trees_m: 0.0,
-        bushes_m: 0.0,
-        crown_air_m: None,
-        way: None,
-    }
 }
 
 /// What `plan` is given.

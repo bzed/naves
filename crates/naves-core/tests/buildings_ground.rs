@@ -12,36 +12,17 @@ use naves_core::buildings::{
 };
 use naves_core::flat::{Point, Rect, hull, segment_distance};
 use naves_core::heightmap::Heightmap;
-use naves_core::surround::{KeepKind, KeptShape, Outline, Surroundings};
+use naves_core::surround::{KeepKind, Outline, Surroundings};
+
+#[path = "common/buildings.rs"]
+mod buildings;
+
+use buildings::{SIDE_M, kept};
 use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, RngSeed};
 
 /// The cell sizes of the example map and of large ones.
 const CELLS: [f32; 2] = [4.0, 16.0];
-/// The side of the test maps in metres.
-const SIDE_M: f32 = 256.0;
-
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "small whole numbers"
-)]
-fn terrain(cell: f32, height: impl Fn(f64, f64) -> f64) -> Heightmap {
-    let size = (SIDE_M / cell) as u32 + 1;
-    let mut h = Vec::new();
-    for row in 0..size {
-        for col in 0..size {
-            let c = f64::from(cell);
-            h.push(height(f64::from(col) * c, f64::from(row) * c) as f32);
-        }
-    }
-    Heightmap {
-        size,
-        cell_m: cell,
-        h,
-    }
-}
-
 fn free(hm: &Heightmap) -> Vec<bool> {
     vec![false; hm.h.len()]
 }
@@ -165,7 +146,7 @@ fn build(hm: &Heightmap, parts: &[Placed], max_move: f64) -> Result<(Seat, Heigh
 #[test]
 fn flat_ground_stays() {
     for cell in CELLS {
-        let hm = terrain(cell, |_, _| 10.0);
+        let hm = buildings::terrain(SIDE_M, cell, |_, _| 10.0);
         let m = house(0.5, vec![south(0.4)]);
         let mut all = Ground::new(&hm, &free(&hm));
         let seat = all.seat(&put(&m, middle(cell)), MOVE_MAX_M).unwrap();
@@ -186,7 +167,7 @@ fn flat_ground_stays() {
 #[test]
 fn a_gentle_slope_stays_and_the_foundation_covers_it() {
     for cell in CELLS {
-        let hm = terrain(cell, |x, _| 0.05 * x);
+        let hm = buildings::terrain(SIDE_M, cell, |x, _| 0.05 * x);
         let m = house(0.6, Vec::new());
         let at = middle(cell);
         let (seat, after) = build(&hm, &put(&m, at), MOVE_MAX_M).unwrap();
@@ -225,7 +206,7 @@ fn steeper_than_the_limit(before: &Heightmap, after: &Heightmap) -> f64 {
 #[test]
 fn a_steep_slope_gets_a_pad_within_the_slope_limit() {
     for cell in CELLS {
-        let hm = terrain(cell, |x, _| 0.22 * x);
+        let hm = buildings::terrain(SIDE_M, cell, |x, _| 0.22 * x);
         let m = house(0.6, Vec::new());
         let at = middle(cell);
         let mut all = Ground::new(&hm, &free(&hm));
@@ -246,7 +227,7 @@ fn a_steep_slope_gets_a_pad_within_the_slope_limit() {
 
 /// A street of 7 m along x at y = 0, the ground rising along it; the house 4 m from its edge, door to the street.
 fn beside_the_street(cell: f32, grade: f64) -> Result<Seat, NoHeight> {
-    let hm = terrain(cell, |x, _| grade * x);
+    let hm = buildings::terrain(SIDE_M, cell, |x, _| grade * x);
     let fixed = fixed_where(&hm, |_, y| y <= 3.5 + 1.5 * f64::from(cell));
     let m = house(0.5, vec![south(0.2)]);
     let at = (128.0 + f64::from(cell) / 2.0, 3.5 + 4.0 + 4.0);
@@ -275,7 +256,9 @@ fn at_15_percent_it_has_no_height() {
 #[test]
 fn no_fixed_vertex_moves() {
     for cell in CELLS {
-        let hm = terrain(cell, |x, y| 3.0 * (x / 17.0).sin() + 2.0 * (y / 11.0).cos());
+        let hm = buildings::terrain(SIDE_M, cell, |x, y| {
+            3.0 * (x / 17.0).sin() + 2.0 * (y / 11.0).cos()
+        });
         let fixed = fixed_where(&hm, |x, y| {
             (x - 128.0).abs() < 10.0 || (y - 100.0).abs() < 8.0
         });
@@ -304,7 +287,7 @@ fn no_fixed_vertex_moves() {
 /// A house over a step in the ground: held at 0 to the south, free and 5 m higher to the north.
 fn over_a_step(cell: f32, max_move: f64) -> Result<(Seat, Heightmap, Heightmap), NoHeight> {
     let step = 128.0;
-    let hm = terrain(cell, |_, y| if y <= step { 0.0 } else { 5.0 });
+    let hm = buildings::terrain(SIDE_M, cell, |_, y| if y <= step { 0.0 } else { 5.0 });
     let fixed = fixed_where(&hm, |_, y| y <= step);
     let m = house(0.6, Vec::new());
     let mut all = Ground::new(&hm, &fixed);
@@ -337,7 +320,7 @@ fn a_cut_of_3_m_is_refused_and_allowed_for_a_landmark() {
 
 /// A slope rising to the north, so that the ground before the south door is the lowest.
 fn door_downhill(cell: f32, stairs: bool) -> (Seat, Heightmap) {
-    let hm = terrain(cell, |_, y| 0.12 * y);
+    let hm = buildings::terrain(SIDE_M, cell, |_, y| 0.12 * y);
     let mut entrance = south(0.4);
     entrance.stairs = stairs;
     let m = house(0.6, vec![entrance]);
@@ -370,7 +353,7 @@ fn stairs_allow_more() {
 #[test]
 fn a_door_on_an_upper_floor_does_not_count() {
     for cell in CELLS {
-        let hm = terrain(cell, |_, y| 0.12 * y);
+        let hm = buildings::terrain(SIDE_M, cell, |_, y| 0.12 * y);
         let upper = house(0.6, vec![south(3.0)]);
         let none = house(0.6, Vec::new());
         let at = middle(cell);
@@ -384,7 +367,7 @@ fn a_door_on_an_upper_floor_does_not_count() {
 #[test]
 fn a_house_without_a_known_floor_uses_its_lowest_sill() {
     for cell in CELLS {
-        let hm = terrain(cell, |_, _| 10.0);
+        let hm = buildings::terrain(SIDE_M, cell, |_, _| 10.0);
         let mut m = house(
             0.0,
             vec![south(0.5), door((0.0, 4.0), (0.0, 1.0), 0.1, false)],
@@ -399,7 +382,7 @@ fn a_house_without_a_known_floor_uses_its_lowest_sill() {
 #[test]
 fn a_low_floor_wins_over_a_high_sill() {
     for cell in CELLS {
-        let hm = terrain(cell, |_, _| 10.0);
+        let hm = buildings::terrain(SIDE_M, cell, |_, _| 10.0);
         let m = house(0.1, vec![south(1.0)]);
         let (seat, after) = build(&hm, &put(&m, middle(cell)), MOVE_MAX_M).unwrap();
         assert!(!seat.shaped);
@@ -412,7 +395,7 @@ fn a_low_floor_wins_over_a_high_sill() {
 #[test]
 fn two_neighbours_on_a_slope_share_the_ground_between_them() {
     for cell in CELLS {
-        let hm = terrain(cell, |x, _| 0.22 * x);
+        let hm = buildings::terrain(SIDE_M, cell, |x, _| 0.22 * x);
         let m = house(0.6, Vec::new());
         let (a, b) = (middle(cell), (middle(cell).0 + 12.0, middle(cell).1));
         let mut all = Ground::new(&hm, &free(&hm));
@@ -431,7 +414,7 @@ fn two_neighbours_on_a_slope_share_the_ground_between_them() {
 #[test]
 fn no_ground_above_a_low_floor() {
     for cell in CELLS {
-        let hm = terrain(cell, |x, y| 10.0 + 0.1 * x + (y / 9.0).sin());
+        let hm = buildings::terrain(SIDE_M, cell, |x, y| 10.0 + 0.1 * x + (y / 9.0).sin());
         let m = house(0.1, Vec::new());
         let (seat, after) = build(&hm, &put(&m, middle(cell)), MOVE_MAX_M).unwrap();
         let high = under(&after, middle(cell)).1;
@@ -442,7 +425,7 @@ fn no_ground_above_a_low_floor() {
 #[test]
 fn a_house_with_a_floor_of_0_08_m_stands_0_12_m_over_the_highest_ground() {
     for cell in CELLS {
-        let hm = terrain(cell, |x, _| 0.02 * x);
+        let hm = buildings::terrain(SIDE_M, cell, |x, _| 0.02 * x);
         let m = house(0.08, Vec::new());
         let at = middle(cell);
         let (seat, after) = build(&hm, &put(&m, at), MOVE_MAX_M).unwrap();
@@ -459,7 +442,7 @@ fn a_house_with_a_floor_of_0_08_m_stands_0_12_m_over_the_highest_ground() {
 #[test]
 fn a_barn_with_the_same_floor_stands_level() {
     for cell in CELLS {
-        let hm = terrain(cell, |_, _| 10.0);
+        let hm = buildings::terrain(SIDE_M, cell, |_, _| 10.0);
         let m = model(Category::Barn, (10.0, 8.0), Some(0.08), 1.8, Vec::new());
         let (seat, _) = build(&hm, &put(&m, middle(cell)), MOVE_MAX_M).unwrap();
         assert!((seat.zero_m - 10.0).abs() < 1e-5, "{}", seat.zero_m);
@@ -468,7 +451,7 @@ fn a_barn_with_the_same_floor_stands_level() {
 
 #[test]
 fn a_shed_without_a_foundation_and_floor_still_stands_on_flat_ground() {
-    let hm = terrain(4.0, |_, _| 10.0);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
     let m = model(Category::Shed, (10.0, 8.0), Some(0.0), 0.0, Vec::new());
     let (seat, after) = build(&hm, &put(&m, middle(4.0)), MOVE_MAX_M).unwrap();
     assert!(!seat.shaped);
@@ -480,7 +463,7 @@ fn a_shed_without_a_foundation_and_floor_still_stands_on_flat_ground() {
 fn a_users_house_at_15_percent_stands_and_tells_its_step() {
     for cell in CELLS {
         // beside a street, whose ground is held
-        let hm = terrain(cell, |x, _| 0.15 * x);
+        let hm = buildings::terrain(SIDE_M, cell, |x, _| 0.15 * x);
         let fixed = fixed_where(&hm, |_, y| y <= 3.5 + 1.5 * f64::from(cell));
         let m = house(0.5, vec![south(0.2)]);
         let at = (128.0 + f64::from(cell) / 2.0, 3.5 + 4.0 + 4.0);
@@ -507,7 +490,7 @@ fn a_users_house_at_15_percent_stands_and_tells_its_step() {
 fn a_users_house_gets_its_free_ground_shaped_up_to_a_landmarks_limit() {
     for cell in CELLS {
         let step = 128.0;
-        let hm = terrain(cell, |_, y| if y <= step { 0.0 } else { 5.0 });
+        let hm = buildings::terrain(SIDE_M, cell, |_, y| if y <= step { 0.0 } else { 5.0 });
         let fixed = fixed_where(&hm, |_, y| y <= step);
         let m = house(0.6, Vec::new());
         let mut all = Ground::new(&hm, &fixed);
@@ -526,7 +509,7 @@ fn a_users_house_gets_its_free_ground_shaped_up_to_a_landmarks_limit() {
 fn a_users_house_on_a_mountainside_leaves_the_mountain() {
     for cell in CELLS {
         for grade in [0.7, 1.0] {
-            let hm = terrain(cell, |x, _| grade * x);
+            let hm = buildings::terrain(SIDE_M, cell, |x, _| grade * x);
             let m = house(0.6, Vec::new());
             let at = middle(cell);
             let mut all = Ground::new(&hm, &free(&hm));
@@ -558,7 +541,7 @@ fn a_users_house_on_a_mountainside_leaves_the_mountain() {
 
 #[test]
 fn a_shallow_foundation_under_a_low_floor_tells_its_gap() {
-    let hm = terrain(4.0, |_, _| 10.0);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
     let m = model(Category::Shed, (10.0, 8.0), Some(0.0), 0.0, Vec::new());
     let (seat, _) = build(&hm, &put(&m, middle(4.0)), MOVE_MAX_M).unwrap();
     assert!((seat.gap_m - 0.02).abs() < 1e-5, "{}", seat.gap_m);
@@ -575,7 +558,7 @@ fn a_shallow_foundation_under_a_low_floor_tells_its_gap() {
 #[test]
 fn the_floor_of_one_part_wins_over_the_foundation_of_another() {
     for cell in CELLS {
-        let hm = terrain(cell, |_, _| 10.0);
+        let hm = buildings::terrain(SIDE_M, cell, |_, _| 10.0);
         // no ground over 0.2 m under the zero of the first; the second stands on the ground
         let low = model(Category::House, (10.0, 8.0), Some(0.0), 1.8, Vec::new());
         let shallow = model(Category::House, (10.0, 8.0), Some(0.6), 0.1, Vec::new());
@@ -611,7 +594,7 @@ fn the_floor_of_one_part_wins_over_the_foundation_of_another() {
 fn a_house_beside_a_landmarks_pad_is_not_charged_its_earth() {
     // held at 0 to the south; to the north a mound of 5 m under the landmark, and beside it a hollow that makes the
     // house there shape the ground too
-    let hm = terrain(4.0, |x, y| {
+    let hm = buildings::terrain(SIDE_M, 4.0, |x, y| {
         if y <= 128.0 {
             0.0
         } else if (120.0..=140.0).contains(&x) {
@@ -639,7 +622,7 @@ fn a_house_beside_a_landmarks_pad_is_not_charged_its_earth() {
 
 /// Held at 0 to the south; to the north a mound of 5 m under the first house, and beside it a hollow.
 fn mound_and_hollow() -> (Heightmap, Vec<bool>) {
-    let hm = terrain(4.0, |x, y| {
+    let hm = buildings::terrain(SIDE_M, 4.0, |x, y| {
         if y <= 128.0 {
             0.0
         } else if (120.0..=140.0).contains(&x) {
@@ -681,7 +664,7 @@ fn a_chain_of_houses_does_not_add_up() {
     for case in 2900..3000 {
         let phase = f64::from(case);
         let cell = CELLS[usize::from(case % 2 == 1)];
-        let hm = terrain(cell, |x, y| {
+        let hm = buildings::terrain(SIDE_M, cell, |x, y| {
             100.0
                 + 0.04 * f64::from(case % 9) * x
                 + 0.5 * f64::from(case % 11) * ((x + 7.0 * phase) / 9.0).sin()
@@ -721,7 +704,7 @@ fn small() -> BuildingModel {
 
 #[test]
 fn a_slope_that_never_meets_the_terrain_again_is_too_much_earth() {
-    let hm = terrain(4.0, |x, _| SLOPE * x);
+    let hm = buildings::terrain(SIDE_M, 4.0, |x, _| SLOPE * x);
     let m = small();
     let mut all = Ground::new(&hm, &free(&hm));
     assert_eq!(
@@ -739,7 +722,7 @@ fn shaped_ground_ends_40_m_from_the_pad() {
     let mut shaped = 0;
     // flat, then falling at 1:1.5: the graded slope runs beside the terrain
     for at in -16..=16 {
-        let hm = terrain(4.0, |x, _| 400.0 - SLOPE * (x - 128.0).max(0.0));
+        let hm = buildings::terrain(SIDE_M, 4.0, |x, _| 400.0 - SLOPE * (x - 128.0).max(0.0));
         let m = house(0.6, Vec::new());
         let at = (130.0 + f64::from(at), 130.0);
         let Ok((seat, after)) = build(&hm, &put(&m, at), MOVE_MAX_LANDMARK_M) else {
@@ -761,7 +744,7 @@ fn shaped_ground_ends_40_m_from_the_pad() {
 
 #[test]
 fn a_sill_that_is_no_number_is_no_floor() {
-    let hm = terrain(4.0, |_, _| 10.0);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
     for sill in [f64::NEG_INFINITY, f64::NAN, f64::INFINITY] {
         let mut m = house(
             0.0,
@@ -777,7 +760,7 @@ fn a_sill_that_is_no_number_is_no_floor() {
 fn a_shaped_house_is_allowed_where_the_mean_would_ask_for_too_much() {
     // the mean cuts 2.8 and 2.9 m here, and fills far less than the 2.5 m there are
     for (cell, slope) in [(4.0, 0.31), (16.0, 0.4)] {
-        let hm = terrain(cell, |x, _| slope * x);
+        let hm = buildings::terrain(SIDE_M, cell, |x, _| slope * x);
         let m = house(0.6, Vec::new());
         let at = middle(cell);
         let (seat, after) = build(&hm, &put(&m, at), MOVE_MAX_M).unwrap();
@@ -896,7 +879,7 @@ fn a_shaped_house_takes_the_zero_with_the_least_earth() {
         let cell = CELLS[case % 2];
         let slopes = [random(-0.25, 0.25), random(-0.25, 0.25)];
         let waves = [random(-2.0, 2.0), random(-2.0, 2.0)];
-        let hm = terrain(cell, |x, y| {
+        let hm = buildings::terrain(SIDE_M, cell, |x, y| {
             100.0
                 + slopes[0] * x
                 + slopes[1] * y
@@ -963,7 +946,7 @@ fn a_shaped_house_takes_the_zero_with_the_least_earth() {
 #[test]
 fn a_house_at_the_map_edge_does_not_panic() {
     for cell in CELLS {
-        let mut hm = terrain(cell, |x, _| 0.05 * x);
+        let mut hm = buildings::terrain(SIDE_M, cell, |x, _| 0.05 * x);
         let m = house(0.6, vec![south(0.2)]);
         let side = f64::from(SIDE_M);
         let places = [
@@ -1007,7 +990,9 @@ fn a_house_at_the_map_edge_does_not_panic() {
 /// 1 m under it: a bank beside the house, not under it. 4 m cells only, where a corner of a cell the outline touches is
 /// beside the house; on 16 m cells every corner is one of a cell the outline touches.
 fn bank_beside_the_house() -> (Heightmap, Vec<bool>) {
-    let hm = terrain(4.0, |x, y| if x >= 140.0 { 0.3 * y - 1.0 } else { 0.3 * y });
+    let hm = buildings::terrain(SIDE_M, 4.0, |x, y| {
+        if x >= 140.0 { 0.3 * y - 1.0 } else { 0.3 * y }
+    });
     let fixed = fixed_where(&hm, |x, _| x >= 140.0);
     (hm, fixed)
 }
@@ -1035,7 +1020,7 @@ fn held_ground_under_a_corner_counts_only_where_the_house_is() {
     // the cell to count with its corners, the zero would have to go down there, though no wall stands near it
     let at = middle(4.0);
     let hole = (136.0, 136.0);
-    let hm = terrain(4.0, |x, y| {
+    let hm = buildings::terrain(SIDE_M, 4.0, |x, y| {
         if (x - hole.0).abs() < 1e-9 && (y - hole.1).abs() < 1e-9 {
             9.75
         } else {
@@ -1063,7 +1048,7 @@ fn a_street_through_the_house_still_refuses_it() {
     // a street 5 m under the ground, held, through the middle of the house: no zero fits it and the ground under
     // the walls that is not the street
     let at = middle(4.0);
-    let hm = terrain(4.0, |_, y| {
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, y| {
         if (128.0..=132.0).contains(&y) {
             5.0
         } else {
@@ -1081,17 +1066,6 @@ fn a_street_through_the_house_still_refuses_it() {
 }
 
 /// A shape kept free, with nothing else around it.
-fn kept(kind: KeepKind, outline: Outline) -> KeptShape {
-    KeptShape {
-        kind,
-        outline,
-        trees_m: 0.0,
-        bushes_m: 0.0,
-        crown_air_m: None,
-        way: None,
-    }
-}
-
 /// What surrounds a road along `line`, `half` m to each side.
 fn road(line: &[Point], half: f64) -> Surroundings {
     let mut around = Surroundings::default();
@@ -1133,7 +1107,7 @@ fn the_ground_under_a_road_is_held_and_no_more() {
     ];
     for cell in CELLS {
         for (line, half) in lines {
-            let hm = terrain(cell, |x, y| 100.0 + 0.2 * x + 0.1 * y);
+            let hm = buildings::terrain(SIDE_M, cell, |x, y| 100.0 + 0.2 * x + 0.1 * y);
             let held = held_ground(&hm, &road(&line, half));
             assert!(held.iter().any(|&h| h), "{cell} {line:?}");
             // every free vertex 5 m up
@@ -1170,7 +1144,7 @@ fn the_ground_under_a_road_is_held_and_no_more() {
 fn a_vertex_beside_an_axis_parallel_road_is_free() {
     for cell in CELLS {
         let half = 1.5;
-        let hm = terrain(cell, |_, _| 10.0);
+        let hm = buildings::terrain(SIDE_M, cell, |_, _| 10.0);
         let held = held_ground(&hm, &road(&[(10.0, 0.0), (246.0, 0.0)], half));
         let c = f64::from(cell);
         let edge = half + ROAD_HOLD_M;
@@ -1194,7 +1168,7 @@ fn a_vertex_beside_an_axis_parallel_road_is_free() {
 #[test]
 fn rails_water_lots_and_models_hold_their_ground() {
     for cell in CELLS {
-        let hm = terrain(cell, |_, _| 10.0);
+        let hm = buildings::terrain(SIDE_M, cell, |_, _| 10.0);
         let c = f64::from(cell);
         // a rail bed: half its width and one and a half cells
         let mut around = Surroundings::default();
@@ -1273,7 +1247,7 @@ fn a_placed_model_holds_the_ground_it_lies_on() {
     let hi = (140.0, 130.0);
     for cell in CELLS {
         let c = f64::from(cell);
-        let hm = terrain(cell, |x, y| 100.0 + 0.2 * x + 0.1 * y);
+        let hm = buildings::terrain(SIDE_M, cell, |x, y| 100.0 + 0.2 * x + 0.1 * y);
         let mut around = Surroundings::default();
         around.kept.push(kept(
             KeepKind::PlacedModel,
@@ -1317,7 +1291,7 @@ fn a_bent_road_keeps_its_surface_and_the_wedge() {
     let half = 3.0;
     for cell in CELLS {
         let c = f64::from(cell);
-        let hm = terrain(cell, |x, y| 100.0 + 0.2 * x + 0.1 * y);
+        let hm = buildings::terrain(SIDE_M, cell, |x, y| 100.0 + 0.2 * x + 0.1 * y);
         let held = held_ground(&hm, &road(&[west, bend, north], half));
         assert!(held.iter().any(|&h| h), "{cell}");
         let moved = lifted(&hm, &held, 5.0);
@@ -1365,7 +1339,7 @@ fn a_deck_holds_the_ground_under_it() {
     let lo = (60.0, 96.0);
     let hi = (100.0, 104.0);
     for cell in CELLS {
-        let hm = terrain(cell, |x, y| 100.0 + 0.2 * x + 0.1 * y);
+        let hm = buildings::terrain(SIDE_M, cell, |x, y| 100.0 + 0.2 * x + 0.1 * y);
         let around = deck(Outline::Ring {
             outer: vec![lo, (hi.0, lo.1), hi, (lo.0, hi.1)],
             holes: Vec::new(),
@@ -1408,7 +1382,7 @@ fn a_deck_holds_the_ground_under_it() {
 
 #[test]
 fn check_tells_ground_inside_and_a_hanging_foundation() {
-    let hm = terrain(4.0, |_, _| 10.0);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
     let m = house(0.5, Vec::new());
     let parts = put(&m, middle(4.0));
     assert_eq!(check(&hm, &parts, 10.0), None);
@@ -1425,7 +1399,7 @@ fn check_tells_ground_inside_and_a_hanging_foundation() {
 #[test]
 fn a_palace_stands_on_one_height() {
     for cell in CELLS {
-        let hm = terrain(cell, |x, _| 0.06 * x);
+        let hm = buildings::terrain(SIDE_M, cell, |x, _| 0.06 * x);
         let m = house(0.6, vec![south(0.2)]);
         let at = middle(cell);
         let parts: Vec<Placed> = [-10.0, 0.0, 10.0]
@@ -1454,7 +1428,7 @@ fn a_palace_stands_on_one_height() {
 /// A random terrain of three waves and slopes.
 fn waves(cell: f32, shape: [f64; 5]) -> Heightmap {
     let [east, north, long, wide, small] = shape;
-    terrain(cell, |x, y| {
+    buildings::terrain(SIDE_M, cell, |x, y| {
         east * x
             + north * y
             + long * (x / 23.0).sin()

@@ -26,6 +26,11 @@ use naves_core::objects::{OrphanedEdit, Override, PinnedEdit};
 use naves_core::project::{Project, Scale};
 use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
 
+#[path = "common/buildings.rs"]
+mod buildings;
+
+use buildings::{site, tags_of};
+
 struct Map {
     project: Project,
     frame: MapGeo,
@@ -135,12 +140,6 @@ impl Map {
     fn read(&self) -> ReadSites {
         read_sites(&self.osm, &self.frame, self.scale())
     }
-}
-
-fn tags_of(tags: &[(&str, &str)]) -> BTreeMap<String, String> {
-    tags.iter()
-        .map(|&(k, v)| (k.to_string(), v.to_string()))
-        .collect()
 }
 
 fn rect((x, y): (f64, f64), width: f64, depth: f64) -> Vec<(f64, f64)> {
@@ -992,24 +991,6 @@ fn model(path: &str, category: Category, width: f64, depth: f64) -> BuildingMode
         usage: Vec::new(),
         loot: false,
         archive: "a.pbo".to_string(),
-    }
-}
-
-/// The building way `n` of `width` by `depth` real metres at `at`.
-fn site(n: i64, at: (f64, f64), width: f64, depth: f64, tags: &[(&str, &str)]) -> Site {
-    Site {
-        id: BuildingId::Way(n),
-        rect: Rect {
-            centre: at,
-            along: (1.0, 0.0),
-            half: (width / 2.0, depth / 2.0),
-        },
-        long_m: width.max(depth),
-        area_m2: width * depth,
-        tags: tags_of(tags),
-        around: None,
-        farmyard: None,
-        inside: Vec::new(),
     }
 }
 

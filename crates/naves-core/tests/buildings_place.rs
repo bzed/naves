@@ -20,6 +20,11 @@ use naves_core::buildings::{
 use naves_core::flat::{Point, Rect, overlap_area, push};
 use naves_core::heightmap::Heightmap;
 use naves_core::surround::{BuiltLine, KeepKind, KeptShape, LineKind, Outline, Surroundings};
+
+#[path = "common/buildings.rs"]
+mod buildings;
+
+use buildings::{SIDE_M, kept};
 use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, RngSeed};
 
@@ -49,17 +54,6 @@ fn item(site: usize, wish: Rect, reach_m: f64, worth: f64) -> Item {
         reach_m,
         worth,
         row_house: false,
-    }
-}
-
-fn kept(kind: KeepKind, outline: Outline) -> KeptShape {
-    KeptShape {
-        kind,
-        outline,
-        trees_m: 0.0,
-        bushes_m: 0.0,
-        crown_air_m: None,
-        way: None,
     }
 }
 
@@ -1002,31 +996,6 @@ proptest! {
 
 // ---- a group on the real ground (part 4) ----
 
-/// The side of the test maps in metres.
-const SIDE_M: f32 = 256.0;
-
-/// A terrain of `cell` metres with a height for every vertex.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "small whole numbers"
-)]
-fn terrain(cell: f32, height: impl Fn(f64, f64) -> f64) -> Heightmap {
-    let size = (SIDE_M / cell) as u32 + 1;
-    let mut h = Vec::new();
-    for row in 0..size {
-        for col in 0..size {
-            let c = f64::from(cell);
-            h.push(height(f64::from(col) * c, f64::from(row) * c) as f32);
-        }
-    }
-    Heightmap {
-        size,
-        cell_m: cell,
-        h,
-    }
-}
-
 fn free_ground(hm: &Heightmap) -> Vec<bool> {
     vec![false; hm.h.len()]
 }
@@ -1091,7 +1060,7 @@ fn stood(build: &Build<'_>) -> Option<(Point, f64)> {
 #[test]
 fn neighbours_on_a_slope_do_not_lose_each_other() {
     // 16 m cells and a slope to the north: what one house takes of the ground is what the other one needs
-    let hm = terrain(16.0, |_, y| 0.25 * y);
+    let hm = buildings::terrain(SIDE_M, 16.0, |_, y| 0.25 * y);
     let models = [house_model("a.p3d", 10.0, 8.0, 6.0)];
     let set = ModelSet::new(&models);
     let items = [
@@ -1168,7 +1137,7 @@ fn a_house_that_fits_nowhere_gets_a_lower_model() {
         Vec::new(),
     ));
     let mut space = Space::new(&around, MAP);
-    let hm = terrain(4.0, |_, _| 10.0);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
     let mut ground = Ground::new(&hm, &free_ground(&hm));
     let models = [
         house_model("a.p3d", 10.0, 8.0, 6.0),
@@ -1217,7 +1186,7 @@ fn stands_as(build: &Build<'_>) -> Option<String> {
 fn another_model_is_neither_much_smaller_nor_larger_than_the_building() {
     // Ruling 63: a stepped model has each side at most 1.25 times and at least 0.5 times the side of the real
     // building, long with long and short with short; a landmark may be much smaller, a palace has no limit.
-    let hm = terrain(4.0, |_, _| 10.0);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
     // 8 by 13 m is deeper than the 8 m the lots leave: whatever stands in its place has been stepped to
     let chosen = house_model("a.p3d", 8.0, 13.0, 7.0);
     // 0.5 by 0.375 of a real 10 by 8 m building, and 1.4 by 0.5 of it
@@ -1259,7 +1228,7 @@ fn another_model_is_neither_much_smaller_nor_larger_than_the_building() {
 #[test]
 fn a_stand_in_as_tall_as_the_first_is_tried() {
     // Ruling 64: height is of no account for the models that may stand in; only the outline helps with room and ground
-    let hm = terrain(4.0, |_, _| 10.0);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
     // 10 by 13 m is deeper than the 8 m the lots leave, and taller than both models that could stand in
     let first = house_model("first.p3d", 10.0, 13.0, 6.0);
     // allowed, and taller than the first one: found only when height is not the order of the search
@@ -1279,7 +1248,7 @@ fn a_stand_in_as_tall_as_the_first_is_tried() {
 
 #[test]
 fn what_is_taken_is_what_stands() {
-    let hm = terrain(4.0, |x, y| 10.0 + 0.12 * x + 0.08 * y);
+    let hm = buildings::terrain(SIDE_M, 4.0, |x, y| 10.0 + 0.12 * x + 0.08 * y);
     let models = [house_model("a.p3d", 10.0, 8.0, 6.0)];
     let set = ModelSet::new(&models);
     let mut around = Surroundings::default();
@@ -1327,7 +1296,7 @@ fn what_is_taken_is_what_stands() {
 
 #[test]
 fn the_group_does_not_depend_on_the_order() {
-    let hm = terrain(4.0, |x, _| 10.0 + 0.1 * x);
+    let hm = buildings::terrain(SIDE_M, 4.0, |x, _| 10.0 + 0.1 * x);
     let models = [
         house_model("a.p3d", 10.0, 8.0, 6.0),
         house_model("b.p3d", 8.0, 6.0, 4.0),
