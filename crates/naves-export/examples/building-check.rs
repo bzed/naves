@@ -17,6 +17,9 @@
 //! build will (design 6.7): the roads, rails, water, lots and placed models as obstacles, each group spread where the
 //! ground takes it, then given its height and taken. It prints by kind of group who stays at their place, how far the
 //! others move, who is dropped and why, what overlaps (nothing must) and the time. Nothing is written to the project.
+//! With `NAVES_BUILDING_VARIANTS` set it also places step 5 once per variant — the earth a building may move, its reach,
+//! the ground holding nothing — four at a time, a row for each, and says how the farms fare by the grade of the ground
+//! they sit on.
 //!
 //! `heights` gives every main building a height (design 6.8) where it is on the map, alone, with all ground free (no
 //! roads), and counts by kind of group those that need no earth, some, or get none; a refused one is tried up to
@@ -70,11 +73,11 @@ use naves_core::buildings::network::{
     service_roads, street_classes,
 };
 use naves_core::buildings::{
-    Build, BuildingId, BuildingModel, Built, Category, Ground, Group, GroupItem, GroupKind, Item,
-    MOVE_MAX_LANDMARK_M, MOVE_MAX_M, ModelSet, NoHeight, NoPlace, Obstacle, Part, Placed, Role,
-    Seat, Shape, Site, Space, Standing, best_yaw, category, check, fits, footprint, groups,
-    held_ground, palace, palace_places, palace_shape, place_group, provisional, read_sites, roles,
-    shorter, smaller, stand_ins, touching, vary, whole, worth, zero_at,
+    Build, BuildingId, BuildingModel, Built, Category, EarthReport, Ground, Group, GroupItem,
+    GroupKind, Item, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, ModelSet, NoHeight, NoPlace, Obstacle, Part,
+    Placed, Role, Seat, Shape, Site, Space, Standing, best_yaw, category, check, fits, footprint,
+    groups, held_ground, palace, palace_places, palace_shape, place_group, provisional, read_sites,
+    roles, shorter, smaller, stand_ins, touching, vary, whole, worth, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::dem::Dem;
@@ -1389,6 +1392,16 @@ fn place(dir: &Path) -> Result<()> {
     }
     println!("items {items_all}");
     let no_models = ModelSet::new(&[]);
+    let step_over = Step {
+        space: &start_space,
+        ground: &held,
+        open: &open,
+        set: &set,
+        models: catalog.models(),
+        no_models: &no_models,
+        roles: &all_roles,
+        map,
+    };
     let mut wishes = Wishes::default();
     for (n, step) in steps().iter().copied().enumerate() {
         if !matches!(step, 4 | 5) {
@@ -1403,16 +1416,11 @@ fn place(dir: &Path) -> Result<()> {
             &counts,
             // the wishes are of the ground and the space before any group: measured in the first step
             (n == 0).then_some(&mut wishes),
-            &Step {
-                space: &start_space,
-                ground: &held,
-                open: &open,
-                set: &set,
-                models: catalog.models(),
-                no_models: &no_models,
-                roles: &all_roles,
-            },
+            &step_over,
         );
+    }
+    if std::env::var("NAVES_BUILDING_VARIANTS").is_ok() {
+        variants(&prepared, &step_over);
     }
     Ok(())
 }
@@ -1428,31 +1436,100 @@ struct Step<'s, 'm> {
     set: &'s ModelSet<'m>,
     /// All the models of the catalogue, to count what the rule leaves out.
     models: &'s [BuildingModel],
+    /// The terrain as built: what the ground of a building was put above.
+    map: &'s Heightmap,
     /// No model at all: a building keeps the one it was chosen with.
     no_models: &'s ModelSet<'m>,
     /// The part each site plays in its group.
     roles: &'s [Role],
 }
 
-/// Places all groups once, in the order of the plan, and prints the table of Task 12 for this step.
+/// How a variant differs from the rules as they are: the earth a building may move (a landmark keeps its 4 m), the
+/// reach of its wish, and whether the ground holds anything at all.
+#[derive(Clone, Copy)]
+struct Tweaks {
+    earth: Option<f64>,
+    reach: Option<f64>,
+    open: bool,
+}
+
+impl Tweaks {
+    /// The rules as they are.
+    const NONE: Self = Self {
+        earth: None,
+        reach: None,
+        open: false,
+    };
+}
+
+/// What one run over all groups of a step gave, before anything is printed.
+struct StepRun {
+    numbers: BTreeMap<(String, &'static str), Numbers>,
+    groups_kept: BTreeMap<String, (usize, usize)>,
+    /// Of each kind of group: how many buildings stand, and how many there are.
+    by_kind: BTreeMap<String, (usize, usize)>,
+    crossed: usize,
+    on_something: usize,
+    another: usize,
+    stood_share: Vec<f64>,
+    chosen_share: Vec<f64>,
+    stood_plain: Vec<f64>,
+    landmark_steps: usize,
+    passed_over: usize,
+    no_allowed: usize,
+    free_wall: usize,
+    left_out: usize,
+    longest_list: usize,
+    refused_fixed: usize,
+    refused_earth: usize,
+    refused_there: usize,
+    refused_open: usize,
+    refused_by: BTreeMap<&'static str, usize>,
+    overlaps: usize,
+    faults: usize,
+    earth: EarthReport,
+    face_s: f64,
+    place_s: f64,
+    /// How far each building that stands moved from its wish.
+    moved: Vec<f64>,
+    /// Whether each building of `prepared`, in that order, stands.
+    kept: Vec<bool>,
+    /// How far the zero of each building that stands was put above the untouched terrain.
+    above: Vec<f64>,
+}
+
+/// The earth a building may move: its own, or the one a variant allows, but a landmark keeps its 4 m.
+fn earth_of(building: &Candidate<'_>, tweaks: Tweaks) -> f64 {
+    if building.landmark {
+        building.max_move_m
+    } else {
+        tweaks.earth.unwrap_or(building.max_move_m)
+    }
+}
+
+/// Places all groups of a step once, in the order of the plan, and gives what the table of Task 12 is made of.
 #[expect(
     clippy::too_many_lines,
     clippy::indexing_slicing,
     reason = "a developer tool; every index is one of the buildings placed"
 )]
-fn run_step<'s, 'm>(
+fn place_groups<'m>(
     step: u32,
     prepared: &[Prepared<'m>],
-    counts: &BTreeMap<(String, &'static str), (usize, usize)>,
     mut wishes: Option<&mut Wishes>,
-    step_over: &Step<'s, 'm>,
-) {
-    println!("--- step {step} ---");
-    let mut wishes = wishes.take();
-    let mut ground = step_over.ground.clone();
+    step_over: &Step<'_, 'm>,
+    tweaks: Tweaks,
+) -> StepRun {
+    let mut ground = if tweaks.open {
+        step_over.open.clone()
+    } else {
+        step_over.ground.clone()
+    };
     let mut space = step_over.space.clone();
+    let reach = tweaks.reach.unwrap_or(30.0);
     let mut numbers: BTreeMap<(String, &'static str), Numbers> = BTreeMap::new();
     let mut groups_kept: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut by_kind: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let (mut crossed, mut on_something, mut another) = (0_usize, 0_usize, 0_usize);
     // of the buildings another model stands for, and of the models chosen first for them, the share of the real area
     let mut stood_share: Vec<f64> = Vec::new();
@@ -1466,6 +1543,9 @@ fn run_step<'s, 'm>(
     let mut refused_by: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut taken: Vec<(Rect, bool)> = Vec::new();
     let mut seated: Vec<(Vec<Placed<'m>>, Seat)> = Vec::new();
+    let mut kept_flags: Vec<bool> = Vec::new();
+    let mut moved: Vec<f64> = Vec::new();
+    let mut above: Vec<f64> = Vec::new();
     let mut face_s = 0.0;
     let started = Instant::now();
     for prep in prepared {
@@ -1485,7 +1565,7 @@ fn run_step<'s, 'm>(
             let item = Item {
                 site: building.site,
                 wish: footprint(&building.shape, building.centre, yaw),
-                reach_m: 30.0,
+                reach_m: reach,
                 worth: building.worth,
                 row_house: building.row_house,
             };
@@ -1502,7 +1582,7 @@ fn run_step<'s, 'm>(
                 road: building.to_road,
                 yard: building.yard,
                 built: building.built.clone(),
-                max_move_m: building.max_move_m,
+                max_move_m: earth_of(building, tweaks),
                 landmark: building.landmark,
                 yaw,
             });
@@ -1518,6 +1598,7 @@ fn run_step<'s, 'm>(
         let built = place_group(&group, &mut space, &mut ground, models);
         let mut kept = 0_usize;
         for (building, what) in group.iter().zip(&built) {
+            kept_flags.push(matches!(what, Build::Stands { .. }));
             let part = part_of(step_over.roles, building.item.site);
             let count = numbers.entry((prep.kind.clone(), part)).or_default();
             if step >= 5
@@ -1577,15 +1658,17 @@ fn run_step<'s, 'm>(
                         );
                         taken.push((rect, building.item.row_house));
                     }
+                    let (col, row) = vertex_at(step_over.map, *centre);
+                    above.push((seat.zero_m - f64::from(step_over.map.at(col, row))).abs());
                     seated.push((standing.placed(*centre, *yaw), seat.clone()));
                     if standing.path() != building.built.path() {
                         count.another += 1;
                         another += 1;
                     }
-                    count.moved.push(
-                        (centre.0 - building.item.wish.centre.0)
-                            .hypot(centre.1 - building.item.wish.centre.1),
-                    );
+                    let away = (centre.0 - building.item.wish.centre.0)
+                        .hypot(centre.1 - building.item.wish.centre.1);
+                    count.moved.push(away);
+                    moved.push(away);
                 }
                 Build::Dropped(why) => {
                     match why {
@@ -1628,6 +1711,9 @@ fn run_step<'s, 'm>(
         let of = groups_kept.entry(prep.kind.clone()).or_default();
         of.0 += 1;
         of.1 += usize::from(kept * 5 >= group.len() * 4);
+        let kind = by_kind.entry(prep.kind.clone()).or_default();
+        kind.0 += kept;
+        kind.1 += group.len();
     }
     let place_s = started.elapsed().as_secs_f64();
     let (finished, earth) = ground.finish();
@@ -1642,6 +1728,54 @@ fn run_step<'s, 'm>(
             .filter(|(b, _)| overlap_area(a, b) > 0.01)
             .count();
     }
+    StepRun {
+        numbers,
+        groups_kept,
+        by_kind,
+        crossed,
+        on_something,
+        another,
+        stood_share,
+        chosen_share,
+        stood_plain,
+        landmark_steps,
+        passed_over,
+        no_allowed,
+        free_wall,
+        left_out,
+        longest_list,
+        refused_fixed,
+        refused_earth,
+        refused_there,
+        refused_open,
+        refused_by,
+        overlaps,
+        faults,
+        earth,
+        face_s,
+        place_s,
+        moved,
+        kept: kept_flags,
+        above,
+    }
+}
+
+/// Places all groups once, in the order of the plan, and prints the table of Task 12 for this step.
+fn run_step<'m>(
+    step: u32,
+    prepared: &[Prepared<'m>],
+    counts: &BTreeMap<(String, &'static str), (usize, usize)>,
+    mut wishes: Option<&mut Wishes>,
+    step_over: &Step<'_, 'm>,
+) {
+    println!("--- step {step} ---");
+    let mut run = place_groups(
+        step,
+        prepared,
+        wishes.as_deref_mut(),
+        step_over,
+        Tweaks::NONE,
+    );
     if let Some(wishes) = wishes.as_mut() {
         wishes.print();
     }
@@ -1652,7 +1786,7 @@ fn run_step<'s, 'm>(
             without,
             ..Placing::default()
         };
-        if let Some(count) = numbers.get(&(kind.clone(), part)) {
+        if let Some(count) = run.numbers.get(&(kind.clone(), part)) {
             tally.moved.clone_from(&count.moved);
             tally.no_room.clone_from(&count.no_room);
             tally.no_standing = count.no_standing;
@@ -1673,51 +1807,307 @@ fn run_step<'s, 'm>(
         println!("{kind}: {}", tally.line());
     }
     println!(
-        "groups that keep at least 80 % of their buildings (groups, of those): {groups_kept:?}"
+        "groups that keep at least 80 % of their buildings (groups, of those): {:?}",
+        run.groups_kept
     );
     println!(
-        "overlaps: {overlaps}; on a road, rail, water or lot: {on_something}; crossed a road: {crossed}; \
-         ground faults: {faults}"
+        "overlaps: {}; on a road, rail, water or lot: {}; crossed a road: {}; ground faults: {}",
+        run.overlaps, run.on_something, run.crossed, run.faults
     );
     println!(
         "pads {}, cut {:.0} m3, fill {:.0} m3, worst {:.2} m",
-        earth.pads, earth.cut_m3, earth.fill_m3, earth.worst_m
+        run.earth.pads, run.earth.cut_m3, run.earth.fill_m3, run.earth.worst_m
     );
     let mut room = 0;
     let mut no_ground = 0;
-    for count in numbers.values() {
+    for count in run.numbers.values() {
         room += count.no_room.values().sum::<usize>();
         no_ground += count.no_standing;
     }
     println!(
-        "another model {another}; the road beside a refused one {refused_by:?}; refused for room {room}, \
-         for ground {no_ground}; facing {face_s:.3} s, place {place_s:.3} s"
+        "another model {}; the road beside a refused one {:?}; refused for room {room}, \
+         for ground {no_ground}; facing {:.3} s, place {:.3} s",
+        run.another, run.refused_by, run.face_s, run.place_s
     );
     if step >= 5 {
         shares(
             "another model stands, its area as a share of the real building's",
-            &mut stood_share,
+            &mut run.stood_share,
         );
         shares(
             "the model chosen first, its area as a share of the real building's",
-            &mut chosen_share,
+            &mut run.chosen_share,
         );
         println!(
-            "of those with a real building of no size, whose model is free: {free_wall}; of the others, \
-             {landmark_steps} are landmarks, which only the upper limit holds"
+            "of those with a real building of no size, whose model is free: {}; of the others, \
+             {} are landmarks, which only the upper limit holds",
+            run.free_wall, run.landmark_steps
         );
         shares(
             "and without the landmarks, its area as a share of the real building's",
-            &mut stood_plain,
+            &mut run.stood_plain,
         );
         println!(
-            "a model left out of the list {left_out} in {passed_over} buildings; the longest list {longest_list}; \
-             dropped because the list was empty {no_allowed}"
+            "a model left out of the list {} in {} buildings; the longest list {}; dropped because the \
+             list was empty {}",
+            run.left_out, run.passed_over, run.longest_list, run.no_allowed
         );
         println!(
-            "refused for ground, at its wish on the ground before the groups: fixed {refused_fixed}, too much \
-             earth {refused_earth}, would stand there {refused_there}, would stand with nothing held {refused_open}"
+            "refused for ground, at its wish on the ground before the groups: fixed {}, too much earth {}, \
+             would stand there {}, would stand with nothing held {}",
+            run.refused_fixed, run.refused_earth, run.refused_there, run.refused_open
         );
+    }
+}
+
+/// The variants the maintainer asked for, in order: what each changes against the rules as they are. `V6`, the
+/// smallest side at 0.4 instead of 0.5, is not here: it would need a parameter of `stand_ins`, which is a rule of the
+/// library, not of this tool.
+const VARIANTS: [(&str, Tweaks); 8] = [
+    ("V0 the rules as they are", Tweaks::NONE),
+    (
+        "V1 earth 3.0 m",
+        Tweaks {
+            earth: Some(3.0),
+            ..Tweaks::NONE
+        },
+    ),
+    (
+        "V2 earth 3.5 m",
+        Tweaks {
+            earth: Some(3.5),
+            ..Tweaks::NONE
+        },
+    ),
+    (
+        "V3 earth 4.0 m",
+        Tweaks {
+            earth: Some(4.0),
+            ..Tweaks::NONE
+        },
+    ),
+    (
+        "V4 reach 45 m",
+        Tweaks {
+            reach: Some(45.0),
+            ..Tweaks::NONE
+        },
+    ),
+    (
+        "V5 reach 60 m",
+        Tweaks {
+            reach: Some(60.0),
+            ..Tweaks::NONE
+        },
+    ),
+    (
+        "V7 earth 3.5 m and reach 45 m",
+        Tweaks {
+            earth: Some(3.5),
+            reach: Some(45.0),
+            ..Tweaks::NONE
+        },
+    ),
+    (
+        "V8 nothing held (the upper bound)",
+        Tweaks {
+            open: true,
+            ..Tweaks::NONE
+        },
+    ),
+];
+
+/// Step 5 for every variant, four at a time, and a row for each; then what holds the farms back, for the rules as they
+/// are.
+fn variants<'m>(prepared: &[Prepared<'m>], step_over: &Step<'_, 'm>) {
+    println!("--- the variants of step 5 ---");
+    let started = Instant::now();
+    let mut results: Vec<Option<StepRun>> = (0..VARIANTS.len()).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let mut at = 0_usize;
+        while at < VARIANTS.len() {
+            let mut handles = Vec::new();
+            for i in at..(at + 4).min(VARIANTS.len()) {
+                let Some((_, tweaks)) = VARIANTS.get(i) else {
+                    continue;
+                };
+                let tweaks = *tweaks;
+                handles.push((
+                    i,
+                    scope.spawn(move || place_groups(5, prepared, None, step_over, tweaks)),
+                ));
+            }
+            for (i, handle) in handles {
+                if let Some(slot) = results.get_mut(i) {
+                    *slot = handle.join().ok();
+                }
+            }
+            at += 4;
+        }
+    });
+    for (i, (name, _)) in VARIANTS.iter().enumerate() {
+        match results.get_mut(i).and_then(Option::as_mut) {
+            Some(run) => println!("{name}: {}", run.row()),
+            None => println!("{name}: the run failed"),
+        }
+    }
+    println!("the variants took {:.1} s", started.elapsed().as_secs_f64());
+    if let Some(first) = results.get_mut(0).and_then(Option::as_mut) {
+        farm_grades(prepared, step_over.map, &first.kept);
+    }
+}
+
+impl StepRun {
+    /// One row for the table of the variants.
+    fn row(&mut self) -> String {
+        self.moved.sort_by(f64::total_cmp);
+        self.above.sort_by(f64::total_cmp);
+        let at = |v: &[f64], share: usize| {
+            v.get(v.len().saturating_sub(1) * share / 100)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let (kept_all, all) = self
+            .by_kind
+            .values()
+            .fold((0_usize, 0_usize), |s, v| (s.0 + v.0, s.1 + v.1));
+        let share = |kept: usize, of: usize| 100.0 * kept as f64 / of.max(1) as f64;
+        let kind = |name: &str| {
+            let (kept, of) = self.by_kind.get(name).copied().unwrap_or((0, 0));
+            format!("{kept}/{of} ({:.0} %)", share(kept, of))
+        };
+        let group = |name: &str| {
+            let (groups, keeping) = self.groups_kept.get(name).copied().unwrap_or((0, 0));
+            format!("{keeping}/{groups}")
+        };
+        let moved = &self.moved;
+        let above = &self.above;
+        let no_room: usize = self
+            .numbers
+            .values()
+            .map(|n| n.no_room.values().sum::<usize>())
+            .sum();
+        let no_ground: usize = self.numbers.values().map(|n| n.no_standing).sum();
+        format!(
+            "kept {kept_all}/{all} ({:.0} %), Farm {}, Single {}, groups keeping 80 % Farm {}, Single {}, \
+             no room {no_room}, no ground {no_ground}, moved {:.1}/{:.1}/{:.1} m (median/90 %/max), pads {}, \
+             cut {:.0} m3, fill {:.0} m3, zero {:.2} m above the terrain at 90 %, {:.2} m at most, checks \
+             {} overlap, {} on something, {} crossing, {} ground fault",
+            share(kept_all, all),
+            kind("Farm"),
+            kind("Single"),
+            group("Farm"),
+            group("Single"),
+            at(moved, 50),
+            at(moved, 90),
+            at(moved, 100),
+            self.earth.pads,
+            self.earth.cut_m3,
+            self.earth.fill_m3,
+            at(above, 90),
+            at(above, 100),
+            self.overlaps,
+            self.on_something,
+            self.crossed,
+            self.faults,
+        )
+    }
+}
+
+/// How the farms fare by the mean grade of the terrain over their box: how many buildings they have, and how many of
+/// them stand with the rules as they are.
+fn farm_grades(prepared: &[Prepared<'_>], map: &Heightmap, kept: &[bool]) {
+    let names = ["under 10 %", "10 to 20 %", "20 to 30 %", "over 30 %"];
+    let mut classes = [(0_usize, 0_usize); 4];
+    let mut at = 0_usize;
+    for prep in prepared {
+        let first = at;
+        at += prep.buildings.len();
+        if prep.kind != "Farm" {
+            continue;
+        }
+        let (mut low, mut high) = (
+            (f64::INFINITY, f64::INFINITY),
+            (f64::NEG_INFINITY, f64::NEG_INFINITY),
+        );
+        for building in &prep.buildings {
+            for corner in building.wall.corners() {
+                low = (low.0.min(corner.0), low.1.min(corner.1));
+                high = (high.0.max(corner.0), high.1.max(corner.1));
+            }
+        }
+        let grade = if low.0.is_finite() && high.0.is_finite() {
+            mean_grade(map, low, high)
+        } else {
+            0.0
+        };
+        let class = if grade < 10.0 {
+            0
+        } else if grade < 20.0 {
+            1
+        } else if grade < 30.0 {
+            2
+        } else {
+            3
+        };
+        for i in 0..prep.buildings.len() {
+            let Some(counted) = classes.get_mut(class) else {
+                continue;
+            };
+            counted.1 += 1;
+            counted.0 += usize::from(kept.get(first + i).copied().unwrap_or(false));
+        }
+    }
+    for (class, (stood, all)) in classes.iter().enumerate() {
+        let name = names.get(class).copied().unwrap_or("?");
+        println!(
+            "farms on ground {name}: {stood} of {all} buildings stand ({:.0} %)",
+            100.0 * *stood as f64 / (*all).max(1) as f64
+        );
+    }
+}
+
+/// The vertex nearest a point of the map.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a developer tool; a vertex index from a map metre, never negative"
+)]
+fn vertex_at(map: &Heightmap, at: Point) -> (u32, u32) {
+    let cell = f64::from(map.cell_m).max(1e-3);
+    let col = (at.0 / cell).round().max(0.0) as u32;
+    let row = (at.1 / cell).round().max(0.0) as u32;
+    (col, row)
+}
+
+/// The mean grade of the untouched terrain over a box, in percent: how much it rises from one vertex to the next, both
+/// ways, on average.
+fn mean_grade(map: &Heightmap, low: Point, high: Point) -> f64 {
+    let (c0, r0) = vertex_at(map, low);
+    let (c1, r1) = vertex_at(map, high);
+    if c1 <= c0 || r1 <= r0 {
+        return 0.0;
+    }
+    let cell = f64::from(map.cell_m).max(1e-3);
+    let mut sum = 0.0;
+    let mut count = 0_usize;
+    for row in r0..=r1 {
+        for col in c0..=c1 {
+            let here = f64::from(map.at(col, row));
+            if col < c1 {
+                sum += (f64::from(map.at(col + 1, row)) - here).abs();
+                count += 1;
+            }
+            if row < r1 {
+                sum += (f64::from(map.at(col, row + 1)) - here).abs();
+                count += 1;
+            }
+        }
+    }
+    if count == 0 {
+        0.0
+    } else {
+        100.0 * sum / (cell * count as f64)
     }
 }
 
