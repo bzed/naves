@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 
 use naves_core::buildings::network::{RoadRule, StreetClass, street_classes};
 use naves_core::buildings::{
-    BuildingId, BuildingModel, BuildingPlan, BuildingsBuilt, Category, DropReason, Entrance,
+    BuildingId, BuildingModel, BuildingPlan, BuildingsBuilt, Built, Category, DropReason, Entrance,
     EntranceKind, Fault, GroupKind, LANDMARK_REACH_M, Obstacle, PlaceInput, PlacedBuilding,
     PlanInput, REACH_M, ReadSites, Role, Site, SkippedSites, UserSite, UserSites, centre_at,
     check_built, place, plan,
@@ -912,5 +912,72 @@ fn a_building_on_a_road_is_a_fault_and_a_hair_beside_it_is_not() {
         check_built(&built, &bed.around, &bed.models, MAP_M),
         [(BuildingId::Way(1), Fault::On(Obstacle::SmallRoad))],
         "only the one on the road is a fault"
+    );
+}
+
+#[test]
+fn a_users_object_outside_the_catalogue_is_in_the_way() {
+    let mut bed = Bed::new();
+    // the user put an object of the game in the middle of a house of ours
+    bed.house(1, (1000.0, 1000.0), 10.0, 8.0);
+    bed.house(2, (1000.0, 1000.0), 10.0, 8.0);
+    bed.user.by_id.insert(
+        BuildingId::Way(2),
+        UserSite::Put {
+            at: (1000.0, 1000.0),
+            yaw: 0.0,
+            model: "dz/something_else.p3d".to_string(),
+        },
+    );
+    let (_, built) = bed.built();
+    let object = placed(&built, BuildingId::Way(2));
+    assert_eq!(object.len(), 1, "the user's object was dropped");
+    let ours = placed(&built, BuildingId::Way(1));
+    assert_eq!(ours.len(), 1, "the house of ours was dropped");
+    assert!(
+        ours[0].moved_m > 1.0,
+        "the house stands on the object of the user: moved {} m",
+        ours[0].moved_m
+    );
+    assert!(
+        overlap_area(&box_of(ours[0]), &box_of(object[0])) < 0.01,
+        "the house and the object overlap"
+    );
+}
+
+#[test]
+fn a_put_model_in_another_spelling_is_the_same_model() {
+    let mut bed = Bed::new();
+    // the catalogue writes it in lower case with `\`; the edit says it in capitals with `/`
+    bed.models = vec![house_model(
+        "dz\\structures\\house.p3d",
+        Category::House,
+        10.0,
+        8.0,
+    )];
+    bed.house(1, (1000.0, 1000.0), 10.0, 8.0);
+    bed.user.by_id.insert(
+        BuildingId::Way(1),
+        UserSite::Put {
+            at: (1000.0, 1000.0),
+            yaw: 0.0,
+            model: "DZ/Structures/House.P3D".to_string(),
+        },
+    );
+    let (plan, built) = bed.built();
+    let chosen = plan.chosen[0].as_ref().expect("the building is chosen");
+    assert_eq!(
+        chosen.built.as_ref().map(Built::path),
+        Some("dz\\structures\\house.p3d".to_string()),
+        "the model of the catalogue was not found"
+    );
+    // and it stands as a building of ours, not as an object of the game
+    let mine = placed(&built, BuildingId::Way(1));
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0].model, "dz\\structures\\house.p3d");
+    assert_eq!(
+        box_of(mine[0]).half.0.to_bits(),
+        5.0_f64.to_bits(),
+        "it is no 2 m square"
     );
 }

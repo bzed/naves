@@ -206,22 +206,31 @@ fn put_buildings(
                     height_m: shape.height,
                 });
             }
-            // no model of ours: an edit names one model, so a palace is none of them
-            Some(Built::Palace(_)) | None => found.push(foreign_building(site.id, put, input.base)),
+            // no model of ours: an edit names one model, so a palace is none of them. A square of
+            // [`FOREIGN_SIDE_M`] is its obstacle, with no entrance to keep free
+            Some(Built::Palace(_)) | None => {
+                space.take(foreign_square(put), &[], false);
+                found.push(foreign_building(site.id, put, input.base));
+            }
         }
     }
     found
 }
 
-/// A model of the game that is no building of the catalogue: the zero is the terrain there, nothing of the ground
-/// changes, and a square of [`FOREIGN_SIDE_M`] is its obstacle and its outline.
-fn foreign_building(id: BuildingId, put: &Put, base: &Heightmap) -> PlacedBuilding {
+/// The square of a model of the game that is no building of the catalogue: its obstacle and its outline.
+fn foreign_square(put: &Put) -> Rect {
     let half = FOREIGN_SIDE_M / 2.0;
-    let outline = Rect {
+    Rect {
         centre: put.at,
         along: (1.0, 0.0),
         half: (half, half),
-    };
+    }
+}
+
+/// A model of the game that is no building of the catalogue: the zero is the terrain there, nothing of the ground
+/// changes, and a square of [`FOREIGN_SIDE_M`] is its obstacle and its outline.
+fn foreign_building(id: BuildingId, put: &Put, base: &Heightmap) -> PlacedBuilding {
+    let outline = foreign_square(put);
     PlacedBuilding {
         id,
         slot: 0,

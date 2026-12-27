@@ -28,6 +28,7 @@ use super::network::{
 use super::place::Built;
 use super::read::{ReadSites, Site};
 use super::{BuildingId, BuildingModel, Category};
+use crate::catalog::same_model;
 use crate::features::Feature;
 use crate::flat::Point;
 use crate::lot::LotArea;
@@ -316,12 +317,12 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
                 yaw,
                 model: put_model,
             }) => {
-                // a model of the catalogue stands as itself; any other object of the game stands on the ground as it
-                // is, and needs no model of ours
+                // a model of the catalogue stands as itself, in whatever spelling the edit names it; any other object
+                // of the game stands on the ground as it is, and needs no model of ours
                 let built = input
                     .models
                     .iter()
-                    .find(|candidate| candidate.path == *put_model)
+                    .find(|candidate| same_model(&candidate.path, put_model))
                     .map(Built::Model);
                 if let Some(slot) = chosen.get_mut(i) {
                     *slot = Some(Chosen {
