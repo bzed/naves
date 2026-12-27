@@ -165,10 +165,13 @@ stay are gone through in the order of their OpenStreetMap ids, and rule 5 may re
 5. **Variety**: a model used by one of the three nearest already chosen buildings is taken only if no other fits. Row houses may repeat.
 6. A tie is broken by a random number made from the project's seed and the OpenStreetMap id, so a choice does not depend on the order of work.
 
-**What may stand for it later** (Ruling 63). A placed building that finds no ground is stepped to the next lower model (6.7). What stands there must
-have each side at most 1.25 times and at least 0.5 times the side of the real building, long with long and short with short; a model outside those
-limits is passed over and the next lower one is tried, and when none is left the building is dropped. A landmark may be much smaller, a palace is not
-limited. The model chosen above is not checked.
+**What may stand for it later** (Ruling 63 and 64). A placed building that finds no ground is tried with another model (6.7), from a list made
+once, when the group is placed: the models of the chosen model's category whose longer and shorter side are at most 1.25 times and at least 0.5 times
+the sides of the real building, long with long and short with short, and whose outline is smaller than that of the model chosen first, the largest
+first. A model of the size of the first one, or of one already on the list, within 5 % on both sides, is left out: it would fail for the same reason.
+Height is of no account, as only a smaller outline helps with room and ground; the list is gone through one model per round, and when it is through the
+building is dropped. A landmark may be much smaller, a palace takes a part less, then the small one, and a real building without a size has no limits.
+The model chosen above is not checked.
 
 **Castles and palaces** (maintainer, 2026-12-26). A building with `building=castle` or `palace`, `historic=castle`, `manor`, `palace`, `fort` or `tower_house`, or a `castle_type` is one; its look wins over a school or hotel
 in it, a chapel or church and a station stay what they are, and so does a building whose own `building` tag is that of an outbuilding or a farm building (`shed`, `garage`, `garages`, `farm_auxiliary`, `barn`, `stable`, `sty`, `cowshed`): a castle tag makes no
@@ -242,7 +245,8 @@ distances below, and through a group that grows or joins another, but not furthe
    what is left, the more important first. At the very end every building that stands takes the nearest place of those rings that is free and where it stands, if that is
    at least 1 m nearer than where the pushes left it, the more important first; the step of 1.3 times the pushes overshoots. The buildings of one group are then
    taken the more important first, each on the ground as the ones before it left it, and one that finds no ground there is spread again among what is taken; one that
-   is still left is tried with the next lower model, turned again, until none is left. Which way it faces is settled at its wished place, before spreading.
+   is still left is tried with the models that may stand in for it (6.5, the list above, one per round), turned again, until the list is through. Which
+   way it faces is settled at its wished place, before spreading.
 4. **Yards**: main buildings without a street and then outbuildings, spread the same way within their block, up to 15 m. An outbuilding stays behind the front
    line of its row.
 
@@ -267,7 +271,7 @@ shaped, is **fixed**: it is an input for the building and is never changed. Only
 3. Else the free ground under the building and 1.5 m around it is brought within the bounds, with the least earth and a slope of at most 1:1.5 back to the terrain. The zero is then the one whose largest change of a height, under the building or in the slope, is smallest (of those within 1 cm of it the nearest to the mean ground), so that a
    building is refused only when nearly no zero can do it (the search is careful and refuses a very few it need not: 7 of 2359 in a probe). The zero is chosen by what the building adds to the ground as it is. The 2.5 m (4 m) of step 4 are against the original terrain: no vertex ends further from it than that, or than a neighbour has already taken it, so a row of houses does not add up.
    Ground is shaped at most 40 m from the pad: where the slope back has not met the terrain by then (a natural slope of about 1:1.5), the zero is no solution. In a row the free ground of neighbours is solved together where it touches.
-4. **No height is possible**, or free ground would be cut or filled by more than 2.5 m (a landmark: 4 m). In this order: another place within the allowed distance, further from the road if that helps; a shorter model of the category; then the building is dropped and counted under
+4. **No height is possible**, or free ground would be cut or filled by more than 2.5 m (a landmark: 4 m). In this order: another place within the allowed distance, further from the road if that helps; a model that may stand in for it (6.5), one per round; then the building is dropped and counted under
    this reason. A foundation is never left hanging in the air, and houses never change the road.
 5. The check that no ground shows inside and no foundation hangs is made on the terrain as written, over every cell the outline touches. Terrain cells are 4 m in the example and up to 16 m on other maps; on coarse cells more buildings
    will fail step 1, and the report says so.

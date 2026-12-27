@@ -329,6 +329,10 @@ pub fn fits(site: &Site, model: &BuildingModel) -> bool;
 /// one that is larger on neither side, only when there is none any lower one. The caller of `shorter` checks room, fit and budget again.
 pub fn smaller<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel>;
 pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel>;
+/// What may stand in for a building that finds no place (Ruling 63 and 64): the models of the category of `first` whose sides are within
+/// `MOST_OF_REAL` and, unless it is a landmark, `LEAST_OF_REAL` of those of the real building `wall`, with a smaller outline than `first`, the
+/// largest first, ties by path. Height is no order; a model of the size of `first` or of one already listed, within 5 % on both sides, is left out.
+pub fn stand_ins<'a>(first: &BuildingModel, wall: &Rect, landmark: bool, set: &ModelSet<'a>) -> Vec<&'a BuildingModel>;
 ```
 
 - Category in the order: own tags (`railway=station|halt`, always `Station`; then `building`, `amenity`, `shop`, `tourism`, `office`, `craft`, `historic`, `man_made`; the generic `building=public|civic|commercial` count after all of these), `inside`, `around`, then group and size (6.5 rule 1). `farm_auxiliary` and `cowshed`: Stable from 150 m², `barn`: Barn. On a farm the others are Barn from 120 m², Stable never by size, Shed below 60 m², Workshop between.
@@ -549,9 +553,9 @@ pub fn place_group<'a>(items: &[GroupItem<'a>], space: &mut Space, ground: &mut 
 - For Task 14: `place_group` instead of `spread` and a `seat` loop. Its first round spreads with the ground as before the
   group, so that the buildings do not refuse each other for ground they will take; then each is seated and taken, ground
   and space, the more important first (`worth`, then `site`); one that finds no ground there is spread again among what is
-  taken, with the ground as it is, up to 4 rounds; one still left is tried with the next lower model (`shorter`, then
-  `smaller`; a palace `smaller_palace`), turned again with `best_yaw` at its wish, one round each, until none is left or
-  there is no lower model. Per building: what stands (model or parts), centre, yaw, `Seat`, or why it is dropped: room or
+  taken, with the ground as it is, up to 4 rounds; one still left is tried with the models that may stand in for it
+  (`stand_ins`: within the sides of Ruling 63 and a smaller outline than the one chosen first, the largest first, one per
+  round; a palace `smaller_palace`), turned again with `best_yaw` at its wish, until the list is through. Per building: what stands (model or parts), centre, yaw, `Seat`, or why it is dropped: room or
   ground.
 
 - [ ] **Step 1: Failing tests:** `two_houses_on_each_other_move_apart`; `a_house_on_a_road_moves_to_its_side`; `nobody_crosses_a_road`; `nobody_moves_over_30_m`; `the_shed_goes_before_the_house`; `a_farm_at_1_to_2_keeps_its_five_buildings`; `a_house_pushed_over_the_edge_of_the_map_comes_back_or_goes` (Review Focus 2);

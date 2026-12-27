@@ -74,7 +74,7 @@ use naves_core::buildings::{
     MOVE_MAX_LANDMARK_M, MOVE_MAX_M, ModelSet, NoHeight, NoPlace, Obstacle, Part, Placed, Role,
     Seat, Shape, Site, Space, Standing, best_yaw, category, check, fits, footprint, groups,
     held_ground, palace, palace_places, palace_shape, place_group, provisional, read_sites, roles,
-    shorter, smaller, touching, vary, whole, worth, zero_at,
+    shorter, smaller, stand_ins, touching, vary, whole, worth, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::dem::Dem;
@@ -1408,6 +1408,7 @@ fn place(dir: &Path) -> Result<()> {
                 ground: &held,
                 open: &open,
                 set: &set,
+                models: catalog.models(),
                 no_models: &no_models,
                 roles: &all_roles,
             },
@@ -1425,6 +1426,8 @@ struct Step<'s, 'm> {
     open: &'s Ground<'m>,
     /// The models a building may be stepped down to.
     set: &'s ModelSet<'m>,
+    /// All the models of the catalogue, to count what the rule leaves out.
+    models: &'s [BuildingModel],
     /// No model at all: a building keeps the one it was chosen with.
     no_models: &'s ModelSet<'m>,
     /// The part each site plays in its group.
@@ -1457,6 +1460,7 @@ fn run_step<'s, 'm>(
     let mut stood_plain: Vec<f64> = Vec::new();
     let mut landmark_steps = 0_usize;
     let (mut passed_over, mut no_allowed, mut free_wall) = (0_usize, 0_usize, 0_usize);
+    let (mut left_out, mut longest_list) = (0_usize, 0_usize);
     let (mut refused_fixed, mut refused_earth, mut refused_there, mut refused_open) =
         (0_usize, 0_usize, 0_usize, 0_usize);
     let mut refused_by: BTreeMap<&'static str, usize> = BTreeMap::new();
@@ -1519,19 +1523,15 @@ fn run_step<'s, 'm>(
             if step >= 5
                 && let Built::Model(first) = &building.built
             {
-                // what the rule of Ruling 63 would have let it stand as, and whether any of it was outside
-                let stepped = steps_of(first, step_over.set);
-                let inside: Vec<bool> = stepped
-                    .iter()
-                    .map(|m| may_stand_as(m, &building.wall, building.landmark))
-                    .collect();
-                if inside.iter().any(|ok| !ok) {
+                // what may stand in for it (Ruling 63 and 64), and how much of the category the rule leaves out
+                let stood_in = stand_ins(first, &building.wall, building.landmark, step_over.set);
+                longest_list = longest_list.max(stood_in.len());
+                let smaller = smaller_in_category(first, step_over.models);
+                if smaller > stood_in.len() {
                     passed_over += 1;
                 }
-                if !stepped.is_empty()
-                    && inside.iter().all(|ok| !ok)
-                    && matches!(what, Build::Dropped(_))
-                {
+                left_out += smaller - stood_in.len();
+                if stood_in.is_empty() && matches!(what, Build::Dropped(_)) {
                     no_allowed += 1;
                 }
                 if let (Build::Stands { standing, .. }, Some(shape)) = (what, standing_shape(what))
@@ -1711,8 +1711,8 @@ fn run_step<'s, 'm>(
             &mut stood_plain,
         );
         println!(
-            "a model passed over for its size {passed_over}; dropped because no model was left within the \
-             limits {no_allowed}"
+            "a model left out of the list {left_out} in {passed_over} buildings; the longest list {longest_list}; \
+             dropped because the list was empty {no_allowed}"
         );
         println!(
             "refused for ground, at its wish on the ground before the groups: fixed {refused_fixed}, too much \
@@ -1734,35 +1734,15 @@ fn area_m2(rect: &Rect) -> f64 {
     4.0 * rect.half.0 * rect.half.1
 }
 
-/// The models `place_group` would step a building to, in order, from the one chosen first (design 6.7).
-fn steps_of<'a>(first: &'a BuildingModel, set: &ModelSet<'a>) -> Vec<&'a BuildingModel> {
-    let mut found: Vec<&'a BuildingModel> = Vec::new();
-    let mut current = first;
-    for _ in 0..8 {
-        let Some(next) = shorter(current, set).or_else(|| smaller(current, set)) else {
-            break;
-        };
-        if found.iter().any(|m| m.path == next.path) {
-            break;
-        }
-        found.push(next);
-        current = next;
-    }
-    found
-}
-
-/// Whether a stepped model may stand for the real building `wall`, as `place_group` checks it (design 6.5, Ruling
-/// 63): each side at most 1.25 times and, unless it is a landmark, at least 0.5 times the real one, long with long.
-fn may_stand_as(model: &BuildingModel, wall: &Rect, landmark: bool) -> bool {
-    let (real_long, real_short) = size(wall.half);
-    if !(real_long > 0.0 && real_short > 0.0) {
-        return true;
-    }
-    let (long, short) = size(model.shape.rect.half);
-    let within = |side: f64, real: f64| {
-        side <= 1.25 * real + 1e-9 && (landmark || side >= 0.5 * real - 1e-9)
-    };
-    within(long, real_long) && within(short, real_short)
+/// How many models of the category of `first` have a smaller outline than it: of those, the list it may stand in by
+/// is shorter by the ones the sides or the size leave out.
+fn smaller_in_category(first: &BuildingModel, models: &[BuildingModel]) -> usize {
+    let mine = area_m2(&first.shape.rect);
+    models
+        .iter()
+        .filter(|m| m.category == first.category && m.weight > 0.0)
+        .filter(|m| area_m2(&m.shape.rect) < mine - 1e-9)
+        .count()
 }
 
 /// The shares of `v`, sorted, in the words of the report: 10 %, median, 90 %, min and max.

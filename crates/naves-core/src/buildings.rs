@@ -33,8 +33,8 @@ pub use ground::{
 };
 pub use group::{Group, GroupKind, Role, groups, roles};
 pub use models::{
-    ModelSet, Part, Standing, category, fits, neighbours, palace, provisional, shorter, smaller,
-    smaller_palace, touching, vary, whole,
+    LEAST_OF_REAL, MOST_OF_REAL, ModelSet, Part, Standing, category, fits, neighbours, palace,
+    provisional, shorter, smaller, smaller_palace, stand_ins, touching, vary, whole,
 };
 pub use place::{Build, Built, GroupItem, NoPlace, place_group};
 pub use read::{Landuse, ReadSites, Site, SkippedSites, read_sites};

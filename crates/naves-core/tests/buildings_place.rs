@@ -1257,6 +1257,27 @@ fn another_model_is_neither_much_smaller_nor_larger_than_the_building() {
 }
 
 #[test]
+fn a_stand_in_as_tall_as_the_first_is_tried() {
+    // Ruling 64: height is of no account for the models that may stand in; only the outline helps with room and ground
+    let hm = terrain(4.0, |_, _| 10.0);
+    // 10 by 13 m is deeper than the 8 m the lots leave, and taller than both models that could stand in
+    let first = house_model("first.p3d", 10.0, 13.0, 6.0);
+    // allowed, and taller than the first one: found only when height is not the order of the search
+    let taller = house_model("taller.p3d", 8.0, 7.0, 9.0);
+    // too small for the real building, and the one a search by height tries first
+    let tiny = house_model("tiny.p3d", 4.0, 3.0, 5.0);
+    let models = [first, taller, tiny];
+    let set = ModelSet::new(&models);
+    let wish = rect((100.0, 100.5), EAST, 16.0, 8.0);
+    let mut built = group_item(1, wish, &models[0], 1.0, 80.0);
+    built.wall = house_at(100.0, 100.5);
+    let mut space = a_gap_across_y();
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let one = place_group(&[built], &mut space, &mut ground, &set);
+    assert_eq!(stands_as(&one[0]), Some("taller.p3d".to_string()));
+}
+
+#[test]
 fn what_is_taken_is_what_stands() {
     let hm = terrain(4.0, |x, y| 10.0 + 0.12 * x + 0.08 * y);
     let models = [house_model("a.p3d", 10.0, 8.0, 6.0)];

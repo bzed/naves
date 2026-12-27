@@ -102,6 +102,14 @@ const TIE: f64 = 1e-9;
 const NEAR: usize = 3;
 /// How much a side of a model taken for variety may differ.
 const VARY_SHARE: f64 = 0.1;
+/// The most a model that stands in for a real building may be of its sides (Ruling 63, [`stand_ins`]).
+pub const MOST_OF_REAL: f64 = 1.25;
+/// And the least, unless it is a landmark.
+pub const LEAST_OF_REAL: f64 = 0.5;
+/// How much a side may be over or under those for rounding.
+const SIDE_SLACK_M: f64 = 1e-9;
+/// How much both sides of two models may differ for them to be of the same size.
+const SAME_SIZE: f64 = 0.05;
 /// Buildings closer than this, wall to wall in real metres, touch.
 const TOUCH_M: f64 = 0.5;
 
@@ -725,6 +733,62 @@ pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a Build
     let all = || set.of(than.category).iter().copied();
     let height = |m: &BuildingModel| m.shape.height;
     next_below(than, all().filter(no_larger), height).or_else(|| next_below(than, all(), height))
+}
+
+/// What may stand in for a building whose model chosen first does not fit (Ruling 64, design 6.5): the models of the
+/// category of `first` whose longer and shorter side are within [`MOST_OF_REAL`] and, unless it is a landmark,
+/// [`LEAST_OF_REAL`] of the sides of the real building `wall`, and whose outline has a smaller area than that of
+/// `first`. The largest area first, ties by path, so that the order of `set` counts for nothing. Height is of no
+/// account: what helps with room and ground is a smaller outline.
+///
+/// A model whose sides are both within 5 % of `first`, or of one already in the list, is left out: it would fail for
+/// the same reason. A `wall` without a size leaves the sides free.
+#[must_use]
+pub fn stand_ins<'a>(
+    first: &BuildingModel,
+    wall: &Rect,
+    landmark: bool,
+    set: &ModelSet<'a>,
+) -> Vec<&'a BuildingModel> {
+    let largest = area(first) - TIE;
+    let (real_long, real_short) = sides(wall);
+    let sized = real_long > 0.0 && real_short > 0.0;
+    let mut candidates: Vec<(f64, &'a BuildingModel)> = set
+        .of(first.category)
+        .iter()
+        .copied()
+        .filter(|model| area(model) < largest)
+        .filter(|model| {
+            let (long, short) = sides(&model.shape.rect);
+            !sized || (within(long, real_long, landmark) && within(short, real_short, landmark))
+        })
+        .map(|model| (area(model), model))
+        .collect();
+    candidates.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.path.cmp(&b.1.path)));
+    let mut found: Vec<&'a BuildingModel> = Vec::new();
+    for (_, model) in candidates {
+        let size = sides(&model.shape.rect);
+        let near = std::iter::once(first)
+            .chain(found.iter().copied())
+            .any(|one| of_the_same_size(size, sides(&one.shape.rect)));
+        if !near {
+            found.push(model);
+        }
+    }
+    found
+}
+
+/// Whether a side of `side` is within [`MOST_OF_REAL`] of the real one and, unless it is a landmark, within
+/// [`LEAST_OF_REAL`] of it.
+fn within(side: f64, real: f64, landmark: bool) -> bool {
+    side <= MOST_OF_REAL * real + SIDE_SLACK_M
+        && (landmark || side >= LEAST_OF_REAL * real - SIDE_SLACK_M)
+}
+
+/// Whether two sizes are of the same, both sides within [`SAME_SIZE`] of each other.
+fn of_the_same_size(a: (f64, f64), b: (f64, f64)) -> bool {
+    let alike = |x: f64, y: f64| (x - y).abs() <= SAME_SIZE * y.abs();
+    alike(a.0, b.0) && alike(a.1, b.1)
 }
 
 /// One model of a building that is made of several. The frame of the whole has its x axis (along) on the long side

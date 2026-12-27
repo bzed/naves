@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 use naves_core::buildings::{
     BUILDING_PRESET, BuildingId, BuildingModel, Category, Group, GroupKind, Landuse, ModelSet,
     PalaceSize, Part, ReadSites, Role, Shape, Site, Standing, Style, category, groups, neighbours,
-    palace, provisional, read_sites, roles, shorter, smaller, smaller_palace, touching, vary,
-    whole,
+    palace, provisional, read_sites, roles, shorter, smaller, smaller_palace, stand_ins, touching,
+    vary, whole,
 };
 use naves_core::flat::Rect;
 use naves_core::heightmap::MapGeo;
@@ -1422,6 +1422,86 @@ fn special_is_never_chosen() {
     let larger = model("x", Category::Special, 20.0, 20.0);
     assert_eq!(path_of(smaller(&larger, &set)), None);
     assert_eq!(path_of(shorter(&larger, &set)), None);
+}
+
+/// The real building of the tests of what may stand in: 10 by 8 m.
+fn a_wall() -> Rect {
+    Rect {
+        centre: (0.0, 0.0),
+        along: (1.0, 0.0),
+        half: (5.0, 4.0),
+    }
+}
+
+#[test]
+fn stand_ins_are_the_allowed_ones_the_largest_first() {
+    // Ruling 63 against the real building, Ruling 64 for the order: the largest outline first, whatever the height
+    let mut models = [
+        // the model chosen first: 11 by 8.8 m, within the sides of the real building
+        model("first", Category::House, 11.0, 8.8),
+        // allowed, and taller than the first one: height is of no account
+        model("eleven", Category::House, 11.0, 8.0),
+        model("mid", Category::House, 9.0, 7.0),
+        model("small", Category::House, 7.0, 5.6),
+        // of the size of the first one, and of the size of one already in the list: left out
+        model("nearly-first", Category::House, 10.7, 8.5),
+        model("nearly-eleven", Category::House, 10.9, 7.9),
+        // outside the limits: wider than 1.25 times the real building, and much too small
+        model("too-wide", Category::House, 13.0, 7.0),
+        model("too-small", Category::House, 4.0, 3.0),
+        // not of the category
+        model("other", Category::Chapel, 9.0, 7.0),
+    ];
+    models[1].shape.height = 9.0;
+    let set = ModelSet::new(&models);
+    let wall = a_wall();
+    assert_eq!(
+        paths(&stand_ins(&models[0], &wall, false, &set)),
+        ["eleven", "mid", "small"]
+    );
+    // the order of the models counts for nothing
+    let mut shuffled: Vec<BuildingModel> = models.to_vec();
+    shuffled.reverse();
+    shuffled.swap(1, 6);
+    let other_set = ModelSet::new(&shuffled);
+    let first = shuffled
+        .iter()
+        .find(|m| m.path == "first")
+        .map(|m| m.path.clone())
+        .unwrap_or_default();
+    let same: Vec<&str> = stand_ins(
+        shuffled
+            .iter()
+            .find(|m| m.path == first)
+            .unwrap_or(&shuffled[0]),
+        &wall,
+        false,
+        &other_set,
+    )
+    .iter()
+    .map(|m| m.path.as_str())
+    .collect();
+    assert_eq!(same, ["eleven", "mid", "small"]);
+    // a landmark has no lower limit
+    assert_eq!(
+        paths(&stand_ins(&models[0], &wall, true, &set)),
+        ["eleven", "mid", "small", "too-small"]
+    );
+    // a real building without a size has no limits at all
+    let nothing = Rect {
+        centre: (0.0, 0.0),
+        along: (1.0, 0.0),
+        half: (0.0, 0.0),
+    };
+    assert_eq!(
+        paths(&stand_ins(&models[0], &nothing, false, &set)),
+        ["too-wide", "eleven", "mid", "small", "too-small"]
+    );
+    // nothing smaller and allowed: nothing to stand in
+    assert_eq!(
+        paths(&stand_ins(&models[3], &wall, false, &set)),
+        Vec::<&str>::new()
+    );
 }
 
 #[test]
