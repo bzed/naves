@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **Generating a map with rivers and streams takes about a third of the time**: the Berchtesgaden example at
+  `terrain_size` 2048 on four cores 124 s instead of 386 s, without water 53 s instead of 65 s. The step that makes room
+  for roads, railways and water side by side now solves every part of the network that does not touch another by itself.
+  Its answers are also closer to the rules, so **some roads, railways and streams lie a little differently with the next
+  build**, at a few places by metres; look at your edits of road pieces there.
 - Roads lie nearer to their streets at tight bends and follow more of them: a row of pieces that stays near its line is
   preferred over one that swings wide to end at a slightly better heading, and line that a row leaves without a road
   counts against it. A road before a bridge turns towards the deck as early as before.

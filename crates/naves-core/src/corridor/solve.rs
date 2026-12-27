@@ -422,7 +422,7 @@ fn unfolded(
     mut at_rest: Vec<AtRest>,
     stop: &Stop,
 ) -> Result<Vec<f64>, qp::QpError> {
-    let (mut x, _) = qp::solve_until(problem, stop)?;
+    let mut x = qp::solve_parts_until(problem, stop)?;
     for _ in 0..UNFOLD_ROUNDS {
         let (folded, kept): (Vec<AtRest>, Vec<AtRest>) =
             at_rest.into_iter().partition(|arms| arms.is_folded(&x));
@@ -431,8 +431,8 @@ fn unfolded(
         }
         at_rest = kept;
         problem.rows.extend(folded.into_iter().map(|arms| arms.row));
-        match qp::solve_until(problem, stop) {
-            Ok((again, _)) => x = again,
+        match qp::solve_parts_until(problem, stop) {
+            Ok(again) => x = again,
             Err(_) => break,
         }
     }
