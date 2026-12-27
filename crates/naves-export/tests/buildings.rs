@@ -34,7 +34,7 @@ use naves_core::flat::segment_distance;
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{ObjectId, PlacedObject};
 use naves_core::power::wires::{WIRE, WIRE_MAIN};
-use naves_core::project::{ModRef, Project};
+use naves_core::project::Project;
 use naves_core::stop::Stop;
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::Rule;
@@ -71,7 +71,7 @@ struct Opts {
 }
 
 /// The archive of the buildings of the test install: in the server install's folder, and in the client's, which
-/// spells `Addons` with a capital letter.
+/// spells `Addons` with a capital letter and is where the `CfgPatches` of an archive is read.
 const ARCHIVE: &str = "addons/structures_residential.pbo";
 const CLIENT_ARCHIVE: &str = "Addons/structures_residential.pbo";
 const PREFIX: &str = r"DZ\structures\residential";
@@ -107,10 +107,11 @@ fn corners((x, y): (f64, f64)) -> [(f64, f64); 4] {
     ]
 }
 
-/// The three buildings of the farm, each with the tag of what it is.
-/// Where the power line of the test map turns: a site, inside the house of the farm.
-const HOUSE_SITE: (f64, f64) = (476.8, 378.0);
+/// Where the power line of the test map turns, in map metres: a site of the bend, inside the house of the farm. The
+/// projection moves a place a little, so the test reads the site here and not in the way's own metres.
+const LINE_TURN: (f64, f64) = (477.0, 378.0);
 
+/// The three buildings of the farm, each with the tag of what it is.
 const FARM: [(f64, f64, &str); 3] = [
     (480.0, 380.0, "house"),
     (500.0, 380.0, "barn"),
@@ -215,7 +216,7 @@ fn project(proj: &Path, opts: Opts) -> Project {
         // the line turns at a site of the house of the farm, and goes on south of the barn and the shed: a pole is a
         // site of a bend, so what keeps the house's ground free has to move it out
         put(330, 420.0, 380.0);
-        put(331, 477.0, 378.0);
+        put(331, LINE_TURN.0, LINE_TURN.1);
         put(332, 620.0, 392.0);
         ways.push((63, vec![330, 331, 332], vec![("power", "minor_line")]));
     }
@@ -343,8 +344,8 @@ impl Map {
 
     /// Puts the building models of the test install into its archive, and the loot of their classes beside it.
     fn with_buildings(&self) {
-        // the archive is in the server install, where the catalogue reads it, and in the client's, which is where the
-        // game has the files and binarize takes them from
+        // the archive is in the server install, where the catalogue reads the models, and in the client's, where the
+        // game has the files, binarize takes them from and `patches_of` reads the `CfgPatches` of the world
         let client = self.env.steam.join("steamapps/common/DayZ");
         for (root, archive) in [(&self.env.server, ARCHIVE), (&client, CLIENT_ARCHIVE)] {
             pbo_pack::pack(root, archive, PREFIX, &house_archive());
@@ -359,26 +360,6 @@ impl Map {
              </prototype>",
         )
         .unwrap();
-    }
-
-    /// A Workshop mod that holds the archive of the houses with its `config.cpp`: the catalogue reads the models from
-    /// the server install, and only a mod's `CfgPatches` reach the world's `requiredAddons`.
-    fn with_house_mod(&self) {
-        let dir = self.env.steam.join("steamapps/workshop/content/221100/42");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            self.env.steam.join("steamapps/appmanifest_221100.acf"),
-            "\"AppState\" {}\n",
-        )
-        .unwrap();
-        pbo_pack::pack(&dir, ARCHIVE, PREFIX, &house_archive());
-        let mut project = Project::load(&self.proj).unwrap();
-        project.mods = vec![ModRef {
-            workshop_id: Some(42),
-            name: "Houses".to_string(),
-            folder: None,
-        }];
-        project.save(&self.proj).unwrap();
     }
 
     /// Writes an edit of the house of the test map to `edits/objects.toml`, pinned the way the build would have it.
@@ -985,26 +966,22 @@ fn the_changes_find_their_stretches() {
 
 #[test]
 fn the_addon_of_a_house_is_required() {
+    // no mod of the project holds the houses: the archive is the install's own, and the class the world needs is the
+    // one its `config.cpp` declares. `patches_of` reads that config from the client install, where the game has its
+    // files, so an archive of the server install alone would be named nowhere.
     let map = Map::new(ALL);
     map.with_buildings();
-    // the models are the server install's, and the archive is also a mod of the project: a mod's `CfgPatches` are what
-    // the world names in `requiredAddons`, and the archive of a game install has none the build could read
-    map.with_house_mod();
     map.build(stages(true));
     let config = String::from_utf8(map.staged("config.cpp")).unwrap();
     let required = config
         .split_once("requiredAddons[] = {")
         .map(|(_, rest)| rest.split('}').next().unwrap_or_default())
         .unwrap_or_default();
-    // the build writes the class names of a mod in lower case (see `required_addons_include_the_used_mods_patches`)
+    // the build writes the class names of an archive in lower case (see `required_addons_include_the_used_mods_patches`)
     assert!(
         required.to_lowercase().contains(&ADDON.to_lowercase()),
         "{config}"
     );
-    // the mod of the houses is the one the world needs
-    let mods: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(map.proj.join("build/mods.json")).unwrap()).unwrap();
-    assert!(mods.to_string().contains("Houses"), "{mods}");
 }
 
 #[test]
@@ -1131,11 +1108,11 @@ fn no_pole_in_a_house() {
         "the line is built: {:?}",
         generated.power_report
     );
-    // the site of the bend is inside the house of the farm, so a pole stands there unless the house's ground is kept
-    // free: the map knows the house's real rectangle and the stage keeps the building itself out of the way
+    // the site of the bend is inside the house of the farm, so a pole stands there unless the stage keeps the
+    // building's own ground free: it is the rings of the buildings that move it, and the test goes red with them gone
     let house = &stage.buildings[0];
     assert!(
-        inside(&house.outline, (HOUSE_SITE.0, HOUSE_SITE.1)),
+        inside(&house.outline, LINE_TURN),
         "the bend is inside the house: {:?}",
         house.outline
     );
