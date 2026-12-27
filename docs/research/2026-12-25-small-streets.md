@@ -386,4 +386,5 @@ each group of them has a changed road piece within 25 m, from where the channel 
 
 **What is still worse with water.** `road_not_drivable`, not drivable and too steep metres, `road_misses_terrain`,
 `overlay_end_above` and `overlay_end_shows`, `road_in_water`, `road_kink`, `bridge_buried`, `bridge_end_hole`,
-`water_corner`, `water_clearance` and `water_leak`, as in the table.
+`water_corner`, `water_clearance`, `water_leak` and `corridor_earthwork_large`, and deck ends more than 0.15 and 0.3 m
+off, as in the table.
