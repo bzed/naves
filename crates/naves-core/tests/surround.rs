@@ -35,8 +35,9 @@ use naves_core::surface::SurfaceGrid;
 use naves_core::surround::{
     BuiltLine, Earthwork, ExclusionMask, FOLLOW_REAL_M, Followed, Followers, GROUND_FROM_M,
     KeepKind, KeptShape, LineKind, Outline, Surroundings, YOUNG_ONLY_FROM_M, area_surroundings,
-    earthwork_ground, follow_line, follow_point, keep_free_m, osm_surroundings, power_surroundings,
-    rail_bed_surroundings, rail_lines, road_surroundings, water_surroundings,
+    earthwork_ground, follow_line, follow_point, keep_free_m, osm_surroundings, path_surroundings,
+    paths_as_built, power_surroundings, rail_bed_surroundings, rail_lines, road_surroundings,
+    water_surroundings,
 };
 use naves_core::water::network::FlowNetwork;
 use naves_core::water::wet::WaterSheet;
@@ -233,6 +234,112 @@ fn the_ground_in_front_of_an_entrance_is_kept_free() {
             "{form:?} 0.1 m beside the front"
         );
     }
+}
+
+/// A painted path from `points`: a driveway of a lot when `street`, a footpath otherwise.
+fn path_feature(way: i64, street: bool, points: &[(f64, f64)]) -> Feature {
+    Feature {
+        id: format!("osm/way/{way}/0"),
+        way_id: way,
+        source: Source::Osm,
+        kind: FeatureKind::Path {
+            width_m: 3.0,
+            street,
+            trackbed: false,
+        },
+        points: points.to_vec(),
+        nodes: (0..points.len())
+            .map(|i| way * 100 + i64::try_from(i).unwrap())
+            .collect(),
+    }
+}
+
+/// The line of the strips that keep the paths free, as `(x, y)` points.
+fn path_lines(s: &Surroundings) -> Vec<Vec<(f64, f64)>> {
+    kinds_of(s, KeepKind::Path)
+        .iter()
+        .map(|shape| match &shape.outline {
+            Outline::Strip { line, .. } => line.clone(),
+            Outline::Ring { .. } => panic!("a path is a strip"),
+        })
+        .collect()
+}
+
+/// The `built` runs of the line of the feature `id`.
+fn built_of(s: &Surroundings, id: &str) -> Vec<Vec<(f64, f64)>> {
+    let line = s.lines.iter().find(|l| l.id == id);
+    assert!(line.is_some(), "no line for {id}");
+    line.unwrap().built.clone()
+}
+
+#[test]
+fn the_paths_after_a_cut_are_the_paths_of_the_features_now() {
+    // what `road_surroundings` leaves: a strip and a line per path
+    let planned = vec![
+        // a wall of a house crosses it at 40 m
+        path_feature(201, true, &[(0.0, 0.0), (100.0, 0.0)]),
+        // its road end stands in a house: it goes
+        path_feature(202, true, &[(0.0, 200.0), (10.0, 200.0)]),
+        // a footpath, which no cut touches
+        path_feature(203, false, &[(0.0, 300.0), (100.0, 300.0)]),
+    ];
+    let mut s = path_surroundings(&planned);
+    for feature in &planned {
+        let FeatureKind::Path { width_m, .. } = feature.kind else {
+            panic!("a path")
+        };
+        s.lines.push(BuiltLine {
+            id: feature.id.clone(),
+            kind: LineKind::Path,
+            original: feature.points.clone(),
+            built: vec![feature.points.clone()],
+            half_width_m: width_m / 2.0,
+            unpaved: false,
+            main: false,
+        });
+    }
+    let walls = [
+        [(40.0, -5.0), (60.0, -5.0), (60.0, 5.0), (40.0, 5.0)],
+        [(-5.0, 195.0), (5.0, 195.0), (5.0, 205.0), (-5.0, 205.0)],
+    ];
+    let outlines: Vec<&[(f64, f64)]> = walls.iter().map(<[(f64, f64); 4]>::as_slice).collect();
+    let mut features = planned;
+    assert_eq!(
+        naves_core::buildings::network::cut_at_walls(&mut features, &outlines, &[]),
+        2,
+        "one cut, one gone"
+    );
+
+    paths_as_built(&mut s, &features);
+
+    // the strips are those of the two paths that are left, at the courses they have now
+    assert_eq!(
+        path_lines(&s),
+        [
+            vec![(0.0, 0.0), (40.0, 0.0)],
+            vec![(0.0, 300.0), (100.0, 300.0)],
+        ]
+    );
+    // the line of the cut driveway follows it, the one of the driveway that went has nothing built, and the course of
+    // OpenStreetMap stays in both for the forest to close over
+    assert_eq!(
+        built_of(&s, "osm/way/201/0"),
+        [vec![(0.0, 0.0), (40.0, 0.0)]]
+    );
+    assert_eq!(built_of(&s, "osm/way/202/0"), Vec::<Vec<(f64, f64)>>::new());
+    assert_eq!(
+        built_of(&s, "osm/way/203/0"),
+        [vec![(0.0, 300.0), (100.0, 300.0)]]
+    );
+    let originals: Vec<&Vec<(f64, f64)>> = s.lines.iter().map(|l| &l.original).collect();
+    assert_eq!(
+        originals,
+        [
+            &vec![(0.0, 0.0), (100.0, 0.0)],
+            &vec![(0.0, 200.0), (10.0, 200.0)],
+            &vec![(0.0, 300.0), (100.0, 300.0)],
+        ]
+    );
 }
 
 #[test]

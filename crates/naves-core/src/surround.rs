@@ -706,7 +706,8 @@ pub fn area_surroundings(
 
 /// The paths as built, as [`road_surroundings`] keeps them free: a [`KeepKind::Path`] strip under each at its own
 /// width, in the order of `features`. A stage that cuts a path after the map as built was made (a driveway at the wall
-/// of a building that stands, [`crate::buildings::network::cut_at_walls`]) takes its old strips out and adds these.
+/// of a building that stands, [`crate::buildings::network::cut_at_walls`]) gives the paths as they are then with
+/// [`paths_as_built`].
 #[must_use]
 pub fn path_surroundings(features: &[Feature]) -> Surroundings {
     let mut out = Surroundings::default();
@@ -717,6 +718,32 @@ pub fn path_surroundings(features: &[Feature]) -> Surroundings {
         }
     }
     out
+}
+
+/// The paths of `surroundings` as `features` hold them now, after a stage cut one
+/// ([`crate::buildings::network::cut_at_walls`]): the strips that keep a plant free of a path ([`KeepKind::Path`]) are
+/// made again from the cut paths, and every [`LineKind::Path`] line keeps its OpenStreetMap course as
+/// [`BuiltLine::original`] and gets the path as it is now as its `built` — no run for one that went — so that the
+/// forest closes over the ground the cut took away
+/// ([`crate::vegetation::forest::close_line_gaps`]).
+pub fn paths_as_built(surroundings: &mut Surroundings, features: &[Feature]) {
+    surroundings
+        .kept
+        .retain(|shape| shape.kind != KeepKind::Path);
+    surroundings.merge(path_surroundings(features));
+    let now: BTreeMap<&str, &[(f64, f64)]> = features
+        .iter()
+        .filter(|feature| matches!(feature.kind, FeatureKind::Path { .. }))
+        .map(|feature| (feature.id.as_str(), feature.points.as_slice()))
+        .collect();
+    for line in &mut surroundings.lines {
+        if line.kind == LineKind::Path {
+            line.built = now
+                .get(line.id.as_str())
+                .map(|points| vec![points.to_vec()])
+                .unwrap_or_default();
+        }
+    }
 }
 
 /// The line of a rail bed that has no strip and its half width in map metres (see [`rail_bed_surroundings`]).

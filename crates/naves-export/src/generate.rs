@@ -112,7 +112,7 @@ use naves_core::smooth::{
 };
 use naves_core::stop::Stop;
 use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
-use naves_core::surround::{KeepKind, Surroundings, path_surroundings};
+use naves_core::surround::{KeepKind, Surroundings, paths_as_built};
 use naves_core::surround::{
     area_surroundings, osm_surroundings, power_surroundings, rail_bed_surroundings, rail_lines,
     road_surroundings, water_surroundings,
@@ -12365,8 +12365,7 @@ pub(crate) fn generate_in_pool(
             .collect();
         let cut = cut_at_walls(&mut features, &walls, &around.lines);
         if cut > 0 {
-            around.kept.retain(|shape| shape.kind != KeepKind::Path);
-            around.merge(path_surroundings(&features));
+            paths_as_built(around, &features);
             tracing::debug!("buildings: {cut} driveway(s) end at a wall");
         }
         buildings = Some(stage);
