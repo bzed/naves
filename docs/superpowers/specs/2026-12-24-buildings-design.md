@@ -247,9 +247,11 @@ Where several entrances exist, the widest door on the ground floor is the main o
 
 ### 6.8 Height and ground
 
-**Fixed and free ground.** A road holds the vertices of the cells its surface comes within 0.5 m of, and no more: exactly what the ground under it is made of, so a building can change nothing of what the road lies on. A road bridge keeps no
-strip of the road, so its deck is the road there and what the deck comes that close to is held too. A rail bed and a water bank hold half their width and 1.5 cells, a lot and a model the user placed what is inside them and one cell around. Ground held by a road, rail, water or lot, and ground the user shaped, is **fixed**: it is an input for the building and is never changed. Only the rest is free. The build has to
-keep a mask of what the user shaped; today it does not.
+**Fixed and free ground.** A road holds the vertices of the cells its surface comes within 0.5 m of, and no more: exactly what the ground under it is made of, so a building can change nothing of what the road lies on. That is a segment
+at a time, and the joint of every bend, whose wedge lies outside both segments. A bridge deck holds the same: a strip as wide as its bed for a railway, the outline of the bridge for a road. A model the user placed holds the cells of its
+outline — and with it every road piece, junction and cap, because the build gives the footprint of every solid object as such an outline and the strip of a piece is only the straight line from its start to its end; that is what holds
+the outside of a tight curve and the arm of a junction. A rail bed and a water bank hold half their width and 1.5 cells, a lot what is inside it and one cell around. Ground held by a road, rail, water or lot, and ground the user
+shaped, is **fixed**: it is an input for the building and is never changed. Only the rest is free. The build has to keep a mask of what the user shaped; today it does not.
 
 1. A building's zero may lie between two bounds: high enough that the ground is at most 0.3 m above it anywhere at the wall and the lowest floor is at least 0.2 m above the highest ground under the outline
    (barns, stables, garages, sheds, workshops, warehouses and industrial halls: 0.02 m), as on the official maps (`docs/research/2026-12-25-buildings-proof.md`), and low enough that the foundation reaches 0.2 m into the ground everywhere

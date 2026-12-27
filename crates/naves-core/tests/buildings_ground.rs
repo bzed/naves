@@ -1226,11 +1226,8 @@ fn rails_water_lots_and_models_hold_their_ground() {
             let near = segment_distance(place(&hm, v), (30.0, 220.0), (220.0, 220.0)) <= reach;
             assert_eq!(*fixed, near, "water {cell} {:?}", place(&hm, v));
         }
-        // a lot and a model: inside and one cell around
-        for (kind, lo, hi) in [
-            (KeepKind::Lot, (60.0, 140.0), (120.0, 200.0)),
-            (KeepKind::PlacedModel, (160.0, 150.0), (180.0, 170.0)),
-        ] {
+        // a lot: inside and one cell around (a model the user placed holds less, see below)
+        for (kind, lo, hi) in [(KeepKind::Lot, (60.0, 140.0), (120.0, 200.0))] {
             let mut around = Surroundings::default();
             around.kept.push(kept(
                 kind,
@@ -1245,6 +1242,167 @@ fn rails_water_lots_and_models_hold_their_ground() {
                 assert_eq!(*fixed, inside, "{kind:?} {cell} {:?}", place(&hm, v));
             }
         }
+    }
+}
+
+/// The heights of `hm` with every free vertex `by` m up.
+fn lifted(hm: &Heightmap, held: &[bool], by: f32) -> Heightmap {
+    let mut moved = hm.clone();
+    for (h, fixed) in moved.h.iter_mut().zip(held) {
+        if !fixed {
+            *h += by;
+        }
+    }
+    moved
+}
+
+/// Asserts that the ground reads the same before and after at every point, as the game reads it.
+fn same_ground(before: &Heightmap, after: &Heightmap, points: &[Point], what: &str) {
+    for p in points {
+        assert_eq!(
+            before.sample_game(p.0, p.1).to_bits(),
+            after.sample_game(p.0, p.1).to_bits(),
+            "{what} at {p:?}"
+        );
+    }
+}
+
+#[test]
+fn a_placed_model_holds_the_ground_it_lies_on() {
+    let lo = (100.0, 100.0);
+    let hi = (140.0, 130.0);
+    for cell in CELLS {
+        let c = f64::from(cell);
+        let hm = terrain(cell, |x, y| 100.0 + 0.2 * x + 0.1 * y);
+        let mut around = Surroundings::default();
+        around.kept.push(kept(
+            KeepKind::PlacedModel,
+            Outline::Ring {
+                outer: vec![lo, (hi.0, lo.1), hi, (lo.0, hi.1)],
+                holes: Vec::new(),
+            },
+        ));
+        let held = held_ground(&hm, &around);
+        assert!(held.iter().any(|&h| h), "{cell}");
+        // every free vertex 5 m up: what the model lies on does not change
+        let moved = lifted(&hm, &held, 5.0);
+        let mut points = Vec::new();
+        for i in 0..=16 {
+            for j in 0..=16 {
+                points.push((
+                    lo.0 + (hi.0 - lo.0) * f64::from(i) / 16.0,
+                    lo.1 + (hi.1 - lo.1) * f64::from(j) / 16.0,
+                ));
+            }
+        }
+        same_ground(&hm, &moved, &points, &format!("model {cell}"));
+        // and no more: 1.4 cells beside it is free, and so is the ground under it held
+        for (v, fixed) in held.iter().enumerate() {
+            let p = place(&hm, v);
+            let out = outside(p, (lo, hi));
+            if out >= 1.4 * c + ROAD_HOLD_M {
+                assert!(!*fixed, "beside {cell} {p:?}");
+            }
+            if out <= ROAD_HOLD_M {
+                assert!(*fixed, "under {cell} {p:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bent_road_keeps_its_surface_and_the_wedge() {
+    // an L: east along y = 100, then north
+    let (west, bend, north) = ((40.0, 100.0), (140.0, 100.0), (140.0, 180.0));
+    let half = 3.0;
+    for cell in CELLS {
+        let c = f64::from(cell);
+        let hm = terrain(cell, |x, y| 100.0 + 0.2 * x + 0.1 * y);
+        let held = held_ground(&hm, &road(&[west, bend, north], half));
+        assert!(held.iter().any(|&h| h), "{cell}");
+        let moved = lifted(&hm, &held, 5.0);
+        let mut points = Vec::new();
+        for (a, b) in [(west, bend), (bend, north)] {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let length = dx.hypot(dy);
+            let (nx, ny) = (-dy / length, dx / length);
+            for i in 0..=16 {
+                let t = f64::from(i) / 16.0;
+                for across in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                    points.push((
+                        a.0 + dx * t + nx * half * across,
+                        a.1 + dy * t + ny * half * across,
+                    ));
+                }
+            }
+        }
+        // the wedge outside the bend: in neither arm, but on the road
+        for i in 0..=8 {
+            let t = f64::from(i) / 8.0;
+            points.push((bend.0 + half * t, bend.1 + half * t));
+        }
+        same_ground(&hm, &moved, &points, &format!("bend {cell}"));
+        // 1.4 cells beside the surface and beside the bend is free
+        for (v, fixed) in held.iter().enumerate() {
+            let p = place(&hm, v);
+            let to_line = segment_distance(p, west, bend).min(segment_distance(p, bend, north));
+            let to_bend = (p.0 - bend.0).hypot(p.1 - bend.1);
+            if to_line.min(to_bend) >= half + 1.4 * c + ROAD_HOLD_M {
+                assert!(!*fixed, "beside the bend {cell} {p:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_deck_holds_the_ground_under_it() {
+    let deck = |outline: Outline| {
+        let mut around = Surroundings::default();
+        around.kept.push(kept(KeepKind::Deck, outline));
+        around
+    };
+    // the deck of a road bridge: a ring, the footprint of the bridge
+    let lo = (60.0, 96.0);
+    let hi = (100.0, 104.0);
+    for cell in CELLS {
+        let hm = terrain(cell, |x, y| 100.0 + 0.2 * x + 0.1 * y);
+        let around = deck(Outline::Ring {
+            outer: vec![lo, (hi.0, lo.1), hi, (lo.0, hi.1)],
+            holes: Vec::new(),
+        });
+        let held = held_ground(&hm, &around);
+        let moved = lifted(&hm, &held, 5.0);
+        let mut points = Vec::new();
+        for i in 0..=16 {
+            for j in 0..=16 {
+                points.push((
+                    lo.0 + (hi.0 - lo.0) * f64::from(i) / 16.0,
+                    lo.1 + (hi.1 - lo.1) * f64::from(j) / 16.0,
+                ));
+            }
+        }
+        same_ground(&hm, &moved, &points, &format!("road deck {cell}"));
+        // the deck of a railway bridge: a strip as wide as its bed
+        let line = [(60.0, 130.0), (110.0, 130.0)];
+        let half = 3.0;
+        let around = deck(Outline::Strip {
+            line: line.to_vec(),
+            half_m: half,
+        });
+        let held = held_ground(&hm, &around);
+        assert!(held.iter().any(|&h| h), "rail deck {cell}");
+        let moved = lifted(&hm, &held, 5.0);
+        let mut points = Vec::new();
+        for i in 0..=16 {
+            let t = f64::from(i) / 16.0;
+            for across in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                points.push((
+                    line[0].0 + (line[1].0 - line[0].0) * t,
+                    line[0].1 + half * across,
+                ));
+            }
+        }
+        same_ground(&hm, &moved, &points, &format!("rail deck {cell}"));
     }
 }
 

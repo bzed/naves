@@ -76,10 +76,14 @@ const HELD_CELLS: f64 = 1.5;
 /// is what they lie on, an input for the buildings that their earth never changes.
 ///
 /// A road holds the vertices of the cells its surface comes within [`ROAD_HOLD_M`] of, and no more, so that it holds
-/// exactly what the ground under it is made of. A road bridge keeps no strip of the road: its deck is the road there,
-/// and what the deck comes that close to is held as well. A rail bed and a water bank hold half their width and
-/// one and a half cells around it, a lot and a placed model what is inside them and one cell around. A vertex held
-/// here must not be moved by a building; a vertex without a flag counts as held ([`Ground::new`]).
+/// exactly what the ground under it is made of: one segment at a time, and the joint of every bend, whose wedge lies
+/// outside both segments. A bridge deck holds the same, as a strip for a railway bridge and as a ring for a road one,
+/// and a model the user placed holds the cells of its outline. That last one is how the ground of every road piece is
+/// held too: the build gives the footprint of every solid object as a [`KeepKind::PlacedModel`] ring, and the strip of
+/// a piece is only the straight line from its start to its end, so the outline of the piece is what holds the outside
+/// of a tight curve and the arm of a junction. A rail bed and a water bank hold half their width and one and a half
+/// cells around it, and a lot what is inside it and one cell around. A vertex held here must not be moved by a
+/// building; a vertex without a flag counts as held ([`Ground::new`]).
 #[must_use]
 pub fn held_ground(map: &Heightmap, around: &Surroundings) -> Vec<bool> {
     let mut held = vec![false; map.h.len()];
@@ -88,10 +92,17 @@ pub fn held_ground(map: &Heightmap, around: &Surroundings) -> Vec<bool> {
     };
     for shape in &around.kept {
         match (&shape.outline, shape.kind) {
-            (Outline::Strip { line, half_m }, KeepKind::Road) if half_m.is_finite() => {
+            // a road, and the deck of a railway bridge, hold what their surface lies on: each segment, and the joint
+            // of two, whose wedge lies outside both of them
+            (Outline::Strip { line, half_m }, KeepKind::Road | KeepKind::Deck)
+                if half_m.is_finite() =>
+            {
+                let reach = half_m + ROAD_HOLD_M;
                 for (a, b) in pairs(line) {
-                    let surface = surface_corners(a, b, half_m + ROAD_HOLD_M);
-                    grid.cells(&surface, 0.0, |cell| hold_corners(&mut held, cell));
+                    grid.cells(&[a, b], reach, |cell| hold_corners(&mut held, cell));
+                }
+                for joint in joints(line) {
+                    hold_near(grid, &mut held, joint, joint, reach);
                 }
             }
             (Outline::Strip { line, half_m }, KeepKind::RailBed | KeepKind::WaterBank)
@@ -102,18 +113,34 @@ pub fn held_ground(map: &Heightmap, around: &Surroundings) -> Vec<bool> {
                     hold_near(grid, &mut held, a, b, reach);
                 }
             }
-            // the deck of a road bridge is the road there
-            (Outline::Ring { outer, .. }, KeepKind::Deck) => {
-                hold_area(grid, &mut held, outer, ROAD_HOLD_M);
+            // the deck of a road bridge and a placed model are the ground their outline lies on
+            (Outline::Ring { outer, .. }, KeepKind::Deck | KeepKind::PlacedModel) => {
+                grid.cells(&hull(outer), ROAD_HOLD_M, |cell| {
+                    hold_corners(&mut held, cell);
+                });
             }
-            (
-                Outline::Ring { outer, .. },
-                KeepKind::Lot | KeepKind::PlacedModel | KeepKind::WaterBank,
-            ) => hold_area(grid, &mut held, outer, grid.cell),
+            (Outline::Ring { outer, .. }, KeepKind::Lot | KeepKind::WaterBank) => {
+                hold_area(grid, &mut held, outer, grid.cell);
+            }
             _ => {}
         }
     }
     held
+}
+
+/// The points where a line bends: the joints of the segments, without its two ends.
+fn joints(line: &[Point]) -> impl Iterator<Item = Point> + '_ {
+    line.iter()
+        .copied()
+        .zip(line.iter().copied().skip(1))
+        .zip(line.iter().copied().skip(2))
+        .filter(|((a, b), c)| {
+            // a joint where the line goes straight on is inside the two segments and needs no turn
+            let (one, two) = (b.0 - a.0, b.1 - a.1);
+            let (three, four) = (c.0 - b.0, c.1 - b.1);
+            (one * four - two * three).abs() > 0.0
+        })
+        .map(|(_, b)| b)
 }
 
 /// The pairs of neighbours of a line, and the line itself for one of a single point.
@@ -126,23 +153,6 @@ fn pairs(line: &[Point]) -> Vec<(Point, Point)> {
             .zip(line.iter().copied().skip(1))
             .collect(),
     }
-}
-
-/// The corners of the surface of a segment, `by` m to each side of it.
-fn surface_corners(a: Point, b: Point, by: f64) -> [Point; 4] {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let length = dx.hypot(dy);
-    let (nx, ny) = if length > 0.0 {
-        (-dy / length * by, dx / length * by)
-    } else {
-        (by, 0.0)
-    };
-    [
-        (a.0 - nx, a.1 - ny),
-        (b.0 - nx, b.1 - ny),
-        (b.0 + nx, b.1 + ny),
-        (a.0 + nx, a.1 + ny),
-    ]
 }
 
 /// The corners of a cell whose south-west corner is `low`.
