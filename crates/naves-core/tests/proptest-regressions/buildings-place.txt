@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc fd7d84b5bc9e433ec4b51e2d7230278618a73be9985c7160164ca72ededd26be # shrinks to mut items = [Item { site: 0, wish: Rect { centre: (75.37045015317752, 46.562360810774074), along: (0.7524531939245878, 0.6586457249179462), half: (7.123260419427567, 1.5) }, reach_m: 14.945042299413492, worth: 1.0, row_house: false }], roads = [((73.43285163509505, 41.450030058292356), (112.81478653853716, 139.14350992310875), 2.0, false)]

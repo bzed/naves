@@ -11,17 +11,21 @@
 //! In a model, lengths are metres in the frame of the model's author: x and z are the plane, y is up, and zero is the
 //! author's zero. A [`Point`] is (x, z).
 
+mod face;
 mod ground;
 mod group;
 mod models;
 pub mod network;
 mod read;
+mod space;
+mod spread;
 
 use serde::{Deserialize, Serialize};
 
 use crate::flat::{Point, Rect};
 use crate::objects::ObjectId;
 
+pub use face::{best_yaw, footprint, fronts, palace_places, palace_shape, zero_at};
 pub use ground::{
     EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, PAD_M, Placed,
     SLOPE, SLOPE_REACH_M, Seat, check,
@@ -32,6 +36,8 @@ pub use models::{
     smaller_palace, touching, vary, whole,
 };
 pub use read::{Landuse, ReadSites, Site, SkippedSites, read_sites};
+pub use space::{Obstacle, Space};
+pub use spread::{Fate, Item, WhyDropped, spread, worth};
 
 /// Whether a build places buildings. Off until the maintainer has seen the result in the game.
 pub const BUILDINGS_ENABLED: bool = false;

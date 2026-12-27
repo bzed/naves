@@ -1,0 +1,951 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Room, facing and spreading of buildings (design 6.7), with synthetic models and surroundings.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "test code; failing loudly is the point"
+)]
+
+use std::cell::Cell;
+
+use naves_core::buildings::{
+    BuildingModel, Category, Entrance, EntranceKind, Fate, Item, Obstacle, PalaceSize, Part, Shape,
+    Space, Style, WhyDropped, best_yaw, footprint, fronts, palace_places, palace_shape, spread,
+    zero_at,
+};
+use naves_core::flat::{Point, Rect, overlap_area, push};
+use naves_core::surround::{BuiltLine, KeepKind, KeptShape, LineKind, Outline, Surroundings};
+use proptest::prelude::*;
+use proptest::test_runner::{FileFailurePersistence, RngSeed};
+
+const MAP: f64 = 500.0;
+const EAST: Point = (1.0, 0.0);
+const NORTH: Point = (0.0, 1.0);
+const SOUTH: Point = (0.0, -1.0);
+/// What a conflict may still be over its distance.
+const SLACK: f64 = 0.3;
+
+fn rect(centre: Point, along: Point, long: f64, short: f64) -> Rect {
+    Rect {
+        centre,
+        along,
+        half: (long / 2.0, short / 2.0),
+    }
+}
+
+fn house_at(x: f64, y: f64) -> Rect {
+    rect((x, y), EAST, 10.0, 8.0)
+}
+
+fn item(site: usize, wish: Rect, reach_m: f64, worth: f64) -> Item {
+    Item {
+        site,
+        wish,
+        reach_m,
+        worth,
+        row_house: false,
+    }
+}
+
+fn kept(kind: KeepKind, outline: Outline) -> KeptShape {
+    KeptShape {
+        kind,
+        outline,
+        trees_m: 0.0,
+        bushes_m: 0.0,
+        crown_air_m: None,
+        way: None,
+    }
+}
+
+fn strip(kind: KeepKind, line: &[Point], half_m: f64) -> KeptShape {
+    kept(
+        kind,
+        Outline::Strip {
+            line: line.to_vec(),
+            half_m,
+        },
+    )
+}
+
+fn ring(kind: KeepKind, outer: &[Point], holes: Vec<Vec<Point>>) -> KeptShape {
+    kept(
+        kind,
+        Outline::Ring {
+            outer: outer.to_vec(),
+            holes,
+        },
+    )
+}
+
+/// A road as built: its strip and its line, `main` for a main road.
+fn add_road(around: &mut Surroundings, line: &[Point], half_m: f64, main: bool) {
+    around.kept.push(strip(KeepKind::Road, line, half_m));
+    around.lines.push(BuiltLine {
+        id: format!("osm/way/{}", around.lines.len()),
+        kind: LineKind::Road,
+        original: line.to_vec(),
+        built: vec![line.to_vec()],
+        half_width_m: half_m,
+        unpaved: false,
+        main,
+    });
+}
+
+fn road(line: &[Point], half_m: f64) -> Surroundings {
+    let mut around = Surroundings::default();
+    add_road(&mut around, line, half_m, false);
+    around
+}
+
+fn empty() -> Space {
+    Space::new(&Surroundings::default(), MAP)
+}
+
+fn at(fate: Fate) -> Point {
+    match fate {
+        Fate::At(p) => p,
+        Fate::Dropped(why) => panic!("dropped: {why:?}"),
+    }
+}
+
+fn moved(item: &Item, to: Point) -> Rect {
+    Rect {
+        centre: to,
+        ..item.wish
+    }
+}
+
+fn always(_: usize, _: Point) -> bool {
+    true
+}
+
+/// Whether the space has nothing against the rectangle.
+fn open(space: &Space, rect: Rect, row_house: bool) -> bool {
+    space.conflicts(&rect, row_house) == Vec::new()
+}
+
+fn num(i: usize) -> f64 {
+    f64::from(u32::try_from(i).unwrap())
+}
+
+fn distance(a: Point, b: Point) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+/// Whether the two rectangles are `gap` apart, but for the slack.
+fn apart(a: &Rect, b: &Rect, gap: f64) -> bool {
+    push(a, b, gap).is_none_or(|(amount, _)| amount <= SLACK + 1e-9)
+}
+
+/// Every pair of the placed ones is apart and the space has nothing against any.
+fn assert_clean(items: &[Item], fates: &[Fate], space: &Space) {
+    let placed: Vec<(Rect, bool)> = items
+        .iter()
+        .zip(fates)
+        .filter_map(|(item, fate)| match fate {
+            Fate::At(p) => Some((moved(item, *p), item.row_house)),
+            Fate::Dropped(_) => None,
+        })
+        .collect();
+    for (i, (a, row_a)) in placed.iter().enumerate() {
+        let left = space.conflicts(a, *row_a);
+        assert!(left.iter().all(|c| c.0 <= SLACK + 1e-9), "{a:?}: {left:?}");
+        for (b, row_b) in &placed[i + 1..] {
+            let gap = if *row_a && *row_b { 0.0 } else { 4.0 };
+            assert!(apart(a, b, gap), "{a:?} and {b:?}");
+            assert!(overlap_area(a, b) < 0.01, "{a:?} on {b:?}");
+        }
+    }
+}
+
+#[test]
+fn two_houses_on_each_other_move_apart() {
+    let items = [
+        item(1, house_at(100.0, 100.0), 30.0, 80.0),
+        item(2, house_at(100.0, 100.0), 30.0, 80.0),
+    ];
+    let fates = spread(&items, &empty(), &always);
+    let (a, b) = (at(fates[0]), at(fates[1]));
+    assert!(distance(a, b) >= 8.0 + 4.0 - SLACK, "{a:?} {b:?}");
+    assert_clean(&items, &fates, &empty());
+}
+
+#[test]
+fn a_house_on_a_road_moves_to_its_side() {
+    let around = road(&[(0.0, 50.0), (500.0, 50.0)], 3.5);
+    let space = Space::new(&around, MAP);
+    for (wish_y, north) in [(51.0, true), (49.0, false)] {
+        let items = [item(1, house_at(100.0, wish_y), 30.0, 80.0)];
+        let p = at(spread(&items, &space, &always)[0]);
+        assert_eq!(p.1 > 50.0, north, "{p:?}");
+        let edge = (p.1 - 50.0).abs() - 4.0 - 3.5;
+        assert!(edge >= 1.5 - SLACK, "{edge}");
+        // a step moves 1.3 times the push, so a little further than needed
+        assert!(edge <= 1.5 + 0.3 * 8.0 + SLACK, "{edge}");
+    }
+}
+
+#[test]
+fn nobody_crosses_a_road() {
+    let around = road(&[(0.0, 50.0), (500.0, 50.0)], 3.5);
+    let space = Space::new(&around, MAP);
+    assert!(space.crosses_road((100.0, 40.0), (100.0, 60.0)));
+    assert!(space.crosses_road((500.0, 40.0), (500.0, 60.0)));
+    assert!(!space.crosses_road((100.0, 60.0), (100.0, 55.0)));
+    // from the line itself either side is open
+    assert!(!space.crosses_road((100.0, 50.0), (100.0, 60.0)));
+    // a house behind pushes one over the road, but it does not go
+    let mut behind = space.clone();
+    behind.take(house_at(100.0, 60.0), &[], false);
+    let pushed = [item(1, house_at(100.0, 58.0), 30.0, 80.0)];
+    let fate = spread(&pushed, &behind, &always)[0];
+    assert!(!matches!(fate, Fate::At(p) if p.1 < 50.0), "{fate:?}");
+    // and no place over the road is one, though it is the only one where it would stand
+    let south = |_, p: Point| p.1 < 50.0;
+    assert_eq!(
+        spread(
+            &[item(1, house_at(100.0, 59.0), 30.0, 80.0)],
+            &space,
+            &south
+        ),
+        [Fate::Dropped(WhyDropped::NoStanding)]
+    );
+    // eight houses on one place just north of the road push each other towards it
+    let items: Vec<Item> = (0..8)
+        .map(|i| item(i, house_at(100.0 + num(i) * 0.1, 61.0), 30.0, 80.0))
+        .collect();
+    let fates = spread(&items, &space, &always);
+    for fate in &fates {
+        if let Fate::At(p) = fate {
+            assert!(p.1 > 50.0, "{p:?}");
+        }
+    }
+    // they stack away from the road, which only one column of 30 m holds
+    assert!(fates.iter().filter(|f| matches!(f, Fate::At(_))).count() >= 3);
+    assert_clean(&items, &fates, &space);
+}
+
+#[test]
+fn nobody_moves_over_30_m() {
+    let items: Vec<Item> = (0..40)
+        .map(|i| item(i, house_at(200.0 + num(i) * 0.01, 200.0), 30.0, 80.0))
+        .collect();
+    let fates = spread(&items, &empty(), &always);
+    let mut placed = 0;
+    for (item, fate) in items.iter().zip(&fates) {
+        if let Fate::At(p) = fate {
+            placed += 1;
+            assert!(distance(*p, item.wish.centre) <= 30.0 + 1e-9, "{p:?}");
+        }
+    }
+    assert!(placed > 5 && placed < 40, "{placed}");
+    assert_clean(&items, &fates, &empty());
+}
+
+#[test]
+fn the_shed_goes_before_the_house() {
+    let house = item(2, house_at(100.0, 100.0), 0.5, 80.0);
+    let shed = item(1, rect((101.0, 100.0), EAST, 5.0, 4.0), 0.5, 20.0);
+    for items in [[house, shed], [shed, house]] {
+        let fates = spread(&items, &empty(), &always);
+        for (item, fate) in items.iter().zip(&fates) {
+            match fate {
+                Fate::At(_) => assert_eq!(item.site, 2),
+                Fate::Dropped(why) => {
+                    assert_eq!((item.site, *why), (1, WhyDropped::NoRoom));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_farm_at_1_to_2_keeps_its_five_buildings() {
+    // the places of a real farm, halved, with the buildings at full size
+    let items = [
+        item(1, house_at(100.0, 100.0), 30.0, 240.0),
+        item(2, rect((110.0, 102.0), NORTH, 16.0, 9.0), 30.0, 144.0),
+        item(3, rect((98.0, 112.0), EAST, 14.0, 8.0), 30.0, 112.0),
+        item(4, rect((106.0, 110.0), EAST, 6.0, 5.0), 30.0, 30.0),
+        item(5, rect((92.0, 96.0), EAST, 7.0, 5.0), 30.0, 35.0),
+    ];
+    let fates = spread(&items, &empty(), &always);
+    assert_eq!(
+        fates.iter().filter(|f| matches!(f, Fate::At(_))).count(),
+        5,
+        "{fates:?}"
+    );
+    assert_clean(&items, &fates, &empty());
+}
+
+#[test]
+fn a_house_pushed_over_the_edge_of_the_map_comes_back_or_goes() {
+    let space = Space::new(&Surroundings::default(), 200.0);
+    let items = [
+        item(1, house_at(-2.0, 100.0), 30.0, 80.0),
+        item(2, house_at(100.0, 199.0), 30.0, 80.0),
+        item(3, house_at(-60.0, 100.0), 30.0, 80.0),
+    ];
+    let fates = spread(&items, &space, &always);
+    for i in [0, 1] {
+        let p = at(fates[i]);
+        let r = moved(&items[i], p);
+        for c in r.corners() {
+            assert!(
+                (-SLACK..=200.0 + SLACK).contains(&c.0) && (-SLACK..=200.0 + SLACK).contains(&c.1),
+                "{c:?}"
+            );
+        }
+    }
+    assert_eq!(fates[2], Fate::Dropped(WhyDropped::NoRoom));
+}
+
+#[test]
+fn a_house_keeps_3_m_from_water_and_6_from_a_rail_bed() {
+    for (kind, gap, why) in [
+        (KeepKind::WaterBank, 3.0, Obstacle::Water),
+        (KeepKind::RailBed, 6.0, Obstacle::RailBed),
+    ] {
+        let mut around = Surroundings::default();
+        around
+            .kept
+            .push(strip(kind, &[(0.0, 50.0), (500.0, 50.0)], 1.0));
+        let space = Space::new(&around, MAP);
+        // the edge of the strip is at y = 51, the house's side at y - 4
+        let at_gap = |d: f64| house_at(100.0, 51.0 + d + 4.0);
+        assert!(open(&space, at_gap(gap + 0.01), false));
+        let near = space.conflicts(&at_gap(gap - 1.0), false);
+        assert_eq!(near.len(), 1, "{near:?}");
+        assert!((near[0].0 - 1.0).abs() < 1e-6, "{near:?}");
+        assert!(near[0].1.1 > 0.99, "away from the strip: {near:?}");
+        assert!(space.blockers(&at_gap(gap - 1.0), false).contains(&why));
+        let items = [item(1, house_at(100.0, 55.0), 30.0, 80.0)];
+        let p = at(spread(&items, &space, &always)[0]);
+        assert!(p.1 - 4.0 - 51.0 >= gap - SLACK, "{p:?}");
+    }
+}
+
+#[test]
+fn a_main_road_keeps_3_m_and_a_small_one_1_5() {
+    let mut around = Surroundings::default();
+    add_road(&mut around, &[(0.0, 50.0), (500.0, 50.0)], 4.5, true);
+    add_road(&mut around, &[(0.0, 150.0), (500.0, 150.0)], 3.5, false);
+    // a side road that ends in the main one is small up to its end
+    add_road(&mut around, &[(300.0, 50.0), (300.0, 100.0)], 3.0, false);
+    let space = Space::new(&around, MAP);
+    // wall to edge: main 3 m, small 1.5 m
+    assert!(open(&space, house_at(100.0, 54.5 + 3.01 + 4.0), false));
+    assert!(!open(&space, house_at(100.0, 54.5 + 2.9 + 4.0), false));
+    assert!(open(&space, house_at(100.0, 153.5 + 1.51 + 4.0), false));
+    assert!(!open(&space, house_at(100.0, 153.5 + 1.4 + 4.0), false));
+    assert!(open(&space, house_at(303.0 + 1.51 + 5.0, 90.0), false));
+    assert!(!open(&space, house_at(303.0 + 1.4 + 5.0, 90.0), false));
+}
+
+#[test]
+fn lots_water_areas_placed_models_and_decks_are_obstacles() {
+    let square = |x: f64, y: f64, s: f64| vec![(x, y), (x + s, y), (x + s, y + s), (x, y + s)];
+    let mut around = Surroundings::default();
+    around
+        .kept
+        .push(ring(KeepKind::Lot, &square(0.0, 0.0, 40.0), Vec::new()));
+    around.kept.push(ring(
+        KeepKind::WaterBank,
+        &square(100.0, 0.0, 80.0),
+        vec![square(120.0, 20.0, 40.0)],
+    ));
+    around.kept.push(ring(
+        KeepKind::PlacedModel,
+        &square(200.0, 0.0, 6.0),
+        Vec::new(),
+    ));
+    around
+        .kept
+        .push(ring(KeepKind::Deck, &square(230.0, 0.0, 6.0), Vec::new()));
+    // no obstacle: the outlines of OpenStreetMap, paths, power lines
+    around.kept.push(ring(
+        KeepKind::Building,
+        &square(300.0, 0.0, 20.0),
+        Vec::new(),
+    ));
+    around.kept.push(strip(
+        KeepKind::Path,
+        &[(300.0, 100.0), (400.0, 100.0)],
+        1.0,
+    ));
+    let space = Space::new(&around, MAP);
+    // a lot: 1 m, and deep inside it is pushed all the way out
+    assert!(open(&space, house_at(20.0, 45.01), false));
+    assert!(!open(&space, house_at(20.0, 44.9), false));
+    let inside = space.conflicts(&house_at(20.0, 35.0), false);
+    assert!((inside[0].0 - 10.0).abs() < 1e-6, "{inside:?}");
+    assert!(inside[0].1.1 > 0.99, "{inside:?}");
+    // the water area: 3 m, the island in it is land
+    assert!(open(&space, house_at(140.0, 40.0), false));
+    assert!(!open(&space, house_at(140.0, 53.5), false));
+    assert!(!open(&space, house_at(110.0, 40.0), false));
+    // a placed model 1 m, a deck as a small road
+    assert!(open(&space, house_at(203.0, 11.01), false));
+    assert!(!open(&space, house_at(203.0, 10.9), false));
+    assert!(open(&space, house_at(233.0, 11.51), false));
+    assert!(!open(&space, house_at(233.0, 11.4), false));
+    assert!(open(&space, house_at(310.0, 10.0), false));
+    assert!(open(&space, house_at(350.0, 100.0), false));
+}
+
+#[test]
+fn what_is_taken_is_kept_free_and_row_houses_touch() {
+    let mut space = empty();
+    let front = rect((200.0, 93.0), NORTH, 2.0, 1.0);
+    space.take(house_at(100.0, 100.0), &[], false);
+    space.take(house_at(200.0, 100.0), &[front], true);
+    assert!(!open(&space, house_at(113.9, 100.0), false));
+    assert!(open(&space, house_at(114.01, 100.0), false));
+    assert!(open(&space, house_at(210.01, 100.0), true));
+    assert!(!open(&space, house_at(209.0, 100.0), true));
+    assert!(!open(&space, house_at(210.01, 100.0), false));
+    // the ground in front of a door is taken without a distance, also from a row house
+    let on_front = house_at(200.0, 89.0);
+    let found = space.conflicts(&on_front, true);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        space
+            .blockers(&on_front, true)
+            .contains(&Obstacle::Entrance)
+    );
+    assert!(open(&space, house_at(200.0, 87.9), true));
+    let mut row = item(1, on_front, 30.0, 10.0);
+    row.row_house = true;
+    let p = at(spread(&[row], &space, &always)[0]);
+    assert!(apart(&moved(&row, p), &front, 0.0), "{p:?}");
+}
+
+#[test]
+fn a_house_on_a_cliff_finds_the_ledge() {
+    let items = [item(7, house_at(100.0, 100.0), 30.0, 80.0)];
+    let calls = Cell::new(0);
+    // only a ledge 12 to 20 m east of the wish holds a house
+    let ledge = |site: usize, p: Point| {
+        calls.set(calls.get() + 1);
+        assert_eq!(site, 0, "the index of the item");
+        (112.0..=120.0).contains(&p.0) && (96.0..=104.0).contains(&p.1)
+    };
+    let p = at(spread(&items, &empty(), &ledge)[0]);
+    assert!((112.0..=120.0).contains(&p.0), "{p:?}");
+    // the nearest place of the rings to the wish
+    assert!(distance(p, (100.0, 100.0)) < 12.5, "{p:?}");
+    assert!(calls.get() < 150, "{} calls", calls.get());
+
+    let calls = Cell::new(0);
+    let nowhere = |_, _| {
+        calls.set(calls.get() + 1);
+        false
+    };
+    assert_eq!(
+        spread(&items, &empty(), &nowhere),
+        [Fate::Dropped(WhyDropped::NoStanding)]
+    );
+    // the wish, then each place of the 15 rings once
+    assert!(calls.get() <= 1 + 15 * 16, "{} calls", calls.get());
+}
+
+#[test]
+fn a_house_that_stands_is_asked_once() {
+    let calls = Cell::new(0);
+    let items: Vec<Item> = (0..5)
+        .map(|i| item(i, house_at(50.0 + 40.0 * num(i), 100.0), 30.0, 80.0))
+        .collect();
+    let _ = spread(&items, &empty(), &|_, _| {
+        calls.set(calls.get() + 1);
+        true
+    });
+    assert_eq!(calls.get(), 5);
+}
+
+#[test]
+fn the_result_does_not_depend_on_the_order() {
+    let around = road(&[(0.0, 100.0), (500.0, 130.0)], 3.5);
+    let space = Space::new(&around, MAP);
+    let items: Vec<Item> = (0..30)
+        .map(|i| {
+            let f = num(i);
+            let wish = rect(
+                (100.0 + 7.0 * (f % 6.0), 80.0 + 9.0 * (f / 6.0).floor()),
+                (1.0, f * 0.1),
+                6.0 + f % 5.0,
+                5.0,
+            );
+            // two share a site
+            item(i / 2, wish, 30.0, 30.0 + f % 3.0)
+        })
+        .collect();
+    let stands = |_: usize, p: Point| p.0 < 140.0 || p.0 > 142.0;
+    let fates = spread(&items, &space, &stands);
+    let order: Vec<usize> = (0..30).map(|i| (i * 17 + 5) % 30).collect();
+    let shuffled: Vec<Item> = order.iter().map(|&i| items[i]).collect();
+    let again = spread(&shuffled, &space, &stands);
+    for (&from, fate) in order.iter().zip(&again) {
+        assert_eq!(*fate, fates[from], "item {from}");
+    }
+}
+
+#[test]
+fn odd_input_does_no_harm() {
+    let mut around = road(&[(50.0, 50.0)], 3.0);
+    around.kept.push(strip(KeepKind::Road, &[], 3.0));
+    around.kept.push(strip(
+        KeepKind::WaterBank,
+        &[(f64::NAN, 1.0), (2.0, 1.0)],
+        3.0,
+    ));
+    around
+        .kept
+        .push(ring(KeepKind::Lot, &[(1.0, 1.0), (2.0, 2.0)], Vec::new()));
+    around.kept.push(ring(KeepKind::Lot, &[], Vec::new()));
+    add_road(&mut around, &[(10.0, 10.0), (10.0, 10.0)], 3.0, true);
+    let mut space = Space::new(&around, MAP);
+    space.take(rect((f64::NAN, 1.0), EAST, 5.0, 5.0), &[], false);
+    space.take(rect((1e300, 1.0), EAST, 5.0, 5.0), &[], false);
+    assert!(!space.crosses_road((f64::NAN, 0.0), (1.0, 1.0)));
+    assert!(open(&space, rect((f64::NAN, 1.0), EAST, 5.0, 5.0), false));
+    let items = [
+        item(1, rect((f64::NAN, 100.0), EAST, 10.0, 8.0), 30.0, 80.0),
+        item(2, rect((100.0, 100.0), EAST, 0.0, 0.0), 30.0, 0.0),
+        item(3, rect((-1e6, 100.0), EAST, 10.0, 8.0), 30.0, 80.0),
+        item(4, house_at(200.0, 100.0), f64::NAN, f64::NAN),
+        item(
+            5,
+            rect((300.0, 100.0), (0.0, 0.0), 10.0, 8.0),
+            f64::INFINITY,
+            80.0,
+        ),
+    ];
+    let fates = spread(&items, &space, &always);
+    assert_eq!(fates.len(), 5);
+    assert_eq!(fates[0], Fate::Dropped(WhyDropped::NoRoom));
+    assert_eq!(fates[2], Fate::Dropped(WhyDropped::NoRoom));
+    assert_eq!(spread(&[], &space, &always), []);
+    for (item, fate) in items.iter().zip(&fates) {
+        if let Fate::At(p) = fate {
+            assert!(p.0.is_finite() && p.1.is_finite(), "{item:?} {p:?}");
+        }
+    }
+}
+
+// --- facing
+
+fn door(at: Point, dir: Point) -> Entrance {
+    Entrance {
+        at,
+        dir,
+        width: 1.2,
+        sill: 0.1,
+        stairs: false,
+        kind: EntranceKind::Door,
+    }
+}
+
+/// A shape of `x` by `z` metres whose rectangle lies off the model's zero.
+fn shape(x: f64, z: f64, entrances: Vec<Entrance>) -> Shape {
+    let rect = Rect {
+        centre: (0.0, 0.0),
+        along: if x >= z { EAST } else { NORTH },
+        half: (x.max(z) / 2.0, x.min(z) / 2.0),
+    };
+    Shape {
+        rect,
+        outline: rect.corners().to_vec(),
+        height: 5.0,
+        depth: 1.0,
+        floor: None,
+        entrances,
+        enterable: true,
+    }
+}
+
+/// The way out of the entrance `i`, on the map.
+fn out(shape: &Shape, yaw: f64, i: usize) -> Point {
+    let d = shape.entrances[i].dir;
+    let (sin, cos) = yaw.sin_cos();
+    (d.0 * cos + d.1 * sin, d.1 * cos - d.0 * sin)
+}
+
+/// The wall of a real building of `long` by `short` metres whose long side runs `along`.
+fn wall(along: Point, long: f64, short: f64) -> Rect {
+    rect((0.0, 0.0), along, long, short)
+}
+
+fn faces(a: Point, b: Point) -> bool {
+    a.0 * b.0 + a.1 * b.1 > 0.999
+}
+
+#[test]
+fn a_footprint_is_the_shape_turned_to_its_place() {
+    let mut s = shape(10.0, 8.0, Vec::new());
+    s.rect.centre = (20.0, 3.0);
+    for yaw in [0.0, 1.0, std::f64::consts::PI] {
+        let f = footprint(&s, (100.0, 100.0), yaw);
+        assert_eq!(f.centre, (100.0, 100.0));
+        assert_eq!(f.half, s.rect.half);
+        let zero = zero_at(&s, (100.0, 100.0), yaw);
+        // the middle of the model's rectangle, seen from the zero, is the place
+        let (sin, cos) = yaw.sin_cos();
+        let back = (
+            zero.0 + 20.0 * cos + 3.0 * sin,
+            zero.1 + 3.0 * cos - 20.0 * sin,
+        );
+        assert!(distance(back, (100.0, 100.0)) < 1e-9, "{back:?}");
+    }
+}
+
+#[test]
+fn the_door_faces_the_road_not_the_back() {
+    let s = shape(10.0, 8.0, vec![door((0.0, -4.0), SOUTH)]);
+    let space = empty();
+    for road in [NORTH, EAST, SOUTH, (-1.0, 0.0)] {
+        // the real one is long along the road
+        let yaw = best_yaw(
+            &s,
+            (100.0, 100.0),
+            &wall((road.1, -road.0), 10.0, 8.0),
+            Some(road),
+            None,
+            &space,
+        );
+        assert!(faces(out(&s, yaw, 0), road), "{road:?} {yaw}");
+    }
+}
+
+#[test]
+fn a_long_barn_keeps_its_direction() {
+    // the door is on the short end; the road is to the east, the barn is long north to south
+    let s = shape(20.0, 8.0, vec![door((10.0, 0.0), EAST)]);
+    let yaw = best_yaw(
+        &s,
+        (100.0, 100.0),
+        &wall(NORTH, 24.0, 10.0),
+        Some(EAST),
+        None,
+        &empty(),
+    );
+    let f = footprint(&s, (100.0, 100.0), yaw);
+    assert!(f.along.1.abs() > 0.999, "{f:?}");
+    // walls at both ends do not turn it across
+    let mut walled = empty();
+    walled.take(house_at(100.0, 115.0), &[], false);
+    walled.take(house_at(100.0, 85.0), &[], false);
+    let ends = shape(20.0, 8.0, vec![door((10.0, 0.0), EAST)]);
+    let across = best_yaw(
+        &ends,
+        (100.0, 100.0),
+        &wall(NORTH, 24.0, 10.0),
+        Some(EAST),
+        None,
+        &walled,
+    );
+    assert!(footprint(&ends, (100.0, 100.0), across).along.1.abs() > 0.999);
+    // a nearly square real one leaves all four ways: now the door faces the road
+    let yaw = best_yaw(
+        &s,
+        (100.0, 100.0),
+        &wall(NORTH, 10.0, 9.5),
+        Some(EAST),
+        None,
+        &empty(),
+    );
+    assert!(faces(out(&s, yaw, 0), EAST), "{yaw}");
+    // a nearly square model takes the real direction where it can
+    let s = shape(10.0, 9.5, vec![door((5.0, 0.0), EAST)]);
+    let yaw = best_yaw(
+        &s,
+        (100.0, 100.0),
+        &wall(NORTH, 24.0, 10.0),
+        None,
+        None,
+        &empty(),
+    );
+    assert!(footprint(&s, (100.0, 100.0), yaw).along.1.abs() > 0.999);
+}
+
+#[test]
+fn an_entrance_is_not_put_against_a_wall() {
+    let s = shape(10.0, 8.0, vec![door((0.0, 4.0), NORTH)]);
+    let mut space = empty();
+    // a house stands 1 m north of where this one will
+    space.take(house_at(100.0, 113.0 - 4.0), &[], false);
+    let yaw = best_yaw(
+        &s,
+        (100.0, 100.0),
+        &wall(EAST, 10.0, 8.0),
+        None,
+        None,
+        &space,
+    );
+    assert!(faces(out(&s, yaw, 0), SOUTH), "{yaw}");
+}
+
+#[test]
+fn an_upper_door_does_not_turn_the_house() {
+    let mut upper = door((0.0, 4.0), NORTH);
+    upper.sill = 3.0;
+    upper.width = 3.0;
+    let s = shape(10.0, 8.0, vec![upper, door((0.0, -4.0), SOUTH)]);
+    let yaw = best_yaw(
+        &s,
+        (100.0, 100.0),
+        &wall(EAST, 10.0, 8.0),
+        Some(NORTH),
+        None,
+        &empty(),
+    );
+    assert!(
+        faces(out(&s, yaw, 0), SOUTH),
+        "the lower door faces north: {yaw}"
+    );
+    assert_eq!(fronts(&s, (100.0, 100.0), yaw).len(), 1);
+}
+
+#[test]
+fn an_open_side_is_no_door() {
+    let mut open = door((0.0, 4.0), NORTH);
+    open.kind = EntranceKind::Opening;
+    open.width = 8.0;
+    let s = shape(10.0, 8.0, vec![open.clone(), door((0.0, -4.0), SOUTH)]);
+    let yaw = best_yaw(
+        &s,
+        (100.0, 100.0),
+        &wall(EAST, 10.0, 8.0),
+        Some(NORTH),
+        None,
+        &empty(),
+    );
+    assert!(
+        faces(out(&s, yaw, 1), NORTH),
+        "the door, not the open side: {yaw}"
+    );
+    // a wall before the open side does not count against the door's way
+    let mut walled = empty();
+    walled.take(house_at(100.0, 91.0), &[], false);
+    let turned = best_yaw(
+        &s,
+        (100.0, 100.0),
+        &wall(EAST, 10.0, 8.0),
+        None,
+        None,
+        &walled,
+    );
+    assert!(faces(out(&s, turned, 1), NORTH), "{turned}");
+    // of an open side 2 m in front of its middle 3 m are kept
+    let kept = fronts(&s, (100.0, 100.0), yaw);
+    assert_eq!(kept.len(), 2);
+    assert!((kept[0].half.1 - 1.5).abs() < 1e-9 && (kept[0].half.0 - 1.0).abs() < 1e-9);
+    // alone it counts
+    let s = shape(10.0, 8.0, vec![open]);
+    let yaw = best_yaw(
+        &s,
+        (100.0, 100.0),
+        &wall(EAST, 10.0, 8.0),
+        Some(NORTH),
+        None,
+        &empty(),
+    );
+    assert!(faces(out(&s, yaw, 0), NORTH), "{yaw}");
+}
+
+#[test]
+fn on_a_farm_the_door_faces_the_yard() {
+    let s = shape(10.0, 8.0, vec![door((0.0, -4.0), SOUTH)]);
+    let yaw = best_yaw(
+        &s,
+        (100.0, 100.0),
+        &wall(EAST, 10.0, 8.0),
+        Some(NORTH),
+        Some(SOUTH),
+        &empty(),
+    );
+    assert!(faces(out(&s, yaw, 0), SOUTH), "{yaw}");
+}
+
+#[test]
+fn the_widest_door_is_the_main_one() {
+    let mut wide = door((0.0, 4.0), NORTH);
+    wide.width = 2.0;
+    let s = shape(10.0, 8.0, vec![door((0.0, -4.0), SOUTH), wide]);
+    let yaw = best_yaw(
+        &s,
+        (100.0, 100.0),
+        &wall(EAST, 10.0, 8.0),
+        Some(SOUTH),
+        None,
+        &empty(),
+    );
+    assert!(faces(out(&s, yaw, 1), SOUTH), "{yaw}");
+}
+
+#[test]
+fn of_equal_ways_the_one_with_a_door_nearest_the_road_wins() {
+    // two equal doors at the two ends: neither way is better but by the nearer door
+    let s = shape(
+        10.0,
+        8.0,
+        vec![door((2.0, 4.0), NORTH), door((-5.0, 0.0), (-1.0, 0.0))],
+    );
+    let a = best_yaw(
+        &s,
+        (100.0, 100.0),
+        &wall(EAST, 10.0, 8.0),
+        Some(NORTH),
+        None,
+        &empty(),
+    );
+    let b = best_yaw(
+        &s,
+        (100.0, 100.0),
+        &wall(EAST, 10.0, 8.0),
+        Some(NORTH),
+        None,
+        &empty(),
+    );
+    assert_eq!(a.to_bits(), b.to_bits());
+    // without entrances the smallest yaw
+    let bare = shape(10.0, 8.0, Vec::new());
+    let yaw = best_yaw(
+        &bare,
+        (100.0, 100.0),
+        &wall(EAST, 10.0, 8.0),
+        None,
+        None,
+        &empty(),
+    );
+    assert!(yaw.abs() < 1e-9, "{yaw}");
+    // and values that are no numbers give a yaw that is one
+    let yaw = best_yaw(
+        &s,
+        (f64::NAN, 0.0),
+        &wall((0.0, 0.0), f64::NAN, 0.0),
+        Some((0.0, 0.0)),
+        None,
+        &empty(),
+    );
+    assert!(yaw.is_finite());
+}
+
+fn palace_model(path: &str, x: f64, z: f64, entrances: Vec<Entrance>) -> BuildingModel {
+    BuildingModel {
+        path: path.to_string(),
+        shape: shape(x, z, entrances),
+        category: Category::House,
+        style: Style::Any,
+        weight: 1.0,
+        storeys: 2,
+        palace: Some(PalaceSize::Big),
+        usage: Vec::new(),
+        loot: false,
+        archive: "test.pbo".to_string(),
+    }
+}
+
+#[test]
+fn a_palace_is_one_building_without_the_doors_between_its_parts() {
+    // a door at each end and one to the front, which is -z
+    let model = palace_model(
+        "a.p3d",
+        12.0,
+        10.0,
+        vec![
+            door((-6.0, 0.0), (-1.0, 0.0)),
+            door((6.0, 0.0), EAST),
+            door((0.0, -5.0), SOUTH),
+        ],
+    );
+    let parts = [
+        Part {
+            model: &model,
+            along: -6.0,
+            across: 0.0,
+            yaw: 0.0,
+        },
+        Part {
+            model: &model,
+            along: 6.0,
+            across: 0.0,
+            yaw: 0.0,
+        },
+    ];
+    let whole = palace_shape(&parts).unwrap();
+    assert_eq!(whole.rect.half, (12.0, 5.0));
+    assert_eq!(whole.entrances.len(), 4, "{:?}", whole.entrances);
+    assert!(palace_shape(&[]).is_none());
+    let yaw = best_yaw(
+        &whole,
+        (100.0, 100.0),
+        &wall(EAST, 24.0, 10.0),
+        Some(NORTH),
+        None,
+        &empty(),
+    );
+    let places = palace_places(&parts, (100.0, 100.0), yaw);
+    // turned as a whole: the parts still touch, and both fronts are to the north
+    assert!((distance(places[0].0, places[1].0) - 12.0).abs() < 1e-9);
+    for (zero, part_yaw) in places {
+        let front = fronts(&model.shape, zero, part_yaw);
+        assert!(front[2].centre.1 > 105.0, "{front:?}");
+    }
+}
+
+// --- property
+
+prop_compose! {
+    fn any_item()(x in 40.0..160.0_f64, y in 40.0..160.0_f64, turn in 0.0..3.2_f64,
+                  long in 3.0..18.0_f64, short in 3.0..9.0_f64, reach in 0.0..30.0_f64,
+                  worth in 1.0..400.0_f64, row in proptest::bool::weighted(0.2)) -> Item {
+        Item {
+            site: 0,
+            wish: rect((x, y), (turn.cos(), turn.sin()), long.max(short), short),
+            reach_m: reach,
+            worth,
+            row_house: row,
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 64,
+        rng_seed: RngSeed::Fixed(20_261_227),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
+            "tests/proptest-regressions/buildings-place.txt",
+        ))),
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn no_overlap_is_left(
+        mut items in prop::collection::vec(any_item(), 1..40),
+        roads in prop::collection::vec(
+            ((0.0..200.0_f64, 0.0..200.0_f64), (0.0..200.0_f64, 0.0..200.0_f64), 2.0..5.0_f64, any::<bool>()),
+            0..4),
+    ) {
+        for (i, item) in items.iter_mut().enumerate() {
+            item.site = i;
+        }
+        let mut around = Surroundings::default();
+        for (a, b, half, main) in roads {
+            add_road(&mut around, &[a, b], half, main);
+        }
+        let space = Space::new(&around, 200.0);
+        let fates = spread(&items, &space, &always);
+        assert_clean(&items, &fates, &space);
+        for (item, fate) in items.iter().zip(&fates) {
+            if let Fate::At(p) = fate {
+                prop_assert!(distance(*p, item.wish.centre) <= item.reach_m + 1e-9);
+                prop_assert!(!space.crosses_road(item.wish.centre, *p));
+            }
+        }
+    }
+}

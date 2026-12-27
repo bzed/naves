@@ -69,6 +69,10 @@ pub struct BuiltLine {
     /// A road or track without a paved surface: its `surface` tag says so, or it has no such tag and is of a gravel
     /// or dirt family. Never set for a footpath, a railway or water.
     pub unpaved: bool,
+    /// A main road: `motorway`, `trunk`, `primary` or `secondary`, the families [`Family::Asf1`] and
+    /// [`Family::Asf2`]. Set by [`road_surroundings`] only; never for a path, a railway or water. Buildings keep
+    /// further from it (buildings design 6.7).
+    pub main: bool,
 }
 
 /// What is kept free of vegetation, by what it is (the rows of the table of design 9.2, rule 5).
@@ -580,6 +584,7 @@ pub fn road_surroundings(
                 unpaved: paving.map_or(matches!(family, Family::Grav | Family::Mud), |p| {
                     p == Paving::Unpaved
                 }),
+                main: matches!(family, Family::Asf1 | Family::Asf2),
             }),
             FeatureKind::Path { width_m, .. } => out.lines.push(BuiltLine {
                 id: feature.id.clone(),
@@ -588,6 +593,7 @@ pub fn road_surroundings(
                 built: vec![feature.points.clone()],
                 half_width_m: width_m / 2.0,
                 unpaved: false,
+                main: false,
             }),
             // railways and waterways are no lines of the road graph: what they keep free comes from elsewhere
             FeatureKind::Rail { .. }
@@ -661,6 +667,7 @@ pub fn rail_lines(
                 built: runs,
                 half_width_m: half.get(&i).copied().unwrap_or(0.0),
                 unpaved: false,
+                main: false,
             });
         }
     }
@@ -914,6 +921,45 @@ fn way_surroundings(out: &mut Surroundings, projected: &Projected<'_>, scale: &S
     }
 }
 
+/// The waterway lines of OpenStreetMap, as strips of water bank and lines of [`LineKind::Water`].
+fn waterway_lines(
+    out: &mut Surroundings,
+    projected: &Projected<'_>,
+    elements: &[ElementRef],
+    scale: &Scale,
+) {
+    for &element in elements {
+        let ElementRef::Way(id) = element else {
+            continue;
+        };
+        let Some(way) = projected.data.ways.get(&id) else {
+            continue;
+        };
+        let half = match way.tags.get("waterway").map(String::as_str) {
+            Some("river") => {
+                width_tag(&way.tags).map_or(RIVER_HALF_M, |w| w * scale.horizontal / 2.0)
+            }
+            Some("canal") => CANAL_HALF_M,
+            Some("stream" | "brook") => STREAM_HALF_M,
+            Some("ditch" | "drain") => DITCH_HALF_M,
+            _ => continue,
+        };
+        let Some(line) = projected.line(id) else {
+            continue;
+        };
+        out.lines.push(BuiltLine {
+            id: format!("osm/way/{id}"),
+            kind: LineKind::Water,
+            original: line.clone(),
+            built: vec![line.clone()],
+            half_width_m: half,
+            unpaved: false,
+            main: false,
+        });
+        out.kept.push(strip(KeepKind::WaterBank, line, half));
+    }
+}
+
 /// What OpenStreetMap adds that the build does not place itself: buildings (rings), power lines (`power=line`,
 /// `minor_line`), aerialways, pistes (areas, and ways), `man_made=cutline` (trees kept off half its `width` tag times the
 /// scale, default 4 m), `aeroway=runway`, `taxiway`, `apron` and `helipad` (closed ways; a runway and a taxiway are
@@ -1003,35 +1049,7 @@ pub fn osm_surroundings(
         }
     }
     if water_lines {
-        for &element in elements(Kind::Waterway) {
-            let ElementRef::Way(id) = element else {
-                continue;
-            };
-            let Some(way) = data.ways.get(&id) else {
-                continue;
-            };
-            let half = match way.tags.get("waterway").map(String::as_str) {
-                Some("river") => {
-                    width_tag(&way.tags).map_or(RIVER_HALF_M, |w| w * scale.horizontal / 2.0)
-                }
-                Some("canal") => CANAL_HALF_M,
-                Some("stream" | "brook") => STREAM_HALF_M,
-                Some("ditch" | "drain") => DITCH_HALF_M,
-                _ => continue,
-            };
-            let Some(line) = projected.line(id) else {
-                continue;
-            };
-            out.lines.push(BuiltLine {
-                id: format!("osm/way/{id}"),
-                kind: LineKind::Water,
-                original: line.clone(),
-                built: vec![line.clone()],
-                half_width_m: half,
-                unpaved: false,
-            });
-            out.kept.push(strip(KeepKind::WaterBank, line, half));
-        }
+        waterway_lines(&mut out, &projected, elements(Kind::Waterway), scale);
     }
     out
 }
@@ -1050,6 +1068,7 @@ mod move_water_tests {
             built: vec![line.clone()],
             half_width_m: 1.0,
             unpaved: false,
+            main: false,
         };
         (built, strip(KeepKind::WaterBank, line, 1.0))
     }

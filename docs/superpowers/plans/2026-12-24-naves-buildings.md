@@ -496,36 +496,48 @@ wanted range of v for a zero z:  [ z − down − S·e(v),  z + up + S·e(v) ]
 
 ### Task 12: Room, facing and spreading
 
-**Files:** create `buildings/space.rs`, `face.rs`, `spread.rs`; modify `surround.rs` (`BuiltLine::main`); test `naves-core/tests/buildings_place.rs`.
+**Files:** create `buildings/space.rs`, `face.rs`, `spread.rs`; modify `surround.rs` (`BuiltLine::main`), `generate.rs` (`Stages.keep_surroundings`, `Generated.surroundings`, for measuring); test `naves-core/tests/buildings_place.rs`; `building-check place`.
 
-**Interfaces, produces:**
+**Interfaces, produced:**
 
 ```rust
 // space.rs
-pub struct Space { /* strips and rings of roads, rails, water, lots, placed models, and the buildings placed so far, in an rstar tree */ }
+pub enum Obstacle { SmallRoad, MainRoad, RailBed, Water, Lot, Building, PlacedModel, Entrance } // distance_m()
+pub struct Space { /* road, rail, water, lot and model shapes of Surroundings, then the buildings placed, in an rstar tree */ }
 impl Space {
     pub fn new(around: &Surroundings, map_size_m: f64) -> Space;
-    pub fn take(&mut self, rect: Rect, entrances: &[Rect] /* the 2 m in front */, row_house: bool);
+    pub fn take(&mut self, rect: Rect, entrances: &[Rect] /* face::fronts */, row_house: bool);
     /// The pushes of what is nearer than its distance; empty: free. Off the map counts as a push back in.
     pub fn conflicts(&self, rect: &Rect, row_house: bool) -> Vec<(f64, Point)>;
+    pub fn blockers(&self, rect: &Rect, row_house: bool) -> BTreeSet<Obstacle>;
     pub fn crosses_road(&self, from: Point, to: Point) -> bool;
 }
-// face.rs
-/// The yaws the model can stand at with its walls along `wall`: two when long and short side differ by over 10 % and the real one is long that way, else four.
-pub fn best_yaw(m: &Shape, at: Point, wall: Point, road: Option<Point> /* unit, to the road */, yard: Option<Point>, space: &Space) -> f64;
+// face.rs. A building's place is the middle of its turned rectangle, not the model's zero.
+pub fn footprint(shape: &Shape, centre: Point, yaw: f64) -> Rect;
+pub fn zero_at(shape: &Shape, centre: Point, yaw: f64) -> Point;
+pub fn fronts(shape: &Shape, centre: Point, yaw: f64) -> Vec<Rect>;
+/// `wall`: a wall of the real building (`along`) and its half length along and across it.
+pub fn best_yaw(m: &Shape, at: Point, wall: &Rect, road: Option<Point> /* unit */, yard: Option<Point> /* unit */, space: &Space) -> f64;
+pub fn palace_shape(parts: &[Part]) -> Option<Shape>;
+pub fn palace_places(parts: &[Part], centre: Point, yaw: f64) -> Vec<(Point /* zero */, f64 /* yaw */)>;
 // spread.rs
-pub struct Item { pub site: usize, pub wish: Rect, pub reach_m: f64, pub worth: f64 }
-pub enum Fate { At(Point), Dropped }
-pub fn spread(items: &[Item], space: &Space) -> Vec<Fate>;
+pub struct Item { pub site: usize, pub wish: Rect /* footprint */, pub reach_m: f64, pub worth: f64, pub row_house: bool }
+pub enum WhyDropped { NoRoom, NoStanding }
+pub enum Fate { At(Point), Dropped(WhyDropped) }
+pub fn spread(items: &[Item], space: &Space, stands: &dyn Fn(usize, Point) -> bool) -> Vec<Fate>;
+pub fn worth(area_m2: f64, landmark: bool, farm_house: bool) -> f64;
 ```
 
-- Distances (6.7): small road 1.5, main road 3, rail bed 6, water 3, lot 1, building 4 (row houses among themselves 0), placed model 1. They are a table in `space.rs`. `BuiltLine` of a road tells main from small by its half width before Task 7's rule, so `BuiltLine` gets `pub main: bool` (family `Asf1` or `Asf2`), set by `road_surroundings`.
-- `best_yaw`: score of 6.7; ties go to the entrance nearest to the road, then the smaller yaw. Front is within 45° of the way to the road, back within 45° of the opposite.
-  Entrances with a sill over 2 m do not count (upper floors). An opening over 6 m wide is an open side: it counts for the facing only when the model has no other entrance, and `take` keeps 2 m in front of its middle 3 m only.
-- `spread` (the study's): 60 steps, then 25 per round; in a step every item moves by 1.3 × the mean of its pushes, half of each push between two items; then back into `reach_m` around its wish and never across a road. After each round, of the conflicts over 0.3 m left, the item with the least `worth / (1 + sum of pushes)` in each goes unless the one it lost to goes
-  too; at most 60 rounds, after that every item still in conflict goes. `worth`: landmark 1e6, else min(area, 400), farm houses × 3. A dropped item tries its wish again once, on the final state.
+- Distances (6.7): small road 1.5, main road 3, rail bed 6, water 3, lot 1, building 4 (row houses among themselves 0), placed model 1, the ground in front of a door 0. `BuiltLine` gets `pub main: bool` (family `Asf1` or `Asf2`), set by `road_surroundings`; a road strip on a main line keeps 3 m.
+- Water as built: the bed of every reach (dry or not), the wet runs of the sheets, lakes and river areas. OSM building outlines, paths, power lines, pistes, cutlines, aeroways and forest shapes are not obstacles.
+- `best_yaw`: score of 6.7; the main entrance is any of the widest doors, the one that faces best; ties go to the entrance nearest to the road, then the smaller yaw. Front is within 45° of the way to the yard or road, back within 45° of the opposite.
+  Entrances with a sill over 2 m do not count. An opening over 6 m wide is an open side: it counts for the facing only when the model has no other entrance, and 2 m in front of its middle 3 m only are kept.
+- **Yaw is fixed before spreading** (`best_yaw` at the wish, with the earlier groups): `spread` moves the rectangle and never turns it, so `take` books what stands.
+- `spread` (the study's): 60 steps, then 25 per round; in a step every item moves by 1.3 × the mean of its pushes (pushes of the map in one direction count once), half of each push between two items; then back into `reach_m` around its wish and never across a road. After each round, of the conflicts over 0.3 m left (two row houses: 0.01 m), the item with the least `worth / (1 + sum of pushes)` in each goes unless the one it lost to goes too; at most 60 rounds, after that every item still in conflict goes. A dropped item tries its wish again once, on the final state.
+- `stands(item, centre)` is asked for the places that are free after a round, once per place; where it says no, the item takes the nearest free place to its wish on rings of 2 m and 16 directions within its reach where it says yes, else it goes (`NoStanding`). Items are worked on in the order of (site, wish, reach, worth, row), so their given order does not count.
 - Reach: farm and single 30 m.
-- A palace of several parts (Task 9b) is placed as one item with the rectangle of `whole`; its parts follow it, turned as a whole so that the front faces as `best_yaw` would.
+- A palace of several parts (Task 9b) is placed as one item with `palace_shape` (the rectangle of `whole`, without the entrances between two parts); `palace_places` gives its parts.
+- For Task 14: `stands` sees the ground as before the group; seat and `take` each building afterwards, and drop one that no longer seats.
 
 - [ ] **Step 1: Failing tests:** `two_houses_on_each_other_move_apart`; `a_house_on_a_road_moves_to_its_side`; `nobody_crosses_a_road`; `nobody_moves_over_30_m`; `the_shed_goes_before_the_house`; `a_farm_at_1_to_2_keeps_its_five_buildings`; `a_house_pushed_over_the_edge_of_the_map_comes_back_or_goes` (Review Focus 2);
   `the_door_faces_the_road_not_the_back`; `a_long_barn_keeps_its_direction`; `an_entrance_is_not_put_against_a_wall`; `an_upper_door_does_not_turn_the_house`; `an_open_side_is_no_door`; `on_a_farm_the_door_faces_the_yard`; `a_house_keeps_3_m_from_water_and_6_from_a_rail_bed`; property test `no_overlap_is_left` (random groups and roads).

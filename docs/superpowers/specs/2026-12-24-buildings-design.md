@@ -232,13 +232,14 @@ distances below, and through a group that grows or joins another, but not furthe
    - on a curve a building stands square to the road at its own foot point, and the distances are checked on the real rectangles;
    - what does not fit into its part goes to the next part of the same side, else it is dropped, smallest loss first as in 6.4.
 3. **Singles, farms and hamlets**: spread as in the study. Buildings push each other apart and obstacles push them, up to 30 m from their place. They do not cross
-   to the other side of a road. Of the conflicts that are left the less important building goes, and the step repeats until none is left.
+   to the other side of a road. Of the conflicts that are left the less important building goes, and the step repeats until none is left. A place where the ground takes no
+   building (6.8) counts as taken: the building goes to the nearest free place where it stands. Which way it faces is settled at its wished place, before spreading.
 4. **Yards**: main buildings without a street and then outbuildings, spread the same way within their block, up to 15 m. An outbuilding stays behind the front
    line of its row.
 
 **Which way it faces.** Walls run along the road (the row's direction at the foot point); on farms they keep their real direction. Of the two or four ways a model can then stand, the best score wins:
 main entrance to the road 3, to a side 2, away from it 0; the long side as in reality 2; ground in front of every entrance free 1 each. The back is thus chosen only where nothing else fits.
-Where several entrances exist, the widest door on the ground floor is the main one. On a farm the entrances face the yard, the middle of the group, or the road.
+Where several entrances exist, the widest door on the ground floor is the main one (of equally wide ones, the one that faces best). On a farm the entrances face the yard, the middle of the group, or the road.
 
 ### 6.8 Height and ground
 
@@ -253,7 +254,7 @@ keep a mask of what the user shaped; today it does not.
    stand along a street that climbs about 8 to 10 %.
 2. If the bounds from all the ground leave room, the zero is the mean ground, held to them, and the terrain stays as it is. Official maps do the same: the ground differs by 0.4 m under a typical house.
 3. Else the free ground under the building and 1.5 m around it is brought within the bounds, with the least earth and a slope of at most 1:1.5 back to the terrain. The zero is then the one whose largest change of a height, under the building or in the slope, is smallest (of those within 1 cm of it the nearest to the mean ground), so that a
-   building is refused only when no zero can do it. The zero is chosen by what the building adds to the ground as it is. The 2.5 m (4 m) of step 4 are against the original terrain: no vertex ends further from it than that, or than a neighbour has already taken it, so a row of houses does not add up.
+   building is refused only when nearly no zero can do it (the search is careful and refuses a very few it need not: 7 of 2359 in a probe). The zero is chosen by what the building adds to the ground as it is. The 2.5 m (4 m) of step 4 are against the original terrain: no vertex ends further from it than that, or than a neighbour has already taken it, so a row of houses does not add up.
    Ground is shaped at most 40 m from the pad: where the slope back has not met the terrain by then (a natural slope of about 1:1.5), the zero is no solution. In a row the free ground of neighbours is solved together where it touches.
 4. **No height is possible**, or free ground would be cut or filled by more than 2.5 m (a landmark: 4 m). In this order: another place within the allowed distance, further from the road if that helps; a shorter model of the category; then the building is dropped and counted under
    this reason. A foundation is never left hanging in the air, and houses never change the road.

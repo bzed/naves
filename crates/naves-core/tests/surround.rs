@@ -305,6 +305,30 @@ fn bushes_grow_under_a_power_line_and_trees_do_not() {
 }
 
 #[test]
+fn only_motorways_and_the_like_are_main_roads() {
+    let families = [
+        Family::Asf1,
+        Family::Asf2,
+        Family::Asf3,
+        Family::City,
+        Family::Grav,
+        Family::Mud,
+    ];
+    let features: Vec<_> = families
+        .iter()
+        .zip(1..)
+        .map(|(&family, n)| {
+            let y = f64::from(n) * 100.0;
+            road_feature(i64::from(n), family, false, &[(0.0, y), (100.0, y)])
+        })
+        .collect();
+    let graph = build_graph(&features);
+    let s = road_surroundings(&graph, &PlacedNetwork::default(), &features, None);
+    let main: Vec<bool> = s.lines.iter().map(|l| l.main).collect();
+    assert_eq!(main, [true, true, false, false, false, false]);
+}
+
+#[test]
 fn a_built_line_pairs_the_osm_line_with_its_pieces() {
     let features = [
         road_feature(1, Family::Asf3, false, &[(0.0, 0.0), (100.0, 0.0)]),
@@ -766,6 +790,7 @@ fn road_world(built_y: Option<f64>) -> (Surroundings, ExclusionMask) {
         built: built.clone(),
         half_width_m: 3.5,
         unpaved: false,
+        main: false,
     });
     for run in &built {
         s.kept.push(strip_shape(run, 3.5));
@@ -803,6 +828,7 @@ fn a_tree_too_close_to_a_real_width_road_is_pushed_to_its_edge() {
         built: vec![vec![(0.0, 100.0), (200.0, 100.0)]],
         half_width_m: 3.5,
         unpaved: false,
+        main: false,
     });
     s.kept
         .push(strip_shape(&[(0.0, 100.0), (200.0, 100.0)], 3.5));
@@ -1110,6 +1136,7 @@ fn a_built_line_that_runs_the_other_way_keeps_the_side() {
         built: vec![vec![(200.0, 120.0), (0.0, 120.0)]],
         half_width_m: 3.5,
         unpaved: false,
+        main: false,
     });
     s.kept
         .push(strip_shape(&[(0.0, 120.0), (200.0, 120.0)], 3.5));
@@ -1137,6 +1164,7 @@ fn rails_and_waterways_are_followed_with_their_own_strips() {
             built: vec![vec![(0.0, 110.0), (200.0, 110.0)]],
             half_width_m: 2.0,
             unpaved: false,
+            main: false,
         });
         s.kept.push(KeptShape {
             kind: keep,
@@ -1167,6 +1195,7 @@ fn rails_and_waterways_are_followed_with_their_own_strips() {
         built: vec![vec![(0.0, 110.0), (200.0, 110.0)]],
         half_width_m: 1.0,
         unpaved: false,
+        main: false,
     });
     let mask = ExclusionMask::new(&s, 400.0);
     assert_eq!(
@@ -1196,6 +1225,7 @@ fn followers_find_their_line_fast() {
             built: vec![vec![(x + 3.0, y + 3.0), (x + dx + 3.0, y + dy + 3.0)]],
             half_width_m: 3.5,
             unpaved: false,
+            main: false,
         });
     }
     let mask = ExclusionMask::new(&s, size);

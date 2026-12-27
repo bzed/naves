@@ -230,6 +230,7 @@ impl World {
             built: vec![line.to_vec()],
             half_width_m: half_m,
             unpaved,
+            main: false,
         });
     }
 
@@ -1762,6 +1763,7 @@ fn a_shack_takes_a_road_bridge_but_no_rail_bridge_as_its_road() {
         built: vec![vec![(0.0, 1000.0), (2048.0, 1000.0)]],
         half_width_m: 3.0,
         unpaved: false,
+        main: false,
     });
     let built = w.build();
     let shacks = of(&built, ObjectKind::Shack);

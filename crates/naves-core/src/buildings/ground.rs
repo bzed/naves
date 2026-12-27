@@ -28,9 +28,10 @@
 //! Where the ground under the building fits as it is, the zero is the mean ground, held to the bounds. Else it is the
 //! one whose largest change of a height, under the building or in the slope, is smallest, and of those within 1 cm of
 //! it the nearest to the mean ground. So cut and fill are lopsided as the bounds are, and a building is only refused
-//! for too much earth when no zero can do it. The move that is made smallest is what a building adds to the ground
-//! as it is. The limit is against the terrain: no vertex ends further from it than the building's limit, or than a
-//! neighbour has already taken it, so a row of houses does not add up. No ground changes further than
+//! for too much earth when nearly no zero can do it: the search is careful and refuses a very few it need not. The
+//! move that is made smallest is what a building adds to the ground as it is. The limit is against the terrain: no
+//! vertex ends further from it than the building's limit, or than a neighbour has already taken it, so a row of
+//! houses does not add up. No ground changes further than
 //! [`SLOPE_REACH_M`] from the pad. The slope reaches further or less far with another zero; a vertex met at a zero
 //! that was given up still counts, which can only make the answer more careful.
 //!
