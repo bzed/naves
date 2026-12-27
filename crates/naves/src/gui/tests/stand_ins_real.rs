@@ -2430,22 +2430,9 @@ fn a_level_line(h: &Harness<'_, NavesApp>, span: f64) -> (f64, f64, f64, f64) {
     line
 }
 
-/// The models that the view holds, by their paths.
-fn held(h: &Harness<'_, NavesApp>) -> Vec<String> {
-    let Some(scene) = h.state().views.active().scene() else {
-        return Vec::new();
-    };
-    let scene = scene.read().unwrap();
-    scene
-        .models
-        .keys()
-        .map(std::string::ToString::to_string)
-        .collect()
-}
-
 /// Whether the view holds the model at `path`.
-fn loaded(h: &Harness<'_, NavesApp>, path: &str) -> bool {
-    let Some(scene) = h.state().views.active().scene() else {
+fn loaded(app: &NavesApp, path: &str) -> bool {
+    let Some(scene) = app.views.active().scene() else {
         return false;
     };
     let scene = scene.read().unwrap();
@@ -2510,17 +2497,7 @@ fn a_wire_fence_from_far_away_in_a_real_project() {
         span_m: 100.0,
     });
     h.run_steps(3);
-    let mut steps = 0;
-    while !loaded(&h, &fence) {
-        assert!(
-            steps < 600,
-            "the model of the fence is never read: {:?}",
-            held(&h)
-        );
-        h.step();
-        steps += 1;
-    }
-    println!("the model of the fence is read after {steps} steps");
+    wait(&mut h, "the model of the fence", |app| loaded(app, &fence));
     // 8 m before the first one and 6 m over the ground, looking along the row through a long lens
     let eye = DVec3::new(x - sin * 8.0, y - cos * 8.0, ground + 6.0);
     let at = DVec3::new(x + sin * 120.0, y + cos * 120.0, ground + 1.0);
