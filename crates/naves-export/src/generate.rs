@@ -650,6 +650,9 @@ pub struct Generated {
     pub wires: Vec<WirePiece>,
     /// What the power line stage did; `None` when the stage is off.
     pub power_report: Option<PowerReport>,
+    /// The map as built before the power lines, with the lines of OpenStreetMap; `None` unless
+    /// [`Stages::keep_surroundings`] is on.
+    pub surroundings: Option<Surroundings>,
 }
 
 /// The roads of a project: nothing when it has none.
@@ -3747,6 +3750,9 @@ pub struct Stages {
     /// The rock stage: big rocks before the trees and stones between them (`ROCKS_ENABLED`). It needs the forest
     /// outline: without `vegetation` it has no effect.
     pub rocks: bool,
+    /// Hands out what the build placed and what is kept free ([`Generated::surroundings`]): for tools that measure.
+    /// It changes nothing of the build.
+    pub keep_surroundings: bool,
 }
 
 impl Stages {
@@ -3770,6 +3776,7 @@ impl Stages {
         street_pieces: StreetPieces::Brown,
         forest_objects: FOREST_OBJECTS_ENABLED,
         rocks: ROCKS_ENABLED,
+        keep_surroundings: false,
     };
 
     /// [`Stages::DEFAULT`] without the vegetation, the forest objects and the rocks, as on a map that needs no plant
@@ -12156,7 +12163,7 @@ pub(crate) fn generate_in_pool(
     // Of the objects as they end up in the world (the user's models and replaced bridges, the road pieces the user
     // moved or replaced, the orphaned edits that became objects of their own, the pipes) and of the decks, outlines;
     // the poles are not among them, the power stage adds what is kept free around each
-    let mut around = (stages.vegetation || stages.power).then(|| {
+    let mut around = (stages.vegetation || stages.power || stages.keep_surroundings).then(|| {
         // a piece of water lies under the banks and the shore for the most part: it keeps free what is water
         let solid: Vec<PlacedObject> = objects
             .iter()
@@ -12214,6 +12221,7 @@ pub(crate) fn generate_in_pool(
         }
         around
     });
+    let surroundings = around.clone().filter(|_| stages.keep_surroundings);
     // the power lines: poles on the finished terrain, then the strips of their lines as built
     let power = if let Some(around) = around.as_mut().filter(|_| stages.power) {
         progress("Placing the power lines");
@@ -12930,6 +12938,7 @@ pub(crate) fn generate_in_pool(
         rock_report,
         vegetation,
         vegetation_heights,
+        surroundings,
         vegetation_tilts,
         vegetation_report,
         water_report,

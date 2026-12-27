@@ -11,6 +11,12 @@
 //! `cargo run --release -p naves-export --example building-check sites <project dir>`
 //! `cargo run --release -p naves-export --example building-check models <project dir>`
 //! `cargo run --release -p naves-export --example building-check heights <project dir>`
+//! `cargo run --release -p naves-export --example building-check place <project dir>`
+//!
+//! `place` builds the project (with the small streets and the water) and places the farms and single buildings as the
+//! build will (design 6.7): the roads, rails, water, lots and placed models as obstacles, each group spread where the
+//! ground takes it, then given its height and taken. It prints by kind of group who stays at their place, how far the
+//! others move, who is dropped and why, what overlaps (nothing must) and the time. Nothing is written to the project.
 //!
 //! `heights` gives every main building a height (design 6.8) where it is on the map, alone, with all ground free (no
 //! roads), and counts by kind of group those that need no earth, some, or get none; a refused one is tried up to
@@ -64,9 +70,11 @@ use naves_core::buildings::network::{
     service_roads, street_classes,
 };
 use naves_core::buildings::{
-    BuildingId, BuildingModel, Category, Ground, Group, GroupKind, MOVE_MAX_M, ModelSet, NoHeight,
-    Part, Placed, Role, Site, Standing, category, check, fits, groups, palace, provisional,
-    read_sites, roles, shorter, smaller, touching, vary, whole,
+    BuildingId, BuildingModel, Category, Fate, Ground, Group, GroupKind, Item, MOVE_MAX_LANDMARK_M,
+    MOVE_MAX_M, ModelSet, NoHeight, Obstacle, Part, Placed, Role, Shape, Site, Space, Standing,
+    WhyDropped, best_yaw, category, check, fits, footprint, fronts, groups, palace, palace_places,
+    palace_shape, provisional, read_sites, roles, shorter, smaller, spread, touching, vary, whole,
+    worth, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::dem::Dem;
@@ -74,7 +82,7 @@ use naves_core::edits::apply::apply_way_edits;
 use naves_core::edits::ways::WayEdits;
 use naves_core::features::{Feature, FeatureKind, road_features, small_streets};
 use naves_core::fill::rng::hash_of;
-use naves_core::flat::{Rect, segment_distance};
+use naves_core::flat::{Point, Rect, overlap_area, push, segment_distance};
 use naves_core::heightmap::{Heightmap, MapGeo, build_heightmap};
 use naves_core::lot::areas;
 use naves_core::netclean::components;
@@ -85,6 +93,7 @@ use naves_core::project::Project;
 use naves_core::rail::point_along;
 use naves_core::roadnet::{RoadGraph, build_graph, chains, polyline_length, split_rails};
 use naves_core::surface::SurfaceClass;
+use naves_core::surround::{KeepKind, Outline, Surroundings};
 use naves_export::building_catalog::BuildingCatalog;
 use naves_export::generate::{BuiltSpan, Generated, Stages, StreetPieces, generate_with};
 use naves_export::tools::Tools;
@@ -92,7 +101,7 @@ use naves_formats::osm::OsmData;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir>";
+const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir>";
 
 /// A piece further from its line than this is off it, in metres.
 const OFF_LINE_M: f64 = 4.0;
@@ -688,6 +697,9 @@ fn main() -> Result<()> {
     if command == "heights" {
         return heights(Path::new(&dir));
     }
+    if command == "place" {
+        return place(Path::new(&dir));
+    }
     if command != "streets" {
         return Err(USAGE.into());
     }
@@ -980,6 +992,516 @@ fn heights(dir: &Path) -> Result<()> {
         "seat: {:.1} us each at the own place, {} m cells",
         seconds * 1e6 / f64::from(tried.max(1)),
         map.cell_m
+    );
+    Ok(())
+}
+
+/// Roads further than this do not say which way a building faces.
+const FACE_ROAD_M: f64 = 60.0;
+/// A building moved less than this is at its place.
+const AT_PLACE_M: f64 = 0.5;
+
+/// The terrain vertices that roads, rails, water, lots and placed models hold, about as the build will hold them
+/// (design 6.8): within half a road's width and 1.5 cells, a cell at a lot or a model.
+#[expect(
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a developer tool; pairs of windows, and indices held to the map"
+)]
+fn fixed_ground(map: &Heightmap, around: &Surroundings) -> Vec<bool> {
+    let cell = f64::from(map.cell_m);
+    let size = map.size as usize;
+    let mut fixed = vec![false; map.h.len()];
+    let mut mark = |a: Point, b: Point, reach: f64, ring: Option<&[Point]>| {
+        let (lo_x, hi_x) = (a.0.min(b.0) - reach, a.0.max(b.0) + reach);
+        let (lo_y, hi_y) = (a.1.min(b.1) - reach, a.1.max(b.1) + reach);
+        let index = |v: f64| ((v / cell).max(0.0) as usize).min(size - 1);
+        for row in index(lo_y)..=index(hi_y) {
+            for col in index(lo_x)..=index(hi_x) {
+                let p = (col as f64 * cell, row as f64 * cell);
+                let near = segment_distance(p, a, b) <= reach;
+                let inside = ring.is_some_and(|r| point_in(r, p));
+                if (near || inside)
+                    && let Some(f) = fixed.get_mut(row * size + col)
+                {
+                    *f = true;
+                }
+            }
+        }
+    };
+    for shape in &around.kept {
+        match (&shape.outline, shape.kind) {
+            (
+                Outline::Strip { line, half_m },
+                KeepKind::Road | KeepKind::RailBed | KeepKind::WaterBank,
+            ) => {
+                for w in line.windows(2) {
+                    mark(w[0], w[1], half_m + 1.5 * cell, None);
+                }
+            }
+            (
+                Outline::Ring { outer, .. },
+                KeepKind::Lot | KeepKind::PlacedModel | KeepKind::WaterBank,
+            ) => {
+                let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+                for p in outer {
+                    lo = (lo.0.min(p.0), lo.1.min(p.1));
+                    hi = (hi.0.max(p.0), hi.1.max(p.1));
+                }
+                mark(lo, hi, 0.0, Some(outer));
+                for (i, &a) in outer.iter().enumerate() {
+                    mark(a, outer[(i + 1) % outer.len()], cell, None);
+                }
+            }
+            _ => {}
+        }
+    }
+    fixed
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a developer tool; the index is taken modulo the length"
+)]
+fn point_in(ring: &[Point], p: Point) -> bool {
+    let mut inside = false;
+    for (i, a) in ring.iter().enumerate() {
+        let b = ring[(i + 1) % ring.len()];
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// The unit way from `from` to the nearest point of a road as built, within [`FACE_ROAD_M`].
+#[expect(clippy::indexing_slicing, reason = "a developer tool; windows of two")]
+fn way_to_road(around: &Surroundings, from: Point) -> Option<Point> {
+    let mut best: Option<(f64, Point)> = None;
+    for line in around
+        .lines
+        .iter()
+        .filter(|l| l.kind == naves_core::surround::LineKind::Road)
+    {
+        for w in line.built.iter().flat_map(|run| run.windows(2)) {
+            let (dx, dy) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 0.0 {
+                (((from.0 - w[0].0) * dx + (from.1 - w[0].1) * dy) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let on = (w[0].0 + t * dx, w[0].1 + t * dy);
+            let d = (on.0 - from.0).hypot(on.1 - from.1);
+            if d < FACE_ROAD_M && best.is_none_or(|(b, _)| d < b) {
+                best = Some((d, (on.0 - from.0, on.1 - from.1)));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// One building to place: its item's shape and models.
+struct Body<'a> {
+    site: usize,
+    shape: Shape,
+    models: Vec<Part<'a>>,
+    yaw: f64,
+    /// Its models as they stand, for one place of the middle.
+    single: Option<&'a BuildingModel>,
+    landmark: bool,
+}
+
+impl<'a> Body<'a> {
+    fn placed(&self, centre: Point) -> Vec<Placed<'a>> {
+        match self.single {
+            Some(model) => vec![Placed {
+                model,
+                at: zero_at(&model.shape, centre, self.yaw),
+                yaw: self.yaw,
+            }],
+            None => palace_places(&self.models, centre, self.yaw)
+                .into_iter()
+                .zip(&self.models)
+                .map(|((at, yaw), part)| Placed {
+                    model: part.model,
+                    at,
+                    yaw,
+                })
+                .collect(),
+        }
+    }
+
+    fn max_move(&self) -> f64 {
+        if self.landmark {
+            MOVE_MAX_LANDMARK_M
+        } else {
+            MOVE_MAX_M
+        }
+    }
+}
+
+/// What became of the buildings of one row of the table.
+#[derive(Default)]
+struct Placing {
+    all: usize,
+    without: usize,
+    /// How far each placed one moved.
+    moved: Vec<f64>,
+    no_room: BTreeMap<&'static str, usize>,
+    no_standing: usize,
+    after_neighbours: usize,
+}
+
+impl Placing {
+    fn line(&mut self) -> String {
+        self.moved.sort_by(f64::total_cmp);
+        let moved: Vec<f64> = self
+            .moved
+            .iter()
+            .copied()
+            .filter(|m| *m >= AT_PLACE_M)
+            .collect();
+        let at = |v: &[f64], share: usize| {
+            v.get(v.len().saturating_sub(1) * share / 100)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let kept = self.moved.len();
+        let dropped: usize = self.no_room.values().sum();
+        format!(
+            "{} buildings, kept {kept} ({:.0} %), at place {}, moved {} (median {:.1}, 90 % {:.1}, max {:.1} m), \
+             no model {}, dropped: no room {dropped} {:?}, no ground {}, after neighbours {}",
+            self.all,
+            100.0 * kept as f64 / self.all.max(1) as f64,
+            kept - moved.len(),
+            moved.len(),
+            at(&moved, 50),
+            at(&moved, 90),
+            at(&moved, 100),
+            self.without,
+            self.no_room,
+            self.no_standing,
+            self.after_neighbours,
+        )
+    }
+}
+
+/// What stands in the way of the items at their wishes, one item counted in each row that is true for it.
+#[derive(Default)]
+struct Wishes {
+    all: usize,
+    map_free: usize,
+    /// Free of the map and of the other wishes of the group.
+    free: usize,
+    ground_free: usize,
+    ground_held: usize,
+    /// Of those refused on held ground: fixed, too much earth.
+    fixed: usize,
+    too_much: usize,
+    /// Free of everything, the ground too.
+    all_free: usize,
+}
+
+impl Wishes {
+    fn add(
+        &mut self,
+        bodies: &[Body],
+        items: &[Item],
+        space: &Space,
+        held: &Ground,
+        open: &Ground,
+    ) {
+        for (i, (body, item)) in bodies.iter().zip(items).enumerate() {
+            let parts = body.placed(item.wish.centre);
+            let map_free = space
+                .conflicts(&item.wish, item.row_house)
+                .iter()
+                .all(|c| c.0 <= 0.3);
+            let free = map_free
+                && items.iter().enumerate().all(|(j, other)| {
+                    let gap = if item.row_house && other.row_house {
+                        0.0
+                    } else {
+                        4.0
+                    };
+                    i == j || push(&item.wish, &other.wish, gap).is_none_or(|p| p.0 <= 0.3)
+                });
+            let at_held = held.seat(&parts, body.max_move()).map(|_| ());
+            self.all += 1;
+            self.map_free += usize::from(map_free);
+            self.free += usize::from(free);
+            self.ground_free += usize::from(open.seat(&parts, body.max_move()).is_ok());
+            self.ground_held += usize::from(at_held.is_ok());
+            self.fixed += usize::from(at_held == Err(NoHeight::Fixed));
+            self.too_much += usize::from(at_held == Err(NoHeight::TooMuchEarth));
+            self.all_free += usize::from(free && at_held.is_ok());
+        }
+    }
+
+    fn print(&self) {
+        println!(
+            "at the wish, of {}: free of the map {}, of the map and the own group {}; the ground takes it with nothing \
+             held {}, with roads, water and lots held {} (refused: {} held ground in the way, {} too much earth); free of \
+             all {}",
+            self.all,
+            self.map_free,
+            self.free,
+            self.ground_free,
+            self.ground_held,
+            self.fixed,
+            self.too_much,
+            self.all_free
+        );
+    }
+}
+
+/// Why there is no room at a wish: what of the map is too near, else only the others.
+fn why_no_room(space: &Space, wish: &Rect, row: bool) -> &'static str {
+    let found = space.blockers(wish, row);
+    let off = wish.corners().iter().any(|c| c.0 < 0.0 || c.1 < 0.0);
+    for (kind, name) in [
+        (Obstacle::MainRoad, "main road"),
+        (Obstacle::SmallRoad, "road"),
+        (Obstacle::Water, "water"),
+        (Obstacle::RailBed, "rail"),
+        (Obstacle::Lot, "lot"),
+        (Obstacle::PlacedModel, "placed model"),
+        (Obstacle::Building, "earlier group"),
+        (Obstacle::Entrance, "earlier door"),
+    ] {
+        if found.contains(&kind) {
+            return name;
+        }
+    }
+    if off { "map edge" } else { "own group only" }
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
+    reason = "a developer tool; every index is one of the sites"
+)]
+fn place(dir: &Path) -> Result<()> {
+    let project = Project::load(dir)?;
+    let tools = Tools::locate()?;
+    let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
+    let frame = MapGeo::new(&project)?;
+    eprintln!("building the map");
+    let stages = Stages {
+        small_streets: true,
+        water: true,
+        keep_surroundings: true,
+        ..Stages::NO_PLANTS
+    };
+    let started = Instant::now();
+    let out = generate_with(dir, &project, &tools, stages, &|_| {})?;
+    println!("map built in {:.0} s", started.elapsed().as_secs_f64());
+    let around = out.surroundings.as_ref().ok_or("no surroundings")?;
+    let map = &out.heightmap;
+    let catalog = BuildingCatalog::open(&tools.dayz_server, &tools.cache_dir)?;
+    let read = read_sites(&data, &frame, &project.scale);
+    let sites = &read.sites;
+    let found = groups(sites, &project.scale);
+    let all_roles = roles(sites, &found, &project.scale);
+    let set = ModelSet::new(catalog.models());
+    let choices = choose(sites, &found, &all_roles, &project, &set);
+    let fixed = fixed_ground(map, around);
+    let mut ground = Ground::new(map, &fixed);
+    let held = ground.clone();
+    let open = Ground::new(map, &vec![false; map.h.len()]);
+    let mut wishes = Wishes::default();
+    let started = Instant::now();
+    let mut space = Space::new(around, project.map_size_m());
+    println!(
+        "{} shapes, {} lines; space in {:.3} s",
+        around.kept.len(),
+        around.lines.len(),
+        started.elapsed().as_secs_f64()
+    );
+    let start_space = space.clone();
+    let mut order: Vec<&Group> = found
+        .iter()
+        .filter(|g| matches!(g.kind, GroupKind::Farm | GroupKind::Single))
+        .collect();
+    order.sort_by_key(|g| g.members.iter().map(|&i| sites[i].id).min());
+    let mut tallies: BTreeMap<(String, &str), Placing> = BTreeMap::new();
+    let mut taken: Vec<(Rect, bool)> = Vec::new();
+    let mut groups_kept: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let (mut spread_s, mut face_s, mut calls, mut items_all) = (0.0, 0.0, 0_usize, 0_usize);
+    let (mut without_ground, mut without_ground_kept) = (0_usize, 0_usize);
+    let (mut crossed, mut on_something, mut faults) = (0_usize, 0_usize, 0_usize);
+    let mut seated = Vec::new();
+    for group in order {
+        let kind = format!("{:?}", group.kind);
+        let mut members = group.members.clone();
+        members.sort_by_key(|&i| sites[i].id);
+        let middle = {
+            let n = members.len() as f64;
+            let sum = members.iter().fold((0.0, 0.0), |s, &i| {
+                (s.0 + sites[i].rect.centre.0, s.1 + sites[i].rect.centre.1)
+            });
+            (sum.0 / n, sum.1 / n)
+        };
+        let mut bodies: Vec<Body> = Vec::new();
+        let mut items: Vec<Item> = Vec::new();
+        for &i in &members {
+            let choice = &choices[i];
+            let site = &sites[i];
+            let role = all_roles[i];
+            let part = if role == Role::Outbuilding {
+                "outbuilding"
+            } else {
+                "main"
+            };
+            let tally = tallies.entry((kind.clone(), part)).or_default();
+            tally.all += 1;
+            let (shape, single) = match (choice.model, palace_shape(&choice.parts)) {
+                (_, Some(shape)) => (shape, None),
+                (Some(model), None) => (model.shape.clone(), Some(model)),
+                (None, None) => {
+                    tally.without += 1;
+                    continue;
+                }
+            };
+            let centre = site.rect.centre;
+            let yard = (group.kind == GroupKind::Farm)
+                .then_some((middle.0 - centre.0, middle.1 - centre.1))
+                .filter(|v| v.0.hypot(v.1) > 1.0);
+            let started = Instant::now();
+            let yaw = best_yaw(
+                &shape,
+                centre,
+                &site.rect,
+                way_to_road(around, centre),
+                yard,
+                &space,
+            );
+            face_s += started.elapsed().as_secs_f64();
+            let landmark = role == Role::Landmark;
+            let farm_house = group.kind == GroupKind::Farm && choice.wanted == Category::House;
+            items.push(Item {
+                site: i,
+                wish: footprint(&shape, centre, yaw),
+                reach_m: 30.0,
+                worth: worth(site.area_m2, landmark, farm_house),
+                row_house: choice.wanted == Category::RowHouse,
+            });
+            bodies.push(Body {
+                site: i,
+                shape,
+                models: choice.parts.clone(),
+                yaw,
+                single,
+                landmark,
+            });
+        }
+        items_all += items.len();
+        wishes.add(&bodies, &items, &space, &held, &open);
+        let count = std::cell::Cell::new(0_usize);
+        let stands = |n: usize, p: Point| {
+            count.set(count.get() + 1);
+            let body = &bodies[n];
+            ground.seat(&body.placed(p), body.max_move()).is_ok()
+        };
+        let started = Instant::now();
+        let fates = spread(&items, &space, &stands);
+        spread_s += started.elapsed().as_secs_f64();
+        calls += count.get();
+        // the same without asking about the ground, to tell what the ground costs
+        let free = spread(&items, &space, &|_, _| true);
+        without_ground += free.iter().filter(|f| matches!(f, Fate::At(_))).count();
+        without_ground_kept += free.len();
+        let initial = space.clone();
+        let mut kept = 0;
+        for ((body, item), fate) in bodies.iter().zip(&items).zip(&fates) {
+            let part = if all_roles[body.site] == Role::Outbuilding {
+                "outbuilding"
+            } else {
+                "main"
+            };
+            let tally = tallies.entry((kind.clone(), part)).or_default();
+            match *fate {
+                Fate::Dropped(WhyDropped::NoStanding) => tally.no_standing += 1,
+                Fate::Dropped(WhyDropped::NoRoom) => {
+                    let why = why_no_room(&initial, &item.wish, item.row_house);
+                    *tally.no_room.entry(why).or_default() += 1;
+                }
+                Fate::At(p) => {
+                    let placed = body.placed(p);
+                    let Ok(found_height) = ground.seat(&placed, body.max_move()) else {
+                        tally.after_neighbours += 1;
+                        continue;
+                    };
+                    ground.take(&found_height);
+                    let rect = footprint(&body.shape, p, body.yaw);
+                    space.take(rect, &fronts(&body.shape, p, body.yaw), item.row_house);
+                    crossed += usize::from(start_space.crosses_road(item.wish.centre, p));
+                    on_something += usize::from(
+                        start_space
+                            .conflicts(&rect, item.row_house)
+                            .iter()
+                            .any(|c| c.0 > 0.3),
+                    );
+                    taken.push((rect, item.row_house));
+                    seated.push((placed, found_height));
+                    let moved = (p.0 - item.wish.centre.0).hypot(p.1 - item.wish.centre.1);
+                    tally.moved.push(moved);
+                    kept += 1;
+                }
+            }
+        }
+        let of = groups_kept.entry(kind).or_default();
+        of.0 += 1;
+        of.1 += usize::from(kept * 5 >= group.members.len() * 4);
+    }
+    let (finished, earth) = ground.finish();
+    for (placed, seat) in &seated {
+        faults += usize::from(check(&finished, placed, seat.zero_m).is_some());
+    }
+    let mut overlaps = 0;
+    for (i, (a, _)) in taken.iter().enumerate() {
+        overlaps += taken[i + 1..]
+            .iter()
+            .filter(|(b, _)| overlap_area(a, b) > 0.01)
+            .count();
+    }
+    let mut sum: BTreeMap<String, Placing> = BTreeMap::new();
+    for ((kind, part), mut tally) in tallies {
+        println!("{kind}, {part}: {}", tally.line());
+        for key in [kind, "all".to_string()] {
+            let total = sum.entry(key).or_default();
+            total.all += tally.all;
+            total.without += tally.without;
+            total.moved.extend(&tally.moved);
+            for (why, n) in &tally.no_room {
+                *total.no_room.entry(why).or_default() += n;
+            }
+            total.no_standing += tally.no_standing;
+            total.after_neighbours += tally.after_neighbours;
+        }
+    }
+    for (kind, mut tally) in sum {
+        println!("{kind}: {}", tally.line());
+    }
+    wishes.print();
+    println!(
+        "groups that keep at least 80 % of their buildings (groups, of those): {groups_kept:?}"
+    );
+    println!(
+        "without asking about the ground: {without_ground} of {without_ground_kept} placed by spread"
+    );
+    println!(
+        "overlaps: {overlaps}; on a road, rail, water or lot: {on_something}; crossed a road: {crossed}; \
+         ground faults: {faults}"
+    );
+    println!(
+        "pads {}, cut {:.0} m3, fill {:.0} m3, worst {:.2} m",
+        earth.pads, earth.cut_m3, earth.fill_m3, earth.worst_m
+    );
+    println!(
+        "items {items_all}; facing {face_s:.3} s, spread {spread_s:.3} s, ground asked {calls} times"
     );
     Ok(())
 }
