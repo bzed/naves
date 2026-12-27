@@ -3,7 +3,7 @@
 
 //! The objects of a scene on the GPU: one instance per box, sent once per [`Objects`] and drawn tile by tile.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -12,6 +12,7 @@ use glam::{DVec3, Mat4};
 use wgpu::util::DeviceExt;
 
 use crate::gpu::{AMBIENT, SUN_ELEVATION_DEG};
+use crate::models_gpu::{ModelsGpu, ModelsPass};
 use crate::objects::{
     Instance, Marks, ObjectKey, ObjectSet, Objects, ROAD_LIFT_M, ROAD_NEAREST, StandInKind,
     visible_tiles,
@@ -30,11 +31,13 @@ const MARKER_VERTICES: u32 = 6;
 /// See `objects.wgsl`.
 const MIRRORED: u32 = 0x100;
 /// See `objects.wgsl`.
-const SELECTED: u32 = 1;
+pub(crate) const SELECTED: u32 = 1;
 /// See `objects.wgsl`.
-const HOVERED: u32 = 2;
+pub(crate) const HOVERED: u32 = 2;
 /// See `objects.wgsl`.
 const HIDDEN: u32 = 4;
+/// See `objects.wgsl`.
+const MODEL: u32 = 8;
 
 /// The colours of the boxes, red, green and blue from 0 to 1, and the size of their lines. Those of the kinds are
 /// lit by the sun, the others are drawn as they are.
@@ -134,6 +137,18 @@ impl Packed {
     }
 }
 
+/// A frame as the objects and the models of a scene see it: the camera, the projection that the caller made for it,
+/// and the picture in pixels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Viewed<'a> {
+    /// The eye and the lens.
+    pub(crate) camera: &'a Camera,
+    /// The projection of the camera, as the caller made it.
+    pub(crate) view_proj: Mat4,
+    /// The picture, width and height in pixels.
+    pub(crate) size: (u32, u32),
+}
+
 /// Which set of a scene a copy is of: the number of its [`Objects`], and how many sets before it have the same ones. Each
 /// has marks of its own, because each has its own gone ones.
 type SetKey = (u64, usize);
@@ -146,8 +161,9 @@ struct SetGpu {
     count: u32,
     /// The marks per box, in the order of `boxes`.
     marks: wgpu::Buffer,
-    /// The boxes whose mark is not 0.
-    marked: Vec<usize>,
+    /// The marks that the buffer holds, for the boxes that have one: written again are only those that change, so
+    /// that a map with hundreds of thousands of boxes costs what its marked ones cost.
+    written: BTreeMap<usize, u32>,
     /// What the set had as gone when the marks were written.
     gone: Arc<BTreeSet<ObjectKey>>,
     /// The places of the markers.
@@ -162,6 +178,8 @@ struct SetGpu {
 struct Draw {
     /// Its index in [`ObjectsGpu::sets`].
     set: usize,
+    /// Its index in the sets of the scene, which the models are chosen by.
+    scene_set: usize,
     opacity: f32,
     boxes: InView,
 }
@@ -175,6 +193,7 @@ struct InView {
 
 /// Draws the boxes of a scene; owns their GPU copies.
 pub(crate) struct ObjectsGpu {
+    layout: wgpu::BindGroupLayout,
     globals: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     /// Leaves the depth as it is, which is that of the ground.
@@ -185,6 +204,11 @@ pub(crate) struct ObjectsGpu {
     marker: wgpu::RenderPipeline,
     sets: Vec<SetGpu>,
     marks: Marks,
+    /// The instances that the last frame drew as their model, by set and index.
+    drawn_as_models: BTreeSet<(usize, usize)>,
+    /// The keys of the sets of the last frame, in their order: a set that took another one's place is marked again,
+    /// also when the choice of models is equal by numbers.
+    set_keys: Vec<SetKey>,
     draws: Vec<Draw>,
     uploads: u64,
 }
@@ -224,17 +248,33 @@ impl ObjectsGpu {
         });
         let make = Pipelines::new(device, &layout, format, depth);
         ObjectsGpu {
+            layout,
             globals,
             bind_group,
-            road: make.boxes(device, (false, wgpu::ColorWrites::ALL)),
-            depth_only: make.boxes(device, (true, wgpu::ColorWrites::empty())),
-            colour: make.boxes(device, (true, wgpu::ColorWrites::ALL)),
+            road: make.boxes(
+                device,
+                ("vs_box", "fs_box"),
+                (false, wgpu::ColorWrites::ALL),
+            ),
+            depth_only: make.boxes(
+                device,
+                ("vs_box", "fs_box_depth"),
+                (true, wgpu::ColorWrites::empty()),
+            ),
+            colour: make.boxes(device, ("vs_box", "fs_box"), (true, wgpu::ColorWrites::ALL)),
             marker: make.markers(device),
             sets: Vec::new(),
             marks: Marks::default(),
+            drawn_as_models: BTreeSet::new(),
+            set_keys: Vec::new(),
             draws: Vec::new(),
             uploads: 0,
         }
+    }
+
+    /// The bindings of the frame, which the models share with the boxes.
+    pub(crate) fn globals_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.layout
     }
 
     /// How many sets have been sent to the GPU so far.
@@ -257,26 +297,36 @@ impl ObjectsGpu {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         scene: &Scene,
-        camera: &Camera,
-        view_proj: Mat4,
-        size: (u32, u32),
+        view: Viewed<'_>,
+        drawn_as_models: &BTreeSet<(usize, usize)>,
     ) {
+        let Viewed {
+            camera,
+            view_proj,
+            size,
+        } = view;
         let keys = keys(&scene.objects);
         self.sets.retain(|gpu| keys.contains(&gpu.key));
         self.draws.clear();
-        let changed = self.marks != scene.marks;
+        // the marks of a set are those of the place it is at, so a set that moved, or one that took the place of
+        // another, is marked again, also when the choice is the same by numbers
+        let changed = self.marks != scene.marks
+            || self.drawn_as_models != *drawn_as_models
+            || self.set_keys != keys;
         if changed {
             self.marks.clone_from(&scene.marks);
+            self.drawn_as_models.clone_from(drawn_as_models);
+            self.set_keys.clone_from(&keys);
         }
         // also of a set that is not drawn: its marks must not be old when it comes back
-        for (set, key) in scene.objects.iter().zip(&keys) {
+        for (index, (set, key)) in scene.objects.iter().zip(&keys).enumerate() {
             let known = self.sets.iter_mut().find(|gpu| gpu.key == *key);
             if let Some(gpu) = known.filter(|gpu| changed || gpu.gone != set.gone) {
-                gpu.mark(queue, set, &self.marks);
+                gpu.mark(queue, index, set, &self.marks, drawn_as_models);
             }
         }
         let aspect = f64::from(size.0.max(1)) / f64::from(size.1.max(1));
-        for (set, key) in scene.objects.iter().zip(&keys) {
+        for (index, (set, key)) in scene.objects.iter().zip(&keys).enumerate() {
             let ObjectSet {
                 objects, opacity, ..
             } = set;
@@ -284,16 +334,17 @@ impl ObjectsGpu {
                 continue;
             }
             let known = self.sets.iter().position(|gpu| gpu.key == *key);
-            let index = known.unwrap_or_else(|| {
+            let gpu_index = known.unwrap_or_else(|| {
                 let mut gpu = SetGpu::new(device, *key, objects);
-                gpu.mark(queue, set, &self.marks);
+                gpu.mark(queue, index, set, &self.marks, drawn_as_models);
                 self.sets.push(gpu);
                 self.uploads += 1;
                 self.sets.len() - 1
             });
-            let count = self.sets.get(index).map_or(0, |gpu| gpu.count);
+            let count = self.sets.get(gpu_index).map_or(0, |gpu| gpu.count);
             self.draws.push(Draw {
-                set: index,
+                set: gpu_index,
+                scene_set: index,
                 opacity: opacity.min(1.0),
                 boxes: in_view(camera, aspect, objects, count),
             });
@@ -305,7 +356,7 @@ impl ObjectsGpu {
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
     }
 
-    pub(crate) fn paint(&self, pass: &mut wgpu::RenderPass<'_>) {
+    pub(crate) fn paint(&self, pass: &mut wgpu::RenderPass<'_>, models: &ModelsGpu) {
         if self.draws.is_empty() {
             return;
         }
@@ -316,16 +367,41 @@ impl ObjectsGpu {
         for (draw, gpu) in self.drawn() {
             gpu.paint(pass, draw.opacity, &draw.boxes.roads);
         }
-        pass.set_pipeline(&self.colour);
+        // the full sets: the models of a set first, so that the lines of a marked box stand on the walls of its model;
+        // both write the depth, so the order between the sets is invisible
         for (draw, gpu) in self.drawn().filter(|(draw, _)| draw.opacity >= 1.0) {
+            models.paint(
+                pass,
+                &self.bind_group,
+                draw.scene_set,
+                draw.opacity,
+                ModelsPass::Colour,
+            );
+            // the models set a pipeline of their own
+            pass.set_pipeline(&self.colour);
             gpu.paint(pass, draw.opacity, &draw.boxes.rest);
         }
-        // the faded ones last, over what is behind them
+        // the faded ones last, over what is behind them: the depth of the whole set first, so that it does not show its
+        // own inside, then its colours, the models of the set before the boxes for the same reason as above
         for (draw, gpu) in self.drawn().filter(|(draw, _)| draw.opacity < 1.0) {
-            for pipeline in [&self.depth_only, &self.colour] {
-                pass.set_pipeline(pipeline);
-                gpu.paint(pass, draw.opacity, &draw.boxes.rest);
-            }
+            pass.set_pipeline(&self.depth_only);
+            gpu.paint(pass, draw.opacity, &draw.boxes.rest);
+            models.paint(
+                pass,
+                &self.bind_group,
+                draw.scene_set,
+                draw.opacity,
+                ModelsPass::Depth,
+            );
+            models.paint(
+                pass,
+                &self.bind_group,
+                draw.scene_set,
+                draw.opacity,
+                ModelsPass::Colour,
+            );
+            pass.set_pipeline(&self.colour);
+            gpu.paint(pass, draw.opacity, &draw.boxes.rest);
         }
         // after the boxes of all sets: a marker leaves no depth, and a box behind it would cover it
         pass.set_pipeline(&self.marker);
@@ -349,7 +425,7 @@ impl ObjectsGpu {
 }
 
 /// Sets how strongly the pipelines, which take it from the blend constant, draw.
-fn set_opacity(pass: &mut wgpu::RenderPass<'_>, opacity: f32) {
+pub(crate) fn set_opacity(pass: &mut wgpu::RenderPass<'_>, opacity: f32) {
     let opacity = f64::from(opacity);
     pass.set_blend_constant(wgpu::Color {
         r: opacity,
@@ -399,7 +475,7 @@ impl SetGpu {
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
-            marked: Vec::new(),
+            written: BTreeMap::new(),
             gone: Arc::default(),
             markers: (!markers.is_empty())
                 .then(|| vertices("naves box markers", bytemuck::cast_slice(&markers))),
@@ -418,30 +494,50 @@ impl SetGpu {
         }
     }
 
-    /// Writes the marks of the boxes that have one now or had one before.
-    fn mark(&mut self, queue: &wgpu::Queue, set: &ObjectSet, marks: &Marks) {
+    /// Writes the marks of the boxes: those the scene marks, and the ones that step back for their model.
+    fn mark(
+        &mut self,
+        queue: &wgpu::Queue,
+        set_index: usize,
+        set: &ObjectSet,
+        marks: &Marks,
+        drawn_as_models: &BTreeSet<(usize, usize)>,
+    ) {
         let objects = &set.objects;
         self.gone.clone_from(&set.gone);
-        let write = |index: usize, mark: u32| {
-            let offset = (index * size_of::<u32>()) as u64;
-            if offset < self.marks.size() {
-                queue.write_buffer(&self.marks, offset, &mark.to_ne_bytes());
-            }
-        };
-        for index in self.marked.drain(..) {
-            write(index, 0);
-        }
+        let mut bits: BTreeMap<usize, u32> = BTreeMap::new();
         let hovered = marks.hovered.iter().map(|key| (key, HOVERED));
         let selected = marks.selected.iter().map(|key| (key, SELECTED));
         let hidden = || marks.hidden.iter().chain(set.gone.iter());
-        // the selected ones after it: an object that is both is drawn as selected; one that is hidden is not drawn
+        // the selected ones after the hovered one: an object that is both is drawn as selected; one that is hidden is
+        // not drawn at all
         let marked = hovered.chain(selected);
         for (key, mark) in marked.chain(hidden().map(|key| (key, HIDDEN))) {
             for index in objects.find(key) {
-                write(index, mark);
-                self.marked.push(index);
+                bits.insert(index, mark);
             }
         }
+        // the model of the object stands in its place: only the lines of a box that is marked are left
+        let own = drawn_as_models.range((set_index, 0)..=(set_index, usize::MAX));
+        for &(_, index) in own {
+            let mark = bits.entry(index).or_insert(0);
+            if *mark & HIDDEN == 0 {
+                *mark |= MODEL;
+            }
+        }
+        // only the boxes whose mark differs are written, a run at a time
+        let count = usize::try_from(self.count).unwrap_or(usize::MAX);
+        let mut wanted: BTreeMap<usize, u32> = BTreeMap::new();
+        for (&index, &mark) in &bits {
+            if index < count {
+                wanted.insert(index, mark);
+            }
+        }
+        for (start, values) in mark_runs(&self.written, &wanted) {
+            let offset = u64::try_from(start.saturating_mul(size_of::<u32>())).unwrap_or(u64::MAX);
+            queue.write_buffer(&self.marks, offset, bytemuck::cast_slice(&values));
+        }
+        self.written = wanted;
         let mut hidden: Vec<usize> = hidden()
             .flat_map(|key| objects.find(key))
             .filter_map(|index| self.marker_of.binary_search(&index).ok())
@@ -464,6 +560,32 @@ fn markers(instances: &[Instance], limit: usize) -> (Vec<usize>, Vec<[f32; 3]>) 
             Some((index, narrow((a + b + c + d) / 4.0)))
         })
         .unzip()
+}
+
+/// The runs of marks that differ between what the buffer of a set holds and what the frame wants, each with the place of
+/// its first box. Both are sparse, so this costs what the marked boxes cost, and two changes that lie far apart are two
+/// short runs instead of one over everything between them.
+fn mark_runs(
+    written: &BTreeMap<usize, u32>,
+    wanted: &BTreeMap<usize, u32>,
+) -> Vec<(usize, Vec<u32>)> {
+    let mut runs: Vec<(usize, Vec<u32>)> = Vec::new();
+    let mut keys: BTreeSet<usize> = written.keys().copied().collect();
+    keys.extend(wanted.keys().copied());
+    for index in keys {
+        let had = written.get(&index).copied().unwrap_or(0);
+        let want = wanted.get(&index).copied().unwrap_or(0);
+        if had == want {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((start, values)) if start.saturating_add(values.len()) == index => {
+                values.push(want);
+            }
+            _ => runs.push((index, vec![want])),
+        }
+    }
+    runs
 }
 
 /// The numbers from 0 to `count` without the `hidden` ones, which are sorted, as ranges.
@@ -570,7 +692,9 @@ impl Pipelines {
         Pipelines {
             module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("naves objects"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("objects.wgsl").into()),
+                source: wgpu::ShaderSource::Wgsl(
+                    concat!(include_str!("globals.wgsl"), include_str!("objects.wgsl")).into(),
+                ),
             }),
             layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("naves objects"),
@@ -582,10 +706,11 @@ impl Pipelines {
         }
     }
 
-    /// `writes`: whether the depth is written, and which colours.
+    /// `entries`: the vertex and the fragment entry point, `writes`: whether the depth is written, and which colours.
     fn boxes(
         &self,
         device: &wgpu::Device,
+        (vertex, fragment): (&str, &str),
         writes: (bool, wgpu::ColorWrites),
     ) -> wgpu::RenderPipeline {
         let buffers = [
@@ -603,7 +728,7 @@ impl Pipelines {
                 attributes: &wgpu::vertex_attr_array![6 => Uint32],
             }),
         ];
-        self.make(device, ("vs_box", "fs_box"), &buffers, writes)
+        self.make(device, (vertex, fragment), &buffers, writes)
     }
 
     fn markers(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
@@ -698,6 +823,7 @@ mod tests {
             bbox_max: [1.0; 3],
             kind: StandInKind::Prop,
             lift: [0.0; 4],
+            model: None,
         });
         let objects = Objects::new(boxes.collect(), &terrain);
         let camera = Camera {
@@ -732,6 +858,7 @@ mod tests {
             bbox_max: [1.0; 3],
             kind,
             lift: [0.0; 4],
+            model: None,
         };
         let boxes = [
             StandInKind::Prop,
@@ -745,5 +872,46 @@ mod tests {
             assert_eq!(of, marked, "{limit}");
             assert_eq!(places.len(), marked.len());
         }
+    }
+
+    #[test]
+    fn only_the_marks_that_changed_are_written() {
+        let marks =
+            |pairs: &[(usize, u32)]| pairs.iter().copied().collect::<BTreeMap<usize, u32>>();
+        let runs = |written: &[(usize, u32)], wanted: &[(usize, u32)]| {
+            mark_runs(&marks(written), &marks(wanted))
+        };
+        // nothing to write
+        assert_eq!(runs(&[], &[]), [], "no mark, no write");
+        assert_eq!(runs(&[(7, SELECTED)], &[(7, SELECTED)]), [], "unchanged");
+        // one box, then two next to each other: one run each
+        assert_eq!(
+            runs(&[], &[(7, SELECTED)]),
+            [(7, vec![SELECTED])],
+            "one box"
+        );
+        assert_eq!(
+            runs(&[], &[(7, SELECTED), (8, MODEL)]),
+            [(7, vec![SELECTED, MODEL])],
+            "two boxes in one run"
+        );
+        // a mark that left is written back to 0, and one that stays is not touched
+        assert_eq!(
+            runs(&[(7, SELECTED), (8, HIDDEN)], &[(7, SELECTED)]),
+            [(8, vec![0])],
+            "a mark that left"
+        );
+        // two changes far apart: two short runs, not one over all the boxes between them
+        let far = 900_000;
+        assert_eq!(
+            runs(&[], &[(7, SELECTED), (far, SELECTED)]),
+            [(7, vec![SELECTED]), (far, vec![SELECTED])],
+            "one run per change"
+        );
+        assert_eq!(
+            runs(&[(7, MODEL), (far, MODEL)], &[(7, SELECTED)]),
+            [(7, vec![SELECTED]), (far, vec![0])],
+            "the same the other way round"
+        );
     }
 }

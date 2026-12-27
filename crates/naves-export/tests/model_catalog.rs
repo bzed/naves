@@ -10,12 +10,12 @@
     reason = "test code; failing loudly is the point"
 )]
 
-mod pbo_pack;
+mod model_install;
 
 use std::path::{Path, PathBuf};
 
 use dayzmake_core::measure::Bounds;
-use dayzmake_core::p3d::{Face, LOD, P3D, Point, Tagg, Vertex};
+use model_install::{HOUSE, Install, class, config, model, model_with, pack, unit};
 use naves_core::prefs::ToolPaths;
 use naves_core::project::ModRef;
 use naves_export::game_files::{GameFiles, GameFilesError};
@@ -25,105 +25,6 @@ use naves_export::model_catalog::{
 };
 use naves_export::plant_library::{LIBRARY, LIBRARY_FILES, LIBRARY_NAME, LIBRARY_PBO};
 use naves_export::tools::steam_libraries_preferring_with;
-use pbo_pack::pack;
-
-const HOUSE: &str = "dz\\structures\\residential\\house.p3d";
-
-/// A point of an MLOD model.
-fn point(at: [f32; 3]) -> Point {
-    let mut point = Point::new();
-    point.coords = (at[0], at[1], at[2]);
-    point
-}
-
-/// An MLOD model: a visual LOD with a triangle whose box is `min` to `max` (none when `visual` is false),
-/// and a Geometry LOD with the property `class` when `class` is given.
-fn model_with(min: [f32; 3], max: [f32; 3], class: Option<&str>, visual: bool) -> Vec<u8> {
-    let mut p3d = P3D::new(0x101);
-    if visual {
-        let mut lod = LOD::new(1.0);
-        lod.points = vec![point(min), point(max), point([max[0], min[1], min[2]])];
-        lod.face_normals = vec![(0.0, 1.0, 0.0)];
-        let mut face = Face::new();
-        for index in 0..3 {
-            let mut vertex = Vertex::new();
-            vertex.point_index = index;
-            face.vertices.push(vertex);
-        }
-        lod.faces = vec![face];
-        p3d.lods.push(lod);
-    }
-    let mut geometry = LOD::new(1.0e13);
-    if let Some(class) = class {
-        let mut data = vec![0u8; 128];
-        data[..5].copy_from_slice(b"class");
-        data[64..64 + class.len()].copy_from_slice(class.as_bytes());
-        geometry.taggs.push(Tagg::new(1, "#Property#", data));
-    }
-    p3d.lods.push(geometry);
-    let mut bytes = Vec::new();
-    p3d.write(&mut bytes).unwrap();
-    bytes
-}
-
-fn model(min: [f32; 3], max: [f32; 3]) -> Vec<u8> {
-    model_with(min, max, None, true)
-}
-
-fn unit() -> Vec<u8> {
-    model([0.0; 3], [1.0; 3])
-}
-
-/// A `config.cpp` with a `CfgVehicles` of `classes`.
-fn config(name: &str, classes: &str) -> Vec<u8> {
-    format!(
-        "class CfgPatches {{ class {name} {{ requiredAddons[] = {{}}; }}; }};\n\
-         class CfgVehicles {{ {classes} }};\n"
-    )
-    .into_bytes()
-}
-
-fn class(name: &str, model: &str, more: &str) -> String {
-    format!("class {name} {{ scope = 2; model = \"\\{model}\"; {more} }};\n")
-}
-
-/// A game and a folder for mods and the cache, all below one temporary folder.
-struct Install {
-    dir: tempfile::TempDir,
-    game: PathBuf,
-    cache: PathBuf,
-}
-
-impl Install {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let game = dir.path().join("game");
-        std::fs::create_dir_all(&game).unwrap();
-        let cache = dir.path().join("cache");
-        Self { dir, game, cache }
-    }
-
-    /// The mod folder `name` with one PBO.
-    fn add_mod(
-        &self,
-        name: &str,
-        workshop_id: Option<u64>,
-        prefix: &str,
-        files: &[(&str, Vec<u8>)],
-    ) -> ResolvedMod {
-        let dir = self.dir.path().join("mods").join(name);
-        pack(&dir, "addons/content.pbo", prefix, files);
-        ResolvedMod {
-            workshop_id,
-            name: name.to_string(),
-            dir,
-        }
-    }
-
-    fn open(&self, mods: &[ResolvedMod]) -> ModelCatalog {
-        ModelCatalog::open(&self.game, mods, "english", &self.cache).unwrap()
-    }
-}
 
 /// The models of the game and the mods: the plants of Náves are in every catalog.
 fn models(catalog: &ModelCatalog) -> Vec<&ModelInfo> {

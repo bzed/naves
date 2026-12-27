@@ -6,6 +6,7 @@
 
 pub mod gizmo;
 pub mod map;
+pub mod model_library;
 pub mod stand_ins;
 pub mod terrain;
 
@@ -338,6 +339,11 @@ pub trait Viewport {
     /// The scene of a view that has one (for tests).
     #[cfg(test)]
     fn scene(&self) -> Option<Arc<std::sync::RwLock<naves_render::Scene>>> {
+        None
+    }
+    /// The models of a view that loads them (for tests).
+    #[cfg(test)]
+    fn model_library(&self) -> Option<&model_library::ModelLibrary> {
         None
     }
     /// Makes a list of more than `count` objects on a thread of its own (for tests).

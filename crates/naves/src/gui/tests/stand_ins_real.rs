@@ -15,19 +15,25 @@
     reason = "a developer check on real data: it reports what it measured"
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 
+use dayzmake_core::render::Surface;
 use egui::Key;
 use egui_kittest::Harness;
 use naves_core::edits::By;
 use naves_core::edits::objects::{HeightMode, NewModel};
+use naves_core::heightmap::Heightmap;
 use naves_core::objects::PlacedObject;
 use naves_core::render::MapLayer;
 use naves_export::generate::Generated;
+use naves_export::model_catalog::{Category, ModelCatalog, ModelInfo};
+use naves_export::model_mesh::ModelScene;
 use naves_render::{
-    Camera, DVec3, Ground, Instance, Marks, ObjectKey, ObjectSet, Objects, OffscreenRenderer,
-    Scene, StandInKind, Terrain, Tiling,
+    Camera, DVec3, Ground, Instance, LoadedModels, MIN_PIXELS, Marks, MeshError, ModelMesh,
+    ModelTexture, ModelVertex, ObjectKey, ObjectSet, Objects, OffscreenRenderer, Scene,
+    StandInKind, TRIANGLE_BUDGET, Terrain, Tiling, choose_models,
 };
 
 use super::gizmo_tool::{gizmo, take};
@@ -38,8 +44,10 @@ use super::*;
 use crate::gui::edit::EditState;
 use crate::gui::edit::gizmo::{Axis, Eye, Handle};
 use crate::gui::edit::hit::Target;
+use crate::gui::models::Read;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::viewport::gizmo::shapes;
+use crate::gui::viewport::model_library::{MEMORY, ModelLibrary, ModelSource};
 use crate::gui::viewport::stand_ins::{Catalogues, built, is_laid_on_the_ground};
 use crate::gui::viewport::terrain::screen_of;
 use crate::gui::viewport::{ViewFocus, WorldPoint, default_views};
@@ -81,6 +89,27 @@ struct Shots {
     out: PathBuf,
 }
 
+/// What some pictures took, in milliseconds.
+struct Took {
+    median: f64,
+    p99: f64,
+    max: f64,
+}
+
+impl Took {
+    /// Read off the sorted times.
+    fn of(mut times: Vec<f64>) -> Took {
+        times.sort_by(f64::total_cmp);
+        let half = times.len() / 2;
+        let near = times.len() * 99 / 100;
+        Took {
+            median: times.get(half).copied().unwrap_or(0.0),
+            p99: times.get(near).copied().unwrap_or(0.0),
+            max: times.last().copied().unwrap_or(0.0),
+        }
+    }
+}
+
 impl Shots {
     fn save(&mut self, scene: &Scene, camera: &Camera, name: &str) {
         let picture = self.renderer.render(scene, camera, SIZE).unwrap();
@@ -88,18 +117,41 @@ impl Shots {
         println!("{name}: {} boxes drawn", self.renderer.boxes_drawn());
     }
 
-    /// The median time of a picture in milliseconds, with the copy back to the CPU; the first ones upload.
-    fn time(&mut self, scene: &Scene, camera: &Camera) -> f64 {
-        let mut times: Vec<f64> = (0..45)
-            .map(|_| {
-                let start = Instant::now();
-                self.renderer.render(scene, camera, SIZE).unwrap();
-                start.elapsed().as_secs_f64() * 1e3
-            })
-            .skip(5)
-            .collect();
-        times.sort_by(f64::total_cmp);
-        times[times.len() / 2]
+    /// Renders until the card holds every model of `scene`, so that the next picture shows them.
+    fn settle(&mut self, scene: &Scene, camera: &Camera, size: (u32, u32)) {
+        for _ in 0..40 {
+            self.renderer.render(scene, camera, size).unwrap();
+            if !self.renderer.is_sending_models() {
+                return;
+            }
+        }
+        panic!("the models of the scene do not reach the card");
+    }
+
+    /// The times of `runs` pictures of `size` from `camera` in milliseconds, after `warm_up` ones, the camera turning
+    /// by `spin_deg` in each picture. With the copy back to the CPU, which the renderer always does.
+    fn times(
+        &mut self,
+        scene: &Scene,
+        camera: &Camera,
+        size: (u32, u32),
+        warm_up: u32,
+        runs: u32,
+        spin_deg: f64,
+    ) -> Took {
+        let mut times = Vec::new();
+        for i in 0..warm_up.saturating_add(runs) {
+            let turned = Camera {
+                yaw: camera.yaw + (f64::from(i) * spin_deg).to_radians(),
+                ..*camera
+            };
+            let start = Instant::now();
+            self.renderer.render(scene, &turned, size).unwrap();
+            if i >= warm_up {
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+        Took::of(times)
     }
 }
 
@@ -131,6 +183,7 @@ fn scattered(count: u32, extent: f64, ground: impl Fn(f64, f64) -> f64) -> Vec<I
                 bbox_max: [4.0, 6.0, 5.0],
                 kind: kinds[i as usize % kinds.len()],
                 lift: [0.0; 4],
+                model: None,
             }
         })
         .collect()
@@ -272,6 +325,23 @@ fn open_in_3d() -> Harness<'static, NavesApp> {
     h
 }
 
+/// The busiest place of the road network that is well inside the map: where things stand best.
+fn busiest_place(app: &NavesApp) -> (f64, f64) {
+    let generated = app.generated_roads().expect("the roads are built");
+    let extent = app.form.project.map_size_m();
+    let inside = |v: f64| (0.2 * extent..0.8 * extent).contains(&v);
+    let near = |x: f64, y: f64, r: f64| {
+        let of = generated.objects.iter();
+        of.filter(|o| (o.x - x).hypot(o.y - y) < r).count()
+    };
+    let candidates = generated.objects.iter().step_by(7);
+    candidates
+        .filter(|o| inside(o.x) && inside(o.y))
+        .max_by_key(|o| near(o.x, o.y, 60.0))
+        .map(|o| (o.x, o.y))
+        .expect("a place inside the map")
+}
+
 #[test]
 #[ignore = "needs DayZ"]
 #[expect(clippy::too_many_lines, reason = "one walk through a real project")]
@@ -285,18 +355,12 @@ fn boxes_of_a_real_project() {
     println!("{count} objects of the build, with the placed ones of an earlier run");
 
     // the busiest place of the network that is well inside the map
+    let centre = busiest_place(h.state());
     let extent = h.state().form.project.map_size_m();
-    let inside = |v: f64| (0.2 * extent..0.8 * extent).contains(&v);
     let near = |x: f64, y: f64, r: f64| {
         let of = generated.objects.iter();
         of.filter(|o| (o.x - x).hypot(o.y - y) < r).count()
     };
-    let candidates = generated.objects.iter().step_by(7);
-    let centre = candidates
-        .filter(|o| inside(o.x) && inside(o.y))
-        .max_by_key(|o| near(o.x, o.y, 60.0))
-        .map(|o| (o.x, o.y))
-        .unwrap();
     println!("the busiest place: {centre:?}");
     let models = {
         let read = h.state().browser.shared().expect("the models");
@@ -498,9 +562,10 @@ fn boxes_of_a_real_project() {
         let mut row = Vec::new();
         for objects in [Vec::new(), sets.clone(), many.clone()] {
             scene.objects = objects;
-            let ms = shots.time(&scene, &camera);
+            let took = shots.times(&scene, &camera, SIZE, 5, 40, 0.0);
             row.push(format!(
-                "{ms:.2} ms ({} drawn)",
+                "{:.2} ms ({} drawn)",
+                took.median,
                 shots.renderer.boxes_drawn()
             ));
         }
@@ -965,4 +1030,1513 @@ fn the_gizmo_in_a_real_project() {
         h.state_mut().delete_object(id).unwrap();
         h.run_steps(3);
     }
+}
+
+// ---- the models of a real game ----
+
+/// How far the box of a mesh may fall short of the box of the catalogue, in metres: a part that is attached to another
+/// sticks out of it, which the catalogue's box does not have.
+const BOX_SLACK_M: f32 = 0.05;
+
+/// The catalogue of the installed game, with the cache that keeps its indexes.
+pub(super) fn real_catalogue() -> ModelCatalog {
+    let dirs = crate::user_prefs::locate_game().expect("the game is installed");
+    ModelCatalog::open(&dirs.dayz, &[], "english", &dirs.cache_dir.join("catalog"))
+        .expect("the models of the game")
+}
+
+/// `count` models of `categories`, evenly spread over the catalogue sorted by path.
+fn spread(catalog: &ModelCatalog, categories: &[Category], count: usize) -> Vec<ModelInfo> {
+    let mut all: Vec<ModelInfo> = catalog
+        .models()
+        .iter()
+        .filter(|model| categories.contains(&model.category))
+        .cloned()
+        .collect();
+    all.sort_by(|one, other| one.path.cmp(&other.path));
+    let step = all.len().max(1).div_ceil(count);
+    all.into_iter().step_by(step).take(count).collect()
+}
+
+/// A model whose mesh is not the box that the catalogue has for it: its path, the box of the mesh and the one of the
+/// catalogue.
+type ShortBox = (String, [f32; 3], [f32; 3], [f32; 3], [f32; 3]);
+
+/// The same for a box that is the larger one: and by how much it sticks out furthest, in metres.
+type WideBox = (String, [f32; 3], [f32; 3], [f32; 3], [f32; 3], f32);
+
+/// The box of the points of `mesh`, in the space of a model: the one of the catalogue.
+fn box_of(mesh: &ModelMesh) -> ([f32; 3], [f32; 3]) {
+    let covered = |min: Option<[f32; 3]>, max: Option<[f32; 3]>, vertex: &ModelVertex| {
+        let mut min = min.unwrap_or([f32::INFINITY; 3]);
+        let mut max = max.unwrap_or([f32::NEG_INFINITY; 3]);
+        for axis in 0..3 {
+            min[axis] = min[axis].min(vertex.at[axis]);
+            max[axis] = max[axis].max(vertex.at[axis]);
+        }
+        (Some(min), Some(max))
+    };
+    let (min, max) = mesh
+        .vertices()
+        .iter()
+        .fold((None, None), |(min, max), vertex| covered(min, max, vertex));
+    (min.unwrap_or([0.0; 3]), max.unwrap_or([0.0; 3]))
+}
+
+/// Metres as a value of the matrix of an instance.
+fn metres(v: f64) -> f32 {
+    #[expect(clippy::cast_possible_truncation, reason = "metres of a map")]
+    let narrowed = v as f32;
+    narrowed
+}
+
+/// The models of a real game, read one by one through the source that the window uses: how many there are, which of
+/// them fail and whether each keeps the shape that the catalogue has for it.
+#[test]
+#[ignore = "needs DayZ"]
+#[expect(clippy::too_many_lines, reason = "one check of the boxes of the game")]
+fn models_of_a_real_game() {
+    let catalog = real_catalogue();
+    let chosen = spread(
+        &catalog,
+        &[Category::Buildings, Category::Props, Category::Military],
+        200,
+    );
+    println!(
+        "{} of the {} buildings, props and military structures, of {} models",
+        chosen.len(),
+        catalog
+            .models()
+            .iter()
+            .filter(|m| matches!(
+                m.category,
+                Category::Buildings | Category::Props | Category::Military
+            ))
+            .count(),
+        catalog.models().len()
+    );
+    let source: Arc<dyn ModelSource> = Arc::new(Read {
+        catalog,
+        items: Vec::new(),
+    });
+    let mut read = 0_usize;
+    let mut failed: Vec<String> = Vec::new();
+    let mut short: Vec<ShortBox> = Vec::new();
+    let mut wide: Vec<WideBox> = Vec::new();
+    let mut slowest = (std::time::Duration::ZERO, String::new());
+    for model in &chosen {
+        let path: Arc<str> = Arc::from(model.path.as_str());
+        let start = Instant::now();
+        let mut job = std::iter::once(Arc::clone(&path));
+        let mut result = None;
+        source.serve(&mut job, &mut |_, got| result = Some(got));
+        let took = start.elapsed();
+        if took > slowest.0 {
+            slowest = (took, model.path.clone());
+        }
+        match result {
+            Some(Ok(mesh)) => {
+                read += 1;
+                let (min, max) = box_of(&mesh);
+                let short_of = |axis: usize| {
+                    min[axis] > model.bounds.min[axis] + BOX_SLACK_M
+                        || max[axis] < model.bounds.max[axis] - BOX_SLACK_M
+                };
+                if (0..3).any(short_of) {
+                    short.push((
+                        model.path.clone(),
+                        min,
+                        max,
+                        model.bounds.min,
+                        model.bounds.max,
+                    ));
+                }
+                let over = (0..3)
+                    .map(|axis| {
+                        f32::max(
+                            model.bounds.min[axis] - min[axis],
+                            max[axis] - model.bounds.max[axis],
+                        )
+                    })
+                    .fold(0.0_f32, f32::max);
+                if over > BOX_SLACK_M {
+                    wide.push((
+                        model.path.clone(),
+                        min,
+                        max,
+                        model.bounds.min,
+                        model.bounds.max,
+                        over,
+                    ));
+                }
+            }
+            Some(Err(why)) => failed.push(format!("{}: {why}", model.path)),
+            None => failed.push(format!("{}: no answer", model.path)),
+        }
+    }
+    println!(
+        "{read} read, {} failed, slowest {:.3} s ({})",
+        failed.len(),
+        slowest.0.as_secs_f64(),
+        slowest.1
+    );
+    for why in &failed {
+        println!("failed: {why}");
+    }
+    println!(
+        "{} of {read} have a box smaller than the catalogue's by more than {} cm",
+        short.len(),
+        BOX_SLACK_M * 100.0
+    );
+    for (path, min, max, want_min, want_max) in &short {
+        println!(
+            "short: {path}\n  the mesh {min:?} .. {max:?}\n  the catalogue {want_min:?} .. {want_max:?}"
+        );
+    }
+    wide.sort_by(|(_, _, _, _, _, one), (_, _, _, _, _, other)| other.total_cmp(one));
+    println!(
+        "{} of {read} have a box larger than the catalogue's by more than {} cm, worst {:.2} m",
+        wide.len(),
+        BOX_SLACK_M * 100.0,
+        wide.first().map_or(0.0, |(_, _, _, _, _, over)| *over)
+    );
+    for (path, min, max, want_min, want_max, over) in wide.iter().take(10) {
+        println!(
+            "wide: {path} by {over:.2} m\n  the mesh {min:?} .. {max:?}\n  the catalogue {want_min:?} .. {want_max:?}"
+        );
+    }
+    assert!(read >= 190, "only {read} of {} were read", chosen.len());
+    assert!(
+        short.len() * 20 <= read,
+        "{} of {read} have no box",
+        short.len()
+    );
+}
+
+/// What the process takes now: its resident memory and the highest that it reached, in KiB.
+fn memory_now() -> (u64, u64) {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return (0, 0);
+    };
+    let of = |what: &str| {
+        status
+            .lines()
+            .find(|line| line.starts_with(what))
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|kb| kb.parse::<u64>().ok())
+            .unwrap_or(0)
+    };
+    (of("VmRSS:"), of("VmHWM:"))
+}
+
+/// The models of the real-data check read through the library on one thread: how long it takes, and what the process
+/// takes at the end. One reader for the models of a thread keeps only the headers of the archives it read, so this is
+/// the measurement of that: the same set, before and after the change (the memory is large enough that nothing goes).
+#[test]
+#[ignore = "needs DayZ"]
+fn models_of_a_real_game_on_one_thread() {
+    let catalog = real_catalogue();
+    let chosen = spread(
+        &catalog,
+        &[Category::Buildings, Category::Props, Category::Military],
+        200,
+    );
+    let read = Arc::new(Read {
+        catalog,
+        items: Vec::new(),
+    });
+    let source: Arc<dyn ModelSource> = Arc::clone(&read) as Arc<dyn ModelSource>;
+    let again = Arc::clone(&source);
+    let mut library = ModelLibrary::new(
+        source,
+        egui::Context::default(),
+        1,
+        MEMORY.saturating_mul(8),
+    );
+    let paths: Vec<Arc<str>> = chosen.iter().map(|m| Arc::from(m.path.as_str())).collect();
+    let (rss, peak) = memory_now();
+    println!(
+        "{} models on one thread; before: {rss} KiB resident, {peak} KiB at the highest",
+        paths.len()
+    );
+    let start = Instant::now();
+    let mut rounds = 0_u64;
+    loop {
+        library.poll();
+        library.want(&paths);
+        rounds += 1;
+        assert!(
+            start.elapsed() < 6 * crate::gui::testing::HANG_GUARD,
+            "the models: {} of {}",
+            library.loaded().len(),
+            paths.len()
+        );
+        if library.loaded().len() == paths.len() {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    let took = start.elapsed().as_secs_f64();
+    let (rss, peak) = memory_now();
+    println!(
+        "{} of {} read in {took:.2} s ({rounds} rounds of poll and want)",
+        library.loaded().len(),
+        paths.len()
+    );
+    println!("after: {rss} KiB resident, {peak} KiB at the highest");
+    let triangles: u64 = library.loaded().values().map(|mesh| mesh.triangles()).sum();
+    println!("{triangles} triangles held");
+    // the same models the way the library read them before one reader served a whole thread: one reader for each
+    // model (the second pass of the two has the warmer cache, so it is the one that is favoured)
+    drop(library);
+    let start = Instant::now();
+    let mut read_again = 0_usize;
+    for path in &paths {
+        let mut job = std::iter::once(Arc::clone(path));
+        again.serve(&mut job, &mut |_, result| {
+            if result.is_ok() {
+                read_again += 1;
+            }
+        });
+    }
+    println!(
+        "the same {read_again} models with one reader each: {:.2} s",
+        start.elapsed().as_secs_f64()
+    );
+}
+
+/// Twelve different buildings of the installed game in two rows, seen from above at an angle, as
+/// `task-5-houses.png`: the same path that the window takes, the source, the library and the scene.
+#[test]
+#[ignore = "needs DayZ"]
+#[expect(clippy::too_many_lines, reason = "one picture of one row of houses")]
+fn houses_of_a_real_game() {
+    let out = env_path("NAVES_3D_OUT");
+    let catalog = real_catalogue();
+    let chosen: Vec<ModelInfo> = spread(&catalog, &[Category::Buildings], 120)
+        .into_iter()
+        // a proxy is the ruin of a building and draws as its frame; a house shows walls, a roof and windows
+        .filter(|model| !model.path.contains("\\proxy\\"))
+        .filter(|model| {
+            let [width, height, length] = model.bounds.size();
+            (8.0..30.0).contains(&length) && height > 3.0 && width > 5.0
+        })
+        .take(12)
+        .collect();
+    assert_eq!(chosen.len(), 12, "12 buildings of the game");
+    // the low ones in the near row and the tall ones behind them: every one of the twelve is seen whole
+    let mut chosen = chosen;
+    chosen.sort_by(|one, other| {
+        one.bounds.size()[1]
+            .total_cmp(&other.bounds.size()[1])
+            .then_with(|| one.path.cmp(&other.path))
+    });
+    let read = Arc::new(Read {
+        catalog,
+        items: Vec::new(),
+    });
+    let source: Arc<dyn ModelSource> = Arc::clone(&read) as Arc<dyn ModelSource>;
+    let mut library = ModelLibrary::new(source, egui::Context::default(), 4, MEMORY);
+    let paths: Vec<Arc<str>> = chosen.iter().map(|m| Arc::from(m.path.as_str())).collect();
+    let start = Instant::now();
+    loop {
+        library.poll();
+        library.want(&paths);
+        let left = library.is_reading();
+        assert!(
+            start.elapsed() < 6 * crate::gui::testing::HANG_GUARD,
+            "the models of the houses: {} of {}",
+            library.loaded().len(),
+            paths.len()
+        );
+        if library.loaded().len() == paths.len() || !left {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    println!(
+        "{} of {} houses read in {:.1} s",
+        library.loaded().len(),
+        paths.len(),
+        start.elapsed().as_secs_f64()
+    );
+    // flat ground, large enough for the two rows
+    let side = 320_u32;
+    let heights = Heightmap {
+        size: side,
+        cell_m: 1.0,
+        h: vec![0.0; usize::try_from(side * side).unwrap()],
+    };
+    let terrain = Terrain::new(Arc::new(heights));
+    let tiling = Tiling::from(&terrain);
+    let mut instances = Vec::new();
+    for half in 0..2_usize {
+        let mut east = 30.0_f64;
+        for (i, model) in chosen.iter().skip(half * 6).take(6).enumerate() {
+            let Some(mesh) = library.loaded().get(&*paths[half * 6 + i]) else {
+                continue;
+            };
+            let (min, max) = box_of(mesh);
+            let width = f64::from(max[0] - min[0]);
+            // the model is placed by its middle across and along, and stands with its floor on the ground
+            let across = f64::midpoint(f64::from(min[0]), f64::from(max[0]));
+            let along = f64::midpoint(f64::from(min[2]), f64::from(max[2]));
+            let centre = east + width / 2.0;
+            let north = 150.0 + f64::from(u8::try_from(half).unwrap_or(0)) * 120.0;
+            let [_, _, length] = model.bounds.size();
+            println!(
+                "{:>5.1} x {:>5.1} m at {centre:.1} east, {north:.1} north: {}",
+                width,
+                f64::from(length),
+                model.path
+            );
+            instances.push(Instance {
+                key: ObjectKey::Placed(u64::try_from(half * 6 + i).unwrap_or(0)),
+                matrix: [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [
+                        metres(centre - across),
+                        metres(north - along),
+                        metres(-f64::from(min[1])),
+                        1.0,
+                    ],
+                ],
+                bbox_min: min,
+                bbox_max: max,
+                kind: StandInKind::Building,
+                lift: [0.0; 4],
+                model: Some(Arc::clone(&paths[half * 6 + i])),
+            });
+            east = centre + width / 2.0 + 8.0;
+        }
+    }
+    let camera = Camera {
+        eye: DVec3::new(110.0, 90.0, 70.0),
+        yaw: 0.0,
+        pitch: -28.0_f64.to_radians(),
+        ..Camera::default()
+    };
+    let scene = Scene {
+        terrain,
+        base: naves_render::Drape {
+            image: Arc::new(image::RgbaImage::from_pixel(
+                4,
+                4,
+                image::Rgba([90, 110, 60, 255]),
+            )),
+            generation: 1,
+        },
+        layers: Vec::new(),
+        opacities: Vec::new(),
+        sky: [0.62, 0.72, 0.84],
+        objects: vec![ObjectSet::new(
+            Arc::new(Objects::new(instances, tiling)),
+            1.0,
+        )],
+        look: crate::gui::viewport::stand_ins::look(1.0),
+        marks: Marks::default(),
+        models: library.loaded().clone(),
+    };
+    let mut renderer = OffscreenRenderer::new().expect("a graphics device");
+    println!("adapter: {}", renderer.adapter_name());
+    // a frame sends a few megabytes of models: the picture is the one of the frame that has them all
+    let mut picture = renderer.render(&scene, &camera, (1600, 900)).unwrap();
+    for _ in 0..12 {
+        if !renderer.is_sending_models() {
+            break;
+        }
+        picture = renderer.render(&scene, &camera, (1600, 900)).unwrap();
+    }
+    picture.save(out.join("task-5-houses.png")).unwrap();
+    println!(
+        "{} models drawn with {} triangles, {} boxes beside them",
+        renderer.models_drawn(),
+        renderer.triangles_drawn(),
+        renderer.boxes_drawn()
+    );
+    assert!(
+        renderer.models_drawn() >= 10,
+        "the houses are drawn as models"
+    );
+}
+
+// ---- the village: how fast the view draws 400 houses of the game ----
+
+/// The size of the pictures of the measurement.
+const BIG: (u32, u32) = (2560, 1440);
+
+/// How far apart the houses of the village stand, in metres.
+const SPACED_M: f64 = 30.0;
+
+/// The houses along one side of the village; 20 of them are 400.
+const SIDE: u32 = 20;
+
+/// The rows of the village that fills the triangle budget: 20 columns of 30 are 600 houses.
+const ROWS_FULL: u32 = 30;
+
+/// The paths of the models of the houses of the game. The folder `houses\\proxy\\` holds parts of houses, such as the set
+/// of windows of one or the boards of a pub, which stand in that folder but are no houses.
+fn house_models(app: &NavesApp) -> Vec<String> {
+    let read = app.browser.shared().expect("the models");
+    let houses = "dz\\structures\\residential\\houses\\";
+    let mut found: Vec<String> = read
+        .catalog
+        .models()
+        .iter()
+        .filter(|model| model.path.contains(houses) && !model.path.contains("\\proxy\\"))
+        .map(|model| model.path.clone())
+        .collect();
+    found.sort();
+    found.dedup();
+    assert!(!found.is_empty(), "no house of the game");
+    found
+}
+
+/// Removes every object that an earlier run placed, as a user would: the runs of one measurement share a project copy,
+/// and houses put on top of houses are not a village.
+fn remove_placed_models(h: &mut Harness<'_, NavesApp>) -> usize {
+    let ids: Vec<u64> = h.state().edit.session().map_or_else(Vec::new, |session| {
+        session
+            .source
+            .objects
+            .models
+            .iter()
+            .map(|model| model.id)
+            .collect()
+    });
+    for id in &ids {
+        let app = h.state_mut();
+        app.delete_object(*id).expect("a placed object goes");
+    }
+    if !ids.is_empty() {
+        h.run_steps(3);
+    }
+    let left = h
+        .state()
+        .edit
+        .session()
+        .map_or(0, |session| session.source.objects.models.len());
+    assert_eq!(left, 0, "the project still has {left} placed objects");
+    ids.len()
+}
+
+/// Puts `columns` times `rows` houses around `centre`, [`SPACED_M`] apart, each a different model where there are that
+/// many, on a project without other placed objects; how many were placed.
+fn village(
+    h: &mut Harness<'_, NavesApp>,
+    centre: (f64, f64),
+    houses: &[String],
+    columns: u32,
+    rows: u32,
+) -> usize {
+    let earlier = remove_placed_models(h);
+    if earlier > 0 {
+        println!("{earlier} objects of an earlier run removed");
+    }
+    let half_x = f64::from(columns.saturating_sub(1)) / 2.0;
+    let half_y = f64::from(rows.saturating_sub(1)) / 2.0;
+    let mut placed = 0;
+    for row in 0..rows {
+        for column in 0..columns {
+            let i = row * columns + column;
+            let Some(model) = houses
+                .get(usize::try_from(i).unwrap_or(0) % houses.len())
+                .cloned()
+            else {
+                continue;
+            };
+            let (x, y) = (
+                centre.0 + (f64::from(column) - half_x) * SPACED_M,
+                centre.1 + (f64::from(row) - half_y) * SPACED_M,
+            );
+            let session = h.state().edit.session().expect("a session");
+            let Some(at) = session.source.frame.to_geo(x, y).ok() else {
+                continue;
+            };
+            let new = NewModel {
+                model,
+                at,
+                yaw_deg: (f64::from(i) * 13.0) % 360.0,
+                pitch_deg: 0.0,
+                roll_deg: 0.0,
+                scale: 1.0,
+                height: HeightMode::Ground,
+                earthwork: None,
+                by: By::User,
+            };
+            let app = h.state_mut();
+            app.edit_objects(|objects, _| objects.add_model(new))
+                .expect("a house");
+            placed += 1;
+        }
+    }
+    let count = h
+        .state()
+        .edit
+        .session()
+        .map_or(0, |session| session.source.objects.models.len());
+    assert_eq!(count, placed, "the project has {count} placed objects");
+    placed
+}
+
+/// How many models the 3D view holds, and whether a thread of it still reads one.
+fn models_of_the_view(app: &NavesApp) -> (usize, bool) {
+    match app.views.active().model_library() {
+        Some(library) => (library.loaded().len(), library.is_reading()),
+        None => (0, false),
+    }
+}
+
+/// Steps until the 3D view reads no model any more; the seconds from the first picture to the last model.
+fn wait_for_the_models(h: &mut Harness<'_, NavesApp>) -> f64 {
+    let start = Instant::now();
+    loop {
+        h.step();
+        let (loaded, reading) = models_of_the_view(h.state());
+        if loaded > 0 && !reading {
+            break;
+        }
+        assert!(
+            start.elapsed() < 6 * crate::gui::testing::HANG_GUARD,
+            "the models of the village: {loaded} read"
+        );
+        std::thread::yield_now();
+    }
+    start.elapsed().as_secs_f64()
+}
+
+/// The bytes of the geometry of the models of `scene`, and of their pictures, each picture counted once.
+fn bytes_loaded(scene: &Scene) -> (u64, u64) {
+    let mut geometry = 0_u64;
+    let mut pictures: BTreeMap<u64, u64> = BTreeMap::new();
+    for mesh in scene.models.values() {
+        geometry = geometry.saturating_add(mesh.geometry_bytes());
+        for texture in mesh.textures() {
+            pictures
+                .entry(texture.hash())
+                .or_insert_with(|| texture.bytes());
+        }
+    }
+    (geometry, pictures.values().sum())
+}
+
+/// `bytes` in megabytes.
+fn mb(bytes: u64) -> f64 {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "megabytes of a few hundred million"
+    )]
+    let megabytes = bytes as f64 / (1024.0 * 1024.0);
+    megabytes
+}
+
+/// How many placed objects the scene of the 3D view of `app` has.
+fn placed_in_the_view(app: &NavesApp) -> usize {
+    app.views.active().scene().map_or(0, |scene| {
+        let scene = scene.read().expect("the scene");
+        let objects = scene.objects.iter().flat_map(|set| set.objects.instances());
+        objects
+            .filter(|instance| matches!(instance.key, ObjectKey::Placed(_)))
+            .count()
+    })
+}
+
+/// The window at 2560 x 1440 with `columns` times `rows` houses of the game placed 30 m apart around the busiest place
+/// of the map, with every model that the 3D view wants read in: the centre of the village and its scene.
+fn a_village(
+    h: &mut Harness<'_, NavesApp>,
+    columns: u32,
+    rows: u32,
+) -> ((f64, f64), Arc<RwLock<Scene>>) {
+    h.set_size(egui::vec2(2560.0, 1440.0));
+    h.run_steps(3);
+    let centre = busiest_place(h.state());
+    let houses = house_models(h.state());
+    println!(
+        "{} different models of houses, {SPACED_M} m apart, around {centre:?}",
+        houses.len()
+    );
+    let placed = village(h, centre, &houses, columns, rows);
+    println!("{placed} houses placed");
+    let houses = placed;
+    wait(h, "the houses of the village", move |app| {
+        placed_in_the_view(app) >= houses
+    });
+    h.state_mut().views.active_mut().set_focus(ViewFocus {
+        center: WorldPoint {
+            x: centre.0,
+            y: centre.1,
+        },
+        span_m: 700.0,
+    });
+    let seconds = wait_for_the_models(h);
+    let (loaded, _) = models_of_the_view(h.state());
+    println!(
+        "the first picture to the last model: {seconds:.1} s, {loaded} models held by the view"
+    );
+    (centre, h.state().views.active().scene().expect("a scene"))
+}
+
+#[test]
+#[ignore = "needs DayZ"]
+fn the_village_of_a_real_game() {
+    let mut h = open_in_3d();
+    let (centre, scene) = a_village(&mut h, SIDE, SIDE);
+    let scene = scene.read().expect("the scene");
+    let (geometry, pictures) = bytes_loaded(&scene);
+    println!(
+        "{} models in the scene, {:.1} MB of geometry and {:.1} MB of pictures",
+        scene.models.len(),
+        mb(geometry),
+        mb(pictures)
+    );
+    let camera = h.state().views.active().camera().expect("a camera");
+    let mut shots = Shots {
+        renderer: OffscreenRenderer::new().expect("a graphics device"),
+        out: env_path("NAVES_3D_OUT"),
+    };
+    println!("adapter: {}", shots.renderer.adapter_name());
+    shots.settle(&scene, &camera, BIG);
+    let mut saved = shots
+        .renderer
+        .render(&scene, &camera, SIZE)
+        .expect("a picture");
+    saved
+        .save(shots.out.join("village.png"))
+        .expect("a picture");
+    let houses = house_keys(&scene);
+    let counted = Houses::of(&scene, &camera, SIZE, &houses);
+    println!(
+        "village at 1920x1080: {} of {} houses drawn as models, {} outside the picture, {} smaller than {MIN_PIXELS} px, {} over the budget; {} models drawn with {} triangles, {} boxes",
+        counted.drawn,
+        counted.all,
+        counted.behind,
+        counted.small,
+        counted.over_budget,
+        shots.renderer.models_drawn(),
+        shots.renderer.triangles_drawn(),
+        shots.renderer.boxes_drawn()
+    );
+    assert_eq!(
+        counted.drawn + counted.behind + counted.small,
+        counted.all,
+        "every house of the village is drawn as its model, outside the picture or too small for one: {counted:?}"
+    );
+    assert_eq!(
+        counted.over_budget, 0,
+        "the triangle budget holds the whole village: {counted:?}"
+    );
+    counted.marked(&mut saved, &camera, SIZE);
+    saved
+        .save(shots.out.join("village-marked.png"))
+        .expect("a picture");
+    let house = nearest(&scene, centre);
+    let at = DVec3::new(
+        f64::from(house.matrix[3][0]),
+        f64::from(house.matrix[3][1]),
+        f64::from(house.matrix[3][2]),
+    );
+    let near = look_at(at + DVec3::new(-9.0, -13.0, 6.5), at + DVec3::Z * 3.0);
+    let face = look_at(at + DVec3::new(-4.0, -6.0, 1.7), at + DVec3::Z * 1.5);
+    for (name, camera) in [("house", near), ("house-face", face)] {
+        let picture = shots
+            .renderer
+            .render(&scene, &camera, SIZE)
+            .expect("a picture");
+        picture
+            .save(shots.out.join(format!("{name}.png")))
+            .expect("a picture");
+    }
+    println!(
+        "one house near: {} models drawn with {} triangles",
+        shots.renderer.models_drawn(),
+        shots.renderer.triangles_drawn()
+    );
+}
+
+#[test]
+#[ignore = "needs DayZ"]
+fn the_times_of_the_village_of_a_real_game() {
+    let mut h = open_in_3d();
+    let (_, scene) = a_village(&mut h, SIDE, SIDE);
+    let camera = h.state().views.active().camera().expect("a camera");
+    let mut shots = Shots {
+        renderer: OffscreenRenderer::new().expect("a graphics device"),
+        out: env_path("NAVES_3D_OUT"),
+    };
+    println!("adapter: {}", shots.renderer.adapter_name());
+    {
+        let mut scene = scene.write().expect("the scene");
+        // the same picture without a model first: the pipelines, the terrain and all boxes then are warm, and what
+        // follows measures the models alone
+        let models = Arc::clone(&scene.models);
+        scene.models = LoadedModels::default();
+        for _ in 0..3 {
+            shots
+                .renderer
+                .render(&scene, &camera, BIG)
+                .expect("a warm picture");
+        }
+        println!(
+            "warm without a model: {} boxes drawn, {} models",
+            shots.renderer.boxes_drawn(),
+            shots.renderer.models_drawn()
+        );
+        scene.models = models;
+
+        // every picture in which the models go to the card
+        let mut arriving = Vec::new();
+        for _ in 0..40 {
+            let start = Instant::now();
+            shots
+                .renderer
+                .render(&scene, &camera, BIG)
+                .expect("a picture");
+            arriving.push(start.elapsed().as_secs_f64() * 1e3);
+            if !shots.renderer.is_sending_models() {
+                break;
+            }
+        }
+        let each: Vec<String> = arriving.iter().map(|ms| format!("{ms:.1}")).collect();
+        let longest = arriving.iter().copied().fold(0.0, f64::max);
+        let together: f64 = arriving.iter().sum();
+        println!(
+            "the models arrive in {} pictures, in ms: {} (longest {longest:.1}, together {together:.0}); {} models drawn with {} triangles",
+            arriving.len(),
+            each.join(", "),
+            shots.renderer.models_drawn(),
+            shots.renderer.triangles_drawn()
+        );
+
+        // at rest, and with the camera turning a little in each picture
+        for (what, spin) in [("at rest", 0.0), ("turning", 0.04)] {
+            let took = shots.times(&scene, &camera, BIG, 30, 300, spin);
+            println!(
+                "village {what}, 2560x1440: median {:.2} ms, 99 % {:.2} ms, longest {:.2} ms; {} models drawn, {} triangles",
+                took.median,
+                took.p99,
+                took.max,
+                shots.renderer.models_drawn(),
+                shots.renderer.triangles_drawn()
+            );
+        }
+
+        // a jump from an empty side to the village: the choice changes for every box, so their marks change as well
+        let away = Camera {
+            yaw: camera.yaw + std::f64::consts::PI,
+            ..camera
+        };
+        shots.times(&scene, &away, BIG, 2, 1, 0.0);
+        let jump = shots.times(&scene, &camera, BIG, 0, 1, 0.0);
+        println!(
+            "the jump from the empty side to the village: {:.1} ms for its picture, {} models drawn, {} triangles, {} boxes",
+            jump.max,
+            shots.renderer.models_drawn(),
+            shots.renderer.triangles_drawn(),
+            shots.renderer.boxes_drawn()
+        );
+    }
+
+    // the village that fills the triangle budget, for what the budget buys when it is used up
+    let (_, scene) = a_village(&mut h, SIDE, ROWS_FULL);
+    let scene = scene.read().expect("the scene");
+    let houses = house_keys(&scene);
+    let counted = Houses::of(&scene, &camera, BIG, &houses);
+    println!(
+        "the village that fills the budget: {} of {} houses drawn as models, {} over the budget, {} outside the picture, {} smaller than {MIN_PIXELS} px",
+        counted.drawn, counted.all, counted.over_budget, counted.behind, counted.small
+    );
+    let took = shots.times(&scene, &camera, BIG, 30, 300, 0.0);
+    println!(
+        "village of {} houses at rest, 2560x1440: median {:.2} ms, 99 % {:.2} ms, longest {:.2} ms; {} models drawn, {} triangles",
+        counted.all,
+        took.median,
+        took.p99,
+        took.max,
+        shots.renderer.models_drawn(),
+        shots.renderer.triangles_drawn()
+    );
+}
+
+/// The keys of the houses that a village placed in `scene`.
+fn house_keys(scene: &Scene) -> BTreeSet<ObjectKey> {
+    let objects = scene.objects.iter().flat_map(|set| set.objects.instances());
+    objects
+        .filter(|instance| matches!(instance.key, ObjectKey::Placed(_)) && instance.model.is_some())
+        .map(|instance| instance.key.clone())
+        .collect()
+}
+
+/// The distance from the eye that the choice of the models clamps to, in metres, as in the renderer.
+const NEAR_M: f64 = 0.5;
+
+/// What a picture makes of one house of a village.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// It is drawn as its model.
+    Model,
+    /// Its box is outside the picture.
+    Behind,
+    /// Its box is smaller than [`MIN_PIXELS`] on the screen, so its model would not be seen.
+    Small,
+    /// The triangle budget left it as a box.
+    Budget,
+}
+
+/// How many houses of a village a picture of `scene` draws as models, and why the others are not drawn.
+#[derive(Debug)]
+struct Houses {
+    /// The houses in the scene.
+    all: usize,
+    /// Those drawn as their model.
+    drawn: usize,
+    /// Those whose box the picture does not show.
+    behind: usize,
+    /// Those whose box is smaller than [`MIN_PIXELS`] on the screen.
+    small: usize,
+    /// Those that the triangle budget left as boxes.
+    over_budget: usize,
+    /// Where each house stands on the map, the middle of its box, and what the picture makes of it.
+    places: Vec<(DVec3, Shown)>,
+}
+
+/// The picture of `size` pixels as the part of it that a camera draws into.
+fn picture_rect(size: (u32, u32)) -> egui::Rect {
+    #[expect(clippy::cast_precision_loss, reason = "pixels of a picture")]
+    let (width, height) = (size.0 as f32, size.1 as f32);
+    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))
+}
+
+impl Houses {
+    /// What the picture of `size` from `camera` makes of `houses`, by the rules that the renderer chooses with: what
+    /// is marked first, then the nearest until [`TRIANGLE_BUDGET`] triangles are used up, and a box smaller than
+    /// [`MIN_PIXELS`] on the screen keeps its box.
+    fn of(
+        scene: &Scene,
+        camera: &Camera,
+        size: (u32, u32),
+        houses: &BTreeSet<ObjectKey>,
+    ) -> Houses {
+        let triangles = |path: &str| scene.models.get(path).map(|mesh| mesh.triangles());
+        let chosen = choose_models(
+            camera,
+            size,
+            &scene.objects,
+            &scene.marks,
+            &triangles,
+            TRIANGLE_BUDGET,
+        );
+        let half_fov = (camera.fov_y / 2.0).tan();
+        let height = f64::from(size.1);
+        let rect = picture_rect(size);
+        let mut counted = Houses {
+            all: houses.len(),
+            drawn: 0,
+            behind: 0,
+            small: 0,
+            over_budget: 0,
+            places: Vec::with_capacity(houses.len()),
+        };
+        for (set, group) in scene.objects.iter().enumerate() {
+            for (index, instance) in group.objects.instances().iter().enumerate() {
+                if !houses.contains(&instance.key) {
+                    continue;
+                }
+                // the box of the choice: the corners as a box along the axes, its nearest point, its longest side
+                let Some(corners) = instance.corners() else {
+                    counted.small += 1;
+                    continue;
+                };
+                let (lo, hi) = corners.iter().fold(
+                    (DVec3::INFINITY, DVec3::NEG_INFINITY),
+                    |(lo, hi), &corner| (lo.min(corner), hi.max(corner)),
+                );
+                let middle = (lo + hi) / 2.0;
+                let shown = if chosen.drawn.contains(&(set, index)) {
+                    Shown::Model
+                } else {
+                    let distance = camera.eye.clamp(lo, hi).distance(camera.eye).max(NEAR_M);
+                    let pixels = (hi - lo).max_element() * height / (2.0 * half_fov * distance);
+                    if pixels < MIN_PIXELS {
+                        Shown::Small
+                    } else if screen_of(camera, rect, middle).is_some_and(|at| rect.contains(at)) {
+                        Shown::Budget
+                    } else {
+                        Shown::Behind
+                    }
+                };
+                match shown {
+                    Shown::Model => counted.drawn += 1,
+                    Shown::Behind => counted.behind += 1,
+                    Shown::Small => counted.small += 1,
+                    Shown::Budget => counted.over_budget += 1,
+                }
+                counted.places.push((middle, shown));
+            }
+        }
+        counted
+    }
+
+    /// The picture with a mark on every house of the village: red where the model stands, blue where its box does, so
+    /// that the marks and the numbers can be held against the houses themselves.
+    fn marked(&self, picture: &mut image::RgbaImage, camera: &Camera, size: (u32, u32)) {
+        const SIDE: u32 = 3;
+        let rect = picture_rect(size);
+        let mut marks = 0;
+        for (middle, shown) in &self.places {
+            let Some(at) = screen_of(camera, rect, *middle) else {
+                continue;
+            };
+            let colour = match shown {
+                Shown::Model => image::Rgba([255, 0, 0, 255]),
+                Shown::Behind | Shown::Small | Shown::Budget => image::Rgba([0, 128, 255, 255]),
+            };
+            #[expect(clippy::cast_possible_truncation, reason = "pixels of a picture")]
+            let (x, y) = (at.x.round() as i64, at.y.round() as i64);
+            for dy in 0..i64::from(SIDE) {
+                for dx in 0..i64::from(SIDE) {
+                    let (Ok(px), Ok(py)) = (u32::try_from(x + dx), u32::try_from(y + dy)) else {
+                        continue;
+                    };
+                    if px < size.0 && py < size.1 {
+                        picture.put_pixel(px, py, colour);
+                    }
+                }
+            }
+            marks += 1;
+        }
+        println!("{marks} houses marked in the picture of the village");
+    }
+}
+
+/// How far from a place of the map the picture of one house looks for room, in metres.
+const CLEAR_M: f64 = 25.0;
+
+/// The cell of [`CLEAR_M`] that a place of the map is in.
+fn cell(x: f64, y: f64) -> (i64, i64) {
+    #[expect(clippy::cast_possible_truncation, reason = "cells of a map")]
+    let cell = |v: f64| (v / CLEAR_M).floor() as i64;
+    (cell(x), cell(y))
+}
+
+/// The building of `scene` that stands nearest to `centre` and alone, so that nothing hides it from the camera; the
+/// nearest building when none does.
+fn nearest(scene: &Scene, centre: (f64, f64)) -> Instance {
+    let mut taken: BTreeMap<(i64, i64), usize> = BTreeMap::new();
+    let mut placed: Vec<(f64, &Instance)> = Vec::new();
+    for instance in scene.objects.iter().flat_map(|set| set.objects.instances()) {
+        let (x, y) = (
+            f64::from(instance.matrix[3][0]),
+            f64::from(instance.matrix[3][1]),
+        );
+        *taken.entry(cell(x, y)).or_default() += 1;
+        let longest = (0..3)
+            .map(|axis| instance.bbox_max[axis] - instance.bbox_min[axis])
+            .fold(0.0_f32, f32::max);
+        // a house, not a barrel: what is drawn as a model and stands as tall as a house
+        if instance.model.is_some() && instance.kind == StandInKind::Building && longest > 8.0 {
+            placed.push(((x - centre.0).hypot(y - centre.1), instance));
+        }
+    }
+    let alone = |instance: &Instance| {
+        let (cx, cy) = cell(
+            f64::from(instance.matrix[3][0]),
+            f64::from(instance.matrix[3][1]),
+        );
+        let near: usize = (cx - 1..=cx + 1)
+            .flat_map(|x| (cy - 1..=cy + 1).map(move |y| (x, y)))
+            .filter_map(|at| taken.get(&at))
+            .sum();
+        near == 1
+    };
+    placed.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+    let house = placed
+        .iter()
+        .find(|(_, instance)| alone(instance))
+        .or_else(|| placed.first())
+        .map(|(_, instance)| *instance)
+        .expect("a house of the village");
+    house.clone()
+}
+
+/// The models of the installed game without a single solid pixel, and the water of the example map in the 3D view: the
+/// surface of a river, a lake or a pond keeps the box, because nothing of it is drawn, while the beds around it are
+/// models.
+#[test]
+#[ignore = "needs DayZ"]
+fn the_water_of_a_real_game() {
+    let mut h = open_in_3d();
+    let seen_through = see_through_models(h.state());
+    assert!(
+        seen_through.iter().any(|path| path.to_lowercase() == LAKE),
+        "the lake is not on the list of the models that show nothing"
+    );
+    let mut shots = Shots {
+        renderer: OffscreenRenderer::new().expect("a graphics device"),
+        out: env_path("NAVES_3D_OUT"),
+    };
+    println!("adapter: {}", shots.renderer.adapter_name());
+    let centre = busiest_water(h.state());
+    println!("the water of the map around {centre:?}");
+    water_picture(&mut h, &mut shots, centre);
+    let centre = busiest_place(h.state());
+    houses_picture(&mut h, &mut shots, centre);
+}
+
+/// The largest alpha among the pictures of the surfaces of a model that have triangles, each as it is sent: below the
+/// rule's solid alpha for every one of them when the model has nothing that is not see-through.
+fn largest_alpha(scene: &ModelScene) -> u8 {
+    let mut used = vec![false; scene.scene.surfaces.len()];
+    for triangle in &scene.scene.triangles {
+        if let Some(slot) = used.get_mut(triangle.surface) {
+            *slot = true;
+        }
+    }
+    let mut largest = 0_u8;
+    for (used, surface) in used.iter().zip(&scene.scene.surfaces) {
+        if !used {
+            continue;
+        }
+        match surface {
+            Surface::Texture(picture) => {
+                // the largest level as it is sent, which is what the rule reads
+                let levels = ModelTexture::new(picture);
+                for pixel in levels
+                    .levels()
+                    .first()
+                    .into_iter()
+                    .flat_map(|level| level.pixels())
+                {
+                    let [_, _, _, alpha] = pixel.0;
+                    largest = largest.max(alpha);
+                }
+            }
+            Surface::Colour([_, _, _, alpha]) => largest = largest.max(*alpha),
+            // a layered surface is never see-through
+            _ => {}
+        }
+    }
+    largest
+}
+
+/// Reads every model of the installed game and prints the ones without a solid pixel: all of them keep their box.
+fn see_through_models(app: &NavesApp) -> Vec<String> {
+    let read = app.browser.shared().expect("the models");
+    let mut reader = read.catalog.reader();
+    let models = read.catalog.models();
+    let start = Instant::now();
+    let mut seen_through: Vec<String> = Vec::new();
+    let mut unreadable = Vec::new();
+    for (n, model) in models.iter().enumerate() {
+        match reader.read(&model.path) {
+            Ok(scene) => match ModelMesh::from_scene(&scene.scene, scene.centre) {
+                Ok(_) => {}
+                Err(MeshError::Invisible) => {
+                    println!(
+                        "  nothing of it shows: {} (largest alpha {})",
+                        model.path,
+                        largest_alpha(&scene)
+                    );
+                    seen_through.push(model.path.clone());
+                }
+                Err(error) => unreadable.push(format!("{}: {error}", model.path)),
+            },
+            Err(error) => unreadable.push(error.to_string()),
+        }
+        if n % 1000 == 0 {
+            println!(
+                "{n} of {} models read, {:.0} s",
+                models.len(),
+                start.elapsed().as_secs_f64()
+            );
+        }
+    }
+    println!(
+        "{} models of the game read in {:.0} s: {} that do not read, {} that nothing of shows",
+        models.len(),
+        start.elapsed().as_secs_f64(),
+        unreadable.len(),
+        seen_through.len()
+    );
+    for path in &unreadable {
+        println!("  does not read: {path}");
+    }
+    seen_through
+}
+
+/// Puts the view on the water around `centre`, reads its models and saves them as `final-water.png`.
+fn water_picture(h: &mut Harness<'_, NavesApp>, shots: &mut Shots, centre: (f64, f64)) {
+    h.state_mut().views.active_mut().set_focus(ViewFocus {
+        center: WorldPoint {
+            x: centre.0,
+            y: centre.1,
+        },
+        span_m: WATER_SPAN_M,
+    });
+    h.run_steps(3);
+    let seconds = wait_for_the_models(h);
+    println!("the models of the water: {seconds:.1} s");
+    let scene = h.state().views.active().scene().expect("a scene");
+    let camera = h.state().views.active().camera().expect("a camera");
+    let scene = scene.read().expect("the scene");
+    let held: Vec<String> = scene
+        .models
+        .keys()
+        .map(ToString::to_string)
+        .filter(|path| path.to_lowercase().contains("water"))
+        .collect();
+    println!("{} models of the water in view: {held:?}", held.len());
+    // the surface of a river, a lake or a pond keeps its box: none of the ponds may be a model here
+    let ponds: Vec<&String> = held
+        .iter()
+        .filter(|path| path.to_lowercase().starts_with(PONDS))
+        .collect();
+    assert!(
+        ponds.is_empty(),
+        "the view holds a model of a pond: {ponds:?}"
+    );
+    shots.settle(&scene, &camera, BIG);
+    let picture = shots
+        .renderer
+        .render(&scene, &camera, SIZE)
+        .expect("a picture");
+    picture
+        .save(shots.out.join("final-water.png"))
+        .expect("a picture");
+    println!(
+        "final-water: {} models drawn with {} triangles, {} boxes",
+        shots.renderer.models_drawn(),
+        shots.renderer.triangles_drawn(),
+        shots.renderer.boxes_drawn()
+    );
+}
+
+/// Puts a few houses of the game around `centre`, reads their models and saves the picture for the corner as
+/// `switch-background.png`.
+fn houses_picture(h: &mut Harness<'_, NavesApp>, shots: &mut Shots, centre: (f64, f64)) {
+    let houses = house_models(h.state());
+    println!("{} houses of the game around {centre:?}", houses.len());
+    village(h, centre, &houses, 5, 5);
+    h.state_mut().views.active_mut().set_focus(ViewFocus {
+        center: WorldPoint {
+            x: centre.0,
+            y: centre.1,
+        },
+        span_m: CORNER_SPAN_M,
+    });
+    h.run_steps(3);
+    let seconds = wait_for_the_models(h);
+    println!("the models of the houses: {seconds:.1} s");
+    let scene = h.state().views.active().scene().expect("a scene");
+    let camera = h.state().views.active().camera().expect("a camera");
+    let scene = scene.read().expect("the scene");
+    shots.settle(&scene, &camera, CORNER_SIZE);
+    let picture = shots
+        .renderer
+        .render(&scene, &camera, CORNER_SIZE)
+        .expect("a picture");
+    picture
+        .save(shots.out.join("switch-background.png"))
+        .expect("a picture");
+    println!(
+        "switch-background: {} models drawn with {} triangles, {} boxes",
+        shots.renderer.models_drawn(),
+        shots.renderer.triangles_drawn(),
+        shots.renderer.boxes_drawn()
+    );
+}
+
+/// The model of a lake: it has no solid pixel in its pictures and keeps its box. The folder of the ponds as a model path
+/// prefix.
+const LAKE: &str = "dz\\water\\ponds\\lake_50x50.p3d";
+const PONDS: &str = "dz\\water\\ponds\\";
+
+/// The picture for the corner of the map, and how far it reaches, in metres.
+const CORNER_SIZE: (u32, u32) = (1200, 675);
+const CORNER_SPAN_M: f64 = 220.0;
+
+/// How far the water around a place of the picture reaches, in metres, and how far the picture of the water reaches.
+const WATER_AROUND_M: f64 = 120.0;
+const WATER_SPAN_M: f64 = 300.0;
+
+/// Where on the map a lake, a river and a bed of a stream lie closest together, and what is around it there.
+fn busiest_water(app: &NavesApp) -> (f64, f64) {
+    let generated = app.generated_roads().expect("the roads are built");
+    // 0 a lake, 1 another surface of water, 2 a bed
+    let kind = |model: &str| {
+        let model = model.to_lowercase();
+        if !model.starts_with("dz\\water\\") {
+            return None;
+        }
+        if model.contains("streambed") {
+            Some(2)
+        } else if model.contains("lake") {
+            Some(0)
+        } else {
+            Some(1)
+        }
+    };
+    let pieces: Vec<(f64, f64, usize)> = generated
+        .objects
+        .iter()
+        .filter_map(|object| kind(&object.model).map(|kind| (object.x, object.y, kind)))
+        .collect();
+    let count = |kind: usize| pieces.iter().filter(|piece| piece.2 == kind).count();
+    println!(
+        "{} pieces of water on the map: {} of lakes, {} of rivers and streams, {} beds",
+        pieces.len(),
+        count(0),
+        count(1),
+        count(2)
+    );
+    let around = pieces.iter().map(|(x, y, _)| {
+        let mut near = [0_usize; 3];
+        for (other_x, other_y, other_kind) in &pieces {
+            if (other_x - x).hypot(other_y - y) < WATER_AROUND_M {
+                near[*other_kind] += 1;
+            }
+        }
+        (*x, *y, near)
+    });
+    let (x, y, [lakes, surfaces, beds]) = around
+        .max_by_key(|(_, _, near)| {
+            // a lake, a river and a bed first, then the most of them
+            (
+                near.iter().all(|count| *count > 0),
+                near[0],
+                near[1] + near[2],
+            )
+        })
+        .expect("water on the map");
+    println!("around ({x}, {y}): {lakes} of lakes, {surfaces} of rivers and streams, {beds} beds");
+    (x, y)
+}
+
+/// The path of a wire fence of the game: a model of `dz\structures\walls\` whose pictures draw the fewest of their
+/// pixels, which is the net of a fence and not a plank of it.
+fn a_wire_fence(app: &NavesApp) -> String {
+    let read = app.browser.shared().expect("the models");
+    let mut reader = read.catalog.reader();
+    let mut nets: Vec<(u64, String)> = Vec::new();
+    for model in read.catalog.models() {
+        let path = model.path.to_lowercase();
+        let name = path.rsplit('\\').next().unwrap_or_default();
+        if !path.starts_with("dz\\structures\\walls\\") || !name.starts_with("wall_fen") {
+            continue;
+        }
+        let Ok(one) = reader.read(&model.path) else {
+            continue;
+        };
+        let Ok(mesh) = ModelMesh::from_scene(&one.scene, one.centre) else {
+            continue;
+        };
+        let mut drawn = 0_u64;
+        let mut pixels = 0_u64;
+        for level in mesh.textures().iter().filter_map(|t| t.levels().first()) {
+            pixels += u64::from(level.width()) * u64::from(level.height());
+            drawn += u64::try_from(level.pixels().filter(|p| p.0[3] >= 128).count()).unwrap_or(0);
+        }
+        let share = drawn.saturating_mul(100).checked_div(pixels).unwrap_or(0);
+        println!("{name}: {share} % of its pixels are drawn");
+        nets.push((share, model.path.clone()));
+    }
+    nets.sort();
+    let (share, path) = nets.first().cloned().expect("a fence of the game");
+    println!("the fence: {path}, {share} % of its pixels are drawn");
+    path
+}
+
+/// The square of 25 m of the map that a metre is in.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the map is a few hundred squares wide"
+)]
+fn square(v: f64) -> i64 {
+    (v / 25.0).round() as i64
+}
+
+/// A point of the map, a heading and the height there, where `span` metres of ground are level and no water lies on it.
+fn a_level_line(h: &Harness<'_, NavesApp>, span: f64) -> (f64, f64, f64, f64) {
+    let generated = h.state().generated_roads().expect("the roads are built");
+    let extent = h.state().form.project.map_size_m();
+    // the pieces of water, in squares of 25 m, so that a look at the map is quick
+    let water: HashSet<(i64, i64)> = generated
+        .objects
+        .iter()
+        .filter(|object| object.model.to_lowercase().starts_with("dz\\water\\"))
+        .map(|object| (square(object.x), square(object.y)))
+        .collect();
+    let wet = |(x, y): (f64, f64)| {
+        let (cx, cy) = (square(x), square(y));
+        (-1..=1).any(|dx: i64| (-1..=1).any(|dy: i64| water.contains(&(cx + dx, cy + dy))))
+    };
+    let ground = |(x, y): (f64, f64)| h.state().views.active().terrain_height(WorldPoint { x, y });
+    let mut best = (f64::INFINITY, (0.0, 0.0, 0.0, 0.0));
+    let roads: Vec<(f64, f64)> = generated
+        .objects
+        .iter()
+        // well inside the map: a line that runs over its edge has no ground to stand on
+        .filter(|object| (0.15 * extent..0.85 * extent).contains(&object.x))
+        .filter(|object| (0.15 * extent..0.85 * extent).contains(&object.y))
+        .filter(|object| object.model.to_lowercase().contains("\\roads\\"))
+        .map(|object| (object.x, object.y))
+        .step_by(3)
+        .collect();
+    println!(
+        "level lines: {} places beside a road, {} squares of water",
+        roads.len(),
+        water.len()
+    );
+    for (x, y) in roads {
+        for turn in 0..8 {
+            let heading = f64::from(turn) * std::f64::consts::FRAC_PI_4;
+            let (sin, cos) = heading.sin_cos();
+            let mut heights = Vec::new();
+            let mut crossings = 0;
+            for t in 0..=8 {
+                let at = (
+                    x + sin * span * f64::from(t) / 8.0,
+                    y + cos * span * f64::from(t) / 8.0,
+                );
+                if wet(at) {
+                    crossings += 1;
+                }
+                match ground(at) {
+                    Some(height) if height.is_finite() => heights.push(height),
+                    _ => break,
+                }
+            }
+            if heights.len() < 9 || crossings > 0 {
+                continue;
+            }
+            let low = heights.iter().copied().fold(f64::MAX, f64::min);
+            let high = heights.iter().copied().fold(f64::MIN, f64::max);
+            if high - low < best.0 {
+                best = (high - low, (x, y, heading, low));
+            }
+        }
+    }
+    let (spread, line) = best;
+    assert!(spread.is_finite(), "no level line without water on it");
+    println!(
+        "the line: {spread:.1} m of fall over {span} m, at ({:.0}, {:.0}) heading {:.0} degrees, {:.1} m up",
+        line.0,
+        line.1,
+        line.2.to_degrees(),
+        line.3
+    );
+    line
+}
+
+/// Whether the view holds the model at `path`.
+fn loaded(app: &NavesApp, path: &str) -> bool {
+    let Some(scene) = app.views.active().scene() else {
+        return false;
+    };
+    let scene = scene.read().unwrap();
+    scene.models.contains_key(path)
+}
+
+/// Renders `scene` from `camera` until the card holds every model of it, and gives the picture.
+fn rendered(
+    renderer: &mut OffscreenRenderer,
+    scene: &Scene,
+    camera: &Camera,
+    size: (u32, u32),
+) -> image::RgbaImage {
+    for _ in 0..40 {
+        let picture = renderer.render(scene, camera, size).unwrap();
+        if !renderer.is_sending_models() {
+            return picture;
+        }
+    }
+    panic!("the models of the scene do not reach the card");
+}
+
+/// Five wire fences of the game in a row, seen from 40 to 160 m: as the view draws them, and as it drew them when every
+/// level of a picture was only averaged, side by side.
+#[test]
+#[ignore = "needs DayZ"]
+fn a_wire_fence_from_far_away_in_a_real_project() {
+    let mut h = open_in_3d();
+    let out = env_path("NAVES_3D_OUT");
+    wait(&mut h, "the boxes", |a| has_boxes(a, StandInKind::Prop));
+    let fence = a_wire_fence(h.state());
+    let (x, y, heading, ground) = a_level_line(&h, 200.0);
+    let (sin, cos) = heading.sin_cos();
+    // five of them, 30 m apart along the line, each a little to one side so that one does not stand in front of the next
+    let mut places = Vec::new();
+    for k in 0..5_u32 {
+        let along = 40.0 + 30.0 * f64::from(k);
+        let aside = if k % 2 == 0 { 7.0 } else { -7.0 };
+        places.push((x + sin * along + cos * aside, y + cos * along - sin * aside));
+    }
+    for (index, spot) in places.iter().enumerate() {
+        place(&mut h, &fence, *spot, |new| {
+            new.yaw_deg = heading.to_degrees();
+        });
+        let ground = h
+            .state()
+            .views
+            .active()
+            .terrain_height(WorldPoint {
+                x: spot.0,
+                y: spot.1,
+            })
+            .unwrap_or(f64::NAN);
+        println!("fence {index} at {spot:?}, the ground {ground:.1} m");
+    }
+    // the view of the window looks at the first of them, so that its threads read the model
+    h.state_mut().views.active_mut().set_focus(ViewFocus {
+        center: WorldPoint {
+            x: places[0].0,
+            y: places[0].1,
+        },
+        span_m: 100.0,
+    });
+    h.run_steps(3);
+    wait(&mut h, "the model of the fence", |app| loaded(app, &fence));
+    // 8 m before the first one and 6 m over the ground, looking along the row through a long lens
+    let eye = DVec3::new(x - sin * 8.0, y - cos * 8.0, ground + 6.0);
+    let at = DVec3::new(x + sin * 120.0, y + cos * 120.0, ground + 1.0);
+    let camera = Camera {
+        fov_y: 20.0_f64.to_radians(),
+        ..look_at(eye, at)
+    };
+    let scene = h.state().views.active().scene().unwrap();
+    let mut scene = scene.write().unwrap();
+    let size = (960, 1080);
+    let mut renderer = OffscreenRenderer::new().unwrap();
+    println!("adapter: {}", renderer.adapter_name());
+    let now = rendered(&mut renderer, &scene, &camera, size);
+    println!("as it is: {} models drawn", renderer.models_drawn());
+    // the same models, with every level below the largest only averaged: what the view made of them before
+    let mut shrunk: BTreeMap<Arc<str>, Arc<ModelMesh>> = (*scene.models).clone();
+    {
+        let read = h.state().browser.shared().expect("the models");
+        let mut reader = read.catalog.reader();
+        let one = reader.read(&fence).expect("the fence of the game");
+        let mut mesh = ModelMesh::from_scene(&one.scene, one.centre).expect("the fence is a mesh");
+        mesh.share(|texture| match texture.levels().first() {
+            Some(level) => Arc::new(ModelTexture::new(level)),
+            None => Arc::clone(texture),
+        });
+        shrunk.insert(Arc::from(fence.as_str()), Arc::new(mesh));
+    }
+    let before_models = std::mem::replace(&mut scene.models, Arc::new(shrunk));
+    let mut before = OffscreenRenderer::new().unwrap();
+    let then = rendered(&mut before, &scene, &camera, size);
+    println!("as it was: {} models drawn", before.models_drawn());
+    scene.models = before_models;
+    let (width, height) = then.dimensions();
+    let mut both = image::RgbaImage::new(width * 2 + 4, height);
+    image::imageops::replace(&mut both, &then, 0, 0);
+    image::imageops::replace(&mut both, &now, i64::from(width) + 4, 0);
+    both.save(out.join("review-fence.png")).unwrap();
+    println!(
+        "review-fence.png: {} x {height}, before left and after right",
+        both.width()
+    );
 }

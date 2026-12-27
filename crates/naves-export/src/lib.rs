@@ -23,6 +23,7 @@ pub mod landcover_fetch;
 pub mod layers;
 pub mod mission;
 pub mod model_catalog;
+pub mod model_mesh;
 pub mod navmesh;
 pub mod navmesh_server;
 pub mod osm_fetch;
