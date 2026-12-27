@@ -63,6 +63,14 @@ impl BuildingId {
     /// The id of the building's object: `building/way/<n>/0` or `building/relation/<n>/0`.
     #[must_use]
     pub fn object(self) -> ObjectId {
+        self.part(0)
+    }
+
+    /// The id of one part of the building: slot 0 is the whole building, 1 and up are the parts of a palace
+    /// (design 6.5, [`Part`]). [`BuildingId::of`] knows only slot 0, so an edit of a part is told rather than taken for
+    /// the building.
+    #[must_use]
+    pub fn part(self, slot: u32) -> ObjectId {
         let feature = match self {
             Self::Way(n) => format!("way/{n}"),
             Self::Relation(n) => format!("relation/{n}"),
@@ -70,14 +78,24 @@ impl BuildingId {
         ObjectId {
             feature,
             preset: BUILDING_PRESET.to_string(),
-            slot: 0,
+            slot,
         }
     }
 
     /// The building an object id names; None for the id of anything else, also for another spelling of a number.
     #[must_use]
     pub fn of(id: &ObjectId) -> Option<BuildingId> {
-        if id.preset != BUILDING_PRESET || id.slot != 0 {
+        if id.slot != 0 {
+            return None;
+        }
+        Self::named(id)
+    }
+
+    /// The building an object id names, whatever its slot: the whole building (0) or one part of a palace. Use
+    /// [`BuildingId::of`] where only the whole building counts, as for an edit to apply.
+    #[must_use]
+    pub fn named(id: &ObjectId) -> Option<BuildingId> {
+        if id.preset != BUILDING_PRESET {
             return None;
         }
         let (kind, number) = id.feature.split_once('/')?;

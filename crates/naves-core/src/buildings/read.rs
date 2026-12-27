@@ -130,6 +130,10 @@ pub struct Site {
     pub tags: BTreeMap<String, String>,
     /// The smallest land use area that holds the centre.
     pub around: Option<Landuse>,
+    /// Which `landuse=farmyard` area holds the centre, numbered in the order the areas are read (ways by number, then
+    /// relations); None outside a farmyard. Of several, the smallest holds it, as for [`Site::around`]. The dwelling of
+    /// a farm is chosen per farm (design 6.5), the one of every other group per farmyard area.
+    pub farmyard: Option<usize>,
     /// The tags of the nodes and areas with `shop`, `office`, `amenity`, `tourism` or `craft` in the outline:
     /// nodes, then ways, then relations, each by id.
     pub inside: Vec<BTreeMap<String, String>>,
@@ -384,6 +388,7 @@ fn buildings(
                 area_m2,
                 tags: tags.clone(),
                 around: None,
+                farmyard: None,
                 inside: Vec::new(),
             },
             outline,
@@ -551,17 +556,29 @@ fn rank(outline: &Outline) -> f64 {
     (high[0] - low[0]) * (high[1] - low[1])
 }
 
-/// Sets [`Site::around`]: the land use areas, the smallest first, take the centres they hold.
+/// Sets [`Site::around`] and [`Site::farmyard`]: the land use areas, the smallest first, take the centres they hold.
 fn find_around(osm: &OsmData, frame: &MapGeo, found: &mut [Found]) {
-    let mut uses: Vec<(f64, Landuse, Outline)> = areas(osm)
-        .filter_map(|(id, tags)| Some((id, Landuse::of(tags.get("landuse")?)?)))
-        .flat_map(|(id, landuse)| {
+    let mut farmyards = 0_usize;
+    let mut uses: Vec<(f64, Landuse, Outline, Option<usize>)> = Vec::new();
+    for (id, tags) in areas(osm) {
+        let Some(landuse) = tags.get("landuse").and_then(|v| Landuse::of(v)) else {
+            continue;
+        };
+        // the number a farmyard is known by: the order the areas are read in, whatever their size
+        let number = if landuse == Landuse::Farmyard {
+            let number = farmyards;
+            farmyards = farmyards.saturating_add(1);
+            Some(number)
+        } else {
+            None
+        };
+        uses.extend(
             outlines(osm, frame, id, LANDUSE_LIMITS)
                 .unwrap_or_default()
                 .into_iter()
-                .map(move |outline| (rank(&outline), landuse, outline))
-        })
-        .collect();
+                .map(|outline| (rank(&outline), landuse, outline, number)),
+        );
+    }
     // stable: equal areas stay in the order of their ids
     uses.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut free = RTree::bulk_load(
@@ -571,7 +588,7 @@ fn find_around(osm: &OsmData, frame: &MapGeo, found: &mut [Found]) {
             .map(|(i, f)| GeomWithData::new([f.site.rect.centre.0, f.site.rect.centre.1], i))
             .collect(),
     );
-    for (_, landuse, outline) in uses {
+    for (_, landuse, outline, number) in uses {
         let Some(outer) = outline.rings.first() else {
             continue;
         };
@@ -584,6 +601,7 @@ fn find_around(osm: &OsmData, frame: &MapGeo, found: &mut [Found]) {
             free.remove(&point);
             if let Some(f) = found.get_mut(point.data) {
                 f.site.around = Some(landuse);
+                f.site.farmyard = number;
             }
         }
     }

@@ -897,6 +897,52 @@ fn a_crossed_land_use_ring_does_not_pass_for_a_small_one() {
 }
 
 #[test]
+fn a_site_knows_which_farmyard_it_lies_in() {
+    let mut map = Map::new(0.5);
+    // the farmyards are numbered in the order they are read, whatever their size
+    map.way(
+        10,
+        &rect((0.0, 0.0), 200.0, 200.0),
+        &[("landuse", "farmyard")],
+    );
+    map.way(
+        11,
+        &rect((0.0, 0.0), 60.0, 60.0),
+        &[("landuse", "farmyard")],
+    );
+    map.way(
+        12,
+        &rect((600.0, 0.0), 100.0, 100.0),
+        &[("landuse", "farmyard")],
+    );
+    // a house in both farmyards lies in the smaller one, as `around` decides; one beside them in none
+    map.house(1, (0.0, 0.0), 10.0, 8.0, HOUSE);
+    map.house(2, (60.0, 0.0), 10.0, 8.0, HOUSE);
+    map.house(3, (600.0, 0.0), 10.0, 8.0, HOUSE);
+    map.house(4, (-900.0, 0.0), 10.0, 8.0, HOUSE);
+    let read = map.read();
+    let yards: Vec<Option<usize>> = read.sites.iter().map(|site| site.farmyard).collect();
+    assert_eq!(yards, [Some(1), Some(0), Some(2), None]);
+    // and the kind of the land use is what it was
+    assert_eq!(read.sites[0].around, Some(Landuse::Farmyard));
+    assert_eq!(read.sites[3].around, None);
+}
+
+#[test]
+fn a_part_of_a_building_is_its_own_object() {
+    let way = BuildingId::Way(77);
+    assert_eq!(way.part(0), way.object());
+    assert_eq!(way.part(3).feature, "way/77");
+    assert_eq!(way.part(3).slot, 3);
+    assert_eq!(way.part(3).preset, BUILDING_PRESET);
+    // only the whole building is a building: an edit of one part is told, not taken for the whole
+    assert_eq!(BuildingId::of(&way.part(1)), None);
+    let relation = BuildingId::Relation(5);
+    assert_eq!(relation.part(1).feature, "relation/5");
+    assert_eq!(BuildingId::of(&relation.part(0)), Some(relation));
+}
+
+#[test]
 fn what_an_outbuilding_holds_makes_no_landmark_of_it() {
     let mut map = Map::new(0.5);
     let kinds = ["shed", "garage", "garages", "farm_auxiliary"];
@@ -962,6 +1008,7 @@ fn site(n: i64, at: (f64, f64), width: f64, depth: f64, tags: &[(&str, &str)]) -
         area_m2: width * depth,
         tags: tags_of(tags),
         around: None,
+        farmyard: None,
         inside: Vec::new(),
     }
 }

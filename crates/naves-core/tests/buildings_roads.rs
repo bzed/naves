@@ -395,6 +395,7 @@ fn sites_at(places: impl IntoIterator<Item = (f64, f64)>) -> Vec<Site> {
             area_m2: 80.0,
             tags: BTreeMap::new(),
             around: None,
+            farmyard: None,
             inside: Vec::new(),
         })
         .collect()
