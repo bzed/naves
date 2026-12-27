@@ -1,14 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! `edits/objects.toml`: the models the user placed, the edits of generated objects and the bridges a
-//! model replaced.
+//! `edits/objects.toml`: the models the user placed, the edits of generated objects, the bridges a model replaced and
+//! the buildings the user wants back.
 //!
 //! Positions are WGS84 degrees `(lat, lon)`, rotations are degrees clockwise from north as the editor shows
 //! them, and scales are multipliers. The file is untrusted input: [`ObjectEdits::parse`] checks every count,
 //! length and number before anything uses it, and every model path goes through [`check_model_path`], which
-//! only accepts a relative path that can never leave the game's addon folder. Models, object edits and bridge
-//! replacements share one id counter (`next_id`).
+//! only accepts a relative path that can never leave the game's addon folder. Models, object edits, bridge
+//! replacements and wishes for buildings share one id counter (`next_id`).
 
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ways::{check_position, invalid};
 use super::{By, EditsError, ElementId};
+use crate::buildings::BuildingId;
 use crate::heightmap::MapGeo;
 use crate::objects::{ObjectId, Override, Overrides, PinnedEdit};
 
@@ -336,6 +337,22 @@ impl BridgeReplacement {
     }
 }
 
+/// A building of OpenStreetMap the user wants back that the plan dropped (`[[wanted]]`).
+///
+/// The entry names the building and nothing else: it has no place and no model of its own, as both come from the plan
+/// again. An edit of the same building is what counts, not the wish.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wanted {
+    /// The id, from the file's `next_id`.
+    pub id: u64,
+    /// The object of the building: `building/way/<n>/0` or `building/relation/<n>/0`.
+    pub object: ObjectId,
+    /// Who asked for it.
+    #[serde(default)]
+    pub by: By,
+}
+
 /// The content of `edits/objects.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -353,6 +370,9 @@ pub struct ObjectEdits {
     /// Bridge replacements (`[[bridge]]`).
     #[serde(rename = "bridge")]
     pub bridges: Vec<BridgeReplacement>,
+    /// Buildings wanted back (`[[wanted]]`); left out of the file when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wanted: Vec<Wanted>,
 }
 
 impl Default for ObjectEdits {
@@ -363,6 +383,7 @@ impl Default for ObjectEdits {
             models: Vec::new(),
             objects: Vec::new(),
             bridges: Vec::new(),
+            wanted: Vec::new(),
         }
     }
 }
@@ -558,6 +579,9 @@ impl ObjectEdits {
         if self.bridges.len() > MAX_BRIDGES {
             return Err(invalid("file", "too many bridge replacements"));
         }
+        if self.wanted.len() > MAX_OBJECT_EDITS {
+            return Err(invalid("file", "too many wanted buildings"));
+        }
         let mut ids = BTreeSet::new();
         for model in &self.models {
             let what = format!("model {}", model.id);
@@ -596,6 +620,22 @@ impl ObjectEdits {
                     &LEGACY_BRIDGE_SCALE,
                     "the scale is outside 0.5..2.0",
                 )?;
+            }
+        }
+        let mut buildings = BTreeSet::new();
+        for wanted in &self.wanted {
+            let what = format!("wanted {}", wanted.id);
+            if wanted.id == 0 || wanted.id >= self.next_id {
+                return Err(invalid(&what, "id is not below next_id"));
+            }
+            if !ids.insert(wanted.id) {
+                return Err(invalid(&what, "id is used twice"));
+            }
+            let Some(building) = BuildingId::of(&wanted.object) else {
+                return Err(invalid(&what, "the object is not a building"));
+            };
+            if !buildings.insert(building) {
+                return Err(invalid(&what, "this building is wanted twice"));
             }
         }
         Ok(())
@@ -739,7 +779,34 @@ impl ObjectEdits {
         Ok(id)
     }
 
-    /// Deletes the placed model, object edit or bridge replacement with this id.
+    /// Asks for the building `object` to be placed again and returns the id of its entry.
+    ///
+    /// There is one entry per building: a wish for a building that is wanted already keeps the entry's id and the
+    /// newer [`Wanted::by`]. Nothing else says where it stands or what it stands as: the plan decides that again, and
+    /// an edit of the same building is what counts, not the wish.
+    ///
+    /// # Errors
+    /// [`EditsError::Invalid`] if `object` is not the object of a building (see [`BuildingId`]) or there are too many
+    /// wishes; the set is unchanged.
+    pub fn set_wanted(&mut self, object: ObjectId, by: By) -> Result<u64, EditsError> {
+        let what = "new wanted building";
+        if BuildingId::of(&object).is_none() {
+            return Err(invalid(what, "the object is not a building"));
+        }
+        if let Some(slot) = self.wanted.iter_mut().find(|w| w.object == object) {
+            let id = slot.id;
+            slot.by = by;
+            return Ok(id);
+        }
+        if self.wanted.len() >= MAX_OBJECT_EDITS {
+            return Err(invalid(what, "too many wanted buildings"));
+        }
+        let id = self.take_id(what)?;
+        self.wanted.push(Wanted { id, object, by });
+        Ok(id)
+    }
+
+    /// Deletes the placed model, object edit, bridge replacement or wish for a building with this id.
     ///
     /// # Errors
     /// [`EditsError::Invalid`] if there is none.
@@ -756,9 +823,13 @@ impl ObjectEdits {
             self.bridges.remove(index);
             return Ok(());
         }
+        if let Some(index) = self.wanted.iter().position(|w| w.id == id) {
+            self.wanted.remove(index);
+            return Ok(());
+        }
         Err(invalid(
             &format!("element {id}"),
-            "unknown model, object edit or bridge replacement",
+            "unknown model, object edit, bridge replacement or wanted building",
         ))
     }
 

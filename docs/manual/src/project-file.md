@@ -712,7 +712,8 @@ How an edit finds its object is the same for both files; see *How an edit finds 
 ## `edits/objects.toml`
 
 Not part of `naves.toml` either: the models you placed yourself, the changes you made to objects Náves generates,
-and the bridges you replaced by a model. A missing file means no edits. Positions are `[lat, lon]` in WGS84 degrees,
+the bridges you replaced by a model, and the buildings you want back. A missing file means no edits. Positions are
+`[lat, lon]` in WGS84 degrees,
 rotations are degrees clockwise from north as the editor shows them, and scales are multipliers. Moving the centre,
 the extent or the scale of the project keeps everything where it was in the world.
 
@@ -753,12 +754,18 @@ at = [47.5600, 12.9800]
 ways = [9, "u2"]
 model = "dz\\bridges\\bridge_stone_25.p3d"
 offset_m = -1.25
+
+# a building of OpenStreetMap that the plan dropped, asked for again
+[[wanted]]
+id = 4
+object = "building/way/1234/0"
+by = "user"
 ```
 
 | Field | Valid values |
 |---|---|
 | `format` | `1` |
-| `next_id` | the id the next entry gets; greater than every `id` in the file, and the three lists share the numbering |
+| `next_id` | the id the next entry gets; greater than every `id` in the file, and the four lists share the numbering |
 | `model.model` | a model path: relative, `/` or `\\` between its parts, 1 to 256 bytes of printable ASCII, no empty part, no `..`, no drive letter |
 | `model.at` | `[lat, lon]`, where it stands |
 | `model.yaw_deg` | degrees clockwise from north, -360 to 720; the editor writes 0 to 360 |
@@ -777,14 +784,25 @@ offset_m = -1.25
 | `bridge.yaw_deg` | degrees clockwise from north; left out to follow the span |
 | `bridge.offset_m` | -100 to 100, default 0: above (or below) the deck, in real metres |
 | `bridge.earthwork` | `"fit"` (default) or `"none"` |
+| `wanted.object` | the building: `building/way/<number>/0` or `building/relation/<number>/0`, the number from its address on openstreetmap.org. One wish per building |
 | `by` | `user` (default) or `ai`: who made the entry |
 
-At most 20 000 placed models, 20 000 object edits and 2 000 bridge replacements. Every number must be finite (TOML
-also allows `nan` and `inf`, which are rejected) and a model path that is absolute, has a drive letter, holds `..` or
-an empty part, or is not printable ASCII is refused when the file is read, with a message that names the entry.
+At most 20 000 placed models, 20 000 object edits, 2 000 bridge replacements and 20 000 wanted buildings. Every
+number must be finite (TOML also allows `nan` and `inf`, which are rejected) and a model path that is absolute, has a
+drive letter, holds `..` or an empty part, or is not printable ASCII is refused when the file is read, with a message
+that names the entry.
 
 There is one edit per generated object and one replacement per span: writing a second edit of the same object replaces
-the first, and a second replacement within a metre of the first that shares a way replaces it too.
+the first, and a second replacement within a metre of the first that shares a way replaces it too. A wish for a building
+that is wanted already keeps its entry and takes the newer `by`; an id that is not that of a building, and the same
+building wanted twice, are refused when the file is read.
+
+**Wanted buildings** are the counterpart of an edit: `naves` drops buildings that do not fit their place, and the
+report of the build lists them. A wish names one of them and asks for it again, where the plan would place it, which
+counts like a landmark. It has no model and no place of its own, so an edit of the same building (`[[object]]`) is what
+counts, and the wish has no effect then. A wish for a building that OpenStreetMap no longer has is a warning of the
+build. **Nothing changes yet:** buildings are switched off in this release (`BUILDINGS_ENABLED`), so a wish waits in the
+file until they are built.
 
 ### How an edit finds its object
 

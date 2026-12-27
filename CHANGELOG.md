@@ -31,6 +31,12 @@ All notable changes to this project are documented here. The format follows
   OpenStreetMap and group them into single houses, farms, villages and towns, but no map gets them yet. `naves.toml`
   has a table `[buildings]` (`enabled`, `density`, `seed`) for it, which changes nothing until then.
 
+- **`[[wanted]]` in `edits/objects.toml`**: a building of OpenStreetMap that the plan dropped can be asked for again,
+  by its id (`building/way/1234/0`). One wish per building; an edit of the same building (`[[object]]`) is what counts.
+  The MCP tools take it as `object_edit {"object": "building/way/1234/0", "action": "wanted"}`, `objects_list` shows it
+  in `wanted` and `object_delete` takes it back. A file without a wish reads and writes as before. **Nothing changes on
+  a map yet:** buildings are switched off in this release, so a wish waits in the file until they are built.
+
 - **Switches for the water and the railways** in the project settings of the editor. Changing them there, or with `project_set` over
   MCP, generates the roads again at once; before, a change of `[water]` or `[rail]` showed only after Ctrl+R.
 

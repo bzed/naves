@@ -16,12 +16,13 @@ use std::collections::BTreeMap;
 
 use naves_core::buildings::{
     BUILDING_PRESET, BuildingId, BuildingModel, Category, Group, GroupKind, Landuse, ModelSet,
-    PalaceSize, Part, ReadSites, Role, Shape, Site, Standing, Style, category, groups, neighbours,
-    palace, provisional, read_sites, roles, shorter, smaller, smaller_palace, stand_ins, touching,
-    vary, whole,
+    PalaceSize, Part, ReadSites, Role, Shape, Site, Standing, Style, UserSite, UserSites, category,
+    groups, neighbours, palace, provisional, read_sites, roles, shorter, smaller, smaller_palace,
+    stand_ins, touching, user_sites, vary, whole,
 };
-use naves_core::flat::Rect;
+use naves_core::flat::{Point, Rect};
 use naves_core::heightmap::MapGeo;
+use naves_core::objects::{OrphanedEdit, Override, PinnedEdit};
 use naves_core::project::{Project, Scale};
 use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
 
@@ -2344,4 +2345,279 @@ fn the_row_goes_by_the_long_side_of_the_outline() {
     let models = palace_models();
     let set = ModelSet::new(&models);
     assert_eq!(part_paths(&palace(site, map.scale(), &set)).len(), 3);
+}
+
+// --- the user's edits and wanted buildings (design 6.9) -----------------------------------------------------
+
+/// A building edit as `edits/objects.toml` pins it: the building, the model and place it was made with, and what was
+/// done.
+fn user_edit(building: BuildingId, model: &str, edit: Override) -> PinnedEdit {
+    PinnedEdit {
+        id: building.object(),
+        generated_model: model.to_string(),
+        generated_at: (0.0, 0.0),
+        generated_yaw: 0.0,
+        edit,
+    }
+}
+
+/// Every model is in an archive.
+fn all_models(_: &str) -> bool {
+    true
+}
+
+/// The edit of a building that was moved to `at` and turned to `yaw`.
+fn moved(building: BuildingId, model: &str, at: (f64, f64), yaw: f64) -> PinnedEdit {
+    user_edit(
+        building,
+        model,
+        Override::Moved {
+            x: at.0,
+            y: at.1,
+            yaw,
+        },
+    )
+}
+
+/// The edit of a building that was replaced by `model`.
+fn replaced(building: BuildingId, model: &str) -> PinnedEdit {
+    user_edit(
+        building,
+        "dz/house_generated.p3d",
+        Override::Replaced {
+            model: model.to_string(),
+        },
+    )
+}
+
+/// The edit of a building that was deleted.
+fn deleted(building: BuildingId) -> PinnedEdit {
+    user_edit(building, "dz/house_generated.p3d", Override::Deleted)
+}
+
+/// The `Put` of `by_id`: where the building stands, its turn and its model; `None` when it is something else.
+fn put(found: &UserSites, building: BuildingId) -> Option<(Point, f64, String)> {
+    match found.by_id.get(&building) {
+        Some(UserSite::Put { at, yaw, model }) => Some((*at, *yaw, model.clone())),
+        Some(UserSite::Gone | UserSite::Wanted) | None => None,
+    }
+}
+
+#[test]
+fn an_edit_survives_another_model_and_density() {
+    let mut map = Map::new(0.5);
+    map.house(1234, (0.0, 0.0), 10.0, 8.0, HOUSE);
+    let read = map.read();
+    let building = BuildingId::Way(1234);
+    // the edit was pinned with another model, 50 m from where the building is: buildings match by id alone, so the
+    // model and the place of the pin say nothing
+    let edit = moved(building, "dz/other_house.p3d", (30.0, -40.0), 90.0);
+    assert!(
+        (edit.generated_at.0 - 0.0).abs() < 1.0,
+        "the pin is far from the building"
+    );
+    let found = user_sites(&[edit], &[], &read.sites, &all_models);
+    let (at, yaw, model) = put(&found, building).expect("the building is put");
+    assert_eq!(at.0.to_bits(), 30.0_f64.to_bits());
+    assert_eq!(at.1.to_bits(), (-40.0_f64).to_bits());
+    assert_eq!(yaw.to_bits(), 90.0_f64.to_bits());
+    assert_eq!(model, "dz/other_house.p3d");
+    assert_eq!(found.applied, [building.object()]);
+    assert_eq!((found.orphans, found.missing), (Vec::new(), Vec::new()));
+
+    // and a replaced one stands at the place of the pin unless it was moved
+    let found = user_sites(
+        &[replaced(building, "dz/new_house.p3d")],
+        &[],
+        &read.sites,
+        &all_models,
+    );
+    let (at, _, model) = put(&found, building).expect("the building is put");
+    assert_eq!(model, "dz/new_house.p3d");
+    assert_eq!(at.0.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(at.1.to_bits(), 0.0_f64.to_bits());
+}
+
+#[test]
+fn a_way_and_a_relation_with_one_number_are_not_mixed_up() {
+    let mut map = Map::new(0.5);
+    map.house(7, (0.0, 0.0), 12.0, 10.0, HOUSE);
+    // a relation with the same number, around a courtyard of its own and far away from the way
+    map.house(8, (200.0, 0.0), 30.0, 30.0, &[]);
+    map.house(9, (200.0, 0.0), 10.0, 10.0, &[]);
+    map.relation(7, 8, Some(9), HOUSE);
+    let read = map.read();
+    assert_eq!(ids(&read), [BuildingId::Way(7), BuildingId::Relation(7)]);
+
+    let found = user_sites(
+        &[moved(BuildingId::Way(7), "dz/house.p3d", (5.0, 5.0), 10.0)],
+        &[],
+        &read.sites,
+        &all_models,
+    );
+    assert!(put(&found, BuildingId::Way(7)).is_some(), "the way is put");
+    assert!(
+        !found.by_id.contains_key(&BuildingId::Relation(7)),
+        "the way's edit took the relation"
+    );
+    assert_eq!(found.by_id.len(), 1);
+
+    // the other way round too
+    let found = user_sites(
+        &[deleted(BuildingId::Relation(7))],
+        &[],
+        &read.sites,
+        &all_models,
+    );
+    assert_eq!(
+        found.by_id.get(&BuildingId::Relation(7)),
+        Some(&UserSite::Gone)
+    );
+    assert!(!found.by_id.contains_key(&BuildingId::Way(7)));
+}
+
+#[test]
+fn a_deleted_building_is_not_chosen() {
+    let mut map = Map::new(0.5);
+    map.house(1, (0.0, 0.0), 10.0, 8.0, HOUSE);
+    map.house(2, (100.0, 0.0), 10.0, 8.0, HOUSE);
+    let read = map.read();
+    // a deletion of a building OpenStreetMap no longer has is silent: there is nothing to keep
+    let found = user_sites(
+        &[deleted(BuildingId::Way(1)), deleted(BuildingId::Way(99))],
+        &[],
+        &read.sites,
+        &all_models,
+    );
+    assert_eq!(found.by_id.get(&BuildingId::Way(1)), Some(&UserSite::Gone));
+    assert!(!found.by_id.contains_key(&BuildingId::Way(99)));
+    assert!(!found.by_id.contains_key(&BuildingId::Way(2)));
+    assert_eq!(found.applied, [BuildingId::Way(1).object()]);
+    assert_eq!((found.orphans, found.missing), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn a_wanted_building_is_a_landmark() {
+    let mut map = Map::new(0.5);
+    map.house(1, (0.0, 0.0), 10.0, 8.0, HOUSE);
+    let read = map.read();
+    // the stage reads the wish and counts it like a landmark in choosing and placing (Task 14)
+    let found = user_sites(
+        &[],
+        &[BuildingId::Way(1).object()],
+        &read.sites,
+        &all_models,
+    );
+    assert_eq!(
+        found.by_id.get(&BuildingId::Way(1)),
+        Some(&UserSite::Wanted)
+    );
+    assert_eq!((found.orphans, found.missing), (Vec::new(), Vec::new()));
+    // a wish leaves an edit of the same building alone: the edit is what the user did to a building that was built
+    let found = user_sites(
+        &[moved(BuildingId::Way(1), "dz/house.p3d", (5.0, 5.0), 0.0)],
+        &[BuildingId::Way(1).object()],
+        &read.sites,
+        &all_models,
+    );
+    let (at, _, _) = put(&found, BuildingId::Way(1)).expect("the building is put");
+    assert_eq!(at.0.to_bits(), 5.0_f64.to_bits());
+    let found = user_sites(
+        &[deleted(BuildingId::Way(1))],
+        &[BuildingId::Way(1).object()],
+        &read.sites,
+        &all_models,
+    );
+    assert_eq!(found.by_id.get(&BuildingId::Way(1)), Some(&UserSite::Gone));
+}
+
+#[test]
+fn a_wanted_id_that_is_gone_is_a_warning() {
+    let mut map = Map::new(0.5);
+    map.house(1, (0.0, 0.0), 10.0, 8.0, HOUSE);
+    let read = map.read();
+    // the building is not in OpenStreetMap any more: the stage warns of the wish, and it is no object of its own
+    let gone = BuildingId::Way(404);
+    let found = user_sites(&[], &[gone.object()], &read.sites, &all_models);
+    assert_eq!(found.by_id.get(&gone), Some(&UserSite::Wanted));
+    assert!(!found.by_id.contains_key(&BuildingId::Way(1)));
+    assert_eq!((found.orphans, found.missing), (Vec::new(), Vec::new()));
+    assert_eq!(found.applied, Vec::new());
+}
+
+#[test]
+fn a_model_that_is_gone_is_reported_and_chosen_anew() {
+    let mut map = Map::new(0.5);
+    map.house(1, (0.0, 0.0), 10.0, 8.0, HOUSE);
+    let read = map.read();
+    let building = BuildingId::Way(1);
+    let missing_model = |model: &str| model != "dz/gone.p3d";
+    // a replacement whose model is in no archive is no building to put: the stage reports it and chooses the
+    // building anew, as if the user had not replaced it
+    let found = user_sites(
+        &[replaced(building, "dz/gone.p3d")],
+        &[],
+        &read.sites,
+        &missing_model,
+    );
+    assert!(!found.by_id.contains_key(&building));
+    assert_eq!(
+        found.missing,
+        [(building, "dz/gone.p3d".to_string())],
+        "the missing model is reported"
+    );
+    assert_eq!(found.orphans, Vec::new());
+    assert_eq!(found.applied, Vec::new());
+
+    // a move whose model is gone the same way
+    let found = user_sites(
+        &[moved(building, "dz/gone.p3d", (5.0, 5.0), 0.0)],
+        &[],
+        &read.sites,
+        &missing_model,
+    );
+    assert!(!found.by_id.contains_key(&building));
+    assert_eq!(found.missing, [(building, "dz/gone.p3d".to_string())]);
+}
+
+#[test]
+fn a_moved_building_that_osm_no_longer_has_stands_on_its_own() {
+    let mut map = Map::new(0.5);
+    map.house(1, (0.0, 0.0), 10.0, 8.0, HOUSE);
+    let read = map.read();
+    // moved: an object of its own where the user put it, so that the model stands there as a hand-placed one
+    let found = user_sites(
+        &[moved(
+            BuildingId::Way(99),
+            "dz/house.p3d",
+            (12.0, -7.0),
+            0.0,
+        )],
+        &[],
+        &read.sites,
+        &all_models,
+    );
+    assert!(found.by_id.is_empty(), "no building was taken");
+    assert_eq!(
+        found.orphans,
+        [OrphanedEdit {
+            id: BuildingId::Way(99).object(),
+            at: (12.0, -7.0),
+        }]
+    );
+    assert_eq!(found.applied, Vec::new());
+    // replaced: its object stands where the pin has it
+    let found = user_sites(
+        &[replaced(BuildingId::Way(99), "dz/new.p3d")],
+        &[],
+        &read.sites,
+        &all_models,
+    );
+    assert_eq!(
+        found.orphans,
+        [OrphanedEdit {
+            id: BuildingId::Way(99).object(),
+            at: (0.0, 0.0),
+        }]
+    );
 }

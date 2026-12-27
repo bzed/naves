@@ -2514,6 +2514,52 @@ async fn an_agent_deletes_an_object_with_the_earthwork_of_it() {
     assert!(text(&again).contains("unknown model"), "{}", text(&again));
 }
 
+/// A building is wanted without a build: no building is placed while the stage is off, so the id needs no object of
+/// the last build. `objects_list` shows the wish and `object_delete` takes it back.
+#[tokio::test]
+async fn a_building_is_wanted_and_unwanted_again() {
+    let f = start_roads(false).await;
+    let object = "building/way/1234/0";
+    let wanted = json_of(
+        &call(
+            &f,
+            "object_edit",
+            json!({"object": object, "action": "wanted"}),
+        )
+        .await,
+    );
+    assert_eq!(wanted["object"], object);
+    assert_eq!(wanted["action"], json!({"kind": "wanted"}));
+    assert_eq!(wanted["by"], "ai");
+    let id = wanted["id"].as_u64().unwrap();
+    assert_eq!(object_edits(&f).wanted.len(), 1);
+
+    // the list shows it, wherever the rectangle is: a wish has no place
+    let listed = list_objects(&f, json!({"x0": 0, "y0": 0, "x1": 1, "y1": 1})).await;
+    assert_eq!(listed["wanted"], json!([wanted.clone()]), "{listed}");
+
+    // an id that is no building is refused
+    let refused = call(
+        &f,
+        "object_edit",
+        json!({"object": "road/123:1-5/4", "action": "wanted"}),
+    )
+    .await;
+    assert_eq!(refused.is_error, Some(true));
+    assert!(
+        text(&refused).contains("is not a building"),
+        "{}",
+        text(&refused)
+    );
+
+    // deleting the entry takes the wish back
+    let deleted = json_of(&call(&f, "object_delete", json!({"id": id})).await);
+    assert_eq!(deleted, json!({"deleted": id}));
+    assert_eq!(object_edits(&f).wanted, Vec::new());
+    let listed = list_objects(&f, WHOLE()).await;
+    assert_eq!(listed["wanted"], json!([]));
+}
+
 #[tokio::test]
 async fn objects_list_says_to_build_the_roads_without_a_build() {
     let f = start_roads(false).await;

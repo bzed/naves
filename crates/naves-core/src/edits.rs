@@ -30,7 +30,7 @@ pub use lines::{MAX_LISTED_WAYS, NodeIndex, SNAP_M, check_line};
 pub use objects::{
     BridgeReplacement, Earthwork, HeightMode, MAX_BRIDGE_WAYS, MAX_BRIDGES, MAX_MODEL_PATH,
     MAX_MODELS, MAX_OBJECT_EDITS, NewBridge, NewModel, NewObjectEdit, ObjectAction, ObjectEdit,
-    ObjectEdits, PlacedModel, check_model_path,
+    ObjectEdits, PlacedModel, Wanted, check_model_path,
 };
 pub use shape::{HeightSlot, TerrainIssue, TerrainReport, apply_terrain_edits, height_reference};
 pub use terrain::{

@@ -635,3 +635,96 @@ fn a_position_outside_the_projection_is_reported() {
     ));
     assert_eq!(set, before);
 }
+
+/// A wish for a building that was dropped: its id, and nothing else.
+#[test]
+fn the_file_round_trips_with_wanted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut edits = ObjectEdits::default();
+    let building: ObjectId = "building/way/1234/0".parse().unwrap();
+    let id = edits.set_wanted(building.clone(), By::User).unwrap();
+    assert_eq!(id, 1);
+    assert_eq!(edits.next_id, 2, "a wish takes an id like every entry");
+    // one entry per building: a second wish keeps the first entry's id
+    assert_eq!(edits.set_wanted(building.clone(), By::Ai).unwrap(), id);
+    assert_eq!(edits.wanted.len(), 1);
+    assert_eq!(edits.next_id, 2);
+    assert_eq!(edits.wanted[0].by, By::Ai, "the newer wish counts");
+
+    edits.save(dir.path()).unwrap();
+    let path = dir.path().join("edits/objects.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("[[wanted]]"), "{text}");
+    assert!(text.contains("object = \"building/way/1234/0\""), "{text}");
+    assert_eq!(ObjectEdits::load(dir.path()).unwrap(), edits);
+
+    // `delete` takes a wish back, by its id
+    let mut edits = ObjectEdits::load(dir.path()).unwrap();
+    edits.delete(id).unwrap();
+    assert_eq!(edits.wanted, Vec::new());
+    assert_eq!(
+        invalid_what(edits.delete(id)),
+        "element 1",
+        "a wish is gone like every entry"
+    );
+
+    // a file without a wish reads and writes as before: no key for the empty list
+    ObjectEdits::default().save(dir.path()).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("wanted"), "{text}");
+    assert_eq!(
+        ObjectEdits::load(dir.path()).unwrap(),
+        ObjectEdits::default()
+    );
+}
+
+#[test]
+fn a_wanted_id_of_another_preset_is_an_error() {
+    let mut edits = ObjectEdits::default();
+    let road: ObjectId = "road/123:1-5/4".parse().unwrap();
+    assert_eq!(
+        invalid_what(edits.set_wanted(road, By::User)),
+        "new wanted building"
+    );
+    assert_eq!(edits.wanted, Vec::new());
+    assert_eq!(edits.next_id, 1, "a refused wish takes no id");
+
+    // the file is checked the same way, in the style of the other checks
+    let text = "format = 1\nnext_id = 2\n\n[[wanted]]\nid = 1\nobject = \"road/123:1-5/4\"\n";
+    assert_eq!(invalid_what(ObjectEdits::parse(text)), "wanted 1");
+    // a wish for a building that is not one: a building id has slot 0 and `way` or `relation`
+    let text = "format = 1\nnext_id = 2\n\n[[wanted]]\nid = 1\nobject = \"building/way/1234/1\"\n";
+    assert_eq!(invalid_what(ObjectEdits::parse(text)), "wanted 1");
+    // two wishes for one building
+    let text = "\
+format = 1
+next_id = 3
+
+[[wanted]]
+id = 1
+object = \"building/way/1234/0\"
+
+[[wanted]]
+id = 2
+object = \"building/way/1234/0\"
+";
+    assert_eq!(invalid_what(ObjectEdits::parse(text)), "wanted 2");
+    // and an id that is not below `next_id` or is used twice, as for every entry
+    let text = "format = 1\nnext_id = 2\n\n[[wanted]]\nid = 2\nobject = \"building/way/1/0\"\n";
+    assert_eq!(invalid_what(ObjectEdits::parse(text)), "wanted 2");
+    let text = "\
+format = 1
+next_id = 3
+
+[[model]]
+id = 1
+model = \"dz/x.p3d\"
+at = [47.55, 12.9]
+yaw_deg = 0.0
+
+[[wanted]]
+id = 1
+object = \"building/way/1/0\"
+";
+    assert_eq!(invalid_what(ObjectEdits::parse(text)), "wanted 1");
+}

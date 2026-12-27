@@ -1,0 +1,6 @@
+format = 1
+next_id = 2
+
+[[wanted]]
+id = 1
+object = "road/123:1-5/4"

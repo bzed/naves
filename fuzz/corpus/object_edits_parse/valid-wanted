@@ -1,0 +1,11 @@
+format = 1
+next_id = 3
+
+[[wanted]]
+id = 1
+object = "building/way/1234/0"
+
+[[wanted]]
+id = 2
+object = "building/relation/77/0"
+by = "ai"

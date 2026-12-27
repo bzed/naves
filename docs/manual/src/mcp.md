@@ -132,12 +132,12 @@ Give the full path of the project folder. The environment variables from [Instal
 | `ground_area_add` | `points`, `class`?, `edge_m`? | the new painted area; `points` is the outline, three points or more, not closed |
 | `ground_area_change` | `id`, and any of the above | the area after the change; what is left out stays |
 | `ground_delete` | `id` | `{"deleted": id}` |
-| `objects_list` | `x0, y0, x1, y1`, `limit`? | `{models, objects, bridges, spans, more}`: what `edits/objects.toml` places and replaces in the rectangle, and the bridge spans of the last build (`id`, `at`, `ways`, `length`, `width`, `kind`); `spans` is empty with a `note` until the roads are built |
+| `objects_list` | `x0, y0, x1, y1`, `limit`? | `{models, objects, bridges, wanted, spans, more}`: what `edits/objects.toml` places and replaces in the rectangle, the buildings it wants back (whatever the rectangle: a wish has no place), and the bridge spans of the last build (`id`, `at`, `ways`, `length`, `width`, `kind`); `spans` is empty with a `note` until the roads are built |
 | `model_place` | `model`, `point`, `yaw_deg`?, `pitch_deg`?, `roll_deg`?, `scale`?, `height`? | the placed model; `model` is a path from `catalog_search`, `point` is `[x, y]` in map metres, `height` in metres above the ground (default: on the ground) |
 | `model_change` | `id`, and any of the above | the model after the change; what is left out stays |
-| `object_edit` | `object`, `action`, `point`?, `yaw_deg`?, `model`? | the entry as `objects_list` shows it; `object` is the id the build gave it (`road/123:1-5/4`; a forest object is `forest/way/70/0` or `forest/beetle_trap:1:2/3`, a rock `rock/stone:3:4/0`), `action` is `moved`, `deleted` or `replaced` |
+| `object_edit` | `object`, `action`, `point`?, `yaw_deg`?, `model`? | the entry as `objects_list` shows it; `object` is the id the build gave it (`road/123:1-5/4`; a forest object is `forest/way/70/0` or `forest/beetle_trap:1:2/3`, a rock `rock/stone:3:4/0`), `action` is `moved`, `deleted`, `replaced` or `wanted` (a building of OpenStreetMap the plan dropped, which needs no build) |
 | `bridge_replace` | `span`, `model`, `offset_m`? | the entry as `objects_list` shows it, with the `span` it took; the model is laid at its own size, never stretched to the span |
-| `object_delete` | `id` | `{"deleted": id}`; the earthwork attached to it goes in the same step |
+| `object_delete` | `id` | `{"deleted": id}`, also for a wanted building; the earthwork attached to it goes in the same step |
 | `catalog_search` | `query`, `limit`? | `{models, total, more, missing?}`: the models of the game, of the project's mods and [Náves' own plants](gui.md#every-model-of-the-game) that match every word, each with `path`, `name`, `category`, `classes`, `description`, `mod`, `group`, `length_m`, `width_m`, `height_m` and `footprint`; at most 50 |
 | `view_get` | none | editor only: what the editor shows, `{rect: {x0, y0, x1, y1}, level, base_map, layers, tool, selection, pointer}` (map metres, rounded to 0.01 m; `selection` and `pointer` are `null` when there is none) |
 | `view_go` | `x0, y0, x1, y1` or `x, y` | editor only: moves the view. A rectangle is fitted so that all of it shows; a point centres on it and keeps the zoom. Returns what `view_get` returns after the move. A target more than ten map sizes away is refused: "the rectangle is far outside the map" |
@@ -263,10 +263,12 @@ them, and the map views of the editor too; a class with enough edited cells in a
 at the next `build`.
 
 **`objects_list`, `model_place`, `model_change`, `object_edit`, `bridge_replace` and `object_delete`** work on
-`edits/objects.toml`. `objects_list` takes the rectangle like `roads_list` and answers `{models, objects, bridges,
+`edits/objects.toml`. `objects_list` takes the rectangle like `roads_list` and answers `{models, objects, bridges, wanted,
 spans, more}`: the placed models (`{id, model, point, yaw_deg, pitch_deg, roll_deg, scale, height, earthwork, by}`),
 the edits of generated objects (`{id, object, model, at, action, by}`), the bridge replacements (`{id, at, ways, model,
-yaw_deg, offset_m, earthwork, by}`) and the bridge spans of the last build (`{id, at, ways, length, width, kind}`).
+yaw_deg, offset_m, earthwork, by}`), the buildings wanted back (`{id, object, action, by}`, with `action` `{"kind":
+"wanted"}`; listed whatever the rectangle, as a wish has no place) and the bridge spans of the last build (`{id, at,
+ways, length, width, kind}`).
 Ids are numbers; `height` is `"ground"` or `{"offset": metres}`; `yaw_deg` is degrees clockwise from north; `scale`
 is a multiplier. Where the spans come from: `naves mcp <dir>` lists the spans of the roads it generated last
 (`roads_stats`, `validation_list` or a `render_topdown` with a road layer), as long as `naves.toml` and
@@ -305,12 +307,15 @@ install, to tell which models those are; without it they say why they cannot be 
 "road/123:1-5/4", "action": "moved", "point": [700, 700], "yaw_deg": 90}` moves an object of the last build
 (`"action": "deleted"` takes it away, `{"action": "replaced", "model": "..."}` puts another model in its place) and
 `bridge_replace {"span": "123:1-5", "model": "dz\\structures\\bridges\\bridge_wood2.p3d", "offset_m": 0.2}` replaces
-a whole span, as Alt+click does in the editor; the model stands at its own size. An object takes one entry: an edit of the
+a whole span, as Alt+click does in the editor; the model stands at its own size.
+`object_edit {"object": "building/way/1234/0", "action": "wanted"}` asks for a building of OpenStreetMap that the plan
+dropped: it needs neither `point` nor `model`, and no build either, because no building is placed while buildings are
+switched off. The wish has an effect once buildings are built; `object_delete` takes it back by its id. An object takes one entry: an edit of the
 same object again replaces the entry and keeps its id and what the first edit recorded of the object (the model,
 place and rotation the build made it with), as in the editor. `object_edit` and `bridge_replace` take the objects and
 spans of the last build, so they answer "the objects of the last build are needed" (or the bridges) until the roads
-were built. `object_delete {"id": 3}` deletes a placed model, an object edit or a bridge replacement together with
-the earthwork shapes attached to it, in one step.
+were built. `object_delete {"id": 3}` deletes a placed model, an object edit, a bridge replacement or a wish for a
+building, together with the earthwork shapes attached to it, in one step.
 
 **`roads_stats`** and **`validation_list`** generate the roads too. A project without OpenStreetMap files has
 empty numbers and no violations, not an error. `warnings` is a list of texts: what the generation warns about, for

@@ -5,7 +5,7 @@
 //!
 //! The models are read from the files of the game and kept in the cache. The buildings of OpenStreetMap are read
 //! ([`read_sites`]), put into groups ([`groups`]), given their roles ([`roles`]), a category ([`category`]) and a
-//! model ([`provisional`], [`vary`]). Nothing of this is in a build
+//! model ([`provisional`], [`vary`]). What the user decided of them is [`user_sites`]. Nothing of this is in a build
 //! while [`BUILDINGS_ENABLED`] is off.
 //!
 //! In a model, lengths are metres in the frame of the model's author: x and z are the plane, y is up, and zero is the
@@ -26,6 +26,9 @@ use serde::{Deserialize, Serialize};
 use crate::flat::{Point, Rect};
 use crate::objects::ObjectId;
 
+mod edits;
+
+pub use edits::{UserSite, UserSites, user_sites};
 pub use face::{best_yaw, footprint, fronts, palace_places, palace_shape, zero_at};
 pub use ground::{
     EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, PAD_M, Placed,
