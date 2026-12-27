@@ -354,6 +354,37 @@ fn a_mapped_stand_on_a_road_moves_off_it() {
 }
 
 #[test]
+fn no_object_stands_in_front_of_a_door() {
+    let mut w = World::new();
+    // the 2 m of ground in front of the doors of a long house, across the middle of the map
+    w.keep(
+        KeepKind::Entrance,
+        Outline::Ring {
+            outer: vec![
+                (160.0, 250.0),
+                (352.0, 250.0),
+                (352.0, 252.0),
+                (160.0, 252.0),
+            ],
+            holes: Vec::new(),
+        },
+    );
+    let id = w.stand((MID.0, 251.0));
+    let (objects, left) = w.mapped();
+    assert!(left.is_empty(), "{left:?}");
+    let [o] = objects.as_slice() else {
+        panic!("one object: {objects:?}");
+    };
+    assert_eq!(o.id.to_string(), format!("forest/node/{id}/0"));
+    let in_front = |p: (f64, f64)| (160.0..352.0).contains(&p.0) && (250.0..252.0).contains(&p.1);
+    assert!(!in_front(o.at), "the front itself is no free place: {o:?}");
+    assert!(
+        !outline(o).iter().any(|&c| in_front(c)),
+        "an object of {o:?} is in the front"
+    );
+}
+
+#[test]
 fn a_mapped_stand_without_a_free_place_is_left_out() {
     let mut w = World::new();
     let ring = vec![

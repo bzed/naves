@@ -427,6 +427,45 @@ fn none_on_a_road_or_in_a_view() {
 }
 
 #[test]
+fn no_rock_stands_in_front_of_a_door() {
+    let mut w = World::new(ABOVE, SurfaceClass::Rock);
+    w.project.rocks.density = 4.0;
+    // the 2 m of ground in front of the doors of a long house, across the middle of the map
+    let (east, north) = (100.0, 500.0);
+    w.keep(
+        KeepKind::Entrance,
+        Outline::Ring {
+            outer: vec![
+                (east, north),
+                (900.0, north),
+                (900.0, north + 2.0),
+                (east, north + 2.0),
+            ],
+            holes: Vec::new(),
+        },
+    );
+    let (big, small) = (w.big(), w.stones(&[]));
+    assert!(big.len() > 100 && small.len() > 1000);
+    let mut near = 0;
+    for r in big.iter().chain(&small) {
+        // only the rocks that could reach the front are worth looking at
+        if !(east..900.0).contains(&r.at.0) || !(north - 20.0..north + 22.0).contains(&r.at.1) {
+            continue;
+        }
+        near += 1;
+        for k in 0..=1600 {
+            for y in [north, north + 2.0] {
+                let p = (east + f64::from(k) * 0.5, y);
+                assert!(distance(r, p) > 0.0, "{p:?} of the front is in {r:?}");
+            }
+        }
+        let covers = (east..900.0).contains(&r.at.0) && (north..north + 2.0).contains(&r.at.1);
+        assert!(!covers, "{r:?}");
+    }
+    assert!(near > 0, "no rock near the front at all");
+}
+
+#[test]
 fn big_rocks_stay_off_moved_ground() {
     let mut w = World::new(ABOVE, SurfaceClass::Rock);
     w.project.rocks.density = 4.0;
