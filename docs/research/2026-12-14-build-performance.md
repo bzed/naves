@@ -498,3 +498,35 @@ The spurs grow with the number of streams. What compared every line with every o
 The eight large problems fall into 1000 to 1350 parts that share no unknown once the held samples are put in as constants, the largest of 5,800 to 8,500 unknowns. A trial that solves the parts on their own took 1.5 to 2 s in place of 12 to 16 s for each of them; `stage.corridor` took 39 s and the build 128 to 152 s, with the same digest for one and two threads. **It does not give the same result**: the solver stops within a tolerance, and it stops elsewhere. The counts of the findings move by a few either way (`corridor_exception` 143 to 145, `road_not_drivable` 118 to 122, `road_gap` 73 to 72), with water off too. So it is not in this change and needs a decision of its own.
 
 Without it, twice the time of a build without water is out of reach: the eight solves alone take longer than that. With it the build comes to about three times.
+
+## 11. The corridor problem solved part by part (2026-12-27)
+
+`qp::solve_parts_until` puts the held unknowns in as values and solves what then shares no unknown on its own, on all threads (the proposal at the end of section 10). Same data, four threads, warm fit cache, one run after the other, load of the machine 6 to 9:
+
+| Example, 2048 | before | after |
+|---|---:|---:|
+| generate, water on | 386 s | 124 s |
+| of it up to the end of the corridor step (spurs left out) | 301 s | 46 s |
+| generate, water off | 65 s | 53 s |
+| generate at 1024, water on | 413 s | 162 s |
+
+The digest is the same with 1, 2 and 4 threads.
+
+**The result is not the old one, and the new one is the better answer.** Every problem of the build was solved both ways and compared:
+
+- The large ones (77,000 to 80,500 unknowns): the unknowns differ by 0.04 m at most, the cost by less than 1e-7 of it. The old solve broke a row by up to 9e-6, the new one by 2e-7.
+- Four problems of about 8,000 unknowns: the old solve ended at its limit of 200 iterations (`AlmostSolved`) and broke rows by up to 6e-3, the new one by 1.6e-4. There the unknowns differ by up to 0.5 m.
+
+What follows the solve decides by thresholds (which line may move, what is cut out), so a small difference can become metres at a place. To tell that from chance the old solver ran with a tolerance of 1e-8 and 2e-7 instead of 1e-7, and so did the new one:
+
+| 2048, water on | old | old, 1e-8 / 2e-7 | new | new, 1e-8 / 2e-7 |
+|---|---:|---:|---:|---:|
+| room still missing, m2 | 88,269 | 87,976 / 87,976 | 87,865 | 87,468 / 86,664 |
+| pairs more than 2 m short | 471 | 472 / 472 | 466 | 468 / 465 |
+| `road_not_drivable` | 127 | 126 / 127 | 131 | 131 / 132 |
+| `road_water_conflict` | 159 | 161 / 161 | 164 | 162 / 158 |
+| `road_gap` | 61 | 59 / 59 | 62 | 60 / 60 |
+| `road_grade` | 21 | 21 / 24 | 24 | 24 / 30 |
+| `corridor_road_dropped` | 5 | 5 / 5 | 4 | 4 / 4 |
+
+`road_not_drivable` is four higher for a reason: six sections are new and two are gone. Two of the new ones, (1426, 6275) and (1468, 6249), are on way 43869298, which was cut out over 196 m before and now stays, 15 m aside. One, (6421, 7339), belongs to the other place that changes much: way 23479166 at (6470, 7430) now moves 10 m aside, which leaves it 4.3 m short of its room to the stream instead of 5.2 m, and way 39623750 beside it gets a gap of 0.9 m at (6413, 7353). At 1024 the count is the same before and after. None of these places was looked at in the game.

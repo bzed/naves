@@ -9,8 +9,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 Náves builds the rivers, streams and lakes of OpenStreetMap: it digs their beds into the terrain, lays the game's own water
 pieces in them and fits roads and railways to them. This page says what is read and what is built.
 
-> **It takes longer.** Generating the Berchtesgaden example (`terrain_size` 2048, four cores) takes 5 to 6 1/2 minutes with the
-> water and a little over one without it, a whole build about 8 minutes. This holds for the editor too: Ctrl+R, and the roads after each
+> **It takes longer.** Generating the Berchtesgaden example (`terrain_size` 2048, four cores) takes about two minutes with the
+> water and about one without it. This holds for the editor too: Ctrl+R, and the roads after each
 > terrain edit. Switch the water off while you shape the terrain: **Water and railways** in the [project
 > settings](gui.md#project-settings-level-0-left) of the editor.
 >
