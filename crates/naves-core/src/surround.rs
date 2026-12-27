@@ -573,12 +573,7 @@ pub fn road_surroundings(
             family_width(catalog, stretch.family) / 2.0,
         ));
     }
-    for feature in features {
-        if let FeatureKind::Path { width_m, .. } = feature.kind {
-            out.kept
-                .push(strip(KeepKind::Path, feature.points.clone(), width_m / 2.0));
-        }
-    }
+    out.merge(path_surroundings(features));
 
     let (mut built, half) = built_courses(graph, net, features, catalog, &unplaced);
     for (i, feature) in features.iter().enumerate() {
@@ -705,6 +700,21 @@ pub fn area_surroundings(
     for outline in placed {
         out.kept
             .push(ring(KeepKind::PlacedModel, outline.clone(), Vec::new()));
+    }
+    out
+}
+
+/// The paths as built, as [`road_surroundings`] keeps them free: a [`KeepKind::Path`] strip under each at its own
+/// width, in the order of `features`. A stage that cuts a path after the map as built was made (a driveway at the wall
+/// of a building that stands, [`crate::buildings::network::cut_at_walls`]) takes its old strips out and adds these.
+#[must_use]
+pub fn path_surroundings(features: &[Feature]) -> Surroundings {
+    let mut out = Surroundings::default();
+    for feature in features {
+        if let FeatureKind::Path { width_m, .. } = feature.kind {
+            out.kept
+                .push(strip(KeepKind::Path, feature.points.clone(), width_m / 2.0));
+        }
     }
     out
 }

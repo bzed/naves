@@ -117,6 +117,9 @@ fn corners((x, y): (f64, f64)) -> [(f64, f64); 4] {
 /// projection moves a place a little, so the test reads the site here and not in the way's own metres.
 const LINE_TURN: (f64, f64) = (477.0, 378.0);
 
+/// Where the driveway of the farm ends in OpenStreetMap: in the middle of the house, which stands around 380 m.
+const DRIVEWAY_END: (f64, f64) = (480.0, 381.0);
+
 /// The ring of the hotel of 8 m by 8 m around 450 m east and 379 m north, in the way of the line of the poles.
 const TOWER_RING: [(f64, f64); 4] = [
     (446.0, 375.0),
@@ -177,9 +180,9 @@ fn project(proj: &Path, opts: Opts) -> Project {
                 vec![("building", *what)],
             ));
         }
-        // a driveway from the lane to the house
+        // a driveway from the lane into the house, as OpenStreetMap draws it: up to the middle of the building
         put(200, 480.0, 340.0);
-        put(201, 480.0, 377.0);
+        put(201, 480.0, 381.0);
         ways.push((
             40,
             vec![200, 201],
@@ -1125,6 +1128,59 @@ fn no_tree_in_a_house_and_a_tree_where_a_dropped_one_was() {
             .iter()
             .any(|plant| inside(&church, (plant.x, plant.y))),
         "a tree where the church was"
+    );
+}
+
+#[test]
+fn the_driveway_of_the_farm_ends_at_the_wall_of_the_house() {
+    let map = Map::new(ALL);
+    map.with_buildings();
+    let generated = map.generate(stages(true));
+    let stage = generated.buildings.as_ref().expect("the stage ran");
+    let house = stage
+        .buildings
+        .iter()
+        .find(|building| building.model == HOUSE_PATH)
+        .unwrap_or_else(|| panic!("the house stands: {:?}", stage.buildings));
+    let driveway: Vec<(f64, f64)> = generated
+        .features
+        .iter()
+        .find(|feature| feature.way_id == 40)
+        .map(|feature| feature.points.clone())
+        .unwrap_or_default();
+    assert!(driveway.len() >= 2, "{driveway:?}");
+    // OpenStreetMap draws it into the middle of the house, and the lane is at its other end
+    assert!(
+        inside(&house.outline, DRIVEWAY_END),
+        "the driveway reaches into the house: {:?}",
+        house.outline
+    );
+    // what the build keeps ends at the wall: no part of it runs inside the house, and none of it is painted there
+    for pair in driveway.windows(2) {
+        let &[a, b] = pair else { continue };
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        let mut walked = 0.0;
+        while walked < length {
+            let share = walked / length;
+            let at = (a.0 + (b.0 - a.0) * share, a.1 + (b.1 - a.1) * share);
+            assert!(
+                !inside(&house.outline, at),
+                "the driveway runs inside the house at {at:?}: {driveway:?}"
+            );
+            walked += 1.0;
+        }
+    }
+    assert!(
+        driveway
+            .last()
+            .is_some_and(|end| !inside(&house.outline, *end)),
+        "the driveway ends at the wall: {driveway:?}"
+    );
+    // the place in the middle of the house that the driveway used to paint is no path any more
+    assert_ne!(
+        generated.surfaces.at(DRIVEWAY_END.0, DRIVEWAY_END.1),
+        SurfaceClass::Soil,
+        "the ground inside the house is no path"
     );
 }
 

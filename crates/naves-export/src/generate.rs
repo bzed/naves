@@ -20,8 +20,8 @@ use naves_core::bridgekind::{
     fit_bridges_with_rails, fit_spanning_bridges,
 };
 use naves_core::buildings::network::{
-    ChangedRoad, RoadChanges, apply, changed_roads, cut_driveways, grey_roads, in_colours,
-    one_piece,
+    ChangedRoad, RoadChanges, apply, changed_roads, cut_at_walls, cut_driveways, grey_roads,
+    in_colours, one_piece,
 };
 use naves_core::buildings::{BUILDING_PRESET, BUILDINGS_ENABLED, BuildingPlan, groups, read_sites};
 use naves_core::catalog::{
@@ -112,7 +112,7 @@ use naves_core::smooth::{
 };
 use naves_core::stop::Stop;
 use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
-use naves_core::surround::{KeepKind, Surroundings};
+use naves_core::surround::{KeepKind, Surroundings, path_surroundings};
 use naves_core::surround::{
     area_surroundings, osm_surroundings, power_surroundings, rail_bed_surroundings, rail_lines,
     road_surroundings, water_surroundings,
@@ -11872,7 +11872,7 @@ pub(crate) fn generate_in_pool(
     // the rails' beds as the terrain was shaped to them, and the stretch of each piece, for the checks below
     let rail_beds = rail_track.bed_strips(&rail_track.strips, true);
     let rail_ids = rail_track.piece_stretches();
-    let features = read.features;
+    let mut features = read.features;
     let (edits, edits_outside) = (read.edits, read.outside);
     let ground_edits = read.ground;
 
@@ -12355,6 +12355,20 @@ pub(crate) fn generate_in_pool(
         // where the buildings of OpenStreetMap did
         buildings_at = objects.len();
         building_stage::stand(&stage, around, &mut objects, &mut heights, &mut warnings);
+        // a building stands up to 60 m from its place, so a driveway that the plan keeps can run through one: it is cut
+        // at the first wall before the paths are painted, the walkability checked and the plants placed, and what keeps
+        // a path free of trees is that of the driveway as it is cut now
+        let walls: Vec<&[(f64, f64)]> = stage
+            .buildings
+            .iter()
+            .map(|building| building.outline.as_slice())
+            .collect();
+        let cut = cut_at_walls(&mut features, &walls, &around.lines);
+        if cut > 0 {
+            around.kept.retain(|shape| shape.kind != KeepKind::Path);
+            around.merge(path_surroundings(&features));
+            tracing::debug!("buildings: {cut} driveway(s) end at a wall");
+        }
         buildings = Some(stage);
     }
     // the map as built, for the power lines and the plants: with the buildings that stand in it, which keep their own

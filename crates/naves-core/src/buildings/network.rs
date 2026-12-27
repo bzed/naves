@@ -25,6 +25,7 @@ use crate::roadnet::{
     Chain, EPS_M, RoadGraph, Stretch, angle_between, chains, first_free_node, polyline_length,
     rings, slice_points,
 };
+use crate::surround::{BuiltLine, LineKind as BuiltLineKind, ring_contains, segment_distance};
 
 mod served;
 
@@ -422,6 +423,185 @@ fn add_point(
     });
     points.push(p);
     nodes.push(id);
+}
+
+/// The least length a driveway keeps at a wall, in map metres: what is shorter goes (design 6.7).
+const DRIVEWAY_MIN_M: f64 = 2.0;
+
+/// Cuts the driveways of `features` where they run into a building that stands: a building may stand up to 60 m from
+/// its place, so a driveway that the plan keeps can run through a house.
+///
+/// Kept is the part that starts at the road end of the driveway — the end nearer to a built road of `roads`, or the
+/// first one when both are equally near or there is none — up to the first wall of any of `walls` (the outlines of the
+/// buildings, in map metres) that it meets. A driveway whose road end stands in a building goes, and so does one of
+/// which less than two metres are left; a driveway that only touches a wall at its corner does not enter it and stays
+/// as it is.
+///
+/// Only a [`FeatureKind::Path`] that the plan counts as a driveway (`street`) is cut, and a footpath is left as it is.
+/// A cut end that is no point of the feature gets a node id of its own, as in [`cut_driveways`], and the points that
+/// stay keep theirs. Answers how many driveways it cut.
+///
+/// What keeps a path free of trees has to be made again after this: [`crate::surround::path_surroundings`] has the
+/// paths as they are now.
+#[must_use]
+pub fn cut_at_walls(features: &mut Vec<Feature>, walls: &[&[Point]], roads: &[BuiltLine]) -> usize {
+    let mut next = 0_i64;
+    let mut cut = 0_usize;
+    features.retain_mut(|feature| {
+        let FeatureKind::Path { street: true, .. } = feature.kind else {
+            return true;
+        };
+        if feature.points.len() < 2 {
+            return true;
+        }
+        let total = polyline_length(&feature.points);
+        let from_road_end = road_end_is_last(&feature.points, roads);
+        let Some(at) = first_wall(&feature.points, from_road_end, walls) else {
+            return true;
+        };
+        cut += 1;
+        // the part that keeps runs from the road end to the wall
+        let (from, to) = if from_road_end {
+            (total - at, total)
+        } else {
+            (0.0, at)
+        };
+        if to - from < DRIVEWAY_MIN_M {
+            return false;
+        }
+        if from <= 0.0 && to >= total {
+            // a wall at the very end of it: nothing to cut
+            cut -= 1;
+            return true;
+        }
+        let (points, nodes) = cut_run(feature, from, to, &mut next);
+        feature.points = points;
+        feature.nodes = nodes;
+        true
+    });
+    cut
+}
+
+/// Whether the road end of a driveway is its last point: the end nearer to a built road of `roads`, the first one when
+/// both are equally near or when there is none.
+fn road_end_is_last(line: &[Point], roads: &[BuiltLine]) -> bool {
+    let (Some(&first), Some(&last)) = (line.first(), line.last()) else {
+        return false;
+    };
+    let near = |p: Point| {
+        roads
+            .iter()
+            .filter(|line| line.kind == BuiltLineKind::Road)
+            .flat_map(|line| &line.built)
+            .map(|run| distance_to_line(run, p))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let (first, last) = (near(first), near(last));
+    last.is_finite() && last < first
+}
+
+/// The distance of `at` from the line `run`, or infinite for a line without a point.
+fn distance_to_line(run: &[Point], at: Point) -> f64 {
+    match run {
+        [only] => (at.0 - only.0).hypot(at.1 - only.1),
+        _ => run
+            .windows(2)
+            .filter_map(|pair| match pair {
+                &[a, b] => Some(segment_distance(at, a, b)),
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min),
+    }
+}
+
+/// How far along `line` the first wall of `walls` is met, walking from its first point or back from its last one: the
+/// place where the line starts to run inside a building. `None` when it never does.
+fn first_wall(line: &[Point], from_end: bool, walls: &[&[Point]]) -> Option<f64> {
+    let mut segments: Vec<(Point, Point)> = Vec::new();
+    for pair in line.windows(2) {
+        if let &[a, b] = pair {
+            segments.push(if from_end { (b, a) } else { (a, b) });
+        }
+    }
+    if from_end {
+        segments.reverse();
+    }
+    let mut walked = 0.0;
+    for (a, b) in segments {
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        let mut first: Option<f64> = None;
+        for wall in walls {
+            if let Some(share) = enter_share(a, b, wall)
+                && first.is_none_or(|earliest| share < earliest)
+            {
+                first = Some(share);
+            }
+        }
+        if let Some(share) = first {
+            return Some(walked + share * length);
+        }
+        walked += length;
+    }
+    None
+}
+
+/// The share of the segment `a`-`b` from which it runs inside `wall`, if it does: the start of the first piece of it
+/// that the even-odd rule calls inside. A segment that only touches a corner is inside nowhere.
+fn enter_share(a: Point, b: Point, wall: &[Point]) -> Option<f64> {
+    let length = (b.0 - a.0).hypot(b.1 - a.1);
+    if length <= 0.0 || !length.is_finite() {
+        return ring_contains(wall, a).then_some(0.0);
+    }
+    let mut cuts: Vec<f64> = Vec::new();
+    for edge in ring_edges(wall) {
+        if let Some(share) = crossing_share(a, b, edge.0, edge.1) {
+            cuts.push(share);
+        }
+    }
+    cuts.sort_by(f64::total_cmp);
+    let mut bounds = Vec::with_capacity(cuts.len() + 2);
+    bounds.push(0.0);
+    for cut in cuts {
+        if cut > 0.0 && cut < 1.0 && bounds.last().is_none_or(|last| cut - last > EPS_M / length) {
+            bounds.push(cut);
+        }
+    }
+    bounds.push(1.0);
+    for pair in bounds.windows(2) {
+        let &[start, end] = pair else { continue };
+        if end <= start {
+            continue;
+        }
+        let middle = f64::midpoint(start, end);
+        let inside = (a.0 + (b.0 - a.0) * middle, a.1 + (b.1 - a.1) * middle);
+        if ring_contains(wall, inside) {
+            return Some(start);
+        }
+    }
+    None
+}
+
+/// The sides of a ring, closing it when it does not end where it started.
+fn ring_edges(ring: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
+    ring.iter()
+        .copied()
+        .zip(ring.iter().copied().cycle().skip(1))
+        .take(ring.len())
+}
+
+/// Where the segment `a`-`b` crosses the segment `p`-`q`, as the share along `a`-`b`; `None` when they do not cross or
+/// are parallel.
+fn crossing_share(a: Point, b: Point, p: Point, q: Point) -> Option<f64> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (ex, ey) = (q.0 - p.0, q.1 - p.1);
+    let across = dx * ey - dy * ex;
+    if !(across.is_finite() && across.abs() > 1e-12) {
+        return None;
+    }
+    let (fx, fy) = (p.0 - a.0, p.1 - a.1);
+    let share = (fx * ey - fy * ex) / across;
+    let other = (fx * dy - fy * dx) / across;
+    ((0.0..=1.0).contains(&share) && (0.0..=1.0).contains(&other)).then_some(share)
 }
 
 /// A place on a road: how far along its line, and where.
