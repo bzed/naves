@@ -20,9 +20,9 @@ use std::collections::BTreeMap;
 use naves_core::buildings::network::{RoadRule, StreetClass, street_classes};
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingsBuilt, Built, Category, DropReason, Entrance,
-    EntranceKind, Fault, GroupKind, LANDMARK_REACH_M, Obstacle, PlaceInput, PlacedBuilding,
-    PlanInput, REACH_M, ReadSites, Role, Site, SkippedSites, UserSite, UserSites, centre_at,
-    check_built, place, plan,
+    EntranceKind, Fault, Ground, GroupKind, LANDMARK_REACH_M, MOVE_MAX_LANDMARK_M, Obstacle,
+    PlaceInput, Placed, PlacedBuilding, PlanInput, REACH_M, ReadSites, Role, Site, SkippedSites,
+    UserSite, UserSites, check_built, place, plan,
 };
 use naves_core::features::{Feature, Source, classify, small_streets};
 use naves_core::flat::{Point, Rect, overlap_area};
@@ -41,6 +41,7 @@ use buildings::{kept, site, tags_of};
 const MAP_M: f64 = 2048.0;
 const CELL_M: f32 = 4.0;
 const EAST: Point = (1.0, 0.0);
+const NORTH: Point = (0.0, 1.0);
 const SOUTH: Point = (0.0, -1.0);
 const HOUSE: &[(&str, &str)] = &[("building", "yes")];
 
@@ -584,7 +585,7 @@ fn a_users_building_on_a_street_of_15_percent_stands() {
     // a street climbing 15 % to the north
     bed.map = terrain(|_, y| 100.0 + 0.15 * y);
     bed.road(1, "residential", &[(1000.0, 900.0), (1000.0, 1100.0)]);
-    // the road holds the ground it lies on, and a house of the user beside it may not move that
+    // the road holds the ground it lies on, and a house of the user on it may not move that
     let cell = f64::from(CELL_M);
     bed.fixed = (0..bed.map.h.len())
         .map(|i| {
@@ -595,23 +596,65 @@ fn a_users_building_on_a_street_of_15_percent_stands() {
             (x - 1000.0).abs() <= 4.0 && (900.0..=1100.0).contains(&y)
         })
         .collect();
-    bed.house(1, (1010.0, 1000.0), 10.0, 8.0);
+    // the user puts his house across the street, where the ground rises 2.4 m over the cells it stands on and the
+    // street will not let go of any of it
+    bed.house(1, (1000.0, 1000.0), 10.0, 8.0);
     bed.user.by_id.insert(
         BuildingId::Way(1),
         UserSite::Put {
-            at: (1010.0, 1000.0),
+            at: (1000.0, 1000.0),
             yaw: 0.0,
             model: "house.p3d".to_string(),
         },
     );
+    let model = bed
+        .models
+        .iter()
+        .find(|model| model.path == "house.p3d")
+        .expect("a house")
+        .clone();
     let (_, built) = bed.built();
     let mine = placed(&built, BuildingId::Way(1));
     assert_eq!(mine.len(), 1, "the user's building was dropped");
     assert!(mine[0].by_user);
-    assert!(mine[0].zero_m.is_finite(), "no height");
+    // no height fits the bounds without moving the held ground by more than a landmark may: it has to stand as it is
+    let ground = Ground::new(&bed.map, &bed.fixed);
+    let parts = [Placed {
+        model: &model,
+        at: mine[0].at,
+        yaw: mine[0].yaw,
+    }];
+    assert!(
+        ground.seat(&parts, MOVE_MAX_LANDMARK_M).is_err(),
+        "the case does not reach seat_anyway"
+    );
+    // it stands where it was put, not one metre away
+    assert_eq!(
+        (mine[0].at.0.to_bits(), mine[0].at.1.to_bits()),
+        (1000.0_f64.to_bits(), 1000.0_f64.to_bits())
+    );
+    assert_eq!(mine[0].moved_m.to_bits(), 0.0_f64.to_bits());
+    // and the zero stands high enough that no ground shows above its floor
+    let floor = model.shape.floor.expect("a floor");
+    let (middle, half) = (box_of(mine[0]).centre, box_of(mine[0]).half);
+    let mut highest = f64::NEG_INFINITY;
+    let mut x = middle.0 - half.0;
+    while x <= middle.0 + half.0 {
+        let mut y = middle.1 - half.1;
+        while y <= middle.1 + half.1 {
+            highest = highest.max(built.heightmap.sample_game(x, y));
+            y += 1.0;
+        }
+        x += 1.0;
+    }
+    assert!(
+        highest <= mine[0].zero_m + floor,
+        "the ground shows above the floor: {highest} over {}",
+        mine[0].zero_m + floor
+    );
     // what the ground costs is told, as it may stand with a step or a foundation in the air (design 6.9)
     assert!(mine[0].step_m >= 0.0 && mine[0].gap_m >= 0.0);
-    // and the ground of the street itself did not move
+    // and nothing of the ground of the street itself moved
     for (i, fixed) in bed.fixed.iter().enumerate() {
         if *fixed {
             assert_eq!(
@@ -792,31 +835,71 @@ fn the_zero_of_the_model_is_the_position() {
         10.0,
         8.0,
     ))];
+    // the user puts it down a quarter turn clockwise, so that its long side runs north
     bed.house(1, (1000.0, 1000.0), 10.0, 8.0);
+    bed.user.by_id.insert(
+        BuildingId::Way(1),
+        UserSite::Put {
+            at: (1000.0, 1000.0),
+            yaw: std::f64::consts::FRAC_PI_2,
+            model: "off.p3d".to_string(),
+        },
+    );
     let (_, built) = bed.built();
     let mine = placed(&built, BuildingId::Way(1));
     assert_eq!(mine.len(), 1);
-    let model = bed.models.first().expect("a model");
-    // the place of the building is the middle of its rectangle, which is not its zero
-    let centre = centre_at(&model.shape, mine[0].at, mine[0].yaw);
-    assert!(
-        (centre.0 - 1000.0).abs() < 1e-6 && (centre.1 - 1000.0).abs() < 1e-6,
-        "the zero is not the offset of the rectangle: {centre:?}"
-    );
-    assert!(
-        (mine[0].at.0 - 1000.0).abs() > 1.0,
-        "the position is the middle of the rectangle, not the zero: {:?}",
+    // the zero of the model stands where the user put it, to the bit
+    assert_eq!(
+        (mine[0].at.0.to_bits(), mine[0].at.1.to_bits()),
+        (1000.0_f64.to_bits(), 1000.0_f64.to_bits()),
+        "the place of the building is not the zero of its model: {:?}",
         mine[0].at
     );
-    // and it is turned: a quarter turn moves the offset with it
-    let turned = centre_at(
-        &model.shape,
-        mine[0].at,
-        mine[0].yaw + std::f64::consts::FRAC_PI_2,
+    // the middle of the outline is 2 m west and 3 m south of it: the offset turned with the building, not with the map
+    let box_of_it = box_of(mine[0]);
+    assert!(
+        (box_of_it.centre.0 - 998.0).abs() < 1e-6 && (box_of_it.centre.1 - 997.0).abs() < 1e-6,
+        "the middle of the outline is not 2 m west and 3 m south of the zero: {:?}",
+        box_of_it.centre
+    );
+    // and the long side runs north now, the short one east
+    assert!(
+        (box_of_it.half.0 - 4.0).abs() < 1e-6 && (box_of_it.half.1 - 5.0).abs() < 1e-6,
+        "the model did not turn a quarter: {:?}",
+        box_of_it.half
+    );
+
+    // the same on a site that the plan places: its wall runs 10 m north, so the model turns with it
+    let mut bed = Bed::new();
+    bed.models = vec![off_centre(house_model(
+        "off.p3d",
+        Category::House,
+        10.0,
+        8.0,
+    ))];
+    let mut north = site(1, (500.0, 500.0), 10.0, 8.0, HOUSE);
+    north.rect.along = NORTH;
+    bed.read.sites.push(north);
+    let (_, built) = bed.built();
+    let mine = placed(&built, BuildingId::Way(1));
+    assert_eq!(mine.len(), 1, "the building was dropped");
+    let box_of_it = box_of(mine[0]);
+    assert!(
+        (box_of_it.centre.0 - 500.0).abs() < 1e-6 && (box_of_it.centre.1 - 500.0).abs() < 1e-6,
+        "the middle of the outline is not on the wish: {:?}",
+        box_of_it.centre
     );
     assert!(
-        (turned.0 - centre.0).hypot(turned.1 - centre.1) > 1.0,
-        "the zero does not follow the turn"
+        (box_of_it.half.0 - 4.0).abs() < 1e-6 && (box_of_it.half.1 - 5.0).abs() < 1e-6,
+        "the model did not turn a quarter: {:?}",
+        box_of_it.half
+    );
+    // and the zero of the model is not the place of the building: it stands 3.6 m away
+    let away = (mine[0].at.0 - box_of_it.centre.0).hypot(mine[0].at.1 - box_of_it.centre.1);
+    assert!(
+        away > 1.0,
+        "the position is the middle of the rectangle, not the zero: {:?}",
+        mine[0].at
     );
 }
 
