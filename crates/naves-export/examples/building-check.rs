@@ -13,6 +13,10 @@
 //! `cargo run --release -p naves-export --example building-check heights <project dir>`
 //! `cargo run --release -p naves-export --example building-check place <project dir>`
 //!
+//! `walls` is what the buildings change around them: one build of the project with the buildings, the power lines and
+//! the vegetation on, and the figures of the driveways that end at a wall, the wires over a roof, the plants in front of
+//! a door and the time of the power stage.
+//!
 //! `place` builds the project (with the small streets and the water) and places the farms and single buildings as the
 //! build will (design 6.7): the roads, rails, water, lots and placed models as obstacles, each group spread where the
 //! ground takes it, then given its height and taken. It prints by kind of group who stays at their place, how far the
@@ -99,6 +103,7 @@ use naves_core::rail::point_along;
 use naves_core::roadnet::{RoadGraph, build_graph, chains, polyline_length, split_rails};
 use naves_core::stop::Stop;
 use naves_core::surface::SurfaceClass;
+use naves_core::validate::{Rule, Violation};
 use naves_export::building_catalog::BuildingCatalog;
 use naves_export::generate::{BuiltSpan, Generated, Stages, StreetPieces, generate_with};
 use naves_export::tools::Tools;
@@ -106,7 +111,7 @@ use naves_formats::osm::OsmData;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir>";
+const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir> | walls <project dir>";
 
 /// A piece further from its line than this is off it, in metres.
 const OFF_LINE_M: f64 = 4.0;
@@ -705,6 +710,9 @@ fn main() -> Result<()> {
     if command == "place" {
         return stage(Path::new(&dir));
     }
+    if command == "walls" {
+        return walls(Path::new(&dir));
+    }
     if command != "streets" {
         return Err(USAGE.into());
     }
@@ -1183,6 +1191,157 @@ fn print_placed(
 
 /// The two steps of the stage on the whole map, as the build will call them: `plan` and `place`, with the ground, the
 /// models and the lots as built, and the figures of both.
+/// What the buildings change around them (design 6.7 and 6.9), in one build of the project with the buildings, the power
+/// lines and the vegetation on: the driveways that end at a wall, the wires over a roof, the plants in front of a door,
+/// the poles the lines moved or added and the time of the power stage.
+fn walls(dir: &Path) -> Result<()> {
+    let project = Project::load(dir)?;
+    let tools = Tools::locate()?;
+    let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
+    let frame = MapGeo::new(&project)?;
+    let inputs = inputs(dir, &project, &data, &frame)?;
+    let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
+    let stages = Stages {
+        buildings: true,
+        power: true,
+        vegetation: true,
+        keep_surroundings: true,
+        small_streets: true,
+        water: true,
+        ..Stages::NO_PLANTS
+    };
+    eprintln!("building the map with the buildings, the power lines and the plants");
+    let started = Instant::now();
+    let (out, times) = naves_export::timing::with_timings(|| {
+        generate_with(dir, &project, &tools, stages, &|_| {})
+    });
+    let out = out?;
+    println!("map built in {:.0} s", started.elapsed().as_secs_f64());
+    let Some(stage) = out.buildings.as_ref() else {
+        return Err("the building stage did not run".into());
+    };
+    let standing: BTreeSet<BuildingId> = stage.buildings.iter().map(|b| b.id).collect();
+    println!(
+        "buildings: {} stand of {} chosen of {} read, {} faults",
+        standing.len(),
+        stage.chosen,
+        stage.read,
+        stage.faults.len()
+    );
+    // the plants: in front of a door, and inside a building
+    let mut in_front = 0;
+    let mut inside_building = 0;
+    for plant in &out.vegetation {
+        let at = (plant.x, plant.y);
+        for building in &stage.buildings {
+            if building.fronts.iter().any(|front| front.contains(at)) {
+                in_front += 1;
+            }
+            if ring_holds(&building.outline, at) {
+                inside_building += 1;
+            }
+        }
+    }
+    println!(
+        "plants: {in_front} of {} stand in front of a door, {inside_building} inside a building, {} fronts",
+        out.vegetation.len(),
+        stage
+            .buildings
+            .iter()
+            .map(|b| b.fronts.len())
+            .sum::<usize>()
+    );
+    if let Some(report) = out.power_report.as_ref() {
+        let low: Vec<&Violation> = out
+            .violations
+            .iter()
+            .filter(|violation| violation.rule == Rule::PowerWireLow)
+            .collect();
+        let roofs = low
+            .iter()
+            .filter(|violation| violation.message.contains("a roof"))
+            .count();
+        println!(
+            "power: {} poles ({} added, {} moved), {} wires, {} spans without wires, {} findings of a low wire, \
+             {roofs} of them name a roof",
+            report.poles,
+            report.added,
+            report.moved,
+            report.wires,
+            report.spans_without_wires,
+            low.len()
+        );
+    } else {
+        println!("power: the stage did not run");
+    }
+    let power_s = times
+        .stats()
+        .get("stage.power")
+        .map_or(0.0, |stat| stat.total.as_secs_f64());
+    println!("power stage: {power_s:.1} s");
+    driveways_at_walls(&inputs, &project, &tools, &stage.buildings, cell_m)
+}
+
+/// The driveways of the plan, and what the walls of the buildings that stand make of them: how many stay whole, how many
+/// end at a wall and how many go, with their metres.
+fn driveways_at_walls(
+    inputs: &Inputs,
+    project: &Project,
+    tools: &Tools,
+    buildings: &[PlacedBuilding],
+    cell_m: f64,
+) -> Result<()> {
+    let catalog = BuildingCatalog::open(&tools.dayz_server, &tools.cache_dir)?;
+    let user = UserSites::default();
+    let plan = plan_of(inputs, project, catalog.models(), &user, cell_m);
+    // the driveways the plan keeps: what stays of them before a wall is looked at
+    let mut features = inputs.features.clone();
+    naves_core::buildings::network::cut_driveways(&mut features, &plan.changes);
+    let planned: BTreeMap<String, f64> = features
+        .iter()
+        .filter(|f| matches!(f.kind, FeatureKind::Path { street: true, .. }))
+        .map(|f| (f.id.clone(), polyline_length(&f.points)))
+        .collect();
+    let walls: Vec<&[(f64, f64)]> = buildings
+        .iter()
+        .map(|building| building.outline.as_slice())
+        .collect();
+    let cut = naves_core::buildings::network::cut_at_walls(&mut features, &walls, &[]);
+    let mut whole = 0;
+    let mut shorter = 0;
+    let mut metres = 0.0;
+    for feature in &features {
+        let Some(&was) = planned.get(&feature.id) else {
+            continue;
+        };
+        let now = polyline_length(&feature.points);
+        if was - now < 0.01 {
+            whole += 1;
+        } else {
+            shorter += 1;
+            metres += was - now;
+        }
+    }
+    let gone = planned.len().saturating_sub(whole + shorter);
+    println!(
+        "driveways: {} kept by the plan, {whole} stay whole, {shorter} end at a wall ({metres:.0} m gone), {gone} \
+         go, {cut} cut",
+        planned.len()
+    );
+    Ok(())
+}
+
+/// Whether `p` lies inside the ring `ring`.
+fn ring_holds(ring: &[(f64, f64)], (px, py): (f64, f64)) -> bool {
+    let mut inside = false;
+    for (&(xa, ya), &(xb, yb)) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        if (ya > py) != (yb > py) && px < xa + (py - ya) / (yb - ya) * (xb - xa) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
 fn stage(dir: &Path) -> Result<()> {
     let project = Project::load(dir)?;
     let tools = Tools::locate()?;

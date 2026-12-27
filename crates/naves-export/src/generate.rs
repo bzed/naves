@@ -12376,6 +12376,8 @@ pub(crate) fn generate_in_pool(
     let surroundings = around.clone().filter(|_| stages.keep_surroundings);
     // the power lines: poles on the finished terrain, then the strips of their lines as built
     let power = if let Some(around) = around.as_mut().filter(|_| stages.power) {
+        // its time, which `building-check walls` reads beside the findings of the wires
+        let _span = tracing::debug_span!("stage.power").entered();
         progress("Placing the power lines");
         let none = OsmData::default();
         let built = power::build(&PowerInput {
