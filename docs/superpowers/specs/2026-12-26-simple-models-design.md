@@ -84,10 +84,10 @@ selects the house, and a model placed on a house stands on the top of its box, n
 the other view settings.
 
 **When something fails.** A model that does not read, has no triangles, or has more than 1 million keeps its box; one
-warning per model goes to the log. A model with nothing that is not see-through (the surface of a river or of a lake)
-keeps its box as well, and the log says that at debug level only, because it is ordinary. A texture that is missing is
-grey, as the core draws it. Model files are untrusted: sizes, indexes and numbers are checked before anything goes to
-the graphics card.
+warning per model goes to the log. A model without a single solid pixel in its pictures (the surface of a river, a lake
+or a pond) keeps its box as well, and the log says that at debug level only, because it is ordinary. A texture that is
+missing is grey, as the core draws it. Model files are untrusted: sizes, indexes and numbers are checked before anything
+goes to the graphics card.
 
 ## 5. Where the code goes
 

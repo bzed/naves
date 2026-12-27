@@ -522,6 +522,27 @@ fn one_opaque_pixel(alpha: u8) -> Arc<RgbaImage> {
     Arc::new(image)
 }
 
+/// A picture whose alpha is the noise of a packed normal map, 57 to 209 and back, and never solid.
+fn alpha_noise() -> Arc<RgbaImage> {
+    Arc::new(RgbaImage::from_fn(16, 16, |x, y| {
+        let step = u16::try_from(x * 16 + y).unwrap_or(0) % 152;
+        let step = u8::try_from(step).unwrap_or(0);
+        let alpha = if (x + y) % 2 == 0 {
+            57 + step
+        } else {
+            209 - step
+        };
+        Rgba([128, 128, 255, alpha])
+    }))
+}
+
+/// A cut-out picture: one solid pixel in the middle, the rest clear.
+fn cut_out() -> Arc<RgbaImage> {
+    let mut image = RgbaImage::from_pixel(16, 16, Rgba([40, 160, 40, 0]));
+    image.put_pixel(7, 7, Rgba([40, 160, 40, 255]));
+    Arc::new(image)
+}
+
 #[test]
 fn a_model_that_is_see_through_everywhere_is_an_error() {
     // the surface of a river or of a lake: the shader leaves out every pixel, so its box says more than it does
@@ -536,7 +557,7 @@ fn a_model_that_is_see_through_everywhere_is_an_error() {
 }
 
 #[test]
-fn one_opaque_pixel_is_a_mesh() {
+fn one_solid_pixel_is_a_mesh() {
     let of = |alpha| {
         Scene::new(
             vec![triangle(FLAT, 0)],
@@ -544,9 +565,27 @@ fn one_opaque_pixel_is_a_mesh() {
         )
     };
     assert_eq!(mesh(&of(255)).unwrap().surfaces().len(), 1);
-    // the shader leaves out what is below one half: exactly one half is drawn
-    assert!(mesh(&of(128)).is_ok(), "one half opaque is drawn");
-    assert!(matches!(mesh(&of(127)), Err(MeshError::Invisible)));
+    // seven eighths is solid, one step below is not
+    assert!(mesh(&of(224)).is_ok(), "224 is solid");
+    assert!(matches!(mesh(&of(223)), Err(MeshError::Invisible)));
+}
+
+#[test]
+fn a_picture_of_alpha_noise_is_see_through() {
+    // the alpha of a packed normal map is noise around one half: not one pixel of it is solid
+    let scene = Scene::new(
+        vec![triangle(FLAT, 0)],
+        vec![Surface::Texture(alpha_noise())],
+    );
+    assert!(matches!(mesh(&scene), Err(MeshError::Invisible)));
+}
+
+#[test]
+fn a_cut_out_picture_is_a_mesh() {
+    // a fence, a leaf or a net: mostly clear, with pixels that are not
+    let scene = Scene::new(vec![triangle(FLAT, 0)], vec![Surface::Texture(cut_out())]);
+    let mesh = mesh(&scene).unwrap();
+    assert_eq!(mesh.surfaces().len(), 1);
 }
 
 #[test]

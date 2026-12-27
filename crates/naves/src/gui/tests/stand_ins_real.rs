@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
+use dayzmake_core::render::Surface;
 use egui::Key;
 use egui_kittest::Harness;
 use naves_core::edits::By;
@@ -28,10 +29,11 @@ use naves_core::objects::PlacedObject;
 use naves_core::render::MapLayer;
 use naves_export::generate::Generated;
 use naves_export::model_catalog::{Category, ModelCatalog, ModelInfo};
+use naves_export::model_mesh::ModelScene;
 use naves_render::{
     Camera, DVec3, Ground, Instance, LoadedModels, MIN_PIXELS, Marks, MeshError, ModelMesh,
-    ModelVertex, ObjectKey, ObjectSet, Objects, OffscreenRenderer, Scene, StandInKind,
-    TRIANGLE_BUDGET, Terrain, Tiling, choose_models,
+    ModelTexture, ModelVertex, ObjectKey, ObjectSet, Objects, OffscreenRenderer, Scene,
+    StandInKind, TRIANGLE_BUDGET, Terrain, Tiling, choose_models,
 };
 
 use super::gizmo_tool::{gizmo, take};
@@ -2059,16 +2061,17 @@ fn nearest(scene: &Scene, centre: (f64, f64)) -> Instance {
     house.clone()
 }
 
-/// The models of the installed game that show no pixel at all, and the water of the example map in the 3D view: its
-/// surface keeps the box, because nothing of it is drawn, while the beds around it are models.
+/// The models of the installed game without a single solid pixel, and the water of the example map in the 3D view: the
+/// surface of a river, a lake or a pond keeps the box, because nothing of it is drawn, while the beds around it are
+/// models.
 #[test]
 #[ignore = "needs DayZ"]
 fn the_water_of_a_real_game() {
     let mut h = open_in_3d();
     let seen_through = see_through_models(h.state());
     assert!(
-        !seen_through.is_empty(),
-        "no model of the game is see-through"
+        seen_through.iter().any(|path| path.to_lowercase() == LAKE),
+        "the lake is not on the list of the models that show nothing"
     );
     let mut shots = Shots {
         renderer: OffscreenRenderer::new().expect("a graphics device"),
@@ -2082,7 +2085,43 @@ fn the_water_of_a_real_game() {
     houses_picture(&mut h, &mut shots, centre);
 }
 
-/// Reads every model of the installed game and prints the ones that show no pixel: all of them keep their box.
+/// The largest alpha among the pictures of the surfaces of a model that have triangles, each as it is sent: below the
+/// rule's solid alpha for every one of them when the model has nothing that is not see-through.
+fn largest_alpha(scene: &ModelScene) -> u8 {
+    let mut used = vec![false; scene.scene.surfaces.len()];
+    for triangle in &scene.scene.triangles {
+        if let Some(slot) = used.get_mut(triangle.surface) {
+            *slot = true;
+        }
+    }
+    let mut largest = 0_u8;
+    for (used, surface) in used.iter().zip(&scene.scene.surfaces) {
+        if !used {
+            continue;
+        }
+        match surface {
+            Surface::Texture(picture) => {
+                // the largest level as it is sent, which is what the rule reads
+                let levels = ModelTexture::new(picture);
+                for pixel in levels
+                    .levels()
+                    .first()
+                    .into_iter()
+                    .flat_map(|level| level.pixels())
+                {
+                    let [_, _, _, alpha] = pixel.0;
+                    largest = largest.max(alpha);
+                }
+            }
+            Surface::Colour([_, _, _, alpha]) => largest = largest.max(*alpha),
+            // a layered surface is never see-through
+            _ => {}
+        }
+    }
+    largest
+}
+
+/// Reads every model of the installed game and prints the ones without a solid pixel: all of them keep their box.
 fn see_through_models(app: &NavesApp) -> Vec<String> {
     let read = app.browser.shared().expect("the models");
     let mut reader = read.catalog.reader();
@@ -2094,7 +2133,14 @@ fn see_through_models(app: &NavesApp) -> Vec<String> {
         match reader.read(&model.path) {
             Ok(scene) => match ModelMesh::from_scene(&scene.scene, scene.centre) {
                 Ok(_) => {}
-                Err(MeshError::Invisible) => seen_through.push(model.path.clone()),
+                Err(MeshError::Invisible) => {
+                    println!(
+                        "  nothing of it shows: {} (largest alpha {})",
+                        model.path,
+                        largest_alpha(&scene)
+                    );
+                    seen_through.push(model.path.clone());
+                }
                 Err(error) => unreadable.push(format!("{}: {error}", model.path)),
             },
             Err(error) => unreadable.push(error.to_string()),
@@ -2114,9 +2160,6 @@ fn see_through_models(app: &NavesApp) -> Vec<String> {
         unreadable.len(),
         seen_through.len()
     );
-    for path in &seen_through {
-        println!("  nothing of it shows: {path}");
-    }
     for path in &unreadable {
         println!("  does not read: {path}");
     }
@@ -2145,6 +2188,15 @@ fn water_picture(h: &mut Harness<'_, NavesApp>, shots: &mut Shots, centre: (f64,
         .filter(|path| path.to_lowercase().contains("water"))
         .collect();
     println!("{} models of the water in view: {held:?}", held.len());
+    // the surface of a river, a lake or a pond keeps its box: none of the ponds may be a model here
+    let ponds: Vec<&String> = held
+        .iter()
+        .filter(|path| path.to_lowercase().starts_with(PONDS))
+        .collect();
+    assert!(
+        ponds.is_empty(),
+        "the view holds a model of a pond: {ponds:?}"
+    );
     shots.settle(&scene, &camera, BIG);
     let picture = shots
         .renderer
@@ -2195,6 +2247,11 @@ fn houses_picture(h: &mut Harness<'_, NavesApp>, shots: &mut Shots, centre: (f64
         shots.renderer.boxes_drawn()
     );
 }
+
+/// The model of a lake: it has no solid pixel in its pictures and keeps its box. The folder of the ponds as a model path
+/// prefix.
+const LAKE: &str = "dz\\water\\ponds\\lake_50x50.p3d";
+const PONDS: &str = "dz\\water\\ponds\\";
 
 /// The picture for the corner of the map, and how far it reaches, in metres.
 const CORNER_SIZE: (u32, u32) = (1200, 675);

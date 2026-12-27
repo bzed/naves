@@ -26,8 +26,9 @@ const MAX_TRIANGLES: usize = 1_000_000;
 /// The colour of a surface without a picture.
 const GREY: [u8; 4] = [128, 128, 128, 255];
 
-/// The alpha from which the shader draws a pixel: what is below one half is left out.
-const HALF_OPAQUE: u8 = 128;
+/// The alpha from which a pixel is solid: seven eighths of the way to opaque. A picture without a single one of them is
+/// see-through everywhere or holds no colour, as the picture of water, glass or smoke does.
+const SOLID: u8 = 224;
 
 /// The normal of a corner that has none of its own and whose face has none either: straight up.
 const UP: [f32; 3] = [0.0, 1.0, 0.0];
@@ -203,7 +204,7 @@ impl ModelMesh {
     /// [`MeshError::Empty`] for a scene without a triangle, [`MeshError::BadSurface`] for a triangle that names a
     /// surface the scene does not have, [`MeshError::NotFinite`] for a point or a texture coordinate that is not a
     /// number, [`MeshError::TooLarge`] for a model with more than 1,000,000 triangles, and [`MeshError::Invisible`]
-    /// for one that shows no pixel at all.
+    /// for one without a single solid pixel in its pictures.
     pub fn from_scene(scene: &Scene, centre: [f32; 3]) -> Result<ModelMesh, MeshError> {
         if scene.triangles.is_empty() {
             return Err(MeshError::Empty);
@@ -380,9 +381,10 @@ pub enum MeshError {
     /// The model has more triangles than the view can take.
     #[error("the model has more than 1,000,000 triangles")]
     TooLarge,
-    /// Nothing of the model is drawn: the shader leaves out every pixel of every surface that has triangles. The
-    /// surface of a river or of a lake is like that, and its box says more than it does.
-    #[error("the model has nothing that is not see-through")]
+    /// Nothing of the model is drawn: not one of the pictures of its surfaces that have triangles has a solid pixel, so
+    /// they are see-through everywhere or hold no colour at all. The surface of a river, a lake or a pond is like that,
+    /// and its box says more than it does.
+    #[error("the model has no solid pixel in its pictures: they are see-through or hold no colour")]
     Invisible,
 }
 
@@ -463,23 +465,24 @@ fn look(surface: &Surface, textures: &mut Textures) -> SurfaceLook {
     }
 }
 
-/// Whether `surface` draws a pixel: a layered one always, because a layer ignores the alpha of its picture, and a
-/// plain one when its picture has a pixel that the shader draws.
+/// Whether `surface` can show a pixel: a layered one always, because a layer ignores the alpha of its picture, and a
+/// plain one when its picture has a solid pixel.
 fn shows(surface: &MeshSurface, textures: &[Arc<ModelTexture>]) -> bool {
     match &surface.look {
         SurfaceLook::Layers { .. } => true,
         SurfaceLook::Plain(use_of) => textures
             .get(use_of.texture)
             .and_then(|texture| texture.levels.first())
-            .is_some_and(shows_a_pixel),
+            .is_some_and(has_a_solid_pixel),
     }
 }
 
-/// Whether the shader draws a pixel of `picture`: one that is at least [`HALF_OPAQUE`].
-fn shows_a_pixel(picture: &RgbaImage) -> bool {
+/// Whether `picture` has a pixel that is at least [`SOLID`]. A cut-out picture has them; a picture whose alpha is noise
+/// around one half has none, which is what makes it water, glass or smoke.
+fn has_a_solid_pixel(picture: &RgbaImage) -> bool {
     picture.pixels().any(|pixel| {
         let [_, _, _, alpha] = pixel.0;
-        alpha >= HALF_OPAQUE
+        alpha >= SOLID
     })
 }
 

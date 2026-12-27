@@ -192,7 +192,7 @@ All notable changes to this project are documented here. The format follows
   and the one under the pointer and the selected ones are highlighted. They stay while the roads are built again with
   **Ctrl+R**.
 - The 3D view shows buildings and props, also those of mods, with their shape and textures instead of a plain box. A
-  prop with nothing that is not see-through, such as the surface of a river or of a lake, keeps its box.
+  model without a single solid pixel in its pictures, such as the surface of a river, a lake or a pond, keeps its box.
 - The *Models* button under the rose of the 3D view switches them back to plain boxes and on again, and the choice is
   kept in `settings.toml` (`[map] plain_boxes`). While it is off, the view reads no model at all.
 - The 3D view shows the forest objects (with the layer *Objects*) and the rocks (with the layer *Trees*) as boxes too.
