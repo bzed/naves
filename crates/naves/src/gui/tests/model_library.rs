@@ -30,7 +30,7 @@ use crate::gui::edit::hit::Target;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::testing::HANG_GUARD;
 use crate::gui::trees::TreeIndex;
-use crate::gui::viewport::model_library::{MEMORY, ModelLibrary, ModelSource};
+use crate::gui::viewport::model_library::{MEMORY, ModelLibrary, ModelSource, Refusal};
 use crate::gui::viewport::stand_ins::GHOST;
 use crate::gui::viewport::terrain::screen_of;
 use crate::gui::viewport::{ViewFocus, WorldPoint};
@@ -48,7 +48,7 @@ enum Answer {
     /// The model.
     Mesh(ModelMesh),
     /// The failure that a damaged file gives.
-    Failed(String),
+    Failed(Refusal),
     /// The panic that a damaged file gives the reader.
     Panic,
     /// The model, and then the panic of a reader that dies while it puts it away.
@@ -121,7 +121,7 @@ impl ModelSource for Fake {
     fn serve(
         &self,
         jobs: &mut dyn Iterator<Item = Arc<str>>,
-        done: &mut dyn FnMut(Arc<str>, Result<ModelMesh, String>),
+        done: &mut dyn FnMut(Arc<str>, Result<ModelMesh, Refusal>),
     ) {
         self.served.fetch_add(1, Ordering::SeqCst);
         for path in jobs {
@@ -526,7 +526,9 @@ fn a_failed_model_is_not_read_again_and_told_once() {
         library.want(std::slice::from_ref(&broken));
         wait_until("the model to be read", || fake.asked().len() == 1);
         answer
-            .send(Answer::Failed("the model is damaged".to_string()))
+            .send(Answer::Failed(Refusal::Unreadable(
+                "the model is damaged".to_string(),
+            )))
             .ok();
         until(&mut library, "the failure", |library| !library.is_reading());
         for _ in 0..5 {
@@ -792,7 +794,9 @@ fn a_model_that_failed_takes_no_room() {
     // the one that went breaks the reader when it is read again
     library.want(std::slice::from_ref(&broken));
     broken_answer
-        .send(Answer::Failed("the model is damaged".to_string()))
+        .send(Answer::Failed(Refusal::Unreadable(
+            "the model is damaged".to_string(),
+        )))
         .ok();
     until(&mut library, "the failure", |library| !library.is_reading());
     assert!(library.triangles(&broken).is_none(), "it keeps its box");

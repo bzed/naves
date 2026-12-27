@@ -37,7 +37,9 @@ they come from stages of the material that the window does not read (see *Colour
 - Nine models, 232 151 triangles, all nine were read in 0.2 s. Radeon RX 9070 XT and the Radeon 610M of the processor,
   RADV, release build.
 - The village: 400 houses of the game, 31 different models cycling over them, 30 m apart in a 20 by 20 square around
-  the busiest place of the road network of the copy, (5685.92, 5227.99), each turned a little. Every run works on a
+  the busiest place of the road network of the copy, (5685.92, 5227.99), each turned a little. Two of the 31 are no
+  houses but parts from `houses\proxy\`, the set of windows of a house and the boards of a pub, which `house_models`
+  leaves out since the final review: the village measured has 29 houses and these two parts. Every run works on a
   fresh copy of the example, and the test removes what an earlier run placed before it places its own, as a user would;
   after placing, the project holds exactly 400 placed objects (asserted). The view held 31 to 33 models at the end: the
   31 of the houses and up to two of the project's own that stood in the same picture, 31.3 MB of geometry and 94.1 MB of

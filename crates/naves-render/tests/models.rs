@@ -285,6 +285,28 @@ fn an_all_clear_block_keeps_its_colour() {
 }
 
 #[test]
+fn the_leftover_column_and_row_of_an_odd_side_are_halved_in() {
+    // a picture of three pixels a side halves to one, and the third pixel belongs to no block of two: it must not be
+    // dropped, and its part of the colour is a third
+    let wide = |mut image: RgbaImage| {
+        image.put_pixel(2, 0, Rgba([201, 102, 51, 255]));
+        let texture = ModelTexture::new(&image);
+        assert_eq!(texture.levels()[1].dimensions(), (1, 1));
+        *texture.levels()[1].get_pixel(0, 0)
+    };
+    let black = |width, height| RgbaImage::from_pixel(width, height, Rgba([0, 0, 0, 255]));
+    assert_eq!(wide(black(3, 1)), Rgba([67, 34, 17, 255]), "3 x 1");
+    let mut tall = black(1, 3);
+    tall.put_pixel(0, 2, Rgba([201, 102, 51, 255]));
+    let texture = ModelTexture::new(&tall);
+    assert_eq!(texture.levels()[1].dimensions(), (1, 1));
+    assert_eq!(
+        *texture.levels()[1].get_pixel(0, 0),
+        Rgba([67, 34, 17, 255])
+    );
+}
+
+#[test]
 fn a_layer_keeps_the_colour_of_clear_pixels() {
     // A layer ignores the alpha of its picture, so it must keep the colour under a clear pixel.
     let clear = Arc::new(RgbaImage::from_pixel(8, 8, Rgba([0, 200, 100, 0])));
@@ -465,7 +487,15 @@ fn a_missing_first_layer_is_replaced() {
 
 #[test]
 fn no_layer_is_grey() {
-    let layered = Layered::new([None, None, None, None], None);
+    // with a mask as well: it blends no layer, so its picture is not taken into the list
+    let layered = Layered::new(
+        [None, None, None, None],
+        Some(TextureMap::new(
+            LayerImage::Texture(picture(4, [255, 0, 0])),
+            UvSet::First,
+            UvTransform::IDENTITY,
+        )),
+    );
     let scene = Scene::new(
         vec![triangle(FLAT, 0)],
         vec![Surface::Layered(Box::new(layered))],
@@ -477,6 +507,95 @@ fn no_layer_is_grey() {
         Some(Rgba([128, 128, 128, 255]))
     );
     assert_eq!(mesh.textures()[use_of.texture].levels().len(), 1);
+    assert_eq!(mesh.textures().len(), 1, "the mask picture is not used");
+}
+
+/// A picture of one colour and one alpha everywhere.
+fn clear(side: u32, rgba: [u8; 4]) -> Arc<RgbaImage> {
+    Arc::new(RgbaImage::from_pixel(side, side, Rgba(rgba)))
+}
+
+/// A picture of one colour and the alpha `alpha` in its lower right pixel only.
+fn one_opaque_pixel(alpha: u8) -> Arc<RgbaImage> {
+    let mut image = RgbaImage::from_pixel(4, 4, Rgba([200, 100, 50, 0]));
+    image.put_pixel(3, 3, Rgba([200, 100, 50, alpha]));
+    Arc::new(image)
+}
+
+#[test]
+fn a_model_that_is_see_through_everywhere_is_an_error() {
+    // the surface of a river or of a lake: the shader leaves out every pixel, so its box says more than it does
+    let scene = Scene::new(
+        vec![triangle(FLAT, 0)],
+        vec![Surface::Texture(clear(4, [200, 100, 50, 0]))],
+    );
+    assert!(matches!(
+        ModelMesh::from_scene(&scene, [0.0; 3]),
+        Err(MeshError::Invisible)
+    ));
+}
+
+#[test]
+fn one_opaque_pixel_is_a_mesh() {
+    let of = |alpha| {
+        Scene::new(
+            vec![triangle(FLAT, 0)],
+            vec![Surface::Texture(one_opaque_pixel(alpha))],
+        )
+    };
+    assert_eq!(mesh(&of(255)).unwrap().surfaces().len(), 1);
+    // the shader leaves out what is below one half: exactly one half is drawn
+    assert!(mesh(&of(128)).is_ok(), "one half opaque is drawn");
+    assert!(matches!(mesh(&of(127)), Err(MeshError::Invisible)));
+}
+
+#[test]
+fn a_see_through_surface_beside_an_opaque_one_is_a_mesh() {
+    let scene = Scene::new(
+        vec![triangle(FLAT, 0), triangle(FLAT, 1)],
+        vec![
+            Surface::Texture(clear(4, [200, 100, 50, 0])),
+            colour([10, 20, 30]),
+        ],
+    );
+    let mesh = mesh(&scene).unwrap();
+    assert_eq!(mesh.surfaces().len(), 2);
+}
+
+#[test]
+fn a_clear_colour_is_see_through() {
+    let scene = Scene::new(
+        vec![triangle(FLAT, 0)],
+        vec![Surface::Colour([10, 20, 30, 0])],
+    );
+    assert!(matches!(
+        ModelMesh::from_scene(&scene, [0.0; 3]),
+        Err(MeshError::Invisible)
+    ));
+}
+
+#[test]
+fn a_layered_surface_is_never_see_through() {
+    // a layer ignores the alpha of its picture, so a `Multi` material draws though all its pictures are clear
+    let layered = Layered::new(
+        [
+            Some(TextureMap::new(
+                LayerImage::Texture(clear(4, [10, 20, 30, 0])),
+                UvSet::First,
+                UvTransform::IDENTITY,
+            )),
+            None,
+            None,
+            None,
+        ],
+        None,
+    );
+    let scene = Scene::new(
+        vec![triangle(FLAT, 0)],
+        vec![Surface::Layered(Box::new(layered))],
+    );
+    let mesh = mesh(&scene).unwrap();
+    assert_eq!(mesh.surfaces().len(), 1);
 }
 
 #[test]

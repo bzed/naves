@@ -26,6 +26,9 @@ const MAX_TRIANGLES: usize = 1_000_000;
 /// The colour of a surface without a picture.
 const GREY: [u8; 4] = [128, 128, 128, 255];
 
+/// The alpha from which the shader draws a pixel: what is below one half is left out.
+const HALF_OPAQUE: u8 = 128;
+
 /// The normal of a corner that has none of its own and whose face has none either: straight up.
 const UP: [f32; 3] = [0.0, 1.0, 0.0];
 
@@ -199,7 +202,8 @@ impl ModelMesh {
     ///
     /// [`MeshError::Empty`] for a scene without a triangle, [`MeshError::BadSurface`] for a triangle that names a
     /// surface the scene does not have, [`MeshError::NotFinite`] for a point or a texture coordinate that is not a
-    /// number, and [`MeshError::TooLarge`] for a model with more than 1,000,000 triangles.
+    /// number, [`MeshError::TooLarge`] for a model with more than 1,000,000 triangles, and [`MeshError::Invisible`]
+    /// for one that shows no pixel at all.
     pub fn from_scene(scene: &Scene, centre: [f32; 3]) -> Result<ModelMesh, MeshError> {
         if scene.triangles.is_empty() {
             return Err(MeshError::Empty);
@@ -277,6 +281,13 @@ impl ModelMesh {
             });
         }
 
+        if !surfaces
+            .iter()
+            .any(|surface| shows(surface, &textures.list))
+        {
+            return Err(MeshError::Invisible);
+        }
+
         Ok(ModelMesh {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             vertices,
@@ -310,7 +321,8 @@ impl ModelMesh {
         &self.surfaces
     }
 
-    /// The pictures that a surface uses; a picture that several surfaces use is one entry.
+    /// The pictures that a surface uses; a picture that several surfaces use is one entry, and one that a surface uses
+    /// both plain and as a layer or a mask is two.
     #[must_use]
     pub fn textures(&self) -> &[Arc<ModelTexture>] {
         &self.textures
@@ -368,6 +380,10 @@ pub enum MeshError {
     /// The model has more triangles than the view can take.
     #[error("the model has more than 1,000,000 triangles")]
     TooLarge,
+    /// Nothing of the model is drawn: the shader leaves out every pixel of every surface that has triangles. The
+    /// surface of a river or of a lake is like that, and its box says more than it does.
+    #[error("the model has nothing that is not see-through")]
+    Invisible,
 }
 
 /// The bits of a vertex, for finding the corners that are the same.
@@ -447,14 +463,34 @@ fn look(surface: &Surface, textures: &mut Textures) -> SurfaceLook {
     }
 }
 
+/// Whether `surface` draws a pixel: a layered one always, because a layer ignores the alpha of its picture, and a
+/// plain one when its picture has a pixel that the shader draws.
+fn shows(surface: &MeshSurface, textures: &[Arc<ModelTexture>]) -> bool {
+    match &surface.look {
+        SurfaceLook::Layers { .. } => true,
+        SurfaceLook::Plain(use_of) => textures
+            .get(use_of.texture)
+            .and_then(|texture| texture.levels.first())
+            .is_some_and(shows_a_pixel),
+    }
+}
+
+/// Whether the shader draws a pixel of `picture`: one that is at least [`HALF_OPAQUE`].
+fn shows_a_pixel(picture: &RgbaImage) -> bool {
+    picture.pixels().any(|pixel| {
+        let [_, _, _, alpha] = pixel.0;
+        alpha >= HALF_OPAQUE
+    })
+}
+
 /// The look of a `Multi` material: its layers and the mask that blends them.
 fn layered_look(layered: &Layered, textures: &mut Textures) -> SurfaceLook {
     let mut layers: [Option<TextureUse>; 4] = [None; 4];
     for (slot, layer) in layers.iter_mut().zip(&layered.layers) {
         *slot = layer.as_ref().map(|map| use_of(map, textures));
     }
-    let mask = layered.mask.as_ref().map(|map| use_of(map, textures));
-    // Without any layer the surface is grey; a missing first layer is replaced by the first one that is there.
+    // Without any layer the surface is grey, and a mask would blend nothing; a missing first layer is replaced by the
+    // first one that is there.
     let Some(first) = layers.iter().flatten().next().copied() else {
         return SurfaceLook::Plain(plain(textures.of_colour(GREY)));
     };
@@ -463,6 +499,7 @@ fn layered_look(layered: &Layered, textures: &mut Textures) -> SurfaceLook {
     {
         *slot = Some(first);
     }
+    let mask = layered.mask.as_ref().map(|map| use_of(map, textures));
     SurfaceLook::Layers { layers, mask }
 }
 

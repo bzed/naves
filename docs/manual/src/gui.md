@@ -269,7 +269,7 @@ These stay boxes, as large as the model:
 |---|---|
 | Light sand | A building or a military structure that is not read yet, or cannot be read |
 | Dark green | Trees, bushes and other plants |
-| Blue | A prop that is not read yet, or cannot be read |
+| Blue | A prop that is not read yet, or cannot be read, and the surface of a river, a lake or a pond |
 | Light grey-blue | Bridges and bridge panels |
 | Almost black, flat on the ground | Road pieces and junctions |
 | Grey, 1 m, with an orange diamond over it | A model that neither the game nor the chosen mods have, nor the [plants of Náves](#every-model-of-the-game) |
@@ -277,15 +277,17 @@ These stay boxes, as large as the model:
 A model becomes a box again when it is too far to be seen at all: where its longest side is shorter than 12 pixels on
 the screen, the box says what stands there and the model is not read at all. A model that is being read, one that could
 not be read (a file that is damaged or missing), and one beyond what a frame may draw (10 million triangles of models) or
-beyond the memory for them (512 MiB, about a hundred large houses) keeps its box as well. The nearest models come first;
-where the memory fills, the models that are out of sight go first, the one that has been out of sight longest before the
-others, and then the farthest of those that are in sight, and a model that went is not read again while there is no room
-for it. Nothing of this is in a file: the view reads the models from the game and the mods.
+beyond the memory for them (512 MiB, about a hundred large houses) keeps its box as well. So does one with nothing that
+is not see-through, such as the surface of a river or of a lake: every pixel of its pictures is below one half opaque, so
+the view would draw nothing there and the box says more. The nearest models come first; where the memory fills, the
+models that are out of sight go first, the one that has been out of sight longest before the others, and then the
+farthest of those that are in sight, and a model that went is not read again while there is no room for it. Nothing of
+this is in a file: the view reads the models from the game and the mods.
 
 The **Models** button under the compass rose switches the models off and on again. While it is off, every object is
 drawn as its box and no new model is read. The button shows a house from the front, with a bar in the accent blue along
-its lower edge, while the models are on; while they are off it is a plain cube. What was read comes back at once, and
-the choice is kept for the next start, in [the settings file](settings.md#the-file).
+its lower edge, while the models are on; while they are off it is a plain cube. Switching them on again brings back at
+once what was read, and the choice is kept for the next start, in [the settings file](settings.md#the-file).
 
 Road pieces and junctions lie on the ground by their four corners. In the game they follow the ground everywhere; the
 view draws them over the ground between the corners where that is up to 43 cm higher. Far away, where the ground is drawn

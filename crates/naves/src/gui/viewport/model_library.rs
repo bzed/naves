@@ -10,13 +10,14 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui;
-use naves_render::{LoadedModels, ModelMesh, ModelTexture};
+use naves_render::{LoadedModels, MeshError, ModelMesh, ModelTexture};
 
 use crate::gui::models::Read;
 
@@ -26,13 +27,38 @@ pub const MEMORY: u64 = 512 * 1024 * 1024;
 /// The jobs that one thread has at once.
 const JOBS_PER_THREAD: usize = 2;
 
+/// Why a model stays a box, and how loud the log says it.
+#[derive(Debug)]
+pub enum Refusal {
+    /// Nothing of the model is drawn, as of the surface of a river or of a lake: that is ordinary, so the log says it
+    /// at debug level only.
+    Invisible(String),
+    /// The model cannot be read, or it is damaged: one warning for it.
+    Unreadable(String),
+}
+
+impl Refusal {
+    /// Whether the log says it as a warning rather than at debug level.
+    fn is_loud(&self) -> bool {
+        matches!(self, Refusal::Unreadable(_))
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refusal::Invisible(why) | Refusal::Unreadable(why) => write!(f, "{why}"),
+        }
+    }
+}
+
 /// Where the models come from.
 pub trait ModelSource: Send + Sync {
     /// Reads each of `jobs` and hands it to `done`, until there are no more.
     fn serve(
         &self,
         jobs: &mut dyn Iterator<Item = Arc<str>>,
-        done: &mut dyn FnMut(Arc<str>, Result<ModelMesh, String>),
+        done: &mut dyn FnMut(Arc<str>, Result<ModelMesh, Refusal>),
     );
 }
 
@@ -40,16 +66,25 @@ impl ModelSource for Read {
     fn serve(
         &self,
         jobs: &mut dyn Iterator<Item = Arc<str>>,
-        done: &mut dyn FnMut(Arc<str>, Result<ModelMesh, String>),
+        done: &mut dyn FnMut(Arc<str>, Result<ModelMesh, Refusal>),
     ) {
         // one reader for all the jobs of this call: it keeps the headers of the archives it read
         let mut reader = self.catalog.reader();
         for path in jobs {
             let result = match reader.read(&path) {
-                Ok(scene) => ModelMesh::from_scene(&scene.scene, scene.centre)
-                    .map_err(|error| format!("{path}: {error}")),
+                Ok(scene) => match ModelMesh::from_scene(&scene.scene, scene.centre) {
+                    Ok(mesh) => Ok(mesh),
+                    // a model that nobody can see keeps its box like one that does not read, and quietly
+                    Err(error) => {
+                        let why = format!("{path}: {error}");
+                        Err(match error {
+                            MeshError::Invisible => Refusal::Invisible(why),
+                            _ => Refusal::Unreadable(why),
+                        })
+                    }
+                },
                 // both errors of the reader name the model in the game and mean the same: it stays a box
-                Err(error) => Err(error.to_string()),
+                Err(error) => Err(Refusal::Unreadable(error.to_string())),
             };
             done(path, result);
         }
@@ -133,8 +168,8 @@ pub struct ModelLibrary {
     /// The pictures of the loaded models, by the hash of a picture: equal pictures are held once.
     shared: BTreeMap<u64, Vec<Arc<ModelTexture>>>,
     /// What the threads sent, and the end of it that they clone.
-    results: Receiver<(Arc<str>, Result<ModelMesh, String>)>,
-    result_tx: Sender<(Arc<str>, Result<ModelMesh, String>)>,
+    results: Receiver<(Arc<str>, Result<ModelMesh, Refusal>)>,
+    result_tx: Sender<(Arc<str>, Result<ModelMesh, Refusal>)>,
     /// Counts the calls of [`ModelLibrary::want`].
     wanted_at: u64,
     /// When each model was wanted last: the ones that were not wanted longest go first.
@@ -195,9 +230,13 @@ impl ModelLibrary {
                     self.sizes.insert(Arc::clone(&path), Footprint::of(&mesh));
                     Arc::make_mut(&mut self.loaded).insert(path, Arc::new(mesh));
                 }
-                Err(why) => {
+                Err(refusal) => {
                     // once: a model that is not read again has nothing to tell about later
-                    tracing::warn!("the model {path} stays a box: {why}");
+                    if refusal.is_loud() {
+                        tracing::warn!("the model {path} stays a box: {refusal}");
+                    } else {
+                        tracing::debug!("the model {path} stays a box: {refusal}");
+                    }
                     self.failed.insert(path);
                 }
             }
@@ -252,7 +291,7 @@ impl ModelLibrary {
     }
 
     /// The next result that a thread sent, when there is one; its job is done.
-    fn next(&mut self) -> Option<(Arc<str>, Result<ModelMesh, String>)> {
+    fn next(&mut self) -> Option<(Arc<str>, Result<ModelMesh, Refusal>)> {
         while let Ok((path, result)) = self.results.try_recv() {
             let Some(&thread) = self.reading.get(&path) else {
                 continue;
@@ -490,7 +529,7 @@ impl Iterator for Jobs<'_> {
 /// the models of a thread, so that the headers of an archive are read once for them.
 fn serve_models(
     source: &dyn ModelSource,
-    results: &Sender<(Arc<str>, Result<ModelMesh, String>)>,
+    results: &Sender<(Arc<str>, Result<ModelMesh, Refusal>)>,
     queue: &Receiver<Arc<str>>,
     ctx: &egui::Context,
 ) {
@@ -533,7 +572,10 @@ fn serve_models(
             continue;
         }
         results
-            .send((path, Err("the reader failed on it".to_string())))
+            .send((
+                path,
+                Err(Refusal::Unreadable("the reader failed on it".to_string())),
+            ))
             .ok();
         ctx.request_repaint();
     }

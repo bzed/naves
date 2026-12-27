@@ -29,9 +29,9 @@ use naves_core::render::MapLayer;
 use naves_export::generate::Generated;
 use naves_export::model_catalog::{Category, ModelCatalog, ModelInfo};
 use naves_render::{
-    Camera, DVec3, Ground, Instance, LoadedModels, MIN_PIXELS, Marks, ModelMesh, ModelVertex,
-    ObjectKey, ObjectSet, Objects, OffscreenRenderer, Scene, StandInKind, TRIANGLE_BUDGET, Terrain,
-    Tiling, choose_models,
+    Camera, DVec3, Ground, Instance, LoadedModels, MIN_PIXELS, Marks, MeshError, ModelMesh,
+    ModelVertex, ObjectKey, ObjectSet, Objects, OffscreenRenderer, Scene, StandInKind,
+    TRIANGLE_BUDGET, Terrain, Tiling, choose_models,
 };
 
 use super::gizmo_tool::{gizmo, take};
@@ -1474,7 +1474,8 @@ const SIDE: u32 = 20;
 /// The rows of the village that fills the triangle budget: 20 columns of 30 are 600 houses.
 const ROWS_FULL: u32 = 30;
 
-/// The paths of the models of the houses of the game.
+/// The paths of the models of the houses of the game. The folder `houses\\proxy\\` holds parts of houses, such as the set
+/// of windows of one or the boards of a pub, which stand in that folder but are no houses.
 fn house_models(app: &NavesApp) -> Vec<String> {
     let read = app.browser.shared().expect("the models");
     let houses = "dz\\structures\\residential\\houses\\";
@@ -1482,7 +1483,7 @@ fn house_models(app: &NavesApp) -> Vec<String> {
         .catalog
         .models()
         .iter()
-        .filter(|model| model.path.contains(houses))
+        .filter(|model| model.path.contains(houses) && !model.path.contains("\\proxy\\"))
         .map(|model| model.path.clone())
         .collect();
     found.sort();
@@ -2056,4 +2057,202 @@ fn nearest(scene: &Scene, centre: (f64, f64)) -> Instance {
         .map(|(_, instance)| *instance)
         .expect("a house of the village");
     house.clone()
+}
+
+/// The models of the installed game that show no pixel at all, and the water of the example map in the 3D view: its
+/// surface keeps the box, because nothing of it is drawn, while the beds around it are models.
+#[test]
+#[ignore = "needs DayZ"]
+fn the_water_of_a_real_game() {
+    let mut h = open_in_3d();
+    let seen_through = see_through_models(h.state());
+    assert!(
+        !seen_through.is_empty(),
+        "no model of the game is see-through"
+    );
+    let mut shots = Shots {
+        renderer: OffscreenRenderer::new().expect("a graphics device"),
+        out: env_path("NAVES_3D_OUT"),
+    };
+    println!("adapter: {}", shots.renderer.adapter_name());
+    let centre = busiest_water(h.state());
+    println!("the water of the map around {centre:?}");
+    water_picture(&mut h, &mut shots, centre);
+    let centre = busiest_place(h.state());
+    houses_picture(&mut h, &mut shots, centre);
+}
+
+/// Reads every model of the installed game and prints the ones that show no pixel: all of them keep their box.
+fn see_through_models(app: &NavesApp) -> Vec<String> {
+    let read = app.browser.shared().expect("the models");
+    let mut reader = read.catalog.reader();
+    let models = read.catalog.models();
+    let start = Instant::now();
+    let mut seen_through: Vec<String> = Vec::new();
+    let mut unreadable = Vec::new();
+    for (n, model) in models.iter().enumerate() {
+        match reader.read(&model.path) {
+            Ok(scene) => match ModelMesh::from_scene(&scene.scene, scene.centre) {
+                Ok(_) => {}
+                Err(MeshError::Invisible) => seen_through.push(model.path.clone()),
+                Err(error) => unreadable.push(format!("{}: {error}", model.path)),
+            },
+            Err(error) => unreadable.push(error.to_string()),
+        }
+        if n % 1000 == 0 {
+            println!(
+                "{n} of {} models read, {:.0} s",
+                models.len(),
+                start.elapsed().as_secs_f64()
+            );
+        }
+    }
+    println!(
+        "{} models of the game read in {:.0} s: {} that do not read, {} that nothing of shows",
+        models.len(),
+        start.elapsed().as_secs_f64(),
+        unreadable.len(),
+        seen_through.len()
+    );
+    for path in &seen_through {
+        println!("  nothing of it shows: {path}");
+    }
+    for path in &unreadable {
+        println!("  does not read: {path}");
+    }
+    seen_through
+}
+
+/// Puts the view on the water around `centre`, reads its models and saves them as `final-water.png`.
+fn water_picture(h: &mut Harness<'_, NavesApp>, shots: &mut Shots, centre: (f64, f64)) {
+    h.state_mut().views.active_mut().set_focus(ViewFocus {
+        center: WorldPoint {
+            x: centre.0,
+            y: centre.1,
+        },
+        span_m: WATER_SPAN_M,
+    });
+    h.run_steps(3);
+    let seconds = wait_for_the_models(h);
+    println!("the models of the water: {seconds:.1} s");
+    let scene = h.state().views.active().scene().expect("a scene");
+    let camera = h.state().views.active().camera().expect("a camera");
+    let scene = scene.read().expect("the scene");
+    let held: Vec<String> = scene
+        .models
+        .keys()
+        .map(ToString::to_string)
+        .filter(|path| path.to_lowercase().contains("water"))
+        .collect();
+    println!("{} models of the water in view: {held:?}", held.len());
+    shots.settle(&scene, &camera, BIG);
+    let picture = shots
+        .renderer
+        .render(&scene, &camera, SIZE)
+        .expect("a picture");
+    picture
+        .save(shots.out.join("final-water.png"))
+        .expect("a picture");
+    println!(
+        "final-water: {} models drawn with {} triangles, {} boxes",
+        shots.renderer.models_drawn(),
+        shots.renderer.triangles_drawn(),
+        shots.renderer.boxes_drawn()
+    );
+}
+
+/// Puts a few houses of the game around `centre`, reads their models and saves the picture for the corner as
+/// `switch-background.png`.
+fn houses_picture(h: &mut Harness<'_, NavesApp>, shots: &mut Shots, centre: (f64, f64)) {
+    let houses = house_models(h.state());
+    println!("{} houses of the game around {centre:?}", houses.len());
+    village(h, centre, &houses, 5, 5);
+    h.state_mut().views.active_mut().set_focus(ViewFocus {
+        center: WorldPoint {
+            x: centre.0,
+            y: centre.1,
+        },
+        span_m: CORNER_SPAN_M,
+    });
+    h.run_steps(3);
+    let seconds = wait_for_the_models(h);
+    println!("the models of the houses: {seconds:.1} s");
+    let scene = h.state().views.active().scene().expect("a scene");
+    let camera = h.state().views.active().camera().expect("a camera");
+    let scene = scene.read().expect("the scene");
+    shots.settle(&scene, &camera, CORNER_SIZE);
+    let picture = shots
+        .renderer
+        .render(&scene, &camera, CORNER_SIZE)
+        .expect("a picture");
+    picture
+        .save(shots.out.join("switch-background.png"))
+        .expect("a picture");
+    println!(
+        "switch-background: {} models drawn with {} triangles, {} boxes",
+        shots.renderer.models_drawn(),
+        shots.renderer.triangles_drawn(),
+        shots.renderer.boxes_drawn()
+    );
+}
+
+/// The picture for the corner of the map, and how far it reaches, in metres.
+const CORNER_SIZE: (u32, u32) = (1200, 675);
+const CORNER_SPAN_M: f64 = 220.0;
+
+/// How far the water around a place of the picture reaches, in metres, and how far the picture of the water reaches.
+const WATER_AROUND_M: f64 = 120.0;
+const WATER_SPAN_M: f64 = 300.0;
+
+/// Where on the map a lake, a river and a bed of a stream lie closest together, and what is around it there.
+fn busiest_water(app: &NavesApp) -> (f64, f64) {
+    let generated = app.generated_roads().expect("the roads are built");
+    // 0 a lake, 1 another surface of water, 2 a bed
+    let kind = |model: &str| {
+        let model = model.to_lowercase();
+        if !model.starts_with("dz\\water\\") {
+            return None;
+        }
+        if model.contains("streambed") {
+            Some(2)
+        } else if model.contains("lake") {
+            Some(0)
+        } else {
+            Some(1)
+        }
+    };
+    let pieces: Vec<(f64, f64, usize)> = generated
+        .objects
+        .iter()
+        .filter_map(|object| kind(&object.model).map(|kind| (object.x, object.y, kind)))
+        .collect();
+    let count = |kind: usize| pieces.iter().filter(|piece| piece.2 == kind).count();
+    println!(
+        "{} pieces of water on the map: {} of lakes, {} of rivers and streams, {} beds",
+        pieces.len(),
+        count(0),
+        count(1),
+        count(2)
+    );
+    let around = pieces.iter().map(|(x, y, _)| {
+        let mut near = [0_usize; 3];
+        for (other_x, other_y, other_kind) in &pieces {
+            if (other_x - x).hypot(other_y - y) < WATER_AROUND_M {
+                near[*other_kind] += 1;
+            }
+        }
+        (*x, *y, near)
+    });
+    let (x, y, [lakes, surfaces, beds]) = around
+        .max_by_key(|(_, _, near)| {
+            // a lake, a river and a bed first, then the most of them
+            (
+                near.iter().all(|count| *count > 0),
+                near[0],
+                near[1] + near[2],
+            )
+        })
+        .expect("water on the map");
+    println!("around ({x}, {y}): {lakes} of lakes, {surfaces} of rivers and streams, {beds} beds");
+    (x, y)
 }
