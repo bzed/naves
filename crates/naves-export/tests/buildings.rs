@@ -464,3 +464,47 @@ fn a_map_without_roads_gets_its_house() {
     let stage = generated.buildings.as_ref().expect("the stage ran");
     assert_eq!(stage.buildings.len(), 3, "{:?}", stage.dropped);
 }
+
+#[test]
+fn the_lane_of_the_farm_is_gravel() {
+    let map = Map::new(ALL);
+    map.with_buildings();
+    let generated = map.generate(stages(true));
+    let stage = generated.buildings.as_ref().expect("the stage ran");
+    // the service road that ends at the farm is gravel, and told as the rule `farm_road`
+    let farm_road = stage
+        .changed_roads
+        .iter()
+        .find(|changed| changed.road == "osm/way/11")
+        .unwrap_or_else(|| panic!("{:?}", stage.changed_roads));
+    let metres = farm_road.rules.get("farm_road").copied().unwrap_or(0.0);
+    assert!(metres > 100.0, "{farm_road:?}");
+    // and the graph the roads are placed from has it as gravel
+    let gravel = stage
+        .changes
+        .stretches
+        .values()
+        .filter(|change| change.gravel == Some(naves_core::buildings::network::RoadRule::FarmRoad))
+        .count();
+    assert_eq!(gravel, 1, "{:?}", stage.changes);
+}
+
+#[test]
+fn two_builds_are_equal() {
+    let map = Map::new(ALL);
+    map.with_buildings();
+    let build = |threads: usize| {
+        map.build(Stages {
+            threads: Some(threads),
+            ..stages(true)
+        });
+        (
+            map.staged("test.wrp"),
+            map.staged("config.cpp"),
+            map.report(),
+        )
+    };
+    let one = build(1);
+    let eight = build(8);
+    assert_eq!(one, eight);
+}
