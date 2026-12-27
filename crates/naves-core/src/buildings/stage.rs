@@ -166,8 +166,15 @@ fn put_buildings(
 ) -> Vec<PlacedBuilding> {
     let sites = &input.sites.sites;
     let mut found = Vec::new();
-    for (i, site) in sites.iter().enumerate() {
+    // by id: the order of the sites in the input must not count, and the ground one of them takes is what the next
+    // one finds
+    let mut order: Vec<usize> = (0..sites.len()).collect();
+    order.sort_by_key(|&i| sites.get(i).map(|site| site.id));
+    for i in order {
         let Some(Some(chosen)) = input.plan.chosen.get(i) else {
+            continue;
+        };
+        let Some(site) = sites.get(i) else {
             continue;
         };
         let Some(put) = &chosen.put else {
@@ -248,11 +255,14 @@ fn foreign_building(id: BuildingId, put: &Put, base: &Heightmap) -> PlacedBuildi
     }
 }
 
-/// Where the middle of a group of sites is.
+/// Where the middle of a group of sites is, summed in the order of their ids so that the order of the input does not
+/// count.
 fn middle_of(sites: &[Site], members: &[usize]) -> Point {
+    let mut by_id: Vec<usize> = members.to_vec();
+    by_id.sort_by_key(|&i| sites.get(i).map(|site| site.id));
     let mut sum = (0.0, 0.0);
     let mut count = 0.0;
-    for &i in members {
+    for i in by_id {
         if let Some(site) = sites.get(i) {
             sum = (sum.0 + site.rect.centre.0, sum.1 + site.rect.centre.1);
             count += 1.0;

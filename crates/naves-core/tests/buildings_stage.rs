@@ -723,14 +723,19 @@ fn every_site_is_placed_or_dropped_once() {
     let (plan, built) = bed.built();
     for site in &bed.read.sites {
         let stands = placed(&built, site.id);
-        let dropped = why_dropped(&built, site.id);
+        let times = built
+            .dropped
+            .iter()
+            .filter(|(id, _)| *id == site.id)
+            .count();
         assert!(
-            stands.len() + usize::from(dropped.is_some()) >= 1,
+            stands.len() + times >= 1,
             "{:?} is neither placed nor dropped",
             site.id
         );
+        assert!(times <= 1, "{:?} is dropped {times} times", site.id);
         assert!(
-            stands.is_empty() || dropped.is_none(),
+            stands.is_empty() || times == 0,
             "{:?} is placed and dropped at once",
             site.id
         );
@@ -818,53 +823,65 @@ fn the_zero_of_the_model_is_the_position() {
 #[test]
 fn the_order_of_the_input_does_not_count() {
     let mut bed = Bed::new();
+    // a slope, so that the ground under a building depends on what stands already
+    bed.map = terrain(|x, y| 100.0 + 0.05 * x + 0.03 * y);
+    bed.fixed = vec![false; bed.map.h.len()];
     bed.house(1, (1000.0, 1000.0), 10.0, 8.0);
     bed.house(2, (1030.0, 1000.0), 12.0, 8.0);
     bed.house(3, (1060.0, 1000.0), 8.0, 6.0);
     bed.house(4, (500.0, 500.0), 10.0, 8.0);
+    // two buildings of the user, one on the other, on the same slope
+    for (id, at) in [(5, (700.0, 700.0)), (6, (701.0, 700.5))] {
+        bed.house(id, at, 10.0, 8.0);
+        bed.user.by_id.insert(
+            BuildingId::Way(id),
+            UserSite::Put {
+                at,
+                yaw: 0.0,
+                model: "house.p3d".to_string(),
+            },
+        );
+    }
     let (_, first) = bed.built();
     // the same buildings, read the other way round
     bed.read.sites.reverse();
     let (_, second) = bed.built();
-    let shapes = |built: &BuildingsBuilt| -> Vec<(BuildingId, u32, String, u64, u64)> {
-        built
-            .buildings
-            .iter()
-            .map(|building| {
-                (
-                    building.id,
-                    building.slot,
-                    building.model.clone(),
-                    building.at.0.to_bits(),
-                    building.at.1.to_bits(),
-                )
-            })
-            .collect()
+    assert_eq!(
+        first.buildings, second.buildings,
+        "the order of the input counts"
+    );
+    assert_eq!(
+        first.dropped, second.dropped,
+        "the order of the input counts"
+    );
+    let heights = |built: &BuildingsBuilt| -> Vec<u32> {
+        built.heightmap.h.iter().map(|h| h.to_bits()).collect()
     };
     assert_eq!(
-        shapes(&first),
-        shapes(&second),
-        "the order of the input counts"
+        heights(&first),
+        heights(&second),
+        "the ground was shaped differently"
     );
 }
 
 #[test]
 fn a_group_far_away_changes_nothing_here() {
     let mut bed = Bed::new();
-    bed.house(1, (500.0, 500.0), 10.0, 8.0);
-    bed.house(2, (530.0, 500.0), 12.0, 8.0);
-    bed.house(3, (560.0, 500.0), 8.0, 6.0);
+    // the group here has the higher ids, so the far one is placed first
+    bed.house(4, (500.0, 500.0), 10.0, 8.0);
+    bed.house(5, (530.0, 500.0), 12.0, 8.0);
+    bed.house(6, (560.0, 500.0), 8.0, 6.0);
     let (_, before) = bed.built();
-    // a group 1.5 km away
-    bed.house(4, (1500.0, 1500.0), 10.0, 8.0);
-    bed.house(5, (1530.0, 1500.0), 12.0, 8.0);
+    // a group 1.5 km away, with the lower ids
+    bed.house(1, (1500.0, 1500.0), 10.0, 8.0);
+    bed.house(2, (1530.0, 1500.0), 12.0, 8.0);
     let (_, after) = bed.built();
-    let here = |built: &BuildingsBuilt| -> Vec<(BuildingId, u64)> {
+    let here = |built: &BuildingsBuilt| -> Vec<PlacedBuilding> {
         built
             .buildings
             .iter()
             .filter(|building| building.at.0 < 1000.0)
-            .map(|building| (building.id, building.at.0.to_bits()))
+            .cloned()
             .collect()
     };
     assert_eq!(
@@ -872,6 +889,7 @@ fn a_group_far_away_changes_nothing_here() {
         here(&after),
         "a far group moved a building here"
     );
+    assert_eq!(here(&after).len(), 3, "a group here is missing");
 }
 
 #[test]
