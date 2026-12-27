@@ -12375,6 +12375,10 @@ pub(crate) fn generate_in_pool(
             },
             placed: &area_surroundings(&[], &[], &footprints(&users, &[], roads.catalog.as_ref())),
             decks: &deck_surfaces(&spans, roads.catalog.as_ref(), &raised),
+            // the tops of the buildings that stand: a wire keeps a metre above them
+            roofs: &buildings
+                .as_ref()
+                .map_or_else(Vec::new, building_stage::roofs),
             edits: &power_edits,
         });
         // once: a second call would add every shape again

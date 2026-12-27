@@ -55,6 +55,9 @@ pub struct PowerInput<'a> {
     pub placed: &'a Surroundings,
     /// The tops of the bridge decks.
     pub decks: &'a [DeckSurface],
+    /// The roofs of the buildings that stand: a wire keeps a metre above the highest top under it, where that is more
+    /// than the ground, a road or a rail bed there asks. Empty while there are no buildings.
+    pub roofs: &'a [DeckSurface],
     /// The user's edits of objects; those of other presets are not looked at.
     pub edits: &'a [PinnedEdit],
 }
@@ -101,7 +104,7 @@ pub struct PowerBuilt {
 pub fn build(input: &PowerInput<'_>) -> PowerBuilt {
     let lines = power_lines(input.osm, input.frame);
     let mut net = place_poles(&lines, &input.ground);
-    let under = Under::new(&input.ground, input.decks);
+    let under = Under::new(&input.ground, input.decks).with_roofs(input.roofs);
     fix_heights(&mut net, &input.ground, &under);
     let edited = apply_power_edits(&mut net, input.edits, input.ground.heightmap);
     let wires = net_wires(&net);

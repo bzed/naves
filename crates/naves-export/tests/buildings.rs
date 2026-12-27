@@ -17,7 +17,7 @@ mod osm_map;
 #[path = "pbo_pack/mod.rs"]
 mod pbo_pack;
 
-use building_models::{FLOOR, collision, door, roadway, wall, walls};
+use building_models::{Block, FLOOR, collision, door, roadway, wall, walls};
 use naves_formats::odol::synthetic::model_bytes_with_meshes;
 
 use std::path::{Path, PathBuf};
@@ -66,6 +66,9 @@ struct Opts {
     forest: bool,
     /// A `minor_line` of poles from west to east through the farm at 380 m.
     line: bool,
+    /// A hotel of 8 m by 8 m and 8 m high on the line of the poles, west of the farm: no wire can keep a metre above
+    /// its roof.
+    tower: bool,
     /// Metres of rise per metre towards the east, in the DEM.
     slope: f64,
 }
@@ -86,6 +89,8 @@ const SHED_CENTRE: [f32; 3] = [0.3, 0.0, 0.4];
 const HOUSE_PATH: &str = r"dz\structures\residential\houses\house_a.p3d";
 const BARN_PATH: &str = r"dz\structures\residential\barn\barn_a.p3d";
 const SHED_PATH: &str = r"dz\structures\residential\shed\shed_a.p3d";
+/// The tall model of the hotel, which no wire can clear.
+const TOWER_PATH: &str = r"dz\structures\residential\hotel\hotel_a.p3d";
 
 const ALL: Opts = Opts {
     road: true,
@@ -94,6 +99,7 @@ const ALL: Opts = Opts {
     rail: false,
     forest: false,
     line: false,
+    tower: false,
     slope: 0.0,
 };
 
@@ -110,6 +116,14 @@ fn corners((x, y): (f64, f64)) -> [(f64, f64); 4] {
 /// Where the power line of the test map turns, in map metres: a site of the bend, inside the house of the farm. The
 /// projection moves a place a little, so the test reads the site here and not in the way's own metres.
 const LINE_TURN: (f64, f64) = (477.0, 378.0);
+
+/// The ring of the hotel of 8 m by 8 m around 450 m east and 379 m north, in the way of the line of the poles.
+const TOWER_RING: [(f64, f64); 4] = [
+    (446.0, 375.0),
+    (454.0, 375.0),
+    (454.0, 383.0),
+    (446.0, 383.0),
+];
 
 /// The three buildings of the farm, each with the tag of what it is.
 const FARM: [(f64, f64, &str); 3] = [
@@ -178,6 +192,17 @@ fn project(proj: &Path, opts: Opts) -> Project {
             41,
             vec![210, 211],
             vec![("highway", "service"), ("service", "driveway")],
+        ));
+    }
+    if opts.tower {
+        // a hotel under the line of the poles, between the first pole and the turn
+        for (i, (x, y)) in TOWER_RING.into_iter().enumerate() {
+            put(340 + i64::try_from(i).unwrap(), x, y);
+        }
+        ways.push((
+            64,
+            vec![340, 341, 342, 343, 340],
+            vec![("building", "hotel")],
         ));
     }
     if opts.rail {
@@ -272,11 +297,26 @@ fn house_archive() -> Vec<(&'static str, Vec<u8>)> {
         SHED_CENTRE,
         false,
     );
+    // a hotel of 8 m by 8 m, 8 m high: no wire keeps a metre above its roof
+    let hotel_walls = [
+        Block([-4.1, -1.0, -4.1], [-3.9, 8.0, 4.1]),
+        Block([3.9, -1.0, -4.1], [4.1, 8.0, 4.1]),
+        Block([-4.1, -1.0, -4.1], [4.1, 8.0, -3.9]),
+        Block([-4.1, -1.0, 3.9], [4.1, 8.0, 4.1]),
+        Block([-4.1, 7.8, -4.1], [4.1, 8.0, 4.1]),
+    ];
+    let hotel = model_bytes_with_meshes(
+        Some(&collision(&hotel_walls, &[])),
+        roadway(&[[-3.9, -3.9, 3.9, 3.9, 0.1]]).as_ref(),
+        [0.0; 3],
+        false,
+    );
     vec![
         ("config.cpp", PATCHES.as_bytes().to_vec()),
         ("houses/house_a.p3d", house),
         ("barn/barn_a.p3d", barn),
         ("shed/shed_a.p3d", shed),
+        ("hotel/hotel_a.p3d", hotel),
     ]
 }
 
@@ -1160,6 +1200,62 @@ fn no_pole_in_a_house() {
                 !inside(&building.outline, at),
                 "a pole at {at:?} stands in {}",
                 building.model
+            );
+        }
+    }
+}
+
+#[test]
+fn a_wire_over_a_roof_keeps_a_metre_above_it_or_the_span_is_reported() {
+    let map = Map::new(Opts {
+        line: true,
+        tower: true,
+        ..ALL
+    });
+    map.with_buildings();
+    map.with_poles();
+    let generated = map.generate(Stages {
+        power: true,
+        ..stages(true)
+    });
+    let stage = generated.buildings.as_ref().expect("the stage ran");
+    let hotel = stage
+        .buildings
+        .iter()
+        .find(|building| building.model == TOWER_PATH)
+        .unwrap_or_else(|| panic!("the hotel stands: {:?}", stage.buildings));
+    // the line of the poles passes over its roof
+    assert!(hotel.height_m > 7.0, "{hotel:?}");
+    let report = generated.power_report.as_ref().expect("the line is built");
+    // no wire can keep a metre above this roof: the span over it keeps none, and the build says so
+    let without = generated
+        .violations
+        .iter()
+        .filter(|violation| violation.rule == Rule::PowerSpanWithoutWires)
+        .count();
+    let over_a_roof = generated
+        .violations
+        .iter()
+        .filter(|violation| {
+            violation.rule == Rule::PowerWireLow && violation.message.contains("a roof")
+        })
+        .count();
+    assert!(
+        without + over_a_roof > 0,
+        "no span is reported over the roof of the hotel: {report:?} {:?}",
+        generated.violations
+    );
+    // a wire that is too low over the hotel names the roof, not the ground
+    for violation in generated
+        .violations
+        .iter()
+        .filter(|violation| violation.rule == Rule::PowerWireLow)
+    {
+        if inside(&hotel.outline, violation.at) {
+            assert!(
+                violation.message.contains("a roof"),
+                "{}",
+                violation.message
             );
         }
     }

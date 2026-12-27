@@ -95,6 +95,7 @@ struct World {
     surroundings: Surroundings,
     heightmap: Heightmap,
     decks: Vec<DeckSurface>,
+    roofs: Vec<DeckSurface>,
 }
 
 impl World {
@@ -103,6 +104,7 @@ impl World {
             surroundings: Surroundings::default(),
             heightmap: terrain(|_, _| 100.0),
             decks: Vec::new(),
+            roofs: Vec::new(),
         }
     }
 
@@ -119,6 +121,7 @@ impl World {
             },
             placed: &Surroundings::default(),
             decks: &self.decks,
+            roofs: &self.roofs,
             edits,
         })
     }

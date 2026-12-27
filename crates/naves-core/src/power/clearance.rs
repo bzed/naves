@@ -25,6 +25,8 @@ const ROAD_M: f64 = 6.0;
 const RAIL_M: f64 = 7.0;
 /// Between the wires of two lines.
 const WIRES_APART_M: f64 = 1.0;
+/// Over the roof of a building that stands.
+const ROOF_M: f64 = 1.0;
 /// A shape counts this far beyond its edge.
 const BEYOND_M: f64 = 0.5;
 /// A path wider than this is a track.
@@ -120,6 +122,73 @@ pub struct Under<'a> {
     /// Where any deck is, to look at the decks only there.
     any_deck: ExclusionMask,
     decks: &'a [DeckSurface],
+    /// The roofs of the buildings that stand, by the cell of the map they reach into.
+    roofs: Roofs<'a>,
+}
+
+/// The roofs of the buildings that stand, by a cell of [`CROSS_CELL_M`] metres: a map has thousands of them and a span
+/// is sampled every metre, so a place looks at the few in its own cell instead of at all of them. A roof that reaches
+/// over more cells than [`CROSS_CELLS_MAX`] along an axis is looked at at every place.
+#[derive(Debug, Clone, Default)]
+struct Roofs<'a> {
+    cells: BTreeMap<(i64, i64), Vec<usize>>,
+    everywhere: Vec<usize>,
+    surfaces: &'a [DeckSurface],
+}
+
+impl<'a> Roofs<'a> {
+    fn of(surfaces: &'a [DeckSurface]) -> Roofs<'a> {
+        let mut cells: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
+        let mut everywhere = Vec::new();
+        for (i, roof) in surfaces.iter().enumerate() {
+            let mut low = (f64::INFINITY, f64::INFINITY);
+            let mut high = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for &(x, y) in &roof.outline {
+                low = (low.0.min(x), low.1.min(y));
+                high = (high.0.max(x), high.1.max(y));
+            }
+            if !(low.0.is_finite() && low.1.is_finite() && high.0.is_finite() && high.1.is_finite())
+            {
+                // a roof no outline can say where is looked at at every place
+                everywhere.push(i);
+                continue;
+            }
+            let (x0, x1) = (cross_cell(low.0 - BEYOND_M), cross_cell(high.0 + BEYOND_M));
+            let (y0, y1) = (cross_cell(low.1 - BEYOND_M), cross_cell(high.1 + BEYOND_M));
+            if x1 - x0 >= CROSS_CELLS_MAX || y1 - y0 >= CROSS_CELLS_MAX {
+                everywhere.push(i);
+                continue;
+            }
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    cells.entry((x, y)).or_default().push(i);
+                }
+            }
+        }
+        Roofs {
+            cells,
+            everywhere,
+            surfaces,
+        }
+    }
+
+    /// The highest top of the roofs over `at`, or within [`BEYOND_M`] of one; NaN for a roof of no height, which no
+    /// wire clears.
+    fn top_at(&self, at: Point) -> Option<f64> {
+        let cell = (cross_cell(at.0), cross_cell(at.1));
+        let found = self.cells.get(&cell).into_iter().flatten();
+        let mut highest: Option<f64> = None;
+        for &i in self.everywhere.iter().chain(found) {
+            let Some(roof) = self.surfaces.get(i).filter(|r| on_deck(r, at)) else {
+                continue;
+            };
+            if !roof.height_m.is_finite() {
+                return Some(f64::NAN);
+            }
+            highest = Some(highest.map_or(roof.height_m, |top| top.max(roof.height_m)));
+        }
+        highest
+    }
 }
 
 impl<'a> Under<'a> {
@@ -159,15 +228,30 @@ impl<'a> Under<'a> {
             rail,
             any_deck: mask(&outlines, size, |_| true),
             decks,
+            roofs: Roofs::default(),
         }
     }
 
+    /// The same, and the roofs of the buildings that stand (`roofs`, the tops of their outlines): a wire keeps a metre
+    /// above the highest top there, where that is more than the ground, a road, a lot or a rail bed asks.
+    #[must_use]
+    pub fn with_roofs(mut self, roofs: &'a [DeckSurface]) -> Under<'a> {
+        self.roofs = Roofs::of(roofs);
+        self
+    }
+
     /// What asks for the height `need` at the place, in words.
-    pub(super) fn name(&self, at: Point, need: f64) -> &'static str {
+    #[must_use]
+    pub fn name(&self, at: Point, need: f64) -> &'static str {
         if need > ROAD_M {
             "a rail bed"
         } else if need < ROAD_M {
-            "the ground"
+            // a roof asks for less than the ground does: it is told from the shape there, not from the size of the need
+            if need <= ROOF_M && self.roofs.top_at(at).is_some() {
+                "a roof"
+            } else {
+                "the ground"
+            }
         } else if self.decks.iter().any(|d| on_deck(d, at)) {
             "a bridge deck"
         } else {
@@ -206,6 +290,16 @@ impl<'a> Under<'a> {
                 if top + ROAD_M > best.0 + best.1 {
                     best = (top, ROAD_M);
                 }
+            }
+        }
+        if let Some(top) = self.roofs.top_at(at) {
+            if !top.is_finite() {
+                return (f64::NAN, ROOF_M);
+            }
+            // a roof below the terrain is no surface
+            let top = if top > terrain { top } else { terrain };
+            if top + ROOF_M > best.0 + best.1 {
+                best = (top, ROOF_M);
             }
         }
         best

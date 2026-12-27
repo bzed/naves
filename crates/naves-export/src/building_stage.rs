@@ -29,6 +29,7 @@ use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::lot::LotArea;
 use naves_core::objects::{ObjectId, PinnedEdit, PlacedObject};
 use naves_core::osm::OsmWays;
+use naves_core::power::clearance::DeckSurface;
 use naves_core::project::Project;
 use naves_core::roadnet::{RoadGraph, build_graph, split_rails};
 use naves_core::stop::Stop;
@@ -453,6 +454,23 @@ pub fn stand(
         stage.chosen,
         drop_counts(&stage.dropped)
     );
+}
+
+/// The tops of the buildings that stand, as the surfaces a wire has to keep a metre above
+/// ([`naves_core::power::clearance::Under::with_roofs`]): the outline of each and the height of its zero plus the height
+/// of its model, which that model measures over the author's zero ([`naves_core::buildings::Shape::height`]). A model
+/// that is no building of the catalogue has no known height and is no roof.
+#[must_use]
+pub fn roofs(stage: &BuildingStage) -> Vec<DeckSurface> {
+    stage
+        .buildings
+        .iter()
+        .filter(|building| building.height_m > 0.0)
+        .map(|building| DeckSurface {
+            outline: building.outline.clone(),
+            height_m: building.zero_m + building.height_m,
+        })
+        .collect()
 }
 
 /// What the build keeps of the placing: everything but the terrain, which it hands back, because the buildings' ground
