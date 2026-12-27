@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{BUILDING_PRESET, BuildingId, Site};
 use crate::flat::Point;
-use crate::objects::{ObjectId, OrphanedEdit, Override, PinnedEdit};
+use crate::objects::{ObjectId, OrphanedEdit, Override, PinnedEdit, PlacedObject, orphan_object};
 
 /// What the user decided of one building of OpenStreetMap.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,9 +43,16 @@ pub struct UserSites {
     /// The moves and replacements of buildings that OpenStreetMap no longer has, in the order of their ids: they
     /// stand as objects of their own, as an edit of the objects does.
     pub orphans: Vec<OrphanedEdit>,
+    /// The objects those orphans stand as ([`crate::objects::PlacedObject`]), in the order of `orphans`: an orphan
+    /// whose model is in no archive is no object and is in [`UserSites::missing`] instead.
+    pub orphan_objects: Vec<PlacedObject>,
     /// The buildings an edit puts a model on that is in no archive, and that model, in the order of their ids: the
-    /// build reports them as missing and chooses those buildings anew.
+    /// build reports them as missing and chooses those buildings anew. An orphan whose model is gone is in here too.
     pub missing: Vec<(BuildingId, String)>,
+    /// The ids of the edits that name one part of a building rather than the building itself (design 6.5: the parts
+    /// of a palace are objects of their own, and an edit of one says nothing about where the whole stands), in the
+    /// order of their ids. They are told rather than dropped in silence; nothing of them is applied.
+    pub unknown: Vec<ObjectId>,
     /// The ids of the edits that found their building, in the order of the ids: the ones that became a [`UserSite`].
     /// A deletion that found nothing is not among them, and a wish has an id of its own rather than an object.
     pub applied: Vec<ObjectId>,
@@ -77,6 +84,24 @@ fn put(
     found.applied.push(id.clone());
 }
 
+/// The object an orphan stands as, or the model it names that is in no archive: then it is no object, and the build
+/// reports the model as missing.
+fn keep_orphan(
+    found: &mut UserSites,
+    exists: &dyn Fn(&str) -> bool,
+    building: BuildingId,
+    edit: &PinnedEdit,
+) {
+    let Some(object) = orphan_object(edit) else {
+        return;
+    };
+    if exists(&object.model) {
+        found.orphan_objects.push(object);
+    } else {
+        found.missing.push((building, object.model));
+    }
+}
+
 /// The user's decisions of the buildings, out of the edits of the file and the wants for buildings that were dropped.
 ///
 /// `edits` are the `[[object]]` entries of `edits/objects.toml`; those of other presets are left alone. `wanted` are
@@ -87,6 +112,11 @@ fn put(
 /// An edit of a building wins over a wish for it: what the user did to a building that was built counts, and the wish
 /// has no effect. `sites` are the buildings OpenStreetMap has; a wanted building that is not among them stays in
 /// [`UserSites::by_id`] as [`UserSite::Wanted`], for the build to warn that the building is not there any more.
+///
+/// An edit of one part of a building (a slot above 0, design 6.5) goes into [`UserSites::unknown`]: nothing of it can
+/// be applied, and it is told rather than dropped in silence. The move or replacement of a building OpenStreetMap no
+/// longer has is in [`UserSites::orphans`], and the object it stands as in [`UserSites::orphan_objects`], unless its
+/// model is in no archive: then the model is reported in [`UserSites::missing`] and it is no object.
 #[must_use]
 pub fn user_sites(
     edits: &[PinnedEdit],
@@ -105,9 +135,14 @@ pub fn user_sites(
     }
     let mut found = UserSites::default();
     for (&id, &edit) in &by_object {
-        let Some(building) = BuildingId::of(id) else {
+        let Some(building) = BuildingId::named(id) else {
             continue;
         };
+        if id.slot != 0 {
+            // an edit of one part of a palace: it is told, and nothing of it is applied
+            found.unknown.push(id.clone());
+            continue;
+        }
         match &edit.edit {
             Override::Deleted => {
                 // a deletion of a building that OpenStreetMap no longer has has nothing to keep
@@ -133,6 +168,7 @@ pub fn user_sites(
                         id: id.clone(),
                         at: (x, y),
                     });
+                    keep_orphan(&mut found, exists, building, edit);
                 }
             }
             Override::Replaced { model } => {
@@ -152,6 +188,7 @@ pub fn user_sites(
                         id: id.clone(),
                         at: edit.generated_at,
                     });
+                    keep_orphan(&mut found, exists, building, edit);
                 }
             }
         }

@@ -2644,7 +2644,7 @@ fn a_moved_building_that_osm_no_longer_has_stands_on_its_own() {
         &read.sites,
         &all_models,
     );
-    assert!(found.by_id.is_empty(), "no building was taken");
+    assert_eq!(found.by_id, BTreeMap::new(), "no building was taken");
     assert_eq!(
         found.orphans,
         [OrphanedEdit {
@@ -2667,4 +2667,70 @@ fn a_moved_building_that_osm_no_longer_has_stands_on_its_own() {
             at: (0.0, 0.0),
         }]
     );
+}
+
+#[test]
+fn edits_of_a_part_are_told() {
+    let mut map = Map::new(0.5);
+    map.house(1, (0.0, 0.0), 10.0, 8.0, HOUSE);
+    let read = map.read();
+    let building = BuildingId::Way(1);
+    // the second part of a palace: the whole building it belongs to exists, but the edit is not one of the building
+    let mut part = moved(building, "dz/house.p3d", (5.0, 5.0), 0.0);
+    part.id = building.part(2);
+    let found = user_sites(&[part], &[], &read.sites, &all_models);
+    assert_eq!(found.unknown, [building.part(2)]);
+    assert_eq!(found.by_id, BTreeMap::new(), "no building was taken");
+    assert_eq!(found.applied, Vec::new());
+    // an edit of the whole building is not told and is no object either
+    let found = user_sites(
+        &[moved(building, "dz/house.p3d", (5.0, 5.0), 0.0)],
+        &[],
+        &read.sites,
+        &all_models,
+    );
+    assert_eq!(found.unknown, Vec::new());
+    assert!(found.by_id.contains_key(&building));
+}
+
+#[test]
+fn an_orphan_with_a_gone_model_is_no_object() {
+    let mut map = Map::new(0.5);
+    map.house(1, (0.0, 0.0), 10.0, 8.0, HOUSE);
+    let read = map.read();
+    let gone = BuildingId::Way(404);
+    // a moved building OpenStreetMap no longer has stands where the user put it, as an object of its own
+    let found = user_sites(
+        &[moved(gone, "dz/house.p3d", (30.0, -40.0), 90.0)],
+        &[],
+        &read.sites,
+        &all_models,
+    );
+    assert_eq!(found.orphans.len(), 1);
+    let object = found.orphan_objects.first().expect("an object");
+    assert_eq!(object.id, None, "it belongs to no generated object");
+    assert_eq!(object.model, "dz/house.p3d");
+    assert_eq!((object.x, object.y), (30.0, -40.0));
+    assert_eq!(object.yaw.to_bits(), 90.0_f64.to_bits());
+    assert_eq!(object.scale.to_bits(), 1.0_f64.to_bits());
+    // a replaced one stands where the build had the building
+    let found = user_sites(
+        &[replaced(gone, "dz/new.p3d")],
+        &[],
+        &read.sites,
+        &all_models,
+    );
+    let object = found.orphan_objects.first().expect("an object");
+    assert_eq!(object.model, "dz/new.p3d");
+    assert_eq!((object.x, object.y), (0.0, 0.0));
+    // a model in no archive is told for the finding and is no object at all
+    let found = user_sites(
+        &[replaced(gone, "dz/gone.p3d")],
+        &[],
+        &read.sites,
+        &|model: &str| model != "dz/gone.p3d",
+    );
+    assert_eq!(found.orphans.len(), 1, "the edit is still an orphan");
+    assert_eq!(found.orphan_objects, Vec::new());
+    assert_eq!(found.missing, [(gone, "dz/gone.p3d".to_string())]);
 }
