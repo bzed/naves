@@ -20,8 +20,9 @@ use std::collections::BTreeMap;
 use naves_core::buildings::network::{RoadRule, StreetClass, street_classes};
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingsBuilt, Category, DropReason, Entrance,
-    EntranceKind, GroupKind, LANDMARK_REACH_M, PlaceInput, PlacedBuilding, PlanInput, REACH_M,
-    ReadSites, Role, Site, SkippedSites, UserSite, UserSites, centre_at, check_built, place, plan,
+    EntranceKind, Fault, GroupKind, LANDMARK_REACH_M, Obstacle, PlaceInput, PlacedBuilding,
+    PlanInput, REACH_M, ReadSites, Role, Site, SkippedSites, UserSite, UserSites, centre_at,
+    check_built, place, plan,
 };
 use naves_core::features::{Feature, Source, classify, small_streets};
 use naves_core::flat::{Point, Rect, overlap_area};
@@ -932,4 +933,32 @@ fn a_stop_ends_it() {
     assert_eq!(bed.place(&plan, &stop).err(), Some(Stopped));
     // and one that is never asked does not
     assert!(bed.place(&plan, &Stop::NEVER).is_ok());
+}
+
+#[test]
+fn a_building_on_a_road_is_a_fault_and_a_hair_beside_it_is_not() {
+    let mut bed = Bed::new();
+    // a service road: 3 m each side, and 1.5 m more to keep free
+    bed.road(1, "service", &[(900.0, 1000.0), (1100.0, 1000.0)]);
+    // the user put one in the middle of the road, and one whose wall reaches 0.2 m into what the road keeps free
+    bed.house(1, (1000.0, 1000.0), 10.0, 8.0);
+    bed.house(2, (1000.0, 1008.3), 10.0, 8.0);
+    for (id, at) in [(1, (1000.0, 1000.0)), (2, (1000.0, 1008.3))] {
+        bed.user.by_id.insert(
+            BuildingId::Way(id),
+            UserSite::Put {
+                at,
+                yaw: 0.0,
+                model: "house.p3d".to_string(),
+            },
+        );
+    }
+    let (_, built) = bed.built();
+    assert_eq!(placed(&built, BuildingId::Way(1)).len(), 1);
+    assert_eq!(placed(&built, BuildingId::Way(2)).len(), 1);
+    assert_eq!(
+        check_built(&built, &bed.around, &bed.models, MAP_M),
+        [(BuildingId::Way(1), Fault::On(Obstacle::SmallRoad))],
+        "only the one on the road is a fault"
+    );
 }

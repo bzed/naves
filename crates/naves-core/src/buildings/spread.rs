@@ -29,8 +29,10 @@ const STEPS_PER_ROUND: u32 = 25;
 const ROUNDS: u32 = 60;
 /// How much further than the mean push an item moves.
 const GAIN: f64 = 1.3;
-/// A conflict under this is left.
-const LEFT_M: f64 = 0.3;
+/// A conflict under this is left: how far a building may stand into what it should keep free, in map metres. The check
+/// of the placed buildings ([`super::stage::check_built`]) allows exactly this much and no more, so that it reports a
+/// fault of the rules and not their own tolerance.
+pub const LEFT_M: f64 = 0.3;
 /// And under this for two row houses, which may touch.
 const TOUCHING_M: f64 = 0.01;
 /// The rings and directions on which an item that may not stand somewhere is tried.

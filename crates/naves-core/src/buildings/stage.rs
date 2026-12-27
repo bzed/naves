@@ -23,7 +23,7 @@ use super::place::{Build, Built, GroupItem, NoPlace, place_group};
 use super::plan::{BuildingPlan, DropReason, Put};
 use super::read::ReadSites;
 use super::space::{Obstacle, Space};
-use super::spread::{Item, worth};
+use super::spread::{Item, LEFT_M, worth};
 use super::{BuildingId, BuildingModel, Category, GroupKind, Role, Site};
 use crate::flat::{Point, Rect, overlap_area};
 use crate::heightmap::Heightmap;
@@ -461,16 +461,23 @@ pub fn check_built(
             }
         }
         placed.push((building.id, rect, (centre.0, centre.1, reach)));
-        if let Some(obstacle) = space.blockers(&rect, false).into_iter().find(|kind| {
-            matches!(
-                kind,
-                Obstacle::SmallRoad
-                    | Obstacle::MainRoad
-                    | Obstacle::RailBed
-                    | Obstacle::Water
-                    | Obstacle::Lot
-            )
-        }) {
+        // the tolerance the placement leaves itself is no fault of the rules
+        if let Some((_, obstacle)) = space
+            .bumps(&rect, false)
+            .into_iter()
+            .filter(|(amount, kind)| {
+                *amount > LEFT_M
+                    && matches!(
+                        kind,
+                        Obstacle::SmallRoad
+                            | Obstacle::MainRoad
+                            | Obstacle::RailBed
+                            | Obstacle::Water
+                            | Obstacle::Lot
+                    )
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+        {
             found.push((building.id, Fault::On(obstacle)));
         }
         let parts = [Placed {

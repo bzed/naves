@@ -45,7 +45,7 @@ pub use place::{Build, Built, GroupItem, NoPlace, place_group};
 pub use plan::{BuildingPlan, Chosen, DropReason, PlanInput, Put, plan};
 pub use read::{Landuse, ReadSites, Site, SkippedSites, read_sites};
 pub use space::{Obstacle, Space};
-pub use spread::{Fate, Item, WhyDropped, spread, worth};
+pub use spread::{Fate, Item, LEFT_M, WhyDropped, spread, worth};
 pub use stage::{
     BuildingsBuilt, Fault, LANDMARK_REACH_M, PlaceInput, PlacedBuilding, REACH_M, check_built,
     place, way_to_road,

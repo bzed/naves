@@ -380,6 +380,16 @@ impl Space {
             .collect()
     }
 
+    /// What is nearer to `rect` than its distance, by how much it has to move and what kind, one for each kind and
+    /// direction. The check of the placed buildings asks this, to allow what the placement leaves itself.
+    #[must_use]
+    pub fn bumps(&self, rect: &Rect, row_house: bool) -> Vec<(f64, Obstacle)> {
+        self.raw(rect, row_house, &self.near(rect))
+            .into_iter()
+            .map(|(amount, _, kind)| (amount, kind))
+            .collect()
+    }
+
     /// Whether the move from `from` to `to` goes over the centre line of a road, from one side of it to the other.
     #[must_use]
     pub fn crosses_road(&self, from: Point, to: Point) -> bool {
