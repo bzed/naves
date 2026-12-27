@@ -17,6 +17,7 @@ mod group;
 mod models;
 pub mod network;
 mod place;
+mod plan;
 mod read;
 mod space;
 mod spread;
@@ -40,6 +41,7 @@ pub use models::{
     provisional, shorter, smaller, smaller_palace, stand_ins, touching, vary, whole,
 };
 pub use place::{Build, Built, GroupItem, NoPlace, place_group};
+pub use plan::{BuildingPlan, Chosen, DropReason, PlanInput, Put, plan};
 pub use read::{Landuse, ReadSites, Site, SkippedSites, read_sites};
 pub use space::{Obstacle, Space};
 pub use spread::{Fate, Item, WhyDropped, spread, worth};

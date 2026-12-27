@@ -381,6 +381,28 @@ fn farm_size(area: f64) -> Category {
     }
 }
 
+/// Whether the own tags of `site` decide that it is a house (design 6.5): `building=house` and the values like it,
+/// `building=residential`, and a use inside that says so. A `building=yes` says nothing, and neither does a barn: they
+/// are the buildings whose category the flag of a farm's dwelling changes. A farm or a farmyard that has such a building
+/// gets no other dwelling.
+#[must_use]
+pub(super) fn tags_make_a_house(site: &Site) -> bool {
+    let says = castle_or_palace(&site.tags)
+        .map(Says::Is)
+        .or_else(|| own(&site.tags))
+        .or_else(|| inside(site));
+    match says {
+        Some(Says::Is(category)) => {
+            matches!(
+                category,
+                Category::House | Category::RowHouse | Category::Apartment
+            )
+        }
+        Some(Says::House | Says::Home) => true,
+        Some(Says::Worship | Says::Farm) | None => false,
+    }
+}
+
 /// The category of `site` in a group of this kind. `first_on_farm`: it is the dwelling of its farm. `touches`: it
 /// stands wall to wall with another ([`touching`]).
 #[must_use]

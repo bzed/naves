@@ -609,9 +609,9 @@ pub fn place(input: &PlaceInput) -> BuildingsBuilt;
 // Stages: pub buildings: bool, pub small_streets: bool;  Generated: pub building_report: Option<BuildingReport>
 ```
 
-**The farm dwelling** (`first_on_farm` of `category`) is found by this stage: the largest main building nearest to the road, one per farm group and also one per `landuse=farmyard` in any other group (also in a town) or alone, and none where the farm or farmyard already has a main building that its own tags make a house,
-only among buildings without a deciding tag (never one tagged `barn` or the like; those are the ones for which the flag changes the category). `Site` records only the kind of the area around, so this stage has to
-keep which farmyard it is.
+**The farm dwelling** (`first_on_farm` of `category`) is found by this stage: the largest main building for which the flag changes the category (the largest decides, ties go to the lower id), one per farm group and also one per `landuse=farmyard` in any other group (also in a town) or alone, and none where the farm or farmyard already has a main building that its own tags make a house
+(never one tagged `barn` or the like; those are the ones for which the flag changes the category). `Site` records only the kind of the area around, so this stage has to
+keep which farmyard it is: `Site::farmyard`, the number of the `landuse=farmyard` area that holds the centre.
 
 Where in `generate_in_pool`:
 

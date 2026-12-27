@@ -157,7 +157,10 @@ stay are gone through in the order of their OpenStreetMap ids, and rule 5 may re
 
 1. **Category** from the building's own tags; else from a shop, office or similar inside it; else from the area around it (`farmyard`, `industrial`,
    `commercial`, `retail`, `residential`); else from group and size. In a village or town a plain `yes` is a house up to 250 m² and an apartment
-   house above it; on a farm it is a house for the largest building nearest to the road, and a barn, stable or shed by size for the others.
+   house above it; on a farm it is a house for the largest building for which the flag changes the category (the largest decides, ties go to the
+   lower id; Ruling 67), and a barn, stable or shed by size for the others. There is one such dwelling per farm group, and in every other group one
+   per `landuse=farmyard` area that holds main buildings, also in a town; a lone building or a pair on a farmyard the same way. None where the farm or
+   that farmyard already has a main building which its own tags make a house.
 2. **Row houses**: main buildings in a town that touch in reality (gap under 0.5 m) take `row_house` models.
 3. **Fit**: length and width each 0.7 to 1.25 times the real ones. A landmark takes the best model of its category whatever its size.
    If nothing fits, the nearest size of the category; then a neighbouring category (a table in the code); a building without any is dropped and counted.
