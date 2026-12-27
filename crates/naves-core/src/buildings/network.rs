@@ -318,6 +318,18 @@ pub fn apply(graph: &RoadGraph, changes: &RoadChanges) -> RoadGraph {
 /// end that a cut at the edge of the map makes (`-(way * 4096 + n + 1)`, which needs a way id of 2^48 to get here).
 const DRIVEWAY_END_BASE: i64 = -(1 << 62);
 
+/// How many such ends `features` hold already: the first end of a cut goes below the lowest of them, so that a second
+/// cut of the same driveway cannot hand out the id of the first.
+fn ends_taken(features: &[Feature]) -> i64 {
+    features
+        .iter()
+        .flat_map(|feature| &feature.nodes)
+        .filter(|&&node| node <= DRIVEWAY_END_BASE)
+        .map(|&node| DRIVEWAY_END_BASE.saturating_sub(node))
+        .max()
+        .map_or(0, |last| last.saturating_add(1))
+}
+
 /// Cuts the driveways of `features` where [`RoadChanges::driveways`] says: what the change removes goes, what it cuts
 /// keeps the part between the two places, in metres along the points of the feature.
 ///
@@ -333,7 +345,7 @@ pub fn cut_driveways(features: &mut Vec<Feature>, changes: &RoadChanges) {
     if changes.driveways.is_empty() {
         return;
     }
-    let mut next = 0_i64;
+    let mut next = ends_taken(features);
     features.retain_mut(|feature| {
         if !matches!(feature.kind, FeatureKind::Path { .. }) {
             return true;
@@ -445,7 +457,7 @@ const DRIVEWAY_MIN_M: f64 = 2.0;
 /// paths as they are now.
 #[must_use]
 pub fn cut_at_walls(features: &mut Vec<Feature>, walls: &[&[Point]], roads: &[BuiltLine]) -> usize {
-    let mut next = 0_i64;
+    let mut next = ends_taken(features);
     let mut cut = 0_usize;
     features.retain_mut(|feature| {
         let FeatureKind::Path { street: true, .. } = feature.kind else {

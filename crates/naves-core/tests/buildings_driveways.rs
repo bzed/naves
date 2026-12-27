@@ -6,7 +6,7 @@
 
 #![expect(clippy::unwrap_used, reason = "test code; failing loudly is the point")]
 
-use naves_core::buildings::network::cut_at_walls;
+use naves_core::buildings::network::{Extent, RoadChanges, cut_at_walls, cut_driveways};
 use naves_core::features::{Feature, FeatureKind, Source};
 use naves_core::roadnet::polyline_length;
 use naves_core::surround::{BuiltLine, LineKind};
@@ -204,4 +204,26 @@ fn a_road_that_is_no_built_road_says_nothing_about_the_ends() {
     assert_eq!(cut, 1, "one driveway is cut");
     assert_eq!(points, vec![(0.0, 0.0), (40.0, 0.0)], "{points:?}");
     assert!((length - 40.0).abs() < 1e-9, "{length}");
+}
+
+#[test]
+fn the_two_cuts_of_one_driveway_hand_out_ends_of_their_own() {
+    // the plan keeps it from 20 m on, so its new start is an end of its own, and a wall cuts it again at 60 m
+    let mut features = vec![path("p", true, &[(0.0, 0.0), (100.0, 0.0)])];
+    let mut changes = RoadChanges::default();
+    changes.driveways.insert(
+        "p".to_string(),
+        Extent::Cut {
+            from_m: 20.0,
+            to_m: 100.0,
+        },
+    );
+    cut_driveways(&mut features, &changes);
+    let ((points, nodes, _), cut) = cut(&mut features, &[square(60.0, -5.0, 80.0, 5.0)], &[]);
+    assert_eq!(cut, 1, "the wall cuts it again");
+    assert_eq!(points, vec![(20.0, 0.0), (60.0, 0.0)], "{points:?}");
+    let mut ids = nodes.clone();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), nodes.len(), "one id for both ends: {nodes:?}");
 }
