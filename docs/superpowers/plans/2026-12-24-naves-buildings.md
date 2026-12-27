@@ -526,6 +526,13 @@ pub enum WhyDropped { NoRoom, NoStanding }
 pub enum Fate { At(Point), Dropped(WhyDropped) }
 pub fn spread(items: &[Item], space: &Space, stands: &dyn Fn(usize, Point) -> bool) -> Vec<Fate>;
 pub fn worth(area_m2: f64, landmark: bool, farm_house: bool) -> f64;
+// place.rs: the buildings of one group on the ground as it is (design 6.7)
+pub enum Built<'a> { Model(&'a BuildingModel), Palace(Vec<Part<'a>>) } // shape(), placed(centre, yaw), path()
+pub struct GroupItem<'a> { pub item: Item, pub wall: Rect, pub road: Option<Point>, pub yard: Option<Point>,
+    pub built: Built<'a>, pub max_move_m: f64, pub yaw: f64 }
+pub enum NoPlace { Room, Ground }
+pub enum Build<'a> { Stands { standing: Built<'a>, centre: Point, yaw: f64, seat: Seat }, Dropped(NoPlace) }
+pub fn place_group<'a>(items: &[GroupItem<'a>], space: &mut Space, ground: &mut Ground<'_>, set: &ModelSet<'a>) -> Vec<Build<'a>>;
 ```
 
 - Distances (6.7): small road 1.5, main road 3, rail bed 6, water 3, lot 1, building 4 (row houses among themselves 0), placed model 1, the ground in front of a door 0. `BuiltLine` gets `pub main: bool` (family `Asf1` or `Asf2`), set by `road_surroundings`; a road strip on a main line keeps 3 m.
@@ -533,14 +540,23 @@ pub fn worth(area_m2: f64, landmark: bool, farm_house: bool) -> f64;
 - `best_yaw`: score of 6.7; the main entrance is any of the widest doors, the one that faces best; ties go to the entrance nearest to the road, then the smaller yaw. Front is within 45° of the way to the yard or road, back within 45° of the opposite.
   Entrances with a sill over 2 m do not count. An opening over 6 m wide is an open side: it counts for the facing only when the model has no other entrance, and 2 m in front of its middle 3 m only are kept.
 - **Yaw is fixed before spreading** (`best_yaw` at the wish, with the earlier groups): `spread` moves the rectangle and never turns it, so `take` books what stands.
-- `spread` (the study's): 60 steps, then 25 per round; in a step every item moves by 1.3 × the mean of its pushes (pushes of the map in one direction count once), half of each push between two items; then back into `reach_m` around its wish and never across a road. After each round, of the conflicts over 0.3 m left (two row houses: 0.01 m), the item with the least `worth / (1 + sum of pushes)` in each goes unless the one it lost to goes too; at most 60 rounds, after that every item still in conflict goes. A dropped item tries its wish again once, on the final state.
+- `spread` (the study's): 60 steps, then 25 per round; in a step every item moves by 1.3 × the mean of its pushes (pushes of the map in one direction count once), half of each push between two items; then back into `reach_m` around its wish and never across a road. After each round, of the conflicts over 0.3 m left (two row houses: 0.01 m), the item with the least `worth / (1 + sum of pushes)` in each goes unless the one it lost to goes too; at most 60 rounds, after that every item still in conflict goes. A dropped item tries its wish and the rings around it again on the final state, the more important first; at
+  the very end each placed item takes the nearest ring place where it stands if that is at least 1 m nearer than where
+  the pushes left it, one pass, the more important first.
 - `stands(item, centre)` is asked for the places that are free after a round, once per place; where it says no, the item takes the nearest free place to its wish on rings of 2 m and 16 directions within its reach where it says yes, else it goes (`NoStanding`). Items are worked on in the order of (site, wish, reach, worth, row), so their given order does not count.
 - Reach: farm and single 30 m.
 - A palace of several parts (Task 9b) is placed as one item with `palace_shape` (the rectangle of `whole`, without the entrances between two parts); `palace_places` gives its parts.
-- For Task 14: `stands` sees the ground as before the group; seat and `take` each building afterwards, and drop one that no longer seats.
+- For Task 14: `place_group` instead of `spread` and a `seat` loop. Its first round spreads with the ground as before the
+  group, so that the buildings do not refuse each other for ground they will take; then each is seated and taken, ground
+  and space, the more important first (`worth`, then `site`); one that finds no ground there is spread again among what is
+  taken, with the ground as it is, up to 4 rounds; one still left is tried with the next lower model (`shorter`, then
+  `smaller`; a palace `smaller_palace`), turned again with `best_yaw` at its wish, one round each, until none is left or
+  there is no lower model. Per building: what stands (model or parts), centre, yaw, `Seat`, or why it is dropped: room or
+  ground.
 
 - [ ] **Step 1: Failing tests:** `two_houses_on_each_other_move_apart`; `a_house_on_a_road_moves_to_its_side`; `nobody_crosses_a_road`; `nobody_moves_over_30_m`; `the_shed_goes_before_the_house`; `a_farm_at_1_to_2_keeps_its_five_buildings`; `a_house_pushed_over_the_edge_of_the_map_comes_back_or_goes` (Review Focus 2);
-  `the_door_faces_the_road_not_the_back`; `a_long_barn_keeps_its_direction`; `an_entrance_is_not_put_against_a_wall`; `an_upper_door_does_not_turn_the_house`; `an_open_side_is_no_door`; `on_a_farm_the_door_faces_the_yard`; `a_house_keeps_3_m_from_water_and_6_from_a_rail_bed`; property test `no_overlap_is_left` (random groups and roads).
+  `the_door_faces_the_road_not_the_back`; `a_long_barn_keeps_its_direction`; `an_entrance_is_not_put_against_a_wall`; `an_upper_door_does_not_turn_the_house`; `an_open_side_is_no_door`; `on_a_farm_the_door_faces_the_yard`; `a_house_keeps_3_m_from_water_and_6_from_a_rail_bed`; property test `no_overlap_is_left` (random groups and roads);
+  `a_dropped_house_takes_the_free_place_beside_it`; `a_house_pushed_too_far_comes_back`; `neighbours_on_a_slope_do_not_lose_each_other`; `a_house_that_fits_nowhere_gets_a_lower_model`; `what_is_taken_is_what_stands`; `the_group_does_not_depend_on_the_order`.
 - [ ] **Step 2–5:** as before; commit `feat: spread buildings where there is room`.
 
 ### Task 13: The user's edits and wanted buildings

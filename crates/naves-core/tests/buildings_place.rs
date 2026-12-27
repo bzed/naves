@@ -13,11 +13,12 @@
 use std::cell::Cell;
 
 use naves_core::buildings::{
-    BuildingModel, Category, Entrance, EntranceKind, Fate, Item, Obstacle, PalaceSize, Part, Shape,
-    Space, Style, WhyDropped, best_yaw, footprint, fronts, palace_places, palace_shape, spread,
-    zero_at,
+    Build, BuildingModel, Built, Category, Entrance, EntranceKind, Fate, Ground, GroupItem, Item,
+    MOVE_MAX_M, ModelSet, Obstacle, PalaceSize, Part, Shape, Space, Style, WhyDropped, best_yaw,
+    check, footprint, fronts, palace_places, palace_shape, place_group, spread, zero_at,
 };
 use naves_core::flat::{Point, Rect, overlap_area, push};
+use naves_core::heightmap::Heightmap;
 use naves_core::surround::{BuiltLine, KeepKind, KeptShape, LineKind, Outline, Surroundings};
 use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, RngSeed};
@@ -997,4 +998,280 @@ proptest! {
             }
         }
     }
+}
+
+// ---- a group on the real ground (part 4) ----
+
+/// The side of the test maps in metres.
+const SIDE_M: f32 = 256.0;
+
+/// A terrain of `cell` metres with a height for every vertex.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "small whole numbers"
+)]
+fn terrain(cell: f32, height: impl Fn(f64, f64) -> f64) -> Heightmap {
+    let size = (SIDE_M / cell) as u32 + 1;
+    let mut h = Vec::new();
+    for row in 0..size {
+        for col in 0..size {
+            let c = f64::from(cell);
+            h.push(height(f64::from(col) * c, f64::from(row) * c) as f32);
+        }
+    }
+    Heightmap {
+        size,
+        cell_m: cell,
+        h,
+    }
+}
+
+fn free_ground(hm: &Heightmap) -> Vec<bool> {
+    vec![false; hm.h.len()]
+}
+
+/// A house of `long` x `short` m with a floor, `path` for its file.
+fn house_model(path: &str, long: f64, short: f64, height: f64) -> BuildingModel {
+    let (a, b) = (long / 2.0, short / 2.0);
+    BuildingModel {
+        path: path.to_string(),
+        shape: Shape {
+            rect: Rect {
+                centre: (0.0, 0.0),
+                along: EAST,
+                half: (a, b),
+            },
+            outline: vec![(-a, -b), (a, -b), (a, b), (-a, b)],
+            height,
+            depth: 1.8,
+            floor: Some(0.6),
+            entrances: Vec::new(),
+            enterable: true,
+        },
+        category: Category::House,
+        style: Style::Any,
+        weight: 1.0,
+        storeys: 1,
+        palace: None,
+        usage: Vec::new(),
+        loot: false,
+        archive: "a.pbo".to_string(),
+    }
+}
+
+/// One building of a group: the house `model` at `wish`, not turned, on its own.
+fn group_item(
+    site: usize,
+    wish: Rect,
+    model: &BuildingModel,
+    reach: f64,
+    worth: f64,
+) -> GroupItem<'_> {
+    GroupItem {
+        item: item(site, wish, reach, worth),
+        wall: wish,
+        road: None,
+        yard: None,
+        built: Built::Model(model),
+        max_move_m: MOVE_MAX_M,
+        yaw: 0.0,
+    }
+}
+
+/// Where a build stands, if it stands.
+fn stood(build: &Build<'_>) -> Option<(Point, f64)> {
+    match build {
+        Build::Stands { centre, yaw, .. } => Some((*centre, *yaw)),
+        Build::Dropped(_) => None,
+    }
+}
+
+#[test]
+fn neighbours_on_a_slope_do_not_lose_each_other() {
+    // 16 m cells and a slope to the north: what one house takes of the ground is what the other one needs
+    let hm = terrain(16.0, |_, y| 0.25 * y);
+    let models = [house_model("a.p3d", 10.0, 8.0, 6.0)];
+    let set = ModelSet::new(&models);
+    let items = [
+        group_item(1, house_at(100.0, 100.0), &models[0], 30.0, 80.0),
+        group_item(2, house_at(100.0, 114.0), &models[0], 30.0, 80.0),
+    ];
+    // as it was done before: spread the group on the ground before it, then seat the buildings one after the other
+    // and lose the one whose ground a neighbour has taken
+    let mut space = empty();
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let before = ground.clone();
+    let wishes: Vec<Item> = items.iter().map(|g| g.item).collect();
+    let fates = spread(&wishes, &space, &|n, p| match items.get(n) {
+        Some(g) => before.seat(&g.built.placed(p, g.yaw), g.max_move_m).is_ok(),
+        None => false,
+    });
+    let mut lost = 0;
+    for (g, fate) in items.iter().zip(&fates) {
+        let Fate::At(p) = *fate else {
+            lost += 1;
+            continue;
+        };
+        let Ok(height) = ground.seat(&g.built.placed(p, g.yaw), g.max_move_m) else {
+            lost += 1;
+            continue;
+        };
+        let shape = g.built.shape().unwrap();
+        space.take(
+            footprint(&shape, p, g.yaw),
+            &fronts(&shape, p, g.yaw),
+            g.item.row_house,
+        );
+        ground.take(&height);
+    }
+    assert_eq!(lost, 1, "the second house of the two should be lost");
+    // the group places both, each on the ground as the ones before it left it
+    let mut space = empty();
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let built = place_group(&items, &mut space, &mut ground, &set);
+    let mut placed: Vec<Rect> = Vec::new();
+    for (i, build) in built.iter().enumerate() {
+        let (p, yaw) = stood(build).unwrap_or_else(|| panic!("{i} lost: {build:?}"));
+        assert!(
+            distance(p, items[i].item.wish.centre) <= items[i].item.reach_m + 1e-9,
+            "{i}: {p:?}"
+        );
+        let shape = items[i].built.shape().unwrap();
+        let rect = footprint(&shape, p, yaw);
+        for other in &placed {
+            assert!(
+                overlap_area(&rect, other) < 0.01,
+                "{i}: {rect:?} on {other:?}"
+            );
+        }
+        placed.push(rect);
+    }
+    assert_eq!(placed.len(), 2);
+}
+
+#[test]
+fn a_house_that_fits_nowhere_gets_a_lower_model() {
+    // two lots 11 m apart hold no 10 m house, and its reach keeps it between them; the 8 m one fits
+    let square =
+        |x: f64, y: f64, w: f64, h: f64| vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+    let mut around = Surroundings::default();
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &square(80.0, 80.0, 15.0, 40.0),
+        Vec::new(),
+    ));
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &square(106.0, 80.0, 15.0, 40.0),
+        Vec::new(),
+    ));
+    let mut space = Space::new(&around, MAP);
+    let hm = terrain(4.0, |_, _| 10.0);
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let models = [
+        house_model("a.p3d", 10.0, 8.0, 6.0),
+        house_model("b.p3d", 8.0, 6.0, 4.0),
+    ];
+    let set = ModelSet::new(&models);
+    let items = [group_item(1, house_at(100.5, 100.0), &models[0], 1.0, 80.0)];
+    let built = place_group(&items, &mut space, &mut ground, &set);
+    let Some((p, _)) = stood(&built[0]) else {
+        panic!("lost: {:?}", built[0]);
+    };
+    assert!(distance(p, items[0].item.wish.centre) < 1.0, "{p:?}");
+    match &built[0] {
+        Build::Stands { standing, .. } => assert_eq!(standing.path(), "b.p3d"),
+        Build::Dropped(_) => panic!("dropped"),
+    }
+}
+
+#[test]
+fn what_is_taken_is_what_stands() {
+    let hm = terrain(4.0, |x, y| 10.0 + 0.12 * x + 0.08 * y);
+    let models = [house_model("a.p3d", 10.0, 8.0, 6.0)];
+    let set = ModelSet::new(&models);
+    let mut around = Surroundings::default();
+    add_road(&mut around, &[(0.0, 90.0), (500.0, 90.0)], 3.5, false);
+    let before = Space::new(&around, MAP);
+    let items: Vec<GroupItem<'_>> = (0..6)
+        .map(|i| {
+            let f = num(i);
+            group_item(
+                i,
+                house_at(100.0 + 12.0 * f, 100.0 + 3.0 * f),
+                &models[0],
+                30.0,
+                80.0,
+            )
+        })
+        .collect();
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let mut space = before.clone();
+    let built = place_group(&items, &mut space, &mut ground, &set);
+    let (finished, _) = ground.finish();
+    let mut placed = Vec::new();
+    for (i, build) in built.iter().enumerate() {
+        let Some((centre, yaw)) = stood(build) else {
+            continue;
+        };
+        let Build::Stands { standing, seat, .. } = build else {
+            continue;
+        };
+        let shape = standing.shape().unwrap();
+        let rect = footprint(&shape, centre, yaw);
+        // nothing of what stood before the group is in the way
+        let left = before.conflicts(&rect, false);
+        assert!(left.iter().all(|c| c.0 <= SLACK + 1e-9), "{i}: {left:?}");
+        // the ground is as the seat asked
+        let parts = standing.placed(centre, yaw);
+        assert_eq!(check(&finished, &parts, seat.zero_m), None, "{i}");
+        for (a, _) in &placed {
+            assert!(overlap_area(&rect, a) < 0.01, "{i} on {a:?}");
+        }
+        placed.push((rect, parts));
+    }
+    assert!(placed.len() >= 4, "{} of 6", placed.len());
+}
+
+#[test]
+fn the_group_does_not_depend_on_the_order() {
+    let hm = terrain(4.0, |x, _| 10.0 + 0.1 * x);
+    let models = [
+        house_model("a.p3d", 10.0, 8.0, 6.0),
+        house_model("b.p3d", 8.0, 6.0, 4.0),
+    ];
+    let set = ModelSet::new(&models);
+    let items = [
+        group_item(1, house_at(100.0, 100.0), &models[0], 30.0, 80.0),
+        group_item(2, house_at(104.0, 102.0), &models[0], 30.0, 80.0),
+        group_item(3, house_at(109.0, 99.0), &models[0], 30.0, 40.0),
+    ];
+    let once = |order: &[usize]| -> Vec<(usize, String)> {
+        let chosen: Vec<GroupItem<'_>> = order
+            .iter()
+            .filter_map(|&i| items.get(i).cloned())
+            .collect();
+        let sites: Vec<usize> = chosen.iter().map(|g| g.item.site).collect();
+        let mut ground = Ground::new(&hm, &free_ground(&hm));
+        let mut space = empty();
+        let built = place_group(&chosen, &mut space, &mut ground, &set);
+        let mut out: Vec<(usize, String)> = sites
+            .into_iter()
+            .zip(built.iter().map(|build| match build {
+                Build::Stands {
+                    centre, yaw, seat, ..
+                } => format!(
+                    "{:.3} {:.3} {:.3} {:.3}",
+                    centre.0, centre.1, yaw, seat.zero_m
+                ),
+                Build::Dropped(why) => format!("{why:?}"),
+            }))
+            .collect();
+        out.sort();
+        out
+    };
+    assert_eq!(once(&[0, 1, 2]), once(&[0, 1, 2]));
+    // the same places whatever the order of the buildings in the list
+    assert_eq!(once(&[0, 1, 2]), once(&[2, 1, 0]));
 }

@@ -235,8 +235,9 @@ distances below, and through a group that grows or joins another, but not furthe
    to the other side of a road. Of the conflicts that are left the less important building goes, and the step repeats until none is left. A place where the ground takes no
    building (6.8) counts as taken: the building goes to the nearest free place where it stands. A building that goes tries its wish and the rings around it once more on
    what is left, the more important first. At the very end every building that stands takes the nearest place of those rings that is free and where it stands, if that is
-   at least 1 m nearer than where the pushes left it, the more important first; the step of 1.3 times the pushes overshoots. Which way it faces is settled at its wished
-   place, before spreading.
+   at least 1 m nearer than where the pushes left it, the more important first; the step of 1.3 times the pushes overshoots. The buildings of one group are then
+   taken the more important first, each on the ground as the ones before it left it, and one that finds no ground there is spread again among what is taken; one that
+   is still left is tried with the next lower model, turned again, until none is left. Which way it faces is settled at its wished place, before spreading.
 4. **Yards**: main buildings without a street and then outbuildings, spread the same way within their block, up to 15 m. An outbuilding stays behind the front
    line of its row.
 
