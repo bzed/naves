@@ -73,9 +73,9 @@ impl BuildingId {
         self.part(0)
     }
 
-    /// The id of one part of the building: slot 0 is the whole building, 1 and up are the parts of a palace
-    /// (design 6.5, [`Part`]). [`BuildingId::of`] knows only slot 0, so an edit of a part is told rather than taken for
-    /// the building.
+    /// The id of one part of the building: slot 0 is the whole building, which for a palace is its first part, and 1
+    /// and up are its other parts (design 6.5). [`BuildingId::of`] knows only slot 0, so an edit of a part is told
+    /// rather than taken for the building.
     #[must_use]
     pub fn part(self, slot: u32) -> ObjectId {
         let feature = match self {

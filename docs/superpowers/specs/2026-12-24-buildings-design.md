@@ -301,7 +301,7 @@ shaped, is **fixed**: it is an input for the building and is never changed. Only
 - `report.json`, section `buildings`: for each kind of group the numbers read, chosen, placed and dropped by reason; landmarks dropped, by name; covered ground per town;
   moved distance; models used; roads changed by rule; pads and earth moved.
 - Findings: a dropped landmark, a building without a free entrance, a pad at its limit, a category without a model, no `mapgroupproto.xml`.
-- Checks on the built world: no two outlines overlap, none on a road, rail or water, no ground above a floor, no foundation in the air.
+- Checks on the built world: no two outlines overlap, none nearer to a road, a rail, water or a lot than that keeps free by more than the placement's own tolerance (`spread::LEFT_M`, 0.3 m), no ground above a floor, no foundation in the air.
 - The manual gets a page on buildings: what is built, why some are missing, how to bring one back.
 
 ## 7. Order of work

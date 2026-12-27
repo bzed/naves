@@ -76,7 +76,8 @@ pub struct PlaceInput<'a> {
 pub struct PlacedBuilding {
     /// The building it belongs to.
     pub id: BuildingId,
-    /// 0 for a building of one model, and the number of the part of a palace from 1 on (design 6.5).
+    /// The slot of its object: 0 for a building of one model, and for a palace the number of its part, the first one 0
+    /// (design 6.5).
     pub slot: u32,
     /// The path of the model.
     pub model: String,
@@ -107,7 +108,8 @@ pub struct PlacedBuilding {
 pub enum Fault {
     /// It overlaps the building of that id, which was placed before it.
     Overlap(BuildingId),
-    /// Its outline is on a road, a rail bed, water or a lot.
+    /// Its outline is nearer to a road, a rail bed, water or a lot than that keeps free, by more than the placement
+    /// itself may leave ([`super::spread::LEFT_M`]).
     On(Obstacle),
     /// The ground under it: ground above a floor, or a foundation in the air.
     Ground(GroundFault),
@@ -446,11 +448,16 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
     })
 }
 
-/// What is wrong with the placed buildings (design 6.10): two that overlap, one on a road, a rail bed, water or a lot,
-/// and the ground under one. A bug of ours when nothing is wrong.
+/// What is wrong with the placed buildings (design 6.10): two that overlap, one nearer to a road, a rail bed, water or
+/// a lot than that keeps free, and the ground under one. A bug of ours when nothing is wrong.
+///
+/// "Nearer than it keeps free" is [`super::spread::LEFT_M`], the room the placement may leave itself: what stands
+/// within it is no fault, what stands deeper is.
 ///
 /// The buildings the user put are checked too; what the build reports of them is its own decision (design 6.9). A
-/// building whose model is not in `models` cannot be checked and is left out.
+/// building whose model is not in `models` cannot be checked and is left out. The check looks at roads, rails, water and
+/// lots only, and passes `row_house = false` for every building: that flag only changes the room a row house keeps from
+/// another building ([`super::space::Space::bumps`]), which this check does not look at.
 #[must_use]
 pub fn check_built(
     built: &BuildingsBuilt,
