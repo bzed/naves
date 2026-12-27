@@ -72,9 +72,9 @@ use naves_core::buildings::network::{
 use naves_core::buildings::{
     BuildingId, BuildingModel, Category, Fate, Ground, Group, GroupKind, Item, MOVE_MAX_LANDMARK_M,
     MOVE_MAX_M, ModelSet, NoHeight, Obstacle, Part, Placed, Role, Shape, Site, Space, Standing,
-    WhyDropped, best_yaw, category, check, fits, footprint, fronts, groups, palace, palace_places,
-    palace_shape, provisional, read_sites, roles, shorter, smaller, spread, touching, vary, whole,
-    worth, zero_at,
+    WhyDropped, best_yaw, category, check, fits, footprint, fronts, groups, held_ground, palace,
+    palace_places, palace_shape, provisional, read_sites, roles, shorter, smaller, spread,
+    touching, vary, whole, worth, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::dem::Dem;
@@ -93,7 +93,7 @@ use naves_core::project::Project;
 use naves_core::rail::point_along;
 use naves_core::roadnet::{RoadGraph, build_graph, chains, polyline_length, split_rails};
 use naves_core::surface::SurfaceClass;
-use naves_core::surround::{KeepKind, Outline, Surroundings};
+use naves_core::surround::Surroundings;
 use naves_export::building_catalog::BuildingCatalog;
 use naves_export::generate::{BuiltSpan, Generated, Stages, StreetPieces, generate_with};
 use naves_export::tools::Tools;
@@ -1001,80 +1001,6 @@ const FACE_ROAD_M: f64 = 60.0;
 /// A building moved less than this is at its place.
 const AT_PLACE_M: f64 = 0.5;
 
-/// The terrain vertices that roads, rails, water, lots and placed models hold, about as the build will hold them
-/// (design 6.8): within half a road's width and 1.5 cells, a cell at a lot or a model.
-#[expect(
-    clippy::indexing_slicing,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a developer tool; pairs of windows, and indices held to the map"
-)]
-fn fixed_ground(map: &Heightmap, around: &Surroundings) -> Vec<bool> {
-    let cell = f64::from(map.cell_m);
-    let size = map.size as usize;
-    let mut fixed = vec![false; map.h.len()];
-    let mut mark = |a: Point, b: Point, reach: f64, ring: Option<&[Point]>| {
-        let (lo_x, hi_x) = (a.0.min(b.0) - reach, a.0.max(b.0) + reach);
-        let (lo_y, hi_y) = (a.1.min(b.1) - reach, a.1.max(b.1) + reach);
-        let index = |v: f64| ((v / cell).max(0.0) as usize).min(size - 1);
-        for row in index(lo_y)..=index(hi_y) {
-            for col in index(lo_x)..=index(hi_x) {
-                let p = (col as f64 * cell, row as f64 * cell);
-                let near = segment_distance(p, a, b) <= reach;
-                let inside = ring.is_some_and(|r| point_in(r, p));
-                if (near || inside)
-                    && let Some(f) = fixed.get_mut(row * size + col)
-                {
-                    *f = true;
-                }
-            }
-        }
-    };
-    for shape in &around.kept {
-        match (&shape.outline, shape.kind) {
-            (
-                Outline::Strip { line, half_m },
-                KeepKind::Road | KeepKind::RailBed | KeepKind::WaterBank,
-            ) => {
-                for w in line.windows(2) {
-                    mark(w[0], w[1], half_m + 1.5 * cell, None);
-                }
-            }
-            (
-                Outline::Ring { outer, .. },
-                KeepKind::Lot | KeepKind::PlacedModel | KeepKind::WaterBank,
-            ) => {
-                let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
-                for p in outer {
-                    lo = (lo.0.min(p.0), lo.1.min(p.1));
-                    hi = (hi.0.max(p.0), hi.1.max(p.1));
-                }
-                mark(lo, hi, 0.0, Some(outer));
-                for (i, &a) in outer.iter().enumerate() {
-                    mark(a, outer[(i + 1) % outer.len()], cell, None);
-                }
-            }
-            _ => {}
-        }
-    }
-    fixed
-}
-
-#[expect(
-    clippy::indexing_slicing,
-    reason = "a developer tool; the index is taken modulo the length"
-)]
-fn point_in(ring: &[Point], p: Point) -> bool {
-    let mut inside = false;
-    for (i, a) in ring.iter().enumerate() {
-        let b = ring[(i + 1) % ring.len()];
-        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
-            inside = !inside;
-        }
-    }
-    inside
-}
-
 /// The unit way from `from` to the nearest point of a road as built, within [`FACE_ROAD_M`].
 #[expect(clippy::indexing_slicing, reason = "a developer tool; windows of two")]
 fn way_to_road(around: &Surroundings, from: Point) -> Option<Point> {
@@ -1307,7 +1233,7 @@ fn place(dir: &Path) -> Result<()> {
     let all_roles = roles(sites, &found, &project.scale);
     let set = ModelSet::new(catalog.models());
     let choices = choose(sites, &found, &all_roles, &project, &set);
-    let fixed = fixed_ground(map, around);
+    let fixed = held_ground(map, around);
     let mut ground = Ground::new(map, &fixed);
     let held = ground.clone();
     let open = Ground::new(map, &vec![false; map.h.len()]);

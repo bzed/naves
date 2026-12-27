@@ -28,7 +28,7 @@ use crate::objects::ObjectId;
 pub use face::{best_yaw, footprint, fronts, palace_places, palace_shape, zero_at};
 pub use ground::{
     EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, PAD_M, Placed,
-    SLOPE, SLOPE_REACH_M, Seat, check,
+    ROAD_HOLD_M, SLOPE, SLOPE_REACH_M, Seat, check, held_ground,
 };
 pub use group::{Group, GroupKind, Role, groups, roles};
 pub use models::{

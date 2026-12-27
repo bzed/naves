@@ -243,8 +243,8 @@ Where several entrances exist, the widest door on the ground floor is the main o
 
 ### 6.8 Height and ground
 
-**Fixed and free ground.** Every terrain vertex within half a road's width and 1.5 cells takes the height of the road; in the example that is 6 m beyond the road's edge, so the front of nearly every
-house in a row stands on ground the road owns. Ground held by a road, rail, water or lot and ground the user shaped is **fixed**: it is an input for the building and is never changed. Only the rest is free. The build has to
+**Fixed and free ground.** A road holds the vertices of the cells its surface comes within 0.5 m of, and no more: exactly what the ground under it is made of, so a building can change nothing of what the road lies on. A road bridge keeps no
+strip of the road, so its deck is the road there and what the deck comes that close to is held too. A rail bed and a water bank hold half their width and 1.5 cells, a lot and a model the user placed what is inside them and one cell around. Ground held by a road, rail, water or lot, and ground the user shaped, is **fixed**: it is an input for the building and is never changed. Only the rest is free. The build has to
 keep a mask of what the user shaped; today it does not.
 
 1. A building's zero may lie between two bounds: high enough that the ground is at most 0.3 m above it anywhere at the wall and the lowest floor is at least 0.2 m above the highest ground under the outline

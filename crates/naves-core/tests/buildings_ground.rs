@@ -7,10 +7,12 @@
 
 use naves_core::buildings::{
     BuildingModel, Category, Entrance, EntranceKind, Ground, GroundFault, MOVE_MAX_LANDMARK_M,
-    MOVE_MAX_M, NoHeight, Placed, SLOPE, SLOPE_REACH_M, Seat, Shape, Style, check,
+    MOVE_MAX_M, NoHeight, Placed, ROAD_HOLD_M, SLOPE, SLOPE_REACH_M, Seat, Shape, Style, check,
+    held_ground,
 };
 use naves_core::flat::{Point, Rect, hull, segment_distance};
 use naves_core::heightmap::Heightmap;
+use naves_core::surround::{KeepKind, KeptShape, Outline, Surroundings};
 use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, RngSeed};
 
@@ -1076,6 +1078,174 @@ fn a_street_through_the_house_still_refuses_it() {
             .err(),
         Some(NoHeight::Fixed)
     );
+}
+
+/// A shape kept free, with nothing else around it.
+fn kept(kind: KeepKind, outline: Outline) -> KeptShape {
+    KeptShape {
+        kind,
+        outline,
+        trees_m: 0.0,
+        bushes_m: 0.0,
+        crown_air_m: None,
+        way: None,
+    }
+}
+
+/// What surrounds a road along `line`, `half` m to each side.
+fn road(line: &[Point], half: f64) -> Surroundings {
+    let mut around = Surroundings::default();
+    around.kept.push(kept(
+        KeepKind::Road,
+        Outline::Strip {
+            line: line.to_vec(),
+            half_m: half,
+        },
+    ));
+    around
+}
+
+/// The place of a vertex, in map metres.
+fn place(hm: &Heightmap, v: usize) -> Point {
+    let c = f64::from(hm.cell_m);
+    let size = hm.size as usize;
+    (
+        f64::from(u32::try_from(v % size).unwrap()) * c,
+        f64::from(u32::try_from(v / size).unwrap()) * c,
+    )
+}
+
+/// How far `p` is from the rectangle between the two corners, 0 inside.
+fn outside(p: Point, (lo, hi): (Point, Point)) -> f64 {
+    let dx = (lo.0 - p.0).max(p.0 - hi.0).max(0.0);
+    let dy = (lo.1 - p.1).max(p.1 - hi.1).max(0.0);
+    dx.hypot(dy)
+}
+
+#[test]
+fn the_ground_under_a_road_is_held_and_no_more() {
+    // straight, diagonal and across, narrow and wide
+    let lines: [([Point; 2], f64); 4] = [
+        ([(40.0, 100.0), (200.0, 100.0)], 3.5),
+        ([(60.0, 60.0), (190.0, 190.0)], 1.5),
+        ([(120.0, 40.0), (120.0, 210.0)], 7.0),
+        ([(40.0, 180.0), (200.0, 170.0)], 2.0),
+    ];
+    for cell in CELLS {
+        for (line, half) in lines {
+            let hm = terrain(cell, |x, y| 100.0 + 0.2 * x + 0.1 * y);
+            let held = held_ground(&hm, &road(&line, half));
+            assert!(held.iter().any(|&h| h), "{cell} {line:?}");
+            // every free vertex 5 m up
+            let mut moved = hm.clone();
+            for (h, fixed) in moved.h.iter_mut().zip(&held) {
+                if !fixed {
+                    *h += 5.0;
+                }
+            }
+            // no height the road lies on changes
+            let (a, b) = (line[0], line[1]);
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let length = dx.hypot(dy);
+            let (nx, ny) = (-dy / length, dx / length);
+            for i in 0..=16 {
+                let t = f64::from(i) / 16.0;
+                for across in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                    let at = (
+                        a.0 + dx * t + nx * half * across,
+                        a.1 + dy * t + ny * half * across,
+                    );
+                    assert_eq!(
+                        hm.sample_game(at.0, at.1).to_bits(),
+                        moved.sample_game(at.0, at.1).to_bits(),
+                        "{cell} {line:?} at {t} {across}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_vertex_beside_an_axis_parallel_road_is_free() {
+    for cell in CELLS {
+        let half = 1.5;
+        let hm = terrain(cell, |_, _| 10.0);
+        let held = held_ground(&hm, &road(&[(10.0, 0.0), (246.0, 0.0)], half));
+        let c = f64::from(cell);
+        let edge = half + ROAD_HOLD_M;
+        for (v, fixed) in held.iter().enumerate() {
+            let p = place(&hm, v);
+            if !(10.0..=246.0).contains(&p.0) {
+                continue;
+            }
+            // what the surface lies on is held, and so are the corners of the cells it touches, one cell beside it
+            if p.1.abs() <= edge {
+                assert!(*fixed, "under {cell} {p:?}");
+            }
+            // 1.4 cells beside the surface is free
+            if p.1 >= edge + 1.4 * c {
+                assert!(!*fixed, "beside {cell} {p:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn rails_water_lots_and_models_hold_their_ground() {
+    for cell in CELLS {
+        let hm = terrain(cell, |_, _| 10.0);
+        let c = f64::from(cell);
+        // a rail bed: half its width and one and a half cells
+        let mut around = Surroundings::default();
+        around.kept.push(kept(
+            KeepKind::RailBed,
+            Outline::Strip {
+                line: vec![(40.0, 60.0), (200.0, 60.0)],
+                half_m: 2.0,
+            },
+        ));
+        let held = held_ground(&hm, &around);
+        let reach = 2.0 + 1.5 * c;
+        for (v, fixed) in held.iter().enumerate() {
+            let near = segment_distance(place(&hm, v), (40.0, 60.0), (200.0, 60.0)) <= reach;
+            assert_eq!(*fixed, near, "rail {cell} {:?}", place(&hm, v));
+        }
+        // a water bank: the same
+        let mut around = Surroundings::default();
+        around.kept.push(kept(
+            KeepKind::WaterBank,
+            Outline::Strip {
+                line: vec![(30.0, 220.0), (220.0, 220.0)],
+                half_m: 3.0,
+            },
+        ));
+        let held = held_ground(&hm, &around);
+        let reach = 3.0 + 1.5 * c;
+        for (v, fixed) in held.iter().enumerate() {
+            let near = segment_distance(place(&hm, v), (30.0, 220.0), (220.0, 220.0)) <= reach;
+            assert_eq!(*fixed, near, "water {cell} {:?}", place(&hm, v));
+        }
+        // a lot and a model: inside and one cell around
+        for (kind, lo, hi) in [
+            (KeepKind::Lot, (60.0, 140.0), (120.0, 200.0)),
+            (KeepKind::PlacedModel, (160.0, 150.0), (180.0, 170.0)),
+        ] {
+            let mut around = Surroundings::default();
+            around.kept.push(kept(
+                kind,
+                Outline::Ring {
+                    outer: vec![lo, (hi.0, lo.1), hi, (lo.0, hi.1)],
+                    holes: Vec::new(),
+                },
+            ));
+            let held = held_ground(&hm, &around);
+            for (v, fixed) in held.iter().enumerate() {
+                let inside = outside(place(&hm, v), (lo, hi)) <= c;
+                assert_eq!(*fixed, inside, "{kind:?} {cell} {:?}", place(&hm, v));
+            }
+        }
+    }
 }
 
 #[test]

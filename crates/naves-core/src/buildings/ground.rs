@@ -64,6 +64,141 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use super::{BuildingModel, Category, Entrance};
 use crate::flat::{LIMIT, Point, hull, segment_distance};
 use crate::heightmap::Heightmap;
+use crate::surround::{KeepKind, Outline, Surroundings, ring_contains};
+
+/// How far around a road's surface the ground it lies on reaches, in map metres: the vertices of the cells that
+/// the surface comes this close to are what the ground under the road is made of.
+pub const ROAD_HOLD_M: f64 = 0.5;
+/// How many cells around a rail bed, a bank, a lot or a model the user placed the ground it lies on reaches.
+const HELD_CELLS: f64 = 1.5;
+
+/// The terrain vertices that roads, rails, water, lots and models the user placed hold (design 6.8): the ground there
+/// is what they lie on, an input for the buildings that their earth never changes.
+///
+/// A road holds the vertices of the cells its surface comes within [`ROAD_HOLD_M`] of, and no more, so that it holds
+/// exactly what the ground under it is made of. A road bridge keeps no strip of the road: its deck is the road there,
+/// and what the deck comes that close to is held as well. A rail bed and a water bank hold half their width and
+/// one and a half cells around it, a lot and a placed model what is inside them and one cell around. A vertex held
+/// here must not be moved by a building; a vertex without a flag counts as held ([`Ground::new`]).
+#[must_use]
+pub fn held_ground(map: &Heightmap, around: &Surroundings) -> Vec<bool> {
+    let mut held = vec![false; map.h.len()];
+    let Some(grid) = Grid::of(map) else {
+        return held;
+    };
+    for shape in &around.kept {
+        match (&shape.outline, shape.kind) {
+            (Outline::Strip { line, half_m }, KeepKind::Road) if half_m.is_finite() => {
+                for (a, b) in pairs(line) {
+                    let surface = surface_corners(a, b, half_m + ROAD_HOLD_M);
+                    grid.cells(&surface, 0.0, |cell| hold_corners(&mut held, cell));
+                }
+            }
+            (Outline::Strip { line, half_m }, KeepKind::RailBed | KeepKind::WaterBank)
+                if half_m.is_finite() =>
+            {
+                let reach = half_m + HELD_CELLS * grid.cell;
+                for (a, b) in pairs(line) {
+                    hold_near(grid, &mut held, a, b, reach);
+                }
+            }
+            // the deck of a road bridge is the road there
+            (Outline::Ring { outer, .. }, KeepKind::Deck) => {
+                hold_area(grid, &mut held, outer, ROAD_HOLD_M);
+            }
+            (
+                Outline::Ring { outer, .. },
+                KeepKind::Lot | KeepKind::PlacedModel | KeepKind::WaterBank,
+            ) => hold_area(grid, &mut held, outer, grid.cell),
+            _ => {}
+        }
+    }
+    held
+}
+
+/// The pairs of neighbours of a line, and the line itself for one of a single point.
+fn pairs(line: &[Point]) -> Vec<(Point, Point)> {
+    match line {
+        [only] => vec![(*only, *only)],
+        _ => line
+            .iter()
+            .copied()
+            .zip(line.iter().copied().skip(1))
+            .collect(),
+    }
+}
+
+/// The corners of the surface of a segment, `by` m to each side of it.
+fn surface_corners(a: Point, b: Point, by: f64) -> [Point; 4] {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length = dx.hypot(dy);
+    let (nx, ny) = if length > 0.0 {
+        (-dy / length * by, dx / length * by)
+    } else {
+        (by, 0.0)
+    };
+    [
+        (a.0 - nx, a.1 - ny),
+        (b.0 - nx, b.1 - ny),
+        (b.0 + nx, b.1 + ny),
+        (a.0 + nx, a.1 + ny),
+    ]
+}
+
+/// The corners of a cell whose south-west corner is `low`.
+fn square_of(low: Point, cell: f64) -> [Point; 4] {
+    [
+        low,
+        (low.0 + cell, low.1),
+        (low.0 + cell, low.1 + cell),
+        (low.0, low.1 + cell),
+    ]
+}
+
+/// Holds the four corners of a cell.
+fn hold_corners(held: &mut [bool], cell: [usize; 4]) {
+    for v in cell {
+        if let Some(f) = held.get_mut(v) {
+            *f = true;
+        }
+    }
+}
+
+/// Holds every vertex within `reach` of the segment.
+fn hold_near(grid: Grid, held: &mut [bool], a: Point, b: Point, reach: f64) {
+    let (low, high) = around(&[a, b]);
+    grid.vertices(
+        (low.0 - reach, low.1 - reach),
+        (high.0 + reach, high.1 + reach),
+        |v, p| {
+            if segment_distance(p, a, b) <= reach
+                && let Some(f) = held.get_mut(v)
+            {
+                *f = true;
+            }
+        },
+    );
+}
+
+/// Holds the vertices inside a ring and those within `reach` of one of its edges.
+fn hold_area(grid: Grid, held: &mut [bool], outer: &[Point], reach: f64) {
+    let (low, high) = around(outer);
+    grid.vertices(
+        (low.0 - reach, low.1 - reach),
+        (high.0 + reach, high.1 + reach),
+        |v, p| {
+            let inside = ring_contains(outer, p)
+                || outer
+                    .iter()
+                    .copied()
+                    .zip(outer.iter().copied().cycle().skip(1))
+                    .any(|(a, b)| segment_distance(p, a, b) <= reach);
+            if inside && let Some(f) = held.get_mut(v) {
+                *f = true;
+            }
+        },
+    );
+}
 
 /// The steepest slope of the ground back to the terrain, rise per metre.
 pub const SLOPE: f64 = 1.0 / 1.5;
@@ -469,13 +604,24 @@ impl Grid {
     /// The corners of a cell, from its south-west vertex.
     fn square(self, cell: [usize; 4]) -> [Point; 4] {
         // a cell always has four corners
-        let low = self.position(cell.first().copied().unwrap_or(0));
-        [
-            low,
-            (low.0 + self.cell, low.1),
-            (low.0 + self.cell, low.1 + self.cell),
-            (low.0, low.1 + self.cell),
-        ]
+        square_of(self.position(cell.first().copied().unwrap_or(0)), self.cell)
+    }
+
+    /// Calls `found` for every vertex of the box, with its number and its place.
+    fn vertices(self, low: Point, high: Point, mut found: impl FnMut(usize, Point)) {
+        let last = self.size - 1;
+        let (side, cell) = (self.side_m(), self.cell);
+        if high.0 < 0.0 || high.1 < 0.0 || low.0 > side || low.1 > side {
+            return;
+        }
+        for row in index(low.1 / cell, last)..=index(high.1 / cell, last) {
+            for col in index(low.0 / cell, last)..=index(high.0 / cell, last) {
+                found(
+                    row * self.size + col,
+                    (float(col) * cell, float(row) * cell),
+                );
+            }
+        }
     }
 
     /// The vertices of the cells that come within `within` of the polygon.
