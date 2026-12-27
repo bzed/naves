@@ -14,6 +14,7 @@ use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui;
@@ -50,6 +51,14 @@ impl fmt::Display for Refusal {
             Refusal::Invisible(why) | Refusal::Unreadable(why) => write!(f, "{why}"),
         }
     }
+}
+
+/// What a thread sent about a model it took from its queue.
+enum Reading {
+    /// The model, or why it keeps its box.
+    Read(Result<ModelMesh, Refusal>),
+    /// The models are off, or the library is gone: the model was handed back without being read.
+    Resting,
 }
 
 /// Where the models come from.
@@ -163,13 +172,15 @@ pub struct ModelLibrary {
     failed: BTreeSet<Arc<str>>,
     /// What each model that was read takes, so that the walk over the wanted ones knows what fits.
     sizes: BTreeMap<Arc<str>, Footprint>,
+    /// Whether the models are off: the threads hand back what they take instead of reading it.
+    resting: Arc<AtomicBool>,
     /// The models that are loaded, by the path that an instance names.
     loaded: LoadedModels,
     /// The pictures of the loaded models, by the hash of a picture: equal pictures are held once.
     shared: BTreeMap<u64, Vec<Arc<ModelTexture>>>,
     /// What the threads sent, and the end of it that they clone.
-    results: Receiver<(Arc<str>, Result<ModelMesh, Refusal>)>,
-    result_tx: Sender<(Arc<str>, Result<ModelMesh, Refusal>)>,
+    results: Receiver<(Arc<str>, Reading)>,
+    result_tx: Sender<(Arc<str>, Reading)>,
     /// Counts the calls of [`ModelLibrary::want`].
     wanted_at: u64,
     /// When each model was wanted last: the ones that were not wanted longest go first.
@@ -202,6 +213,7 @@ impl ModelLibrary {
             reading: BTreeMap::new(),
             failed: BTreeSet::new(),
             sizes: BTreeMap::new(),
+            resting: Arc::new(AtomicBool::new(false)),
             loaded: LoadedModels::default(),
             shared: BTreeMap::new(),
             results,
@@ -221,7 +233,11 @@ impl ModelLibrary {
         while let Some(result) = self.next() {
             results.push(result);
         }
-        for (path, result) in results {
+        for (path, reading) in results {
+            let Reading::Read(result) = reading else {
+                // handed back, not read: it is asked for again when it is wanted again
+                continue;
+            };
             match result {
                 Ok(mut mesh) => {
                     let mut shared = std::mem::take(&mut self.shared);
@@ -246,6 +262,7 @@ impl ModelLibrary {
     /// Reads what `wanted` names and is not here yet, nearest first, and drops the models that the memory cannot
     /// hold: what is not wanted goes first, the one that was not wanted longest before the others.
     pub fn want(&mut self, wanted: &[Arc<str>]) {
+        self.resting.store(false, Ordering::Relaxed);
         self.wanted_at += 1;
         for path in wanted {
             self.last_wanted.insert(Arc::clone(path), self.wanted_at);
@@ -257,6 +274,12 @@ impl ModelLibrary {
         let loaded = &self.loaded;
         self.last_wanted
             .retain(|path, _| loaded.contains_key(path) || wanted.contains(path));
+    }
+
+    /// Reads no model until [`ModelLibrary::want`] is called again: what the threads still have in their queues is
+    /// handed back instead of read, and what is loaded stays where it is.
+    pub fn rest(&mut self) {
+        self.resting.store(true, Ordering::Relaxed);
     }
 
     /// The models that are loaded, by the path that an instance names. The same map while nothing came or went.
@@ -290,8 +313,8 @@ impl ModelLibrary {
         &self.asked
     }
 
-    /// The next result that a thread sent, when there is one; its job is done.
-    fn next(&mut self) -> Option<(Arc<str>, Result<ModelMesh, Refusal>)> {
+    /// The next result that a thread sent, when there is one; its job is done, read or handed back.
+    fn next(&mut self) -> Option<(Arc<str>, Reading)> {
         while let Ok((path, result)) = self.results.try_recv() {
             let Some(&thread) = self.reading.get(&path) else {
                 continue;
@@ -478,10 +501,11 @@ impl ModelLibrary {
             let (jobs, queue) = channel::<Arc<str>>();
             let source = Arc::clone(&self.source);
             let results = self.result_tx.clone();
+            let resting = Arc::clone(&self.resting);
             let ctx = self.ctx.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("naves models {}", thread + 1))
-                .spawn(move || serve_models(&*source, &results, &queue, &ctx));
+                .spawn(move || serve_models(&*source, &results, &queue, &resting, &ctx));
             match spawned {
                 Ok(_) => self.workers.push(Worker {
                     jobs,
@@ -498,10 +522,21 @@ impl ModelLibrary {
     }
 }
 
+impl Drop for ModelLibrary {
+    fn drop(&mut self) {
+        // an old catalogue's threads read at most the one model each is at, and hand the rest of their queues back
+        self.resting.store(true, Ordering::Relaxed);
+    }
+}
+
 /// The models that a thread takes from its queue: the one it takes is remembered, so that a panic costs only it.
 struct Jobs<'a> {
     /// The queue of the thread; it ends when the library is dropped.
     queue: &'a Receiver<Arc<str>>,
+    /// Whether the models are off, in which case what it takes is handed back instead of read.
+    resting: &'a AtomicBool,
+    /// The model that was taken while the models are off, to be handed back.
+    back: Option<Arc<str>>,
     /// The model that the reader is at.
     at: Rc<RefCell<Option<Arc<str>>>>,
     /// The model that the reader answered last.
@@ -518,6 +553,12 @@ impl Iterator for Jobs<'_> {
             self.ended = true;
             return None;
         };
+        if self.resting.load(Ordering::Relaxed) {
+            // no model is read while the boxes are wanted: the path goes back to the library, and it is not the one
+            // this reader is at, so a later failure is not blamed on it
+            self.back = Some(path);
+            return None;
+        }
         *self.at.borrow_mut() = Some(Arc::clone(&path));
         // a model that is taken again is not the one that was answered before: a panic on it is a failure of its own
         *self.answered.borrow_mut() = None;
@@ -529,8 +570,9 @@ impl Iterator for Jobs<'_> {
 /// the models of a thread, so that the headers of an archive are read once for them.
 fn serve_models(
     source: &dyn ModelSource,
-    results: &Sender<(Arc<str>, Result<ModelMesh, Refusal>)>,
+    results: &Sender<(Arc<str>, Reading)>,
     queue: &Receiver<Arc<str>>,
+    resting: &AtomicBool,
     ctx: &egui::Context,
 ) {
     let at: Rc<RefCell<Option<Arc<str>>>> = Rc::new(RefCell::new(None));
@@ -540,6 +582,8 @@ fn serve_models(
         *answered.borrow_mut() = None;
         let mut jobs = Jobs {
             queue,
+            resting,
+            back: None,
             at: Rc::clone(&at),
             answered: Rc::clone(&answered),
             ended: false,
@@ -547,11 +591,16 @@ fn serve_models(
         let given = Rc::clone(&answered);
         let mut done = |path: Arc<str>, result| {
             *given.borrow_mut() = Some(Arc::clone(&path));
-            results.send((path, result)).ok();
+            results.send((path, Reading::Read(result))).ok();
             // a model that came is a frame that is worth drawing
             ctx.request_repaint();
         };
         let outcome = catch_unwind(AssertUnwindSafe(|| source.serve(&mut jobs, &mut done)));
+        if let Some(path) = jobs.back.take() {
+            // the models are off, or the library is gone: the path goes back, unread, and the thread waits for the next
+            results.send((path, Reading::Resting)).ok();
+            continue;
+        }
         if outcome.is_ok() {
             if !jobs.ended {
                 // a reader that stops with models left would be started again and again over the same queue
@@ -574,7 +623,9 @@ fn serve_models(
         results
             .send((
                 path,
-                Err(Refusal::Unreadable("the reader failed on it".to_string())),
+                Reading::Read(Err(Refusal::Unreadable(
+                    "the reader failed on it".to_string(),
+                ))),
             ))
             .ok();
         ctx.request_repaint();

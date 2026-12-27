@@ -1018,6 +1018,70 @@ fn a_settled_library_asks_for_no_more_frames() {
 }
 
 #[test]
+fn a_model_that_is_queued_while_the_models_are_off_is_not_read() {
+    let fake = Fake::default();
+    let near = path("a\\near.p3d");
+    let far = path("a\\far.p3d");
+    let near_answer = fake.answer(&near);
+    let far_answer = fake.answer(&far);
+    let mut library = library(&fake, 1, MEMORY);
+    let both = [Arc::clone(&near), Arc::clone(&far)];
+    library.want(&both);
+    wait_until("the first model to be read", || fake.asked().len() == 1);
+    // the second one is in the queue of the only thread, whose first model is still held
+    library.rest();
+    near_answer.send(Answer::Mesh(mesh(4))).ok();
+    until(
+        &mut library,
+        "the model that was read and the one that was handed back",
+        |library| !library.is_reading() && library.loaded().len() == 1,
+    );
+    assert_eq!(fake.asked().len(), 1, "the queued model was read");
+    assert_eq!(
+        fake.asked()[0],
+        *near,
+        "the model that was read is the held one"
+    );
+    assert!(
+        !library.loaded().contains_key(&far),
+        "the queued one is not loaded"
+    );
+    // on again: the one that was handed back is asked for again, and it comes
+    library.want(&both);
+    wait_until("the second model to be read again", || {
+        fake.asked().len() == 2
+    });
+    far_answer.send(Answer::Mesh(mesh(6))).ok();
+    until(&mut library, "both models", |library| {
+        library.loaded().len() == 2
+    });
+}
+
+#[test]
+fn a_model_that_is_queued_when_the_library_goes_is_not_read() {
+    let fake = Fake::default();
+    let near = path("a\\near.p3d");
+    let far = path("a\\far.p3d");
+    let near_answer = fake.answer(&near);
+    let _far_answer = fake.answer(&far);
+    let mut library = library(&fake, 1, MEMORY);
+    library.want(&[Arc::clone(&near), Arc::clone(&far)]);
+    wait_until("the first model to be read", || fake.asked().len() == 1);
+    drop(library);
+    // the thread finishes the model it is at, and hands the next one back instead of reading it
+    near_answer.send(Answer::Mesh(mesh(4))).ok();
+    wait_until("the reader to be done with its queue", || {
+        fake.served() >= 2
+    });
+    assert_eq!(
+        fake.asked().len(),
+        1,
+        "a model was read after the library went: {:?}",
+        fake.asked()
+    );
+}
+
+#[test]
 fn a_new_catalogue_drops_what_the_old_one_reads() {
     let old = Fake::default();
     let new = Fake::default();

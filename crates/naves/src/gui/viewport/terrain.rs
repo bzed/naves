@@ -309,7 +309,7 @@ impl TerrainViewport {
                     library.want(&chosen.wanted);
                     library.loaded().clone()
                 } else {
-                    library.want(&[]);
+                    library.rest();
                     Arc::clone(&self.no_models)
                 }
             }
