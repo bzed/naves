@@ -12,6 +12,9 @@
 //! The first round is [`spread`] on the ground before the group, so that the buildings do not refuse each other for
 //! ground they will take: that is what the caller would do on its own.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
 use super::face::{best_yaw, footprint, fronts, palace_places, palace_shape, zero_at};
 use super::ground::{Ground, Placed, Seat};
 use super::models::{ModelSet, shorter, smaller, smaller_palace};
@@ -205,7 +208,7 @@ fn ready<'a>(
 }
 
 /// One round: spread the buildings of `pending` on the ground as it is and take what stands. What becomes of each is
-/// written to `out`; the ones that found no place are returned, the more important first.
+/// written to `out`; the ones that found no place are returned, the more important first, and how many were seated.
 fn round<'a>(
     items: &[GroupItem<'a>],
     built: &[Option<Built<'a>>],
@@ -214,24 +217,34 @@ fn round<'a>(
     space: &mut Space,
     ground: &mut Ground<'_>,
     out: &mut [Option<Build<'a>>],
-) -> Vec<usize> {
+) -> (Vec<usize>, usize) {
     let known = ready(items, built, yaw, pending);
-    let now = ground.clone();
+    // `settle`, `again` and `pull_back` ask `spread` about the same places: within a round the answer for one place
+    // of one building cannot change, as nothing is taken before the seats below
+    let asked: RefCell<BTreeMap<(usize, u64, u64), bool>> = RefCell::new(BTreeMap::new());
+    let now: &Ground<'_> = ground;
     let standing = |k: usize, p: Point| {
         let Some(one) = known.get(k) else {
             return false;
         };
+        let key = (one.at, p.0.to_bits(), p.1.to_bits());
+        if let Some(&answer) = asked.borrow().get(&key) {
+            return answer;
+        }
         let (Some(g), Some(b)) = (
             items.get(one.at),
             built.get(one.at).and_then(Option::as_ref),
         ) else {
             return false;
         };
-        now.seat(&b.placed(p, one.yaw), g.max_move_m).is_ok()
+        let answer = now.seat(&b.placed(p, one.yaw), g.max_move_m).is_ok();
+        asked.borrow_mut().insert(key, answer);
+        answer
     };
     let wishes: Vec<Item> = known.iter().map(|one| one.item).collect();
     let fates = spread(&wishes, space, &standing);
     let mut refused = Vec::new();
+    let mut seated = 0;
     for at in worth_order(items, pending) {
         let found = known
             .iter()
@@ -271,6 +284,7 @@ fn round<'a>(
                 g.item.row_house,
             );
             ground.take(&seat);
+            seated += 1;
             if let Some(slot) = out.get_mut(at) {
                 *slot = Some(Build::Stands {
                     standing: b.clone(),
@@ -286,7 +300,7 @@ fn round<'a>(
             }
         }
     }
-    refused
+    (refused, seated)
 }
 
 /// Places the buildings of one group on the ground as it is and in the space as it is, and holds both to what stands
@@ -296,9 +310,10 @@ fn round<'a>(
 /// buildings are placed the more important first, each on the ground as the ones before it left it. The first round
 /// looks at the free places with the ground before the group, so that the buildings do not refuse each other for
 /// ground they will take; the ones that then find no place are spread again among what is taken, with the ground as
-/// it is, up to 4 rounds. The ones left are tried with the next lower model ([`shorter`], then
-/// [`smaller`]; a palace [`smaller_palace`]), turned again with [`best_yaw`] at its wish, one round each, until none
-/// is left or there is no lower model.
+/// it is, up to 4 rounds and no further than a round that seats nothing, which would only be repeated. The ones left
+/// are tried with the next lower model ([`shorter`], then [`smaller`]; a palace [`smaller_palace`]), turned again with
+/// [`best_yaw`] at its wish, one round each, until none is left or there is no lower model; a building that has no
+/// lower model is only tried again when the round before has taken ground.
 ///
 /// An item without a shape, or one whose model is no numbers, is dropped, as in [`spread`].
 #[must_use]
@@ -316,12 +331,17 @@ pub fn place_group<'a>(
     let mut rounds = 0;
     while !pending.is_empty() && rounds < ROUNDS {
         rounds += 1;
-        pending = round(items, &built, &yaw, &pending, space, ground, &mut out);
+        let (left, seated) = round(items, &built, &yaw, &pending, space, ground, &mut out);
+        pending = left;
+        if seated == 0 {
+            // nothing was taken: the next round would look at the same ground and the same space
+            break;
+        }
     }
     let mut steps = 0;
     while !pending.is_empty() && steps < STEPS {
         steps += 1;
-        let mut stepped = false;
+        let mut stepped = Vec::new();
         for at in worth_order(items, &pending) {
             let next = built
                 .get(at)
@@ -339,12 +359,18 @@ pub fn place_group<'a>(
                 *slot = Some(next);
                 *turn_slot = turn;
             }
-            stepped = true;
+            stepped.push(at);
         }
-        if !stepped {
+        if stepped.is_empty() {
             break;
         }
-        pending = round(items, &built, &yaw, &pending, space, ground, &mut out);
+        let (left, seated) = round(items, &built, &yaw, &pending, space, ground, &mut out);
+        // a building that has no lower model left is only tried again when the round has taken ground for another
+        pending = if seated == 0 {
+            left.into_iter().filter(|at| stepped.contains(at)).collect()
+        } else {
+            left
+        };
     }
     out.into_iter()
         .map(|one| one.unwrap_or(Build::Dropped(NoPlace::Room)))
