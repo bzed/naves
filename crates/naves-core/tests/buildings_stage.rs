@@ -259,11 +259,9 @@ impl Bed {
             plan,
             sites: &self.read,
             models: &self.models,
-            user: &self.user,
             around: &self.around,
             base: &self.map,
             fixed: &self.fixed,
-            scale: &self.scale,
             map_m: MAP_M,
             stop,
         })

@@ -13,7 +13,6 @@
 
 use std::collections::BTreeMap;
 
-use super::edits::UserSites;
 use super::face::{best_yaw, centre_at, footprint, fronts};
 use super::ground::{
     EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, Placed, check,
@@ -27,7 +26,6 @@ use super::spread::{Item, LEFT_M, worth};
 use super::{BuildingId, BuildingModel, Category, GroupKind, Role, Site};
 use crate::flat::{Point, Rect, overlap_area};
 use crate::heightmap::Heightmap;
-use crate::project::Scale;
 use crate::stop::{Stop, Stopped};
 use crate::surround::{LineKind, Surroundings};
 
@@ -52,9 +50,6 @@ pub struct PlaceInput<'a> {
     pub sites: &'a ReadSites,
     /// The models of the catalogue, for the sizes of the buildings and of what may stand in for them.
     pub models: &'a [BuildingModel],
-    /// What the user decided. [`place`] reads nothing of it: the buildings the user put are in the plan, and the
-    /// objects of the orphans are the build's own to add ([`UserSites::orphan_objects`]).
-    pub user: &'a UserSites,
     /// The roads, rails, water and lots as built, and the models the user placed.
     pub around: &'a Surroundings,
     /// The terrain as built, before any building.
@@ -62,9 +57,6 @@ pub struct PlaceInput<'a> {
     /// For each terrain vertex whether it is fixed: held by a road, a rail, water, a lot or the user, or shaped by a
     /// stage before this one. Its ground never changes.
     pub fixed: &'a [bool],
-    /// The scale of the map. Nothing here is scaled, as a building keeps its real size; the report and the objects
-    /// read it.
-    pub scale: &'a Scale,
     /// The side of the map, in map metres.
     pub map_m: f64,
     /// The wish that this ends early, asked between two groups.

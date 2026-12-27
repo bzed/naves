@@ -1224,11 +1224,9 @@ fn stage(dir: &Path) -> Result<()> {
         plan: &plan,
         sites: &inputs.read,
         models,
-        user: &user,
         around,
         base: &out.heightmap,
         fixed: &fixed,
-        scale: &project.scale,
         map_m: project.map_size_m(),
         stop: &Stop::NEVER,
     })?;
