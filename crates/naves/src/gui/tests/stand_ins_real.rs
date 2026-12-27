@@ -29,8 +29,9 @@ use naves_core::render::MapLayer;
 use naves_export::generate::Generated;
 use naves_export::model_catalog::{Category, ModelCatalog, ModelInfo};
 use naves_render::{
-    Camera, DVec3, Ground, Instance, Marks, ModelMesh, ModelVertex, ObjectKey, ObjectSet, Objects,
-    OffscreenRenderer, Scene, StandInKind, Terrain, Tiling,
+    Camera, DVec3, Ground, Instance, LoadedModels, MIN_PIXELS, Marks, ModelMesh, ModelVertex,
+    ObjectKey, ObjectSet, Objects, OffscreenRenderer, Scene, StandInKind, TRIANGLE_BUDGET, Terrain,
+    Tiling, choose_models,
 };
 
 use super::gizmo_tool::{gizmo, take};
@@ -1470,6 +1471,9 @@ const SPACED_M: f64 = 30.0;
 /// The houses along one side of the village; 20 of them are 400.
 const SIDE: u32 = 20;
 
+/// The rows of the village that fills the triangle budget: 20 columns of 30 are 600 houses.
+const ROWS_FULL: u32 = 30;
+
 /// The paths of the models of the houses of the game.
 fn house_models(app: &NavesApp) -> Vec<String> {
     let read = app.browser.shared().expect("the models");
@@ -1487,14 +1491,53 @@ fn house_models(app: &NavesApp) -> Vec<String> {
     found
 }
 
-/// Puts [`SIDE`] times [`SIDE`] houses around `centre`, [`SPACED_M`] apart, each a different model where there are
-/// that many; how many were placed.
-fn village(h: &mut Harness<'_, NavesApp>, centre: (f64, f64), houses: &[String]) -> usize {
-    let half = f64::from(SIDE.saturating_sub(1)) / 2.0;
+/// Removes every object that an earlier run placed, as a user would: the runs of one measurement share a project copy,
+/// and houses put on top of houses are not a village.
+fn remove_placed_models(h: &mut Harness<'_, NavesApp>) -> usize {
+    let ids: Vec<u64> = h.state().edit.session().map_or_else(Vec::new, |session| {
+        session
+            .source
+            .objects
+            .models
+            .iter()
+            .map(|model| model.id)
+            .collect()
+    });
+    for id in &ids {
+        let app = h.state_mut();
+        app.delete_object(*id).expect("a placed object goes");
+    }
+    if !ids.is_empty() {
+        h.run_steps(3);
+    }
+    let left = h
+        .state()
+        .edit
+        .session()
+        .map_or(0, |session| session.source.objects.models.len());
+    assert_eq!(left, 0, "the project still has {left} placed objects");
+    ids.len()
+}
+
+/// Puts `columns` times `rows` houses around `centre`, [`SPACED_M`] apart, each a different model where there are that
+/// many, on a project without other placed objects; how many were placed.
+fn village(
+    h: &mut Harness<'_, NavesApp>,
+    centre: (f64, f64),
+    houses: &[String],
+    columns: u32,
+    rows: u32,
+) -> usize {
+    let earlier = remove_placed_models(h);
+    if earlier > 0 {
+        println!("{earlier} objects of an earlier run removed");
+    }
+    let half_x = f64::from(columns.saturating_sub(1)) / 2.0;
+    let half_y = f64::from(rows.saturating_sub(1)) / 2.0;
     let mut placed = 0;
-    for row in 0..SIDE {
-        for column in 0..SIDE {
-            let i = row * SIDE + column;
+    for row in 0..rows {
+        for column in 0..columns {
+            let i = row * columns + column;
             let Some(model) = houses
                 .get(usize::try_from(i).unwrap_or(0) % houses.len())
                 .cloned()
@@ -1502,8 +1545,8 @@ fn village(h: &mut Harness<'_, NavesApp>, centre: (f64, f64), houses: &[String])
                 continue;
             };
             let (x, y) = (
-                centre.0 + (f64::from(column) - half) * SPACED_M,
-                centre.1 + (f64::from(row) - half) * SPACED_M,
+                centre.0 + (f64::from(column) - half_x) * SPACED_M,
+                centre.1 + (f64::from(row) - half_y) * SPACED_M,
             );
             let session = h.state().edit.session().expect("a session");
             let Some(at) = session.source.frame.to_geo(x, y).ok() else {
@@ -1526,6 +1569,12 @@ fn village(h: &mut Harness<'_, NavesApp>, centre: (f64, f64), houses: &[String])
             placed += 1;
         }
     }
+    let count = h
+        .state()
+        .edit
+        .session()
+        .map_or(0, |session| session.source.objects.models.len());
+    assert_eq!(count, placed, "the project has {count} placed objects");
     placed
 }
 
@@ -1580,9 +1629,24 @@ fn mb(bytes: u64) -> f64 {
     megabytes
 }
 
-/// The window at 2560 x 1440 with 400 houses of the game placed 30 m apart around the busiest place of the map, with
-/// every model that the 3D view wants read in: the centre of the village and its scene.
-fn a_village(h: &mut Harness<'_, NavesApp>) -> ((f64, f64), Arc<RwLock<Scene>>) {
+/// How many placed objects the scene of the 3D view of `app` has.
+fn placed_in_the_view(app: &NavesApp) -> usize {
+    app.views.active().scene().map_or(0, |scene| {
+        let scene = scene.read().expect("the scene");
+        let objects = scene.objects.iter().flat_map(|set| set.objects.instances());
+        objects
+            .filter(|instance| matches!(instance.key, ObjectKey::Placed(_)))
+            .count()
+    })
+}
+
+/// The window at 2560 x 1440 with `columns` times `rows` houses of the game placed 30 m apart around the busiest place
+/// of the map, with every model that the 3D view wants read in: the centre of the village and its scene.
+fn a_village(
+    h: &mut Harness<'_, NavesApp>,
+    columns: u32,
+    rows: u32,
+) -> ((f64, f64), Arc<RwLock<Scene>>) {
     h.set_size(egui::vec2(2560.0, 1440.0));
     h.run_steps(3);
     let centre = busiest_place(h.state());
@@ -1591,8 +1655,12 @@ fn a_village(h: &mut Harness<'_, NavesApp>) -> ((f64, f64), Arc<RwLock<Scene>>) 
         "{} different models of houses, {SPACED_M} m apart, around {centre:?}",
         houses.len()
     );
-    let placed = village(h, centre, &houses);
+    let placed = village(h, centre, &houses, columns, rows);
     println!("{placed} houses placed");
+    let houses = placed;
+    wait(h, "the houses of the village", move |app| {
+        placed_in_the_view(app) >= houses
+    });
     h.state_mut().views.active_mut().set_focus(ViewFocus {
         center: WorldPoint {
             x: centre.0,
@@ -1612,7 +1680,7 @@ fn a_village(h: &mut Harness<'_, NavesApp>) -> ((f64, f64), Arc<RwLock<Scene>>) 
 #[ignore = "needs DayZ"]
 fn the_village_of_a_real_game() {
     let mut h = open_in_3d();
-    let (centre, scene) = a_village(&mut h);
+    let (centre, scene) = a_village(&mut h, SIDE, SIDE);
     let scene = scene.read().expect("the scene");
     let (geometry, pictures) = bytes_loaded(&scene);
     println!(
@@ -1628,20 +1696,39 @@ fn the_village_of_a_real_game() {
     };
     println!("adapter: {}", shots.renderer.adapter_name());
     shots.settle(&scene, &camera, BIG);
-    let saved = shots
+    let mut saved = shots
         .renderer
         .render(&scene, &camera, SIZE)
         .expect("a picture");
     saved
         .save(shots.out.join("village.png"))
         .expect("a picture");
-    let drawn = shots.renderer.models_drawn();
+    let houses = house_keys(&scene);
+    let counted = Houses::of(&scene, &camera, SIZE, &houses);
     println!(
-        "village at 1920x1080: {drawn} models drawn with {} triangles, {} boxes",
+        "village at 1920x1080: {} of {} houses drawn as models, {} outside the picture, {} smaller than {MIN_PIXELS} px, {} over the budget; {} models drawn with {} triangles, {} boxes",
+        counted.drawn,
+        counted.all,
+        counted.behind,
+        counted.small,
+        counted.over_budget,
+        shots.renderer.models_drawn(),
         shots.renderer.triangles_drawn(),
         shots.renderer.boxes_drawn()
     );
-    assert!(drawn > 50, "the village is drawn as models");
+    assert_eq!(
+        counted.drawn + counted.behind + counted.small,
+        counted.all,
+        "every house of the village is drawn as its model, outside the picture or too small for one: {counted:?}"
+    );
+    assert_eq!(
+        counted.over_budget, 0,
+        "the triangle budget holds the whole village: {counted:?}"
+    );
+    counted.marked(&mut saved, &camera, SIZE);
+    saved
+        .save(shots.out.join("village-marked.png"))
+        .expect("a picture");
     let house = nearest(&scene, centre);
     let at = DVec3::new(
         f64::from(house.matrix[3][0]),
@@ -1670,66 +1757,255 @@ fn the_village_of_a_real_game() {
 #[ignore = "needs DayZ"]
 fn the_times_of_the_village_of_a_real_game() {
     let mut h = open_in_3d();
-    let (_centre, scene) = a_village(&mut h);
-    let scene = scene.read().expect("the scene");
+    let (_, scene) = a_village(&mut h, SIDE, SIDE);
     let camera = h.state().views.active().camera().expect("a camera");
     let mut shots = Shots {
         renderer: OffscreenRenderer::new().expect("a graphics device"),
         out: env_path("NAVES_3D_OUT"),
     };
     println!("adapter: {}", shots.renderer.adapter_name());
-
-    // the frames in which the models go to the card
-    let mut arriving = Vec::new();
-    for _ in 0..40 {
-        let start = Instant::now();
-        shots
-            .renderer
-            .render(&scene, &camera, BIG)
-            .expect("a picture");
-        arriving.push(start.elapsed().as_secs_f64() * 1e3);
-        if !shots.renderer.is_sending_models() {
-            break;
+    {
+        let mut scene = scene.write().expect("the scene");
+        // the same picture without a model first: the pipelines, the terrain and all boxes then are warm, and what
+        // follows measures the models alone
+        let models = Arc::clone(&scene.models);
+        scene.models = LoadedModels::default();
+        for _ in 0..3 {
+            shots
+                .renderer
+                .render(&scene, &camera, BIG)
+                .expect("a warm picture");
         }
-    }
-    let longest = arriving.iter().copied().fold(0.0, f64::max);
-    let together: f64 = arriving.iter().sum();
-    println!(
-        "the models arrive in {} pictures of {:.1} ms at the longest, {:.0} ms together; {} models drawn with {} triangles",
-        arriving.len(),
-        longest,
-        together,
-        shots.renderer.models_drawn(),
-        shots.renderer.triangles_drawn()
-    );
-
-    // at rest, and with the camera turning a little in each picture
-    for (what, spin) in [("at rest", 0.0), ("turning", 0.04)] {
-        let took = shots.times(&scene, &camera, BIG, 30, 300, spin);
         println!(
-            "village {what}, 2560x1440: median {:.2} ms, 99 % {:.2} ms, longest {:.2} ms; {} models drawn, {} triangles",
-            took.median,
-            took.p99,
-            took.max,
+            "warm without a model: {} boxes drawn, {} models",
+            shots.renderer.boxes_drawn(),
+            shots.renderer.models_drawn()
+        );
+        scene.models = models;
+
+        // every picture in which the models go to the card
+        let mut arriving = Vec::new();
+        for _ in 0..40 {
+            let start = Instant::now();
+            shots
+                .renderer
+                .render(&scene, &camera, BIG)
+                .expect("a picture");
+            arriving.push(start.elapsed().as_secs_f64() * 1e3);
+            if !shots.renderer.is_sending_models() {
+                break;
+            }
+        }
+        let each: Vec<String> = arriving.iter().map(|ms| format!("{ms:.1}")).collect();
+        let longest = arriving.iter().copied().fold(0.0, f64::max);
+        let together: f64 = arriving.iter().sum();
+        println!(
+            "the models arrive in {} pictures, in ms: {} (longest {longest:.1}, together {together:.0}); {} models drawn with {} triangles",
+            arriving.len(),
+            each.join(", "),
             shots.renderer.models_drawn(),
             shots.renderer.triangles_drawn()
         );
+
+        // at rest, and with the camera turning a little in each picture
+        for (what, spin) in [("at rest", 0.0), ("turning", 0.04)] {
+            let took = shots.times(&scene, &camera, BIG, 30, 300, spin);
+            println!(
+                "village {what}, 2560x1440: median {:.2} ms, 99 % {:.2} ms, longest {:.2} ms; {} models drawn, {} triangles",
+                took.median,
+                took.p99,
+                took.max,
+                shots.renderer.models_drawn(),
+                shots.renderer.triangles_drawn()
+            );
+        }
+
+        // a jump from an empty side to the village: the choice changes for every box, so their marks change as well
+        let away = Camera {
+            yaw: camera.yaw + std::f64::consts::PI,
+            ..camera
+        };
+        shots.times(&scene, &away, BIG, 2, 1, 0.0);
+        let jump = shots.times(&scene, &camera, BIG, 0, 1, 0.0);
+        println!(
+            "the jump from the empty side to the village: {:.1} ms for its picture, {} models drawn, {} triangles, {} boxes",
+            jump.max,
+            shots.renderer.models_drawn(),
+            shots.renderer.triangles_drawn(),
+            shots.renderer.boxes_drawn()
+        );
     }
 
-    // a jump from an empty side to the village: the choice changes for every box, so their marks change as well
-    let away = Camera {
-        yaw: camera.yaw + std::f64::consts::PI,
-        ..camera
-    };
-    shots.times(&scene, &away, BIG, 2, 1, 0.0);
-    let jump = shots.times(&scene, &camera, BIG, 0, 1, 0.0);
+    // the village that fills the triangle budget, for what the budget buys when it is used up
+    let (_, scene) = a_village(&mut h, SIDE, ROWS_FULL);
+    let scene = scene.read().expect("the scene");
+    let houses = house_keys(&scene);
+    let counted = Houses::of(&scene, &camera, BIG, &houses);
     println!(
-        "the jump from the empty side to the village: {:.1} ms for its picture, {} models drawn, {} triangles, {} boxes",
-        jump.max,
-        shots.renderer.models_drawn(),
-        shots.renderer.triangles_drawn(),
-        shots.renderer.boxes_drawn()
+        "the village that fills the budget: {} of {} houses drawn as models, {} over the budget, {} outside the picture, {} smaller than {MIN_PIXELS} px",
+        counted.drawn, counted.all, counted.over_budget, counted.behind, counted.small
     );
+    let took = shots.times(&scene, &camera, BIG, 30, 300, 0.0);
+    println!(
+        "village of {} houses at rest, 2560x1440: median {:.2} ms, 99 % {:.2} ms, longest {:.2} ms; {} models drawn, {} triangles",
+        counted.all,
+        took.median,
+        took.p99,
+        took.max,
+        shots.renderer.models_drawn(),
+        shots.renderer.triangles_drawn()
+    );
+}
+
+/// The keys of the houses that a village placed in `scene`.
+fn house_keys(scene: &Scene) -> BTreeSet<ObjectKey> {
+    let objects = scene.objects.iter().flat_map(|set| set.objects.instances());
+    objects
+        .filter(|instance| matches!(instance.key, ObjectKey::Placed(_)) && instance.model.is_some())
+        .map(|instance| instance.key.clone())
+        .collect()
+}
+
+/// The distance from the eye that the choice of the models clamps to, in metres, as in the renderer.
+const NEAR_M: f64 = 0.5;
+
+/// What a picture makes of one house of a village.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// It is drawn as its model.
+    Model,
+    /// Its box is outside the picture.
+    Behind,
+    /// Its box is smaller than [`MIN_PIXELS`] on the screen, so its model would not be seen.
+    Small,
+    /// The triangle budget left it as a box.
+    Budget,
+}
+
+/// How many houses of a village a picture of `scene` draws as models, and why the others are not drawn.
+#[derive(Debug)]
+struct Houses {
+    /// The houses in the scene.
+    all: usize,
+    /// Those drawn as their model.
+    drawn: usize,
+    /// Those whose box the picture does not show.
+    behind: usize,
+    /// Those whose box is smaller than [`MIN_PIXELS`] on the screen.
+    small: usize,
+    /// Those that the triangle budget left as boxes.
+    over_budget: usize,
+    /// Where each house stands on the map, the middle of its box, and what the picture makes of it.
+    places: Vec<(DVec3, Shown)>,
+}
+
+/// The picture of `size` pixels as the part of it that a camera draws into.
+fn picture_rect(size: (u32, u32)) -> egui::Rect {
+    #[expect(clippy::cast_precision_loss, reason = "pixels of a picture")]
+    let (width, height) = (size.0 as f32, size.1 as f32);
+    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))
+}
+
+impl Houses {
+    /// What the picture of `size` from `camera` makes of `houses`, by the rules that the renderer chooses with: what
+    /// is marked first, then the nearest until [`TRIANGLE_BUDGET`] triangles are used up, and a box smaller than
+    /// [`MIN_PIXELS`] on the screen keeps its box.
+    fn of(
+        scene: &Scene,
+        camera: &Camera,
+        size: (u32, u32),
+        houses: &BTreeSet<ObjectKey>,
+    ) -> Houses {
+        let triangles = |path: &str| scene.models.get(path).map(|mesh| mesh.triangles());
+        let chosen = choose_models(
+            camera,
+            size,
+            &scene.objects,
+            &scene.marks,
+            &triangles,
+            TRIANGLE_BUDGET,
+        );
+        let half_fov = (camera.fov_y / 2.0).tan();
+        let height = f64::from(size.1);
+        let rect = picture_rect(size);
+        let mut counted = Houses {
+            all: houses.len(),
+            drawn: 0,
+            behind: 0,
+            small: 0,
+            over_budget: 0,
+            places: Vec::with_capacity(houses.len()),
+        };
+        for (set, group) in scene.objects.iter().enumerate() {
+            for (index, instance) in group.objects.instances().iter().enumerate() {
+                if !houses.contains(&instance.key) {
+                    continue;
+                }
+                // the box of the choice: the corners as a box along the axes, its nearest point, its longest side
+                let Some(corners) = instance.corners() else {
+                    counted.small += 1;
+                    continue;
+                };
+                let (lo, hi) = corners.iter().fold(
+                    (DVec3::INFINITY, DVec3::NEG_INFINITY),
+                    |(lo, hi), &corner| (lo.min(corner), hi.max(corner)),
+                );
+                let middle = (lo + hi) / 2.0;
+                let shown = if chosen.drawn.contains(&(set, index)) {
+                    Shown::Model
+                } else {
+                    let distance = camera.eye.clamp(lo, hi).distance(camera.eye).max(NEAR_M);
+                    let pixels = (hi - lo).max_element() * height / (2.0 * half_fov * distance);
+                    if pixels < MIN_PIXELS {
+                        Shown::Small
+                    } else if screen_of(camera, rect, middle).is_some_and(|at| rect.contains(at)) {
+                        Shown::Budget
+                    } else {
+                        Shown::Behind
+                    }
+                };
+                match shown {
+                    Shown::Model => counted.drawn += 1,
+                    Shown::Behind => counted.behind += 1,
+                    Shown::Small => counted.small += 1,
+                    Shown::Budget => counted.over_budget += 1,
+                }
+                counted.places.push((middle, shown));
+            }
+        }
+        counted
+    }
+
+    /// The picture with a mark on every house of the village: red where the model stands, blue where its box does, so
+    /// that the marks and the numbers can be held against the houses themselves.
+    fn marked(&self, picture: &mut image::RgbaImage, camera: &Camera, size: (u32, u32)) {
+        const SIDE: u32 = 3;
+        let rect = picture_rect(size);
+        let mut marks = 0;
+        for (middle, shown) in &self.places {
+            let Some(at) = screen_of(camera, rect, *middle) else {
+                continue;
+            };
+            let colour = match shown {
+                Shown::Model => image::Rgba([255, 0, 0, 255]),
+                Shown::Behind | Shown::Small | Shown::Budget => image::Rgba([0, 128, 255, 255]),
+            };
+            #[expect(clippy::cast_possible_truncation, reason = "pixels of a picture")]
+            let (x, y) = (at.x.round() as i64, at.y.round() as i64);
+            for dy in 0..i64::from(SIDE) {
+                for dx in 0..i64::from(SIDE) {
+                    let (Ok(px), Ok(py)) = (u32::try_from(x + dx), u32::try_from(y + dy)) else {
+                        continue;
+                    };
+                    if px < size.0 && py < size.1 {
+                        picture.put_pixel(px, py, colour);
+                    }
+                }
+            }
+            marks += 1;
+        }
+        println!("{marks} houses marked in the picture of the village");
+    }
 }
 
 /// How far from a place of the map the picture of one house looks for room, in metres.

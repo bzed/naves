@@ -10,34 +10,38 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 **Result.** The window draws the models of the game where the game draws them. In nine camera poses of the phase 3
 check (`docs/research/2026-12-25-3d-phase3-check.md`) the outline of the drawn model lies on the game's own edge to a
-median of 0.25 to 1.25 pixels of a 1920 wide picture, from every side, with the same writing and the same way round.
-The one visible difference is the one that check already found: the wrecks stand with open doors in the game, and a
-model has its doors closed. 400 houses of the game around one place of the map are drawn as models 1.5 s after the
-first picture, and that picture fills the triangle budget of 10 000 000 with about 530 models. The goal is met: at
-2560 x 1440 the median picture takes 5.5 ms on the Radeon RX 9070 XT and **30.2 ms on the weak chip, the Radeon 610M of
-the processor**, against the 33 ms of the plan. Its 99 % lies at the goal (33.4 ms), so the margin is thin.
+median of 0.25 to 1.25 pixels of a 1920 wide picture, from every side, with the same writing and the same way round;
+the one exception is `container_1a` in E at −3.50 px, which stands cut by the frame's edge and half sunk in grass. 400
+houses of the game around one place of the map are drawn as models 1.1 to 1.4 s after the first picture, 396 of them as
+their model and 4 as boxes, because their model would be under 12 pixels at 1920 x 1080; at 2560 x 1440 the same village
+draws 408 models with 7 550 729 triangles beside 44 756 boxes.
+The goal is met: at 2560 x 1440 the median picture takes 3.24 ms on the Radeon RX 9070 XT and **23.07 ms on the weak
+chip, the Radeon 610M of the processor**, against the 33 ms of the plan, with its 99 % at 27.06 ms. With the triangle
+budget full, 600 houses, it is 24.78 ms. The one visible difference is the one the earlier check found: the wrecks
+stand with their doors open in the game, and the model file has them closed. Their rust and dark bumpers are not drawn at all,
+they come from stages of the material that the window does not read (see *Colours*).
 
 ## Setup
 
 - Nine models that a game placed on a copy of the Berchtesgaden example (a house, three containers, four wrecks, one of
   them on the deck of a bridge), from the 15 poses of the phase 3 check: the poses B, C, D, E, F, G, H, I and K.
-- The data of that check: `boxes.json` (what the window had as an instance: matrix, box, kind, path) and `poses.json`
-  (camera in map metres, yaw clockwise from north, pitch up). Its photos were taken on 2026-12-25 and are not changed.
-- New ignored test `models_of_a_real_game_against_its_photos` in `crates/naves/src/gui/tests/game_photos.rs`: the
-  instances of that file with `Instance::model` for the buildings and props, read through `Read` and the `ModelLibrary`
-  on four threads as the window reads them, drawn at 1920 x 1080 with the game's own vertical field of view
-  (73.74°, the tangent of the half is 0.75), on flat ground 3 m below the lowest model so that nothing of a model is
-  behind it. Roads and bridges are left out: they are boxes, not models, in this plan.
-- Per pose two pictures in the folder of the plan, not committed: `task-7-<pose>.png` (the view),
-  `task-7-<pose>-pair.png` (photo left, view right) and `task-7-<pose>-overlay.png` (the outline of the view over the
-  photo). The outline is where the picture of the frame differs from the same frame without objects.
-- Nine models, 232 151 triangles, all nine were read in 0.2 s.
-- Radeon RX 9070 XT and the Radeon 610M of the processor, RADV, release build.
+- The data of that check: `boxes.json` (matrix, box, kind, path of every instance) and `poses.json` (camera in map
+  metres, yaw clockwise from north, pitch up); its photos were taken on 2026-12-25 and are not changed.
+- New ignored test `models_of_a_real_game_against_its_photos` in `crates/naves/src/gui/tests/game_photos.rs`: those
+  instances with `Instance::model` for the buildings and props, read through `Read` and the `ModelLibrary` on four
+  threads as the window reads them, drawn at 1920 x 1080 with the game's own vertical field of view (73.74°, the tangent
+  of the half is 0.75), on flat ground 3 m below the lowest model. Roads and bridges are left out: boxes, not models.
+- Per pose three pictures in the folder of the plan, not committed: `task-7-<pose>.png` (the view),
+  `task-7-<pose>-pair.png` (photo left, view right) and `task-7-<pose>-overlay.png` (the view's outline over the photo,
+  where the frame differs from the same frame without objects).
+- Nine models, 232 151 triangles, all nine were read in 0.2 s. Radeon RX 9070 XT and the Radeon 610M of the processor,
+  RADV, release build.
 - The village: 400 houses of the game, 31 different models cycling over them, 30 m apart in a 20 by 20 square around
-  the busiest place of the road network of the copy, each turned a little. The view held 31 to 33 models at the end: the
-  31 of the houses and up to two of the project's own buildings that stood in the same picture, 31.1 to 31.3 MB of
-  geometry and 93.8 to 94.1 MB of pictures. The first picture to the last model took 1.4 to 2.3 s in five runs, at a load
-  of 10 to 20 of 24 threads.
+  the busiest place of the road network of the copy, (5685.92, 5227.99), each turned a little. Every run works on a
+  fresh copy of the example, and the test removes what an earlier run placed before it places its own, as a user would;
+  after placing, the project holds exactly 400 placed objects (asserted). The view held 31 to 33 models at the end: the
+  31 of the houses and up to two of the project's own that stood in the same picture, 31.3 MB of geometry and 94.1 MB of
+  pictures. The first picture to the last model took 1.1 to 1.4 s in three runs.
 
 ```
 NAVES_PHOTO_CHECK_DIR=<the photos and the data of that check> NAVES_3D_OUT=<folder for the pictures> \
@@ -51,52 +55,47 @@ ms. "Picture" is from the start of the preparation on the CPU to the end of the 
 `OffscreenRenderer::render` always does; without that copy it would be a few ms lower. The camera sits at 45° over the
 village, 700 m across.
 
-| Chip | Camera | Median | 99 % | Longest | Models drawn |
+| Chip | Village | Median | 99 % | Longest | Models drawn |
 |---|---|---|---|---|---|
-| Radeon RX 9070 XT | at rest | 5.48 | 8.14 | 9.61 | 539 / 9 991 401 triangles |
-| Radeon RX 9070 XT | turning 0.04° per picture | 4.91 | 6.43 | 6.71 | 539 |
-| Radeon 610M (of the processor) | at rest | 30.17 | 33.36 | 34.74 | 529 / 9 985 477 triangles |
-| Radeon 610M (of the processor) | turning 0.04° per picture | 29.96 | 32.52 | 33.31 | 529 |
+| Radeon RX 9070 XT | 400 houses, at rest | 3.24 | 4.42 | 4.53 | 408 / 7 550 729 triangles |
+| Radeon RX 9070 XT | 400 houses, turning 0.04° per picture | 3.20 | 3.69 | 3.93 | 405 |
+| Radeon 610M (of the processor) | 400 houses, at rest | 23.07 | 27.06 | 27.66 | 408 |
+| Radeon 610M (of the processor) | 400 houses, turning 0.04° per picture | 23.19 | 26.60 | 27.73 | 405 |
+| Radeon RX 9070 XT | 600 houses, at rest, budget full | 3.33 | 3.92 | 4.47 | 533 / 9 991 936 triangles |
+| Radeon 610M (of the processor) | 600 houses, at rest, budget full | 24.78 | 26.73 | 26.90 | 533 |
 
-Load 11.8 → 10.0 of 24 threads for the first two rows, 9.9 → 12.2 for the last two; no game ran. A run of the same test
-at a load of 16.5 gave 4.84 (8.19, 9.30) and 5.09 (8.54, 13.45) on the RX 9070 XT, so the load shows in the tail, not in
-the median. The goal of the plan, at most 33 ms on the weak chip, is met with 30.17 ms; `TRIANGLE_BUDGET` was therefore
-not touched, although the 99 % (33.36 ms) sits at the goal and the picture uses 9.99 of the 10 million triangles.
-
-The other two pictures that the plan asked for:
+The load was 9.9 to 3.2 of 24 threads for the rows of the graphics card and 3.2 to 7.8 for those of the weak chip; other
+test binaries of the project ran on other worktrees meanwhile, and no game ran. The goal, at most 33 ms on the weak chip,
+is met with 23.07 ms and its 99 % with 27.06 ms, so the margin is no longer thin and `TRIANGLE_BUDGET` was not touched.
+400 houses are 7.5 of its 10 million triangles, so it holds the whole village and a touch more: the 600 houses of the
+last two rows use 9.99 million, 529 of them drawn as models, and the other 35 stay boxes.
 
 | Case | RX 9070 XT | Radeon 610M |
 |---|---|---|
-| the models arriving on the card: pictures, longest of them | 10, 113 to 384 ms | 10, 271.7 ms |
-| the models arriving on the card: all of them together | 196 to 478 ms | 575 ms |
-| a jump from an empty side to the village, marks of every box new | 5.4 to 6.0 ms | 28.9 ms |
+| the models arriving on the card, per picture, in ms | 11.2, 6.0, 6.2, 5.8, 6.5, 5.8, 7.0, 7.2, 7.4, 5.5 | 21.2, 19.7, 18.2, 20.3, 21.0, 23.3, 23.5, 26.5, 28.3, 24.5 |
+| the models arriving on the card: all of them together | 69 ms | 226 ms |
+| a jump from an empty side to the village, marks of every box new | 3.7 ms | 22.0 ms |
 
-The arrival is where the view stalls: 96 MB of pictures and 31 MB of geometry go to the card in ten pictures, so the
-first picture after a jump to a full village holds for a fifth to two fifths of a second on the strong chip. The jump
-itself, with the choice and the marks of all 47 000 boxes changed at once (the open point of Task 4), is a picture like
-any other.
+The arrival is no stall: measured against the same scene with `models` emptied and warmed first, so that pipelines,
+terrain and all 44 756 boxes are already there, the ten pictures that bring the models cost what the ones before cost,
+11.2 ms for the first and 5.5 to 7.4 for the rest on the graphics card, 18.2 to 28.3 on the weak chip. The 113 to 384 ms
+of the first measurement of this check were the pipelines and the boxes of that picture, not the 96 MB of models. The
+jump, with the choice and the marks of all boxes new (the open point of Task 4), is a picture like any other.
 
 ```
-NAVES_3D_PROJECT=<copy of the project> NAVES_3D_OUT=<folder for the pictures> XDG_CACHE_HOME=<folder> \
+NAVES_3D_PROJECT=<fresh copy of the project> NAVES_3D_OUT=<folder for the pictures> XDG_CACHE_HOME=<folder> \
   cargo test -p naves --release --bin naves -- --ignored --nocapture --exact \
-  gui::tests::stand_ins_real::the_times_of_the_village_of_a_real_game
+  gui::tests::stand_ins_real::the_times_of_the_village_of_a_real_game     # MESA_VK_DEVICE_SELECT=1002:13c0!
 ```
 
-Set `MESA_VK_DEVICE_SELECT=1002:13c0!` in front of it for the chip of the processor, `1002:7550!` for the graphics card;
-the test prints the adapter it used.
-
-The pictures come from the test beside it, which measures no frame time:
-
-```
-NAVES_3D_PROJECT=<copy of the project> NAVES_3D_OUT=<folder for the pictures> XDG_CACHE_HOME=<folder> \
-  cargo test -p naves --release --bin naves -- --ignored --nocapture --exact \
-  gui::tests::stand_ins_real::the_village_of_a_real_game
-```
-
-It writes `village.png` (the whole village) and `house.png` (one of its houses, near) and prints the models and the
-triangles drawn: 531 to 536 models with 9.98 to 9.997 million triangles beside 45 000 to 48 000 boxes. The budget of
-10 000 000 therefore is what limits that picture, not the drawing: with every house of 30 m around, the nearest ones win
-and the rest stay boxes.
+`MESA_VK_DEVICE_SELECT=1002:13c0!` in front of it takes the chip of the processor, `1002:7550!` the graphics card, and
+the test prints the adapter it used. The pictures come from `...::the_village_of_a_real_game` beside it, which measures
+no frame time and writes `village.png`, `village-marked.png` (with a red mark on every house that the count says is drawn
+as a model and a blue one on every house that stays a box), `house.png` (one house near) and `house-face.png`. At
+1920 x 1080 it counts 396 of the 400 houses drawn as models, none outside the picture, 4 whose model would be under
+12 pixels there, none left over by the budget: 402 models with 7 530 687 triangles beside 44 756 boxes, and the marked
+picture shows the 400 houses of the grid, each mark on a roof, so picture and count agree. At 2560 x 1440 the same
+village draws 408 models, because a house further out then reaches the 12 pixels.
 
 ## What the comparison shows
 
@@ -104,19 +103,25 @@ Per pose, what someone sees with the photo on the left and the view on the right
 
 | Pose | What is seen |
 |---|---|
-| B from north | The site from above: house, three containers, the red Lada, the police car. Same order and same sides, no mirroring. The house's side towards us is darker than in the photo, which the sun does not light on both the same way. The red Lada (#6) hangs 1.5 m over the ground in both, and in both it stands over the truss of the bridge. |
+| B from north | The site from above: house, three containers, the red Lada, the police car. Same order and same sides, no mirroring. The house's side towards us is darker than in the photo, which the sun does not light on both the same way. The red Lada (#6) hangs over the ground in both, and in both it stands over the truss of the bridge. |
 | C from east | The house in front with its long wall: roof, the window at the right end and the wall's edge lie on the same places. The camo container and the red one behind agree. |
-| D container pitched 20° | The red container pitched over its end, the camo one behind it, the police car and the house: all in their places. The writing on the red one reads left to right in both. The container's feet are hidden by grass in the photo; our outline runs on over the grass there. |
-| E car rolled 20° | The police hatchback rolled over its side: the wheels, the blue band and "POLICJA" on the door at the same place and the same way round. The photo has the door open, which takes the writing with it and puts it a little further right than in the view. The red Lada of #6 floats over the truss in both. |
-| F container pitched and rolled | The red container with "CTB" leaning the same way, the camo one, the container at the left edge and the two wrecks: same places. |
+| D container pitched 20° | The red container pitched over its end, the camo one behind it, the police car and the house: all in their places. "cearo" reads left to right in both, at the same place on the same band. The container's feet are hidden by grass in the photo; our outline runs on over the grass there. |
+| E car rolled 20° | The police hatchback on sloping grass: body, wheels, the blue band and the loose parts at its feet lie on the photo's own outline. In the photo the front door stands open and "POLICJA" is written on that door, further right than in our picture and in shadow; our model has its doors closed and the writing on the closed door, so only the reading direction agrees. The photo also has the bonnet up, dark bumpers, dark sills, a dark underside and rust over the whole body, where ours is plain white. The red Lada of #6 floats over the truss in both. |
+| F container pitched and rolled | The red container leaning the same way with "cearo" on it, the camo one, the container at the left edge and the two wrecks: same places. |
 | G container scaled 1.5 | The enlarged camo container close to the eye: its size, its pitch and the pattern with the door latches on its end face agree. The red container and the police car behind sit where the photo has them. |
-| H car offset | The red Lada 3 m over the ground, the dark blue hatchback on the slope behind the camo container, the red container on the right: same. Our red is a shade lighter than the photo's dull brick red. |
-| I car on a slope | The hatchback on the slope seen from behind, leaning as the ground leans. The shape, the rear window and the wheels agree; our car is clearly lighter and less green than the photo's. |
+| H car offset | The red Lada over the ground, the dark blue hatchback on the slope behind the camo container, the red container on the right: same. |
+| I car on a slope | The hatchback on the slope seen from behind, leaning as the ground leans. Shape, rear window and wheels agree. In the game it is a dark blue with rust and a black bumper band; ours is a clear blue with a light grey band. |
 | K the house | The house near: gable, ridge, walls and roof edges lie on the house; the camo container and the red one beside it as well. Window holes and the roof's texture match. |
 
-Colours: the containers, the house and the white police car are close enough that one recognises them at once. Our light
-is a little brighter and flatter than the game's: the dark blue hatchback comes out pale grey-blue, and the red of the
-Lada is lighter. No model is inside out, none is missing, and nothing is mirrored.
+### Colours
+
+The containers, the house and the police car are close enough that one recognises them at once; no model is inside out,
+none is missing, nothing is mirrored. The dark and the rusty parts are a known difference, not a matter of the light:
+`police.p3d` names `niva_rust_body_mc.paa`, `niva_rust_body_dtsmdi.paa` and `niva_rust_body_nohq.paa` beside the colour
+and picks between them with `niva_body_mask.paa`, `blue.p3d` does the same with `hatchback_02_body_mask.paa`,
+`hatchback_02_body_as.paa` and the `blue_rust` materials. Of those only `_co` and `_ca` become a colour in our reader, so
+mask, rust and shadow map (`_as`, `_smdi`) are not drawn: the body keeps its plain colour, bumpers and sills stay light.
+The renderer is not changed by this.
 
 ### Measured
 
@@ -134,60 +139,23 @@ are in pixels of the 1920 wide picture. The models were assigned to the instance
 
 The outliers of up to 7 px are places where the photo has no edge of that model: grass over the feet, the open doors of
 the wrecks, a ridge of the ground over a roof, and texture stripes. In K the outline of the house and of the camo
-container behind it touch, so the points of #1 include that container's.
-
-Six points of them, the strongest, as the pixel they sit on and how far the game's edge lies from it:
-
-| Pose | Point | Moved by |
-|---|---|---|
-| K, house | (1192, 416) | (+0.17, +0.99) |
-| K, house | (1249, 406) | (+0.21, +1.23) |
-| K, house | (1196, 600) | (+2.92, +0.71) |
-| K, house | (1029, 404) | (−6.17, −2.73) |
-| K, house | (841, 412) | (−0.25, +0.03) |
-| K, house | (1281, 403) | (−0.03, −0.25) |
-| K, container_1a | (1429, 515) | (0.00, 0.00) |
-| K, container_1a | (1461, 520) | (+0.03, +0.25) |
-| K, container_1a | (1766, 581) | (+0.13, −0.22) |
-| K, container_1a | (1403, 540) | (+3.28, −3.08) |
-| K, container_1a | (1498, 577) | (+2.40, −3.81) |
-| K, container_1a | (1543, 598) | (−0.40, +1.18) |
-| D, house | (401, 325) | (+0.02, +0.75) |
-| D, house | (456, 504) | (+0.51, +3.97) |
-| D, house | (283, 348) | (−0.24, −0.07) |
-| D, house | (361, 341) | (+1.25, −3.27) |
-| D, house | (205, 378) | (+0.14, +0.48) |
-| D, house | (351, 310) | (+0.01, −0.25) |
-| D, container_1bo | (1185, 523) | (−0.79, +2.11) |
-| D, container_1bo | (1056, 472) | (−0.08, +0.24) |
-| D, container_1bo | (978, 367) | (+0.67, +0.74) |
-| D, container_1bo | (793, 398) | (−0.01, +2.75) |
-| D, container_1bo | (761, 388) | (−0.06, −0.24) |
-| D, container_1bo | (1088, 485) | (+0.27, −0.70) |
-| D, wreck_hb01_aban1_police | (533, 502) | (−0.05, −0.25) |
-| D, wreck_hb01_aban1_police | (623, 504) | (+0.35, −0.35) |
-| D, wreck_hb01_aban1_police | (581, 495) | (+0.03, +0.25) |
-| D, wreck_hb01_aban1_police | (655, 546) | (−0.74, +0.13) |
-| D, wreck_hb01_aban1_police | (498, 528) | (+0.08, +0.24) |
-| D, wreck_hb01_aban1_police | (448, 538) | (−1.45, −6.34) |
-
-The other poses, the same measurement, the largest piece of each model: the medians lie between −1.25 and +0.50 px in
-B, C, E, F, G, H and I as well. The one exception is `container_1a` in E at −3.50 px, which stands at the right edge of
-that picture where only a sliver of it is in the frame.
+container behind it touch, so the points of #1 include that container's. The other poses, the same measurement, the
+largest piece of each model: the medians lie between −1.25 and +0.50 px in B, C, E, F, G, H and I as well, but for
+`container_1a` in E at −3.50 px, which stands cut by the right edge of the frame with its near end in the grass of the
+rising ground: that outline has the frame's border and a green slope to lie on, not an edge of the game's own.
 
 ### Only looked at
 
-- The writing: "POLICJA" on the police car's door and "CA…" on the red container read left to right in both, at the same
-  places on the same band, so neither the model nor the camera is mirrored.
-- The door latches of the camo container (G), the window holes of the house (K, C) and the wheels of the wrecks (E, I,
-  H) are in the same places; the photo's rust and the grass in front of them are not in the view.
-- Everything stood on flat ground, not on the terrain of the map: a model's feet against the ground, its shadow, and how
-  the terrain hides a foot were not part of this check (the phase 3 note has them for boxes).
+- "POLICJA" on the police car and "cearo" on the red containers read left to right in both, on the same band, so neither
+  model nor camera is mirrored. Door latches (G), the house's window holes (K, C) and the wrecks' wheels (E, I, H) are in
+  the same places; the photo's rust and the grass in front of them are not in the view.
+- Everything stood on flat ground: a model's feet against the ground, its shadow, and how the terrain hides a foot were
+  not part of this check (the phase 3 note has them for boxes).
 
 ## What was not measured
 
 - Anything about the window itself: its copy, the drawing of the interface and the display's rate.
-- How a village behaves while *new* models are read: the reading of the 31 models happened before the times, so the
-  times hold the drawing and the sending to the card, not the reading of the files.
-- The 99 % has one number at the goal; a second machine or a hotter one may exceed it. Only two chips were measured.
-- How the view looks with the models of mods, and with a model that has more than one picture per surface.
+- How a village behaves while *new* models are read: the 31 models were read before the times, so these hold the drawing
+  and the sending to the card, not the reading of the files.
+- One machine and two chips; how the view looks with the models of mods, and with a model that has more than one picture
+  per surface.
