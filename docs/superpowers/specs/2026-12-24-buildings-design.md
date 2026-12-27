@@ -165,6 +165,11 @@ stay are gone through in the order of their OpenStreetMap ids, and rule 5 may re
 5. **Variety**: a model used by one of the three nearest already chosen buildings is taken only if no other fits. Row houses may repeat.
 6. A tie is broken by a random number made from the project's seed and the OpenStreetMap id, so a choice does not depend on the order of work.
 
+**What may stand for it later** (Ruling 63). A placed building that finds no ground is stepped to the next lower model (6.7). What stands there must
+have each side at most 1.25 times and at least 0.5 times the side of the real building, long with long and short with short; a model outside those
+limits is passed over and the next lower one is tried, and when none is left the building is dropped. A landmark may be much smaller, a palace is not
+limited. The model chosen above is not checked.
+
 **Castles and palaces** (maintainer, 2026-12-26). A building with `building=castle` or `palace`, `historic=castle`, `manor`, `palace`, `fort` or `tower_house`, or a `castle_type` is one; its look wins over a school or hotel
 in it, a chapel or church and a station stay what they are, and so does a building whose own `building` tag is that of an outbuilding or a farm building (`shed`, `garage`, `garages`, `farm_auxiliary`, `barn`, `stable`, `sty`, `cowshed`): a castle tag makes no
 castle, palace or landmark of it. A **palace** is `castle_type=stately`, `palace` or `manor`, or without a type `building=castle|palace` or `historic=castle|manor|palace`; a **castle** is any other type,

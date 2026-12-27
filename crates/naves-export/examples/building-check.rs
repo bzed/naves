@@ -1491,6 +1491,7 @@ fn run_step<'s, 'm>(
                 yard: building.yard,
                 built: building.built.clone(),
                 max_move_m: building.max_move_m,
+                landmark: building.landmark,
                 yaw,
             });
         }

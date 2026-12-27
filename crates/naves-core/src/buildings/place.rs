@@ -27,6 +27,13 @@ use crate::flat::{Point, Rect};
 const ROUNDS: usize = 4;
 /// The most models a building is stepped down by before it is left out.
 const STEPS: usize = 16;
+/// The most and the least a stepped model may be of the real building's sides (Ruling 63).
+const MOST_OF_REAL: f64 = 1.25;
+const LEAST_OF_REAL: f64 = 0.5;
+/// How much a side may be over or under those for rounding.
+const SIDE_SLACK_M: f64 = 1e-9;
+/// The most models a building is stepped over in one go, each outside the sides a stepped model may have.
+const SIZES: usize = 8;
 
 /// What a building is made of.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,9 +75,9 @@ impl<'a> Built<'a> {
         }
     }
 
-    /// The next lower model: by height first, then by area. Of a palace a part less, then the small one; None when
-    /// there is no lower one.
-    fn next(&self, set: &ModelSet<'a>) -> Option<Self> {
+    /// The next lower model of the set, whether or not it may stand for the real building: by height first, then by
+    /// area; of a palace a part less, then the small one.
+    fn step(&self, set: &ModelSet<'a>) -> Option<Self> {
         match self {
             Self::Model(model) => shorter(model, set)
                 .or_else(|| smaller(model, set))
@@ -86,6 +93,31 @@ impl<'a> Built<'a> {
         }
     }
 
+    /// The next lower model that may stand for the real building `wall` ([`may_stand_for`], Ruling 63): the lower
+    /// ones outside the sides a stepped model may have are passed over. A palace has no limit on the size of what
+    /// stands for it. None when no such model is left.
+    fn next(&self, wall: Rect, landmark: bool, set: &ModelSet<'a>) -> Option<Self> {
+        if let Self::Palace(_) = self {
+            return self.step(set);
+        }
+        // a model passed over is not taken again, should the set lead back to it
+        let mut seen = vec![self.path()];
+        let mut current = self.clone();
+        for _ in 0..SIZES {
+            let next = current.step(set)?;
+            let path = next.path();
+            if seen.contains(&path) {
+                return None;
+            }
+            seen.push(path);
+            if may_stand_for(&next, wall, landmark) {
+                return Some(next);
+            }
+            current = next;
+        }
+        None
+    }
+
     /// The file of the model, or the files of the parts, for a report.
     #[must_use]
     pub fn path(&self) -> String {
@@ -98,6 +130,31 @@ impl<'a> Built<'a> {
                 .join(" "),
         }
     }
+}
+
+/// The longer and the shorter half side of a rectangle.
+fn sides(rect: &Rect) -> (f64, f64) {
+    let (a, b) = rect.half;
+    (a.max(b), a.min(b))
+}
+
+/// Whether what stands may be used for a real building of `wall` (Ruling 63): each side at most [`MOST_OF_REAL`] times
+/// the real one and, unless it is a landmark, at least [`LEAST_OF_REAL`] times it, long with long and short with
+/// short. A real building without a size leaves the model free; so does a model without a shape, it cannot stand.
+fn may_stand_for(built: &Built<'_>, wall: Rect, landmark: bool) -> bool {
+    let Some(shape) = built.shape() else {
+        return false;
+    };
+    let (real_long, real_short) = sides(&wall);
+    if !(real_long > 0.0 && real_short > 0.0) {
+        return true;
+    }
+    let (long, short) = sides(&shape.rect);
+    let within = |side: f64, real: f64| {
+        side <= MOST_OF_REAL * real + SIDE_SLACK_M
+            && (landmark || side >= LEAST_OF_REAL * real - SIDE_SLACK_M)
+    };
+    within(long, real_long) && within(short, real_short)
 }
 
 /// One building of a group: what it wants, and what it may stand as.
@@ -115,6 +172,9 @@ pub struct GroupItem<'a> {
     pub built: Built<'a>,
     /// The most the ground may be moved for it.
     pub max_move_m: f64,
+    /// Whether it is a landmark: a landmark may be stepped down to a model much smaller than the real building, only
+    /// not to a much larger one (design 6.5, Ruling 63).
+    pub landmark: bool,
     /// The turn of its model at the wish (design 6.7: settled there, before spreading).
     pub yaw: f64,
 }
@@ -313,7 +373,11 @@ fn round<'a>(
 /// it is, up to 4 rounds and no further than a round that seats nothing, which would only be repeated. The ones left
 /// are tried with the next lower model ([`shorter`], then [`smaller`]; a palace [`smaller_palace`]), turned again with
 /// [`best_yaw`] at its wish, one round each, until none is left or there is no lower model; a building that has no
-/// lower model is only tried again when the round before has taken ground.
+/// lower model is only tried again when the round before has taken ground. A stepped model must have each side at
+/// most 1.25 times and at least 0.5 times the side of the real building [`GroupItem::wall`], long with long and short
+/// with short (a landmark: only the upper limit, a palace: none), and a model outside is passed over for the next
+/// lower one (design 6.5, Ruling 63).
+/// The model the caller chose first is not checked.
 ///
 /// An item without a shape, or one whose model is no numbers, is dropped, as in [`spread`].
 #[must_use]
@@ -343,10 +407,12 @@ pub fn place_group<'a>(
         steps += 1;
         let mut stepped = Vec::new();
         for at in worth_order(items, &pending) {
-            let next = built
-                .get(at)
-                .and_then(Option::as_ref)
-                .and_then(|b| b.next(set));
+            let next = items.get(at).and_then(|g| {
+                built
+                    .get(at)
+                    .and_then(Option::as_ref)
+                    .and_then(|b| b.next(g.wall, g.landmark, set))
+            });
             let (Some(next), Some(g)) = (next, items.get(at)) else {
                 continue;
             };

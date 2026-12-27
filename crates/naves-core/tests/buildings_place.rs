@@ -1075,6 +1075,7 @@ fn group_item(
         yard: None,
         built: Built::Model(model),
         max_move_m: MOVE_MAX_M,
+        landmark: false,
         yaw: 0.0,
     }
 }
@@ -1184,6 +1185,75 @@ fn a_house_that_fits_nowhere_gets_a_lower_model() {
         Build::Stands { standing, .. } => assert_eq!(standing.path(), "b.p3d"),
         Build::Dropped(_) => panic!("dropped"),
     }
+}
+
+/// Two lots 11 m apart across y, the map open to the east and west: only a model 8 m or less deep fits between them.
+fn a_gap_across_y() -> Space {
+    let square =
+        |x: f64, y: f64, w: f64, h: f64| vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+    let mut around = Surroundings::default();
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &square(60.0, 60.0, 80.0, 35.0),
+        Vec::new(),
+    ));
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &square(60.0, 106.0, 80.0, 35.0),
+        Vec::new(),
+    ));
+    Space::new(&around, MAP)
+}
+
+/// The path of what stands, or None when it is dropped.
+fn stands_as(build: &Build<'_>) -> Option<String> {
+    match build {
+        Build::Stands { standing, .. } => Some(standing.path()),
+        Build::Dropped(_) => None,
+    }
+}
+
+#[test]
+fn another_model_is_neither_much_smaller_nor_larger_than_the_building() {
+    // Ruling 63: a stepped model has each side at most 1.25 times and at least 0.5 times the side of the real
+    // building, long with long and short with short; a landmark may be much smaller, a palace has no limit.
+    let hm = terrain(4.0, |_, _| 10.0);
+    // 8 by 13 m is deeper than the 8 m the lots leave: whatever stands in its place has been stepped to
+    let chosen = house_model("a.p3d", 8.0, 13.0, 7.0);
+    // 0.5 by 0.375 of a real 10 by 8 m building, and 1.4 by 0.5 of it
+    let small = house_model("c.p3d", 4.0, 3.0, 4.0);
+    let large = house_model("d.p3d", 14.0, 4.0, 4.0);
+    let only = |models: &[BuildingModel], wall: Rect, landmark: bool| {
+        let set = ModelSet::new(models);
+        let wish = rect((100.0, 100.5), EAST, 16.0, 6.0);
+        let mut built = group_item(1, wish, &models[0], 1.0, 80.0);
+        built.wall = wall;
+        built.landmark = landmark;
+        let mut space = a_gap_across_y();
+        let mut ground = Ground::new(&hm, &free_ground(&hm));
+        let one = place_group(&[built], &mut space, &mut ground, &set);
+        stands_as(&one[0])
+    };
+    let smaller = [chosen.clone(), small.clone()];
+    let larger = [chosen.clone(), large.clone()];
+    // with the real building 5 by 4 m half sides, 2 by 1.5 is too small and 7 by 2 half sides too large
+    assert_eq!(only(&smaller, house_at(100.0, 100.5), false), None);
+    assert_eq!(only(&larger, house_at(100.0, 100.5), false), None);
+    // but a real building of half sides 3 by 2.4 takes the small one, and one of 6 by 4 the large one, so it is the
+    // rule and nothing else that refused them
+    assert_eq!(
+        only(&smaller, rect((100.0, 100.5), EAST, 6.0, 4.8), false),
+        Some("c.p3d".to_string())
+    );
+    assert_eq!(
+        only(&larger, rect((100.0, 100.5), EAST, 12.0, 8.0), false),
+        Some("d.p3d".to_string())
+    );
+    // a landmark may be much smaller
+    assert_eq!(
+        only(&smaller, house_at(100.0, 100.5), true),
+        Some("c.p3d".to_string())
+    );
 }
 
 #[test]
