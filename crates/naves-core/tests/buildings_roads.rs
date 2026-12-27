@@ -14,8 +14,8 @@ use std::collections::BTreeMap;
 
 use naves_core::buildings::network::{
     ChangedRoad, Extent, RoadChanges, RoadRule, Served, StreetClass, StretchChange, apply, at_lots,
-    changed_roads, driveways, exempt, farm_roads, grey_roads, in_colours, one_piece, service_roads,
-    street_classes,
+    changed_roads, cut_driveways, driveways, exempt, farm_roads, grey_roads, in_colours, one_piece,
+    service_roads, street_classes,
 };
 use naves_core::buildings::{BuildingId, Site, groups};
 use naves_core::catalog::testing::synthetic_catalog;
@@ -2457,6 +2457,178 @@ fn a_changed_driveway_is_in_the_report() {
     };
     assert_eq!(told.road, "osm/way/2");
     assert!((told.rules["driveway"] - 70.0).abs() < 1e-6, "{told:?}");
+}
+
+/// A driveway of two segments: 100 m east and 100 m north from (0, 0), with a node at the bend.
+fn driveway() -> Feature {
+    road(
+        7,
+        DRIVEWAY,
+        &[70, 71, 72],
+        &[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)],
+    )
+}
+
+/// The points of `feature`, to the centimetre.
+fn points_of(feature: &Feature) -> Vec<(f64, f64)> {
+    feature
+        .points
+        .iter()
+        .map(|&(x, y)| ((x * 100.0).round() / 100.0, (y * 100.0).round() / 100.0))
+        .collect()
+}
+
+/// The driveways of `changes` for `feature`, cut in it.
+fn cut_list(feature: &Feature, extent: Extent) -> Vec<Feature> {
+    let mut changes = RoadChanges::default();
+    changes.driveways.insert(feature.id.clone(), extent);
+    let mut features = vec![feature.clone()];
+    cut_driveways(&mut features, &changes);
+    features
+}
+
+#[test]
+fn a_driveway_is_cut_at_mid_segment_and_at_its_ends() {
+    // from its start to the middle of the first segment
+    let [first] = &cut_list(&driveway(), cut(0.0, 50.0))[..] else {
+        panic!("one driveway")
+    };
+    assert_eq!(points_of(first), [(0.0, 0.0), (50.0, 0.0)]);
+    // from the middle of the second segment to its end
+    let [last] = &cut_list(&driveway(), cut(150.0, 200.0))[..] else {
+        panic!("one driveway")
+    };
+    assert_eq!(points_of(last), [(100.0, 50.0), (100.0, 100.0)]);
+    // across the bend, both ends new and the node of the bend kept
+    let [middle] = &cut_list(&driveway(), cut(50.0, 150.0))[..] else {
+        panic!("one driveway")
+    };
+    assert_eq!(
+        points_of(middle),
+        [(50.0, 0.0), (100.0, 0.0), (100.0, 50.0)]
+    );
+    assert_eq!(middle.nodes.len(), middle.points.len());
+    assert_eq!(middle.nodes.get(1), Some(&71));
+    // what is cut away is beyond the ends of the driveway
+    let [all] = &cut_list(&driveway(), cut(-10.0, 400.0))[..] else {
+        panic!("one driveway")
+    };
+    assert_eq!(all.points, driveway().points);
+    assert_eq!(all.nodes, driveway().nodes);
+    // the feature keeps its id and its way, whatever it loses
+    for feature in [first, last, middle] {
+        assert_eq!(feature.id, driveway().id);
+        assert_eq!(feature.way_id, driveway().way_id);
+    }
+    // nothing left, and a removal: the driveway goes
+    assert_eq!(cut_list(&driveway(), cut(100.0, 100.0)).len(), 0);
+    assert_eq!(cut_list(&driveway(), Extent::Remove).len(), 0);
+}
+
+#[test]
+fn a_cut_end_is_no_node_of_a_way_or_of_the_map_edge() {
+    let [first] = &cut_list(&driveway(), cut(0.0, 50.0))[..] else {
+        panic!("one driveway")
+    };
+    let end = *first.nodes.last().unwrap();
+    // a cut end cannot be an OpenStreetMap node, and no edge cut takes its number
+    assert!(end < 0, "{end}");
+    assert!(end < -(7 * 4096 + 2), "{end}");
+    // the two ends of one cut differ
+    let [middle] = &cut_list(&driveway(), cut(50.0, 150.0))[..] else {
+        panic!("one driveway")
+    };
+    assert_ne!(middle.nodes.first(), middle.nodes.last());
+}
+
+#[test]
+fn what_is_no_number_and_what_is_no_driveway_changes_nothing() {
+    let before = driveway();
+    for extent in [
+        cut(f64::NAN, 50.0),
+        cut(10.0, f64::INFINITY),
+        cut(f64::NEG_INFINITY, f64::NAN),
+    ] {
+        let mut changes = RoadChanges::default();
+        changes.driveways.insert(before.id.clone(), extent);
+        let mut features = vec![before.clone()];
+        cut_driveways(&mut features, &changes);
+        assert_eq!(features, std::slice::from_ref(&before), "{extent:?}");
+    }
+    // a road is no driveway: a change that names it leaves it as it is
+    let lane = road(8, SERVICE, &[80, 81], &[(0.0, 0.0), (50.0, 0.0)]);
+    let [kept] = &cut_list(&lane, Extent::Remove)[..] else {
+        panic!("the road is still there")
+    };
+    assert_eq!(kept, &lane);
+    // and a driveway no change names stays whole
+    let mut features = vec![before.clone()];
+    cut_driveways(&mut features, &RoadChanges::default());
+    assert_eq!(features, [before]);
+}
+
+#[test]
+fn the_changes_of_two_stages_meet_on_one_road() {
+    let grey_change = StretchChange {
+        grey: vec![(10.0, 40.0)],
+        ..StretchChange::default()
+    };
+    let mut grey = RoadChanges::default();
+    grey.stretches
+        .insert("osm/way/2".to_string(), grey_change.clone());
+    let mut plan = RoadChanges::default();
+    plan.stretches.insert(
+        "osm/way/2".to_string(),
+        StretchChange {
+            gravel: Some(RoadRule::FarmRoad),
+            extent: Some((RoadRule::ServiceRoad, cut(0.0, 30.0))),
+            grey: vec![(40.0, 60.0)],
+        },
+    );
+    plan.stretches.insert(
+        "osm/way/3".to_string(),
+        StretchChange {
+            extent: Some((RoadRule::NarrowBlock, Extent::Remove)),
+            ..StretchChange::default()
+        },
+    );
+    plan.driveways
+        .insert("osm/way/7/0".to_string(), cut(5.0, 25.0));
+
+    grey.merge(&plan);
+    let both = grey.stretches.get("osm/way/2").expect("the road is there");
+    // the grey parts of the two stages are one list, in ascending order
+    assert_eq!(both.grey, [(10.0, 60.0)], "{both:?}");
+    assert_eq!(both.gravel, Some(RoadRule::FarmRoad));
+    assert_eq!(both.extent, Some((RoadRule::ServiceRoad, cut(0.0, 30.0))));
+    assert_eq!(
+        grey.stretches.get("osm/way/3").map(|c| c.extent),
+        Some(Some((RoadRule::NarrowBlock, Extent::Remove)))
+    );
+    assert_eq!(grey.driveways.get("osm/way/7/0"), Some(&cut(5.0, 25.0)));
+
+    // what the first stage said stays: it was decided there
+    let mut first = RoadChanges::default();
+    first.stretches.insert(
+        "osm/way/2".to_string(),
+        StretchChange {
+            extent: Some((RoadRule::NarrowBlock, Extent::Remove)),
+            ..StretchChange::default()
+        },
+    );
+    first.merge(&plan);
+    let kept = first.stretches.get("osm/way/2").expect("the road is there");
+    assert_eq!(kept.extent, Some((RoadRule::NarrowBlock, Extent::Remove)));
+    assert_eq!(kept.gravel, Some(RoadRule::FarmRoad));
+
+    // merging the same changes again adds nothing
+    let once = grey.clone();
+    grey.merge(&plan);
+    assert_eq!(grey, once);
+    // and into a list of nothing, the changes are those of the second stage
+    let mut empty = RoadChanges::default();
+    empty.merge(&plan);
+    assert_eq!(empty, plan);
 }
 
 #[test]

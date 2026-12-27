@@ -113,8 +113,40 @@ pub struct RoadChanges {
     /// By the ids of the stretches of [`crate::roadnet::build_graph`].
     pub stretches: BTreeMap<String, StretchChange>,
     /// What stays of the driveways, by the ids of their features ([`Feature::id`]), in metres along the points of the
-    /// feature. [`apply`] does not read them: a driveway is a painted path and in no road graph.
+    /// feature. [`apply`] does not read them: a driveway is a painted path and in no road graph. [`cut_driveways`]
+    /// does.
     pub driveways: BTreeMap<String, Extent>,
+}
+
+impl RoadChanges {
+    /// Adds what `other` changes to this list: the grey parts of the small streets, which are decided before the plan,
+    /// and the roads and driveways the buildings change.
+    ///
+    /// What this list already says of a stretch or of a driveway stays — it was decided first — and what is new is
+    /// added. The grey parts of both are one list, in ascending order and without a part that is in it twice. A change
+    /// of neither kind that is in `other` (a [`StretchChange`] of defaults) adds no entry to this list.
+    pub fn merge(&mut self, other: &RoadChanges) {
+        for (id, change) in &other.stretches {
+            if change == &StretchChange::default() {
+                continue;
+            }
+            let mine = self.stretches.entry(id.clone()).or_default();
+            if mine.gravel.is_none() {
+                mine.gravel = change.gravel;
+            }
+            if mine.extent.is_none() {
+                mine.extent = change.extent;
+            }
+            if !change.grey.is_empty() {
+                let mut grey = std::mem::take(&mut mine.grey);
+                grey.extend(change.grey.iter().copied());
+                mine.grey = joined(grey, 0.0);
+            }
+        }
+        for (id, extent) in &other.driveways {
+            self.driveways.entry(id.clone()).or_insert(*extent);
+        }
+    }
 }
 
 /// A road that changed, for the report.
@@ -279,6 +311,117 @@ pub fn apply(graph: &RoadGraph, changes: &RoadChanges) -> RoadGraph {
         }
     }
     rebuilt(stretches)
+}
+
+/// The node id of the first end a driveway cut makes: below every node id of OpenStreetMap (positive) and below every
+/// end that a cut at the edge of the map makes (`-(way * 4096 + n + 1)`, which needs a way id of 2^48 to get here).
+const DRIVEWAY_END_BASE: i64 = -(1 << 62);
+
+/// Cuts the driveways of `features` where [`RoadChanges::driveways`] says: what the change removes goes, what it cuts
+/// keeps the part between the two places, in metres along the points of the feature.
+///
+/// Only a [`FeatureKind::Path`] is a driveway; a change that names a road changes nothing of it, and a change whose
+/// places are no numbers (`Cut` with a NaN or an infinity) changes nothing either. A cut end that is no point of the
+/// line gets a node id of its own, negative so that it cannot be an OpenStreetMap node; the
+/// part of the line that is kept keeps the nodes of the points of the feature it holds, and the feature keeps its id
+/// and its way. What has nothing left of it goes, as with [`Extent::Remove`].
+///
+/// Nothing of the build may see the uncut driveways: the paths are painted, the walkability checked and the vegetation
+/// decided on what this leaves, and the buildings that stay end at the wall of the part that goes.
+pub fn cut_driveways(features: &mut Vec<Feature>, changes: &RoadChanges) {
+    if changes.driveways.is_empty() {
+        return;
+    }
+    let mut next = 0_i64;
+    features.retain_mut(|feature| {
+        if !matches!(feature.kind, FeatureKind::Path { .. }) {
+            return true;
+        }
+        let Some(extent) = changes.driveways.get(&feature.id).copied() else {
+            return true;
+        };
+        let (from, to) = match extent {
+            Extent::Remove => return false,
+            Extent::Cut { from_m, to_m } => {
+                if !from_m.is_finite() || !to_m.is_finite() {
+                    return true;
+                }
+                let total = polyline_length(&feature.points);
+                (from_m.max(0.0), to_m.min(total))
+            }
+        };
+        if to - from <= EPS_M {
+            return false;
+        }
+        let total = polyline_length(&feature.points);
+        if from <= 0.0 && to >= total {
+            return true;
+        }
+        let (points, nodes) = cut_run(feature, from, to, &mut next);
+        feature.points = points;
+        feature.nodes = nodes;
+        true
+    });
+}
+
+/// The part of `feature` between `from` and `to` metres along its points, with the node id of each point: that of the
+/// point of the feature it is, and one of its own ([`DRIVEWAY_END_BASE`]) where it is a cut end.
+fn cut_run(feature: &Feature, from: f64, to: f64, next: &mut i64) -> (Vec<Point>, Vec<i64>) {
+    let mut points: Vec<Point> = Vec::new();
+    let mut nodes: Vec<i64> = Vec::new();
+    let mut at = 0.0_f64;
+    for (i, pair) in feature.points.windows(2).enumerate() {
+        let &[a, b] = pair else { continue };
+        let seg = (b.0 - a.0).hypot(b.1 - a.1);
+        let (s0, s1) = (at, at + seg);
+        at = s1;
+        if seg <= 0.0 || s1 < from || s0 > to {
+            continue;
+        }
+        let lerp = |d: f64| {
+            let f = ((d - s0) / seg).clamp(0.0, 1.0);
+            (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f)
+        };
+        if points.is_empty() {
+            if from <= s0 {
+                add_point(&mut points, &mut nodes, a, feature.nodes.get(i), next);
+            } else {
+                add_point(&mut points, &mut nodes, lerp(from), None, next);
+            }
+        }
+        let done = to <= s1;
+        if done && to >= s1 {
+            add_point(&mut points, &mut nodes, b, feature.nodes.get(i + 1), next);
+        } else if done {
+            add_point(&mut points, &mut nodes, lerp(to), None, next);
+        } else {
+            add_point(&mut points, &mut nodes, b, feature.nodes.get(i + 1), next);
+        }
+        if done {
+            break;
+        }
+    }
+    (points, nodes)
+}
+
+/// Adds `p` to `points`, with `node` for its id or one of its own, unless it is the last point already.
+fn add_point(
+    points: &mut Vec<Point>,
+    nodes: &mut Vec<i64>,
+    p: Point,
+    node: Option<&i64>,
+    next: &mut i64,
+) {
+    if points.last() == Some(&p) {
+        return;
+    }
+    let id = node.copied().unwrap_or_else(|| {
+        let id = DRIVEWAY_END_BASE.saturating_sub(*next);
+        *next = next.saturating_add(1);
+        id
+    });
+    points.push(p);
+    nodes.push(id);
 }
 
 /// A place on a road: how far along its line, and where.
