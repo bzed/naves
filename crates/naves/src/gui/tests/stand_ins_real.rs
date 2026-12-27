@@ -827,7 +827,7 @@ fn a_car_on_the_deck_of_a_truss_bridge_in_a_real_project() {
             x: deck.x,
             y: deck.y,
         },
-        span_m: 100.0,
+        span_m: 60.0,
     });
     h.run_steps(3);
     let camera = h.state().views.active().camera().expect("a camera");
