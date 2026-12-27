@@ -315,7 +315,8 @@ impl ModelsGpu {
         // the same meshes are that list in whatever order the camera sees them by distance, while a mesh that was read
         // again under the same path, or two paths that swap their meshes, are another one.
         let mut listed = self.listed(scene, &chosen);
-        // what one buffer of the device cannot hold keeps its box, and the groups and counts follow what is left
+        // what one buffer of the device cannot hold keeps its box, the end of the choice first; the groups and counts
+        // follow what is left
         cut_to_one_buffer(&mut listed, &limits);
         let sets: Vec<u64> = scene.objects.iter().map(|set| set.objects.id()).collect();
         if self.marks == scene.marks && self.sets == sets && self.listed == listed {
@@ -380,8 +381,8 @@ impl ModelsGpu {
         )
     }
 
-    /// The instances that this frame draws as their model, each with the mesh that it shows, by set: sorted, so that
-    /// each model of a set is one run of instances.
+    /// The instances that this frame draws as their model, each with its set and the mesh that it shows, in the order
+    /// of the choice.
     fn listed(&self, scene: &Scene, chosen: &Chosen) -> Vec<(usize, u64, usize)> {
         let mut listed: Vec<(usize, u64, usize)> = Vec::new();
         for &(set, index) in &chosen.drawn {
@@ -404,7 +405,6 @@ impl ModelsGpu {
             }
             listed.push((set, mesh.id(), index));
         }
-        listed.sort_unstable();
         listed
     }
 
@@ -777,11 +777,14 @@ fn upload_texture(
         .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-/// Cuts `listed` to the instances that one buffer of the device holds: the ones that are left keep their box.
+/// Cuts `listed` to the instances that one buffer of the device holds, and sorts them, so that each model of a set is
+/// one run of instances. The list comes in the order of the choice, so what is cut is the least urgent, never a marked
+/// one before others; it keeps its box.
 fn cut_to_one_buffer(listed: &mut Vec<(usize, u64, usize)>, limits: &wgpu::Limits) {
     let packed = u64::try_from(size_of::<Packed>()).unwrap_or(u64::MAX);
     let hold = usize::try_from(limits.max_buffer_size / packed).unwrap_or(usize::MAX);
     listed.truncate(hold);
+    listed.sort_unstable();
 }
 
 /// Whether `mesh` can go to the card: its buffers and its pictures are within the limits of the device.
@@ -833,14 +836,19 @@ mod tests {
             max_buffer_size: 3 * u64::try_from(size_of::<Packed>()).unwrap_or(1),
             ..wgpu::Limits::default()
         };
-        let listed = [(0, 1, 0), (0, 1, 1), (1, 2, 0), (1, 2, 1)];
+        // in the order of the choice: the marked one first, whose set is the last
+        let listed = [(1, 2, 1), (0, 1, 1), (0, 1, 0), (1, 2, 0)];
         let mut cut = listed.to_vec();
         cut_to_one_buffer(&mut cut, &limits);
-        assert_eq!(cut, listed[..3], "the fourth instance does not fit");
+        assert_eq!(
+            cut,
+            [(0, 1, 0), (0, 1, 1), (1, 2, 1)],
+            "the marked one stays, the last of the choice does not fit, and each model is one run"
+        );
         // what fits is left as it is
         let mut room = listed.to_vec();
         cut_to_one_buffer(&mut room, &wgpu::Limits::default());
-        assert_eq!(room, listed);
+        assert_eq!(room, [(0, 1, 0), (0, 1, 1), (1, 2, 0), (1, 2, 1)]);
     }
 
     #[test]
