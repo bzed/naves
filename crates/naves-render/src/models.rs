@@ -30,6 +30,9 @@ const GREY: [u8; 4] = [128, 128, 128, 255];
 /// see-through everywhere or holds no colour, as the picture of water, glass or smoke does.
 const SOLID: u8 = 224;
 
+/// The alpha from which the shader draws a pixel: one half, the cut of its alpha test. What is below is left out.
+const DRAWN: u8 = 128;
+
 /// The normal of a corner that has none of its own and whose face has none either: straight up.
 const UP: [f32; 3] = [0.0, 1.0, 0.0];
 
@@ -71,6 +74,23 @@ impl ModelTexture {
     /// 1 x 1. A picture without a pixel is grey, like a texture that is missing.
     #[must_use]
     pub fn new(image: &RgbaImage) -> ModelTexture {
+        ModelTexture::build(image, false)
+    }
+
+    /// The picture of a cut-out `image` (a wire fence, a net, the branches of a tree): as [`ModelTexture::new`], and
+    /// every level below the largest keeps the share of drawn pixels that the largest one draws.
+    ///
+    /// Averaging the alpha of a thin cut-out lets its smaller levels fall below the cut of the shader and draw nothing
+    /// at all, so the model would vanish where one of those levels is read and its box would show through. Only a
+    /// picture that a plain surface reads is made this way: water, glass, layers and masks keep their levels as they
+    /// are.
+    #[must_use]
+    pub fn cut_out(image: &RgbaImage) -> ModelTexture {
+        ModelTexture::build(image, true)
+    }
+
+    /// The levels of `image`, and whether they keep its coverage.
+    fn build(image: &RgbaImage, keep_coverage: bool) -> ModelTexture {
         let mut largest = if image.width() == 0 || image.height() == 0 {
             RgbaImage::from_pixel(1, 1, Rgba(GREY))
         } else {
@@ -87,6 +107,9 @@ impl ModelTexture {
             }
             let smaller = halve(last);
             levels.push(smaller);
+        }
+        if keep_coverage {
+            keep_the_coverage(&mut levels);
         }
         ModelTexture {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -430,10 +453,13 @@ impl Textures {
         if let Some((_, _, index)) = self.shared.iter().find(same) {
             return *index;
         }
-        let texture = if opaque {
-            ModelTexture::new(&opaque_picture(picture))
-        } else {
-            ModelTexture::new(picture)
+        let texture = match (opaque, has_a_solid_pixel(picture)) {
+            // a layer or a mask draws its whole picture, and a picture of water, glass or smoke is left to the box
+            (true, _) => ModelTexture::new(&opaque_picture(picture)),
+            (false, false) => ModelTexture::new(picture),
+            // a cut-out picture keeps its coverage in the levels below the largest, so that its model stays visible
+            // from afar
+            (false, true) => ModelTexture::cut_out(picture),
         };
         let index = self.list.len();
         self.list.push(Arc::new(texture));
@@ -586,6 +612,69 @@ fn opaque_picture(image: &RgbaImage) -> RgbaImage {
             None => Rgba(GREY),
         }
     })
+}
+
+/// Makes each of `levels` below the first draw the share of its pixels that the first one draws.
+///
+/// A thin cut-out averages down to a level whose every pixel is below [`DRAWN`], and then the shader draws nothing of
+/// the model where that level is read. The correction leaves the colours alone and takes the level as the averaging
+/// made it, so that the errors of the halving do not add up: the share of the largest level is spread over the level's
+/// own pixels, the alpha that the last of them needs to be drawn is found, and every alpha is scaled up by just enough
+/// to bring that one to [`DRAWN`]. A level that already draws the share (or is clear everywhere, or is drawn
+/// everywhere) is left as it is.
+fn keep_the_coverage(levels: &mut [RgbaImage]) {
+    let Some((first, smaller)) = levels.split_first_mut() else {
+        return;
+    };
+    let (mut drawn, mut total) = (0_u64, 0_u64);
+    for pixel in first.pixels() {
+        total += 1;
+        if pixel.0[3] >= DRAWN {
+            drawn += 1;
+        }
+    }
+    if drawn == 0 || total == 0 {
+        return;
+    }
+    for level in smaller {
+        let pixels = u64::from(level.width()) * u64::from(level.height());
+        // the share of the largest level, in the pixels of this one, rounded, and at least the one pixel
+        let needed = drawn.saturating_mul(pixels).saturating_add(total / 2) / total;
+        let cut = alpha_of_the_needed(level, needed.max(1));
+        if cut == 0 || cut >= DRAWN {
+            continue;
+        }
+        for pixel in level.pixels_mut() {
+            let [red, green, blue, alpha] = pixel.0;
+            // ceil(alpha * DRAWN / cut): the pixel at `cut` reaches DRAWN, and what is above it is drawn as well
+            let up = u32::from(alpha) * u32::from(DRAWN) + u32::from(cut) - 1;
+            let up = up / u32::from(cut);
+            pixel.0 = [
+                red,
+                green,
+                blue,
+                u8::try_from(up.min(255)).unwrap_or(u8::MAX),
+            ];
+        }
+    }
+}
+
+/// The alpha of the `needed`-th pixel of `level`, counting from the most opaque one down.
+fn alpha_of_the_needed(level: &RgbaImage, needed: u64) -> u8 {
+    let mut bins = [0_u64; 256];
+    for pixel in level.pixels() {
+        if let Some(bin) = bins.get_mut(usize::from(pixel.0[3])) {
+            *bin += 1;
+        }
+    }
+    let mut counted = 0_u64;
+    for alpha in (0..=255).rev() {
+        counted += bins.get(alpha).copied().unwrap_or(0);
+        if counted >= needed {
+            return u8::try_from(alpha).unwrap_or(0);
+        }
+    }
+    0
 }
 
 /// `image` at half its sides (at least one pixel), each pixel the mean of its block.

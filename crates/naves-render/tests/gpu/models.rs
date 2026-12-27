@@ -757,6 +757,54 @@ fn a_hole_in_a_texture_is_a_hole() {
 
 #[test]
 #[ignore = "needs a Vulkan device"]
+fn a_cut_out_picture_keeps_its_pixels_from_afar() {
+    // a wire fence of one opaque pixel in each block of 2 x 2, on a plate about 32 pixels a side in the picture: a level
+    // well below the largest is read there, and an averaged one would draw nothing while the box steps back
+    let picture = RgbaImage::from_fn(256, 256, |x, y| {
+        if x % 2 == 0 && y % 2 == 0 {
+            Rgba([200, 100, 50, 255])
+        } else {
+            Rgba([200, 100, 50, 0])
+        }
+    });
+    let house = house_at(1, [32.0, 32.0, GROUND], 0.0);
+    let mut scene = scene_with(vec![house.clone()]);
+    scene.models = loaded(&[(
+        HOUSE,
+        mesh(&ModelScene::new(
+            quad(plate(), UP, 1.0, 0).to_vec(),
+            vec![Surface::Texture(Arc::new(picture))],
+        )),
+    )]);
+    // 14 m over the plate: its 8 m are 32 of the 64 pixels of the picture
+    let middle = on_map(&house, [0.0, 4.0, 0.0]);
+    let camera = looking(middle + DVec3::new(0.0, 0.0, 14.0), middle);
+    let Some(mut r) = super::gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let img = r.render(&scene, &camera, SIZE).unwrap();
+    assert_eq!(r.models_drawn(), 1, "the model is drawn");
+    let want = modelled(bright([200, 100, 50]), MAP_UP);
+    let (mut shown, mut other) = (0, 0);
+    for x in -3_i8..4 {
+        for y in -3_i8..4 {
+            let at = [f32::from(x), 4.0, f32::from(y)];
+            let p = pixel(&img, &camera, on_map(&house, at));
+            if is(p, want) {
+                shown += 1;
+            } else if !is_ground(p) {
+                other += 1;
+            }
+        }
+    }
+    assert!(
+        shown >= 8,
+        "the plate shows its colour at {shown} of 49 points and something else at {other}"
+    );
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
 fn the_light_is_that_of_the_boxes() {
     let white = quad(
         [

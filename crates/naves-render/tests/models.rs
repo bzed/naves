@@ -637,6 +637,106 @@ fn a_layered_surface_is_never_see_through() {
     assert_eq!(mesh.surfaces().len(), 1);
 }
 
+/// A cut-out picture of 256 x 256: one opaque pixel in each block of 2 x 2, so that a picture whose levels are only
+/// averaged draws a quarter of its pixels at the first level below the largest, a sixteenth at the next, and so on.
+fn one_in_four() -> RgbaImage {
+    RgbaImage::from_fn(256, 256, |x, y| {
+        if x % 2 == 0 && y % 2 == 0 {
+            Rgba([200, 100, 50, 255])
+        } else {
+            Rgba([200, 100, 50, 0])
+        }
+    })
+}
+
+/// The pixels of `level` that the shader draws, of a picture of `side` pixels a side.
+fn drawn(level: &RgbaImage) -> usize {
+    level.pixels().filter(|pixel| pixel.0[3] >= 128).count()
+}
+
+/// The pixels of `level`.
+fn pixels_of(level: &RgbaImage) -> usize {
+    usize::try_from(u64::from(level.width()) * u64::from(level.height())).unwrap_or(0)
+}
+
+#[test]
+fn a_cut_out_picture_keeps_its_coverage_in_the_smaller_levels() {
+    // a wire fence or a net: averaged, its smaller levels thin out to nothing and the model vanishes while its box
+    // steps back, so each of them keeps the share of drawn pixels of the largest
+    let texture = ModelTexture::cut_out(&one_in_four());
+    let levels = texture.levels();
+    assert_eq!(levels.len(), 9, "256 down to 1");
+    let first = &levels[0];
+    let share = (drawn(first), pixels_of(first));
+    assert_eq!(share, (16_384, 65_536), "a quarter of the largest level");
+    for (n, level) in levels.iter().enumerate().skip(1) {
+        let (drawn, pixels) = (drawn(level), pixels_of(level));
+        assert!(
+            drawn * 4 >= pixels,
+            "level {n} draws {drawn} of {pixels} pixels"
+        );
+    }
+}
+
+#[test]
+fn a_mostly_solid_picture_keeps_its_levels() {
+    // a wall with a few clear pixels is drawn almost everywhere at every level, so nothing is corrected
+    let mut image = RgbaImage::from_pixel(64, 64, Rgba([200, 100, 50, 255]));
+    for x in 0..6 {
+        image.put_pixel(x, 0, Rgba([200, 100, 50, 0]));
+    }
+    assert_eq!(
+        ModelTexture::cut_out(&image).levels(),
+        ModelTexture::new(&image).levels()
+    );
+}
+
+#[test]
+fn a_picture_without_a_solid_pixel_keeps_its_levels() {
+    // water, glass and smoke: their alpha is below the shader's cut already, and the rule that reads a model leaves
+    // them alone
+    let image = RgbaImage::from_fn(64, 64, |x, y| {
+        let step = u8::try_from((x * 3 + y * 5) % 82).unwrap_or(0);
+        Rgba([128, 128, 255, 128 + step])
+    });
+    assert_eq!(
+        ModelTexture::cut_out(&image).levels(),
+        ModelTexture::new(&image).levels()
+    );
+}
+
+#[test]
+fn a_layers_picture_keeps_its_levels() {
+    // a layer ignores the alpha of its picture, which is made opaque before it is shrunk: nothing is corrected there
+    let layered = Layered::new(
+        [
+            Some(TextureMap::new(
+                LayerImage::Texture(Arc::new(one_in_four())),
+                UvSet::First,
+                UvTransform::IDENTITY,
+            )),
+            None,
+            None,
+            None,
+        ],
+        None,
+    );
+    let scene = Scene::new(
+        vec![triangle(FLAT, 0)],
+        vec![Surface::Layered(Box::new(layered))],
+    );
+    let mesh = mesh(&scene).unwrap();
+    let texture = &mesh.textures()[0];
+    assert_eq!(texture.levels().len(), 9);
+    assert!(
+        texture
+            .levels()
+            .iter()
+            .all(|level| drawn(level) == pixels_of(level)),
+        "a layer draws every level"
+    );
+}
+
 #[test]
 fn a_surface_that_is_not_there_is_an_error() {
     let scene = Scene::new(vec![triangle(FLAT, 3)], vec![grey()]);

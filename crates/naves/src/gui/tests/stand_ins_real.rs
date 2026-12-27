@@ -15,7 +15,7 @@
     reason = "a developer check on real data: it reports what it measured"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
@@ -827,7 +827,7 @@ fn a_car_on_the_deck_of_a_truss_bridge_in_a_real_project() {
             x: deck.x,
             y: deck.y,
         },
-        span_m: 60.0,
+        span_m: 100.0,
     });
     h.run_steps(3);
     let camera = h.state().views.active().camera().expect("a camera");
@@ -2312,4 +2312,254 @@ fn busiest_water(app: &NavesApp) -> (f64, f64) {
         .expect("water on the map");
     println!("around ({x}, {y}): {lakes} of lakes, {surfaces} of rivers and streams, {beds} beds");
     (x, y)
+}
+
+/// The path of a wire fence of the game: a model of `dz\structures\walls\` whose pictures draw the fewest of their
+/// pixels, which is the net of a fence and not a plank of it.
+fn a_wire_fence(app: &NavesApp) -> String {
+    let read = app.browser.shared().expect("the models");
+    let mut reader = read.catalog.reader();
+    let mut nets: Vec<(u64, String)> = Vec::new();
+    for model in read.catalog.models() {
+        let path = model.path.to_lowercase();
+        let name = path.rsplit('\\').next().unwrap_or_default();
+        if !path.starts_with("dz\\structures\\walls\\") || !name.starts_with("wall_fen") {
+            continue;
+        }
+        let Ok(one) = reader.read(&model.path) else {
+            continue;
+        };
+        let Ok(mesh) = ModelMesh::from_scene(&one.scene, one.centre) else {
+            continue;
+        };
+        let mut drawn = 0_u64;
+        let mut pixels = 0_u64;
+        for level in mesh.textures().iter().filter_map(|t| t.levels().first()) {
+            pixels += u64::from(level.width()) * u64::from(level.height());
+            drawn += u64::try_from(level.pixels().filter(|p| p.0[3] >= 128).count()).unwrap_or(0);
+        }
+        let share = drawn.saturating_mul(100).checked_div(pixels).unwrap_or(0);
+        println!("{name}: {share} % of its pixels are drawn");
+        nets.push((share, model.path.clone()));
+    }
+    nets.sort();
+    let (share, path) = nets.first().cloned().expect("a fence of the game");
+    println!("the fence: {path}, {share} % of its pixels are drawn");
+    path
+}
+
+/// The square of 25 m of the map that a metre is in.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the map is a few hundred squares wide"
+)]
+fn square(v: f64) -> i64 {
+    (v / 25.0).round() as i64
+}
+
+/// A point of the map, a heading and the height there, where `span` metres of ground are level and no water lies on it.
+fn a_level_line(h: &Harness<'_, NavesApp>, span: f64) -> (f64, f64, f64, f64) {
+    let generated = h.state().generated_roads().expect("the roads are built");
+    let extent = h.state().form.project.map_size_m();
+    // the pieces of water, in squares of 25 m, so that a look at the map is quick
+    let water: HashSet<(i64, i64)> = generated
+        .objects
+        .iter()
+        .filter(|object| object.model.to_lowercase().starts_with("dz\\water\\"))
+        .map(|object| (square(object.x), square(object.y)))
+        .collect();
+    let wet = |(x, y): (f64, f64)| {
+        let (cx, cy) = (square(x), square(y));
+        (-1..=1).any(|dx: i64| (-1..=1).any(|dy: i64| water.contains(&(cx + dx, cy + dy))))
+    };
+    let ground = |(x, y): (f64, f64)| h.state().views.active().terrain_height(WorldPoint { x, y });
+    let mut best = (f64::INFINITY, (0.0, 0.0, 0.0, 0.0));
+    let roads: Vec<(f64, f64)> = generated
+        .objects
+        .iter()
+        // well inside the map: a line that runs over its edge has no ground to stand on
+        .filter(|object| (0.15 * extent..0.85 * extent).contains(&object.x))
+        .filter(|object| (0.15 * extent..0.85 * extent).contains(&object.y))
+        .filter(|object| object.model.to_lowercase().contains("\\roads\\"))
+        .map(|object| (object.x, object.y))
+        .step_by(3)
+        .collect();
+    println!(
+        "level lines: {} places beside a road, {} squares of water",
+        roads.len(),
+        water.len()
+    );
+    for (x, y) in roads {
+        for turn in 0..8 {
+            let heading = f64::from(turn) * std::f64::consts::FRAC_PI_4;
+            let (sin, cos) = heading.sin_cos();
+            let mut heights = Vec::new();
+            let mut crossings = 0;
+            for t in 0..=8 {
+                let at = (
+                    x + sin * span * f64::from(t) / 8.0,
+                    y + cos * span * f64::from(t) / 8.0,
+                );
+                if wet(at) {
+                    crossings += 1;
+                }
+                match ground(at) {
+                    Some(height) if height.is_finite() => heights.push(height),
+                    _ => break,
+                }
+            }
+            if heights.len() < 9 || crossings > 0 {
+                continue;
+            }
+            let low = heights.iter().copied().fold(f64::MAX, f64::min);
+            let high = heights.iter().copied().fold(f64::MIN, f64::max);
+            if high - low < best.0 {
+                best = (high - low, (x, y, heading, low));
+            }
+        }
+    }
+    let (spread, line) = best;
+    assert!(spread.is_finite(), "no level line without water on it");
+    println!(
+        "the line: {spread:.1} m of fall over {span} m, at ({:.0}, {:.0}) heading {:.0} degrees, {:.1} m up",
+        line.0,
+        line.1,
+        line.2.to_degrees(),
+        line.3
+    );
+    line
+}
+
+/// The models that the view holds, by their paths.
+fn held(h: &Harness<'_, NavesApp>) -> Vec<String> {
+    let Some(scene) = h.state().views.active().scene() else {
+        return Vec::new();
+    };
+    let scene = scene.read().unwrap();
+    scene
+        .models
+        .keys()
+        .map(std::string::ToString::to_string)
+        .collect()
+}
+
+/// Whether the view holds the model at `path`.
+fn loaded(h: &Harness<'_, NavesApp>, path: &str) -> bool {
+    let Some(scene) = h.state().views.active().scene() else {
+        return false;
+    };
+    let scene = scene.read().unwrap();
+    scene.models.contains_key(path)
+}
+
+/// Renders `scene` from `camera` until the card holds every model of it, and gives the picture.
+fn rendered(
+    renderer: &mut OffscreenRenderer,
+    scene: &Scene,
+    camera: &Camera,
+    size: (u32, u32),
+) -> image::RgbaImage {
+    for _ in 0..40 {
+        let picture = renderer.render(scene, camera, size).unwrap();
+        if !renderer.is_sending_models() {
+            return picture;
+        }
+    }
+    panic!("the models of the scene do not reach the card");
+}
+
+/// Five wire fences of the game in a row, seen from 40 to 160 m: as the view draws them, and as it drew them when every
+/// level of a picture was only averaged, side by side.
+#[test]
+#[ignore = "needs DayZ"]
+fn a_wire_fence_from_far_away_in_a_real_project() {
+    let mut h = open_in_3d();
+    let out = env_path("NAVES_3D_OUT");
+    wait(&mut h, "the boxes", |a| has_boxes(a, StandInKind::Prop));
+    let fence = a_wire_fence(h.state());
+    let (x, y, heading, ground) = a_level_line(&h, 200.0);
+    let (sin, cos) = heading.sin_cos();
+    // five of them, 30 m apart along the line, each a little to one side so that one does not stand in front of the next
+    let mut places = Vec::new();
+    for k in 0..5_u32 {
+        let along = 40.0 + 30.0 * f64::from(k);
+        let aside = if k % 2 == 0 { 7.0 } else { -7.0 };
+        places.push((x + sin * along + cos * aside, y + cos * along - sin * aside));
+    }
+    for (index, spot) in places.iter().enumerate() {
+        place(&mut h, &fence, *spot, |new| {
+            new.yaw_deg = heading.to_degrees();
+        });
+        let ground = h
+            .state()
+            .views
+            .active()
+            .terrain_height(WorldPoint {
+                x: spot.0,
+                y: spot.1,
+            })
+            .unwrap_or(f64::NAN);
+        println!("fence {index} at {spot:?}, the ground {ground:.1} m");
+    }
+    // the view of the window looks at the first of them, so that its threads read the model
+    h.state_mut().views.active_mut().set_focus(ViewFocus {
+        center: WorldPoint {
+            x: places[0].0,
+            y: places[0].1,
+        },
+        span_m: 100.0,
+    });
+    h.run_steps(3);
+    let mut steps = 0;
+    while !loaded(&h, &fence) {
+        assert!(
+            steps < 600,
+            "the model of the fence is never read: {:?}",
+            held(&h)
+        );
+        h.step();
+        steps += 1;
+    }
+    println!("the model of the fence is read after {steps} steps");
+    // 8 m before the first one and 6 m over the ground, looking along the row through a long lens
+    let eye = DVec3::new(x - sin * 8.0, y - cos * 8.0, ground + 6.0);
+    let at = DVec3::new(x + sin * 120.0, y + cos * 120.0, ground + 1.0);
+    let camera = Camera {
+        fov_y: 20.0_f64.to_radians(),
+        ..look_at(eye, at)
+    };
+    let scene = h.state().views.active().scene().unwrap();
+    let mut scene = scene.write().unwrap();
+    let size = (960, 1080);
+    let mut renderer = OffscreenRenderer::new().unwrap();
+    println!("adapter: {}", renderer.adapter_name());
+    let now = rendered(&mut renderer, &scene, &camera, size);
+    println!("as it is: {} models drawn", renderer.models_drawn());
+    // the same models, with every level below the largest only averaged: what the view made of them before
+    let mut shrunk: BTreeMap<Arc<str>, Arc<ModelMesh>> = (*scene.models).clone();
+    {
+        let read = h.state().browser.shared().expect("the models");
+        let mut reader = read.catalog.reader();
+        let one = reader.read(&fence).expect("the fence of the game");
+        let mut mesh = ModelMesh::from_scene(&one.scene, one.centre).expect("the fence is a mesh");
+        mesh.share(|texture| match texture.levels().first() {
+            Some(level) => Arc::new(ModelTexture::new(level)),
+            None => Arc::clone(texture),
+        });
+        shrunk.insert(Arc::from(fence.as_str()), Arc::new(mesh));
+    }
+    let before_models = std::mem::replace(&mut scene.models, Arc::new(shrunk));
+    let mut before = OffscreenRenderer::new().unwrap();
+    let then = rendered(&mut before, &scene, &camera, size);
+    println!("as it was: {} models drawn", before.models_drawn());
+    scene.models = before_models;
+    let (width, height) = then.dimensions();
+    let mut both = image::RgbaImage::new(width * 2 + 4, height);
+    image::imageops::replace(&mut both, &then, 0, 0);
+    image::imageops::replace(&mut both, &now, i64::from(width) + 4, 0);
+    both.save(out.join("review-fence.png")).unwrap();
+    println!(
+        "review-fence.png: {} x {height}, before left and after right",
+        both.width()
+    );
 }
