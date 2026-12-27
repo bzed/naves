@@ -1058,6 +1058,33 @@ fn a_model_that_is_queued_while_the_models_are_off_is_not_read() {
 }
 
 #[test]
+fn the_memory_is_kept_while_the_models_are_off() {
+    let fake = Fake::default();
+    let near = path("a\\near.p3d");
+    let far = path("b\\far.p3d");
+    let (near_answer, far_answer) = (fake.answer(&near), fake.answer(&far));
+    // the memory takes one and a half of the two models
+    let limit = bytes(&mesh(1000)).saturating_mul(15) / 10;
+    let mut library = library(&fake, 1, limit);
+    library.want(std::slice::from_ref(&near));
+    near_answer.send(Answer::Mesh(mesh(1000))).ok();
+    until(&mut library, "the first model", |library| {
+        library.loaded().len() == 1
+    });
+    library.want(&[Arc::clone(&near), Arc::clone(&far)]);
+    wait_until("the second model", || fake.asked().len() == 2);
+    // the second one comes when the models are off already
+    library.rest();
+    far_answer.send(Answer::Mesh(mesh(1000))).ok();
+    until(&mut library, "the second model", |library| {
+        !library.is_reading()
+    });
+    library.rest();
+    let loaded: Vec<&str> = library.loaded().keys().map(|path| &**path).collect();
+    assert_eq!(loaded, [&*near], "what fits stays, and no more than that");
+}
+
+#[test]
 fn a_model_that_is_handed_back_repaints_the_window() {
     // the models may be on again when the path comes back, and only a frame asks for it again
     let frames = Arc::new(AtomicUsize::new(0));

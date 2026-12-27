@@ -278,9 +278,11 @@ impl ModelLibrary {
     }
 
     /// Reads no model until [`ModelLibrary::want`] is called again: what the threads still have in their queues is
-    /// handed back instead of read, and what is loaded stays where it is.
+    /// handed back instead of read, and what is loaded stays as far as the memory holds it.
     pub fn rest(&mut self) {
         self.resting.store(true, Ordering::Relaxed);
+        // a model that a thread was at when the models went off still comes
+        self.forget_excess(&[]);
     }
 
     /// The models that are loaded, by the path that an instance names. The same map while nothing came or went.
