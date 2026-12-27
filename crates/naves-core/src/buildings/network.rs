@@ -375,7 +375,9 @@ fn cut_run(feature: &Feature, from: f64, to: f64, next: &mut i64) -> (Vec<Point>
         let seg = (b.0 - a.0).hypot(b.1 - a.1);
         let (s0, s1) = (at, at + seg);
         at = s1;
-        if seg <= 0.0 || s1 < from || s0 > to {
+        // a segment that ends on `from`, or starts on `to`, is before or after the run: taking it would make a node
+        // of one of its own at a point of the feature that has one
+        if seg <= 0.0 || s1 <= from + EPS_M || s0 > to + EPS_M {
             continue;
         }
         let lerp = |d: f64| {
@@ -383,16 +385,14 @@ fn cut_run(feature: &Feature, from: f64, to: f64, next: &mut i64) -> (Vec<Point>
             (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f)
         };
         if points.is_empty() {
-            if from <= s0 {
+            if from <= s0 + EPS_M {
                 add_point(&mut points, &mut nodes, a, feature.nodes.get(i), next);
             } else {
                 add_point(&mut points, &mut nodes, lerp(from), None, next);
             }
         }
         let done = to <= s1;
-        if done && to >= s1 {
-            add_point(&mut points, &mut nodes, b, feature.nodes.get(i + 1), next);
-        } else if done {
+        if done && to + EPS_M < s1 {
             add_point(&mut points, &mut nodes, lerp(to), None, next);
         } else {
             add_point(&mut points, &mut nodes, b, feature.nodes.get(i + 1), next);

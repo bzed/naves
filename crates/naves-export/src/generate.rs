@@ -11166,7 +11166,7 @@ fn object_heights(
         .collect()
 }
 
-fn narrow(v: f64) -> f32 {
+pub(crate) fn narrow(v: f64) -> f32 {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "world file heights are 32 bit floats"
@@ -11894,7 +11894,7 @@ pub(crate) fn generate_in_pool(
     );
     // the fit pads are the build's own earthwork, not the user's edits: what they come to is not part of the terrain
     // report
-    let (_fit_report, pad_held) = apply_terrain_edits(
+    let (_fit_report, _) = apply_terrain_edits(
         &mut heightmap,
         &dem_map,
         &fits,
@@ -12323,7 +12323,6 @@ pub(crate) fn generate_in_pool(
     if let Some(around) = around.as_mut().filter(|_| prepared.is_some()) {
         around.drop_kind(KeepKind::Building);
     }
-    let surroundings = around.clone().filter(|_| stages.keep_surroundings);
     // the buildings stand on the finished terrain and before the power lines: the ground they shape is the ground of
     // everything after them, and what stands is in the way of the poles and the plants
     let mut buildings: Option<BuildingStage> = None;
@@ -12332,13 +12331,13 @@ pub(crate) fn generate_in_pool(
         (prepared.as_ref(), plan.as_ref(), around.as_mut())
     {
         stop.check()?;
-        // the ground the buildings may not change: what a road, a rail, water or a lot holds, what the user shaped and
-        // what the pads of the placed models moved
+        // the ground the buildings may not change: what a road, a rail, water or a lot holds, and what the user shaped by
+        // hand, which the earthwork of the fit pads is part of
         let shaped = before_finish.as_ref().map_or_else(
             || vec![false; heightmap.h.len()],
             |before| shaped_by_hand(&dem_map, &base, before, &heightmap),
         );
-        let fixed = building_stage::fixed_ground(&heightmap, around, &[&held, &shaped, &pad_held]);
+        let fixed = building_stage::fixed_ground(&heightmap, around, &[&held, &shaped]);
         progress("Placing the buildings");
         let (built, faults) = building_stage::place_all(
             found,
@@ -12349,55 +12348,18 @@ pub(crate) fn generate_in_pool(
             project.map_size_m(),
             stop,
         )?;
-        // their objects come after the ones before them and before the poles
-        buildings_at = objects.len();
-        for building in &built.buildings {
-            objects.push(PlacedObject {
-                id: Some(building.id.part(building.slot)),
-                model: building.model.clone(),
-                x: building.at.0,
-                y: building.at.1,
-                yaw: building.yaw,
-                scale: 1.0,
-            });
-            heights.push(narrow(building.zero_m));
-        }
-        // what stands keeps its ground free now, where the buildings of OpenStreetMap did
-        around
-            .kept
-            .extend(building_stage::Prepared::surroundings(&built.buildings));
-        let (stage, shaped_terrain) = building_stage::finish(
-            found,
-            made,
-            built,
-            faults,
-            changed_roads.clone().unwrap_or_default(),
-        );
+        let (stage, shaped_terrain) = building_stage::finish(found, made, built, faults);
         heightmap = shaped_terrain;
         warnings.extend(stage.warnings.iter().cloned());
-        // a building that stood wrong is a bug of ours, unless the user put it there: it stands as it is then
-        for (id, fault) in &stage.faults {
-            let by_user = stage
-                .buildings
-                .iter()
-                .any(|building| building.id == *id && building.by_user);
-            if !by_user {
-                warnings.push(format!(
-                    "the building {} was placed wrong ({fault:?}): that is a bug of Náves; please report it with the \
-                     project",
-                    building_stage::name_of(*id)
-                ));
-            }
-        }
-        let standing = stage.buildings.len();
-        let dropped = stage.dropped.len();
-        tracing::info!(
-            "buildings: {standing} stand of {} chosen, {dropped} dropped: {:?}",
-            stage.chosen,
-            building_stage::drop_counts(&stage.dropped)
-        );
+        // their objects come after the ones before them and before the poles, and what stands keeps its ground free
+        // where the buildings of OpenStreetMap did
+        buildings_at = objects.len();
+        building_stage::stand(&stage, around, &mut objects, &mut heights, &mut warnings);
         buildings = Some(stage);
     }
+    // the map as built, for the power lines and the plants: with the buildings that stand in it, which keep their own
+    // ground free and are in the way of the poles, so it is made after them
+    let surroundings = around.clone().filter(|_| stages.keep_surroundings);
     // the power lines: poles on the finished terrain, then the strips of their lines as built
     let power = if let Some(around) = around.as_mut().filter(|_| stages.power) {
         progress("Placing the power lines");
@@ -12527,12 +12489,21 @@ pub(crate) fn generate_in_pool(
             power_edits.len()
         ));
     }
-    if !buildings_switch && (!building_edits.is_empty() || !wanted.is_empty()) {
-        warnings.push(format!(
-            "{} edit(s) of buildings and {} wanted building(s) wait until buildings are built",
+    // the edits wait in their file when no building can take them: the stage is off, or the map has no OpenStreetMap
+    // data to build one of
+    if prepared.is_none() && (!building_edits.is_empty() || !wanted.is_empty()) {
+        let what = format!(
+            "{} edit(s) of buildings and {} wanted building(s)",
             building_edits.len(),
             wanted.len()
-        ));
+        );
+        if buildings_switch {
+            warnings.push(format!(
+                "{what} wait: the map has no OpenStreetMap data to build them of"
+            ));
+        } else {
+            warnings.push(format!("{what} wait until buildings are built"));
+        }
     }
     if !stages.vegetation && !tree_edits.is_empty() {
         warnings.push(format!(

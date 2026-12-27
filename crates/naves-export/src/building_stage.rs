@@ -38,6 +38,7 @@ use naves_formats::osm::OsmData;
 use crate::build::BuildError;
 use crate::building_catalog::BuildingCatalog;
 use crate::game_files::GameFiles;
+use crate::generate::narrow;
 use crate::model_catalog::resolve_mods;
 use crate::tools::Tools;
 
@@ -155,13 +156,6 @@ impl Prepared {
         changed_roads(&self.features, &self.graph, changes, name)
     }
 
-    /// The buildings that stand, as what is kept free of trees and bushes: their outlines as [`KeepKind::Building`]
-    /// rings, where OpenStreetMap's own are taken out of the surroundings.
-    #[must_use]
-    pub fn surroundings(built: &[PlacedBuilding]) -> Vec<KeptShape> {
-        kept_rings(built.iter().map(|building| building.outline.as_slice()))
-    }
-
     /// The real rectangle of `object` where it stands, when its model is one of the catalogue: a model the user placed
     /// keeps its own size free, not the square of 2 m that the build gives a model it does not know. `None` for every
     /// other model.
@@ -200,17 +194,16 @@ pub struct BuildingStage {
     pub chosen: usize,
     /// What the plan and the placing dropped, by id.
     pub dropped: Vec<(BuildingId, DropReason)>,
-    /// The edits that named one part of a building, and the models that no archive has.
+    /// The ids of the edits that name one part of a building rather than the building itself: nothing of them is
+    /// applied, and the whole building stands as it was.
     pub unknown: Vec<ObjectId>,
     /// The models an edit names that no archive has, with the building it edits: those are chosen anew.
     pub missing: Vec<(BuildingId, String)>,
     /// What [`check_built`] found of the buildings that stand: a fault here is a bug of Náves.
     pub faults: Vec<(BuildingId, Fault)>,
-    /// What the plan changes on the roads, and what both stages change on them.
+    /// What the plan changes on the roads: nothing of the small streets is in it. The build merges the two for the graph
+    /// and for the report ([`crate::generate::Generated::changed_roads`], which is the one list).
     pub changes: RoadChanges,
-    /// The roads that both it and the small streets change, for the report: the same list as
-    /// [`crate::generate::Generated::changed_roads`].
-    pub changed_roads: Vec<ChangedRoad>,
     /// What shaping the ground for the buildings moved.
     pub earth: EarthReport,
     /// What the catalogue and the user's edits said.
@@ -239,11 +232,13 @@ pub fn prepare(inputs: &Inputs<'_>) -> Result<Option<Prepared>, BuildError> {
     inputs.stop.check()?;
     (inputs.progress)("Reading the building models");
     let catalogue = BuildingCatalog::open(&inputs.tools.dayz_server, &inputs.tools.cache_dir)?;
+    let mut warnings = catalogue.warnings().to_vec();
     // the files of the install are listed only when an edit names a model that has to be looked for
     let user = if inputs.edits.is_empty() {
         user_sites(inputs.edits, inputs.wanted, &read.sites, &|_| false)
     } else {
-        let files = install_files(inputs.tools, project)?;
+        let (files, unread) = install_files(inputs.tools, project)?;
+        warnings.extend(unread);
         user_sites(inputs.edits, inputs.wanted, &read.sites, &|model| {
             files.get(model).is_some()
         })
@@ -254,7 +249,6 @@ pub fn prepare(inputs: &Inputs<'_>) -> Result<Option<Prepared>, BuildError> {
     // the graph the roads are placed from, whose stretches the changes are named by: its railways are split off before
     // anything else reads it (see `fitted_graph_switched`)
     let graph = split_rails(&build_graph(inputs.features)).0;
-    let mut warnings = catalogue.warnings().to_vec();
     warnings.extend(edit_warnings(&user, &read.sites));
     Ok(Some(Prepared {
         read,
@@ -268,31 +262,51 @@ pub fn prepare(inputs: &Inputs<'_>) -> Result<Option<Prepared>, BuildError> {
     }))
 }
 
-/// The files of the DayZ Server install and of the project's mods: what a building edit's model is looked up in.
+/// The files of the DayZ Server install and of the project's mods, and what could not be read of them: what is looked up
+/// whether a building edit's model is there.
+///
+/// A chosen mod that is not on this machine is no business of this: the build's mods report names every chosen mod it
+/// could not use (`crate::build_mods::Chosen::lost`), and the stage only asks whether a model's file is there. What the
+/// files themselves say is handed on to the build's warnings.
 ///
 /// # Errors
 /// [`BuildError::Catalog`] when they cannot be listed.
-fn install_files(tools: &Tools, project: &Project) -> Result<GameFiles, BuildError> {
+fn install_files(tools: &Tools, project: &Project) -> Result<(GameFiles, Vec<String>), BuildError> {
     let (resolved, _missing) = resolve_mods(&project.mods, &tools.mods);
-    let (files, _warnings) = GameFiles::open(&tools.dayz_server, &resolved)?;
-    Ok(files)
+    Ok(GameFiles::open(&tools.dayz_server, &resolved)?)
 }
 
 /// What the user's edits are worth as a warning, one line per kind: a model that no archive has, an edit of one part of
 /// a building, and a building wanted back that OpenStreetMap does not have any more. None of them stops the build.
 fn edit_warnings(user: &UserSites, sites: &[Site]) -> Vec<String> {
     let mut warnings = Vec::new();
-    if !user.missing.is_empty() {
-        let list: Vec<String> = user
-            .missing
-            .iter()
-            .map(|(id, model)| format!("{} as {model}", name_of(*id)))
-            .collect();
+    let known: BTreeSet<BuildingId> = sites.iter().map(|site| site.id).collect();
+    // a missing model of two edits: one of a building that stands, which is then chosen anew, and one of a building that
+    // OpenStreetMap has no more, which stands nowhere at all
+    let mut anew: Vec<String> = Vec::new();
+    let mut nowhere: Vec<String> = Vec::new();
+    for (id, model) in &user.missing {
+        let listed = format!("{} as {model}", name_of(*id));
+        if known.contains(id) {
+            anew.push(listed);
+        } else {
+            nowhere.push(listed);
+        }
+    }
+    if !anew.is_empty() {
         warnings.push(format!(
             "{} building(s) are edited to a model that is in no archive of the game or the mods: {}; they are chosen \
              anew",
-            user.missing.len(),
-            list.join(", ")
+            anew.len(),
+            anew.join(", ")
+        ));
+    }
+    if !nowhere.is_empty() {
+        warnings.push(format!(
+            "{} edit(s) are of a building that OpenStreetMap has no more and name a model that is in no archive of the \
+             game or the mods: {}; nothing stands there",
+            nowhere.len(),
+            nowhere.join(", ")
         ));
     }
     if !user.unknown.is_empty() {
@@ -304,18 +318,17 @@ fn edit_warnings(user: &UserSites, sites: &[Site]) -> Vec<String> {
             list.join(", ")
         ));
     }
-    let known: BTreeSet<BuildingId> = sites.iter().map(|site| site.id).collect();
-    let gone: Vec<String> = user
+    let wanted_and_gone: Vec<String> = user
         .by_id
         .iter()
         .filter(|(id, decision)| matches!(decision, UserSite::Wanted) && !known.contains(id))
         .map(|(id, _)| name_of(*id))
         .collect();
-    if !gone.is_empty() {
+    if !wanted_and_gone.is_empty() {
         warnings.push(format!(
             "{} building(s) are wanted back but OpenStreetMap has them no more: {}; nothing stands there",
-            gone.len(),
-            gone.join(", ")
+            wanted_and_gone.len(),
+            wanted_and_gone.join(", ")
         ));
     }
     warnings
@@ -339,8 +352,9 @@ fn kept_rings<'a>(outlines: impl Iterator<Item = &'a [(f64, f64)]>) -> Vec<KeptS
 }
 
 /// The ground that the buildings may not change, one flag per vertex of `map`: what a road, a rail bed, water or a lot
-/// holds free ([`held_ground`]), what the user shaped by hand, and what the pads of the placed models moved. Each of
-/// the three masks may be shorter than the map, or empty.
+/// holds free ([`held_ground`]), and what the user shaped by hand, which the earthwork of the fit pads under the placed
+/// models is part of (they are `Finish` shapes, so the build's own run of them holds no vertex: their ground is in the
+/// shaped one). Each of the masks may be shorter than the map, or empty.
 #[must_use]
 pub fn fixed_ground(map: &Heightmap, around: &Surroundings, shaped: &[&[bool]]) -> Vec<bool> {
     let mut fixed = held_ground(map, around);
@@ -383,6 +397,57 @@ pub fn place_all(
     Ok((built, faults))
 }
 
+/// The buildings that stand as objects of the world, after the objects before them and before the poles: their objects
+/// and the height of their origin, what is kept free of trees and bushes where they stand, what the build says of them,
+/// and the line it logs at the end.
+///
+/// A building that stood wrong is a bug of Náves, unless the user put it there: it stands as it is then.
+pub fn stand(
+    stage: &BuildingStage,
+    around: &mut Surroundings,
+    objects: &mut Vec<PlacedObject>,
+    heights: &mut Vec<f32>,
+    warnings: &mut Vec<String>,
+) {
+    for building in &stage.buildings {
+        objects.push(PlacedObject {
+            id: Some(building.id.part(building.slot)),
+            model: building.model.clone(),
+            x: building.at.0,
+            y: building.at.1,
+            yaw: building.yaw,
+            scale: 1.0,
+        });
+        heights.push(narrow(building.zero_m));
+    }
+    // what stands keeps its ground free now, where the buildings of OpenStreetMap did
+    around.kept.extend(kept_rings(
+        stage.buildings.iter().map(|b| b.outline.as_slice()),
+    ));
+    for (id, fault) in &stage.faults {
+        let by_user = stage
+            .buildings
+            .iter()
+            .any(|building| building.id == *id && building.by_user);
+        if !by_user {
+            warnings.push(format!(
+                "the building {} was placed wrong ({fault:?}): that is a bug of Náves; please report it with the \
+                 project",
+                name_of(*id)
+            ));
+        }
+    }
+    // a building has several parts where it has several models: the ones that stand are counted, not the parts
+    let standing: BTreeSet<BuildingId> = stage.buildings.iter().map(|b| b.id).collect();
+    let dropped = stage.dropped.len();
+    tracing::info!(
+        "buildings: {} stand of {} chosen, {dropped} dropped: {:?}",
+        standing.len(),
+        stage.chosen,
+        drop_counts(&stage.dropped)
+    );
+}
+
 /// What the build keeps of the placing: everything but the terrain, which it hands back, because the buildings' ground
 /// is the ground of everything after them.
 #[must_use]
@@ -391,7 +456,6 @@ pub fn finish(
     plan: &BuildingPlan<'_>,
     built: BuildingsBuilt,
     faults: Vec<(BuildingId, Fault)>,
-    changed: Vec<ChangedRoad>,
 ) -> (BuildingStage, Heightmap) {
     let BuildingsBuilt {
         buildings,
@@ -417,7 +481,6 @@ pub fn finish(
         missing: prepared.user.missing.clone(),
         faults,
         changes: plan.changes.clone(),
-        changed_roads: changed,
         earth,
         warnings: prepared.warnings.clone(),
     };
@@ -440,7 +503,7 @@ pub fn drop_counts(dropped: &[(BuildingId, DropReason)]) -> BTreeMap<&'static st
     let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
     for (_, reason) in dropped {
         let name = match reason {
-            DropReason::Density => "no room in the density",
+            DropReason::Density => "over the density",
             DropReason::NoRoom => "no room",
             DropReason::NoHeight => "no height",
             DropReason::NoModel => "no model",

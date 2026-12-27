@@ -2509,6 +2509,17 @@ fn a_driveway_is_cut_at_mid_segment_and_at_its_ends() {
     );
     assert_eq!(middle.nodes.len(), middle.points.len());
     assert_eq!(middle.nodes.get(1), Some(&71));
+    // a cut that begins exactly on the node of the bend takes the node, not one of its own
+    let [bend] = &cut_list(&driveway(), cut(100.0, 200.0))[..] else {
+        panic!("one driveway")
+    };
+    assert_eq!(points_of(bend), [(100.0, 0.0), (100.0, 100.0)]);
+    assert_eq!(bend.nodes, [71, 72]);
+    // and so does one that ends on it
+    let [start] = &cut_list(&driveway(), cut(0.0, 100.0))[..] else {
+        panic!("one driveway")
+    };
+    assert_eq!(start.nodes, [70, 71]);
     // what is cut away is beyond the ends of the driveway
     let [all] = &cut_list(&driveway(), cut(-10.0, 400.0))[..] else {
         panic!("one driveway")

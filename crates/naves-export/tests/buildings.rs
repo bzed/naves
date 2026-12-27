@@ -423,15 +423,11 @@ fn a_farm_stands_on_the_map() {
     assert!(models.contains(&HOUSE_PATH), "{models:?}");
     assert!(models.contains(&BARN_PATH), "{models:?}");
     assert!(models.contains(&SHED_PATH), "{models:?}");
-    // every one stands on the flat ground and keeps its real size
+    // every one stands on the flat ground
     for building in &stage.buildings {
         assert!(
             (building.zero_m - f64::from(FLAT_M)).abs() < 0.3,
             "{building:?}"
-        );
-        assert_eq!(
-            building.yaw % std::f64::consts::FRAC_PI_2,
-            building.yaw % std::f64::consts::FRAC_PI_2
         );
     }
     // they are objects of the world, with an id of their own
@@ -472,11 +468,11 @@ fn the_lane_of_the_farm_is_gravel() {
     let generated = map.generate(stages(true));
     let stage = generated.buildings.as_ref().expect("the stage ran");
     // the service road that ends at the farm is gravel, and told as the rule `farm_road`
-    let farm_road = stage
-        .changed_roads
+    let changed = generated.changed_roads.as_deref().unwrap_or_default();
+    let farm_road = changed
         .iter()
         .find(|changed| changed.road == "osm/way/11")
-        .unwrap_or_else(|| panic!("{:?}", stage.changed_roads));
+        .unwrap_or_else(|| panic!("{changed:?}"));
     let metres = farm_road.rules.get("farm_road").copied().unwrap_or(0.0);
     assert!(metres > 100.0, "{farm_road:?}");
     // and the graph the roads are placed from has it as gravel
