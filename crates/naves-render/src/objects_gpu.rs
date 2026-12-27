@@ -206,6 +206,9 @@ pub(crate) struct ObjectsGpu {
     marks: Marks,
     /// The instances that the last frame drew as their model, by set and index.
     drawn_as_models: BTreeSet<(usize, usize)>,
+    /// The keys of the sets of the last frame, in their order: a set that took another one's place is marked again,
+    /// also when the choice of models is equal by numbers.
+    set_keys: Vec<SetKey>,
     draws: Vec<Draw>,
     uploads: u64,
 }
@@ -263,6 +266,7 @@ impl ObjectsGpu {
             sets: Vec::new(),
             marks: Marks::default(),
             drawn_as_models: BTreeSet::new(),
+            set_keys: Vec::new(),
             draws: Vec::new(),
             uploads: 0,
         }
@@ -304,10 +308,15 @@ impl ObjectsGpu {
         let keys = keys(&scene.objects);
         self.sets.retain(|gpu| keys.contains(&gpu.key));
         self.draws.clear();
-        let changed = self.marks != scene.marks || self.drawn_as_models != *drawn_as_models;
+        // the marks of a set are those of the place it is at, so a set that moved, or one that took the place of
+        // another, is marked again, also when the choice is the same by numbers
+        let changed = self.marks != scene.marks
+            || self.drawn_as_models != *drawn_as_models
+            || self.set_keys != keys;
         if changed {
             self.marks.clone_from(&scene.marks);
             self.drawn_as_models.clone_from(drawn_as_models);
+            self.set_keys.clone_from(&keys);
         }
         // also of a set that is not drawn: its marks must not be old when it comes back
         for (index, (set, key)) in scene.objects.iter().zip(&keys).enumerate() {

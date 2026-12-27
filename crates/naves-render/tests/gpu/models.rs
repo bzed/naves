@@ -13,7 +13,7 @@ use dayzmake_core::render::{
 use dayzmake_core::rvmat::UvTransform;
 use image::{Rgba, RgbaImage};
 use naves_render::{
-    Camera, DVec3, Instance, LoadedModels, Marks, ModelMesh, ObjectKey, ObjectSet,
+    Camera, DVec3, Instance, LoadedModels, Marks, ModelMesh, ObjectKey, ObjectSet, Objects,
     OffscreenRenderer, StandInKind,
 };
 
@@ -1332,4 +1332,49 @@ fn a_marked_model_behind_another_house_shows_no_lines() {
     let got = pixel(&img, &camera, wall);
     let want = modelled(bright(TOWER), [0.0, -1.0, 0.0]);
     assert!(is(got, want), "the tower in front: {got:?}");
+}
+
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_set_that_comes_forward_does_not_keep_the_marks_of_the_one_before_it() {
+    // Two sets, each one house drawn as its model. Then one of them is off, then the two sets swap their places and
+    // their strengths together: the same place, the second one, is drawn as a model before and after, but by another
+    // set. The box of the house that is drawn must not be there, and the house that is off shows nothing.
+    let one = house_at(1, [20.0, 32.0, GROUND], 0.0);
+    let other = house_at(2, [44.0, 32.0, GROUND], 0.0);
+    let camera = from_the_south();
+    let Some(mut r) = super::gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let mut scene = scene_with(Vec::new());
+    scene.models = loaded(&[(HOUSE, mesh(&l_block()))]);
+    let objects = |boxes: Vec<Instance>| Arc::new(Objects::new(boxes, &scene.terrain));
+    let (first, second) = (objects(vec![one]), objects(vec![other]));
+    // `(set, strength)` for each place: the two lists differ in their order and in which one is drawn
+    let sets = |places: [(&Arc<Objects>, f32); 2]| {
+        places
+            .map(|(objects, opacity)| ObjectSet::new(Arc::clone(objects), opacity))
+            .to_vec()
+    };
+    scene.objects = sets([(&first, 1.0), (&second, 1.0)]);
+    r.render(&scene, &camera, SIZE).unwrap();
+    assert_eq!(r.models_drawn(), 2);
+    // the first set is off: only the second one is drawn, as its model
+    scene.objects = sets([(&first, 0.0), (&second, 1.0)]);
+    r.render(&scene, &camera, SIZE).unwrap();
+    assert_eq!(r.models_drawn(), 1);
+    // the two sets change places, and their strengths with them: the second place is drawn again, now by the other
+    // house
+    scene.objects = sets([(&second, 0.0), (&first, 1.0)]);
+    let img = r.render(&scene, &camera, SIZE).unwrap();
+    assert_eq!(r.models_drawn(), 1);
+    let wall = DVec3::new(20.0, 28.0, 12.0);
+    let got = pixel(&img, &camera, wall);
+    let want = modelled(bright(SOUTH), [0.0, -1.0, 0.0]);
+    assert!(is(got, want), "the model of the house here: {got:?}");
+    let Some(mut fresh) = super::gpu(OffscreenRenderer::new()) else {
+        return;
+    };
+    let want = fresh.render(&scene, &camera, SIZE).unwrap();
+    assert_eq!(img.as_raw(), want.as_raw(), "the same as a new renderer");
 }
