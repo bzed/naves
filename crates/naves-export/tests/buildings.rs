@@ -22,14 +22,28 @@ use naves_formats::odol::synthetic::model_bytes_with_meshes;
 
 use std::path::{Path, PathBuf};
 
-use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
+use dayzmake_core::pbo::{PBO, PackOptions};
+use dayzmake_core::warning::Warnings;
+use naves_core::buildings::BuildingId;
+use naves_core::catalog::Family;
+use naves_core::edits::{
+    By, Height, HeightMode, NewModel, NewObjectEdit, NewShape, ObjectAction, ObjectEdits,
+    ShapeKind, Stage, TerrainEdits,
+};
+use naves_core::flat::segment_distance;
 use naves_core::heightmap::MapGeo;
-use naves_core::objects::ObjectId;
-use naves_core::project::Project;
-use naves_export::build::build_with;
-use naves_export::generate::{Generated, Stages, generate_with};
-use naves_export::testing::FakeEnv;
-use naves_formats::wrp8::EditableWorld;
+use naves_core::objects::{ObjectId, PlacedObject};
+use naves_core::power::wires::{WIRE, WIRE_MAIN};
+use naves_core::project::{ModRef, Project};
+use naves_core::stop::Stop;
+use naves_core::surface::SurfaceClass;
+use naves_core::validate::Rule;
+use naves_core::vegetation::tags::{SHIPPED_TAGS, read_tags};
+use naves_export::build::{BuildError, build_with};
+use naves_export::generate::{Generated, Stages, generate_until, generate_with};
+use naves_export::testing::{FakeEnv, SYNTHETIC_CENTRE};
+use naves_formats::odol::synthetic::model_bytes;
+use naves_formats::wrp8::{EditableWorld, WorldObject};
 use osm_map::{CENTRE, FLAT_M, MAP_M, dem, lat_of, lon_of, pbf};
 
 /// The model the build would give the house of the test map.
@@ -39,17 +53,35 @@ const HOUSE: (f64, f64) = (480.0, 380.0);
 
 /// What the OpenStreetMap data of a test map has.
 #[derive(Clone, Copy)]
+#[expect(clippy::struct_excessive_bools, reason = "switches of a test map")]
 struct Opts {
     /// A road from west to east at 100 m, and a lane from it to the farm.
     road: bool,
-    /// Three buildings at a farm, and a driveway to the first of them.
+    /// Three buildings at a farm, a driveway to the first of them and one that serves nothing.
     buildings: bool,
     osm: bool,
+    /// A railway from south to north at 700 m.
+    rail: bool,
+    /// A forest over the farm, with a church in it that the plan drops, and the density that plants it.
+    forest: bool,
+    /// A `minor_line` of poles from west to east through the farm at 380 m.
+    line: bool,
+    /// Metres of rise per metre towards the east, in the DEM.
+    slope: f64,
 }
 
-/// The archive of the buildings of the test install, and its prefix.
+/// The archive of the buildings of the test install: in the server install's folder, and in the client's, which
+/// spells `Addons` with a capital letter.
 const ARCHIVE: &str = "addons/structures_residential.pbo";
+const CLIENT_ARCHIVE: &str = "Addons/structures_residential.pbo";
 const PREFIX: &str = r"DZ\structures\residential";
+/// The `CfgPatches` class of that archive: what the world's `requiredAddons` names.
+const ADDON: &str = "DZ_Structures_Residential";
+/// The `config.cpp` of that archive.
+const PATCHES: &str =
+    "class CfgPatches { class DZ_Structures_Residential { requiredAddons[] = {}; }; };\n";
+/// The bounding centre of the shed in its author's coordinates: off the zero, as the models of the game have it.
+const SHED_CENTRE: [f32; 3] = [0.3, 0.0, 0.4];
 /// The three models the catalogue of the test install has, as the build names them.
 const HOUSE_PATH: &str = r"dz\structures\residential\houses\house_a.p3d";
 const BARN_PATH: &str = r"dz\structures\residential\barn\barn_a.p3d";
@@ -59,6 +91,10 @@ const ALL: Opts = Opts {
     road: true,
     buildings: true,
     osm: true,
+    rail: false,
+    forest: false,
+    line: false,
+    slope: 0.0,
 };
 
 /// The four corners of a building of 10 m by 6 m around a place.
@@ -72,16 +108,23 @@ fn corners((x, y): (f64, f64)) -> [(f64, f64); 4] {
 }
 
 /// The three buildings of the farm, each with the tag of what it is.
+/// Where the power line of the test map turns: a site, inside the house of the farm.
+const HOUSE_SITE: (f64, f64) = (476.8, 378.0);
+
 const FARM: [(f64, f64, &str); 3] = [
     (480.0, 380.0, "house"),
     (500.0, 380.0, "barn"),
     (520.0, 380.0, "shed"),
 ];
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "the test map in one piece, so that what every map looks like is read top to bottom"
+)]
 fn project(proj: &Path, opts: Opts) -> Project {
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
-    std::fs::write(proj.join("dem/flat.tif"), dem(0.0, FLAT_M)).unwrap();
+    std::fs::write(proj.join("dem/flat.tif"), dem(opts.slope, FLAT_M)).unwrap();
     let mut nodes = Vec::new();
     let mut ways = Vec::new();
     let mut put = |id: i64, x: f64, y: f64| nodes.push((id, lat_of(y), lon_of(x)));
@@ -97,8 +140,19 @@ fn project(proj: &Path, opts: Opts) -> Project {
     if opts.buildings {
         for (i, (x, y, what)) in FARM.iter().enumerate() {
             let first = 100 + 10 * i64::try_from(i).unwrap();
+            // the shed stands turned, so that a world file's position and turn of it can be read back
+            let (sin, cos) = if *what == "shed" {
+                30.0_f64.to_radians().sin_cos()
+            } else {
+                (0.0, 1.0)
+            };
             for (k, (px, py)) in corners((*x, *y)).into_iter().enumerate() {
-                put(first + i64::try_from(k).unwrap(), px, py);
+                let (dx, dy) = (px - x, py - y);
+                put(
+                    first + i64::try_from(k).unwrap(),
+                    x + dx * cos - dy * sin,
+                    y + dx * sin + dy * cos,
+                );
             }
             // the ring closes at its first node
             let ring: Vec<i64> = (0..4).map(|k| first + k).chain([first]).collect();
@@ -116,12 +170,64 @@ fn project(proj: &Path, opts: Opts) -> Project {
             vec![200, 201],
             vec![("highway", "service"), ("service", "driveway")],
         ));
+        // a driveway beside the road that serves no building: the plan removes it whole
+        put(210, 300.0, 140.0);
+        put(211, 300.0, 200.0);
+        ways.push((
+            41,
+            vec![210, 211],
+            vec![("highway", "service"), ("service", "driveway")],
+        ));
+    }
+    if opts.rail {
+        put(300, 700.0, 100.0);
+        put(301, 700.0, 900.0);
+        ways.push((60, vec![300, 301], vec![("railway", "rail")]));
+    }
+    if opts.forest {
+        // a forest over the farm, and a church of 40 m by 30 m in it, which no model is for
+        for (i, (x, y)) in [
+            (420.0, 300.0),
+            (600.0, 300.0),
+            (600.0, 460.0),
+            (420.0, 460.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            put(310 + i64::try_from(i).unwrap(), x, y);
+        }
+        ways.push((
+            61,
+            vec![310, 311, 312, 313, 310],
+            vec![("landuse", "forest")],
+        ));
+        for (i, (x, y)) in church().into_iter().enumerate() {
+            put(320 + i64::try_from(i).unwrap(), x, y);
+        }
+        ways.push((
+            62,
+            vec![320, 321, 322, 323, 320],
+            vec![("building", "church")],
+        ));
+    }
+    if opts.line {
+        // the line turns at a site of the house of the farm, and goes on south of the barn and the shed: a pole is a
+        // site of a bend, so what keeps the house's ground free has to move it out
+        put(330, 420.0, 380.0);
+        put(331, 477.0, 378.0);
+        put(332, 620.0, 392.0);
+        ways.push((63, vec![330, 331, 332], vec![("power", "minor_line")]));
     }
     let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
     p.scale.horizontal = 1.0;
     p.scale.height = 1.0;
     p.grid.terrain_size = 512;
     p.grid.land_size = 64;
+    if opts.forest {
+        // a forest of this density is planted without a tree cover file
+        p.vegetation.density = 0.6;
+    }
     p.sources.dem = vec!["dem/flat.tif".into()];
     if opts.osm {
         std::fs::write(proj.join("osm/map.osm.pbf"), pbf(&nodes, &ways)).unwrap();
@@ -132,6 +238,45 @@ fn project(proj: &Path, opts: Opts) -> Project {
         naves_export::osm_import::import(proj, &p, false).unwrap();
     }
     p
+}
+
+/// The models of the houses of the test install, their archive's `config.cpp` and the way in of each.
+fn house_archive() -> Vec<(&'static str, Vec<u8>)> {
+    let house = model_bytes_with_meshes(
+        Some(&collision(
+            &walls(false),
+            &[("doors1", door(0.0, -3.0, 0.1))],
+        )),
+        roadway(&[FLOOR]).as_ref(),
+        [0.0; 3],
+        false,
+    );
+    let barn = model_bytes_with_meshes(
+        Some(&collision(&walls(false), &[])),
+        roadway(&[FLOOR]).as_ref(),
+        [0.0; 3],
+        false,
+    );
+    // a shed of 8 m by 5 m, its way in on the south side
+    let shed_walls = [
+        wall(-4.0, -2.5, -4.0, 2.5),
+        wall(4.0, -2.5, 4.0, 2.5),
+        wall(-4.0, -2.5, -0.6, -2.5),
+        wall(0.6, -2.5, 4.0, -2.5),
+        wall(-4.0, 2.5, 4.0, 2.5),
+    ];
+    let shed = model_bytes_with_meshes(
+        Some(&collision(&shed_walls, &[("doors1", door(0.0, -2.5, 0.1))])),
+        roadway(&[[-3.9, -2.4, 3.9, 2.4, 0.1]]).as_ref(),
+        SHED_CENTRE,
+        false,
+    );
+    vec![
+        ("config.cpp", PATCHES.as_bytes().to_vec()),
+        ("houses/house_a.p3d", house),
+        ("barn/barn_a.p3d", barn),
+        ("shed/shed_a.p3d", shed),
+    ]
 }
 
 struct Map {
@@ -198,49 +343,11 @@ impl Map {
 
     /// Puts the building models of the test install into its archive, and the loot of their classes beside it.
     fn with_buildings(&self) {
-        let house = model_bytes_with_meshes(
-            Some(&collision(
-                &walls(false),
-                &[("doors1", door(0.0, -3.0, 0.1))],
-            )),
-            roadway(&[FLOOR]).as_ref(),
-            [0.0; 3],
-            false,
-        );
-        let barn = model_bytes_with_meshes(
-            Some(&collision(&walls(false), &[])),
-            roadway(&[FLOOR]).as_ref(),
-            [0.0; 3],
-            false,
-        );
-        // a shed of 8 m by 5 m, its way in on the south side
-        let shed_walls = [
-            wall(-4.0, -2.5, -4.0, 2.5),
-            wall(4.0, -2.5, 4.0, 2.5),
-            wall(-4.0, -2.5, -0.6, -2.5),
-            wall(0.6, -2.5, 4.0, -2.5),
-            wall(-4.0, 2.5, 4.0, 2.5),
-        ];
-        let shed = model_bytes_with_meshes(
-            Some(&collision(&shed_walls, &[("doors1", door(0.0, -2.5, 0.1))])),
-            roadway(&[[-3.9, -2.4, 3.9, 2.4, 0.1]]).as_ref(),
-            [0.0; 3],
-            false,
-        );
         // the archive is in the server install, where the catalogue reads it, and in the client's, which is where the
         // game has the files and binarize takes them from
         let client = self.env.steam.join("steamapps/common/DayZ");
-        for root in [&self.env.server, &client] {
-            pbo_pack::pack(
-                root,
-                ARCHIVE,
-                PREFIX,
-                &[
-                    ("houses/house_a.p3d", house.clone()),
-                    ("barn/barn_a.p3d", barn.clone()),
-                    ("shed/shed_a.p3d", shed.clone()),
-                ],
-            );
+        for (root, archive) in [(&self.env.server, ARCHIVE), (&client, CLIENT_ARCHIVE)] {
+            pbo_pack::pack(root, archive, PREFIX, &house_archive());
         }
         let folder = self.env.server.join("mpmissions/dayzOffline.enoch");
         std::fs::create_dir_all(&folder).unwrap();
@@ -254,14 +361,39 @@ impl Map {
         .unwrap();
     }
 
+    /// A Workshop mod that holds the archive of the houses with its `config.cpp`: the catalogue reads the models from
+    /// the server install, and only a mod's `CfgPatches` reach the world's `requiredAddons`.
+    fn with_house_mod(&self) {
+        let dir = self.env.steam.join("steamapps/workshop/content/221100/42");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            self.env.steam.join("steamapps/appmanifest_221100.acf"),
+            "\"AppState\" {}\n",
+        )
+        .unwrap();
+        pbo_pack::pack(&dir, ARCHIVE, PREFIX, &house_archive());
+        let mut project = Project::load(&self.proj).unwrap();
+        project.mods = vec![ModRef {
+            workshop_id: Some(42),
+            name: "Houses".to_string(),
+            folder: None,
+        }];
+        project.save(&self.proj).unwrap();
+    }
+
     /// Writes an edit of the house of the test map to `edits/objects.toml`, pinned the way the build would have it.
     fn edit_house(&self, action: ObjectAction) {
-        let id: ObjectId = "building/way/20/0".parse().unwrap();
+        self.edit_building("building/way/20/0", HOUSE_MODEL, action);
+    }
+
+    /// Writes an edit of the building `id` to `edits/objects.toml`, pinned the way the build would have it.
+    fn edit_building(&self, id: &str, model: &str, action: ObjectAction) {
+        let id: ObjectId = id.parse().unwrap();
         let mut edits = ObjectEdits::load(&self.proj).unwrap();
         edits
             .set_object_edit(NewObjectEdit {
                 object: id,
-                generated_model: HOUSE_MODEL.to_string(),
+                generated_model: model.to_string(),
                 generated_at: self.geo(HOUSE.0, HOUSE.1),
                 generated_yaw_deg: 0.0,
                 edit: action,
@@ -269,6 +401,77 @@ impl Map {
             })
             .unwrap();
         edits.save(&self.proj).unwrap();
+    }
+
+    /// Asks for the building `id` back (`[[wanted]]` of `edits/objects.toml`).
+    fn set_wanted(&self, id: &str) {
+        let mut edits = ObjectEdits::load(&self.proj).unwrap();
+        edits.set_wanted(id.parse().unwrap(), By::User).unwrap();
+        edits.save(&self.proj).unwrap();
+    }
+
+    /// Writes the terrain edits `new` to `edits/terrain.toml`.
+    fn shapes(&self, new: Vec<NewShape>) {
+        let mut edits = TerrainEdits::default();
+        for shape in new {
+            edits.add_shape(shape).unwrap();
+        }
+        edits.save(&self.proj).unwrap();
+    }
+
+    /// Puts the model `model` at `at` in map metres, as the user placed it.
+    fn place_model(&self, model: &str, at: (f64, f64)) {
+        let mut edits = ObjectEdits::load(&self.proj).unwrap();
+        edits
+            .add_model(NewModel {
+                model: model.to_string(),
+                at: self.geo(at.0, at.1),
+                yaw_deg: 0.0,
+                pitch_deg: 0.0,
+                roll_deg: 0.0,
+                scale: 1.0,
+                height: HeightMode::Ground,
+                earthwork: None,
+                by: By::User,
+            })
+            .unwrap();
+        edits.save(&self.proj).unwrap();
+    }
+
+    /// The objects of the world file, as the build wrote them.
+    fn world(&self) -> Vec<WorldObject> {
+        EditableWorld::read(&mut &self.staged("test.wrp")[..])
+            .unwrap()
+            .objects
+    }
+
+    /// The plant archive of the install, which the vegetation stage plants from.
+    fn with_plants(&self) {
+        write_plants(&self.env.server);
+    }
+
+    /// The archives of the poles the power line stage places.
+    fn with_poles(&self) {
+        write_poles(&self.env.server);
+    }
+
+    /// [`Map::generate`] that ends when `stop` is asked.
+    fn generate_stopped(
+        &self,
+        stages: Stages,
+        stop: &Stop,
+        progress: &dyn Fn(&str),
+    ) -> Result<Generated, BuildError> {
+        let p = Project::load(&self.proj).unwrap();
+        generate_until(
+            &self.proj,
+            &p,
+            &self.env.tools(),
+            stages,
+            None,
+            stop,
+            progress,
+        )
     }
 }
 
@@ -445,6 +648,56 @@ fn a_farm_stands_on_the_map() {
     // the house stands in the world file, as the object the build gave it
     map.build(stages(true));
     assert!(map.world_models().iter().any(|model| model == HOUSE_PATH),);
+    // the shed's bounding centre is off the zero of its author: the world file has the position of that zero plus the
+    // centre turned with it, the height of the zero, and the turn of the model
+    let shed = stage
+        .buildings
+        .iter()
+        .find(|building| building.model == SHED_PATH)
+        .expect("the shed");
+    let world = map.world();
+    let transform = world
+        .iter()
+        .find(|object| object.model == SHED_PATH)
+        .expect("the shed is in the world file")
+        .transform;
+    let (sin, cos) = shed.yaw.sin_cos();
+    let [cx, cy, cz] = SHED_CENTRE.map(f64::from);
+    let east = shed.at.0 + cx * cos + cz * sin;
+    let north = shed.at.1 - cx * sin + cz * cos;
+    for (got, want, what) in [
+        (
+            f64::from(transform[9]),
+            east,
+            "the east of the zero plus the centre",
+        ),
+        (f64::from(transform[11]), north, "the north of it"),
+        (
+            f64::from(transform[10]),
+            shed.zero_m,
+            "the height of the zero",
+        ),
+    ] {
+        assert!(
+            (got - want).abs() < 0.01,
+            "{what}: {got} of {want}: {transform:?} {shed:?}"
+        );
+    }
+    assert!(
+        shed.yaw.cos().abs() < 0.95,
+        "the shed stands turned: {:?}",
+        shed.yaw
+    );
+    // the image of the model's x axis is the turned one, which is where its turn is read from
+    let turn = f64::from(-transform[2]).atan2(f64::from(transform[0]));
+    let off = (turn - shed.yaw + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)
+        - std::f64::consts::PI;
+    assert!(
+        off.abs() < 1e-3,
+        "the shed is turned {turn} of {}: {transform:?}",
+        shed.yaw
+    );
+    assert_eq!(cy, 0.0);
 }
 
 #[test]
@@ -503,4 +756,703 @@ fn two_builds_are_equal() {
     let one = build(1);
     let eight = build(8);
     assert_eq!(one, eight);
+}
+
+// ---- what the stages around the buildings need ---------------------------------------------------
+
+/// The corners of the church in the forest of the test map: 40 m by 30 m around (560, 400).
+fn church() -> [(f64, f64); 4] {
+    [
+        (540.0, 385.0),
+        (580.0, 385.0),
+        (580.0, 415.0),
+        (540.0, 415.0),
+    ]
+}
+
+/// Whether `p` lies inside the ring `ring`.
+fn inside(ring: &[(f64, f64)], (px, py): (f64, f64)) -> bool {
+    let mut in_it = false;
+    for (&(xa, ya), &(xb, yb)) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        if (ya > py) != (yb > py) && px < xa + (py - ya) / (yb - ya) * (xb - xa) {
+            in_it = !in_it;
+        }
+    }
+    in_it
+}
+
+/// How near `p` comes to the outline of the ring `ring`.
+fn near(ring: &[(f64, f64)], p: (f64, f64)) -> f64 {
+    ring.iter()
+        .zip(ring.iter().cycle().skip(1))
+        .map(|(&a, &b)| segment_distance(p, a, b))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// A square ring of half side `half` around the map point `(x, y)`, as `(lat, lon)`.
+fn square(x: f64, y: f64, half: f64) -> Vec<(f64, f64)> {
+    [(-half, -half), (half, -half), (half, half), (-half, half)]
+        .iter()
+        .map(|(dx, dy)| (lat_of(y + dy), lon_of(x + dx)))
+        .collect()
+}
+
+/// A pad of the terrain edits, `offset` metres above the ground.
+fn pad(ring: Vec<(f64, f64)>, offset: f64, stage: Stage) -> NewShape {
+    NewShape {
+        kind: ShapeKind::Pad,
+        ring,
+        line: Vec::new(),
+        width_m: None,
+        target: Some(Height::Offset(offset)),
+        from: None,
+        to: None,
+        height_m: None,
+        blend_m: 10.0,
+        stage,
+        attached: None,
+        by: By::User,
+    }
+}
+
+/// The archive `rel` of the fake server, with the prefix `prefix` and `files`: the path inside it and its bytes.
+fn write_models(server: &Path, rel: &str, prefix: &str, files: &[(&str, Vec<u8>)]) {
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
+    for (inside, bytes) in files {
+        let file = tree.path().join(inside.replace('\\', "/"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+    let mut warnings = Warnings::new();
+    let packed =
+        PBO::from_directory(tree.path(), &PackOptions::pack(), None, &mut warnings).unwrap();
+    let mut bytes = Vec::new();
+    packed.write(&mut bytes).unwrap();
+    let path = server.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// A model whose bounding box is a tree's: 3 m to either side of its foot and 10 m above and below it.
+fn plant_model() -> Vec<u8> {
+    with_box(
+        model_bytes(&[("x", [0.0; 3])]),
+        [-3.0, -10.0, -3.0, 3.0, 10.0, 3.0],
+    )
+}
+
+/// The model file `bytes` with the visual box `min`, `max` in its header, which the tree catalogue reads.
+fn with_box(mut bytes: Vec<u8>, min_max: [f32; 6]) -> Vec<u8> {
+    let lods = usize::try_from(u32::from_le_bytes(
+        bytes.get(8..12).unwrap().try_into().unwrap(),
+    ))
+    .unwrap();
+    let at = 12 + 4 * lods + 48;
+    for (i, v) in min_max.iter().enumerate() {
+        bytes
+            .get_mut(at + 4 * i..at + 4 * i + 4)
+            .unwrap()
+            .copy_from_slice(&v.to_le_bytes());
+    }
+    bytes
+}
+
+/// `addons/plants.pbo` of the fake server: a model for every tag of the shipped tag file that lies in it.
+fn write_plants(server: &Path) {
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    let files: Vec<(&str, Vec<u8>)> = tags
+        .keys()
+        .filter_map(|path| Some((path.strip_prefix(r"dz\plants\")?, plant_model())))
+        .collect();
+    write_models(server, "addons/plants.pbo", r"DZ\plants", &files);
+}
+
+/// The archive of the poles of the power line stage, and its prefix.
+const POLE_ARCHIVE: &str = "addons/structures_industrial_bliss.pbo";
+const POLE_PREFIX: &str = r"DZ\structures_bliss\industrial";
+/// The pole models the stage uses for a `minor_line`, with their half bounding boxes (across, up, along).
+const POLES: [(&str, [f64; 3]); 4] = [
+    (
+        r"dz\structures_bliss\industrial\power\power_pole_wood5.p3d",
+        [1.505, 4.608, 0.197],
+    ),
+    (
+        r"dz\structures_bliss\industrial\power\power_pole_wood5_end.p3d",
+        [1.505, 4.608, 0.634],
+    ),
+    (
+        r"dz\structures_bliss\industrial\power\power_pole_wood5_j.p3d",
+        [1.506, 4.608, 1.226],
+    ),
+    (
+        r"dz\structures_bliss\industrial\power\power_pole_wood4_a.p3d",
+        [1.520, 5.462, 0.203],
+    ),
+];
+
+/// A model with the half bounding box `half`, and the bounding centre the game gives a pole.
+fn pole_model([x, y, z]: [f64; 3]) -> Vec<u8> {
+    #[expect(clippy::cast_possible_truncation, reason = "small test sizes")]
+    let half = [-x, -y, -z, x, y, z].map(|v| v as f32);
+    let mut bytes = with_box(model_bytes(&[("x", [0.0; 3])]), half);
+    let lods = usize::try_from(u32::from_le_bytes(
+        bytes.get(8..12).unwrap().try_into().unwrap(),
+    ))
+    .unwrap();
+    // the centre follows the two boxes
+    let centre = 12 + 4 * lods + 48 + 48;
+    for (i, v) in SYNTHETIC_CENTRE.iter().enumerate() {
+        bytes
+            .get_mut(centre + 4 * i..centre + 4 * i + 4)
+            .unwrap()
+            .copy_from_slice(&v.to_le_bytes());
+    }
+    bytes
+}
+
+/// The pole archive of the fake server, with the wire pieces the line hangs between them.
+fn write_poles(server: &Path) {
+    let mut files: Vec<(String, Vec<u8>)> = POLES
+        .iter()
+        .map(|(path, half)| {
+            let name = path.rsplit('\\').next().unwrap_or(path);
+            (format!("Power/{name}"), pole_model(*half))
+        })
+        .collect();
+    for wire in [WIRE, WIRE_MAIN] {
+        let name = wire.rsplit('\\').next().unwrap_or(wire);
+        files.push((format!("Power/{name}"), pole_model([0.05, 0.4, 25.0])));
+    }
+    let files: Vec<(&str, Vec<u8>)> = files
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.clone()))
+        .collect();
+    write_models(server, POLE_ARCHIVE, POLE_PREFIX, &files);
+}
+
+/// The road part the user places on the map by hand, which the build fits the ground to.
+const ROAD_PART: &str = r"dz\structures\roads\parts\asf1_12.p3d";
+
+// ---- the tests -----------------------------------------------------------------------------------
+
+#[test]
+fn the_changes_find_their_stretches() {
+    // the lane of the farm is gravel in the pieces the build places, with the small streets on and off and with and
+    // without a railway: the plan's changes and the small streets' meet in one graph
+    for small_streets in [true, false] {
+        for rail in [false, true] {
+            let map = Map::new(Opts { rail, ..ALL });
+            map.with_buildings();
+            let generated = map.generate(Stages {
+                small_streets,
+                ..stages(true)
+            });
+            let lane: Vec<_> = generated
+                .pieces
+                .iter()
+                .filter(|piece| {
+                    // the lane runs from the road at 100 m to the farm at 340 m, at about 500 m east
+                    piece.start.0 > 470.0
+                        && piece.start.0 < 510.0
+                        && piece.end.0 > 470.0
+                        && piece.end.0 < 510.0
+                        && piece.start.1 > 120.0
+                        && piece.start.1 < 330.0
+                        && piece.end.1 > 120.0
+                        && piece.end.1 < 330.0
+                })
+                .collect();
+            assert!(
+                !lane.is_empty(),
+                "small streets {small_streets}, rail {rail}: no piece of the lane in {:?}",
+                generated
+                    .pieces
+                    .iter()
+                    .map(|piece| (piece.start, piece.end, piece.family))
+                    .collect::<Vec<_>>()
+            );
+            for piece in lane {
+                assert_eq!(
+                    piece.family,
+                    Family::Grav,
+                    "small streets {small_streets}, rail {rail}: {piece:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_addon_of_a_house_is_required() {
+    let map = Map::new(ALL);
+    map.with_buildings();
+    // the models are the server install's, and the archive is also a mod of the project: a mod's `CfgPatches` are what
+    // the world names in `requiredAddons`, and the archive of a game install has none the build could read
+    map.with_house_mod();
+    map.build(stages(true));
+    let config = String::from_utf8(map.staged("config.cpp")).unwrap();
+    let required = config
+        .split_once("requiredAddons[] = {")
+        .map(|(_, rest)| rest.split('}').next().unwrap_or_default())
+        .unwrap_or_default();
+    // the build writes the class names of a mod in lower case (see `required_addons_include_the_used_mods_patches`)
+    assert!(
+        required.to_lowercase().contains(&ADDON.to_lowercase()),
+        "{config}"
+    );
+    // the mod of the houses is the one the world needs
+    let mods: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(map.proj.join("build/mods.json")).unwrap()).unwrap();
+    assert!(mods.to_string().contains("Houses"), "{mods}");
+}
+
+#[test]
+fn a_removed_driveway_is_not_painted() {
+    let map = Map::new(ALL);
+    map.with_buildings();
+    let off = map.generate(stages(false));
+    let on = map.generate(stages(true));
+    let line = |generated: &Generated, way: i64| -> Vec<(f64, f64)> {
+        generated
+            .features
+            .iter()
+            .find(|feature| feature.way_id == way)
+            .map(|feature| feature.points.clone())
+            .unwrap_or_default()
+    };
+    // the driveway that serves no building is painted with the stage off ...
+    let unused = line(&off, 41);
+    assert_eq!(unused.len(), 2, "{unused:?}");
+    for at in &unused {
+        assert_eq!(
+            off.surfaces.at(at.0, at.1),
+            SurfaceClass::Soil,
+            "the driveway is painted at {at:?}"
+        );
+    }
+    // ... and with the stage on it is gone, and its ground is not painted
+    assert!(
+        line(&on, 41).is_empty(),
+        "the driveway that serves nothing goes"
+    );
+    for at in &unused {
+        assert_ne!(
+            on.surfaces.at(at.0, at.1),
+            SurfaceClass::Soil,
+            "the removed driveway is painted at {at:?}"
+        );
+    }
+    // the driveway of the farm serves the house, and it stays painted
+    let kept = line(&on, 40);
+    assert!(!kept.is_empty(), "the driveway of the farm is there");
+    for at in &kept {
+        assert_eq!(
+            on.surfaces.at(at.0, at.1),
+            SurfaceClass::Soil,
+            "the kept driveway is painted at {at:?}"
+        );
+    }
+}
+
+#[test]
+fn no_tree_in_a_house_and_a_tree_where_a_dropped_one_was() {
+    let map = Map::new(Opts {
+        forest: true,
+        ..ALL
+    });
+    map.with_buildings();
+    map.with_plants();
+    let generated = map.generate(Stages {
+        vegetation: true,
+        ..stages(true)
+    });
+    let stage = generated.buildings.as_ref().expect("the stage ran");
+    assert!(
+        !generated.vegetation.is_empty(),
+        "the forest is planted: {:?}",
+        generated.vegetation_report
+    );
+    // no plant stands in a building the build placed
+    for building in &stage.buildings {
+        for plant in &generated.vegetation {
+            assert!(
+                !inside(&building.outline, (plant.x, plant.y)),
+                "{} stands in {}",
+                plant.model,
+                building.model
+            );
+        }
+    }
+    assert!(
+        !generated
+            .violations
+            .iter()
+            .any(|violation| violation.rule == Rule::TreeInBuilding),
+        "{:?}",
+        generated.violations
+    );
+    // the church is no building: nothing keeps its ground free, and the trees stand in it
+    assert!(
+        !stage
+            .buildings
+            .iter()
+            .any(|building| building.id == BuildingId::Way(62)),
+        "{:?}",
+        stage.buildings
+    );
+    let church: Vec<(f64, f64)> = church().to_vec();
+    assert!(
+        generated
+            .vegetation
+            .iter()
+            .any(|plant| inside(&church, (plant.x, plant.y))),
+        "a tree where the church was"
+    );
+}
+
+#[test]
+fn no_pole_in_a_house() {
+    let map = Map::new(Opts { line: true, ..ALL });
+    map.with_buildings();
+    map.with_poles();
+    let generated = map.generate(Stages {
+        power: true,
+        ..stages(true)
+    });
+    let stage = generated.buildings.as_ref().expect("the stage ran");
+    let poles: Vec<&PlacedObject> = generated
+        .objects
+        .iter()
+        .filter(|object| object.id.as_ref().is_some_and(|id| id.preset == "power"))
+        .collect();
+    assert!(
+        !poles.is_empty(),
+        "the line is built: {:?}",
+        generated.power_report
+    );
+    // the site of the bend is inside the house of the farm, so a pole stands there unless the house's ground is kept
+    // free: the map knows the house's real rectangle and the stage keeps the building itself out of the way
+    let house = &stage.buildings[0];
+    assert!(
+        inside(&house.outline, (HOUSE_SITE.0, HOUSE_SITE.1)),
+        "the bend is inside the house: {:?}",
+        house.outline
+    );
+    for pole in &poles {
+        let at = (pole.x, pole.y);
+        for building in &stage.buildings {
+            assert!(
+                !inside(&building.outline, at),
+                "a pole at {at:?} stands in {}",
+                building.model
+            );
+        }
+    }
+}
+
+#[test]
+fn a_house_the_user_placed_by_hand_keeps_its_rectangle() {
+    let map = Map::new(ALL);
+    map.with_buildings();
+    // the user put the house of the catalogue down beside the farm: its zero is off the house of OpenStreetMap, its
+    // rectangle reaches into it, and the square of its zero with the metre a building keeps does not
+    let by_hand = (480.5, 385.5);
+    map.place_model(HOUSE_MODEL, by_hand);
+    let generated = map.generate(stages(true));
+    let stage = generated.buildings.as_ref().expect("the stage ran");
+    let (half_x, half_y) = (5.1, 3.1);
+    let rect = [
+        (by_hand.0 - half_x, by_hand.1 - half_y),
+        (by_hand.0 + half_x, by_hand.1 - half_y),
+        (by_hand.0 + half_x, by_hand.1 + half_y),
+        (by_hand.0 - half_x, by_hand.1 + half_y),
+    ];
+    for building in &stage.buildings {
+        let overlap = rect.iter().any(|corner| inside(&building.outline, *corner))
+            || building.outline.iter().any(|corner| inside(&rect, *corner));
+        assert!(
+            !overlap,
+            "{} stands in the rectangle of the model the user placed: {:?} of {rect:?}",
+            building.model, building.outline
+        );
+    }
+    // the house of the farm makes room for it, or goes
+    if let Some(house) = stage
+        .buildings
+        .iter()
+        .find(|building| building.id == BuildingId::Way(20))
+    {
+        assert!(
+            house.moved_m > 0.3,
+            "the house did not make room for the model: {house:?}"
+        );
+    }
+}
+
+#[test]
+fn no_road_vertex_and_no_shaped_vertex_moves() {
+    // a map that rises towards the east, a pad of the ground stage, a pad of the finish stage around the house and the
+    // barn, and a road part the user placed, whose fit pad is the build's own earthwork
+    let map = Map::new(Opts { slope: 0.02, ..ALL });
+    map.with_buildings();
+    map.shapes(vec![
+        pad(square(300.0, 380.0, 40.0), 5.0, Stage::Ground),
+        pad(square(480.0, 380.0, 12.0), 2.0, Stage::Finish),
+    ]);
+    map.place_model(ROAD_PART, (700.0, 300.0));
+    let off = map.generate(stages(false));
+    let on = map.generate(stages(true));
+    assert!(on.buildings.is_some(), "the stage ran");
+    let height = |generated: &Generated, at: (f64, f64)| {
+        f64::from(generated.heightmap.sample(at.0, at.1).height)
+    };
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    // every vertex of a road or a path
+    points.extend(off.features.iter().flat_map(|f| f.points.iter().copied()));
+    // every vertex the user shaped, and the ones under the fit pad of the placed road part
+    points.extend([
+        (300.0, 380.0),
+        (260.0, 380.0),
+        (340.0, 380.0),
+        (300.0, 340.0),
+        (300.0, 420.0),
+    ]);
+    points.extend([
+        (480.0, 380.0),
+        (468.0, 380.0),
+        (492.0, 380.0),
+        (480.0, 368.0),
+        (480.0, 392.0),
+    ]);
+    points.extend([
+        (700.0, 300.0),
+        (694.0, 300.0),
+        (706.0, 300.0),
+        (700.0, 306.0),
+        (700.0, 294.0),
+    ]);
+    // and under every object the build made before the buildings
+    points.extend(off.objects.iter().map(|object| (object.x, object.y)));
+    for at in points {
+        let a = height(&off, at);
+        let b = height(&on, at);
+        assert!(
+            (a - b).abs() < 1e-3,
+            "the ground at {at:?} moved: {a} -> {b}"
+        );
+    }
+    // and the buildings did shape the ground that is theirs: a shed may stand no more than 8 cm above the ground, and
+    // this map rises more than that across it
+    assert!(
+        on.heightmap
+            .h
+            .iter()
+            .zip(&off.heightmap.h)
+            .any(|(a, b)| (a - b).abs() > 1e-3),
+        "the buildings shaped no vertex at all"
+    );
+    let stage = on.buildings.as_ref().expect("the stage ran");
+    let shed = stage
+        .buildings
+        .iter()
+        .find(|building| building.model == SHED_PATH)
+        .expect("the shed");
+    assert!(
+        (height(&on, shed.at) - shed.zero_m).abs() < 0.3,
+        "{:?}",
+        shed.zero_m
+    );
+}
+
+#[test]
+fn a_moved_house_gets_its_ground_and_its_neighbour_makes_room() {
+    // a slope steep enough that the ground under the house is outside the bounds without its earth
+    let map = Map::new(Opts { slope: 0.15, ..ALL });
+    map.with_buildings();
+    // the user moves the house onto the barn's place
+    let at = (500.0, 380.0);
+    map.edit_house(ObjectAction::Moved {
+        at: map.geo(at.0, at.1),
+        yaw_deg: 90.0,
+    });
+    let generated = map.generate(stages(true));
+    let stage = generated.buildings.as_ref().expect("the stage ran");
+    let house = stage
+        .buildings
+        .iter()
+        .find(|building| building.id == BuildingId::Way(20))
+        .expect("the house stands where the user wants it");
+    assert!(house.by_user, "{house:?}");
+    assert!(house.moved_m < 1.0, "{house:?}");
+    let (sin, cos) = house.yaw.sin_cos();
+    assert!(sin.abs() > 0.99 && cos.abs() < 0.01, "{house:?}");
+    // its ground is its own: the ground under the rectangle keeps the house's room and its foundation reaches the
+    // ground, where the bare slope would stand over the zero and cut the house in two
+    let height = |at: (f64, f64)| f64::from(generated.heightmap.sample(at.0, at.1).height);
+    let (cx, cy) = house.at;
+    let mut under: Vec<(f64, (f64, f64))> = house
+        .outline
+        .iter()
+        .map(|corner| (height(*corner) - house.zero_m, *corner))
+        .collect();
+    for dx in [-3.0, 0.0, 3.0] {
+        for dy in [-2.0, 0.0, 2.0] {
+            let at = (cx + dx, cy + dy);
+            under.push((height(at) - house.zero_m, at));
+        }
+    }
+    for (over, at) in &under {
+        assert!(
+            *over <= 0.0,
+            "the ground at {at:?} stands {over} over the zero of the house"
+        );
+        assert!(
+            *over > -0.75,
+            "the ground at {at:?} falls {over} under the zero of the house, under its foundation"
+        );
+    }
+    // the barn makes room: it stands no longer, or somewhere else
+    match stage
+        .buildings
+        .iter()
+        .find(|building| building.id == BuildingId::Way(21))
+    {
+        None => assert!(
+            stage
+                .dropped
+                .iter()
+                .any(|(id, _)| *id == BuildingId::Way(21)),
+            "{:?}",
+            stage.dropped
+        ),
+        Some(barn) => assert!(
+            barn.moved_m > 5.0 && near(&house.outline, barn.at) > 1.0,
+            "{barn:?}"
+        ),
+    }
+}
+
+#[test]
+fn a_house_with_a_gone_model_is_chosen_anew() {
+    let map = Map::new(ALL);
+    map.with_buildings();
+    let gone = r"dz\structures\residential\gone\gone.p3d";
+    map.edit_house(ObjectAction::Replaced {
+        model: gone.to_string(),
+    });
+    let generated = map.generate(stages(true));
+    assert!(
+        generated
+            .warnings
+            .iter()
+            .any(|line| line.contains("chosen anew") && line.contains("way/20")),
+        "{:?}",
+        generated.warnings
+    );
+    let stage = generated.buildings.as_ref().expect("the stage ran");
+    let house = stage
+        .buildings
+        .iter()
+        .find(|building| building.id == BuildingId::Way(20))
+        .expect("the house stands");
+    assert_eq!(house.model, HOUSE_PATH);
+}
+
+#[test]
+fn an_orphan_stands_as_an_object() {
+    let map = Map::new(ALL);
+    map.with_buildings();
+    // the user moves a building that OpenStreetMap has no more: it stands as an object of its own
+    let at = (560.0, 380.0);
+    map.edit_building(
+        "building/way/99/0",
+        HOUSE_MODEL,
+        ObjectAction::Moved {
+            at: map.geo(at.0, at.1),
+            yaw_deg: 0.0,
+        },
+    );
+    let generated = map.generate(stages(true));
+    let stage = generated.buildings.as_ref().expect("the stage ran");
+    assert!(
+        !stage
+            .buildings
+            .iter()
+            .any(|building| building.id == BuildingId::Way(99)),
+        "no building stands there: {:?}",
+        stage.buildings
+    );
+    let position = generated
+        .objects
+        .iter()
+        .position(|object| {
+            object.model == HOUSE_MODEL
+                && (object.x - at.0).abs() < 1.0
+                && (object.y - at.1).abs() < 1.0
+        })
+        .unwrap_or_else(|| panic!("the orphan is no object: {:?}", generated.objects));
+    let zero = f64::from(generated.heights[position]);
+    let ground = f64::from(generated.heightmap.sample(at.0, at.1).height);
+    assert!((zero - ground).abs() < 0.5, "{zero} {ground}");
+    // and it is in the world file
+    map.build(stages(true));
+    assert!(
+        map.world().iter().any(|object| object.model == HOUSE_MODEL
+            && (f64::from(object.transform[9]) - at.0).abs() < 2.0),
+        "{:?}",
+        map.world_models()
+    );
+}
+
+#[test]
+fn a_wish_without_openstreetmap_is_told() {
+    // the map has no OpenStreetMap data at all, and the user wants a building back
+    let map = Map::new(Opts { osm: false, ..ALL });
+    map.set_wanted("building/way/20/0");
+    let generated = map.generate(stages(true));
+    assert!(generated.buildings.is_none());
+    assert!(
+        generated
+            .warnings
+            .iter()
+            .any(|line| line.contains("no OpenStreetMap data")),
+        "{:?}",
+        generated.warnings
+    );
+    // the wish stays in its file
+    assert!(
+        std::fs::read_to_string(map.proj.join("edits/objects.toml"))
+            .unwrap()
+            .contains("way/20")
+    );
+}
+
+#[test]
+fn a_stop_ends_the_stage() {
+    for line in ["Reading the building models", "Placing the buildings"] {
+        let map = Map::new(ALL);
+        map.with_buildings();
+        let stop = Stop::new();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let progress = |what: &str| {
+            seen.borrow_mut().push(what.to_string());
+            if what == line {
+                stop.ask();
+            }
+        };
+        let outcome = map.generate_stopped(stages(true), &stop, &progress);
+        assert!(
+            matches!(outcome, Err(BuildError::Stopped(_))),
+            "{line}: {:?}",
+            outcome.err()
+        );
+        // the stop is asked inside the building stage, so no stage after it may start: its own lines would be here
+        let seen = seen.into_inner();
+        assert_eq!(
+            seen.last().map(String::as_str),
+            Some(line),
+            "{line}: the build went on after the stop: {seen:?}"
+        );
+    }
 }
