@@ -1058,6 +1058,31 @@ fn a_model_that_is_queued_while_the_models_are_off_is_not_read() {
 }
 
 #[test]
+fn a_model_that_is_handed_back_repaints_the_window() {
+    // the models may be on again when the path comes back, and only a frame asks for it again
+    let frames = Arc::new(AtomicUsize::new(0));
+    let ctx = egui::Context::default();
+    let waited = Arc::clone(&frames);
+    ctx.set_repaint_observer(move |_| {
+        waited.fetch_add(1, Ordering::SeqCst);
+    });
+    let fake = Fake::default();
+    let near = path("a\\near.p3d");
+    let far = path("a\\far.p3d");
+    let near_answer = fake.answer(&near);
+    let source: Arc<dyn ModelSource> = Arc::new(fake.clone());
+    let mut library = ModelLibrary::new(source, ctx, 1, MEMORY);
+    library.want(&[near, far]);
+    wait_until("the first model to be read", || fake.asked().len() == 1);
+    library.rest();
+    let before = frames.load(Ordering::SeqCst);
+    near_answer.send(Answer::Mesh(mesh(4))).ok();
+    wait_until("a frame for the model and one for the path", || {
+        frames.load(Ordering::SeqCst) >= before + 2
+    });
+}
+
+#[test]
 fn a_model_that_is_queued_when_the_library_goes_is_not_read() {
     let fake = Fake::default();
     let near = path("a\\near.p3d");

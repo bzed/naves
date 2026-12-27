@@ -600,6 +600,8 @@ fn serve_models(
         if let Some(path) = jobs.back.take() {
             // the models are off, or the library is gone: the path goes back, unread, and the thread waits for the next
             results.send((path, Reading::Resting)).ok();
+            // the models may be on again by now, and only a frame asks for the path again
+            ctx.request_repaint();
             continue;
         }
         if outcome.is_ok() {
