@@ -1451,6 +1451,14 @@ fn run_step<'s, 'm>(
     let mut numbers: BTreeMap<(String, &'static str), Numbers> = BTreeMap::new();
     let mut groups_kept: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let (mut crossed, mut on_something, mut another) = (0_usize, 0_usize, 0_usize);
+    // of the buildings another model stands for, and of the models chosen first for them, the share of the real area
+    let mut stood_share: Vec<f64> = Vec::new();
+    let mut chosen_share: Vec<f64> = Vec::new();
+    let mut stood_plain: Vec<f64> = Vec::new();
+    let mut landmark_steps = 0_usize;
+    let (mut passed_over, mut no_allowed, mut free_wall) = (0_usize, 0_usize, 0_usize);
+    let (mut refused_fixed, mut refused_earth, mut refused_there, mut refused_open) =
+        (0_usize, 0_usize, 0_usize, 0_usize);
     let mut refused_by: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut taken: Vec<(Rect, bool)> = Vec::new();
     let mut seated: Vec<(Vec<Placed<'m>>, Seat)> = Vec::new();
@@ -1508,6 +1516,43 @@ fn run_step<'s, 'm>(
         for (building, what) in group.iter().zip(&built) {
             let part = part_of(step_over.roles, building.item.site);
             let count = numbers.entry((prep.kind.clone(), part)).or_default();
+            if step >= 5
+                && let Built::Model(first) = &building.built
+            {
+                // what the rule of Ruling 63 would have let it stand as, and whether any of it was outside
+                let stepped = steps_of(first, step_over.set);
+                let inside: Vec<bool> = stepped
+                    .iter()
+                    .map(|m| may_stand_as(m, &building.wall, building.landmark))
+                    .collect();
+                if inside.iter().any(|ok| !ok) {
+                    passed_over += 1;
+                }
+                if !stepped.is_empty()
+                    && inside.iter().all(|ok| !ok)
+                    && matches!(what, Build::Dropped(_))
+                {
+                    no_allowed += 1;
+                }
+                if let (Build::Stands { standing, .. }, Some(shape)) = (what, standing_shape(what))
+                    && standing.path() != building.built.path()
+                {
+                    // a real building without a size leaves the model free (Ruling 63), and its share means nothing
+                    let (wall_long, wall_short) = size(building.wall.half);
+                    free_wall += usize::from(!(wall_long > 0.0 && wall_short > 0.0));
+                    let real = area_m2(&building.wall);
+                    let (stood, chose) = (area_m2(&shape.rect), area_m2(&first.shape.rect));
+                    if real > 0.0 && stood > 0.0 && chose > 0.0 {
+                        stood_share.push(stood / real);
+                        chosen_share.push(chose / real);
+                        if building.landmark {
+                            landmark_steps += 1;
+                        } else {
+                            stood_plain.push(stood / real);
+                        }
+                    }
+                }
+            }
             match what {
                 Build::Stands {
                     standing,
@@ -1552,7 +1597,23 @@ fn run_step<'s, 'm>(
                             );
                             *count.no_room.entry(by).or_default() += 1;
                         }
-                        NoPlace::Ground => count.no_standing += 1,
+                        NoPlace::Ground => {
+                            count.no_standing += 1;
+                            if step >= 5 {
+                                // at its wish, the place nearest the wish of the rings, on the ground before the groups
+                                let parts = building
+                                    .built
+                                    .placed(building.item.wish.centre, building.yaw);
+                                match step_over.ground.seat(&parts, building.max_move_m) {
+                                    Err(NoHeight::Fixed) => refused_fixed += 1,
+                                    Err(NoHeight::TooMuchEarth) => refused_earth += 1,
+                                    _ => refused_there += 1,
+                                }
+                                refused_open += usize::from(
+                                    step_over.open.seat(&parts, building.max_move_m).is_ok(),
+                                );
+                            }
+                        }
                     }
                     *refused_by
                         .entry(road_beside(
@@ -1631,6 +1692,95 @@ fn run_step<'s, 'm>(
     println!(
         "another model {another}; the road beside a refused one {refused_by:?}; refused for room {room}, \
          for ground {no_ground}; facing {face_s:.3} s, place {place_s:.3} s"
+    );
+    if step >= 5 {
+        shares(
+            "another model stands, its area as a share of the real building's",
+            &mut stood_share,
+        );
+        shares(
+            "the model chosen first, its area as a share of the real building's",
+            &mut chosen_share,
+        );
+        println!(
+            "of those with a real building of no size, whose model is free: {free_wall}; of the others, \
+             {landmark_steps} are landmarks, which only the upper limit holds"
+        );
+        shares(
+            "and without the landmarks, its area as a share of the real building's",
+            &mut stood_plain,
+        );
+        println!(
+            "a model passed over for its size {passed_over}; dropped because no model was left within the \
+             limits {no_allowed}"
+        );
+        println!(
+            "refused for ground, at its wish on the ground before the groups: fixed {refused_fixed}, too much \
+             earth {refused_earth}, would stand there {refused_there}, would stand with nothing held {refused_open}"
+        );
+    }
+}
+
+/// The shape of what stands, if anything does.
+fn standing_shape(build: &Build<'_>) -> Option<Shape> {
+    match build {
+        Build::Stands { standing, .. } => standing.shape(),
+        Build::Dropped(_) => None,
+    }
+}
+
+/// The area of a rectangle, in square metres.
+fn area_m2(rect: &Rect) -> f64 {
+    4.0 * rect.half.0 * rect.half.1
+}
+
+/// The models `place_group` would step a building to, in order, from the one chosen first (design 6.7).
+fn steps_of<'a>(first: &'a BuildingModel, set: &ModelSet<'a>) -> Vec<&'a BuildingModel> {
+    let mut found: Vec<&'a BuildingModel> = Vec::new();
+    let mut current = first;
+    for _ in 0..8 {
+        let Some(next) = shorter(current, set).or_else(|| smaller(current, set)) else {
+            break;
+        };
+        if found.iter().any(|m| m.path == next.path) {
+            break;
+        }
+        found.push(next);
+        current = next;
+    }
+    found
+}
+
+/// Whether a stepped model may stand for the real building `wall`, as `place_group` checks it (design 6.5, Ruling
+/// 63): each side at most 1.25 times and, unless it is a landmark, at least 0.5 times the real one, long with long.
+fn may_stand_as(model: &BuildingModel, wall: &Rect, landmark: bool) -> bool {
+    let (real_long, real_short) = size(wall.half);
+    if !(real_long > 0.0 && real_short > 0.0) {
+        return true;
+    }
+    let (long, short) = size(model.shape.rect.half);
+    let within = |side: f64, real: f64| {
+        side <= 1.25 * real + 1e-9 && (landmark || side >= 0.5 * real - 1e-9)
+    };
+    within(long, real_long) && within(short, real_short)
+}
+
+/// The shares of `v`, sorted, in the words of the report: 10 %, median, 90 %, min and max.
+fn shares(title: &str, v: &mut [f64]) {
+    v.sort_by(f64::total_cmp);
+    let at = |share: usize| {
+        v.get(v.len().saturating_sub(1) * share / 100)
+            .copied()
+            .unwrap_or(0.0)
+    };
+    println!(
+        "{title}: {} buildings, 10 % {:.2}, median {:.2}, 90 % {:.2}, min {:.2}, max {:.2}",
+        v.len(),
+        at(10),
+        at(50),
+        at(90),
+        v.first().copied().unwrap_or(0.0),
+        v.last().copied().unwrap_or(0.0),
     );
 }
 
