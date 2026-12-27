@@ -29,6 +29,7 @@ use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::sign::{BIPrivateKey, BISignVersion, signature_path};
 use dayzmake_core::warning::Warnings;
 use naves_core::bridgekind::{BridgeFit, BridgeKind};
+use naves_core::buildings::BUILDING_PRESET;
 use naves_core::buildings::network::ChangedRoad;
 use naves_core::catalog::{
     PARTS_PREFIX, PieceCatalog, SAKHAL_PARTS_PREFIX, model_key, rail, water,
@@ -162,6 +163,9 @@ pub enum BuildError {
     /// The road pieces of the game cannot be read.
     #[error(transparent)]
     Catalog(#[from] CatalogReadError),
+    /// The building models of the game cannot be read.
+    #[error(transparent)]
+    Buildings(#[from] crate::building_catalog::BuildingCatalogError),
     /// A model is in no archive, and a chosen mod is missing or gives no models, so it may be that mod's.
     #[error(
         "the model {model} is in no archive of the game or of the chosen mods that can be read; {}",
@@ -1178,7 +1182,11 @@ fn world_parts(generated: &Generated) -> WorldParts {
     };
     let has_roads = generated.objects.iter().any(|o| {
         o.id.as_ref().is_some_and(|id| {
-            id.preset != POWER_PRESET && id.preset != RAIL_PRESET && !is_water_preset(&id.preset)
+            // a building is no road object, and neither are the poles, the rails and the water
+            id.preset != POWER_PRESET
+                && id.preset != RAIL_PRESET
+                && id.preset != BUILDING_PRESET
+                && !is_water_preset(&id.preset)
         }) || is_road_piece(&o.model)
     });
     let models: BTreeSet<String> = generated
@@ -2394,8 +2402,7 @@ fn build_with_in_pool(
     stop.check()?;
     layout.clean()?;
 
-    let (general, listing) =
-        chosen.general_archives(project_dir, world_models(&generated), tools)?;
+    let (general, listing) = chosen.general_archives(project_dir, &generated, tools)?;
     warnings.extend(listing);
 
     progress("Writing the world and converting the images");
@@ -2491,8 +2498,23 @@ fn check_models(
     Ok(())
 }
 
+/// The models of the buildings of the map, as [`model_key`] writes them: the archives of their addons are required
+/// like those of the models the user chose.
+pub(crate) fn building_models(generated: &Generated) -> BTreeSet<String> {
+    generated
+        .buildings
+        .as_ref()
+        .map_or_else(BTreeSet::new, |stage| {
+            stage
+                .buildings
+                .iter()
+                .map(|building| model_key(&building.model))
+                .collect()
+        })
+}
+
 /// The models of every object of the world.
-fn world_models(generated: &Generated) -> impl Iterator<Item = &str> {
+pub(crate) fn world_models(generated: &Generated) -> impl Iterator<Item = &str> {
     (generated.objects.iter())
         .chain(&generated.forestry.objects)
         .chain(&generated.rocks.objects)

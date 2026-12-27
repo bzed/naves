@@ -20,9 +20,10 @@ use naves_core::bridgekind::{
     fit_bridges_with_rails, fit_spanning_bridges,
 };
 use naves_core::buildings::network::{
-    ChangedRoad, RoadChanges, apply, changed_roads, grey_roads, in_colours, one_piece,
+    ChangedRoad, RoadChanges, apply, changed_roads, cut_driveways, grey_roads, in_colours,
+    one_piece,
 };
-use naves_core::buildings::{groups, read_sites};
+use naves_core::buildings::{BUILDING_PRESET, BUILDINGS_ENABLED, BuildingPlan, groups, read_sites};
 use naves_core::catalog::{
     BridgeModel, Family, GREY_PIECE_WARNING, GREY_PREFIX, NO_GREY_PIECE_WARNING, PARTS_PREFIX,
     PieceCatalog, SAKHAL_PARTS_PREFIX, model_key, same_model,
@@ -111,7 +112,7 @@ use naves_core::smooth::{
 };
 use naves_core::stop::Stop;
 use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
-use naves_core::surround::Surroundings;
+use naves_core::surround::{KeepKind, Surroundings};
 use naves_core::surround::{
     area_surroundings, osm_surroundings, power_surroundings, rail_bed_surroundings, rail_lines,
     road_surroundings, water_surroundings,
@@ -136,6 +137,7 @@ use naves_formats::osm::OsmData;
 use serde::Serialize;
 
 use crate::build::{BuildError, has_own_origin, preset_of};
+use crate::building_stage::{self, BuildingStage};
 use crate::catalog_read::{check_power_models, in_road_catalog_folder, road_catalog};
 use crate::fitcache::FitCache;
 use crate::osm_report::{OsmSummary, summarize};
@@ -650,6 +652,9 @@ pub struct Generated {
     pub wires: Vec<WirePiece>,
     /// What the power line stage did; `None` when the stage is off.
     pub power_report: Option<PowerReport>,
+    /// The buildings of the map, the plan behind them and what was found of them; `None` when the stage is off or has
+    /// nothing to do. Their objects are among `objects`, and `heightmap` is the terrain they shaped.
+    pub buildings: Option<BuildingStage>,
     /// The map as built before the power lines, with the lines of OpenStreetMap; `None` unless
     /// [`Stages::keep_surroundings`] is on.
     pub surroundings: Option<Surroundings>,
@@ -1219,18 +1224,28 @@ fn change_streets(
         let found = groups(&sites, scale);
         grey_roads(&graph, &sites, &found, scale, &mut read.changes);
     }
+    changed_roads(
+        &read.features,
+        &graph,
+        &read.changes,
+        &way_names(read, data),
+    )
+}
+
+/// The name of each way, from the edits of `edits/ways.toml` and else from the OpenStreetMap copy: what a road that
+/// changed is reported with.
+fn way_names<'a>(read: &'a Read, data: Option<&'a OsmData>) -> impl Fn(i64) -> Option<String> + 'a {
     // a way the user drew has its name in the edits, and so has a way whose edit names it
-    let edited: BTreeMap<i64, &String> = read
+    let edited: BTreeMap<i64, &'a String> = read
         .way_edits
         .ways
         .iter()
         .filter_map(|edit| Some((edit.id.raw()?, edit.tags.get("name")?)))
         .collect();
-    let name = |way: i64| {
+    move |way: i64| {
         let in_osm = || data?.ways.get(&way)?.tags.get("name");
         edited.get(&way).copied().or_else(in_osm).cloned()
-    };
-    changed_roads(&read.features, &graph, &read.changes, &name)
+    }
 }
 
 /// Reads the project like the build does (`edits/ways.toml` applied; the railways only with `rail`, the water only with
@@ -3737,6 +3752,10 @@ pub struct Stages {
     pub vegetation: bool,
     /// The power line stage: poles and wires (`POWER_ENABLED`).
     pub power: bool,
+    /// The building stage: the buildings of OpenStreetMap, with the models of the game's catalogue (`BUILDINGS_ENABLED`).
+    /// It also needs `enabled` of the project's `[buildings]`, the OpenStreetMap data of the map and at least one
+    /// building on it or one edit of a building; else no catalogue is read and the build is the one without it.
+    pub buildings: bool,
     /// The small streets: `residential`, `living_street` and `service` roads are built 7 m wide
     /// ([`naves_core::features::small_streets`], `SMALL_STREETS_ENABLED`), and with grey `street_pieces` every 7 m road
     /// inside a village or town is grey ([`grey_roads`]). The build does both where it reads the features, so the
@@ -3772,6 +3791,7 @@ impl Stages {
         cache: true,
         vegetation: VEGETATION_ENABLED,
         power: POWER_ENABLED,
+        buildings: BUILDINGS_ENABLED,
         small_streets: SMALL_STREETS_ENABLED,
         street_pieces: StreetPieces::Brown,
         forest_objects: FOREST_OBJECTS_ENABLED,
@@ -11690,7 +11710,7 @@ pub(crate) fn generate_in_pool(
         progress,
     )?;
     // the town streets are made small before anything reads them: the roads, the lots, the ground and the plants
-    let changed_roads = stages.small_streets.then(|| {
+    let mut changed_roads = stages.small_streets.then(|| {
         change_streets(
             &mut read,
             stages.street_pieces,
@@ -11701,6 +11721,22 @@ pub(crate) fn generate_in_pool(
     });
     let (mut overrides, unprojected) = generated_edits(project_dir, &read.objects, &frame)?;
     let new_ids: BTreeSet<&ObjectId> = read.objects.objects.iter().map(|e| &e.object).collect();
+    // the edits of the buildings go to their stage, which matches them by id alone (design 6.9); with the stage off
+    // there is no building to take one, and no other stage may: they wait in their file, as those of the poles and the
+    // trees do
+    let (building_edits, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut overrides.edits)
+        .into_iter()
+        .partition(|edit: &PinnedEdit| edit.id.preset == BUILDING_PRESET);
+    overrides.edits = rest;
+    // the buildings the user wants back that the plan drops
+    let wanted: Vec<ObjectId> = read
+        .objects
+        .wanted
+        .iter()
+        .map(|wanted| wanted.object.clone())
+        .collect();
+    // whether the buildings are built: their switch, the project's own, and something to build comes later
+    let buildings_switch = stages.buildings && project.buildings.enabled;
     // what can be planted, before the long steps
     let plant_inputs = plant_inputs(
         project_dir,
@@ -11749,6 +11785,41 @@ pub(crate) fn generate_in_pool(
         0
     };
     stop.check()?;
+    // the buildings: which of OpenStreetMap stand and how, as what, and what that changes on the roads. The plan reads
+    // the roads as they are after the small streets and before the driveways are cut, so that its changes name the
+    // stretches the build places; the driveways are cut here, so that nothing after this step sees the ones that go
+    let mut prepared: Option<building_stage::Prepared> = None;
+    let mut plan: Option<BuildingPlan<'_>> = None;
+    if buildings_switch {
+        prepared = building_stage::prepare(&building_stage::Inputs {
+            project,
+            frame: &frame,
+            tools,
+            osm: osm_data.as_deref(),
+            extract: &read.extract,
+            way_edits: &read.way_edits,
+            edits: &building_edits,
+            wanted: &wanted,
+            features: &read.features,
+            lots: &lots,
+            stop,
+            progress,
+        })?;
+    }
+    if let Some(found) = prepared.as_ref() {
+        stop.check()?;
+        let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
+        let made = found.plan(project, cell_m);
+        // what the plan changes on the roads joins the grey parts of the small streets of the same stretches
+        read.changes.merge(&made.changes);
+        // both stages' changes, from the features before the driveways are cut
+        changed_roads = Some({
+            let names = way_names(&read, osm_data.as_deref());
+            found.changed_roads(&read.changes, &names)
+        });
+        cut_driveways(&mut read.features, &read.changes);
+        plan = Some(made);
+    }
     // the ground edits come before the roads, which are fitted on that ground and do not change those shapes
     let way_exists = |id: ElementId| id.raw().is_some_and(|raw| read.way_ids.contains(&raw));
     let mut base = dem_map.clone();
@@ -11781,8 +11852,8 @@ pub(crate) fn generate_in_pool(
         .conformed
         .as_ref()
         .map_or_else(|| base.clone(), |c| c.heightmap.clone());
-    // kept to know what the user shapes from here on, which the water leaves alone
-    let before_finish = roads.water.is_some().then(|| heightmap.clone());
+    // kept to know what the user shapes from here on, which the water leaves alone and the buildings may not change
+    let before_finish = (roads.water.is_some() || prepared.is_some()).then(|| heightmap.clone());
     // the finish edits shape the finished terrain; the objects and the surfaces are made on it
     let (finish, _) = apply_terrain_edits(
         &mut heightmap,
@@ -11823,7 +11894,7 @@ pub(crate) fn generate_in_pool(
     );
     // the fit pads are the build's own earthwork, not the user's edits: what they come to is not part of the terrain
     // report
-    let (_fit_report, _held) = apply_terrain_edits(
+    let (_fit_report, pad_held) = apply_terrain_edits(
         &mut heightmap,
         &dem_map,
         &fits,
@@ -11918,11 +11989,13 @@ pub(crate) fn generate_in_pool(
     });
     stop.check()?;
     // the ridges of one vertex that are left between two waters of a river
-    if let (Some(plan), Some(laid), Some(before)) =
-        (roads.water.as_ref(), water_surfaces.as_ref(), before_finish)
-    {
+    if let (Some(plan), Some(laid), Some(before)) = (
+        roads.water.as_ref(),
+        water_surfaces.as_ref(),
+        before_finish.as_ref(),
+    ) {
         let built = built_beside_water(&roads, &rail_beds, &plan.fords, &heightmap);
-        let by_hand = shaped_by_hand(&dem_map, &base, &before, &heightmap);
+        let by_hand = shaped_by_hand(&dem_map, &base, before, &heightmap);
         dig_river_islands(
             &plan.network,
             &laid.sheets,
@@ -12022,6 +12095,18 @@ pub(crate) fn generate_in_pool(
     // what the build applied of these objects: the edits of the old `edits/overrides.toml` are not objects.toml entries
     let mut edited = applied.iter().filter(|id| new_ids.contains(id)).count();
     let mut objects = sorted(placed);
+    // the buildings the user moved that OpenStreetMap has no more stand as objects of their own, at the height of the
+    // ground, so that what follows has them in the way and they hold their ground
+    if let Some(found) = prepared.as_ref() {
+        let user = found.user();
+        objects.extend(user.orphan_objects.iter().cloned());
+        edited += user
+            .applied
+            .iter()
+            .filter(|id| new_ids.contains(id))
+            .count();
+        orphans.extend(user.orphans.iter().cloned());
+    }
     let mut heights = object_heights(
         &objects,
         &heightmap,
@@ -12163,7 +12248,11 @@ pub(crate) fn generate_in_pool(
     // Of the objects as they end up in the world (the user's models and replaced bridges, the road pieces the user
     // moved or replaced, the orphaned edits that became objects of their own, the pipes) and of the decks, outlines;
     // the poles are not among them, the power stage adds what is kept free around each
-    let mut around = (stages.vegetation || stages.power || stages.keep_surroundings).then(|| {
+    let mut around = (stages.vegetation
+        || stages.power
+        || stages.keep_surroundings
+        || prepared.is_some())
+    .then(|| {
         // a piece of water lies under the banks and the shore for the most part: it keeps free what is water
         let solid: Vec<PlacedObject> = objects
             .iter()
@@ -12174,7 +12263,16 @@ pub(crate) fn generate_in_pool(
             })
             .cloned()
             .collect();
-        let placed_outlines = footprints(&solid, &[], roads.catalog.as_ref());
+        let mut placed_outlines = footprints(&solid, &[], roads.catalog.as_ref());
+        // a model the building catalogue knows keeps its real rectangle free instead of the square of 2 m: the build
+        // places the buildings itself, and a model the user put where one of them stands is that size
+        if let Some(found) = prepared.as_ref() {
+            for (outline, object) in placed_outlines.iter_mut().zip(&solid) {
+                if let Some(real) = found.real_outline(object) {
+                    *outline = real;
+                }
+            }
+        }
         let deck_outlines = footprints(&[], &spans, roads.catalog.as_ref());
         let mut around =
             road_surroundings(&roads.graph, &roads.net, &features, roads.catalog.as_ref());
@@ -12221,7 +12319,85 @@ pub(crate) fn generate_in_pool(
         }
         around
     });
+    // where the build places the buildings, OpenStreetMap's own keep nothing free any more: the placed ones do
+    if let Some(around) = around.as_mut().filter(|_| prepared.is_some()) {
+        around.drop_kind(KeepKind::Building);
+    }
     let surroundings = around.clone().filter(|_| stages.keep_surroundings);
+    // the buildings stand on the finished terrain and before the power lines: the ground they shape is the ground of
+    // everything after them, and what stands is in the way of the poles and the plants
+    let mut buildings: Option<BuildingStage> = None;
+    let mut buildings_at = objects.len();
+    if let (Some(found), Some(made), Some(around)) =
+        (prepared.as_ref(), plan.as_ref(), around.as_mut())
+    {
+        stop.check()?;
+        // the ground the buildings may not change: what a road, a rail, water or a lot holds, what the user shaped and
+        // what the pads of the placed models moved
+        let shaped = before_finish.as_ref().map_or_else(
+            || vec![false; heightmap.h.len()],
+            |before| shaped_by_hand(&dem_map, &base, before, &heightmap),
+        );
+        let fixed = building_stage::fixed_ground(&heightmap, around, &[&held, &shaped, &pad_held]);
+        progress("Placing the buildings");
+        let (built, faults) = building_stage::place_all(
+            found,
+            made,
+            around,
+            &heightmap,
+            &fixed,
+            project.map_size_m(),
+            stop,
+        )?;
+        // their objects come after the ones before them and before the poles
+        buildings_at = objects.len();
+        for building in &built.buildings {
+            objects.push(PlacedObject {
+                id: Some(building.id.part(building.slot)),
+                model: building.model.clone(),
+                x: building.at.0,
+                y: building.at.1,
+                yaw: building.yaw,
+                scale: 1.0,
+            });
+            heights.push(narrow(building.zero_m));
+        }
+        // what stands keeps its ground free now, where the buildings of OpenStreetMap did
+        around
+            .kept
+            .extend(building_stage::Prepared::surroundings(&built.buildings));
+        let (stage, shaped_terrain) = building_stage::finish(
+            found,
+            made,
+            built,
+            faults,
+            changed_roads.clone().unwrap_or_default(),
+        );
+        heightmap = shaped_terrain;
+        warnings.extend(stage.warnings.iter().cloned());
+        // a building that stood wrong is a bug of ours, unless the user put it there: it stands as it is then
+        for (id, fault) in &stage.faults {
+            let by_user = stage
+                .buildings
+                .iter()
+                .any(|building| building.id == *id && building.by_user);
+            if !by_user {
+                warnings.push(format!(
+                    "the building {} was placed wrong ({fault:?}): that is a bug of Náves; please report it with the \
+                     project",
+                    building_stage::name_of(*id)
+                ));
+            }
+        }
+        let standing = stage.buildings.len();
+        let dropped = stage.dropped.len();
+        tracing::info!(
+            "buildings: {standing} stand of {} chosen, {dropped} dropped: {:?}",
+            stage.chosen,
+            building_stage::drop_counts(&stage.dropped)
+        );
+        buildings = Some(stage);
+    }
     // the power lines: poles on the finished terrain, then the strips of their lines as built
     let power = if let Some(around) = around.as_mut().filter(|_| stages.power) {
         progress("Placing the power lines");
@@ -12349,6 +12525,13 @@ pub(crate) fn generate_in_pool(
         warnings.push(format!(
             "{} edit(s) of power poles wait until power lines are built",
             power_edits.len()
+        ));
+    }
+    if !buildings_switch && (!building_edits.is_empty() || !wanted.is_empty()) {
+        warnings.push(format!(
+            "{} edit(s) of buildings and {} wanted building(s) wait until buildings are built",
+            building_edits.len(),
+            wanted.len()
         ));
     }
     if !stages.vegetation && !tree_edits.is_empty() {
@@ -12869,6 +13052,16 @@ pub(crate) fn generate_in_pool(
         broken,
     };
     let mut footprints = footprints(&objects, &spans, roads.catalog.as_ref());
+    // the buildings have their own outline: the catalogue of the road pieces knows no house
+    if let Some(stage) = buildings.as_ref() {
+        for (outline, building) in footprints
+            .iter_mut()
+            .skip(buildings_at)
+            .zip(&stage.buildings)
+        {
+            outline.clone_from(&building.outline);
+        }
+    }
     let (forestry, forestry_report) = match forest_objects {
         Some(found) => (found.edited.objects, Some(found.report)),
         None => (Leaning::default(), None),
@@ -12944,6 +13137,7 @@ pub(crate) fn generate_in_pool(
         water_report,
         wires,
         power_report,
+        buildings,
     })
 }
 
