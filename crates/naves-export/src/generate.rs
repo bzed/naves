@@ -576,7 +576,7 @@ pub struct Generated {
     pub violations: Vec<Violation>,
     /// The numbers.
     pub stats: RoadStats,
-    /// The roads that the rules of the buildings changed; `None` with the small streets off.
+    /// The roads that the rules of the buildings design changed; `None` with both the small streets and the buildings off.
     pub changed_roads: Option<Vec<ChangedRoad>>,
     /// The junction pieces of the placed roads and the crossings without one: what a change of the road widths is
     /// measured with (not part of `build/report.json`).
