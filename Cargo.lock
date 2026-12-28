@@ -1396,14 +1396,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0979c2e37860fcf13a2bea77508607f067a9a6a84ba9bd47b5e298582fb59b86"
 dependencies = [
  "dify",
+ "eframe",
  "egui",
+ "egui-wgpu",
  "image",
  "kittest",
  "log",
  "open",
+ "pollster",
  "serde",
  "tempfile",
  "toml",
+ "wgpu",
 ]
 
 [[package]]

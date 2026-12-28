@@ -18,7 +18,8 @@ use naves_core::buildings::network::{
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingsBuilt, DropReason, EarthReport, Fault, Group,
     PlaceInput, PlacedBuilding, PlanInput, ReadSites, Site, SkippedSites, UserSite, UserSites,
-    centre_at, check_built, footprint, held_ground, name_of, place, plan, read_sites, user_sites,
+    centre_at, check_built, footprint, held_ground, kind_words, name_of, place, plan, read_sites,
+    user_sites,
 };
 use naves_core::catalog::same_model;
 use naves_core::edits::{WayEdits, apply_way_edits};
@@ -177,6 +178,25 @@ impl Prepared {
     }
 }
 
+/// A building of OpenStreetMap that the build did not place: what it is, where OpenStreetMap has it and why it does not
+/// stand. Nothing of the build reads this: the editor lists it, so that the user can ask for the building back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotPlaced {
+    /// The element it comes from.
+    pub id: BuildingId,
+    /// Its name: the tag `name`, else the street and the number of its address.
+    pub name: Option<String>,
+    /// What it is in plain words: `house`, `barn`, `office building`; `building` where nothing is known.
+    pub kind: String,
+    /// Its place in map metres: the middle of what OpenStreetMap has of it.
+    pub at: (f64, f64),
+    /// Why it is not there.
+    pub reason: DropReason,
+    /// The user asked for it back, and the plan dropped it all the same: a wish is not there to make a building easier
+    /// to place.
+    pub wanted: bool,
+}
+
 /// What the stage came to, as the build hands it on: the buildings that stand, the plan behind them and what was found
 /// of them. `None` in [`crate::generate::Generated`] with the stage off.
 #[derive(Debug, Clone)]
@@ -195,6 +215,9 @@ pub struct BuildingStage {
     pub chosen: usize,
     /// What the plan and the placing dropped, by id.
     pub dropped: Vec<(BuildingId, DropReason)>,
+    /// What each of them is and why it does not stand, for the editor: the named ones first by name, then the rest by
+    /// kind and id. What the user took away is not in it, since Reset brings those back.
+    pub not_placed: Vec<NotPlaced>,
     /// The ids of the edits that name one part of a building rather than the building itself: nothing of them is
     /// applied, and the whole building stands as it was.
     pub unknown: Vec<ObjectId>,
@@ -475,6 +498,7 @@ pub fn finish(
         entry.0 += 1;
         entry.1 += group.members.len();
     }
+    let not_placed = not_placed(prepared, plan, &dropped);
     let stage = BuildingStage {
         buildings,
         groups: plan.groups.clone(),
@@ -483,6 +507,7 @@ pub fn finish(
         skipped: prepared.read.skipped,
         chosen: plan.chosen.iter().filter(|chosen| chosen.is_some()).count(),
         dropped,
+        not_placed,
         unknown: prepared.user.unknown.clone(),
         missing: prepared.user.missing.clone(),
         faults,
@@ -491,6 +516,71 @@ pub fn finish(
         warnings: prepared.warnings.clone(),
     };
     (stage, heightmap)
+}
+
+/// The buildings that do not stand, for the editor: its name, what it is, where it is and why it is not there. A
+/// building the user took away is none of them: Reset brings it back, and it stands as before.
+fn not_placed(
+    prepared: &Prepared,
+    plan: &BuildingPlan<'_>,
+    dropped: &[(BuildingId, DropReason)],
+) -> Vec<NotPlaced> {
+    let sites = &prepared.read.sites;
+    let index: BTreeMap<BuildingId, usize> = sites
+        .iter()
+        .enumerate()
+        .map(|(i, site)| (site.id, i))
+        .collect();
+    let mut found: Vec<NotPlaced> = dropped
+        .iter()
+        .filter(|(_, reason)| *reason != DropReason::UserDeleted)
+        .filter_map(|&(id, reason)| {
+            let &i = index.get(&id)?;
+            let site = sites.get(i)?;
+            Some(NotPlaced {
+                id,
+                name: name_of_site(site),
+                kind: kind_words(plan.categories.get(i).copied().flatten()).to_string(),
+                at: site.rect.centre,
+                reason,
+                wanted: prepared.user.by_id.get(&id) == Some(&UserSite::Wanted),
+            })
+        })
+        .collect();
+    // the named ones first, by name, then the others by kind and id: the order the editor lists them in
+    found.sort_by(|a, b| {
+        a.name
+            .is_none()
+            .cmp(&b.name.is_none())
+            .then_with(|| {
+                a.name
+                    .as_deref()
+                    .unwrap_or_default()
+                    .cmp(b.name.as_deref().unwrap_or_default())
+            })
+            .then_with(|| a.kind.cmp(&b.kind))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    found
+}
+
+/// What OpenStreetMap calls a building: its `name`, else the street and the number of its address. None where it has
+/// neither.
+fn name_of_site(site: &Site) -> Option<String> {
+    let tag = |key: &str| {
+        site.tags
+            .get(key)
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+    };
+    if let Some(name) = tag("name") {
+        return Some(name.to_string());
+    }
+    let street = tag("addr:street")?;
+    Some(match tag("addr:housenumber") {
+        Some(number) => format!("{street} {number}"),
+        None => street.to_string(),
+    })
 }
 
 /// The name of a kind of group in a figure of the build.

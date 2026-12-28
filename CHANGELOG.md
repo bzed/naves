@@ -43,6 +43,13 @@ All notable changes to this project are documented here. The format follows
   picked by its outline, moved, turned, replaced, deleted and reset, with a palace of several models picked, edited and
   outlined as one building.
 
+- **The editor lists the buildings a build did not place**, on the Objects level under **Buildings not placed**,
+  grouped by why they do not stand (*No room*, *Ground too steep*, *No model of this kind*, *Left out by the density*,
+  *In villages and towns, not built yet*), with the name and the element of each and a **Bring back** button that asks
+  the build for it — a wish in `edits/objects.toml`, one undo step, and **Undo** to take it out again. A click on a row
+  shows the place of the building on the map ([Buildings](docs/manual/src/buildings.md)). It shows with the buildings of
+  a generation, which are switched off in this release.
+
 - **`[[wanted]]` in `edits/objects.toml`**: a building of OpenStreetMap that the plan dropped can be asked for again,
   by its id (`building/way/1234/0`). One wish per building; an edit of the same building (`[[object]]`) is what counts.
   The MCP tools take it as `object_edit {"object": "building/way/1234/0", "action": "wanted"}`, `objects_list` shows it

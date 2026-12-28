@@ -68,7 +68,7 @@ fn bridge_model(h: &Harness<'_, NavesApp>) -> Model {
 }
 
 /// The catalogue of the game's models must be read before a model can be listed or drawn.
-fn wait_for_the_catalog(app: &mut NavesApp) {
+pub(super) fn wait_for_the_catalog(app: &mut NavesApp) {
     let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
     while app.catalog_job.is_some() {
         assert!(
@@ -291,7 +291,7 @@ fn setup_with_a_bridge() -> Setup {
 }
 
 impl Setup {
-    fn level(&mut self, key: Key) {
+    pub(super) fn level(&mut self, key: Key) {
         self.h.key_press(key);
         self.h.run_steps(3);
     }
@@ -301,7 +301,7 @@ impl Setup {
         self.h.run_steps(3);
     }
 
-    fn key_with(&mut self, modifiers: Modifiers, key: Key) {
+    pub(super) fn key_with(&mut self, modifiers: Modifiers, key: Key) {
         self.h.key_press_modifiers(modifiers, key);
         self.h.run_steps(3);
     }
@@ -358,7 +358,7 @@ impl Setup {
         ]);
     }
 
-    fn saved(&self) -> ObjectEdits {
+    pub(super) fn saved(&self) -> ObjectEdits {
         ObjectEdits::load(&self.dir).unwrap()
     }
 
@@ -373,6 +373,11 @@ impl Setup {
     /// The map metres of a `(lat, lon)`.
     fn position(&self, at: (f64, f64)) -> (f64, f64) {
         self.frame().to_map(at.0, at.1).unwrap()
+    }
+
+    /// Where the view of the test shows the map.
+    pub(super) fn focus(&self) -> Option<ViewFocus> {
+        self.fake.borrow().focus
     }
 
     /// The last build of the roads with `objects` among what it placed, out of sight of the roads: the map of these
@@ -1037,7 +1042,7 @@ fn a_general_model_on_a_generated_object_has_its_outline_and_no_port_ticks() {
 }
 
 /// The project with the models of a small game and the plants of Náves read.
-fn setup_with_the_models() -> Setup {
+pub(super) fn setup_with_the_models() -> Setup {
     let game = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     super::models::write_game(game.path());
@@ -1704,4 +1709,23 @@ fn a_click_on_a_box_whose_object_is_gone_selects_nothing_behind_it() {
     s.click_through(on_piece, ObjectKey::Built(gone), Modifiers::NONE);
     let level = s.h.state().selection.as_ref().map(|s| s.level);
     assert_eq!(level, Some(Level::Terrain));
+}
+
+/// The picture of a palace picked as one building, for the report of the task: `task-15a-palace.png` beside its brief.
+#[test]
+#[ignore = "writes a picture to look at"]
+fn picture_of_a_palace() {
+    let mut s = setup_with_the_models();
+    // three town houses wall to wall in the middle of the view: the parts of ONE building
+    let parts = [(0_u32, 620.0), (1, 629.5), (2, 639.0)];
+    s.with_built_objects(
+        parts
+            .iter()
+            .map(|&(slot, x)| a_building(building_part(900, slot), HOUSE, x, 550.0))
+            .collect(),
+    );
+    s.level(Key::Num7);
+    // a click on the last part selects the whole of it, outlined part by part
+    s.click(639.0, 553.0);
+    picture(s.h.state_mut(), "task-15a-palace.png", |_| {});
 }

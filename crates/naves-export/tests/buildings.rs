@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::warning::Warnings;
-use naves_core::buildings::BuildingId;
+use naves_core::buildings::{BuildingId, DropReason};
 use naves_core::catalog::Family;
 use naves_core::edits::{
     By, Height, HeightMode, NewModel, NewObjectEdit, NewShape, ObjectAction, ObjectEdits,
@@ -265,7 +265,20 @@ fn project(proj: &Path, opts: Opts) -> Project {
         ways.push((
             62,
             vec![320, 321, 322, 323, 320],
-            vec![("building", "church")],
+            vec![("building", "church"), ("name", "St. Nepomuk")],
+        ));
+        // a second church, told by its address rather than by a name
+        for (i, (x, y)) in chapel().into_iter().enumerate() {
+            put(325 + i64::try_from(i).unwrap(), x, y);
+        }
+        ways.push((
+            65,
+            vec![325, 326, 327, 328, 325],
+            vec![
+                ("building", "church"),
+                ("addr:street", "Kirchgasse"),
+                ("addr:housenumber", "7"),
+            ],
         ));
     }
     if opts.line {
@@ -1099,6 +1112,16 @@ fn church() -> [(f64, f64); 4] {
     ]
 }
 
+/// The corners of the second church of the forest: 20 m by 15 m around (500, 470).
+fn chapel() -> [(f64, f64); 4] {
+    [
+        (490.0, 462.5),
+        (510.0, 462.5),
+        (510.0, 477.5),
+        (490.0, 477.5),
+    ]
+}
+
 /// Whether `p` lies inside the ring `ring`.
 fn inside(ring: &[(f64, f64)], (px, py): (f64, f64)) -> bool {
     let mut in_it = false;
@@ -1925,6 +1948,63 @@ fn a_wish_without_openstreetmap_is_told() {
             .unwrap()
             .contains("way/20")
     );
+}
+
+#[test]
+fn what_is_not_placed_comes_with_its_name_kind_place_and_reason() {
+    // the two churches of the forest have no model in the install, the one the user wants back is still dropped, and
+    // the house the user takes away is no entry of the list at all
+    let map = Map::new(Opts {
+        forest: true,
+        ..ALL
+    });
+    map.with_buildings();
+    map.edit_house(ObjectAction::Deleted);
+    map.set_wanted("building/way/65/0");
+    let generated = map.generate(stages(true));
+    let stage = generated.buildings.as_ref().expect("the stage ran");
+    let not_placed = &stage.not_placed;
+    // what the user took away is no entry: Reset brings it back. It is still in `dropped`
+    assert!(
+        !not_placed.iter().any(|one| one.id == BuildingId::Way(20)),
+        "{not_placed:?}"
+    );
+    assert!(
+        stage
+            .dropped
+            .iter()
+            .any(|(id, reason)| *id == BuildingId::Way(20) && *reason == DropReason::UserDeleted),
+        "`dropped` keeps every reason: {:?}",
+        stage.dropped
+    );
+    // the church in the forest: named, a church, where it is, and no model of its kind
+    let church = not_placed
+        .iter()
+        .find(|one| one.id == BuildingId::Way(62))
+        .expect("the church is not placed");
+    assert_eq!(church.reason, DropReason::NoModel);
+    assert_eq!(church.name.as_deref(), Some("St. Nepomuk"));
+    assert_eq!(church.kind, "church");
+    assert!(
+        (church.at.0 - 560.0).abs() < 3.0 && (church.at.1 - 400.0).abs() < 3.0,
+        "the middle of it, as the projection of the map has it: {:?}",
+        church.at
+    );
+    assert!(!church.wanted, "nobody asked for this one");
+    // the second church is told by its address, and it is the one that is wanted back
+    let second = not_placed
+        .iter()
+        .find(|one| one.id == BuildingId::Way(65))
+        .expect("the second church is not placed");
+    assert_eq!(second.name.as_deref(), Some("Kirchgasse 7"));
+    assert_eq!(second.reason, DropReason::NoModel);
+    assert!(
+        second.wanted,
+        "the wish was there before the build, and it was dropped all the same"
+    );
+    // named ones first, by name: "Kirchgasse 7" before "St. Nepomuk"
+    let names: Vec<Option<&str>> = not_placed.iter().map(|one| one.name.as_deref()).collect();
+    assert_eq!(names, vec![Some("Kirchgasse 7"), Some("St. Nepomuk")]);
 }
 
 #[test]

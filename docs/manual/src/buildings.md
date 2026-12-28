@@ -147,7 +147,9 @@ object = "building/way/1234/0"
 by = "user"
 ```
 
-Over [MCP](mcp.md) the same is `object_edit` with the action `wanted`. A wish for a building that
+Over [MCP](mcp.md) the same is `object_edit` with the action `wanted`, and in the editor it is the row of the building
+under **Buildings not placed** with its button **Bring back** ([the GUI](gui.md#buildings-the-build-did-not-place)); the
+build places it when the roads are generated again (**Ctrl+R**). A wish for a building that
 OpenStreetMap no longer has is a warning of the build, and a building you have also moved is placed where you put it.
 
 ## Moving, turning, replacing and deleting one

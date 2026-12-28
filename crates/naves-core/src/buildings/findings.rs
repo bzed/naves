@@ -95,6 +95,17 @@ fn what_it_is(category: Option<Category>) -> &'static str {
     }
 }
 
+/// What a building is in plain words, without the article a finding puts in front of it: `house`, `barn`,
+/// `office building`, and `building` where the plan did not get as far as saying what it would be built as.
+#[must_use]
+pub fn kind_words(category: Option<Category>) -> &'static str {
+    let words = what_it_is(category);
+    words
+        .strip_prefix("a ")
+        .or_else(|| words.strip_prefix("an "))
+        .unwrap_or(words)
+}
+
 /// Why the install has no model for a building of `category`, in plain words, as a clause of a finding: what a model
 /// of a category is differs, and a palace is none of the category at all.
 fn no_model_clause(category: Option<Category>) -> String {

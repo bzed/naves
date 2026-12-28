@@ -34,7 +34,7 @@ mod edits;
 
 pub use edits::{UserSite, UserSites, user_sites};
 pub use face::{best_yaw, centre_at, footprint, fronts, palace_places, palace_shape, zero_at};
-pub use findings::{FindingsInput, findings};
+pub use findings::{FindingsInput, findings, kind_words};
 pub use ground::{
     EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, PAD_M, Placed,
     ROAD_HOLD_M, SLOPE, SLOPE_REACH_M, Seat, check, held_ground, move_max_m, pads_moved,
