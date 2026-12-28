@@ -453,8 +453,8 @@ const DRIVEWAY_MIN_M: f64 = 2.0;
 /// A cut end that is no point of the feature gets a node id of its own, as in [`cut_driveways`], and the points that
 /// stay keep theirs. Answers how many driveways it cut.
 ///
-/// What keeps a path free of trees has to be made again after this: [`crate::surround::path_surroundings`] has the
-/// paths as they are now.
+/// What keeps a path free of trees, and the lines the forest closes over, have to be made again after this:
+/// [`crate::surround::paths_as_built`] has the paths as they are now.
 #[must_use]
 pub fn cut_at_walls(features: &mut Vec<Feature>, walls: &[&[Point]], roads: &[BuiltLine]) -> usize {
     let mut next = ends_taken(features);
@@ -480,11 +480,6 @@ pub fn cut_at_walls(features: &mut Vec<Feature>, walls: &[&[Point]], roads: &[Bu
         };
         if to - from < DRIVEWAY_MIN_M {
             return false;
-        }
-        if from <= 0.0 && to >= total {
-            // a wall at the very end of it: nothing to cut
-            cut -= 1;
-            return true;
         }
         let (points, nodes) = cut_run(feature, from, to, &mut next);
         feature.points = points;
