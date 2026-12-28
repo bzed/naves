@@ -103,6 +103,7 @@ use naves_core::rail::point_along;
 use naves_core::roadnet::{RoadGraph, build_graph, chains, polyline_length, split_rails};
 use naves_core::stop::Stop;
 use naves_core::surface::SurfaceClass;
+use naves_core::surround::{BuiltLine, LineKind as MapKind};
 use naves_core::validate::{Rule, Violation};
 use naves_export::building_catalog::BuildingCatalog;
 use naves_export::generate::{BuiltSpan, Generated, Stages, StreetPieces, generate_with};
@@ -1189,8 +1190,6 @@ fn print_placed(
     placed
 }
 
-/// The two steps of the stage on the whole map, as the build will call them: `plan` and `place`, with the ground, the
-/// models and the lots as built, and the figures of both.
 /// What the buildings change around them (design 6.7 and 6.9), in one build of the project with the buildings, the power
 /// lines and the vegetation on: the driveways that end at a wall, the wires over a roof, the plants in front of a door,
 /// the poles the lines moved or added and the time of the power stage.
@@ -1279,16 +1278,18 @@ fn walls(dir: &Path) -> Result<()> {
         .get("stage.power")
         .map_or(0.0, |stat| stat.total.as_secs_f64());
     println!("power stage: {power_s:.1} s");
-    driveways_at_walls(&inputs, &project, &tools, &stage.buildings, cell_m)
+    driveways_at_walls(&inputs, &project, &tools, &out, cell_m)
 }
 
-/// The driveways of the plan, and what the walls of the buildings that stand make of them: how many stay whole, how many
-/// end at a wall and how many go, with their metres.
+/// The driveways of the plan, and what the walls of the buildings that stand made of them in the build: how many stay
+/// whole, how many end at a wall and how many go, with their metres, and how many of those the build cut have both ends
+/// within a metre of a built road or of another path — there the part behind the house goes too, although a way of its
+/// own reaches that end.
 fn driveways_at_walls(
     inputs: &Inputs,
     project: &Project,
     tools: &Tools,
-    buildings: &[PlacedBuilding],
+    out: &Generated,
     cell_m: f64,
 ) -> Result<()> {
     let catalog = BuildingCatalog::open(&tools.dayz_server, &tools.cache_dir)?;
@@ -1297,38 +1298,94 @@ fn driveways_at_walls(
     // the driveways the plan keeps: what stays of them before a wall is looked at
     let mut features = inputs.features.clone();
     naves_core::buildings::network::cut_driveways(&mut features, &plan.changes);
-    let planned: BTreeMap<String, f64> = features
+    let planned: BTreeMap<String, Vec<(f64, f64)>> = features
         .iter()
         .filter(|f| matches!(f.kind, FeatureKind::Path { street: true, .. }))
-        .map(|f| (f.id.clone(), polyline_length(&f.points)))
+        .map(|f| (f.id.clone(), f.points.clone()))
         .collect();
-    let walls: Vec<&[(f64, f64)]> = buildings
+    // what the build made of them: no cutting again, so the figures are those of the build
+    let left: BTreeMap<&str, f64> = out
+        .features
         .iter()
-        .map(|building| building.outline.as_slice())
+        .filter(|f| matches!(f.kind, FeatureKind::Path { .. }))
+        .map(|f| (f.id.as_str(), polyline_length(&f.points)))
         .collect();
-    let cut = naves_core::buildings::network::cut_at_walls(&mut features, &walls, &[]);
+    let ways = out
+        .surroundings
+        .as_ref()
+        .map_or(&[][..], |s| s.lines.as_slice());
     let mut whole = 0;
     let mut shorter = 0;
+    let mut gone = 0;
     let mut metres = 0.0;
-    for feature in &features {
-        let Some(&was) = planned.get(&feature.id) else {
-            continue;
+    let mut both = 0;
+    for (id, points) in &planned {
+        let planned_m = polyline_length(points);
+        let cut = match left.get(id.as_str()) {
+            Some(&now) if planned_m - now < 0.01 => {
+                whole += 1;
+                false
+            }
+            Some(&now) => {
+                shorter += 1;
+                metres += planned_m - now;
+                true
+            }
+            None => {
+                gone += 1;
+                true
+            }
         };
-        let now = polyline_length(&feature.points);
-        if was - now < 0.01 {
-            whole += 1;
-        } else {
-            shorter += 1;
-            metres += was - now;
+        if cut && reaches_a_way_twice(ways, points, id) {
+            both += 1;
         }
     }
-    let gone = planned.len().saturating_sub(whole + shorter);
     println!(
-        "driveways: {} kept by the plan, {whole} stay whole, {shorter} end at a wall ({metres:.0} m gone), {gone} \
-         go, {cut} cut",
-        planned.len()
+        "driveways: {} kept by the plan, {whole} stay whole, {shorter} end at a wall ({metres:.0} m gone), {gone} go, \
+         {both} of the {} cut come within {AT_A_WAY_M} m of a road or a path at both ends",
+        planned.len(),
+        shorter + gone
     );
     Ok(())
+}
+
+/// How near an end of a driveway counts as reaching a way, in map metres.
+const AT_A_WAY_M: f64 = 1.0;
+
+/// Whether both ends of `points` come within [`AT_A_WAY_M`] of a built road or of another path than `id`.
+fn reaches_a_way_twice(lines: &[BuiltLine], points: &[(f64, f64)], id: &str) -> bool {
+    let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+        return false;
+    };
+    [first, last]
+        .iter()
+        .all(|&end| reaches_a_way(lines, end, id))
+}
+
+/// Whether `at` comes within [`AT_A_WAY_M`] of a run of a built road or of another path than `id`.
+fn reaches_a_way(lines: &[BuiltLine], at: (f64, f64), id: &str) -> bool {
+    lines.iter().any(|line| {
+        matches!(line.kind, MapKind::Road | MapKind::Path)
+            && line.id != id
+            && line
+                .built
+                .iter()
+                .any(|run| distance_to_run(run, at) <= AT_A_WAY_M)
+    })
+}
+
+/// How far `at` is from the line `run`, or infinite for a line without a point.
+fn distance_to_run(run: &[(f64, f64)], at: (f64, f64)) -> f64 {
+    match run {
+        [only] => (at.0 - only.0).hypot(at.1 - only.1),
+        _ => run
+            .windows(2)
+            .filter_map(|pair| match pair {
+                &[a, b] => Some(segment_distance(at, a, b)),
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min),
+    }
 }
 
 /// Whether `p` lies inside the ring `ring`.
@@ -1342,6 +1399,8 @@ fn ring_holds(ring: &[(f64, f64)], (px, py): (f64, f64)) -> bool {
     inside
 }
 
+/// The two steps of the stage on the whole map, as the build will call them: `plan` and `place`, with the ground, the
+/// models and the lots as built, and the figures of both.
 fn stage(dir: &Path) -> Result<()> {
     let project = Project::load(dir)?;
     let tools = Tools::locate()?;
