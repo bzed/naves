@@ -1,0 +1,902 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! What the build says of its buildings (design 6.10): each finding of `naves_core::buildings::findings`, with a case
+//! that gives it and one just beside the limit that does not, the one finding of a building of several parts, and the
+//! order the findings come in.
+//!
+//! The plan, what stands and the terrain are made here by hand, so that a finding can be asked for exactly: the whole
+//! stage has its tests in `buildings_stage.rs` and in the build's own `naves-export/tests/buildings.rs`.
+
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    clippy::expect_used,
+    reason = "test code; failing loudly is the point, and the numbers are small"
+)]
+
+use std::collections::BTreeMap;
+
+use naves_core::buildings::network::RoadChanges;
+use naves_core::buildings::{
+    BuildingId, BuildingPlan, BuildingsBuilt, Category, DropReason, EarthReport, Fault,
+    FindingsInput, GroundFault, PlacedBuilding, Role, Site, UserSite, UserSites, findings,
+};
+use naves_core::flat::{Point, Rect};
+use naves_core::heightmap::Heightmap;
+use naves_core::surround::{KeepKind, Outline, Surroundings};
+use naves_core::validate::{Rule, Violation};
+
+#[path = "common/buildings.rs"]
+mod buildings;
+
+use buildings::{kept, site, terrain};
+
+const SIDE_M: f32 = 256.0;
+const CELL_M: f32 = 4.0;
+const EAST: Point = (1.0, 0.0);
+const HOUSE: &[(&str, &str)] = &[("building", "yes")];
+const CHURCH: &[(&str, &str)] = &[("building", "church"), ("name", "St. Peter")];
+
+fn flat(height: f64) -> Heightmap {
+    terrain(SIDE_M, CELL_M, |_, _| height)
+}
+
+/// The plan with nothing chosen: `roles` and `categories` are per site, `dropped` is what became of the rest.
+fn plan_of(
+    sites: &[Site],
+    roles: Vec<Role>,
+    categories: Vec<Option<Category>>,
+    dropped: Vec<(BuildingId, DropReason)>,
+) -> BuildingPlan<'static> {
+    BuildingPlan {
+        chosen: vec![None; sites.len()],
+        groups: Vec::new(),
+        changes: RoadChanges::default(),
+        dropped,
+        roles,
+        categories,
+    }
+}
+
+/// A building that stands: a house of 10 m by 6 m around `at`, with a door on its south side.
+fn placed_there(id: BuildingId, at: Point, model: &str, by_user: bool) -> PlacedBuilding {
+    let (a, b) = (10.0, 6.0);
+    let (x, y) = at;
+    let outline = vec![
+        (x - a, y - b),
+        (x + a, y - b),
+        (x + a, y + b),
+        (x - a, y + b),
+    ];
+    let front = Rect {
+        centre: (x, y - b - 1.0),
+        along: EAST,
+        half: (a, 1.0),
+    };
+    PlacedBuilding {
+        id,
+        slot: 0,
+        model: model.to_string(),
+        at,
+        yaw: 0.0,
+        zero_m: 100.0,
+        moved_m: 0.0,
+        gap_m: 0.0,
+        step_m: 0.0,
+        by_user,
+        outline,
+        fronts: vec![front],
+        height_m: 6.0,
+    }
+}
+
+/// What stands, as the findings read it: the terrain handed in is the one the buildings shaped.
+fn built_of(
+    buildings: Vec<PlacedBuilding>,
+    dropped: Vec<(BuildingId, DropReason)>,
+) -> BuildingsBuilt {
+    BuildingsBuilt {
+        buildings,
+        heightmap: flat(100.0),
+        dropped,
+        earth: EarthReport::default(),
+    }
+}
+
+/// The findings of a plan, what stands and the terrain, with an empty map as built and no user edit.
+fn told(plan: &BuildingPlan<'_>, sites: &[Site], built: &BuildingsBuilt) -> Vec<Violation> {
+    told_in(
+        plan,
+        sites,
+        built,
+        &[],
+        &Surroundings::default(),
+        &flat(100.0),
+        &UserSites::default(),
+    )
+}
+
+/// The findings, with everything they read given.
+fn told_in(
+    plan: &BuildingPlan<'_>,
+    sites: &[Site],
+    built: &BuildingsBuilt,
+    faults: &[(BuildingId, Fault)],
+    around: &Surroundings,
+    base: &Heightmap,
+    user: &UserSites,
+) -> Vec<Violation> {
+    findings(&FindingsInput {
+        plan,
+        sites,
+        built,
+        faults,
+        around,
+        base,
+        user,
+        map_m: f64::from(SIDE_M),
+    })
+}
+
+/// The findings of `rule`.
+fn of_rule(found: &[Violation], rule: Rule) -> Vec<&Violation> {
+    found.iter().filter(|v| v.rule == rule).collect()
+}
+
+// --- landmark_dropped
+
+#[test]
+fn a_landmark_without_room_is_told_with_its_name() {
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, CHURCH)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Landmark],
+        vec![Some(Category::Church)],
+        vec![(BuildingId::Way(7), DropReason::NoRoom)],
+    );
+    let found = told(&plan, &sites, &built_of(Vec::new(), plan.dropped.clone()));
+    let told_of_it = of_rule(&found, Rule::LandmarkDropped);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    let message = &told_of_it[0].message;
+    assert!(message.contains("St. Peter"), "{message}");
+    assert!(message.contains("way/7"), "{message}");
+    assert!(message.contains("a church"), "{message}");
+    assert!(message.contains("no room"), "{message}");
+}
+
+#[test]
+fn a_landmark_dropped_for_another_reason_is_no_finding() {
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, CHURCH)];
+    for reason in [
+        DropReason::Density,
+        DropReason::UserDeleted,
+        DropReason::NotYet,
+    ] {
+        let plan = plan_of(
+            &sites,
+            vec![Role::Landmark],
+            vec![Some(Category::Church)],
+            vec![(BuildingId::Way(7), reason)],
+        );
+        let found = told(&plan, &sites, &built_of(Vec::new(), plan.dropped.clone()));
+        assert!(
+            of_rule(&found, Rule::LandmarkDropped).is_empty(),
+            "{reason:?}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_building_that_is_no_landmark_is_dropped_in_silence() {
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![(BuildingId::Way(7), DropReason::NoRoom)],
+    );
+    let found = told(&plan, &sites, &built_of(Vec::new(), plan.dropped.clone()));
+    assert!(
+        of_rule(&found, Rule::LandmarkDropped).is_empty(),
+        "{found:?}"
+    );
+}
+
+// --- building_no_free_entrance
+
+#[test]
+fn a_house_with_no_free_door_is_told() {
+    let building = placed_there(BuildingId::Way(7), (100.0, 100.0), "house.p3d", false);
+    let front = building.fronts[0];
+    // water over the whole ground in front of the door
+    let mut around = Surroundings::default();
+    around.kept.push(kept(
+        KeepKind::WaterBank,
+        Outline::Ring {
+            outer: front.corners().to_vec(),
+            holes: Vec::new(),
+        },
+    ));
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 6.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![],
+    );
+    let built = built_of(vec![building], Vec::new());
+    let found = told_in(
+        &plan,
+        &sites,
+        &built,
+        &[],
+        &around,
+        &flat(100.0),
+        &UserSites::default(),
+    );
+    let told_of_it = of_rule(&found, Rule::BuildingNoFreeEntrance);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    assert!(told_of_it[0].message.contains("way/7"));
+    assert!(told_of_it[0].message.contains("house.p3d"));
+}
+
+#[test]
+fn a_door_on_a_street_is_free() {
+    let building = placed_there(BuildingId::Way(7), (100.0, 100.0), "house.p3d", false);
+    let front = building.fronts[0];
+    let mut around = Surroundings::default();
+    // the street the house stands along is no obstacle: houses stand along roads on purpose
+    around.kept.push(kept(
+        KeepKind::Road,
+        Outline::Strip {
+            line: front.corners()[0..2].to_vec(),
+            half_m: 3.5,
+        },
+    ));
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 6.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![],
+    );
+    let built = built_of(vec![building], Vec::new());
+    let found = told_in(
+        &plan,
+        &sites,
+        &built,
+        &[],
+        &around,
+        &flat(100.0),
+        &UserSites::default(),
+    );
+    assert!(
+        of_rule(&found, Rule::BuildingNoFreeEntrance).is_empty(),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_door_in_front_of_another_house_is_not_free() {
+    let first = placed_there(BuildingId::Way(7), (100.0, 100.0), "house.p3d", false);
+    let front = first.fronts[0];
+    // a second house over the ground in front of the first one's door
+    let mut second = placed_there(
+        BuildingId::Way(8),
+        (front.centre.0, front.centre.1 - 6.0),
+        "house.p3d",
+        false,
+    );
+    second.fronts.clear();
+    let sites = vec![
+        site(7, (100.0, 100.0), 10.0, 6.0, HOUSE),
+        site(8, (100.0, 88.0), 10.0, 6.0, HOUSE),
+    ];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main, Role::Main],
+        vec![Some(Category::House), Some(Category::House)],
+        vec![],
+    );
+    let built = built_of(vec![first, second], Vec::new());
+    let found = told(&plan, &sites, &built);
+    let told_of_it = of_rule(&found, Rule::BuildingNoFreeEntrance);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    assert!(told_of_it[0].message.contains("way/7"), "{found:?}");
+}
+
+#[test]
+fn a_door_off_the_map_is_not_free() {
+    // the door is 1 m in front of a wall at the very edge of the map
+    let building = placed_there(BuildingId::Way(7), (5.0, 6.0), "house.p3d", false);
+    let sites = vec![site(7, (5.0, 6.0), 10.0, 6.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![],
+    );
+    let built = built_of(vec![building], Vec::new());
+    let found = told(&plan, &sites, &built);
+    assert_eq!(
+        of_rule(&found, Rule::BuildingNoFreeEntrance).len(),
+        1,
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_palace_is_one_building_of_two_findings() {
+    // two parts of one building, each with its door on water: one finding, not two
+    let first = placed_there(BuildingId::Way(7), (100.0, 100.0), "palace_a.p3d", false);
+    let mut second = placed_there(BuildingId::Way(7), (120.0, 100.0), "palace_b.p3d", false);
+    second.slot = 1;
+    let fronts = [first.fronts[0], second.fronts[0]];
+    let mut around = Surroundings::default();
+    for front in fronts {
+        around.kept.push(kept(
+            KeepKind::WaterBank,
+            Outline::Ring {
+                outer: front.corners().to_vec(),
+                holes: Vec::new(),
+            },
+        ));
+    }
+    let sites = vec![site(7, (110.0, 100.0), 30.0, 6.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::Palace)],
+        vec![],
+    );
+    let built = built_of(vec![first, second], Vec::new());
+    let found = told_in(
+        &plan,
+        &sites,
+        &built,
+        &[],
+        &around,
+        &flat(100.0),
+        &UserSites::default(),
+    );
+    assert_eq!(
+        of_rule(&found, Rule::BuildingNoFreeEntrance).len(),
+        1,
+        "{found:?}"
+    );
+}
+
+// --- building_pad_at_limit
+
+/// The terrain before and after: one vertex under the house is raised by `moved`.
+fn pad_moved_by(moved: f64) -> (Heightmap, Heightmap) {
+    let base = flat(100.0);
+    let mut after = base.clone();
+    let col = (100.0 / f64::from(CELL_M)) as usize;
+    let row = (100.0 / f64::from(CELL_M)) as usize;
+    let vertex = row * usize::try_from(base.size).expect("a size") + col;
+    *after.h.get_mut(vertex).expect("a vertex") += moved as f32;
+    (base, after)
+}
+
+fn pad_findings(moved: f64, landmark: bool, by_user: bool) -> Vec<Violation> {
+    let (base, after) = pad_moved_by(moved);
+    let building = placed_there(BuildingId::Way(7), (100.0, 100.0), "house.p3d", by_user);
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 6.0, HOUSE)];
+    let role = if landmark { Role::Landmark } else { Role::Main };
+    let plan = plan_of(&sites, vec![role], vec![Some(Category::House)], vec![]);
+    let built = BuildingsBuilt {
+        buildings: vec![building],
+        heightmap: after,
+        dropped: Vec::new(),
+        earth: EarthReport::default(),
+    };
+    told_in(
+        &plan,
+        &sites,
+        &built,
+        &[],
+        &Surroundings::default(),
+        &base,
+        &UserSites::default(),
+    )
+}
+
+#[test]
+fn a_pad_is_told_at_its_limit_and_not_just_below_it() {
+    // MOVE_MAX_M is 2.5 m: 2.0 m of it stay clear of the limit, 2.01 m is within it
+    let at_limit = pad_findings(2.01, false, false);
+    let told_of_it = of_rule(&at_limit, Rule::BuildingPadAtLimit);
+    assert_eq!(told_of_it.len(), 1, "{at_limit:?}");
+    assert!(told_of_it[0].message.contains("2.01"), "{at_limit:?}");
+    assert!(told_of_it[0].message.contains("2.5"), "{at_limit:?}");
+    let just_below = pad_findings(2.0, false, false);
+    assert!(
+        of_rule(&just_below, Rule::BuildingPadAtLimit).is_empty(),
+        "{just_below:?}"
+    );
+}
+
+#[test]
+fn a_landmark_may_be_moved_further_and_is_told_beyond_3_5_m() {
+    let at_limit = pad_findings(3.51, true, false);
+    assert_eq!(
+        of_rule(&at_limit, Rule::BuildingPadAtLimit).len(),
+        1,
+        "{at_limit:?}"
+    );
+    // 3.5 m is within a landmark's earth, but not within a house's
+    let landmark_below = pad_findings(3.5, true, false);
+    assert!(
+        of_rule(&landmark_below, Rule::BuildingPadAtLimit).is_empty(),
+        "{landmark_below:?}"
+    );
+    let house_at_3_5 = pad_findings(3.5, false, false);
+    assert_eq!(
+        of_rule(&house_at_3_5, Rule::BuildingPadAtLimit).len(),
+        1,
+        "{house_at_3_5:?}"
+    );
+}
+
+#[test]
+fn a_building_the_user_put_may_be_moved_like_a_landmark() {
+    let at_limit = pad_findings(3.51, false, true);
+    assert_eq!(
+        of_rule(&at_limit, Rule::BuildingPadAtLimit).len(),
+        1,
+        "{at_limit:?}"
+    );
+    assert!(
+        of_rule(&pad_findings(3.5, false, true), Rule::BuildingPadAtLimit).is_empty(),
+        "the user's building is moved by 3.5 m"
+    );
+}
+
+// --- building_category_without_model
+
+#[test]
+fn a_category_without_a_model_is_told_once_at_its_lowest_id() {
+    let sites = vec![
+        site(9, (100.0, 100.0), 10.0, 8.0, CHURCH),
+        site(7, (140.0, 100.0), 10.0, 8.0, CHURCH),
+        site(8, (180.0, 100.0), 10.0, 8.0, CHURCH),
+    ];
+    let dropped: Vec<(BuildingId, DropReason)> = sites
+        .iter()
+        .map(|site| (site.id, DropReason::NoModel))
+        .collect();
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main; 3],
+        vec![Some(Category::Church); 3],
+        dropped.clone(),
+    );
+    let found = told(&plan, &sites, &built_of(Vec::new(), dropped));
+    let told_of_it = of_rule(&found, Rule::BuildingCategoryWithoutModel);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    let message = &told_of_it[0].message;
+    assert!(message.contains("3 buildings"), "{message}");
+    assert!(message.contains("church"), "{message}");
+    assert!(message.contains("way/7, way/8, way/9"), "{message}");
+    // at the lowest id
+    assert_eq!(
+        told_of_it[0].at,
+        (140.0, 100.0),
+        "the finding is not at the lowest id"
+    );
+}
+
+#[test]
+fn a_category_names_at_most_five_ids() {
+    let sites: Vec<Site> = (1..=7_i64)
+        .map(|n| site(n, (10.0 + 20.0 * n as f64, 100.0), 10.0, 8.0, CHURCH))
+        .collect();
+    let dropped: Vec<(BuildingId, DropReason)> = sites
+        .iter()
+        .map(|site| (site.id, DropReason::NoModel))
+        .collect();
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main; 7],
+        vec![Some(Category::Church); 7],
+        dropped.clone(),
+    );
+    let found = told(&plan, &sites, &built_of(Vec::new(), dropped));
+    let told_of_it = of_rule(&found, Rule::BuildingCategoryWithoutModel);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    let message = &told_of_it[0].message;
+    assert!(
+        message.contains("way/1, way/2, way/3, way/4, way/5"),
+        "{message}"
+    );
+    assert!(!message.contains("way/6"), "{message}");
+    assert!(message.contains("and 2 more"), "{message}");
+}
+
+#[test]
+fn a_dropped_building_of_a_category_with_a_model_is_no_finding() {
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![(BuildingId::Way(7), DropReason::NoRoom)],
+    );
+    let found = told(&plan, &sites, &built_of(Vec::new(), plan.dropped.clone()));
+    assert!(
+        of_rule(&found, Rule::BuildingCategoryWithoutModel).is_empty(),
+        "{found:?}"
+    );
+}
+
+// --- building_model_missing
+
+#[test]
+fn a_model_that_no_archive_has_is_told_for_a_building_on_the_map() {
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![],
+    );
+    let mut user = UserSites::default();
+    user.missing
+        .push((BuildingId::Way(7), "gone.p3d".to_string()));
+    // and one of a building that OpenStreetMap has no more: no place on the map, so no finding
+    user.missing
+        .push((BuildingId::Way(99), "gone.p3d".to_string()));
+    let built = built_of(
+        vec![placed_there(
+            BuildingId::Way(7),
+            (100.0, 100.0),
+            "house.p3d",
+            false,
+        )],
+        Vec::new(),
+    );
+    let found = told_in(
+        &plan,
+        &sites,
+        &built,
+        &[],
+        &Surroundings::default(),
+        &flat(100.0),
+        &user,
+    );
+    let told_of_it = of_rule(&found, Rule::BuildingModelMissing);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    let message = &told_of_it[0].message;
+    assert!(message.contains("way/7"), "{message}");
+    assert!(message.contains("gone.p3d"), "{message}");
+    assert!(message.contains("chosen anew"), "{message}");
+}
+
+#[test]
+fn a_wanted_building_that_openstreetmap_has_no_more_is_no_finding() {
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![],
+    );
+    let mut user = UserSites::default();
+    user.by_id.insert(BuildingId::Way(99), UserSite::Wanted);
+    let found = told_in(
+        &plan,
+        &sites,
+        &built_of(Vec::new(), Vec::new()),
+        &[],
+        &Surroundings::default(),
+        &flat(100.0),
+        &user,
+    );
+    assert!(found.is_empty(), "{found:?}");
+}
+
+// --- building_step
+
+fn step_findings(step: f64, gap: f64) -> Vec<Violation> {
+    let mut building = placed_there(BuildingId::Way(7), (100.0, 100.0), "house.p3d", true);
+    building.step_m = step;
+    building.gap_m = gap;
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 6.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![],
+    );
+    let built = built_of(vec![building], Vec::new());
+    told(&plan, &sites, &built)
+}
+
+#[test]
+fn a_step_of_the_users_building_is_told_above_fourty_centimetres() {
+    // 0.40 m is the highest step a model's own stairs may leave, 0.41 m is told
+    let at_limit = step_findings(0.41, 0.0);
+    let told_of_it = of_rule(&at_limit, Rule::BuildingStep);
+    assert_eq!(told_of_it.len(), 1, "{at_limit:?}");
+    assert!(told_of_it[0].message.contains("0.41 m"), "{at_limit:?}");
+    assert!(
+        told_of_it[0].message.contains("where the user put it"),
+        "{at_limit:?}"
+    );
+    let just_below = step_findings(0.4, 0.0);
+    assert!(
+        of_rule(&just_below, Rule::BuildingStep).is_empty(),
+        "{just_below:?}"
+    );
+}
+
+#[test]
+fn a_gap_under_the_foundation_is_told_above_five_centimetres() {
+    let at_limit = step_findings(0.0, 0.06);
+    assert_eq!(
+        of_rule(&at_limit, Rule::BuildingStep).len(),
+        1,
+        "{at_limit:?}"
+    );
+    assert!(at_limit[0].message.contains("0.06 m"), "{at_limit:?}");
+    assert!(
+        of_rule(&step_findings(0.0, 0.05), Rule::BuildingStep).is_empty(),
+        "0.05 m of a gap is no finding"
+    );
+}
+
+#[test]
+fn the_ground_under_the_users_building_is_told_as_a_step() {
+    let building = placed_there(BuildingId::Way(7), (100.0, 100.0), "house.p3d", true);
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 6.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![],
+    );
+    let built = built_of(vec![building], Vec::new());
+    let faults = [(
+        BuildingId::Way(7),
+        Fault::Ground(GroundFault::Hanging { gap_m: 0.9 }),
+    )];
+    let found = told_in(
+        &plan,
+        &sites,
+        &built,
+        &faults,
+        &Surroundings::default(),
+        &flat(100.0),
+        &UserSites::default(),
+    );
+    let told_of_it = of_rule(&found, Rule::BuildingStep);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    assert!(
+        told_of_it[0]
+            .message
+            .contains("a foundation 0.90 m in the air"),
+        "{found:?}"
+    );
+    // the user's own ground is no bug of Náves
+    assert!(of_rule(&found, Rule::BuildingCheck).is_empty(), "{found:?}");
+}
+
+// --- building_check
+
+#[test]
+fn a_building_of_ours_that_stands_wrong_is_a_bug_and_asks_for_a_report() {
+    let building = placed_there(BuildingId::Way(7), (100.0, 100.0), "house.p3d", false);
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 6.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![],
+    );
+    let built = built_of(vec![building], Vec::new());
+    let faults = [(BuildingId::Way(7), Fault::Overlap(BuildingId::Way(8)))];
+    let found = told_in(
+        &plan,
+        &sites,
+        &built,
+        &faults,
+        &Surroundings::default(),
+        &flat(100.0),
+        &UserSites::default(),
+    );
+    let told_of_it = of_rule(&found, Rule::BuildingCheck);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    let message = &told_of_it[0].message;
+    assert!(message.contains("overlaps the building way/8"), "{message}");
+    assert!(message.contains("bug of Náves"), "{message}");
+    assert!(message.contains("report"), "{message}");
+    // the fault in plain words, not as it is written in the code
+    assert!(!message.contains("Overlap"), "{message}");
+}
+
+#[test]
+fn a_building_the_user_put_that_stands_on_something_is_told_with_other_words() {
+    let building = placed_there(BuildingId::Way(7), (100.0, 100.0), "house.p3d", true);
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 6.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![],
+    );
+    let built = built_of(vec![building], Vec::new());
+    let faults = [(
+        BuildingId::Way(7),
+        Fault::On(naves_core::buildings::Obstacle::Water),
+    )];
+    let found = told_in(
+        &plan,
+        &sites,
+        &built,
+        &faults,
+        &Surroundings::default(),
+        &flat(100.0),
+        &UserSites::default(),
+    );
+    let told_of_it = of_rule(&found, Rule::BuildingCheck);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    let message = &told_of_it[0].message;
+    assert!(
+        message.contains("stands where the user put it"),
+        "{message}"
+    );
+    assert!(message.contains("too near water"), "{message}");
+    assert!(!message.contains("bug of Náves"), "{message}");
+}
+
+#[test]
+fn two_faults_of_one_building_are_one_finding() {
+    let first = placed_there(BuildingId::Way(7), (100.0, 100.0), "palace_a.p3d", false);
+    let mut second = placed_there(BuildingId::Way(7), (120.0, 100.0), "palace_b.p3d", false);
+    second.slot = 1;
+    let sites = vec![site(7, (110.0, 100.0), 30.0, 6.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::Palace)],
+        vec![],
+    );
+    let built = built_of(vec![first, second], Vec::new());
+    let faults = [
+        (
+            BuildingId::Way(7),
+            Fault::Ground(GroundFault::Buried { over_m: 0.4 }),
+        ),
+        (BuildingId::Way(7), Fault::Overlap(BuildingId::Way(8))),
+    ];
+    let found = told_in(
+        &plan,
+        &sites,
+        &built,
+        &faults,
+        &Surroundings::default(),
+        &flat(100.0),
+        &UserSites::default(),
+    );
+    assert_eq!(of_rule(&found, Rule::BuildingCheck).len(), 1, "{found:?}");
+}
+
+// --- the whole list
+
+#[test]
+fn nothing_to_tell_of_nothing() {
+    let sites: Vec<Site> = Vec::new();
+    let plan = plan_of(&sites, Vec::new(), Vec::new(), Vec::new());
+    let found = told(&plan, &sites, &built_of(Vec::new(), Vec::new()));
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn the_order_does_not_depend_on_the_order_of_the_input() {
+    let sites = vec![
+        site(9, (10.0, 100.0), 10.0, 8.0, CHURCH),
+        site(7, (60.0, 100.0), 10.0, 8.0, CHURCH),
+        site(8, (110.0, 100.0), 10.0, 8.0, HOUSE),
+        site(5, (160.0, 100.0), 10.0, 8.0, HOUSE),
+    ];
+    let dropped: Vec<(BuildingId, DropReason)> = vec![
+        (BuildingId::Way(9), DropReason::NoModel),
+        (BuildingId::Way(7), DropReason::NoModel),
+        (BuildingId::Way(5), DropReason::NoRoom),
+    ];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main, Role::Landmark, Role::Main, Role::Landmark],
+        vec![
+            Some(Category::Church),
+            Some(Category::Church),
+            Some(Category::House),
+            Some(Category::House),
+        ],
+        dropped.clone(),
+    );
+    let mut buildings = vec![
+        placed_there(BuildingId::Way(8), (110.0, 100.0), "house.p3d", false),
+        placed_there(BuildingId::Way(5), (160.0, 100.0), "house.p3d", false),
+    ];
+    let faults = [
+        (BuildingId::Way(8), Fault::Overlap(BuildingId::Way(5))),
+        (
+            BuildingId::Way(5),
+            Fault::On(naves_core::buildings::Obstacle::Lot),
+        ),
+    ];
+    let forward = told_in(
+        &plan,
+        &sites,
+        &built_of(buildings.clone(), dropped.clone()),
+        &faults,
+        &Surroundings::default(),
+        &flat(100.0),
+        &UserSites::default(),
+    );
+    // the same, backwards
+    buildings.reverse();
+    let mut back_dropped = dropped.clone();
+    back_dropped.reverse();
+    let mut back_faults = faults.to_vec();
+    back_faults.reverse();
+    let backward = told_in(
+        &plan,
+        &sites,
+        &built_of(buildings, back_dropped),
+        &back_faults,
+        &Surroundings::default(),
+        &flat(100.0),
+        &UserSites::default(),
+    );
+    assert_eq!(forward, backward, "the order of the input counts");
+    // and the rules come in their own order, each with its ids in the order of the ids
+    let rules: Vec<Rule> = forward.iter().map(|violation| violation.rule).collect();
+    let mut sorted = rules.clone();
+    sorted.sort_unstable();
+    assert_eq!(rules, sorted, "{forward:#?}");
+}
+
+#[test]
+fn what_a_finding_says_is_no_warning_any_more() {
+    // the build's warnings and the findings of the buildings are read in one place: nothing is told twice
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![],
+    );
+    let mut user = UserSites::default();
+    user.missing
+        .push((BuildingId::Way(7), "gone.p3d".to_string()));
+    let found = told_in(
+        &plan,
+        &sites,
+        &built_of(Vec::new(), Vec::new()),
+        &[],
+        &Surroundings::default(),
+        &flat(100.0),
+        &user,
+    );
+    assert_eq!(
+        of_rule(&found, Rule::BuildingModelMissing).len(),
+        1,
+        "{found:?}"
+    );
+    assert_eq!(
+        found.len(),
+        1,
+        "one finding, and no second telling: {found:?}"
+    );
+}
+
+/// The sites by id, for a test that looks one up.
+#[expect(dead_code, reason = "not every test needs it")]
+fn by_id(sites: &[Site]) -> BTreeMap<BuildingId, &Site> {
+    sites.iter().map(|site| (site.id, site)).collect()
+}

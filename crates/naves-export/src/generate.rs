@@ -12326,6 +12326,7 @@ pub(crate) fn generate_in_pool(
     // the buildings stand on the finished terrain and before the power lines: the ground they shape is the ground of
     // everything after them, and what stands is in the way of the poles and the plants
     let mut buildings: Option<BuildingStage> = None;
+    let mut building_findings: Vec<Violation> = Vec::new();
     let mut buildings_at = objects.len();
     if let (Some(found), Some(made), Some(around)) =
         (prepared.as_ref(), plan.as_ref(), around.as_mut())
@@ -12348,13 +12349,26 @@ pub(crate) fn generate_in_pool(
             project.map_size_m(),
             stop,
         )?;
+        // what the build tells of the buildings (design 6.10), before the terrain and the plan are handed on: the
+        // terrain as it is here is the one they shaped
+        building_findings =
+            naves_core::buildings::findings(&naves_core::buildings::FindingsInput {
+                plan: made,
+                sites: found.sites(),
+                built: &built,
+                faults: &faults,
+                around,
+                base: &heightmap,
+                user: found.user(),
+                map_m: project.map_size_m(),
+            });
         let (stage, shaped_terrain) = building_stage::finish(found, made, built, faults);
         heightmap = shaped_terrain;
         warnings.extend(stage.warnings.iter().cloned());
         // their objects come after the ones before them and before the poles, and what stands keeps its ground free
         // where the buildings of OpenStreetMap did
         buildings_at = objects.len();
-        building_stage::stand(&stage, around, &mut objects, &mut heights, &mut warnings);
+        building_stage::stand(&stage, around, &mut objects, &mut heights);
         // a building stands up to 60 m from its place, so a driveway that the plan keeps can run through one: it is cut
         // at the first wall before the paths are painted, the walkability checked and the plants placed, and what keeps
         // a path free of trees is that of the driveway as it is cut now
@@ -12823,6 +12837,11 @@ pub(crate) fn generate_in_pool(
         }
         if let Some(built) = power.as_ref().filter(|b| !b.violations.is_empty()) {
             violations.extend(built.violations.iter().cloned());
+            sort_violations(&mut violations);
+        }
+        // and the buildings' (design 6.10): what the build says of them, which its warnings do not say twice
+        if !building_findings.is_empty() {
+            violations.extend(building_findings.iter().cloned());
             sort_violations(&mut violations);
         }
         // what no real bridge can be: a deck end far above its ground, a road far below a deck, and a bridge that

@@ -1508,11 +1508,19 @@ fn a_house_with_a_gone_model_is_chosen_anew() {
         model: gone.to_string(),
     });
     let generated = map.generate(stages(true));
+    // a finding of the build, and no warning beside it: nothing is said twice
     assert!(
-        generated
+        generated.violations.iter().any(|violation| {
+            violation.rule == Rule::BuildingModelMissing && violation.message.contains("way/20")
+        }),
+        "{:?}",
+        generated.violations
+    );
+    assert!(
+        !generated
             .warnings
             .iter()
-            .any(|line| line.contains("chosen anew") && line.contains("way/20")),
+            .any(|line| line.contains("chosen anew")),
         "{:?}",
         generated.warnings
     );

@@ -212,6 +212,30 @@ fn hold_area(grid: Grid, held: &mut [bool], outer: &[Point], reach: f64) {
     );
 }
 
+/// The largest change of a height between `before` and `after` over the cells that come within [`PAD_M`] of `outline`,
+/// in metres: how far the ground under a building and around it was shaped. `None` where there is no grid to look at,
+/// or where the two maps are not of one size.
+#[must_use]
+pub fn pad_change_m(before: &Heightmap, after: &Heightmap, outline: &[Point]) -> Option<f64> {
+    let grid = Grid::of(before)?;
+    if after.h.len() != before.h.len() {
+        return None;
+    }
+    let mut worst: Option<f64> = None;
+    grid.cells(outline, PAD_M, |cell| {
+        for vertex in cell {
+            let (Some(&was), Some(&is)) = (before.h.get(vertex), after.h.get(vertex)) else {
+                continue;
+            };
+            let moved = (f64::from(is) - f64::from(was)).abs();
+            if moved.is_finite() && worst.is_none_or(|w| moved > w) {
+                worst = Some(moved);
+            }
+        }
+    });
+    worst
+}
+
 /// The steepest slope of the ground back to the terrain, rise per metre.
 pub const SLOPE: f64 = 1.0 / 1.5;
 /// How far from the pad the ground may be shaped, in map metres. The slope back to the terrain rises or falls by

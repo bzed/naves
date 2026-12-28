@@ -105,6 +105,31 @@ pub enum DropReason {
     NotYet,
 }
 
+impl DropReason {
+    /// The name of the reason in the report and in a finding, as snake case.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Density => "density",
+            Self::NoRoom => "no_room",
+            Self::NoHeight => "no_height",
+            Self::NoModel => "no_model",
+            Self::UserDeleted => "user_deleted",
+            Self::NotYet => "not_yet",
+        }
+    }
+
+    /// Every reason, in the order of the report.
+    pub const ALL: [DropReason; 6] = [
+        Self::Density,
+        Self::NoRoom,
+        Self::NoHeight,
+        Self::NoModel,
+        Self::UserDeleted,
+        Self::NotYet,
+    ];
+}
+
 /// Which buildings stand, as what, and what that changes on the roads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuildingPlan<'a> {
@@ -116,6 +141,12 @@ pub struct BuildingPlan<'a> {
     pub changes: RoadChanges,
     /// The buildings that are not chosen and why, by id.
     pub dropped: Vec<(BuildingId, DropReason)>,
+    /// The part each site plays, in the order of [`ReadSites::sites`], with a building the user wants back counted as a
+    /// landmark: what the findings and the report tell of a building that does not stand needs it too.
+    pub roles: Vec<Role>,
+    /// What each site would be built as, where the plan got that far, in the order of [`ReadSites::sites`]: `None` for
+    /// a site it never asked (one that is gone, or one of a village or a town).
+    pub categories: Vec<Option<Category>>,
 }
 
 /// The group each site belongs to, in the order of the sites.
@@ -293,6 +324,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
     let set = ModelSet::new(input.models);
     let mut chosen: Vec<Option<Chosen<'a>>> = vec![None; sites.len()];
     let mut dropped: Vec<(BuildingId, DropReason)> = Vec::new();
+    let mut categories: Vec<Option<Category>> = vec![None; sites.len()];
     for (i, site) in sites.iter().enumerate() {
         let (Some(group), Some(kind)) = (found.get(i).copied().flatten(), kinds.get(i).copied())
         else {
@@ -307,6 +339,9 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
             dwelling.get(i) == Some(&true),
             touches.get(i) == Some(&true),
         );
+        if let Some(slot) = categories.get_mut(i) {
+            *slot = Some(wanted);
+        }
         match input.user.by_id.get(&site.id) {
             Some(UserSite::Gone) => {
                 dropped.push((site.id, DropReason::UserDeleted));
@@ -412,5 +447,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         groups,
         changes,
         dropped,
+        roles,
+        categories,
     }
 }

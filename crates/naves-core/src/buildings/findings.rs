@@ -1,0 +1,577 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The findings about the buildings as built (design 6.10), for `build/report.json`: a landmark that was dropped, a
+//! building whose doors have no free ground, a pad at its limit, a category that no model of the install has, a model
+//! that an edit names and no archive has, a building the user put that stands with a step or with a foundation in the
+//! air, and a building that stands wrong where the user did not put it (a bug of Náves).
+//!
+//! What is here is a pure function of the plan, the buildings of OpenStreetMap, what stands, the map as built and the
+//! terrain before and after: the same input gives the same findings, in the order of the rules and then of the ids.
+
+use std::collections::BTreeMap;
+
+use super::ground::{GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, pad_change_m};
+use super::plan::{BuildingPlan, DropReason};
+use super::read::Site;
+use super::stage::{BuildingsBuilt, Fault, PlacedBuilding};
+use super::{BuildingId, Category, Obstacle, Role, UserSites};
+use crate::flat::{Point, Rect, overlap_area, push, smallest_rect};
+use crate::heightmap::Heightmap;
+use crate::surround::{KeepKind, Outline, Surroundings, ring_contains};
+use crate::validate::{Rule, Violation};
+
+/// How near to its limit a pad may be moved before the finding tells of it, in metres: one that is moved by more than
+/// its limit less this is at its limit.
+const PAD_NEAR_M: f64 = 0.5;
+/// The highest step at a door that is no finding, in metres (design 6.8).
+const STEP_MAX_M: f64 = 0.4;
+/// The widest gap between a foundation and the ground that is no finding, in metres (design 6.8).
+const GAP_MAX_M: f64 = 0.05;
+/// How many ids one finding of a category names.
+const NAMED_IDS: usize = 5;
+
+/// What [`findings`] reads: the plan, the buildings of OpenStreetMap, what stands, the map as built and the terrain
+/// before and after the buildings shaped it.
+pub struct FindingsInput<'a> {
+    /// What [`super::plan`] chose.
+    pub plan: &'a BuildingPlan<'a>,
+    /// The buildings of OpenStreetMap, in the order the plan read them: [`BuildingPlan::roles`] and
+    /// [`BuildingPlan::categories`] are in that order too.
+    pub sites: &'a [Site],
+    /// The buildings that stand, and what became of the rest.
+    pub built: &'a BuildingsBuilt,
+    /// What [`super::check_built`] found of the buildings that stand.
+    pub faults: &'a [(BuildingId, Fault)],
+    /// The roads, rails, water and lots as built, and the models the user placed.
+    pub around: &'a Surroundings,
+    /// The terrain as it was before any building.
+    pub base: &'a Heightmap,
+    /// What the user decided of the buildings.
+    pub user: &'a UserSites,
+    /// The side of the map, in map metres.
+    pub map_m: f64,
+}
+
+/// The name of a building in a finding: `way/7` or `relation/7`, as OpenStreetMap writes it.
+#[must_use]
+pub(super) fn name_of(id: BuildingId) -> String {
+    match id {
+        BuildingId::Way(n) => format!("way/{n}"),
+        BuildingId::Relation(n) => format!("relation/{n}"),
+    }
+}
+
+/// A building as a finding names it: `"Farm house" (way/7)`, or `way/7` where its tags say no name.
+fn label(site: &Site) -> String {
+    match site.tags.get("name") {
+        Some(name) if !name.trim().is_empty() => format!("\"{name}\" ({})", name_of(site.id)),
+        _ => name_of(site.id),
+    }
+}
+
+/// What a building is, for a finding: "a church", "a house", or "a building" where the plan did not get as far as
+/// saying what it would be built as.
+fn what_it_is(category: Option<Category>) -> String {
+    match category {
+        Some(category) => format!("a {}", category.id().replace('_', " ")),
+        None => "a building".to_string(),
+    }
+}
+
+/// Why a building is dropped, in plain words.
+fn why_dropped(reason: DropReason) -> &'static str {
+    match reason {
+        DropReason::Density => "the density limit of its group leaves no place for it",
+        DropReason::NoRoom => "there was no room for it",
+        DropReason::NoHeight => "nowhere within its reach was ground that takes it",
+        DropReason::NoModel => "no model of its category is in the install",
+        DropReason::UserDeleted => "the user took it away",
+        DropReason::NotYet => "villages and towns are not built yet",
+    }
+}
+
+/// What a building stands too near to, in plain words.
+fn obstacle_words(obstacle: Obstacle) -> &'static str {
+    match obstacle {
+        Obstacle::SmallRoad => "a small road",
+        Obstacle::MainRoad => "a main road",
+        Obstacle::RailBed => "a rail bed",
+        Obstacle::Water => "water",
+        Obstacle::Lot => "a lot",
+        Obstacle::Building => "another building",
+        Obstacle::PlacedModel => "a model the user placed",
+        Obstacle::Entrance => "the ground in front of a door",
+    }
+}
+
+/// Why the ground under a building is wrong, in plain words, as a clause.
+fn ground_words(fault: GroundFault) -> String {
+    match fault {
+        GroundFault::Buried { over_m } => {
+            format!("the ground stands {over_m:.2} m above its floor")
+        }
+        GroundFault::Hanging { gap_m } => format!("its foundation hangs {gap_m:.2} m in the air"),
+        GroundFault::NoData => "the ground under it is not on the map".to_string(),
+    }
+}
+
+/// Why the ground under a building is wrong, as what the building has.
+fn ground_thing(fault: GroundFault) -> String {
+    match fault {
+        GroundFault::Buried { over_m } => format!("the ground {over_m:.2} m above its floor"),
+        GroundFault::Hanging { gap_m } => format!("a foundation {gap_m:.2} m in the air"),
+        GroundFault::NoData => "no known ground under it".to_string(),
+    }
+}
+
+/// What is wrong with a building, in plain words.
+fn fault_words(fault: Fault) -> String {
+    match fault {
+        Fault::Overlap(other) => format!("it overlaps the building {}", name_of(other)),
+        Fault::On(obstacle) => format!("it stands too near {}", obstacle_words(obstacle)),
+        Fault::Ground(ground) => ground_words(ground),
+    }
+}
+
+/// The smallest rectangle around the corners of an outline, for the overlap of two buildings.
+fn walls(outline: &[Point]) -> Rect {
+    smallest_rect(outline).unwrap_or(Rect {
+        centre: outline.first().copied().unwrap_or((0.0, 0.0)),
+        along: (1.0, 0.0),
+        half: (0.0, 0.0),
+    })
+}
+
+/// The rectangle of a line piece, with no width.
+fn piece(a: Point, b: Point) -> Rect {
+    let way = (b.0 - a.0, b.1 - a.1);
+    let length = way.0.hypot(way.1);
+    Rect {
+        centre: (a.0.midpoint(b.0), a.1.midpoint(b.1)),
+        along: if length > 0.0 {
+            (way.0 / length, way.1 / length)
+        } else {
+            (1.0, 0.0)
+        },
+        half: (length / 2.0, 0.0),
+    }
+}
+
+/// Whether `outline` comes into `rect`: a piece of it crosses or touches the rectangle, a ring holds its middle, or one
+/// of the corners of a ring lies in it.
+fn meets(rect: &Rect, outline: &Outline) -> bool {
+    let near = |a: Point, b: Point, half: f64| push(rect, &piece(a, b), half).is_some();
+    match outline {
+        Outline::Strip { line, half_m } => {
+            let half = if half_m.is_finite() {
+                half_m.max(0.0)
+            } else {
+                0.0
+            };
+            line.iter().any(|&p| rect.distance(p) <= half)
+                || line.windows(2).any(|pair| match pair {
+                    &[a, b] => near(a, b, half),
+                    _ => false,
+                })
+        }
+        Outline::Ring { outer, .. } => {
+            ring_contains(outer, rect.centre)
+                || outer.iter().any(|&p| rect.contains(p))
+                || outer
+                    .iter()
+                    .copied()
+                    .zip(outer.iter().copied().cycle().skip(1))
+                    .any(|(a, b)| near(a, b, 0.0))
+        }
+    }
+}
+
+/// Whether what this kind of shape is keeps a front from being free: the deck of a road bridge, the bed or the deck of
+/// a railway, water, and a model the user placed. A road itself is no such thing, and a lot is none either: buildings
+/// stand along roads and beside car parks on purpose.
+fn blocks_a_front(kind: KeepKind) -> bool {
+    matches!(
+        kind,
+        KeepKind::Deck | KeepKind::RailBed | KeepKind::WaterBank | KeepKind::PlacedModel
+    )
+}
+
+/// Whether `front` meets nothing and lies on the map: the ground in front of a door that a player can walk on.
+fn front_is_free(
+    front: &Rect,
+    own: BuildingId,
+    walls_of: &[(BuildingId, Rect)],
+    blockers: &[Outline],
+    map_m: f64,
+) -> bool {
+    let on_map = front
+        .corners()
+        .iter()
+        .all(|&(x, y)| (0.0..=map_m).contains(&x) && (0.0..=map_m).contains(&y));
+    on_map
+        && !walls_of
+            .iter()
+            .any(|(id, other)| *id != own && overlap_area(front, other) > 0.0)
+        && !blockers.iter().any(|outline| meets(front, outline))
+}
+
+/// The buildings that stand, by id: a palace is one building of several parts.
+fn standing(built: &BuildingsBuilt) -> BTreeMap<BuildingId, Vec<&PlacedBuilding>> {
+    let mut found: BTreeMap<BuildingId, Vec<&PlacedBuilding>> = BTreeMap::new();
+    for building in &built.buildings {
+        found.entry(building.id).or_default().push(building);
+    }
+    found
+}
+
+/// A finding with the rule and the building it is about, for the order of the list.
+type Found = (Rule, BuildingId, Violation);
+
+/// One finding for a building, about `rule`, at `at`.
+fn told(rule: Rule, id: BuildingId, at: Point, message: String) -> Found {
+    (rule, id, Violation { rule, at, message })
+}
+
+/// The landmarks that were dropped, and the buildings the user wants back that were (design 6.9): where it was dropped
+/// for want of room, of ground or of a model.
+fn landmarks_dropped(input: &FindingsInput<'_>, index: &BTreeMap<BuildingId, usize>) -> Vec<Found> {
+    let mut found = Vec::new();
+    for (id, reason) in &input.built.dropped {
+        if !matches!(
+            reason,
+            DropReason::NoRoom | DropReason::NoHeight | DropReason::NoModel
+        ) {
+            continue;
+        }
+        let Some(&i) = index.get(id) else {
+            continue;
+        };
+        if input.plan.roles.get(i) != Some(&Role::Landmark) {
+            continue;
+        }
+        let Some(site) = input.sites.get(i) else {
+            continue;
+        };
+        let what = what_it_is(input.plan.categories.get(i).copied().flatten());
+        found.push(told(
+            Rule::LandmarkDropped,
+            *id,
+            site.rect.centre,
+            format!(
+                "The landmark {} ({what}) is dropped: {}",
+                label(site),
+                why_dropped(*reason)
+            ),
+        ));
+    }
+    found
+}
+
+/// The buildings of which no door has free ground in front of it (design 6.7).
+fn no_free_entrances(
+    input: &FindingsInput<'_>,
+    buildings: &BTreeMap<BuildingId, Vec<&PlacedBuilding>>,
+) -> Vec<Found> {
+    let walls_of: Vec<(BuildingId, Rect)> = buildings
+        .iter()
+        .map(|(id, parts)| {
+            let outline = parts.first().map_or(&[][..], |part| &part.outline[..]);
+            (*id, walls(outline))
+        })
+        .collect();
+    let blockers: Vec<Outline> = input
+        .around
+        .kept
+        .iter()
+        .filter(|shape| blocks_a_front(shape.kind))
+        .map(|shape| shape.outline.clone())
+        .collect();
+    let mut found = Vec::new();
+    for (id, parts) in buildings {
+        let fronts: Vec<Rect> = parts
+            .iter()
+            .flat_map(|part| part.fronts.iter().copied())
+            .collect();
+        if fronts.is_empty() {
+            continue;
+        }
+        if fronts
+            .iter()
+            .any(|front| front_is_free(front, *id, &walls_of, &blockers, input.map_m))
+        {
+            continue;
+        }
+        let Some(part) = parts.first() else {
+            continue;
+        };
+        found.push(told(
+            Rule::BuildingNoFreeEntrance,
+            *id,
+            part.at,
+            format!(
+                "No door of the building {} ({}) has free ground in front of it: a rail bed, water, a bridge deck, \
+                 another building or a model the user placed is in front of each of them",
+                name_of(*id),
+                part.model
+            ),
+        ));
+    }
+    found
+}
+
+/// The buildings whose pad was moved nearly as far as a house or a landmark may be moved (design 6.8, step 3).
+fn pads_at_their_limit(
+    input: &FindingsInput<'_>,
+    index: &BTreeMap<BuildingId, usize>,
+    buildings: &BTreeMap<BuildingId, Vec<&PlacedBuilding>>,
+) -> Vec<Found> {
+    let mut found = Vec::new();
+    for (id, parts) in buildings {
+        let moved = parts
+            .iter()
+            .filter_map(|part| pad_change_m(input.base, &input.built.heightmap, &part.outline))
+            .fold(None::<f64>, |worst, moved| {
+                Some(worst.map_or(moved, |w| w.max(moved)))
+            });
+        let Some(moved) = moved else {
+            continue;
+        };
+        let landmark = index
+            .get(id)
+            .is_some_and(|&i| input.plan.roles.get(i) == Some(&Role::Landmark));
+        let by_user = parts.iter().any(|part| part.by_user);
+        let limit = if landmark || by_user {
+            MOVE_MAX_LANDMARK_M
+        } else {
+            MOVE_MAX_M
+        };
+        let clear = limit - PAD_NEAR_M;
+        if moved <= clear {
+            continue;
+        }
+        let Some(part) = parts.first() else {
+            continue;
+        };
+        found.push(told(
+            Rule::BuildingPadAtLimit,
+            *id,
+            part.at,
+            format!(
+                "The ground under the building {} was moved by {moved:.2} m, beyond the {clear:.2} m that stay clear \
+                 of its {limit:.1} m limit",
+                name_of(*id)
+            ),
+        ));
+    }
+    found
+}
+
+/// One finding for each category that no model of the install has, at the building of it with the lowest id
+/// (design 6.10).
+fn categories_without_a_model(
+    input: &FindingsInput<'_>,
+    index: &BTreeMap<BuildingId, usize>,
+) -> Vec<Found> {
+    let mut of_category: BTreeMap<&'static str, Vec<(BuildingId, Point)>> = BTreeMap::new();
+    for (id, reason) in &input.built.dropped {
+        if *reason != DropReason::NoModel {
+            continue;
+        }
+        let Some(&i) = index.get(id) else {
+            continue;
+        };
+        let Some(category) = input.plan.categories.get(i).copied().flatten() else {
+            continue;
+        };
+        let at = input
+            .sites
+            .get(i)
+            .map_or((0.0, 0.0), |site| site.rect.centre);
+        of_category
+            .entry(category.id())
+            .or_default()
+            .push((*id, at));
+    }
+    let mut found = Vec::new();
+    for (category, mut buildings) in of_category {
+        buildings.sort_by_key(|(id, _)| *id);
+        let Some(&(first, at)) = buildings.first() else {
+            continue;
+        };
+        let named: Vec<String> = buildings
+            .iter()
+            .take(NAMED_IDS)
+            .map(|(id, _)| name_of(*id))
+            .collect();
+        let rest = match buildings.len().checked_sub(NAMED_IDS) {
+            Some(more @ 1..) => format!(" and {more} more"),
+            _ => String::new(),
+        };
+        let count = match buildings.len() {
+            1 => "One building".to_string(),
+            n => format!("{n} buildings"),
+        };
+        let are = if buildings.len() == 1 { "is" } else { "are" };
+        found.push(told(
+            Rule::BuildingCategoryWithoutModel,
+            first,
+            at,
+            format!(
+                "{count} of the category {category} {are} dropped, as no model of it is in the install: {}{rest}",
+                named.join(", ")
+            ),
+        ));
+    }
+    found
+}
+
+/// The buildings an edit gives a model that is in no archive (design 6.9): they are chosen anew.
+fn models_missing(input: &FindingsInput<'_>, index: &BTreeMap<BuildingId, usize>) -> Vec<Found> {
+    let mut found = Vec::new();
+    for (id, model) in &input.user.missing {
+        // a building that OpenStreetMap has no more is a warning of the build, not a finding: it has no place on the
+        // map
+        let Some(&i) = index.get(id) else {
+            continue;
+        };
+        let Some(site) = input.sites.get(i) else {
+            continue;
+        };
+        found.push(told(
+            Rule::BuildingModelMissing,
+            *id,
+            site.rect.centre,
+            format!(
+                "The edit of {} names the model {model}, which is in no archive of the game or of the project's mods: \
+                 the building is chosen anew",
+                label(site)
+            ),
+        ));
+    }
+    found
+}
+
+/// The buildings the user put that stand with a step at a door or with a foundation in the air (design 6.9): they stand
+/// where the user put them, and that is what the finding says.
+fn steps_of_user_buildings(
+    input: &FindingsInput<'_>,
+    buildings: &BTreeMap<BuildingId, Vec<&PlacedBuilding>>,
+) -> Vec<Found> {
+    let mut ground_of: BTreeMap<BuildingId, Vec<String>> = BTreeMap::new();
+    for (id, fault) in input.faults {
+        if let Fault::Ground(ground) = fault {
+            ground_of
+                .entry(*id)
+                .or_default()
+                .push(ground_thing(*ground));
+        }
+    }
+    let mut found = Vec::new();
+    for (id, parts) in buildings {
+        if !parts.iter().any(|part| part.by_user) {
+            continue;
+        }
+        let step = parts.iter().map(|part| part.step_m).fold(0.0_f64, f64::max);
+        let gap = parts.iter().map(|part| part.gap_m).fold(0.0_f64, f64::max);
+        let ground = ground_of.remove(id).unwrap_or_default();
+        let step_told = step > STEP_MAX_M;
+        let gap_told = gap > GAP_MAX_M;
+        if !(step_told || gap_told || !ground.is_empty()) {
+            continue;
+        }
+        let Some(part) = parts.first() else {
+            continue;
+        };
+        let mut what = Vec::new();
+        if step_told {
+            what.push(format!("a step of {step:.2} m at a door"));
+        }
+        if gap_told {
+            what.push(format!("a gap of {gap:.2} m under its foundation"));
+        }
+        what.extend(ground);
+        found.push(told(
+            Rule::BuildingStep,
+            *id,
+            part.at,
+            format!(
+                "The building {} ({}) has {}: it stands where the user put it, its ground shaped by as much as a \
+                 landmark's earth goes",
+                name_of(*id),
+                part.model,
+                what.join(", ")
+            ),
+        ));
+    }
+    found
+}
+
+/// What is wrong with the buildings that stand where the user did not put them: a bug of Náves (design 6.10). A
+/// building the user put is told with other words, as no other check of the build looks at one.
+fn checks(
+    input: &FindingsInput<'_>,
+    buildings: &BTreeMap<BuildingId, Vec<&PlacedBuilding>>,
+) -> Vec<Found> {
+    // the fault each building is told of: the first one that is no ground of a building the user put, which is a
+    // `building_step`
+    let mut first_of: BTreeMap<BuildingId, Fault> = BTreeMap::new();
+    for (id, fault) in input.faults {
+        let by_user = buildings
+            .get(id)
+            .is_some_and(|parts| parts.iter().any(|part| part.by_user));
+        if by_user && matches!(fault, Fault::Ground(_)) {
+            continue;
+        }
+        first_of.entry(*id).or_insert(*fault);
+    }
+    let mut found = Vec::new();
+    for (id, fault) in &first_of {
+        let Some(parts) = buildings.get(id) else {
+            continue;
+        };
+        let Some(part) = parts.first() else {
+            continue;
+        };
+        let what = fault_words(*fault);
+        let message = if parts.iter().any(|part| part.by_user) {
+            format!(
+                "The building {} stands where the user put it, and there {what}; nothing of it is changed",
+                name_of(*id)
+            )
+        } else {
+            format!(
+                "The building {} was placed wrong: {what}. That is a bug of Náves; please report it with the project",
+                name_of(*id)
+            )
+        };
+        found.push(told(Rule::BuildingCheck, *id, part.at, message));
+    }
+    found
+}
+
+/// What the build tells of its buildings (design 6.10), in the order of the rules and then of the building ids: one
+/// finding a building, where the parts of a palace are one building.
+#[must_use]
+pub fn findings(input: &FindingsInput<'_>) -> Vec<Violation> {
+    let index: BTreeMap<BuildingId, usize> = input
+        .sites
+        .iter()
+        .enumerate()
+        .map(|(i, site)| (site.id, i))
+        .collect();
+    let buildings = standing(input.built);
+    let mut found: Vec<Found> = Vec::new();
+    found.extend(landmarks_dropped(input, &index));
+    found.extend(no_free_entrances(input, &buildings));
+    found.extend(pads_at_their_limit(input, &index, &buildings));
+    found.extend(categories_without_a_model(input, &index));
+    found.extend(models_missing(input, &index));
+    found.extend(steps_of_user_buildings(input, &buildings));
+    found.extend(checks(input, &buildings));
+    found.sort_by_key(|(rule, id, _)| (*rule, *id));
+    found
+        .into_iter()
+        .map(|(_, _, violation)| violation)
+        .collect()
+}

@@ -732,6 +732,46 @@ A hunting stand or feeding place of OpenStreetMap (`amenity=hunting_stand`, `ame
 place within 25 m of where it is mapped: a road, water, a building, a lot or the like is in the way, or, for a stand,
 the wires of a power line or an aerialway. It is left out. The finding names the OpenStreetMap element.
 
+## Buildings
+
+The findings of the buildings come from the build only: the buildings of OpenStreetMap are placed by `naves build`
+and in no road view, so the editor does not list them either. A building is told by its OpenStreetMap id, as
+`way/7` or `relation/7`.
+
+**`landmark_dropped` (warning)**
+A landmark, or a building you asked for under `[[wanted]]`, is not built: there was no room for it among the roads,
+the water and the other buildings, nowhere within its reach was ground that takes it, or no model of what it is in
+the install. The finding names the building, what it is and why.
+
+**`building_no_free_entrance` (warning)**
+No door of a building has free ground in front of it: a rail bed, water, a bridge deck, another building or a model
+you placed is in front of each of them. It is built all the same; move what stands in front of a door.
+
+**`building_pad_at_limit` (warning)**
+The ground under a building and 1.5 m around it was moved nearly as far as a house may be moved (2.5 m, and 4 m for
+a landmark or a building you placed): the site is steep or a neighbour is close. The finding gives the metres and the
+limit; a steeper one may be refused altogether.
+
+**`building_category_without_model` (warning)**
+Buildings of a category are dropped because the install has no model of it (a hospital, a station, ...). The finding
+names the category, how many of it were dropped and the first of their ids; one finding per category.
+
+**`building_model_missing` (warning)**
+An edit names a model that is in no archive of the game or of the project's mods, for a building that OpenStreetMap
+has. The building is chosen anew, as if the edit were not there; correct the model of the edit or take the mod it
+comes from into the project.
+
+**`building_step` (warning)**
+A building you placed stands with a step of more than 0.4 m at a door or with a gap of more than 5 cm under its
+foundation: it stands where you put it, on ground that was shaped as far as a landmark's earth goes, and nothing of it
+is moved. Move it to flatter ground or remove the edit.
+
+**`building_check` (warning)**
+A building stands wrong where you did not put it: two outlines overlap, or it stands nearer to a road, a rail bed,
+water or a lot than that keeps free, or the ground stands above its floor or its foundation hangs in the air. That is
+a bug of Náves; report it with the project. A building you placed yourself is told with other words, as nothing of it
+is changed.
+
 ## Roads
 
 **`.../structures_roads.pbo not found; the road pieces are read from the DayZ Server install`**

@@ -277,31 +277,22 @@ fn install_files(tools: &Tools, project: &Project) -> Result<(GameFiles, Vec<Str
     Ok(GameFiles::open(&tools.dayz_server, &resolved)?)
 }
 
-/// What the user's edits are worth as a warning, one line per kind: a model that no archive has, an edit of one part of
-/// a building, and a building wanted back that OpenStreetMap does not have any more. None of them stops the build.
+/// What the user's edits are worth as a warning, one line per kind: an edit of one part of a building, and a model
+/// that no archive has for a building that OpenStreetMap does not have any more. None of them stops the build.
+///
+/// A missing model for a building that is on the map is no warning: it is the finding `building_model_missing`
+/// (design 6.10), and nothing is said twice.
 fn edit_warnings(user: &UserSites, sites: &[Site]) -> Vec<String> {
     let mut warnings = Vec::new();
     let known: BTreeSet<BuildingId> = sites.iter().map(|site| site.id).collect();
-    // a missing model of two edits: one of a building that stands, which is then chosen anew, and one of a building that
-    // OpenStreetMap has no more, which stands nowhere at all
-    let mut anew: Vec<String> = Vec::new();
-    let mut nowhere: Vec<String> = Vec::new();
-    for (id, model) in &user.missing {
-        let listed = format!("{} as {model}", name_of(*id));
-        if known.contains(id) {
-            anew.push(listed);
-        } else {
-            nowhere.push(listed);
-        }
-    }
-    if !anew.is_empty() {
-        warnings.push(format!(
-            "{} building(s) are edited to a model that is in no archive of the game or the mods: {}; they are chosen \
-             anew",
-            anew.len(),
-            anew.join(", ")
-        ));
-    }
+    // a missing model of a building that OpenStreetMap has no more stands nowhere at all: it has no place on the map
+    // to be a finding at
+    let nowhere: Vec<String> = user
+        .missing
+        .iter()
+        .filter(|(id, _)| !known.contains(id))
+        .map(|(id, model)| format!("{} as {model}", name_of(*id)))
+        .collect();
     if !nowhere.is_empty() {
         warnings.push(format!(
             "{} edit(s) are of a building that OpenStreetMap has no more and name a model that is in no archive of the \
@@ -407,16 +398,16 @@ pub fn place_all(
 }
 
 /// The buildings that stand as objects of the world, after the objects before them and before the poles: their objects
-/// and the height of their origin, what is kept free of trees and bushes where they stand, what the build says of them,
-/// and the line it logs at the end.
+/// and the height of their origin, what is kept free of trees and bushes where they stand, and the line it logs at the
+/// end.
 ///
-/// A building that stood wrong is a bug of Náves, unless the user put it there: it stands as it is then.
+/// What is wrong with a building is the finding `building_check`, or `building_step` for one the user put
+/// ([`naves_core::buildings::findings`]), not a warning: nothing is said twice.
 pub fn stand(
     stage: &BuildingStage,
     around: &mut Surroundings,
     objects: &mut Vec<PlacedObject>,
     heights: &mut Vec<f32>,
-    warnings: &mut Vec<String>,
 ) {
     for building in &stage.buildings {
         objects.push(PlacedObject {
@@ -432,19 +423,6 @@ pub fn stand(
     // what stands keeps its ground free now, where the buildings of OpenStreetMap did, and the ground in front of its
     // doors too
     around.kept.extend(kept_rings(&stage.buildings));
-    for (id, fault) in &stage.faults {
-        let by_user = stage
-            .buildings
-            .iter()
-            .any(|building| building.id == *id && building.by_user);
-        if !by_user {
-            warnings.push(format!(
-                "the building {} was placed wrong ({fault:?}): that is a bug of Náves; please report it with the \
-                 project",
-                name_of(*id)
-            ));
-        }
-    }
     // a building has several parts where it has several models: the ones that stand are counted, not the parts
     let standing: BTreeSet<BuildingId> = stage.buildings.iter().map(|b| b.id).collect();
     let dropped = stage.dropped.len();

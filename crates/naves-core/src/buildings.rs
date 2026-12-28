@@ -12,6 +12,7 @@
 //! author's zero. A [`Point`] is (x, z).
 
 mod face;
+mod findings;
 mod ground;
 mod group;
 mod models;
@@ -32,6 +33,7 @@ mod edits;
 
 pub use edits::{UserSite, UserSites, user_sites};
 pub use face::{best_yaw, centre_at, footprint, fronts, palace_places, palace_shape, zero_at};
+pub use findings::{FindingsInput, findings};
 pub use ground::{
     EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, PAD_M, Placed,
     ROAD_HOLD_M, SLOPE, SLOPE_REACH_M, Seat, check, held_ground,
@@ -219,6 +221,40 @@ pub enum Category {
     Palace,
     /// Anything else; never chosen by itself.
     Special,
+}
+
+impl Category {
+    /// The name of the category in a finding and in the report, as snake case.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::House => "house",
+            Self::RowHouse => "row_house",
+            Self::Apartment => "apartment",
+            Self::Shop => "shop",
+            Self::Office => "office",
+            Self::Hotel => "hotel",
+            Self::Church => "church",
+            Self::Chapel => "chapel",
+            Self::School => "school",
+            Self::Hospital => "hospital",
+            Self::FireStation => "fire_station",
+            Self::Police => "police",
+            Self::Barn => "barn",
+            Self::Stable => "stable",
+            Self::Greenhouse => "greenhouse",
+            Self::Workshop => "workshop",
+            Self::Warehouse => "warehouse",
+            Self::Industrial => "industrial",
+            Self::Garage => "garage",
+            Self::Shed => "shed",
+            Self::Hut => "hut",
+            Self::Station => "station",
+            Self::Castle => "castle",
+            Self::Palace => "palace",
+            Self::Special => "special",
+        }
+    }
 }
 
 /// Where a building looks at home.
