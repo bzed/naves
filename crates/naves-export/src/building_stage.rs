@@ -18,7 +18,7 @@ use naves_core::buildings::network::{
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingsBuilt, DropReason, EarthReport, Fault, Group,
     PlaceInput, PlacedBuilding, PlanInput, ReadSites, Site, SkippedSites, UserSite, UserSites,
-    centre_at, check_built, footprint, held_ground, place, plan, read_sites, user_sites,
+    centre_at, check_built, footprint, held_ground, name_of, place, plan, read_sites, user_sites,
 };
 use naves_core::catalog::same_model;
 use naves_core::edits::{WayEdits, apply_way_edits};
@@ -516,13 +516,4 @@ pub fn drop_counts(dropped: &[(BuildingId, DropReason)]) -> BTreeMap<&'static st
         *counts.entry(name).or_default() += 1;
     }
     counts
-}
-
-/// The name of a building in a message: `way/7` or `relation/7`, as OpenStreetMap writes it.
-#[must_use]
-pub fn name_of(building: BuildingId) -> String {
-    match building {
-        BuildingId::Way(n) => format!("way/{n}"),
-        BuildingId::Relation(n) => format!("relation/{n}"),
-    }
 }

@@ -21,7 +21,7 @@ use super::network::{Extent, RoadRule, WallCuts};
 use super::plan::{BuildingPlan, DropReason};
 use super::read::{Site, SkippedSites};
 use super::stage::PlacedBuilding;
-use super::{BuildingId, Group, GroupKind, Role};
+use super::{BuildingId, Group, GroupKind, Role, name_of};
 use crate::features::{Feature, FeatureKind};
 use crate::roadnet::{RoadGraph, polyline_length};
 
@@ -306,14 +306,6 @@ fn counts_of(counts: &mut GroupCounts, dropped: &BTreeMap<String, usize>) {
             )
         })
         .collect();
-}
-
-/// The name of a building in the report: `way/7` or `relation/7`.
-fn name_of(id: BuildingId) -> String {
-    match id {
-        BuildingId::Way(n) => format!("way/{n}"),
-        BuildingId::Relation(n) => format!("relation/{n}"),
-    }
 }
 
 /// The value at `share` of a sorted list, by nearest rank — the first one that at least that share of the list is at or

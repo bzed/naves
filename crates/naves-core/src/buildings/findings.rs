@@ -11,11 +11,11 @@
 
 use std::collections::BTreeMap;
 
-use super::ground::{GroundFault, move_max_m};
+use super::ground::{GroundFault, STEP_M, TOLERANCE_M, move_max_m};
 use super::plan::{BuildingPlan, DropReason};
 use super::read::Site;
 use super::stage::{BuildingsBuilt, Fault, PlacedBuilding};
-use super::{BuildingId, Category, Obstacle, Role, UserSite, UserSites};
+use super::{BuildingId, Category, Obstacle, Role, UserSite, UserSites, name_of};
 use crate::flat::{Point, Rect, overlap_area, push, smallest_rect};
 use crate::surround::{KeepKind, Outline, Surroundings, ring_holds};
 use crate::validate::{Rule, Violation};
@@ -24,10 +24,6 @@ use crate::validate::{Rule, Violation};
 /// its limit less this is at its limit. What is nearer than that is counted in the report instead
 /// (`earth.near_limit`), as most pads of a hill are shaped up to their limit.
 const PAD_AT_LIMIT_M: f64 = 0.1;
-/// The highest step at a door that is no finding, in metres (design 6.8).
-const STEP_MAX_M: f64 = 0.4;
-/// The widest gap between a foundation and the ground that is no finding, in metres (design 6.8).
-const GAP_MAX_M: f64 = 0.05;
 /// How many ids one finding of a category names.
 const NAMED_IDS: usize = 5;
 
@@ -56,15 +52,6 @@ pub struct FindingsInput<'a> {
     pub user: &'a UserSites,
     /// The side of the map, in map metres.
     pub map_m: f64,
-}
-
-/// The name of a building in a finding: `way/7` or `relation/7`, as OpenStreetMap writes it.
-#[must_use]
-pub(super) fn name_of(id: BuildingId) -> String {
-    match id {
-        BuildingId::Way(n) => format!("way/{n}"),
-        BuildingId::Relation(n) => format!("relation/{n}"),
-    }
 }
 
 /// A building as a finding names it: `"Farm house" (way/7)`, or `way/7` where its tags say no name.
@@ -612,8 +599,9 @@ fn steps_of_user_buildings(
         let step = parts.iter().map(|part| part.step_m).fold(0.0_f64, f64::max);
         let gap = parts.iter().map(|part| part.gap_m).fold(0.0_f64, f64::max);
         let ground = ground_of.remove(id).unwrap_or_default();
-        let step_told = step > STEP_MAX_M;
-        let gap_told = gap > GAP_MAX_M;
+        // the same limits as the check of the ground of every building that stands (design 6.8)
+        let step_told = step > STEP_M;
+        let gap_told = gap > TOLERANCE_M;
         if !(step_told || gap_told || !ground.is_empty()) {
             continue;
         }

@@ -294,7 +294,7 @@ const CLEAR_LOW_M: f64 = 0.02;
 /// How far the foundation reaches into the ground.
 const INTO_GROUND_M: f64 = 0.2;
 /// The highest step at a door.
-const STEP_M: f64 = 0.4;
+pub(super) const STEP_M: f64 = 0.4;
 /// The least room between the bounds on flat ground.
 const ROOM_M: f64 = 0.1;
 /// An entrance with a sill over this is on an upper floor.
@@ -309,8 +309,9 @@ const SIDE_MAX_M: f64 = 1000.0;
 const SAME_EARTH_M: f64 = 0.01;
 /// Heights and ranges closer than this are the same.
 const SAME_M: f64 = 1e-3;
-/// How far the ground may be beyond a bound before [`check`] calls it a fault.
-const TOLERANCE_M: f64 = 0.05;
+/// How far the ground may be beyond a bound before [`check`] calls it a fault, and the widest gap under a foundation
+/// that is no fault either.
+pub(super) const TOLERANCE_M: f64 = 0.05;
 
 /// One model of a building where it stands. A house is one, a palace several.
 #[derive(Debug, Clone, Copy)]

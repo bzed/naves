@@ -70,6 +70,16 @@ pub enum BuildingId {
     Relation(i64),
 }
 
+/// The name of a building in a finding, in a warning and in the report: `way/7` or `relation/7`, as OpenStreetMap
+/// writes it.
+#[must_use]
+pub fn name_of(building: BuildingId) -> String {
+    match building {
+        BuildingId::Way(n) => format!("way/{n}"),
+        BuildingId::Relation(n) => format!("relation/{n}"),
+    }
+}
+
 impl BuildingId {
     /// The id of the building's object: `building/way/<n>/0` or `building/relation/<n>/0`.
     #[must_use]
