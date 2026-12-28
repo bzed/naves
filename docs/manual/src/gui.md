@@ -672,9 +672,10 @@ model then turns with **Alt+wheel** or in its properties.
 
 ## Changing what the build made
 
-The objects the build placed — road pieces, junctions, bridge parts, the water with its [pipes and slabs](water.md#crossings), and the poles and towers of the
-[power lines](power-lines.md#editing-poles-and-towers) (once that stage is switched on) and the
-[forest objects](vegetation.md#forest-objects) — are the build's, not yours, so they are
+The objects the build placed — road pieces, junctions, bridge parts, the water with its [pipes and slabs](water.md#crossings), the poles and towers of the
+[power lines](power-lines.md#editing-poles-and-towers) (once that stage is switched on), the
+[forest objects](vegetation.md#forest-objects) and the [buildings](buildings.md) of OpenStreetMap (once that stage is
+switched on too) — are the build's, not yours, so they are
 edited where they are instead of being deleted: an edit follows its object when the roads are placed again. They are there
 once the roads are built; until then the Objects level has only the models you placed and says so.
 
@@ -685,6 +686,10 @@ once the roads are built; until then the Objects level has only the models you p
   its lines. **X** (or **Delete**) takes it away. Each gesture is one edit, saved at once to `edits/objects.toml`, and
   one undo step.
 - A forest object says *Placed in the forest*, or *From OpenStreetMap way/70* (the element it was mapped as).
+- A [building](buildings.md) says *Building from OpenStreetMap way 123*, or `relation 123` for one mapped as a
+  relation. A palace is several models of ONE building: a click on any of its parts picks the whole building, and while
+  it is selected or taken away every part of it is outlined. The edit is the one of its first part, which is the one the
+  build applies.
 - A [rock](vegetation.md#rocks) is not on the Objects list: it has a mark like a tree
   (its model in the 3D view), drawn and picked only where the trees are shown, and says *Placed as a big rock* or *Placed as a stone*.
 - The properties name the model, the road stretch the build made it for, and **Replace with the picked model**: pick a

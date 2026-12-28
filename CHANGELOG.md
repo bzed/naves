@@ -39,7 +39,9 @@ All notable changes to this project are documented here. The format follows
   OpenStreetMap has them, on ground that is shaped to take them, with farm roads turned to gravel and driveways ending at
   their walls. The build says in findings why a landmark is missing and how many ground pads were shaped up to their
   limit, and `build/report.json` has a section `buildings` with the numbers, the buildings that do not stand and the ids
-  to ask for them back ([Buildings](docs/manual/src/buildings.md)).
+  to ask for them back ([Buildings](docs/manual/src/buildings.md)). A building is edited in the editor like a pole:
+  picked by its outline, moved, turned, replaced, deleted and reset, with a palace of several models picked, edited and
+  outlined as one building.
 
 - **`[[wanted]]` in `edits/objects.toml`**: a building of OpenStreetMap that the plan dropped can be asked for again,
   by its id (`building/way/1234/0`). One wish per building; an edit of the same building (`[[object]]`) is what counts.

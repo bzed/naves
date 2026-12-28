@@ -160,7 +160,8 @@ for a relation, and slot 0. You can move, turn, replace and delete it in the
   other building, its ground is shaped by up to 4 m, and its neighbours make room for it. It is never dropped. Where no
   height satisfies the bounds it stands with a step or a foundation in the air, and the build reports it.
 - **Moving or replacing a palace makes it one model**: a palace is a row of town houses, and a building you place is one
-  model at one place. An edit of one part of a palace instead of the whole is not applied, and the build says so.
+  model at one place. An edit of one part of a palace instead of the whole is not applied, and the build says so. In the
+  editor a click on any part of a palace picks the whole building, so that the edit is the one of the building.
 - A **deleted** building is not built, and nothing takes its place.
 - A **replaced** building takes the model you name, at its own size. Any object of the game can stand there, but Náves
   knows the outline and the floor only of the buildings in its catalogue: any other object stands on the terrain as it

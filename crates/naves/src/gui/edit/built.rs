@@ -9,9 +9,11 @@
 //! the pin of the earlier edit is kept. A bridge replacement is pinned to the middle of its span and to the ways the
 //! span was made from, which is what the build matches its entries by.
 
+use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
 use eframe::egui::{self, RichText};
+use naves_core::buildings::{BUILDING_PRESET, BuildingId};
 use naves_core::edits::objects::{
     BridgeReplacement, NewBridge, NewObjectEdit, ObjectAction, ObjectEdit,
 };
@@ -218,8 +220,8 @@ pub(super) fn is_mark(preset: &str) -> bool {
 }
 
 /// Where a generated object comes from, for the line under its name: the road stretch of a piece, the fill of a tree, the kind of a rock,
-/// the OpenStreetMap way or node of a pole or tower, told apart by `model`; for a forest object the OpenStreetMap
-/// element it was mapped as, else the forest.
+/// the OpenStreetMap way or node of a pole or tower, told apart by `model`, the OpenStreetMap element of a building; for a forest
+/// object the OpenStreetMap element it was mapped as, else the forest.
 fn origin_of(id: &ObjectId, model: &str) -> String {
     if id.preset == TREE_PRESET {
         let fill = id.feature.split(':').next().unwrap_or(&id.feature);
@@ -246,9 +248,23 @@ fn origin_of(id: &ObjectId, model: &str) -> String {
             "Pole"
         };
         format!("{what} of the power line {}", element.join("/"))
+    } else if id.preset == BUILDING_PRESET {
+        // `way/123` or `relation/123`: the element OpenStreetMap has the building as
+        format!(
+            "Building from OpenStreetMap {}",
+            id.feature.replacen('/', " ", 1)
+        )
     } else {
         format!("Built by the road stretch {}", id.feature)
     }
+}
+
+/// The object id of the building `id` is a part of — its slot 0. A palace is several objects of one building, and the
+/// build applies an edit of slot 0 only, so a part is picked, moved, replaced and deleted as the whole of it. `id`
+/// itself for everything that is no building.
+#[must_use]
+fn whole_of(id: &ObjectId) -> ObjectId {
+    BuildingId::named(id).map_or_else(|| id.clone(), BuildingId::object)
 }
 
 /// A generated object of the last build, as a selection: its name, the stretch it was built for and where it is.
@@ -316,13 +332,15 @@ pub fn pick(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
         }
     }
     let (object, _) = found?;
-    Some(selection_of(&object))
+    // a part of a palace is no object of its own: it is picked as the whole building
+    let whole = whole_of(&object.id);
+    Some(selection_of(&app.built_object(&whole).unwrap_or(object)))
 }
 
 /// The generated object `id` of the last build, a tree or rock too, as a selection of the Objects level.
 #[must_use]
 pub fn selection_by_id(app: &NavesApp, id: &ObjectId) -> Option<Selection> {
-    Some(selection_of(&app.built_object(id)?))
+    Some(selection_of(&app.built_object(&whole_of(id))?))
 }
 
 /// The road, track or water object `id` of the last build, as a selection of the Roads level. [`None`] for an object
@@ -471,13 +489,15 @@ type Footprints<'a> = &'a dyn Fn(Option<&str>, &str) -> Option<Vec<(f64, f64)>>;
 
 /// The dashed outline of every generated object an edit took away, where the edit pinned it: what was taken away stays
 /// visible after the build stops generating that object, because the edit keeps its place and its model. Everything the
-/// build places stands at scale 1, which is all the edit's pin needs.
+/// build places stands at scale 1, which is all the edit's pin needs. A building whose parts the build still placed is
+/// not among them: `built_shapes` draws every part of it, and the edit of it pins slot 0 alone.
 fn removed_shapes(
     session: &EditSession,
     edits: &ObjectEdits,
     selected: Option<&ObjectId>,
     footprint: Footprints<'_>,
     trees: bool,
+    placed: &BTreeSet<BuildingId>,
 ) -> Vec<OverlayShape> {
     let mut shapes = Vec::new();
     for edit in edits
@@ -486,6 +506,7 @@ fn removed_shapes(
         .filter(|edit| matches!(edit.edit, ObjectAction::Deleted))
         // a tree or rock that was taken away is outlined while the trees are shown
         .filter(|edit| trees || !is_mark(&edit.object.preset))
+        .filter(|edit| BuildingId::named(&edit.object).is_none_or(|id| !placed.contains(&id)))
     {
         let Ok((x, y)) = session
             .source
@@ -578,16 +599,9 @@ pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
             let Some(object) = object else {
                 return false;
             };
-            let origin = WorldPoint {
-                x: object.x,
-                y: object.y,
-            };
-            let unit = object.scale;
             let under_pointer =
-                matches!(&on.hit, Hit::Object(ObjectKey::Built(id)) if *id == object.id);
-            if !under_pointer
-                && !app.piece_hit(&object.model, origin, object.yaw.to_degrees(), unit, at)
-            {
+                matches!(&on.hit, Hit::Object(ObjectKey::Built(id)) if whole_of(id) == object.id);
+            if !under_pointer && !app.on_the_built(&object, at) {
                 return false;
             }
             if app.is_replaced(&object.id) {
@@ -595,7 +609,10 @@ pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
             }
             app.built_drag = Some(Drag {
                 edit: app.object_edit(&object.id),
-                origin,
+                origin: WorldPoint {
+                    x: object.x,
+                    y: object.y,
+                },
                 from: at,
                 yaw_deg: object.yaw.to_degrees(),
                 object,
@@ -633,7 +650,83 @@ fn moved(app: &mut NavesApp, drag: &Drag, to: WorldPoint) {
     }
 }
 
+/// The buildings the build placed a part of.
+fn placed_buildings(generated: &Generated) -> BTreeSet<BuildingId> {
+    all_objects(generated)
+        .filter_map(|object| object.id.as_ref())
+        .filter_map(BuildingId::named)
+        .collect()
+}
+
 impl NavesApp {
+    /// The outline of each generated object that was edited or is selected, with the ticks an edited way carries at its
+    /// ends, and with a dashed quiet outline for the parts of a building that an edit took away: the build knows every
+    /// part of it, where the edit pins slot 0 alone.
+    fn placed_outlines(
+        &self,
+        generated: &Generated,
+        edits: &ObjectEdits,
+        selected_built: Option<&ObjectId>,
+        dragged: Option<&PlacedObject>,
+    ) -> Vec<OverlayShape> {
+        let mut shapes = Vec::new();
+        for object in all_objects(generated) {
+            let Some(id) = object.id.as_ref() else {
+                continue;
+            };
+            // a palace is one building of several parts: an edit and the selection are those of its slot 0, and every
+            // part of it is outlined
+            let whole = whole_of(id);
+            let edit = edits.objects.iter().find(|edit| edit.object == whole);
+            let selected = selected_built == Some(&whole);
+            if edit.is_none() && !selected {
+                continue;
+            }
+            let removed = matches!(edit.map(|edit| &edit.edit), Some(ObjectAction::Deleted));
+            // what an edit took away stays visible where the edit pinned it, which the one entry of a building does not
+            // give for its other parts: those are drawn here, as the build placed them
+            if removed && BuildingId::named(id).is_none() {
+                continue;
+            }
+            let object = dragged.filter(|d| d.id == object.id).unwrap_or(object);
+            let at = WorldPoint {
+                x: object.x,
+                y: object.y,
+            };
+            let yaw_deg = object.yaw.to_degrees();
+            let unit = object.scale;
+            let points = place::outline_of(
+                self.footprint(Some(&id.preset), &object.model),
+                at,
+                yaw_deg,
+                unit,
+            )
+            .unwrap_or_default();
+            shapes.push(OverlayShape::Outline {
+                points,
+                at,
+                selected,
+                removed,
+            });
+            if selected {
+                shapes.push(OverlayShape::Handle(at));
+            }
+            if removed {
+                continue; // no ports on what is gone
+            }
+            // the ticks mark the ports of a piece that lies around the point, which the box of another model does not
+            // give
+            let outline = self
+                .catalog
+                .as_deref()
+                .filter(|c| has_own_origin(Some(c), Some(&id.preset), &object.model))
+                .and_then(|c| c.footprint(&object.model));
+            let length = model_length(outline).map(|l| l * unit);
+            shapes.extend(end_marks(at, yaw_deg, length));
+        }
+        shapes
+    }
+
     /// The generated objects of the last build: the pieces, junctions and bridge parts it placed. Empty while the
     /// roads are not built. The trees and rocks are not among them (see [`NavesApp::marked`]).
     #[must_use]
@@ -651,6 +744,32 @@ impl NavesApp {
             return self.marked(id).as_ref().and_then(generated_of);
         }
         self.built_objects().into_iter().find(|o| &o.id == id)
+    }
+
+    /// Whether `at` is on the generated object `object` or, for a building, on any part of it: a palace is one building
+    /// of several objects, and a press on any of them is a press on the whole of it.
+    #[must_use]
+    fn on_the_built(&self, object: &GeneratedObject, at: WorldPoint) -> bool {
+        let on = |part: &GeneratedObject| {
+            self.piece_hit(
+                &part.model,
+                WorldPoint {
+                    x: part.x,
+                    y: part.y,
+                },
+                part.yaw.to_degrees(),
+                part.scale,
+                at,
+            )
+        };
+        let whole = whole_of(&object.id);
+        if BuildingId::named(&object.id).is_none() {
+            return on(object);
+        }
+        self.built_objects()
+            .iter()
+            .filter(|part| whole_of(&part.id) == whole)
+            .any(on)
     }
 
     /// Whether another model is in the place of the generated object `id`. It is neither moved nor turned: there is one edit
@@ -764,59 +883,15 @@ impl NavesApp {
             Some(Subject::Built(dragged)) => Some(&dragged.object),
             _ => None,
         };
-        let mut shapes = Vec::new();
-        for object in all_objects(&generated) {
-            let Some(id) = object.id.as_ref() else {
-                continue;
-            };
-            let edit = edits.objects.iter().find(|edit| &edit.object == id);
-            let selected = selected_built.as_ref() == Some(id);
-            if edit.is_none() && !selected {
-                continue;
-            }
-            // what an edit took away is drawn from the edit, which stays when the build stops generating it
-            if matches!(edit.map(|edit| &edit.edit), Some(ObjectAction::Deleted)) {
-                continue;
-            }
-            let object = dragged.filter(|d| d.id == object.id).unwrap_or(object);
-            let at = WorldPoint {
-                x: object.x,
-                y: object.y,
-            };
-            let yaw_deg = object.yaw.to_degrees();
-            let unit = object.scale;
-            let points = place::outline_of(
-                self.footprint(Some(&id.preset), &object.model),
-                at,
-                yaw_deg,
-                unit,
-            )
-            .unwrap_or_default();
-            shapes.push(OverlayShape::Outline {
-                points,
-                at,
-                selected,
-                removed: false,
-            });
-            if selected {
-                shapes.push(OverlayShape::Handle(at));
-            }
-            // the ticks mark the ports of a piece that lies around the point, which the box of another model does not
-            // give
-            let outline = self
-                .catalog
-                .as_deref()
-                .filter(|c| has_own_origin(Some(c), Some(&id.preset), &object.model))
-                .and_then(|c| c.footprint(&object.model));
-            let length = model_length(outline).map(|l| l * unit);
-            shapes.extend(end_marks(at, yaw_deg, length));
-        }
+        let placed = placed_buildings(&generated);
+        let mut shapes = self.placed_outlines(&generated, edits, selected_built.as_ref(), dragged);
         shapes.extend(removed_shapes(
             session,
             edits,
             selected_built.as_ref(),
             &|preset, model| self.footprint(preset, model),
             self.tree_view().is_some(),
+            &placed,
         ));
         // the selected tree or rock: the marks are drawn from the build, so it needs its own outline
         let mark = selected_built.as_ref().and_then(|id| self.marked(id));
