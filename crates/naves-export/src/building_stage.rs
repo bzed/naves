@@ -283,8 +283,8 @@ pub fn prepare(inputs: &Inputs<'_>) -> Result<Option<Prepared>, BuildError> {
     // anything else reads it (see `fitted_graph_switched`)
     let graph = split_rails(&build_graph(inputs.features)).0;
     warnings.extend(edit_warnings(&user, &read.sites));
-    // every wish of the file, as the generation read it: `user_sites` keeps those of buildings OpenStreetMap has, and
-    // drops the rest, but the editor has to know of them all
+    // every wish of the file, as the generation read it: `user_sites` keeps a wish for a building OpenStreetMap no
+    // longer has, and leaves out the wish of a building that has an edit, so the editor has to know of them all
     let mut wanted: Vec<BuildingId> = inputs.wanted.iter().filter_map(BuildingId::of).collect();
     wanted.sort_unstable();
     wanted.dedup();
