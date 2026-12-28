@@ -13,6 +13,8 @@
     reason = "test code; failing loudly is the point"
 )]
 
+use std::collections::BTreeMap;
+
 use naves_core::buildings::network::{Extent, RoadChanges, RoadRule, StretchChange, WallCuts};
 use naves_core::buildings::report::{Earth, GroupCounts, Model};
 use naves_core::buildings::{
@@ -114,6 +116,7 @@ struct Bed {
     buildings: Vec<PlacedBuilding>,
     dropped: Vec<(BuildingId, DropReason)>,
     earth: EarthReport,
+    pads: BTreeMap<BuildingId, f64>,
     skipped: SkippedSites,
     user_only: usize,
     walls: WallCuts,
@@ -137,6 +140,7 @@ impl Bed {
             buildings: Vec::new(),
             dropped: Vec::new(),
             earth: EarthReport::default(),
+            pads: BTreeMap::new(),
             skipped: SkippedSites::default(),
             user_only: 0,
             walls: WallCuts::default(),
@@ -150,6 +154,7 @@ impl Bed {
             buildings: &self.buildings,
             dropped: &self.dropped,
             earth: self.earth,
+            pads: &self.pads,
             sites: &self.sites,
             skipped: self.skipped,
             user_only: self.user_only,
@@ -166,6 +171,7 @@ impl Bed {
             buildings: &[],
             dropped: &[],
             earth: EarthReport::default(),
+            pads: &BTreeMap::new(),
             sites: &[],
             skipped: SkippedSites::default(),
             user_only: 0,
@@ -321,12 +327,15 @@ fn the_counts_of_a_mixed_plan_add_up() {
     assert_eq!(
         Earth {
             pads: section.earth.pads,
+            near_limit: section.earth.near_limit,
             cut_m3: section.earth.cut_m3,
             fill_m3: section.earth.fill_m3,
             worst_m: section.earth.worst_m,
         },
         Earth {
             pads: 2,
+            // no reading of the ground the pads moved is given: none of them is near its limit
+            near_limit: 0,
             cut_m3: 12.35,
             fill_m3: 4.5,
             worst_m: 1.23,
@@ -357,6 +366,38 @@ fn the_counts_of_a_mixed_plan_add_up() {
     assert_eq!(section.moved.largest_m, 2.0);
     assert_eq!(section.gap_m.id.as_deref(), Some("way/1"));
     assert_eq!(section.step_m.id.as_deref(), Some("way/1"));
+}
+
+#[test]
+fn the_pads_near_their_limit_are_counted_beside_the_findings() {
+    // MOVE_MAX_M is 2.5 m and MOVE_MAX_LANDMARK_M is 4.0 m: near the limit is more than 0.5 m below it
+    let mut bed = Bed::new();
+    bed.sites = vec![
+        site(1, (100.0, 100.0), 10.0, 8.0, HOUSE),
+        site(2, (300.0, 100.0), 10.0, 8.0, HOUSE),
+        site(3, (500.0, 100.0), 10.0, 8.0, HOUSE),
+        site(4, (700.0, 100.0), 10.0, 8.0, HOUSE),
+    ];
+    bed.plan.roles = vec![Role::Main, Role::Main, Role::Landmark, Role::Main];
+    bed.plan.categories = vec![Some(Category::House); 4];
+    bed.buildings = vec![
+        placed(BuildingId::Way(1), 0, (100.0, 100.0), "house.p3d", 0.0),
+        placed(BuildingId::Way(2), 0, (300.0, 100.0), "house.p3d", 0.0),
+        placed(BuildingId::Way(3), 0, (500.0, 100.0), "church.p3d", 0.0),
+        placed(BuildingId::Way(4), 0, (700.0, 100.0), "house.p3d", 0.0),
+    ];
+    bed.pads = BTreeMap::from([
+        // told as a finding: 10 cm or less below the limit of 2.5 m
+        (BuildingId::Way(1), 2.45),
+        // shaped up to its limit, and no finding: 2.1 m of 2.5 m
+        (BuildingId::Way(2), 2.1),
+        // a landmark, near its own limit of 4.0 m
+        (BuildingId::Way(3), 3.6),
+        // 2.0 m of 2.5 m is not near the limit
+        (BuildingId::Way(4), 2.0),
+    ]);
+    let section = bed.report();
+    assert_eq!(section.earth.near_limit, 3);
 }
 
 #[test]

@@ -6,9 +6,9 @@
 #![expect(clippy::unwrap_used, reason = "test code; failing loudly is the point")]
 
 use naves_core::buildings::{
-    BuildingModel, Category, Entrance, EntranceKind, Ground, GroundFault, MOVE_MAX_LANDMARK_M,
-    MOVE_MAX_M, NoHeight, Placed, ROAD_HOLD_M, SLOPE, SLOPE_REACH_M, Seat, Shape, Style, check,
-    held_ground,
+    BuildingId, BuildingModel, Category, Entrance, EntranceKind, Ground, GroundFault,
+    MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, Placed, PlacedBuilding, ROAD_HOLD_M, SLOPE,
+    SLOPE_REACH_M, Seat, Shape, Style, check, held_ground, move_max_m, pads_moved,
 };
 use naves_core::flat::{Point, Rect, hull, segment_distance};
 use naves_core::heightmap::Heightmap;
@@ -17,7 +17,7 @@ use naves_core::surround::{KeepKind, Outline, Surroundings};
 #[path = "common/buildings.rs"]
 mod buildings;
 
-use buildings::{SIDE_M, kept};
+use buildings::{SIDE_M, kept, terrain};
 use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, RngSeed};
 
@@ -141,6 +141,101 @@ fn build(hm: &Heightmap, parts: &[Placed], max_move: f64) -> Result<(Seat, Heigh
     let seat = all.seat(parts, max_move)?;
     all.take(&seat);
     Ok((seat, all.finish().0))
+}
+
+/// A flat map of the example, its ground at 100 m.
+fn flat() -> Heightmap {
+    terrain(SIDE_M, 4.0, |_, _| 100.0)
+}
+
+/// A house of 10 m by 6 m around `at`, standing at 100 m.
+fn placed_at(id: BuildingId, slot: u32, at: Point) -> PlacedBuilding {
+    let (x, y) = at;
+    PlacedBuilding {
+        id,
+        slot,
+        model: "house.p3d".to_string(),
+        at,
+        yaw: 0.0,
+        zero_m: 100.0,
+        moved_m: 0.0,
+        gap_m: 0.0,
+        step_m: 0.0,
+        by_user: false,
+        outline: vec![
+            (x - 5.0, y - 3.0),
+            (x + 5.0, y - 3.0),
+            (x + 5.0, y + 3.0),
+            (x - 5.0, y + 3.0),
+        ],
+        fronts: Vec::new(),
+        height_m: 6.0,
+    }
+}
+
+/// The terrain with the ground at `at` raised by `by`, and nothing else changed.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "small whole numbers"
+)]
+fn raised(hm: &Heightmap, at: Point, by: f64) -> Heightmap {
+    let mut after = hm.clone();
+    let c = f64::from(hm.cell_m);
+    let size = hm.size as usize;
+    let col = (at.0 / c).round() as usize;
+    let row = (at.1 / c).round() as usize;
+    if let Some(vertex) = after.h.get_mut(row * size + col) {
+        *vertex += by as f32;
+    }
+    after
+}
+
+#[test]
+fn the_ground_moved_under_each_building_is_read_once() {
+    // a flat map, a house whose ground was raised by 2 m and a palace of two parts moved by 1 m and by 3 m
+    let before = flat();
+    let house = raised(&before, (64.0, 64.0), 2.0);
+    let court = raised(&house, (128.0, 128.0), 1.0);
+    let after = raised(&court, (160.0, 128.0), 3.0);
+    let buildings = vec![
+        placed_at(BuildingId::Way(7), 0, (64.0, 64.0)),
+        placed_at(BuildingId::Way(8), 0, (128.0, 128.0)),
+        placed_at(BuildingId::Way(8), 1, (160.0, 128.0)),
+    ];
+    let moved = pads_moved(&before, &after, &buildings);
+    // one reading a building, a palace with the worst of its parts
+    assert_eq!(
+        moved.keys().copied().collect::<Vec<_>>(),
+        [BuildingId::Way(7), BuildingId::Way(8)]
+    );
+    assert!((moved[&BuildingId::Way(7)] - 2.0).abs() < 1e-6, "{moved:?}");
+    // the palace's first part was moved by 1 m and its second by 3 m: the worst of them is told
+    assert!(
+        (moved[&BuildingId::Way(8)] - 3.0).abs() < 1e-6,
+        "the worst of the parts of a palace: {moved:?}"
+    );
+}
+
+#[test]
+fn a_building_whose_pad_is_off_the_grid_moved_nothing() {
+    // the terrain before and after are of different sizes: no reading, and no building in the map
+    let before = flat();
+    let after = raised(&before, (64.0, 64.0), 2.0);
+    let other = naves_core::heightmap::Heightmap {
+        size: 3,
+        cell_m: 4.0,
+        h: vec![100.0; 9],
+    };
+    let buildings = vec![placed_at(BuildingId::Way(7), 0, (64.0, 64.0))];
+    assert!(pads_moved(&other, &after, &buildings).is_empty());
+}
+
+#[test]
+fn the_limits_of_the_ground_follow_the_building() {
+    assert!((move_max_m(false, false) - MOVE_MAX_M).abs() < f64::EPSILON);
+    assert!((move_max_m(true, false) - MOVE_MAX_LANDMARK_M).abs() < f64::EPSILON);
+    assert!((move_max_m(false, true) - MOVE_MAX_LANDMARK_M).abs() < f64::EPSILON);
 }
 
 #[test]

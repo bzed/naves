@@ -61,7 +61,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::{BuildingModel, Category, Entrance};
+use super::stage::PlacedBuilding;
+use super::{BuildingId, BuildingModel, Category, Entrance};
 use crate::flat::{LIMIT, Point, hull, segment_distance};
 use crate::heightmap::Heightmap;
 use crate::surround::{KeepKind, Outline, Surroundings, ring_contains};
@@ -216,7 +217,7 @@ fn hold_area(grid: Grid, held: &mut [bool], outer: &[Point], reach: f64) {
 /// in metres: how far the ground under a building and around it was shaped. `None` where there is no grid to look at,
 /// or where the two maps are not of one size.
 #[must_use]
-pub fn pad_change_m(before: &Heightmap, after: &Heightmap, outline: &[Point]) -> Option<f64> {
+fn pad_change_m(before: &Heightmap, after: &Heightmap, outline: &[Point]) -> Option<f64> {
     let grid = Grid::of(before)?;
     if after.h.len() != before.h.len() {
         return None;
@@ -234,6 +235,43 @@ pub fn pad_change_m(before: &Heightmap, after: &Heightmap, outline: &[Point]) ->
         }
     });
     worst
+}
+
+/// How far the ground under each building that stands was moved, in metres, by building id: the largest change over the
+/// cells around any of its parts, a palace being one building with the worst of its parts. A building whose pad is not on
+/// the grid `before` or whose maps are not of one size is not in the map.
+///
+/// One reading of the two terrains for both the finding of a pad at its limit ([`crate::buildings::findings`]) and the
+/// count of the pads near it in the [`crate::buildings::BuildingReport`]: they ask the same question with two
+/// thresholds, and must not measure twice.
+#[must_use]
+pub fn pads_moved(
+    before: &Heightmap,
+    after: &Heightmap,
+    buildings: &[PlacedBuilding],
+) -> BTreeMap<BuildingId, f64> {
+    let mut moved: BTreeMap<BuildingId, f64> = BTreeMap::new();
+    for building in buildings {
+        let Some(change) = pad_change_m(before, after, &building.outline) else {
+            continue;
+        };
+        moved
+            .entry(building.id)
+            .and_modify(|worst| *worst = worst.max(change))
+            .or_insert(change);
+    }
+    moved
+}
+
+/// The most the ground under a building may be moved, in metres: more for a landmark and for a building the user put,
+/// of which the ground is shaped as far as a landmark's.
+#[must_use]
+pub fn move_max_m(landmark: bool, by_user: bool) -> f64 {
+    if landmark || by_user {
+        MOVE_MAX_LANDMARK_M
+    } else {
+        MOVE_MAX_M
+    }
 }
 
 /// The steepest slope of the ground back to the terrain, rise per metre.

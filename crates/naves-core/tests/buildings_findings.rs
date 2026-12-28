@@ -8,14 +8,6 @@
 //! The plan, what stands and the terrain are made here by hand, so that a finding can be asked for exactly: the whole
 //! stage has its tests in `buildings_stage.rs` and in the build's own `naves-export/tests/buildings.rs`.
 
-#![expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
-    clippy::expect_used,
-    reason = "test code; failing loudly is the point, and the numbers are small"
-)]
-
 use std::collections::BTreeMap;
 
 use naves_core::buildings::network::RoadChanges;
@@ -110,26 +102,15 @@ fn told(plan: &BuildingPlan<'_>, sites: &[Site], built: &BuildingsBuilt) -> Vec<
     told_in(plan, sites, built, &Beside::default())
 }
 
-/// What the findings read beside the plan and what stands: the faults, the map as built, the models the user placed, the
-/// terrain before the buildings shaped it and what the user decided. The empty case is `Default`.
+/// What the findings read beside the plan and what stands: the faults, the map as built, the models the user placed, how
+/// far the ground under each building was moved and what the user decided. The empty case is `Default`.
+#[derive(Default)]
 struct Beside {
     faults: Vec<(BuildingId, Fault)>,
     around: Surroundings,
     placed: Surroundings,
-    base: Heightmap,
+    pads: BTreeMap<BuildingId, f64>,
     user: UserSites,
-}
-
-impl Default for Beside {
-    fn default() -> Self {
-        Self {
-            faults: Vec::new(),
-            around: Surroundings::default(),
-            placed: Surroundings::default(),
-            base: flat(100.0),
-            user: UserSites::default(),
-        }
-    }
 }
 
 /// The findings, with everything they read given.
@@ -146,7 +127,7 @@ fn told_in(
         faults: &beside.faults,
         around: &beside.around,
         placed: &beside.placed,
-        base: &beside.base,
+        pads: &beside.pads,
         user: &beside.user,
         map_m: f64::from(SIDE_M),
     })
@@ -625,49 +606,33 @@ fn a_palace_is_one_building_of_two_findings() {
 
 // --- building_pad_at_limit
 
-/// The terrain before and after: one vertex under the house is raised by `moved`.
-fn pad_moved_by(moved: f64) -> (Heightmap, Heightmap) {
-    let base = flat(100.0);
-    let mut after = base.clone();
-    let col = (100.0 / f64::from(CELL_M)) as usize;
-    let row = (100.0 / f64::from(CELL_M)) as usize;
-    let vertex = row * usize::try_from(base.size).expect("a size") + col;
-    *after.h.get_mut(vertex).expect("a vertex") += moved as f32;
-    (base, after)
-}
-
 fn pad_findings(moved: f64, landmark: bool, by_user: bool) -> Vec<Violation> {
-    let (base, after) = pad_moved_by(moved);
     let building = placed_there(BuildingId::Way(7), (100.0, 100.0), "house.p3d", by_user);
     let sites = vec![site(7, (100.0, 100.0), 10.0, 6.0, HOUSE)];
     let role = if landmark { Role::Landmark } else { Role::Main };
     let plan = plan_of(&sites, vec![role], vec![Some(Category::House)], vec![]);
-    let built = BuildingsBuilt {
-        buildings: vec![building],
-        heightmap: after,
-        dropped: Vec::new(),
-        earth: EarthReport::default(),
-    };
+    let built = built_of(vec![building], Vec::new());
     told_in(
         &plan,
         &sites,
         &built,
         &Beside {
-            base,
+            pads: BTreeMap::from([(BuildingId::Way(7), moved)]),
             ..Beside::default()
         },
     )
 }
 
 #[test]
-fn a_pad_is_told_at_its_limit_and_not_just_below_it() {
-    // MOVE_MAX_M is 2.5 m: 2.0 m of it stay clear of the limit, 2.01 m is within it
-    let at_limit = pad_findings(2.01, false, false);
+fn a_pad_is_told_from_ten_centimetres_below_its_limit() {
+    // MOVE_MAX_M is 2.5 m: 2.4 m of it is where the finding starts, 2.39 m is not told
+    let at_limit = pad_findings(2.45, false, false);
     let told_of_it = of_rule(&at_limit, Rule::BuildingPadAtLimit);
     assert_eq!(told_of_it.len(), 1, "{at_limit:?}");
-    assert!(told_of_it[0].message.contains("2.01"), "{at_limit:?}");
-    assert!(told_of_it[0].message.contains("2.5"), "{at_limit:?}");
-    let just_below = pad_findings(2.0, false, false);
+    let message = &told_of_it[0].message;
+    assert!(message.contains("moved by 2.45 m"), "{message}");
+    assert!(message.contains("2.5 m is the most"), "{message}");
+    let just_below = pad_findings(2.39, false, false);
     assert!(
         of_rule(&just_below, Rule::BuildingPadAtLimit).is_empty(),
         "{just_below:?}"
@@ -675,38 +640,40 @@ fn a_pad_is_told_at_its_limit_and_not_just_below_it() {
 }
 
 #[test]
-fn a_landmark_may_be_moved_further_and_is_told_beyond_3_5_m() {
-    let at_limit = pad_findings(3.51, true, false);
-    assert_eq!(
-        of_rule(&at_limit, Rule::BuildingPadAtLimit).len(),
-        1,
+fn a_landmark_may_be_moved_further_and_is_told_from_3_9_m() {
+    let at_limit = pad_findings(3.95, true, false);
+    let told_of_it = of_rule(&at_limit, Rule::BuildingPadAtLimit);
+    assert_eq!(told_of_it.len(), 1, "{at_limit:?}");
+    assert!(
+        told_of_it[0].message.contains("4.0 m is the most"),
         "{at_limit:?}"
     );
-    // 3.5 m is within a landmark's earth, but not within a house's
-    let landmark_below = pad_findings(3.5, true, false);
+    // 3.9 m is within a landmark's earth, and not within a house's
+    let landmark_below = pad_findings(3.85, true, false);
     assert!(
         of_rule(&landmark_below, Rule::BuildingPadAtLimit).is_empty(),
         "{landmark_below:?}"
     );
-    let house_at_3_5 = pad_findings(3.5, false, false);
+    let house_at_3_85 = pad_findings(3.85, false, false);
     assert_eq!(
-        of_rule(&house_at_3_5, Rule::BuildingPadAtLimit).len(),
+        of_rule(&house_at_3_85, Rule::BuildingPadAtLimit).len(),
         1,
-        "{house_at_3_5:?}"
+        "{house_at_3_85:?}"
     );
 }
 
 #[test]
 fn a_building_the_user_put_may_be_moved_like_a_landmark() {
-    let at_limit = pad_findings(3.51, false, true);
-    assert_eq!(
-        of_rule(&at_limit, Rule::BuildingPadAtLimit).len(),
-        1,
-        "{at_limit:?}"
+    let at_limit = pad_findings(3.95, false, true);
+    let told_of_it = of_rule(&at_limit, Rule::BuildingPadAtLimit);
+    assert_eq!(told_of_it.len(), 1, "{at_limit:?}");
+    assert!(
+        told_of_it[0].message.contains("3.95 m"),
+        "the user's building is told by how far it was moved"
     );
     assert!(
-        of_rule(&pad_findings(3.5, false, true), Rule::BuildingPadAtLimit).is_empty(),
-        "the user's building is moved by 3.5 m"
+        of_rule(&pad_findings(3.85, false, true), Rule::BuildingPadAtLimit).is_empty(),
+        "the user's building is moved by 3.85 m"
     );
 }
 
@@ -745,6 +712,10 @@ fn a_category_without_a_model_is_told_once_at_its_lowest_id() {
 }
 
 #[test]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the numbers of the ids of this test are small"
+)]
 fn a_category_names_at_most_five_ids() {
     let sites: Vec<Site> = (1..=7_i64)
         .map(|n| site(n, (10.0 + 20.0 * n as f64, 100.0), 10.0, 8.0, CHURCH))

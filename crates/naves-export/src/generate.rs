@@ -12357,8 +12357,11 @@ pub(crate) fn generate_in_pool(
             project.map_size_m(),
             stop,
         )?;
-        // what the build tells of the buildings (design 6.10), before the terrain and the plan are handed on: the
-        // terrain as it is here is the one they shaped
+        // how far the ground under each building that stands was moved, read once for the findings and the report:
+        // the terrain as it is here is the one they shaped
+        let pads =
+            naves_core::buildings::pads_moved(&heightmap, &built.heightmap, &built.buildings);
+        // what the build tells of the buildings (design 6.10), before the terrain and the plan are handed on
         building_findings =
             naves_core::buildings::findings(&naves_core::buildings::FindingsInput {
                 plan: made,
@@ -12367,7 +12370,7 @@ pub(crate) fn generate_in_pool(
                 faults: &faults,
                 around,
                 placed: &user_models,
-                base: &heightmap,
+                pads: &pads,
                 user: found.user(),
                 map_m: project.map_size_m(),
             });
@@ -12402,6 +12405,7 @@ pub(crate) fn generate_in_pool(
                 buildings: &stage.buildings,
                 dropped: &stage.dropped,
                 earth: stage.earth,
+                pads: &pads,
                 sites: found.sites(),
                 skipped: found.skipped(),
                 // a building that stands by an edit alone has no building in OpenStreetMap, and is counted beside them

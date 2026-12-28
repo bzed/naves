@@ -16,7 +16,7 @@
 
 use std::collections::BTreeMap;
 
-use super::ground::EarthReport;
+use super::ground::{EarthReport, move_max_m};
 use super::network::{Extent, RoadRule, WallCuts};
 use super::plan::{BuildingPlan, DropReason};
 use super::read::{Site, SkippedSites};
@@ -36,6 +36,10 @@ pub struct ReportInput<'a> {
     pub dropped: &'a [(BuildingId, DropReason)],
     /// What shaping the ground for them moved.
     pub earth: EarthReport,
+    /// How far the ground under each building that stands was moved ([`super::ground::pads_moved`]), in metres by
+    /// building id: the readings the count of the pads near their limit comes from, the same ones the finding of a pad
+    /// at its limit reads.
+    pub pads: &'a BTreeMap<BuildingId, f64>,
     /// The buildings of OpenStreetMap, in the order the plan read them.
     pub sites: &'a [Site],
     /// What is none of the buildings at all.
@@ -202,12 +206,41 @@ pub struct Model {
 pub struct Earth {
     /// Buildings the ground was changed for.
     pub pads: usize,
+    /// Those whose ground was moved by more than their limit less 0.5 m: the ones the finding of a pad at its limit
+    /// (0.1 m below the limit) is for, and the many beside them that are shaped up to their limit on a slope.
+    pub near_limit: usize,
     /// Earth taken away, in cubic metres of the map.
     pub cut_m3: f64,
     /// Earth brought.
     pub fill_m3: f64,
     /// The largest change of a height, in metres.
     pub worst_m: f64,
+}
+
+/// How near to its limit a pad is when the report counts it as shaped up to it, in metres: the finding of a pad at its
+/// limit is for the ones with less than 0.1 m left.
+const NEAR_LIMIT_M: f64 = 0.5;
+
+/// How many buildings stand whose ground was moved by more than their limit less 0.5 m: the pads shaped up to their
+/// limit, told as a finding only where less than 0.1 m is left.
+fn near_their_limit(input: &ReportInput<'_>, index: &BTreeMap<BuildingId, usize>) -> usize {
+    let mut by_user: BTreeMap<BuildingId, bool> = BTreeMap::new();
+    for building in input.buildings {
+        *by_user.entry(building.id).or_default() |= building.by_user;
+    }
+    input
+        .pads
+        .iter()
+        .filter(|(id, moved)| {
+            let landmark = input
+                .plan
+                .and_then(|plan| index.get(*id).map(|&i| plan.roles.get(i).copied()))
+                .flatten()
+                == Some(Role::Landmark);
+            let limit = move_max_m(landmark, by_user.get(*id).copied().unwrap_or(false));
+            **moved > limit - NEAR_LIMIT_M
+        })
+        .count()
 }
 
 /// What the plan and the walls made of the driveways.
@@ -478,6 +511,7 @@ pub fn report(input: &ReportInput<'_>) -> BuildingReport {
     // the earth, and the models
     let earth = Earth {
         pads: input.earth.pads,
+        near_limit: near_their_limit(input, &index),
         cut_m3: two(input.earth.cut_m3),
         fill_m3: two(input.earth.fill_m3),
         worst_m: two(input.earth.worst_m),

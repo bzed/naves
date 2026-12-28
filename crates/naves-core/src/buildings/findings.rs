@@ -11,19 +11,19 @@
 
 use std::collections::BTreeMap;
 
-use super::ground::{GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, pad_change_m};
+use super::ground::{GroundFault, move_max_m};
 use super::plan::{BuildingPlan, DropReason};
 use super::read::Site;
 use super::stage::{BuildingsBuilt, Fault, PlacedBuilding};
 use super::{BuildingId, Category, Obstacle, Role, UserSites};
 use crate::flat::{Point, Rect, overlap_area, push, smallest_rect};
-use crate::heightmap::Heightmap;
 use crate::surround::{KeepKind, Outline, Surroundings, ring_holds};
 use crate::validate::{Rule, Violation};
 
 /// How near to its limit a pad may be moved before the finding tells of it, in metres: one that is moved by more than
-/// its limit less this is at its limit.
-const PAD_NEAR_M: f64 = 0.5;
+/// its limit less this is at its limit. What is nearer than that is counted in the report instead
+/// (`earth.near_limit`), as most pads of a hill are shaped up to their limit.
+const PAD_AT_LIMIT_M: f64 = 0.1;
 /// The highest step at a door that is no finding, in metres (design 6.8).
 const STEP_MAX_M: f64 = 0.4;
 /// The widest gap between a foundation and the ground that is no finding, in metres (design 6.8).
@@ -49,8 +49,9 @@ pub struct FindingsInput<'a> {
     /// solid object as a [`KeepKind::PlacedModel`] ring of `around`, the pieces of the roads among them, so this is how
     /// a finding tells a model the user put from a piece of road.
     pub placed: &'a Surroundings,
-    /// The terrain as it was before any building.
-    pub base: &'a Heightmap,
+    /// How far the ground under each building that stands was moved ([`super::ground::pads_moved`]), in metres by
+    /// building id: what the finding of a pad at its limit reads, and the report counts from the same reading.
+    pub pads: &'a BTreeMap<BuildingId, f64>,
     /// What the user decided of the buildings.
     pub user: &'a UserSites,
     /// The side of the map, in map metres.
@@ -425,38 +426,34 @@ fn pads_at_their_limit(
 ) -> Vec<Found> {
     let mut found = Vec::new();
     for (id, parts) in buildings {
-        let moved = parts
-            .iter()
-            .filter_map(|part| pad_change_m(input.base, &input.built.heightmap, &part.outline))
-            .fold(None::<f64>, |worst, moved| {
-                Some(worst.map_or(moved, |w| w.max(moved)))
-            });
-        let Some(moved) = moved else {
+        let Some(&moved) = input.pads.get(id) else {
             continue;
         };
         let landmark = index
             .get(id)
             .is_some_and(|&i| input.plan.roles.get(i) == Some(&Role::Landmark));
         let by_user = parts.iter().any(|part| part.by_user);
-        let limit = if landmark || by_user {
-            MOVE_MAX_LANDMARK_M
-        } else {
-            MOVE_MAX_M
-        };
-        let clear = limit - PAD_NEAR_M;
-        if moved <= clear {
+        let limit = move_max_m(landmark, by_user);
+        if moved <= limit - PAD_AT_LIMIT_M {
             continue;
         }
         let Some(part) = parts.first() else {
             continue;
+        };
+        let what = if landmark {
+            "a landmark"
+        } else if by_user {
+            "a building the user put"
+        } else {
+            "a building"
         };
         found.push(told(
             Rule::BuildingPadAtLimit,
             *id,
             part.at,
             format!(
-                "The ground under the building {} was moved by {moved:.2} m, beyond the {clear:.2} m that stay clear \
-                 of its {limit:.1} m limit",
+                "The ground under the building {} was moved by {moved:.2} m; {limit:.1} m is the most {what} may \
+                 move it",
                 name_of(*id)
             ),
         ));
