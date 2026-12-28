@@ -842,3 +842,39 @@ fn a_model_cannot_be_tagged_a_palace() {
     assert_eq!(line, 3, "{why}");
     assert!(why.contains("`palace = \"big\"`"), "{why}");
 }
+
+#[test]
+fn a_model_whose_archive_the_install_has_not_is_left_out() {
+    // the catalogue is read from the server install, the files of the models are copied into the world from the game
+    // install: an archive that went there leaves its models unusable
+    let install = Install::new(&[("houses/house_a.p3d", model())]);
+    let mut catalog = BuildingCatalog::open(&install.server(), &install.cache()).unwrap();
+    assert_eq!(catalog.models().len(), 1);
+    // the install has its archive, and one without any archive or without a folder at all leaves nothing out: a
+    // generation of the map alone needs no game install
+    assert_eq!(
+        catalog.keep_installed(&install.server()),
+        Vec::<String>::new()
+    );
+    let bare = tempfile::tempdir().unwrap();
+    assert_eq!(catalog.keep_installed(bare.path()), Vec::<String>::new());
+    assert_eq!(
+        catalog.keep_installed(&bare.path().join("nowhere")),
+        Vec::<String>::new()
+    );
+    assert_eq!(catalog.models().len(), 1);
+    // another archive and not this one: the model is left out, and the warning names the archive, once
+    pbo_pack::pack(
+        bare.path(),
+        "addons/structures_other.pbo",
+        r"DZ\structures\other",
+        &[("houses/other.p3d", model())],
+    );
+    let told = catalog.keep_installed(bare.path());
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("structures_residential.pbo"), "{told:?}");
+    assert!(told[0].contains("one model"), "{told:?}");
+    assert_eq!(catalog.models(), []);
+    // and what is left is left: the second run has nothing to say
+    assert_eq!(catalog.keep_installed(bare.path()), Vec::<String>::new());
+}

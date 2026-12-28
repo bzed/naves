@@ -17,7 +17,7 @@ mod openings;
 pub mod shape;
 mod tags;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -231,6 +231,70 @@ impl BuildingCatalog {
     #[must_use]
     pub fn warnings(&self) -> &[String] {
         &self.content.warnings
+    }
+
+    /// Leaves out the models whose archive the install at `root` has not, and names the archives that are missing, once
+    /// each and sorted, with how many models they held.
+    ///
+    /// The catalogue is read from the DayZ Server install and kept in a cache, while the build copies the file of every
+    /// model of the world from the game install that `binarize` reads them from (`StagedModels`). An archive that went
+    /// since — a game file that was removed, an install that is not complete — would stop that build with the name of
+    /// one model; here its models are left out before the plan chooses, so that a building that would have taken one is
+    /// built of another.
+    ///
+    /// `root` is no install and nothing is left out when it does not exist or holds no archive at all: a generation of
+    /// the map alone needs no game install, and the staging names the model it cannot find.
+    pub fn keep_installed(&mut self, root: &Path) -> Vec<String> {
+        if !root.is_dir() {
+            return Vec::new();
+        }
+        let mut listing = Warnings::new();
+        let options = FileIndexOptions::default().without_mod_folders();
+        // the archives cannot be listed: the staging says more about a model it cannot find than this check could
+        let Ok(archives) = pbo_files_with(root, &options, &mut listing) else {
+            return Vec::new();
+        };
+        let there: BTreeSet<String> = archives
+            .iter()
+            .filter_map(|archive| archive.file_name())
+            .map(|name| name.to_string_lossy().to_ascii_lowercase())
+            .collect();
+        if there.is_empty() {
+            return Vec::new();
+        }
+        let known = self.content.models.len();
+        let mut missing: BTreeSet<String> = BTreeSet::new();
+        self.content.models.retain(|model| {
+            let here = there.contains(&model.archive.to_ascii_lowercase());
+            if !here {
+                missing.insert(model.archive.clone());
+            }
+            here
+        });
+        let left_out = known.saturating_sub(self.content.models.len());
+        if missing.is_empty() {
+            return Vec::new();
+        }
+        let names: Vec<String> = missing.into_iter().collect();
+        let (which, is) = if names.len() == 1 {
+            ("the archive", "is")
+        } else {
+            ("the archives", "are")
+        };
+        let models = if left_out == 1 {
+            "one model of the buildings is".to_string()
+        } else {
+            format!("{left_out} models of the buildings are")
+        };
+        let warning = format!(
+            "{which} {} of the buildings {is} not in {}, which the models of the world are read from: {models} not \
+             used, and the buildings that would have taken one are built of another; verify the game files of DayZ in \
+             Steam",
+            names.join(", "),
+            root.display()
+        );
+        tracing::warn!("{warning}");
+        vec![warning]
     }
 }
 

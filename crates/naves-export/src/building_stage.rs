@@ -232,8 +232,11 @@ pub fn prepare(inputs: &Inputs<'_>) -> Result<Option<Prepared>, BuildError> {
     }
     inputs.stop.check()?;
     (inputs.progress)("Reading the building models");
-    let catalogue = BuildingCatalog::open(&inputs.tools.dayz_server, &inputs.tools.cache_dir)?;
+    let mut catalogue = BuildingCatalog::open(&inputs.tools.dayz_server, &inputs.tools.cache_dir)?;
+    // the catalogue is read from the server install, the files of the models are copied into the world from the game
+    // install: what the latter has lost since is left out before the plan chooses
     let mut warnings = catalogue.warnings().to_vec();
+    warnings.extend(catalogue.keep_installed(&inputs.tools.binarize.dayz));
     // the files of the install are listed only when an edit names a model that has to be looked for
     let user = if inputs.edits.is_empty() {
         user_sites(inputs.edits, inputs.wanted, &read.sites, &|_| false)

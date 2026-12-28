@@ -17,7 +17,7 @@ mod osm_map;
 #[path = "pbo_pack/mod.rs"]
 mod pbo_pack;
 
-use building_models::{Block, FLOOR, collision, door, roadway, wall, walls};
+use building_models::{Block, FLOOR, collision, door, roadway, roof, wall, walls};
 use naves_formats::odol::synthetic::model_bytes_with_meshes;
 
 use std::path::{Path, PathBuf};
@@ -31,7 +31,7 @@ use naves_core::edits::{
     ShapeKind, Stage, TerrainEdits,
 };
 use naves_core::flat::segment_distance;
-use naves_core::heightmap::MapGeo;
+use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::objects::{ObjectId, PlacedObject};
 use naves_core::power::wires::{WIRE, WIRE_MAIN};
 use naves_core::project::Project;
@@ -69,6 +69,8 @@ struct Opts {
     /// A hotel of 8 m by 8 m and 8 m high on the line of the poles, west of the farm: no wire can keep a metre above
     /// its roof.
     tower: bool,
+    /// One more single house at the far corner of the map, 644 m from the farm.
+    far_house: bool,
     /// Metres of rise per metre towards the east, in the DEM.
     slope: f64,
 }
@@ -92,6 +94,20 @@ const SHED_PATH: &str = r"dz\structures\residential\shed\shed_a.p3d";
 /// The tall model of the hotel, which no wire can clear.
 const TOWER_PATH: &str = r"dz\structures\residential\hotel\hotel_a.p3d";
 
+/// A second archive of buildings of the test install, in its server folder and in the client's, with another model of
+/// each kind the farm has: the build falls back to them when the first archive is gone. It has a prefix of its own, as
+/// the game mounts one archive per prefix and a second one below the prefix of the first would stand no model.
+const SECOND_ARCHIVE: &str = "addons/structures_residential2.pbo";
+const SECOND_CLIENT_ARCHIVE: &str = "Addons/structures_residential2.pbo";
+const SECOND_PREFIX: &str = r"DZ\structures\residential2";
+const SECOND_ADDON: &str = "DZ_Structures_Residential2";
+const SECOND_PATCHES: &str =
+    "class CfgPatches { class DZ_Structures_Residential2 { requiredAddons[] = {}; }; };\n";
+/// The models of that archive: a house of 11 m by 5.5 m, which fits the house of the test map, and a barn and a shed.
+const SECOND_HOUSE_PATH: &str = r"dz\structures\residential2\residential\houses\house_b.p3d";
+const SECOND_BARN_PATH: &str = r"dz\structures\residential2\residential\barn\barn_b.p3d";
+const SECOND_SHED_PATH: &str = r"dz\structures\residential2\residential\shed\shed_b.p3d";
+
 const ALL: Opts = Opts {
     road: true,
     buildings: true,
@@ -100,6 +116,7 @@ const ALL: Opts = Opts {
     forest: false,
     line: false,
     tower: false,
+    far_house: false,
     slope: 0.0,
 };
 
@@ -206,6 +223,17 @@ fn project(proj: &Path, opts: Opts) -> Project {
             64,
             vec![340, 341, 342, 343, 340],
             vec![("building", "hotel")],
+        ));
+    }
+    if opts.far_house {
+        // one more single house at the far corner of the map, 644 m from the farm
+        for (i, (x, y)) in corners((100.0, 900.0)).into_iter().enumerate() {
+            put(400 + i64::try_from(i).unwrap(), x, y);
+        }
+        ways.push((
+            80,
+            vec![400, 401, 402, 403, 400],
+            vec![("building", "house")],
         ));
     }
     if opts.rail {
@@ -323,6 +351,55 @@ fn house_archive() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+/// The walls of a house of `long` by `wide` metres around its zero, with a gap of 1 m in the middle of the south wall,
+/// and the corners of its roof.
+fn walls_of(long: f32, wide: f32) -> Vec<Block> {
+    let (x, z) = (long / 2.0, wide / 2.0);
+    vec![
+        wall(-x, -z, -x, z),
+        wall(x, -z, x, z),
+        wall(-x, -z, -0.6, -z),
+        wall(0.6, -z, x, -z),
+        wall(-x, z, x, z),
+        roof(-x - 0.1, -z - 0.1, x + 0.1, z + 0.1),
+    ]
+}
+
+/// The models of a second archive of the test install: a house of 11 m by 5.5 m, a barn of 9 m by 6.5 m and a shed of
+/// 7.5 m by 4.5 m, each of them smaller than the model the first archive gives its building.
+fn second_archive() -> Vec<(&'static str, Vec<u8>)> {
+    let house = model_bytes_with_meshes(
+        Some(&collision(
+            &walls_of(11.0, 5.5),
+            &[("doors1", door(0.0, -2.75, 0.1))],
+        )),
+        roadway(&[[-5.4, -2.65, 5.4, 2.65, 0.1]]).as_ref(),
+        [0.0; 3],
+        false,
+    );
+    let barn = model_bytes_with_meshes(
+        Some(&collision(&walls_of(9.0, 6.5), &[])),
+        roadway(&[[-4.4, -3.15, 4.4, 3.15, 0.1]]).as_ref(),
+        [0.0; 3],
+        false,
+    );
+    let shed = model_bytes_with_meshes(
+        Some(&collision(
+            &walls_of(7.5, 4.5),
+            &[("doors1", door(0.0, -2.25, 0.1))],
+        )),
+        roadway(&[[-3.6, -2.15, 3.6, 2.15, 0.1]]).as_ref(),
+        [0.0; 3],
+        false,
+    );
+    vec![
+        ("config.cpp", SECOND_PATCHES.as_bytes().to_vec()),
+        ("residential/houses/house_b.p3d", house),
+        ("residential/barn/barn_b.p3d", barn),
+        ("residential/shed/shed_b.p3d", shed),
+    ]
+}
+
 struct Map {
     _dir: tempfile::TempDir,
     env: FakeEnv,
@@ -400,6 +477,32 @@ impl Map {
             "<?xml version=\"1.0\"?><prototype>\
              <group name=\"Land_House_A\" lootmax=\"2\"><usage name=\"Village\"/></group>\
              <group name=\"Land_Barn_A\" lootmax=\"2\"><usage name=\"Farm\"/></group>\
+             </prototype>",
+        )
+        .unwrap();
+    }
+
+    /// Puts a second archive of buildings into the install, in its server folder and in the client's: another model of
+    /// each kind the farm has.
+    fn with_a_second_archive(&self) {
+        let client = self.env.steam.join("steamapps/common/DayZ");
+        for (root, archive) in [
+            (&self.env.server, SECOND_ARCHIVE),
+            (&client, SECOND_CLIENT_ARCHIVE),
+        ] {
+            pbo_pack::pack(root, archive, SECOND_PREFIX, &second_archive());
+        }
+        // the loot of the other classes, and a farm for both houses: which of them the house takes is then a question
+        // of their size alone
+        let folder = self.env.server.join("mpmissions/dayzOffline.enoch");
+        std::fs::write(
+            folder.join("mapgroupproto.xml"),
+            "<?xml version=\"1.0\"?><prototype>\
+             <group name=\"Land_House_A\" lootmax=\"2\"><usage name=\"Farm\"/></group>\
+             <group name=\"Land_Barn_A\" lootmax=\"2\"><usage name=\"Farm\"/></group>\
+             <group name=\"Land_House_B\" lootmax=\"2\"><usage name=\"Farm\"/></group>\
+             <group name=\"Land_Barn_B\" lootmax=\"2\"><usage name=\"Farm\"/></group>\
+             <group name=\"Land_Shed_B\" lootmax=\"2\"><usage name=\"Farm\"/></group>\
              </prototype>",
         )
         .unwrap();
@@ -866,6 +969,122 @@ fn two_builds_are_equal() {
     let one = build(1);
     let eight = build(8);
     assert_eq!(one, eight);
+}
+
+#[test]
+fn a_house_added_far_off_changes_nothing_here() {
+    // The test map is a kilometre square, so a house 2 km away cannot be had: this one stands at the far corner, 644 m
+    // from the farm, more than ten times the 60 m a building may be moved. The ground rises, so that the buildings do
+    // shape the terrain they stand on.
+    let opts = Opts { slope: 0.15, ..ALL };
+    let here = Map::new(opts);
+    here.with_buildings();
+    let there = Map::new(Opts {
+        far_house: true,
+        ..opts
+    });
+    there.with_buildings();
+    let before = here.generate(stages(true));
+    let after = there.generate(stages(true));
+    let standing = |generated: &Generated| -> Vec<(String, (f64, f64), f64, f64)> {
+        generated
+            .buildings
+            .as_ref()
+            .expect("the stage ran")
+            .buildings
+            .iter()
+            .map(|b| (b.model.clone(), b.at, b.yaw, b.zero_m))
+            .collect()
+    };
+    let (one, two) = (standing(&before), standing(&after));
+    // the map did change: the house of the far corner stands as a fourth building
+    assert_eq!(one.len(), 3, "{one:?}");
+    assert_eq!(two.len(), 4, "the far house stands: {two:?}");
+    // every building of the farm keeps its model, its place, its turn and its height
+    for farm in &one {
+        assert!(two.contains(farm), "{farm:?} is not in {two:?}");
+    }
+    // and the terrain within 200 m of the farm is the one it was. It is checked that the buildings shaped that ground
+    // at all, or the comparison would say nothing
+    let nothing = here.generate(stages(false));
+    let shaped_from = ground_within(&nothing.heightmap, HOUSE, 200.0);
+    let here_m = ground_within(&before.heightmap, HOUSE, 200.0);
+    assert!(
+        shaped_from
+            .iter()
+            .zip(&here_m)
+            .any(|(a, b)| (a - b).abs() > 1e-3),
+        "the buildings shaped no ground: the comparison says nothing"
+    );
+    let there_m = ground_within(&after.heightmap, HOUSE, 200.0);
+    assert_eq!(here_m, there_m, "the ground within 200 m of the farm");
+}
+
+/// The heights of `map` within `radius` metres of `at`, in the order of its vertices.
+fn ground_within(map: &Heightmap, at: (f64, f64), radius: f64) -> Vec<f32> {
+    let cell = f64::from(map.cell_m);
+    let mut heights = Vec::new();
+    for row in 0..map.size {
+        for col in 0..map.size {
+            let (x, y) = (f64::from(col) * cell, f64::from(row) * cell);
+            if (x - at.0).abs() <= radius && (y - at.1).abs() <= radius {
+                heights.push(map.at(col, row));
+            }
+        }
+    }
+    heights
+}
+
+#[test]
+fn a_catalogue_model_missing_from_the_install_names_the_archive() {
+    let map = Map::new(ALL);
+    map.with_buildings();
+    map.with_a_second_archive();
+    // with both archives the house takes the model that fits its size and has loot, from the first one
+    map.build(stages(true));
+    let models = map.world_models();
+    assert!(has_a_house(&models), "{models:?}");
+    assert!(models.iter().any(|model| model == HOUSE_PATH), "{models:?}");
+    assert!(!models.iter().any(|model| model == SECOND_HOUSE_PATH));
+    // the archive of that model is gone from the game install, which is where the build reads the files of the models
+    // from; the catalogue still knows the models, as it was read from the server install and kept
+    let client = map
+        .env
+        .steam
+        .join("steamapps/common/DayZ")
+        .join(CLIENT_ARCHIVE);
+    assert!(client.is_file(), "the test install writes it");
+    std::fs::remove_file(&client).unwrap();
+    // the build passes, names the archive once, and every building stands as a model of the other archive
+    map.build(stages(true));
+    let models = map.world_models();
+    assert!(
+        !models.iter().any(|model| model == HOUSE_PATH),
+        "{models:?}"
+    );
+    for model in [SECOND_HOUSE_PATH, SECOND_BARN_PATH, SECOND_SHED_PATH] {
+        assert!(
+            models.iter().any(|one| one == model),
+            "{model} of {models:?}"
+        );
+    }
+    // the world requires the addon of the archive its buildings come from now, which the build writes in lower case
+    let config = String::from_utf8(map.staged("config.cpp")).unwrap();
+    assert!(
+        config.to_lowercase().contains(&SECOND_ADDON.to_lowercase()),
+        "{config}"
+    );
+    let warnings = map.generate(stages(true)).warnings;
+    let named: Vec<&String> = warnings
+        .iter()
+        .filter(|line| line.contains("structures_residential.pbo"))
+        .collect();
+    assert_eq!(named.len(), 1, "{warnings:?}");
+    assert!(
+        named[0].contains("not in"),
+        "the warning names the archive that is missing: {}",
+        named[0]
+    );
 }
 
 // ---- what the stages around the buildings need ---------------------------------------------------
