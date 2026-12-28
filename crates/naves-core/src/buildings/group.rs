@@ -256,6 +256,13 @@ pub fn apart_m(sites: &[Site], of: &[usize], a: usize, b: usize, scale: &Scale) 
 
 /// Whether the tags of a building, or for some uses of something in it, make it a landmark. What an outbuilding
 /// holds does not count: a garage that reaches under a school is still a garage.
+///
+/// Besides the churches, castles, schools and the like, the places a village needs and would miss count (maintainer,
+/// 2026-12-28: "churches, medieval castles, supermarkets and similar things" shall stay where possible): a supermarket,
+/// a department store, a mall, a police station, a clinic, a pharmacy, a petrol station, a library, a theatre, a cinema
+/// and a museum. Not other shops, restaurants, offices, banks or doctors. What model a landmark gets is another matter
+/// ([`super::category`]): of these, only a supermarket and a pharmacy are a shop, a clinic a hospital and a police
+/// station a police station; the others are a house or an office by their size and their group.
 pub(super) fn is_landmark(site: &Site) -> bool {
     match castle_or_palace(&site.tags) {
         // a ruin that was no castle
@@ -290,6 +297,8 @@ pub(super) fn is_landmark(site: &Site) -> bool {
                 | "train_station"
                 | "station"
                 | "hotel"
+                | "supermarket"
+                | "police"
         )
     ) || matches!(own("railway"), Some("station" | "halt"))
         || own("historic").is_some_and(|v| v != "no") && !castle_tag_of_an_outbuilding(&site.tags)
@@ -304,9 +313,21 @@ pub(super) fn is_landmark(site: &Site) -> bool {
                         | "hospital"
                         | "townhall"
                         | "fire_station"
+                        | "police"
+                        | "clinic"
+                        | "pharmacy"
+                        | "fuel"
+                        | "library"
+                        | "theatre"
+                        | "cinema"
                 )
-            ) || tags.get("tourism").is_some_and(|v| v == "hotel")
-                || named(tags)
+            ) || matches!(
+                tags.get("shop").map(String::as_str),
+                Some("supermarket" | "department_store" | "mall")
+            ) || matches!(
+                tags.get("tourism").map(String::as_str),
+                Some("hotel" | "museum")
+            ) || named(tags)
         })
 }
 

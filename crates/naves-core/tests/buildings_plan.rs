@@ -942,6 +942,90 @@ fn a_part_of_a_building_is_its_own_object() {
 }
 
 #[test]
+fn a_supermarket_a_mall_a_police_station_a_pharmacy_and_a_museum_are_landmarks() {
+    // the maintainer (2026-12-28): "churches, medieval castles, supermarkets and similar things" should stay if
+    // possible, so a shop, a police station, a clinic, a pharmacy, a petrol station, a library, a theatre, a cinema and
+    // a museum count as a landmark, on the building's tags or on what is inside it. Other shops, restaurants, banks,
+    // offices and doctors do not.
+    let mut map = Map::new(0.5);
+    let own: &[&[(&str, &str)]] = &[
+        &[("building", "supermarket")],
+        &[("building", "police")],
+        &[("building", "yes"), ("shop", "supermarket")],
+        &[("building", "yes"), ("shop", "department_store")],
+        &[("building", "yes"), ("shop", "mall")],
+        &[("building", "yes"), ("amenity", "police")],
+        &[("building", "yes"), ("amenity", "clinic")],
+        &[("building", "yes"), ("amenity", "pharmacy")],
+        &[("building", "yes"), ("amenity", "fuel")],
+        &[("building", "yes"), ("amenity", "library")],
+        &[("building", "yes"), ("amenity", "theatre")],
+        &[("building", "yes"), ("amenity", "cinema")],
+        &[("building", "yes"), ("tourism", "museum")],
+    ];
+    let inside: &[&[(&str, &str)]] = &[
+        &[("shop", "supermarket")],
+        &[("shop", "department_store")],
+        &[("shop", "mall")],
+        &[("amenity", "police")],
+        &[("amenity", "clinic")],
+        &[("amenity", "pharmacy")],
+        &[("amenity", "fuel")],
+        &[("amenity", "library")],
+        &[("amenity", "theatre")],
+        &[("amenity", "cinema")],
+        &[("tourism", "museum")],
+    ];
+    let none: &[&[(&str, &str)]] = &[
+        &[("building", "yes"), ("shop", "bakery")],
+        &[("building", "yes"), ("shop", "clothes")],
+        &[("building", "yes"), ("amenity", "restaurant")],
+        &[("building", "yes"), ("amenity", "bank")],
+        &[("building", "yes"), ("amenity", "doctors")],
+    ];
+    let mut expected: Vec<Role> = Vec::new();
+    for (i, tags) in own.iter().enumerate() {
+        let i = u32::try_from(i).unwrap();
+        map.house(
+            i64::from(i) + 1,
+            (200.0 * f64::from(i), 0.0),
+            10.0,
+            8.0,
+            tags,
+        );
+        expected.push(Role::Landmark);
+    }
+    // the same tags as what is inside, which is as good for a building that is none
+    for (i, tags) in inside.iter().enumerate() {
+        let i = u32::try_from(i).unwrap();
+        let at = (200.0 * f64::from(i), 300.0);
+        map.house(i64::from(i) + 100, at, 10.0, 8.0, HOUSE);
+        map.node(at, tags);
+        expected.push(Role::Landmark);
+    }
+    for (i, tags) in none.iter().enumerate() {
+        let i = u32::try_from(i).unwrap();
+        map.house(
+            i64::from(i) + 200,
+            (200.0 * f64::from(i), 600.0),
+            10.0,
+            8.0,
+            tags,
+        );
+        expected.push(Role::Main);
+    }
+    // a bakery inside makes no landmark of the house either
+    map.house(300, (0.0, 900.0), 10.0, 8.0, HOUSE);
+    map.node((0.0, 900.0), &[("shop", "bakery")]);
+    expected.push(Role::Main);
+    // and a pharmacy inside a garage is none: what an outbuilding holds does not count
+    map.house(301, (0.0, 1200.0), 8.0, 6.0, &[("building", "garage")]);
+    map.node((0.0, 1200.0), &[("amenity", "pharmacy")]);
+    expected.push(Role::Outbuilding);
+    assert_eq!(roles_of(&map), expected);
+}
+
+#[test]
 fn what_an_outbuilding_holds_makes_no_landmark_of_it() {
     let mut map = Map::new(0.5);
     let kinds = ["shed", "garage", "garages", "farm_auxiliary"];

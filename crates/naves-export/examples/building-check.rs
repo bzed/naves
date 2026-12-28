@@ -49,7 +49,9 @@
 //! largest village of the map.
 //!
 //! `sites` reads and groups the buildings of the project's copy of OpenStreetMap (design 6.3; without the user's
-//! edits, and without the DayZ tools) and prints how many there are, what is left out and the groups and roles.
+//! edits, and without the DayZ tools) and prints how many there are, what is left out, the groups and roles, and every
+//! landmark with the kind of its group and the tags of `building`, `amenity`, `shop` and `tourism` that decide what it
+//! is, its own and those of what is inside it.
 //!
 //! `models` also gives each of them a model (design 6.5) from the catalogue of the installed DayZ Server, as if all
 //! buildings were chosen and every model taken for variety had room. It prints the categories, the most used models
@@ -101,8 +103,8 @@ use naves_core::buildings::{
     DropReason, EarthReport, Fault, GROUP_M, Ground, Group, GroupKind, MOVE_MAX_M, ModelSet,
     NoHeight, Obstacle, Part, PlaceInput, Placed, PlacedBuilding, PlanInput, ReadSites, Role, Seat,
     Site, Space, Standing, UserSites, apart_m, best_yaw, category, check, check_built, fits,
-    footprint, groups, groups_at, held_ground, place, plan, provisional, read_sites, roles,
-    shorter, smaller, stand_ins, touching, whole, zero_at,
+    footprint, groups, groups_at, held_ground, name_of, place, plan, provisional, read_sites,
+    roles, shorter, smaller, stand_ins, touching, whole, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::checks::PieceCheck;
@@ -179,7 +181,55 @@ fn sites(dir: &Path) -> Result<()> {
     let inside = read.sites.iter().filter(|s| !s.inside.is_empty()).count();
     println!("with a land use around: {around}, with something inside: {inside}");
     println!("time: read {read_s:.3} s, groups {groups_s:.3} s, roles {roles_s:.3} s");
+    println!(
+        "the landmarks, with the tags of `building`, `amenity`, `shop` and `tourism` on them and inside them:"
+    );
+    print_landmarks(&read.sites, &found, &roles);
     Ok(())
+}
+
+/// A line per landmark of `sites`: the kind of its group and the tags that decide what it is, its own and those of
+/// what is inside it (which count only where the building is no outbuilding).
+fn print_landmarks(sites: &[Site], found: &[Group], roles: &[Role]) {
+    let kinds: BTreeMap<usize, GroupKind> = found
+        .iter()
+        .flat_map(|group| group.members.iter().map(move |&i| (i, group.kind)))
+        .collect();
+    for (i, role) in roles.iter().enumerate() {
+        if *role != Role::Landmark {
+            continue;
+        }
+        let Some(site) = sites.get(i) else {
+            continue;
+        };
+        let mut line = format!(
+            "  {} {:?}",
+            name_of(site.id),
+            kinds.get(&i).copied().unwrap_or(GroupKind::Single)
+        );
+        write_tags(&mut line, &site.tags);
+        for inside in &site.inside {
+            let mut part = String::new();
+            write_tags(&mut part, inside);
+            if !part.is_empty() {
+                line.push_str(" inside:");
+                line.push_str(&part);
+            }
+        }
+        println!("{line}");
+    }
+}
+
+/// The four tags that decide what a building is, as `building=yes`.
+fn write_tags(line: &mut String, tags: &BTreeMap<String, String>) {
+    for key in ["building", "amenity", "shop", "tourism"] {
+        if let Some(value) = tags.get(key) {
+            line.push(' ');
+            line.push_str(key);
+            line.push('=');
+            line.push_str(value);
+        }
+    }
 }
 
 /// A part of a through road of one colour: its road, colour, length, whether it goes on at each end in the other

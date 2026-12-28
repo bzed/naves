@@ -116,8 +116,12 @@ It extends the `ModelCatalog` of the `model-catalog` branch. A mod's models can 
 2. **Groups**: buildings whose centres are within 51 m of each other in reality, directly or through others (maintainer, 2026-12-28:
    "up to 51 m"; places that really are one settlement may stay one group). A group of 1 or 2 is *single*, up to 8 *farm or
    hamlet*, up to 60 *village*, more is a *town*.
-3. **Role**: a *landmark* (church, chapel, castle, palace, monastery, school, hospital, town hall, fire station, station, hotel, a named mountain hut, or tagged
-   `historic`; a ruin that was no castle (6.5) is none, nor is an outbuilding for a castle tag); an *outbuilding* (tagged as shed, garage or farm auxiliary, or under 40 m² beside a larger building of the same group); else a *main building*.
+3. **Role**: a *landmark* (church, chapel, castle, palace, monastery, school, hospital, town hall, fire station, station, hotel, supermarket,
+   department store, mall, police station, clinic, pharmacy, petrol station, library, theatre, cinema, museum, a named mountain hut, or tagged
+   `historic`, on the building's own tags or, for the uses of these that name what goes on inside, on something in it; a ruin that was no
+   castle (6.5) is none, nor is an outbuilding for a castle tag nor for what it holds. Maintainer, 2026-12-28: "churches, medieval castles,
+   supermarkets and similar things" stay if possible, while normal houses may go when there is no room. What model a landmark gets is another
+   matter (6.5): the tag decides the place, not the model); an *outbuilding* (tagged as shed, garage or farm auxiliary, or under 40 m² beside a larger building of the same group); else a *main building*.
    Stations are reserved for the railway work and only keep their ground free.
 4. **Street side**: one side of a road between two junctions, **as the network is after the removals of 6.6**. In villages and towns a main building belongs to the side of the
    nearest such road that vehicles use, driveways excepted, within 40 m of its wall in reality. Its place in the row is its foot point along that road. A corner building belongs
