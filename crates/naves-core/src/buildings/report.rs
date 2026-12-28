@@ -521,12 +521,22 @@ pub fn report(input: &ReportInput<'_>) -> BuildingReport {
     };
     if let Some(plan) = input.plan {
         for (id, change) in &plan.changes.stretches {
+            let length = length_of(id);
             if let Some(rule) = change.gravel {
-                *roads.entry(rule.id().to_string()).or_default() += length_of(id);
+                // gravel is laid on what stays of a stretch: a cut keeps the part from `from_m` to `to_m`
+                // ([`super::network::apply`]), a removed one keeps nothing, so its whole length is no gravel
+                let stays = match change.extent {
+                    None => length,
+                    Some((_, Extent::Remove)) => 0.0,
+                    Some((_, Extent::Cut { from_m, to_m })) => (to_m - from_m).max(0.0),
+                };
+                if stays > 0.0 {
+                    *roads.entry(rule.id().to_string()).or_default() += stays;
+                }
             }
             if let Some((rule, extent)) = change.extent {
                 let metres = match extent {
-                    Extent::Remove => length_of(id),
+                    Extent::Remove => length,
                     Extent::Cut { from_m, to_m } => (to_m - from_m).max(0.0),
                 };
                 *roads.entry(rule.id().to_string()).or_default() += metres;

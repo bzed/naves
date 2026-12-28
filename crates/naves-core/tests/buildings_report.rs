@@ -489,8 +489,9 @@ fn the_roads_and_the_driveways_of_the_plan() {
     bed.features = vec![road_feature, kept.clone(), cut, removed];
     bed.walls = WallCuts { cut: 2, gone: 1 };
     let section = bed.report();
-    let length = polyline_length(&bed.graph.stretches[0].points);
-    assert_eq!(section.roads.get("farm_road"), Some(&length));
+    // the stretch turns gravel and is cut as well: only the 30 m from 10 to 40 stay, and the gravel is laid on them,
+    // not on the whole stretch
+    assert_eq!(section.roads.get("farm_road"), Some(&30.0));
     assert_eq!(section.roads.get("service_road"), Some(&30.0));
     assert_eq!(section.roads.get("grey_road"), Some(&20.0));
     // the driveways: one kept, one cut, one removed, and what the walls made of them
@@ -504,6 +505,28 @@ fn the_roads_and_the_driveways_of_the_plan() {
     assert_eq!(section.driveways.removed, 1);
     assert_eq!(section.driveways.at_wall, 2);
     assert_eq!(section.driveways.gone_at_wall, 1);
+}
+
+#[test]
+fn a_stretch_that_turns_gravel_and_goes_lays_no_gravel() {
+    let mut bed = Bed::new();
+    let (road_feature, graph) = road(1);
+    let stretch = graph.stretches[0].id.clone();
+    let length = polyline_length(&graph.stretches[0].points);
+    bed.graph = graph;
+    bed.plan.changes.stretches.insert(
+        stretch,
+        StretchChange {
+            gravel: Some(RoadRule::FarmRoad),
+            extent: Some((RoadRule::ServiceRoad, Extent::Remove)),
+            grey: Vec::new(),
+        },
+    );
+    bed.features = vec![road_feature];
+    let section = bed.report();
+    // nothing of it stays, so no gravel is laid on it
+    assert_eq!(section.roads.get("farm_road"), None, "{:?}", section.roads);
+    assert_eq!(section.roads.get("service_road"), Some(&length));
 }
 
 #[test]
