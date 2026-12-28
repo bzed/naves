@@ -606,18 +606,48 @@ fn a_palace_is_one_building_of_two_findings() {
 
 // --- building_pad_at_limit
 
-fn pad_findings(moved: f64, landmark: bool, by_user: bool) -> Vec<Violation> {
-    let building = placed_there(BuildingId::Way(7), (100.0, 100.0), "house.p3d", by_user);
-    let sites = vec![site(7, (100.0, 100.0), 10.0, 6.0, HOUSE)];
-    let role = if landmark { Role::Landmark } else { Role::Main };
-    let plan = plan_of(&sites, vec![role], vec![Some(Category::House)], vec![]);
-    let built = built_of(vec![building], Vec::new());
+/// A building that stands and how far the ground under it was moved: its OpenStreetMap number, the metres, its role
+/// and whether the user put it.
+type Pad = (i64, f64, Role, bool);
+
+/// The findings of a row of buildings that stand, each with the ground under it moved as its [`Pad`] says. They stand
+/// 20 m apart, so that none is in the way of another.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the numbers of the buildings of these tests are small"
+)]
+fn pad_findings(pads: &[Pad]) -> Vec<Violation> {
+    let at = |i: usize| (20.0 + 20.0 * i as f64, 100.0);
+    let sites: Vec<Site> = pads
+        .iter()
+        .enumerate()
+        .map(|(i, &(n, _, _, _))| site(n, at(i), 10.0, 6.0, HOUSE))
+        .collect();
+    let plan = plan_of(
+        &sites,
+        pads.iter().map(|&(_, _, role, _)| role).collect(),
+        vec![Some(Category::House); pads.len()],
+        vec![],
+    );
+    let built = built_of(
+        pads.iter()
+            .enumerate()
+            .map(|(i, &(n, _, _, by_user))| {
+                placed_there(BuildingId::Way(n), at(i), "house.p3d", by_user)
+            })
+            .collect(),
+        Vec::new(),
+    );
+    let moved: BTreeMap<BuildingId, f64> = pads
+        .iter()
+        .map(|&(n, metres, _, _)| (BuildingId::Way(n), metres))
+        .collect();
     told_in(
         &plan,
         &sites,
         &built,
         &Beside {
-            pads: BTreeMap::from([(BuildingId::Way(7), moved)]),
+            pads: moved,
             ..Beside::default()
         },
     )
@@ -626,13 +656,14 @@ fn pad_findings(moved: f64, landmark: bool, by_user: bool) -> Vec<Violation> {
 #[test]
 fn a_pad_is_told_from_ten_centimetres_below_its_limit() {
     // MOVE_MAX_M is 2.5 m: 2.4 m of it is where the finding starts, 2.39 m is not told
-    let at_limit = pad_findings(2.45, false, false);
+    let at_limit = pad_findings(&[(7, 2.45, Role::Main, false)]);
     let told_of_it = of_rule(&at_limit, Rule::BuildingPadAtLimit);
     assert_eq!(told_of_it.len(), 1, "{at_limit:?}");
     let message = &told_of_it[0].message;
     assert!(message.contains("moved by 2.45 m"), "{message}");
     assert!(message.contains("2.5 m is the most"), "{message}");
-    let just_below = pad_findings(2.39, false, false);
+    assert!(message.contains("way/7"), "{message}");
+    let just_below = pad_findings(&[(7, 2.39, Role::Main, false)]);
     assert!(
         of_rule(&just_below, Rule::BuildingPadAtLimit).is_empty(),
         "{just_below:?}"
@@ -641,7 +672,7 @@ fn a_pad_is_told_from_ten_centimetres_below_its_limit() {
 
 #[test]
 fn a_landmark_may_be_moved_further_and_is_told_from_3_9_m() {
-    let at_limit = pad_findings(3.95, true, false);
+    let at_limit = pad_findings(&[(7, 3.95, Role::Landmark, false)]);
     let told_of_it = of_rule(&at_limit, Rule::BuildingPadAtLimit);
     assert_eq!(told_of_it.len(), 1, "{at_limit:?}");
     assert!(
@@ -649,12 +680,12 @@ fn a_landmark_may_be_moved_further_and_is_told_from_3_9_m() {
         "{at_limit:?}"
     );
     // 3.9 m is within a landmark's earth, and not within a house's
-    let landmark_below = pad_findings(3.85, true, false);
+    let landmark_below = pad_findings(&[(7, 3.85, Role::Landmark, false)]);
     assert!(
         of_rule(&landmark_below, Rule::BuildingPadAtLimit).is_empty(),
         "{landmark_below:?}"
     );
-    let house_at_3_85 = pad_findings(3.85, false, false);
+    let house_at_3_85 = pad_findings(&[(7, 3.85, Role::Main, false)]);
     assert_eq!(
         of_rule(&house_at_3_85, Rule::BuildingPadAtLimit).len(),
         1,
@@ -664,7 +695,7 @@ fn a_landmark_may_be_moved_further_and_is_told_from_3_9_m() {
 
 #[test]
 fn a_building_the_user_put_may_be_moved_like_a_landmark() {
-    let at_limit = pad_findings(3.95, false, true);
+    let at_limit = pad_findings(&[(7, 3.95, Role::Main, true)]);
     let told_of_it = of_rule(&at_limit, Rule::BuildingPadAtLimit);
     assert_eq!(told_of_it.len(), 1, "{at_limit:?}");
     assert!(
@@ -672,8 +703,88 @@ fn a_building_the_user_put_may_be_moved_like_a_landmark() {
         "the user's building is told by how far it was moved"
     );
     assert!(
-        of_rule(&pad_findings(3.85, false, true), Rule::BuildingPadAtLimit).is_empty(),
+        of_rule(
+            &pad_findings(&[(7, 3.85, Role::Main, true)]),
+            Rule::BuildingPadAtLimit
+        )
+        .is_empty(),
         "the user's building is moved by 3.85 m"
+    );
+}
+
+#[test]
+fn the_pads_at_their_limit_are_one_finding_of_each_kind() {
+    // two houses and a landmark, all at their limit: one finding for the houses, one for the landmark
+    let found = pad_findings(&[
+        (7, 2.45, Role::Main, false),
+        (9, 2.41, Role::Main, false),
+        (11, 3.95, Role::Landmark, false),
+    ]);
+    let told_of_it = of_rule(&found, Rule::BuildingPadAtLimit);
+    assert_eq!(told_of_it.len(), 2, "{found:?}");
+    // the order is the rule, then the id: the houses are told at way/7, the landmark at way/11
+    assert!(told_of_it[0].message.contains("2.5 m"), "{found:?}");
+    assert!(told_of_it[1].message.contains("4.0 m"), "{found:?}");
+    // each of them names the buildings of its kind, and the one moved the most stands for them
+    assert!(told_of_it[0].message.contains("way/7"), "{found:?}");
+    assert!(told_of_it[0].message.contains("way/9"), "{found:?}");
+    assert!(!told_of_it[0].message.contains("way/11"), "{found:?}");
+    // a landmark and a building the user put share the 4 m
+    let mixed = pad_findings(&[
+        (7, 2.45, Role::Main, false),
+        (9, 3.95, Role::Landmark, false),
+        (11, 3.91, Role::Main, true),
+    ]);
+    let told_of_mixed = of_rule(&mixed, Rule::BuildingPadAtLimit);
+    assert_eq!(told_of_mixed.len(), 2, "{mixed:?}");
+    let landmark = told_of_mixed
+        .iter()
+        .find(|v| v.message.contains("4.0 m"))
+        .unwrap_or_else(|| panic!("{mixed:?}"));
+    assert!(landmark.message.contains("way/9"), "{mixed:?}");
+    assert!(landmark.message.contains("way/11"), "{mixed:?}");
+}
+
+#[test]
+fn the_pads_moved_the_most_are_named_first() {
+    // seven houses at their limit: five of them are named, the ones moved the most first
+    let found = pad_findings(&[
+        (2, 2.48, Role::Main, false),
+        (3, 2.46, Role::Main, false),
+        (5, 2.47, Role::Main, false),
+        (6, 2.41, Role::Main, false),
+        (7, 2.45, Role::Main, false),
+        (9, 2.49, Role::Main, false),
+        (11, 2.44, Role::Main, false),
+    ]);
+    let told_of_it = of_rule(&found, Rule::BuildingPadAtLimit);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    let message = &told_of_it[0].message;
+    assert!(message.contains("7 buildings"), "{message}");
+    assert!(
+        message.contains(
+            "way/9 by 2.49 m, way/2 by 2.48 m, way/5 by 2.47 m, way/3 by 2.46 m, way/7 by 2.45 m"
+        ),
+        "{message}"
+    );
+    assert!(message.contains("and 2 more"), "{message}");
+    assert!(!message.contains("way/11"), "{message}");
+    // at the building moved the most, way/9, which stands sixth in the row
+    assert_eq!(told_of_it[0].at, (120.0, 100.0), "{found:?}");
+}
+
+#[test]
+fn a_tie_of_two_pads_is_told_at_the_lower_id() {
+    let found = pad_findings(&[(9, 2.45, Role::Main, false), (3, 2.45, Role::Main, false)]);
+    let told_of_it = of_rule(&found, Rule::BuildingPadAtLimit);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    // way/3 stands second in the row
+    assert_eq!(told_of_it[0].at, (40.0, 100.0), "{found:?}");
+    assert!(
+        told_of_it[0]
+            .message
+            .contains("way/3 by 2.45 m, way/9 by 2.45 m"),
+        "{found:?}"
     );
 }
 
@@ -824,12 +935,34 @@ fn a_wanted_building_that_is_no_landmark_is_told_as_wanted() {
 
 #[test]
 fn a_building_without_a_model_says_what_is_missing() {
-    // a station has no model of its own and none near it, a bare ruin gets none at all, and a palace is built of
-    // the models of its parts
+    // a palace is built of the models of its parts: the landmark and the finding of the category say so
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Landmark],
+        vec![Some(Category::Palace)],
+        vec![(BuildingId::Way(7), DropReason::NoModel)],
+    );
+    let found = told(&plan, &sites, &built_of(Vec::new(), plan.dropped.clone()));
+    let told_of_it = of_rule(&found, Rule::LandmarkDropped);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    let lines = "no model of the parts of a palace";
+    assert!(told_of_it[0].message.contains(lines), "{found:?}");
+    let by_category = of_rule(&found, Rule::BuildingCategoryWithoutModel);
+    assert_eq!(by_category.len(), 1, "{found:?}");
+    assert!(by_category[0].message.contains(lines), "{found:?}");
+}
+
+#[test]
+fn a_station_is_not_built_yet_and_a_ruin_gets_no_model_at_all() {
+    // neither is the install missing a model: the game has stations, and a ruin that was no castle is given none on
+    // purpose (design 6.2), so neither is a finding of its category, and both say what is true instead
     for (category, words) in [
-        (Category::Station, "no model of a railway station"),
+        (
+            Category::Station,
+            "stations are not built yet, their ground is kept free for the railway",
+        ),
         (Category::Special, "a ruin that was no castle gets no model"),
-        (Category::Palace, "no model of the parts of a palace"),
     ] {
         let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, HOUSE)];
         let plan = plan_of(
@@ -843,13 +976,14 @@ fn a_building_without_a_model_says_what_is_missing() {
         assert_eq!(told_of_it.len(), 1, "{category:?}: {found:?}");
         let message = &told_of_it[0].message;
         assert!(message.contains(words), "{category:?}: {message}");
-        // and the finding of the category says the same
-        let by_category = of_rule(&found, Rule::BuildingCategoryWithoutModel);
-        assert_eq!(by_category.len(), 1, "{category:?}: {found:?}");
         assert!(
-            by_category[0].message.contains(words),
-            "{category:?}: {}",
-            by_category[0].message
+            !message.contains("in the install"),
+            "{category:?}: {message}"
+        );
+        // the report keeps them as `no_model`, the findings do not name their category
+        assert!(
+            of_rule(&found, Rule::BuildingCategoryWithoutModel).is_empty(),
+            "{category:?}: {found:?}"
         );
     }
 }

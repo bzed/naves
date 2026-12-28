@@ -103,6 +103,11 @@ fn no_model_clause(category: Option<Category>) -> String {
         Some(Category::Palace) => "no model of the parts of a palace is in the install".to_string(),
         // a ruin that was no castle gets no model at all (design 6.2)
         Some(Category::Special) => "a ruin that was no castle gets no model".to_string(),
+        // a station is reserved for the railway work and only keeps its ground free (design 6.2): the game has
+        // stations, so it is not the install that lacks one
+        Some(Category::Station) => {
+            "stations are not built yet, their ground is kept free for the railway".to_string()
+        }
         Some(other) => format!(
             "no model of {} nor of a category near it is in the install",
             what_it_is(Some(other))
@@ -449,13 +454,68 @@ fn no_free_entrances(
     found
 }
 
-/// The buildings whose pad was moved nearly as far as a house or a landmark may be moved (design 6.8, step 3).
+/// The pads of one kind of earth that are at their limit: what is among them, and the buildings with how far their
+/// ground was moved.
+#[derive(Default)]
+struct Pads {
+    /// A landmark is among them.
+    landmark: bool,
+    /// A building the user put is among them.
+    by_user: bool,
+    /// The buildings and how far their ground was moved, at the place they stand.
+    moved: Vec<(BuildingId, f64, Point)>,
+}
+
+/// What may move the ground under a building of a kind of earth, in plain words: a landmark and a building the user put
+/// share the 4 m (design 6.8, step 4).
+const fn earth_what(landmark: bool, by_user: bool) -> &'static str {
+    match (landmark, by_user) {
+        (true, true) => "a landmark or a building the user put",
+        (true, false) => "a landmark",
+        (false, true) => "a building the user put",
+        (false, false) => "a building",
+    }
+}
+
+/// The ground under one building that was moved nearly as far as its limit, in plain words.
+fn one_pad(id: BuildingId, moved: f64, limit: f64, what: &str) -> String {
+    format!(
+        "The ground under the building {} was moved by {moved:.2} m; {limit:.1} m is the most {what} may move it",
+        name_of(id)
+    )
+}
+
+/// The ground under the buildings of one kind of earth that was moved nearly as far as their limit, in plain words: how
+/// many there are, and at most [`NAMED_IDS`] of them, the ones moved the most first, with their metres.
+fn many_pads(pads: &[(BuildingId, f64, Point)], limit: f64, what: &str) -> String {
+    let named: Vec<String> = pads
+        .iter()
+        .take(NAMED_IDS)
+        .map(|(id, moved, _)| format!("{} by {moved:.2} m", name_of(*id)))
+        .collect();
+    let rest = match pads.len().checked_sub(NAMED_IDS) {
+        Some(more @ 1..) => format!(" and {more} more"),
+        _ => String::new(),
+    };
+    format!(
+        "The ground under {} buildings was moved nearly as far as {what} may move it; {limit:.1} m is the most: \
+         {}{rest}",
+        pads.len(),
+        named.join(", ")
+    )
+}
+
+/// The buildings whose pad was moved nearly as far as a house or a landmark may be moved (design 6.8, step 3), as one
+/// finding for the 2.5 m of a building and one for the 4 m of a landmark or of a building the user put: a map whose
+/// terrain is shaped for a thousand buildings would otherwise be a thousand findings of one shape of its ground.
 fn pads_at_their_limit(
     input: &FindingsInput<'_>,
     index: &BTreeMap<BuildingId, usize>,
     buildings: &BTreeMap<BuildingId, Vec<&PlacedBuilding>>,
 ) -> Vec<Found> {
-    let mut found = Vec::new();
+    // by the earth a building of them may take: the 2.5 m of a building, the 4 m of a landmark or a building the user
+    // put (`move_max_m`)
+    let mut of_kind: BTreeMap<bool, Pads> = BTreeMap::new();
     for (id, parts) in buildings {
         let Some(&moved) = input.pads.get(id) else {
             continue;
@@ -464,36 +524,44 @@ fn pads_at_their_limit(
             .get(id)
             .is_some_and(|&i| input.plan.roles.get(i) == Some(&Role::Landmark));
         let by_user = parts.iter().any(|part| part.by_user);
-        let limit = move_max_m(landmark, by_user);
-        if moved <= limit - PAD_AT_LIMIT_M {
+        if moved <= move_max_m(landmark, by_user) - PAD_AT_LIMIT_M {
             continue;
         }
         let Some(part) = parts.first() else {
             continue;
         };
-        let what = if landmark {
-            "a landmark"
-        } else if by_user {
-            "a building the user put"
-        } else {
-            "a building"
+        let pads = of_kind.entry(landmark || by_user).or_default();
+        pads.landmark |= landmark;
+        pads.by_user |= by_user;
+        pads.moved.push((*id, moved, part.at));
+    }
+    let mut found = Vec::new();
+    for (kind, mut pads) in of_kind {
+        // the building moved the most stands for them, the lowest id among equals
+        pads.moved
+            .sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let Some(&(first, moved, at)) = pads.moved.first() else {
+            continue;
         };
-        found.push(told(
-            Rule::BuildingPadAtLimit,
-            *id,
-            part.at,
-            format!(
-                "The ground under the building {} was moved by {moved:.2} m; {limit:.1} m is the most {what} may \
-                 move it",
-                name_of(*id)
-            ),
-        ));
+        // the same limit for a landmark and for a building the user put: the kind is which of the two earths it is
+        let limit = move_max_m(kind, kind);
+        let what = earth_what(pads.landmark, pads.by_user);
+        let message = if pads.moved.len() == 1 {
+            one_pad(first, moved, limit, what)
+        } else {
+            many_pads(&pads.moved, limit, what)
+        };
+        found.push(told(Rule::BuildingPadAtLimit, first, at, message));
     }
     found
 }
 
 /// One finding for each category that no model of the install has, at the building of it with the lowest id
 /// (design 6.10).
+///
+/// [`Category::Station`] and [`Category::Special`] get none: the game has stations, which wait for the railway work,
+/// and a ruin that was no castle is given no model on purpose (design 6.2). Both stay in the report as `no_model`,
+/// which is how their building was dropped.
 fn categories_without_a_model(
     input: &FindingsInput<'_>,
     index: &BTreeMap<BuildingId, usize>,
@@ -509,6 +577,9 @@ fn categories_without_a_model(
         let Some(category) = input.plan.categories.get(i).copied().flatten() else {
             continue;
         };
+        if matches!(category, Category::Station | Category::Special) {
+            continue;
+        }
         let at = input
             .sites
             .get(i)
@@ -676,7 +747,8 @@ fn checks(
 }
 
 /// What the build tells of its buildings (design 6.10), in the order of the rules and then of the building ids: one
-/// finding a building, where the parts of a palace are one building.
+/// finding a building, where the parts of a palace are one building, and one finding for the pads at their limit of each
+/// kind of earth.
 #[must_use]
 pub fn findings(input: &FindingsInput<'_>) -> Vec<Violation> {
     let index: BTreeMap<BuildingId, usize> = input
