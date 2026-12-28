@@ -11,6 +11,10 @@
 //!
 //! The first round is [`spread`] on the ground before the group, so that the buildings do not refuse each other for
 //! ground they will take: that is what the caller would do on its own.
+//!
+//! A building never stands on the other side of a road's centre line, except a landmark for which no place of its own
+//! is found with any of the models it may stand as: that one takes the nearest place across a road before the others of
+//! its group are placed, as they would take that ground otherwise ([`cross_the_road`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -19,7 +23,7 @@ use super::face::{best_yaw, footprint, fronts, palace_places, palace_shape, zero
 use super::ground::{Ground, Placed, Seat};
 use super::models::{ModelSet, smaller_palace, stand_ins};
 use super::space::Space;
-use super::spread::{Fate, Item, WhyDropped, spread};
+use super::spread::{Fate, Item, WhyDropped, nearest, spread};
 use super::{BuildingModel, Part, Shape};
 use crate::flat::{Point, Rect};
 
@@ -168,8 +172,6 @@ struct Ready {
     at: usize,
     /// Its item, its rectangle turned as it stands now.
     item: Item,
-    /// Its outline and size as it stands now.
-    shape: Shape,
     /// Its turn.
     yaw: f64,
 }
@@ -200,11 +202,31 @@ fn ready<'a>(
                 wish: footprint(&shape, g.item.wish.centre, turn),
                 ..g.item
             },
-            shape,
             yaw: turn,
         });
     }
     out
+}
+
+/// The ground that `b` takes at `p` turned by `turn`: what the space books for it and what the ground moves, if the
+/// ground there takes it. None where it does not.
+fn take_seat<'a>(
+    g: &GroupItem<'a>,
+    b: &Built<'a>,
+    p: Point,
+    turn: f64,
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+) -> Option<Seat> {
+    let shape = b.shape()?;
+    let seat = ground.seat(&b.placed(p, turn), g.max_move_m).ok()?;
+    space.take(
+        footprint(&shape, p, turn),
+        &fronts(&shape, p, turn),
+        g.item.row_house,
+    );
+    ground.take(&seat);
+    Some(seat)
 }
 
 /// One round: spread the buildings of `pending` on the ground as it is and take what stands. What becomes of each is
@@ -259,7 +281,7 @@ fn round<'a>(
             }
             continue;
         };
-        let (shape, turn) = (one.shape.clone(), one.yaw);
+        let turn = one.yaw;
         let where_to = match fate {
             Fate::At(p) => Some(p),
             Fate::Dropped(why) => {
@@ -276,42 +298,148 @@ fn round<'a>(
         let Some(p) = where_to else {
             continue;
         };
-        let parts = b.placed(p, turn);
-        if let Ok(seat) = ground.seat(&parts, g.max_move_m) {
-            space.take(
-                footprint(&shape, p, turn),
-                &fronts(&shape, p, turn),
-                g.item.row_house,
-            );
-            ground.take(&seat);
-            seated += 1;
-            if let Some(slot) = out.get_mut(at) {
-                *slot = Some(Build::Stands {
-                    standing: b.clone(),
-                    centre: p,
-                    yaw: turn,
-                    seat,
-                });
-            }
-        } else {
+        let Some(seat) = take_seat(g, b, p, turn, space, ground) else {
             refused.push(at);
             if let Some(slot) = out.get_mut(at) {
                 *slot = Some(Build::Dropped(NoPlace::Ground));
             }
+            continue;
+        };
+        seated += 1;
+        if let Some(slot) = out.get_mut(at) {
+            *slot = Some(Build::Stands {
+                standing: b.clone(),
+                centre: p,
+                yaw: turn,
+                seat,
+            });
         }
     }
     (refused, seated)
 }
 
+/// What `g` may be tried as, in the order its rounds try it: what it is now, then the models that may stand in for it
+/// as [`stand_ins`] lists them, or, for a palace, a part less each time ([`Built::fewer_parts`]).
+fn versions<'a>(g: &GroupItem<'a>, set: &ModelSet<'a>) -> Vec<Built<'a>> {
+    let mut list = vec![g.built.clone()];
+    match &g.built {
+        Built::Model(first) => list.extend(
+            stand_ins(first, &g.wall, g.landmark, set)
+                .into_iter()
+                .map(Built::Model),
+        ),
+        Built::Palace(_) => {
+            let mut now = g.built.clone();
+            while list.len() < STEPS {
+                let Some(next) = now.fewer_parts(set) else {
+                    break;
+                };
+                now = next;
+                list.push(now.clone());
+            }
+        }
+    }
+    list
+}
+
+/// The first place of `g` among the versions its rounds try it as, with `own` the turn of the model chosen first: the
+/// building that stands there, its turn and the middle of its rectangle. `cross` lets it take a place on the other
+/// side of a road's centre line, which a building otherwise never crosses.
+fn find_place<'a>(
+    g: &GroupItem<'a>,
+    own: f64,
+    space: &Space,
+    ground: &Ground<'_>,
+    set: &ModelSet<'a>,
+    cross: bool,
+) -> Option<(Built<'a>, f64, Point)> {
+    let centre = g.item.wish.centre;
+    for (n, candidate) in versions(g, set).into_iter().enumerate() {
+        let Some(shape) = candidate.shape() else {
+            continue;
+        };
+        // the model chosen first stands as the first round turns it, the others as the rounds that stand in turn them
+        let turn = if n == 0 {
+            own
+        } else {
+            best_yaw(&shape, centre, &g.wall, g.road, g.yard, space)
+        };
+        let item = Item {
+            wish: footprint(&shape, centre, turn),
+            ..g.item
+        };
+        let stands = |_: usize, p: Point| {
+            ground
+                .seat(&candidate.placed(p, turn), g.max_move_m)
+                .is_ok()
+        };
+        if let Some(p) = nearest(item, space, &stands, cross) {
+            return Some((candidate, turn, p));
+        }
+    }
+    None
+}
+
+/// A landmark whose own side has no place takes the nearest one across a road, before the other buildings of its group
+/// take that ground (design 6.7, rule 3). Everybody else never crosses.
+///
+/// For each landmark, the more important first: where a place of its own is found, nothing happens and the rounds
+/// place it as before; where none is, the first place across a road is taken at once, as a round takes a seat, and the
+/// landmark stands. Where that finds none either, the rounds go on and give the reason as before.
+fn cross_the_road<'a>(
+    items: &[GroupItem<'a>],
+    built: &mut [Option<Built<'a>>],
+    yaw: &mut [f64],
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+    out: &mut [Option<Build<'a>>],
+    set: &ModelSet<'a>,
+) {
+    let landmarks: Vec<usize> = (0..items.len())
+        .filter(|&at| items.get(at).is_some_and(|g| g.landmark))
+        .collect();
+    for at in worth_order(items, &landmarks) {
+        let Some(g) = items.get(at) else {
+            continue;
+        };
+        let own = yaw.get(at).copied().unwrap_or(g.yaw);
+        // a place on its own side: the rounds place it as they did before
+        if find_place(g, own, space, ground, set, false).is_some() {
+            continue;
+        }
+        // the nearest place across a road, taken at once
+        let Some((picked, turn, p)) = find_place(g, own, space, ground, set, true) else {
+            continue;
+        };
+        let Some(taken) = take_seat(g, &picked, p, turn, space, ground) else {
+            continue;
+        };
+        if let (Some(was), Some(turn_slot), Some(build)) =
+            (built.get_mut(at), yaw.get_mut(at), out.get_mut(at))
+        {
+            *was = Some(picked.clone());
+            *turn_slot = turn;
+            *build = Some(Build::Stands {
+                standing: picked,
+                centre: p,
+                yaw: turn,
+                seat: taken,
+            });
+        }
+    }
+}
+
 /// Places the buildings of one group on the ground as it is and in the space as it is, and holds both to what stands
 /// (design 6.7, rule 3).
 ///
-/// `space` and `ground` must already have everything before this group in them; what stands is taken in them. The
-/// buildings are placed the more important first, each on the ground as the ones before it left it. The first round
-/// looks at the free places with the ground before the group, so that the buildings do not refuse each other for
-/// ground they will take; the ones that then find no place are spread again among what is taken, with the ground as
-/// it is, up to 4 rounds and no further than a round that seats nothing, which would only be repeated. The ones left
-/// are tried with the models that may stand in for them ([`stand_ins`]: those whose sides are within 1.25 times and,
+/// `space` and `ground` must already have everything before this group in them; what stands is taken in them. A
+/// landmark for which no place of its own is found, with none of the models it may stand as, first takes the nearest
+/// one across a road, before the others take that ground (a building the user wants back is a landmark too). The
+/// buildings are then placed the more important first, each on the ground as the ones before it left it. The first
+/// round looks at the free places with the ground before the group, so that the buildings do not refuse each other for
+/// ground they will take; the ones that then find no place are spread again among what is taken, with the ground as it
+/// is, up to 4 rounds and no further than a round that seats nothing, which would only be repeated. The ones left are
+/// tried with the models that may stand in for them ([`stand_ins`]: those whose sides are within 1.25 times and,
 /// unless it is a landmark, at least 0.5 times the side of the real building [`GroupItem::wall`] and whose outline is
 /// smaller than that of the model chosen first, the largest first — design 6.5, Ruling 63 and 64), turned again with
 /// [`best_yaw`] at its wish, one round each, until the list is through; a building whose list is through is only tried
@@ -339,7 +467,11 @@ pub fn place_group<'a>(
         .collect();
     let mut next_at: Vec<usize> = vec![0; items.len()];
     let mut out: Vec<Option<Build<'a>>> = (0..items.len()).map(|_| None).collect();
+    // a landmark whose own side has no place takes one across a road first, as the others take that ground otherwise
+    cross_the_road(items, &mut built, &mut yaw, space, ground, &mut out, set);
     let mut pending = worth_order(items, &all);
+    // what stands already is not asked again
+    pending.retain(|&at| !matches!(out.get(at), Some(Some(_))));
     let mut rounds = 0;
     while !pending.is_empty() && rounds < ROUNDS {
         rounds += 1;

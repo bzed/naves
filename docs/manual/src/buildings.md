@@ -69,7 +69,9 @@ single small town house.
 
 A building stands as near to its place on the map as it can, **at most 60 m away**, a landmark at most 40 m. It moves
 only as far as it must: buildings push each other apart before one of them is dropped, and what is left of a conflict
-goes by importance, the less important building first.
+goes by importance, the less important building first. It never crosses to the other side of a road — except a
+landmark for which nothing on its own side takes it, with none of its smaller models either: that one takes the nearest
+free place across the road, before the other buildings of its farm or hamlet are placed.
 
 A building keeps its distance, wall to edge:
 

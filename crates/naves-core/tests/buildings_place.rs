@@ -14,8 +14,9 @@ use std::cell::Cell;
 
 use naves_core::buildings::{
     Build, BuildingModel, Built, Category, Entrance, EntranceKind, Fate, Ground, GroupItem, Item,
-    MOVE_MAX_M, ModelSet, Obstacle, PalaceSize, Part, Shape, Space, Style, WhyDropped, best_yaw,
-    check, footprint, fronts, palace_places, palace_shape, place_group, spread, zero_at,
+    LANDMARK_REACH_M, LEFT_M, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, ModelSet, NoPlace, Obstacle,
+    PalaceSize, Part, REACH_M, Shape, Space, Style, WhyDropped, best_yaw, check, footprint, fronts,
+    palace_places, palace_shape, place_group, spread, zero_at,
 };
 use naves_core::flat::{Point, Rect, overlap_area, push};
 use naves_core::heightmap::Heightmap;
@@ -1156,6 +1157,206 @@ fn a_house_that_fits_nowhere_gets_a_lower_model() {
     }
 }
 
+// ---- a landmark across a road (design 6.7, rule 3, the exception) ----
+
+/// A road across the map at y = 50 with a lot over its whole north side within 60 m of (100, 59.5): a building there
+/// has no place of its own, the south side is open.
+fn north_side_is_a_lot() -> Surroundings {
+    let mut around = road(&[(0.0, 50.0), (500.0, 50.0)], 3.5);
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &[(0.0, 53.5), (200.0, 53.5), (200.0, 140.0), (0.0, 140.0)],
+        Vec::new(),
+    ));
+    around
+}
+
+/// A road at y = 50, a lot over its north side, and south of the road a lot everywhere but a pocket 8 m wide and 14 m
+/// deep that holds one building of 8 m and nothing else.
+fn a_pocket_south_of_a_road() -> Surroundings {
+    let mut around = north_side_is_a_lot();
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &[(0.0, 0.0), (256.0, 0.0), (256.0, 30.0), (0.0, 30.0)],
+        Vec::new(),
+    ));
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &[(0.0, 30.0), (95.0, 30.0), (95.0, 46.5), (0.0, 46.5)],
+        Vec::new(),
+    ));
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &[(105.0, 30.0), (256.0, 30.0), (256.0, 46.5), (105.0, 46.5)],
+        Vec::new(),
+    ));
+    around
+}
+
+/// The same building as a landmark: the most worth, the reach and the ground of one.
+fn as_landmark(mut g: GroupItem<'_>) -> GroupItem<'_> {
+    g.landmark = true;
+    g.item.worth = 1.0e6;
+    g.item.reach_m = LANDMARK_REACH_M;
+    g.max_move_m = MOVE_MAX_LANDMARK_M;
+    g
+}
+
+#[test]
+fn a_landmark_crosses_a_road_when_its_own_side_has_no_place() {
+    let around = north_side_is_a_lot();
+    let before = Space::new(&around, MAP);
+    assert!(before.crosses_road((100.0, 59.5), (100.0, 39.5)));
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let models = [house_model("a.p3d", 10.0, 8.0, 6.0)];
+    let set = ModelSet::new(&models);
+    let items = [as_landmark(group_item(
+        1,
+        house_at(100.0, 59.5),
+        &models[0],
+        0.0,
+        0.0,
+    ))];
+    let mut space = before.clone();
+    let built = place_group(&items, &mut space, &mut ground, &set);
+    let Some((p, yaw)) = stood(&built[0]) else {
+        panic!("the landmark stands nowhere: {:?}", built[0]);
+    };
+    let rect = footprint(&items[0].built.shape().unwrap(), p, yaw);
+    // on the other side of the road
+    assert!(p.1 < 50.0, "{p:?}");
+    // off the road and its keep, but for what the placement may leave itself
+    assert!(
+        rect.centre.1 + rect.half.1 <= 46.5 - 1.5 + LEFT_M + 1e-9,
+        "{rect:?} is on the road"
+    );
+    // within its reach, and where nothing else is
+    assert!(
+        distance(p, items[0].item.wish.centre) <= LANDMARK_REACH_M + 1e-9,
+        "{p:?} is further than the reach: the ground is not free on its own side"
+    );
+    assert!(
+        before
+            .conflicts(&rect, false)
+            .iter()
+            .all(|(amount, _)| *amount <= LEFT_M + 1e-9),
+        "{rect:?} is not free"
+    );
+}
+
+#[test]
+fn a_landmark_stays_on_its_side_when_a_lower_model_fits_there() {
+    // the north side is free up to y = 62 and a lot takes the rest: only a model 6 m deep or less fits there
+    let mut around = road(&[(0.0, 50.0), (500.0, 50.0)], 3.5);
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &[(0.0, 62.0), (200.0, 62.0), (200.0, 140.0), (0.0, 140.0)],
+        Vec::new(),
+    ));
+    let before = Space::new(&around, MAP);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let models = [
+        house_model("a.p3d", 10.0, 12.0, 6.0),
+        house_model("b.p3d", 8.0, 5.0, 4.0),
+    ];
+    let set = ModelSet::new(&models);
+    let items = [as_landmark(group_item(
+        1,
+        house_at(100.0, 58.5),
+        &models[0],
+        0.0,
+        0.0,
+    ))];
+    let mut space = before.clone();
+    let built = place_group(&items, &mut space, &mut ground, &set);
+    let Some((p, yaw)) = stood(&built[0]) else {
+        panic!("the landmark stands nowhere: {:?}", built[0]);
+    };
+    assert!(p.1 > 53.5, "the landmark crossed the road: {p:?}");
+    assert_eq!(stands_as(&built[0]), Some("b.p3d".to_string()));
+    // the smaller one stands in the band of its own side
+    let rect = footprint(&models[1].shape, p, yaw);
+    assert!(rect.centre.1 + rect.half.1 < 62.0, "{rect:?}");
+    assert!(open(&before, rect, false), "{rect:?} is not free");
+}
+
+#[test]
+fn a_house_does_not_cross_where_a_landmark_would() {
+    // the same surroundings as the landmark that crosses, and the same open ground south of the road: a house stays
+    let around = north_side_is_a_lot();
+    let mut space = Space::new(&around, MAP);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let models = [house_model("a.p3d", 10.0, 8.0, 6.0)];
+    let set = ModelSet::new(&models);
+    let items = [group_item(
+        1,
+        house_at(100.0, 59.5),
+        &models[0],
+        REACH_M,
+        80.0,
+    )];
+    let built = place_group(&items, &mut space, &mut ground, &set);
+    assert!(
+        matches!(built[0], Build::Dropped(NoPlace::Room | NoPlace::Ground)),
+        "{:?}",
+        built[0]
+    );
+}
+
+#[test]
+fn a_landmark_across_the_road_comes_before_its_group() {
+    // a landmark north of the road whose own side is a lot, a farm house south of it that fits nowhere, and a barn
+    // that could take the only free ground there: the landmark takes it first, so nothing stands on anything
+    let around = a_pocket_south_of_a_road();
+    let before = Space::new(&around, MAP);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let models = [
+        house_model("a.p3d", 8.0, 8.0, 6.0),
+        house_model("big.p3d", 14.0, 10.0, 6.0),
+    ];
+    let set = ModelSet::new(&models);
+    let items = [
+        as_landmark(group_item(1, house_at(100.0, 59.5), &models[0], 0.0, 0.0)),
+        group_item(
+            2,
+            rect((100.0, 40.0), EAST, 14.0, 10.0),
+            &models[1],
+            30.0,
+            420.0,
+        ),
+        group_item(3, house_at(140.0, 40.0), &models[0], 60.0, 64.0),
+    ];
+    let mut space = before.clone();
+    let built = place_group(&items, &mut space, &mut ground, &set);
+    let Some((p, yaw)) = stood(&built[0]) else {
+        panic!("the landmark stands nowhere: {:?}", built[0]);
+    };
+    assert!(p.1 < 46.5, "the landmark crossed the road: {p:?}");
+    assert!(open(&before, footprint(&models[0].shape, p, yaw), false));
+    // the ground it took is taken: no other building of the group stands, and nothing stands on anything
+    assert_eq!(
+        built.iter().filter(|one| stood(one).is_some()).count(),
+        1,
+        "{built:?}"
+    );
+    let mut placed: Vec<Rect> = Vec::new();
+    for (i, build) in built.iter().enumerate() {
+        let Some((centre, turn)) = stood(build) else {
+            continue;
+        };
+        let shape = items[i].built.shape().unwrap();
+        let rect = footprint(&shape, centre, turn);
+        for other in &placed {
+            assert!(overlap_area(&rect, other) < 0.01, "{i}: {rect:?}");
+        }
+        placed.push(rect);
+    }
+}
+
 /// Two lots 11 m apart across y, the map open to the east and west: only a model 8 m or less deep fits between them.
 fn a_gap_across_y() -> Space {
     let square =
@@ -1306,7 +1507,15 @@ fn the_group_does_not_depend_on_the_order() {
         group_item(1, house_at(100.0, 100.0), &models[0], 30.0, 80.0),
         group_item(2, house_at(104.0, 102.0), &models[0], 30.0, 80.0),
         group_item(3, house_at(109.0, 99.0), &models[0], 30.0, 40.0),
+        // a landmark whose own side of a road at y = 20 is a lot: it takes a place across the road
+        as_landmark(group_item(4, house_at(100.0, 29.5), &models[0], 0.0, 0.0)),
     ];
+    let mut around = road(&[(0.0, 20.0), (500.0, 20.0)], 3.5);
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &[(0.0, 23.5), (200.0, 23.5), (200.0, 60.0), (0.0, 60.0)],
+        Vec::new(),
+    ));
     let once = |order: &[usize]| -> Vec<(usize, String)> {
         let chosen: Vec<GroupItem<'_>> = order
             .iter()
@@ -1314,7 +1523,7 @@ fn the_group_does_not_depend_on_the_order() {
             .collect();
         let sites: Vec<usize> = chosen.iter().map(|g| g.item.site).collect();
         let mut ground = Ground::new(&hm, &free_ground(&hm));
-        let mut space = empty();
+        let mut space = Space::new(&around, MAP);
         let built = place_group(&chosen, &mut space, &mut ground, &set);
         let mut out: Vec<(usize, String)> = sites
             .into_iter()
@@ -1331,7 +1540,7 @@ fn the_group_does_not_depend_on_the_order() {
         out.sort();
         out
     };
-    assert_eq!(once(&[0, 1, 2]), once(&[0, 1, 2]));
-    // the same places whatever the order of the buildings in the list
-    assert_eq!(once(&[0, 1, 2]), once(&[2, 1, 0]));
+    assert_eq!(once(&[0, 1, 2, 3]), once(&[0, 1, 2, 3]));
+    // the same places whatever the order of the buildings in the list, a landmark across the road too
+    assert_eq!(once(&[0, 1, 2, 3]), once(&[3, 2, 1, 0]));
 }

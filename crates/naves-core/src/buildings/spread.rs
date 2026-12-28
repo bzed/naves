@@ -299,13 +299,13 @@ impl Field<'_> {
             })
     }
 
-    /// Whether `i` may stand at `p`: it is free there, the way from the wish does not cross a road, and the caller
-    /// says it stands.
-    fn ok(&self, i: usize, p: Point, stands: &dyn Fn(usize, Point) -> bool) -> bool {
+    /// Whether `i` may stand at `p`: it is free there, the way from the wish does not cross a road — unless `cross`
+    /// says the road's centre line is no barrier for it — and the caller says it stands.
+    fn ok(&self, i: usize, p: Point, stands: &dyn Fn(usize, Point) -> bool, cross: bool) -> bool {
         let Some(body) = self.bodies.get(i) else {
             return false;
         };
-        !self.space.crosses_road(body.item.wish.centre, p)
+        (cross || !self.space.crosses_road(body.item.wish.centre, p))
             && self.free(i, p)
             && stands(body.index, p)
     }
@@ -322,7 +322,7 @@ impl Field<'_> {
         let index = body.index;
         let found = stands(index, at).then_some(at).or_else(|| {
             self.rings(i)
-                .find(|&p| distance(p, at) > 1e-9 && self.ok(i, p, stands))
+                .find(|&p| distance(p, at) > 1e-9 && self.ok(i, p, stands, false))
         });
         match found {
             Some(p) => {
@@ -415,7 +415,7 @@ impl Field<'_> {
         let worth = |i: usize| self.bodies.get(i).map_or(0.0, |b| b.worth);
         left.sort_by(|&a, &b| worth(b).total_cmp(&worth(a)).then(a.cmp(&b)));
         for i in left {
-            let found = self.rings(i).find(|&p| self.ok(i, p, stands));
+            let found = self.rings(i).find(|&p| self.ok(i, p, stands, false));
             if let Some(p) = found
                 && let (Some(slot), Some(gone)) = (self.at.get_mut(i), self.gone.get_mut(i))
             {
@@ -443,7 +443,7 @@ impl Field<'_> {
             let found = self
                 .rings(i)
                 .take_while(|p| distance(*p, wish) <= near)
-                .find(|&p| self.ok(i, p, stands));
+                .find(|&p| self.ok(i, p, stands, false));
             if let Some(p) = found
                 && let Some(slot) = self.at.get_mut(i)
             {
@@ -546,6 +546,23 @@ fn field<'a>(items: &[Item], space: &'a Space) -> Field<'a> {
         stood: vec![None; n],
         bodies,
     }
+}
+
+/// The nearest place one item may stand on the space as it is: its wish first, then the rings of [`RING_M`] around it
+/// within its reach, sixteen around each — the places [`spread`] tries. `stands(item, centre)` is asked as there.
+///
+/// Where `cross` says so, the centre line of a road is no barrier: an item otherwise never stands on the other side of
+/// one. The road itself is an obstacle as ever, its strip as much as any.
+#[must_use]
+pub fn nearest(
+    item: Item,
+    space: &Space,
+    stands: &dyn Fn(usize, Point) -> bool,
+    cross: bool,
+) -> Option<Point> {
+    let one = [item];
+    let field = field(&one, space);
+    field.rings(0).find(|&p| field.ok(0, p, stands, cross))
 }
 
 /// Places the items where there is room (see the module): the fate of each, in their order.

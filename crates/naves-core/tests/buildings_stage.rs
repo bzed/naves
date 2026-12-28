@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use naves_core::buildings::network::{RoadRule, StreetClass, street_classes};
+use naves_core::buildings::network::{Extent, RoadRule, StreetClass, street_classes};
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingsBuilt, Built, Category, DropReason, Entrance,
     EntranceKind, Fault, Ground, GroupKind, LANDMARK_REACH_M, MOVE_MAX_LANDMARK_M, Obstacle,
@@ -232,6 +232,31 @@ impl Bed {
             skipped: 0,
         });
         self.graph = build_graph(&self.features);
+        self
+    }
+
+    /// A driveway of way `way` with `nodes` along `points`: a painted path, in no road graph and in no obstacle. A node
+    /// it shares with a road is where one gets onto it.
+    fn driveway(&mut self, way: i64, nodes: &[i64], points: &[(f64, f64)]) -> &mut Bed {
+        let tags = tags_of(&[("highway", "service"), ("service", "driveway")]);
+        self.ways.push(OsmWay {
+            id: way,
+            tags: tags.clone(),
+            nodes: nodes.to_vec(),
+            points: points.to_vec(),
+        });
+        self.features.push(Feature {
+            id: format!("osm/way/{way}/0"),
+            way_id: way,
+            source: Source::Osm,
+            kind: classify(&tags).expect("a driveway"),
+            points: points.to_vec(),
+            nodes: nodes.to_vec(),
+        });
+        self.classes = street_classes(&OsmWays {
+            ways: self.ways.clone(),
+            skipped: 0,
+        });
         self
     }
 
@@ -1148,4 +1173,95 @@ fn a_put_model_in_another_spelling_is_the_same_model() {
         5.0_f64.to_bits(),
         "it is no 2 m square"
     );
+}
+
+#[test]
+fn a_landmark_across_the_road_is_placed_and_its_driveway_leads_to_its_place() {
+    // a landmark north of a service road whose own side is a lot: its only place is across the road, and the driveway
+    // that led to its place on the map is treated as for any building that is spread away from it
+    let at = (1100.0, 1010.0);
+    let land = |bed: &mut Bed| {
+        bed.around.kept.push(kept(
+            KeepKind::Lot,
+            Outline::Ring {
+                outer: vec![
+                    (1000.0, 1003.0),
+                    (1300.0, 1003.0),
+                    (1300.0, 1100.0),
+                    (1000.0, 1100.0),
+                ],
+                holes: Vec::new(),
+            },
+        ));
+    };
+    let mut bed = Bed::new();
+    bed.road(
+        1,
+        "service",
+        &[(1000.0, 1000.0), (1100.0, 1000.0), (1300.0, 1000.0)],
+    );
+    // from the road, at their shared node, past the place of the landmark
+    bed.driveway(2, &[101, 201], &[(1100.0, 1000.0), (1100.0, 1030.0)]);
+    land(&mut bed);
+    bed.tagged(
+        1,
+        at,
+        10.0,
+        8.0,
+        &[("building", "house"), ("historic", "yes")],
+    );
+    let (plan, built) = bed.built();
+    // it stands across the road and is not reported as dropped
+    let stands = placed(&built, BuildingId::Way(1));
+    assert_eq!(
+        stands.len(),
+        1,
+        "dropped: {:?}",
+        why_dropped(&built, BuildingId::Way(1))
+    );
+    assert_eq!(why_dropped(&built, BuildingId::Way(1)), None);
+    assert!(
+        stands[0].at.1 < 1000.0,
+        "it did not cross: {:?}",
+        stands[0].at
+    );
+    // and the check of the placed buildings finds no fault of the rules
+    assert_eq!(
+        check_built(&built, &bed.around, &bed.models, MAP_M),
+        Vec::new()
+    );
+    // the driveway is cut where it was, whatever became of the building
+    let cut = plan
+        .changes
+        .driveways
+        .get("osm/way/2/0")
+        .copied()
+        .expect("the driveway stays");
+    let Extent::Cut { from_m, to_m } = cut else {
+        panic!("the driveway goes: {cut:?}");
+    };
+    // it is cut from the road to the middle of the building's place on the map, 10 m along
+    assert!(
+        from_m < 0.01 && (to_m - 10.0).abs() < 0.5,
+        "the driveway is cut from {from_m} to {to_m}"
+    );
+    // the same cut on a map where the landmark keeps its own side, so the driveway reads the place on the map and not
+    // where the building stands
+    let mut free = Bed::new();
+    free.road(
+        1,
+        "service",
+        &[(1000.0, 1000.0), (1100.0, 1000.0), (1300.0, 1000.0)],
+    );
+    free.driveway(2, &[101, 201], &[(1100.0, 1000.0), (1100.0, 1030.0)]);
+    free.tagged(
+        1,
+        at,
+        10.0,
+        8.0,
+        &[("building", "house"), ("historic", "yes")],
+    );
+    let (kept_plan, kept_built) = free.built();
+    assert!(placed(&kept_built, BuildingId::Way(1))[0].moved_m < 0.01);
+    assert_eq!(kept_plan.changes.driveways, plan.changes.driveways);
 }
