@@ -14,27 +14,28 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 Náves builds the buildings that OpenStreetMap has, with the models of the game. It places them after the roads, the rails,
 the waterways and the lots, and before the power lines and the plants, on the finished terrain.
 
-All distances on this page are metres on the map. At a horizontal scale of 1:2, 60 m on the map are 120 m in reality.
-Buildings keep their real size at every scale.
+Distances on this page are metres on the map unless they say *in reality*. At a horizontal scale of 1:2, 60 m on the map
+are 120 m in reality. Buildings keep their real size at every scale, so the sizes and areas of buildings are real ones.
 
 ## What is built
 
 Every building of OpenStreetMap becomes the smallest rectangle around its outline, shrunk evenly to its real area. A
-building under 12 m² is left out, and so is a roof, a carport, a construction site and a ruin that has no castle tag.
+building under 12 m² is left out, and so is a roof, a carport, a construction site and a `building=ruins` that has no
+castle tag.
 
-Buildings that stand within 55 m of each other, directly or through others, are one group. What the group is decides
-whether it is built:
+Buildings whose middles are at most 55 m apart in reality, directly or through others, are one group. What the group is
+decides whether it is built:
 
 | The group | What you get |
 |---|---|
 | 1 or 2 buildings | each of them, alone |
 | 3 to 8 | a farm or a hamlet: every building of it |
-| 9 or more | nothing yet: **villages and towns are not built**, and neither is anything in them |
+| 9 to 60 (a village) and more (a town) | nothing yet: **villages and towns are not built**. Only a building you [ask for](#why-a-building-is-missing-and-how-to-get-it-back) or place yourself stands there |
 
 | The building | What you get |
 |---|---|
 | a railway station | nothing yet: its ground is kept free for the railway work |
-| a ruin that was no castle (`building=ruins`) | nothing: it gets no model on purpose |
+| a ruin that was no castle (`historic=ruins` or `ruins=yes`) | nothing: it gets no model on purpose |
 | a castle or a palace | the game's castle models, or town houses for a palace (below) |
 
 ## Which model a building gets
@@ -46,20 +47,23 @@ largest building whose tags do not decide becomes the farmhouse and the others a
 a hut under 40 m², a house up to 250 m², a barn above.
 
 **Then the size**: a model fits when its longer and its shorter side are 0.7 to 1.25 times those of the real building.
-Among the models that fit, the one that fits best wins, then one with the storeys that `building:levels` says, one that
-can be entered and one the mission's `mapgroupproto.xml` knows loot for. A **landmark** (a church, a chapel, a castle,
+Among the models that fit, the size counts most; the storeys that `building:levels` says, a house that can be entered,
+loot in the mission's `mapgroupproto.xml` and a style that suits a farm or a single house count as well. A **landmark** (a church, a chapel, a castle,
 a school, a hospital, a town hall, a fire station, a hotel, a named mountain hut) takes the best model of its category
-whatever its size. Where nothing fits, the nearest size of the category, then a category near it (a school falls back to
-the models of an office building). A building none of them fits is dropped and counted.
+whatever its size. Where nothing fits, the nearest size of the category is taken. A category the install has no
+model of takes those of a category near it (a school those of an office building). Where the model finds no place, smaller
+ones of its category are tried, down to half the sides of the real building, before the building is dropped.
 
 **Castles and palaces** are no ordinary building. A building with `building=castle` or `palace`, `historic=castle`,
 `manor`, `palace`, `fort` or `tower_house`, or a `castle_type`, is one, and its look wins over a school or a hotel in
-it; a church, a chapel and a station stay what they are. A castle takes a tower of the game's medieval castle. A
-**palace** takes town houses from 1500 m² real size as a row of two or three of them standing wall to wall with their
-fronts in one line; a smaller one takes a single small town house.
+it; a church, a chapel, a station, a barn and a shed stay what they are. It is a **castle** when it is a ruin,
+a `fort` or a `tower_house`, or when its `castle_type` is another than `stately`, `palace` or `manor`, and takes one of the
+game's medieval castle models. Everything else is a **palace**, also a plain `historic=castle`: from
+1500 m² it becomes a row of two or three town houses standing wall to wall with their fronts in one line, a smaller one a
+single small town house.
 
-**Variety**: a model that one of the three nearest buildings already built has is taken only when nothing else fits, so
-a street does not become a row of the same house. Row houses, castles and palaces may repeat.
+**Variety**: where one of the three nearest buildings already has the same model, another one of nearly the same size
+(within 10 %) is taken if there is one. Landmarks, row houses, castles and palaces may repeat.
 
 ## Where it stands
 
@@ -85,10 +89,9 @@ with free ground in front of its doors. On a farm the doors face the yard, the m
 
 ## The ground under it
 
-A building stands on a floor between two bounds: the ground is at most 0.3 m above that floor at any wall, the lowest
-floor is at least 0.2 m above the highest ground under the outline (0.02 m for a barn, a shed, a garage or a workshop),
-the foundation reaches 0.2 m into the ground, and no door gets a step of more than 0.4 m that the model's own stairs do
-not cover.
+The height of a building is chosen so that the ground stays 0.2 m below its floor (0.02 m in a barn, a shed and the
+like), its foundation reaches 0.2 m into the ground, and no door gets a step of more than 0.4 m unless the model has
+stairs of its own there.
 
 Where the ground leaves no room for that, the ground under the building and 1.5 m around it is shaped, with a slope of
 at most 1:1.5 back to the terrain, at most 40 m out. **No vertex ends more than 2.5 m away from the terrain as it was:**
@@ -132,7 +135,9 @@ The report lists them under `buildings.dropped_buildings`, one id and reason per
 
 **To get one back**, ask for it in `edits/objects.toml` with its id: `building/way/<number>/0`, the number from its
 address on openstreetmap.org. One wish per building, and the building then counts like a landmark: it is tried first,
-may be moved further and lies on ground that may be shaped further.
+its ground may be shaped by up to 4 m, and it is built in a village or a town too. It is placed at most 40 m from its
+place, like a landmark. The report and the findings write an id as `way/1234`; the wish needs it as
+`building/way/1234/0`.
 
 ```toml
 # a house of OpenStreetMap that the plan dropped, asked for again
@@ -142,7 +147,7 @@ object = "building/way/1234/0"
 by = "user"
 ```
 
-In the editor the same is `object_edit` over MCP or the object list of the build's report. A wish for a building that
+Over [MCP](mcp.md) the same is `object_edit` with the action `wanted`. A wish for a building that
 OpenStreetMap no longer has is a warning of the build, and a building you have also moved is placed where you put it.
 
 ## Moving, turning, replacing and deleting one
@@ -157,10 +162,9 @@ for a relation, and slot 0. You can move, turn, replace and delete it in the
 - **Moving or replacing a palace makes it one model**: a palace is a row of town houses, and a building you place is one
   model at one place. An edit of one part of a palace instead of the whole is not applied, and the build says so.
 - A **deleted** building is not built, and nothing takes its place.
-- A **replaced** building takes the model you name, at its own size, and needs no model of our catalogue: any object of
-  the game can stand there.
-
-Which way a building faces is settled at the place you gave it, before anything is spread.
+- A **replaced** building takes the model you name, at its own size. Any object of the game can stand there, but Náves
+  knows the outline and the floor only of the buildings in its catalogue: any other object stands on the terrain as it
+  is, no ground is shaped for it, and other buildings keep off only a square of 2 m in its middle.
 
 ## Settings
 
@@ -170,7 +174,7 @@ Which way a building faces is settled at the place you gave it, before anything 
 |---|---|---|
 | `enabled` | `true` | whether the map gets buildings. It changes nothing while the stage is off in the code |
 | `density` | 0.155 | 0 to 0.4, the share of the built-up ground of a village or a town that its buildings may cover. No part of the build reads it yet: villages and towns are not built, and farms and single buildings know no limit |
-| `seed` | 0 | 0 to 9223372036854775807. The same seed and the same inputs give the same buildings. Another seed gives other models and other choices between equals, not other places |
+| `seed` | 0 | 0 to 9223372036854775807. The same seed and the same inputs give the same buildings. Another seed decides otherwise between models that suit a building equally well, and a building of another size may then stand in another place |
 
 ## The report
 
