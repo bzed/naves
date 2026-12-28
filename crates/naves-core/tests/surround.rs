@@ -304,11 +304,8 @@ fn the_paths_after_a_cut_are_the_paths_of_the_features_now() {
     ];
     let outlines: Vec<&[(f64, f64)]> = walls.iter().map(<[(f64, f64); 4]>::as_slice).collect();
     let mut features = planned;
-    assert_eq!(
-        naves_core::buildings::network::cut_at_walls(&mut features, &outlines, &[]),
-        2,
-        "one cut, one gone"
-    );
+    let cuts = naves_core::buildings::network::cut_at_walls(&mut features, &outlines, &[]);
+    assert_eq!((cuts.cut, cuts.gone), (1, 1), "one cut, one gone");
 
     paths_as_built(&mut s, &features);
 

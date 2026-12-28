@@ -655,6 +655,9 @@ pub struct Generated {
     /// The buildings of the map, the plan behind them and what was found of them; `None` when the stage is off or has
     /// nothing to do. Their objects are among `objects`, and `heightmap` is the terrain they shaped.
     pub buildings: Option<BuildingStage>,
+    /// The numbers of the buildings, the `buildings` section of `build/report.json`; `None` when the stage is off, and
+    /// all zeros when it is on and has nothing to build.
+    pub building_report: Option<naves_core::buildings::BuildingReport>,
     /// The map as built before the power lines, with the lines of OpenStreetMap; `None` unless
     /// [`Stages::keep_surroundings`] is on.
     pub surroundings: Option<Surroundings>,
@@ -12327,6 +12330,7 @@ pub(crate) fn generate_in_pool(
     // everything after them, and what stands is in the way of the poles and the plants
     let mut buildings: Option<BuildingStage> = None;
     let mut building_findings: Vec<Violation> = Vec::new();
+    let mut building_report: Option<naves_core::buildings::BuildingReport> = None;
     let mut buildings_at = objects.len();
     if let (Some(found), Some(made), Some(around)) =
         (prepared.as_ref(), plan.as_ref(), around.as_mut())
@@ -12377,12 +12381,36 @@ pub(crate) fn generate_in_pool(
             .iter()
             .map(|building| building.outline.as_slice())
             .collect();
-        let cut = cut_at_walls(&mut features, &walls, &around.lines);
-        if cut > 0 {
+        let cuts = cut_at_walls(&mut features, &walls, &around.lines);
+        if cuts.cut + cuts.gone > 0 {
             paths_as_built(around, &features);
-            tracing::debug!("buildings: {cut} driveway(s) end at a wall");
+            tracing::debug!(
+                "buildings: {} driveway(s) end at a wall, {} go",
+                cuts.cut,
+                cuts.gone
+            );
         }
+        // the numbers of the stage for the report, after the walls: what the plan did and what the buildings did
+        building_report = Some(naves_core::buildings::report(
+            &naves_core::buildings::ReportInput {
+                plan: plan.as_ref(),
+                buildings: &stage.buildings,
+                dropped: &stage.dropped,
+                earth: stage.earth,
+                sites: found.sites(),
+                skipped: found.skipped(),
+                // a building that stands by an edit alone has no building in OpenStreetMap, and is counted beside them
+                user_only: found.user().orphan_objects.len(),
+                features: found.features(),
+                graph: found.graph(),
+                walls: cuts,
+            },
+        ));
         buildings = Some(stage);
+    }
+    // with the stage on and nothing to build, the section is there and all zeros
+    if buildings_switch && building_report.is_none() {
+        building_report = Some(naves_core::buildings::BuildingReport::default());
     }
     // the map as built, for the power lines and the plants: with the buildings that stand in it, which keep their own
     // ground free and are in the way of the poles, so it is made after them
@@ -13147,6 +13175,7 @@ pub(crate) fn generate_in_pool(
         wires,
         power_report,
         buildings,
+        building_report,
     })
 }
 

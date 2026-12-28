@@ -440,6 +440,16 @@ fn add_point(
 /// The least length a driveway keeps at a wall, in map metres: what is shorter goes (design 6.7).
 const DRIVEWAY_MIN_M: f64 = 2.0;
 
+/// What the walls of the buildings that stand made of the driveways ([`cut_at_walls`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WallCuts {
+    /// The driveways that end at a wall and keep the part at their road.
+    pub cut: usize,
+    /// Those that go altogether: fewer than the two metres a driveway keeps would have been left, or the road end
+    /// itself stands in a building.
+    pub gone: usize,
+}
+
 /// Cuts the driveways of `features` where they run into a building that stands: a building may stand up to 60 m from
 /// its place, so a driveway that the plan keeps can run through a house.
 ///
@@ -451,14 +461,18 @@ const DRIVEWAY_MIN_M: f64 = 2.0;
 ///
 /// Only a [`FeatureKind::Path`] that the plan counts as a driveway (`street`) is cut, and a footpath is left as it is.
 /// A cut end that is no point of the feature gets a node id of its own, as in [`cut_driveways`], and the points that
-/// stay keep theirs. Answers how many driveways it cut.
+/// stay keep theirs. Answers how many driveways it cut and how many it took away.
 ///
 /// What keeps a path free of trees, and the lines the forest closes over, have to be made again after this:
 /// [`crate::surround::paths_as_built`] has the paths as they are now.
 #[must_use]
-pub fn cut_at_walls(features: &mut Vec<Feature>, walls: &[&[Point]], roads: &[BuiltLine]) -> usize {
+pub fn cut_at_walls(
+    features: &mut Vec<Feature>,
+    walls: &[&[Point]],
+    roads: &[BuiltLine],
+) -> WallCuts {
     let mut next = ends_taken(features);
-    let mut cut = 0_usize;
+    let mut cuts = WallCuts::default();
     features.retain_mut(|feature| {
         let FeatureKind::Path { street: true, .. } = feature.kind else {
             return true;
@@ -471,7 +485,6 @@ pub fn cut_at_walls(features: &mut Vec<Feature>, walls: &[&[Point]], roads: &[Bu
         let Some(at) = first_wall(&feature.points, from_road_end, walls) else {
             return true;
         };
-        cut += 1;
         // the part that keeps runs from the road end to the wall
         let (from, to) = if from_road_end {
             (total - at, total)
@@ -479,14 +492,16 @@ pub fn cut_at_walls(features: &mut Vec<Feature>, walls: &[&[Point]], roads: &[Bu
             (0.0, at)
         };
         if to - from < DRIVEWAY_MIN_M {
+            cuts.gone += 1;
             return false;
         }
+        cuts.cut += 1;
         let (points, nodes) = cut_run(feature, from, to, &mut next);
         feature.points = points;
         feature.nodes = nodes;
         true
     });
-    cut
+    cuts
 }
 
 /// Whether the road end of a driveway is its last point: the end nearer to a built road of `roads`, the first one when

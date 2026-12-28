@@ -20,6 +20,7 @@ pub mod network;
 mod place;
 mod plan;
 mod read;
+pub mod report;
 mod space;
 mod spread;
 mod stage;
@@ -46,6 +47,7 @@ pub use models::{
 pub use place::{Build, Built, GroupItem, NoPlace, place_group};
 pub use plan::{BuildingPlan, Chosen, DropReason, PlanInput, Put, plan};
 pub use read::{Landuse, ReadSites, Site, SkippedSites, read_sites};
+pub use report::{BuildingReport, ReportInput, report};
 pub use space::{Obstacle, Space};
 pub use spread::{Fate, Item, LEFT_M, WhyDropped, spread, worth};
 pub use stage::{

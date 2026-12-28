@@ -57,7 +57,9 @@ fn cut(
     roads: &[BuiltLine],
 ) -> (Left, usize) {
     let outlines: Vec<&[(f64, f64)]> = walls.iter().map(Vec::as_slice).collect();
-    let cut = cut_at_walls(features, &outlines, roads);
+    let cuts = cut_at_walls(features, &outlines, roads);
+    // a driveway that goes counts as one the walls took
+    let cut = cuts.cut + cuts.gone;
     let Some(feature) = features.first() else {
         return ((Vec::new(), Vec::new(), 0.0), cut);
     };

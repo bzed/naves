@@ -1914,6 +1914,12 @@ fn add_stage_sections(
         "forest_objects",
         generated.forestry_report.as_ref(),
     )?;
+    add_section(
+        layout,
+        report,
+        "buildings",
+        generated.building_report.as_ref(),
+    )?;
     add_section(layout, report, "rocks", generated.rock_report.as_ref())
 }
 

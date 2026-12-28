@@ -580,6 +580,86 @@ fn disabled_in_the_project_is_like_switched_off() {
 }
 
 #[test]
+fn the_report_counts_add_up() {
+    let map = Map::new(ALL);
+    map.with_buildings();
+    map.build(stages(true));
+    let report = map.report();
+    let section = &report["buildings"];
+    assert!(section.is_object(), "{section}");
+    let count = |value: &serde_json::Value| value.as_u64().unwrap_or(0);
+    let read = count(&section["read"]);
+    let placed = count(&section["placed"]);
+    let dropped = count(&section["dropped"]);
+    assert!(read >= 3, "the farm has three buildings: {section}");
+    assert!(placed > 0, "{section}");
+    // read = placed + dropped, in total and for every kind of group
+    assert_eq!(read, placed + dropped, "{section}");
+    for kind in ["single", "farm", "village", "town"] {
+        let groups = &section["groups"][kind];
+        let of_kind = count(&groups["read"]);
+        let there = count(&groups["placed"]);
+        let reasons = groups["dropped"]
+            .as_object()
+            .unwrap_or_else(|| panic!("no dropped of {kind}: {groups}"));
+        // every reason is listed, also those with 0
+        assert_eq!(reasons.len(), 6, "{kind}: {groups}");
+        let gone: u64 = reasons.values().map(count).sum();
+        assert_eq!(of_kind, there + gone, "{kind}: {groups}");
+    }
+    // the buildings that stand have their models, their earth and their driveways
+    assert!(
+        !section["models"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .is_empty(),
+        "{section}"
+    );
+    assert!(section["earth"]["pads"].is_number(), "{section}");
+    assert!(section["moved"]["largest_m"].is_number(), "{section}");
+    assert!(section["driveways"]["kept"].is_number(), "{section}");
+    // the list the user copies an id from holds no building of a village or a town
+    for dropped in section["dropped_buildings"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+    {
+        assert_ne!(dropped["reason"], "not_yet", "{dropped}");
+        let id = dropped["id"].as_str().unwrap_or_default();
+        assert!(
+            id.starts_with("way/") || id.starts_with("relation/"),
+            "{id}"
+        );
+    }
+    // and the same map gives the same section again
+    map.build(stages(true));
+    assert_eq!(map.report()["buildings"], report["buildings"]);
+}
+
+#[test]
+fn an_install_without_the_loot_prototype_builds_and_warns_once() {
+    let map = Map::new(ALL);
+    map.with_buildings();
+    // the mission's `mapgroupproto.xml` is not there: no building has loot, and the build says so once
+    let proto = map
+        .env
+        .server
+        .join("mpmissions/dayzOffline.enoch/mapgroupproto.xml");
+    assert!(proto.exists(), "the test map writes one");
+    std::fs::remove_file(&proto).unwrap();
+    map.build(stages(true));
+    let warnings = map.generate(stages(true)).warnings;
+    let told: Vec<&String> = warnings
+        .iter()
+        .filter(|line| line.contains("mapgroupproto.xml"))
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        has_a_house(&map.world_models()),
+        "the farm stands all the same"
+    );
+}
+
+#[test]
 fn without_a_building_no_catalogue_is_read() {
     // a map without a building on it, on an install without building archives: the build passes, because the stage has
     // nothing to do and reads no model of the game
@@ -589,7 +669,13 @@ fn without_a_building_no_catalogue_is_read() {
     });
     map.build(stages(true));
     assert!(!has_a_house(&map.world_models()));
-    assert!(map.report().get("buildings").is_none());
+    // the stage was on and had nothing to build: the section is there and all zeros
+    let section = map.report()["buildings"].clone();
+    assert!(section.is_object(), "{section}");
+    assert_eq!(section["read"], 0);
+    assert_eq!(section["placed"], 0);
+    assert_eq!(section["dropped"], 0);
+    assert_eq!(section["groups"]["farm"]["dropped"]["no_room"], 0);
     assert!(map.generate(stages(true)).buildings.is_none());
     // and a map without OpenStreetMap data at all
     let none = Map::new(Opts { osm: false, ..ALL });
@@ -1497,6 +1583,26 @@ fn a_moved_house_gets_its_ground_and_its_neighbour_makes_room() {
             "{barn:?}"
         ),
     }
+    // and the report tells of the buildings of the map, the house among them
+    let section = generated
+        .building_report
+        .as_ref()
+        .expect("the section of the buildings is there");
+    assert!(section.placed > 0, "{section:?}");
+    assert_eq!(
+        section.read,
+        section.placed + section.dropped,
+        "{section:?}"
+    );
+    assert!(
+        section
+            .models
+            .iter()
+            .any(|model| model.path.contains("house_")),
+        "{:?}",
+        section.models
+    );
+    assert!(section.earth.pads > 0, "{section:?}");
 }
 
 #[test]
