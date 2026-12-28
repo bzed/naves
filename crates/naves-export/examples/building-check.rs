@@ -13,9 +13,10 @@
 //! `cargo run --release -p naves-export --example building-check heights <project dir>`
 //! `cargo run --release -p naves-export --example building-check place <project dir>`
 //!
-//! `walls` is what the buildings change around them: one build of the project with the buildings, the power lines and
-//! the vegetation on, and the figures of the driveways that end at a wall, the wires over a roof, the plants in front of
-//! a door and the time of the power stage.
+//! `walls` is what the buildings change around them and what the build says of them: one build of the project with the
+//! buildings, the power lines and the vegetation on, and the figures of the driveways that end at a wall, the wires over
+//! a roof, the plants in front of a door and the time of the power stage, then the findings of the buildings by rule
+//! and the section `buildings` of the report, with every landmark that was dropped.
 //!
 //! `place` builds the project (with the small streets and the water) and places the farms and single buildings as the
 //! build will (design 6.7): the roads, rails, water, lots and placed models as obstacles, each group spread where the
@@ -78,11 +79,11 @@ use naves_core::buildings::network::{
     service_roads, street_classes,
 };
 use naves_core::buildings::{
-    BuildingId, BuildingModel, BuildingPlan, BuildingsBuilt, Built, Category, DropReason,
-    EarthReport, Fault, Ground, Group, GroupKind, MOVE_MAX_M, ModelSet, NoHeight, Part, PlaceInput,
-    Placed, PlacedBuilding, PlanInput, ReadSites, Role, Site, Standing, UserSites, check,
-    check_built, fits, groups, held_ground, place, plan, provisional, read_sites, roles, shorter,
-    smaller, whole,
+    BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built, Category,
+    DropReason, EarthReport, Fault, Ground, Group, GroupKind, MOVE_MAX_M, ModelSet, NoHeight, Part,
+    PlaceInput, Placed, PlacedBuilding, PlanInput, ReadSites, Role, Site, Standing, UserSites,
+    check, check_built, fits, groups, held_ground, place, plan, provisional, read_sites, roles,
+    shorter, smaller, whole,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::dem::Dem;
@@ -1346,7 +1347,64 @@ fn driveways_at_walls(
         planned.len(),
         shorter + gone
     );
+    print_findings(out);
+    if let Some(report) = out.building_report.as_ref() {
+        print_section(report);
+    }
     Ok(())
+}
+
+/// The findings of the buildings, one line per rule of them (design 6.10).
+fn print_findings(out: &Generated) {
+    const RULES: [Rule; 7] = [
+        Rule::LandmarkDropped,
+        Rule::BuildingNoFreeEntrance,
+        Rule::BuildingPadAtLimit,
+        Rule::BuildingCategoryWithoutModel,
+        Rule::BuildingModelMissing,
+        Rule::BuildingStep,
+        Rule::BuildingCheck,
+    ];
+    for rule in RULES {
+        let told: Vec<&Violation> = out
+            .violations
+            .iter()
+            .filter(|violation| violation.rule == rule)
+            .collect();
+        println!("findings: {} {}", told.len(), rule.id());
+    }
+}
+
+/// The `buildings` section of the report, with the lists of ids and of models left out (those are for people who copy
+/// an id from the report itself), then every landmark that was dropped.
+fn print_section(report: &BuildingReport) {
+    let mut section = match serde_json::to_value(report) {
+        Ok(section) => section,
+        Err(why) => {
+            println!("report: the section cannot be written ({why})");
+            return;
+        }
+    };
+    if let Some(object) = section.as_object_mut() {
+        for key in ["dropped_buildings", "models"] {
+            if let Some(list) = object.get(key).and_then(serde_json::Value::as_array) {
+                let count = list.len();
+                object.insert(key.to_string(), serde_json::json!(count));
+            }
+        }
+    }
+    match serde_json::to_string_pretty(&section) {
+        Ok(text) => println!("{text}"),
+        Err(_) => println!("{section}"),
+    }
+    for landmark in &report.landmarks_dropped {
+        println!(
+            "landmark dropped: {} {} ({})",
+            landmark.id,
+            landmark.name.as_deref().unwrap_or("without a name"),
+            landmark.reason
+        );
+    }
 }
 
 /// How near an end of a driveway counts as reaching a way, in map metres.
