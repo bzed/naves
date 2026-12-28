@@ -114,7 +114,7 @@ start)
   p=$!; echo $p >"$2/sway.pid"; mkdir "$FAKE/proc/$p"
   WAYLAND_DISPLAY=wayland-9 env -0 >"$FAKE/proc/$p/environ"
   printf 'DayZ_x64.exe\\0' >"$FAKE/proc/$p/cmdline"
-  echo "$p (enfMain) S 1 1" >"$FAKE/proc/$p/stat"
+  echo "$p (enfMain) S 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 5000 1" >"$FAKE/proc/$p/stat"
   echo $p >"$FAKE/pids"
   {rewrite}echo new >"$DOCS/steamuser.core.xml" ;;
 stop)
@@ -204,6 +204,23 @@ esac''')
         self.assertFalse(os.path.exists(self.path("out/documents-before")), out)
         self.assertFalse(os.path.exists(self.path("flags/server.pid")), out)
         self.assertFalse(os.path.exists(self.path("out/client-state")), out)
+
+    def test_a_run_killed_in_the_trial_of_the_exchange_leaves_nothing_after_the_next(self):
+        # the exchange never comes back, and the run is killed
+        self.script("bin/mv", f'case "$*" in *--exchange*) : >"$FAKE/flags/trying"\n'
+                              f'  while {ALIVE}; do sleep 0.1; done ;; esac\nexec "{shutil.which("mv")}" "$@"')
+        before = sorted(os.listdir(self.docs))
+        p = self.start()
+        wait_for("the trial", lambda: os.path.exists(self.path("flags/trying")) or p.poll() is not None)
+        os.killpg(p.pid, signal.SIGKILL)
+        self.output(p)
+        [left] = set(os.listdir(self.docs)) - set(before)
+        self.assertTrue(left.startswith(".naves-try."), left)
+        os.remove(self.path("bin/mv"))
+        self.script("bin/dayzmake", "exit 1")  # the next run ends before it starts anything
+        out = self.output(self.start())
+        self.assertIn(left, out)
+        self.assertEqual(sorted(os.listdir(self.docs)), before, out)
 
     def test_a_second_run_into_the_same_out_folder_is_refused_with_another_profile(self):
         p = self.driving()

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use naves_core::buildings::{BuildingModel, Category, Style};
+use naves_core::buildings::{BuildingModel, Category, PalaceSize, Style, neighbours};
 use naves_export::building_catalog::{
     BuildingCatalog, BuildingCatalogError, is_building, is_house, parse_tags,
 };
@@ -599,24 +599,31 @@ fn the_shipped_tag_file_parses() {
     assert!(tags.models.keys().all(|path| is_building(path)), "{tags:?}");
 }
 
-/// The categories of Task 9's neighbour table of `docs/superpowers/plans/2026-12-24-naves-buildings.md`: what an
-/// empty category takes its models from.
-const NEIGHBOURS: [(Category, &[Category]); 15] = [
-    (Category::RowHouse, &[Category::House]),
-    (Category::Apartment, &[Category::House]),
-    (Category::Office, &[Category::Shop, Category::House]),
-    (Category::Hotel, &[Category::Apartment]),
-    (Category::Chapel, &[Category::Church, Category::Hut]),
-    (Category::School, &[Category::Office]),
-    (Category::Hospital, &[Category::School]),
-    (Category::FireStation, &[Category::Garage]),
-    (Category::Police, &[Category::Office]),
-    (Category::Stable, &[Category::Barn]),
-    (Category::Greenhouse, &[Category::Shed]),
-    (Category::Workshop, &[Category::Warehouse, Category::Barn]),
-    (Category::Industrial, &[Category::Warehouse]),
-    (Category::Garage, &[Category::Shed]),
-    (Category::Hut, &[Category::Shed]),
+/// Every category a building can get a model of: all but stations, which are not built, `special` and palaces, which
+/// are made of models of other categories. Each needs models of its own or of one of its [`neighbours`].
+const CHOSEN: [Category; 22] = [
+    Category::House,
+    Category::RowHouse,
+    Category::Apartment,
+    Category::Shop,
+    Category::Office,
+    Category::Hotel,
+    Category::Church,
+    Category::Chapel,
+    Category::School,
+    Category::Hospital,
+    Category::FireStation,
+    Category::Police,
+    Category::Barn,
+    Category::Stable,
+    Category::Greenhouse,
+    Category::Workshop,
+    Category::Warehouse,
+    Category::Industrial,
+    Category::Garage,
+    Category::Shed,
+    Category::Hut,
+    Category::Castle,
 ];
 
 #[test]
@@ -628,22 +635,24 @@ fn every_category_that_is_chosen_has_a_model() {
     assert_eq!(catalog.warnings(), Vec::<String>::new());
     let has = |category: Category| {
         let mut models = catalog.models().iter();
-        models.any(|m| m.category == category && m.shape.enterable && m.weight > 0.0)
+        // nobody gets into the towers of the game's castles
+        models.any(|m| {
+            m.category == category
+                && (m.shape.enterable || category == Category::Castle)
+                && m.weight > 0.0
+        })
     };
-    for category in [
-        Category::House,
-        Category::Shop,
-        Category::Church,
-        Category::Barn,
-        Category::Warehouse,
-        Category::Shed,
-    ] {
-        assert!(has(category), "{category:?} has no neighbour and no model");
-    }
-    for (category, neighbours) in NEIGHBOURS {
+    for size in [PalaceSize::Big, PalaceSize::Small] {
         assert!(
-            has(category) || neighbours.iter().any(|other| has(*other)),
-            "{category:?} has no model, and none of {neighbours:?} has one"
+            catalog.models().iter().any(|m| m.palace == Some(size)),
+            "{size:?}"
+        );
+    }
+    for category in CHOSEN {
+        let others = neighbours(category);
+        assert!(
+            has(category) || others.iter().any(|other| has(*other)),
+            "{category:?} has no model, and none of {others:?} has one"
         );
     }
 }
@@ -657,9 +666,9 @@ fn tag_error(text: &str) -> (usize, String) {
 
 #[test]
 fn an_unknown_category_names_the_line() {
-    let (line, why) = tag_error("# one\n\n[model.'a.p3d']\ncategory = \"castle\"\n");
+    let (line, why) = tag_error("# one\n\n[model.'a.p3d']\ncategory = \"tower\"\n");
     assert_eq!(line, 4, "{why}");
-    assert!(why.contains("castle"), "{why}");
+    assert!(why.contains("tower"), "{why}");
 }
 
 #[test]
@@ -772,4 +781,100 @@ fn the_install_has_a_catalogue() {
             area(model)
         );
     }
+}
+
+#[test]
+fn the_shipped_tag_file_names_the_castles_and_the_palaces() {
+    let tags = parse_tags(include_str!("../../data/buildings.toml")).unwrap();
+    let named = |wanted: &dyn Fn(&naves_export::building_catalog::Tag) -> bool| {
+        tags.models
+            .iter()
+            .filter(|(_, tag)| wanted(tag))
+            .map(|(path, _)| path.rsplit('\\').next().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        named(&|t| t.category == Some(Category::Castle)),
+        [
+            "castle_bergfrit.p3d",
+            "castle_bergfrit2.p3d",
+            "castle_donjon.p3d"
+        ]
+    );
+    assert_eq!(
+        named(&|t| t.palace == Some(PalaceSize::Big)),
+        ["houseblock_2f8.p3d", "houseblock_2f9.p3d"]
+    );
+    assert_eq!(
+        named(&|t| t.palace == Some(PalaceSize::Small)),
+        ["house_2b03.p3d"]
+    );
+}
+
+#[test]
+fn the_prison_is_never_a_palace() {
+    let tags = parse_tags(include_str!("../../data/buildings.toml")).unwrap();
+    for (path, tag) in &tags.models {
+        if path.contains("prison") || path.contains("tajbeg") || path.contains("castle") {
+            assert_eq!(tag.palace, None, "{path}");
+        }
+    }
+}
+
+#[test]
+fn the_palace_of_a_tag_is_in_the_catalogue() {
+    let install = Install::new(&[(r"houses\house_a.p3d", model())]);
+    assert_eq!(only(&install.open("")).palace, None);
+    let tags = format!("[model.'{HOUSE}']\npalace = \"small\"\n");
+    let catalog = install.open(&tags);
+    assert_eq!(only(&catalog).palace, Some(PalaceSize::Small));
+    assert_eq!(only(&catalog).category, Category::House);
+    let bad = format!("[model.'{HOUSE}']\npalace = \"huge\"\n");
+    assert!(matches!(
+        parse_tags(&bad),
+        Err(BuildingCatalogError::Tags { line: 2, .. })
+    ));
+}
+
+#[test]
+fn a_model_cannot_be_tagged_a_palace() {
+    let (line, why) = tag_error("# one\n[model.'a.p3d']\ncategory = \"palace\"\n");
+    assert_eq!(line, 3, "{why}");
+    assert!(why.contains("`palace = \"big\"`"), "{why}");
+}
+
+#[test]
+fn a_model_whose_archive_the_install_has_not_is_left_out() {
+    // the catalogue is read from the server install, the files of the models are copied into the world from the game
+    // install: an archive that went there leaves its models unusable
+    let install = Install::new(&[("houses/house_a.p3d", model())]);
+    let mut catalog = BuildingCatalog::open(&install.server(), &install.cache()).unwrap();
+    assert_eq!(catalog.models().len(), 1);
+    // the install has its archive, and one without any archive or without a folder at all leaves nothing out: a
+    // generation of the map alone needs no game install
+    assert_eq!(
+        catalog.keep_installed(&install.server()),
+        Vec::<String>::new()
+    );
+    let bare = tempfile::tempdir().unwrap();
+    assert_eq!(catalog.keep_installed(bare.path()), Vec::<String>::new());
+    assert_eq!(
+        catalog.keep_installed(&bare.path().join("nowhere")),
+        Vec::<String>::new()
+    );
+    assert_eq!(catalog.models().len(), 1);
+    // another archive and not this one: the model is left out, and the warning names the archive, once
+    pbo_pack::pack(
+        bare.path(),
+        "addons/structures_other.pbo",
+        r"DZ\structures\other",
+        &[("houses/other.p3d", model())],
+    );
+    let told = catalog.keep_installed(bare.path());
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("structures_residential.pbo"), "{told:?}");
+    assert!(told[0].contains("one model"), "{told:?}");
+    assert_eq!(catalog.models(), []);
+    // and what is left is left: the second run has nothing to say
+    assert_eq!(catalog.keep_installed(bare.path()), Vec::<String>::new());
 }

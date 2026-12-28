@@ -370,11 +370,28 @@ pub enum Rule {
     PowerWireThroughTower,
     /// A hunting stand or feeding place of OpenStreetMap that has no free place near where it is mapped (warning).
     ForestObjectLeftOut,
+    /// A landmark, or a building the user wants back, that was dropped for want of room, of ground or of a model
+    /// ([`crate::buildings::findings`], warning).
+    LandmarkDropped,
+    /// A building of which no entrance has free ground in front of it (warning).
+    BuildingNoFreeEntrance,
+    /// A building whose ground was moved nearly as much as a house or a landmark may be moved (warning).
+    BuildingPadAtLimit,
+    /// A category of building that no model of the install has, which is why buildings of it were dropped; one finding
+    /// per category (warning).
+    BuildingCategoryWithoutModel,
+    /// An edit names a model that is in no archive, for a building that is on the map: it is chosen anew (warning).
+    BuildingModelMissing,
+    /// A building the user put stands with a step at its door or with its foundation in the air, where the user put it
+    /// (warning).
+    BuildingStep,
+    /// A building that stands wrong where the user did not put it: a bug of Náves (warning).
+    BuildingCheck,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 114] = [
+    pub const ALL: [Rule; 121] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -489,6 +506,13 @@ impl Rule {
         Rule::PowerWireLow,
         Rule::PowerWireThroughTower,
         Rule::ForestObjectLeftOut,
+        Rule::LandmarkDropped,
+        Rule::BuildingNoFreeEntrance,
+        Rule::BuildingPadAtLimit,
+        Rule::BuildingCategoryWithoutModel,
+        Rule::BuildingModelMissing,
+        Rule::BuildingStep,
+        Rule::BuildingCheck,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -552,6 +576,13 @@ impl Rule {
                 | Rule::PowerWireLow
                 | Rule::PowerWireThroughTower
                 | Rule::ForestObjectLeftOut
+                | Rule::LandmarkDropped
+                | Rule::BuildingNoFreeEntrance
+                | Rule::BuildingPadAtLimit
+                | Rule::BuildingCategoryWithoutModel
+                | Rule::BuildingModelMissing
+                | Rule::BuildingStep
+                | Rule::BuildingCheck
         )
     }
 
@@ -674,6 +705,13 @@ impl Rule {
             Rule::PowerWireLow => "power_wire_low",
             Rule::PowerWireThroughTower => "power_wire_through_tower",
             Rule::ForestObjectLeftOut => "forest_object_left_out",
+            Rule::LandmarkDropped => "landmark_dropped",
+            Rule::BuildingNoFreeEntrance => "building_no_free_entrance",
+            Rule::BuildingPadAtLimit => "building_pad_at_limit",
+            Rule::BuildingCategoryWithoutModel => "building_category_without_model",
+            Rule::BuildingModelMissing => "building_model_missing",
+            Rule::BuildingStep => "building_step",
+            Rule::BuildingCheck => "building_check",
         }
     }
 }
@@ -742,6 +780,10 @@ pub fn check_vegetation(
                 KeepKind::WaterBank => Some((Rule::TreeInWater, "water")),
                 KeepKind::RailBed => Some((Rule::TreeOnRail, "a rail bed")),
                 KeepKind::Building => Some((Rule::TreeInBuilding, "a building")),
+                KeepKind::Entrance => Some((
+                    Rule::TreeInBuilding,
+                    "the ground in front of an entrance",
+                )),
                 KeepKind::Lot => Some((Rule::TreeInBuilding, "a lot")),
                 KeepKind::Deck => Some((Rule::TreeInBuilding, "a bridge deck")),
                 KeepKind::PlacedModel => Some((Rule::TreeInBuilding, "a placed model")),

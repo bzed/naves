@@ -47,6 +47,34 @@ exchange_works() {
   return "$ok"
 }
 
+# remove_trials <docs>, with the lock held: removes the folder that a run killed during exchange_works left in <docs>. It
+# is ours when it has the name that mktemp gave it and nothing in it but the two files of the trial, each a plain file
+# with one of the trial's letters or still empty. Anything else of that name is only named.
+remove_trials() {
+  local try
+  for try in "$1"/.naves-try.*; do
+    [ -e "$try" ] || [ -L "$try" ] || continue
+    if _is_trial "$try" && rm -f -- "$try/a" "$try/b" && rmdir -- "$try"; then
+      echo "removed $try, left from a run that was killed while it tried to exchange two files"
+    else
+      echo "note: $try has the name of a trial of an earlier run, but it is not known to be one: look at it" \
+        "before you remove it by hand"
+    fi
+  done
+}
+
+_is_trial() {
+  local f other
+  [[ ${1##*/} =~ ^\.naves-try\.[A-Za-z0-9]{6}$ ]] || return 1
+  [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] || return 1
+  other=$(find "$1" -mindepth 1 ! \( -type f \( -path "$1/a" -o -path "$1/b" \) \) -print -quit) || return 1
+  [ -z "$other" ] || return 1
+  for f in "$1/a" "$1/b"; do
+    [ -s "$f" ] || continue
+    printf 'a\n' | cmp -s -- - "$f" || printf 'b\n' | cmp -s -- - "$f" || return 1
+  done
+}
+
 # Copies the files of <docs> to <out>/documents-before. An older copy with a preset that is not the same as the one
 # in <docs> (not put back, or the run was killed) may be the only one left of the player's version: it is renamed to
 # <out>/documents-kept.* first, and when that fails nothing is done. Names what an earlier run
@@ -104,14 +132,19 @@ running_clients() {
 }
 
 _names_it_only() {
-  local comm=${2#*\(} arg
+  local comm=${2#*\(} arg skip=0
   local -a argv=()
   case ${comm%)*} in sh | bash | dash | zsh | fish | ksh | mksh) ;; *) return 1 ;; esac
   { mapfile -d '' argv <"$1/cmdline"; } 2>/dev/null || return 1
   for arg in "${argv[@]:1}"; do
+    if [ "$skip" = 1 ]; then
+      skip=0
+      continue
+    fi
     case $arg in
       --*) ;;
       -*c*) return 0 ;;
+      -*[oO] | +*[oO]) skip=1 ;; # the next one is the name of an option
       -* | +*) ;;
       *) return 1 ;; # a script and its arguments: a wrapper
     esac
@@ -121,17 +154,26 @@ _names_it_only() {
 
 _env_has() { grep -qzxF -- "$2" "$1/environ" 2>/dev/null; }
 
+# Prints the start time of the process of a line of /proc/<pid>/stat (field 22), which tells it from a later one
+# with the same pid.
+_start_of() {
+  local -a fields
+  read -r -a fields <<<"${1##*) }" # from field 3 on
+  echo "${fields[19]:-}"
+}
+
 # Is <pid> the run's own? By what it inherited from the run's start of the client (our headless sway's
-# WAYLAND_DISPLAY, or the run's mark NAVES_INGAME_RUN, which the wrappers keep), or because a parent of it has the mark
-# or was counted as ours (some wrappers have an environment that cannot be read). No process of anybody else can have
-# either: the mark is new for every run.
+# WAYLAND_DISPLAY, or the run's mark NAVES_INGAME_RUN, which the wrappers keep), or because a parent of it has the
+# mark or was counted as ours (some wrappers have an environment that cannot be read); <own> has the pids counted,
+# each with the start time of its process, as the system gives the number of a process that has ended to another
+# one. No process of anybody else can have either: the mark is new for every run.
 _is_ours() {
   local proc=${NAVES_PROC_ROOT:-/proc} pid=$1 display=$2 own=$3 stat depth=0
   [ -z "$display" ] || ! _env_has "$proc/$pid" "WAYLAND_DISPLAY=$display" || return 0
   while [ "$pid" -gt 1 ] && [ "$depth" -lt 64 ]; do
     [ -z "${RUN_TOKEN:-}" ] || ! _env_has "$proc/$pid" "NAVES_INGAME_RUN=$RUN_TOKEN" || return 0
-    ! grep -qxF -- "$pid" "$own" 2>/dev/null || return 0
     { read -r stat <"$proc/$pid/stat"; } 2>/dev/null || return 1
+    ! grep -qxF -- "$pid $(_start_of "$stat")" "$own" 2>/dev/null || return 0
     read -r _ pid _ <<<"${stat##*) }"
     depth=$((depth + 1))
   done
@@ -139,21 +181,24 @@ _is_ours() {
 }
 
 # Prints "own <pid>" or "foreign <pid>" for each running DayZ client (running_clients). Ours are those of _is_ours
-# (<state>/wayland-display names our sway's display); a pid once seen as ours stays ours (<watch>/own-pids), as a
-# process that exits loses its environment. Another one counts as foreign only if it is still there a moment later.
-# Notes "<kind> <pid> <name>" in <watch>/counted. Returns 1 when a pid of ours could not be noted: a later look could
-# take the client for a foreign one, or miss that it is ours.
+# (<state>/wayland-display names our sway's display); a process once seen as ours stays ours (<watch>/own-pids,
+# "<pid> <start time>"), as one that exits loses its environment. Another one counts as foreign only if it is still
+# there a moment later. Notes "<kind> <pid> <name>" in <watch>/counted. Returns 1 when a pid of ours could not be
+# noted: a later look could take the client for a foreign one, or miss that it is ours.
 dayz_clients() {
-  local state=$1 watch=$2 proc=${NAVES_PROC_ROOT:-/proc} display='' pid stat comm kind failed=0
+  local state=$1 watch=$2 proc=${NAVES_PROC_ROOT:-/proc} display='' pid stat comm kind start failed=0
   [ ! -r "$state/wayland-display" ] || read -r display <"$state/wayland-display"
   for pid in $(running_clients); do
-    kind=own
+    kind=own start=''
+    # before the look at whose it is, so that a process that gets the pid in between is not noted
+    if { read -r stat <"$proc/$pid/stat"; } 2>/dev/null; then start=$(_start_of "$stat"); fi
     if ! _is_ours "$pid" "$display" "$watch/own-pids"; then
       sleep "${NAVES_PRESET_RECHECK:-1}"
       running_clients | grep -xF -- "$pid" >/dev/null || continue
       _is_ours "$pid" "$display" "$watch/own-pids" || kind=foreign
     fi
-    [ "$kind" != own ] || echo "$pid" >>"$watch/own-pids" || failed=1
+    # without a start time it has ended meanwhile
+    [ "$kind" != own ] || [ -z "$start" ] || echo "$pid $start" >>"$watch/own-pids" || failed=1
     comm='?'
     if { read -r stat <"$proc/$pid/stat"; } 2>/dev/null; then
       comm=${stat#*\(}

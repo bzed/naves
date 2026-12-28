@@ -179,7 +179,12 @@ fn object_edits_parse_seeds() {
     for (name, data) in seeds("object_edits_parse") {
         let text = String::from_utf8(data).unwrap();
         let result = naves_core::edits::ObjectEdits::parse(&text);
-        assert_eq!(result.is_ok(), name == "valid", "seed {name}: {result:?}");
+        // `valid` is the file with one entry of each kind; `valid-*` those with one kind more
+        assert_eq!(
+            result.is_ok(),
+            name.starts_with("valid"),
+            "seed {name}: {result:?}"
+        );
     }
 }
 

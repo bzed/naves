@@ -10,6 +10,7 @@
     reason = "test helpers index slices of known length and fail loudly"
 )]
 
+use naves_core::flat::Rect;
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::objects::ObjectId;
 use naves_core::power::LineClass;
@@ -157,6 +158,7 @@ fn crossing_road(x: f64) -> Surroundings {
             built: vec![course.clone()],
             half_width_m: 3.0,
             unpaved: false,
+            main: false,
         }],
         kept: vec![strip(KeepKind::Road, &course, 3.0)],
     }
@@ -167,6 +169,41 @@ fn deck(x0: f64, x1: f64, height_m: f64) -> (DeckSurface, KeptShape) {
     let outline = vec![(x0, 480.0), (x1, 480.0), (x1, 520.0), (x0, 520.0)];
     let footprint = ring(KeepKind::Deck, x0, 480.0, x1, 520.0);
     (DeckSurface { outline, height_m }, footprint)
+}
+
+/// The roof of a building that stands, across the line from x0 to x1, with its top at `height_m`.
+fn roof(x0: f64, x1: f64, height_m: f64) -> DeckSurface {
+    DeckSurface {
+        outline: vec![(x0, 480.0), (x1, 480.0), (x1, 520.0), (x0, 520.0)],
+        height_m,
+    }
+}
+
+/// A plain search over all roofs: the highest top of those over `at` or within half a metre of their edge, as
+/// [`Under::need`] must find it with its grid.
+fn plain_roof_top(roofs: &[DeckSurface], at: (f64, f64)) -> Option<f64> {
+    let mut highest: Option<f64> = None;
+    for roof in roofs {
+        let [a, b, c, d] = [
+            roof.outline[0],
+            roof.outline[1],
+            roof.outline[2],
+            roof.outline[3],
+        ];
+        let rect = Rect {
+            centre: (f64::midpoint(a.0, c.0), f64::midpoint(a.1, c.1)),
+            along: (1.0, 0.0),
+            half: ((b.0 - a.0) / 2.0, (d.1 - a.1) / 2.0),
+        };
+        if rect.distance(at) >= 0.5 {
+            continue;
+        }
+        if !roof.height_m.is_finite() {
+            return Some(f64::NAN);
+        }
+        highest = Some(highest.map_or(roof.height_m, |top: f64| top.max(roof.height_m)));
+    }
+    highest
 }
 
 fn margins(net: &PowerNet, under: &Under<'_>) -> Vec<f64> {
@@ -217,6 +254,142 @@ fn pole<'a>(net: &'a PowerNet, id: &str) -> &'a Pole {
         .iter()
         .find(|p| p.id.to_string() == id)
         .unwrap_or_else(|| panic!("no pole {id} in {net:#?}"))
+}
+
+#[test]
+fn a_roof_asks_for_a_metre_above_its_top() {
+    let heightmap = flat();
+    let surroundings = shapes(vec![
+        strip(KeepKind::Road, &[(600.0, 400.0), (600.0, 600.0)], 3.0),
+        strip(KeepKind::RailBed, &[(900.0, 400.0), (900.0, 600.0)], 1.5),
+        ring(KeepKind::Lot, 1500.0, 480.0, 1520.0, 520.0),
+    ]);
+    let ground = ground(&surroundings, &heightmap);
+    let roofs = [
+        // over the ground, over a road, over a rail bed and over a lot
+        roof(300.0, 320.0, 104.5),
+        roof(600.0, 620.0, 106.0),
+        roof(895.0, 925.0, 105.0),
+        roof(1500.0, 1520.0, 100.0),
+        // below the clearance of the ground: no surface of its own
+        roof(400.0, 420.0, 100.5),
+        roof(1600.0, 1620.0, 99.0),
+    ];
+    let under = Under::new(&ground, &[]).with_roofs(&roofs);
+    for (x, surface, need, what) in [
+        // 105.5 over 100 is more than the 105 that the ground asks
+        (310.0, 104.5, 1.0, "a roof"),
+        // a roof below what the ground asks is no surface: the ground is what is built
+        (410.0, 100.0, 5.0, "the ground"),
+        // over a road the roof asks for 1 m more than the road does
+        (610.0, 106.0, 1.0, "a roof"),
+        // over a rail bed the roof asks for less than the bed, which keeps its 7 m
+        (900.0, 100.0, 7.0, "a rail bed"),
+        // over a lot the roof asks for less than the lot, which keeps its 6 m
+        (1510.0, 100.0, 6.0, "a lot"),
+        (1610.0, 100.0, 5.0, "the ground"),
+        // a road and the ground name themselves as they did
+        (597.0, 100.0, 6.0, "a road"),
+        (1550.0, 100.0, 5.0, "the ground"),
+    ] {
+        let (s, n) = under.need((x, 500.0));
+        assert!(
+            (s - surface).abs() < 1e-6 && (n - need).abs() < 1e-9,
+            "x = {x}: {s} {n}"
+        );
+        assert_eq!(under.name((x, 500.0), n), what, "x = {x}");
+    }
+}
+
+#[test]
+fn a_wire_over_a_roof_is_ten_centimetres_low_or_fine() {
+    let heightmap = flat();
+    let surroundings = Surroundings::default();
+    let ground = ground(&surroundings, &heightmap);
+    let placed = place_poles(&line(&[100.0, 190.0]).lines(), &ground);
+    // the wire at its lowest, from a roof that is far above it
+    let high = [roof(130.0, 160.0, 110.0)];
+    let probe = Under::new(&ground, &[]).with_roofs(&high);
+    let wire = margin(&placed, 0, &probe).expect("a span") + 111.0;
+    assert!(wire > 106.0 && wire < 109.0, "the wire is at {wire}");
+    for (below, wanted) in [(0.9, -0.1), (1.1, 0.1)] {
+        let top = wire - below;
+        let beside = [roof(130.0, 160.0, top)];
+        let under = Under::new(&ground, &[]).with_roofs(&beside);
+        let m = margin(&placed, 0, &under).expect("a span");
+        assert!(
+            (m - wanted).abs() < 0.02,
+            "a wire {below} m over the roof at {top}: {m}"
+        );
+    }
+}
+
+#[test]
+fn a_roof_of_no_height_is_no_surface_at_all() {
+    let heightmap = flat();
+    let surroundings = Surroundings::default();
+    let ground = ground(&surroundings, &heightmap);
+    let nowhere = [roof(130.0, 160.0, f64::NAN)];
+    let under = Under::new(&ground, &[]).with_roofs(&nowhere);
+    let (surface, need) = under.need((140.0, 500.0));
+    assert!(surface.is_nan(), "{surface}");
+    assert!((need - 1.0).abs() < 1e-9, "{need}");
+    assert_eq!(under.name((140.0, 500.0), need), "a roof");
+    // no wire clears it
+    let placed = place_poles(&line(&[100.0, 190.0]).lines(), &ground);
+    assert!(
+        margin(&placed, 0, &under).is_some_and(|m| m < 0.0),
+        "{:?}",
+        margin(&placed, 0, &under)
+    );
+}
+
+#[test]
+fn a_map_of_five_thousand_roofs_is_read_as_a_plain_search() {
+    let heightmap = flat();
+    let surroundings = Surroundings::default();
+    let ground = ground(&surroundings, &heightmap);
+    // 5000 roofs of 10 m by 10 m on a grid of 28 m over the map
+    let mut roofs = Vec::new();
+    for i in 0..5000 {
+        let x = 20.0 + f64::from(i % 71) * 28.0;
+        let y = 20.0 + f64::from(i / 71) * 28.0;
+        let top = 101.0 + f64::from(i % 17) * 0.25;
+        roofs.push(DeckSurface {
+            outline: vec![(x, y), (x + 10.0, y), (x + 10.0, y + 10.0), (x, y + 10.0)],
+            height_m: top,
+        });
+    }
+    let under = Under::new(&ground, &[]).with_roofs(&roofs);
+    let mut next = 12345_u64;
+    let mut at = || {
+        next = next.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        #[expect(clippy::cast_precision_loss, reason = "a test place")]
+        let x = (next >> 11) as f64 / (1_u64 << 53) as f64 * 2000.0;
+        next = next.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        #[expect(clippy::cast_precision_loss, reason = "a test place")]
+        let y = (next >> 11) as f64 / (1_u64 << 53) as f64 * 2000.0;
+        (x, y)
+    };
+    // the same answer as a search over all of them
+    for _ in 0..2000 {
+        let p = at();
+        let (surface, need) = under.need(p);
+        let wanted = match plain_roof_top(&roofs, p) {
+            // no roof there: the ground asks its 5 m
+            None => (100.0, 5.0),
+            // the ground asks more than the roof: 105 over 100 is more than 1 over the top
+            Some(top) if top + 1.0 <= 105.0 => (100.0, 5.0),
+            Some(top) => (top, 1.0),
+        };
+        assert!(
+            (surface - wanted.0).abs() < 1e-6 && (need - wanted.1).abs() < 1e-9,
+            "{p:?}: {surface} {need} of {wanted:?}",
+        );
+    }
+    let points: Vec<(f64, f64)> = (0..200_000).map(|_| at()).collect();
+    let roofs_found = points.iter().filter(|&&p| under.need(p).1 < 5.0).count();
+    assert!(roofs_found > 0, "no place is over a roof");
 }
 
 #[test]

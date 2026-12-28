@@ -68,7 +68,7 @@ fn bridge_model(h: &Harness<'_, NavesApp>) -> Model {
 }
 
 /// The catalogue of the game's models must be read before a model can be listed or drawn.
-fn wait_for_the_catalog(app: &mut NavesApp) {
+pub(super) fn wait_for_the_catalog(app: &mut NavesApp) {
     let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
     while app.catalog_job.is_some() {
         assert!(
@@ -240,13 +240,58 @@ fn setup() -> Setup {
     setup_with(false)
 }
 
+/// The model of the house of the fake game install.
+const HOUSE: &str = r"dz\structures\residential\house.p3d";
+
+/// The object of one part of a building: `building/way/<number>/<slot>`, slot 0 being the whole building.
+fn building_part(way: i64, slot: u32) -> ObjectId {
+    format!("building/way/{way}/{slot}")
+        .parse()
+        .expect("a well-formed object id")
+}
+
+/// A building of the last build, standing at `(x, y)` with no turn.
+fn a_building(id: ObjectId, model: &str, x: f64, y: f64) -> PlacedObject {
+    PlacedObject {
+        id: Some(id),
+        model: model.to_string(),
+        x,
+        y,
+        yaw: 0.0,
+        scale: 1.0,
+    }
+}
+
+/// How many outlines of the last build the shapes hold at one of `places`: `selected` says whether the selected ones
+/// are counted, the others when it is none.
+fn outlines_at(s: &Setup, places: &[(f64, f64)], selected: Option<bool>, removed: bool) -> usize {
+    s.h.state()
+        .built_shapes()
+        .into_iter()
+        .filter_map(|shape| match shape {
+            OverlayShape::Outline {
+                at,
+                selected: is_selected,
+                removed: is_removed,
+                ..
+            } => Some((at, is_selected, is_removed)),
+            _ => None,
+        })
+        .filter(|(at, is_selected, is_removed)| {
+            selected.is_none_or(|want| *is_selected == want)
+                && *is_removed == removed
+                && places.iter().any(|(x, y)| (at.x - x).hypot(at.y - y) < 1.0)
+        })
+        .count()
+}
+
 /// The same, with a bridge in it: the span tests need one.
 fn setup_with_a_bridge() -> Setup {
     setup_with(true)
 }
 
 impl Setup {
-    fn level(&mut self, key: Key) {
+    pub(super) fn level(&mut self, key: Key) {
         self.h.key_press(key);
         self.h.run_steps(3);
     }
@@ -256,7 +301,7 @@ impl Setup {
         self.h.run_steps(3);
     }
 
-    fn key_with(&mut self, modifiers: Modifiers, key: Key) {
+    pub(super) fn key_with(&mut self, modifiers: Modifiers, key: Key) {
         self.h.key_press_modifiers(modifiers, key);
         self.h.run_steps(3);
     }
@@ -313,7 +358,7 @@ impl Setup {
         ]);
     }
 
-    fn saved(&self) -> ObjectEdits {
+    pub(super) fn saved(&self) -> ObjectEdits {
         ObjectEdits::load(&self.dir).unwrap()
     }
 
@@ -328,6 +373,21 @@ impl Setup {
     /// The map metres of a `(lat, lon)`.
     fn position(&self, at: (f64, f64)) -> (f64, f64) {
         self.frame().to_map(at.0, at.1).unwrap()
+    }
+
+    /// Where the view of the test shows the map.
+    pub(super) fn focus(&self) -> Option<ViewFocus> {
+        self.fake.borrow().focus
+    }
+
+    /// The last build of the roads with `objects` among what it placed, out of sight of the roads: the map of these
+    /// tests has no building, so a test gives the generation the ones it needs.
+    fn with_built_objects(&mut self, objects: Vec<PlacedObject>) {
+        let app = self.h.state_mut();
+        let mut changed = (*app.generated_roads().expect("the roads are built")).clone();
+        changed.objects.extend(objects);
+        app.roads = RoadsState::Ready(Arc::new(changed));
+        self.h.run_steps(3);
     }
 }
 
@@ -626,6 +686,166 @@ fn reset_removes_the_edit() {
     assert_eq!(s.saved().objects.len(), 1);
 }
 
+/// The empty corner of the map, where the house of a test stands: nothing of the roads is near it.
+const EMPTY: (f64, f64) = (30.0, 30.0);
+
+#[test]
+fn a_building_can_be_moved_and_deleted() {
+    let mut s = setup_with_the_models();
+    s.with_built_objects(vec![a_building(
+        building_part(123, 0),
+        HOUSE,
+        EMPTY.0,
+        EMPTY.1,
+    )]);
+    s.level(Key::Num7);
+    // a click three metres off its origin is on the house: it is picked by the outline its model has
+    s.click(EMPTY.0, EMPTY.1 + 3.0);
+    assert_eq!(
+        s.target(),
+        Some(Target::Built(building_part(123, 0))),
+        "the house under the click"
+    );
+    // G moves it, as a pole
+    s.key(Key::G);
+    s.drag((EMPTY.0, EMPTY.1 + 3.0), (EMPTY.0 + 10.0, EMPTY.1 + 23.0));
+    let edits = s.saved().objects;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(edits[0].object, building_part(123, 0));
+    assert_eq!(edits[0].generated_model, HOUSE, "the model it had");
+    let ObjectAction::Moved { at, .. } = edits[0].edit else {
+        panic!("not moved: {:?}", edits[0].edit);
+    };
+    let (x, y) = s.position(at);
+    assert!(
+        (x - (EMPTY.0 + 10.0)).hypot(y - (EMPTY.1 + 20.0)) < 0.01,
+        "where the drag let go: {x} {y}"
+    );
+    let (gx, gy) = s.position(edits[0].generated_at);
+    assert!(
+        (gx - EMPTY.0).hypot(gy - EMPTY.1) < 0.01,
+        "pinned where the build put it: {gx} {gy}"
+    );
+    s.key_with(Modifiers::CTRL, Key::Z);
+    assert_eq!(s.saved().objects.len(), 0, "the move is gone");
+    // X takes it away
+    s.click(EMPTY.0, EMPTY.1 + 3.0);
+    s.key(Key::X);
+    let edits = s.saved().objects;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(edits[0].object, building_part(123, 0));
+    assert_eq!(edits[0].edit, ObjectAction::Deleted);
+    // and Reset brings it back, as for a pole
+    s.h.get_by_role_and_label(Role::Button, "Reset")
+        .scroll_to_me();
+    s.h.run_steps(3);
+    s.h.get_by_role_and_label(Role::Button, "Reset").click();
+    s.h.run_steps(3);
+    assert_eq!(s.saved().objects.len(), 0, "the edit is gone");
+}
+
+#[test]
+fn a_building_says_which_element_of_openstreetmap_it_comes_from() {
+    let mut h = Harness::builder().with_size((320.0, 600.0)).build_ui_state(
+        |ui, state: &mut (ObjectId, Option<BuiltChange>)| {
+            let object = GeneratedObject {
+                id: state.0.clone(),
+                model: HOUSE.to_string(),
+                x: 700.0,
+                y: 700.0,
+                yaw: 0.0,
+                scale: 1.0,
+            };
+            if let Some(change) = built_properties(ui, &object, None, None) {
+                state.1 = Some(change);
+            }
+        },
+        (building_part(123, 0), None),
+    );
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Building from OpenStreetMap way 123")
+            .is_some(),
+        "the way it comes from"
+    );
+    let mut relation = Harness::builder().with_size((320.0, 600.0)).build_ui_state(
+        |ui, state: &mut ObjectId| {
+            let object = GeneratedObject {
+                id: state.clone(),
+                model: HOUSE.to_string(),
+                x: 700.0,
+                y: 700.0,
+                yaw: 0.0,
+                scale: 1.0,
+            };
+            built_properties(ui, &object, None, None);
+        },
+        "building/relation/7/0".parse().expect("an object id"),
+    );
+    relation.run_steps(3);
+    assert!(
+        relation
+            .query_by_label("Building from OpenStreetMap relation 7")
+            .is_some(),
+        "a relation is named as such"
+    );
+    assert!(
+        relation
+            .query_by_label_contains("Built by the road stretch")
+            .is_none(),
+        "a building is built for no road stretch"
+    );
+}
+
+#[test]
+fn a_palace_is_picked_as_one_building() {
+    let mut s = setup_with_the_models();
+    // a palace of three town houses in a row, wall to wall: three parts of ONE building
+    let parts = [(0_u32, 30.0), (1, 39.5), (2, 49.0)];
+    s.with_built_objects(
+        parts
+            .iter()
+            .map(|&(slot, x)| a_building(building_part(900, slot), HOUSE, x, EMPTY.1))
+            .collect(),
+    );
+    let places: Vec<(f64, f64)> = parts.iter().map(|&(_, x)| (x, EMPTY.1)).collect();
+    s.level(Key::Num7);
+    // a click on the last part selects the whole building: slot 0 of it
+    s.click(49.0, EMPTY.1 + 3.0);
+    assert_eq!(
+        s.target(),
+        Some(Target::Built(building_part(900, 0))),
+        "a part of a palace is no building of its own"
+    );
+    // every part is outlined while the building is selected
+    assert_eq!(
+        outlines_at(&s, &places, Some(true), false),
+        3,
+        "every part of the selected palace"
+    );
+    // and the move takes the whole of it
+    s.key(Key::G);
+    s.drag((49.0, EMPTY.1 + 3.0), (49.0, EMPTY.1 + 23.0));
+    let edits = s.saved().objects;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(edits[0].object, building_part(900, 0));
+    s.key_with(Modifiers::CTRL, Key::Z);
+    assert_eq!(s.saved().objects.len(), 0);
+    // X takes the whole building away, one edit for the palace
+    s.click(49.0, EMPTY.1 + 3.0);
+    s.key(Key::X);
+    let edits = s.saved().objects;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(edits[0].object, building_part(900, 0));
+    assert_eq!(edits[0].edit, ObjectAction::Deleted);
+    // and every part of it stays outlined where it was
+    assert_eq!(
+        outlines_at(&s, &places, None, true),
+        3,
+        "every part of the palace that is gone"
+    );
+}
+
 #[test]
 fn a_deleted_piece_is_outlined_after_the_roads_are_built_again() {
     let mut s = setup();
@@ -822,7 +1042,7 @@ fn a_general_model_on_a_generated_object_has_its_outline_and_no_port_ticks() {
 }
 
 /// The project with the models of a small game and the plants of Náves read.
-fn setup_with_the_models() -> Setup {
+pub(super) fn setup_with_the_models() -> Setup {
     let game = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     super::models::write_game(game.path());
@@ -1489,4 +1709,23 @@ fn a_click_on_a_box_whose_object_is_gone_selects_nothing_behind_it() {
     s.click_through(on_piece, ObjectKey::Built(gone), Modifiers::NONE);
     let level = s.h.state().selection.as_ref().map(|s| s.level);
     assert_eq!(level, Some(Level::Terrain));
+}
+
+/// The picture of a palace picked as one building, for the report of the task: `task-15a-palace.png` beside its brief.
+#[test]
+#[ignore = "writes a picture to look at"]
+fn picture_of_a_palace() {
+    let mut s = setup_with_the_models();
+    // three town houses wall to wall in the middle of the view: the parts of ONE building
+    let parts = [(0_u32, 620.0), (1, 629.5), (2, 639.0)];
+    s.with_built_objects(
+        parts
+            .iter()
+            .map(|&(slot, x)| a_building(building_part(900, slot), HOUSE, x, 550.0))
+            .collect(),
+    );
+    s.level(Key::Num7);
+    // a click on the last part selects the whole of it, outlined part by part
+    s.click(639.0, 553.0);
+    picture(s.h.state_mut(), "task-15a-palace.png", |_| {});
 }

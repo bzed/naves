@@ -17,7 +17,7 @@ use super::{
     JUNCTION_MERGE_M, SPECK_M, components, crosses_more_with, degrees, moved_stretch_with, rebuilt,
     without_specks,
 };
-use crate::catalog::Family;
+use crate::catalog::{Family, RoadLook};
 use crate::roadnet::{
     Chain, Ring, RoadGraph, Stretch, angle_between, arm_heading, chain_rank, chains_with,
     overlay_rank, polyline_length, rings, slice_points, stretch_rank,
@@ -514,8 +514,22 @@ impl Ctx<'_> {
                 })
             })
             .collect();
+        // the colour can change along the twins: the line takes the one of most of them
+        let metres = |grey: bool| -> f64 {
+            stretches
+                .iter()
+                .filter(|s| (s.look == RoadLook::Grey) == grey)
+                .map(|s| polyline_length(&s.points))
+                .sum()
+        };
+        let look = if metres(true) > metres(false) {
+            RoadLook::Grey
+        } else {
+            RoadLook::Own
+        };
         let mut line = Stretch {
             id: Self::middle_id(&lowest.id, taken),
+            look,
             oneway: crate::features::Oneway::No,
             points: without_specks(&middle).0,
             start,

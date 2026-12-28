@@ -15,8 +15,8 @@ use std::collections::BTreeSet;
 
 use common::{lens, ring_road, road_of, road_with};
 use naves_core::bridgekind::BridgeWater;
-use naves_core::catalog::Family;
 use naves_core::catalog::testing::synthetic_catalog;
+use naves_core::catalog::{Family, RoadLook};
 use naves_core::features::{Feature, FeatureKind, Oneway};
 use naves_core::heightmap::Heightmap;
 use naves_core::junctions::find_junctions;
@@ -182,6 +182,42 @@ fn a_small_street_is_no_twin_of_a_tertiary_road_at_an_island() {
     assert_eq!(done.len(), 1, "{done:?}");
     assert!(!done[0].midline);
     assert!(out.stretches.iter().all(|s| !s.id.starts_with("3:")));
+}
+
+#[test]
+fn the_middle_line_of_two_twins_has_the_colour_of_most_of_them() {
+    // the ways of the lens that are grey, and whether its middle line is
+    for (grey, wanted) in [
+        (vec![], RoadLook::Own),
+        // the stretch that gives the line its id is the first part of the northern road, 50 m of 200 m
+        (vec![2], RoadLook::Own),
+        (vec![3, 4], RoadLook::Grey),
+    ] {
+        let mut features = vec![
+            narrow(false, 1, &[1, 5], &[(0.0, 0.0), (-100.0, 0.0)]),
+            narrow(false, 2, &[1, 10], &[(0.0, 0.0), (50.0, 1.5)]),
+            narrow(false, 3, &[10, 2], &[(50.0, 1.5), (100.0, 0.0)]),
+            narrow(
+                false,
+                4,
+                &[2, 11, 1],
+                &[(100.0, 0.0), (50.0, -1.5), (0.0, 0.0)],
+            ),
+            narrow(false, 5, &[2, 6], &[(100.0, 0.0), (200.0, 0.0)]),
+        ];
+        for f in &mut features {
+            if let FeatureKind::Road { look, .. } = &mut f.kind
+                && grey.contains(&f.way_id)
+            {
+                *look = RoadLook::Grey;
+            }
+        }
+        let (out, done, _) = collapse_islands(&build_graph(&features), &Family::width_m);
+        assert_eq!(done.len(), 1, "{done:?}");
+        assert!(done[0].midline);
+        let line = out.stretches.iter().find(|s| s.id.contains("island"));
+        assert_eq!(line.map(|s| s.look), Some(wanted), "{grey:?}");
+    }
 }
 
 #[test]

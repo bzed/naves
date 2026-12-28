@@ -19,10 +19,10 @@ use naves_core::project::Project;
 use naves_core::rocks::rock_model;
 use serde::Serialize;
 
-use crate::build::{BuildError, LostMod};
+use crate::build::{BuildError, LostMod, building_models, world_models};
 use crate::catalog_read::{CatalogReadError, ROADS_FOLDER, in_server_archive};
 use crate::game_files::GameFiles;
-use crate::generate::on_map;
+use crate::generate::{Generated, on_map};
 use crate::model_catalog::{
     Listed, MissingMod, ResolvedMod, Unusable, UnusableMod, VANILLA, files_of, patches_of,
     resolve_mods,
@@ -284,31 +284,35 @@ impl Chosen {
         }
     }
 
-    /// The archives that hold the general models of the world: those of `world` that the user chose in the edit
-    /// files, apart from the road parts of the game and our own plants, which come with the program even when a mod
-    /// has them too. What the stages generate is not among them. The files of the game are listed only when there is
-    /// such a model, and the second value is what went wrong then.
+    /// The archives that hold the general models of `generated`: those the user chose in the edit files, the buildings
+    /// of the map and the forest objects and rocks, apart from the road parts of the game and our own plants, which come
+    /// with the program even when a mod has them too. What the other stages generate is not among them. The files of
+    /// the game are listed only when there is such a model, and the second value is what went wrong then.
     ///
     /// # Errors
     ///
     /// The game's files cannot be listed.
-    pub(crate) fn general_archives<'a>(
+    pub(crate) fn general_archives(
         &mut self,
         project_dir: &Path,
-        world: impl IntoIterator<Item = &'a str>,
+        generated: &Generated,
         tools: &Tools,
     ) -> Result<(BTreeSet<Archive>, Vec<String>), CatalogReadError> {
         let chosen = chosen_models(project_dir);
+        let buildings = building_models(generated);
+        let world = world_models(generated);
         let mut archives = BTreeSet::new();
         let mut warnings = Vec::new();
         // without mods a road part is the game's, and the road parts alone open nothing
         let no_mods = self.mods.is_empty();
         let general: BTreeSet<String> = world
-            .into_iter()
             .map(model_key)
             // the forest objects and rocks are the build's own, of addons that no world requires otherwise
             .filter(|key| {
-                chosen.contains(key) || forest_model(key).is_some() || rock_model(key).is_some()
+                chosen.contains(key)
+                    || buildings.contains(key)
+                    || forest_model(key).is_some()
+                    || rock_model(key).is_some()
             })
             .filter(|key| !(no_mods && key.starts_with(ROADS_FOLDER)))
             .filter(|key| library_model(key).is_none())

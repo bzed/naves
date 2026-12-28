@@ -62,6 +62,7 @@ fn model(path: &str, category: Category) -> BuildingModel {
         style: Style::Any,
         weight: 1.0,
         storeys: 1,
+        palace: None,
         usage: Vec::new(),
         loot: false,
         archive: String::new(),

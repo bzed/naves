@@ -92,7 +92,9 @@ fn next(category: Category) -> Option<Category> {
         Category::Industrial => Category::Garage,
         Category::Garage => Category::Shed,
         Category::Shed => Category::Hut,
-        Category::Hut => Category::Station,
+        Category::Hut => Category::Castle,
+        Category::Castle => Category::Palace,
+        Category::Palace => Category::Station,
         Category::Station => Category::Special,
         Category::Special => return None,
     })
@@ -306,6 +308,7 @@ fn set_by(tag: &Tag) -> String {
         ("storeys", tag.storeys.is_some()),
         ("enterable", tag.enterable.is_some()),
         ("floor", tag.floor.is_some()),
+        ("palace", tag.palace.is_some()),
         ("entrances", tag.entrances.is_some()),
     ];
     let set: Vec<&str> = keys

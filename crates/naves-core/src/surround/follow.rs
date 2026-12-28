@@ -615,6 +615,7 @@ mod tests {
                 original,
                 half_width_m: 3.0,
                 unpaved: false,
+                main: false,
             });
         }
         let followers = Followers::new(&Surroundings {

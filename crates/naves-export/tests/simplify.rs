@@ -85,6 +85,7 @@ fn run(on: bool) -> (usize, Vec<(f64, f64)>) {
         .collect();
     let fitted = fitted_graph_switched(
         &features,
+        &naves_core::buildings::network::RoadChanges::default(),
         &catalog,
         &base,
         Stages::NO_PLANTS,
@@ -158,6 +159,7 @@ fn squared(on: bool) -> (usize, usize, Points, Points) {
     ];
     let fitted = fitted_graph_switched(
         &features,
+        &naves_core::buildings::network::RoadChanges::default(),
         &catalog,
         &base,
         Stages::NO_PLANTS,

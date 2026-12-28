@@ -40,7 +40,7 @@ railway or river moved for a house; game data in the repository or the mod.
    and driveways go with their buildings.
 5. **Roads between farm buildings** may become gravel, even if paved in reality.
 6. **Towns are built as street rows.**
-7. How far a farm building may move was left to the tests: 30 m in the game.
+7. How far a farm building may move was left to the tests: **60 m** in the game (Ruling 66).
 
 ## 4. Constraints
 
@@ -111,18 +111,18 @@ It extends the `ModelCatalog` of the `model-catalog` branch. A mod's models can 
 
 ### 6.3 Reading and grouping the buildings
 
-1. Every `Kind::Building` area of 12 m² or more, except `roof`, `ruins`, `carport`, `service` and `construction`. Smaller ones are left out.
+1. Every `Kind::Building` area of 12 m² or more, except `roof`, `ruins`, `carport`, `service` and `construction`; a `ruins` one with a castle tag (6.5) is read. Smaller ones are left out.
    A building becomes the smallest rectangle around it, shrunk evenly to the real area.
 2. **Groups**: buildings whose centres are within 55 m of each other in reality, directly or through others. A group of 1 or 2 is
    *single*, up to 8 *farm or hamlet*, up to 60 *village*, more is a *town*.
-3. **Role**: a *landmark* (church, chapel, castle, monastery, school, hospital, town hall, fire station, station, hotel, a named mountain hut, or tagged
-   `historic`); an *outbuilding* (tagged as shed, garage or farm auxiliary, or under 40 m² beside a larger building of the same group); else a *main building*.
+3. **Role**: a *landmark* (church, chapel, castle, palace, monastery, school, hospital, town hall, fire station, station, hotel, a named mountain hut, or tagged
+   `historic`; a ruin that was no castle (6.5) is none, nor is an outbuilding for a castle tag); an *outbuilding* (tagged as shed, garage or farm auxiliary, or under 40 m² beside a larger building of the same group); else a *main building*.
    Stations are reserved for the railway work and only keep their ground free.
 4. **Street side**: one side of a road between two junctions, **as the network is after the removals of 6.6**. In villages and towns a main building belongs to the side of the
    nearest such road that vehicles use, driveways excepted, within 40 m of its wall in reality. Its place in the row is its foot point along that road. A corner building belongs
    to the nearer road; ties go to the bigger road, then the lower way id. Main buildings without such a road form the *yard* of their block. Choosing service roads needs the chosen
    buildings and the sides need the roads, so the order is:
-   (a) narrow blocks (6.6, rule 5), which need only streets and landmarks; (b) nearest road and choice (6.4); (c) service roads and driveways (6.6, rules 3 and 4); (d) the final sides. After (d) the length limit of
+   (a) narrow blocks (6.6, rule 5), which need only streets and landmarks; (b) nearest road and choice (6.4); (c) driveways, then service roads (6.6, rules 4 and 3); (d) the final sides. After (d) the length limit of
    each side that changed is checked again, and what is left of the budget is handed out **once** to buildings that lost their place in (b).
 
 ### 6.4 Who stays
@@ -157,13 +157,31 @@ stay are gone through in the order of their OpenStreetMap ids, and rule 5 may re
 
 1. **Category** from the building's own tags; else from a shop, office or similar inside it; else from the area around it (`farmyard`, `industrial`,
    `commercial`, `retail`, `residential`); else from group and size. In a village or town a plain `yes` is a house up to 250 m² and an apartment
-   house above it; on a farm it is a house for the largest building nearest to the road, and a barn, stable or shed by size for the others.
+   house above it; on a farm it is a house for the largest building for which the flag changes the category (the largest decides, ties go to the
+   lower id; Ruling 67), and a barn, stable or shed by size for the others. There is one such dwelling per farm group, and in every other group one
+   per `landuse=farmyard` area that holds main buildings, also in a town; a lone building or a pair on a farmyard the same way. None where the farm or
+   that farmyard already has a main building which its own tags make a house.
 2. **Row houses**: main buildings in a town that touch in reality (gap under 0.5 m) take `row_house` models.
 3. **Fit**: length and width each 0.7 to 1.25 times the real ones. A landmark takes the best model of its category whatever its size.
    If nothing fits, the nearest size of the category; then a neighbouring category (a table in the code); a building without any is dropped and counted.
 4. **Score** among the fitting: size match, storeys against `building:levels`, can be entered, has loot, the weight of the tag file.
 5. **Variety**: a model used by one of the three nearest already chosen buildings is taken only if no other fits. Row houses may repeat.
 6. A tie is broken by a random number made from the project's seed and the OpenStreetMap id, so a choice does not depend on the order of work.
+
+**What may stand for it later** (Ruling 63 and 64). A placed building that finds no ground is tried with another model (6.7), from a list made
+once, when the group is placed: the models of the chosen model's category whose longer and shorter side are at most 1.25 times and at least 0.5 times
+the sides of the real building, long with long and short with short, and whose outline is smaller than that of the model chosen first, the largest
+first. A model of the size of the first one, or of one already on the list, within 5 % on both sides, is left out: it would fail for the same reason.
+Height is of no account, as only a smaller outline helps with room and ground; the list is gone through one model per round, and when it is through the
+building is dropped. A landmark may be much smaller, a palace takes a part less, then the small one, and a real building without a size has no limits.
+The model chosen above is not checked.
+
+**Castles and palaces** (maintainer, 2026-12-26). A building with `building=castle` or `palace`, `historic=castle`, `manor`, `palace`, `fort` or `tower_house`, or a `castle_type` is one; its look wins over a school or hotel
+in it, a chapel or church and a station stay what they are, and so does a building whose own `building` tag is that of an outbuilding or a farm building (`shed`, `garage`, `garages`, `farm_auxiliary`, `barn`, `stable`, `sty`, `cowshed`): a castle tag makes no
+castle, palace or landmark of it. A **palace** is `castle_type=stately`, `palace` or `manor`, or without a type `building=castle|palace` or `historic=castle|manor|palace`; a **castle** is any other type,
+`historic=fort|tower_house` and every ruin, also of a palace. A ruin without one of these tags (`building=ruins`, `historic=ruins`, `ruins=yes`) gets no model, is no landmark and does not count for the size of its group (maintainer: a medieval tower on a coal bunker is worse than nothing). A castle takes a tower of the game's medieval castle (tag file: `castle`; gate, walls, stairs and bastions stay
+`special`). A palace takes town houses (tag file: `palace = "big" | "small"`, beside the model's own category): from 1500 m² real a row of two or three big ones wall to wall with their fronts in one line, as many as fit into the long side
+of the outline on the map (the row may be 0.5 m longer than it, and is two also where not even they fit; the ends equal), else one small one. A row is placed as one rectangle. Without room it loses one part, down to two, then takes the small one, then is dropped. Variety leaves castles and palaces alone.
 
 ### 6.6 What changes for the roads
 
@@ -172,21 +190,25 @@ The plan hands a list to the road stage, applied before the clean-up:
 1. **Small streets**: `residential`, `living_street` and `service` become `asf3` (7 m, the narrowest paved family) instead of `city` (10 m).
    `tertiary` and `unclassified` already are. `motorway`, `trunk`, `primary` and `secondary` keep their width. This holds in and out of towns,
    as such streets hardly occur outside.
-   **Colour** (maintainer, 2026-12-25): the brown `asf3` looks like a dirt track in a town. Inside villages and towns (the groups of 6.3) **every** road of the 7 m family is therefore laid
+   **Colour, the default** (maintainer, 2026-12-26: "stick to the livonia/chernarus version, we can decide later"): the 7 m roads keep the brown `asf3` pieces of Chernarus and Livonia, with
+   their junction pieces, everywhere. No road is split at the edge of a village, and nothing of the Sakhal archive is needed. The choice between this and the option below is made later.
+   **Colour, the option, off** (maintainer, 2026-12-25): the brown `asf3` looks like a dirt track in a town. Inside villages and towns (the groups of 6.3) **every** road of the 7 m family is therefore laid
    with the game's grey pieces (`asf3sakhal`): the small streets and also `tertiary` and `unclassified` roads. These two keep their rank and their barriers at level crossings; only
    the colour changes. Outside villages and towns the 7 m family stays brown. A road that crosses the edge of a village or town changes its colour there.
+   A gap under 200 m (real) between two places is grey as well. A brown rest under 50 m (map) between a grey part and the end of a road becomes grey, unless the road goes on there as a brown one. Each end is judged on its own: a road that comes from outside and ends 48 m behind the village is brown up to the village and grey from there to its end. A road under 50 m that joins only roads of the other colour takes their colour.
 2. **Farm roads**: in a farm or hamlet, `service` roads and those `residential` or `unclassified` roads that end there become `grav` (6 m). A road that
-   goes on to another place keeps its surface. A road ends there if it leads, away from the group's main road, to no building of another group
-   and to no other road.
+   goes on to another place keeps its surface. A road ends there if all that can be reached
+   from it without passing one of its two ends serves this farm or nothing.
 3. **Service roads** in villages, towns and farms go unless they serve something that stays: they are the nearest vehicle road of a chosen building, lead to a lot,
-   or join two roads that are otherwise not joined within the place. Dead ends are cut back to the last building they serve. 
-4. **Driveways** (painted paths) stay only up to a building that stays, and end at its wall after placing.
+   have a driveway or a car park aisle that stays starting at them,
+   or join two roads that no other paved road joins. Dead ends are cut back to the last building they serve. A road that mostly lies away from the buildings of the place stays.
+4. **Driveways** (painted paths) stay only up to a building that stays, and end at its wall after placing. A turning loop is kept whole or cut before it.
 5. **Blocks too narrow for houses**: where the free ground between streets is less than 16 m wide, the least important small street that separates the block from the next
    one is removed. Taking out an edge between two blocks never cuts the network. Main roads and streets with a landmark on them are never taken.
 
 **Junction pieces.** The game has a crossroads piece for two `city` streets but none for two `asf3` streets, and no junction with `grav` at all. Rules 1 and 2 therefore turn such
-junctions into overlays, as Náves already builds them where no piece exists. The **grey set has no junction piece at all**, so inside villages and towns every crossing with a grey road is an overlay.
-There are two variants: **A**, no junction piece at any crossing with a grey arm; **B**, a primary or secondary road keeps its piece, whose short side arm is brown. The maintainer decides between them from the
+junctions into overlays, as Náves already builds them where no piece exists. The **grey set has no junction piece at all**.
+There are two variants: **A**, inside villages and towns every crossing with a grey arm is an overlay; **B**, a primary or secondary road keeps its piece, whose short side arm is brown. The maintainer decides between them from the
 pictures of the game. Before either rule is switched on, the lost pieces and the new road findings are counted on the example, and a small crossroads and a farm turn-off
 are looked at in the game.
 
@@ -220,29 +242,40 @@ distances below, and through a group that grows or joins another, but not furthe
      real ones differ by more than 5 m;
    - on a curve a building stands square to the road at its own foot point, and the distances are checked on the real rectangles;
    - what does not fit into its part goes to the next part of the same side, else it is dropped, smallest loss first as in 6.4.
-3. **Singles, farms and hamlets**: spread as in the study. Buildings push each other apart and obstacles push them, up to 30 m from their place. They do not cross
-   to the other side of a road. Of the conflicts that are left the less important building goes, and the step repeats until none is left.
+3. **Singles, farms and hamlets**: spread as in the study. Buildings push each other apart and obstacles push them, up to 60 m from their place (Ruling 66: 81 % of the farm buildings stand instead of 67 % at 30 m). They do not cross
+   to the other side of a road. A landmark for which no place on its own side is found, with none of the models it may stand as, takes the nearest place within its
+   reach across a road as a last resort, before the other buildings of its group are placed and would take that ground. Of the conflicts that are left the less important building goes, and the step repeats until none is left. A place where the ground takes no
+   building (6.8) counts as taken: the building goes to the nearest free place where it stands. A building that goes tries its wish and the rings around it once more on
+   what is left, the more important first. At the very end every building that stands takes the nearest place of those rings that is free and where it stands, if that is
+   at least 1 m nearer than where the pushes left it, the more important first; the step of 1.3 times the pushes overshoots. The buildings of one group are then
+   taken the more important first, each on the ground as the ones before it left it, and one that finds no ground there is spread again among what is taken; one that
+   is still left is tried with the models that may stand in for it (6.5, the list above, one per round), turned again, until the list is through. Which
+   way it faces is settled at its wished place, before spreading.
 4. **Yards**: main buildings without a street and then outbuildings, spread the same way within their block, up to 15 m. An outbuilding stays behind the front
    line of its row.
 
 **Which way it faces.** Walls run along the road (the row's direction at the foot point); on farms they keep their real direction. Of the two or four ways a model can then stand, the best score wins:
 main entrance to the road 3, to a side 2, away from it 0; the long side as in reality 2; ground in front of every entrance free 1 each. The back is thus chosen only where nothing else fits.
-Where several entrances exist, the widest door on the ground floor is the main one. On a farm the entrances face the yard, the middle of the group, or the road.
+Where several entrances exist, the widest door on the ground floor is the main one (of equally wide ones, the one that faces best). On a farm the entrances face the yard, the middle of the group, or the road.
 
 ### 6.8 Height and ground
 
-**Fixed and free ground.** Every terrain vertex within half a road's width and 1.5 cells takes the height of the road; in the example that is 6 m beyond the road's edge, so the front of nearly every
-house in a row stands on ground the road owns. Ground held by a road, rail, water or lot and ground the user shaped is **fixed**: it is an input for the building and is never changed. Only the rest is free. The build has to
-keep a mask of what the user shaped; today it does not.
+**Fixed and free ground.** A road holds the vertices of the cells its surface comes within 0.5 m of, and no more: exactly what the ground under it is made of, so a building can change nothing of what the road lies on. That is a segment
+at a time, and the joint of every bend, whose wedge lies outside both segments. A bridge deck holds the same: a strip as wide as its bed for a railway, the outline of the bridge for a road. A model the user placed holds the cells of its
+outline — and with it every road piece, junction and cap, because the build gives the footprint of every solid object as such an outline and the strip of a piece is only the straight line from its start to its end; that is what holds
+the outside of a tight curve and the arm of a junction. A rail bed and a water bank hold half their width and 1.5 cells, a lot what is inside it and one cell around. Ground held by a road, rail, water or lot, and ground the user
+shaped, is **fixed**: it is an input for the building and is never changed. Only the rest is free. The build has to keep a mask of what the user shaped; today it does not.
 
 1. A building's zero may lie between two bounds: high enough that the ground is at most 0.3 m above it anywhere at the wall and the lowest floor is at least 0.2 m above the highest ground under the outline
    (barns, stables, garages, sheds, workshops, warehouses and industrial halls: 0.02 m), as on the official maps (`docs/research/2026-12-25-buildings-proof.md`), and low enough that the foundation reaches 0.2 m into the ground everywhere
-   and no entrance has a step of more than 0.4 m that the model's own stairs do not cover. Where a low floor and a high sill contradict each other, the floor wins and the step that is left is reported.
-   A model without a known floor counts with its lowest sill. The bounds are first taken from the fixed ground alone, as the free ground can follow. With a foundation of 1.5 to 2 m a house can so
+   and no entrance has a step of more than 0.4 m that the model's own stairs do not cover. Where a low floor and a high sill, or a foundation too shallow for it, contradict each other, the floor wins and the step that is left is reported.
+   A model without a known floor counts with its lowest sill. The models of a palace share one zero, within the bounds of all of them. The bounds are first taken from the fixed ground alone, as the free ground can follow. With a foundation of 1.5 to 2 m a house can so
    stand along a street that climbs about 8 to 10 %.
 2. If the bounds from all the ground leave room, the zero is the mean ground, held to them, and the terrain stays as it is. Official maps do the same: the ground differs by 0.4 m under a typical house.
-3. Else the free ground under the building and 1.5 m around it is brought within the bounds, with the least earth and a slope of at most 1:1.5 back to the terrain. In a row the free ground of neighbours is solved together where it touches.
-4. **No height is possible**, or free ground would be cut or filled by more than 2.5 m (a landmark: 4 m). In this order: another place within the allowed distance, further from the road if that helps; a shorter model of the category; then the building is dropped and counted under
+3. Else the free ground under the building and 1.5 m around it is brought within the bounds, with the least earth and a slope of at most 1:1.5 back to the terrain. The zero is then the one whose largest change of a height, under the building or in the slope, is smallest (of those within 1 cm of it the nearest to the mean ground), so that a
+   building is refused only when nearly no zero can do it (the search is careful and refuses a very few it need not: 7 of 2359 in a probe). The zero is chosen by what the building adds to the ground as it is. The 2.5 m (4 m) of step 4 are against the original terrain: no vertex ends further from it than that, or than a neighbour has already taken it, so a row of houses does not add up.
+   Ground is shaped at most 40 m from the pad: where the slope back has not met the terrain by then (a natural slope of about 1:1.5), the zero is no solution. In a row the free ground of neighbours is solved together where it touches.
+4. **No height is possible**, or free ground would be cut or filled by more than 2.5 m (a landmark: 4 m). In this order: another place within the allowed distance, further from the road if that helps; a model that may stand in for it (6.5), one per round; then the building is dropped and counted under
    this reason. A foundation is never left hanging in the air, and houses never change the road.
 5. The check that no ground shows inside and no foundation hangs is made on the terrain as written, over every cell the outline touches. Terrain cells are 4 m in the example and up to 16 m on other maps; on coarse cells more buildings
    will fail step 1, and the report says so.
@@ -251,9 +284,9 @@ keep a mask of what the user shaped; today it does not.
 
 - **Objects and edits**: each building has an id from the type (way or relation) and number of its OpenStreetMap element. The user can move, turn, replace and delete it like other objects. The general rule for edits, the same model within
   25 m, does not suit buildings, whose model and place depend on the plan, so theirs are taken out by their preset, as the power stage does, and match by id alone. They are **read by the plan and applied before anything is placed**:
-  a moved, turned or replaced building stands exactly where the user put it, first of all, gets its free ground shaped, and is an obstacle for the others; a deleted one is not chosen. So neighbours may make room for it. It is never dropped, so step 4 of 6.8 does not hold for it: where
-  no height satisfies the bounds, it stands just high enough that no ground shows inside, with a high step or visible foundation if need be, and that is reported like a collision.
-- **Bringing one back**: a dropped building is listed in the report. A new edit, "wanted", names its id and makes it count like a landmark. It needs a new form in `edits/objects.toml`, as the edits of today all belong to an object that was built.
+  a moved, turned or replaced building stands exactly where the user put it, first of all, gets its free ground shaped, and is an obstacle for the others; a deleted one is not chosen. So neighbours may make room for it. Its ground is shaped by at most a landmark's 4 m. It is never dropped, so step 4 of 6.8 does not hold for it: where
+  no height satisfies the bounds within that, the ground stays as it is and it stands just high enough that no ground shows inside, with a high step or visible foundation if need be, and that is reported like a collision.
+- **Bringing one back**: a dropped building is listed in the report. A new edit, "wanted", names its id and makes it count like a landmark in choosing and placing; only its reach stays that of its kind, 60 m where it is no landmark itself. It needs a new form in `edits/objects.toml`, as the edits of today all belong to an object that was built.
 - **Power lines** run after the buildings: poles avoid the placed outlines, and a wire keeps 1 m above a roof, as one more row in the table of that design (5.5).
 - **Vegetation** keeps off the placed outlines instead of the OpenStreetMap ones, and off the 2 m in front of entrances. The ground of a dropped building is ordinary ground of its area.
 - **Ground**: unchanged. Settlement ground stays as it is.
@@ -269,7 +302,7 @@ keep a mask of what the user shaped; today it does not.
 - `report.json`, section `buildings`: for each kind of group the numbers read, chosen, placed and dropped by reason; landmarks dropped, by name; covered ground per town;
   moved distance; models used; roads changed by rule; pads and earth moved.
 - Findings: a dropped landmark, a building without a free entrance, a pad at its limit, a category without a model, no `mapgroupproto.xml`.
-- Checks on the built world: no two outlines overlap, none on a road, rail or water, no ground above a floor, no foundation in the air.
+- Checks on the built world: no two outlines overlap, none nearer to a road, a rail, water or a lot than that keeps free by more than the placement's own tolerance (`spread::LEFT_M`, 0.3 m), no ground above a floor, no foundation in the air.
 - The manual gets a page on buildings: what is built, why some are missing, how to bring one back.
 
 ## 7. Order of work
@@ -293,7 +326,7 @@ buildings find a height beside their street (6.8), and pictures from above for t
 - Plan: group sizes at the borders; corner buildings; a budget that removes from the dense stretch first; nine large houses standing far apart, each with a shed 5 m away, lose none; two streets 14 m apart with full rows become one street without losing the budget of the other; a group under budget loses nothing; a landmark over budget stays.
 - Roads: each rule with a case that applies and one that must not; `naves:keep`; the network never falls apart (property test).
 - Rows: order kept, distances kept, result equals a brute-force search on small cases (property test); curve; front cut by a landmark; a road that was moved.
-- Spreading: no overlap left on random input (property test); nobody crosses a road; the 30 m hold.
+- Spreading: no overlap left on random input (property test); nobody crosses a road, but a landmark that finds no place of its own does; the 60 m hold.
 - Ground: flat, gentle, steep, beside a street that climbs 8 % and one that climbs 15 %; 4 m and 16 m cells; no road vertex and no vertex the user shaped is changed; the foundation reaches the ground.
 - Loot entries match the placed objects in position and rotation, checked against the convention the study verified on 17 432 official entries.
 - Models: the town is the same whatever the order in which provisional models are worked out.
@@ -303,7 +336,7 @@ buildings find a height beside their street (6.8), and pictures from above for t
 - Switched off: byte for byte as before.
 - In the game: a town street, a farm, a church, a steep site, a mountain hut; walk in, drive through the town with a truck.
 
-**How it is judged** on the example at 1:2: no overlaps; farms and hamlets keep at least 80 % of their buildings; at least 75 of 116 landmarks placed; half of the towns or more cover 14 to 17 % of their ground, measured with the formula of 6.4; in villages and towns at least 80 % of the
+**How it is judged** on the example at 1:2: no overlaps; farms and hamlets keep at least 80 % of their buildings; at least 65 % of the landmarks read are placed (the study counted 116, the reader 162, as it also knows hotels and huts by `tourism` and named huts); half of the towns or more cover 14 to 17 % of their ground, measured with the formula of 6.4; in villages and towns at least 80 % of the
 main buildings within 25 m of a small street are square to it within 10° and 90 % do not turn their back to it. The maintainer's look at the town of Berchtesgaden decides.
 
 ## 9. Left to the builder

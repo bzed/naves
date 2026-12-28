@@ -26,6 +26,9 @@ const MAX_MARGIN_M: f64 = AERIALWAY_REACH_M + MARGIN_M;
 const MARGIN_M: f64 = 1.0;
 /// From a road or a rail bed.
 const WAY_MARGIN_M: f64 = 2.0;
+/// The least distance an object keeps from the ground in front of a door: its outline may touch that ground and not
+/// reach into it. No distance of 0 does it, because a margin is met with `<`.
+const TOUCH_M: f64 = 0.01;
 /// The most slope under an object, in degrees.
 const SLOPE_DEG: f32 = 15.0;
 /// Under a feeding shack.
@@ -67,7 +70,10 @@ fn margin(kind: KeepKind, model: ObjectKind) -> Option<f64> {
         KeepKind::PowerLine => tall.then(|| arm_reach_m(LineClass::High) + MARGIN_M),
         KeepKind::Aerialway => tall.then_some(AERIALWAY_REACH_M + MARGIN_M),
         KeepKind::StandView => tall.then_some(MARGIN_M),
+        // a cutline's width is in `trees_m`
         KeepKind::Cutline => None,
+        // no object reaches into the ground in front of a door, and none keeps a distance from it
+        KeepKind::Entrance => Some(TOUCH_M),
     }
 }
 

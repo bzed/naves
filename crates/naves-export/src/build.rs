@@ -29,6 +29,8 @@ use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::sign::{BIPrivateKey, BISignVersion, signature_path};
 use dayzmake_core::warning::Warnings;
 use naves_core::bridgekind::{BridgeFit, BridgeKind};
+use naves_core::buildings::BUILDING_PRESET;
+use naves_core::buildings::network::ChangedRoad;
 use naves_core::catalog::{
     PARTS_PREFIX, PieceCatalog, SAKHAL_PARTS_PREFIX, model_key, rail, water,
 };
@@ -161,6 +163,9 @@ pub enum BuildError {
     /// The road pieces of the game cannot be read.
     #[error(transparent)]
     Catalog(#[from] CatalogReadError),
+    /// The building models of the game cannot be read.
+    #[error(transparent)]
+    Buildings(#[from] crate::building_catalog::BuildingCatalogError),
     /// A model is in no archive, and a chosen mod is missing or gives no models, so it may be that mod's.
     #[error(
         "the model {model} is in no archive of the game or of the chosen mods that can be read; {}",
@@ -1177,7 +1182,11 @@ fn world_parts(generated: &Generated) -> WorldParts {
     };
     let has_roads = generated.objects.iter().any(|o| {
         o.id.as_ref().is_some_and(|id| {
-            id.preset != POWER_PRESET && id.preset != RAIL_PRESET && !is_water_preset(&id.preset)
+            // a building is no road object, and neither are the poles, the rails and the water
+            id.preset != POWER_PRESET
+                && id.preset != RAIL_PRESET
+                && id.preset != BUILDING_PRESET
+                && !is_water_preset(&id.preset)
         }) || is_road_piece(&o.model)
     });
     let models: BTreeSet<String> = generated
@@ -1624,6 +1633,43 @@ fn simplify_json(clean: &CleanReport) -> serde_json::Value {
     })
 }
 
+/// `roads.streets` of `build/report.json`: how many roads each rule of the buildings changed and over what length, and
+/// every road that changed.
+fn streets_json(changed: &[ChangedRoad]) -> serde_json::Value {
+    let mut totals: BTreeMap<&str, (usize, f64)> = BTreeMap::new();
+    for (rule, metres) in changed.iter().flat_map(|road| &road.rules) {
+        let entry = totals.entry(rule).or_default();
+        entry.0 += 1;
+        entry.1 += metres;
+    }
+    let tenth = |metres: f64| (metres * 10.0).round() / 10.0;
+    let list: Vec<serde_json::Value> = changed
+        .iter()
+        .map(|road| {
+            let metres: BTreeMap<&str, f64> = road
+                .rules
+                .iter()
+                .map(|(rule, metres)| (*rule, tenth(*metres)))
+                .collect();
+            let mut entry = serde_json::json!({ "road": road.road, "metres_by_rule": metres });
+            if let (Some(name), Some(object)) = (&road.name, entry.as_object_mut()) {
+                object.insert("name".to_string(), name.clone().into());
+            }
+            entry
+        })
+        .collect();
+    let rules: BTreeMap<&str, serde_json::Value> = totals
+        .into_iter()
+        .map(|(rule, (roads, metres))| {
+            (
+                rule,
+                serde_json::json!({ "roads": roads, "metres": tenth(metres) }),
+            )
+        })
+        .collect();
+    serde_json::json!({ "rules": rules, "changed": list })
+}
+
 /// `roads.lots` of `build/report.json`: what the lot stage did, or that it is off. `clean` is the clean-up of the
 /// same graph: it holds the roads the lot step removed, the access roads it cut and the stretches that stay as through
 /// roads. Figures that need a surface are `null` for a lot that has none.
@@ -1809,6 +1855,11 @@ fn write_report(
             lots_json(generated.lots.as_ref(), &generated.clean),
         );
     }
+    if let (Some(object), Some(changed)) =
+        (roads.as_object_mut(), generated.changed_roads.as_deref())
+    {
+        object.insert("streets".to_string(), streets_json(changed));
+    }
     let mut report = serde_json::json!({
         "height_solve": project.roads.height_solve.as_str(),
         "ground": ground_json(
@@ -1862,6 +1913,12 @@ fn add_stage_sections(
         report,
         "forest_objects",
         generated.forestry_report.as_ref(),
+    )?;
+    add_section(
+        layout,
+        report,
+        "buildings",
+        generated.building_report.as_ref(),
     )?;
     add_section(layout, report, "rocks", generated.rock_report.as_ref())
 }
@@ -2351,8 +2408,7 @@ fn build_with_in_pool(
     stop.check()?;
     layout.clean()?;
 
-    let (general, listing) =
-        chosen.general_archives(project_dir, world_models(&generated), tools)?;
+    let (general, listing) = chosen.general_archives(project_dir, &generated, tools)?;
     warnings.extend(listing);
 
     progress("Writing the world and converting the images");
@@ -2448,8 +2504,23 @@ fn check_models(
     Ok(())
 }
 
+/// The models of the buildings of the map, as [`model_key`] writes them: the archives of their addons are required
+/// like those of the models the user chose.
+pub(crate) fn building_models(generated: &Generated) -> BTreeSet<String> {
+    generated
+        .buildings
+        .as_ref()
+        .map_or_else(BTreeSet::new, |stage| {
+            stage
+                .buildings
+                .iter()
+                .map(|building| model_key(&building.model))
+                .collect()
+        })
+}
+
 /// The models of every object of the world.
-fn world_models(generated: &Generated) -> impl Iterator<Item = &str> {
+pub(crate) fn world_models(generated: &Generated) -> impl Iterator<Item = &str> {
     (generated.objects.iter())
         .chain(&generated.forestry.objects)
         .chain(&generated.rocks.objects)

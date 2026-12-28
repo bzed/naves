@@ -12,10 +12,11 @@ mod common;
 use std::path::Path;
 
 use common::{
-    MAP_M, Ways, assert_golden, copy_dir, golden_text, project, project_full, project_water,
-    project_with, quiet, setup, stages, tree,
+    MAP_M, Ways, assert_golden, copy_dir, golden_text, project, project_full, project_village,
+    project_water, project_with, quiet, setup, stages, tree,
 };
 use naves_core::catalog::Family;
+use naves_core::edits::{By, ElementId, WayAction, WayEdit, WayEdits};
 use naves_core::features::{FeatureKind, SMALL_STREETS_ENABLED};
 use naves_core::project::Project;
 use naves_core::rail::RAIL_ENABLED;
@@ -136,12 +137,55 @@ fn streets_project(proj: &Path) -> Project {
     )
 }
 
-/// The stages of a build with the small streets.
+/// The stages of a build with the small streets, laid with the pieces the build takes by itself.
 fn with_small_streets() -> Stages {
     Stages {
         small_streets: true,
         ..stages(true)
     }
+}
+
+/// The same with grey pieces inside villages and towns, variant A.
+fn with_grey_streets() -> Stages {
+    Stages {
+        street_pieces: StreetPieces::Grey,
+        ..with_small_streets()
+    }
+}
+
+#[test]
+fn the_small_streets_are_laid_with_the_brown_pieces_and_need_no_grey_ones() {
+    assert_eq!(StreetPieces::default(), StreetPieces::Brown);
+    assert_eq!(Stages::DEFAULT.street_pieces, StreetPieces::Brown);
+    let (_dir, env, proj) = setup();
+    let p = project_village(&proj);
+    let build = || generate_with(&proj, &p, &env.tools(), with_small_streets(), &quiet).unwrap();
+    let is_grey = |name: &str| name.starts_with("asf3sakhal_");
+    let out = build();
+    let names = piece_names(&out);
+    assert!(names.iter().any(|n| n.starts_with("asf3_")), "{names:?}");
+    assert!(!names.into_iter().any(is_grey));
+    // the archive of the grey pieces is not unpacked for binarize, and the report tells the small streets and no colour
+    build_with(&proj, &env.tools(), with_small_streets(), &quiet).unwrap();
+    let log = std::fs::read_to_string(proj.join("build/logs/binarize.log")).unwrap();
+    assert!(log.contains("sakhal models on P: no"), "{log}");
+    let text = std::fs::read_to_string(proj.join("build/report.json")).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        report["roads"]["streets"],
+        serde_json::json!({
+            "changed": [
+                { "road": "osm/way/701", "metres_by_rule": { "small_street": 200.3 } },
+                { "road": "osm/way/702", "metres_by_rule": { "small_street": 200.4 } },
+            ],
+            "rules": { "small_street": { "roads": 2, "metres": 400.8 } },
+        })
+    );
+    // without the archive the map is the same, and nobody misses the grey pieces
+    std::fs::remove_file(env.server.join("sakhal/addons/structures_sakhal.pbo")).unwrap();
+    let without = build();
+    assert_eq!(out.objects, without.objects);
+    assert!(!without.warnings.iter().any(|w| w.contains("grey")));
 }
 
 /// The names of the road pieces of a build.
@@ -154,41 +198,142 @@ fn piece_names(out: &naves_export::generate::Generated) -> Vec<&str> {
 }
 
 #[test]
-fn a_build_lays_the_small_streets_with_the_grey_pieces_and_brings_their_archive() {
-    assert_eq!(Stages::DEFAULT.street_pieces, StreetPieces::Grey);
+fn a_build_lays_the_roads_of_a_village_with_the_grey_pieces_and_brings_their_archive() {
     let (_dir, env, proj) = setup();
-    let p = streets_project(&proj);
-    let build = |street_pieces| {
+    let p = project_village(&proj);
+    let build = |street_pieces, threads| {
         let stages = Stages {
             street_pieces,
+            threads: Some(threads),
             ..with_small_streets()
         };
         generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap()
     };
-    let (brown, grey) = (build(StreetPieces::Brown), build(StreetPieces::Grey));
-    let is_grey = |name: &&str| name.starts_with("asf3sakhal_");
-    assert_eq!(piece_names(&brown).iter().filter(|n| is_grey(n)).count(), 0);
-    let names = piece_names(&grey);
-    assert!(names.iter().any(is_grey), "{names:?}");
-    // the tertiary road stays brown, and nothing else of the 7 m road is left
-    assert!(names.iter().any(|n| n.starts_with("asf3_")), "{names:?}");
-    assert_eq!(
-        grey.warnings.iter().filter(|w| w.contains("grey")).count(),
-        0,
-        "{:?}",
-        grey.warnings
-    );
+    let is_grey = |name: &str| name.starts_with("asf3sakhal_");
+    let brown = build(StreetPieces::Brown, 2);
+    assert!(!piece_names(&brown).into_iter().any(is_grey));
+    let grey = build(StreetPieces::Grey, 1);
+    // the village is grey from x = 358 to 662, and the road is brown on both sides of it, as is the far street
+    let (mut inside, mut outside) = (0, 0);
+    for o in &grey.objects {
+        let name = o.model.rsplit('\\').next().unwrap();
+        // the fixture counts y from north to south, and is turned a little against the map
+        let through = (o.y - 500.0).abs() < 20.0;
+        let far = o.y < 200.0 || through && !(345.0..675.0).contains(&o.x);
+        let near = o.y > 520.0 || through && (371.0..649.0).contains(&o.x);
+        if name.starts_with("asf3") && (far || near) {
+            assert_eq!(is_grey(name), near, "{name} at {}, {}", o.x, o.y);
+            inside += usize::from(near);
+            outside += usize::from(far);
+        }
+    }
+    assert!(inside > 20 && outside > 20, "{inside} and {outside}");
+    let about_grey = grey.warnings.iter().filter(|w| w.contains("grey"));
+    assert_eq!(about_grey.count(), 0, "{:?}", grey.warnings);
+    // the same with more threads
+    let again = build(StreetPieces::Grey, 8);
+    assert_eq!(grey.objects, again.objects);
+    assert_eq!(grey.changed_roads, again.changed_roads);
+    // and the same without the fits kept from the brown build before
+    let stages_fresh = Stages {
+        cache: false,
+        ..with_grey_streets()
+    };
+    let fresh = generate_with(&proj, &p, &env.tools(), stages_fresh, &quiet).unwrap();
+    assert_eq!(grey.objects, fresh.objects);
     // the archive of the grey pieces is unpacked for binarize
-    let out = build_with(&proj, &env.tools(), with_small_streets(), &quiet).unwrap();
+    let out = build_with(&proj, &env.tools(), with_grey_streets(), &quiet).unwrap();
     let log = std::fs::read_to_string(proj.join("build/logs/binarize.log")).unwrap();
     assert!(log.contains("sakhal models on P: yes"), "{log}");
     assert!(out.mod_dir.is_dir());
+    // and the report names every road that changed, once, with its rules (the map is 0.2 % longer than the fixture)
+    let report = || -> serde_json::Value {
+        let text = std::fs::read_to_string(proj.join("build/report.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    let streets = report()["roads"]["streets"].clone();
+    assert_eq!(
+        streets["changed"],
+        serde_json::json!([
+            {
+                "road": "osm/way/700",
+                "name": "Dorfstraße",
+                "metres_by_rule": { "grey_road": 303.8 },
+            },
+            {
+                "road": "osm/way/701",
+                "metres_by_rule": { "grey_road": 200.3, "small_street": 200.3 },
+            },
+            { "road": "osm/way/702", "metres_by_rule": { "small_street": 200.4 } },
+        ])
+    );
+    assert_eq!(
+        streets["rules"],
+        serde_json::json!({
+            "grey_road": { "roads": 2, "metres": 504.1 },
+            "small_street": { "roads": 2, "metres": 400.8 },
+        })
+    );
+    // nothing of it without the small streets
+    build_with(&proj, &env.tools(), stages(true), &quiet).unwrap();
+    assert!(report()["roads"].get("streets").is_none());
 }
 
 #[test]
-fn without_the_archive_of_the_grey_road_the_small_streets_are_brown_and_the_build_says_so() {
+fn a_road_the_user_drew_is_told_by_its_own_name_or_by_none() {
+    let (_dir, env, proj) = setup();
+    let p = project_village(&proj);
+    let drawn = |n: u64, nodes: [i64; 2], tags: &[(&str, &str)]| WayEdit {
+        id: ElementId::User(n),
+        action: WayAction::Add,
+        tags: tags
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+        nodes: nodes.map(ElementId::Osm).to_vec(),
+        base: None,
+        by: By::User,
+    };
+    let street = ("highway", "residential");
+    let edits = WayEdits {
+        next_id: 3,
+        ways: vec![
+            drawn(1, [500, 504], &[street, ("name", "Neue Gasse")]),
+            drawn(2, [502, 505], &[street]),
+        ],
+        ..WayEdits::default()
+    };
+    edits.save(&proj).unwrap();
+    let out = generate_with(&proj, &p, &env.tools(), with_grey_streets(), &quiet).unwrap();
+    let changed = out.changed_roads.unwrap();
+    let names: Vec<(&str, Option<&str>)> = changed
+        .iter()
+        .map(|road| (road.road.as_str(), road.name.as_deref()))
+        .collect();
+    for told in [
+        ("osm/way/700", Some("Dorfstraße")),
+        ("user/way/1", Some("Neue Gasse")),
+        ("user/way/2", None),
+    ] {
+        assert!(names.contains(&told), "{told:?} in {names:?}");
+    }
+}
+
+#[test]
+fn without_a_village_the_small_streets_are_brown_and_nothing_is_said() {
     let (_dir, env, proj) = setup();
     let p = streets_project(&proj);
+    let out = generate_with(&proj, &p, &env.tools(), with_grey_streets(), &quiet).unwrap();
+    let names = piece_names(&out);
+    assert!(names.iter().any(|n| n.starts_with("asf3_")), "{names:?}");
+    assert!(names.iter().all(|n| !n.contains("sakhal")), "{names:?}");
+    assert!(!out.warnings.iter().any(|w| w.contains("grey")));
+}
+
+#[test]
+fn without_the_archive_of_the_grey_road_the_village_is_brown_and_the_build_says_so() {
+    let (_dir, env, proj) = setup();
+    let p = project_village(&proj);
     std::fs::remove_file(env.server.join("sakhal/addons/structures_sakhal.pbo")).unwrap();
     let told = |out: &naves_export::generate::Generated| {
         out.warnings
@@ -196,7 +341,7 @@ fn without_the_archive_of_the_grey_road_the_small_streets_are_brown_and_the_buil
             .filter(|w| w.contains("grey") && w.contains("structures_sakhal.pbo"))
             .count()
     };
-    let out = generate_with(&proj, &p, &env.tools(), with_small_streets(), &quiet).unwrap();
+    let out = generate_with(&proj, &p, &env.tools(), with_grey_streets(), &quiet).unwrap();
     let names = piece_names(&out);
     assert!(names.iter().any(|n| n.starts_with("asf3_")));
     assert!(names.iter().all(|n| !n.contains("sakhal")), "{names:?}");
@@ -2224,7 +2369,7 @@ fn a_road_only_build_does_not_warn_about_missing_rail_archives() {
 }
 
 #[test]
-fn an_incomplete_grey_set_concerns_only_a_build_with_small_streets() {
+fn an_incomplete_grey_set_concerns_only_a_build_with_grey_streets() {
     let (_dir, env, proj) = setup();
     let p = streets_project(&proj);
     let parts = env.root.join("pbo-trees/structures_sakhal/roads/parts");
@@ -2240,7 +2385,8 @@ fn an_incomplete_grey_set_concerns_only_a_build_with_small_streets() {
             .collect::<Vec<_>>()
     };
     assert_eq!(about(stages(true)), Vec::<String>::new());
-    let on = about(with_small_streets());
+    assert_eq!(about(with_small_streets()), Vec::<String>::new());
+    let on = about(with_grey_streets());
     for name in ["\\asf3_12.p3d", "\\asf3_6.p3d", "\\asf3sakhal_6.p3d"] {
         assert_eq!(
             on.iter().filter(|w| w.contains(name)).count(),

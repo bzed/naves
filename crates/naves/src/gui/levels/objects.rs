@@ -8,7 +8,7 @@ use naves_core::render::MapLayer;
 
 use super::{Level, LevelDef, ToolDef};
 use crate::gui::NavesApp;
-use crate::gui::edit::{built, place};
+use crate::gui::edit::{built, not_placed, place};
 use crate::gui::layers::LayerDef;
 use crate::gui::palette::PaletteItem;
 use crate::gui::section::section;
@@ -87,7 +87,8 @@ fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
         .edit
         .session()
         .map_or(0, |session| session.source.objects.models.len());
-    let built = app.generated_roads().is_some();
+    let generated = app.generated_roads();
+    let built = generated.is_some();
     let count = placed.to_string();
     section(
         ui,
@@ -108,6 +109,13 @@ fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
             }
         },
     );
+    // what the build did not place, under what it did: only a build that has buildings has it
+    if let Some(stage) = generated
+        .as_ref()
+        .and_then(|generated| generated.buildings.as_ref())
+    {
+        not_placed::section(app, ui, stage);
+    }
 }
 
 fn objects_tooltip() -> String {

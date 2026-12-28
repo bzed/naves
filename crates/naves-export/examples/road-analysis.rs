@@ -426,6 +426,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         water_as_built: _,
     } = fitted_graph_switched(
         read.features(),
+        read.changes(),
         &catalog,
         &base,
         stages,
@@ -569,6 +570,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         };
         let plain = fitted_graph_switched(
             read.features(),
+            read.changes(),
             &catalog,
             &base,
             Stages {

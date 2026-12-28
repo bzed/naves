@@ -230,6 +230,7 @@ impl World {
             built: vec![line.to_vec()],
             half_width_m: half_m,
             unpaved,
+            main: false,
         });
     }
 
@@ -350,6 +351,37 @@ fn a_mapped_stand_on_a_road_moves_off_it() {
     let north = outline(o).iter().all(|c| c.1 >= MID.1 + 6.0 - 1e-6);
     let south = outline(o).iter().all(|c| c.1 <= MID.1 - 6.0 + 1e-6);
     assert!(north || south, "2 m from the road: {:?}", outline(o));
+}
+
+#[test]
+fn no_object_stands_in_front_of_a_door() {
+    let mut w = World::new();
+    // the 2 m of ground in front of the doors of a long house, across the middle of the map
+    w.keep(
+        KeepKind::Entrance,
+        Outline::Ring {
+            outer: vec![
+                (160.0, 250.0),
+                (352.0, 250.0),
+                (352.0, 252.0),
+                (160.0, 252.0),
+            ],
+            holes: Vec::new(),
+        },
+    );
+    let id = w.stand((MID.0, 251.0));
+    let (objects, left) = w.mapped();
+    assert!(left.is_empty(), "{left:?}");
+    let [o] = objects.as_slice() else {
+        panic!("one object: {objects:?}");
+    };
+    assert_eq!(o.id.to_string(), format!("forest/node/{id}/0"));
+    let in_front = |p: (f64, f64)| (160.0..352.0).contains(&p.0) && (250.0..252.0).contains(&p.1);
+    assert!(!in_front(o.at), "the front itself is no free place: {o:?}");
+    assert!(
+        !outline(o).iter().any(|&c| in_front(c)),
+        "an object of {o:?} is in the front"
+    );
 }
 
 #[test]
@@ -1762,6 +1794,7 @@ fn a_shack_takes_a_road_bridge_but_no_rail_bridge_as_its_road() {
         built: vec![vec![(0.0, 1000.0), (2048.0, 1000.0)]],
         half_width_m: 3.0,
         unpaved: false,
+        main: false,
     });
     let built = w.build();
     let shacks = of(&built, ObjectKind::Shack);

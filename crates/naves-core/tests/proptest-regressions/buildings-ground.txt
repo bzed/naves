@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 9b2b3399325c138ed5508b14ab8e230dcef2a19f90ce1aaedaa864dd7467f11e # shrinks to coarse = false, shape = [0.0, 0.0, 0.0, -0.6203158253266507, 0.0], places = [(20.0, 135.17425459540684, 3.9635964738050524, 2)], fixed_from = 0.0

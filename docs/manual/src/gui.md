@@ -672,9 +672,10 @@ model then turns with **Alt+wheel** or in its properties.
 
 ## Changing what the build made
 
-The objects the build placed — road pieces, junctions, bridge parts, the water with its [pipes and slabs](water.md#crossings), and the poles and towers of the
-[power lines](power-lines.md#editing-poles-and-towers) (once that stage is switched on) and the
-[forest objects](vegetation.md#forest-objects) — are the build's, not yours, so they are
+The objects the build placed — road pieces, junctions, bridge parts, the water with its [pipes and slabs](water.md#crossings), the poles and towers of the
+[power lines](power-lines.md#editing-poles-and-towers) (once that stage is switched on), the
+[forest objects](vegetation.md#forest-objects) and the [buildings](buildings.md) of OpenStreetMap (once that stage is
+switched on too) — are the build's, not yours, so they are
 edited where they are instead of being deleted: an edit follows its object when the roads are placed again. They are there
 once the roads are built; until then the Objects level has only the models you placed and says so.
 
@@ -685,6 +686,10 @@ once the roads are built; until then the Objects level has only the models you p
   its lines. **X** (or **Delete**) takes it away. Each gesture is one edit, saved at once to `edits/objects.toml`, and
   one undo step.
 - A forest object says *Placed in the forest*, or *From OpenStreetMap way/70* (the element it was mapped as).
+- A [building](buildings.md) says *Building from OpenStreetMap way 123*, or `relation 123` for one mapped as a
+  relation. A palace is several models of ONE building: a click on any of its parts picks the whole building, and while
+  it is selected or taken away every part of it is outlined. The edit is the one of its first part, which is the one the
+  build applies.
 - A [rock](vegetation.md#rocks) is not on the Objects list: it has a mark like a tree
   (its model in the 3D view), drawn and picked only where the trees are shown, and says *Placed as a big rock* or *Placed as a stone*.
 - The properties name the model, the road stretch the build made it for, and **Replace with the picked model**: pick a
@@ -693,6 +698,29 @@ once the roads are built; until then the Objects level has only the models you p
 - On the map a piece you changed carries the same tick across both of its ends as a road you changed, and one you took
   away stays visible as a dashed grey outline where it was, so that you can see what you took away. The selected one is
   drawn in the accent colour with a small square at its middle.
+
+## Buildings the build did not place
+
+Under *Placed models*, the section **Buildings not placed** lists the buildings of OpenStreetMap that the build did not
+place, with how many there are beside its title. Only a build that has buildings has it; the section is closed at the
+start, and [Buildings](buildings.md) says why the build leaves one out.
+
+- The buildings are grouped by why they do not stand, in this order: *No room*, *Ground too steep*, *No model of this
+  kind*, *Left out by the density* and *In villages and towns, not built yet*, each with how many buildings it holds. A
+  group with no building in it is left out. A click on the row of a group folds it or opens it again; the villages and
+  towns are closed at the start, since a map of a town has thousands of them, and only the rows in view are drawn.
+- A row says the name of the building, or what it is when OpenStreetMap has no name for it, and under it what kind of
+  building it is (when it has a name) and its element: *way 123*, or *relation 123*. A click on the text of a row shows
+  the place of the building on the map and keeps the level you are on.
+- **Bring back** asks the build for the building: it is one wish in `edits/objects.toml` (see
+  [Why a building is missing](buildings.md#why-a-building-is-missing-and-how-to-get-it-back)), saved at once and one undo
+  step. A building that is asked for says *Wanted* and its button is **Undo**, which takes the wish out of the file again.
+  A wish that the generation shown did not read — it was made after the roads were generated — is announced by a line
+  at the top of the section: wanted buildings are placed when the roads are generated again (**Ctrl+R**).
+- A building of a kind that no model of the game fits has a **Bring back** that is greyed out: a wish does not help it,
+  and the tooltip says so.
+- A building that was asked for and placed nowhere all the same stays in its group and says *Wanted, still no room*, or
+  the words of its own reason.
 
 ## Replacing a bridge
 

@@ -378,7 +378,7 @@ fn by_id(graph: &RoadGraph) -> Vec<usize> {
 }
 
 /// The graph with `stretches` (put in the order of their ids) and the crossings that follow from them.
-fn rebuilt(mut stretches: Vec<Stretch>) -> RoadGraph {
+pub(crate) fn rebuilt(mut stretches: Vec<Stretch>) -> RoadGraph {
     stretches.sort_by(|a, b| a.id.cmp(&b.id));
     let crossings = crossings_of(&stretches);
     RoadGraph {

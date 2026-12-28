@@ -69,6 +69,10 @@ pub struct BuiltLine {
     /// A road or track without a paved surface: its `surface` tag says so, or it has no such tag and is of a gravel
     /// or dirt family. Never set for a footpath, a railway or water.
     pub unpaved: bool,
+    /// A main road: `motorway`, `trunk`, `primary` or `secondary`, the families [`Family::Asf1`] and
+    /// [`Family::Asf2`]. Set by [`road_surroundings`] only; never for a path, a railway or water. Buildings keep
+    /// further from it (buildings design 6.7).
+    pub main: bool,
 }
 
 /// What is kept free of vegetation, by what it is (the rows of the table of design 9.2, rule 5).
@@ -86,6 +90,9 @@ pub enum KeepKind {
     Lot,
     /// A building.
     Building,
+    /// The 2 m in front of an entrance of a building that stands (its `fronts`): nothing grows there, and nothing is
+    /// kept free beyond it.
+    Entrance,
     /// The deck of a bridge.
     Deck,
     /// A placed model of `edits/objects.toml`.
@@ -172,6 +179,8 @@ pub fn keep_free_m(kind: KeepKind, form: Form) -> f64 {
         KeepKind::Aeroway => (10.0, 10.0),
         // the shape itself is what is kept open: any distance above 0 keeps its inside
         KeepKind::StandView => (0.01, 0.0),
+        // the 2 m in front of a door: no plant in it, and no distance beyond it
+        KeepKind::Entrance => (0.01, 0.01),
     };
     match form {
         Form::Tree => trees,
@@ -220,6 +229,12 @@ impl Surroundings {
     pub fn merge(&mut self, other: Surroundings) {
         self.lines.extend(other.lines);
         self.kept.extend(other.kept);
+    }
+
+    /// Forgets every shape of `kind` that this keeps free, and nothing else: the buildings of OpenStreetMap, where the
+    /// build places its own and what stands keeps its ground free instead ([`KeepKind::Building`]).
+    pub fn drop_kind(&mut self, kind: KeepKind) {
+        self.kept.retain(|shape| shape.kind != kind);
     }
 
     /// Puts the waterways of OpenStreetMap ([`osm_surroundings`]) where the build put them: a water line with a stretch
@@ -558,12 +573,7 @@ pub fn road_surroundings(
             family_width(catalog, stretch.family) / 2.0,
         ));
     }
-    for feature in features {
-        if let FeatureKind::Path { width_m, .. } = feature.kind {
-            out.kept
-                .push(strip(KeepKind::Path, feature.points.clone(), width_m / 2.0));
-        }
-    }
+    out.merge(path_surroundings(features));
 
     let (mut built, half) = built_courses(graph, net, features, catalog, &unplaced);
     for (i, feature) in features.iter().enumerate() {
@@ -580,6 +590,7 @@ pub fn road_surroundings(
                 unpaved: paving.map_or(matches!(family, Family::Grav | Family::Mud), |p| {
                     p == Paving::Unpaved
                 }),
+                main: matches!(family, Family::Asf1 | Family::Asf2),
             }),
             FeatureKind::Path { width_m, .. } => out.lines.push(BuiltLine {
                 id: feature.id.clone(),
@@ -588,6 +599,7 @@ pub fn road_surroundings(
                 built: vec![feature.points.clone()],
                 half_width_m: width_m / 2.0,
                 unpaved: false,
+                main: false,
             }),
             // railways and waterways are no lines of the road graph: what they keep free comes from elsewhere
             FeatureKind::Rail { .. }
@@ -661,6 +673,7 @@ pub fn rail_lines(
                 built: runs,
                 half_width_m: half.get(&i).copied().unwrap_or(0.0),
                 unpaved: false,
+                main: false,
             });
         }
     }
@@ -689,6 +702,48 @@ pub fn area_surroundings(
             .push(ring(KeepKind::PlacedModel, outline.clone(), Vec::new()));
     }
     out
+}
+
+/// The paths as built, as [`road_surroundings`] keeps them free: a [`KeepKind::Path`] strip under each at its own
+/// width, in the order of `features`. A stage that cuts a path after the map as built was made (a driveway at the wall
+/// of a building that stands, [`crate::buildings::network::cut_at_walls`]) gives the paths as they are then with
+/// [`paths_as_built`].
+#[must_use]
+pub fn path_surroundings(features: &[Feature]) -> Surroundings {
+    let mut out = Surroundings::default();
+    for feature in features {
+        if let FeatureKind::Path { width_m, .. } = feature.kind {
+            out.kept
+                .push(strip(KeepKind::Path, feature.points.clone(), width_m / 2.0));
+        }
+    }
+    out
+}
+
+/// The paths of `surroundings` as `features` hold them now, after a stage cut one
+/// ([`crate::buildings::network::cut_at_walls`]): the strips that keep a plant free of a path ([`KeepKind::Path`]) are
+/// made again from the cut paths, and every [`LineKind::Path`] line keeps its OpenStreetMap course as
+/// [`BuiltLine::original`] and gets the path as it is now as its `built` — no run for one that went — so that the
+/// forest closes over the ground the cut took away
+/// ([`crate::vegetation::forest::close_line_gaps`]).
+pub fn paths_as_built(surroundings: &mut Surroundings, features: &[Feature]) {
+    surroundings
+        .kept
+        .retain(|shape| shape.kind != KeepKind::Path);
+    surroundings.merge(path_surroundings(features));
+    let now: BTreeMap<&str, &[(f64, f64)]> = features
+        .iter()
+        .filter(|feature| matches!(feature.kind, FeatureKind::Path { .. }))
+        .map(|feature| (feature.id.as_str(), feature.points.as_slice()))
+        .collect();
+    for line in &mut surroundings.lines {
+        if line.kind == LineKind::Path {
+            line.built = now
+                .get(line.id.as_str())
+                .map(|points| vec![points.to_vec()])
+                .unwrap_or_default();
+        }
+    }
 }
 
 /// The line of a rail bed that has no strip and its half width in map metres (see [`rail_bed_surroundings`]).
@@ -749,6 +804,12 @@ fn width_tag(tags: &BTreeMap<String, String>) -> Option<f64> {
 
 /// The rings and holes of an element that is an area: a closed way, or the closed member ways of a multipolygon.
 pub(crate) type Rings = Vec<(Vec<(f64, f64)>, Vec<Vec<(f64, f64)>>)>;
+
+/// Whether `p` lies in the ring `outer` and in none of its `holes`: the area the ring keeps, not the rings it is made
+/// of.
+pub(crate) fn ring_holds(outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>], p: (f64, f64)) -> bool {
+    ring_contains(outer, p) && !holes.iter().any(|hole| ring_contains(hole, p))
+}
 
 pub(crate) fn ring_contains(ring: &[(f64, f64)], p: (f64, f64)) -> bool {
     let mut inside = false;
@@ -914,6 +975,45 @@ fn way_surroundings(out: &mut Surroundings, projected: &Projected<'_>, scale: &S
     }
 }
 
+/// The waterway lines of OpenStreetMap, as strips of water bank and lines of [`LineKind::Water`].
+fn waterway_lines(
+    out: &mut Surroundings,
+    projected: &Projected<'_>,
+    elements: &[ElementRef],
+    scale: &Scale,
+) {
+    for &element in elements {
+        let ElementRef::Way(id) = element else {
+            continue;
+        };
+        let Some(way) = projected.data.ways.get(&id) else {
+            continue;
+        };
+        let half = match way.tags.get("waterway").map(String::as_str) {
+            Some("river") => {
+                width_tag(&way.tags).map_or(RIVER_HALF_M, |w| w * scale.horizontal / 2.0)
+            }
+            Some("canal") => CANAL_HALF_M,
+            Some("stream" | "brook") => STREAM_HALF_M,
+            Some("ditch" | "drain") => DITCH_HALF_M,
+            _ => continue,
+        };
+        let Some(line) = projected.line(id) else {
+            continue;
+        };
+        out.lines.push(BuiltLine {
+            id: format!("osm/way/{id}"),
+            kind: LineKind::Water,
+            original: line.clone(),
+            built: vec![line.clone()],
+            half_width_m: half,
+            unpaved: false,
+            main: false,
+        });
+        out.kept.push(strip(KeepKind::WaterBank, line, half));
+    }
+}
+
 /// What OpenStreetMap adds that the build does not place itself: buildings (rings), power lines (`power=line`,
 /// `minor_line`), aerialways, pistes (areas, and ways), `man_made=cutline` (trees kept off half its `width` tag times the
 /// scale, default 4 m), `aeroway=runway`, `taxiway`, `apron` and `helipad` (closed ways; a runway and a taxiway are
@@ -1003,35 +1103,7 @@ pub fn osm_surroundings(
         }
     }
     if water_lines {
-        for &element in elements(Kind::Waterway) {
-            let ElementRef::Way(id) = element else {
-                continue;
-            };
-            let Some(way) = data.ways.get(&id) else {
-                continue;
-            };
-            let half = match way.tags.get("waterway").map(String::as_str) {
-                Some("river") => {
-                    width_tag(&way.tags).map_or(RIVER_HALF_M, |w| w * scale.horizontal / 2.0)
-                }
-                Some("canal") => CANAL_HALF_M,
-                Some("stream" | "brook") => STREAM_HALF_M,
-                Some("ditch" | "drain") => DITCH_HALF_M,
-                _ => continue,
-            };
-            let Some(line) = projected.line(id) else {
-                continue;
-            };
-            out.lines.push(BuiltLine {
-                id: format!("osm/way/{id}"),
-                kind: LineKind::Water,
-                original: line.clone(),
-                built: vec![line.clone()],
-                half_width_m: half,
-                unpaved: false,
-            });
-            out.kept.push(strip(KeepKind::WaterBank, line, half));
-        }
+        waterway_lines(&mut out, &projected, elements(Kind::Waterway), scale);
     }
     out
 }
@@ -1050,6 +1122,7 @@ mod move_water_tests {
             built: vec![line.clone()],
             half_width_m: 1.0,
             unpaved: false,
+            main: false,
         };
         (built, strip(KeepKind::WaterBank, line, 1.0))
     }

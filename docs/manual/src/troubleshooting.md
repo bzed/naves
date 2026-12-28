@@ -732,6 +732,73 @@ A hunting stand or feeding place of OpenStreetMap (`amenity=hunting_stand`, `ame
 place within 25 m of where it is mapped: a road, water, a building, a lot or the like is in the way, or, for a stand,
 the wires of a power line or an aerialway. It is left out. The finding names the OpenStreetMap element.
 
+## Buildings
+
+The buildings come with the generation itself: `naves build` and the editor's **Ctrl+R** run the same one, so a
+generation places the buildings of OpenStreetMap when they are switched on, and what it found of them stands in its
+list of problems. They are switched off in this release, so no generation has any and the editor shows nothing of
+them. A building is told by its OpenStreetMap id, as `way/7` or `relation/7`; the rows of **Buildings not placed** on
+the Objects level carry it and offer to ask for a building that was left out
+([the GUI](gui.md#buildings-the-build-did-not-place)). What the build does with them is on
+[the page about buildings](buildings.md).
+
+**`landmark_dropped` (warning)**
+A landmark, or a building you asked for under `[[wanted]]`, is not built: there was no room for it among the roads,
+the water and the other buildings, nowhere within its reach was ground that takes it, or no model of what it is in
+the install. The finding names the building, what it is in the words of a person (`a railway station`, `an office
+building`) and why; one you asked for is told as `The building way/7 (a house) that you want back`, one that is a
+landmark by itself as `The landmark ...`. A **railway station** says `stations are not built yet, their ground is kept
+free for the railway`: the game has stations, so nothing of the install is missing.
+
+**`building_no_free_entrance` (warning)**
+No door of a building has free ground in front of it. The finding names what stands there: `water`, `a rail bed`, `a
+bridge deck`, `the building way/8`, `another part of it` or `a model the user placed`. A road is no obstacle, houses
+stand along roads on purpose, and neither is the ground of an island in a lake. It is built all the same; move what
+stands in front of a door.
+
+**`building_pad_at_limit` (warning)**
+The ground under a building and 1.5 m around it was moved to within 10 cm of what a house may be moved (2.4 m of
+2.5 m, and 3.9 m of 4 m for a landmark or a building you placed): the site is steep or a neighbour is close. There
+are **at most two such findings per map**, one for the buildings and one for the landmarks and the buildings you
+placed: each stands at the building whose ground was moved the most, says how many buildings there are and names the
+first five, the ones moved the most first, with their metres. The finding is no fault of the build, it is the shape of
+the terrain; a steeper site is refused altogether and told as `landmark_dropped`. How many pads were moved to within
+0.5 m of their limit is `earth.near_limit` in `build/report.json`.
+
+**`building_category_without_model` (warning)**
+Buildings of a category are dropped because the install has no model of it, nor of a category near it (a school falls
+back to the models of an office building). A palace is built of the models of its parts and says so. The finding names
+the category, how many of it were dropped and the first of their ids; one finding per category. A **railway station**
+and a **ruin that was no castle** get no such finding: they are dropped on purpose, and the report counts them as
+`no_model` instead.
+
+**`building_model_missing` (warning)**
+An edit names a model that is in no archive of the game or of the project's mods, for a building that OpenStreetMap
+has. The building is chosen anew, as if the edit were not there; correct the model of the edit or take the mod it
+comes from into the project.
+
+**`building_step` (warning)**
+A building you placed stands with a step of more than 0.4 m at a door or with a gap of more than 5 cm under its
+foundation: it stands where you put it, on ground that was shaped as far as a landmark's earth goes, and nothing of it
+is moved. Move it to flatter ground or remove the edit.
+
+**`building_check` (warning)**
+A building stands wrong where you did not put it: two outlines overlap, or it stands nearer to a road, a rail bed,
+water or a lot than that keeps free, or the ground stands above its floor or its foundation hangs in the air. That is
+a bug of Náves; report it with the project. A building you placed yourself is told with other words, as nothing of it
+is changed.
+
+**`... is not there: no building has loot`**
+The mission's `mapgroupproto.xml` is not in the DayZ Server install, so no building gets an entry in
+`mapgrouppos.xml` and no building has loot. The buildings are built all the same, and the warning comes once. Install
+*DayZ Server* from Steam, or set `DAYZ_SERVER` (or the path under Settings, External tools).
+
+**`the archive ... of the buildings is not in ..., which the models of the world are read from`**
+The catalogue of the building models remembers the models of an archive that the game install no longer has: a game
+file that was removed, or an install that is not complete. The models of that archive are not used, the buildings that
+would have taken one are built of another model of their category, and the warning names the archive once. Verify the
+game files of DayZ in Steam.
+
 ## Roads
 
 **`.../structures_roads.pbo not found; the road pieces are read from the DayZ Server install`**
@@ -1262,6 +1329,10 @@ archives are read for the railways; a rail model that is read but cannot be meas
 A grey piece of the 7 m road that you placed by hand is damaged in the game's files or has not the shape of the brown
 one of its name. Náves does not know its size then. Verify the files of the DayZ Server in Steam, or take the brown
 piece (`asf3_*`) of the same name.
+
+**`the grey road piece ..., which you placed by hand, is missing in the game's archive ...`**
+The archive `sakhal/addons/structures_sakhal.pbo` is there, but does not hold this grey piece of the 7 m road (`asf3sakhal_*`).
+Verify the files of the DayZ Server in Steam, or replace the piece by the brown one (`asf3_*`) of the same name.
 
 
 **`edit_broken` (warning)**

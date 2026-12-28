@@ -111,13 +111,16 @@ impl Kind {
             | KeepKind::Aeroway
             | KeepKind::PowerPole
             | KeepKind::ForestObject
-            | KeepKind::Rock => Some(TOUCH_M),
+            | KeepKind::Rock
+            // the ground in front of a door is a wall as any other: a rock of either kind touches it, no more
+            | KeepKind::Entrance => Some(TOUCH_M),
             // the lines are drawn without their width
             KeepKind::MinorPowerLine => big.then(|| arm_reach_m(LineClass::Minor)),
             KeepKind::PowerLine => big.then(|| arm_reach_m(LineClass::High)),
             KeepKind::Aerialway => big.then_some(AERIALWAY_REACH_M),
             // the view of a stand and the way to a shack's ladder
             KeepKind::StandView => big.then_some(TOUCH_M),
+            // a cutline's width is in `trees_m`
             KeepKind::Cutline => None,
         }
     }

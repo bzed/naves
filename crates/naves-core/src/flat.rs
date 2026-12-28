@@ -102,6 +102,61 @@ impl Rect {
             .hypot((across.abs() - width).max(0.0))
     }
 
+    /// The part of the line piece from `a` to `b` that is at most `reach` away from the rectangle, as shares of its
+    /// length (0 at `a`, 1 at `b`). None for a value that is not finite or beyond [`LIMIT`].
+    pub(crate) fn chord(&self, a: Point, b: Point, reach: f64) -> Option<(f64, f64)> {
+        if !self.usable() || ![a.0, a.1, b.0, b.1, reach].into_iter().all(in_range) {
+            return None;
+        }
+        let axes = self.axes();
+        let (start, end) = (self.local(axes, a), self.local(axes, b));
+        let way = (end.0 - start.0, end.1 - start.1);
+        // where the line is between -half and half on one axis
+        let between = |start: f64, way: f64, half: f64| {
+            // so flat that it stays on its side of the edge, or no way at all: the quotients would not be finite
+            if way.abs() < f64::MIN_POSITIVE {
+                (start.abs() <= half).then_some((f64::NEG_INFINITY, f64::INFINITY))
+            } else {
+                let ends = ((-half - start) / way, (half - start) / way);
+                Some((ends.0.min(ends.1), ends.0.max(ends.1)))
+            }
+        };
+        let within = |half: Point| {
+            let long = between(start.0, way.0, half.0)?;
+            let across = between(start.1, way.1, half.1)?;
+            Some((long.0.max(across.0), long.1.min(across.1)))
+        };
+        // where it is in the circle around a corner
+        let square = dot(way, way);
+        let around = |corner: Point| {
+            let to = (start.0 - corner.0, start.1 - corner.1);
+            let rest = dot(to, to) - reach * reach;
+            if square < f64::MIN_POSITIVE {
+                return (rest <= 0.0).then_some((f64::NEG_INFINITY, f64::INFINITY));
+            }
+            let half = dot(to, way) / square;
+            let root = (half * half - rest / square).max(-1.0).sqrt();
+            Some((-half - root, -half + root))
+        };
+        let (l, w) = self.halves();
+        // the rectangle with rounded corners is made of these, and as it has no dents, a line is in it from the first
+        // of them to the last
+        [
+            within((l + reach, w)),
+            within((l, w + reach)),
+            around((l, w)),
+            around((l, -w)),
+            around((-l, w)),
+            around((-l, -w)),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|(from, to)| from <= to)
+        .reduce(|one, other| (one.0.min(other.0), one.1.max(other.1)))
+        .map(|(from, to)| (from.max(0.0), to.min(1.0)))
+        .filter(|(from, to)| from <= to)
+    }
+
     /// The point of the rectangle nearest to `p`.
     fn nearest(&self, axes: [Point; 2], p: Point) -> Point {
         let (long, across) = self.local(axes, p);
@@ -200,6 +255,41 @@ fn nearest_way((a, of_a): (&Rect, [Point; 2]), (b, of_b): (&Rect, [Point; 2])) -
         }
     }
     best
+}
+
+/// The area that two rectangles share; 0 for a rectangle that [`contains`](Rect::contains) nothing.
+#[must_use]
+pub fn overlap_area(a: &Rect, b: &Rect) -> f64 {
+    if !(a.usable() && b.usable()) {
+        return 0.0;
+    }
+    // Sutherland and Hodgman: `a` cut by the four sides of `b`, both counter-clockwise.
+    let mut shape = a.corners().to_vec();
+    let corners = b.corners();
+    for (&from, &to) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+        // above zero to the left of the side, that is inside
+        let side = |p: Point| (to.0 - from.0) * (p.1 - from.1) - (to.1 - from.1) * (p.0 - from.0);
+        let mut kept = Vec::with_capacity(shape.len() + 1);
+        for (&p, &q) in shape.iter().zip(shape.iter().cycle().skip(1)) {
+            let (at_p, at_q) = (side(p), side(q));
+            if at_p >= 0.0 {
+                kept.push(p);
+            }
+            if (at_p >= 0.0) != (at_q >= 0.0) {
+                let part = at_p / (at_p - at_q);
+                kept.push((p.0 + part * (q.0 - p.0), p.1 + part * (q.1 - p.1)));
+            }
+        }
+        shape = kept;
+    }
+    // Measured from a corner, to keep the precision of rectangles far from zero.
+    let origin = corners[0];
+    let twice: f64 = shape
+        .iter()
+        .zip(shape.iter().cycle().skip(1))
+        .map(|(p, q)| (p.0 - origin.0) * (q.1 - origin.1) - (q.0 - origin.0) * (p.1 - origin.1))
+        .sum();
+    (twice / 2.0).max(0.0)
 }
 
 /// The convex hull, counter-clockwise from the westmost (then southmost) corner, no point twice; empty
@@ -404,5 +494,45 @@ fn long_side_east(rect: Rect) -> Rect {
         along: (e + 0.0, n + 0.0),
         half: (long, short),
         ..rect
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chord_is_the_part_of_a_line_piece_near_a_rectangle() {
+        let rect = Rect {
+            centre: (10.0, 20.0),
+            along: (3.0, 4.0),
+            half: (6.0, 2.0),
+        };
+        for k in 0..400 {
+            let turn = f64::from(k) * 0.7;
+            let a = (10.0 + 40.0 * turn.cos(), 20.0 + 40.0 * turn.sin());
+            let b = (10.0 + 30.0 * (turn * 1.7).sin(), 20.0 - 25.0 * turn.cos());
+            for reach in [0.0, 5.0, 12.0] {
+                let chord = rect.chord(a, b, reach);
+                for i in 0..=200 {
+                    let t = f64::from(i) / 200.0;
+                    let p = (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+                    let inside = chord.is_some_and(|(from, to)| from <= t && t <= to);
+                    let off = rect.distance(p) - reach;
+                    assert!(
+                        inside == (off <= 0.0) || off.abs() < 1e-9,
+                        "{k} {reach} {t}: {chord:?}, {off}"
+                    );
+                }
+            }
+        }
+        // a piece of no length, and values that are no place
+        assert_eq!(
+            rect.chord((10.0, 20.0), (10.0, 20.0), 1.0),
+            Some((0.0, 1.0))
+        );
+        assert_eq!(rect.chord((90.0, 20.0), (90.0, 20.0), 1.0), None);
+        assert_eq!(rect.chord((f64::NAN, 20.0), (10.0, 20.0), 1.0), None);
+        assert_eq!(rect.chord((1e300, 20.0), (10.0, 20.0), 1.0), None);
     }
 }

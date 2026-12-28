@@ -121,6 +121,8 @@ loaded: a mod that they require, but that no model of the map comes from, is not
   `Documents/DayZ/`. A file `.naves-restore.<preset>.*` there is left from a run that was killed while it put that
   preset back, or that could not keep a version elsewhere. It may be the only copy of something the player saved in
   that moment: compare it with the preset before you remove it. The next run names it and leaves it.
+  A folder `.naves-try.*` there is left from a run that was killed while it tried to exchange two files of its own: the
+  next run removes it when it holds nothing but those two, and only names it otherwise.
 - One run at a time for a profile folder, whatever the out folder, and one for an out folder, whatever the profile: the
   run holds a `flock` on `Documents/DayZ/` and on the out folder.
 - Which processes are the run's own client decides what is put back. Its own are those with the display of its

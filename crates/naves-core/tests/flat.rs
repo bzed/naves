@@ -5,7 +5,7 @@
 
 use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2, TAU};
 
-use naves_core::flat::{Point, Rect, hull, push, smallest_rect};
+use naves_core::flat::{Point, Rect, hull, overlap_area, push, smallest_rect};
 use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, RngSeed};
 
@@ -439,4 +439,21 @@ proptest! {
         let r = smallest_rect(&points).expect("has an area");
         prop_assert!(points.iter().all(|&p| r.distance(p) < 1e-6), "{r:?}");
     }
+}
+
+#[test]
+fn the_area_two_rectangles_share() {
+    let square = |x: f64, y: f64, along: (f64, f64)| Rect {
+        centre: (x, y),
+        along,
+        half: (1.0, 1.0),
+    };
+    let a = square(0.0, 0.0, (1.0, 0.0));
+    assert!((overlap_area(&a, &a) - 4.0).abs() < 1e-9);
+    assert!((overlap_area(&a, &square(1.0, 1.0, (0.0, 1.0))) - 1.0).abs() < 1e-9);
+    assert!(overlap_area(&a, &square(3.0, 0.0, (1.0, 0.0))).abs() < 1e-9);
+    // turned by 45 degrees on the same centre: the octagon
+    let octagon = 8.0 * (std::f64::consts::SQRT_2 - 1.0);
+    assert!((overlap_area(&a, &square(0.0, 0.0, (1.0, 1.0))) - octagon).abs() < 1e-9);
+    assert!(overlap_area(&a, &square(f64::NAN, 0.0, (1.0, 0.0))).abs() < 1e-9);
 }

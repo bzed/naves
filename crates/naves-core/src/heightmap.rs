@@ -254,14 +254,23 @@ impl Heightmap {
     /// a NaN coordinate (which is no position at all); [`Heightmap::sample_game`] is then 0.
     #[must_use]
     pub fn game_weights(&self, x: f64, y: f64) -> Vec<(usize, f64)> {
+        match self.game_triangle(x, y) {
+            Some(triangle) if self.size == 1 => triangle[..1].to_vec(),
+            Some(triangle) => triangle.to_vec(),
+            None => Vec::new(),
+        }
+    }
+
+    /// [`Heightmap::game_weights`] without an allocation; a grid of one vertex names it three times.
+    pub(crate) fn game_triangle(&self, x: f64, y: f64) -> Option<[(usize, f64); 3]> {
         let Ok(size) = usize::try_from(self.size) else {
-            return Vec::new();
+            return None;
         };
         if size == 0 || self.h.len() != size.saturating_mul(size) || x.is_nan() || y.is_nan() {
-            return Vec::new();
+            return None;
         }
         if size == 1 {
-            return vec![(0, 1.0)];
+            return Some([(0, 1.0), (0, 0.0), (0, 0.0)]);
         }
         let cell = f64::from(self.cell_m).max(f64::MIN_POSITIVE);
         let last = self.size.saturating_sub(1);
@@ -285,14 +294,12 @@ impl Heightmap {
                 self.vertex_index(c0 + 1, r0 + 1)?,
             ))
         })();
-        let Some((h00, h10, h01, h11)) = indices else {
-            return Vec::new();
-        };
-        if u + v <= 1.0 {
-            vec![(h00, 1.0 - u - v), (h10, u), (h01, v)]
+        let (h00, h10, h01, h11) = indices?;
+        Some(if u + v <= 1.0 {
+            [(h00, 1.0 - u - v), (h10, u), (h01, v)]
         } else {
-            vec![(h11, u + v - 1.0), (h01, 1.0 - u), (h10, 1.0 - v)]
-        }
+            [(h11, u + v - 1.0), (h01, 1.0 - u), (h10, 1.0 - v)]
+        })
     }
 
     /// The height the game reads at the map position (`x`, `y`) in metres from the south-west corner: the sum of

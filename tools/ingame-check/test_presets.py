@@ -61,7 +61,7 @@ class Presets(unittest.TestCase):
         os.chmod(path, 0o755)
 
     def client(self, pid, display, state="S", comm="enfMain", argv=("Z:\\DayZ\\DayZ_x64.exe", "-window"),
-               ppid=1, env=()):
+               ppid=1, env=(), start=5000):
         d = os.path.join(self.proc, str(pid))
         os.makedirs(d, exist_ok=True)
         entries = ["A=1", *env] + ([f"WAYLAND_DISPLAY={display}"] if display is not None else [])
@@ -69,7 +69,8 @@ class Presets(unittest.TestCase):
             with open(os.path.join(d, name), "wb") as f:
                 f.write(b"".join(i.encode() + b"\0" for i in items))
         with open(os.path.join(d, "stat"), "w") as f:
-            f.write(f"{pid} ({comm}) {state} {ppid} 1 1\n")
+            # the fields 5 to 21 are nothing here, field 22 is the start time
+            f.write(f"{pid} ({comm}) {state} {ppid} {'1 ' * 17}{start} 1 1\n")
         with open(self.pids, "a") as f:
             f.write(f"{pid}\n")
 
@@ -307,7 +308,9 @@ class Presets(unittest.TestCase):
     def test_a_shell_that_only_names_the_client_is_not_one(self):
         for pid, comm, argv in ((1, "zsh", ("/bin/zsh", "-c", "grep DayZ_x64.exe log")),
                                 (2, "bash", ("bash", "-lc", "ls DayZDiag_x64.exe")),
-                                (3, "sh", ("sh", "-e", "-c", "echo DayZ_x64.exe"))):
+                                (3, "sh", ("sh", "-e", "-c", "echo DayZ_x64.exe")),
+                                (4, "bash", ("bash", "-o", "pipefail", "-c", "grep DayZ_x64.exe log")),
+                                (5, "bash", ("bash", "+O", "extglob", "-eo", "pipefail", "-c", "ls DayZ_x64.exe"))):
             self.client(pid, "wayland-0", comm=comm, argv=argv)
         self.assertEqual(self.counted(), [])
 
@@ -317,8 +320,9 @@ class Presets(unittest.TestCase):
         self.client(3, "wayland-0", comm="sh", argv=("/bin/sh", "/steam/_v2-entry-point", "-c", "DayZ_x64.exe"))
         self.client(4, "wayland-0", comm="python3", argv=("python3", "proton", "run", "/x/DayZ_x64.exe"))
         self.client(5, "wayland-0", comm="bash", argv=("bash", "DayZ_x64.exe"))
-        self.assertEqual(self.counted(), [f"foreign {n}" for n in range(1, 6)])
-        self.assertEqual(self.ok("running_clients").stdout.split(), ["1", "2", "3", "4", "5"])
+        self.client(6, "wayland-0", comm="bash", argv=("bash", "-o", "posix", "wrapper", "-c", "DayZ_x64.exe"))
+        self.assertEqual(self.counted(), [f"foreign {n}" for n in range(1, 7)])
+        self.assertEqual(self.ok("running_clients").stdout.split(), ["1", "2", "3", "4", "5", "6"])
 
     def test_wrappers_of_our_start_are_ours_whatever_their_display(self):
         self.client(10, None, env=("NAVES_INGAME_RUN=tok-1",))
@@ -330,6 +334,28 @@ class Presets(unittest.TestCase):
         self.client(15, None, ppid=14)
         self.assertEqual(self.counted(),
                          ["foreign 14", "foreign 15", "own 10", "own 11", "own 12", "own 13"])
+
+    def test_a_pid_of_ours_that_somebody_elses_client_has_now_is_not_ours(self):
+        self.client(10, None, env=("NAVES_INGAME_RUN=tok-1",), start=100)
+        self.assertEqual(self.counted(), ["own 10"])
+        # our process without its environment is still ours, by its number and its start
+        self.client_gone(10)
+        self.client(10, None, start=100)
+        self.client(11, None, ppid=10, start=150)
+        self.assertEqual(self.counted(), ["own 10", "own 11"])
+        # another process with the number, and a child of it
+        for pid in (10, 11):
+            self.client_gone(pid)
+        self.client(10, "wayland-0", start=200)
+        self.client(12, None, ppid=10, start=210)
+        self.assertEqual(self.counted(), ["foreign 10", "foreign 12"])
+
+    def test_a_program_name_with_spaces_and_brackets_does_not_hide_the_start_time(self):
+        self.client(10, None, env=("NAVES_INGAME_RUN=tok-1",), comm="a) S 1 (b", start=100)
+        self.assertEqual(self.counted(), ["own 10"])
+        self.client_gone(10)
+        self.client(10, "wayland-0", comm="a) S 1 (b", start=200)
+        self.assertEqual(self.counted(), ["foreign 10"])
 
     def test_one_line_says_what_was_counted(self):
         self.copy()
@@ -564,6 +590,46 @@ class Presets(unittest.TestCase):
         r = self.ok('copy_documents "${A[0]}" "${A[1]}"')
         self.assert_leftover_named(r, os.path.join(self.docs, ".naves-restore.Ab12"))
         self.assertEqual(self.doc(".naves-restore.Ab12"), b"left")
+
+    # --- a trial of the exchange that was killed ---
+    def trial(self, name, **files):
+        path = os.path.join(self.docs, name)
+        os.mkdir(path)
+        for f, data in files.items():
+            with open(os.path.join(path, f), "w") as out:
+                out.write(data)
+        return path
+
+    def test_the_folder_of_a_killed_trial_is_removed_by_the_next_run(self):
+        # killed at any step: before the first file, between the two, after them, with a file not yet written
+        for name, files in ((".naves-try.Ab12Cd", {}), (".naves-try.Ab12Ce", {"a": "a\n"}),
+                            (".naves-try.Ab12Cf", {"a": "b\n", "b": "a\n"}), (".naves-try.Ab12Cg", {"a": "a\n", "b": ""})):
+            self.trial(name, **files)
+        r = self.ok('remove_trials "${A[0]}"')
+        self.assertEqual(os.listdir(self.docs), [PRESET])
+        self.assertEqual(r.stdout.count("killed"), 4, r.stdout)
+
+    def test_a_folder_that_may_not_be_the_trials_is_named_and_stays(self):
+        self.trial(".naves-try.Ab12Cd", a="a\n", c="mine")
+        self.trial(".naves-try.Ab12Ce", a="something else\n")
+        self.trial(".naves-try.my folder", a="a\n")
+        outside = os.path.join(self.root, "outside")
+        os.mkdir(outside)
+        os.symlink(outside, os.path.join(self.docs, ".naves-try.Ab12Cf"))
+        linked = self.trial(".naves-try.Ab12Cg")
+        os.symlink(outside, os.path.join(linked, "a"))
+        with open(os.path.join(self.trial(".naves-try.Ab12Ch"), ".hidden"), "w") as f:
+            f.write("mine")
+        self.put(".naves-try.Ab12Ci", b"a file")
+        before = sorted(os.listdir(self.docs))
+        r = self.ok('remove_trials "${A[0]}"')
+        self.assertEqual(sorted(os.listdir(self.docs)), before)
+        for name in before:
+            if name != PRESET:
+                self.assertIn(os.path.join(self.docs, name), r.stdout)
+        with open(os.path.join(self.docs, ".naves-try.Ab12Cd", "a")) as f:
+            self.assertEqual(f.read(), "a\n")
+        self.assertTrue(os.path.isdir(outside))
 
     def test_a_kept_copy_survives_the_next_run(self):
         self.our_client_writes({PRESET: GAME})

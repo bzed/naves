@@ -95,6 +95,7 @@ struct World {
     surroundings: Surroundings,
     heightmap: Heightmap,
     decks: Vec<DeckSurface>,
+    roofs: Vec<DeckSurface>,
 }
 
 impl World {
@@ -103,6 +104,7 @@ impl World {
             surroundings: Surroundings::default(),
             heightmap: terrain(|_, _| 100.0),
             decks: Vec::new(),
+            roofs: Vec::new(),
         }
     }
 
@@ -119,6 +121,7 @@ impl World {
             },
             placed: &Surroundings::default(),
             decks: &self.decks,
+            roofs: &self.roofs,
             edits,
         })
     }
@@ -135,6 +138,14 @@ fn lot(x0: f64, y0: f64, x1: f64, y1: f64) -> KeptShape {
         bushes_m: 1.0,
         way: None,
         crown_air_m: None,
+    }
+}
+
+/// The same ring, kept free by the ground in front of a door.
+fn front(x0: f64, y0: f64, x1: f64, y1: f64) -> KeptShape {
+    KeptShape {
+        kind: KeepKind::Entrance,
+        ..lot(x0, y0, x1, y1)
     }
 }
 
@@ -365,6 +376,24 @@ fn a_tower_in_the_way_is_moved() {
     assert!(
         !(388.0 < at.0 && at.0 < 412.0 && 488.0 < at.1 && at.1 < 512.0),
         "{at:?}"
+    );
+}
+
+#[test]
+fn a_pole_does_not_stand_in_front_of_a_door() {
+    let world = World {
+        surroundings: Surroundings {
+            lines: Vec::new(),
+            kept: vec![front(390.0, 490.0, 410.0, 510.0)],
+        },
+        ..World::flat()
+    };
+    let built = world.build(&east(&[150.0, 400.0, 650.0]), &[]);
+    assert_eq!(built.report.moved, 1, "{:?}", built.report);
+    let at = pole(&built.net, "power/node/2/0").at;
+    assert!(
+        !(390.0..410.0).contains(&at.0) || !(490.0..510.0).contains(&at.1),
+        "{at:?} stands in the front"
     );
 }
 

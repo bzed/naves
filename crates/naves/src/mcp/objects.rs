@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use naves_core::catalog::PieceCatalog;
-use naves_core::edits::{BridgeReplacement, HeightMode, ObjectAction, ObjectEdit, PlacedModel};
+use naves_core::edits::{
+    BridgeReplacement, HeightMode, ObjectAction, ObjectEdit, PlacedModel, Wanted,
+};
 use naves_export::build::has_own_origin;
 use naves_export::generate::{BuiltSpan, Source};
 use rmcp::schemars;
@@ -74,7 +76,7 @@ pub struct ChangeParams {
 pub struct EditParams {
     /// The object of the last build, as `<preset>/<feature>/<slot>` (`road/123:1-5/4`).
     pub object: String,
-    /// What to do: `moved`, `deleted` or `replaced`.
+    /// What to do: `moved`, `deleted`, `replaced`, or `wanted` for a building of OpenStreetMap that the plan dropped.
     pub action: String,
     /// Where a moved object stands, `[x, y]` in map metres.
     pub point: Option<[f64; 2]>,
@@ -166,6 +168,18 @@ pub fn object_edit_json(source: &Source, edit: &ObjectEdit) -> Value {
         "at": point_json(source, edit.generated_at),
         "action": action_json(source, &edit.edit),
         "by": edit.by,
+    })
+}
+
+/// The JSON of a wish for a building as the tools show it: `{id, object, action, by}`, where `action` is
+/// `{"kind": "wanted"}`. A wish has no model and no place: the plan decides both again.
+#[must_use]
+pub fn wanted_json(wanted: &Wanted) -> Value {
+    json!({
+        "id": wanted.id,
+        "object": wanted.object.to_string(),
+        "action": {"kind": "wanted"},
+        "by": wanted.by,
     })
 }
 

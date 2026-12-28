@@ -272,8 +272,8 @@ pub fn is_rail_warning(warning: &str) -> bool {
 }
 
 /// Whether `warning` of [`PieceCatalog::warnings`] is about the grey set of the 7 m road: a piece of it that cannot be
-/// read or used, or a brown piece it has no grey one for. A build without small streets lays no grey road and leaves
-/// these out of its warnings, except about a piece the user placed.
+/// read or used, or a brown piece it has no grey one for. A build that lays no grey road leaves these out of its
+/// warnings, except about a piece the user placed.
 #[must_use]
 pub fn is_grey_warning(warning: &str) -> bool {
     warning.starts_with(SAKHAL_PARTS_PREFIX)

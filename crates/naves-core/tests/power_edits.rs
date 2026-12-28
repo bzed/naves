@@ -112,6 +112,7 @@ struct World {
     surroundings: Surroundings,
     heightmap: Heightmap,
     decks: Vec<DeckSurface>,
+    roofs: Vec<DeckSurface>,
 }
 
 impl World {
@@ -120,6 +121,7 @@ impl World {
             surroundings: Surroundings::default(),
             heightmap: flat(),
             decks: Vec::new(),
+            roofs: Vec::new(),
         }
     }
 
@@ -136,6 +138,7 @@ impl World {
             },
             placed: &self.surroundings,
             decks: &self.decks,
+            roofs: &self.roofs,
             edits,
         })
     }

@@ -235,11 +235,11 @@ fn a_bigger_road_keeps_its_piece_only_where_brown_side_arms_are_asked_for() {
 }
 
 /// How far from the centre line of the road along y = 500 the visible line of the grey cap lies that ends the street
-/// coming from the north.
-fn visible_end(net: &PlacedNetwork) -> f64 {
+/// coming from the north at `x`.
+fn visible_end(net: &PlacedNetwork, x: f64) -> f64 {
     let cap = caps(net)
         .into_iter()
-        .filter(|r| (r.start.x - 500.0).abs() < 1.0)
+        .filter(|r| (r.start.x - x).abs() < 1.0)
         .min_by(|a, b| a.start.y.total_cmp(&b.start.y))
         .expect("the cap at the crossing");
     let (opaque, faded) = (cap.start.y.max(cap.end.y), cap.start.y.min(cap.end.y));
@@ -249,12 +249,64 @@ fn visible_end(net: &PlacedNetwork) -> f64 {
 #[test]
 fn a_grey_cap_goes_deep_on_a_grey_road_and_stays_at_the_edge_of_another() {
     let catalog = synthetic_catalog();
-    let deep = visible_end(&place(&t(street, street(2, &[2, 4], &NORTH)), &catalog));
+    let deep = visible_end(
+        &place(&t(street, street(2, &[2, 4], &NORTH)), &catalog),
+        500.0,
+    );
     assert!((deep - cap_deep_reach(3.5)).abs() < 0.3, "{deep}");
     for (through, half) in [(main_road as MakeRoad, 4.5), (tertiary, 3.5)] {
-        let at = visible_end(&place(&t(through, street(2, &[2, 4], &NORTH)), &catalog));
+        let net = place(&t(through, street(2, &[2, 4], &NORTH)), &catalog);
+        let at = visible_end(&net, 500.0);
         assert!((at - (half - CAP_VISIBLE_INSIDE_M)).abs() < 0.3, "{at}");
     }
+}
+
+#[test]
+fn a_cap_on_a_road_that_changes_its_colour_there_goes_by_the_piece_it_lies_on() {
+    let catalog = synthetic_catalog();
+    let mut covered = [0, 0];
+    // the crossing moves along the row of pieces, so that the piece across it is now of the one colour, now of the other
+    for step in 0..10 {
+        let x = 500.0 + 2.5 * f64::from(step);
+        for east_first in [false, true] {
+            // the through road is grey west of the crossing and brown east of it, drawn from either end
+            let features = if east_first {
+                [
+                    tertiary(1, &[3, 2], &[(900.0, 500.0), (x, 500.0)]),
+                    street(3, &[2, 1], &[(x, 500.0), (100.0, 500.0)]),
+                    street(2, &[2, 4], &[(x, 500.0), (x, 700.0)]),
+                ]
+            } else {
+                [
+                    street(1, &[1, 2], &[(100.0, 500.0), (x, 500.0)]),
+                    tertiary(3, &[2, 3], &[(x, 500.0), (900.0, 500.0)]),
+                    street(2, &[2, 4], &[(x, 500.0), (x, 700.0)]),
+                ]
+            };
+            let net = place(&features, &catalog);
+            let on = net
+                .roads
+                .iter()
+                .filter(|r| r.kind == PlacedKind::Piece)
+                .filter(|r| r.start.y.max(r.end.y) < 501.0)
+                .find(|r| r.start.x.min(r.end.x) + 0.1 < x && x < r.start.x.max(r.end.x) - 0.1);
+            // the crossing may be right between two pieces
+            let Some(on) = on else { continue };
+            covered[usize::from(is_grey(on))] += 1;
+            let wanted = if is_grey(on) {
+                cap_deep_reach(3.5)
+            } else {
+                3.5 - CAP_VISIBLE_INSIDE_M
+            };
+            let at = visible_end(&net, x);
+            assert!(
+                (at - wanted).abs() < 0.3,
+                "{x}, {east_first}: {at}, not {wanted}, on {}",
+                on.model
+            );
+        }
+    }
+    assert!(covered.iter().all(|n| *n > 2), "both colours: {covered:?}");
 }
 
 #[test]
@@ -440,4 +492,61 @@ fn a_grey_loop_that_comes_back_to_its_own_crossing_is_laid_whole() {
         .sum();
     assert!((290.0..=350.0).contains(&laid), "{laid} m laid of 340 m");
     assert!(net.gaps.is_empty(), "{:?}", net.gaps);
+}
+
+#[test]
+fn a_loop_that_ends_under_three_arms_goes_by_the_piece_it_lies_on() {
+    let catalog = synthetic_catalog();
+    // a road from the south goes on as a loop that comes back from the east, and a fourth arm leads west. The loop starts
+    // on the row of pieces of the southern road, whichever of the three other arms comes first and whether the
+    // straightest two of them have one colour or not. Where its opaque part ends, by colours and the way id of that road:
+    let start = |stem_grey: bool, loop_grey: bool, west_grey: bool, (stem, west): (i64, i64)| {
+        let paint = |is: bool, f: Feature| if is { grey(f) } else { f };
+        let crossing = (500.0, 500.0);
+        let round = [
+            crossing,
+            (500.0, 570.0),
+            (570.0, 570.0),
+            (570.0, 500.0),
+            crossing,
+        ];
+        let features = [
+            paint(
+                stem_grey,
+                tertiary(stem, &[1, 2], &[(500.0, 380.0), crossing]),
+            ),
+            paint(loop_grey, tertiary(2, &[2, 3, 4, 5, 2], &round)),
+            paint(
+                west_grey,
+                tertiary(west, &[2, 6], &[crossing, (380.0, 540.0)]),
+            ),
+        ];
+        let net = place(&features, &catalog);
+        caps(&net)
+            .into_iter()
+            .filter(|r| r.slot.stretch.starts_with("2:") && (r.start.x - 500.0).abs() < 0.1)
+            .map(|r| r.start.y.max(r.end.y))
+            .next()
+            .expect("the cap at the start of the loop")
+    };
+    for loop_grey in [false, true] {
+        let mut at = Vec::new();
+        for stem_grey in [false, true] {
+            let found: Vec<f64> = [(1, 3), (3, 1)]
+                .into_iter()
+                .flat_map(|ids| [false, true].map(|west| (ids, west)))
+                // all brown, the crossing has a junction piece or none, but no change of colour
+                .filter(|(_, west)| stem_grey || loop_grey || *west)
+                .map(|(ids, west)| start(stem_grey, loop_grey, west, ids))
+                .collect();
+            for y in &found {
+                assert!(
+                    (y - found[0]).abs() < 0.2,
+                    "{stem_grey} {loop_grey}: {found:?}"
+                );
+            }
+            at.push(found[0]);
+        }
+        assert!((at[0] - at[1]).abs() > 1.0, "the colour matters: {at:?}");
+    }
 }

@@ -1641,14 +1641,21 @@ impl NavesApp {
         let Some(at) = self.problems.rows.get(index).and_then(|p| p.at) else {
             return;
         };
+        self.go_to_place(at);
+    }
+
+    /// Puts the view on `at`, at the zoom it has, without changing the level: what a click on the row of a list of
+    /// places does.
+    pub(in crate::gui) fn go_to_place(&mut self, at: viewport::WorldPoint) {
         if !matches!(self.heightmap, HeightmapState::Ready(_)) {
             return;
         }
-        let view = self.views.active_mut();
-        let span = view
+        let span = self
+            .views
+            .active()
             .focus()
             .map_or_else(|| self.form.project.map_size_m(), |f| f.span_m);
-        view.set_focus(viewport::ViewFocus {
+        self.views.active_mut().set_focus(viewport::ViewFocus {
             center: at,
             span_m: span,
         });

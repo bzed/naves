@@ -35,8 +35,9 @@ use naves_core::surface::SurfaceGrid;
 use naves_core::surround::{
     BuiltLine, Earthwork, ExclusionMask, FOLLOW_REAL_M, Followed, Followers, GROUND_FROM_M,
     KeepKind, KeptShape, LineKind, Outline, Surroundings, YOUNG_ONLY_FROM_M, area_surroundings,
-    earthwork_ground, follow_line, follow_point, keep_free_m, osm_surroundings, power_surroundings,
-    rail_bed_surroundings, rail_lines, road_surroundings, water_surroundings,
+    earthwork_ground, follow_line, follow_point, keep_free_m, osm_surroundings, path_surroundings,
+    paths_as_built, power_surroundings, rail_bed_surroundings, rail_lines, road_surroundings,
+    water_surroundings,
 };
 use naves_core::water::network::FlowNetwork;
 use naves_core::water::wet::WaterSheet;
@@ -188,6 +189,8 @@ fn keep_free_m_is_the_table() {
         (KeepKind::Piste, 15.0, 15.0),
         (KeepKind::Cutline, 4.0, 0.0),
         (KeepKind::Aeroway, 10.0, 10.0),
+        // the 2 m in front of an entrance: nothing of the shape itself, and nothing beyond it
+        (KeepKind::Entrance, 0.01, 0.01),
     ];
     for (kind, trees, bushes) in rows {
         assert!(
@@ -199,6 +202,141 @@ fn keep_free_m_is_the_table() {
             "{kind:?} bushes"
         );
     }
+}
+
+#[test]
+fn the_ground_in_front_of_an_entrance_is_kept_free() {
+    // the 2 m in front of a door of the house of a farm: a tree and a bush keep out of it, and nothing needs to be
+    // kept beyond it
+    let front = KeepKind::Entrance;
+    let s = Surroundings {
+        lines: Vec::new(),
+        kept: vec![KeptShape {
+            kind: front,
+            outline: Outline::Ring {
+                outer: square(10.0, 10.0, 2.0),
+                holes: Vec::new(),
+            },
+            trees_m: keep_free_m(front, Form::Tree),
+            bushes_m: keep_free_m(front, Form::Bush),
+            way: None,
+            crown_air_m: None,
+        }],
+    };
+    let mask = ExclusionMask::new(&s, MAP);
+    for form in [Form::Tree, Form::Bush] {
+        assert!(
+            mask.blocked((11.0, 11.0), form),
+            "{form:?} inside the front"
+        );
+        assert!(
+            !mask.blocked((12.1, 11.0), form),
+            "{form:?} 0.1 m beside the front"
+        );
+    }
+}
+
+/// A painted path from `points`: a driveway of a lot when `street`, a footpath otherwise.
+fn path_feature(way: i64, street: bool, points: &[(f64, f64)]) -> Feature {
+    Feature {
+        id: format!("osm/way/{way}/0"),
+        way_id: way,
+        source: Source::Osm,
+        kind: FeatureKind::Path {
+            width_m: 3.0,
+            street,
+            trackbed: false,
+        },
+        points: points.to_vec(),
+        nodes: (0..points.len())
+            .map(|i| way * 100 + i64::try_from(i).unwrap())
+            .collect(),
+    }
+}
+
+/// The line of the strips that keep the paths free, as `(x, y)` points.
+fn path_lines(s: &Surroundings) -> Vec<Vec<(f64, f64)>> {
+    kinds_of(s, KeepKind::Path)
+        .iter()
+        .map(|shape| match &shape.outline {
+            Outline::Strip { line, .. } => line.clone(),
+            Outline::Ring { .. } => panic!("a path is a strip"),
+        })
+        .collect()
+}
+
+/// The `built` runs of the line of the feature `id`.
+fn built_of(s: &Surroundings, id: &str) -> Vec<Vec<(f64, f64)>> {
+    let line = s.lines.iter().find(|l| l.id == id);
+    assert!(line.is_some(), "no line for {id}");
+    line.unwrap().built.clone()
+}
+
+#[test]
+fn the_paths_after_a_cut_are_the_paths_of_the_features_now() {
+    // what `road_surroundings` leaves: a strip and a line per path
+    let planned = vec![
+        // a wall of a house crosses it at 40 m
+        path_feature(201, true, &[(0.0, 0.0), (100.0, 0.0)]),
+        // its road end stands in a house: it goes
+        path_feature(202, true, &[(0.0, 200.0), (10.0, 200.0)]),
+        // a footpath, which no cut touches
+        path_feature(203, false, &[(0.0, 300.0), (100.0, 300.0)]),
+    ];
+    let mut s = path_surroundings(&planned);
+    for feature in &planned {
+        let FeatureKind::Path { width_m, .. } = feature.kind else {
+            panic!("a path")
+        };
+        s.lines.push(BuiltLine {
+            id: feature.id.clone(),
+            kind: LineKind::Path,
+            original: feature.points.clone(),
+            built: vec![feature.points.clone()],
+            half_width_m: width_m / 2.0,
+            unpaved: false,
+            main: false,
+        });
+    }
+    let walls = [
+        [(40.0, -5.0), (60.0, -5.0), (60.0, 5.0), (40.0, 5.0)],
+        [(-5.0, 195.0), (5.0, 195.0), (5.0, 205.0), (-5.0, 205.0)],
+    ];
+    let outlines: Vec<&[(f64, f64)]> = walls.iter().map(<[(f64, f64); 4]>::as_slice).collect();
+    let mut features = planned;
+    let cuts = naves_core::buildings::network::cut_at_walls(&mut features, &outlines, &[]);
+    assert_eq!((cuts.cut, cuts.gone), (1, 1), "one cut, one gone");
+
+    paths_as_built(&mut s, &features);
+
+    // the strips are those of the two paths that are left, at the courses they have now
+    assert_eq!(
+        path_lines(&s),
+        [
+            vec![(0.0, 0.0), (40.0, 0.0)],
+            vec![(0.0, 300.0), (100.0, 300.0)],
+        ]
+    );
+    // the line of the cut driveway follows it, the one of the driveway that went has nothing built, and the course of
+    // OpenStreetMap stays in both for the forest to close over
+    assert_eq!(
+        built_of(&s, "osm/way/201/0"),
+        [vec![(0.0, 0.0), (40.0, 0.0)]]
+    );
+    assert_eq!(built_of(&s, "osm/way/202/0"), Vec::<Vec<(f64, f64)>>::new());
+    assert_eq!(
+        built_of(&s, "osm/way/203/0"),
+        [vec![(0.0, 300.0), (100.0, 300.0)]]
+    );
+    let originals: Vec<&Vec<(f64, f64)>> = s.lines.iter().map(|l| &l.original).collect();
+    assert_eq!(
+        originals,
+        [
+            &vec![(0.0, 0.0), (100.0, 0.0)],
+            &vec![(0.0, 200.0), (10.0, 200.0)],
+            &vec![(0.0, 300.0), (100.0, 300.0)],
+        ]
+    );
 }
 
 #[test]
@@ -302,6 +440,30 @@ fn bushes_grow_under_a_power_line_and_trees_do_not() {
     assert!(!mask.blocked((200.0, 806.0), Form::Tree));
     assert_eq!(kinds_of(&s, KeepKind::PowerLine).len(), 1);
     assert_eq!(kinds_of(&s, KeepKind::MinorPowerLine).len(), 1);
+}
+
+#[test]
+fn only_motorways_and_the_like_are_main_roads() {
+    let families = [
+        Family::Asf1,
+        Family::Asf2,
+        Family::Asf3,
+        Family::City,
+        Family::Grav,
+        Family::Mud,
+    ];
+    let features: Vec<_> = families
+        .iter()
+        .zip(1..)
+        .map(|(&family, n)| {
+            let y = f64::from(n) * 100.0;
+            road_feature(i64::from(n), family, false, &[(0.0, y), (100.0, y)])
+        })
+        .collect();
+    let graph = build_graph(&features);
+    let s = road_surroundings(&graph, &PlacedNetwork::default(), &features, None);
+    let main: Vec<bool> = s.lines.iter().map(|l| l.main).collect();
+    assert_eq!(main, [true, true, false, false, false, false]);
 }
 
 #[test]
@@ -766,6 +928,7 @@ fn road_world(built_y: Option<f64>) -> (Surroundings, ExclusionMask) {
         built: built.clone(),
         half_width_m: 3.5,
         unpaved: false,
+        main: false,
     });
     for run in &built {
         s.kept.push(strip_shape(run, 3.5));
@@ -803,6 +966,7 @@ fn a_tree_too_close_to_a_real_width_road_is_pushed_to_its_edge() {
         built: vec![vec![(0.0, 100.0), (200.0, 100.0)]],
         half_width_m: 3.5,
         unpaved: false,
+        main: false,
     });
     s.kept
         .push(strip_shape(&[(0.0, 100.0), (200.0, 100.0)], 3.5));
@@ -1110,6 +1274,7 @@ fn a_built_line_that_runs_the_other_way_keeps_the_side() {
         built: vec![vec![(200.0, 120.0), (0.0, 120.0)]],
         half_width_m: 3.5,
         unpaved: false,
+        main: false,
     });
     s.kept
         .push(strip_shape(&[(0.0, 120.0), (200.0, 120.0)], 3.5));
@@ -1137,6 +1302,7 @@ fn rails_and_waterways_are_followed_with_their_own_strips() {
             built: vec![vec![(0.0, 110.0), (200.0, 110.0)]],
             half_width_m: 2.0,
             unpaved: false,
+            main: false,
         });
         s.kept.push(KeptShape {
             kind: keep,
@@ -1167,6 +1333,7 @@ fn rails_and_waterways_are_followed_with_their_own_strips() {
         built: vec![vec![(0.0, 110.0), (200.0, 110.0)]],
         half_width_m: 1.0,
         unpaved: false,
+        main: false,
     });
     let mask = ExclusionMask::new(&s, 400.0);
     assert_eq!(
@@ -1196,6 +1363,7 @@ fn followers_find_their_line_fast() {
             built: vec![vec![(x + 3.0, y + 3.0), (x + dx + 3.0, y + dy + 3.0)]],
             half_width_m: 3.5,
             unpaved: false,
+            main: false,
         });
     }
     let mask = ExclusionMask::new(&s, size);
@@ -2359,4 +2527,58 @@ fn a_sheet_of_no_sense_keeps_nothing_free() {
             Surroundings::default()
         );
     }
+}
+
+#[test]
+fn the_buildings_of_openstreetmap_can_be_forgotten_and_the_rest_stays() {
+    let (geo, scale) = frame(1.0);
+    let mut data = OsmData::default();
+    add_nodes(
+        &mut data,
+        &geo,
+        &[
+            (1, (100.0, 100.0)),
+            (2, (200.0, 100.0)),
+            (3, (200.0, 200.0)),
+            (4, (100.0, 200.0)),
+            (11, (100.0, 400.0)),
+            (12, (900.0, 400.0)),
+            (13, (900.0, 940.0)),
+        ],
+    );
+    // a house, a road beside it and a river
+    let mut house = open_way(20, &[1, 2, 3, 4, 1]);
+    house.tags = tags(&[("building", "yes")]);
+    let mut road = open_way(21, &[11, 12]);
+    road.tags = tags(&[("power", "minor_line")]);
+    let mut river = open_way(22, &[12, 13]);
+    river.tags = tags(&[("waterway", "river")]);
+    data.ways.insert(20, house);
+    data.ways.insert(21, road);
+    data.ways.insert(22, river);
+
+    let mut s = osm_surroundings(&data, &OsmLand::default(), &geo, &scale, false);
+    let before = s.kept.clone();
+    let houses = kinds_of(&s, KeepKind::Building).len();
+    assert_eq!(houses, 1, "one house");
+    // the power line keeps a strip free beside it
+    assert!(s.kept.len() > houses, "{:?}", s.kept);
+
+    s.drop_kind(KeepKind::Building);
+    assert_eq!(kinds_of(&s, KeepKind::Building).len(), 0);
+    // nothing else went, and nothing else changed
+    let rest: Vec<KeptShape> = before
+        .into_iter()
+        .filter(|shape| shape.kind != KeepKind::Building)
+        .collect();
+    assert_eq!(s.kept, rest);
+    assert_eq!(
+        s.lines.len(),
+        osm_surroundings(&data, &OsmLand::default(), &geo, &scale, false)
+            .lines
+            .len()
+    );
+    // the ground inside the house is no longer kept free of trees
+    let mask = ExclusionMask::new(&s, MAP);
+    assert!(!mask.blocked((150.0, 150.0), Form::Tree));
 }

@@ -38,6 +38,7 @@ mod levels;
 mod model_library;
 mod models;
 mod mods;
+mod not_placed;
 mod objects;
 mod one_generation;
 mod osm_import;
@@ -108,6 +109,31 @@ fn state_harness(app: NavesApp) -> Harness<'static, NavesApp> {
             },
             app,
         )
+}
+
+/// Writes what the window of `app` draws to `name` beside the brief of its task: a window with a graphics device behind
+/// it, which the harness of the other tests has not.
+fn picture(app: &mut NavesApp, name: &str, prepare: impl FnOnce(&mut Harness<'_>)) {
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| crate::gui::theme::apply_theme(ctx, ThemeChoice::Dark))
+        .with_size((1180.0, 900.0))
+        .with_render_cursor(false)
+        .wgpu()
+        .build_ui(|ui| {
+            app.tick();
+            app.show(ui);
+        });
+    h.run_steps(3);
+    // the folds of the panel are kept by the window, not by the app: a picture opens what it shows in its own
+    prepare(&mut h);
+    h.run_steps(3);
+    let drawn = h.render().expect("a graphics device to draw the window");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.superpowers/sdd/2026-12-24-naves-buildings")
+        .join(name);
+    drawn
+        .save(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
 /// The saved edits hold no edit. The id counter stays where it was: an id that was handed out is not given again.

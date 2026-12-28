@@ -1245,7 +1245,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "What edits/objects.toml places and replaces: the placed models, the edits of generated objects and the bridge replacements that touch a rectangle of the map in map metres, and the bridge spans of the last build, each with its id (the span a bridge_replace takes), its centre in map metres, its ways, its length and width. The spans are empty with a note when the roads were not built yet. Contains {models, objects, bridges, spans, more}, and `note` when the spans are missing."
+        description = "What edits/objects.toml places and replaces: the placed models, the edits of generated objects and the bridge replacements that touch a rectangle of the map in map metres, and the bridge spans of the last build, each with its id (the span a bridge_replace takes), its centre in map metres, its ways, its length and width. The buildings wanted back are listed whatever the rectangle: a wish has no place. The spans are empty with a note when the roads were not built yet. Contains {models, objects, bridges, wanted, spans, more}, and `note` when the spans are missing."
     )]
     async fn objects_list(
         &self,
@@ -1301,6 +1301,11 @@ impl NavesMcp {
                 limit,
                 &mut more,
             );
+            let wanted: Vec<serde_json::Value> = capped(
+                source.objects.wanted.iter().map(objects::wanted_json),
+                limit,
+                &mut more,
+            );
             let spans: Vec<serde_json::Value> = match built.as_deref() {
                 Some(generated) => capped(
                     generated
@@ -1317,6 +1322,7 @@ impl NavesMcp {
                 "models": models,
                 "objects": edits,
                 "bridges": bridges,
+                "wanted": wanted,
                 "spans": spans,
                 "more": more,
             });
@@ -1471,7 +1477,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Edits an object of the last build, by the id the build gave it (`road/123:1-5/4`, as the editor shows it; a forest object is `forest/way/70/0` or `forest/beetle_trap:1:2/3`, a rock `rock/stone:3:4/0`): `action` is moved (needs `point`, [x, y] in map metres, and takes `yaw_deg`, default: as generated), deleted or replaced (needs `model`, as catalog_search gives its path). One entry per object: an edit of the same object again replaces it. The objects are the last build's, so build the roads first. Returns the entry as objects_list shows it."
+        description = "Edits an object of the last build, by the id the build gave it (`road/123:1-5/4`, as the editor shows it; a forest object is `forest/way/70/0` or `forest/beetle_trap:1:2/3`, a rock `rock/stone:3:4/0`): `action` is moved (needs `point`, [x, y] in map metres, and takes `yaw_deg`, default: as generated), deleted or replaced (needs `model`, as catalog_search gives its path), or `wanted` for a building of OpenStreetMap the plan dropped (needs nothing else; the building stands only once buildings are built). One entry per object: an edit of the same object again replaces it. The objects are the last build's, so build the roads first; a wish is taken without a build. Returns the entry as objects_list shows it."
     )]
     async fn object_edit(
         &self,
@@ -1481,6 +1487,27 @@ impl NavesMcp {
             Ok(object) => object,
             Err(e) => return Ok(failure(e.to_string())),
         };
+        // a wish needs no build: no building is placed while the stage is off, and one the plan dropped is not in the
+        // build either
+        if params.action.eq_ignore_ascii_case("wanted") {
+            let result = self
+                .host
+                .edit_objects(
+                    format!("Wanted building {object}"),
+                    move |edits, _source| {
+                        let what = object.to_string();
+                        let id = edits.set_wanted(object.clone(), By::Ai)?;
+                        let entry = edits
+                            .wanted
+                            .iter()
+                            .find(|wanted| wanted.id == id)
+                            .ok_or_else(|| invalid(&what, "internal error: the wish is missing"))?;
+                        Ok(objects::wanted_json(entry))
+                    },
+                )
+                .await;
+            return Ok(entry_result(result));
+        }
         let built = match self.host.built_roads().await {
             Ok(BuiltRoads::Ready(generated)) => generated,
             Ok(BuiltRoads::BeingMade(what)) => return Ok(failure(still_made(&what))),
@@ -1643,7 +1670,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Deletes a placed model, an object edit or a bridge replacement, by the id objects_list gives, with the earthwork shapes attached to it in the same step. Written to edits/objects.toml and edits/terrain.toml at once; no undo here. Returns {\\\"deleted\\\": id}."
+        description = "Deletes a placed model, an object edit, a bridge replacement or a wish for a building, by the id objects_list gives, with the earthwork shapes attached to it in the same step. Written to edits/objects.toml and edits/terrain.toml at once; no undo here. Returns {\\\"deleted\\\": id}."
     )]
     async fn object_delete(
         &self,

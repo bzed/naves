@@ -1,14 +1,136 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Building models as plain data: what is read from the files of the game and kept in the cache.
+//! Buildings: the models of the game as plain data, and the buildings of OpenStreetMap that they are chosen for.
 //!
-//! Lengths are metres in the frame of the model's author: x and z are the plane, y is up, and zero is the
+//! The models are read from the files of the game and kept in the cache. The buildings of OpenStreetMap are read
+//! ([`read_sites`]), put into groups ([`groups`]), given their roles ([`roles`]), a category ([`category`]) and a
+//! model ([`provisional`], [`vary`]). What the user decided of them is [`user_sites`]. Nothing of this is in a build
+//! while [`BUILDINGS_ENABLED`] is off.
+//!
+//! In a model, lengths are metres in the frame of the model's author: x and z are the plane, y is up, and zero is the
 //! author's zero. A [`Point`] is (x, z).
+
+mod face;
+mod findings;
+mod ground;
+mod group;
+mod models;
+pub mod network;
+mod place;
+mod plan;
+mod read;
+pub mod report;
+mod space;
+mod spread;
+mod stage;
 
 use serde::{Deserialize, Serialize};
 
 use crate::flat::{Point, Rect};
+use crate::objects::ObjectId;
+
+mod edits;
+
+pub use edits::{UserSite, UserSites, user_sites};
+pub use face::{best_yaw, centre_at, footprint, fronts, palace_places, palace_shape, zero_at};
+pub use findings::{FindingsInput, findings, kind_words};
+pub use ground::{
+    EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, PAD_M, Placed,
+    ROAD_HOLD_M, SLOPE, SLOPE_REACH_M, Seat, check, held_ground, move_max_m, pads_moved,
+};
+pub use group::{Group, GroupKind, Role, groups, roles};
+pub use models::{
+    LEAST_OF_REAL, MOST_OF_REAL, ModelSet, Part, Standing, category, fits, neighbours, palace,
+    provisional, shorter, smaller, smaller_palace, stand_ins, touching, vary, whole,
+};
+pub use place::{Build, Built, GroupItem, NoPlace, place_group};
+pub use plan::{BuildingPlan, Chosen, DropReason, PlanInput, Put, plan};
+pub use read::{Landuse, ReadSites, Site, SkippedSites, read_sites};
+pub use report::{BuildingReport, ReportInput, report};
+pub use space::{Obstacle, Space};
+pub use spread::{Fate, Item, LEFT_M, WhyDropped, spread, worth};
+pub use stage::{
+    BuildingsBuilt, Fault, LANDMARK_REACH_M, PlaceInput, PlacedBuilding, REACH_M, check_built,
+    place, way_to_road,
+};
+
+/// Whether a build places buildings. Off until the maintainer has seen the result in the game.
+pub const BUILDINGS_ENABLED: bool = false;
+
+/// The preset of the object ids of buildings.
+pub const BUILDING_PRESET: &str = "building";
+
+/// The OpenStreetMap element a building comes from. In order: ways before relations, then by number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BuildingId {
+    /// A way.
+    Way(i64),
+    /// A relation.
+    Relation(i64),
+}
+
+/// The name of a building in a finding, in a warning and in the report: `way/7` or `relation/7`, as OpenStreetMap
+/// writes it.
+#[must_use]
+pub fn name_of(building: BuildingId) -> String {
+    match building {
+        BuildingId::Way(n) => format!("way/{n}"),
+        BuildingId::Relation(n) => format!("relation/{n}"),
+    }
+}
+
+impl BuildingId {
+    /// The id of the building's object: `building/way/<n>/0` or `building/relation/<n>/0`.
+    #[must_use]
+    pub fn object(self) -> ObjectId {
+        self.part(0)
+    }
+
+    /// The id of one part of the building: slot 0 is the whole building, which for a palace is its first part, and 1
+    /// and up are its other parts (design 6.5). [`BuildingId::of`] knows only slot 0, so an edit of a part is told
+    /// rather than taken for the building.
+    #[must_use]
+    pub fn part(self, slot: u32) -> ObjectId {
+        let feature = match self {
+            Self::Way(n) => format!("way/{n}"),
+            Self::Relation(n) => format!("relation/{n}"),
+        };
+        ObjectId {
+            feature,
+            preset: BUILDING_PRESET.to_string(),
+            slot,
+        }
+    }
+
+    /// The building an object id names; None for the id of anything else, also for another spelling of a number.
+    #[must_use]
+    pub fn of(id: &ObjectId) -> Option<BuildingId> {
+        if id.slot != 0 {
+            return None;
+        }
+        Self::named(id)
+    }
+
+    /// The building an object id names, whatever its slot: the whole building (0) or one part of a palace. Use
+    /// [`BuildingId::of`] where only the whole building counts, as for an edit to apply.
+    #[must_use]
+    pub fn named(id: &ObjectId) -> Option<BuildingId> {
+        if id.preset != BUILDING_PRESET {
+            return None;
+        }
+        let (kind, number) = id.feature.split_once('/')?;
+        let n: i64 = number.parse().ok()?;
+        if n.to_string() != number {
+            return None;
+        }
+        match kind {
+            "way" => Some(Self::Way(n)),
+            "relation" => Some(Self::Relation(n)),
+            _ => None,
+        }
+    }
+}
 
 /// How one gets in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,8 +227,46 @@ pub enum Category {
     Hut,
     /// A railway station.
     Station,
+    /// A castle, a fort or a ruin of one.
+    Castle,
+    /// A palace: a representative castle. It is built of several models ([`palace`]), none of this category.
+    Palace,
     /// Anything else; never chosen by itself.
     Special,
+}
+
+impl Category {
+    /// The name of the category in a finding and in the report, as snake case.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::House => "house",
+            Self::RowHouse => "row_house",
+            Self::Apartment => "apartment",
+            Self::Shop => "shop",
+            Self::Office => "office",
+            Self::Hotel => "hotel",
+            Self::Church => "church",
+            Self::Chapel => "chapel",
+            Self::School => "school",
+            Self::Hospital => "hospital",
+            Self::FireStation => "fire_station",
+            Self::Police => "police",
+            Self::Barn => "barn",
+            Self::Stable => "stable",
+            Self::Greenhouse => "greenhouse",
+            Self::Workshop => "workshop",
+            Self::Warehouse => "warehouse",
+            Self::Industrial => "industrial",
+            Self::Garage => "garage",
+            Self::Shed => "shed",
+            Self::Hut => "hut",
+            Self::Station => "station",
+            Self::Castle => "castle",
+            Self::Palace => "palace",
+            Self::Special => "special",
+        }
+    }
 }
 
 /// Where a building looks at home.
@@ -121,6 +281,16 @@ pub enum Style {
     Rural,
     /// Anywhere.
     Any,
+}
+
+/// The part a model can play in a palace, beside its own category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PalaceSize {
+    /// Stands in a row with others of its kind, wall to wall.
+    Big,
+    /// Is a small palace by itself.
+    Small,
 }
 
 /// One building model of the game, as the catalogue knows it.
@@ -138,6 +308,9 @@ pub struct BuildingModel {
     pub weight: f64,
     /// Number of storeys, at least 1.
     pub storeys: u8,
+    /// The part it can play in a palace.
+    #[serde(default)]
+    pub palace: Option<PalaceSize>,
     /// The loot usages of its class in `mapgroupproto.xml`, in the order of the file.
     pub usage: Vec<String>,
     /// Whether the mission spawns loot in it: its class is a group of `mapgroupproto.xml`.

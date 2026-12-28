@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
-use naves_core::buildings::{Category, Entrance, EntranceKind, Style};
+use naves_core::buildings::{Category, Entrance, EntranceKind, PalaceSize, Style};
 use naves_core::edits::objects::check_model_path;
 use serde::Deserialize;
 use toml::Spanned;
@@ -44,6 +44,8 @@ pub struct Tag {
     /// The height of the lowest floor over the zero, instead of that found in the model: the lowest one on which
     /// ground or grass would show, so not that of a cellar.
     pub floor: Option<f64>,
+    /// The part it can play in a palace.
+    pub palace: Option<PalaceSize>,
     /// Left out of the catalogue.
     pub exclude: bool,
     /// The entrances, instead of those found in the model.
@@ -67,12 +69,13 @@ struct File {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
-    category: Option<Category>,
+    category: Option<Spanned<Category>>,
     style: Option<Style>,
     weight: Option<Spanned<f64>>,
     storeys: Option<Spanned<u8>>,
     enterable: Option<bool>,
     floor: Option<Spanned<f64>>,
+    palace: Option<PalaceSize>,
     #[serde(default)]
     exclude: bool,
     entrances: Option<Vec<Spanned<Way>>>,
@@ -157,6 +160,14 @@ impl Entry {
         {
             return Err((Some(weight.span().start), "the weight is 0 to 10"));
         }
+        if let Some(category) = &self.category
+            && *category.get_ref() == Category::Palace
+        {
+            return Err((
+                Some(category.span().start),
+                "no model is a palace by itself; give `palace = \"big\"` or `palace = \"small\"` instead",
+            ));
+        }
         if let Some(storeys) = &self.storeys
             && !(1..=100).contains(storeys.get_ref())
         {
@@ -190,12 +201,13 @@ impl Entry {
             None => None,
         };
         Ok(Tag {
-            category: self.category,
+            category: self.category.map(Spanned::into_inner),
             style: self.style,
             weight: self.weight.map(Spanned::into_inner),
             storeys: self.storeys.map(Spanned::into_inner),
             enterable: self.enterable,
             floor: self.floor.map(Spanned::into_inner),
+            palace: self.palace,
             exclude: self.exclude,
             entrances,
         })

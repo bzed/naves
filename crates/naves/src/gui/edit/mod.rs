@@ -15,6 +15,7 @@ pub mod gizmo;
 pub mod gizmo_tool;
 pub mod ground;
 pub mod hit;
+pub mod not_placed;
 pub mod overlay;
 pub mod place;
 pub mod properties;

@@ -69,8 +69,9 @@ ground under them.
 ### Poles and towers that are in the way
 
 A pole or tower keeps 1 m plus half its own base away from roads, paths, lots, bridge decks, airfields, buildings and models
-you placed, 3 m from a rail bed, and it does not stand in water. The wires may run over buildings. A pole that is in
-the way is moved:
+you placed, 3 m from a rail bed, and it does not stand in water. The wires may run over buildings: with the building
+stage on, a wire keeps 1 m above the roof of a building that stands ([Buildings](buildings.md)), and a span that cannot
+keep it may get no wires. A pole that is in the way is moved:
 
 1. with the road, where the line runs beside a road: it stays on its side of the road, also when the build moved
    the road;

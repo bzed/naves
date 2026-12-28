@@ -32,6 +32,30 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Buildings are in the code and switched off in this release (`BUILDINGS_ENABLED`): Náves can read the buildings of
+  OpenStreetMap and group them into single houses, farms, villages and towns, but no map gets them yet. `naves.toml`
+  has a table `[buildings]` (`enabled`, `density`, `seed`) for it, which changes nothing until then. Switched on, the
+  single houses and the farms of a map stand: with the models of the game that fit them, placed up to 60 m from where
+  OpenStreetMap has them, on ground that is shaped to take them, with farm roads turned to gravel and driveways ending at
+  their walls. The build says in findings why a landmark is missing and how many ground pads were shaped up to their
+  limit, and `build/report.json` has a section `buildings` with the numbers, the buildings that do not stand and the ids
+  to ask for them back ([Buildings](docs/manual/src/buildings.md)). A building is edited in the editor like a pole:
+  picked by its outline, moved, turned, replaced, deleted and reset, with a palace of several models picked, edited and
+  outlined as one building.
+
+- **The editor lists the buildings a build did not place**, on the Objects level under **Buildings not placed**,
+  grouped by why they do not stand (*No room*, *Ground too steep*, *No model of this kind*, *Left out by the density*,
+  *In villages and towns, not built yet*), with the name and the element of each and a **Bring back** button that asks
+  the build for it — a wish in `edits/objects.toml`, one undo step, and **Undo** to take it out again. A click on a row
+  shows the place of the building on the map ([Buildings](docs/manual/src/buildings.md)). It shows with the buildings of
+  a generation, which are switched off in this release.
+
+- **`[[wanted]]` in `edits/objects.toml`**: a building of OpenStreetMap that the plan dropped can be asked for again,
+  by its id (`building/way/1234/0`). One wish per building; an edit of the same building (`[[object]]`) is what counts.
+  The MCP tools take it as `object_edit {"object": "building/way/1234/0", "action": "wanted"}`, `objects_list` shows it
+  in `wanted` and `object_delete` takes it back. A file without a wish reads and writes as before. **Nothing changes on
+  a map yet:** buildings are switched off in this release, so a wish waits in the file until they are built.
+
 - **Switches for the water and the railways** in the project settings of the editor. Changing them there, or with `project_set` over
   MCP, generates the roads again at once; before, a change of `[water]` or `[rail]` showed only after Ctrl+R.
 
@@ -138,8 +162,8 @@ All notable changes to this project are documented here. The format follows
 
 - Small streets are in the code and switched off in this release (`SMALL_STREETS_ENABLED`): with it, `residential`,
   `living_street` and `service` roads are built 7 m wide instead of 10 m, so that houses fit beside them. They are laid
-  with the grey 7 m road of the Sakhal archive (`asf3sakhal`), not with the brown `asf3` of the tertiary roads; without
-  that archive they are brown and the build says so.
+  with the 7 m road of Chernarus and Livonia (`asf3`) and its junction pieces, like the tertiary roads. Grey roads inside
+  villages and towns (`asf3sakhal`) are in the code as an option that is off; which of the two stays is decided later.
   A road with `naves:keep=yes` keeps its width. Such a street still has no barriers at a level crossing and paves the
   car parks it paved before; beside a tertiary or unclassified road it gives way (at junctions, and where the two run
   side by side only the tertiary road stays, and in heights the tertiary road comes first). Switched off, the rule
@@ -819,6 +843,11 @@ All notable changes to this project are documented here. The format follows
 - A grey piece of the 7 m road (`asf3sakhal_*`) that is placed by hand lies like the brown one of its shape: its middle is
   at the point it was placed at, and the ground is shaped to it unless the model says otherwise. It lay up to 12.5 m
   beside the point. A world with such pieces and no other road is checked for a road network like one with brown pieces. **A map that has such pieces already gets them in another place**: check them after the next build.
+- A track, path or service road with `naves:earthwork=no` (**Shape the ground to fit** unticked) that the build cuts out of
+  the bed of a railway keeps its ground on both sides of the cut. Before, the ground was shaped to the parts that were left
+  all the same. With the water stage on, this also holds for one cut out of a river's or stream's bed.
+- A grey piece of the 7 m road that you placed by hand and that is missing in the game's archive is named in the build's
+  warnings, also with the small streets off.
 - A road that ends under a road it has left before, such as a loop that comes back under its own start, is laid to its
   end. It could stop after a few pieces at the place where it crosses itself, without a finding.
 - The models of a `[[fill]]` may be written with `/` as well as with `\`. Before, a model with `/` was planted, but its tags
