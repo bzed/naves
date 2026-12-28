@@ -758,6 +758,102 @@ fn a_dropped_building_of_a_category_with_a_model_is_no_finding() {
     );
 }
 
+// --- the words of a finding
+
+#[test]
+fn what_a_building_is_is_written_as_a_person_says_it() {
+    // the article and the words of each category, as a finding tells them
+    for (category, words) in [
+        (Category::House, "a house"),
+        (Category::Apartment, "an apartment block"),
+        (Category::Office, "an office building"),
+        (Category::Industrial, "an industrial building"),
+        (Category::FireStation, "a fire station"),
+        (Category::Station, "a railway station"),
+        (Category::Church, "a church"),
+        (Category::Special, "a building"),
+    ] {
+        let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, HOUSE)];
+        let plan = plan_of(
+            &sites,
+            vec![Role::Landmark],
+            vec![Some(category)],
+            vec![(BuildingId::Way(7), DropReason::NoHeight)],
+        );
+        let found = told(&plan, &sites, &built_of(Vec::new(), plan.dropped.clone()));
+        let told_of_it = of_rule(&found, Rule::LandmarkDropped);
+        assert_eq!(told_of_it.len(), 1, "{category:?}: {found:?}");
+        let message = &told_of_it[0].message;
+        assert!(
+            message.contains(&format!("({words})")),
+            "{category:?}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_wanted_building_that_is_no_landmark_is_told_as_wanted() {
+    // the plan gives a building the user wants back the role of a landmark: the finding says what it is
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Landmark],
+        vec![Some(Category::House)],
+        vec![(BuildingId::Way(7), DropReason::NoRoom)],
+    );
+    let mut user = UserSites::default();
+    user.by_id.insert(BuildingId::Way(7), UserSite::Wanted);
+    let found = told_in(
+        &plan,
+        &sites,
+        &built_of(Vec::new(), plan.dropped.clone()),
+        &Beside {
+            user,
+            ..Beside::default()
+        },
+    );
+    let told_of_it = of_rule(&found, Rule::LandmarkDropped);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    let message = &told_of_it[0].message;
+    assert!(!message.contains("landmark"), "{message}");
+    assert!(message.contains("way/7"), "{message}");
+    assert!(message.contains("(a house)"), "{message}");
+    assert!(message.contains("that you want back"), "{message}");
+    assert!(message.contains("no room"), "{message}");
+}
+
+#[test]
+fn a_building_without_a_model_says_what_is_missing() {
+    // a station has no model of its own and none near it, a bare ruin gets none at all, and a palace is built of
+    // the models of its parts
+    for (category, words) in [
+        (Category::Station, "no model of a railway station"),
+        (Category::Special, "a ruin that was no castle gets no model"),
+        (Category::Palace, "no model of the parts of a palace"),
+    ] {
+        let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, HOUSE)];
+        let plan = plan_of(
+            &sites,
+            vec![Role::Landmark],
+            vec![Some(category)],
+            vec![(BuildingId::Way(7), DropReason::NoModel)],
+        );
+        let found = told(&plan, &sites, &built_of(Vec::new(), plan.dropped.clone()));
+        let told_of_it = of_rule(&found, Rule::LandmarkDropped);
+        assert_eq!(told_of_it.len(), 1, "{category:?}: {found:?}");
+        let message = &told_of_it[0].message;
+        assert!(message.contains(words), "{category:?}: {message}");
+        // and the finding of the category says the same
+        let by_category = of_rule(&found, Rule::BuildingCategoryWithoutModel);
+        assert_eq!(by_category.len(), 1, "{category:?}: {found:?}");
+        assert!(
+            by_category[0].message.contains(words),
+            "{category:?}: {}",
+            by_category[0].message
+        );
+    }
+}
+
 // --- building_model_missing
 
 #[test]

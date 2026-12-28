@@ -15,7 +15,7 @@ use super::ground::{GroundFault, move_max_m};
 use super::plan::{BuildingPlan, DropReason};
 use super::read::Site;
 use super::stage::{BuildingsBuilt, Fault, PlacedBuilding};
-use super::{BuildingId, Category, Obstacle, Role, UserSites};
+use super::{BuildingId, Category, Obstacle, Role, UserSite, UserSites};
 use crate::flat::{Point, Rect, overlap_area, push, smallest_rect};
 use crate::surround::{KeepKind, Outline, Surroundings, ring_holds};
 use crate::validate::{Rule, Violation};
@@ -75,24 +75,65 @@ fn label(site: &Site) -> String {
     }
 }
 
-/// What a building is, for a finding: "a church", "a house", or "a building" where the plan did not get as far as
-/// saying what it would be built as.
-fn what_it_is(category: Option<Category>) -> String {
+/// What a building is, for a finding, with its article: "a church", "an office building", "a fire station", or "a
+/// building" where the plan did not get as far as saying what it would be built as.
+fn what_it_is(category: Option<Category>) -> &'static str {
     match category {
-        Some(category) => format!("a {}", category.id().replace('_', " ")),
-        None => "a building".to_string(),
+        Some(Category::House) => "a house",
+        Some(Category::RowHouse) => "a row house",
+        Some(Category::Apartment) => "an apartment block",
+        Some(Category::Shop) => "a shop",
+        Some(Category::Office) => "an office building",
+        Some(Category::Hotel) => "a hotel",
+        Some(Category::Church) => "a church",
+        Some(Category::Chapel) => "a chapel",
+        Some(Category::School) => "a school",
+        Some(Category::Hospital) => "a hospital",
+        Some(Category::FireStation) => "a fire station",
+        Some(Category::Police) => "a police station",
+        Some(Category::Barn) => "a barn",
+        Some(Category::Stable) => "a stable",
+        Some(Category::Greenhouse) => "a greenhouse",
+        Some(Category::Workshop) => "a workshop",
+        Some(Category::Warehouse) => "a warehouse",
+        Some(Category::Industrial) => "an industrial building",
+        Some(Category::Garage) => "a garage",
+        Some(Category::Shed) => "a shed",
+        Some(Category::Hut) => "a hut",
+        Some(Category::Station) => "a railway station",
+        Some(Category::Castle) => "a castle",
+        Some(Category::Palace) => "a palace",
+        // a ruin that was no castle, or a building the plan did not get as far as saying what it would be
+        None | Some(Category::Special) => "a building",
     }
 }
 
-/// Why a building is dropped, in plain words.
-fn why_dropped(reason: DropReason) -> &'static str {
+/// Why the install has no model for a building of `category`, in plain words, as a clause of a finding: what a model
+/// of a category is differs, and a palace is none of the category at all.
+fn no_model_clause(category: Option<Category>) -> String {
+    match category {
+        // a palace is built of the models of its parts, none of the category itself ([`super::palace`])
+        Some(Category::Palace) => "no model of the parts of a palace is in the install".to_string(),
+        // a ruin that was no castle gets no model at all (design 6.2)
+        Some(Category::Special) => "a ruin that was no castle gets no model".to_string(),
+        Some(other) => format!(
+            "no model of {} nor of a category near it is in the install",
+            what_it_is(Some(other))
+        ),
+        None => "no model of it nor of a category near it is in the install".to_string(),
+    }
+}
+
+/// Why a building is dropped, in plain words: what [`DropReason::NoModel`] says depends on what a model of the
+/// category would be.
+fn why_dropped(reason: DropReason, category: Option<Category>) -> String {
     match reason {
-        DropReason::Density => "the density limit of its group leaves no place for it",
-        DropReason::NoRoom => "there was no room for it",
-        DropReason::NoHeight => "nowhere within its reach was ground that takes it",
-        DropReason::NoModel => "no model of its category is in the install",
-        DropReason::UserDeleted => "the user took it away",
-        DropReason::NotYet => "villages and towns are not built yet",
+        DropReason::Density => "the density limit of its group leaves no place for it".to_string(),
+        DropReason::NoRoom => "there was no room for it".to_string(),
+        DropReason::NoHeight => "nowhere within its reach was ground that takes it".to_string(),
+        DropReason::NoModel => no_model_clause(category),
+        DropReason::UserDeleted => "the user took it away".to_string(),
+        DropReason::NotYet => "villages and towns are not built yet".to_string(),
     }
 }
 
@@ -331,16 +372,19 @@ fn landmarks_dropped(input: &FindingsInput<'_>, index: &BTreeMap<BuildingId, usi
         let Some(site) = input.sites.get(i) else {
             continue;
         };
-        let what = what_it_is(input.plan.categories.get(i).copied().flatten());
+        let category = input.plan.categories.get(i).copied().flatten();
+        let what = what_it_is(category);
+        // a building the user wants back counts like a landmark in the plan, and is told as what it is
+        let who = if input.user.by_id.get(id) == Some(&UserSite::Wanted) {
+            format!("The building {} ({what}) that you want back", label(site))
+        } else {
+            format!("The landmark {} ({what})", label(site))
+        };
         found.push(told(
             Rule::LandmarkDropped,
             *id,
             site.rect.centre,
-            format!(
-                "The landmark {} ({what}) is dropped: {}",
-                label(site),
-                why_dropped(*reason)
-            ),
+            format!("{who} is dropped: {}", why_dropped(*reason, category)),
         ));
     }
     found
@@ -467,7 +511,7 @@ fn categories_without_a_model(
     input: &FindingsInput<'_>,
     index: &BTreeMap<BuildingId, usize>,
 ) -> Vec<Found> {
-    let mut of_category: BTreeMap<&'static str, Vec<(BuildingId, Point)>> = BTreeMap::new();
+    let mut of_category: BTreeMap<Category, Vec<(BuildingId, Point)>> = BTreeMap::new();
     for (id, reason) in &input.built.dropped {
         if *reason != DropReason::NoModel {
             continue;
@@ -482,10 +526,7 @@ fn categories_without_a_model(
             .sites
             .get(i)
             .map_or((0.0, 0.0), |site| site.rect.centre);
-        of_category
-            .entry(category.id())
-            .or_default()
-            .push((*id, at));
+        of_category.entry(category).or_default().push((*id, at));
     }
     let mut found = Vec::new();
     for (category, mut buildings) in of_category {
@@ -507,12 +548,14 @@ fn categories_without_a_model(
             n => format!("{n} buildings"),
         };
         let are = if buildings.len() == 1 { "is" } else { "are" };
+        let clauses = no_model_clause(Some(category));
         found.push(told(
             Rule::BuildingCategoryWithoutModel,
             first,
             at,
             format!(
-                "{count} of the category {category} {are} dropped, as no model of it is in the install: {}{rest}",
+                "{count} of the category {} {are} dropped, as {clauses}: {}{rest}",
+                category.id(),
                 named.join(", ")
             ),
         ));

@@ -741,20 +741,28 @@ and in no road view, so the editor does not list them either. A building is told
 **`landmark_dropped` (warning)**
 A landmark, or a building you asked for under `[[wanted]]`, is not built: there was no room for it among the roads,
 the water and the other buildings, nowhere within its reach was ground that takes it, or no model of what it is in
-the install. The finding names the building, what it is and why.
+the install. The finding names the building, what it is in the words of a person (`a railway station`, `an office
+building`) and why; one you asked for is told as `The building way/7 (a house) that you want back`, one that is a
+landmark by itself as `The landmark ...`.
 
 **`building_no_free_entrance` (warning)**
-No door of a building has free ground in front of it: a rail bed, water, a bridge deck, another building or a model
-you placed is in front of each of them. It is built all the same; move what stands in front of a door.
+No door of a building has free ground in front of it. The finding names what stands there: `water`, `a rail bed`, `a
+bridge deck`, `the building way/8`, `another part of it` or `a model the user placed`. A road is no obstacle, houses
+stand along roads on purpose, and neither is the ground of an island in a lake. It is built all the same; move what
+stands in front of a door.
 
 **`building_pad_at_limit` (warning)**
-The ground under a building and 1.5 m around it was moved nearly as far as a house may be moved (2.5 m, and 4 m for
-a landmark or a building you placed): the site is steep or a neighbour is close. The finding gives the metres and the
-limit; a steeper one may be refused altogether.
+The ground under a building and 1.5 m around it was moved to within 10 cm of what a house may be moved (2.4 m of
+2.5 m, and 3.9 m of 4 m for a landmark or a building you placed): the site is steep or a neighbour is close. The
+finding gives the metres and the limit; a steeper one may be refused altogether. Pads that are moved less than that
+are no finding, as the ground of a slope is shaped up to its limit by design; how many were is `earth.near_limit` in
+`build/report.json`, the buildings moved by more than 0.5 m below their limit.
 
 **`building_category_without_model` (warning)**
-Buildings of a category are dropped because the install has no model of it (a hospital, a station, ...). The finding
-names the category, how many of it were dropped and the first of their ids; one finding per category.
+Buildings of a category are dropped because the install has no model of it, nor of a category near it (a school falls
+back to the models of an office building, a railway station to none). A palace is built of the models of its parts and
+says so, and a ruin that was no castle gets no model at all. The finding names the category, how many of it were
+dropped and the first of their ids; one finding per category.
 
 **`building_model_missing` (warning)**
 An edit names a model that is in no archive of the game or of the project's mods, for a building that OpenStreetMap
