@@ -39,7 +39,7 @@ pub use ground::{
     EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, PAD_M, Placed,
     ROAD_HOLD_M, SLOPE, SLOPE_REACH_M, Seat, check, held_ground, move_max_m, pads_moved,
 };
-pub use group::{Group, GroupKind, Role, groups, roles};
+pub use group::{GROUP_M, Group, GroupKind, Role, apart_m, groups, groups_at, roles};
 pub use models::{
     LEAST_OF_REAL, MOST_OF_REAL, ModelSet, Part, Standing, category, fits, neighbours, palace,
     provisional, shorter, smaller, smaller_palace, stand_ins, touching, vary, whole,

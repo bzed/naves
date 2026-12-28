@@ -12,6 +12,8 @@
 //! `cargo run --release -p naves-export --example building-check models <project dir>`
 //! `cargo run --release -p naves-export --example building-check heights <project dir>`
 //! `cargo run --release -p naves-export --example building-check place <project dir>`
+//! `cargo run --release -p naves-export --example building-check groups <project dir>`
+//! `cargo run --release -p naves-export --example building-check town-heights <project dir> [picture dir]`
 //!
 //! `walls` is what the buildings change around them and what the build says of them: one build of the project with the
 //! buildings, the power lines and the vegetation on, and the figures of the driveways that end at a wall, the wires over
@@ -29,6 +31,22 @@
 //! `heights` gives every main building a height (design 6.8) where it is on the map, alone, with all ground free (no
 //! roads), and counts by kind of group those that need no earth, some, or get none; a refused one is tried up to
 //! 30 m away, then with lower and smaller models.
+//!
+//! `groups` is the size of the groups of design 6.3 at 40, 45, 50, 55 and 60 m real, without a build and without the
+//! DayZ tools: how many groups of each kind and how many buildings they hold, the ten largest with the places of
+//! OpenStreetMap in them and their extent, and of the groups at 55 m those that hold two places, with the distance
+//! below which each would part and what that distance does to the rest of the map.
+//!
+//! `town-heights` is the heights beside the streets of villages and towns (design 6.7 and 6.8, section 7). It builds
+//! the map as `place` does and, for every main building of a village or a town whose wall is within 40 m real of a
+//! small street, sets its model as the plan would give it at 2, 3, 4, 6, 8 and 10 map metres from the edge of the
+//! street as built to the wall, on the side it really stands on, its walls along the street and its door to it as
+//! `best_yaw` decides, and gives it a height with `Ground::seat` against the ground the roads hold, alone. It counts
+//! by the grade of the street at the foot point and by the slope of the ground across it how many find a height, the
+//! first setting that does, and what the refused ones would need; the ones whose outline lies on another road, rail,
+//! water or lot are counted apart, as that is a matter of room and not of height. With a picture dir it also writes
+//! three pictures from above (SVG, and PNG where a converter is there): Berchtesgaden, Schönau am Königssee and the
+//! largest village of the map.
 //!
 //! `sites` reads and groups the buildings of the project's copy of OpenStreetMap (design 6.3; without the user's
 //! edits, and without the DayZ tools) and prints how many there are, what is left out and the groups and roles.
@@ -80,18 +98,20 @@ use naves_core::buildings::network::{
 };
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built, Category,
-    DropReason, EarthReport, Fault, Ground, Group, GroupKind, MOVE_MAX_M, ModelSet, NoHeight, Part,
-    PlaceInput, Placed, PlacedBuilding, PlanInput, ReadSites, Role, Site, Standing, UserSites,
-    check, check_built, fits, groups, held_ground, place, plan, provisional, read_sites, roles,
-    shorter, smaller, whole,
+    DropReason, EarthReport, Fault, GROUP_M, Ground, Group, GroupKind, MOVE_MAX_M, ModelSet,
+    NoHeight, Obstacle, Part, PlaceInput, Placed, PlacedBuilding, PlanInput, ReadSites, Role, Seat,
+    Site, Space, Standing, UserSites, apart_m, best_yaw, category, check, check_built, fits,
+    footprint, groups, groups_at, held_ground, place, plan, provisional, read_sites, roles,
+    shorter, smaller, stand_ins, touching, whole, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
+use naves_core::checks::PieceCheck;
 use naves_core::dem::Dem;
 use naves_core::edits::apply::apply_way_edits;
 use naves_core::edits::ways::WayEdits;
 use naves_core::features::{Feature, FeatureKind, road_features, small_streets};
 use naves_core::fill::rng::hash_of;
-use naves_core::flat::{Rect, segment_distance};
+use naves_core::flat::{Point, Rect, hull, segment_distance};
 use naves_core::heightmap::{Heightmap, MapGeo, build_heightmap};
 use naves_core::lot::LotArea;
 use naves_core::lot::areas;
@@ -99,7 +119,7 @@ use naves_core::netclean::components;
 use naves_core::objects::PlacedObject;
 use naves_core::osm::{RawWay, assemble, land_from, ways_from};
 use naves_core::osmcopy::project_data;
-use naves_core::project::Project;
+use naves_core::project::{Project, Scale};
 use naves_core::rail::point_along;
 use naves_core::roadnet::{RoadGraph, build_graph, chains, polyline_length, split_rails};
 use naves_core::stop::Stop;
@@ -113,7 +133,7 @@ use naves_formats::osm::OsmData;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir> | walls <project dir>";
+const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir> | walls <project dir> | groups <project dir> | town-heights <project dir> [picture dir]";
 
 /// A piece further from its line than this is off it, in metres.
 const OFF_LINE_M: f64 = 4.0;
@@ -714,6 +734,12 @@ fn main() -> Result<()> {
     }
     if command == "walls" {
         return walls(Path::new(&dir));
+    }
+    if command == "groups" {
+        return group_sizes(Path::new(&dir));
+    }
+    if command == "town-heights" {
+        return town_heights(Path::new(&dir), args.next().as_deref().map(Path::new));
     }
     if command != "streets" {
         return Err(USAGE.into());
@@ -2438,6 +2464,1582 @@ fn write_dump(dir: &Path, name: &str, out: &Generated, first: &Generated) -> Res
     Ok(())
 }
 
+// ---------------------------------------------------------------------------------------------
+// The sizes of the groups and the places they hold (design 6.3 and section 7).
+// ---------------------------------------------------------------------------------------------
+
+/// The group distances measured, in real metres: the one of [`GROUP_M`] and one step either way.
+const GROUP_DISTANCES: [f64; 5] = [40.0, 45.0, 50.0, 55.0, 60.0];
+
+/// A place counts for a group up to this far from one of its buildings, in real metres.
+const PLACE_NEAR_M: f64 = 100.0;
+
+/// The `place` values that name a settlement. A group that holds two of them may join two places.
+const SETTLEMENTS: [&str; 7] = [
+    "city",
+    "town",
+    "village",
+    "hamlet",
+    "suburb",
+    "neighbourhood",
+    "quarter",
+];
+
+/// A place of OpenStreetMap as the map draws it: a node with `place` and a name.
+struct Place {
+    /// The name as OpenStreetMap spells it.
+    name: String,
+    /// The value of `place`, e.g. `village`.
+    kind: String,
+    /// Where it is, in real metres.
+    at: Point,
+}
+
+/// The `place` nodes of `data` that have a name and lie on the map, in real metres from its south-west corner.
+fn places_of(data: &OsmData, frame: &MapGeo, project: &Project) -> Vec<Place> {
+    let map_m = project.map_size_m();
+    let horizontal = project.scale.horizontal;
+    let mut out = Vec::new();
+    for node in data.nodes.values() {
+        let (Some(kind), Some(name)) = (node.tags.get("place"), node.tags.get("name")) else {
+            continue;
+        };
+        let name = name.trim();
+        let Ok((x, y)) = frame.to_map(node.lat, node.lon) else {
+            continue;
+        };
+        let on_map = |v: f64| v.is_finite() && (0.0..=map_m).contains(&v);
+        if name.is_empty() || !on_map(x) || !on_map(y) {
+            continue;
+        }
+        out.push(Place {
+            name: name.to_string(),
+            kind: kind.clone(),
+            at: (x / horizontal, y / horizontal),
+        });
+    }
+    out
+}
+
+/// Whether `p` lies inside the ring `ring`, which does not repeat its first point.
+fn inside(ring: &[Point], p: Point) -> bool {
+    let mut within = false;
+    let mut previous = ring.last().copied();
+    for point in ring {
+        let Some(before) = previous else { break };
+        if (point.1 > p.1) != (before.1 > p.1)
+            && p.0 < (before.0 - point.0) * (p.1 - point.1) / (before.1 - point.1) + point.0
+        {
+            within = !within;
+        }
+        previous = Some(*point);
+    }
+    within
+}
+
+/// How far `p` is from the rectangle `rect`, 0 inside it.
+fn away_from(rect: &Rect, p: Point) -> f64 {
+    let length = rect.along.0.hypot(rect.along.1);
+    let (east, north) = if length > 0.0 && length.is_finite() {
+        (rect.along.0 / length, rect.along.1 / length)
+    } else {
+        (1.0, 0.0)
+    };
+    let (dx, dy) = (p.0 - rect.centre.0, p.1 - rect.centre.1);
+    let out_along = (dx * east + dy * north).abs() - rect.half.0.max(0.0);
+    let out_across = (dy * east - dx * north).abs() - rect.half.1.max(0.0);
+    out_along.max(0.0).hypot(out_across.max(0.0))
+}
+
+/// The real rectangle of `site`, in real metres from the south-west corner of the map.
+fn real_rect(site: &Site, scale: &Scale) -> Rect {
+    let horizontal = scale.horizontal;
+    Rect {
+        centre: (
+            site.rect.centre.0 / horizontal,
+            site.rect.centre.1 / horizontal,
+        ),
+        ..site.rect
+    }
+}
+
+/// The places that lie in the hull of the buildings of `group` or within [`PLACE_NEAR_M`] of one of them: the
+/// settlements first, by kind and name, then how many other places there are.
+fn group_places<'a>(
+    sites: &[Site],
+    group: &Group,
+    scale: &Scale,
+    places: &'a [Place],
+) -> (Vec<&'a Place>, usize) {
+    let rects: Vec<Rect> = group
+        .members
+        .iter()
+        .filter_map(|&i| sites.get(i))
+        .map(|site| real_rect(site, scale))
+        .collect();
+    let corners: Vec<Point> = rects.iter().flat_map(Rect::corners).collect();
+    let outline = hull(&corners);
+    let (mut named, mut other) = (Vec::new(), 0_usize);
+    for place in places {
+        let near = inside(&outline, place.at)
+            || rects
+                .iter()
+                .any(|rect| away_from(rect, place.at) <= PLACE_NEAR_M);
+        if !near {
+            continue;
+        }
+        if SETTLEMENTS.contains(&place.kind.as_str()) {
+            named.push(place);
+        } else {
+            other += 1;
+        }
+    }
+    named.sort_by(|a, b| {
+        a.kind
+            .cmp(&b.kind)
+            .then(a.name.cmp(&b.name))
+            .then(a.at.0.total_cmp(&b.at.0))
+    });
+    (named, other)
+}
+
+/// The width and height of the bounding box of the middle of `members` in reality, in metres.
+fn extent_m(sites: &[Site], members: &[usize], scale: &Scale) -> (f64, f64) {
+    let mut low = (f64::INFINITY, f64::INFINITY);
+    let mut high = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for site in members.iter().filter_map(|&i| sites.get(i)) {
+        let at = real_rect(site, scale).centre;
+        low = (low.0.min(at.0), low.1.min(at.1));
+        high = (high.0.max(at.0), high.1.max(at.1));
+    }
+    if low.0.is_finite() && high.0.is_finite() {
+        (high.0 - low.0, high.1 - low.1)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+/// How many places of different names `named` holds.
+fn unique_names(named: &[&Place]) -> usize {
+    let mut distinct: Vec<&str> = named.iter().map(|place| place.name.as_str()).collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    distinct.len()
+}
+
+/// The names of the places of `group` for a line of a table.
+fn place_words(named: &[&Place], other: usize) -> String {
+    let mut words: Vec<String> = named
+        .iter()
+        .map(|place| format!("{} ({})", place.name, place.kind))
+        .collect();
+    if other > 0 {
+        words.push(format!("{other} other places"));
+    }
+    if words.is_empty() {
+        "no place".to_string()
+    } else {
+        words.join(", ")
+    }
+}
+
+/// The sizes of the groups of the project's buildings at [`GROUP_DISTANCES`] (design 6.3, section 7): how many there
+/// are of each kind and how many buildings they hold, the ten largest with the places in them, and the distance that
+/// would part a group which holds two places.
+fn group_sizes(dir: &Path) -> Result<()> {
+    let project = Project::load(dir)?;
+    let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
+    let frame = MapGeo::new(&project)?;
+    let read = read_sites(&data, &frame, &project.scale);
+    let places = places_of(&data, &frame, &project);
+    let sites = &read.sites;
+    println!(
+        "buildings: {}, place nodes: {}; the constant of `groups` is {GROUP_M} m",
+        sites.len(),
+        places.len()
+    );
+    let kinds = [
+        GroupKind::Single,
+        GroupKind::Farm,
+        GroupKind::Village,
+        GroupKind::Town,
+    ];
+    for &distance in &GROUP_DISTANCES {
+        let started = Instant::now();
+        let found = groups_at(sites, &project.scale, distance);
+        let mut counts: Vec<(usize, usize)> = vec![(0, 0); kinds.len()];
+        for group in &found {
+            let slot = kinds
+                .iter()
+                .position(|k| *k == group.kind)
+                .unwrap_or_default();
+            if let Some(entry) = counts.get_mut(slot) {
+                entry.0 += 1;
+                entry.1 += group.members.len();
+            }
+        }
+        let mut with_two = 0;
+        let mut largest: Vec<&Group> = found.iter().collect();
+        largest.sort_by(|a, b| {
+            b.members
+                .len()
+                .cmp(&a.members.len())
+                .then(a.members.first().cmp(&b.members.first()))
+        });
+        let mut lines: Vec<String> = Vec::new();
+        for group in largest.iter().take(10) {
+            let (yes, other) = group_places(sites, group, &project.scale, &places);
+            with_two += usize::from(yes.len() > 1);
+            let (wide, tall) = extent_m(sites, &group.members, &project.scale);
+            lines.push(format!(
+                "  {:5} buildings  {:?}  {:5.0} x {:5.0} m  {}",
+                group.members.len(),
+                group.kind,
+                wide,
+                tall,
+                place_words(&yes, other)
+            ));
+        }
+        let rows: Vec<String> = kinds
+            .iter()
+            .zip(&counts)
+            .map(|(kind, (groups, buildings))| format!("{kind:?} {groups}/{buildings}"))
+            .collect();
+        println!(
+            "\n== at {distance:.0} m: {} groups in {:.3} s; (groups, buildings) {}",
+            found.len(),
+            started.elapsed().as_secs_f64(),
+            rows.join(", ")
+        );
+        println!("   the ten largest (buildings, kind, extent in real metres, places):");
+        for line in lines {
+            println!("{line}");
+        }
+        println!("   of the ten largest, with more than one place: {with_two}");
+    }
+    print_parting(sites, &places, &project);
+    Ok(())
+}
+
+/// What the build measured on the road piece nearest to `at`: its grade over 12.5 m, its fall across, and the side
+/// slope of the ground as it was. NaN where there is no piece.
+fn piece_at(pieces: &[PieceCheck], at: Point) -> (f64, f64, f64) {
+    let near = pieces
+        .iter()
+        .map(|piece| {
+            let (_, away) = nearest_on_segment(at, piece.start, piece.end);
+            (away, piece)
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    near.map_or((f64::NAN, f64::NAN, f64::NAN), |(_, piece)| {
+        (piece.grade, piece.cross_fall, piece.side_slope)
+    })
+}
+
+/// The building of `group` nearest to `place`, in real metres.
+fn nearest_building(sites: &[Site], group: &Group, place: &Place, scale: &Scale) -> Option<usize> {
+    group
+        .members
+        .iter()
+        .copied()
+        .filter_map(|i| {
+            let site = sites.get(i)?;
+            Some((i, away_from(&real_rect(site, scale), place.at)))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+        .map(|(i, _)| i)
+}
+
+/// The groups at [`GROUP_M`] that hold more than one settlement place, and how far the constant has to fall before
+/// each pair of places parts: which places they are, the distance, and what just below the largest of them does to the
+/// rest of the map.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a developer tool: the pairs of places, the distance, and what it does to the map"
+)]
+fn print_parting(sites: &[Site], places: &[Place], project: &Project) {
+    let found = groups_at(sites, &project.scale, GROUP_M);
+    let mut pairs: Vec<(f64, &Group, &Place, &Place)> = Vec::new();
+    for group in &found {
+        let (named, _) = group_places(sites, group, &project.scale, places);
+        if unique_names(&named) < 2 {
+            continue;
+        }
+        for (at, one) in named.iter().enumerate() {
+            for other in named.iter().skip(at + 1) {
+                if one.name == other.name {
+                    continue;
+                }
+                let (Some(a), Some(b)) = (
+                    nearest_building(sites, group, one, &project.scale),
+                    nearest_building(sites, group, other, &project.scale),
+                ) else {
+                    continue;
+                };
+                let apart = apart_m(sites, &group.members, a, b, &project.scale);
+                pairs.push((apart, group, one, other));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let joined = unique_names_of(&pairs);
+    println!(
+        "\n== at {GROUP_M} m, {} groups hold more than one place: {} of them, {} pairs of two places",
+        found.len(),
+        joined,
+        pairs.len()
+    );
+    println!("   the pairs that part first (distance, buildings of the group, the two places):");
+    for (apart, group, one, other) in pairs.iter().take(WORST) {
+        println!(
+            "  {apart:6.2} m  {:5} buildings  {} ({}) and {} ({})",
+            group.members.len(),
+            one.name,
+            one.kind,
+            other.name,
+            other.kind
+        );
+    }
+    let Some((apart, group, one, other)) = pairs.first() else {
+        return;
+    };
+    println!(
+        "   the largest distance that parts two places is {apart:.2} m: {} and {} stand together up to it, in a \
+         group of {} buildings",
+        one.name,
+        other.name,
+        group.members.len()
+    );
+    let below = *apart - 0.1;
+    let lower = groups_at(sites, &project.scale, below);
+    let parts: Vec<&Group> = lower
+        .iter()
+        .filter(|small| group.members.iter().any(|i| small.members.contains(i)))
+        .collect();
+    println!(
+        "   just below it, at {below:.2} m, that group is {} parts:",
+        parts.len()
+    );
+    for part in &parts {
+        let (yes, other) = group_places(sites, part, &project.scale, places);
+        println!(
+            "     {:5} buildings: {}",
+            part.members.len(),
+            place_words(&yes, other)
+        );
+    }
+    let parting: Vec<(f64, &Group, &Place, &Place)> = pairs
+        .iter()
+        .filter(|(was, _, _, _)| *was < below)
+        .map(|&(was, group, one, other)| (was, group, one, other))
+        .collect();
+    println!(
+        "   at {below:.2} m the map has {} groups (was {}); {} of the {} pairs part, in {} groups:",
+        lower.len(),
+        found.len(),
+        parting.len(),
+        pairs.len(),
+        unique_names_of(&parting)
+    );
+    let kinds = [
+        GroupKind::Single,
+        GroupKind::Farm,
+        GroupKind::Village,
+        GroupKind::Town,
+    ];
+    let by_kind = |list: &[Group]| -> String {
+        kinds
+            .iter()
+            .map(|kind| {
+                let n = list.iter().filter(|g| g.kind == *kind).count();
+                format!("{kind:?} {n}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    println!("   by kind at {GROUP_M} m: {}", by_kind(&found));
+    println!("   by kind at {below:.2} m: {}", by_kind(&lower));
+}
+
+/// How many groups the pairs in `pairs` are in.
+fn unique_names_of<T>(pairs: &[(f64, &Group, T, T)]) -> usize {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (_, group, _, _) in pairs {
+        if !groups.iter().any(|seen| seen == &group.members) {
+            groups.push(group.members.clone());
+        }
+    }
+    groups.len()
+}
+
+// ---------------------------------------------------------------------------------------------
+// The heights beside the streets of villages and towns (design 6.7, 6.8 and section 7).
+// ---------------------------------------------------------------------------------------------
+
+/// How far from the edge of a street to the wall a house beside it is tried, in map metres.
+const SETBACKS_M: [f64; 6] = [2.0, 3.0, 4.0, 6.0, 8.0, 10.0];
+
+/// A main building of a village or a town is beside a street up to this far from its wall, in real metres.
+const BESIDE_M: f64 = 40.0;
+
+/// The stretch of a street over which its grade counts, in map metres.
+const GRADE_M: f64 = 20.0;
+
+/// The width over which the slope of the ground across a street is measured, in map metres.
+const CROSS_M: f64 = 10.0;
+
+/// How far along its street a refused building is tried, in map metres.
+const ALONG_TRY_M: f64 = 10.0;
+
+/// The earth a refused building is allowed where the question is how much it would need, in metres.
+const LIFTED_M: f64 = 100.0;
+
+/// The bounds of the classes of the grade of a street, in percent: 0-5, 5-8, 8-10, 10-15, over 15.
+const GRADE_BOUNDS: [f64; 4] = [5.0, 8.0, 10.0, 15.0];
+/// Their names.
+const GRADE_NAMES: [&str; 5] = ["0-5 %", "5-8 %", "8-10 %", "10-15 %", "over 15 %"];
+
+/// The bounds of the classes of the slope of the ground across a street, in percent: 0-10, 10-20, 20-30, over 30.
+const CROSS_BOUNDS: [f64; 3] = [10.0, 20.0, 30.0];
+/// Their names.
+const CROSS_NAMES: [&str; 4] = ["0-10 %", "10-20 %", "20-30 %", "over 30 %"];
+
+/// The side of a picture from above, in map metres.
+const PICTURE_M: f64 = 700.0;
+/// Its width in pixels.
+const PICTURE_PX: u32 = 1600;
+/// The distance between two contour lines of a picture, in metres.
+const CONTOUR_M: f64 = 10.0;
+/// Every so many contour lines one is drawn darker.
+const HEAVY_CONTOUR: f64 = 5.0;
+
+/// The number of the class of `value` among the classes parted by `bounds`.
+fn class_of(value: f64, bounds: &[f64]) -> usize {
+    bounds.iter().take_while(|bound| value >= **bound).count()
+}
+
+/// The `share` percent point of `values`, which are sorted.
+fn percent_of(values: &[f64], share: usize) -> f64 {
+    let at = values.len().saturating_sub(1) * share / 100;
+    values.get(at).copied().unwrap_or(0.0)
+}
+
+/// `part` of `all` in percent.
+fn share_of(part: usize, all: usize) -> f64 {
+    if all == 0 {
+        0.0
+    } else {
+        100.0 * part as f64 / all as f64
+    }
+}
+
+/// Whether a road is one of the small streets of design 6.6, rule 1: `residential`, `living_street`, `service` and
+/// `unclassified`, built 7 m wide.
+fn is_small_street(kind: &FeatureKind) -> bool {
+    match *kind {
+        FeatureKind::Road {
+            small_street,
+            unclassified,
+            ..
+        } => small_street || unclassified,
+        _ => false,
+    }
+}
+
+/// The point of the segment `a`-`b` nearest to `p`, and how far it is from `p`.
+fn nearest_on_segment(p: Point, a: Point, b: Point) -> (Point, f64) {
+    let way = (b.0 - a.0, b.1 - a.1);
+    let square = way.0 * way.0 + way.1 * way.1;
+    let t = if square > 0.0 {
+        (((p.0 - a.0) * way.0 + (p.1 - a.1) * way.1) / square).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let at = (a.0 + way.0 * t, a.1 + way.1 * t);
+    (at, (p.0 - at.0).hypot(p.1 - at.1))
+}
+
+/// The point `along_m` metres along the polyline `run` from its start, clamped to its ends.
+fn point_at(run: &[Point], along_m: f64) -> Point {
+    let Some(&first) = run.first() else {
+        return (0.0, 0.0);
+    };
+    let mut left = along_m.max(0.0);
+    for pair in run.windows(2) {
+        let [a, b] = *pair else { continue };
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        if left <= length && length > 0.0 {
+            let t = left / length;
+            return (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+        }
+        left -= length;
+    }
+    run.last().copied().unwrap_or(first)
+}
+
+/// Where a building touches the street it stands beside.
+#[derive(Debug, Clone, Copy)]
+struct Foot {
+    /// The nearest point of the centre line, in map metres.
+    at: Point,
+    /// The unit direction of the street there.
+    along: Point,
+    /// How far the building's middle is from the centre line, in map metres.
+    away_m: f64,
+    /// The run of the street the point is on.
+    run: usize,
+    /// How far along that run the point is, in map metres.
+    along_run_m: f64,
+}
+
+/// A small street as built: the runs of its centre line and half its width.
+struct SmallStreet<'a> {
+    /// The runs of the centre line as built, in map metres.
+    runs: &'a [Vec<Point>],
+    /// Half its width, in map metres.
+    half_m: f64,
+}
+
+/// The nearest point of `street` to `at`; None without a run of two points.
+fn foot_on(street: &SmallStreet<'_>, at: Point) -> Option<Foot> {
+    let mut best: Option<Foot> = None;
+    for (number, run) in street.runs.iter().enumerate() {
+        let mut behind = 0.0;
+        for pair in run.windows(2) {
+            let [a, b] = *pair else { continue };
+            let length = (b.0 - a.0).hypot(b.1 - a.1);
+            if length > 0.0 {
+                let (point, away_m) = nearest_on_segment(at, a, b);
+                let side = ((b.0 - a.0) / length, (b.1 - a.1) / length);
+                let along_m = behind + ((point.0 - a.0) * side.0 + (point.1 - a.1) * side.1);
+                if away_m.is_finite() && best.as_ref().is_none_or(|was| away_m < was.away_m) {
+                    best = Some(Foot {
+                        at: point,
+                        along: side,
+                        away_m,
+                        run: number,
+                        along_run_m: along_m,
+                    });
+                }
+            }
+            behind += length;
+        }
+    }
+    best
+}
+
+/// The grade of the street at `foot` over [`GRADE_M`] map metres, in percent.
+fn grade_at(map: &Heightmap, runs: &[Vec<Point>], foot: &Foot) -> f64 {
+    let Some(run) = runs.get(foot.run) else {
+        return 0.0;
+    };
+    let back = point_at(run, foot.along_run_m - GRADE_M / 2.0);
+    let forth = point_at(run, foot.along_run_m + GRADE_M / 2.0);
+    let over = (forth.0 - back.0).hypot(forth.1 - back.1);
+    if over <= 1e-6 {
+        return 0.0;
+    }
+    let rise = map.sample_game(forth.0, forth.1) - map.sample_game(back.0, back.1);
+    (rise / over * 100.0).abs()
+}
+
+/// The slope of the ground across the street at `foot`, over [`CROSS_M`] either way, in percent.
+fn cross_at(map: &Heightmap, foot: &Foot) -> f64 {
+    let out = (-foot.along.1, foot.along.0);
+    let at = |way: f64| (foot.at.0 + out.0 * way, foot.at.1 + out.1 * way);
+    let (a, b) = (at(-CROSS_M), at(CROSS_M));
+    (map.sample_game(b.0, b.1) - map.sample_game(a.0, a.1)).abs() / (2.0 * CROSS_M) * 100.0
+}
+
+/// How far the middle of `rect` is from the wall across the unit direction `out`.
+fn across_half(rect: &Rect, out: Point) -> f64 {
+    let length = rect.along.0.hypot(rect.along.1);
+    let (east, north) = if length > 0.0 && length.is_finite() {
+        (rect.along.0 / length, rect.along.1 / length)
+    } else {
+        (1.0, 0.0)
+    };
+    let along = (east * out.0 + north * out.1).abs();
+    let across = (north * out.0 - east * out.1).abs();
+    along * rect.half.0.max(0.0) + across * rect.half.1.max(0.0)
+}
+
+/// What the heights beside a street came to for one main building of a village or a town.
+struct Beside<'a> {
+    /// Its index into the sites.
+    site: usize,
+    /// Its model, as the plan would give it.
+    model: &'a BuildingModel,
+    /// The runs of the centre line of its street, and half the street's width.
+    runs: &'a [Vec<Point>],
+    half_m: f64,
+    /// Where it touches the street and which side it is on.
+    foot: Foot,
+    /// The unit direction from the street to the building.
+    out: Point,
+    /// The turn of its model, chosen once at the nearest setting.
+    turn: f64,
+    /// The grade of the street at the foot point, in percent.
+    grade_pct: f64,
+    /// The slope of the ground across the street there, in percent.
+    cross_pct: f64,
+    /// Whether its outline at its first place lies on another road, a rail bed, water or a lot.
+    no_room: bool,
+    /// The seat at each of [`SETBACKS_M`].
+    seats: Vec<Option<Seat>>,
+    /// Why it has none at each of [`SETBACKS_M`]; `None` where it has one.
+    why: Vec<Option<NoHeight>>,
+    /// Where it would stand, for the pictures.
+    rect: Rect,
+}
+
+impl<'a> Beside<'a> {
+    /// The same building with another model, for the models that may stand in (design 6.5, Ruling 64).
+    fn with_model(&self, model: &'a BuildingModel) -> Beside<'a> {
+        Beside {
+            site: self.site,
+            model,
+            runs: self.runs,
+            half_m: self.half_m,
+            foot: self.foot,
+            out: self.out,
+            turn: self.turn,
+            grade_pct: self.grade_pct,
+            cross_pct: self.cross_pct,
+            no_room: self.no_room,
+            seats: Vec::new(),
+            why: Vec::new(),
+            rect: self.rect,
+        }
+    }
+
+    /// The first of [`SETBACKS_M`] that gives it a seat, and whether that shapes the ground.
+    fn first_seat(&self) -> Option<(usize, bool)> {
+        self.seats
+            .iter()
+            .enumerate()
+            .find_map(|(at, seat)| Some((at, seat.as_ref()?.shaped)))
+    }
+
+    /// Where its wall stands at `setback` metres from the edge of its street.
+    fn at_setback(&self, from: Point, out: Point, setback: f64) -> (Placed<'_>, Rect) {
+        let axes = footprint(&self.model.shape, (0.0, 0.0), self.turn);
+        let halfway = self.half_m + setback + across_half(&axes, out);
+        let centre = (from.0 + out.0 * halfway, from.1 + out.1 * halfway);
+        let rect = footprint(&self.model.shape, centre, self.turn);
+        (
+            Placed {
+                model: self.model,
+                at: zero_at(&self.model.shape, centre, self.turn),
+                yaw: self.turn,
+            },
+            rect,
+        )
+    }
+}
+
+/// Prints how many buildings of each class have a seat at each setting and at any.
+fn seats_by_class(
+    title: &str,
+    list: &[&Beside<'_>],
+    bounds: &[f64],
+    names: &[&str],
+    value: impl Fn(&Beside<'_>) -> f64,
+) {
+    let classes = names.len();
+    let mut count = vec![0_usize; classes];
+    let mut each = vec![vec![0_usize; SETBACKS_M.len()]; classes];
+    let mut any = vec![0_usize; classes];
+    for beside in list {
+        let class = class_of(value(beside), bounds).min(classes.saturating_sub(1));
+        if let Some(slot) = count.get_mut(class) {
+            *slot += 1;
+        }
+        for (at, seat) in beside.seats.iter().enumerate() {
+            if seat.is_some()
+                && let Some(slot) = each.get_mut(class).and_then(|row| row.get_mut(at))
+            {
+                *slot += 1;
+            }
+        }
+        if beside.first_seat().is_some()
+            && let Some(slot) = any.get_mut(class)
+        {
+            *slot += 1;
+        }
+    }
+    let distances: Vec<String> = SETBACKS_M.iter().map(|d| format!("{d:.0}")).collect();
+    println!(
+        "{title}: buildings, and the share with a seat at {} m from the edge of the street to the wall, then at any",
+        distances.join(", ")
+    );
+    for (class, name) in names.iter().enumerate() {
+        let all = count.get(class).copied().unwrap_or(0);
+        let shares: Vec<String> = (0..SETBACKS_M.len())
+            .map(|at| {
+                let hit = each
+                    .get(class)
+                    .and_then(|row| row.get(at))
+                    .copied()
+                    .unwrap_or(0);
+                format!("{:3.0}", share_of(hit, all))
+            })
+            .collect();
+        let yes = any.get(class).copied().unwrap_or(0);
+        println!(
+            "  {name:<10} {all:>6}; seats {}; at any {:3.0} %; none {:3.0} %",
+            shares.join(" "),
+            share_of(yes, all),
+            share_of(all.saturating_sub(yes), all)
+        );
+    }
+}
+
+/// Gives every main building of a village or a town beside a small street its heights at [`SETBACKS_M`] (design
+/// 6.8), alone and with the ground held by the roads as built, and counts what that comes to by the grade of the
+/// street and by the slope of the ground across it.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a developer tool: one measurement of a whole map, its tables and its pictures"
+)]
+fn town_heights(dir: &Path, pictures: Option<&Path>) -> Result<()> {
+    let project = Project::load(dir)?;
+    let tools = Tools::locate()?;
+    let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
+    let frame = MapGeo::new(&project)?;
+    eprintln!("reading the roads and the buildings");
+    let inputs = inputs(dir, &project, &data, &frame)?;
+    eprintln!("building the map");
+    let started = Instant::now();
+    let stages = Stages {
+        small_streets: true,
+        water: true,
+        keep_surroundings: true,
+        ..Stages::NO_PLANTS
+    };
+    let out = generate_with(dir, &project, &tools, stages, &|_| {})?;
+    println!("map built in {:.0} s", started.elapsed().as_secs_f64());
+    let around = out.surroundings.as_ref().ok_or("no surroundings")?;
+    let sites = &inputs.read.sites;
+    let found = groups(sites, &project.scale);
+    let all_roles = roles(sites, &found, &project.scale);
+    let touches = touching(sites, &found, &all_roles, &project.scale);
+    let mut kind_of: Vec<GroupKind> = vec![GroupKind::Single; sites.len()];
+    for group in &found {
+        for &i in &group.members {
+            if let Some(slot) = kind_of.get_mut(i) {
+                *slot = group.kind;
+            }
+        }
+    }
+    let catalog = BuildingCatalog::open(&tools.dayz_server, &tools.cache_dir)?;
+    let models = catalog.models();
+    let set = ModelSet::new(models);
+    let seed = project.buildings.seed;
+    let small: BTreeSet<&str> = inputs
+        .features
+        .iter()
+        .filter(|feature| is_small_street(&feature.kind))
+        .map(|feature| feature.id.as_str())
+        .collect();
+    let streets: Vec<SmallStreet<'_>> = around
+        .lines
+        .iter()
+        .filter(|line| line.kind == MapKind::Road && small.contains(line.id.as_str()))
+        .map(|line| SmallStreet {
+            runs: &line.built,
+            half_m: line.half_width_m,
+        })
+        .collect();
+    let mut widths: Vec<f64> = streets.iter().map(|street| street.half_m * 2.0).collect();
+    widths.sort_by(f64::total_cmp);
+    println!(
+        "small streets: {} lines, their width median {:.1} m",
+        streets.len(),
+        percent_of(&widths, 50)
+    );
+    let space = Space::new(around, project.map_size_m());
+    let fixed = held_ground(&out.heightmap, around);
+    let ground = Ground::new(&out.heightmap, &fixed);
+    let horizontal = project.scale.horizontal;
+    let mut beside: Vec<Beside<'_>> = Vec::new();
+    let (mut without_model, mut without_street, mut houses) = (0, 0, 0);
+    // what the outlines of the ones without room lie on, by kind
+    let mut room_of: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut faults = 0_usize;
+    let mut world_clock = Instant::now();
+    for (i, site) in sites.iter().enumerate() {
+        let kind = kind_of.get(i).copied().unwrap_or(GroupKind::Single);
+        if !matches!(kind, GroupKind::Village | GroupKind::Town)
+            || all_roles.get(i).copied() != Some(Role::Main)
+        {
+            continue;
+        }
+        houses += 1;
+        // the nearest small street whose edge is within the reach of the wall
+        let room = real_rect(site, &project.scale);
+        let mut best: Option<(usize, Foot, f64)> = None;
+        for (number, street) in streets.iter().enumerate() {
+            let Some(foot) = foot_on(street, site.rect.centre) else {
+                continue;
+            };
+            let wall_to_edge =
+                away_from(&room, (foot.at.0 / horizontal, foot.at.1 / horizontal)) - street.half_m;
+            if wall_to_edge <= BESIDE_M
+                && best
+                    .as_ref()
+                    .is_none_or(|(_, _, near)| wall_to_edge < *near)
+            {
+                best = Some((number, foot, wall_to_edge));
+            }
+        }
+        let Some((number, foot, _)) = best else {
+            without_street += 1;
+            continue;
+        };
+        let Some(street) = streets.get(number) else {
+            continue;
+        };
+        let category_of = category(
+            site,
+            kind,
+            Role::Main,
+            false,
+            touches.get(i).copied().unwrap_or(false),
+        );
+        let standing = Standing {
+            group: kind,
+            role: Role::Main,
+        };
+        let Some(model) = provisional(site, category_of, standing, &set, seed) else {
+            without_model += 1;
+            continue;
+        };
+        // the side the building really stands on, and its turn: the walls along the street, the door to it
+        let across_street = (-foot.along.1, foot.along.0);
+        let towards = (
+            site.rect.centre.0 - foot.at.0,
+            site.rect.centre.1 - foot.at.1,
+        );
+        let side = if across_street.0 * towards.0 + across_street.1 * towards.1 >= 0.0 {
+            across_street
+        } else {
+            (-across_street.0, -across_street.1)
+        };
+        let wall = Rect {
+            centre: foot.at,
+            along: foot.along,
+            half: site.rect.half,
+        };
+        let turn = best_yaw(
+            &model.shape,
+            foot.at,
+            &wall,
+            Some((-side.0, -side.1)),
+            None,
+            &space,
+        );
+        let mut seats = Vec::with_capacity(SETBACKS_M.len());
+        let mut why = Vec::with_capacity(SETBACKS_M.len());
+        let mut outlines: Vec<Rect> = Vec::with_capacity(SETBACKS_M.len());
+        for setback in SETBACKS_M {
+            let (placed, outline) = {
+                let axes = footprint(&model.shape, (0.0, 0.0), turn);
+                let halfway = street.half_m + setback + across_half(&axes, side);
+                let centre = (foot.at.0 + side.0 * halfway, foot.at.1 + side.1 * halfway);
+                (
+                    Placed {
+                        model,
+                        at: zero_at(&model.shape, centre, turn),
+                        yaw: turn,
+                    },
+                    footprint(&model.shape, centre, turn),
+                )
+            };
+            outlines.push(outline);
+            match ground.seat(&[placed], MOVE_MAX_M) {
+                Ok(given) => {
+                    seats.push(Some(given));
+                    why.push(None);
+                }
+                Err(reason) => {
+                    seats.push(None);
+                    why.push(Some(reason));
+                }
+            }
+        }
+        // where it stands: at the nearest setting that has a seat, else at the nearest
+        let first = seats.iter().position(Option::is_some).unwrap_or_default();
+        let rect = outlines.get(first).copied().unwrap_or(Rect {
+            centre: foot.at,
+            ..wall
+        });
+        let on_what: BTreeSet<Obstacle> = space
+            .bumps(&rect, category_of == Category::RowHouse)
+            .into_iter()
+            .filter(|(amount, what)| {
+                matches!(
+                    what,
+                    Obstacle::SmallRoad
+                        | Obstacle::MainRoad
+                        | Obstacle::RailBed
+                        | Obstacle::Water
+                        | Obstacle::Lot
+                ) && *amount > what.distance_m() + 1e-6
+            })
+            .map(|(_, what)| what)
+            .collect();
+        let no_room = !on_what.is_empty();
+        for what in &on_what {
+            let name = match what {
+                Obstacle::MainRoad => "a main road",
+                Obstacle::RailBed => "a rail bed",
+                Obstacle::Water => "water",
+                Obstacle::Lot => "a lot",
+                _ => "a small road",
+            };
+            *room_of.entry(name).or_default() += 1;
+        }
+        // a seat that leaves the ground as it is must be one on the terrain as built
+        if let Some(seat) = seats.first().and_then(Option::as_ref).filter(|s| !s.shaped) {
+            let placed = Placed {
+                model,
+                at: zero_at(&model.shape, rect.centre, turn),
+                yaw: turn,
+            };
+            faults += usize::from(check(&out.heightmap, &[placed], seat.zero_m).is_some());
+        }
+        beside.push(Beside {
+            site: i,
+            model,
+            runs: street.runs,
+            half_m: street.half_m,
+            foot,
+            out: side,
+            turn,
+            grade_pct: grade_at(&out.heightmap, street.runs, &foot),
+            cross_pct: cross_at(&out.heightmap, &foot),
+            no_room,
+            seats,
+            why,
+            rect,
+        });
+        if world_clock.elapsed().as_secs() >= 10 {
+            eprintln!("  {} buildings beside a street", beside.len());
+            world_clock = Instant::now();
+        }
+    }
+    println!(
+        "main buildings of villages and towns: {houses}, beside a small street: {} (no street: {without_street}, \
+         no model: {without_model})",
+        beside.len()
+    );
+    let with_room: Vec<&Beside<'_>> = beside.iter().filter(|b| !b.no_room).collect();
+    println!(
+        "of those without room ({}), the outline lies on: {room_of:?}",
+        beside.len() - with_room.len()
+    );
+    let flat: Vec<&Beside<'_>> = with_room
+        .iter()
+        .copied()
+        .filter(|b| b.grade_pct < 10.0)
+        .collect();
+    println!(
+        "with room: {}, of those beside a street of up to 10 % grade: {}",
+        with_room.len(),
+        flat.len()
+    );
+    seats_by_class(
+        "all of them, by the grade of the street",
+        &beside.iter().collect::<Vec<_>>(),
+        &GRADE_BOUNDS,
+        &GRADE_NAMES,
+        |b| b.grade_pct,
+    );
+    seats_by_class(
+        "those with room, by the grade of the street",
+        &with_room,
+        &GRADE_BOUNDS,
+        &GRADE_NAMES,
+        |b| b.grade_pct,
+    );
+    seats_by_class(
+        "those with room, by the slope of the ground across the street",
+        &with_room,
+        &CROSS_BOUNDS,
+        &CROSS_NAMES,
+        |b| b.cross_pct,
+    );
+    let without: Vec<&Beside<'_>> = flat
+        .iter()
+        .copied()
+        .filter(|b| b.first_seat().is_none())
+        .collect();
+    let refused = without.len();
+    println!(
+        "seats that leave the ground as it is and that `check` faults on the terrain as built: {faults} of {}",
+        beside
+            .iter()
+            .filter(|b| b
+                .seats
+                .first()
+                .and_then(Option::as_ref)
+                .is_some_and(|s| !s.shaped))
+            .count()
+    );
+    println!();
+    println!(
+        "THE NUMBER: of the {} buildings with room beside a street of up to 10 % grade, {refused} get no height at \
+         any setting = {:.1} %",
+        flat.len(),
+        share_of(refused, flat.len())
+    );
+    let (mut fixed, mut too_much, mut both) = (0, 0, 0);
+    let mut at_nearest = [0_usize; 2];
+    for b in &without {
+        let has = |what: NoHeight| b.why.iter().flatten().any(|reason| *reason == what);
+        match (has(NoHeight::Fixed), has(NoHeight::TooMuchEarth)) {
+            (true, true) => both += 1,
+            (true, false) => fixed += 1,
+            (false, true) => too_much += 1,
+            (false, false) => {}
+        }
+        if let Some(Some(reason)) = b.why.first() {
+            let slot = usize::from(*reason == NoHeight::TooMuchEarth);
+            if let Some(count) = at_nearest.get_mut(slot) {
+                *count += 1;
+            }
+        }
+    }
+    println!(
+        "  what fails: Fixed at some setting {fixed}, TooMuchEarth at some setting {too_much}, both {both}; at the \
+         nearest setting: Fixed {}, TooMuchEarth {}",
+        at_nearest.first().copied().unwrap_or(0),
+        at_nearest.get(1).copied().unwrap_or(0)
+    );
+    println!();
+    report_refused(&beside, &ground, &set, sites);
+    if let Some(pictures) = pictures {
+        std::fs::create_dir_all(pictures)?;
+        let mut dump = String::from(
+            "building\tgrade_pct\tcross_pct\tno_room\tseats\twhy_2m\tfoot_x\tfoot_y\tout_x\tout_y\tturn_deg\
+             \tmiddle_x\tmiddle_y\thalf_a\thalf_b\tmodel\thalf_width\troad_grade\troad_cross\troad_side\n",
+        );
+        for b in &beside {
+            let seats: String = b
+                .seats
+                .iter()
+                .map(|seat| match seat {
+                    Some(given) if given.shaped => 'S',
+                    Some(_) => 'F',
+                    None => '-',
+                })
+                .collect();
+            let why = match b.why.first().copied().flatten() {
+                Some(NoHeight::Fixed) => "fixed",
+                Some(NoHeight::TooMuchEarth) => "too_much_earth",
+                None => "seat",
+            };
+            let (grade, cross, side) = piece_at(&out.pieces, b.foot.at);
+            writeln!(
+                dump,
+                "{}\t{:.2}\t{:.2}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{:.4}\t{:.4}\t{:.2}\t{:.2}\t{:.2}\t{:.2\
+                 }\t{:.2}\t{}\t{:.1}\t{grade:.2}\t{cross:.3}\t{side:.2}",
+                sites
+                    .get(b.site)
+                    .map(|site| format!("{:?}", site.id))
+                    .unwrap_or_default(),
+                b.grade_pct,
+                b.cross_pct,
+                u8::from(b.no_room),
+                seats,
+                why,
+                b.foot.at.0,
+                b.foot.at.1,
+                b.out.0,
+                b.out.1,
+                b.turn.to_degrees(),
+                b.rect.centre.0,
+                b.rect.centre.1,
+                b.rect.half.0,
+                b.rect.half.1,
+                b.model.path,
+                b.half_m,
+            )?;
+        }
+        std::fs::write(pictures.join("town-heights.tsv"), dump)?;
+        println!(
+            "per building: {}",
+            pictures.join("town-heights.tsv").display()
+        );
+        print_pictures(
+            pictures,
+            &out.heightmap,
+            &streets,
+            &beside,
+            &found,
+            sites,
+            &data,
+            &frame,
+            &project,
+        )?;
+    }
+    Ok(())
+}
+
+/// What fails for the buildings without a height (design 6.8, step 4): the earth they would need, and how many stand
+/// with one of the models that may stand in, on the other side of the street, or further along it.
+fn report_refused(
+    beside: &[Beside<'_>],
+    ground: &Ground<'_>,
+    catalogue: &ModelSet<'_>,
+    sites: &[Site],
+) {
+    let refused: Vec<&Beside<'_>> = beside
+        .iter()
+        .filter(|b| b.first_seat().is_none() && !b.no_room)
+        .collect();
+    if refused.is_empty() {
+        println!("refused ones: none");
+        return;
+    }
+    let mut earth: Vec<f64> = Vec::new();
+    let (mut no_zero, mut stands_in, mut other_side, mut further) = (0, 0, 0, 0);
+    for b in &refused {
+        // the least earth a setting would need, with the limit lifted
+        let mut least: Option<f64> = None;
+        for setback in SETBACKS_M {
+            let (placed, _) = b.at_setback(b.foot.at, b.out, setback);
+            let Ok(given) = ground.seat(&[placed], LIFTED_M) else {
+                continue;
+            };
+            let mut own = ground.clone();
+            own.take(&given);
+            let (_, report) = own.finish();
+            least = Some(least.map_or(report.worst_m, |was: f64| was.min(report.worst_m)));
+        }
+        match least {
+            Some(metres) => earth.push(metres),
+            None => no_zero += 1,
+        }
+        let stands = |placed: Placed<'_>| ground.seat(&[placed], MOVE_MAX_M).is_ok();
+        // one of the models that may stand in, at the nearest setting
+        let Some(site) = sites.get(b.site) else {
+            continue;
+        };
+        let nearest = SETBACKS_M.first().copied().unwrap_or_default();
+        if stand_ins(b.model, &site.rect, false, catalogue)
+            .into_iter()
+            .any(|model| stands(b.with_model(model).at_setback(b.foot.at, b.out, nearest).0))
+        {
+            stands_in += 1;
+        }
+        // the other side of the street
+        let (across, _) = b.at_setback(b.foot.at, (-b.out.0, -b.out.1), nearest);
+        if stands(across) {
+            other_side += 1;
+        }
+        // up to [`ALONG_TRY_M`] metres further along the street
+        let mut along = -ALONG_TRY_M;
+        while along <= ALONG_TRY_M {
+            let Some(run) = b.runs.get(b.foot.run) else {
+                break;
+            };
+            let from = point_at(run, b.foot.along_run_m + along);
+            let (placed, _) = b.at_setback(from, b.out, nearest);
+            if stands(placed) {
+                further += 1;
+                break;
+            }
+            along += 2.0;
+        }
+    }
+    earth.sort_by(f64::total_cmp);
+    println!(
+        "the {} refused ones with room: the earth they would need, median {:.2} m, 90 % {:.2} m, over {} m: {}; no \
+         zero there at all: {no_zero}",
+        refused.len(),
+        percent_of(&earth, 50),
+        percent_of(&earth, 90),
+        MOVE_MAX_M,
+        earth.iter().filter(|m| **m > MOVE_MAX_M).count()
+    );
+    println!(
+        "  stand with a model that may stand in: {stands_in}; on the other side of the street: {other_side}; up to \
+         {ALONG_TRY_M:.0} m further along it: {further}"
+    );
+}
+
+/// A building that finds ground as it is.
+const FREE_COLOUR: &str = "#17692a";
+/// A building whose ground is shaped.
+const SHAPED_COLOUR: &str = "#7dc47f";
+/// A building without a height beside the street.
+const REFUSED_COLOUR: &str = "#d02b2b";
+/// A building whose outline lies on another road, a rail bed, water or a lot.
+const NO_ROOM_COLOUR: &str = "#b0b0b0";
+
+/// One picture from above: a square of the map around a place.
+struct View {
+    /// The place it shows.
+    name: String,
+    /// The middle of the square, in map metres.
+    centre: Point,
+}
+
+/// `v` as a whole number of pixels, 0 where it is not one.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a length in pixels of a picture, far inside u32"
+)]
+fn narrow_to_u32(v: f64) -> u32 {
+    if v.is_finite() && v > 0.0 {
+        v as u32
+    } else {
+        0
+    }
+}
+
+/// What a picture cannot say in XML as it is.
+fn escape(words: &str) -> String {
+    words
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// The pictures from above of the heights beside the streets: the two places by name and the largest village of the
+/// map, each written as SVG and as PNG where a converter is there.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a developer tool: what the pictures are drawn from"
+)]
+fn print_pictures(
+    dir: &Path,
+    map: &Heightmap,
+    streets: &[SmallStreet<'_>],
+    beside: &[Beside<'_>],
+    found: &[Group],
+    sites: &[Site],
+    data: &OsmData,
+    frame: &MapGeo,
+    project: &Project,
+) -> Result<()> {
+    let places = places_of(data, frame, project);
+    let horizontal = project.scale.horizontal;
+    let mut views: Vec<View> = Vec::new();
+    for name in ["Berchtesgaden", "Schönau am Königssee"] {
+        match places.iter().find(|place| place.name == name) {
+            Some(place) => views.push(View {
+                name: place.name.clone(),
+                centre: (place.at.0 * horizontal, place.at.1 * horizontal),
+            }),
+            None => eprintln!("no place called {name} on this map"),
+        }
+    }
+    // the largest village of the map, named by the place in it
+    let village = found
+        .iter()
+        .filter(|group| group.kind == GroupKind::Village)
+        .max_by_key(|group| group.members.len());
+    if let Some(group) = village {
+        let (named, _) = group_places(sites, group, &project.scale, &places);
+        let middle = || {
+            let members: Vec<Point> = group
+                .members
+                .iter()
+                .filter_map(|&i| sites.get(i))
+                .map(|site| site.rect.centre)
+                .collect();
+            let count = members.len().max(1) as f64;
+            let sum = members
+                .iter()
+                .fold((0.0, 0.0), |(x, y), point| (x + point.0, y + point.1));
+            (sum.0 / count, sum.1 / count)
+        };
+        let centre = named.first().map_or_else(middle, |place| {
+            (place.at.0 * horizontal, place.at.1 * horizontal)
+        });
+        let name = named.first().map_or_else(
+            || "the largest village".to_string(),
+            |place| place.name.clone(),
+        );
+        views.push(View { name, centre });
+    }
+    std::fs::create_dir_all(dir)?;
+    for view in &views {
+        write_view(dir, view, map, streets, beside)?;
+    }
+    Ok(())
+}
+
+/// Writes one picture: the grey contour lines of the ground, the streets as built with their width, and every main
+/// building beside a street at the place of its first height.
+#[expect(
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    reason = "x and y of a picture, the corners of a rectangle, and every part of one drawing"
+)]
+fn write_view(
+    dir: &Path,
+    view: &View,
+    map: &Heightmap,
+    streets: &[SmallStreet<'_>],
+    beside: &[Beside<'_>],
+) -> Result<()> {
+    let half = PICTURE_M / 2.0;
+    let low = (view.centre.0 - half, view.centre.1 - half);
+    let high = (view.centre.0 + half, view.centre.1 + half);
+    let scale = f64::from(PICTURE_PX) / PICTURE_M;
+    let x = |v: f64| (v - low.0) * scale;
+    let y = |v: f64| (high.1 - v) * scale;
+    let mut svg = String::new();
+    writeln!(svg, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
+    writeln!(
+        svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{PICTURE_PX}" height="{PICTURE_PX}" viewBox="0 0 {PICTURE_PX} {PICTURE_PX}">"#
+    )?;
+    writeln!(
+        svg,
+        r##"<rect width="{PICTURE_PX}" height="{PICTURE_PX}" fill="#ffffff"/>"##
+    )?;
+    // the ground: contour lines, every fifth one darker
+    let (mut thin, mut heavy) = (String::new(), String::new());
+    for (a, b, level) in contours(map, low, high, CONTOUR_M) {
+        let steps = level / (CONTOUR_M * HEAVY_CONTOUR);
+        let dark = (steps - steps.round()).abs() < 1e-6;
+        let line = if dark { &mut heavy } else { &mut thin };
+        writeln!(
+            line,
+            "M{:.1} {:.1}L{:.1} {:.1}",
+            x(a.0),
+            y(a.1),
+            x(b.0),
+            y(b.1)
+        )?;
+    }
+    for (colour, width, path) in [("#dcdcdc", 0.7, thin), ("#a6a6a6", 1.2, heavy)] {
+        writeln!(
+            svg,
+            r#"<path d="{path}" stroke="{colour}" stroke-width="{width}" fill="none"/>"#
+        )?;
+    }
+    // the streets as built, with their width
+    for street in streets {
+        for run in street.runs {
+            let mut path = String::new();
+            for point in run {
+                let step = if path.is_empty() { "M" } else { "L" };
+                write!(path, "{step}{:.1} {:.1}", x(point.0), y(point.1))?;
+            }
+            if path.is_empty() {
+                continue;
+            }
+            let width = (2.0 * street.half_m * scale).max(1.0);
+            writeln!(
+                svg,
+                r##"<path d="{path}" stroke="#5f5f5f" stroke-width="{width:.1}" fill="none" stroke-linecap="round"/>"##
+            )?;
+        }
+    }
+    // the buildings, at the place of their first height
+    let mut legend: BTreeMap<&str, usize> = BTreeMap::new();
+    for building in beside {
+        let centre = building.rect.centre;
+        if centre.0 < low.0 || centre.0 > high.0 || centre.1 < low.1 || centre.1 > high.1 {
+            continue;
+        }
+        let seat = building.first_seat();
+        let colour = if building.no_room {
+            NO_ROOM_COLOUR
+        } else {
+            match seat {
+                Some((_, true)) => SHAPED_COLOUR,
+                Some((_, false)) => FREE_COLOUR,
+                None => REFUSED_COLOUR,
+            }
+        };
+        *legend.entry(colour).or_default() += 1;
+        let corners: Vec<String> = building
+            .rect
+            .corners()
+            .iter()
+            .map(|point| format!("{:.1},{:.1}", x(point.0), y(point.1)))
+            .collect();
+        writeln!(
+            svg,
+            r#"<polygon points="{}" fill="{colour}" fill-opacity="0.85" stroke="{colour}" stroke-width="0.8"/>"#,
+            corners.join(" ")
+        )?;
+        if seat.is_none() {
+            // a cross, so that a colour-blind reader sees a refusal too
+            let [a, b, c, d] = building.rect.corners();
+            writeln!(
+                svg,
+                r##"<path d="M{:.1} {:.1}L{:.1} {:.1}M{:.1} {:.1}L{:.1} {:.1}" stroke="#5c0000" stroke-width="1.6"/>"##,
+                x(a.0),
+                y(a.1),
+                x(c.0),
+                y(c.1),
+                x(b.0),
+                y(b.1),
+                x(d.0),
+                y(d.1)
+            )?;
+        }
+    }
+    // the title, the legend and the scale bar
+    writeln!(
+        svg,
+        r##"<rect x="8" y="6" width="660" height="66" fill="#ffffff" fill-opacity="0.9"/>"##
+    )?;
+    writeln!(
+        svg,
+        r##"<text x="18" y="34" font-family="sans-serif" font-size="26" fill="#1a1a1a">{}</text>"##,
+        escape(&view.name)
+    )?;
+    writeln!(
+        svg,
+        r##"<text x="18" y="60" font-family="sans-serif" font-size="17" fill="#4a4a4a">houses beside a street, at the place of their first height; {PICTURE_M:.0} m a side</text>"##
+    )?;
+    let lines = [
+        (FREE_COLOUR, "a height, the ground as it is"),
+        (SHAPED_COLOUR, "a height, the ground shaped"),
+        (REFUSED_COLOUR, "no height beside the street, crossed"),
+        (
+            NO_ROOM_COLOUR,
+            "its outline lies on another road, rail, water or lot",
+        ),
+    ];
+    let top = PICTURE_PX.saturating_sub(150);
+    writeln!(
+        svg,
+        r##"<rect x="10" y="{top}" width="760" height="120" fill="#ffffff" stroke="#bbbbbb"/>"##
+    )?;
+    for (row, (colour, words)) in lines.iter().enumerate() {
+        let at = top + 24 + 26 * u32::try_from(row).unwrap_or_default();
+        writeln!(
+            svg,
+            r#"<rect x="22" y="{}" width="18" height="14" fill="{colour}"/>"#,
+            at.saturating_sub(13)
+        )?;
+        let count = legend.get(colour).copied().unwrap_or(0);
+        writeln!(
+            svg,
+            r##"<text x="48" y="{at}" font-family="sans-serif" font-size="16" fill="#1a1a1a">{words}: {count}</text>"##
+        )?;
+    }
+    let bar = 100.0 * scale;
+    let (right, bottom) = (PICTURE_PX.saturating_sub(40), PICTURE_PX.saturating_sub(30));
+    let start = right.saturating_sub(narrow_to_u32(bar));
+    writeln!(
+        svg,
+        r##"<path d="M{start} {bottom}h{bar:.0}" stroke="#1a1a1a" stroke-width="5"/>"##
+    )?;
+    writeln!(
+        svg,
+        r##"<text x="{start}" y="{}" font-family="sans-serif" font-size="16" fill="#1a1a1a">100 m</text>"##,
+        bottom.saturating_sub(10)
+    )?;
+    writeln!(svg, "</svg>")?;
+    let safe: String = view
+        .name
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect();
+    let file = dir.join(format!("heights-{safe}.svg"));
+    std::fs::write(&file, svg)?;
+    println!("picture: {}", file.display());
+    convert(&file);
+    Ok(())
+}
+
+/// The PNG of `svg` beside it, with whichever converter is on the machine.
+fn convert(svg: &Path) {
+    let png = svg.with_extension("png");
+    let width = PICTURE_PX.to_string();
+    let tries: [(&str, Vec<String>); 2] = [
+        (
+            "inkscape",
+            vec![
+                "--export-type=png".to_string(),
+                format!("--export-filename={}", png.display()),
+                format!("--export-width={width}"),
+                svg.display().to_string(),
+            ],
+        ),
+        (
+            "magick",
+            vec![
+                svg.display().to_string(),
+                "-resize".to_string(),
+                format!("{width}x"),
+                png.display().to_string(),
+            ],
+        ),
+    ];
+    for (tool, arguments) in tries {
+        match std::process::Command::new(tool).args(&arguments).status() {
+            Ok(status) if status.success() => {
+                println!("picture: {} (by {tool})", png.display());
+                return;
+            }
+            Ok(_) => eprintln!("{tool} did not write {}", png.display()),
+            Err(error) => eprintln!("no {tool}: {error}"),
+        }
+    }
+    eprintln!("no converter for the PNG: install rsvg-convert, inkscape or magick");
+}
+
+/// The contour lines of `map` in the square `low`..`high`, at multiples of `step_m`: the two ends of each segment
+/// and the height of its line, in map metres.
+#[expect(clippy::many_single_char_names, reason = "x and y are a grid")]
+fn contours(map: &Heightmap, low: Point, high: Point, step_m: f64) -> Vec<(Point, Point, f64)> {
+    let cell = f64::from(map.cell_m).max(1e-3);
+    let mut out = Vec::new();
+    let mut x = (low.0 / cell).floor() * cell;
+    while x < high.0 {
+        let mut y = (low.1 / cell).floor() * cell;
+        while y < high.1 {
+            let corners = [(x, y), (x + cell, y), (x + cell, y + cell), (x, y + cell)];
+            let heights = corners.map(|(cx, cy)| map.sample_game(cx, cy));
+            let under = heights.iter().copied().fold(f64::INFINITY, f64::min);
+            let over = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            if under.is_finite() && over.is_finite() {
+                let mut level = (under / step_m).floor() + 1.0;
+                let last = (over / step_m).floor();
+                while level <= last {
+                    let z = level * step_m;
+                    let mut points = Vec::new();
+                    for k in 0..4 {
+                        let (a, b) = (
+                            heights.get(k).copied().unwrap_or(z),
+                            heights.get((k + 1) % 4).copied().unwrap_or(z),
+                        );
+                        if (a < z) != (b < z) && (b - a).abs() > 0.0 {
+                            let t = (z - a) / (b - a);
+                            let from = corners.get(k).copied().unwrap_or((x, y));
+                            let to = corners.get((k + 1) % 4).copied().unwrap_or((x, y));
+                            points
+                                .push((from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t));
+                        }
+                    }
+                    for pair in points.chunks(2) {
+                        if let [a, b] = pair {
+                            out.push((*a, *b, z));
+                        }
+                    }
+                    level += 1.0;
+                }
+            }
+            y += cell;
+        }
+        x += cell;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2451,6 +4053,107 @@ mod tests {
         // as they are, not as they are printed: both are 0 m
         assert_eq!(marks(&[0.0, 0.1, 0.4, 0.1]), "  A");
         assert_eq!(marks(&[0.0, 0.0, 0.0, 1.0]), "  B");
+    }
+
+    #[test]
+    fn the_classes_of_a_slope_part_where_their_bounds_are() {
+        assert_eq!(class_of(0.0, &GRADE_BOUNDS), 0);
+        assert_eq!(class_of(4.9, &GRADE_BOUNDS), 0);
+        assert_eq!(class_of(5.0, &GRADE_BOUNDS), 1);
+        assert_eq!(class_of(9.99, &GRADE_BOUNDS), 2);
+        assert_eq!(class_of(10.0, &GRADE_BOUNDS), 3);
+        assert_eq!(class_of(40.0, &GRADE_BOUNDS), 4);
+        assert_eq!(class_of(9.0, &CROSS_BOUNDS), 0);
+        assert_eq!(class_of(40.0, &CROSS_BOUNDS), 3);
+    }
+
+    #[test]
+    fn the_foot_point_is_the_nearest_one_of_the_street_as_built() {
+        // a street that goes east and then north
+        let runs: Vec<Vec<Point>> = vec![vec![(0.0, 0.0), (100.0, 0.0), (100.0, 100.0)]];
+        let street = SmallStreet {
+            runs: &runs,
+            half_m: 3.5,
+        };
+        let foot = foot_on(&street, (40.0, -10.0)).expect("a foot point");
+        assert!((foot.at.0 - 40.0).abs() < 1e-9, "{:?}", foot.at);
+        assert!(foot.at.1.abs() < 1e-9, "{:?}", foot.at);
+        assert!((foot.away_m - 10.0).abs() < 1e-9);
+        assert!((foot.along.0 - 1.0).abs() < 1e-9 && foot.along.1.abs() < 1e-9);
+        assert!((foot.along_run_m - 40.0).abs() < 1e-9);
+        // beyond the bend it is the second leg, counted along the whole run
+        let foot = foot_on(&street, (110.0, 50.0)).expect("a foot point");
+        assert!((foot.at.0 - 100.0).abs() < 1e-9 && (foot.at.1 - 50.0).abs() < 1e-9);
+        assert!((foot.along_run_m - 150.0).abs() < 1e-9);
+        assert!(foot.along.1 > 0.99);
+        // walking along the run, clamped to its ends
+        let there = point_at(&runs[0], foot.along_run_m + 20.0);
+        assert!((there.1 - 70.0).abs() < 1e-9);
+        assert!(point_at(&runs[0], -5.0).0.abs() < 1e-9);
+        assert!((point_at(&runs[0], 1e6).1 - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_wall_is_half_the_side_of_its_model_away() {
+        // a model 20 by 8 m whose long side runs east
+        let rect = Rect {
+            centre: (0.0, 0.0),
+            along: (1.0, 0.0),
+            half: (10.0, 4.0),
+        };
+        assert!((across_half(&rect, (0.0, 1.0)) - 4.0).abs() < 1e-9);
+        assert!((across_half(&rect, (1.0, 0.0)) - 10.0).abs() < 1e-9);
+        // turned a quarter, so that its long side runs north: only its short side is across the east
+        let quarter = Rect {
+            along: (0.0, 1.0),
+            ..rect
+        };
+        assert!((across_half(&quarter, (1.0, 0.0)) - 4.0).abs() < 1e-9);
+        assert!((across_half(&quarter, (0.0, 1.0)) - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_place_counts_for_a_group_inside_its_hull_or_near_a_building() {
+        let ring: Vec<Point> = vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        assert!(inside(&ring, (5.0, 5.0)));
+        assert!(!inside(&ring, (15.0, 5.0)));
+        assert!(!inside(&ring, (-1.0, 5.0)));
+        let rect = Rect {
+            centre: (100.0, 100.0),
+            along: (1.0, 0.0),
+            half: (10.0, 4.0),
+        };
+        assert!(away_from(&rect, (100.0, 100.0)).abs() < 1e-9);
+        assert!(away_from(&rect, (110.0, 104.0)).abs() < 1e-9);
+        assert!((away_from(&rect, (120.0, 100.0)) - 10.0).abs() < 1e-9);
+        // 3 m beyond the wall east and 5 m beyond it north
+        assert!((away_from(&rect, (113.0, 109.0)) - 3.0_f64.hypot(5.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_contours_of_a_slope_run_across_it() {
+        // a ground that rises to the north by 2.5 m in every cell of 2 m
+        let mut h = Vec::new();
+        for row in 0..5_u32 {
+            for _col in 0..5_u32 {
+                h.push(row as f32 * 2.5);
+            }
+        }
+        let map = Heightmap {
+            size: 5,
+            cell_m: 2.0,
+            h,
+        };
+        let lines = contours(&map, (0.0, 0.0), (8.0, 8.0), 2.0);
+        assert!(!lines.is_empty());
+        for (a, b, level) in &lines {
+            assert!(
+                (a.1 - b.1).abs() < 1e-6,
+                "a contour runs east-west: {a:?} {b:?}"
+            );
+            let steps = level / 2.0;
+            assert!((steps - steps.round()).abs() < 1e-9, "{level}");
+        }
     }
 
     #[test]

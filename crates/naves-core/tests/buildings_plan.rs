@@ -16,9 +16,9 @@ use std::collections::BTreeMap;
 
 use naves_core::buildings::{
     BUILDING_PRESET, BuildingId, BuildingModel, Category, Group, GroupKind, Landuse, ModelSet,
-    PalaceSize, Part, ReadSites, Role, Shape, Site, Standing, Style, UserSite, UserSites, category,
-    groups, neighbours, palace, provisional, read_sites, roles, shorter, smaller, smaller_palace,
-    stand_ins, touching, user_sites, vary, whole,
+    PalaceSize, Part, ReadSites, Role, Shape, Site, Standing, Style, UserSite, UserSites, apart_m,
+    category, groups, groups_at, neighbours, palace, provisional, read_sites, roles, shorter,
+    smaller, smaller_palace, stand_ins, touching, user_sites, vary, whole,
 };
 use naves_core::flat::{Point, Rect};
 use naves_core::heightmap::MapGeo;
@@ -2045,6 +2045,51 @@ fn building_ruins_is_read_only_with_a_castle_tag() {
         [BuildingId::Way(4), BuildingId::Way(5), BuildingId::Way(6)]
     );
     assert_eq!(read.skipped.kind, 3);
+}
+
+#[test]
+fn the_group_distance_can_be_given_from_outside() {
+    let mut map = Map::new(0.5);
+    // 44 m apart in reality
+    map.house(1, (0.0, 0.0), 12.0, 10.0, HOUSE);
+    map.house(2, (44.0, 0.0), 12.0, 10.0, HOUSE);
+    let read = map.read();
+    assert_eq!(groups_at(&read.sites, map.scale(), 40.0).len(), 2);
+    assert_eq!(groups_at(&read.sites, map.scale(), 45.0).len(), 1);
+    assert_eq!(groups_at(&read.sites, map.scale(), 60.0).len(), 1);
+    // the constant one is the one at 55 m, and gives what `groups` gives
+    assert_eq!(
+        groups_at(&read.sites, map.scale(), 55.0),
+        groups(&read.sites, map.scale())
+    );
+}
+
+#[test]
+fn two_members_of_a_group_part_at_the_weakest_link_between_them() {
+    let mut map = Map::new(0.5);
+    // a chain of 40 m and 25 m in reality: one group at 55 m
+    map.house(1, (0.0, 0.0), 10.0, 8.0, HOUSE);
+    map.house(2, (40.0, 0.0), 10.0, 8.0, HOUSE);
+    map.house(3, (65.0, 0.0), 10.0, 8.0, HOUSE);
+    let read = map.read();
+    let found = groups(&read.sites, map.scale());
+    assert_eq!(found.len(), 1);
+    let of = &found[0].members;
+    let end = |a, b| {
+        let apart = apart_m(&read.sites, of, a, b, map.scale());
+        (apart * 100.0).round() / 100.0
+    };
+    // by the index of the site, in the order of the ids
+    assert_eq!(of.len(), 3);
+    assert_eq!(end(0, 1), 40.0);
+    assert_eq!(end(1, 2), 25.0);
+    // the way from the first to the last goes over the long link, not the direct one of 65 m
+    assert_eq!(end(0, 2), 40.0);
+    assert_eq!(groups_at(&read.sites, map.scale(), 40.1).len(), 1);
+    assert_eq!(groups_at(&read.sites, map.scale(), 39.9).len(), 2);
+    assert_eq!(groups_at(&read.sites, map.scale(), 24.9).len(), 3);
+    // a building that is no member has no distance to part at
+    assert_eq!(apart_m(&read.sites, &[0], 0, 0, map.scale()), 0.0);
 }
 
 #[test]

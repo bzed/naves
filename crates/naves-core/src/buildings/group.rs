@@ -16,9 +16,10 @@ use crate::netclean::root;
 use crate::project::Scale;
 
 /// Buildings whose centres are at most this far apart, in real metres, belong together.
-const GROUP_M: f64 = 55.0;
-/// The side of the cells the search for neighbours uses: two centres in one cell are within [`GROUP_M`].
-const CELL_M: f64 = 38.8;
+pub const GROUP_M: f64 = 55.0;
+/// How many cells after one are looked at for a neighbour: a cell is a square whose diagonal is the group distance, so
+/// a neighbour is at most two cells away on either axis.
+const NEAR_CELLS: i64 = 2;
 /// A smaller building, in real square metres, beside a larger one is an outbuilding.
 const OUTBUILDING_M2: f64 = 40.0;
 /// How far, wall to wall in real metres, "beside" reaches.
@@ -71,12 +72,18 @@ fn real(site: &Site, scale: &Scale) -> Point {
 
 type Cell = (i64, i64);
 
+/// The side of the cells the search for neighbours uses: two centres in one cell are within the group distance,
+/// which is the diagonal of the square.
+fn cell_m(group_m: f64) -> f64 {
+    group_m.max(1e-3) / std::f64::consts::SQRT_2
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the coordinate is at most LIMIT, far inside i64"
 )]
-fn cell(v: f64) -> i64 {
-    (v / CELL_M).floor() as i64
+fn cell(v: f64, cell_m: f64) -> i64 {
+    (v / cell_m).floor() as i64
 }
 
 fn join(parent: &mut [usize], a: usize, b: usize) {
@@ -87,9 +94,18 @@ fn join(parent: &mut [usize], a: usize, b: usize) {
 }
 
 /// The groups of `sites` (sorted by id), in the order of their first member: buildings whose centres are within
-/// 55 m in reality, directly or through others.
+/// [`GROUP_M`] in reality, directly or through others.
 #[must_use]
 pub fn groups(sites: &[Site], scale: &Scale) -> Vec<Group> {
+    groups_at(sites, scale, GROUP_M)
+}
+
+/// [`groups`] at another distance: buildings whose centres are within `group_m` in reality, directly or through
+/// others. The same groups as `groups` for [`GROUP_M`], as the cells only bound the search: one holds buildings no
+/// further apart than `group_m`, and a neighbour of a building is never further than `NEAR_CELLS` cells.
+#[must_use]
+pub fn groups_at(sites: &[Site], scale: &Scale, group_m: f64) -> Vec<Group> {
+    let grid_m = cell_m(group_m);
     let mut parent: Vec<usize> = (0..sites.len()).collect();
     // Everything in one cell belongs together; then it is enough to find one near pair of two cells. So the work
     // stays in step with the number of sites, however close they are.
@@ -98,7 +114,7 @@ pub fn groups(sites: &[Site], scale: &Scale) -> Vec<Group> {
         let (x, y) = real(site, scale);
         if x.abs() <= LIMIT && y.abs() <= LIMIT {
             cells
-                .entry((cell(x), cell(y)))
+                .entry((cell(x, grid_m), cell(y, grid_m)))
                 .or_default()
                 .push(GeomWithData::new([x, y], i));
         }
@@ -114,7 +130,9 @@ pub fn groups(sites: &[Site], scale: &Scale) -> Vec<Group> {
             }
         }
         // the cells after this one that can hold a neighbour
-        for (dx, dy) in (0..=2_i64).flat_map(|dx| (-2..=2_i64).map(move |dy| (dx, dy))) {
+        for (dx, dy) in
+            (0..=NEAR_CELLS).flat_map(|dx| (-NEAR_CELLS..=NEAR_CELLS).map(move |dy| (dx, dy)))
+        {
             if dx == 0 && dy <= 0 {
                 continue;
             }
@@ -137,7 +155,7 @@ pub fn groups(sites: &[Site], scale: &Scale) -> Vec<Group> {
             };
             let near = ask.iter().any(|p| {
                 tree.nearest_neighbor(*p.geom()).is_some_and(|n| {
-                    (n.geom()[0] - p.geom()[0]).hypot(n.geom()[1] - p.geom()[1]) <= GROUP_M
+                    (n.geom()[0] - p.geom()[0]).hypot(n.geom()[1] - p.geom()[1]) <= group_m
                 })
             });
             if near {
@@ -167,6 +185,72 @@ pub fn groups(sites: &[Site], scale: &Scale) -> Vec<Group> {
             members,
         })
         .collect()
+}
+
+/// How far the group distance has to fall before two members of a group part, in real metres: the largest distance at
+/// which they are still one group, that is the largest edge of their shortest way through the members `of` (the
+/// bottleneck of a minimum spanning tree). 0 where one of them is no member or has no place.
+///
+/// Two places in one group stand this near: a constant under the distance makes two groups of them. It is not the
+/// bottleneck of the whole group, which may be a spur that holds neither of them.
+#[must_use]
+pub fn apart_m(sites: &[Site], of: &[usize], a: usize, b: usize, scale: &Scale) -> f64 {
+    let points: Vec<Option<Point>> = of
+        .iter()
+        .map(|&i| {
+            sites
+                .get(i)
+                .map(|site| real(site, scale))
+                .filter(|p| p.0.is_finite() && p.1.is_finite())
+        })
+        .collect();
+    let at = |wanted: usize| of.iter().position(|&i| i == wanted);
+    let (Some(start), Some(end)) = (at(a), at(b)) else {
+        return 0.0;
+    };
+    let Some(first) = points.get(start).copied().flatten() else {
+        return 0.0;
+    };
+    let apart = |p: Option<Point>, q: Option<Point>| match (p, q) {
+        (Some(p), Some(q)) => (p.0 - q.0).hypot(p.1 - q.1),
+        _ => 0.0,
+    };
+    // the largest edge of the shortest way from the start to each member, as a minimum spanning tree gives it
+    let mut seen = vec![false; points.len()];
+    if let Some(slot) = seen.get_mut(start) {
+        *slot = true;
+    }
+    let mut narrow: Vec<f64> = points.iter().map(|&p| apart(Some(first), p)).collect();
+    if let Some(slot) = narrow.get_mut(start) {
+        *slot = 0.0;
+    }
+    while let Some(next) = (0..points.len())
+        .filter(|&i| seen.get(i) == Some(&false))
+        .min_by(|&x, &y| {
+            let (x, y) = (
+                narrow.get(x).copied().unwrap_or(f64::INFINITY),
+                narrow.get(y).copied().unwrap_or(f64::INFINITY),
+            );
+            x.total_cmp(&y)
+        })
+    {
+        let width = narrow.get(next).copied().unwrap_or(0.0);
+        if next == end {
+            return width.max(0.0);
+        }
+        if let Some(slot) = seen.get_mut(next) {
+            *slot = true;
+        }
+        let picked = points.get(next).copied().flatten();
+        for (k, &p) in points.iter().enumerate() {
+            if seen.get(k) == Some(&false)
+                && let Some(slot) = narrow.get_mut(k)
+            {
+                *slot = slot.min(apart(picked, p).max(width));
+            }
+        }
+    }
+    0.0
 }
 
 /// Whether the tags of a building, or for some uses of something in it, make it a landmark. What an outbuilding
