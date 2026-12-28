@@ -387,6 +387,9 @@ pub struct Ground<'a> {
     base: &'a Heightmap,
     lo: Vec<f32>,
     hi: Vec<f32>,
+    /// The height every vertex has now ([`Ground::now`]): `base` held into `lo`..`hi`, in the order of
+    /// [`Heightmap::h`]. Kept, as it is read again and again, and brought up to date by [`Ground::take`].
+    height: Vec<f64>,
     shaped: usize,
 }
 
@@ -562,34 +565,6 @@ fn distance(polygon: &[Point], p: Point) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
-/// The distance between two convex polygons, 0 where they overlap.
-fn apart(a: &[Point], b: &[Point]) -> f64 {
-    // no side of either separates them
-    let overlap = edges(a).chain(edges(b)).all(|(p, q)| {
-        let axis = (p.1 - q.1, q.0 - p.0);
-        let span = |points: &[Point]| {
-            points
-                .iter()
-                .map(|v| v.0 * axis.0 + v.1 * axis.1)
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| {
-                    (lo.min(d), hi.max(d))
-                })
-        };
-        let (a, b) = (span(a), span(b));
-        a.0 <= b.1 && b.0 <= a.1
-    });
-    if overlap {
-        return 0.0;
-    }
-    let from = |points: &[Point], other: &[Point]| {
-        points
-            .iter()
-            .map(|&p| distance(other, p))
-            .fold(f64::INFINITY, f64::min)
-    };
-    from(a, b).min(from(b, a))
-}
-
 /// The part of a convex polygon where `side` is not negative.
 fn cut_off(polygon: &[Point], side: impl Fn(Point) -> f64) -> Vec<Point> {
     let mut out = Vec::with_capacity(polygon.len() + 4);
@@ -711,11 +686,21 @@ impl Grid {
         {
             return;
         }
+        let reach = within + 1e-9;
         for row in index((min.1 - within) / cell, last)..=index((max.1 + within) / cell, last) {
             for col in index((min.0 - within) / cell, last)..=index((max.0 + within) / cell, last) {
                 let (x, y) = (float(col) * cell, float(row) * cell);
+                // the boxes are no nearer to each other than the polygons are, and the polygon is inside its box: a
+                // cell the box puts further away than `within` is no cell of the polygon
+                let gap = (min.0 - (x + cell))
+                    .max(x - max.0)
+                    .max(min.1 - (y + cell))
+                    .max(y - max.1);
+                if gap > reach {
+                    continue;
+                }
                 let square = [(x, y), (x + cell, y), (x + cell, y + cell), (x, y + cell)];
-                if apart(polygon, &square) <= within + 1e-9 {
+                if within_reach(polygon, &square, reach) {
                     let v = row * self.size + col;
                     found([v, v + 1, v + self.size, v + self.size + 1]);
                 }
@@ -754,6 +739,52 @@ impl Grid {
         }
         found
     }
+}
+
+/// Whether `p` is inside the convex polygon or within `reach` of it: [`distance`] no more than `reach`, stopped at the
+/// first side that close.
+fn within_polygon(polygon: &[Point], p: Point, reach: f64) -> bool {
+    if polygon.len() > 2 && inside(polygon, p) {
+        return true;
+    }
+    edges(polygon).any(|(a, b)| within_side(p, a, b, reach))
+}
+
+/// Whether `p` is no further than `reach` from the side from `a` to `b`. The square of the distance says it, without
+/// the root of [`segment_distance`]: the same answer, as it is only compared with `reach` and not used as a length.
+fn within_side(p: Point, a: Point, b: Point, reach: f64) -> bool {
+    let way = (b.0 - a.0, b.1 - a.1);
+    let to = (p.0 - a.0, p.1 - a.1);
+    let square = way.0 * way.0 + way.1 * way.1;
+    let at = if square > 0.0 {
+        ((to.0 * way.0 + to.1 * way.1) / square).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (dx, dy) = (to.0 - at * way.0, to.1 - at * way.1);
+    dx * dx + dy * dy <= reach * reach
+}
+
+/// Whether two convex polygons overlap or come within `reach` of each other: the [`distance`] between them is no more
+/// than `reach`, and the search stops as soon as one side is that close.
+fn within_reach(a: &[Point], b: &[Point], reach: f64) -> bool {
+    // no side of either separates them
+    let overlap = edges(a).chain(edges(b)).all(|(p, q)| {
+        let axis = (p.1 - q.1, q.0 - p.0);
+        let span = |points: &[Point]| {
+            points
+                .iter()
+                .map(|v| v.0 * axis.0 + v.1 * axis.1)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| {
+                    (lo.min(d), hi.max(d))
+                })
+        };
+        let (a, b) = (span(a), span(b));
+        a.0 <= b.1 && b.0 <= a.1
+    });
+    overlap
+        || a.iter().any(|&p| within_polygon(b, p, reach))
+        || b.iter().any(|&q| within_polygon(a, q, reach))
 }
 
 /// Points inside the polygon, about [`SAMPLE_M`] apart, for the mean.
@@ -1043,11 +1074,28 @@ impl<'a> Ground<'a> {
                 }
             })
             .unzip();
-        Ground {
+        // the heights are the ranges as they are now, which `held_height` reads: fill them in one pass over them
+        let mut ground = Ground {
             base,
             lo,
             hi,
+            height: Vec::new(),
             shaped: 0,
+        };
+        ground.height = (0..ground.base.h.len())
+            .map(|v| ground.held_height(v))
+            .collect();
+        ground
+    }
+
+    /// The height `v` has now, read from the terrain and the ranges as they are.
+    fn held_height(&self, v: usize) -> f64 {
+        let h = self.base_at(v);
+        if h.is_finite() {
+            let (lo, hi) = self.range(v);
+            h.max(lo).min(hi)
+        } else {
+            h
         }
     }
 
@@ -1065,13 +1113,7 @@ impl<'a> Ground<'a> {
 
     /// The height a vertex has now.
     fn now(&self, v: usize) -> f64 {
-        let h = self.base_at(v);
-        if h.is_finite() {
-            let (lo, hi) = self.range(v);
-            h.max(lo).min(hi)
-        } else {
-            h
-        }
+        self.height.get(v).copied().unwrap_or(f64::NAN)
     }
 
     /// Whether a vertex is held: road, rail, water, lot, or taken by a neighbour.
@@ -1167,11 +1209,11 @@ impl<'a> Ground<'a> {
             let low = grid.position(c.first().copied().unwrap_or(0));
             let square = grid.square(c);
             let mut parts: Vec<(&[Point], f64)> = Vec::new();
-            if on.contains(&c) && apart(&shape.outline, &square) <= 1e-9 {
+            if on.contains(&c) && within_reach(&shape.outline, &square, 1e-9) {
                 parts.push((&shape.outline, shape.bounds.down));
             }
             for front in &shape.fronts {
-                if apart(&front.polygon, &square) <= 1e-9 {
+                if within_reach(&front.polygon, &square, 1e-9) {
                     parts.push((&front.polygon, front.down));
                 }
             }
@@ -1516,6 +1558,10 @@ impl<'a> Ground<'a> {
             if let Some(slot) = self.hi.get_mut(v) {
                 *slot = slot.min(hi);
             }
+            let now = self.held_height(v);
+            if let Some(slot) = self.height.get_mut(v) {
+                *slot = now;
+            }
         }
         self.shaped += usize::from(seat.shaped);
     }
@@ -1585,4 +1631,92 @@ pub fn check(hm: &Heightmap, parts: &[Placed], zero_m: f64) -> Option<GroundFaul
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Point, distance, edges, hull, within_reach};
+
+    /// The distance between two convex polygons, 0 where they overlap: the plain way, as it was, for
+    /// [`within_reach`] to be held against.
+    fn apart(a: &[Point], b: &[Point]) -> f64 {
+        let overlap = edges(a).chain(edges(b)).all(|(p, q)| {
+            let axis = (p.1 - q.1, q.0 - p.0);
+            let span = |points: &[Point]| {
+                points
+                    .iter()
+                    .map(|v| v.0 * axis.0 + v.1 * axis.1)
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), d| {
+                        (lo.min(d), hi.max(d))
+                    })
+            };
+            let (a, b) = (span(a), span(b));
+            a.0 <= b.1 && b.0 <= a.1
+        });
+        if overlap {
+            return 0.0;
+        }
+        let from = |points: &[Point], other: &[Point]| {
+            points
+                .iter()
+                .map(|&p| distance(other, p))
+                .fold(f64::INFINITY, f64::min)
+        };
+        from(a, b).min(from(b, a))
+    }
+
+    /// Numbers from a fixed seed, for input that is not made up by hand.
+    struct Rolls(u64);
+
+    impl Rolls {
+        /// The next 24 bits of the seed.
+        fn bits(&mut self) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            u32::try_from(self.0 >> 40).unwrap_or(0)
+        }
+
+        /// A whole number from 0 up to `to`, `to` itself not.
+        fn below(&mut self, to: u32) -> u32 {
+            self.bits() % to.max(1)
+        }
+
+        /// A number from 0 up to 1, 1 itself not.
+        fn fraction(&mut self) -> f64 {
+            f64::from(self.bits()) / f64::from(1_u32 << 24)
+        }
+
+        /// A convex polygon of three to eight corners within 20 m of where it starts.
+        fn polygon(&mut self) -> Vec<Point> {
+            let corners = 3 + usize::try_from(self.below(6)).unwrap_or(0);
+            let points: Vec<Point> = (0..corners)
+                .map(|_| (20.0 * self.fraction(), 20.0 * self.fraction()))
+                .collect();
+            hull(&points)
+        }
+    }
+
+    #[test]
+    fn the_near_polygons_are_the_ones_apart_finds() {
+        // no tolerance: the cheap test answers what the plain distance asked, for every cell of a map and every
+        // building that may stand on it
+        let mut rolls = Rolls(7);
+        for _ in 0..2000 {
+            let polygon = rolls.polygon();
+            let (x, y) = (
+                4.0 * f64::from(rolls.below(10)) - 4.0,
+                4.0 * f64::from(rolls.below(10)) - 4.0,
+            );
+            let square = [(x, y), (x + 4.0, y), (x + 4.0, y + 4.0), (x, y + 4.0)];
+            for reach in [1e-9, 0.5, 1.5, 4.0, 12.0] {
+                assert_eq!(
+                    within_reach(&polygon, &square, reach),
+                    apart(&polygon, &square) <= reach,
+                    "polygon {polygon:?} and the cell at ({x}, {y}), within {reach} m"
+                );
+            }
+        }
+    }
 }
