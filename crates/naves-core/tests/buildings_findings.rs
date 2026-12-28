@@ -25,7 +25,7 @@ use naves_core::buildings::{
 };
 use naves_core::flat::{Point, Rect};
 use naves_core::heightmap::Heightmap;
-use naves_core::surround::{KeepKind, Outline, Surroundings};
+use naves_core::surround::{KeepKind, KeptShape, Outline, Surroundings};
 use naves_core::validate::{Rule, Violation};
 
 #[path = "common/buildings.rs"]
@@ -396,6 +396,86 @@ fn a_building_the_user_put_is_no_obstacle_to_its_own_door() {
     );
     assert!(
         of_rule(&found, Rule::BuildingNoFreeEntrance).is_empty(),
+        "{found:?}"
+    );
+}
+
+/// A ring of `outer` with a hole at `hole`, keeping water.
+fn water_with_a_hole(outer: Rect, hole: Rect) -> KeptShape {
+    kept(
+        KeepKind::WaterBank,
+        Outline::Ring {
+            outer: outer.corners().to_vec(),
+            holes: vec![hole.corners().to_vec()],
+        },
+    )
+}
+
+/// A building whose only door is on a lake: the water is `around`.
+fn a_house_at_a_lake(around: Surroundings) -> Vec<Violation> {
+    let building = placed_there(BuildingId::Way(7), (100.0, 100.0), "house.p3d", false);
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 6.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![],
+    );
+    let built = built_of(vec![building], Vec::new());
+    told_in(
+        &plan,
+        &sites,
+        &built,
+        &Beside {
+            around,
+            ..Beside::default()
+        },
+    )
+}
+
+#[test]
+fn a_house_on_an_island_has_a_free_door() {
+    // the island the house stands on is a hole of the lake: the ground in front of the door is on the island
+    let mut around = Surroundings::default();
+    around.kept.push(water_with_a_hole(
+        Rect {
+            centre: (110.0, 110.0),
+            along: EAST,
+            half: (60.0, 60.0),
+        },
+        Rect {
+            centre: (100.0, 100.0),
+            along: EAST,
+            half: (15.0, 15.0),
+        },
+    ));
+    let found = a_house_at_a_lake(around);
+    assert!(
+        of_rule(&found, Rule::BuildingNoFreeEntrance).is_empty(),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_door_that_crosses_the_edge_of_an_island_is_not_free() {
+    // the middle of the ground in front of the door is on the island, and half of it is in the lake
+    let mut around = Surroundings::default();
+    around.kept.push(water_with_a_hole(
+        Rect {
+            centre: (110.0, 110.0),
+            along: EAST,
+            half: (60.0, 60.0),
+        },
+        Rect {
+            centre: (100.0, 95.0),
+            along: EAST,
+            half: (5.0, 3.0),
+        },
+    ));
+    let found = a_house_at_a_lake(around);
+    assert_eq!(
+        of_rule(&found, Rule::BuildingNoFreeEntrance).len(),
+        1,
         "{found:?}"
     );
 }

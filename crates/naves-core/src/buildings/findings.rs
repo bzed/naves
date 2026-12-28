@@ -18,7 +18,7 @@ use super::stage::{BuildingsBuilt, Fault, PlacedBuilding};
 use super::{BuildingId, Category, Obstacle, Role, UserSites};
 use crate::flat::{Point, Rect, overlap_area, push, smallest_rect};
 use crate::heightmap::Heightmap;
-use crate::surround::{KeepKind, Outline, Surroundings, ring_contains};
+use crate::surround::{KeepKind, Outline, Surroundings, ring_holds};
 use crate::validate::{Rule, Violation};
 
 /// How near to its limit a pad may be moved before the finding tells of it, in metres: one that is moved by more than
@@ -163,7 +163,8 @@ fn piece(a: Point, b: Point) -> Rect {
 }
 
 /// Whether `outline` comes into `rect`: a piece of it crosses or touches the rectangle, a ring holds its middle, or one
-/// of the corners of a ring lies in it.
+/// of the corners of a ring lies in it. A ring is the area it keeps: what lies in one of its holes, an island in a lake,
+/// meets nothing, and what crosses the edge of a hole meets.
 fn meets(rect: &Rect, outline: &Outline) -> bool {
     let near = |a: Point, b: Point, half: f64| push(rect, &piece(a, b), half).is_some();
     match outline {
@@ -179,14 +180,15 @@ fn meets(rect: &Rect, outline: &Outline) -> bool {
                     _ => false,
                 })
         }
-        Outline::Ring { outer, .. } => {
-            ring_contains(outer, rect.centre)
+        Outline::Ring { outer, holes } => {
+            ring_holds(outer, holes, rect.centre)
                 || outer.iter().any(|&p| rect.contains(p))
-                || outer
-                    .iter()
-                    .copied()
-                    .zip(outer.iter().copied().cycle().skip(1))
-                    .any(|(a, b)| near(a, b, 0.0))
+                || std::iter::once(outer).chain(holes).any(|ring| {
+                    ring.iter()
+                        .copied()
+                        .zip(ring.iter().copied().cycle().skip(1))
+                        .any(|(a, b)| near(a, b, 0.0))
+                })
         }
     }
 }

@@ -22,7 +22,7 @@ use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 
 use crate::flat::{LIMIT, Point, Rect, dot, push, segment_distance};
-use crate::surround::{KeepKind, LineKind, Outline, Surroundings, ring_contains};
+use crate::surround::{KeepKind, LineKind, Outline, Surroundings, ring_contains, ring_holds};
 
 /// What a wall keeps a distance from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -196,7 +196,7 @@ fn edges(ring: &[Point]) -> Vec<(Point, Point)> {
 
 impl Ring {
     fn holds(&self, p: Point) -> bool {
-        ring_contains(&self.outer, p) && !self.holes.iter().any(|h| ring_contains(h, p))
+        ring_holds(&self.outer, &self.holes, p)
     }
 
     /// The way out for a rectangle whose middle is inside.

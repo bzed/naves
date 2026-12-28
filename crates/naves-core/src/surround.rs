@@ -805,6 +805,12 @@ fn width_tag(tags: &BTreeMap<String, String>) -> Option<f64> {
 /// The rings and holes of an element that is an area: a closed way, or the closed member ways of a multipolygon.
 pub(crate) type Rings = Vec<(Vec<(f64, f64)>, Vec<Vec<(f64, f64)>>)>;
 
+/// Whether `p` lies in the ring `outer` and in none of its `holes`: the area the ring keeps, not the rings it is made
+/// of.
+pub(crate) fn ring_holds(outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>], p: (f64, f64)) -> bool {
+    ring_contains(outer, p) && !holes.iter().any(|hole| ring_contains(hole, p))
+}
+
 pub(crate) fn ring_contains(ring: &[(f64, f64)], p: (f64, f64)) -> bool {
     let mut inside = false;
     let mut j = ring.len().saturating_sub(1);
