@@ -151,8 +151,41 @@ The same, by the slope of the ground across the street, the ones with room:
 | 20-30 % | 70 | 3 % | 3 % | 3 % | 6 % | 10 % | 10 % | 10 % |
 | over 30 % | 27 | 0 % | 0 % | 0 % | 0 % | 0 % | 7 % | 7 % |
 
-The setting hardly matters: between 2 and 10 m the share with a seat rises by 5 points at 0-5 % grade and by 15 at over
-15 %, and the number that never finds a seat stays. Moving the house does not help; the ground does not take it.
+The distance from the street hardly matters: between 2 and 10 m the share with a seat rises by 7 points at 0-5 % grade and
+by 15 at over 15 %.
+
+### 4.1 What refuses them, and what the design already allows
+
+The number above is for one spot and one model: every house at its own foot point, with the first model of the plan. Step 4
+of 6.8 goes on from there, to another place and to the models that may stand in. A throwaway program (a copy of the tool
+with one more function, same map, same 1908 buildings, every house alone) changed one thing at a time:
+
+| changed | refused |
+|---|---|
+| nothing | 838 = 43.9 % |
+| no ground held by anything | 407 = 21.3 % |
+| 4 m of earth instead of 2.5 m | 736 = 38.6 % |
+| a step of 0.8 m at the door instead of 0.4 m | 788 = 41.3 % |
+| any step at the door | 728 = 38.2 % |
+| every foundation at least 3 m deep | 669 = 35.1 % |
+| any step and 3 m of foundation | 450 = 23.6 % |
+
+And what the design allows as it is, each place also free of roads, rail, water and lots:
+
+| tried | refused |
+|---|---|
+| foot point, first model | 838 = 43.9 % |
+| up to 10 m along the street | 637 = 33.4 % |
+| up to 20 m along the street | 577 = 30.2 % |
+| foot point, the models that may stand in | 595 = 31.2 % |
+| up to 10 m along, stand-ins | 440 = 23.1 % |
+| up to 20 m along, stand-ins | 395 = 20.7 % |
+| up to 20 m along, stand-ins, back to the street allowed | 381 = 20.0 % |
+
+It depends on the model: of the ones used often, `house_1w10` is refused in 14 % of its places, `house_2b01` in 18 %,
+`house_1w11`, `house_1w12` and `house_2b03` in about 30 %, but `house_1w07` (0.97 m of foundation, floor at 0.14 m) and
+`house_2b02` (floor at 0.18 m) in 60 % and `houseblock_1f2` in 91 %. A shallow foundation or a low floor leaves little
+room between the bounds of 6.8.
 
 ## 5. What this means
 
@@ -164,16 +197,16 @@ The facts:
   44 % of those that have room get no height at any setting up to 10 m from the edge of the street.
 - The class that would carry a row of houses along a street — up to 5 % grade — still refuses 37 % of its houses with
   room, and the refusals are `Fixed` far more often than `TooMuchEarth` (589 against 249 at the nearest setting).
-- A larger setting is no cure: the share with a seat moves by a few points, the refusals stay.
+- A larger distance from the street is no cure, but another spot along it and another model are: with both, 20.7 % are
+  left without a height instead of 43.9 %. Neighbours are not counted, so in a row it will be more.
 
 Proposals, apart from the facts and not decided here:
 
-- The 2.5 m limit on the earth of a building (6.8) is not what stops a town house; `Fixed` is. `Fixed` means no zero
-  under the outline, and with 4 m cells and the corners the roads hold, a wall beside a street on any cross slope hits a
-  held cell. A town rule may need the ground under a house wall to be shaped within the row rather than per house, or a
-  wider zero (a flattened strip along the street) that the houses of a row share.
-- The 0.3 m up-bound the ground keeps with the cell size it has is the other half of the same story: a house 8 m wide
-  beside a street of 7 % cross slope sits 0.6 m lower on one side, which no single cell can hold.
+- Keep 6.8 as it is, and build the fallbacks of its step 4 into the rows from the start: along the street and other
+  models. Prefer the models with a deep foundation and a high enough floor where the ground slopes, instead of finding
+  them only after the first one was refused.
+- A strip of level ground along the street for a whole row is not needed for that. It would be a larger change: the
+  ground held by the roads stays, and it would reach into yards and neighbouring streets.
 - With 39.7 % without room, a rule that only places houses beside streets leaves more than a third of a village out.
   Either those buildings are dropped early (and the count of villages is honest about fewer buildings), or a rule for the
   second row is needed.
