@@ -106,6 +106,9 @@ with no place, 9 Unterschönau), the map has 1101 groups instead of 1003, and 16
 By kind, 55 m gives Single 598, Farm 302, Village 84, Town 19; 51.25 m gives Single 666, Farm 326, Village 90, Town 19.
 The village and town groups hardly move; the single houses and farms are what splits.
 
+The maintainer chose **51 m** for the constant (2026-12-28, "up to 51 m"), so the figures above stay the ones of the
+measurement at 55 m and the map is grouped a little finer than the table says: `GROUP_M` is 51.0.
+
 ## 4. Heights beside the streets (design 6.7 rule 2 and 6.8)
 
 Of 4265 main buildings of villages and towns, 3777 stand beside a small street (488 do not; none lacks a model). 1498 of

@@ -15,8 +15,9 @@ use crate::flat::{LIMIT, Point, Rect, push};
 use crate::netclean::root;
 use crate::project::Scale;
 
-/// Buildings whose centres are at most this far apart, in real metres, belong together.
-pub const GROUP_M: f64 = 55.0;
+/// Buildings whose centres are at most this far apart, in real metres, belong together. 51 m is the maintainer's word
+/// (2026-12-28: "up to 51 m"); at 55 m one group held two villages of the example.
+pub const GROUP_M: f64 = 51.0;
 /// How many cells after one are looked at for a neighbour: a cell is a square whose diagonal is the group distance, so
 /// a neighbour is at most two cells away on either axis.
 const NEAR_CELLS: i64 = 2;

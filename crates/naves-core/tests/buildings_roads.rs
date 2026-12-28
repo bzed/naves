@@ -1765,10 +1765,10 @@ fn a_farm_yard_is_gravel_whole() {
     let end: Way = (5, SERVICE, &[14, 16], &[(550.0, 450.0), (650.0, 450.0)]);
     let houses = [
         (480.0, 370.0),
-        (525.0, 390.0),
-        (490.0, 430.0),
-        (565.0, 425.0),
-        (600.0, 460.0),
+        (520.0, 390.0),
+        (495.0, 420.0),
+        (545.0, 415.0),
+        (575.0, 440.0),
     ];
     let case = Case::new(&[MAIN, lane(RESIDENTIAL), ring[0], ring[1], end], &houses);
     assert_eq!(case.gravel(), [2, 3, 4, 5]);

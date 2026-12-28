@@ -113,8 +113,9 @@ It extends the `ModelCatalog` of the `model-catalog` branch. A mod's models can 
 
 1. Every `Kind::Building` area of 12 m² or more, except `roof`, `ruins`, `carport`, `service` and `construction`; a `ruins` one with a castle tag (6.5) is read. Smaller ones are left out.
    A building becomes the smallest rectangle around it, shrunk evenly to the real area.
-2. **Groups**: buildings whose centres are within 55 m of each other in reality, directly or through others. A group of 1 or 2 is
-   *single*, up to 8 *farm or hamlet*, up to 60 *village*, more is a *town*.
+2. **Groups**: buildings whose centres are within 51 m of each other in reality, directly or through others (maintainer, 2026-12-28:
+   "up to 51 m"; places that really are one settlement may stay one group). A group of 1 or 2 is *single*, up to 8 *farm or
+   hamlet*, up to 60 *village*, more is a *town*.
 3. **Role**: a *landmark* (church, chapel, castle, palace, monastery, school, hospital, town hall, fire station, station, hotel, a named mountain hut, or tagged
    `historic`; a ruin that was no castle (6.5) is none, nor is an outbuilding for a castle tag); an *outbuilding* (tagged as shed, garage or farm auxiliary, or under 40 m² beside a larger building of the same group); else a *main building*.
    Stations are reserved for the railway work and only keep their ground free.

@@ -32,10 +32,10 @@
 //! roads), and counts by kind of group those that need no earth, some, or get none; a refused one is tried up to
 //! 30 m away, then with lower and smaller models.
 //!
-//! `groups` is the size of the groups of design 6.3 at 40, 45, 50, 55 and 60 m real, without a build and without the
-//! DayZ tools: how many groups of each kind and how many buildings they hold, the ten largest with the places of
-//! OpenStreetMap in them and their extent, and of the groups at 55 m those that hold two places, with the distance
-//! below which each would part and what that distance does to the rest of the map.
+//! `groups` is the size of the groups of design 6.3 at 40, 45, 50, 51, 55 and 60 m real, without a build and without
+//! the DayZ tools: how many groups of each kind and how many buildings they hold, the ten largest with the places of
+//! OpenStreetMap in them and their extent, and of the groups at [`GROUP_M`] those that hold two places, with the
+//! distance below which each would part and what that distance does to the rest of the map.
 //!
 //! `town-heights` is the heights beside the streets of villages and towns (design 6.7 and 6.8, section 7). It builds
 //! the map as `place` does and, for every main building of a village or a town whose wall is within 40 m real of a
@@ -2468,8 +2468,9 @@ fn write_dump(dir: &Path, name: &str, out: &Generated, first: &Generated) -> Res
 // The sizes of the groups and the places they hold (design 6.3 and section 7).
 // ---------------------------------------------------------------------------------------------
 
-/// The group distances measured, in real metres: the one of [`GROUP_M`] and one step either way.
-const GROUP_DISTANCES: [f64; 5] = [40.0, 45.0, 50.0, 55.0, 60.0];
+/// The group distances measured, in real metres: the one of [`GROUP_M`] among the ones around it, from 40 to 60 in
+/// steps of five.
+const GROUP_DISTANCES: [f64; 6] = [40.0, 45.0, 50.0, 51.0, 55.0, 60.0];
 
 /// A place counts for a group up to this far from one of its buildings, in real metres.
 const PLACE_NEAR_M: f64 = 100.0;

@@ -23,7 +23,7 @@ Every building of OpenStreetMap becomes the smallest rectangle around its outlin
 building under 12 m² is left out, and so is a roof, a carport, a construction site and a `building=ruins` that has no
 castle tag.
 
-Buildings whose middles are at most 55 m apart in reality, directly or through others, are one group. What the group is
+Buildings whose middles are at most 51 m apart in reality, directly or through others, are one group. What the group is
 decides whether it is built:
 
 | The group | What you get |

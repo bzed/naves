@@ -15,10 +15,10 @@
 use std::collections::BTreeMap;
 
 use naves_core::buildings::{
-    BUILDING_PRESET, BuildingId, BuildingModel, Category, Group, GroupKind, Landuse, ModelSet,
-    PalaceSize, Part, ReadSites, Role, Shape, Site, Standing, Style, UserSite, UserSites, apart_m,
-    category, groups, groups_at, neighbours, palace, provisional, read_sites, roles, shorter,
-    smaller, smaller_palace, stand_ins, touching, user_sites, vary, whole,
+    BUILDING_PRESET, BuildingId, BuildingModel, Category, GROUP_M, Group, GroupKind, Landuse,
+    ModelSet, PalaceSize, Part, ReadSites, Role, Shape, Site, Standing, Style, UserSite, UserSites,
+    apart_m, category, groups, groups_at, neighbours, palace, provisional, read_sites, roles,
+    shorter, smaller, smaller_palace, stand_ins, touching, user_sites, vary, whole,
 };
 use naves_core::flat::{Point, Rect};
 use naves_core::heightmap::MapGeo;
@@ -189,11 +189,11 @@ fn the_borders_of_the_group_sizes() {
 }
 
 #[test]
-fn centres_within_55_m_real_make_a_group() {
+fn centres_within_51_m_real_make_a_group() {
     let mut map = Map::new(0.5);
     map.house(1, (0.0, 0.0), 10.0, 8.0, HOUSE);
-    map.house(2, (54.0, 0.0), 10.0, 8.0, HOUSE);
-    map.house(3, (111.0, 0.0), 10.0, 8.0, HOUSE);
+    map.house(2, (50.0, 0.0), 10.0, 8.0, HOUSE);
+    map.house(3, (104.0, 0.0), 10.0, 8.0, HOUSE);
     let read = map.read();
     let found = groups(&read.sites, map.scale());
     assert_eq!(
@@ -207,7 +207,7 @@ fn a_chain_across_the_cells_of_the_search_is_one_group() {
     let mut map = Map::new(1.0);
     for i in 0..20_i32 {
         let at = f64::from(i) * 38.0;
-        map.house(i64::from(i) + 1, (at, at * 0.9), 10.0, 8.0, HOUSE);
+        map.house(i64::from(i) + 1, (at, at * 0.5), 10.0, 8.0, HOUSE);
     }
     let read = map.read();
     assert_eq!(groups(&read.sites, map.scale()).len(), 1);
@@ -2057,17 +2057,31 @@ fn the_group_distance_can_be_given_from_outside() {
     assert_eq!(groups_at(&read.sites, map.scale(), 40.0).len(), 2);
     assert_eq!(groups_at(&read.sites, map.scale(), 45.0).len(), 1);
     assert_eq!(groups_at(&read.sites, map.scale(), 60.0).len(), 1);
-    // the constant one is the one at 55 m, and gives what `groups` gives
+    // the constant one is the one at 51 m, and gives what `groups` gives
     assert_eq!(
-        groups_at(&read.sites, map.scale(), 55.0),
+        groups_at(&read.sites, map.scale(), GROUP_M),
         groups(&read.sites, map.scale())
     );
 }
 
 #[test]
+fn two_houses_50_m_apart_are_one_group_and_52_m_apart_are_two() {
+    assert_eq!(GROUP_M, 51.0, "the constant of the maintainer, 2026-12-28");
+    let group_of = |apart: f64| {
+        let mut map = Map::new(0.5);
+        map.house(1, (0.0, 0.0), 12.0, 10.0, HOUSE);
+        map.house(2, (apart, 0.0), 12.0, 10.0, HOUSE);
+        let read = map.read();
+        groups(&read.sites, map.scale()).len()
+    };
+    assert_eq!(group_of(50.0), 1, "50 m apart");
+    assert_eq!(group_of(52.0), 2, "52 m apart");
+}
+
+#[test]
 fn two_members_of_a_group_part_at_the_weakest_link_between_them() {
     let mut map = Map::new(0.5);
-    // a chain of 40 m and 25 m in reality: one group at 55 m
+    // a chain of 40 m and 25 m in reality: one group at 51 m
     map.house(1, (0.0, 0.0), 10.0, 8.0, HOUSE);
     map.house(2, (40.0, 0.0), 10.0, 8.0, HOUSE);
     map.house(3, (65.0, 0.0), 10.0, 8.0, HOUSE);
