@@ -14,7 +14,8 @@
 //! doors.
 //!
 //! The road as a line that nothing is moved across is every road strip and every road [`BuiltLine::built`], so also
-//! the bridges.
+//! the bridges. The line of a main road is never crossed by a building, the one of a small road only as the very last
+//! resort of the placement: [`Space::crosses_main_road`] tells the two apart.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -87,8 +88,8 @@ enum Part {
         kind: Obstacle,
         row_house: bool,
     },
-    /// The centre line of a road.
-    Centre { a: Point, b: Point },
+    /// The centre line of a road, and whether it is a main one.
+    Centre { a: Point, b: Point, main: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -287,7 +288,12 @@ impl Space {
                         };
                         space.add(&mut found, part, boxed(&[a, b], *half_m));
                         if road {
-                            space.add(&mut found, Part::Centre { a, b }, boxed(&[a, b], 0.0));
+                            let centre = Part::Centre {
+                                a,
+                                b,
+                                main: on_main,
+                            };
+                            space.add(&mut found, centre, boxed(&[a, b], 0.0));
                         }
                     }
                 }
@@ -305,8 +311,14 @@ impl Space {
         }
         // the roads as built, also the bridges, which keep no strip
         let roads = around.lines.iter().filter(|l| l.kind == LineKind::Road);
-        for (a, b) in roads.flat_map(|l| &l.built).flat_map(|run| segments(run)) {
-            space.add(&mut found, Part::Centre { a, b }, boxed(&[a, b], 0.0));
+        for (a, b, main) in roads.flat_map(|l| {
+            l.built
+                .iter()
+                .flat_map(|run| segments(run))
+                .map(|(a, b)| (a, b, l.main))
+        }) {
+            let centre = Part::Centre { a, b, main };
+            space.add(&mut found, centre, boxed(&[a, b], 0.0));
         }
         space.tree = RTree::bulk_load(found);
         space
@@ -395,6 +407,19 @@ impl Space {
     /// Whether the move from `from` to `to` goes over the centre line of a road, from one side of it to the other.
     #[must_use]
     pub fn crosses_road(&self, from: Point, to: Point) -> bool {
+        self.crosses(from, to, |_| true)
+    }
+
+    /// Whether the move from `from` to `to` goes over the centre line of a **main** road, from one side of it to the
+    /// other: that line is no barrier a building may cross, while a small road's is one as the very last resort.
+    #[must_use]
+    pub fn crosses_main_road(&self, from: Point, to: Point) -> bool {
+        self.crosses(from, to, |main| main)
+    }
+
+    /// Whether the move from `from` to `to` goes over the centre line of a road that `wanted` takes, from one side of
+    /// it to the other.
+    fn crosses(&self, from: Point, to: Point, wanted: impl Fn(bool) -> bool) -> bool {
         if !(usable(from) && usable(to)) {
             return false;
         }
@@ -407,10 +432,11 @@ impl Space {
         self.tree
             .locate_in_envelope_intersecting(area)
             .any(|found| {
-                let Some(&Part::Centre { a, b }) = self.parts.get(found.data) else {
+                let Some(&Part::Centre { a, b, main }) = self.parts.get(found.data) else {
                     return false;
                 };
-                side(a, b, from) * side(a, b, to) < 0.0
+                wanted(main)
+                    && side(a, b, from) * side(a, b, to) < 0.0
                     && side(from, to, a) * side(from, to, b) <= 0.0
             })
     }

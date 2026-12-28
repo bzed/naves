@@ -1283,10 +1283,13 @@ fn a_landmark_stays_on_its_side_when_a_lower_model_fits_there() {
 }
 
 #[test]
-fn a_house_does_not_cross_where_a_landmark_would() {
-    // the same surroundings as the landmark that crosses, and the same open ground south of the road: a house stays
-    let around = north_side_is_a_lot();
+fn a_house_never_crosses_a_main_road() {
+    // the surroundings of the house that crosses a small road, the same open ground south of it, but the road a main
+    // one: a main road's line is crossed by nobody, so the house stays on its own side and has no place there
+    let around = north_side_is_a_lot_across_a_main_road();
     let mut space = Space::new(&around, MAP);
+    assert!(space.crosses_road((100.0, 59.5), (100.0, 39.5)));
+    assert!(space.crosses_main_road((100.0, 59.5), (100.0, 39.5)));
     let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
     let mut ground = Ground::new(&hm, &free_ground(&hm));
     let models = [house_model("a.p3d", 10.0, 8.0, 6.0)];
@@ -1303,6 +1306,165 @@ fn a_house_does_not_cross_where_a_landmark_would() {
         matches!(built[0], Build::Dropped(NoPlace::Room | NoPlace::Ground)),
         "{:?}",
         built[0]
+    );
+}
+
+// ---- an ordinary building across a small road (design 6.7, rule 3, the last resort) ----
+
+/// [`north_side_is_a_lot`] with the road a main one.
+fn north_side_is_a_lot_across_a_main_road() -> Surroundings {
+    let mut around = north_side_is_a_lot();
+    for line in &mut around.lines {
+        line.main = true;
+    }
+    around
+}
+
+/// A small road at y = 50 with a lot over all of its north side, and south of it a lot everywhere but a yard 40 m wide
+/// and 16.5 m deep from x = 80 to 120: a big building stands there and one house beside it, nothing else.
+fn a_yard_south_of_a_road() -> Surroundings {
+    let mut around = north_side_is_a_lot();
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &[(0.0, 0.0), (256.0, 0.0), (256.0, 30.0), (0.0, 30.0)],
+        Vec::new(),
+    ));
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &[(0.0, 30.0), (80.0, 30.0), (80.0, 46.5), (0.0, 46.5)],
+        Vec::new(),
+    ));
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &[(120.0, 30.0), (256.0, 30.0), (256.0, 46.5), (120.0, 46.5)],
+        Vec::new(),
+    ));
+    around
+}
+
+#[test]
+fn a_house_crosses_a_small_road_when_nothing_else_is_left() {
+    // the surroundings of the landmark that crosses: the north side of a small road is a lot, the south side is open
+    let around = north_side_is_a_lot();
+    let before = Space::new(&around, MAP);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let models = [house_model("a.p3d", 10.0, 8.0, 6.0)];
+    let set = ModelSet::new(&models);
+    let items = [group_item(
+        1,
+        house_at(100.0, 59.5),
+        &models[0],
+        REACH_M,
+        80.0,
+    )];
+    let mut space = before.clone();
+    let built = place_group(&items, &mut space, &mut ground, &set);
+    let Some((p, yaw)) = stood(&built[0]) else {
+        panic!("the house stands nowhere: {:?}", built[0]);
+    };
+    assert!(p.1 < 50.0, "the house did not cross the road: {p:?}");
+    // off the road and its keep, but for what the placement may leave itself
+    let rect = footprint(&items[0].built.shape().unwrap(), p, yaw);
+    assert!(
+        before
+            .conflicts(&rect, false)
+            .iter()
+            .all(|(amount, _)| *amount <= LEFT_M + 1e-9),
+        "{rect:?} is not free"
+    );
+    assert!(
+        distance(p, items[0].item.wish.centre) <= REACH_M + 1e-9,
+        "{p:?} is further than the reach"
+    );
+}
+
+#[test]
+fn a_house_with_a_place_on_its_side_stays_there() {
+    // a lot patch 10 m wide on the north side of a small road: the house has no place at its wish, but one 11 m to
+    // either side on its own side, and the south side of the road is open
+    let mut around = road(&[(0.0, 50.0), (500.0, 50.0)], 3.5);
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &[(95.0, 53.5), (105.0, 53.5), (105.0, 70.0), (95.0, 70.0)],
+        Vec::new(),
+    ));
+    let before = Space::new(&around, MAP);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let models = [house_model("a.p3d", 10.0, 8.0, 6.0)];
+    let set = ModelSet::new(&models);
+    let items = [group_item(
+        1,
+        house_at(100.0, 59.5),
+        &models[0],
+        REACH_M,
+        80.0,
+    )];
+    let mut space = before.clone();
+    let built = place_group(&items, &mut space, &mut ground, &set);
+    let Some((p, yaw)) = stood(&built[0]) else {
+        panic!("the house stands nowhere: {:?}", built[0]);
+    };
+    assert!(p.1 > 53.5, "the house crossed the road: {p:?}");
+    let rect = footprint(&items[0].built.shape().unwrap(), p, yaw);
+    assert!(
+        before
+            .conflicts(&rect, false)
+            .iter()
+            .all(|(amount, _)| *amount <= LEFT_M + 1e-9),
+        "{rect:?} is not free"
+    );
+}
+
+#[test]
+fn crossing_takes_no_ground_from_the_others() {
+    // the north side of the road is a lot, so the house has no place of its own; south of the road a yard holds a big
+    // building and one place beside it
+    let around = a_yard_south_of_a_road();
+    let before = Space::new(&around, MAP);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
+    let models = [
+        house_model("a.p3d", 10.0, 8.0, 6.0),
+        house_model("big.p3d", 14.0, 10.0, 6.0),
+    ];
+    let set = ModelSet::new(&models);
+    let big = group_item(
+        2,
+        rect((92.0, 38.0), EAST, 14.0, 10.0),
+        &models[1],
+        30.0,
+        420.0,
+    );
+    let house = group_item(1, house_at(100.0, 59.5), &models[0], REACH_M, 80.0);
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let mut space = before.clone();
+    let built = place_group(&[big.clone(), house.clone()], &mut space, &mut ground, &set);
+    // what stands without the crossing house is the same, to the bit
+    let mut alone_ground = Ground::new(&hm, &free_ground(&hm));
+    let mut alone_space = before.clone();
+    let alone = place_group(&[big], &mut alone_space, &mut alone_ground, &set);
+    assert_eq!(built[0], alone[0], "the crossing house moved the big one");
+    // and the house takes the place beside it, on the other side of the road
+    let Some((p, yaw)) = stood(&built[1]) else {
+        panic!("the house stands nowhere: {:?}", built[1]);
+    };
+    assert!(p.1 < 46.5, "the house did not cross the road: {p:?}");
+    let rect = footprint(&models[0].shape, p, yaw);
+    let Some((other, _)) = stood(&built[0]) else {
+        panic!("the big building stands nowhere: {:?}", built[0]);
+    };
+    let big_rect = footprint(&models[1].shape, other, yaw);
+    assert!(
+        overlap_area(&rect, &big_rect) < 0.01,
+        "{rect:?} on {big_rect:?}"
+    );
+    assert!(
+        before
+            .conflicts(&rect, false)
+            .iter()
+            .all(|(amount, _)| *amount <= LEFT_M + 1e-9),
+        "{rect:?} is not free"
     );
 }
 
@@ -1509,6 +1671,8 @@ fn the_group_does_not_depend_on_the_order() {
         group_item(3, house_at(109.0, 99.0), &models[0], 30.0, 40.0),
         // a landmark whose own side of a road at y = 20 is a lot: it takes a place across the road
         as_landmark(group_item(4, house_at(100.0, 29.5), &models[0], 0.0, 0.0)),
+        // and a house in the same lot, which crosses the same road as the last resort
+        group_item(5, house_at(140.0, 29.5), &models[0], REACH_M, 80.0),
     ];
     let mut around = road(&[(0.0, 20.0), (500.0, 20.0)], 3.5);
     around.kept.push(ring(
@@ -1540,7 +1704,7 @@ fn the_group_does_not_depend_on_the_order() {
         out.sort();
         out
     };
-    assert_eq!(once(&[0, 1, 2, 3]), once(&[0, 1, 2, 3]));
-    // the same places whatever the order of the buildings in the list, a landmark across the road too
-    assert_eq!(once(&[0, 1, 2, 3]), once(&[3, 2, 1, 0]));
+    assert_eq!(once(&[0, 1, 2, 3, 4]), once(&[0, 1, 2, 3, 4]));
+    // the same places whatever the order of the buildings in the list, a landmark and a house across the road too
+    assert_eq!(once(&[0, 1, 2, 3, 4]), once(&[4, 3, 2, 1, 0]));
 }

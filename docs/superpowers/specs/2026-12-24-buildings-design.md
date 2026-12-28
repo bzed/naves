@@ -244,14 +244,18 @@ distances below, and through a group that grows or joins another, but not furthe
    - on a curve a building stands square to the road at its own foot point, and the distances are checked on the real rectangles;
    - what does not fit into its part goes to the next part of the same side, else it is dropped, smallest loss first as in 6.4.
 3. **Singles, farms and hamlets**: spread as in the study. Buildings push each other apart and obstacles push them, up to 60 m from their place (Ruling 66: 81 % of the farm buildings stand instead of 67 % at 30 m). They do not cross
-   to the other side of a road. A landmark for which no place on its own side is found, with none of the models it may stand as, takes the nearest place within its
-   reach across a road as a last resort, before the other buildings of its group are placed and would take that ground. Of the conflicts that are left the less important building goes, and the step repeats until none is left. A place where the ground takes no
+   to the other side of a main road. A landmark for which no place on its own side is found, with none of the models it may stand as, takes the nearest place within its
+   reach across any road as a last resort, before the other buildings of its group are placed and would take that ground. Of the conflicts that are left the less important building goes, and the step repeats until none is left. A place where the ground takes no
    building (6.8) counts as taken: the building goes to the nearest free place where it stands. A building that goes tries its wish and the rings around it once more on
    what is left, the more important first. At the very end every building that stands takes the nearest place of those rings that is free and where it stands, if that is
    at least 1 m nearer than where the pushes left it, the more important first; the step of 1.3 times the pushes overshoots. The buildings of one group are then
    taken the more important first, each on the ground as the ones before it left it, and one that finds no ground there is spread again among what is taken; one that
    is still left is tried with the models that may stand in for it (6.5, the list above, one per round), turned again, until the list is through. Which
-   way it faces is settled at its wished place, before spreading.
+   way it faces is settled at its wished place, before spreading. **An ordinary building may cross a small road as the very last resort** (maintainer,
+   2026-12-28): a building that is still without a place when every round and every model is through takes the
+   nearest place within its reach on the other side of a small road, tried with its first model and then its stand-ins, with the ground and the space as the
+   buildings that stand left them, the more important first. A main road is never crossed, and nothing that stands without this rule moves or changes by it, as
+   it runs after everything else.
 4. **Yards**: main buildings without a street and then outbuildings, spread the same way within their block, up to 15 m. An outbuilding stays behind the front
    line of its row.
 
@@ -327,7 +331,8 @@ buildings find a height beside their street (6.8), and pictures from above for t
 - Plan: group sizes at the borders; corner buildings; a budget that removes from the dense stretch first; nine large houses standing far apart, each with a shed 5 m away, lose none; two streets 14 m apart with full rows become one street without losing the budget of the other; a group under budget loses nothing; a landmark over budget stays.
 - Roads: each rule with a case that applies and one that must not; `naves:keep`; the network never falls apart (property test).
 - Rows: order kept, distances kept, result equals a brute-force search on small cases (property test); curve; front cut by a landmark; a road that was moved.
-- Spreading: no overlap left on random input (property test); nobody crosses a road, but a landmark that finds no place of its own does; the 60 m hold.
+- Spreading: no overlap left on random input (property test); nobody crosses a main road; a landmark that finds no place of its own crosses any road, an ordinary
+  building a small one only when nothing else is left and never a main one, and what stands without that rule stands where it stood; the 60 m hold.
 - Ground: flat, gentle, steep, beside a street that climbs 8 % and one that climbs 15 %; 4 m and 16 m cells; no road vertex and no vertex the user shaped is changed; the foundation reaches the ground.
 - Loot entries match the placed objects in position and rotation, checked against the convention the study verified on 17 432 official entries.
 - Models: the town is the same whatever the order in which provisional models are worked out.
