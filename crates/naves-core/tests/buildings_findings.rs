@@ -533,6 +533,56 @@ fn a_door_off_the_map_is_not_free() {
 }
 
 #[test]
+fn a_part_of_a_palace_is_a_wall_for_the_doors_of_the_others() {
+    // the first part's only door looks at the second part's wall
+    let first = placed_there(BuildingId::Way(7), (100.0, 100.0), "palace_a.p3d", false);
+    let mut second = placed_there(BuildingId::Way(7), (100.0, 87.0), "palace_b.p3d", false);
+    second.slot = 1;
+    second.fronts.clear();
+    let sites = vec![site(7, (110.0, 100.0), 30.0, 6.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::Palace)],
+        vec![],
+    );
+    let built = built_of(vec![first, second], Vec::new());
+    let found = told(&plan, &sites, &built);
+    let told_of_it = of_rule(&found, Rule::BuildingNoFreeEntrance);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    let message = &told_of_it[0].message;
+    assert!(message.contains("another part of it"), "{message}");
+}
+
+#[test]
+fn a_part_of_a_palace_is_no_wall_for_its_own_doors() {
+    // the door of the second part looks at its own wall, which is no obstacle to it
+    let first = placed_there(BuildingId::Way(7), (100.0, 100.0), "palace_a.p3d", false);
+    let mut second = placed_there(BuildingId::Way(7), (100.0, 87.0), "palace_b.p3d", false);
+    second.slot = 1;
+    let mut both = vec![first, second];
+    both[1].fronts = vec![Rect {
+        centre: (100.0, 87.0 - 6.0 - 1.0),
+        along: EAST,
+        half: (10.0, 1.0),
+    }];
+    both[0].fronts.clear();
+    let sites = vec![site(7, (110.0, 100.0), 30.0, 6.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::Palace)],
+        vec![],
+    );
+    let built = built_of(both, Vec::new());
+    let found = told(&plan, &sites, &built);
+    assert!(
+        of_rule(&found, Rule::BuildingNoFreeEntrance).is_empty(),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn a_palace_is_one_building_of_two_findings() {
     // two parts of one building, each with its door on water: one finding, not two
     let first = placed_there(BuildingId::Way(7), (100.0, 100.0), "palace_a.p3d", false);

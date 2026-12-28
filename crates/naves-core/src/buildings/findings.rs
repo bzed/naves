@@ -239,11 +239,13 @@ fn user_models(
         .collect()
 }
 
-/// What keeps the ground in front of a door from being free, in plain words: the empty list where it is free.
+/// What keeps the ground in front of a door from being free, in plain words: the empty list where it is free. The
+/// walls are the walls of every part of every building that stands, with the part whose door this is: the door of one
+/// part of a palace looks at the walls of the others, not at its own.
 fn front_trouble(
     front: &Rect,
-    own: BuildingId,
-    walls_of: &[(BuildingId, Rect)],
+    own: (BuildingId, u32),
+    walls_of: &[(BuildingId, u32, Rect)],
     blockers: &[(&'static str, Outline)],
     map_m: f64,
 ) -> Vec<String> {
@@ -255,12 +257,17 @@ fn front_trouble(
     if !on_map {
         trouble.push("no ground on the map".to_string());
     }
-    for (other, walls) in walls_of {
-        if *other != own && overlap_area(front, walls) > 0.0 {
-            let words = format!("the building {}", name_of(*other));
-            if !trouble.contains(&words) {
-                trouble.push(words);
-            }
+    for (other, slot, walls) in walls_of {
+        if (*other, *slot) == own || overlap_area(front, walls) <= 0.0 {
+            continue;
+        }
+        let words = if *other == own.0 {
+            "another part of it".to_string()
+        } else {
+            format!("the building {}", name_of(*other))
+        };
+        if !trouble.contains(&words) {
+            trouble.push(words);
         }
     }
     for (words, outline) in blockers {
@@ -343,11 +350,12 @@ fn no_free_entrances(
     input: &FindingsInput<'_>,
     buildings: &BTreeMap<BuildingId, Vec<&PlacedBuilding>>,
 ) -> Vec<Found> {
-    let walls_of: Vec<(BuildingId, Rect)> = buildings
+    let walls_of: Vec<(BuildingId, u32, Rect)> = buildings
         .iter()
-        .map(|(id, parts)| {
-            let outline = parts.first().map_or(&[][..], |part| &part.outline[..]);
-            (*id, walls(outline))
+        .flat_map(|(id, parts)| {
+            parts
+                .iter()
+                .map(move |part| (*id, part.slot, walls(&part.outline)))
         })
         .collect();
     let blockers: Vec<(&'static str, Outline)> = input
@@ -373,15 +381,18 @@ fn no_free_entrances(
         }
         let mut trouble: Vec<String> = Vec::new();
         let mut one_is_free = false;
-        for front in &fronts {
-            let in_the_way = front_trouble(front, *id, &walls_of, &blockers, input.map_m);
-            if in_the_way.is_empty() {
-                one_is_free = true;
-                break;
-            }
-            for words in in_the_way {
-                if !trouble.contains(&words) {
-                    trouble.push(words);
+        for part in parts {
+            for front in &part.fronts {
+                let in_the_way =
+                    front_trouble(front, (*id, part.slot), &walls_of, &blockers, input.map_m);
+                if in_the_way.is_empty() {
+                    one_is_free = true;
+                    break;
+                }
+                for words in in_the_way {
+                    if !trouble.contains(&words) {
+                        trouble.push(words);
+                    }
                 }
             }
         }
