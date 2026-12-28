@@ -55,7 +55,7 @@ decided before the land cover, and the snow line reaches only its rock: a ridge 
 | orchard | OpenStreetMap `landuse=orchard`, `vineyard` |
 | forest floor (conifer) | OpenStreetMap `landuse=forest` and `natural=wood` without a broad-leaved `leaf_type`; WorldCover tree cover and mangroves |
 | forest floor (deciduous) | OpenStreetMap forest and wood with `leaf_type=broadleaved` (or the old `wood=deciduous`) |
-| settlement | OpenStreetMap `landuse=residential`, `retail`, `commercial`, `industrial`, `farmyard`, `military`; WorldCover built-up land. It is drawn as soil until buildings come |
+| settlement | OpenStreetMap `landuse=residential`, `retail`, `commercial`, `industrial`, `farmyard`, `military`; WorldCover built-up land. It is drawn as soil: the buildings come from the game's models and put no surface of their own on the ground, with the [building stage](buildings.md) on and off |
 | grass (fallback) | ground below the grass line that no source covers |
 
 A lot is painted tarmac only where **its own** `surface` tag says paved. Where only the roads inside it, the access

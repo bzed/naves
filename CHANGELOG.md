@@ -34,7 +34,12 @@ All notable changes to this project are documented here. The format follows
 
 - Buildings are in the code and switched off in this release (`BUILDINGS_ENABLED`): Náves can read the buildings of
   OpenStreetMap and group them into single houses, farms, villages and towns, but no map gets them yet. `naves.toml`
-  has a table `[buildings]` (`enabled`, `density`, `seed`) for it, which changes nothing until then.
+  has a table `[buildings]` (`enabled`, `density`, `seed`) for it, which changes nothing until then. Switched on, the
+  single houses and the farms of a map stand: with the models of the game that fit them, placed up to 60 m from where
+  OpenStreetMap has them, on ground that is shaped to take them, with farm roads turned to gravel and driveways ending at
+  their walls. The build says in findings why a landmark is missing and how many ground pads were shaped up to their
+  limit, and `build/report.json` has a section `buildings` with the numbers, the buildings that do not stand and the ids
+  to ask for them back ([Buildings](docs/manual/src/buildings.md)).
 
 - **`[[wanted]]` in `edits/objects.toml`**: a building of OpenStreetMap that the plan dropped can be asked for again,
   by its id (`building/way/1234/0`). One wish per building; an edit of the same building (`[[object]]`) is what counts.

@@ -14,6 +14,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - [Water](water.md)
 - [Vegetation](vegetation.md)
 - [Power lines](power-lines.md)
+- [Buildings](buildings.md)
 - [Weather](weather.md)
 - [Imagery](imagery.md)
 - [Navigation mesh](navmesh.md)

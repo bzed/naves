@@ -1,0 +1,210 @@
+<!--
+SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Buildings
+
+> **Not switched on yet.** The building stage is built, but it is off in this version (`BUILDINGS_ENABLED` is `false`
+> in the code): a build places no building, and the map is what it was without the stage. The edits and wishes of
+> buildings in `edits/objects.toml`, if a project has any, wait in the file, and the build says how many. This page
+> documents what the stage does.
+
+Náves builds the buildings that OpenStreetMap has, with the models of the game. It places them after the roads, the rails,
+the waterways and the lots, and before the power lines and the plants, on the finished terrain.
+
+All distances on this page are metres on the map. At a horizontal scale of 1:2, 60 m on the map are 120 m in reality.
+Buildings keep their real size at every scale.
+
+## What is built
+
+Every building of OpenStreetMap becomes the smallest rectangle around its outline, shrunk evenly to its real area. A
+building under 12 m² is left out, and so is a roof, a carport, a construction site and a ruin that has no castle tag.
+
+Buildings that stand within 55 m of each other, directly or through others, are one group. What the group is decides
+whether it is built:
+
+| The group | What you get |
+|---|---|
+| 1 or 2 buildings | each of them, alone |
+| 3 to 8 | a farm or a hamlet: every building of it |
+| 9 or more | nothing yet: **villages and towns are not built**, and neither is anything in them |
+
+| The building | What you get |
+|---|---|
+| a railway station | nothing yet: its ground is kept free for the railway work |
+| a ruin that was no castle (`building=ruins`) | nothing: it gets no model on purpose |
+| a castle or a palace | the game's castle models, or town houses for a palace (below) |
+
+## Which model a building gets
+
+**What OpenStreetMap says it is** decides first: `building=church` is a church, `amenity=school` a school,
+`building=garage` a garage. Where its own tags say nothing, what is inside it (`shop`, `office`, `tourism`), then the
+land use around it (`farmyard`, `industrial`, `retail`, `residential`), then its group and its size: on a farm the
+largest building whose tags do not decide becomes the farmhouse and the others a shed, a workshop or a barn; alone it is
+a hut under 40 m², a house up to 250 m², a barn above.
+
+**Then the size**: a model fits when its longer and its shorter side are 0.7 to 1.25 times those of the real building.
+Among the models that fit, the one that fits best wins, then one with the storeys that `building:levels` says, one that
+can be entered and one the mission's `mapgroupproto.xml` knows loot for. A **landmark** (a church, a chapel, a castle,
+a school, a hospital, a town hall, a fire station, a hotel, a named mountain hut) takes the best model of its category
+whatever its size. Where nothing fits, the nearest size of the category, then a category near it (a school falls back to
+the models of an office building). A building none of them fits is dropped and counted.
+
+**Castles and palaces** are no ordinary building. A building with `building=castle` or `palace`, `historic=castle`,
+`manor`, `palace`, `fort` or `tower_house`, or a `castle_type`, is one, and its look wins over a school or a hotel in
+it; a church, a chapel and a station stay what they are. A castle takes a tower of the game's medieval castle. A
+**palace** takes town houses from 1500 m² real size as a row of two or three of them standing wall to wall with their
+fronts in one line; a smaller one takes a single small town house.
+
+**Variety**: a model that one of the three nearest buildings already built has is taken only when nothing else fits, so
+a street does not become a row of the same house. Row houses, castles and palaces may repeat.
+
+## Where it stands
+
+A building stands as near to its place on the map as it can, **at most 60 m away**, a landmark at most 40 m. It moves
+only as far as it must: buildings push each other apart before one of them is dropped, and what is left of a conflict
+goes by importance, the less important building first.
+
+A building keeps its distance, wall to edge:
+
+| From | Distance |
+|---|---|
+| a small road, a footpath, a bridge deck | 1.5 m |
+| a main road (a motorway, trunk, primary or secondary road) | 3 m |
+| a rail bed | 6 m |
+| water | 3 m |
+| a lot, a model you placed | 1 m |
+| another building (row houses: 0) | 4 m |
+
+**It is always upright.** Its doors face the street where they can: of the ways a model can stand, the one that puts the
+widest door on the ground floor towards the road wins, then one that keeps its long side as it is in reality, then one
+with free ground in front of its doors. On a farm the doors face the yard, the middle of the group or the road. The
+**2 m in front of every door** stay free of buildings.
+
+## The ground under it
+
+A building stands on a floor between two bounds: the ground is at most 0.3 m above that floor at any wall, the lowest
+floor is at least 0.2 m above the highest ground under the outline (0.02 m for a barn, a shed, a garage or a workshop),
+the foundation reaches 0.2 m into the ground, and no door gets a step of more than 0.4 m that the model's own stairs do
+not cover.
+
+Where the ground leaves no room for that, the ground under the building and 1.5 m around it is shaped, with a slope of
+at most 1:1.5 back to the terrain, at most 40 m out. **No vertex ends more than 2.5 m away from the terrain as it was:**
+4 m for a landmark and for a building you placed. Ground under a road, a rail, water, a lot or a model you placed is
+never touched, and the terrain is not changed anywhere else.
+
+A building that finds no height within that is dropped. One **you placed is never dropped**: where no height satisfies
+the bounds, it stands just high enough that no ground shows inside, with a step or a foundation in the air, and the
+build tells you.
+
+## What else changes on the map
+
+- **Farm roads become gravel**: in a farm or a hamlet, the `service` roads and the small streets that end there are laid
+  with the game's 6 m gravel pieces. A road that goes on to another place keeps its surface.
+- **Service roads and driveways go with their buildings**: a service road goes unless it serves a building that stands,
+  leads to a lot, has a driveway that stays, or joins two roads no other paved road joins; a dead end is cut back to the
+  last building it serves. A driveway (a painted path) stays up to a building that stands and **ends at its wall**.
+- **Plants, forest objects, rocks and poles** keep off the outlines as built instead of the outlines of OpenStreetMap,
+  and out of the **2 m in front of every door**.
+- **Power lines** are built after the buildings: poles avoid the outlines as built, and **a wire keeps 1 m above the roof**
+  of a building that stands. Where that is impossible, the build moves the pole, adds one or uses a taller one; a span
+  that still cannot keep the metre gets no wires, and the build reports it.
+- The terrain around a building that was dropped is ordinary ground of its area.
+
+## Why a building is missing, and how to get it back
+
+The build reports every building that does not stand, with its reason:
+
+| Reason | What it means |
+|---|---|
+| `not_yet` | its group is a village or a town, and those are not built yet |
+| `no_room` | there was no free place within its reach: the roads, the water, a lot or the other buildings leave none |
+| `no_height` | nowhere within its reach was ground that takes it (a steep bank, a cliff) |
+| `no_model` | the install has no model of what it is, nor of a category near it. A railway station and a ruin that was no castle are dropped this way on purpose |
+| `density` | the density limit of its group left no place for it (villages and towns only, so it does not occur yet) |
+| `user_deleted` | you deleted it |
+
+The report lists them under `buildings.dropped_buildings`, one id and reason per line, and the landmarks by name under
+`buildings.landmarks_dropped`. The build's findings say the same in words, for the ones worth a look (see
+[Troubleshooting](troubleshooting.md#buildings)).
+
+**To get one back**, ask for it in `edits/objects.toml` with its id: `building/way/<number>/0`, the number from its
+address on openstreetmap.org. One wish per building, and the building then counts like a landmark: it is tried first,
+may be moved further and lies on ground that may be shaped further.
+
+```toml
+# a house of OpenStreetMap that the plan dropped, asked for again
+[[wanted]]
+id = 4
+object = "building/way/1234/0"
+by = "user"
+```
+
+In the editor the same is `object_edit` over MCP or the object list of the build's report. A wish for a building that
+OpenStreetMap no longer has is a warning of the build, and a building you have also moved is placed where you put it.
+
+## Moving, turning, replacing and deleting one
+
+A building is an object of the build like a road piece: `building/way/<number>/0` for a way, `building/relation/<number>/0`
+for a relation, and slot 0. You can move, turn, replace and delete it in the
+[editor](gui.md#changing-what-the-build-made) or with `object_edit`.
+
+- A building you **moved, turned or replaced** stands exactly where you put it, first of all: it is placed before every
+  other building, its ground is shaped by up to 4 m, and its neighbours make room for it. It is never dropped. Where no
+  height satisfies the bounds it stands with a step or a foundation in the air, and the build reports it.
+- **Moving or replacing a palace makes it one model**: a palace is a row of town houses, and a building you place is one
+  model at one place. An edit of one part of a palace instead of the whole is not applied, and the build says so.
+- A **deleted** building is not built, and nothing takes its place.
+- A **replaced** building takes the model you name, at its own size, and needs no model of our catalogue: any object of
+  the game can stand there.
+
+Which way a building faces is settled at the place you gave it, before anything is spread.
+
+## Settings
+
+`[buildings]` in `naves.toml`, described in [the project file](project-file.md#buildings):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | whether the map gets buildings. It changes nothing while the stage is off in the code |
+| `density` | 0.155 | 0 to 0.4, the share of the built-up ground of a village or a town that its buildings may cover. No part of the build reads it yet: villages and towns are not built, and farms and single buildings know no limit |
+| `seed` | 0 | 0 to 9223372036854775807. The same seed and the same inputs give the same buildings. Another seed gives other models and other choices between equals, not other places |
+
+## The report
+
+`build/report.json` gets a `buildings` section:
+
+| Key | Meaning |
+|---|---|
+| `groups` | for `single`, `farm`, `village` and `town`: the `groups` of that kind, the buildings `read` in them, those `chosen`, those `placed`, and `dropped` by reason (every reason, also those with 0) |
+| `read` | the buildings of OpenStreetMap on the map |
+| `placed` | those that stand; a palace counts once |
+| `dropped` | those that do not stand, for every reason |
+| `skipped` | what is none of the buildings at all: `small` (under 12 m²), `kind` (a roof, a carport, a ruin without a castle tag), `broken` (no ring can be made of it), `outside` (its middle is off the map), `double` (twice in the data) |
+| `user_only` | the buildings that stand because you placed them, without one in OpenStreetMap |
+| `landmarks_dropped` | the landmarks that do not stand: `id`, `name` and `reason` |
+| `dropped_buildings` | every building that does not stand and is not `not_yet`, by id, with its kind and its reason: the list you copy an id from for a wish |
+| `moved` | how far the buildings that stand were moved from their place: `over_1_m`, `median_m`, `p95_m`, `largest_m` |
+| `gap_m` | the widest gap under a foundation, with the building |
+| `step_m` | the highest step at a door, with the building |
+| `models` | the models used, by path, with how often |
+| `earth` | what shaping the ground moved: `pads` (buildings the ground was changed for), `near_limit` (those shaped up to within 0.5 m of their limit), `cut_m3`, `fill_m3`, `worst_m` (the largest change of a height) |
+| `roads` | the metres the plan changed, by rule of the roads |
+| `driveways` | `kept` and `kept_m`, `removed`, `cut` and `cut_m`, `at_wall` and `gone_at_wall`: what the plan and the walls of the buildings made of the driveways |
+
+`read` is `placed` plus `dropped`, in total and for every kind of group.
+
+## The game's files
+
+The buildings are the game's own models. Náves reads their outline, height, foundation and entrances from the DayZ
+Server install and keeps what it learned in `$XDG_CACHE_HOME/naves/catalog` (else `~/.cache/naves/catalog`); our tag
+file `crates/naves-export/data/buildings.toml` names and classifies the models and holds no game data. The models the
+world uses are copied into the build from the game install; an archive that is not there leaves its models out, and the
+build names the archive once and builds those buildings of another model.
+
+**Loot** comes from the mission the build copies: `mapgrouppos.xml` gets one entry per building that stands whose class
+the server's `mapgroupproto.xml` knows, with its place and its turn. Without that file no building has loot, and the
+build says so once. The loot itself is a later task, so no loot in the game is expected yet. The world requires the
+addons of the models it uses, by their `CfgPatches`.
