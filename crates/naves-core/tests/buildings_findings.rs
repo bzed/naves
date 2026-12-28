@@ -107,15 +107,29 @@ fn built_of(
 
 /// The findings of a plan, what stands and the terrain, with an empty map as built and no user edit.
 fn told(plan: &BuildingPlan<'_>, sites: &[Site], built: &BuildingsBuilt) -> Vec<Violation> {
-    told_in(
-        plan,
-        sites,
-        built,
-        &[],
-        &Surroundings::default(),
-        &flat(100.0),
-        &UserSites::default(),
-    )
+    told_in(plan, sites, built, &Beside::default())
+}
+
+/// What the findings read beside the plan and what stands: the faults, the map as built, the models the user placed, the
+/// terrain before the buildings shaped it and what the user decided. The empty case is `Default`.
+struct Beside {
+    faults: Vec<(BuildingId, Fault)>,
+    around: Surroundings,
+    placed: Surroundings,
+    base: Heightmap,
+    user: UserSites,
+}
+
+impl Default for Beside {
+    fn default() -> Self {
+        Self {
+            faults: Vec::new(),
+            around: Surroundings::default(),
+            placed: Surroundings::default(),
+            base: flat(100.0),
+            user: UserSites::default(),
+        }
+    }
 }
 
 /// The findings, with everything they read given.
@@ -123,19 +137,17 @@ fn told_in(
     plan: &BuildingPlan<'_>,
     sites: &[Site],
     built: &BuildingsBuilt,
-    faults: &[(BuildingId, Fault)],
-    around: &Surroundings,
-    base: &Heightmap,
-    user: &UserSites,
+    beside: &Beside,
 ) -> Vec<Violation> {
     findings(&FindingsInput {
         plan,
         sites,
         built,
-        faults,
-        around,
-        base,
-        user,
+        faults: &beside.faults,
+        around: &beside.around,
+        placed: &beside.placed,
+        base: &beside.base,
+        user: &beside.user,
         map_m: f64::from(SIDE_M),
     })
 }
@@ -231,10 +243,10 @@ fn a_house_with_no_free_door_is_told() {
         &plan,
         &sites,
         &built,
-        &[],
-        &around,
-        &flat(100.0),
-        &UserSites::default(),
+        &Beside {
+            around,
+            ..Beside::default()
+        },
     );
     let told_of_it = of_rule(&found, Rule::BuildingNoFreeEntrance);
     assert_eq!(told_of_it.len(), 1, "{found:?}");
@@ -267,10 +279,120 @@ fn a_door_on_a_street_is_free() {
         &plan,
         &sites,
         &built,
-        &[],
-        &around,
-        &flat(100.0),
-        &UserSites::default(),
+        &Beside {
+            around,
+            ..Beside::default()
+        },
+    );
+    assert!(
+        of_rule(&found, Rule::BuildingNoFreeEntrance).is_empty(),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_door_on_a_road_piece_is_free() {
+    let building = placed_there(BuildingId::Way(7), (100.0, 100.0), "house.p3d", false);
+    let front = building.fronts[0];
+    // the build keeps the outline of every solid object it places this way, the pieces of a road among them: a door
+    // that a piece of road stands in front of is free, as the road is
+    let mut around = Surroundings::default();
+    around.kept.push(kept(
+        KeepKind::PlacedModel,
+        Outline::Ring {
+            outer: front.corners().to_vec(),
+            holes: Vec::new(),
+        },
+    ));
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 6.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![],
+    );
+    let built = built_of(vec![building], Vec::new());
+    let found = told_in(
+        &plan,
+        &sites,
+        &built,
+        &Beside {
+            around,
+            ..Beside::default()
+        },
+    );
+    assert!(
+        of_rule(&found, Rule::BuildingNoFreeEntrance).is_empty(),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_model_the_user_placed_before_the_only_door_is_told() {
+    let building = placed_there(BuildingId::Way(7), (100.0, 100.0), "house.p3d", false);
+    let front = building.fronts[0];
+    // a model the user put over the ground in front of the door: that one is in the way
+    let mut placed = Surroundings::default();
+    placed.kept.push(kept(
+        KeepKind::PlacedModel,
+        Outline::Ring {
+            outer: front.corners().to_vec(),
+            holes: Vec::new(),
+        },
+    ));
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 6.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![],
+    );
+    let built = built_of(vec![building], Vec::new());
+    let found = told_in(
+        &plan,
+        &sites,
+        &built,
+        &Beside {
+            placed,
+            ..Beside::default()
+        },
+    );
+    let told_of_it = of_rule(&found, Rule::BuildingNoFreeEntrance);
+    assert_eq!(told_of_it.len(), 1, "{found:?}");
+    let message = &told_of_it[0].message;
+    assert!(message.contains("way/7"), "{message}");
+    assert!(message.contains("a model the user placed"), "{message}");
+}
+
+#[test]
+fn a_building_the_user_put_is_no_obstacle_to_its_own_door() {
+    let building = placed_there(BuildingId::Way(7), (100.0, 100.0), "house.p3d", true);
+    // the user's own building comes back among the outlines of the user's models: it is that building, not something in
+    // front of its doors
+    let mut placed = Surroundings::default();
+    placed.kept.push(kept(
+        KeepKind::PlacedModel,
+        Outline::Ring {
+            outer: building.outline.clone(),
+            holes: Vec::new(),
+        },
+    ));
+    let sites = vec![site(7, (100.0, 100.0), 10.0, 6.0, HOUSE)];
+    let plan = plan_of(
+        &sites,
+        vec![Role::Main],
+        vec![Some(Category::House)],
+        vec![],
+    );
+    let built = built_of(vec![building], Vec::new());
+    let found = told_in(
+        &plan,
+        &sites,
+        &built,
+        &Beside {
+            placed,
+            ..Beside::default()
+        },
     );
     assert!(
         of_rule(&found, Rule::BuildingNoFreeEntrance).is_empty(),
@@ -304,7 +426,10 @@ fn a_door_in_front_of_another_house_is_not_free() {
     let found = told(&plan, &sites, &built);
     let told_of_it = of_rule(&found, Rule::BuildingNoFreeEntrance);
     assert_eq!(told_of_it.len(), 1, "{found:?}");
-    assert!(told_of_it[0].message.contains("way/7"), "{found:?}");
+    let message = &told_of_it[0].message;
+    assert!(message.contains("way/7"), "{message}");
+    // what stands in front of the door is named
+    assert!(message.contains("the building way/8"), "{message}");
 }
 
 #[test]
@@ -356,10 +481,10 @@ fn a_palace_is_one_building_of_two_findings() {
         &plan,
         &sites,
         &built,
-        &[],
-        &around,
-        &flat(100.0),
-        &UserSites::default(),
+        &Beside {
+            around,
+            ..Beside::default()
+        },
     );
     assert_eq!(
         of_rule(&found, Rule::BuildingNoFreeEntrance).len(),
@@ -397,10 +522,10 @@ fn pad_findings(moved: f64, landmark: bool, by_user: bool) -> Vec<Violation> {
         &plan,
         &sites,
         &built,
-        &[],
-        &Surroundings::default(),
-        &base,
-        &UserSites::default(),
+        &Beside {
+            base,
+            ..Beside::default()
+        },
     )
 }
 
@@ -562,10 +687,10 @@ fn a_model_that_no_archive_has_is_told_for_a_building_on_the_map() {
         &plan,
         &sites,
         &built,
-        &[],
-        &Surroundings::default(),
-        &flat(100.0),
-        &user,
+        &Beside {
+            user,
+            ..Beside::default()
+        },
     );
     let told_of_it = of_rule(&found, Rule::BuildingModelMissing);
     assert_eq!(told_of_it.len(), 1, "{found:?}");
@@ -590,10 +715,10 @@ fn a_wanted_building_that_openstreetmap_has_no_more_is_no_finding() {
         &plan,
         &sites,
         &built_of(Vec::new(), Vec::new()),
-        &[],
-        &Surroundings::default(),
-        &flat(100.0),
-        &user,
+        &Beside {
+            user,
+            ..Beside::default()
+        },
     );
     assert!(found.is_empty(), "{found:?}");
 }
@@ -667,10 +792,10 @@ fn the_ground_under_the_users_building_is_told_as_a_step() {
         &plan,
         &sites,
         &built,
-        &faults,
-        &Surroundings::default(),
-        &flat(100.0),
-        &UserSites::default(),
+        &Beside {
+            faults: faults.to_vec(),
+            ..Beside::default()
+        },
     );
     let told_of_it = of_rule(&found, Rule::BuildingStep);
     assert_eq!(told_of_it.len(), 1, "{found:?}");
@@ -702,10 +827,10 @@ fn a_building_of_ours_that_stands_wrong_is_a_bug_and_asks_for_a_report() {
         &plan,
         &sites,
         &built,
-        &faults,
-        &Surroundings::default(),
-        &flat(100.0),
-        &UserSites::default(),
+        &Beside {
+            faults: faults.to_vec(),
+            ..Beside::default()
+        },
     );
     let told_of_it = of_rule(&found, Rule::BuildingCheck);
     assert_eq!(told_of_it.len(), 1, "{found:?}");
@@ -736,10 +861,10 @@ fn a_building_the_user_put_that_stands_on_something_is_told_with_other_words() {
         &plan,
         &sites,
         &built,
-        &faults,
-        &Surroundings::default(),
-        &flat(100.0),
-        &UserSites::default(),
+        &Beside {
+            faults: faults.to_vec(),
+            ..Beside::default()
+        },
     );
     let told_of_it = of_rule(&found, Rule::BuildingCheck);
     assert_eq!(told_of_it.len(), 1, "{found:?}");
@@ -776,10 +901,10 @@ fn two_faults_of_one_building_are_one_finding() {
         &plan,
         &sites,
         &built,
-        &faults,
-        &Surroundings::default(),
-        &flat(100.0),
-        &UserSites::default(),
+        &Beside {
+            faults: faults.to_vec(),
+            ..Beside::default()
+        },
     );
     assert_eq!(of_rule(&found, Rule::BuildingCheck).len(), 1, "{found:?}");
 }
@@ -833,10 +958,10 @@ fn the_order_does_not_depend_on_the_order_of_the_input() {
         &plan,
         &sites,
         &built_of(buildings.clone(), dropped.clone()),
-        &faults,
-        &Surroundings::default(),
-        &flat(100.0),
-        &UserSites::default(),
+        &Beside {
+            faults: faults.to_vec(),
+            ..Beside::default()
+        },
     );
     // the same, backwards
     buildings.reverse();
@@ -848,10 +973,10 @@ fn the_order_does_not_depend_on_the_order_of_the_input() {
         &plan,
         &sites,
         &built_of(buildings, back_dropped),
-        &back_faults,
-        &Surroundings::default(),
-        &flat(100.0),
-        &UserSites::default(),
+        &Beside {
+            faults: back_faults,
+            ..Beside::default()
+        },
     );
     assert_eq!(forward, backward, "the order of the input counts");
     // and the rules come in their own order, each with its ids in the order of the ids
@@ -878,10 +1003,10 @@ fn what_a_finding_says_is_no_warning_any_more() {
         &plan,
         &sites,
         &built_of(Vec::new(), Vec::new()),
-        &[],
-        &Surroundings::default(),
-        &flat(100.0),
-        &user,
+        &Beside {
+            user,
+            ..Beside::default()
+        },
     );
     assert_eq!(
         of_rule(&found, Rule::BuildingModelMissing).len(),

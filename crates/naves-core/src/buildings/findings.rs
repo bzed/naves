@@ -43,8 +43,12 @@ pub struct FindingsInput<'a> {
     pub built: &'a BuildingsBuilt,
     /// What [`super::check_built`] found of the buildings that stand.
     pub faults: &'a [(BuildingId, Fault)],
-    /// The roads, rails, water and lots as built, and the models the user placed.
+    /// The roads, rails, water and lots as built.
     pub around: &'a Surroundings,
+    /// The outlines of the models the user placed and of the ones they replaced: the build keeps the outline of every
+    /// solid object as a [`KeepKind::PlacedModel`] ring of `around`, the pieces of the roads among them, so this is how
+    /// a finding tells a model the user put from a piece of road.
+    pub placed: &'a Surroundings,
     /// The terrain as it was before any building.
     pub base: &'a Heightmap,
     /// What the user decided of the buildings.
@@ -188,32 +192,96 @@ fn meets(rect: &Rect, outline: &Outline) -> bool {
 }
 
 /// Whether what this kind of shape is keeps a front from being free: the deck of a road bridge, the bed or the deck of
-/// a railway, water, and a model the user placed. A road itself is no such thing, and a lot is none either: buildings
-/// stand along roads and beside car parks on purpose.
+/// a railway, and water. A road itself is no such thing, and a lot is none either: buildings stand along roads and
+/// beside car parks on purpose. Nor is a [`KeepKind::PlacedModel`] ring of `around` one: the build keeps the outline of
+/// every solid object that way, the pieces of a road, the junctions and the caps among them, so the models the user put
+/// are handed in on their own ([`FindingsInput::placed`]).
 fn blocks_a_front(kind: KeepKind) -> bool {
     matches!(
         kind,
-        KeepKind::Deck | KeepKind::RailBed | KeepKind::WaterBank | KeepKind::PlacedModel
+        KeepKind::Deck | KeepKind::RailBed | KeepKind::WaterBank
     )
 }
 
-/// Whether `front` meets nothing and lies on the map: the ground in front of a door that a player can walk on.
-fn front_is_free(
+/// What a shape of the map as built is, where it stands in front of a door.
+fn in_the_way(kind: KeepKind) -> &'static str {
+    match kind {
+        KeepKind::Deck => "a bridge deck",
+        KeepKind::RailBed => "a rail bed",
+        KeepKind::WaterBank => "water",
+        _ => "something on the ground",
+    }
+}
+
+/// The outlines of the models the user put, without the ones that are a building the user put itself: its own model
+/// comes back among the outlines of what stands, and that does not stand in front of its own doors.
+fn user_models(
+    input: &FindingsInput<'_>,
+    buildings: &BTreeMap<BuildingId, Vec<&PlacedBuilding>>,
+) -> Vec<Outline> {
+    let own: Vec<&[Point]> = buildings
+        .values()
+        .flatten()
+        .filter(|part| part.by_user)
+        .map(|part| part.outline.as_slice())
+        .collect();
+    input
+        .placed
+        .kept
+        .iter()
+        .filter(|shape| match &shape.outline {
+            Outline::Ring { outer, .. } => !own.contains(&outer.as_slice()),
+            Outline::Strip { .. } => true,
+        })
+        .map(|shape| shape.outline.clone())
+        .collect()
+}
+
+/// What keeps the ground in front of a door from being free, in plain words: the empty list where it is free.
+fn front_trouble(
     front: &Rect,
     own: BuildingId,
     walls_of: &[(BuildingId, Rect)],
-    blockers: &[Outline],
+    blockers: &[(&'static str, Outline)],
     map_m: f64,
-) -> bool {
+) -> Vec<String> {
+    let mut trouble = Vec::new();
     let on_map = front
         .corners()
         .iter()
         .all(|&(x, y)| (0.0..=map_m).contains(&x) && (0.0..=map_m).contains(&y));
-    on_map
-        && !walls_of
-            .iter()
-            .any(|(id, other)| *id != own && overlap_area(front, other) > 0.0)
-        && !blockers.iter().any(|outline| meets(front, outline))
+    if !on_map {
+        trouble.push("no ground on the map".to_string());
+    }
+    for (other, walls) in walls_of {
+        if *other != own && overlap_area(front, walls) > 0.0 {
+            let words = format!("the building {}", name_of(*other));
+            if !trouble.contains(&words) {
+                trouble.push(words);
+            }
+        }
+    }
+    for (words, outline) in blockers {
+        if meets(front, outline) && !trouble.iter().any(|told| told == words) {
+            trouble.push((*words).to_string());
+        }
+    }
+    trouble
+}
+
+/// What keeps the ground in front of every door of a building from being free, in plain words.
+fn one_in_front_of_them(trouble: &[String]) -> String {
+    let named = match trouble.split_last() {
+        Some((tail, [])) => tail.clone(),
+        Some((tail, head)) => format!("{} and {tail}", head.join(", ")),
+        None => String::new(),
+    };
+    let verb = if trouble.len() == 1 {
+        "blocks"
+    } else {
+        "block"
+    };
+    format!("{named} {verb} each of them")
 }
 
 /// The buildings that stand, by id: a palace is one building of several parts.
@@ -280,12 +348,17 @@ fn no_free_entrances(
             (*id, walls(outline))
         })
         .collect();
-    let blockers: Vec<Outline> = input
+    let blockers: Vec<(&'static str, Outline)> = input
         .around
         .kept
         .iter()
         .filter(|shape| blocks_a_front(shape.kind))
-        .map(|shape| shape.outline.clone())
+        .map(|shape| (in_the_way(shape.kind), shape.outline.clone()))
+        .chain(
+            user_models(input, buildings)
+                .into_iter()
+                .map(|outline| ("a model the user placed", outline)),
+        )
         .collect();
     let mut found = Vec::new();
     for (id, parts) in buildings {
@@ -296,10 +369,21 @@ fn no_free_entrances(
         if fronts.is_empty() {
             continue;
         }
-        if fronts
-            .iter()
-            .any(|front| front_is_free(front, *id, &walls_of, &blockers, input.map_m))
-        {
+        let mut trouble: Vec<String> = Vec::new();
+        let mut one_is_free = false;
+        for front in &fronts {
+            let in_the_way = front_trouble(front, *id, &walls_of, &blockers, input.map_m);
+            if in_the_way.is_empty() {
+                one_is_free = true;
+                break;
+            }
+            for words in in_the_way {
+                if !trouble.contains(&words) {
+                    trouble.push(words);
+                }
+            }
+        }
+        if one_is_free {
             continue;
         }
         let Some(part) = parts.first() else {
@@ -310,10 +394,10 @@ fn no_free_entrances(
             *id,
             part.at,
             format!(
-                "No door of the building {} ({}) has free ground in front of it: a rail bed, water, a bridge deck, \
-                 another building or a model the user placed is in front of each of them",
+                "No door of the building {} ({}) has free ground in front of it: {}",
                 name_of(*id),
-                part.model
+                part.model,
+                one_in_front_of_them(&trouble)
             ),
         ));
     }

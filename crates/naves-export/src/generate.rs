@@ -12203,8 +12203,9 @@ pub(crate) fn generate_in_pool(
         });
         (closed_water_findings(&closed, &placed), carrying)
     };
-    // what the user placed or replaced, of all objects: what the wires are reported over
-    let users: Vec<PlacedObject> = if stages.power {
+    // what the user placed or replaced, of all objects: what the wires are reported over and the models a finding of
+    // the buildings tells from a piece of road
+    let users: Vec<PlacedObject> = if stages.power || buildings_switch {
         let replaced: BTreeMap<&ObjectId, &str> = overrides
             .edits
             .iter()
@@ -12227,6 +12228,9 @@ pub(crate) fn generate_in_pool(
     } else {
         Vec::new()
     };
+    // the outline of every model the user put, as the findings of the buildings read them: the rings of `around` hold
+    // every solid object the build placed, a piece of road among them
+    let user_models = area_surroundings(&[], &[], &footprints(&users, &[], roads.catalog.as_ref()));
     // the placed models come after the generated objects, the replaced bridges after them
     let placed_at = objects.len();
     let bridge_entries: Vec<(usize, u64)> = (placed_at + placed_edits.placed..)
@@ -12362,6 +12366,7 @@ pub(crate) fn generate_in_pool(
                 built: &built,
                 faults: &faults,
                 around,
+                placed: &user_models,
                 base: &heightmap,
                 user: found.user(),
                 map_m: project.map_size_m(),
@@ -12430,7 +12435,7 @@ pub(crate) fn generate_in_pool(
                 map_size_m: frame.map_size_m(),
                 scale_h: project.scale.horizontal,
             },
-            placed: &area_surroundings(&[], &[], &footprints(&users, &[], roads.catalog.as_ref())),
+            placed: &user_models,
             decks: &deck_surfaces(&spans, roads.catalog.as_ref(), &raised),
             // the tops of the buildings that stand: a wire keeps a metre above them
             roofs: &buildings
