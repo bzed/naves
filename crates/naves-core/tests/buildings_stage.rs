@@ -496,6 +496,75 @@ fn a_single_building_may_be_spread_60_m_and_a_landmark_40() {
     assert_eq!(LANDMARK_REACH_M.to_bits(), 40.0_f64.to_bits());
 }
 
+/// A ground at 100 m that rises 30 m from 2 m out to 45 m around `at` and stays at 130 m beyond it. No building finds
+/// a height on the slope, every one beyond it, and nothing can be shaped there: every vertex is held.
+fn rock_around(at: Point) -> Heightmap {
+    terrain(move |x, y| {
+        let away = (x - at.0).hypot(y - at.1);
+        if away <= 2.0 {
+            100.0
+        } else {
+            100.0 + 30.0 * ((away - 2.0) / 43.0).min(1.0)
+        }
+    })
+}
+
+/// The bed of a house at `at` whose ground takes it nowhere nearer than 45 m and nowhere further than 90 m.
+fn bed_on_rock(at: Point) -> Bed {
+    let mut bed = Bed::new();
+    bed.map = rock_around(at);
+    bed.fixed = vec![true; bed.map.h.len()];
+    bed
+}
+
+#[test]
+fn a_wished_building_is_spread_as_far_as_one_that_is_no_landmark() {
+    // a wish asks for a building that the plan dropped, so it may not shorten its reach: the building would stay
+    // dropped, and the wish would do nothing
+    let at = (1000.0, 1000.0);
+    let mut bed = bed_on_rock(at);
+    bed.house(1, at, 10.0, 8.0);
+    bed.user.by_id.insert(BuildingId::Way(1), UserSite::Wanted);
+    let (plan, built) = bed.built();
+    assert_eq!(
+        plan.chosen[0].as_ref().map(|chosen| chosen.role),
+        Some(Role::Landmark),
+        "a wish counts like a landmark"
+    );
+    let stands = placed(&built, BuildingId::Way(1));
+    assert_eq!(
+        stands.len(),
+        1,
+        "the wished building stands nowhere: {:?}",
+        why_dropped(&built, BuildingId::Way(1))
+    );
+    let moved = stands[0].moved_m;
+    assert!(
+        moved > LANDMARK_REACH_M && moved <= REACH_M,
+        "the wished building stands {moved:.2} m from its place"
+    );
+}
+
+#[test]
+fn a_landmark_that_is_wished_for_keeps_its_40_m() {
+    let at = (1000.0, 1000.0);
+    let mut bed = bed_on_rock(at);
+    bed.tagged(
+        1,
+        at,
+        10.0,
+        8.0,
+        &[("building", "house"), ("historic", "yes")],
+    );
+    bed.user.by_id.insert(BuildingId::Way(1), UserSite::Wanted);
+    let (_, built) = bed.built();
+    assert_eq!(
+        why_dropped(&built, BuildingId::Way(1)),
+        Some(DropReason::NoHeight),
+        "a landmark is spread 40 m, wished for or not"
+    );
+}
+
 #[test]
 fn a_deleted_building_is_dropped_and_its_neighbour_takes_the_room() {
     let mut bed = Bed::new();

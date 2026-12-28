@@ -688,6 +688,14 @@ All notable changes to this project are documented here. The format follows
 - Soft edges between ground classes (`[ground] edge_m`): the terrain mask interleaves the two classes in the band
   with white-noise dithering (the game draws one layer per point), and the satellite image blends their colours.
 
+### Fixed
+
+- **A building asked for again may be placed as far as one that stands by the rules.** `[[wanted]]` makes a building
+  count like a landmark, and a landmark is placed at most 40 m from its place instead of 60 m: a wished building that
+  found room further out stayed dropped, so a wish could do nothing. A building that is a landmark of its own keeps its
+  40 m. Everything else a wish does stays: it is tried first, its ground may be shaped by up to 4 m, and it is built in
+  a village or a town too. Buildings are switched off in this release, so no map changes yet.
+
 ### Changed
 
 - **One generation of the roads runs at a time in the editor.** Ctrl+R, a road edit or a changed setting while one runs stops

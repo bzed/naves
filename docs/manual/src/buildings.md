@@ -135,9 +135,9 @@ The report lists them under `buildings.dropped_buildings`, one id and reason per
 
 **To get one back**, ask for it in `edits/objects.toml` with its id: `building/way/<number>/0`, the number from its
 address on openstreetmap.org. One wish per building, and the building then counts like a landmark: it is tried first,
-its ground may be shaped by up to 4 m, and it is built in a village or a town too. It is placed at most 40 m from its
-place, like a landmark. The report and the findings write an id as `way/1234`; the wish needs it as
-`building/way/1234/0`.
+its ground may be shaped by up to 4 m, and it is built in a village or a town too. It is placed at most 60 m from its
+place, as far as a building that was not dropped; a landmark of its own keeps its 40 m, wished for or not. The report
+and the findings write an id as `way/1234`; the wish needs it as `building/way/1234/0`.
 
 ```toml
 # a house of OpenStreetMap that the plan dropped, asked for again

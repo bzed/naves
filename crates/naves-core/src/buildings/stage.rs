@@ -17,6 +17,7 @@ use super::face::{best_yaw, centre_at, footprint, fronts};
 use super::ground::{
     EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, Placed, check,
 };
+use super::group::is_landmark;
 use super::models::ModelSet;
 use super::place::{Build, Built, GroupItem, NoPlace, place_group};
 use super::plan::{BuildingPlan, DropReason, Put};
@@ -32,7 +33,9 @@ use crate::surround::{LineKind, Surroundings};
 /// How far from its place a single building or one of a farm may be spread, in map metres (Ruling 66). The maintainer
 /// was shown the figures: at 60 m 81 % of the farm buildings stand, at 30 m 67 % (Task 12b).
 pub const REACH_M: f64 = 60.0;
-/// How far from its place a landmark may be placed, in map metres (design 6.7, rule 1).
+/// How far from its place a landmark may be placed, in map metres (design 6.7, rule 1). A building that is no landmark
+/// of its own keeps the reach of a single one ([`REACH_M`]) also when the user asks for it again: a wish is not there
+/// to make a building harder to place.
 pub const LANDMARK_REACH_M: f64 = 40.0;
 /// Roads further than this, in map metres, do not say which way a building faces.
 const FACE_ROAD_M: f64 = 60.0;
@@ -380,7 +383,14 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
             let item = Item {
                 site: rank.get(i).copied().unwrap_or(i),
                 wish: footprint(&shape, centre, yaw),
-                reach_m: if landmark { LANDMARK_REACH_M } else { REACH_M },
+                // the reach of the building as the rules see it, not of the wish: a building that is a landmark only
+                // because the user asked for it keeps the 60 m of a single one, so that a wish cannot make it harder
+                // to place than it was before
+                reach_m: if is_landmark(site) {
+                    LANDMARK_REACH_M
+                } else {
+                    REACH_M
+                },
                 worth: worth(site.area_m2, landmark, is_farm_house(kind, chosen.category)),
                 row_house: chosen.category == Category::RowHouse,
             };

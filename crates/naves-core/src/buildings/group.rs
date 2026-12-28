@@ -171,7 +171,7 @@ pub fn groups(sites: &[Site], scale: &Scale) -> Vec<Group> {
 
 /// Whether the tags of a building, or for some uses of something in it, make it a landmark. What an outbuilding
 /// holds does not count: a garage that reaches under a school is still a garage.
-fn is_landmark(site: &Site) -> bool {
+pub(super) fn is_landmark(site: &Site) -> bool {
     match castle_or_palace(&site.tags) {
         // a ruin that was no castle
         Some(Category::Special) => return false,
