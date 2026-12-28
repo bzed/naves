@@ -68,6 +68,9 @@ const ROW_PX: f32 = 38.0;
 const LIST_PX: f32 = 300.0;
 /// The space between the text of a row and its button, and the width the button may take.
 const GAP_PX: f32 = 8.0;
+/// Where the words of a row start: the title of a section starts there too, so that a row is under its group and not
+/// beside it.
+const INDENT_PX: f32 = 16.0;
 const BUTTON_PX: f32 = 92.0;
 
 /// What a click on a row of a building does.
@@ -103,13 +106,12 @@ impl Row {
 /// The section: the buildings the build did not place, grouped by why they do not stand, each group foldable and with
 /// how many it holds. It is closed at the start, and a build that has no buildings has it not at all.
 pub fn section(app: &mut NavesApp, ui: &mut egui::Ui, stage: &BuildingStage) {
-    let wished = wished(app);
-    let standing = standing(app);
-    let waiting = waiting(stage, &wished, &standing);
     let count = stage.not_placed.len().to_string();
     let mut action = None;
+    // what the section draws is read only while it is open: closed, it costs its title and this count
     section::section(ui, "objects-not-placed", TITLE, Some(&count), false, |ui| {
-        if waiting {
+        let wished = wished(app);
+        if waiting(stage, &wished) {
             ui.label(
                 egui::RichText::new(WAITING)
                     .small()
@@ -321,11 +323,11 @@ fn group_row(ui: &mut egui::Ui, rect: egui::Rect, group: usize, count: usize, op
     ));
     let font = egui::TextStyle::Body.resolve(ui.style());
     let count_galley = painter.layout_no_wrap(count.to_string(), font.clone(), quiet);
-    let title_width = (rect.width() - 16.0 - count_galley.size().x - 8.0).max(0.0);
+    let title_width = (rect.width() - INDENT_PX - count_galley.size().x - GAP_PX).max(0.0);
     let title_galley = painter.layout(title.to_owned(), font, strong, title_width);
     painter.galley(
         egui::pos2(
-            rect.left() + 16.0,
+            rect.left() + INDENT_PX,
             rect.center().y - title_galley.size().y / 2.0,
         ),
         title_galley,
@@ -381,10 +383,10 @@ fn building_row(
     quiet.push(place.clone());
     let quiet = quiet.join(", ");
 
-    // the button keeps its room at the right, so that a long name is cut and not the button
+    // the button keeps its room at the right edge, so that a long name is cut and not the button
     let button = (rect.width() * 0.5).clamp(0.0, BUTTON_PX);
     let text = egui::Rect::from_min_max(
-        rect.min,
+        egui::pos2(rect.left() + INDENT_PX, rect.top()),
         egui::pos2(rect.right() - button - GAP_PX, rect.bottom()),
     );
     let mut text_ui = ui.new_child(
@@ -429,10 +431,14 @@ fn building_row(
         egui::pos2(rect.right() - button, rect.center().y - 11.0),
         egui::vec2(button, 22.0),
     );
+    // the button is laid out from the right, so that its edge lines up with the counts of the groups
     let pressed = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(button_rect), |ui| {
-            ui.add_enabled(helps, egui::Button::new(word))
-        })
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(button_rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+            |ui| ui.add_enabled(helps, egui::Button::new(word)),
+        )
         .inner;
     pressed
         .widget_info(|| WidgetInfo::labeled(egui::Role::Button, helps, format!("{word} {place}")));
@@ -468,28 +474,12 @@ fn wished(app: &NavesApp) -> BTreeSet<BuildingId> {
     })
 }
 
-/// The buildings the last build placed a part of.
-fn standing(app: &NavesApp) -> BTreeSet<BuildingId> {
-    app.built_objects()
+/// Whether the file holds a wish that the generation shown did not read: the generation keeps every wish it read
+/// ([`BuildingStage::wanted`]), whatever became of the building, so a wish that is not in there came after it.
+fn waiting(stage: &BuildingStage, wished: &BTreeSet<BuildingId>) -> bool {
+    wished
         .iter()
-        .filter_map(|object| BuildingId::named(&object.id))
-        .collect()
-}
-
-/// Whether a wish of the file is not in the generation that is shown: a building that stands there is in it, and so is
-/// one the build tried and placed nowhere, which [`NotPlaced::wanted`] says of.
-fn waiting(
-    stage: &BuildingStage,
-    wished: &BTreeSet<BuildingId>,
-    standing: &BTreeSet<BuildingId>,
-) -> bool {
-    wished.iter().any(|id| {
-        !standing.contains(id)
-            && !stage
-                .not_placed
-                .iter()
-                .any(|one| one.id == *id && one.wanted)
-    })
+        .any(|id| stage.wanted.binary_search(id).is_err())
 }
 
 /// A building that does not stand, for a test of the list: a house of OpenStreetMap that `way` names, with the reason
@@ -525,6 +515,17 @@ pub(crate) fn stage_of(not_placed: Vec<NotPlaced>) -> BuildingStage {
         skipped: naves_core::buildings::SkippedSites::default(),
         chosen: 0,
         dropped: Vec::new(),
+        // the wishes of the generation are the ones it tried, sorted as the build keeps them
+        wanted: {
+            let mut wanted: Vec<BuildingId> = not_placed
+                .iter()
+                .filter(|one| one.wanted)
+                .map(|one| one.id)
+                .collect();
+            wanted.sort_unstable();
+            wanted.dedup();
+            wanted
+        },
         not_placed,
         unknown: Vec::new(),
         missing: Vec::new(),

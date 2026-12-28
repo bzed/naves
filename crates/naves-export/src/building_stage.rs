@@ -77,6 +77,8 @@ pub struct Inputs<'a> {
 pub struct Prepared {
     read: ReadSites,
     user: UserSites,
+    /// The buildings the wishes of the file named, for the editor: see [`BuildingStage::wanted`].
+    wanted: Vec<BuildingId>,
     models: Vec<BuildingModel>,
     /// The features the plan read, before the driveways are cut: what [`changed_roads`] is told of too.
     features: Vec<Feature>,
@@ -218,6 +220,10 @@ pub struct BuildingStage {
     /// What each of them is and why it does not stand, for the editor: the named ones first by name, then the rest by
     /// kind and id. What the user took away is not in it, since Reset brings those back.
     pub not_placed: Vec<NotPlaced>,
+    /// The buildings the wishes of `edits/objects.toml` named when this generation started, sorted and without
+    /// duplicates, whatever became of them: one that stands is not in [`NotPlaced`], and one that OpenStreetMap has no
+    /// more is in no list at all. The editor tells a wish the generation read from one that came after it.
+    pub wanted: Vec<BuildingId>,
     /// The ids of the edits that name one part of a building rather than the building itself: nothing of them is
     /// applied, and the whole building stands as it was.
     pub unknown: Vec<ObjectId>,
@@ -277,9 +283,15 @@ pub fn prepare(inputs: &Inputs<'_>) -> Result<Option<Prepared>, BuildError> {
     // anything else reads it (see `fitted_graph_switched`)
     let graph = split_rails(&build_graph(inputs.features)).0;
     warnings.extend(edit_warnings(&user, &read.sites));
+    // every wish of the file, as the generation read it: `user_sites` keeps those of buildings OpenStreetMap has, and
+    // drops the rest, but the editor has to know of them all
+    let mut wanted: Vec<BuildingId> = inputs.wanted.iter().filter_map(BuildingId::of).collect();
+    wanted.sort_unstable();
+    wanted.dedup();
     Ok(Some(Prepared {
         read,
         user,
+        wanted,
         models: catalogue.models().to_vec(),
         features: inputs.features.to_vec(),
         graph,
@@ -508,6 +520,7 @@ pub fn finish(
         chosen: plan.chosen.iter().filter(|chosen| chosen.is_some()).count(),
         dropped,
         not_placed,
+        wanted: prepared.wanted.clone(),
         unknown: prepared.user.unknown.clone(),
         missing: prepared.user.missing.clone(),
         faults,

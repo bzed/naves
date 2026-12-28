@@ -9,6 +9,7 @@
 //! the pin of the earlier edit is kept. A bridge replacement is pinned to the middle of its span and to the ways the
 //! span was made from, which is what the build matches its entries by.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
@@ -261,10 +262,14 @@ fn origin_of(id: &ObjectId, model: &str) -> String {
 
 /// The object id of the building `id` is a part of — its slot 0. A palace is several objects of one building, and the
 /// build applies an edit of slot 0 only, so a part is picked, moved, replaced and deleted as the whole of it. `id`
-/// itself for everything that is no building.
+/// itself for everything that is no building, and for the first part of one: borrowed, so that a map of tens of
+/// thousands of objects costs no copy per frame.
 #[must_use]
-fn whole_of(id: &ObjectId) -> ObjectId {
-    BuildingId::named(id).map_or_else(|| id.clone(), BuildingId::object)
+fn whole_of(id: &ObjectId) -> Cow<'_, ObjectId> {
+    match BuildingId::named(id) {
+        Some(building) if id.slot != 0 => Cow::Owned(building.object()),
+        _ => Cow::Borrowed(id),
+    }
 }
 
 /// A generated object of the last build, as a selection: its name, the stretch it was built for and where it is.
@@ -600,7 +605,7 @@ pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
                 return false;
             };
             let under_pointer =
-                matches!(&on.hit, Hit::Object(ObjectKey::Built(id)) if whole_of(id) == object.id);
+                matches!(&on.hit, Hit::Object(ObjectKey::Built(id)) if *whole_of(id) == object.id);
             if !under_pointer && !app.on_the_built(&object, at) {
                 return false;
             }
@@ -677,8 +682,8 @@ impl NavesApp {
             // a palace is one building of several parts: an edit and the selection are those of its slot 0, and every
             // part of it is outlined
             let whole = whole_of(id);
-            let edit = edits.objects.iter().find(|edit| edit.object == whole);
-            let selected = selected_built == Some(&whole);
+            let edit = edits.objects.iter().find(|edit| edit.object == *whole);
+            let selected = selected_built == Some(&*whole);
             if edit.is_none() && !selected {
                 continue;
             }
@@ -762,13 +767,13 @@ impl NavesApp {
                 at,
             )
         };
-        let whole = whole_of(&object.id);
         if BuildingId::named(&object.id).is_none() {
             return on(object);
         }
+        let whole = whole_of(&object.id);
         self.built_objects()
             .iter()
-            .filter(|part| whole_of(&part.id) == whole)
+            .filter(|part| *whole_of(&part.id) == *whole)
             .any(on)
     }
 
@@ -883,7 +888,17 @@ impl NavesApp {
             Some(Subject::Built(dragged)) => Some(&dragged.object),
             _ => None,
         };
-        let placed = placed_buildings(&generated);
+        // only a building that an edit takes away asks whether its parts still stand: the set of all of them is built
+        // for that alone
+        let deleting = edits
+            .objects
+            .iter()
+            .any(|edit| matches!(edit.edit, ObjectAction::Deleted));
+        let placed = if deleting {
+            placed_buildings(&generated)
+        } else {
+            BTreeSet::new()
+        };
         let mut shapes = self.placed_outlines(&generated, edits, selected_built.as_ref(), dragged);
         shapes.extend(removed_shapes(
             session,

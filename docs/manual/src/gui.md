@@ -715,8 +715,8 @@ start, and [Buildings](buildings.md) says why the build leaves one out.
 - **Bring back** asks the build for the building: it is one wish in `edits/objects.toml` (see
   [Why a building is missing](buildings.md#why-a-building-is-missing-and-how-to-get-it-back)), saved at once and one undo
   step. A building that is asked for says *Wanted* and its button is **Undo**, which takes the wish out of the file again.
-  While the file holds a wish that the map shown does not have yet, a line at the top of the section says that wanted
-  buildings are placed when the roads are generated again (**Ctrl+R**).
+  A wish that the generation shown did not read — it was made after the roads were generated — is announced by a line
+  at the top of the section: wanted buildings are placed when the roads are generated again (**Ctrl+R**).
 - A building of a kind that no model of the game fits has a **Bring back** that is greyed out: a wish does not help it,
   and the tooltip says so.
 - A building that was asked for and placed nowhere all the same stays in its group and says *Wanted, still no room*, or

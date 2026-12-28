@@ -734,12 +734,13 @@ the wires of a power line or an aerialway. It is left out. The finding names the
 
 ## Buildings
 
-The findings of the buildings come from the build only: the buildings of OpenStreetMap are placed by `naves build`
-and in no road view. What a generation has of them, the editor shows: on the Objects level a building that stands is
-picked and edited like any other object, and the section **Buildings not placed** lists every building the build left
-out with the reason it did — that is the list to take an id from, and the rows of it offer to ask the build for the
-building ([the GUI](gui.md#buildings-the-build-did-not-place)). A building is told by its OpenStreetMap id, as `way/7` or
-`relation/7`. What the stage does is on [the page about buildings](buildings.md).
+The buildings come with the generation itself: `naves build` and the editor's **Ctrl+R** run the same one, so a
+generation places the buildings of OpenStreetMap when they are switched on, and what it found of them stands in its
+list of problems. They are switched off in this release, so no generation has any and the editor shows nothing of
+them. A building is told by its OpenStreetMap id, as `way/7` or `relation/7`; the rows of **Buildings not placed** on
+the Objects level carry it and offer to ask for a building that was left out
+([the GUI](gui.md#buildings-the-build-did-not-place)). What the build does with them is on
+[the page about buildings](buildings.md).
 
 **`landmark_dropped` (warning)**
 A landmark, or a building you asked for under `[[wanted]]`, is not built: there was no room for it among the roads,

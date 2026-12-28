@@ -2008,6 +2008,27 @@ fn what_is_not_placed_comes_with_its_name_kind_place_and_reason() {
 }
 
 #[test]
+fn every_wish_of_the_file_is_in_the_generation_it_read() {
+    // a wish for a building OpenStreetMap no longer has, and one for a building that also has an edit: the generation
+    // read both, whatever it made of them, so that the editor can say that nothing waits for them
+    let map = Map::new(Opts {
+        forest: true,
+        ..ALL
+    });
+    map.with_buildings();
+    map.edit_house(ObjectAction::Deleted);
+    map.set_wanted("building/way/20/0");
+    map.set_wanted("building/way/9999/0");
+    let generated = map.generate(stages(true));
+    let stage = generated.buildings.as_ref().expect("the stage ran");
+    assert_eq!(
+        stage.wanted,
+        vec![BuildingId::Way(20), BuildingId::Way(9999)],
+        "every wish of the file, sorted"
+    );
+}
+
+#[test]
 fn a_stop_ends_the_stage() {
     for line in ["Reading the building models", "Placing the buildings"] {
         let map = Map::new(ALL);

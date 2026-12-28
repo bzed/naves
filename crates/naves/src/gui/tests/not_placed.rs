@@ -9,8 +9,8 @@ use std::sync::Arc;
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
-use naves_core::buildings::DropReason;
-use naves_export::building_stage::NotPlaced;
+use naves_core::buildings::{BuildingId, DropReason};
+use naves_export::building_stage::{BuildingStage, NotPlaced};
 
 use super::built::{Setup, setup_with_the_models};
 use super::*;
@@ -30,9 +30,14 @@ fn rows_laid_out(s: &Setup) -> usize {
 /// The last build of the roads of `s` with the buildings `not_placed` that it did not place: a map of these tests has
 /// no building at all, so a test gives the generation the ones it needs.
 fn with_buildings(s: &mut Setup, not_placed: Vec<NotPlaced>) {
+    with_stage(s, stage_of(not_placed));
+}
+
+/// The last build of the roads of `s`, with `stage` as what it came to for the buildings.
+fn with_stage(s: &mut Setup, stage: BuildingStage) {
     let app = s.h.state_mut();
     let mut changed = (*app.generated_roads().expect("the roads are built")).clone();
-    changed.buildings = Some(stage_of(not_placed));
+    changed.buildings = Some(stage);
     app.roads = RoadsState::Ready(Arc::new(changed));
     s.h.run_steps(3);
 }
@@ -241,6 +246,30 @@ fn a_wish_that_was_tried_and_placed_nowhere_says_so() {
 }
 
 #[test]
+fn a_wish_the_generation_read_waits_for_nothing() {
+    let mut s = setup_with_the_models();
+    with_buildings(
+        &mut s,
+        vec![not_placed_of(7, DropReason::NoRoom, Some("Farm house"))],
+    );
+    open_the_section(&mut s);
+    s.h.get_by_role_and_label(Role::Button, "Bring back way 7")
+        .click();
+    s.h.run_steps(3);
+    // the build reads the wish and OpenStreetMap has the building no more, so it is in no list of the generation: the
+    // wish is in the generation all the same, and nothing waits for it any more
+    let mut stage = stage_of(Vec::new());
+    stage.wanted = vec![BuildingId::Way(7)];
+    with_stage(&mut s, stage);
+    s.h.run_steps(3);
+    assert_eq!(s.saved().wanted.len(), 1, "the wish is still in the file");
+    assert!(
+        s.h.query_by_label(WAITING).is_none(),
+        "the generation read the wish: nothing waits for the roads to be generated again"
+    );
+}
+
+#[test]
 fn a_list_of_thousands_lays_out_only_the_rows_in_view() {
     let mut s = setup_with_the_models();
     // a map of a town: 5000 buildings of villages and towns, none of which is built yet
@@ -293,6 +322,12 @@ fn picture_of_the_buildings_that_do_not_stand() {
         ],
     );
     open_the_section(&mut s);
+    // one of them was asked for after this generation: its row says Wanted and its button takes the wish back, and the
+    // line at the top of the section says when the wish is read
+    s.h.get_by_role_and_label(Role::Button, "Bring back way 9")
+        .click();
+    s.h.run_steps(3);
+    assert_eq!(s.saved().wanted.len(), 1, "the wish is in the file");
     picture(s.h.state_mut(), "task-15a-list.png", |h| {
         open_section(h, TITLE);
     });
