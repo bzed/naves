@@ -13,6 +13,7 @@
 //! `cargo run --release -p naves-export --example building-check heights <project dir>`
 //! `cargo run --release -p naves-export --example building-check place <project dir>`
 //! `cargo run --release -p naves-export --example building-check groups <project dir>`
+//! `cargo run --release -p naves-export --example building-check sides <project dir>`
 //! `cargo run --release -p naves-export --example building-check town-heights <project dir> [picture dir]`
 //!
 //! `walls` is what the buildings change around them and what the build says of them: one build of the project with the
@@ -36,6 +37,12 @@
 //! the DayZ tools: how many groups of each kind and how many buildings they hold, the ten largest with the places of
 //! OpenStreetMap in them and their extent, and of the groups at [`GROUP_M`] those that hold two places, with the
 //! distance below which each would part and what that distance does to the rest of the map.
+//!
+//! `sides` is the side of a street a building belongs to (design 6.3, rule 4) and the built-up ground of a village or a
+//! town (design 6.4, rule 1), without a build and without the DayZ tools: how many main buildings and landmarks of each
+//! kind of group have a side and how many are of a yard, how many sides there are and how many buildings they hold,
+//! and of the ten largest groups the built-up ground, the ground of the real buildings in it and the share covered,
+//! with the medians of that share for villages and for towns, which the design puts at 43 % and 56 % at 1:2.
 //!
 //! `town-heights` is the heights beside the streets of villages and towns (design 6.7 and 6.8, section 7). It builds
 //! the map as `place` does and, for every main building of a village or a town whose wall is within 40 m real of a
@@ -100,11 +107,12 @@ use naves_core::buildings::network::{
 };
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built, Category,
-    DropReason, EarthReport, Fault, GROUP_M, Ground, Group, GroupKind, MOVE_MAX_M, ModelSet,
-    NoHeight, Obstacle, Part, PlaceInput, Placed, PlacedBuilding, PlanInput, ReadSites, Role, Seat,
-    Site, Space, Standing, UserSites, apart_m, best_yaw, category, check, check_built, fits,
-    footprint, groups, groups_at, held_ground, name_of, place, plan, provisional, read_sites,
-    roles, shorter, smaller, stand_ins, touching, whole, zero_at,
+    DropReason, EarthReport, Fault, Foot as SideFoot, GROUP_M, Ground, Group, GroupKind,
+    MOVE_MAX_M, ModelSet, NoHeight, Obstacle, Part, PlaceInput, Placed, PlacedBuilding, PlanInput,
+    ReadSites, Role, Seat, Site, Space, Standing, UserSites, apart_m, best_yaw, built_up_m2,
+    category, check, check_built, feet, fits, footprint, groups, groups_at, held_ground, name_of,
+    place, plan, provisional, read_sites, roles, shorter, smaller, stand_ins, touching, whole,
+    zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::checks::PieceCheck;
@@ -135,7 +143,7 @@ use naves_formats::osm::OsmData;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir> | walls <project dir> | groups <project dir> | town-heights <project dir> [picture dir]";
+const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir> | walls <project dir> | groups <project dir> | sides <project dir> | town-heights <project dir> [picture dir]";
 
 /// A piece further from its line than this is off it, in metres.
 const OFF_LINE_M: f64 = 4.0;
@@ -787,6 +795,9 @@ fn main() -> Result<()> {
     }
     if command == "groups" {
         return group_sizes(Path::new(&dir));
+    }
+    if command == "sides" {
+        return sides(Path::new(&dir));
     }
     if command == "town-heights" {
         return town_heights(Path::new(&dir), args.next().as_deref().map(Path::new));
@@ -2770,6 +2781,181 @@ fn group_sizes(dir: &Path) -> Result<()> {
     }
     print_parting(sites, &places, &project);
     Ok(())
+}
+
+/// The side of a street a building belongs to and the built-up ground of a village or a town (design 6.3, rule 4 and
+/// 6.4, rule 1), without a build and without the DayZ tools: the roads at their places, the groups, the roles and the
+/// feet, then the sizes of the sides and the share of the ground the real buildings of a group cover. The water is left
+/// out of the ground here: the project's lakes are read by the build, which this does not run.
+fn sides(dir: &Path) -> Result<()> {
+    let project = Project::load(dir)?;
+    let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
+    let frame = MapGeo::new(&project)?;
+    let scale = &project.scale;
+    let started = Instant::now();
+    let read = read_sites(&data, &frame, scale);
+    let sites = &read.sites;
+    let found = groups(sites, scale);
+    let assigned = roles(sites, &found, scale);
+    let ways = ways_from(&data, frame.window(100.0)?);
+    let mut features = road_features(&ways, &frame, project.map_size_m());
+    small_streets(&mut features);
+    let graph = build_graph(&features);
+    let roads = split_rails(&graph).0;
+    let beside = feet(sites, &found, &assigned, &roads, scale);
+    println!(
+        "sites: {}, groups: {}; the roads, the groups, the roles and the sides in {:.3} s",
+        sites.len(),
+        found.len(),
+        started.elapsed().as_secs_f64()
+    );
+    print_side_counts(&found, &assigned, &beside);
+    print_side_sizes(&beside);
+    print_ground(sites, &found, scale);
+    Ok(())
+}
+
+/// How many main buildings and landmarks of each kind of group have a side of a street, and how many are of a yard.
+fn print_side_counts(found: &[Group], assigned: &[Role], beside: &[Option<SideFoot>]) {
+    for kind in [
+        GroupKind::Single,
+        GroupKind::Farm,
+        GroupKind::Village,
+        GroupKind::Town,
+    ] {
+        let (mut main_side, mut main_yard, mut mark_side, mut mark_yard) = (0, 0, 0, 0);
+        for members in found
+            .iter()
+            .filter(|group| group.kind == kind)
+            .map(|group| &group.members)
+        {
+            for i in members.iter().copied() {
+                let Some(role) = assigned.get(i) else {
+                    continue;
+                };
+                let has = beside.get(i).is_some_and(Option::is_some);
+                match (role, has) {
+                    (Role::Main, true) => main_side += 1,
+                    (Role::Main, false) => main_yard += 1,
+                    (Role::Landmark, true) => mark_side += 1,
+                    (Role::Landmark, false) => mark_yard += 1,
+                    (Role::Outbuilding, _) => {}
+                }
+            }
+        }
+        println!(
+            "{kind:?}: main buildings {main_side} with a side, {main_yard} in a yard; landmarks {mark_side} with a side, {mark_yard} in a yard"
+        );
+    }
+}
+
+/// How many sides of streets there are, and how many main buildings and landmarks stand on one.
+fn print_side_sizes(beside: &[Option<SideFoot>]) {
+    let mut per_side: BTreeMap<(&str, bool), usize> = BTreeMap::new();
+    for foot in beside.iter().flatten() {
+        *per_side
+            .entry((foot.side.stretch.as_str(), foot.side.left))
+            .or_default() += 1;
+    }
+    let mut houses: Vec<f64> = per_side.values().map(|&n| n as f64).collect();
+    houses.sort_by(f64::total_cmp);
+    println!(
+        "sides: {}; main buildings and landmarks on one: median {}, 90 % {}, most {}",
+        houses.len(),
+        nearest_rank(&houses, 50),
+        nearest_rank(&houses, 90),
+        houses.last().copied().unwrap_or_default()
+    );
+}
+
+/// The built-up ground of every village and town, the ground of their real buildings and the share of it they cover:
+/// the ten largest with their figures, then the medians of the share, which the design puts at 43 % for a village and
+/// 56 % for a town at 1:2.
+fn print_ground(sites: &[Site], found: &[Group], scale: &Scale) {
+    let mut largest: Vec<&Group> = found
+        .iter()
+        .filter(|group| matches!(group.kind, GroupKind::Village | GroupKind::Town))
+        .collect();
+    largest.sort_by(|a, b| {
+        b.members
+            .len()
+            .cmp(&a.members.len())
+            .then(a.members.first().cmp(&b.members.first()))
+    });
+    let started = Instant::now();
+    let (mut villages, mut towns): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
+    let mut lines: Vec<String> = Vec::new();
+    for (n, group) in largest.iter().enumerate() {
+        let ground = built_up_m2(sites, &group.members, &|_| false);
+        let built: f64 = group
+            .members
+            .iter()
+            .filter_map(|&i| sites.get(i))
+            .map(|site| site.area_m2)
+            .sum();
+        let share = if ground > 0.0 { built / ground } else { 0.0 };
+        match group.kind {
+            GroupKind::Town => towns.push(share),
+            _ => villages.push(share),
+        }
+        if n < 10 {
+            let (wide, tall) = extent_m(sites, &group.members, scale);
+            lines.push(format!(
+                "  {:5} buildings {:?} {:5.0} x {:5.0} m: ground {:8.0} m², real buildings {:7.0} m², covered {:5.1} %",
+                group.members.len(),
+                group.kind,
+                wide,
+                tall,
+                ground,
+                built,
+                100.0 * share
+            ));
+        }
+    }
+    println!(
+        "the built-up ground of the villages and towns in {:.3} s (without water):",
+        started.elapsed().as_secs_f64()
+    );
+    for line in lines {
+        println!("{line}");
+    }
+    for (kind, want, mut shares) in [
+        (GroupKind::Village, 43.0, villages),
+        (GroupKind::Town, 56.0, towns),
+    ] {
+        shares.sort_by(f64::total_cmp);
+        println!(
+            "{kind:?}: {} of them, covered median {:.1} %, 90 % {:.1} %, most {:.1} %; the design says about {want:.0} % at 1:2",
+            shares.len(),
+            100.0 * median(&shares),
+            100.0 * nearest_rank(&shares, 90),
+            100.0 * shares.last().copied().unwrap_or_default()
+        );
+    }
+}
+
+/// The middle of the values of `sorted`.
+fn median(sorted: &[f64]) -> f64 {
+    let Some(middle) = sorted.len().checked_div(2) else {
+        return 0.0;
+    };
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    if sorted.len().is_multiple_of(2) {
+        match (sorted.get(middle.wrapping_sub(1)), sorted.get(middle)) {
+            (Some(low), Some(high)) => f64::midpoint(*low, *high),
+            _ => 0.0,
+        }
+    } else {
+        sorted.get(middle).copied().unwrap_or_default()
+    }
+}
+
+/// The value at the `share`th percentile of `sorted`, by the nearest rank; 0 for none.
+fn nearest_rank(sorted: &[f64], share: usize) -> f64 {
+    let at = (sorted.len() * share).div_ceil(100).max(1);
+    sorted.get(at - 1).copied().unwrap_or_default()
 }
 
 /// What the build measured on the road piece nearest to `at`: its grade over 12.5 m, its fall across, and the side
