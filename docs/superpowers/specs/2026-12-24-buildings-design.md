@@ -177,6 +177,10 @@ stay are gone through in the order of their OpenStreetMap ids, and rule 5 may re
 2. **Row houses**: main buildings in a town that touch in reality (gap under 0.5 m) take `row_house` models.
 3. **Fit**: length and width each 0.7 to 1.25 times the real ones. A landmark takes the best model of its category whatever its size.
    If nothing fits, the nearest size of the category; then a neighbouring category (a table in the code); a building without any is dropped and counted.
+   A school and a hospital (a clinic) are the exception (ruling of 2026-12-29): a landmark of theirs takes a model whose outline covers at most
+   **2.0 times** its real ground, of its own category under that limit first and else of the neighbouring categories chosen as for an ordinary
+   building, and only when neither has one is it chosen as before. All other categories stay as they are, and it is the model alone that changes:
+   such a building stays a landmark.
 4. **Score** among the fitting: size match, storeys against `building:levels`, can be entered, has loot, the weight of the tag file.
 5. **Variety**: a model used by one of the three nearest already chosen buildings is taken only if no other fits. Row houses may repeat.
 6. A tie is broken by a random number made from the project's seed and the OpenStreetMap id, so a choice does not depend on the order of work.

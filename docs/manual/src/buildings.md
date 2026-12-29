@@ -51,7 +51,10 @@ Among the models that fit, the size counts most; the storeys that `building:leve
 loot in the mission's `mapgroupproto.xml` and a style that suits a farm or a single house count as well. A **landmark** (a church, a chapel, a castle,
 a school, a hospital, a town hall, a fire station, a hotel, a supermarket, a department store, a mall, a police station, a
 clinic, a pharmacy, a petrol station, a library, a theatre, a cinema, a museum, a named mountain hut) takes the best model
-of its category whatever its size. A landmark is a building that should stay: it is placed before the others of its
+of its category whatever its size. A school and a clinic are the exception: where the install has a model of them that
+covers at most twice the ground of the real building, that one is taken, else one of a category near them (an office
+building for a school), so that a small school is not built many times too big and takes the room of the houses around
+it. A landmark is a building that should stay: it is placed before the others of its
 group and it may cross any road, where an ordinary building crosses none but a small one. Where nothing fits, the nearest size of the category is taken. A category the install has no
 model of takes those of a category near it (a school those of an office building). Where the model finds no place, smaller
 ones of its category are tried, down to half the sides of the real building, before the building is dropped.

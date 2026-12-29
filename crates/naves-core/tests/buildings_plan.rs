@@ -1472,6 +1472,97 @@ fn storeys_entrances_loot_and_weight_count() {
     );
 }
 
+fn landmark_in(group: GroupKind) -> Standing {
+    Standing {
+        group,
+        role: Role::Landmark,
+    }
+}
+
+/// The model a landmark of `category` at `site` gets, in a town.
+fn landmark_model<'a>(site: &Site, category: Category, set: &ModelSet<'a>) -> Option<&'a str> {
+    path_of(provisional(
+        site,
+        category,
+        landmark_in(GroupKind::Town),
+        set,
+        0,
+    ))
+}
+
+#[test]
+fn a_school_of_300_m2_gets_the_office_that_fits_not_the_school() {
+    // the models of the game are far larger than the schools of the map: 2500 m² for 288 m² of ground
+    let models = [
+        model("school", Category::School, 50.0, 50.0),
+        model("office", Category::Office, 18.0, 16.0),
+    ];
+    let set = ModelSet::new(&models);
+    let small = site(1, (0.0, 0.0), 18.0, 16.0, &[("building", "school")]);
+    assert_eq!(
+        landmark_model(&small, Category::School, &set),
+        Some("office")
+    );
+    // 1900 m² of ground is what the school's own model is for
+    let large = site(2, (0.0, 0.0), 57.0, 33.0, &[("building", "school")]);
+    assert_eq!(
+        landmark_model(&large, Category::School, &set),
+        Some("school")
+    );
+}
+
+#[test]
+fn a_school_with_nothing_under_the_limit_is_built_as_before() {
+    let models = [model("school", Category::School, 50.0, 50.0)];
+    let set = ModelSet::new(&models);
+    // no office model to fall back on: the school is built as it always was
+    let small = site(1, (0.0, 0.0), 18.0, 16.0, &[("building", "school")]);
+    assert_eq!(
+        landmark_model(&small, Category::School, &set),
+        Some("school")
+    );
+}
+
+#[test]
+fn a_church_too_big_is_still_a_church() {
+    let models = [model("church", Category::Church, 40.0, 30.0)];
+    let set = ModelSet::new(&models);
+    // 1200 m² for 150 m² of ground: a church is recognised for what it is
+    let small = site(1, (0.0, 0.0), 15.0, 10.0, &[("building", "church")]);
+    assert_eq!(
+        landmark_model(&small, Category::Church, &set),
+        Some("church")
+    );
+}
+
+#[test]
+fn a_clinic_of_250_m2_takes_a_school_that_fits() {
+    let models = [
+        model("hospital", Category::Hospital, 60.0, 50.0),
+        model("school", Category::School, 16.0, 14.0),
+    ];
+    let set = ModelSet::new(&models);
+    let small = site(1, (0.0, 0.0), 16.0, 14.0, &[("building", "clinic")]);
+    assert_eq!(
+        landmark_model(&small, Category::Hospital, &set),
+        Some("school")
+    );
+}
+
+#[test]
+fn under_the_limit_a_school_is_chosen_like_a_house() {
+    let mut models = [
+        model("fits", Category::Office, 20.0, 15.0),
+        model("better", Category::Office, 28.0, 21.0),
+    ];
+    models[1].weight = 10.0;
+    let set = ModelSet::new(&models);
+    // 300 m² of ground, so both office models are under the 2.0 times of a school, and what fits counts
+    // before the better score
+    let small = site(1, (0.0, 0.0), 20.0, 15.0, &[("building", "school")]);
+    assert_eq!(landmark_model(&small, Category::School, &set), Some("fits"));
+}
+
 #[test]
 fn a_city_model_goes_to_the_town_when_both_fit() {
     let mut models = [

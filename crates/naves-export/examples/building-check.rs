@@ -113,11 +113,11 @@ use naves_core::buildings::network::{
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built, Candidate,
     Category, DropReason, EarthReport, Fault, Foot as SideFoot, GROUP_M, Ground, Group, GroupKind,
-    MOVE_MAX_M, ModelSet, NoHeight, Obstacle, Part, PlaceInput, Placed, PlacedBuilding, PlanInput,
-    ReadSites, Role, Seat, SideId, Site, Space, Standing, UserSites, apart_m, best_yaw,
-    built_up_m2, category, check, check_built, choose, feet, fits, footprint, groups, groups_at,
-    held_ground, name_of, place, plan, provisional, read_sites, roles, settle, shorter, smaller,
-    stand_ins, touching, whole, zero_at,
+    LANDMARK_MOST, MOVE_MAX_M, ModelSet, NoHeight, Obstacle, Part, PlaceInput, Placed,
+    PlacedBuilding, PlanInput, ReadSites, Role, Seat, SideId, Site, Space, Standing, UserSites,
+    apart_m, best_yaw, built_up_m2, category, check, check_built, choose, feet, fits, footprint,
+    groups, groups_at, held_ground, name_of, place, plan, provisional, read_sites, roles, settle,
+    shorter, smaller, stand_ins, touching, whole, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::checks::PieceCheck;
@@ -2833,6 +2833,7 @@ fn sides(dir: &Path) -> Result<()> {
         density: project.buildings.density,
         seed: project.buildings.seed,
     };
+    print_landmark_models(&input);
     print_choice(&input);
     Ok(())
 }
@@ -3408,6 +3409,84 @@ fn print_choice(input: &ChoiceInput<'_>) {
                 Some(Over::Other) => ", over the budget: neither",
                 None => "",
             }
+        );
+    }
+}
+
+/// The landmarks of the villages and towns, by category: how many there are, their real ground and the ground their
+/// models cover. Then every landmark whose model covers over [`LANDMARK_MOST`] times its real ground, the largest first:
+/// each of those takes the room of the houses of its group.
+fn print_landmark_models(input: &ChoiceInput<'_>) {
+    let mut per: BTreeMap<Category, (usize, f64, f64)> = BTreeMap::new();
+    let mut over: Vec<(usize, &Site, Category, f64, f64)> = Vec::new();
+    for group in input.found {
+        if !matches!(group.kind, GroupKind::Village | GroupKind::Town) {
+            continue;
+        }
+        for &i in &group.members {
+            let (Some(site), Some(&role)) = (input.sites.get(i), input.roles.get(i)) else {
+                continue;
+            };
+            if role != Role::Landmark || site.area_m2 <= 0.0 {
+                continue;
+            }
+            let touches = input.touches.get(i).copied().unwrap_or(false);
+            let of = category(site, group.kind, role, false, touches);
+            let standing = Standing {
+                group: group.kind,
+                role,
+            };
+            // a landmark without a model is measured with its real rectangle, as the choice does
+            let ground = provisional(site, of, standing, input.set, input.seed)
+                .map_or(site.area_m2, |model| {
+                    4.0 * model.shape.rect.half.0 * model.shape.rect.half.1
+                });
+            let entry = per.entry(of).or_default();
+            entry.0 += 1;
+            entry.1 += site.area_m2;
+            entry.2 += ground;
+            if ground > LANDMARK_MOST * site.area_m2 {
+                over.push((group.members.len(), site, of, site.area_m2, ground));
+            }
+        }
+    }
+    let all = per.values().fold((0, 0.0, 0.0), |(n, real, ground), part| {
+        (n + part.0, real + part.1, ground + part.2)
+    });
+    println!(
+        "\nthe landmarks of the villages and towns, by category (the real ground, and the ground of their models):"
+    );
+    for (of, &(count, real, ground)) in &per {
+        println!(
+            "  {:>12}: {count:4} landmarks, real {real:7.0} m², models {ground:7.0} m² ({:5.0} %)",
+            format!("{of:?}"),
+            share(ground, real)
+        );
+    }
+    println!(
+        "  {:>12}: {:4} landmarks, real {:7.0} m², models {:7.0} m² ({:5.0} %)",
+        "in all",
+        all.0,
+        all.1,
+        all.2,
+        share(all.2, all.1)
+    );
+    over.sort_by(|a, b| {
+        (b.4 / b.3)
+            .total_cmp(&(a.4 / a.3))
+            .then_with(|| a.1.id.cmp(&b.1.id))
+    });
+    println!(
+        "  over {LANDMARK_MOST:.1} times their real ground: {}",
+        over.len()
+    );
+    for (members, site, of, real, ground) in over {
+        println!(
+            "     {:>12?} {:6.0} m² real, model {ground:6.0} m² ({:.1} times), a group of {members}, {:?}",
+            of,
+            real,
+            ground / real,
+            site.id
         );
     }
 }

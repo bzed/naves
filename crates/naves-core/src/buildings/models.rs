@@ -3,6 +3,16 @@
 
 //! Which model of the game a building gets (design 6.5). Sizes are real ones, long side with long side.
 //!
+//! # A landmark takes the best model, but a school and a clinic not one that is far too large
+//!
+//! A landmark takes the best model of its category, whatever its size. A **school** and a **hospital** (a clinic) are
+//! the exception: the models of the game are far larger than the buildings of the map, so a school of 300 m² would
+//! take a model of 2542 m² and with it the room of the houses of its town. A landmark of one of those two categories
+//! takes a model that covers at most [`LANDMARK_MOST`] times its real ground: the best of its own category under that
+//! limit, else one of the categories near it, chosen by size as an ordinary building, and only when there is none
+//! anywhere is it chosen as before. All other categories stay as they are: a fire station or a church that is too big
+//! is still recognised for what it is.
+//!
 //! # From tags to a category
 //!
 //! [`category`] asks, in this order; a value that is not listed here says nothing and the next one is asked:
@@ -102,6 +112,9 @@ const TIE: f64 = 1e-9;
 const NEAR: usize = 3;
 /// How much a side of a model taken for variety may differ.
 const VARY_SHARE: f64 = 0.1;
+/// The most the outline of a model may cover of the real ground of a landmark of a category that is not built too
+/// big, a school or a hospital, as a multiple of [`Site::area_m2`] (design 6.5 rule 3).
+pub const LANDMARK_MOST: f64 = 2.0;
 /// The most a model that stands in for a real building may be of its sides (Ruling 63, [`stand_ins`]).
 pub const MOST_OF_REAL: f64 = 1.25;
 /// And the least, unless it is a landmark.
@@ -640,19 +653,65 @@ pub fn provisional<'a>(
     if category == Category::Palace {
         return None;
     }
-    let mut pool = set.or_neighbour(category).to_vec();
-    if standing.role != Role::Landmark {
-        if pool.iter().any(|m| fits(site, m)) {
-            pool.retain(|m| fits(site, m));
-        } else {
-            let nearest = pool
-                .iter()
-                .map(|m| size_match(site, m))
-                .max_by(f64::total_cmp)?;
-            pool.retain(|m| size_match(site, m) >= nearest - TIE);
+    let mut pool = if standing.role != Role::Landmark {
+        by_size(site, set.or_neighbour(category).to_vec())
+    } else if by_ground(category) {
+        match under_limit(site, category, set) {
+            Some(under) => by_size(site, under),
+            // nothing under the limit: the landmark is chosen as it always was
+            None => set.or_neighbour(category).to_vec(),
         }
-    }
+    } else {
+        set.or_neighbour(category).to_vec()
+    };
     take_best(&mut pool, site, seed, |m| score(site, m, standing.group))
+}
+
+/// Whether a landmark of `category` is chosen by the ground it covers ([`LANDMARK_MOST`]) instead of taking the best
+/// model whatever its size: a school and a clinic, of which the game's models are far larger than the buildings of the
+/// map. A fire station or a church that is too big stays recognised for what it is.
+fn by_ground(category: Category) -> bool {
+    matches!(category, Category::School | Category::Hospital)
+}
+
+/// The models of `category` or of its neighbours that cover at most [`LANDMARK_MOST`] times the real ground of `site`:
+/// those of the category itself first, else those of the first neighbour that has any. None when neither has one.
+fn under_limit<'a>(
+    site: &Site,
+    category: Category,
+    set: &ModelSet<'a>,
+) -> Option<Vec<&'a BuildingModel>> {
+    let room = LANDMARK_MOST * site.area_m2;
+    let of = |category: Category| -> Vec<&'a BuildingModel> {
+        set.of(category)
+            .iter()
+            .copied()
+            .filter(|m| area(m) <= room)
+            .collect()
+    };
+    let own = of(category);
+    if !own.is_empty() {
+        return Some(own);
+    }
+    neighbours(category)
+        .iter()
+        .map(|&c| of(c))
+        .find(|l| !l.is_empty())
+}
+
+/// `pool` narrowed to the models that fit `site` if any does, else to those of the nearest size: the rule of an
+/// ordinary building (design 6.5 rule 3).
+fn by_size<'a>(site: &Site, mut pool: Vec<&'a BuildingModel>) -> Vec<&'a BuildingModel> {
+    if pool.iter().any(|m| fits(site, m)) {
+        pool.retain(|m| fits(site, m));
+    } else if let Some(nearest) = pool
+        .iter()
+        .map(|m| size_match(site, m))
+        .max_by(f64::total_cmp)
+    {
+        pool.retain(|m| size_match(site, m) >= nearest - TIE);
+    }
+    pool
 }
 
 fn close(of: &BuildingModel, to: &BuildingModel) -> bool {
