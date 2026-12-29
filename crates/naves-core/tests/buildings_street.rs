@@ -1209,6 +1209,15 @@ proptest! {
                         rect
                     );
                 }
+                for door in fronts(&model.shape, *centre, *yaw) {
+                    prop_assert!(
+                        push(&door, &other.rect, 0.0).is_none(),
+                        "the door {:?} of the house {} is free: {:?}",
+                        door,
+                        i,
+                        other.rect
+                    );
+                }
             }
             placed.push(Held {
                 model,

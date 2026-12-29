@@ -446,7 +446,8 @@ fn find_place<'a>(
 /// What `across_the_road` does with a building that has a place on its own side of the roads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OwnSide {
-    /// Nothing: the rounds place it there, as they did before this rule.
+    /// Nothing for the model chosen first: the rounds place it there. A place that only a model standing in for it has
+    /// is taken at once, as the rounds try those last, when the others have taken that ground.
     Rounds,
     /// It is taken at once, as nothing would place it any more.
     Take,
@@ -476,7 +477,7 @@ fn across_one<'a>(
     let own = yaw.get(at).copied().unwrap_or(g.yaw);
     let found = match find_place(g, own, space, ground, set, Cross::NoRoad) {
         // a place on its own side: nobody crosses
-        Some(found) if own_side == OwnSide::Take => found,
+        Some(found) if own_side == OwnSide::Take || found.0 != g.built => found,
         Some(_) => return,
         None => {
             let Some(across) = find_place(g, own, space, ground, set, cross) else {
@@ -503,11 +504,12 @@ fn across_one<'a>(
     }
 }
 
-/// The landmarks of `which` that find no place on their own side take the nearest one across any road, and stand there
-/// at once, as a round takes a seat: the more important first (design 6.7, rule 3).
+/// The landmarks of `which` that find no place on their own side with the model chosen first take the nearest one with a
+/// model that may stand in for it, and if none has one, the nearest across any road. They stand there at once, as a
+/// round takes a seat: the more important first (design 6.7, rule 3).
 ///
-/// A landmark comes this way before the other buildings of its group, so that it takes that ground first. Where a place
-/// of its own is found, nothing happens and the rounds place it as before.
+/// A landmark comes this way before the other buildings of its group, so that it takes that ground first. Where the
+/// model chosen first has a place of its own, nothing happens and the rounds place it as before.
 #[expect(
     clippy::too_many_arguments,
     reason = "the state of the group as it stands: what stands where, and what may still be placed"
@@ -585,8 +587,9 @@ pub fn last_resort<'a>(
 /// (design 6.7, rule 3).
 ///
 /// `space` and `ground` must already have everything before this group in them; what stands is taken in them. A
-/// landmark for which no place of its own is found, with none of the models it may stand as, first takes the nearest
-/// one across a road, before the others take that ground (a building the user wants back is a landmark too). The
+/// landmark that has a place of its own only as a model that may stand in for it takes that one first, and one that has
+/// none at all the nearest across a road, before the others take that ground (a building the user wants back is a
+/// landmark too). The
 /// buildings are then placed the more important first, each on the ground as the ones before it left it. The first
 /// round looks at the free places with the ground before the group, so that the buildings do not refuse each other for
 /// ground they will take; the ones that then find no place are spread again among what is taken, with the ground as it
@@ -621,7 +624,8 @@ pub fn place_group<'a>(
         .collect();
     let mut next_at: Vec<usize> = vec![0; items.len()];
     let mut out: Vec<Option<Build<'a>>> = (0..items.len()).map(|_| None).collect();
-    // a landmark whose own side has no place takes one across any road first, as the others would take that ground
+    // a landmark that has no place as it is takes a smaller one or one across any road first, as the others would take
+    // that ground
     let landmarks: Vec<usize> = (0..items.len())
         .filter(|&at| items.get(at).is_some_and(|g| g.landmark))
         .collect();

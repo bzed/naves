@@ -850,7 +850,7 @@ pub(super) fn take_room(shape: &Shape, at: &Where, seat: &Seat, kept: &[Rect], s
   (612 of them had a place by the row in the room as it is), 102 go for the room and 204 for the ground.
 - **One reach**: `LANDMARK_REACH_M` (40 m) is gone; landmarks, single buildings and farms all have `REACH_M` in
   `stage.rs`, the example and the design. That also ends the special case of a hotel in a village, which was given 40 m
-  while its role there is a house again. 42 of the 48 points of interest stand; the 2 palaces do not, both for the ground.
+  while its role there is a house again. 42 of the 48 points of interest stand and one of the 2 palaces: a landmark that has a place only as a smaller model takes it before the others are placed.
 - **The points of interest of all groups come first** in the tool: the landmarks and the palaces of every group, groups
   in the order of their lowest id, then the sides of all groups.
 - **The cache of the ground's answers is gone**: it held the model and the place but not the turn or the limit, so a

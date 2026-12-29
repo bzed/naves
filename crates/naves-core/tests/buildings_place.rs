@@ -1284,6 +1284,46 @@ fn a_landmark_stays_on_its_side_when_a_lower_model_fits_there() {
 }
 
 #[test]
+fn a_landmark_that_only_fits_smaller_comes_before_the_house_that_wants_its_place() {
+    // the only free ground is the pocket south of the road: it holds the smaller model of the landmark or the house,
+    // and the house would fit there at once
+    let mut space = Space::new(&a_pocket_south_of_a_road(), MAP);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let models = [
+        house_model("big.p3d", 16.0, 12.0, 6.0),
+        house_model("small.p3d", 8.0, 8.0, 6.0),
+    ];
+    let set = ModelSet::new(&models);
+    let items = [
+        as_landmark(group_item(
+            1,
+            rect((100.0, 38.0), EAST, 16.0, 12.0),
+            &models[0],
+            0.0,
+            0.0,
+        )),
+        group_item(
+            2,
+            rect((100.0, 38.0), EAST, 8.0, 8.0),
+            &models[1],
+            REACH_M,
+            80.0,
+        ),
+    ];
+    let built = place_group(&items, &mut space, &mut ground, &set);
+    assert_eq!(
+        stands_as(&built[0]),
+        Some("small.p3d".to_string()),
+        "the landmark takes the pocket: {built:?}"
+    );
+    assert!(
+        matches!(built[1], Build::Dropped(_)),
+        "and the house goes: {built:?}"
+    );
+}
+
+#[test]
 fn a_house_never_crosses_a_main_road() {
     // the surroundings of the house that crosses a small road, the same open ground south of it, but the road a main
     // one: a main road's line is crossed by nobody, so the house stays on its own side and has no place there
