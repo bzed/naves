@@ -474,6 +474,8 @@ fn a_house_pushed_too_far_comes_back() {
 
 #[test]
 fn a_house_on_a_cliff_finds_the_ledge() {
+    // one thread: how many places after the first good one are asked too depends on the threads
+    let pool = ThreadPoolBuilder::new().num_threads(1).build().unwrap();
     let items = [item(7, house_at(100.0, 100.0), 30.0, 80.0)];
     let calls = AtomicUsize::new(0);
     // only a ledge 12 to 20 m east of the wish holds a house
@@ -482,7 +484,7 @@ fn a_house_on_a_cliff_finds_the_ledge() {
         assert_eq!(site, 0, "the index of the item");
         (112.0..=120.0).contains(&p.0) && (96.0..=104.0).contains(&p.1)
     };
-    let p = at(spread(&items, &empty(), &ledge)[0]);
+    let p = at(pool.install(|| spread(&items, &empty(), &ledge))[0]);
     assert!((112.0..=120.0).contains(&p.0), "{p:?}");
     // the nearest place of the rings to the wish
     assert!(distance(p, (100.0, 100.0)) < 12.5, "{p:?}");
@@ -496,7 +498,7 @@ fn a_house_on_a_cliff_finds_the_ledge() {
         false
     };
     assert_eq!(
-        spread(&items, &empty(), &nowhere),
+        pool.install(|| spread(&items, &empty(), &nowhere)),
         [Fate::Dropped(WhyDropped::NoStanding)]
     );
     // the wish and each place of the 15 rings, once in settle and once more in again

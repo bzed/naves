@@ -982,16 +982,17 @@ What for: Task 21's Step 1 asks for the stage in 20 s or less, and `stage::place
   stands most often. The buildings themselves stay one after the other, no pool of its own, the caller's is used; the
   answer does not depend on how many threads ask, which `the_places_do_not_depend_on_the_threads` (a pool of one
   against a pool of eight) holds. `stands` is `&(dyn Fn(usize, Point) -> bool + Sync)` in `spread` and `nearest`; the
-  two tests that counted their calls in a `Cell` count in an `AtomicUsize` now, their assertions unchanged.
+  two tests that counted their calls in a `Cell` count in an `AtomicUsize` now, their assertions unchanged; the cliff
+  asks in a pool of one thread, as the number of places asked after the first good one depends on the threads.
 - **Cheap questions first.** In `find_place` the half-plane of an outbuilding is asked before the ground, which is the
   dear question. No early refusal in `Ground::seat` beyond `sealed_range` was found that does not change the answer: a
   refusal only the pads can see cannot be known earlier without a necessary condition on the zero, and the two bounds a
   cheap pass gives are supersets of what the pads then intersect.
-- **The nearest road in a tree.** `stage::RoadNear` holds the pieces of all road runs once, in the order `way_to_road`
-  walks them, with an `rstar` tree over their boxes, and `place` builds it once and hands it to `wished_at`,
+- **The nearest road in a tree.** `stage::RoadNear` holds the pieces of all road runs once, in the order of
+  the map, with an `rstar` tree over their boxes, and `place` builds it once and hands it to `wished_at`,
   `group_plan`, `outbuilding_item` and `as_standing`: 9 376 questions of 250 µs became 0.1 s in all. The pieces that
   may be the nearest one are walked in the order of the map with the same strict `<`, so the answer is the same to the
-  bit. `way_to_road` stays for a single question.
+  bit. It replaces `way_to_road`.
 - The result is unchanged field by field: a dump of every placed building (id, slot, model, position, yaw, zero,
   moved, gap, step, height, outline, fronts), of every dropped one with its reason, of `saved` and of a hash of the
   heights, 27 848 lines, is byte for byte equal after each step and between one and eight threads.

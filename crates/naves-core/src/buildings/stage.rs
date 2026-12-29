@@ -151,9 +151,8 @@ pub struct BuildingsBuilt {
 /// A box in the tree over the pieces of the roads.
 type Indexed = GeomWithData<Rectangle<[f64; 2]>, usize>;
 
-/// The roads as built, in the order [`way_to_road`] walks them, with a tree over the pieces, so that the question is
-/// asked of the pieces that can be the answer alone: the roads of one map are thousands of pieces, and a building asks
-/// about one of them.
+/// The roads as built, in the order of the map, with a tree over the pieces: the roads of a map are thousands of pieces,
+/// and the nearest one to a building is asked of the few around it.
 struct RoadNear {
     /// The pieces of every road run, one after the other, in the order of the roads and of their runs.
     pieces: Vec<(Point, Point)>,
@@ -213,31 +212,11 @@ impl RoadNear {
             .collect()
     }
 
-    /// [`way_to_road`] for this map: `from` is never asked of a piece further off than [`FACE_ROAD_M`], and a piece
-    /// that may be that near is one the tree finds.
+    /// The way from `from` to the nearest point of a road as built, within [`FACE_ROAD_M`] map metres: of the pieces
+    /// that are that near, the first of the nearest ones.
     fn way_to(&self, from: Point) -> Option<Point> {
         nearest_road(self.near(from), from)
     }
-}
-
-/// The way from `from` to the nearest point of a road as built, within 60 map metres: of the pieces that are that near,
-/// the first of the nearest ones.
-#[must_use]
-pub fn way_to_road(around: &Surroundings, from: Point) -> Option<Point> {
-    let mut pieces: Vec<(Point, Point)> = Vec::new();
-    for line in around
-        .lines
-        .iter()
-        .filter(|line| line.kind == LineKind::Road)
-    {
-        for run in &line.built {
-            pieces.extend(run.windows(2).filter_map(|pair| match pair {
-                [a, b] => Some((*a, *b)),
-                _ => None,
-            }));
-        }
-    }
-    nearest_road(pieces, from)
 }
 
 /// The way from `from` to the nearest of `pieces`, in their order, within [`FACE_ROAD_M`] map metres.
