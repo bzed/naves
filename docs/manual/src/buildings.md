@@ -53,10 +53,10 @@ a school, a hospital, a town hall, a fire station, a hotel, a supermarket, a dep
 clinic, a pharmacy, a petrol station, a library, a theatre, a cinema, a museum, a named mountain hut) takes the best model
 of its category whatever its size. A hotel counts as one only where it stands alone or on a farm: in a village or a town
 it is one more house that may go where the points of interest need the room, unless something else makes it a landmark
-too (`historic`, a supermarket inside it). A school and a clinic are the exception: where the install has a model of them that
-covers at most twice the ground of the real building, that one is taken, else one of a category near them (an office
-building for a school), so that a small school is not built many times too big and takes the room of the houses around
-it. A landmark is a building that should stay: it is placed before the others of its
+too (`historic`, a supermarket inside it). Only a school and a clinic do
+not take a model of any size: theirs covers at most twice the ground of the real building. Where the install has none
+that small, they take one of a category near them (a school an office building), so that a small school does not use up
+the room of the houses around it; where that has none either, the best of their own. A landmark is a building that should stay: it is placed before the others of its
 group and it may cross any road, where an ordinary building crosses none but a small one. Where nothing fits, the nearest size of the category is taken. A category the install has no
 model of takes those of a category near it (a school those of an office building). Where the model finds no place, smaller
 ones of its category are tried, down to half the sides of the real building, before the building is dropped.
