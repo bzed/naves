@@ -5,10 +5,16 @@
 //! stage, on the roads, rails, water and lots as built.
 //!
 //! The buildings the user put come first, by id: they stand exactly where the user put them, the ground under them is
-//! shaped up to a landmark's earth, and they are obstacles for all that follows. Then the groups are placed in the
-//! order of their lowest building id, each with [`place_group`]: what one group takes is an obstacle for the next.
+//! shaped up to a landmark's earth, and they are obstacles for all that follows. Then the **points of interest** of every
+//! village and town, group by group in the order of the lowest id, each wish moved with its road: a house of an early
+//! group must not take the ground a church of a later one needs. Then the groups in that order: a single building and a
+//! farm with [`place_group`] each, and a village or a town in three steps — [`place_side`] for the houses beside its
+//! streets, [`place_group`] for what stands in its yard, and [`place_group`] once more for its outbuildings, each behind
+//! the main building it belongs to (design 6.7, rules 2 and 4). What one group takes is an obstacle for the next.
+//!
 //! What no group finds a place for is tried once more over all of them, [`last_resort`] across a small road, after the
-//! last group: so a house of an early group takes no ground that a building of a later group needs for its own place.
+//! last group: so a house of an early group takes no ground that a building of a later group needs for its own place. An
+//! outbuilding is the exception: one without a main building that stands, or that finds no place behind it, is dropped.
 //!
 //! A building the user put with a model that is not in the catalogue is no building of ours: it stands as the game's
 //! own object, at the height of the terrain there, and nothing of the ground changes under it.
@@ -20,16 +26,24 @@ use super::ground::{
     EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, Placed, check,
 };
 use super::models::ModelSet;
-use super::place::{Build, Built, GroupItem, NoPlace, last_resort, place_group};
+use super::place::{Behind, Build, Built, GroupItem, NoPlace, last_resort, place_group};
 use super::plan::{BuildingPlan, DropReason, Put};
 use super::read::ReadSites;
-use super::space::{Obstacle, Space};
+use super::rows::front;
+use super::sides::{Foot, SideId};
+use super::space::{Obstacle, Space, radius};
 use super::spread::{Item, LEFT_M, worth};
-use super::{BuildingId, BuildingModel, Category, GroupKind, Role, Site};
-use crate::flat::{Point, Rect, overlap_area};
+use super::street::{HouseWish, SideHouse, place_side};
+use super::{BuildingId, BuildingModel, Category, GroupKind, Role, Shape, Site};
+use crate::catalog::Family;
+use crate::flat::{Point, Rect, dot, overlap_area};
 use crate::heightmap::Heightmap;
+use crate::project::Scale;
+use crate::roadnet::{RoadGraph, Stretch};
 use crate::stop::{Stop, Stopped};
-use crate::surround::{LineKind, Surroundings};
+use crate::surround::{Followers, LineKind, Surroundings};
+
+use std::time::Instant;
 
 /// How far from its place a building may be spread or placed, in map metres: a single one, one of a farm and a landmark
 /// alike (Ruling 66 for the farms, design 6.7 rules 1 and 2 for the rest). The maintainer was shown the figures: at 60 m
@@ -54,6 +68,13 @@ pub struct PlaceInput<'a> {
     pub models: &'a [BuildingModel],
     /// The roads, rails, water and lots as built, and the models the user placed.
     pub around: &'a Surroundings,
+    /// The roads as the plan leaves them: the graph [`BuildingPlan::feet`] names the sides of a street by.
+    pub graph: &'a RoadGraph,
+    /// The ways as built, so that a foot of the plan is carried over to the road that was built (design 6.7).
+    pub followers: &'a Followers,
+    /// The scale of the map: a distance that the rules give in real metres is a map distance divided by its horizontal
+    /// one (as [`super::sides::feet`] does).
+    pub scale: &'a Scale,
     /// The terrain as built, before any building.
     pub base: &'a Heightmap,
     /// For each terrain vertex whether it is fixed: held by a road, a rail, water, a lot or the user, or shaped by a
@@ -120,6 +141,10 @@ pub struct BuildingsBuilt {
     pub dropped: Vec<(BuildingId, DropReason)>,
     /// What shaping the ground moved.
     pub earth: EarthReport,
+    /// How many buildings stand only because of the last resort across a small road (design 6.7, rule 3).
+    pub saved: usize,
+    /// How long each step of [`place`] took, for the report and the tool.
+    pub took_s: StepTimes,
 }
 
 /// The unit way from `from` to the nearest point of a road as built, within 60 map metres.
@@ -340,7 +365,7 @@ const fn reason_of(why: NoPlace) -> DropReason {
 
 /// A building that found no place in its group, for the last resort over all groups.
 struct Left<'a> {
-    /// What it wants and what it may stand as, as its group began it: its first model and its turn.
+    /// What it wants and what it may stand as, with its wish at the place the road moved it to.
     item: GroupItem<'a>,
     /// Its place among the sites.
     site: usize,
@@ -348,15 +373,380 @@ struct Left<'a> {
     why: NoPlace,
 }
 
-/// Places the chosen buildings on the ground as it is (design 6.7 to 6.9): the user's first, then the groups in the
-/// order of their lowest id.
+/// How long the steps of [`place`] took, in seconds: for the tool that reports them, not for a build.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StepTimes {
+    /// The buildings the user put.
+    pub user: f64,
+    /// The points of interest of every village and town.
+    pub marks: f64,
+    /// The houses beside the streets.
+    pub sides: f64,
+    /// The main buildings of the yards.
+    pub yards: f64,
+    /// The outbuildings.
+    pub outbuildings: f64,
+    /// The last resort over all groups.
+    pub last_resort: f64,
+}
+
+/// How far from the place of its main building an outbuilding may stand, centre to centre in **real** metres (design
+/// 6.7, rule 4).
+const YARD_LINK_M: f64 = 40.0;
+/// How far from its wish an outbuilding of a yard is spread, in map metres (design 6.7, rule 4).
+pub const YARD_REACH_M: f64 = 15.0;
+/// A road family this wide is a main one, whose sides are placed first (design 6.7, rule 2).
+const MAIN_WIDE_M: f64 = 8.0;
+
+/// What one group of the map is, as [`place`] goes through it: its buildings, in the order of their ids.
+struct GroupPlan<'a> {
+    /// What it is.
+    kind: GroupKind,
+    /// Its buildings.
+    parts: Vec<Part<'a>>,
+}
+
+/// One building of a group, with what the placing needs of it.
+struct Part<'a> {
+    /// Its place among the sites.
+    site: usize,
+    /// What it wants and what it may stand as.
+    item: GroupItem<'a>,
+    /// The side of its street, as [`BuildingPlan::feet`] gives it.
+    foot: Option<Foot>,
+    /// The part it plays in its group.
+    role: Role,
+}
+
+impl<'a> Part<'a> {
+    /// The model it stands as; `None` for a palace, which no side of a street takes.
+    fn model(&self) -> Option<&'a BuildingModel> {
+        match &self.item.built {
+            Built::Model(model) => Some(*model),
+            Built::Palace(_) => None,
+        }
+    }
+
+    /// Whether it is a point of interest: a landmark, or a palace (design 6.7, rules 1 and 4).
+    fn point_of_interest(&self) -> bool {
+        self.item.landmark || matches!(self.item.built, Built::Palace(_))
+    }
+}
+
+/// A main building of a group that stands, as the outbuildings of the group need it.
+struct Standing {
+    /// Its building, for the ties.
+    id: BuildingId,
+    /// The middle of its rectangle where it stands.
+    centre: Point,
+    /// Its rectangle where it stands.
+    rect: Rect,
+    /// The unit direction from its middle to the nearest road.
+    road: Option<Point>,
+    /// Where its real building is on the map, which says where around it an outbuilding stood.
+    real: Point,
+}
+
+/// The unit vector of `v`, or `None` where it has no direction.
+fn unit(v: Point) -> Option<Point> {
+    let length = v.0.hypot(v.1);
+    (length > 0.0 && length.is_finite()).then(|| (v.0 / length, v.1 / length))
+}
+
+/// The stretches of the graph the plan's feet are named by, by id.
+type Stretches<'a> = BTreeMap<&'a str, &'a Stretch>;
+
+/// The stretch of `side` in `stretches`.
+fn stretch_of<'a>(stretches: &Stretches<'a>, side: &SideId) -> Option<&'a Stretch> {
+    stretches.get(side.stretch.as_str()).copied()
+}
+
+/// By how much the road of `side` was moved at the foot `along_m`, in map metres: `Front::moved` of that side, or
+/// nothing where nothing of its street was built.
+fn moved_by(
+    stretches: &Stretches<'_>,
+    side: &SideId,
+    along_m: f64,
+    input: &PlaceInput<'_>,
+    space: &Space,
+) -> Option<Point> {
+    let stretch = stretch_of(stretches, side)?;
+    let front = front(side, stretch, input.followers, space)?;
+    front.moved(along_m)
+}
+
+/// The place of a building whose foot on the road as planned was moved with the road as built: its own place less the
+/// move at its foot, and its own place where it has no foot or its side has no front (design 6.7).
+fn moved_place(
+    stretches: &Stretches<'_>,
+    foot: Option<&Foot>,
+    centre: Point,
+    input: &PlaceInput<'_>,
+    space: &Space,
+) -> Point {
+    let Some(foot) = foot else {
+        return centre;
+    };
+    let Some(moved) = moved_by(stretches, &foot.side, foot.along_m, input, space) else {
+        return centre;
+    };
+    (centre.0 + moved.0, centre.1 + moved.1)
+}
+
+/// `item` with its wish at `at`, facing afresh: the nearest road towards it, the yard `yard` counting before the road.
+fn wished_at<'a>(
+    item: &GroupItem<'a>,
+    at: Point,
+    yard: Option<Point>,
+    input: &PlaceInput<'_>,
+    space: &Space,
+) -> GroupItem<'a> {
+    let mut out = item.clone();
+    let Some(shape) = out.built.shape() else {
+        return out;
+    };
+    let road = way_to_road(input.around, at);
+    let yaw = best_yaw(&shape, at, &out.wall, road, yard, space);
+    out.item.wish = footprint(&shape, at, yaw);
+    out.yaw = yaw;
+    out.road = road;
+    out
+}
+
+/// The main building of a group that stands nearest to `at` at the scaled places, within [`YARD_LINK_M`] real metres of
+/// it, ties going to the lower id (design 6.7, rule 4).
+fn nearest_standing<'s>(stands: &'s [Standing], at: Point, scale: &Scale) -> Option<&'s Standing> {
+    let most = YARD_LINK_M * scale.horizontal;
+    stands
+        .iter()
+        .map(|one| ((one.centre.0 - at.0).hypot(one.centre.1 - at.1), one))
+        .filter(|(apart, _)| *apart <= most)
+        .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)))
+        .map(|(_, one)| one)
+}
+
+/// What an outbuilding wants: behind the back wall of `main`, on the side away from the road it faces, as far sideways as
+/// it really stands and held to the width of that building, its walls along its walls (design 6.7, rule 4). A main
+/// building without a road leaves it at its own scaled place.
+fn outbuilding_item<'a>(
+    part: &Part<'a>,
+    site: &Site,
+    main: &Standing,
+    shape: &Shape,
+    input: &PlaceInput<'_>,
+    space: &Space,
+) -> GroupItem<'a> {
+    let mut out = part.item.clone();
+    out.item.reach_m = YARD_REACH_M;
+    out.behind = None;
+    let mut centre = site.rect.centre;
+    let mut wall = site.rect;
+    let mut yard = None;
+    // the way to the road is not its unit vector: the distance is part of it
+    if let Some(road) = main.road.and_then(unit) {
+        let away = (-road.0, -road.1);
+        let along = unit(main.rect.along).unwrap_or((1.0, 0.0));
+        let off = (
+            site.rect.centre.0 - main.real.0,
+            site.rect.centre.1 - main.real.1,
+        );
+        // as far sideways as it really stands, held to the width of the main building
+        let most = (radius(&main.rect, along) - radius(&site.rect, along)).max(0.0);
+        let beside = cropped(dot(off, along), most);
+        // and behind its back wall, as far as two buildings keep from each other
+        let back =
+            radius(&main.rect, away) + Obstacle::Building.distance_m() + radius(&site.rect, away);
+        centre = (
+            main.centre.0 + along.0 * beside + away.0 * back,
+            main.centre.1 + along.1 * beside + away.1 * back,
+        );
+        wall = Rect {
+            centre: site.rect.centre,
+            along,
+            half: site.rect.half,
+        };
+        // no corner nearer to the road than the front wall of the main building
+        let front = radius(&main.rect, road);
+        out.behind = Some(Behind {
+            at: (
+                main.centre.0 + road.0 * front,
+                main.centre.1 + road.1 * front,
+            ),
+            away,
+            room_m: 0.0,
+        });
+        yard = unit((main.centre.0 - centre.0, main.centre.1 - centre.1));
+    }
+    out.wall = wall;
+    out.yard = yard;
+    let road = way_to_road(input.around, centre);
+    out.road = road;
+    out.yaw = best_yaw(shape, centre, &wall, road, yard, space);
+    out.item.wish = footprint(shape, centre, out.yaw);
+    out
+}
+
+/// `value` held to `-most..=most`: how far sideways an outbuilding may stand beside its main building.
+fn cropped(value: f64, most: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(-most, most)
+    } else {
+        0.0
+    }
+}
+
+/// The sides of the streets of a group in the order they are placed: those of the main roads first, then by their side
+/// (design 6.7, rule 2).
+fn sides_in_order(
+    by_side: &BTreeMap<SideId, Vec<usize>>,
+    stretches: &Stretches<'_>,
+) -> Vec<SideId> {
+    let main = |side: &SideId| {
+        stretch_of(stretches, side).is_some_and(|stretch| {
+            matches!(stretch.family, Family::Asf1 | Family::Asf2)
+                || stretch.family.width_m() >= MAIN_WIDE_M
+        })
+    };
+    let mut found: Vec<SideId> = by_side.keys().cloned().collect();
+    found.sort_by(|a, b| main(b).cmp(&main(a)).then_with(|| a.cmp(b)));
+    found
+}
+
+/// The main building that stands, as the outbuildings of its group need it, from what [`place_group`] made of it.
+fn as_standing(site: &Site, what: &Build<'_>, around: &Surroundings) -> Option<Standing> {
+    let Build::Stands {
+        standing,
+        centre,
+        yaw,
+        ..
+    } = what
+    else {
+        return None;
+    };
+    let shape = standing.shape()?;
+    Some(Standing {
+        id: site.id,
+        centre: *centre,
+        rect: footprint(&shape, *centre, *yaw),
+        road: way_to_road(around, *centre),
+        real: site.rect.centre,
+    })
+}
+
+/// The buildings of one group as [`place`] places them: the model, the wish and the side of the street of each.
+fn group_plan<'a>(
+    input: &PlaceInput<'a>,
+    kind: GroupKind,
+    members: &[usize],
+    middle: Point,
+    rank: &[usize],
+    space: &Space,
+    dropped: &mut Vec<(BuildingId, DropReason)>,
+) -> GroupPlan<'a> {
+    let sites = &input.sites.sites;
+    let mut parts: Vec<Part<'a>> = Vec::new();
+    for &i in members {
+        let Some(Some(chosen)) = input.plan.chosen.get(i) else {
+            continue;
+        };
+        // a building the user put stands already, and is no part of the group's spreading
+        if chosen.put.is_some() {
+            continue;
+        }
+        let (Some(site), Some(built)) = (sites.get(i), chosen.built.as_ref()) else {
+            continue;
+        };
+        let Some(shape) = built.shape() else {
+            dropped.push((site.id, DropReason::NoModel));
+            continue;
+        };
+        let landmark = chosen.role == Role::Landmark;
+        let centre = site.rect.centre;
+        let road = way_to_road(input.around, centre);
+        let yard = (kind == GroupKind::Farm)
+            .then_some((middle.0 - centre.0, middle.1 - centre.1))
+            .filter(|way| way.0.hypot(way.1) > 1.0);
+        let yaw = best_yaw(&shape, centre, &site.rect, road, yard, space);
+        parts.push(Part {
+            site: i,
+            item: GroupItem {
+                item: Item {
+                    site: rank.get(i).copied().unwrap_or(i),
+                    wish: footprint(&shape, centre, yaw),
+                    // one reach for every building, landmark or not
+                    reach_m: REACH_M,
+                    worth: worth(site.area_m2, landmark, is_farm_house(kind, chosen.category)),
+                    row_house: chosen.category == Category::RowHouse,
+                },
+                wall: site.rect,
+                road,
+                yard,
+                built: built.clone(),
+                max_move_m: if landmark {
+                    MOVE_MAX_LANDMARK_M
+                } else {
+                    MOVE_MAX_M
+                },
+                landmark,
+                yaw,
+                behind: None,
+            },
+            foot: input.plan.feet.get(i).cloned().flatten(),
+            role: chosen.role,
+        });
+    }
+    GroupPlan { kind, parts }
+}
+
+/// What [`place_group`] made of the buildings of one group: what stands goes in `buildings`, what a main building that
+/// stands is goes in `stood` for the outbuildings, and what found no place is left for the last resort.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what became of the buildings of one group, as the next step needs it"
+)]
+fn took_them<'a>(
+    sites: &[Site],
+    items: &[GroupItem<'a>],
+    of_site: &[usize],
+    found: Vec<Build<'a>>,
+    around: &Surroundings,
+    stood: &mut Vec<Standing>,
+    buildings: &mut Vec<PlacedBuilding>,
+    left: &mut Vec<Left<'a>>,
+) {
+    for ((item, &k), what) in items.iter().zip(of_site).zip(found) {
+        let Some(site) = sites.get(k) else {
+            continue;
+        };
+        match took_place(site.id, item.item.wish.centre, &what) {
+            Ok(parts) => buildings.extend(parts),
+            // a building without a place is tried once more, over all the groups of the map, before it is dropped
+            Err(why) => left.push(Left {
+                item: item.clone(),
+                site: k,
+                why,
+            }),
+        }
+        if let Some(one) = as_standing(site, &what, around) {
+            stood.push(one);
+        }
+    }
+}
+
+/// Places the chosen buildings on the ground as it is (design 6.7 to 6.9): the user's first, then the points of interest
+/// of every village and town, then the groups in the order of their lowest id, then the last resort over all of them.
+///
+/// A group of a village or a town is placed in three steps: the houses beside its streets (design 6.7, rule 2), the main
+/// buildings without a side in its yard (rule 4), and its outbuildings behind the main buildings they belong to (rules 4
+/// and 6.8). A single building and a farm are spread as they were.
 ///
 /// # Errors
 ///
-/// [`Stopped`] once `input.stop` was asked, between two groups; what is built then is thrown away by the caller.
+/// [`Stopped`] once `input.stop` was asked, between two groups and between two sides of a street; what is built then is
+/// thrown away by the caller.
 #[expect(
     clippy::too_many_lines,
-    reason = "the user's buildings, then the groups, then the ground"
+    reason = "the user's buildings, the points of interest, the groups and the ground"
 )]
 pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
     let sites = &input.sites.sites;
@@ -373,7 +763,17 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
     let mut space = Space::new(input.around, input.map_m);
     let mut ground = Ground::new(input.base, input.fixed);
     let set = ModelSet::new(input.models);
+    // the stretches the plan's feet are named by, by id: the roads as the plan leaves them
+    let stretches: Stretches<'_> = input
+        .graph
+        .stretches
+        .iter()
+        .map(|stretch| (stretch.id.as_str(), stretch))
+        .collect();
+    let mut took_s = StepTimes::default();
+    let started = Instant::now();
     let mut buildings = put_buildings(input, &mut space, &mut ground);
+    took_s.user = started.elapsed().as_secs_f64();
     let mut dropped: Vec<(BuildingId, DropReason)> = input.plan.dropped.clone();
     // the groups that have buildings of ours, in the order of their lowest building id
     let mut order: Vec<usize> = (0..input.plan.groups.len()).collect();
@@ -386,85 +786,243 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
                 .min()
         })
     });
-    let mut left: Vec<Left<'_>> = Vec::new();
+    // what every group is, before anything of it is placed: the points of interest of a later group stand before the
+    // houses of an earlier one (design 6.7, rules 1 and 2)
+    let mut plans: Vec<GroupPlan<'_>> = Vec::new();
     for number in order {
-        input.stop.check()?;
         let Some(group) = input.plan.groups.get(number) else {
             continue;
         };
-        let kind = group.kind;
         let middle = middle_of(sites, &group.members);
+        let plan = group_plan(
+            input,
+            group.kind,
+            &group.members,
+            middle,
+            &rank,
+            &space,
+            &mut dropped,
+        );
+        if !plan.parts.is_empty() {
+            plans.push(plan);
+        }
+    }
+    // what no group found a place for, for the last resort over all of them
+    let mut left: Vec<Left<'_>> = Vec::new();
+    // how many buildings stand only because of the last resort
+    let mut saved = 0_usize;
+    // 1. the points of interest of every village and town first: a house of an early group must not take the ground a
+    // church of a later one needs (design 6.7, rule 2)
+    let started = Instant::now();
+    let mut none: Vec<Standing> = Vec::new();
+    for plan in &plans {
+        input.stop.check()?;
+        if !matches!(plan.kind, GroupKind::Village | GroupKind::Town) {
+            continue;
+        }
         let mut items: Vec<GroupItem<'_>> = Vec::new();
-        // the site of each item, in the order of the items: `Item::site` is the rank by id, not the index
         let mut of_site: Vec<usize> = Vec::new();
-        for &i in &group.members {
-            let Some(Some(chosen)) = input.plan.chosen.get(i) else {
-                continue;
-            };
-            // a building the user put stands already, and is no part of the group's spreading
-            if chosen.put.is_some() {
+        for part in &plan.parts {
+            if !part.point_of_interest() {
                 continue;
             }
-            let (Some(site), Some(built)) = (sites.get(i), chosen.built.as_ref()) else {
-                continue;
-            };
-            let Some(shape) = built.shape() else {
-                dropped.push((site.id, DropReason::NoModel));
-                continue;
-            };
-            let landmark = chosen.role == Role::Landmark;
-            let centre = site.rect.centre;
-            let road = way_to_road(input.around, centre);
-            let yard = (kind == GroupKind::Farm)
-                .then_some((middle.0 - centre.0, middle.1 - centre.1))
-                .filter(|way| way.0.hypot(way.1) > 1.0);
-            let yaw = best_yaw(&shape, centre, &site.rect, road, yard, &space);
-            let item = Item {
-                site: rank.get(i).copied().unwrap_or(i),
-                wish: footprint(&shape, centre, yaw),
-                // one reach for every building, landmark or not: a wish cannot make a building harder to place than
-                // it was before
-                reach_m: REACH_M,
-                worth: worth(site.area_m2, landmark, is_farm_house(kind, chosen.category)),
-                row_house: chosen.category == Category::RowHouse,
-            };
-            of_site.push(i);
-            items.push(GroupItem {
-                item,
-                wall: site.rect,
-                road,
-                yard,
-                built: built.clone(),
-                max_move_m: if landmark {
-                    MOVE_MAX_LANDMARK_M
-                } else {
-                    MOVE_MAX_M
-                },
-                landmark,
-                yaw,
-            });
+            // it stays beside its street where the road was moved
+            let at = moved_place(
+                &stretches,
+                part.foot.as_ref(),
+                part.item.item.wish.centre,
+                input,
+                &space,
+            );
+            items.push(wished_at(&part.item, at, part.item.yard, input, &space));
+            of_site.push(part.site);
         }
         if items.is_empty() {
             continue;
         }
         let found = place_group(&items, &mut space, &mut ground, &set);
-        for ((item, &i), what) in items.iter().zip(&of_site).zip(found) {
-            let Some(site) = sites.get(i) else {
+        took_them(
+            sites,
+            &items,
+            &of_site,
+            found,
+            input.around,
+            &mut none,
+            &mut buildings,
+            &mut left,
+        );
+    }
+    took_s.marks = started.elapsed().as_secs_f64();
+    // 2. the groups, in the order of their lowest id
+    for plan in &plans {
+        input.stop.check()?;
+        if matches!(plan.kind, GroupKind::Single | GroupKind::Farm) {
+            let items: Vec<GroupItem<'_>> =
+                plan.parts.iter().map(|part| part.item.clone()).collect();
+            let of_site: Vec<usize> = plan.parts.iter().map(|part| part.site).collect();
+            let found = place_group(&items, &mut space, &mut ground, &set);
+            took_them(
+                sites,
+                &items,
+                &of_site,
+                found,
+                input.around,
+                &mut none,
+                &mut buildings,
+                &mut left,
+            );
+            continue;
+        }
+        let mut yards: Vec<usize> = Vec::new();
+        let mut by_side: BTreeMap<SideId, Vec<usize>> = BTreeMap::new();
+        for (k, part) in plan.parts.iter().enumerate() {
+            // a point of interest has its place already, and an outbuilding goes behind its house
+            if part.role != Role::Main || part.model().is_none() {
                 continue;
-            };
-            match took_place(site.id, item.item.wish.centre, &what) {
-                Ok(parts) => buildings.extend(parts),
-                // a building without a place is tried once more, over all the groups of the map, before it is dropped
-                Err(why) => left.push(Left {
-                    item: item.clone(),
-                    site: i,
-                    why,
-                }),
+            }
+            match part.foot.as_ref() {
+                Some(foot) => by_side.entry(foot.side.clone()).or_default().push(k),
+                None => yards.push(k),
             }
         }
+        // (a) the houses beside the streets, main roads first and then by their side, each side with a front made anew
+        // on the room as it then is (design 6.7, rule 2)
+        let mut stands: Vec<Standing> = Vec::new();
+        let started = Instant::now();
+        for side in sides_in_order(&by_side, &stretches) {
+            input.stop.check()?;
+            let Some(list) = by_side.get(&side) else {
+                continue;
+            };
+            let Some(stretch) = stretch_of(&stretches, &side) else {
+                yards.extend(list);
+                continue;
+            };
+            let Some(front) = front(&side, stretch, input.followers, &space) else {
+                yards.extend(list);
+                continue;
+            };
+            let mut houses: Vec<SideHouse<'_>> = Vec::new();
+            // the site of each house, the part of the group it is, and its wish: the part is not the site
+            let mut wanted: Vec<(usize, usize, Point)> = Vec::new();
+            for &k in list {
+                let Some(part) = plan.parts.get(k) else {
+                    continue;
+                };
+                let (Some(foot), Some(model)) = (part.foot.as_ref(), part.model()) else {
+                    continue;
+                };
+                // the wish at its place moved with the road as built, which is what `moved_m` counts from
+                let own = part.item.item.wish.centre;
+                let wish = front
+                    .moved(foot.along_m)
+                    .map_or(own, |moved| (own.0 + moved.0, own.1 + moved.1));
+                houses.push(SideHouse {
+                    house: HouseWish {
+                        along_m: foot.along_m,
+                        away_m: foot.away_m,
+                        wall: part.item.wall,
+                        worth: part.item.item.worth,
+                        row_house: part.item.item.row_house,
+                    },
+                    model,
+                    max_move_m: part.item.max_move_m,
+                });
+                wanted.push((part.site, k, wish));
+            }
+            if houses.is_empty() {
+                continue;
+            }
+            let found = place_side(&houses, &front, &mut space, &mut ground, &set);
+            for ((site_at, part_at, wish), what) in wanted.iter().copied().zip(found) {
+                let Some(site) = sites.get(site_at) else {
+                    continue;
+                };
+                match took_place(site.id, wish, &what) {
+                    Ok(parts) => buildings.extend(parts),
+                    // a house of a side that finds no place is tried over all the groups of the map as well
+                    Err(why) => {
+                        if let Some(part) = plan.parts.get(part_at) {
+                            left.push(Left {
+                                item: wished_at(&part.item, wish, None, input, &space),
+                                site: site_at,
+                                why,
+                            });
+                        }
+                    }
+                }
+                if let Some(one) = as_standing(site, &what, input.around) {
+                    stands.push(one);
+                }
+            }
+        }
+        took_s.sides += started.elapsed().as_secs_f64();
+        // (b) the yard: the main buildings without a side of a street, or whose side has no front
+        if !yards.is_empty() {
+            let started = Instant::now();
+            let items: Vec<GroupItem<'_>> = yards
+                .iter()
+                .filter_map(|&k| plan.parts.get(k))
+                .map(|part| part.item.clone())
+                .collect();
+            let of_site: Vec<usize> = yards
+                .iter()
+                .filter_map(|&k| plan.parts.get(k))
+                .map(|part| part.site)
+                .collect();
+            let found = place_group(&items, &mut space, &mut ground, &set);
+            took_them(
+                sites,
+                &items,
+                &of_site,
+                found,
+                input.around,
+                &mut stands,
+                &mut buildings,
+                &mut left,
+            );
+            took_s.yards += started.elapsed().as_secs_f64();
+        }
+        // (c) the outbuildings, each behind the main building of its group it belongs to
+        let started = Instant::now();
+        let mut items: Vec<GroupItem<'_>> = Vec::new();
+        let mut of_site: Vec<usize> = Vec::new();
+        for part in &plan.parts {
+            if part.role != Role::Outbuilding {
+                continue;
+            }
+            let Some(shape) = part.item.built.shape() else {
+                continue;
+            };
+            let Some(site) = sites.get(part.site) else {
+                continue;
+            };
+            let Some(main) = nearest_standing(&stands, site.rect.centre, input.scale) else {
+                // no main building of its group stands: an outbuilding is dropped for that (design 6.7, rule 4)
+                dropped.push((site.id, DropReason::NoRoom));
+                continue;
+            };
+            items.push(outbuilding_item(part, site, main, &shape, input, &space));
+            of_site.push(part.site);
+        }
+        if !items.is_empty() {
+            let found = place_group(&items, &mut space, &mut ground, &set);
+            for ((item, &k), what) in items.iter().zip(&of_site).zip(found) {
+                let Some(site) = sites.get(k) else {
+                    continue;
+                };
+                match took_place(site.id, item.item.wish.centre, &what) {
+                    Ok(parts) => buildings.extend(parts),
+                    // an outbuilding is not tried over all the groups of the map: it goes (design 6.7, rule 4)
+                    Err(why) => dropped.push((site.id, reason_of(why))),
+                }
+            }
+        }
+        took_s.outbuildings += started.elapsed().as_secs_f64();
     }
-    // the last resort over all groups at once, so that a house of an early group does not take the ground a building
+    // 3. the last resort over all groups at once, so that a house of an early group does not take the ground a building
     // of a later group needs for its own place (design 6.7, rule 3)
+    let started = Instant::now();
     if !left.is_empty() {
         input.stop.check()?;
         let wishes: Vec<GroupItem<'_>> = left.iter().map(|one| one.item.clone()).collect();
@@ -474,12 +1032,16 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
                 continue;
             };
             match took_place(site.id, one.item.item.wish.centre, &what) {
-                Ok(parts) => buildings.extend(parts),
+                Ok(parts) => {
+                    saved += 1;
+                    buildings.extend(parts);
+                }
                 // the reason its own group gave it: the last resort does not change it
                 Err(_) => dropped.push((site.id, reason_of(one.why))),
             }
         }
     }
+    took_s.last_resort = started.elapsed().as_secs_f64();
     let (heightmap, earth) = ground.finish();
     buildings.sort_by_key(|building| (building.id, building.slot));
     dropped.sort_by_key(|(id, _)| *id);
@@ -488,6 +1050,8 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
         heightmap,
         dropped,
         earth,
+        saved,
+        took_s,
     })
 }
 

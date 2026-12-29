@@ -1480,6 +1480,11 @@ pub(super) fn in_the_way(
         .filter(|&(amount, _)| amount > LEFT_M)
         .map(|(_, kind)| kind)
         .collect();
+    // two buildings may touch, but one may not stand in the other, however little: the room the placement leaves
+    // itself is the map's, not a building's
+    if space.inside_a_building(&stand.rect) {
+        let _ = blockers.insert(Obstacle::Building);
+    }
     let own = fronts(house.shape, stand.centre, stand.yaw);
     for &(other, other_row) in placed {
         // two row houses keep nothing from each other, any other pair keeps its distance
@@ -1488,7 +1493,7 @@ pub(super) fn in_the_way(
         } else {
             GAP_M
         };
-        if push(&stand.rect, &other, gap).is_some_and(|(amount, _)| amount > LEFT_M) {
+        if push(&stand.rect, &other, gap).is_some_and(|(amount, _)| amount > LEFT_M.min(gap)) {
             let _ = blockers.insert(Obstacle::Building);
         }
         if own.iter().any(|door| push(door, &other, 0.0).is_some())

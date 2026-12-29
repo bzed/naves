@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use naves_core::buildings::network::{Extent, RoadRule, StreetClass, street_classes};
+use naves_core::buildings::network::{Extent, RoadRule, StreetClass, apply, street_classes};
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingsBuilt, Built, Category, DropReason, Entrance,
     EntranceKind, Fault, Ground, GroupKind, MOVE_MAX_LANDMARK_M, Obstacle, PlaceInput, Placed,
@@ -31,7 +31,8 @@ use naves_core::osm::{OsmWay, OsmWays};
 use naves_core::project::{BuildingSettings, Scale};
 use naves_core::roadnet::{RoadGraph, build_graph, stretch_ways};
 use naves_core::stop::{Stop, Stopped};
-use naves_core::surround::{BuiltLine, KeepKind, LineKind, Outline, Surroundings};
+use naves_core::surround::{BuiltLine, Followers, KeepKind, LineKind, Outline, Surroundings};
+use proptest::prelude::*;
 
 #[path = "common/buildings.rs"]
 mod buildings;
@@ -176,6 +177,51 @@ impl Bed {
         self
     }
 
+    /// The building of `n` of `width` by `depth` real metres at `at`, at the scale of the map: a site keeps the real
+    /// size of its building, so at 1:2 a 10 by 8 m building is 5 by 4 map metres large.
+    fn real(
+        &mut self,
+        n: i64,
+        at: Point,
+        width: f64,
+        depth: f64,
+        tags: &[(&str, &str)],
+    ) -> &mut Bed {
+        let horizontal = self.scale.horizontal;
+        let mut one = site(n, at, width * horizontal, depth * horizontal, tags);
+        one.long_m = width.max(depth);
+        one.area_m2 = width * depth;
+        self.read.sites.push(one);
+        self
+    }
+
+    /// The road of way `way` as planned along `points` and as built `moved` metres from it: the graph and the features
+    /// keep the plan, the map as built keeps the road that was made of it.
+    fn road_as_built(
+        &mut self,
+        way: i64,
+        highway: &str,
+        points: &[(f64, f64)],
+        moved: Point,
+    ) -> &mut Bed {
+        self.road(way, highway, points);
+        let built: Vec<(f64, f64)> = points
+            .iter()
+            .map(|&(x, y)| (x + moved.0, y + moved.1))
+            .collect();
+        let half = if highway == "service" { 3.0 } else { 3.5 };
+        if let Some(line) = self.around.lines.last_mut() {
+            line.built = vec![built.clone()];
+        }
+        if let Some(shape) = self.around.kept.last_mut() {
+            shape.outline = Outline::Strip {
+                line: built,
+                half_m: half,
+            };
+        }
+        self
+    }
+
     /// The building of `n` with its own tags.
     fn tagged(
         &mut self,
@@ -280,11 +326,17 @@ impl Bed {
         plan: &'s BuildingPlan<'s>,
         stop: &Stop,
     ) -> Result<BuildingsBuilt, Stopped> {
+        // the roads as the plan leaves them and the ways as built, as the build gives them to the stage
+        let after = apply(&self.graph, &plan.changes);
+        let followers = Followers::new(&self.around);
         place(&PlaceInput {
             plan,
             sites: &self.read,
             models: &self.models,
             around: &self.around,
+            graph: &after,
+            followers: &followers,
+            scale: &self.scale,
             base: &self.map,
             fixed: &self.fixed,
             map_m: MAP_M,
@@ -1353,4 +1405,748 @@ fn a_house_of_an_early_group_does_not_take_the_place_of_a_later_group() {
     let mut ids: Vec<BuildingId> = built.buildings.iter().map(|b| b.id).collect();
     ids.dedup();
     assert_eq!(ids.len(), built.buildings.len());
+}
+
+// --- villages and towns along their streets (design 6.7, rules 1, 2 and 4) -------------------------------------------
+
+/// The middle of the outline of a building that stands.
+fn middle_of(building: &PlacedBuilding) -> Point {
+    let n = building.outline.len();
+    let sum = building
+        .outline
+        .iter()
+        .fold((0.0, 0.0), |acc, p| (acc.0 + p.0, acc.1 + p.1));
+    if n == 0 {
+        return building.at;
+    }
+    let count = f64::from(u32::try_from(n).unwrap_or(1));
+    (sum.0 / count, sum.1 / count)
+}
+
+/// The lowest and the highest north of an outline.
+fn north_of(building: &PlacedBuilding) -> (f64, f64) {
+    let low = building
+        .outline
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::INFINITY, f64::min);
+    let high = building
+        .outline
+        .iter()
+        .map(|p| p.1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    (low, high)
+}
+
+/// The spread of the middles of `row` north and south, in map metres.
+fn spread_of_north(row: &[&PlacedBuilding]) -> f64 {
+    let low = row
+        .iter()
+        .map(|b| middle_of(b).1)
+        .fold(f64::INFINITY, f64::min);
+    let high = row
+        .iter()
+        .map(|b| middle_of(b).1)
+        .fold(f64::NEG_INFINITY, f64::max);
+    high - low
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the rows, the yards and the sheds of one village in one place"
+)]
+fn a_village_of_30_is_two_rows_and_yards() {
+    let mut bed = Bed::new();
+    // 1:2: a building of 10 by 8 m keeps its real size, so it is 5 by 4 map metres large, and houses 25 map metres
+    // apart stand 50 m apart in reality: one village of both rows
+    bed.scale.horizontal = 0.5;
+    bed.settings.density = 0.9;
+    bed.road(1, "residential", &[(880.0, 1000.0), (1320.0, 1000.0)]);
+    for i in 0..15_i64 {
+        let east = 900.0 + 25.0 * f64::from(u32::try_from(i).unwrap_or(0));
+        bed.real(1 + i, (east, 1012.0), 10.0, 8.0, HOUSE);
+        bed.real(16 + i, (east, 988.0), 10.0, 8.0, HOUSE);
+    }
+    // four sheds behind the north row
+    for i in 0..4_i64 {
+        let east = 925.0 + 75.0 * f64::from(u32::try_from(i).unwrap_or(0));
+        bed.real(31 + i, (east, 1019.0), 6.0, 5.0, &[("building", "shed")]);
+    }
+    let (plan, built) = bed.built();
+    let village = plan
+        .groups
+        .iter()
+        .find(|group| matches!(group.kind, GroupKind::Village | GroupKind::Town))
+        .expect("a village");
+    assert_eq!(village.members.len(), 34, "the group of the village");
+    // every house stands: 30 of them
+    for n in 1..=30_i64 {
+        assert_eq!(
+            placed(&built, BuildingId::Way(n)).len(),
+            1,
+            "house {n} does not stand: {:?}",
+            why_dropped(&built, BuildingId::Way(n))
+        );
+    }
+    let north: Vec<&PlacedBuilding> = (1..=15_i64)
+        .filter_map(|n| placed(&built, BuildingId::Way(n)).first().copied())
+        .collect();
+    let south: Vec<&PlacedBuilding> = (16..=30_i64)
+        .filter_map(|n| placed(&built, BuildingId::Way(n)).first().copied())
+        .collect();
+    assert_eq!(north.len(), 15);
+    assert_eq!(south.len(), 15);
+    // two rows: one distance to the road for the whole row, on either side of it
+    for one in &north {
+        assert!(
+            middle_of(one).1 > 1000.0,
+            "a house of the north row stands south of the street: {:?}",
+            middle_of(one)
+        );
+    }
+    for one in &south {
+        assert!(
+            middle_of(one).1 < 1000.0,
+            "a house of the south row stands north of the street: {:?}",
+            middle_of(one)
+        );
+    }
+    assert!(
+        spread_of_north(&north) < 2.0,
+        "the north row is no row: {} m deep",
+        spread_of_north(&north)
+    );
+    assert!(
+        spread_of_north(&south) < 2.0,
+        "the south row is no row: {} m deep",
+        spread_of_north(&south)
+    );
+    // and the door of every house is towards the street
+    for (row, side) in [(&north, SOUTH), (&south, NORTH)] {
+        for one in row {
+            let front = one.fronts.first().expect("every house has a door");
+            let near = (front.centre.1 - middle_of(one).1) * side.1;
+            assert!(
+                near > 0.0,
+                "{:?} does not face the street: {:?} against {:?}",
+                one.id,
+                front.centre,
+                middle_of(one)
+            );
+        }
+    }
+    // nobody overlaps another building and nothing stands on a road
+    assert_eq!(
+        check_built(&built, &bed.around, &bed.models, MAP_M),
+        Vec::new()
+    );
+    // and every shed that stands is behind the front line of the house it belongs to
+    let mut sheds = 0;
+    for n in 31..=34_i64 {
+        for shed in placed(&built, BuildingId::Way(n)) {
+            sheds += 1;
+            let main = north
+                .iter()
+                .min_by(|a, b| {
+                    let apart = |one: &&&PlacedBuilding| {
+                        let (m, s) = (middle_of(one), middle_of(shed));
+                        (m.0 - s.0).hypot(m.1 - s.1)
+                    };
+                    apart(a).total_cmp(&apart(b))
+                })
+                .expect("a house of the north row");
+            let (low, _) = north_of(main);
+            let (shed_low, _) = north_of(shed);
+            assert!(
+                shed_low >= low - 1e-6,
+                "shed {n} stands before the front line of house {:?}: {shed_low} < {low}",
+                main.id
+            );
+        }
+    }
+    assert_eq!(sheds, 4, "not every shed stands: {:?}", built.dropped);
+}
+
+/// A place whose sites are not the first ones of the map: what stands of it keeps the id of its own site, not the place
+/// its building has in the list of the parts of its group.
+#[test]
+fn a_house_keeps_the_id_of_its_own_site() {
+    let mut bed = Bed::new();
+    bed.settings.density = 0.9;
+    // the house of its own, read first, so that the sites of the village are not those 0, 1, 2 of the map
+    bed.house(500, (600.0, 600.0), 10.0, 8.0);
+    bed.road(1, "residential", &[(880.0, 1000.0), (1320.0, 1000.0)]);
+    for i in 0..12_i64 {
+        let east = 900.0 + 25.0 * i as f64;
+        bed.house(1 + i, (east, 1012.0), 10.0, 8.0);
+    }
+    let (_, built) = bed.built();
+    for n in 1..=12_i64 {
+        assert_eq!(
+            placed(&built, BuildingId::Way(n)).len(),
+            1,
+            "house {n} does not stand under its own id: {:?}",
+            why_dropped(&built, BuildingId::Way(n))
+        );
+    }
+    assert_eq!(
+        placed(&built, BuildingId::Way(500)).len(),
+        1,
+        "the house of its own stands twice"
+    );
+}
+
+#[test]
+fn a_shed_stands_behind_its_house() {
+    let mut bed = Bed::new();
+    bed.settings.density = 0.9;
+    bed.road(1, "residential", &[(900.0, 1000.0), (1300.0, 1000.0)]);
+    for i in 0..8_i64 {
+        bed.house(1 + i, (960.0 + 25.0 * i as f64, 1014.0), 10.0, 8.0);
+    }
+    bed.tagged(20, (1035.0, 1030.0), 6.0, 5.0, &[("building", "shed")]);
+    let (_, built) = bed.built();
+    let shed = placed(&built, BuildingId::Way(20));
+    assert_eq!(
+        shed.len(),
+        1,
+        "the shed does not stand: {:?}",
+        why_dropped(&built, BuildingId::Way(20))
+    );
+    let shed = shed[0];
+    // the house it belongs to is the one at its place, 25 m from the next
+    let house = placed(&built, BuildingId::Way(4));
+    let house = house.first().expect("the house of the shed");
+    let (_, house_high) = north_of(house);
+    let (shed_low, _) = north_of(shed);
+    assert!(
+        shed_low > house_high,
+        "the shed does not stand behind the house: {shed_low} against {house_high}"
+    );
+    // and as far behind its back wall as two buildings keep from each other
+    let gap = shed_low - house_high;
+    assert!(
+        (Obstacle::Building.distance_m() - 0.5..=Obstacle::Building.distance_m() + 0.5)
+            .contains(&gap),
+        "the shed keeps {gap} m from the house"
+    );
+    // its walls run with those of the house, which stands square to the street
+    assert!(
+        shed.yaw.sin().abs() < 1e-6,
+        "the shed stands turned against the house: {}",
+        shed.yaw
+    );
+    assert_eq!(
+        check_built(&built, &bed.around, &bed.models, MAP_M),
+        Vec::new()
+    );
+}
+
+#[test]
+fn a_shed_without_a_standing_house_is_dropped() {
+    let mut bed = Bed::new();
+    bed.settings.density = 0.9;
+    for i in 0..9_i64 {
+        bed.house(1 + i, (1000.0 + 25.0 * i as f64, 1000.0), 10.0, 8.0);
+    }
+    bed.tagged(20, (1012.0, 1018.0), 6.0, 5.0, &[("building", "shed")]);
+    // a lot over the whole village: no main building of the group finds room, so the shed has no house to stand behind
+    bed.around
+        .kept
+        .push(a_lot((900.0, 900.0), (1400.0, 1200.0)));
+    let (_, built) = bed.built();
+    for n in 1..=9_i64 {
+        assert!(
+            placed(&built, BuildingId::Way(n)).is_empty(),
+            "the house {n} stands, so the shed has a house: {:?}",
+            placed(&built, BuildingId::Way(n))
+        );
+    }
+    assert!(
+        placed(&built, BuildingId::Way(20)).is_empty(),
+        "the shed stands without a house"
+    );
+    assert_eq!(
+        why_dropped(&built, BuildingId::Way(20)),
+        Some(DropReason::NoRoom)
+    );
+}
+
+#[test]
+fn a_shed_never_stands_before_the_front_line() {
+    let mut bed = Bed::new();
+    bed.settings.density = 0.9;
+    bed.road(1, "residential", &[(900.0, 1000.0), (1300.0, 1000.0)]);
+    // eight houses wall to wall as near as two buildings may stand, with 4 m between them: no shed fits between two
+    for i in 0..8_i64 {
+        bed.house(1 + i, (960.0 + 14.0 * i as f64, 1010.0), 10.0, 8.0);
+    }
+    bed.tagged(20, (1002.0, 1030.0), 6.0, 5.0, &[("building", "shed")]);
+    // a lot over everything behind the front line of the houses, so that only the 1 m between their front wall and the
+    // street is free
+    bed.around
+        .kept
+        .push(a_lot((880.0, 1014.0), (1320.0, 1100.0)));
+    let (_, built) = bed.built();
+    for n in 1..=8_i64 {
+        assert_eq!(
+            placed(&built, BuildingId::Way(n)).len(),
+            1,
+            "the house {n} does not stand: {:?}",
+            why_dropped(&built, BuildingId::Way(n))
+        );
+    }
+    assert!(
+        placed(&built, BuildingId::Way(20)).is_empty(),
+        "the shed stands: {:?}",
+        placed(&built, BuildingId::Way(20))
+    );
+    assert!(why_dropped(&built, BuildingId::Way(20)).is_some());
+}
+
+#[test]
+fn a_church_of_a_later_group_keeps_its_ground() {
+    // a single house of the lowest id whose own ground is a lot, and a village with a church behind that lot: the one
+    // free place within the reach of the house is the ground the church needs. The points of interest of every village
+    // come first, so the church takes it and the house goes
+    let mut bed = Bed::new();
+    bed.settings.density = 0.9;
+    bed.models
+        .push(house_model("church.p3d", Category::Church, 20.0, 12.0));
+    bed.house(1, (1000.0, 1200.0), 10.0, 8.0);
+    bed.tagged(
+        20,
+        (1060.0, 1200.0),
+        20.0,
+        12.0,
+        &[("building", "church"), ("amenity", "place_of_worship")],
+    );
+    for i in 0..9_i64 {
+        bed.house(40 + i, (1100.0 + 25.0 * i as f64, 1200.0), 10.0, 8.0);
+    }
+    // a lot around the house, with a pocket of 29 by 24 m around the place of the church as the only free ground
+    bed.around
+        .kept
+        .push(a_lot((940.0, 1140.0), (1046.0, 1260.0)));
+    bed.around
+        .kept
+        .push(a_lot((1046.0, 1140.0), (1090.0, 1188.0)));
+    bed.around
+        .kept
+        .push(a_lot((1046.0, 1212.0), (1090.0, 1260.0)));
+    bed.around
+        .kept
+        .push(a_lot((1075.0, 1188.0), (1090.0, 1212.0)));
+    let (plan, built) = bed.built();
+    assert_eq!(
+        plan.groups.len(),
+        2,
+        "a single and a village: {:?}",
+        plan.groups
+    );
+    let church = placed(&built, BuildingId::Way(20));
+    assert_eq!(
+        church.len(),
+        1,
+        "the church does not stand: {:?}",
+        why_dropped(&built, BuildingId::Way(20))
+    );
+    let church = church[0];
+    assert!(
+        church.moved_m < 1e-9,
+        "the church had to move {} m",
+        church.moved_m
+    );
+    let middle = middle_of(church);
+    assert!(
+        (middle.0 - 1060.0).abs() < 1.0 && (middle.1 - 1200.0).abs() < 1.0,
+        "the church stands at {middle:?} instead of (1060, 1200)"
+    );
+    // and the house that would have taken that ground does not stand
+    assert!(
+        placed(&built, BuildingId::Way(1)).is_empty(),
+        "the house stands where the church needs its ground: {:?}",
+        placed(&built, BuildingId::Way(1))
+    );
+    assert_eq!(
+        check_built(&built, &bed.around, &bed.models, MAP_M),
+        Vec::new()
+    );
+}
+
+#[test]
+fn a_landmark_moves_with_its_road() {
+    // the street as planned at 1000 m and as built 5 m further north: a landmark beside it goes along with the road as
+    // built, as the houses of a row do
+    let mut bed = Bed::new();
+    bed.settings.density = 0.9;
+    bed.models
+        .push(house_model("church.p3d", Category::Church, 20.0, 12.0));
+    bed.road_as_built(
+        1,
+        "residential",
+        &[(900.0, 1000.0), (1300.0, 1000.0)],
+        (0.0, 5.0),
+    );
+    for i in 0..9_i64 {
+        bed.house(1 + i, (960.0 + 25.0 * i as f64, 1016.0), 10.0, 8.0);
+    }
+    bed.tagged(
+        20,
+        (1100.0, 1030.0),
+        20.0,
+        12.0,
+        &[("building", "church"), ("amenity", "place_of_worship")],
+    );
+    let (plan, built) = bed.built();
+    assert!(
+        plan.feet
+            .iter()
+            .zip(&bed.read.sites)
+            .any(|(foot, site)| site.id == BuildingId::Way(20) && foot.is_some()),
+        "the church has no side of the street"
+    );
+    let church = placed(&built, BuildingId::Way(20));
+    assert_eq!(
+        church.len(),
+        1,
+        "the church does not stand: {:?}",
+        why_dropped(&built, BuildingId::Way(20))
+    );
+    let middle = middle_of(church[0]);
+    assert!(
+        (middle.0 - 1100.0).abs() < 1.5 && (middle.1 - 1035.0).abs() < 1.5,
+        "the church did not move with the road, which went 5 m north: {middle:?}"
+    );
+    // and where the road was built as it was planned, it stays where its place is
+    let mut kept_bed = Bed::new();
+    kept_bed.settings.density = 0.9;
+    kept_bed
+        .models
+        .push(house_model("church.p3d", Category::Church, 20.0, 12.0));
+    kept_bed.road(1, "residential", &[(900.0, 1000.0), (1300.0, 1000.0)]);
+    for i in 0..9_i64 {
+        kept_bed.house(1 + i, (960.0 + 25.0 * i as f64, 1016.0), 10.0, 8.0);
+    }
+    kept_bed.tagged(
+        20,
+        (1100.0, 1030.0),
+        20.0,
+        12.0,
+        &[("building", "church"), ("amenity", "place_of_worship")],
+    );
+    let (_, kept) = kept_bed.built();
+    let church = placed(&kept, BuildingId::Way(20));
+    assert_eq!(church.len(), 1, "the church does not stand");
+    let middle = middle_of(church[0]);
+    assert!(
+        (middle.0 - 1100.0).abs() < 1.5 && (middle.1 - 1030.0).abs() < 1.5,
+        "the church moved although the road was not: {middle:?}"
+    );
+}
+
+#[test]
+fn a_house_without_a_street_stands_in_the_yard() {
+    let mut bed = Bed::new();
+    bed.settings.density = 0.9;
+    bed.road(1, "residential", &[(880.0, 1000.0), (1320.0, 1000.0)]);
+    // six houses beside the street, 12.5 m from its edge, which the row holds to 10 m, and three behind them, too far
+    // from it for a side
+    for i in 0..6_i64 {
+        bed.house(1 + i, (900.0 + 25.0 * i as f64, 1020.0), 10.0, 8.0);
+    }
+    for i in 0..3_i64 {
+        bed.house(20 + i, (1000.0 + 25.0 * i as f64, 1060.0), 10.0, 8.0);
+    }
+    let (plan, built) = bed.built();
+    let side = |n: i64| {
+        bed.read
+            .sites
+            .iter()
+            .position(|site| site.id == BuildingId::Way(n))
+            .and_then(|i| plan.feet.get(i).cloned().flatten())
+            .is_some()
+    };
+    for n in 1..=6_i64 {
+        assert!(side(n), "the house {n} has no side of its street");
+    }
+    for n in 20..=22_i64 {
+        assert!(!side(n), "the house {n} has a side after all");
+    }
+    // all of them stand, the six in a row beside the street and the three in the yard
+    for n in (1..=6_i64).chain(20..=22_i64) {
+        assert_eq!(
+            placed(&built, BuildingId::Way(n)).len(),
+            1,
+            "the house {n} does not stand: {:?}",
+            why_dropped(&built, BuildingId::Way(n))
+        );
+    }
+    for n in 1..=6_i64 {
+        let one = middle_of(placed(&built, BuildingId::Way(n))[0]);
+        // the row puts it 10 m from the edge of the road, as far as a house of a row stands: 1003.5 + 10 + 4
+        assert!(
+            (one.1 - 1017.5).abs() < 1.0,
+            "the house {n} is not in the row: {one:?}"
+        );
+    }
+    for n in 20..=22_i64 {
+        let one = middle_of(placed(&built, BuildingId::Way(n))[0]);
+        assert!(
+            one.1 > 1040.0,
+            "the house {n} stands beside the street instead of in the yard: {one:?}"
+        );
+    }
+    assert_eq!(
+        check_built(&built, &bed.around, &bed.models, MAP_M),
+        Vec::new()
+    );
+}
+
+#[test]
+fn at_1_to_1_and_1_to_3_the_same_code_places_a_town_without_overlap() {
+    for horizontal in [1.0, 1.0 / 3.0] {
+        let mut bed = Bed::new();
+        bed.scale.horizontal = horizontal;
+        bed.settings.density = 0.9;
+        // the models keep their real size, so at 1:3 they are a third of the map metres
+        bed.models = vec![
+            house_model(
+                "house.p3d",
+                Category::House,
+                10.0 * horizontal,
+                8.0 * horizontal,
+            ),
+            house_model(
+                "shed.p3d",
+                Category::Shed,
+                6.0 * horizontal,
+                5.0 * horizontal,
+            ),
+        ];
+        let street = 900.0;
+        bed.road(
+            1,
+            "residential",
+            &[(street, 1000.0), (street + 400.0 * horizontal, 1000.0)],
+        );
+        // a town: 63 buildings of 10 by 8 m real, 40 m apart in reality, nine columns and seven rows behind the street
+        let mut n = 0_i64;
+        for row in 0..7_i64 {
+            for col in 0..9_i64 {
+                n += 1;
+                let at = (
+                    920.0 + 40.0 * horizontal * col as f64,
+                    1000.0 + (24.0 + 40.0 * row as f64) * horizontal,
+                );
+                bed.real(n, at, 10.0, 8.0, HOUSE);
+            }
+        }
+        let (plan, built) = bed.built();
+        let town = plan
+            .groups
+            .iter()
+            .find(|group| group.kind == GroupKind::Town)
+            .unwrap_or_else(|| panic!("no town at 1:{:.0}: {:?}", 1.0 / horizontal, plan.groups));
+        assert_eq!(town.members.len(), 63, "the group of the town");
+        let overlaps: Vec<_> = check_built(&built, &bed.around, &bed.models, MAP_M)
+            .into_iter()
+            .filter(|(_, fault)| matches!(fault, Fault::Overlap(_)))
+            .collect();
+        assert!(
+            overlaps.is_empty(),
+            "buildings overlap at 1:{:.0}: {overlaps:?}",
+            1.0 / horizontal
+        );
+        assert!(
+            built.buildings.len() >= 30,
+            "only {} of 63 stand at 1:{:.0}: {:?}",
+            built.buildings.len(),
+            1.0 / horizontal,
+            built.dropped
+        );
+    }
+}
+
+#[test]
+fn a_car_park_in_town_keeps_its_surface() {
+    let mut bed = Bed::new();
+    bed.settings.density = 0.9;
+    bed.road(1, "residential", &[(880.0, 1000.0), (1320.0, 1000.0)]);
+    for i in 0..9_i64 {
+        bed.house(1 + i, (930.0 + 25.0 * i as f64, 1014.0), 10.0, 8.0);
+    }
+    // a car park behind the row: no building stands on it, and it keeps a metre around itself
+    bed.around
+        .kept
+        .push(a_lot((920.0, 1030.0), (1250.0, 1090.0)));
+    let (_, built) = bed.built();
+    for i in 0..9_i64 {
+        assert_eq!(
+            placed(&built, BuildingId::Way(1 + i)).len(),
+            1,
+            "the house {} does not stand: {:?}",
+            1 + i,
+            why_dropped(&built, BuildingId::Way(1 + i))
+        );
+    }
+    for one in &built.buildings {
+        let middle = middle_of(one);
+        assert!(
+            !(920.0..=1250.0).contains(&middle.0) || !(1030.0..=1090.0).contains(&middle.1),
+            "{:?} stands on the car park at {middle:?}",
+            one.id
+        );
+        for corner in &one.outline {
+            assert!(
+                !(921.0..1249.0).contains(&corner.0) || !(1031.0..1089.0).contains(&corner.1),
+                "a corner of {:?} is on the car park: {corner:?}",
+                one.id
+            );
+        }
+    }
+    assert_eq!(
+        check_built(&built, &bed.around, &bed.models, MAP_M),
+        Vec::new()
+    );
+}
+
+#[test]
+fn farms_and_singles_stand_as_before() {
+    // the figures of the code before the villages and towns were placed along their streets: a farm of three buildings
+    // beside a lane, and a single house in the open
+    let mut bed = Bed::new();
+    bed.road(1, "residential", &[(900.0, 1000.0), (1300.0, 1000.0)]);
+    bed.road(2, "service", &[(1000.0, 1000.0), (1000.0, 1060.0)]);
+    bed.tagged(1, (1000.0, 1070.0), 10.0, 8.0, &[("building", "house")]);
+    bed.tagged(2, (1020.0, 1070.0), 20.0, 10.0, &[("building", "barn")]);
+    bed.tagged(3, (1040.0, 1070.0), 12.0, 8.0, &[("building", "yes")]);
+    bed.house(4, (600.0, 600.0), 10.0, 8.0);
+    let (plan, built) = bed.built();
+    assert!(
+        plan.groups
+            .iter()
+            .any(|group| group.kind == GroupKind::Farm)
+    );
+    assert!(
+        plan.groups
+            .iter()
+            .any(|group| group.kind == GroupKind::Single)
+    );
+    let told = |built: &BuildingsBuilt| -> Vec<(String, String, [u64; 2], u64, u64)> {
+        built
+            .buildings
+            .iter()
+            .map(|b| {
+                (
+                    format!("{:?}", b.id),
+                    b.model.clone(),
+                    [b.at.0.to_bits(), b.at.1.to_bits()],
+                    b.yaw.to_bits(),
+                    b.zero_m.to_bits(),
+                )
+            })
+            .collect()
+    };
+    let mut found = told(&built);
+    found.sort();
+    // read from the code before the villages and towns were placed along their streets
+    assert_eq!(
+        found,
+        [
+            (
+                "Way(1)".to_string(),
+                "house.p3d".to_string(),
+                [4_652_007_308_841_189_376, 4_652_420_725_213_233_152],
+                0,
+                4_636_744_328_229_054_054
+            ),
+            (
+                "Way(2)".to_string(),
+                "barn.p3d".to_string(),
+                [4_652_183_230_701_633_536, 4_652_420_725_213_233_152],
+                0,
+                4_636_737_291_354_636_288
+            ),
+            (
+                "Way(3)".to_string(),
+                "workshop.p3d".to_string(),
+                [4_652_288_783_817_900_032, 4_652_420_725_213_233_152],
+                0,
+                4_636_737_291_354_636_288
+            ),
+            (
+                "Way(4)".to_string(),
+                "house.p3d".to_string(),
+                [4_648_488_871_632_306_176, 4_648_488_871_632_306_176],
+                0,
+                4_636_744_328_229_054_054
+            ),
+        ],
+        "the places of a farm and a single changed"
+    );
+}
+
+proptest! {
+    /// Whatever small town the stage is given, and in whatever order its sites come: the same buildings stand, the same
+    /// ones are dropped, and nothing of them is wrong (design 6.7, rules 1, 2 and 4).
+    #[test]
+    fn the_order_of_the_sites_counts_for_nothing(
+        houses in 9_usize..15,
+        sheds in 1_usize..4,
+    ) {
+        let mut bed = a_town_of(houses, sheds);
+        let (_, forward) = bed.built();
+        let mut sites = bed.read.sites.clone();
+        sites.reverse();
+        bed.read.sites = sites;
+        let (_, backward) = bed.built();
+        prop_assert_eq!(
+            &forward.buildings,
+            &backward.buildings,
+            "the order of the sites counts"
+        );
+        prop_assert_eq!(&forward.dropped, &backward.dropped);
+        let faults = check_built(&forward, &bed.around, &bed.models, MAP_M);
+        prop_assert!(faults.is_empty(), "a fault: {:?}", faults);
+    }
+}
+
+/// A small town beside a street: `houses` houses along it, `sheds` behind the third of them, and a church among them.
+fn a_town_of(houses: usize, sheds: usize) -> Bed {
+    let mut bed = Bed::new();
+    bed.settings.density = 0.9;
+    bed.models
+        .push(house_model("church.p3d", Category::Church, 20.0, 12.0));
+    bed.road(1, "residential", &[(880.0, 1000.0), (1320.0, 1000.0)]);
+    for i in 0..houses {
+        let k = i64::try_from(i).unwrap_or(0);
+        // every other house north of the street, the rest south of it, a little off the row
+        let (north, offset) = if i % 2 == 0 {
+            (1.0, 14.0)
+        } else {
+            (-1.0, 12.0)
+        };
+        let east = 900.0 + 25.0 * k as f64;
+        bed.house(1 + k, (east, 1000.0 + north * offset), 10.0, 8.0);
+    }
+    for i in 0..sheds {
+        let k = i64::try_from(i).unwrap_or(0);
+        bed.tagged(
+            30 + k,
+            (925.0 + 50.0 * k as f64, 1035.0),
+            6.0,
+            5.0,
+            &[("building", "shed")],
+        );
+    }
+    bed.tagged(
+        40,
+        (1100.0, 1030.0),
+        20.0,
+        12.0,
+        &[("building", "church"), ("amenity", "place_of_worship")],
+    );
+    bed
 }

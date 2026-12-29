@@ -30,7 +30,7 @@ use naves_core::edits::{
     By, Height, HeightMode, NewModel, NewObjectEdit, NewShape, ObjectAction, ObjectEdits,
     ShapeKind, Stage, TerrainEdits,
 };
-use naves_core::flat::segment_distance;
+use naves_core::flat::{Rect, push, segment_distance};
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::objects::{ObjectId, PlacedObject};
 use naves_core::power::wires::{WIRE, WIRE_MAIN};
@@ -71,6 +71,8 @@ struct Opts {
     tower: bool,
     /// One more single house at the far corner of the map, 644 m from the farm.
     far_house: bool,
+    /// A town of 62 buildings beside a street of its own, with sheds behind its northern houses.
+    town: bool,
     /// Metres of rise per metre towards the east, in the DEM.
     slope: f64,
 }
@@ -117,6 +119,7 @@ const ALL: Opts = Opts {
     line: false,
     tower: false,
     far_house: false,
+    town: false,
     slope: 0.0,
 };
 
@@ -155,6 +158,11 @@ const FARM: [(f64, f64, &str); 3] = [
 #[expect(
     clippy::too_many_lines,
     reason = "the test map in one piece, so that what every map looks like is read top to bottom"
+)]
+#[expect(
+    clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
+    reason = "a fixture: the ids and the metres are small and the casts are meant"
 )]
 fn project(proj: &Path, opts: Opts) -> Project {
     std::fs::create_dir_all(proj.join("dem")).unwrap();
@@ -236,6 +244,34 @@ fn project(proj: &Path, opts: Opts) -> Project {
             vec![("building", "house")],
         ));
     }
+    if opts.town {
+        // a street of its own from west to east, 26 houses on either side, and a shed behind every eleventh of them
+        put(1000, 150.0, 650.0);
+        put(1001, 880.0, 650.0);
+        ways.push((70, vec![1000, 1001], vec![("highway", "residential")]));
+        for i in 0..26_i64 {
+            let east = 170.0 + 25.0 * i as f64;
+            for (row, north, first) in [
+                (100 + i, 666.0, 1100 + 10 * i),
+                (200 + i, 634.0, 1300 + 10 * i),
+            ] {
+                for (k, (px, py)) in corners((east, north)).into_iter().enumerate() {
+                    put(first + k as i64, px, py);
+                }
+                let ring: Vec<i64> = (0..4).map(|k| first + k).chain([first]).collect();
+                ways.push((row, ring, vec![("building", "house")]));
+            }
+        }
+        for i in 0..10_i64 {
+            let east = 195.0 + 75.0 * i as f64;
+            let first = 1500 + 10 * i;
+            for (k, (px, py)) in corners((east, 682.0)).into_iter().enumerate() {
+                put(first + k as i64, px, py);
+            }
+            let ring: Vec<i64> = (0..4).map(|k| first + k).chain([first]).collect();
+            ways.push((300 + i, ring, vec![("building", "shed")]));
+        }
+    }
     if opts.rail {
         put(300, 700.0, 100.0);
         put(301, 700.0, 900.0);
@@ -297,6 +333,10 @@ fn project(proj: &Path, opts: Opts) -> Project {
     if opts.forest {
         // a forest of this density is planted without a tree cover file
         p.vegetation.density = 0.6;
+    }
+    if opts.town {
+        // the most a town may cover of its built-up ground, so that most of its houses stay
+        p.buildings.density = 0.4;
     }
     p.sources.dem = vec!["dem/flat.tif".into()];
     if opts.osm {
@@ -982,6 +1022,79 @@ fn two_builds_are_equal() {
     let one = build(1);
     let eight = build(8);
     assert_eq!(one, eight);
+}
+
+#[test]
+fn a_town_builds_twice_the_same() {
+    // a town of 62 buildings is the part of the stage with the most groups in a row: the same map built with one and with
+    // eight threads must give the same world, the same config and the same report
+    let map = Map::new(Opts { town: true, ..ALL });
+    map.with_buildings();
+    let build = |threads: usize| {
+        map.build(Stages {
+            threads: Some(threads),
+            ..stages(true)
+        });
+        (
+            map.staged("test.wrp"),
+            map.staged("config.cpp"),
+            map.report(),
+        )
+    };
+    let one = build(1);
+    let eight = build(8);
+    assert_eq!(one, eight);
+}
+
+/// The rectangle around the four corners of an outline of a building that stands.
+fn rect_of(outline: &[(f64, f64)]) -> Option<Rect> {
+    let (first, second, fourth) = (outline.first()?, outline.get(1)?, outline.get(3)?);
+    let along = (second.0 - first.0, second.1 - first.1);
+    let across = (fourth.0 - first.0, fourth.1 - first.1);
+    let length = along.0.hypot(along.1);
+    if length <= 0.0 {
+        return None;
+    }
+    Some(Rect {
+        centre: (
+            first.0 + along.0.midpoint(across.0),
+            first.1 + along.1.midpoint(across.1),
+        ),
+        along: (along.0 / length, along.1 / length),
+        half: (length / 2.0, across.0.hypot(across.1) / 2.0),
+    })
+}
+
+#[test]
+fn every_placed_outline_is_free() {
+    // no two buildings of the town stand one on the other, and none of the farm either
+    let map = Map::new(Opts { town: true, ..ALL });
+    map.with_buildings();
+    let generated = map.generate(stages(true));
+    let stage = generated.buildings.as_ref().expect("the stage ran");
+    assert!(
+        stage.buildings.len() > 40,
+        "only {} buildings stand: {:?}",
+        stage.buildings.len(),
+        stage.dropped
+    );
+    let rects: Vec<(BuildingId, Rect)> = stage
+        .buildings
+        .iter()
+        .filter_map(|one| Some((one.id, rect_of(&one.outline)?)))
+        .collect();
+    let mut overlaps = Vec::new();
+    for (i, (id, one)) in rects.iter().enumerate() {
+        for (other, two) in rects.iter().skip(i + 1) {
+            if push(one, two, 0.0).is_some() {
+                overlaps.push((*id, *other));
+            }
+        }
+    }
+    assert!(
+        overlaps.is_empty(),
+        "buildings stand one on the other: {overlaps:?}"
+    );
 }
 
 #[test]

@@ -53,7 +53,7 @@ pub use models::{
     neighbours, palace, provisional, shorter, smaller, smaller_palace, stand_ins, touching, vary,
     whole,
 };
-pub use place::{Build, Built, GroupItem, NoPlace, last_resort, place_group};
+pub use place::{Behind, Build, Built, GroupItem, NoPlace, last_resort, place_group};
 pub use plan::{BuildingPlan, Chosen, DropReason, PlanInput, Put, plan};
 pub use read::{Landuse, ReadSites, Site, SkippedSites, read_sites};
 pub use report::{BuildingReport, ReportInput, report};
@@ -62,7 +62,8 @@ pub use sides::{Foot, SideId, feet, side_lengths};
 pub use space::{Obstacle, Space};
 pub use spread::{Cross, Fate, Item, LEFT_M, WhyDropped, spread, worth};
 pub use stage::{
-    BuildingsBuilt, Fault, PlaceInput, PlacedBuilding, REACH_M, check_built, place, way_to_road,
+    BuildingsBuilt, Fault, PlaceInput, PlacedBuilding, REACH_M, StepTimes, YARD_REACH_M,
+    check_built, place, way_to_road,
 };
 pub use street::{HouseWish, SideHouse, place_side};
 

@@ -404,6 +404,23 @@ impl Space {
             .collect()
     }
 
+    /// Whether `rect` stands in a building of ours, however little. Two buildings may touch, they may not overlap: the
+    /// room the placement leaves itself is the map's, and this is no part of it.
+    #[must_use]
+    pub fn inside_a_building(&self, rect: &Rect) -> bool {
+        self.near(rect).into_iter().any(|i| {
+            match self.parts.get(i) {
+                Some(&Part::Block {
+                    rect: other,
+                    kind: Obstacle::Building,
+                    ..
+                }) => push(rect, &other, 0.0),
+                _ => None,
+            }
+            .is_some()
+        })
+    }
+
     /// Whether the move from `from` to `to` goes over the centre line of a road, from one side of it to the other.
     #[must_use]
     pub fn crosses_road(&self, from: Point, to: Point) -> bool {

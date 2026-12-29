@@ -30,7 +30,7 @@ use super::models::{ModelSet, smaller_palace, stand_ins};
 use super::space::Space;
 use super::spread::{Cross, Fate, Item, WhyDropped, nearest, spread};
 use super::{BuildingModel, Part, Shape};
-use crate::flat::{Point, Rect};
+use crate::flat::{Point, Rect, dot};
 use crate::stop::{Stop, Stopped};
 
 /// How often the buildings without a place are spread again among what is taken.
@@ -107,6 +107,18 @@ impl<'a> Built<'a> {
     }
 }
 
+/// A line that a building may not pass: no corner of it nearer to the road than the front wall of the building it
+/// belongs to (design 6.7, rule 4). An outbuilding stays behind the row of its house, never before it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Behind {
+    /// The middle of the front wall.
+    pub at: Point,
+    /// The unit direction away from the road, the side the building keeps to.
+    pub away: Point,
+    /// How far from `at` along `away` the nearest corner has to stand at the least, in map metres.
+    pub room_m: f64,
+}
+
 /// One building of a group: what it wants, and what it may stand as.
 #[derive(Debug, Clone)]
 pub struct GroupItem<'a> {
@@ -127,6 +139,9 @@ pub struct GroupItem<'a> {
     pub landmark: bool,
     /// The turn of its model at the wish (design 6.7: settled there, before spreading).
     pub yaw: f64,
+    /// The line it may not pass, for an outbuilding that stays behind the row of its house. `None` for everything else,
+    /// and then nothing of the placing changes.
+    pub behind: Option<Behind>,
 }
 
 /// Why a building of a group stands nowhere.
@@ -224,10 +239,34 @@ pub(super) struct Where {
     pub max_move_m: f64,
     /// Whether it is a row house, which keeps nothing from another one.
     pub row_house: bool,
+    /// The line it may not pass, if any (design 6.7, rule 4).
+    pub behind: Option<Behind>,
+}
+
+/// Whether `shape` at `p` turned by `yaw` keeps the half-plane `behind`: no corner of it nearer to the road than the
+/// front wall the line runs through. `None` is kept by every place.
+pub(super) fn keeps_behind(behind: Option<Behind>, shape: &Shape, p: Point, yaw: f64) -> bool {
+    let Some(behind) = behind else {
+        return true;
+    };
+    let rect = footprint(shape, p, yaw);
+    rect.corners()
+        .iter()
+        .all(|c| dot((c.0 - behind.at.0, c.1 - behind.at.1), behind.away) >= behind.room_m - 1e-9)
+}
+
+/// Whether the item `g` may stand at `p` turned by `yaw` as far as its half-plane says, in the shape `b` it is built as.
+pub(super) fn keeps_of(g: &GroupItem<'_>, b: &Built<'_>, p: Point, yaw: f64) -> bool {
+    match g.behind {
+        None => true,
+        Some(behind) => b
+            .shape()
+            .is_some_and(|shape| keeps_behind(Some(behind), &shape, p, yaw)),
+    }
 }
 
 /// Takes what stands where, with `kept` the ground before its entrances: its seat on the ground and the room it keeps in
-/// the space. `None` where the ground there does not take it.
+/// the space. `None` where the ground there does not take it or where the place does not keep the half-plane of `at`.
 pub(super) fn take_seat(
     built: &Built<'_>,
     kept: &[Rect],
@@ -235,10 +274,14 @@ pub(super) fn take_seat(
     space: &mut Space,
     ground: &mut Ground<'_>,
 ) -> Option<Seat> {
+    let shape = built.shape()?;
+    if !keeps_behind(at.behind, &shape, at.centre, at.yaw) {
+        return None;
+    }
     let seat = ground
         .seat(&built.placed(at.centre, at.yaw), at.max_move_m)
         .ok()?;
-    take_room(&built.shape()?, at, &seat, kept, space, ground);
+    take_room(&shape, at, &seat, kept, space, ground);
     Some(seat)
 }
 
@@ -286,6 +329,7 @@ fn seat_of_item<'a>(
             yaw: turn,
             max_move_m: g.max_move_m,
             row_house: g.item.row_house,
+            behind: g.behind,
         },
         space,
         ground,
@@ -322,7 +366,8 @@ fn round<'a>(
         ) else {
             return false;
         };
-        let answer = now.seat(&b.placed(p, one.yaw), g.max_move_m).is_ok();
+        let answer =
+            now.seat(&b.placed(p, one.yaw), g.max_move_m).is_ok() && keeps_of(g, b, p, one.yaw);
         asked.borrow_mut().insert(key, answer);
         answer
     };
@@ -435,6 +480,7 @@ fn find_place<'a>(
             ground
                 .seat(&candidate.placed(p, turn), g.max_move_m)
                 .is_ok()
+                && keeps_behind(g.behind, &shape, p, turn)
         };
         if let Some(p) = nearest(item, space, &stands, cross) {
             return Some((candidate, turn, p));

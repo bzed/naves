@@ -1048,6 +1048,7 @@ fn group_item(
         max_move_m: MOVE_MAX_M,
         landmark: false,
         yaw: 0.0,
+        behind: None,
     }
 }
 

@@ -12355,6 +12355,7 @@ pub(crate) fn generate_in_pool(
             &heightmap,
             &fixed,
             project.map_size_m(),
+            &project.scale,
             stop,
         )?;
         // how far the ground under each building that stands was moved, read once for the findings and the report:

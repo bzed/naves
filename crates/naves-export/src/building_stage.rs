@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use naves_core::buildings::network::{
-    ChangedRoad, RoadChanges, StreetClass, changed_roads, street_classes,
+    ChangedRoad, RoadChanges, StreetClass, apply, changed_roads, street_classes,
 };
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingsBuilt, DropReason, EarthReport, Fault, Group,
@@ -31,10 +31,10 @@ use naves_core::lot::LotArea;
 use naves_core::objects::{ObjectId, PinnedEdit, PlacedObject};
 use naves_core::osm::OsmWays;
 use naves_core::power::clearance::DeckSurface;
-use naves_core::project::Project;
+use naves_core::project::{Project, Scale};
 use naves_core::roadnet::{RoadGraph, build_graph, split_rails};
 use naves_core::stop::Stop;
-use naves_core::surround::{KeepKind, KeptShape, Outline, Surroundings, keep_free_m};
+use naves_core::surround::{Followers, KeepKind, KeptShape, Outline, Surroundings, keep_free_m};
 use naves_formats::osm::OsmData;
 
 use crate::build::BuildError;
@@ -412,6 +412,10 @@ pub fn fixed_ground(map: &Heightmap, around: &Surroundings, shaped: &[&[bool]]) 
 ///
 /// # Errors
 /// [`BuildError::Stopped`] when the map is not wanted any more.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the stage, the plan it spreads, the map as built, the ground and the scale it places at"
+)]
 pub fn place_all(
     prepared: &Prepared,
     plan: &BuildingPlan<'_>,
@@ -419,13 +423,21 @@ pub fn place_all(
     base: &Heightmap,
     fixed: &[bool],
     map_m: f64,
+    scale: &Scale,
     stop: &Stop,
 ) -> Result<(BuildingsBuilt, Vec<(BuildingId, Fault)>), BuildError> {
+    // the graph the plan's feet are named by, and the ways as built, so that a foot is carried over to the road the
+    // build made of its street (design 6.7)
+    let graph = apply(&prepared.graph, &plan.changes);
+    let followers = Followers::new(around);
     let built = place(&PlaceInput {
         plan,
         sites: &prepared.read,
         models: &prepared.models,
         around,
+        graph: &graph,
+        followers: &followers,
+        scale,
         base,
         fixed,
         map_m,
@@ -503,6 +515,8 @@ pub fn finish(
         heightmap,
         dropped,
         earth,
+        // the figures of the tool, not of the build
+        ..
     } = built;
     let mut group_counts: BTreeMap<&'static str, (usize, usize)> = BTreeMap::new();
     for group in &plan.groups {

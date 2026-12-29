@@ -257,6 +257,11 @@ On the roads, rails and water as built. In this order, each group for itself; wh
 **The planned street may have changed.** The clean-up and the railway corridor drop, merge and move roads after the plan. Foot points are carried over with the pairs of original and built line that `Surroundings` keeps
 (`BuiltLine`). Where nothing was built of a street, its buildings go to the nearest built road within 40 m, on the side they are on, else to the yard. The fronts are cut at the junctions as built.
 
+**What every building owes the road.** A house of a side and a point of interest wish at their own place moved by
+`Front::moved` at their foot, so that what stood beside the road as planned stands beside the road as built; a building
+without a foot, or whose side has no front, is not moved. `moved_m` of what stands counts from that wish, not from the
+place on the map.
+
 **Order and reach.** Groups are placed in the order of their lowest OpenStreetMap id, and a placed group is an obstacle for the next. A change can therefore reach neighbouring groups within the
 distances below, and through a group that grows or joins another, but not further.
 
@@ -300,7 +305,16 @@ What step 2 leaves open, `buildings/rows.rs` decides so:
    more important first. It runs once, over the buildings of all groups, so that a house of an early group does not take the ground a house of a later
    group needs for its own place: nothing that stands without this rule moves or changes by it. A main road is never crossed by an ordinary building.
 4. **Yards**: main buildings without a street and then outbuildings, spread the same way within their block, up to 15 m. An outbuilding stays behind the front
-   line of its row.
+   line of its row. An outbuilding belongs to the nearest main building of its group that **stands**, centre to centre at
+   the scaled places, ties going to the lower id, within 40 m of real distance; without one it is dropped for want of
+   room. It wants to stand behind the back wall of that building, on the side away from the road it faces, as far behind
+   as the space keeps two buildings apart (4 m under 6.7's distances), as far sideways as it really stands and held to
+   the width of that building, with its walls parallel to its walls; which way its door looks [`best_yaw`] decides, the
+   way to its main building counting as the yard. A main building without a road leaves the outbuilding at its own scaled
+   place. An outbuilding is spread on its block like the rest, but it may not cross a road, and **no corner of it ever
+   stands nearer to the road than the front wall of its main building**: the half-plane its wish keeps is kept by every
+   place the placing takes, pushed, ringed or with a stand-in. An outbuilding that finds no place is dropped; it is not
+   tried again over the groups of the map as the other buildings are.
 
 **Which way it faces.** Walls run along the road (the row's direction at the foot point); on farms they keep their real direction. Of the two or four ways a model can then stand, the best score wins:
 main entrance to the road 3, to a side 2, away from it 0; the long side as in reality 2; ground in front of every entrance free 1 each. The back is thus chosen only where nothing else fits.

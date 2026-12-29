@@ -30,7 +30,7 @@ decides whether it is built:
 |---|---|
 | 1 or 2 buildings | each of them, alone |
 | 3 to 8 | a farm or a hamlet: every building of it |
-| 9 to 60 (a village) and more (a town) | its buildings by the density below: the least crowded ones first, the landmarks always. They stand as the buildings of a farm do for now; rows along the streets and yards come with the placing |
+| 9 to 60 (a village) and more (a town) | its buildings by the density below: the least crowded ones first, the landmarks always. The main buildings stand in rows along their streets, what no street takes stands in the yard, and the sheds behind the buildings they belong to (below) |
 
 | The building | What you get |
 |---|---|
@@ -97,6 +97,26 @@ A building keeps its distance, wall to edge:
 widest door on the ground floor towards the road wins, then one that keeps its long side as it is in reality, then one
 with free ground in front of its doors. On a farm the doors face the yard, the middle of the group or the road. The
 **2 m in front of every door** stay free of buildings.
+
+### Villages and towns
+
+The main buildings of a village or a town stand in **rows along the streets**, the sides of the main roads first and
+then the other sides. Each house stands square to its road at its own foot point, 2 to 10 m from the edge of the road (3
+to 10 m beside a main road), with its doors towards the street. A house that finds no room where the row puts it is tried
+at another place along the same street, up to 60 m from its foot, and then as a smaller model; only when none of that
+takes it does it go. What no street takes — a main building more than 40 m from the edge of a road, or one whose street
+was not built — stands in the **yard** of its block, up to 15 m from its place.
+
+An **outbuilding** — a shed, a garage, a workshop — belongs to the nearest main building of its group that stands,
+within 40 m of it, and stands **behind** that building, on the side away from its road: its walls run with the walls of
+that building, it keeps the same 4 m from it as any two buildings, and no corner of it ever comes nearer to the road than
+the front wall of its main building. Beside a main building that does not stand it is left out.
+
+**A town keeps a smaller share of its houses than a village of the same ground.** What is chosen is a share of the ground
+its buildings cover (`density`, 0.155 by default), and a town covers far more of its ground than a village does — about
+56 % against 43 % — so the same share takes a smaller part of them: of a town's built ground about a quarter stays, of a
+village's about a third. What is left out is what stands crowded: a main building goes only while another one or a
+landmark stands within 10 m of it, so a loose settlement loses nothing whatever the formula says.
 
 ## The ground under it
 

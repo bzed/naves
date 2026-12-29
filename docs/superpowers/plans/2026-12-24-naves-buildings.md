@@ -922,24 +922,47 @@ pub fn side_lengths(graph: &RoadGraph) -> BTreeMap<SideId, f64>;
   chose back, how many sites `vary` gave another model, and the time of the plan. Commit `feat: the plan chooses in
   villages and towns`.
 
-### Task 20b: Yards, and the town as a whole
+### Task 20b: Yards, and the town as a whole — as built
 
-**Files:** modify `buildings/place.rs`, `stage.rs`, `spread.rs`, `buildings.rs`; test `buildings_place.rs`,
-`naves-export/tests/buildings.rs`.
+**Files:** `buildings/stage.rs`, `place.rs`, `street.rs`, `buildings.rs`, `naves-export/src/building_stage.rs`,
+`naves-export/examples/building-check.rs`; tests `naves-core/tests/buildings_stage.rs`,
+`naves-export/tests/buildings.rs`; docs 6.7 and the manual.
 
-- `place` per group: landmarks, rows in the order of `SideId`, then yards: main buildings without a street, then
-  outbuildings, `spread` with 15 m reach. An item stays in its block (`crosses_road`) and an outbuilding behind the front
-  line of its row: its wish starts 2 m behind the back wall of its main building, on the side it really is on. The rows
-  take `BuildingPlan::feet` and `side_len_m` as `plan` leaves them (20a); the landmarks of all groups go before the houses
-  of any group (6.7).
-- `vary` already runs in the plan (20a), so the placing uses the models it gives; wires over a road with rows keep their
-  finding.
-- [ ] **Step 1: Failing tests:** `a_village_of_30_is_two_rows_and_yards`; `a_shed_stands_behind_its_house`;
-  `at_1_to_1_and_1_to_3_the_same_code_places_a_town_without_overlap`; `a_car_park_in_town_keeps_its_surface`; in export:
-  `a_town_builds_twice_the_same` with 1 and 8 threads; `every_placed_outline_is_free` (section 6.10 checks on the built
-  world).
-- [ ] **Step 2–5:** as before; manual page: density, why a town has fewer houses; `CHANGELOG.md`; commit `feat: villages
-  and towns (switched off)`.
+- [`place`] takes the road graph after the plan's changes and the `Followers` of the ways as built (`PlaceInput::graph`
+  and `PlaceInput::followers`), and the scale, for the one distance the rules give in real metres. The build gives the
+  graph as `apply(prepared.graph(), plan.changes)` — the one `BuildingPlan::feet` is named by — and the followers from the
+  surroundings as built.
+- The buildings of every group are read first (`group_plan`), so that the **points of interest of all villages and towns**
+  are placed before the first house of any group: one `place_group` per group, each wish moved with its road
+  (`Front::moved` at its foot). Then the groups in the order of their lowest id: a single and a farm with `place_group` as
+  before, a village and a town in three steps — the sides of the streets (`place_side`, main roads first and then by
+  `SideId`, each front made anew on the room as it then is), the yard (`place_group` with `REACH_M` for the main
+  buildings without a side or whose side has no front), and the outbuildings (one `place_group`, `YARD_REACH_M` = 15 m).
+- `GroupItem::behind` is the half-plane of an outbuilding: no corner of it nearer to the road than the front wall of its
+  main building. `keeps_behind` holds it in every place the placing takes, pushed, ringed or with a stand-in.
+- An outbuilding belongs to the nearest main building of its group that stands, centre to centre at the scaled places,
+  ties by id, within 40 real metres. Its wish is behind its back wall at the space's 4 m, as far sideways as it really
+  stands and held to the width of that building, its walls along its walls; `best_yaw` decides which way its door looks,
+  the way to its main building counting as the yard. An outbuilding that finds no place, or whose main building does not
+  stand, is dropped and not tried again over the map.
+- The last resort over all groups stays one pass for everything but the outbuildings; a house of a side that found no
+  place goes there too, with its wish at its place moved with the road. `moved_m` counts from that wish.
+- `BuildingsBuilt` gains `saved` (how many buildings stand only because of the last resort) and `took_s` (`StepTimes`,
+  the time of each step), so the tool reads its figures from it instead of placing the map a second time.
+- `building-check place` prints the figures of the village run as well (by the part each building plays, the palaces, the
+  ten largest places, the doors blocked, the saved ones, the times of the steps); `building-check rows` is the same run.
+  `place_marks`, `place_sides`, `place_one_side`, `landmark_move`, `Wanted`, `Mark`, `RowFigures`, `PlaceRow`,
+  `print_rows`, `check_stood` and `StoodHouse` are gone.
+- Tests, in `buildings_stage.rs`: `a_village_of_30_is_two_rows_and_yards`, `a_shed_stands_behind_its_house`,
+  `a_shed_without_a_standing_house_is_dropped`, `a_shed_never_stands_before_the_front_line`,
+  `a_church_of_a_later_group_keeps_its_ground`, `a_landmark_moves_with_its_road`,
+  `a_house_without_a_street_stands_in_the_yard`,
+  `at_1_to_1_and_1_to_3_the_same_code_places_a_town_without_overlap`, `a_car_park_in_town_keeps_its_surface`,
+  `farms_and_singles_stand_as_before` (the values of the code before it), `the_order_of_the_sites_counts_for_nothing`
+  (property). In `naves-export/tests/buildings.rs`: `a_town_builds_twice_the_same` (1 and 8 threads) and
+  `every_placed_outline_is_free`, on a test map that now has a town of 62 buildings.
+- Manual `buildings.md`: the row of villages and towns, a section of rows, yards and outbuildings, and why a town keeps a
+  smaller share of its houses than a village. `BUILDINGS_ENABLED` stays off; no changelog line, as the switch is off.
 
 ### Task 21: The town of Berchtesgaden
 

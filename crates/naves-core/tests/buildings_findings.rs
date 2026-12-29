@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use naves_core::buildings::network::RoadChanges;
 use naves_core::buildings::{
     BuildingId, BuildingPlan, BuildingsBuilt, Category, DropReason, EarthReport, Fault,
-    FindingsInput, GroundFault, PlacedBuilding, Role, Site, UserSite, UserSites, findings,
+    FindingsInput, GroundFault, PlacedBuilding, Role, Site, StepTimes, UserSite, UserSites,
+    findings,
 };
 use naves_core::flat::{Point, Rect};
 use naves_core::heightmap::Heightmap;
@@ -98,6 +99,8 @@ fn built_of(
         heightmap: flat(100.0),
         dropped,
         earth: EarthReport::default(),
+        saved: 0,
+        took_s: StepTimes::default(),
     }
 }
 

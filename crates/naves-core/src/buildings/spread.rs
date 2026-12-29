@@ -276,6 +276,11 @@ impl Field<'_> {
         let (Some(body), Some(rect)) = (self.bodies.get(i), self.rect(i, p)) else {
             return false;
         };
+        // two buildings may touch, but one may not stand in the other, however little: the conflict the placement may
+        // leave itself is the map's, and this is no part of it
+        if self.space.inside_a_building(&rect) {
+            return false;
+        }
         if self
             .space
             .pushes(&rect, body.item.row_house, &body.parts)

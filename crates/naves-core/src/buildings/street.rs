@@ -261,6 +261,8 @@ impl Room<'_, '_> {
             yaw: stand.yaw,
             max_move_m,
             row_house: house.house.row_house,
+            // a house of a side keeps no half-plane: that is an outbuilding's (design 6.7, rule 4)
+            behind: None,
         };
         let kept = fronts(shape, stand.centre, stand.yaw);
         take_room(shape, &at, &seat, &kept, self.space, self.ground);
@@ -324,6 +326,8 @@ fn where_the_row_puts_them<'a>(
             yaw: stand.yaw,
             max_move_m: house.max_move_m,
             row_house: house.house.row_house,
+            // a house of a side keeps no half-plane: that is an outbuilding's (design 6.7, rule 4)
+            behind: None,
         };
         let kept = fronts(&house.model.shape, stand.centre, stand.yaw);
         let Some(seat) = take_seat(

@@ -872,6 +872,7 @@ fn the_landmark_stays_beside_the_moved_road() {
         max_move_m: MOVE_MAX_LANDMARK_M,
         landmark: true,
         yaw: 0.0,
+        behind: None,
     };
     let built = place_group(std::slice::from_ref(&item), &mut space, &mut ground, &set);
     let (at, turn) = stood(&built[0]).expect("the landmark stands");
@@ -996,6 +997,7 @@ fn a_house_goes_elsewhere_when_a_church_keeps_ten_metres_before_its_door() {
             max_move_m: MOVE_MAX_LANDMARK_M,
             landmark,
             yaw: 0.0,
+            behind: None,
         };
         let church = place_group(&[item], &mut space, &mut ground, &set);
         assert!(
@@ -1065,6 +1067,7 @@ fn a_palace_stands_beside_a_street() {
         max_move_m: naves_core::buildings::MOVE_MAX_LANDMARK_M,
         landmark: true,
         yaw,
+        behind: None,
     };
     let flat = terrain(SIDE_M, CELL_M, |_, _| 0.0);
     let mut ground = Ground::new(&flat, &free(&flat));
