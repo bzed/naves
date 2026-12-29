@@ -150,6 +150,14 @@ Villages and towns, each group for itself:
    to its neighbours, so a dense stretch is thinned first and small houses are not all lost to a few big ones. Ties go to the higher OpenStreetMap id.
 7. Outbuildings are thinned by themselves, against their own part of the budget: they stay with a main building that stays, the nearest first, at most two each.
 
+What these rules leave open, `buildings/choose.rs` decides so:
+
+- **What the length of a side holds** is a number of square metres: the outline of the largest set of its main buildings that its length holds once the landmarks and the wanted ones have taken their fronts and the gaps, the smallest fronts first. A side gets no more than that, and no more than its own buildings cover.
+- **The gap a loss leaves** (rule 6) runs to the ends of the side for the first and the last of a row; in a yard, which has no order, it is twice the distance to the nearest main building that stays.
+- **The two parts** (rule 4) hold only while the group is over its budget. Under it, only the two outbuildings of rule 7 bind; a side that nobody can leave any more keeps more than its part and the group stays over its budget, which is the rule and not an error.
+- **A distance between two buildings** — the 10 m of rule 2 and the 25 m of rule 7 — is the one between their outlines at their scaled places, as the map shows it; the areas are the real ones.
+- **After the final sides** (6.3): a side longer than its street loses by rule 5 first, then what is free of the budget goes to the main buildings that are out, the one whose loss costs most first and, of two equal ones, the higher id as when one goes, while the budget and the length of its side hold it; then the outbuildings are chosen once more by rule 7.
+
 Measured on the example with rules 1 and 2, where any building within 10 m counted (with rule 2 as written a little more will stay): at 1:2 towns go from 56 to about 15 % covered ground and villages from 43 to 15 % (medians), so **about a quarter of the built ground of a town and a third of a
 village stays**. At 1:1 towns go from 22 to 15 %.
 

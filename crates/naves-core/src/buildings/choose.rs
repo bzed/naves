@@ -1,11 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Who of a village or a town stays (design 6.4). This is the ground that the budget of a group is made of; the choice
-//! itself comes later.
+//! Who of a village or a town stays (design 6.4): the ground that the budget of a group is made of, and the choice
+//! itself.
+//!
+//! The map is smaller than the ground it shows, but a building keeps its real size, so a town has room for only a part
+//! of its buildings. The choice is made in the map frame: the outlines of the provisional models stand at their scaled
+//! places and in their real size, and every distance between two buildings is the map's. What is real is the area of a
+//! building ([`Site::area_m2`]) and its front, which are the same on the map as in reality.
 
-use super::Site;
-use crate::flat::{LIMIT, Point};
+use std::collections::BTreeMap;
+
+use super::sides::{Foot, SideId};
+use super::{BuildingId, Role, Site};
+use crate::flat::{LIMIT, Point, Rect, push};
 use crate::smooth::WaterTest;
 
 /// The side of a cell of the grid the ground is measured on, in map metres. At 2 m a 10 x 10 m house comes out 5.2 %
@@ -306,6 +314,890 @@ fn transform_1d(costs: &[f64], out: &mut [f64], where_of: &mut [usize], meets: &
 fn meet(fp: f64, p: usize, fq: f64, q: usize) -> f64 {
     let (p, q) = (to_f64(p), to_f64(q));
     ((fq + q * q) - (fp + p * p)) / (2.0 * q - 2.0 * p)
+}
+
+// ---- who stays (design 6.4, rules 1 to 9) ---------------------------------------------------------------------------
+
+/// The share of the budget that is for main buildings; the rest is for outbuildings (design 6.4, rule 4).
+const MAIN_PART: f64 = 0.8;
+/// How near another main building or a landmark must stand for a main building to be allowed to go for the budget
+/// (rule 2), in metres between their outlines at their scaled places.
+const CROWDED_M: f64 = 10.0;
+/// How near a main building that stays must stand for an outbuilding to stay beside it (rule 6), in metres between
+/// their outlines.
+const BESIDE_M: f64 = 25.0;
+/// How many outbuildings of one main building stay (rule 6).
+const BESIDE_EACH: usize = 2;
+/// What two lengths may differ by and still be called the same, in metres.
+const SAME_M: f64 = 1e-9;
+
+/// A building of a village or a town that may stay or go (design 6.4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Candidate {
+    /// The index of the building in the sites of the group.
+    pub site: usize,
+    /// The part it plays.
+    pub role: Role,
+    /// Whether the user asked for it: such a one always stays (rule 1).
+    pub wanted: bool,
+    /// The rectangle of its provisional model (design 6.5) at its scaled place: a map position, real metres around it.
+    pub outline: Rect,
+    /// The side of it along the street it stands beside, in real metres.
+    pub front_m: f64,
+    /// The side of the street it stands on; `None` for the yard of its block.
+    pub foot: Option<Foot>,
+}
+
+/// Who of a village or a town stays (design 6.4). One call is one group.
+///
+/// Landmarks and the buildings the user asked for always stay, and count against `budget_m2` first (rule 1). Of what is
+/// left, 80 % is for main buildings and 20 % for outbuildings (rule 4). A main building may go for the budget only
+/// while another main building or a landmark that stays stands within 10 m of it (rule 2). Each side of a street gets as
+/// much of the main budget as its real ground area is of the group's, but never more than its length holds and never
+/// more than it needs; what it cannot use goes to the others in proportion (rule 3). Within a side the one whose loss
+/// costs least goes, `sqrt(real area)` times the free length it would leave (rule 4); a side longer than its street
+/// thins by the same cost even where nobody is crowded and even under the budget (rule 5). An outbuilding stays beside a
+/// main building that stays, at most two of it, the nearest first, until 20 % of the budget is used (rule 6). When the
+/// group is under its budget, nothing goes for it (rule 7).
+///
+/// Every length and area is that of the map; the areas of a building are the real ones. A building of which a number is
+/// not finite, or beyond [`LIMIT`], goes unless it is a landmark or the user asked for it (rule 9), and the answer does
+/// not depend on the order of `cands`.
+#[must_use]
+pub fn choose(
+    cands: &[Candidate],
+    sites: &[Site],
+    budget_m2: f64,
+    side_len_m: &BTreeMap<SideId, f64>,
+    min_gap_m: f64,
+) -> Vec<bool> {
+    let mut choice = Choice::new(cands, sites, min_gap_m, vec![true; cands.len()]);
+    choice.thin(budget_m2, side_len_m);
+    choice.keeps
+}
+
+/// The same for a group whose sides changed after [`choose`] (design 6.4, rule 8): first a side longer than its street
+/// loses by rule 5, then what is free of the main budget goes back to the main buildings that are out, the one whose
+/// loss costs most first, as long as the budget and the length of its side hold it; then the outbuildings are chosen
+/// once more by rule 6.
+///
+/// `chosen` is what [`choose`] answered. A building of no ground is left out: it changes no figure, and the handing out
+/// would not end.
+pub fn settle(
+    chosen: &mut [bool],
+    cands: &[Candidate],
+    sites: &[Site],
+    budget_m2: f64,
+    side_len_m: &BTreeMap<SideId, f64>,
+    min_gap_m: f64,
+) {
+    let keeps: Vec<bool> = (0..cands.len())
+        .map(|i| chosen.get(i).copied().unwrap_or(true))
+        .collect();
+    let mut choice = Choice::new(cands, sites, min_gap_m, keeps);
+    choice.hand_out(budget_m2, side_len_m);
+    for (i, slot) in chosen.iter_mut().enumerate().take(cands.len()) {
+        if let Some(kept) = choice.keeps.get(i) {
+            *slot = *kept;
+        }
+    }
+}
+
+/// The side of a street, or the yard of a block: what a group is thinned by.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Side {
+    /// One side of one stretch, by [`SideId`].
+    Street(SideId),
+    /// The main buildings and landmarks of a group that stand beside no street.
+    Yard,
+}
+
+/// A side and the buildings that stand on it.
+struct Standing {
+    key: Side,
+    /// The candidates of the side, in the order along the street from its start; the yard has none.
+    members: Vec<usize>,
+    /// How long the side is, in map metres; `None` when it has no length or its length is unknown.
+    len: Option<f64>,
+}
+
+/// Who of a group stays: what the rules of design 6.4 work on.
+struct Choice<'a> {
+    cands: &'a [Candidate],
+    sites: &'a [Site],
+    /// The gap the rules keep between two buildings of a side, in metres.
+    gap_m: f64,
+    /// For each candidate, whether it stays.
+    keeps: Vec<bool>,
+    /// For each candidate, the main buildings and landmarks within [`CROWDED_M`] of it.
+    near: Vec<Vec<usize>>,
+    /// How many of those still stay.
+    crowd: Vec<usize>,
+    sides: Vec<Standing>,
+    /// Where each candidate stands: its side, and its place in the order of that side.
+    where_of: Vec<Option<(usize, usize)>>,
+}
+
+impl<'a> Choice<'a> {
+    /// The choice of a group whose buildings are `cands`, of which `keeps` stay.
+    fn new(cands: &'a [Candidate], sites: &'a [Site], gap_m: f64, keeps: Vec<bool>) -> Self {
+        let mut choice = Choice {
+            cands,
+            sites,
+            gap_m: if gap_m.is_finite() && gap_m > 0.0 {
+                gap_m
+            } else {
+                0.0
+            },
+            keeps,
+            near: vec![Vec::new(); cands.len()],
+            crowd: vec![0; cands.len()],
+            sides: Vec::new(),
+            where_of: vec![None; cands.len()],
+        };
+        choice.stand();
+        choice.find_near();
+        choice.count_crowd();
+        choice.drop_broken();
+        choice
+    }
+
+    /// Puts the main buildings and landmarks of the group on their sides, each side in the order of its street.
+    fn stand(&mut self) {
+        let mut keys: BTreeMap<Side, Vec<usize>> = BTreeMap::new();
+        for (i, cand) in self.cands.iter().enumerate() {
+            if cand.role == Role::Outbuilding {
+                continue;
+            }
+            let key = cand
+                .foot
+                .as_ref()
+                .map_or(Side::Yard, |foot| Side::Street(foot.side.clone()));
+            keys.entry(key).or_default().push(i);
+        }
+        for (key, mut members) in keys {
+            if matches!(key, Side::Street(_)) {
+                members.sort_by(|&a, &b| {
+                    self.along(a)
+                        .total_cmp(&self.along(b))
+                        .then(self.id(a).cmp(&self.id(b)))
+                });
+            }
+            let at = self.sides.len();
+            for (place, &i) in members.iter().enumerate() {
+                if let Some(slot) = self.where_of.get_mut(i) {
+                    *slot = Some((at, place));
+                }
+            }
+            self.sides.push(Standing {
+                key,
+                members,
+                len: None,
+            });
+        }
+    }
+
+    /// Pairs every main building and landmark with those within [`CROWDED_M`] of it. A sweep along the map: a group
+    /// has over a thousand of them, and no pair that is far apart in either direction is looked at twice.
+    fn find_near(&mut self) {
+        let boxes: Vec<Option<(f64, f64, f64, f64)>> = self
+            .cands
+            .iter()
+            .map(|cand| {
+                let corners = cand.outline.corners();
+                if !corners.iter().all(|&p| on_map(p)) {
+                    return None;
+                }
+                let mut low = (f64::INFINITY, f64::INFINITY);
+                let mut high = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+                for &(x, y) in &corners {
+                    low = (low.0.min(x), low.1.min(y));
+                    high = (high.0.max(x), high.1.max(y));
+                }
+                Some((low.0, low.1, high.0, high.1))
+            })
+            .collect();
+        let mut standing: Vec<usize> = (0..self.cands.len())
+            .filter(|&i| {
+                self.cands
+                    .get(i)
+                    .is_some_and(|c| c.role != Role::Outbuilding)
+            })
+            .collect();
+        standing.sort_by(|&a, &b| {
+            let low = |i: usize| {
+                boxes
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .map_or(f64::INFINITY, |b| b.0)
+            };
+            low(a).total_cmp(&low(b)).then(a.cmp(&b))
+        });
+        for (at, &i) in standing.iter().enumerate() {
+            let (Some((_, low_y, high_x, high_y)), Some(rest)) =
+                (boxes.get(i).copied().flatten(), standing.get(at + 1..))
+            else {
+                continue;
+            };
+            for &j in rest {
+                let Some((other_low_x, other_low_y, _, other_high_y)) =
+                    boxes.get(j).copied().flatten()
+                else {
+                    continue;
+                };
+                // the sweep holds the order of the west side; a box further east than the reach ends it
+                if other_low_x > high_x + CROWDED_M {
+                    break;
+                }
+                // a box apart in either direction is nowhere near, and one that is apart in both far more so
+                if other_low_y > high_y + CROWDED_M || other_high_y < low_y - CROWDED_M {
+                    continue;
+                }
+                let (Some(one), Some(other)) = (self.cands.get(i), self.cands.get(j)) else {
+                    continue;
+                };
+                if apart(&one.outline, &other.outline) <= CROWDED_M {
+                    if let Some(list) = self.near.get_mut(i) {
+                        list.push(j);
+                    }
+                    if let Some(list) = self.near.get_mut(j) {
+                        list.push(i);
+                    }
+                }
+            }
+        }
+    }
+
+    /// How many of the buildings near each candidate stay.
+    fn count_crowd(&mut self) {
+        for (i, list) in self.near.iter().enumerate() {
+            if let Some(slot) = self.crowd.get_mut(i) {
+                *slot = list.len();
+            }
+        }
+    }
+
+    /// Rule 9: what has no number, or stands off the map, goes unless it is a landmark or the user asked for it.
+    fn drop_broken(&mut self) {
+        for i in 0..self.cands.len() {
+            if self.keeps.get(i).copied().unwrap_or(false) && !self.ok(i) && !self.always(i) {
+                self.take_out(i);
+            }
+        }
+    }
+
+    /// Whether every number of `i` is finite and on the map.
+    fn ok(&self, i: usize) -> bool {
+        let Some(cand) = self.cands.get(i) else {
+            return false;
+        };
+        let (half_long, half_wide) = cand.outline.half;
+        let centre = cand.outline.centre;
+        let numbers = [
+            centre.0,
+            centre.1,
+            half_long,
+            half_wide,
+            cand.outline.along.0,
+            cand.outline.along.1,
+            cand.front_m,
+        ];
+        let foot = cand.foot.as_ref().is_none_or(|foot| {
+            foot.along_m.is_finite() && foot.along_m.abs() <= LIMIT && foot.away_m.is_finite()
+        });
+        numbers
+            .into_iter()
+            .all(|v| v.is_finite() && v.abs() <= LIMIT)
+            && foot
+            && self.real_m2(i).is_finite()
+    }
+
+    /// Whether `i` is a landmark or the user asked for it: it always stays (rule 1).
+    fn always(&self, i: usize) -> bool {
+        self.cands
+            .get(i)
+            .is_some_and(|cand| cand.role == Role::Landmark || cand.wanted)
+    }
+
+    /// Whether `i` is a main building that may go for the budget: neither a landmark nor one the user asked for.
+    fn may_go(&self, i: usize) -> bool {
+        self.cands
+            .get(i)
+            .is_some_and(|cand| cand.role == Role::Main)
+            && !self.always(i)
+    }
+
+    /// The real ground of `i`, in square metres; 0 for a value that is no number.
+    fn real_m2(&self, i: usize) -> f64 {
+        self.cands
+            .get(i)
+            .and_then(|cand| self.sites.get(cand.site))
+            .map_or(0.0, |site| {
+                if site.area_m2.is_finite() {
+                    site.area_m2.max(0.0)
+                } else {
+                    0.0
+                }
+            })
+    }
+
+    /// The ground of the outline of `i`, in square metres of the map.
+    fn area(&self, i: usize) -> f64 {
+        self.cands.get(i).map_or(0.0, |cand| {
+            let (long, wide) = cand.outline.half;
+            let area = 4.0 * long.max(0.0) * wide.max(0.0);
+            if area.is_finite() { area } else { 0.0 }
+        })
+    }
+
+    /// The front of `i`, in metres along its street; 0 for a value that is no number.
+    fn front(&self, i: usize) -> f64 {
+        self.cands.get(i).map_or(0.0, |cand| {
+            if cand.front_m.is_finite() {
+                cand.front_m.max(0.0)
+            } else {
+                0.0
+            }
+        })
+    }
+
+    /// Half the front of `i`.
+    fn half(&self, i: usize) -> f64 {
+        self.front(i) / 2.0
+    }
+
+    /// The place of `i` along its street, in map metres from its start.
+    fn along(&self, i: usize) -> f64 {
+        self.cands
+            .get(i)
+            .and_then(|cand| cand.foot.as_ref())
+            .map_or(0.0, |foot| foot.along_m)
+    }
+
+    /// The OpenStreetMap id of `i`, for the order of two that are otherwise alike.
+    fn id(&self, i: usize) -> BuildingId {
+        self.cands
+            .get(i)
+            .and_then(|cand| self.sites.get(cand.site))
+            .map_or(BuildingId::Relation(i64::MAX), |site| site.id)
+    }
+
+    /// Whether another main building or a landmark that stays stands within [`CROWDED_M`] of `i` (rule 2).
+    fn crowded(&self, i: usize) -> bool {
+        self.crowd.get(i).is_some_and(|&n| n > 0)
+    }
+
+    /// Takes `i` out of the group.
+    fn take_out(&mut self, i: usize) {
+        let Some(slot) = self.keeps.get_mut(i) else {
+            return;
+        };
+        if !std::mem::replace(slot, false) {
+            return;
+        }
+        let near = &self.near;
+        let crowd = &mut self.crowd;
+        for &j in near.get(i).map_or(&[][..], Vec::as_slice) {
+            if let Some(count) = crowd.get_mut(j) {
+                *count = count.saturating_sub(1);
+            }
+        }
+    }
+
+    /// Puts `i` back into the group.
+    fn put_in(&mut self, i: usize) {
+        let Some(slot) = self.keeps.get_mut(i) else {
+            return;
+        };
+        if std::mem::replace(slot, true) {
+            return;
+        }
+        let near = &self.near;
+        let crowd = &mut self.crowd;
+        for &j in near.get(i).map_or(&[][..], Vec::as_slice) {
+            if let Some(count) = crowd.get_mut(j) {
+                *count += 1;
+            }
+        }
+    }
+
+    /// What the loss of `i` costs (rule 4): the square root of its real ground times the free length its side would
+    /// have where it stands once it is gone.
+    fn cost(&self, i: usize) -> f64 {
+        let real = self.real_m2(i);
+        let root = if real.is_finite() && real >= 0.0 {
+            real.sqrt()
+        } else {
+            f64::INFINITY
+        };
+        root * self.free_m(i)
+    }
+
+    /// The free length a side would have where `i` stands once `i` is gone, in map metres: between the two buildings
+    /// that stand beside it, or from the end of the side, twice that to the nearest building for a yard.
+    fn free_m(&self, i: usize) -> f64 {
+        let Some(&(at, _)) = self.where_of.get(i).and_then(Option::as_ref) else {
+            return f64::INFINITY;
+        };
+        let Some(side) = self.sides.get(at) else {
+            return f64::INFINITY;
+        };
+        if side.key == Side::Yard {
+            return 2.0 * self.nearest_still_in(i);
+        }
+        let (along, half) = (self.along(i), self.half(i));
+        if !along.is_finite() {
+            return f64::INFINITY;
+        }
+        let mut from: f64 = 0.0;
+        let mut to: f64 = side.len.unwrap_or(along + half);
+        let at_of = |j: usize| {
+            self.where_of
+                .get(j)
+                .and_then(Option::as_ref)
+                .map_or(0, |&(_, p)| p)
+        };
+        for &j in &side.members {
+            if j == i || !self.keeps.get(j).copied().unwrap_or(false) {
+                continue;
+            }
+            let (other, other_half) = (self.along(j), self.half(j));
+            if at_of(j) < at_of(i) {
+                from = from.max(other + other_half);
+            } else {
+                to = to.min(other - other_half);
+            }
+        }
+        (along - half - from).max(0.0) + (to - (along + half)).max(0.0)
+    }
+
+    /// How far the nearest main building or landmark that stays is from `i`, in metres; infinite when there is none.
+    fn nearest_still_in(&self, i: usize) -> f64 {
+        let Some(own) = self.cands.get(i) else {
+            return f64::INFINITY;
+        };
+        let mut least = f64::INFINITY;
+        for (j, cand) in self.cands.iter().enumerate() {
+            if j == i
+                || cand.role == Role::Outbuilding
+                || !self.keeps.get(j).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            least = least.min(apart(&own.outline, &cand.outline));
+        }
+        least
+    }
+
+    /// How long the fronts of a side stand with the gaps between them, in map metres.
+    fn length_of(&self, side: &Standing) -> f64 {
+        let mut count = 0_usize;
+        let mut fronts = 0.0;
+        for &i in &side.members {
+            if !self.keeps.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            fronts += self.front(i);
+            count += 1;
+        }
+        if count == 0 {
+            0.0
+        } else {
+            fronts + self.gap_m * to_f64(count.saturating_sub(1))
+        }
+    }
+
+    /// What the main buildings of a side that may go cover, in square metres of the map.
+    fn used_m2(&self, side: &Standing) -> f64 {
+        side.members
+            .iter()
+            .filter(|&&i| self.keeps.get(i).copied().unwrap_or(false) && self.may_go(i))
+            .map(|&i| self.area(i))
+            .sum()
+    }
+
+    /// What all the main buildings of a side cover, in real square metres: its share of the budget is by this
+    /// (rule 3).
+    fn weight(&self, side: &Standing) -> f64 {
+        side.members
+            .iter()
+            .filter(|&&i| self.cands.get(i).is_some_and(|c| c.role == Role::Main))
+            .map(|&i| self.real_m2(i))
+            .sum()
+    }
+
+    /// What the length of a side holds of main buildings, in square metres of the map (rule 3): what has to stay
+    /// anyway takes its fronts and gaps first, then the smallest fronts of those that may go, as long as the length
+    /// reaches. Never more than the side needs.
+    fn cap(&self, side: &Standing) -> f64 {
+        let need = self.used_m2(side);
+        let Some(len) = side.len else {
+            return need;
+        };
+        let mut count = 0_usize;
+        let mut fronts = 0.0;
+        for &i in &side.members {
+            if !self.keeps.get(i).copied().unwrap_or(false) || self.may_go(i) {
+                continue;
+            }
+            fronts += self.front(i);
+            count += 1;
+        }
+        let mut held = if count == 0 {
+            0.0
+        } else {
+            fronts + self.gap_m * to_f64(count.saturating_sub(1))
+        };
+        let mut may_go: Vec<usize> = side
+            .members
+            .iter()
+            .copied()
+            .filter(|&i| self.keeps.get(i).copied().unwrap_or(false) && self.may_go(i))
+            .collect();
+        may_go.sort_by(|&a, &b| {
+            self.front(a)
+                .total_cmp(&self.front(b))
+                .then(self.id(a).cmp(&self.id(b)))
+        });
+        let mut area = 0.0;
+        for &i in &may_go {
+            let add = self.front(i) + if count == 0 { 0.0 } else { self.gap_m };
+            if held + add > len + SAME_M {
+                break;
+            }
+            held += add;
+            count += 1;
+            area += self.area(i);
+        }
+        area.min(need)
+    }
+
+    /// The parts of `main_budget_m2` that each side gets: in proportion to the real ground of its main buildings,
+    /// never more than its cap, and what a side cannot use goes to the others in proportion until none is over
+    /// (rule 3).
+    fn shares(&self, main_budget_m2: f64) -> Vec<f64> {
+        let weights: Vec<f64> = self.sides.iter().map(|side| self.weight(side)).collect();
+        let caps: Vec<f64> = self.sides.iter().map(|side| self.cap(side)).collect();
+        let mut share = vec![0.0; self.sides.len()];
+        let mut capped = vec![false; self.sides.len()];
+        // each pass caps at least one more side, so `sides + 1` passes are all there can be
+        for _ in 0..=self.sides.len() {
+            let spent: f64 = (0..caps.len())
+                .filter(|&at| capped.get(at).copied().unwrap_or(true))
+                .map(|at| caps.get(at).copied().unwrap_or(0.0))
+                .sum();
+            let left = (main_budget_m2 - spent).max(0.0);
+            let free: Vec<usize> = (0..self.sides.len())
+                .filter(|&at| !capped.get(at).copied().unwrap_or(true))
+                .collect();
+            let total: f64 = free
+                .iter()
+                .map(|&at| weights.get(at).copied().unwrap_or(0.0))
+                .sum();
+            let mut over = false;
+            for &at in &free {
+                let part = if total > 0.0 {
+                    left * weights.get(at).copied().unwrap_or(0.0) / total
+                } else {
+                    0.0
+                };
+                let cap = caps.get(at).copied().unwrap_or(0.0);
+                if part >= cap {
+                    if let Some(slot) = share.get_mut(at) {
+                        *slot = cap;
+                    }
+                    if let Some(slot) = capped.get_mut(at) {
+                        *slot = true;
+                    }
+                    over = true;
+                } else if let Some(slot) = share.get_mut(at) {
+                    *slot = part;
+                }
+            }
+            if !over {
+                break;
+            }
+        }
+        share
+    }
+
+    /// The shares of the budget: what is for main buildings and what for outbuildings (rules 1, 4 and 7).
+    fn budgets(&self, budget_m2: f64) -> (f64, f64) {
+        let always = self.always_m2();
+        // a budget that is no number is no limit
+        let rest = if budget_m2.is_nan() {
+            f64::INFINITY
+        } else {
+            (budget_m2 - always).max(0.0)
+        };
+        let main = MAIN_PART * rest;
+        // the rest, not `rest` times a share that rounds: a thousand metres of rest is 200 for the outbuildings and
+        // not 199.99999999999997, which would keep ten 20 m² sheds from filling the part
+        (main, rest - main)
+    }
+
+    /// What the landmarks and the buildings the user asked for cover, in square metres of the map.
+    fn always_m2(&self) -> f64 {
+        (0..self.cands.len())
+            .filter(|&i| self.keeps.get(i).copied().unwrap_or(false) && self.always(i))
+            .map(|i| self.area(i))
+            .sum()
+    }
+
+    /// What all the buildings cover, in square metres of the map.
+    fn total_m2(&self) -> f64 {
+        (0..self.cands.len())
+            .filter(|&i| self.keeps.get(i).copied().unwrap_or(false))
+            .map(|i| self.area(i))
+            .sum()
+    }
+
+    /// What the main buildings that may go and stay cover, in square metres of the map.
+    fn main_m2(&self) -> f64 {
+        (0..self.cands.len())
+            .filter(|&i| self.keeps.get(i).copied().unwrap_or(false) && self.may_go(i))
+            .map(|i| self.area(i))
+            .sum()
+    }
+
+    /// How long each side is, from the lengths of the streets.
+    fn lengths(&mut self, side_len_m: &BTreeMap<SideId, f64>) {
+        for side in &mut self.sides {
+            side.len = match &side.key {
+                Side::Street(id) => side_len_m
+                    .get(id)
+                    .copied()
+                    .filter(|len| len.is_finite() && *len >= 0.0),
+                Side::Yard => None,
+            };
+        }
+    }
+
+    /// The choice itself: the sides thin to their shares, every side to its length, and the outbuildings by rule 6.
+    fn thin(&mut self, budget_m2: f64, side_len_m: &BTreeMap<SideId, f64>) {
+        self.lengths(side_len_m);
+        // rule 7: under the budget nobody goes for it
+        let under = self.total_m2() <= budget_m2;
+        let (main, out) = self.budgets(budget_m2);
+        if !under {
+            let shares = self.shares(main);
+            for (at, share) in shares.into_iter().enumerate() {
+                self.thin_to(at, share);
+            }
+        }
+        self.thin_length();
+        self.outbuildings(if under { f64::INFINITY } else { out });
+    }
+
+    /// Takes the cheapest loss of a side until what is left of its main buildings fits its share (rule 4).
+    fn thin_to(&mut self, at: usize, share_m2: f64) {
+        loop {
+            let Some(side) = self.sides.get(at) else {
+                return;
+            };
+            if self.used_m2(side) <= share_m2 + SAME_M {
+                return;
+            }
+            let Some(pick) = self.cheapest(at, true) else {
+                return;
+            };
+            self.take_out(pick);
+        }
+    }
+
+    /// Takes the cheapest loss of every side whose fronts and gaps are longer than its street (rule 5), where nobody
+    /// has to be crowded for it.
+    fn thin_length(&mut self) {
+        for at in 0..self.sides.len() {
+            while self.over_length(at) {
+                let Some(pick) = self.cheapest(at, false) else {
+                    break;
+                };
+                self.take_out(pick);
+            }
+        }
+    }
+
+    /// Whether the fronts and gaps of a side are longer than its street (rule 5).
+    fn over_length(&self, at: usize) -> bool {
+        let Some(side) = self.sides.get(at) else {
+            return false;
+        };
+        let Some(len) = side.len else {
+            return false;
+        };
+        self.length_of(side) > len + SAME_M
+    }
+
+    /// The one of a side whose loss costs least, of those that may go and, for the budget, only while another main
+    /// building or a landmark that stays stands within [`CROWDED_M`] of it (rule 2). Two that cost the same: the higher
+    /// id goes.
+    fn cheapest(&self, at: usize, crowded_only: bool) -> Option<usize> {
+        let side = self.sides.get(at)?;
+        let mut best: Option<(f64, usize)> = None;
+        for &i in &side.members {
+            if !self.keeps.get(i).copied().unwrap_or(false) || !self.may_go(i) {
+                continue;
+            }
+            if crowded_only && !self.crowded(i) {
+                continue;
+            }
+            let cost = self.cost(i);
+            if !cost.is_finite() {
+                continue;
+            }
+            let better = best.is_none_or(|(least, other)| {
+                cost.total_cmp(&least).is_lt()
+                    || (cost.total_cmp(&least).is_eq() && self.id(i) > self.id(other))
+            });
+            if better {
+                best = Some((cost, i));
+            }
+        }
+        best.map(|(_, i)| i)
+    }
+
+    /// Keeps the outbuildings of rule 6: beside a main building that stays, within [`BESIDE_M`], at most
+    /// [`BESIDE_EACH`] of it, the nearest first, until `out_budget_m2` is used.
+    fn outbuildings(&mut self, out_budget_m2: f64) {
+        let mains: Vec<usize> = (0..self.cands.len())
+            .filter(|&i| {
+                self.keeps.get(i).copied().unwrap_or(false)
+                    && self
+                        .cands
+                        .get(i)
+                        .is_some_and(|c| c.role != Role::Outbuilding)
+            })
+            .collect();
+        let mut plan: Vec<(f64, usize, usize)> = Vec::new();
+        for (i, cand) in self.cands.iter().enumerate() {
+            if cand.role != Role::Outbuilding
+                || self.always(i)
+                || !self.keeps.get(i).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            if !self.ok(i) {
+                self.take_out(i);
+                continue;
+            }
+            let mut best: Option<(f64, usize)> = None;
+            for &m in &mains {
+                let Some(other) = self.cands.get(m) else {
+                    continue;
+                };
+                let gap = apart(&cand.outline, &other.outline);
+                if gap > BESIDE_M {
+                    continue;
+                }
+                let better = best.is_none_or(|(least, other)| {
+                    gap < least || (gap.total_cmp(&least).is_eq() && self.id(m) < self.id(other))
+                });
+                if better {
+                    best = Some((gap, m));
+                }
+            }
+            match best {
+                Some((gap, m)) => plan.push((gap, i, m)),
+                None => self.take_out(i),
+            }
+        }
+        // the nearest first, of two that are equally near the lower id
+        plan.sort_by(|a, b| a.0.total_cmp(&b.0).then(self.id(a.1).cmp(&self.id(b.1))));
+        let mut each: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut used = 0.0;
+        for (_, i, m) in plan {
+            let count = each.entry(m).or_default();
+            if *count < BESIDE_EACH && used + self.area(i) <= out_budget_m2 {
+                *count += 1;
+                used += self.area(i);
+                self.put_in(i);
+            } else {
+                self.take_out(i);
+            }
+        }
+    }
+
+    /// Whether the side of `i` still holds `i` once it is in (rule 8).
+    fn side_holds(&self, i: usize) -> bool {
+        let Some(&(at, _)) = self.where_of.get(i).and_then(Option::as_ref) else {
+            return true;
+        };
+        let Some(side) = self.sides.get(at) else {
+            return true;
+        };
+        let Some(len) = side.len else {
+            return true;
+        };
+        let standing = side
+            .members
+            .iter()
+            .filter(|&&j| j != i && self.keeps.get(j).copied().unwrap_or(false))
+            .count();
+        let add = self.front(i) + if standing == 0 { 0.0 } else { self.gap_m };
+        self.length_of(side) + add <= len + SAME_M
+    }
+
+    /// Rule 8: a side longer than its street loses by rule 5, then what is free of the main budget goes back to the
+    /// main buildings that are out, the one whose loss costs most first, and the outbuildings are chosen again.
+    fn hand_out(&mut self, budget_m2: f64, side_len_m: &BTreeMap<SideId, f64>) {
+        self.lengths(side_len_m);
+        self.thin_length();
+        let (main, out) = self.budgets(budget_m2);
+        loop {
+            let free = main - self.main_m2();
+            if free.is_nan() || free <= 0.0 {
+                break;
+            }
+            let mut best: Option<(f64, usize)> = None;
+            for i in 0..self.cands.len() {
+                if self.keeps.get(i).copied().unwrap_or(false) || !self.may_go(i) || !self.ok(i) {
+                    continue;
+                }
+                // a building of no ground changes no figure, and the handing out would not end
+                if self.area(i) <= 0.0 || self.area(i) > free || !self.side_holds(i) {
+                    continue;
+                }
+                let cost = self.cost(i);
+                if !cost.is_finite() {
+                    continue;
+                }
+                let better = best.is_none_or(|(most, other)| {
+                    cost.total_cmp(&most).is_gt()
+                        || (cost.total_cmp(&most).is_eq() && self.id(i) > self.id(other))
+                });
+                if better {
+                    best = Some((cost, i));
+                }
+            }
+            let Some((_, i)) = best else {
+                break;
+            };
+            self.put_in(i);
+        }
+        self.outbuildings(out);
+    }
+}
+
+/// The gap between two outlines at their scaled places, in map metres: 0 when they touch or one holds the other,
+/// infinite for one that is not on the map.
+fn apart(a: &Rect, b: &Rect) -> f64 {
+    if !a.corners().iter().all(|&p| on_map(p)) || !b.corners().iter().all(|&p| on_map(p)) {
+        return f64::INFINITY;
+    }
+    // `push` answers when the two are nearer than the gap, or overlap
+    if push(a, b, 0.0).is_some() {
+        return 0.0;
+    }
+    let mut least = f64::INFINITY;
+    for corner in a.corners() {
+        least = least.min(b.distance(corner));
+    }
+    for corner in b.corners() {
+        least = least.min(a.distance(corner));
+    }
+    least
 }
 
 #[cfg(test)]

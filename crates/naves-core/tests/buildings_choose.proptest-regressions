@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 71ead805916b384340aa4ea7a2846c48e39fcf211956a25253551743684dde2b # shrinks to plan = [(0.0, 0.0, 17.73598413152024, 12.353373801674412, 0, 0, 0.0, false), (0.0, 160.39817678260985, 18.23970862024917, 4.0, 0, 0, 0.0, false)], lengths = [112.1711773789437, 20.0, 20.0], budget = 0.0
+cc b034ecee0c8147bfbdde038f9b4194e8ccecc67646388b41c379766436157e05 # shrinks to plan = [(198.87917893582755, 191.88963090905818, 4.0, 4.0, 0, 1, 0.0, false), (0.0, 0.0, 9.908688510121246, 4.0, 0, 1, 0.0, false), (175.53088387099675, 196.70923711461165, 7.655273789246425, 4.0, 6, 1, 0.0, false)], lengths = [20.0, 20.0, 20.0], budget = 1180.9061798452249
+cc ff1a211f68fdb6718bb7f625eb3f1e746c567019c229846e15c9e321ca34a792 # shrinks to plan = [(116.47619071970769, 111.86702859123353, 16.181510055316746, 14.084775245147327, 0, 0, 0.0, false), (0.0, 0.0, 23.047173487969175, 12.102662720052207, 0, 0, 0.0, false), (123.54289798932358, 124.50995807476552, 19.766168349495793, 7.51712972162213, 0, 1, 0.0, false), (0.0, 0.0, 16.49806502508581, 14.654855931315034, 0, 1, 0.0, false), (0.0, 0.0, 23.86950040390051, 11.25400636354327, 0, 0, 0.0, false)], lengths = [45.231157355285944, 20.0, 20.0], budget = 1152.24792252563
