@@ -19,8 +19,8 @@
 //! with the space and the ground as the buildings that stand left them ([`last_resort`], which the stage calls once,
 //! after its loop over the groups).
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 use super::face::{
     best_yaw, footprint, fronts, landmark_fronts, palace_places, palace_shape, zero_at,
@@ -265,6 +265,38 @@ pub(super) fn keeps_of(g: &GroupItem<'_>, b: &Built<'_>, p: Point, yaw: f64) -> 
     }
 }
 
+/// The answers about a place that hold while nothing is taken: whether the ground takes the building there, and in
+/// [`find_place`] whether the place keeps the half-plane of an outbuilding. A place refused is refused again, so it is
+/// asked once. Within a round of a group nothing is taken before the seats, and between the two ways over the roads of
+/// one building ([`find_place`] with [`Cross::NoRoad`] and with [`Cross::SmallRoads`]) nothing at all. The places of one
+/// building are asked side by side, so the answers are shared with the other threads.
+#[derive(Default)]
+struct Asked {
+    /// The answers, by the building (or the version of it) and the place.
+    answers: Mutex<BTreeMap<(usize, u64, u64), bool>>,
+}
+
+impl Asked {
+    /// The answer for `which` at `p`, worked out by `ask` the first time. Two threads that ask at once work out the
+    /// same answer twice, which is worth less than a lock held over the work.
+    fn answer(&self, which: usize, p: Point, ask: impl FnOnce() -> bool) -> bool {
+        let key = (which, p.0.to_bits(), p.1.to_bits());
+        let known = self
+            .answers
+            .lock()
+            .ok()
+            .and_then(|answers| answers.get(&key).copied());
+        if let Some(answer) = known {
+            return answer;
+        }
+        let answer = ask();
+        if let Ok(mut answers) = self.answers.lock() {
+            answers.insert(key, answer);
+        }
+        answer
+    }
+}
+
 /// Takes what stands where, with `kept` the ground before its entrances: its seat on the ground and the room it keeps in
 /// the space. `None` where the ground there does not take it or where the place does not keep the half-plane of `at`.
 pub(super) fn take_seat(
@@ -350,26 +382,21 @@ fn round<'a>(
     let known = ready(items, built, yaw, pending);
     // `settle`, `again` and `pull_back` ask `spread` about the same places: within a round the answer for one place
     // of one building cannot change, as nothing is taken before the seats below
-    let asked: RefCell<BTreeMap<(usize, u64, u64), bool>> = RefCell::new(BTreeMap::new());
+    let asked = Asked::default();
     let now: &Ground<'_> = ground;
     let standing = |k: usize, p: Point| {
         let Some(one) = known.get(k) else {
             return false;
         };
-        let key = (one.at, p.0.to_bits(), p.1.to_bits());
-        if let Some(&answer) = asked.borrow().get(&key) {
-            return answer;
-        }
         let (Some(g), Some(b)) = (
             items.get(one.at),
             built.get(one.at).and_then(Option::as_ref),
         ) else {
             return false;
         };
-        let answer =
-            now.seat(&b.placed(p, one.yaw), g.max_move_m).is_ok() && keeps_of(g, b, p, one.yaw);
-        asked.borrow_mut().insert(key, answer);
-        answer
+        asked.answer(one.at, p, || {
+            now.seat(&b.placed(p, one.yaw), g.max_move_m).is_ok() && keeps_of(g, b, p, one.yaw)
+        })
     };
     let wishes: Vec<Item> = known.iter().map(|one| one.item).collect();
     let fates = spread(&wishes, space, &standing);
@@ -452,7 +479,8 @@ fn versions<'a>(g: &GroupItem<'a>, set: &ModelSet<'a>) -> Vec<Built<'a>> {
 
 /// The first place of `g` among the versions its rounds try it as, with `own` the turn of the model chosen first: the
 /// building that stands there, its turn and the middle of its rectangle. `cross` says which roads' centre lines the way
-/// to that place may go over ([`Cross`]), and a building crosses none of them otherwise.
+/// to that place may go over ([`Cross`]), and a building crosses none of them otherwise. `asked` keeps what the ground
+/// said of a place, which does not depend on `cross`.
 fn find_place<'a>(
     g: &GroupItem<'a>,
     own: f64,
@@ -460,6 +488,7 @@ fn find_place<'a>(
     ground: &Ground<'_>,
     set: &ModelSet<'a>,
     cross: Cross,
+    asked: &Asked,
 ) -> Option<(Built<'a>, f64, Point)> {
     let centre = g.item.wish.centre;
     for (n, candidate) in versions(g, set).into_iter().enumerate() {
@@ -477,10 +506,12 @@ fn find_place<'a>(
             ..g.item
         };
         let stands = |_: usize, p: Point| {
-            ground
-                .seat(&candidate.placed(p, turn), g.max_move_m)
-                .is_ok()
-                && keeps_behind(g.behind, &shape, p, turn)
+            asked.answer(n, p, || {
+                keeps_behind(g.behind, &shape, p, turn)
+                    && ground
+                        .seat(&candidate.placed(p, turn), g.max_move_m)
+                        .is_ok()
+            })
         };
         if let Some(p) = nearest(item, space, &stands, cross) {
             return Some((candidate, turn, p));
@@ -521,12 +552,14 @@ fn across_one<'a>(
         return;
     };
     let own = yaw.get(at).copied().unwrap_or(g.yaw);
-    let found = match find_place(g, own, space, ground, set, Cross::NoRoad) {
+    // nothing is taken between the two: what the space and the ground said of a place holds for both
+    let asked = Asked::default();
+    let found = match find_place(g, own, space, ground, set, Cross::NoRoad, &asked) {
         // a place on its own side: nobody crosses
         Some(found) if own_side == OwnSide::Take || found.0 != g.built => found,
         Some(_) => return,
         None => {
-            let Some(across) = find_place(g, own, space, ground, set, cross) else {
+            let Some(across) = find_place(g, own, space, ground, set, cross, &asked) else {
                 return;
             };
             across

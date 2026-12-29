@@ -18,6 +18,7 @@
 //! The result does not depend on the order of the items: they are worked on in the order of their site, then their
 //! wish, size, reach, worth and row house flag, and ties go to the earlier one.
 
+use rayon::prelude::*;
 use rstar::primitives::GeomWithData;
 use rstar::{AABB, RTree};
 
@@ -139,6 +140,19 @@ struct Pushes {
     fixed: Vec<bool>,
     /// Pairs over their limit.
     pairs: Vec<(usize, usize)>,
+}
+
+/// The first of `places`, in their order, where `yes` says yes, asked side by side in pieces: of those that take it
+/// the first in order stands, so that the answer does not depend on how many threads ask.
+fn first_of(
+    places: impl Iterator<Item = Point>,
+    yes: impl Fn(Point) -> bool + Sync,
+) -> Option<Point> {
+    let places: Vec<Point> = places.collect();
+    places
+        .par_iter()
+        .copied()
+        .find_map_first(|p| yes(p).then_some(p))
 }
 
 fn distance(a: Point, b: Point) -> f64 {
@@ -319,7 +333,13 @@ impl Field<'_> {
 
     /// Whether `i` may stand at `p`: it is free there, the way from its wish crosses no road that `cross` does not
     /// allow, and the caller says it stands.
-    fn ok(&self, i: usize, p: Point, stands: &dyn Fn(usize, Point) -> bool, cross: Cross) -> bool {
+    fn ok(
+        &self,
+        i: usize,
+        p: Point,
+        stands: &(dyn Fn(usize, Point) -> bool + Sync),
+        cross: Cross,
+    ) -> bool {
         let Some(body) = self.bodies.get(i) else {
             return false;
         };
@@ -334,7 +354,7 @@ impl Field<'_> {
 
     /// Asks the caller about the place of `i` unless it did already. A place refused is left for the nearest place of
     /// the rings where it may stand; without one it goes.
-    fn settle(&mut self, i: usize, stands: &dyn Fn(usize, Point) -> bool) {
+    fn settle(&mut self, i: usize, stands: &(dyn Fn(usize, Point) -> bool + Sync)) {
         let (Some(body), Some(&at)) = (self.bodies.get(i), self.at.get(i)) else {
             return;
         };
@@ -343,8 +363,9 @@ impl Field<'_> {
         }
         let index = body.index;
         let found = stands(index, at).then_some(at).or_else(|| {
-            self.rings(i)
-                .find(|&p| distance(p, at) > 1e-9 && self.ok(i, p, stands, Cross::NoRoad))
+            first_of(self.rings(i).filter(|&p| distance(p, at) > 1e-9), |p| {
+                self.ok(i, p, stands, Cross::NoRoad)
+            })
         });
         match found {
             Some(p) => {
@@ -365,7 +386,7 @@ impl Field<'_> {
 
     /// Takes out the losers of the conflicts and asks about the places of those in none; whether there was a
     /// conflict.
-    fn judge(&mut self, stands: &dyn Fn(usize, Point) -> bool) -> bool {
+    fn judge(&mut self, stands: &(dyn Fn(usize, Point) -> bool + Sync)) -> bool {
         let pushes = self.pushes();
         let n = self.bodies.len();
         let score = |i: usize| {
@@ -406,7 +427,7 @@ impl Field<'_> {
     }
 
     /// The end of the rounds: what is in a conflict goes, the rest is asked about.
-    fn give_up(&mut self, stands: &dyn Fn(usize, Point) -> bool) {
+    fn give_up(&mut self, stands: &(dyn Fn(usize, Point) -> bool + Sync)) {
         let pushes = self.pushes();
         let mut conflicted = pushes.fixed;
         for (a, b) in pushes.pairs {
@@ -430,16 +451,14 @@ impl Field<'_> {
 
     /// Each item without a place tries its wish and the rings around it once more on what is left, the more important
     /// first.
-    fn again(&mut self, stands: &dyn Fn(usize, Point) -> bool) {
+    fn again(&mut self, stands: &(dyn Fn(usize, Point) -> bool + Sync)) {
         let mut left: Vec<usize> = (0..self.bodies.len())
             .filter(|&i| self.gone.get(i).is_some_and(Option::is_some))
             .collect();
         let worth = |i: usize| self.bodies.get(i).map_or(0.0, |b| b.worth);
         left.sort_by(|&a, &b| worth(b).total_cmp(&worth(a)).then(a.cmp(&b)));
         for i in left {
-            let found = self
-                .rings(i)
-                .find(|&p| self.ok(i, p, stands, Cross::NoRoad));
+            let found = first_of(self.rings(i), |p| self.ok(i, p, stands, Cross::NoRoad));
             if let Some(p) = found
                 && let (Some(slot), Some(gone)) = (self.at.get_mut(i), self.gone.get_mut(i))
             {
@@ -451,7 +470,7 @@ impl Field<'_> {
 
     /// Each placed item takes the nearest place of the rings to its wish where it may stand, if that is at least
     /// [`BACK_M`] nearer than where the pushes left it. One pass, the more important first.
-    fn pull_back(&mut self, stands: &dyn Fn(usize, Point) -> bool) {
+    fn pull_back(&mut self, stands: &(dyn Fn(usize, Point) -> bool + Sync)) {
         let mut placed: Vec<usize> = (0..self.bodies.len()).filter(|&i| self.alive(i)).collect();
         let worth = |i: usize| self.bodies.get(i).map_or(0.0, |b| b.worth);
         placed.sort_by(|&a, &b| worth(b).total_cmp(&worth(a)).then(a.cmp(&b)));
@@ -464,10 +483,10 @@ impl Field<'_> {
             if near <= 0.0 {
                 continue;
             }
-            let found = self
-                .rings(i)
-                .take_while(|p| distance(*p, wish) <= near)
-                .find(|&p| self.ok(i, p, stands, Cross::NoRoad));
+            let found = first_of(
+                self.rings(i).take_while(|p| distance(*p, wish) <= near),
+                |p| self.ok(i, p, stands, Cross::NoRoad),
+            );
             if let Some(p) = found
                 && let Some(slot) = self.at.get_mut(i)
             {
@@ -575,29 +594,45 @@ fn field<'a>(items: &[Item], space: &'a Space) -> Field<'a> {
 /// The nearest place one item may stand on the space as it is: its wish first, then the rings of [`RING_M`] around it
 /// within its reach, sixteen around each — the places [`spread`] tries. `stands(item, centre)` is asked as there.
 ///
+/// The places of the rings are asked side by side ([`first_of`]); of those that take it the first in order stands, so that
+/// the answer does not depend on how many threads ask.
+///
 /// Where `cross` allows it, the way from the wish may go over the centre line of a road: an item otherwise never stands
 /// on the other side of one. The road itself is an obstacle as ever, its strip as much as any.
 #[must_use]
 pub fn nearest(
     item: Item,
     space: &Space,
-    stands: &dyn Fn(usize, Point) -> bool,
+    stands: &(dyn Fn(usize, Point) -> bool + Sync),
     cross: Cross,
 ) -> Option<Point> {
     let one = [item];
     let field = field(&one, space);
-    field.rings(0).find(|&p| field.ok(0, p, stands, cross))
+    let mut places = field.rings(0);
+    // the wish first: it is the nearest place of all, and usually the one that stands
+    if let Some(first) = places.next()
+        && field.ok(0, first, stands, cross)
+    {
+        return Some(first);
+    }
+    first_of(places, |p| field.ok(0, p, stands, cross))
 }
 
 /// Places the items where there is room (see the module): the fate of each, in their order.
 ///
 /// `stands(item, centre)` says whether the item of that number can be there; it is asked only about free places, once
-/// for each place where an item comes to rest (again if it is pushed away from it), and once more for each place of
-/// the rings of an item that goes and of an item that is pulled back. Where it says no, the item takes the nearest
-/// free place to its wish, on rings 2 m apart and 16 directions within its reach, where it says yes, and goes if there
-/// is none. An item that is no numbers, or larger than 2 km, is dropped.
+/// for each place where an item comes to rest (again if it is pushed away from it), and about the places of the rings of
+/// an item that goes and of an item that is pulled back. Where it says no, the item takes the nearest free place to
+/// its wish, on rings 2 m apart and 16 directions within its reach, where it says yes, and goes if there is none. The
+/// places of one item are asked side by side and of those that take it the first in order stands, so that a place after
+/// that one may be asked too; the answer does not depend on how many threads ask. An item that is no numbers, or larger
+/// than 2 km, is dropped.
 #[must_use]
-pub fn spread(items: &[Item], space: &Space, stands: &dyn Fn(usize, Point) -> bool) -> Vec<Fate> {
+pub fn spread(
+    items: &[Item],
+    space: &Space,
+    stands: &(dyn Fn(usize, Point) -> bool + Sync),
+) -> Vec<Fate> {
     let mut field = field(items, space);
     field.steps(STEPS);
     let mut settled = false;
