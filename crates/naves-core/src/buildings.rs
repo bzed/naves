@@ -11,6 +11,7 @@
 //! In a model, lengths are metres in the frame of the model's author: x and z are the plane, y is up, and zero is the
 //! author's zero. A [`Point`] is (x, z).
 
+mod choose;
 mod face;
 mod findings;
 mod ground;
@@ -33,6 +34,7 @@ use crate::objects::ObjectId;
 
 mod edits;
 
+pub use choose::built_up_m2;
 pub use edits::{UserSite, UserSites, user_sites};
 pub use face::{best_yaw, centre_at, footprint, fronts, palace_places, palace_shape, zero_at};
 pub use findings::{FindingsInput, findings, kind_words};
