@@ -35,6 +35,9 @@ use super::space::{Obstacle, Space, radius};
 use super::spread::{Item, LEFT_M, OVERLAP_M2, worth};
 use super::street::{HouseWish, SideHouse, place_side};
 use super::{BuildingId, BuildingModel, Category, GroupKind, Role, Shape, Site};
+use rstar::primitives::{GeomWithData, Rectangle};
+use rstar::{AABB, RTree};
+
 use crate::catalog::Family;
 use crate::flat::{Point, Rect, dot, overlap_area};
 use crate::heightmap::Heightmap;
@@ -145,33 +148,113 @@ pub struct BuildingsBuilt {
     pub took_s: StepTimes,
 }
 
-/// The unit way from `from` to the nearest point of a road as built, within 60 map metres.
+/// A box in the tree over the pieces of the roads.
+type Indexed = GeomWithData<Rectangle<[f64; 2]>, usize>;
+
+/// The roads as built, in the order [`way_to_road`] walks them, with a tree over the pieces, so that the question is
+/// asked of the pieces that can be the answer alone: the roads of one map are thousands of pieces, and a building asks
+/// about one of them.
+struct RoadNear {
+    /// The pieces of every road run, one after the other, in the order of the roads and of their runs.
+    pieces: Vec<(Point, Point)>,
+    /// The box of each piece, for the tree.
+    tree: RTree<Indexed>,
+}
+
+impl RoadNear {
+    /// The roads of `around` as built, ready to be asked.
+    fn new(around: &Surroundings) -> RoadNear {
+        let mut pieces: Vec<(Point, Point)> = Vec::new();
+        for line in around
+            .lines
+            .iter()
+            .filter(|line| line.kind == LineKind::Road)
+        {
+            for run in &line.built {
+                pieces.extend(run.windows(2).filter_map(|pair| match pair {
+                    [a, b] => Some((*a, *b)),
+                    _ => None,
+                }));
+            }
+        }
+        let tree = RTree::bulk_load(
+            pieces
+                .iter()
+                .enumerate()
+                .map(|(n, &(a, b))| {
+                    GeomWithData::new(
+                        Rectangle::from_corners(
+                            [a.0.min(b.0), a.1.min(b.1)],
+                            [a.0.max(b.0), a.1.max(b.1)],
+                        ),
+                        n,
+                    )
+                })
+                .collect(),
+        );
+        RoadNear { pieces, tree }
+    }
+
+    /// The pieces that may be the nearest one to `from`, in the order of [`RoadNear::pieces`].
+    fn near(&self, from: Point) -> Vec<(Point, Point)> {
+        let area = AABB::from_corners(
+            [from.0 - FACE_ROAD_M, from.1 - FACE_ROAD_M],
+            [from.0 + FACE_ROAD_M, from.1 + FACE_ROAD_M],
+        );
+        let mut found: Vec<usize> = self
+            .tree
+            .locate_in_envelope_intersecting(area)
+            .map(|hit| hit.data)
+            .collect();
+        found.sort_unstable();
+        found
+            .into_iter()
+            .filter_map(|n| self.pieces.get(n).copied())
+            .collect()
+    }
+
+    /// [`way_to_road`] for this map: `from` is never asked of a piece further off than [`FACE_ROAD_M`], and a piece
+    /// that may be that near is one the tree finds.
+    fn way_to(&self, from: Point) -> Option<Point> {
+        nearest_road(self.near(from), from)
+    }
+}
+
+/// The way from `from` to the nearest point of a road as built, within 60 map metres: of the pieces that are that near,
+/// the first of the nearest ones.
 #[must_use]
 pub fn way_to_road(around: &Surroundings, from: Point) -> Option<Point> {
-    let mut best: Option<(f64, Point)> = None;
+    let mut pieces: Vec<(Point, Point)> = Vec::new();
     for line in around
         .lines
         .iter()
         .filter(|line| line.kind == LineKind::Road)
     {
         for run in &line.built {
-            for pair in run.windows(2) {
-                let [a, b] = pair else {
-                    continue;
-                };
-                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-                let square = dx * dx + dy * dy;
-                let t = if square > 0.0 {
-                    (((from.0 - a.0) * dx + (from.1 - a.1) * dy) / square).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let on = (a.0 + t * dx, a.1 + t * dy);
-                let away = (on.0 - from.0).hypot(on.1 - from.1);
-                if away < FACE_ROAD_M && best.is_none_or(|(nearest, _)| away < nearest) {
-                    best = Some((away, (on.0 - from.0, on.1 - from.1)));
-                }
-            }
+            pieces.extend(run.windows(2).filter_map(|pair| match pair {
+                [a, b] => Some((*a, *b)),
+                _ => None,
+            }));
+        }
+    }
+    nearest_road(pieces, from)
+}
+
+/// The way from `from` to the nearest of `pieces`, in their order, within [`FACE_ROAD_M`] map metres.
+fn nearest_road(pieces: Vec<(Point, Point)>, from: Point) -> Option<Point> {
+    let mut best: Option<(f64, Point)> = None;
+    for (a, b) in pieces {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let square = dx * dx + dy * dy;
+        let t = if square > 0.0 {
+            (((from.0 - a.0) * dx + (from.1 - a.1) * dy) / square).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let on = (a.0 + t * dx, a.1 + t * dy);
+        let away = (on.0 - from.0).hypot(on.1 - from.1);
+        if away < FACE_ROAD_M && best.is_none_or(|(nearest, _)| away < nearest) {
+            best = Some((away, (on.0 - from.0, on.1 - from.1)));
         }
     }
     best.map(|found| found.1)
@@ -427,11 +510,11 @@ impl<'a> Part<'a> {
         }
     }
 
-    /// What it wants at its own place, turned by what stands there by now: the groups before it may have taken the ground
-    /// before one of its doors.
-    fn item_now(&self, input: &PlaceInput<'_>, space: &Space) -> GroupItem<'a> {
+    /// What it wants at its own place, turned by what stands there by now: the groups before it may have taken the
+    /// ground before one of its doors.
+    fn item_now(&self, space: &Space, roads: &RoadNear) -> GroupItem<'a> {
         let at = self.item.item.wish.centre;
-        wished_at(&self.item, at, self.item.yard, input, space)
+        wished_at(&self.item, at, self.item.yard, space, roads)
     }
 
     /// Whether it is a point of interest: a landmark, or a palace (design 6.7, rules 1 and 4).
@@ -503,14 +586,14 @@ fn wished_at<'a>(
     item: &GroupItem<'a>,
     at: Point,
     yard: Option<Point>,
-    input: &PlaceInput<'_>,
     space: &Space,
+    roads: &RoadNear,
 ) -> GroupItem<'a> {
     let mut out = item.clone();
     let Some(shape) = out.built.shape() else {
         return out;
     };
-    let road = way_to_road(input.around, at);
+    let road = roads.way_to(at);
     let yaw = best_yaw(&shape, at, &out.wall, road, yard, space);
     out.item.wish = footprint(&shape, at, yaw);
     out.yaw = yaw;
@@ -519,8 +602,8 @@ fn wished_at<'a>(
     out
 }
 
-/// The main building of a group whose own scaled place is nearest to `at`, of those that stand, within [`YARD_LINK_M`] real metres of
-/// it, ties going to the lower id (design 6.7, rule 4).
+/// The main building of a group whose own scaled place is nearest to `at`, of those that stand, within
+/// [`YARD_LINK_M`] real metres of it, ties going to the lower id (design 6.7, rule 4).
 fn nearest_standing<'s>(stands: &'s [Standing], at: Point, scale: &Scale) -> Option<&'s Standing> {
     let most = YARD_LINK_M * scale.horizontal;
     stands
@@ -539,14 +622,14 @@ fn outbuilding_item<'a>(
     site: &Site,
     main: &Standing,
     shape: &Shape,
-    input: &PlaceInput<'_>,
     space: &Space,
+    roads: &RoadNear,
 ) -> GroupItem<'a> {
     let mut out = part.item.clone();
     out.item.reach_m = YARD_REACH_M;
     out.behind = None;
     let Some(front) = main.front else {
-        return wished_at(&out, site.rect.centre, None, input, space);
+        return wished_at(&out, site.rect.centre, None, space, roads);
     };
     let away = (-front.0, -front.1);
     let beside = square_to(away);
@@ -578,7 +661,7 @@ fn outbuilding_item<'a>(
     };
     // how deep it is there depends on its turn, and its turn on what is around its place: turned at the place of the
     // first turn, and put where that turn wants it
-    let first = wished_at(&out, place(out.yaw), Some(front), input, space);
+    let first = wished_at(&out, place(out.yaw), Some(front), space, roads);
     let centre = place(first.yaw);
     GroupItem {
         item: Item {
@@ -638,7 +721,7 @@ fn sides_in_order(
 }
 
 /// The main building that stands, as the outbuildings of its group need it, from what [`place_group`] made of it.
-fn as_standing(site: &Site, what: &Build<'_>, around: &Surroundings) -> Option<Standing> {
+fn as_standing(site: &Site, what: &Build<'_>, roads: &RoadNear) -> Option<Standing> {
     let Build::Stands {
         standing,
         centre,
@@ -652,12 +735,16 @@ fn as_standing(site: &Site, what: &Build<'_>, around: &Surroundings) -> Option<S
     Some(Standing {
         id: site.id,
         rect,
-        front: way_to_road(around, *centre).map(|road| wall_towards(&rect, road)),
+        front: roads.way_to(*centre).map(|road| wall_towards(&rect, road)),
         real: site.rect.centre,
     })
 }
 
 /// The buildings of one group as [`place`] places them: the model, the wish and the side of the street of each.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what the group is, and the ground, the room and the roads as they are now"
+)]
 fn group_plan<'a>(
     input: &PlaceInput<'a>,
     kind: GroupKind,
@@ -665,6 +752,7 @@ fn group_plan<'a>(
     middle: Point,
     rank: &[usize],
     space: &Space,
+    roads: &RoadNear,
     dropped: &mut Vec<(BuildingId, DropReason)>,
 ) -> GroupPlan<'a> {
     let sites = &input.sites.sites;
@@ -686,7 +774,7 @@ fn group_plan<'a>(
         };
         let landmark = chosen.role == Role::Landmark;
         let centre = site.rect.centre;
-        let road = way_to_road(input.around, centre);
+        let road = roads.way_to(centre);
         let yard = (kind == GroupKind::Farm)
             .then_some((middle.0 - centre.0, middle.1 - centre.1))
             .filter(|way| way.0.hypot(way.1) > 1.0);
@@ -733,7 +821,7 @@ fn took_them<'a>(
     items: &[GroupItem<'a>],
     of_site: &[usize],
     found: Vec<Build<'a>>,
-    around: &Surroundings,
+    roads: &RoadNear,
     stood: &mut Vec<Standing>,
     buildings: &mut Vec<PlacedBuilding>,
     left: &mut Vec<Left<'a>>,
@@ -751,7 +839,7 @@ fn took_them<'a>(
                 why,
             }),
         }
-        if let Some(one) = as_standing(site, &what, around) {
+        if let Some(one) = as_standing(site, &what, roads) {
             stood.push(one);
         }
     }
@@ -810,6 +898,8 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
                 .min()
         })
     });
+    // the roads as built, once for the map: thousands of pieces, and every building asks for the nearest of them
+    let roads = RoadNear::new(input.around);
     // what every group is, before anything of it is placed: the points of interest of a later group stand before the
     // houses of an earlier one (design 6.7, rules 1 and 2)
     let mut plans: Vec<GroupPlan<'_>> = Vec::new();
@@ -825,6 +915,7 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
             middle,
             &rank,
             &space,
+            &roads,
             &mut dropped,
         );
         if !plan.parts.is_empty() {
@@ -858,7 +949,7 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
                 input,
                 &space,
             );
-            items.push(wished_at(&part.item, at, part.item.yard, input, &space));
+            items.push(wished_at(&part.item, at, part.item.yard, &space, &roads));
             of_site.push(part.site);
         }
         if items.is_empty() {
@@ -870,7 +961,7 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
             &items,
             &of_site,
             found,
-            input.around,
+            &roads,
             &mut none,
             &mut buildings,
             &mut left,
@@ -885,7 +976,7 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
             let items: Vec<GroupItem<'_>> = plan
                 .parts
                 .iter()
-                .map(|part| part.item_now(input, &space))
+                .map(|part| part.item_now(&space, &roads))
                 .collect();
             let of_site: Vec<usize> = plan.parts.iter().map(|part| part.site).collect();
             let found = place_group(&items, &mut space, &mut ground, &set);
@@ -894,7 +985,7 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
                 &items,
                 &of_site,
                 found,
-                input.around,
+                &roads,
                 &mut none,
                 &mut buildings,
                 &mut left,
@@ -973,14 +1064,14 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
                     Err(why) => {
                         if let Some(part) = plan.parts.get(part_at) {
                             left.push(Left {
-                                item: wished_at(&part.item, wish, None, input, &space),
+                                item: wished_at(&part.item, wish, None, &space, &roads),
                                 site: site_at,
                                 why,
                             });
                         }
                     }
                 }
-                if let Some(one) = as_standing(site, &what, input.around) {
+                if let Some(one) = as_standing(site, &what, &roads) {
                     stands.push(one);
                 }
             }
@@ -992,7 +1083,7 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
             let items: Vec<GroupItem<'_>> = yards
                 .iter()
                 .filter_map(|&k| plan.parts.get(k))
-                .map(|part| part.item_now(input, &space))
+                .map(|part| part.item_now(&space, &roads))
                 .collect();
             let of_site: Vec<usize> = yards
                 .iter()
@@ -1005,7 +1096,7 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
                 &items,
                 &of_site,
                 found,
-                input.around,
+                &roads,
                 &mut stands,
                 &mut buildings,
                 &mut left,
@@ -1031,7 +1122,7 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
                 dropped.push((site.id, DropReason::NoRoom));
                 continue;
             };
-            items.push(outbuilding_item(part, site, main, &shape, input, &space));
+            items.push(outbuilding_item(part, site, main, &shape, &space, &roads));
             of_site.push(part.site);
         }
         if !items.is_empty() {

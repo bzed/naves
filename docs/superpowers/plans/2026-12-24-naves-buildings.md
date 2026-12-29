@@ -964,6 +964,42 @@ pub fn side_lengths(graph: &RoadGraph) -> BTreeMap<SideId, f64>;
 - Manual `buildings.md`: the row of villages and towns, a section of rows, yards and outbuildings, and why a town keeps a
   smaller share of its houses than a village. `BUILDINGS_ENABLED` stays off; no changelog line, as the switch is off.
 
+### Task 21a: Placing the buildings in 20 seconds or less — as built
+
+**Files:** `buildings/place.rs`, `spread.rs`, `stage.rs`; test `naves-core/tests/buildings_place.rs`. No rule and no
+constant changes, so design 6.7 is as it was; `BUILDINGS_ENABLED` stays off.
+
+What for: Task 21's Step 1 asks for the stage in 20 s or less, and `stage::place` took 42 to 51 s on the example.
+
+- **Ask nothing twice.** `find_place` asks every place of a building once for its own side of the roads
+  (`Cross::NoRoad`) and then once more across them (`Cross::SmallRoads`), and nothing is taken between the two, so a
+  place the ground refused the first time is refused the second time too. `Asked` (a `BTreeMap` under a `Mutex`) keeps
+  what the ground said of a place and whether it keeps the half-plane of an outbuilding; `round` keeps its answers for
+  one round the same way, instead of in the `RefCell` it had.
+- **Ask side by side.** `spread::first_of` is the first of a list of places, in their order, where the question is
+  answered yes, asked with `rayon`'s `find_map_first` ("the sequentially first, the attempts to the right of it are
+  stopped"); `settle`, `again`, `pull_back` and `nearest` use it, and `nearest` asks its wish first, as the place that
+  stands most often. The buildings themselves stay one after the other, no pool of its own, the caller's is used; the
+  answer does not depend on how many threads ask, which `the_places_do_not_depend_on_the_threads` (a pool of one
+  against a pool of eight) holds. `stands` is `&(dyn Fn(usize, Point) -> bool + Sync)` in `spread` and `nearest`; the
+  two tests that counted their calls in a `Cell` count in an `AtomicUsize` now, their assertions unchanged.
+- **Cheap questions first.** In `find_place` the half-plane of an outbuilding is asked before the ground, which is the
+  dear question. No early refusal in `Ground::seat` beyond `sealed_range` was found that does not change the answer: a
+  refusal only the pads can see cannot be known earlier without a necessary condition on the zero, and the two bounds a
+  cheap pass gives are supersets of what the pads then intersect.
+- **The nearest road in a tree.** `stage::RoadNear` holds the pieces of all road runs once, in the order `way_to_road`
+  walks them, with an `rstar` tree over their boxes, and `place` builds it once and hands it to `wished_at`,
+  `group_plan`, `outbuilding_item` and `as_standing`: 9 376 questions of 250 µs became 0.1 s in all. The pieces that
+  may be the nearest one are walked in the order of the map with the same strict `<`, so the answer is the same to the
+  bit. `way_to_road` stays for a single question.
+- The result is unchanged field by field: a dump of every placed building (id, slot, model, position, yaw, zero,
+  moved, gap, step, height, outline, fronts), of every dropped one with its reason, of `saved` and of a hash of the
+  heights, 27 848 lines, is byte for byte equal after each step and between one and eight threads.
+
+As built: `place` 50.6 s → **16.1 s** on four cores (the points of interest 0.26, the singles and farms 6.50, the
+sides 4.59, the yards 0.19, the outbuildings 0.17, the last resort 4.27), 18.6 s with eight threads, 54.2 s with one.
+Task 21's Step 1 may now judge the time.
+
 ### Task 21: The town of Berchtesgaden
 
 - [ ] **Step 1:** `building-check judge <project>` prints the figures of section 8 of the spec: overlaps; farms and hamlets kept (≥ 80 %); landmarks placed (at least 65 % of the landmarks read: the study counted 116, the reader 162, as it also knows hotels and huts by `tourism` and named huts); towns with 14 to 17 % covered ground (≥ half); main buildings within 25 m of a small street in villages and towns square to it within 10° (≥ 80 %) and not with their back to it (≥ 90 %); and the time of the stage (≤ 20 s).
