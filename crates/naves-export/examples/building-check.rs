@@ -119,19 +119,18 @@ use std::time::Instant;
 
 use naves_core::buildings::network::StreetClass;
 use naves_core::buildings::network::{
-    Extent, NARROW_M, NarrowBlocks, RoadChanges, Served, apply, at_lots, driveways, exempt,
-    farm_roads, grey_roads, narrow_blocks, service_roads, street_classes,
+    Extent, RoadChanges, Served, apply, at_lots, driveways, exempt, farm_roads, grey_roads,
+    service_roads, street_classes,
 };
 use naves_core::buildings::{
     Build, BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built,
-    Candidate, Category, DropReason, EarthReport, Fault, Foot as SideFoot, GROUP_M, Ground,
-    GroundFault, Group, GroupItem, GroupKind, HouseWish, Item, LANDMARK_MOST, LEFT_M,
-    MOVE_MAX_LANDMARK_M, MOVE_MAX_M, ModelSet, NoHeight, NoPlace, Obstacle, Part, PlaceInput,
-    Placed, PlacedBuilding, PlanInput, REACH_M, ReadSites, Role, RowHouse, Seat, Shape, SideHouse,
-    SideId, Site, Space, Standing, UserSites, apart_m, best_yaw, built_up_m2, category, centre_at,
-    check, check_built, choose, feet, fits, footprint, front, fronts, groups, groups_at,
-    held_ground, name_of, palace, place, place_group, place_side, plan, provisional, read_sites,
-    roles, row as place_row, settle, shorter, smaller, stand_ins, touching, way_to_road, whole,
+    Category, DropReason, EarthReport, Fault, GROUP_M, Ground, GroundFault, Group, GroupItem,
+    GroupKind, HouseWish, Item, LEFT_M, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, ModelSet, NoHeight,
+    NoPlace, Obstacle, Part, PlaceInput, Placed, PlacedBuilding, PlanInput, REACH_M, ReadSites,
+    Role, RowHouse, Seat, Shape, SideHouse, SideId, Site, Space, Standing, UserSites, apart_m,
+    best_yaw, built_up_m2, category, centre_at, check, check_built, fits, footprint, front, fronts,
+    groups, groups_at, held_ground, name_of, place, place_group, place_side, plan, provisional,
+    read_sites, roles, row as place_row, shorter, smaller, stand_ins, touching, way_to_road, whole,
     worth, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
@@ -151,9 +150,7 @@ use naves_core::osm::{RawWay, assemble, land_from, ways_from};
 use naves_core::osmcopy::project_data;
 use naves_core::project::{Project, Scale};
 use naves_core::rail::point_along;
-use naves_core::roadnet::{
-    RoadGraph, build_graph, chains, polyline_length, split_rails, stretch_ways,
-};
+use naves_core::roadnet::{RoadGraph, build_graph, chains, polyline_length, split_rails};
 use naves_core::stop::Stop;
 use naves_core::surface::SurfaceClass;
 use naves_core::surround::{BuiltLine, Followers, LineKind as MapKind, Surroundings};
@@ -2808,290 +2805,203 @@ fn group_sizes(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The side of a street a building belongs to and the built-up ground of a village or a town (design 6.3, rule 4 and
-/// 6.4, rule 1), without a build and without the DayZ tools: the roads at their places, the groups, the roles and the
-/// feet, then the sizes of the sides and the share of the ground the real buildings of a group cover. The water is left
-/// out of the ground here: the project's lakes are read by the build, which this does not run.
+/// The figures of [`plan`] on the project: what every kind of group reads and what of it is chosen and why the rest is
+/// not, the landmarks of the villages and towns, the share of the built-up ground the chosen cover, what the rules change
+/// on the roads, and how many buildings the handing out of 6.4 chose back and how many sites 6.5 gave another model.
 fn sides(dir: &Path) -> Result<()> {
     let project = Project::load(dir)?;
     let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
     let frame = MapGeo::new(&project)?;
-    let scale = &project.scale;
-    let started = Instant::now();
-    let read = read_sites(&data, &frame, scale);
-    let sites = &read.sites;
-    let found = groups(sites, scale);
-    let assigned = roles(sites, &found, scale);
-    let window = frame.window(100.0)?;
-    let ways = ways_from(&data, window);
-    let mut features = road_features(&ways, &frame, project.map_size_m());
-    small_streets(&mut features);
-    let graph = build_graph(&features);
-    let roads = split_rails(&graph).0;
-    let beside = feet(sites, &found, &assigned, &roads, scale);
-    println!(
-        "sites: {}, groups: {}; the roads, the groups, the roles and the sides in {:.3} s",
-        sites.len(),
-        found.len(),
-        started.elapsed().as_secs_f64()
-    );
-    print_side_counts(&found, &assigned, &beside);
-    print_side_sizes(&beside);
-    print_ground(sites, &found, scale);
-    let side_len = side_lengths(&roads);
+    let inputs = inputs(dir, &project, &data, &frame)?;
     let tools = Tools::locate()?;
     let catalog = BuildingCatalog::open(&tools.dayz_server, &tools.cache_dir)?;
-    let set = ModelSet::new(catalog.models());
-    let touches = touching(sites, &found, &assigned, scale);
-    // rule 5 of 6.6 comes before the choice (6.3 rule 4 (a)): how many streets leave no room for houses between them
+    // no building of this project is edited by hand: the figures are those of the rules alone
+    let user = UserSites::default();
     let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
-    let (lots, _) = areas(&land_from(&data, window), &frame);
-    let classes = street_classes(&ways);
-    let landmarks: Vec<SideId> = beside
-        .iter()
-        .zip(&assigned)
-        .filter(|(_, role)| **role == Role::Landmark)
-        .filter_map(|(foot, _)| foot.as_ref().map(|foot| foot.side.clone()))
-        .collect();
-    let served = Served {
-        sites,
-        groups: &found,
-        chosen: &[],
-        classes: &classes,
-        scale,
-    };
-    let untouched = exempt(&lots, cell_m);
-    let mut changes = RoadChanges::default();
     let started = Instant::now();
-    let count = narrow_blocks(
-        &roads,
-        &features,
-        &served,
-        &lots,
-        &landmarks,
-        &untouched,
-        &mut changes,
+    let plan = plan_of(&inputs, &project, catalog.models(), &user, cell_m);
+    let plan_s = started.elapsed().as_secs_f64();
+    println!(
+        "sites: {}; groups: {}; the plan of all of it in {plan_s:.3} s",
+        inputs.read.sites.len(),
+        plan.groups.len()
     );
-    let gone = started.elapsed().as_secs_f64();
-    let after = apply(&roads, &changes);
-    print_narrow(&count, &roads, &after, &changes, &data, gone);
-    let input = ChoiceInput {
-        sites,
-        found: &found,
-        roles: &assigned,
-        beside: &beside,
-        side_len: &side_len,
-        set: &set,
-        touches: &touches,
-        density: project.buildings.density,
-        seed: project.buildings.seed,
-    };
-    print_landmark_models(&input);
-    print_choice(&input, "with the roads as they are");
-    if changes.stretches.is_empty() {
-        return Ok(());
-    }
-    // the same choice on the roads as rule 5 leaves them
-    let beside = feet(sites, &found, &assigned, &after, scale);
-    let side_len = side_lengths(&after);
-    let input = ChoiceInput {
-        sites,
-        found: &found,
-        roles: &assigned,
-        beside: &beside,
-        side_len: &side_len,
-        set: &set,
-        touches: &touches,
-        density: project.buildings.density,
-        seed: project.buildings.seed,
-    };
-    print_choice(&input, "with rule 5 on");
+    print_plan(&plan, &inputs, project.buildings.density);
     Ok(())
 }
 
-/// What rule 5 of design 6.6 found and what it took away: the blocks, the streets that go by class and length, why the
-/// blocks that stay narrow keep their streets, and the longest streets that go with their names and a place to look.
-fn print_narrow(
-    count: &NarrowBlocks,
-    before: &RoadGraph,
-    after: &RoadGraph,
-    changes: &RoadChanges,
-    data: &OsmData,
-    seconds: f64,
-) {
-    println!(
-        "\nthe blocks too narrow for houses (rule 5 of 6.6, less than {NARROW_M:.0} m of free ground), in {seconds:.3} s:"
-    );
-    println!(
-        "  blocks that hold a village or town building: {}, of them too narrow at first: {}; stretch ids {} -> {}, streets {} -> {}",
-        count.blocks,
-        count.narrow,
-        before.stretches.len(),
-        after.stretches.len(),
-        before.stretches.iter().filter(|s| s.drivable).count(),
-        after.stretches.iter().filter(|s| s.drivable).count()
-    );
-    for (class, &(many, metres)) in &count.taken {
-        println!("  {class:?}: {many} streets go, {metres:.0} m");
+/// What [`plan`] made of one project, for [`sides`]: the buildings that are read, chosen and left out by kind of group
+/// and by reason, the landmarks of the villages and towns, the share of the built-up ground the chosen cover, the roads
+/// the rules change, and what the handing out and [`vary`] did.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a developer tool: every figure of one plan in one place"
+)]
+fn print_plan(plan: &BuildingPlan<'_>, inputs: &Inputs, density: f64) {
+    let sites = &inputs.read.sites;
+    let mut kind_of: Vec<Option<GroupKind>> = vec![None; sites.len()];
+    for group in &plan.groups {
+        for &i in &group.members {
+            if let Some(slot) = kind_of.get_mut(i) {
+                *slot = Some(group.kind);
+            }
+        }
     }
-    let kept: Vec<String> = count
-        .kept
+    let index: BTreeMap<BuildingId, usize> = sites
         .iter()
-        .map(|(reason, many)| format!("{reason} {many}"))
+        .enumerate()
+        .map(|(i, site)| (site.id, i))
         .collect();
-    println!(
-        "  the streets a block that stays narrow must keep: {}",
-        kept.join(", ")
-    );
-    let mut gone: Vec<(f64, String, String)> = changes
-        .stretches
-        .iter()
-        .filter(|(_, c)| c.extent.is_some())
-        .filter_map(|(id, _)| {
-            let stretch = before.stretches.iter().find(|s| &s.id == id)?;
-            let way = stretch_ways(id).first().copied()?;
-            let name = data
-                .ways
-                .get(&way)
-                .and_then(|w| w.tags.get("name").cloned())
-                .unwrap_or_else(|| format!("way {way}"));
-            let (x, y) = match (stretch.points.first(), stretch.points.last()) {
-                (Some(a), Some(b)) => (f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1)),
-                _ => (f64::NAN, f64::NAN),
-            };
-            Some((
-                polyline_length(&stretch.points),
-                name,
-                format!("({x:.0}, {y:.0})"),
-            ))
-        })
-        .collect();
-    gone.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    println!("  the streets that go, the longest first:");
-    for (length, name, at) in gone.iter().take(10) {
-        println!("    {length:6.0} m  {name}  at {at}");
-    }
-    let everything: f64 = gone.iter().map(|(length, ..)| length).sum();
-    println!("  {} streets go, {everything:.0} m in all", gone.len());
-}
-
-/// How many main buildings and landmarks of each kind of group have a side of a street, and how many are of a yard.
-fn print_side_counts(found: &[Group], assigned: &[Role], beside: &[Option<SideFoot>]) {
+    let kind_of_id = |id: &BuildingId| {
+        index
+            .get(id)
+            .and_then(|&i| kind_of.get(i))
+            .copied()
+            .flatten()
+    };
+    let in_a_place = |i: usize| {
+        matches!(
+            kind_of.get(i).copied().flatten(),
+            Some(GroupKind::Village | GroupKind::Town)
+        )
+    };
+    println!("\nat a density of {density:.3}, by kind of group:");
     for kind in [
         GroupKind::Single,
         GroupKind::Farm,
         GroupKind::Village,
         GroupKind::Town,
     ] {
-        let (mut main_side, mut main_yard, mut mark_side, mut mark_yard) = (0, 0, 0, 0);
-        for members in found
+        let read = kind_of.iter().filter(|one| **one == Some(kind)).count();
+        let chosen = plan
+            .chosen
             .iter()
-            .filter(|group| group.kind == kind)
-            .map(|group| &group.members)
-        {
-            for i in members.iter().copied() {
-                let Some(role) = assigned.get(i) else {
-                    continue;
-                };
-                let has = beside.get(i).is_some_and(Option::is_some);
-                match (role, has) {
-                    (Role::Main, true) => main_side += 1,
-                    (Role::Main, false) => main_yard += 1,
-                    (Role::Landmark, true) => mark_side += 1,
-                    (Role::Landmark, false) => mark_yard += 1,
-                    (Role::Outbuilding, _) => {}
-                }
+            .enumerate()
+            .filter(|(i, slot)| slot.is_some() && kind_of.get(*i).copied().flatten() == Some(kind))
+            .count();
+        let mut why: Vec<String> = Vec::new();
+        for reason in DropReason::ALL {
+            let many = plan
+                .dropped
+                .iter()
+                .filter(|(id, own)| *own == reason && kind_of_id(id) == Some(kind))
+                .count();
+            if many > 0 {
+                why.push(format!("{} {many}", reason.id()));
             }
         }
         println!(
-            "{kind:?}: main buildings {main_side} with a side, {main_yard} in a yard; landmarks {mark_side} with a side, {mark_yard} in a yard"
+            "  {kind:?}: {read} read, {chosen} chosen{}",
+            if why.is_empty() {
+                String::new()
+            } else {
+                format!("; left out: {}", why.join(", "))
+            }
         );
     }
-}
-
-/// How many sides of streets there are, and how many main buildings and landmarks stand on one.
-fn print_side_sizes(beside: &[Option<SideFoot>]) {
-    let mut per_side: BTreeMap<(&str, bool), usize> = BTreeMap::new();
-    for foot in beside.iter().flatten() {
-        *per_side
-            .entry((foot.side.stretch.as_str(), foot.side.left))
-            .or_default() += 1;
-    }
-    let mut houses: Vec<f64> = per_side.values().map(|&n| n as f64).collect();
-    houses.sort_by(f64::total_cmp);
-    println!(
-        "sides: {}; main buildings and landmarks on one: median {}, 90 % {}, most {}",
-        houses.len(),
-        nearest_rank(&houses, 50),
-        nearest_rank(&houses, 90),
-        houses.last().copied().unwrap_or_default()
-    );
-}
-
-/// The built-up ground of every village and town, the ground of their real buildings and the share of it they cover:
-/// the ten largest with their figures, then the medians of the share, which the design puts at 43 % for a village and
-/// 56 % for a town at 1:2.
-fn print_ground(sites: &[Site], found: &[Group], scale: &Scale) {
-    let mut largest: Vec<&Group> = found
+    let marks_read = plan
+        .roles
         .iter()
-        .filter(|group| matches!(group.kind, GroupKind::Village | GroupKind::Town))
-        .collect();
-    largest.sort_by(|a, b| {
-        b.members
-            .len()
-            .cmp(&a.members.len())
-            .then(a.members.first().cmp(&b.members.first()))
-    });
-    let started = Instant::now();
-    let (mut villages, mut towns): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
-    let mut lines: Vec<String> = Vec::new();
-    for (n, group) in largest.iter().enumerate() {
-        let ground = built_up_m2(sites, &group.members, &|_| false);
-        let built: f64 = group
+        .enumerate()
+        .filter(|(i, role)| **role == Role::Landmark && in_a_place(*i))
+        .count();
+    let marks_chosen = plan
+        .chosen
+        .iter()
+        .enumerate()
+        .filter(|(i, slot)| {
+            slot.as_ref().is_some_and(|one| one.role == Role::Landmark) && in_a_place(*i)
+        })
+        .count();
+    println!("  landmarks of the villages and towns: {marks_read} read, {marks_chosen} chosen");
+    // what the outlines of the chosen cover of the built-up ground of their group
+    let covered = |group: &Group| -> f64 {
+        group
             .members
             .iter()
-            .filter_map(|&i| sites.get(i))
-            .map(|site| site.area_m2)
-            .sum();
-        let share = if ground > 0.0 { built / ground } else { 0.0 };
-        match group.kind {
-            GroupKind::Town => towns.push(share),
-            _ => villages.push(share),
+            .filter_map(|&i| plan.chosen.get(i).and_then(Option::as_ref))
+            .filter_map(|one| one.built.as_ref())
+            .filter_map(Built::shape)
+            .map(|shape| 4.0 * shape.rect.half.0 * shape.rect.half.1)
+            .sum()
+    };
+    let mut villages: Vec<(usize, f64)> = Vec::new();
+    let mut towns: Vec<(usize, f64)> = Vec::new();
+    for group in &plan.groups {
+        if !matches!(group.kind, GroupKind::Village | GroupKind::Town) {
+            continue;
         }
-        if n < 10 {
-            let (wide, tall) = extent_m(sites, &group.members, scale);
-            lines.push(format!(
-                "  {:5} buildings {:?} {:5.0} x {:5.0} m: ground {:8.0} m², real buildings {:7.0} m², covered {:5.1} %",
-                group.members.len(),
-                group.kind,
-                wide,
-                tall,
-                ground,
-                built,
-                100.0 * share
-            ));
+        let ground = built_up_m2(sites, &group.members, &|_| false);
+        let percent = share(covered(group), ground);
+        let into = if group.kind == GroupKind::Town {
+            &mut towns
+        } else {
+            &mut villages
+        };
+        into.push((group.members.len(), percent));
+    }
+    for (kind, of) in [("village", &villages), ("town", &towns)] {
+        if of.is_empty() {
+            continue;
         }
-    }
-    println!(
-        "the built-up ground of the villages and towns in {:.3} s (without water):",
-        started.elapsed().as_secs_f64()
-    );
-    for line in lines {
-        println!("{line}");
-    }
-    for (kind, want, mut shares) in [
-        (GroupKind::Village, 43.0, villages),
-        (GroupKind::Town, 56.0, towns),
-    ] {
+        let mut shares: Vec<f64> = of.iter().map(|(_, percent)| *percent).collect();
         shares.sort_by(f64::total_cmp);
         println!(
-            "{kind:?}: {} of them, covered median {:.1} %, 90 % {:.1} %, most {:.1} %; the design says about {want:.0} % at 1:2",
-            shares.len(),
-            100.0 * median(&shares),
-            100.0 * nearest_rank(&shares, 90),
-            100.0 * shares.last().copied().unwrap_or_default()
+            "  {kind}s: {} groups, {:.1} % of the built-up ground covered at the median, {:.1} % at the 90th, {:.1} % at the most",
+            of.len(),
+            median(&shares),
+            nearest_rank(&shares, 90),
+            shares.last().copied().unwrap_or_default()
         );
     }
+    if let Some((members, percent)) = towns.iter().max_by_key(|(members, _)| *members) {
+        println!("  the largest town: {members} buildings, {percent:.1} % of its ground covered");
+    }
+    // what the rules of the roads change, in stretches and in metres of the map
+    let mut gravel: BTreeMap<&'static str, (usize, f64)> = BTreeMap::new();
+    let mut gone: BTreeMap<&'static str, (usize, f64)> = BTreeMap::new();
+    for (id, change) in &plan.changes.stretches {
+        let length = inputs
+            .graph
+            .stretches
+            .iter()
+            .find(|stretch| &stretch.id == id)
+            .map_or(0.0, |stretch| polyline_length(&stretch.points));
+        if let Some(rule) = change.gravel {
+            let entry = gravel.entry(rule.id()).or_default();
+            entry.0 += 1;
+            entry.1 += length;
+        }
+        if let Some((rule, extent)) = &change.extent {
+            let metres = match extent {
+                Extent::Remove => length,
+                Extent::Cut { from_m, to_m } => (to_m - from_m).max(0.0),
+            };
+            let entry = gone.entry(rule.id()).or_default();
+            entry.0 += 1;
+            entry.1 += metres;
+        }
+    }
+    let words = |of: &BTreeMap<&'static str, (usize, f64)>| -> String {
+        if of.is_empty() {
+            return "none".to_string();
+        }
+        let mut parts: Vec<String> = Vec::new();
+        for (rule, (many, metres)) in of {
+            parts.push(format!("{rule} {many} ({metres:.0} m)"));
+        }
+        parts.join(", ")
+    };
+    println!(
+        "  roads changed by the rules: gravel {}; removed or cut {}; {} driveways cut or gone",
+        words(&gravel),
+        words(&gone),
+        plan.changes.driveways.len()
+    );
+    println!(
+        "  the handing out of 6.4 chose {} buildings back that the choice had left out; {} sites got another model (6.5)",
+        plan.raised, plan.varied
+    );
 }
 
 /// The middle of the values of `sorted`.
@@ -3118,513 +3028,12 @@ fn nearest_rank(sorted: &[f64], share: usize) -> f64 {
     sorted.get(at - 1).copied().unwrap_or_default()
 }
 
-/// The gap the choice of design 6.4 keeps between two main buildings of a side, in real metres.
-const MIN_GAP_M: f64 = 4.0;
-
-/// The length of every side of every stretch of the roads, in map metres: what the fronts and the gaps of the
-/// buildings of a side have to fit in.
-fn side_lengths(roads: &RoadGraph) -> BTreeMap<SideId, f64> {
-    let mut lengths = BTreeMap::new();
-    for stretch in &roads.stretches {
-        let len = polyline_length(&stretch.points);
-        for left in [true, false] {
-            lengths.insert(
-                SideId {
-                    stretch: stretch.id.clone(),
-                    left,
-                },
-                len,
-            );
-        }
-    }
-    lengths
-}
-
-/// What the choice of design 6.4 needs of a project.
-struct ChoiceInput<'a> {
-    sites: &'a [Site],
-    found: &'a [Group],
-    roles: &'a [Role],
-    beside: &'a [Option<SideFoot>],
-    side_len: &'a BTreeMap<SideId, f64>,
-    set: &'a ModelSet<'a>,
-    touches: &'a [bool],
-    density: f64,
-    seed: u64,
-}
-
-/// What one stage of design 6.4 keeps of a group.
-#[derive(Default)]
-struct Stage {
-    /// Buildings that stay of all there are, by role.
-    main: (usize, usize),
-    landmarks: (usize, usize),
-    sheds: (usize, usize),
-    /// What those that stay cover, in square metres of the map: landmarks, main buildings, outbuildings.
-    ground: (f64, f64, f64),
-    /// The real ground of the main buildings that stay, in square metres.
-    real_main: f64,
-    /// How many sides had a main building or a landmark and have none left.
-    emptied: usize,
-}
-
-impl Stage {
-    fn covered(&self, ground: f64) -> f64 {
-        share(self.ground.0 + self.ground.1 + self.ground.2, ground)
-    }
-}
-
-/// What one stage kept of the candidates of a group.
-fn keep_stage(sites: &[Site], cands: &[Candidate], keeps: &[bool]) -> Stage {
-    let mut stage = Stage::default();
-    for (at, cand) in cands.iter().enumerate() {
-        let stays = keeps.get(at).copied().unwrap_or(false);
-        let count = match cand.role {
-            Role::Main => &mut stage.main,
-            Role::Landmark => &mut stage.landmarks,
-            Role::Outbuilding => &mut stage.sheds,
-        };
-        count.1 += 1;
-        if !stays {
-            continue;
-        }
-        count.0 += 1;
-        let half = cand.outline.half;
-        let area = 4.0 * half.0 * half.1;
-        match cand.role {
-            Role::Main => {
-                stage.ground.1 += area;
-                stage.real_main += sites.get(cand.site).map_or(0.0, |site| site.area_m2);
-            }
-            Role::Landmark => stage.ground.0 += area,
-            Role::Outbuilding => stage.ground.2 += area,
-        }
-    }
-    // the sides that had somebody and have nobody any more
-    let mut per_side: BTreeMap<Option<(String, bool)>, (usize, usize)> = BTreeMap::new();
-    for (at, cand) in cands.iter().enumerate() {
-        if cand.role == Role::Outbuilding {
-            continue;
-        }
-        let key = cand
-            .foot
-            .as_ref()
-            .map(|foot| (foot.side.stretch.clone(), foot.side.left));
-        let entry = per_side.entry(key).or_default();
-        entry.0 += 1;
-        entry.1 += usize::from(keeps.get(at).copied().unwrap_or(false));
-    }
-    stage.emptied = per_side
-        .values()
-        .filter(|&&(all, kept)| all > 0 && kept == 0)
-        .count();
-    stage
-}
-
-/// Why a group that is over its budget is over it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Over {
-    /// The landmarks alone cover more than the budget.
-    Landmarks,
-    /// Nobody stands within 10 m of the main buildings that may go any more.
-    Loose,
-    /// Neither: something else holds the rest, a side too short or a place taken.
-    Other,
-}
-
-/// Whether a side has main buildings that may go and none of them stands within 10 m of another building that stays
-/// (rule 2), which is what stops the thinning of that side.
-fn loose_side(cands: &[Candidate], keeps: &[bool]) -> bool {
-    let stays = |i: usize| keeps.get(i).copied().unwrap_or(false);
-    let mut sides: BTreeMap<Option<(String, bool)>, (usize, bool)> = BTreeMap::new();
-    for (i, one) in cands.iter().enumerate() {
-        if !stays(i) || one.role != Role::Main || one.wanted {
-            continue;
-        }
-        let crowded = cands.iter().enumerate().any(|(j, other)| {
-            j != i
-                && stays(j)
-                && other.role != Role::Outbuilding
-                && apart(&one.outline, &other.outline) <= 10.0
-        });
-        let key = one
-            .foot
-            .as_ref()
-            .map(|foot| (foot.side.stretch.clone(), foot.side.left));
-        let entry = sides.entry(key).or_default();
-        entry.0 += 1;
-        entry.1 |= crowded;
-    }
-    sides.values().any(|&(mains, any)| mains > 0 && !any)
-}
-
-/// The gap between two outlines at their scaled places, in metres; 0 when they touch or one holds the other.
-fn apart(a: &Rect, b: &Rect) -> f64 {
-    if push(a, b, 0.0).is_some() {
-        return 0.0;
-    }
-    let mut least = f64::INFINITY;
-    for corner in a.corners() {
-        least = least.min(b.distance(corner));
-    }
-    for corner in b.corners() {
-        least = least.min(a.distance(corner));
-    }
-    least
-}
-
-/// What the choice and the handing out made of one village or town.
-struct Kept {
-    kind: GroupKind,
-    /// How many buildings of the group are members at all.
-    members: usize,
-    /// The built-up ground the budget is measured on, and the budget itself, in square metres of the map.
-    ground: f64,
-    budget: f64,
-    /// What the choice and then the handing out keep.
-    chosen: Stage,
-    settled: Stage,
-    /// The real ground of all main buildings of the group, in square metres, for the average.
-    real_main: f64,
-    /// The real ground of all its buildings before any choice.
-    real_before: f64,
-    /// How many sides of the group the fronts and gaps of all its buildings are too long for, and by how much in all.
-    over: Vec<f64>,
-    /// How many main buildings and landmarks got no model and are measured with their real rectangle.
-    without_model: usize,
-    /// Why it is over its budget, if it is.
-    why: Option<Over>,
-}
-
-/// The choice of design 6.4 for one group, as the plan makes it: `choose`, then `settle` with the same sides.
-fn kept_of(input: &ChoiceInput<'_>, group: &Group) -> Kept {
-    let mut cands: Vec<Candidate> = Vec::new();
-    let mut without_model = 0;
-    let (mut real_before, mut real_main, mut members) = (0.0, 0.0, 0_usize);
-    for &i in &group.members {
-        let (Some(site), Some(role)) = (input.sites.get(i), input.roles.get(i)) else {
-            continue;
-        };
-        members += 1;
-        real_before += site.area_m2;
-        let standing = Standing {
-            group: group.kind,
-            role: *role,
-        };
-        let touches = input.touches.get(i).copied().unwrap_or(false);
-        let wanted = category(site, group.kind, *role, false, touches);
-        let shape = provisional(site, wanted, standing, input.set, input.seed)
-            .map(|model| model.shape.rect);
-        if shape.is_none() {
-            without_model += 1;
-        }
-        if *role == Role::Main {
-            real_main += site.area_m2;
-        }
-        // the model at the place of the real building, turned the way the building is
-        let rect = shape.unwrap_or(site.rect);
-        cands.push(Candidate {
-            site: i,
-            role: *role,
-            wanted: false,
-            outline: Rect {
-                centre: site.rect.centre,
-                along: site.rect.along,
-                half: rect.half,
-            },
-            // the side along the street: the long one, as the rows of design 6.7 will stand
-            front_m: 2.0 * rect.half.0.max(rect.half.1),
-            foot: if *role == Role::Outbuilding {
-                None
-            } else {
-                input.beside.get(i).and_then(Option::clone)
-            },
-        });
-    }
-    let ground = built_up_m2(input.sites, &group.members, &|_| false);
-    let budget = input.density * ground;
-    let chosen = choose(&cands, input.sites, budget, input.side_len, MIN_GAP_M);
-    let mut settled = chosen.clone();
-    settle(
-        &mut settled,
-        &cands,
-        input.sites,
-        budget,
-        input.side_len,
-        MIN_GAP_M,
-    );
-    // the sides of the group, and how much too long their fronts and gaps are before the choice
-    let mut sides: BTreeMap<SideId, Vec<f64>> = BTreeMap::new();
-    for cand in &cands {
-        let Some(foot) = cand.foot.as_ref() else {
-            continue;
-        };
-        sides
-            .entry(foot.side.clone())
-            .or_default()
-            .push(cand.front_m);
-    }
-    let mut over = Vec::new();
-    for (side, fronts) in sides {
-        let Some(&len) = input.side_len.get(&side) else {
-            continue;
-        };
-        let total: f64 = fronts.iter().sum::<f64>()
-            + MIN_GAP_M
-                * f64::from(u32::try_from(fronts.len().saturating_sub(1)).unwrap_or(u32::MAX));
-        if total > len {
-            over.push(total - len);
-        }
-    }
-    let after = keep_stage(input.sites, &cands, &settled);
-    let why = if after.ground.0 + after.ground.1 + after.ground.2 > budget {
-        if after.ground.0 >= budget {
-            Some(Over::Landmarks)
-        } else if loose_side(&cands, &settled) {
-            Some(Over::Loose)
-        } else {
-            Some(Over::Other)
-        }
-    } else {
-        None
-    };
-    Kept {
-        kind: group.kind,
-        members,
-        ground,
-        budget,
-        chosen: keep_stage(input.sites, &cands, &chosen),
-        settled: after,
-        real_main,
-        real_before,
-        over,
-        without_model,
-        why,
-    }
-}
-
-/// What one stage of the choice kept of these groups, in all and in the medians.
-fn print_stage(title: &str, of: &[&Kept], stage_of: fn(&Kept) -> &Stage) {
-    let real_main: f64 = of.iter().map(|one| one.real_main).sum();
-    let (mut main, mut mark, mut shed) = ((0, 0), (0, 0), (0, 0));
-    let (mut by_mark, mut by_main, mut by_shed) = (0.0, 0.0, 0.0);
-    let (mut emptied, mut real) = (0, 0.0);
-    let mut covered: Vec<f64> = Vec::new();
-    let mut kept_share: Vec<f64> = Vec::new();
-    for one in of {
-        let some = stage_of(one);
-        for (into, part) in [
-            (&mut main, some.main),
-            (&mut mark, some.landmarks),
-            (&mut shed, some.sheds),
-        ] {
-            into.0 += part.0;
-            into.1 += part.1;
-        }
-        by_mark += some.ground.0;
-        by_main += some.ground.1;
-        by_shed += some.ground.2;
-        emptied += some.emptied;
-        real += some.real_main;
-        covered.push(some.covered(one.ground));
-        kept_share.push(share(some.real_main, one.real_main));
-    }
-    covered.sort_by(f64::total_cmp);
-    kept_share.sort_by(f64::total_cmp);
-    let areas = by_mark + by_main + by_shed;
-    println!(
-        "  {title}: main buildings {} of {}, landmarks {} of {}, outbuildings {} of {}; real main ground {real:.0} of {real_main:.0} m² ({:.0} %, median {:.0} %)",
-        main.0,
-        main.1,
-        mark.0,
-        mark.1,
-        shed.0,
-        shed.1,
-        share(real, real_main),
-        median(&kept_share)
-    );
-    println!(
-        "     covered: median {:.1} % of the built-up ground, 10 % {:.1} %, 90 % {:.1} %; of that ground are landmarks {:.0} %, main buildings {:.0} %, outbuildings {:.0} %",
-        median(&covered),
-        nearest_rank(&covered, 10),
-        nearest_rank(&covered, 90),
-        share(by_mark, areas),
-        share(by_main, areas),
-        share(by_shed, areas)
-    );
-    println!(
-        "     a main building that stays covers {:.0} m² of the map against {:.0} m² of real ground of all of them; sides that had somebody and have nobody left: {emptied}",
-        by_main / f64::from(u32::try_from(main.0).unwrap_or(u32::MAX)).max(1.0),
-        real_main / f64::from(u32::try_from(main.1).unwrap_or(u32::MAX)).max(1.0)
-    );
-}
-
 /// A share as a percentage, 0 for no ground at all.
 fn share(part: f64, whole: f64) -> f64 {
     if whole > 0.0 {
         100.0 * part / whole
     } else {
         0.0
-    }
-}
-
-/// What the choice and the handing out keep of the villages and towns, by kind of group and for the ten largest.
-fn print_choice(input: &ChoiceInput<'_>, title: &str) {
-    let started = Instant::now();
-    let mut kept: Vec<Kept> = Vec::new();
-    for group in input.found {
-        if !matches!(group.kind, GroupKind::Village | GroupKind::Town) {
-            continue;
-        }
-        kept.push(kept_of(input, group));
-    }
-    println!(
-        "\n{title}: the choice of design 6.4 at a density of {:.3}, with the provisional models, and then the handing out, in {:.3} s:",
-        input.density,
-        started.elapsed().as_secs_f64()
-    );
-    for kind in [GroupKind::Village, GroupKind::Town] {
-        let of: Vec<&Kept> = kept.iter().filter(|one| one.kind == kind).collect();
-        if of.is_empty() {
-            continue;
-        }
-        let groups = of.len();
-        let members: usize = of.iter().map(|one| one.members).sum();
-        let without: usize = of.iter().map(|one| one.without_model).sum();
-        let over_sides: usize = of.iter().map(|one| one.over.len()).sum();
-        let over_m: f64 = of.iter().flat_map(|one| one.over.iter().copied()).sum();
-        let real_before: f64 = of.iter().map(|one| one.real_before).sum();
-        let budget: f64 = of.iter().map(|one| one.budget).sum();
-        let mut why = [0_usize; 3];
-        for one in &of {
-            match one.why {
-                Some(Over::Landmarks) => why[0] += 1,
-                Some(Over::Loose) => why[1] += 1,
-                Some(Over::Other) => why[2] += 1,
-                None => {}
-            }
-        }
-        println!(
-            "{kind:?}: {groups} groups, {members} buildings, real ground {real_before:.0} m², budget {budget:.0} m²"
-        );
-        print_stage("after the choice", &of, |one| &one.chosen);
-        print_stage("after the handing out", &of, |one| &one.settled);
-        println!(
-            "  sides too long for their stretch before the choice: {over_sides}, {over_m:.0} m too long in all, {:.1} m each; {without} buildings without a model; over the budget: {} of {groups} groups, {} with the landmarks alone, {} with nobody crowded, {} neither",
-            over_m / f64::from(u32::try_from(over_sides).unwrap_or(u32::MAX)).max(1.0),
-            why[0] + why[1] + why[2],
-            why[0],
-            why[1],
-            why[2]
-        );
-    }
-    let mut largest: Vec<&Kept> = kept.iter().collect();
-    largest.sort_by_key(|one| usize::MAX - one.members);
-    println!("  the ten largest (after the choice -> after the handing out):");
-    for one in largest.iter().take(10) {
-        println!(
-            "  {:5} buildings {:?}: main {} -> {} of {}, landmarks {} of {}, outbuildings {} -> {} of {}; ground {:8.0} m², budget {:7.0} m², covered {:4.1} % -> {:4.1} %, real main kept {:4.1} % -> {:4.1} %{}",
-            one.members,
-            one.kind,
-            one.chosen.main.0,
-            one.settled.main.0,
-            one.chosen.main.1,
-            one.chosen.landmarks.0,
-            one.chosen.landmarks.1,
-            one.chosen.sheds.0,
-            one.settled.sheds.0,
-            one.chosen.sheds.1,
-            one.ground,
-            one.budget,
-            one.chosen.covered(one.ground),
-            one.settled.covered(one.ground),
-            share(one.chosen.real_main, one.real_main),
-            share(one.settled.real_main, one.real_main),
-            match one.why {
-                Some(Over::Landmarks) => ", over the budget: landmarks alone",
-                Some(Over::Loose) => ", over the budget: nobody crowded",
-                Some(Over::Other) => ", over the budget: neither",
-                None => "",
-            }
-        );
-    }
-}
-
-/// The landmarks of the villages and towns, by category: how many there are, their real ground and the ground their
-/// models cover. Then every landmark whose model covers over [`LANDMARK_MOST`] times its real ground, the largest first:
-/// each of those takes the room of the houses of its group.
-fn print_landmark_models(input: &ChoiceInput<'_>) {
-    let mut per: BTreeMap<Category, (usize, f64, f64)> = BTreeMap::new();
-    let mut over: Vec<(usize, &Site, Category, f64, f64)> = Vec::new();
-    for group in input.found {
-        if !matches!(group.kind, GroupKind::Village | GroupKind::Town) {
-            continue;
-        }
-        for &i in &group.members {
-            let (Some(site), Some(&role)) = (input.sites.get(i), input.roles.get(i)) else {
-                continue;
-            };
-            if role != Role::Landmark || site.area_m2 <= 0.0 {
-                continue;
-            }
-            let touches = input.touches.get(i).copied().unwrap_or(false);
-            let of = category(site, group.kind, role, false, touches);
-            let standing = Standing {
-                group: group.kind,
-                role,
-            };
-            // a landmark without a model is measured with its real rectangle, as the choice does
-            let ground = provisional(site, of, standing, input.set, input.seed)
-                .map_or(site.area_m2, |model| {
-                    4.0 * model.shape.rect.half.0 * model.shape.rect.half.1
-                });
-            let entry = per.entry(of).or_default();
-            entry.0 += 1;
-            entry.1 += site.area_m2;
-            entry.2 += ground;
-            if ground > LANDMARK_MOST * site.area_m2 {
-                over.push((group.members.len(), site, of, site.area_m2, ground));
-            }
-        }
-    }
-    let all = per.values().fold((0, 0.0, 0.0), |(n, real, ground), part| {
-        (n + part.0, real + part.1, ground + part.2)
-    });
-    println!(
-        "\nthe landmarks of the villages and towns, by category (the real ground, and the ground of their models):"
-    );
-    for (of, &(count, real, ground)) in &per {
-        println!(
-            "  {:>12}: {count:4} landmarks, real {real:7.0} m², models {ground:7.0} m² ({:5.0} %)",
-            format!("{of:?}"),
-            share(ground, real)
-        );
-    }
-    println!(
-        "  {:>12}: {:4} landmarks, real {:7.0} m², models {:7.0} m² ({:5.0} %)",
-        "in all",
-        all.0,
-        all.1,
-        all.2,
-        share(all.2, all.1)
-    );
-    over.sort_by(|a, b| {
-        (b.4 / b.3)
-            .total_cmp(&(a.4 / a.3))
-            .then_with(|| a.1.id.cmp(&b.1.id))
-    });
-    println!(
-        "  over {LANDMARK_MOST:.1} times their real ground: {}",
-        over.len()
-    );
-    for (members, site, of, real, ground) in over {
-        println!(
-            "     {:>12?} {:6.0} m² real, model {ground:6.0} m² ({:.1} times), a group of {members}, {:?}",
-            of,
-            real,
-            ground / real,
-            site.id
-        );
     }
 }
 
@@ -5121,110 +4530,6 @@ impl<'a> Wanted<'a> {
     }
 }
 
-/// What the choice of a group of a village or a town needs, as `sides` measures it.
-struct RowChoice<'a> {
-    sites: &'a [Site],
-    /// The scale of the map, for the parts of a palace.
-    scale: &'a Scale,
-    assigned: &'a [Role],
-    beside: &'a [Option<SideFoot>],
-    touches: &'a [bool],
-    set: &'a ModelSet<'a>,
-    side_len: &'a BTreeMap<SideId, f64>,
-    density: f64,
-    seed: u64,
-}
-
-/// The chosen houses of one group that belong to a side of a street — the main buildings and landmarks, as [`choose`] and
-/// [`settle`] keep them, with the model of the plan — and how many of them have no model of the catalogue.
-fn wanted_of<'a>(group: &Group, choice: &RowChoice<'a>) -> (Vec<Wanted<'a>>, usize) {
-    let mut cands: Vec<Candidate> = Vec::new();
-    let mut models: Vec<Option<&'a BuildingModel>> = Vec::new();
-    let mut kinds: Vec<Category> = Vec::new();
-    for &i in &group.members {
-        let (Some(site), Some(role)) = (choice.sites.get(i), choice.assigned.get(i)) else {
-            continue;
-        };
-        let standing = Standing {
-            group: group.kind,
-            role: *role,
-        };
-        let touch = choice.touches.get(i).copied().unwrap_or(false);
-        let kind = category(site, group.kind, *role, false, touch);
-        let model = provisional(site, kind, standing, choice.set, choice.seed);
-        let rect = model.map_or(site.rect, |model| model.shape.rect);
-        cands.push(Candidate {
-            site: i,
-            role: *role,
-            wanted: false,
-            outline: Rect {
-                centre: site.rect.centre,
-                along: site.rect.along,
-                half: rect.half,
-            },
-            front_m: 2.0 * rect.half.0.max(rect.half.1),
-            foot: if *role == Role::Outbuilding {
-                None
-            } else {
-                choice.beside.get(i).and_then(Option::clone)
-            },
-        });
-        models.push(model);
-        kinds.push(kind);
-    }
-    let ground = built_up_m2(choice.sites, &group.members, &|_| false);
-    let budget = choice.density * ground;
-    let mut keeps = choose(&cands, choice.sites, budget, choice.side_len, MIN_GAP_M);
-    settle(
-        &mut keeps,
-        &cands,
-        choice.sites,
-        budget,
-        choice.side_len,
-        MIN_GAP_M,
-    );
-    let mut out = Vec::new();
-    let mut no_model = 0_usize;
-    for (at, cand) in cands.iter().enumerate() {
-        if !keeps.get(at).copied().unwrap_or(false) || cand.role == Role::Outbuilding {
-            continue;
-        }
-        let (Some(foot), Some(site)) = (cand.foot.as_ref(), choice.sites.get(cand.site)) else {
-            continue;
-        };
-        let kind = kinds.get(at).copied().unwrap_or(Category::House);
-        let built = match models.get(at).copied().flatten() {
-            Some(model) => Built::Model(model),
-            // a palace is no model of the catalogue: it stands as its parts, and as one item with them
-            None if kind == Category::Palace => {
-                let parts = palace(site, choice.scale, choice.set);
-                if parts.is_empty() {
-                    no_model += 1;
-                    continue;
-                }
-                Built::Palace(parts)
-            }
-            None => {
-                no_model += 1;
-                continue;
-            }
-        };
-        out.push(Wanted {
-            side: foot.side.clone(),
-            built,
-            site: cand.site,
-            along_m: foot.along_m,
-            away_m: foot.away_m,
-            wall: site.rect,
-            worth: worth(site.area_m2, cand.role == Role::Landmark, false),
-            row_house: kind == Category::RowHouse,
-            landmark: cand.role == Role::Landmark,
-            place: 0,
-        });
-    }
-    (out, no_model)
-}
-
 /// The way a house of a street found its place, for the figures of the run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Way {
@@ -5343,10 +4648,7 @@ fn rows_of(dir: &Path) -> Result<()> {
     let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
     let frame = MapGeo::new(&project)?;
     let inputs = inputs(dir, &project, &data, &frame)?;
-    let scale = &project.scale;
     let sites = &inputs.read.sites;
-    let found = groups(sites, scale);
-    let assigned = roles(sites, &found, scale);
     eprintln!("building the map");
     let stages = Stages {
         small_streets: true,
@@ -5361,70 +4663,74 @@ fn rows_of(dir: &Path) -> Result<()> {
     let catalog = BuildingCatalog::open(&tools.dayz_server, &tools.cache_dir)?;
     let models = catalog.models();
     let set = ModelSet::new(models);
-    let touches = touching(sites, &found, &assigned, scale);
-    // rule 5 of 6.6 first, as the build does: the sides are those of the roads it leaves
+    // the plan chooses: the rows take the choice, the feet and the models from it
+    let user = UserSites::default();
     let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
-    let (lots, _) = areas(&land_from(&data, frame.window(100.0)?), &frame);
-    let roads = split_rails(&inputs.graph).0;
-    let landmarks: Vec<SideId> = feet(sites, &found, &assigned, &roads, scale)
-        .iter()
-        .zip(&assigned)
-        .filter(|(_, role)| **role == Role::Landmark)
-        .filter_map(|(foot, _)| foot.as_ref().map(|foot| foot.side.clone()))
-        .collect();
-    let served = Served {
-        sites,
-        groups: &found,
-        chosen: &[],
-        classes: &inputs.classes,
-        scale,
-    };
-    let untouched = exempt(&lots, cell_m);
-    let mut changes = RoadChanges::default();
-    let count = narrow_blocks(
-        &inputs.graph,
-        &inputs.features,
-        &served,
-        &lots,
-        &landmarks,
-        &untouched,
-        &mut changes,
-    );
-    let after = apply(&inputs.graph, &changes);
+    let started = Instant::now();
+    let plan = plan_of(&inputs, &project, models, &user, cell_m);
+    let plan_s = started.elapsed().as_secs_f64();
+    let after = apply(&inputs.graph, &plan.changes);
     println!(
-        "rule 5 of 6.6: {} blocks, {} too narrow, {} stretches change; the sides are those of {} stretches",
-        count.blocks,
-        count.narrow,
-        changes.stretches.len(),
-        after.stretches.len()
+        "the plan in {plan_s:.3} s: {} stretches change, the handing out chose {} buildings back, {} sites got another model",
+        plan.changes.stretches.len(),
+        plan.raised,
+        plan.varied
     );
-    let beside = feet(sites, &found, &assigned, &after, scale);
-    let side_len = side_lengths(&after);
-    let choice = RowChoice {
-        sites,
-        scale,
-        assigned: &assigned,
-        beside: &beside,
-        touches: &touches,
-        set: &set,
-        side_len: &side_len,
-        density: project.buildings.density,
-        seed: project.buildings.seed,
-    };
+    let mut kind_of: BTreeMap<BuildingId, GroupKind> = BTreeMap::new();
+    for group in &plan.groups {
+        for &i in &group.members {
+            if let Some(site) = sites.get(i) {
+                kind_of.insert(site.id, group.kind);
+            }
+        }
+    }
+    let no_model = plan
+        .dropped
+        .iter()
+        .filter(|(id, why)| {
+            *why == DropReason::NoModel
+                && kind_of
+                    .get(id)
+                    .is_some_and(|kind| matches!(kind, GroupKind::Village | GroupKind::Town))
+        })
+        .count();
     let mut wanted: Vec<Wanted<'_>> = Vec::new();
     let mut places: Vec<&Group> = Vec::new();
-    let mut no_model = 0_usize;
-    for group in &found {
+    for group in &plan.groups {
         if !matches!(group.kind, GroupKind::Village | GroupKind::Town) {
             continue;
         }
-        let (mut houses, without) = wanted_of(group, &choice);
-        no_model += without;
-        for one in &mut houses {
-            one.place = places.len();
-        }
+        let place = places.len();
         places.push(group);
-        wanted.extend(houses);
+        for &i in &group.members {
+            let Some(Some(one)) = plan.chosen.get(i) else {
+                continue;
+            };
+            // a building the user put stands where the user put it, and an outbuilding is no house of a side
+            if one.put.is_some() || one.role == Role::Outbuilding {
+                continue;
+            }
+            let (Some(built), Some(foot), Some(site)) = (
+                one.built.as_ref(),
+                plan.feet.get(i).and_then(Option::as_ref),
+                sites.get(i),
+            ) else {
+                continue;
+            };
+            let landmark = one.role == Role::Landmark;
+            wanted.push(Wanted {
+                side: foot.side.clone(),
+                built: built.clone(),
+                site: i,
+                along_m: foot.along_m,
+                away_m: foot.away_m,
+                wall: site.rect,
+                worth: worth(site.area_m2, landmark, false),
+                row_house: one.category == Category::RowHouse,
+                landmark,
+                place,
+            });
+        }
     }
     println!(
         "villages and towns: {}; houses that want a place beside a street: {} ({} landmarks), {no_model} of the chosen without a model of the catalogue",
