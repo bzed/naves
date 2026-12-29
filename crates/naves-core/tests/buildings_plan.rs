@@ -15,15 +15,17 @@
 use std::collections::BTreeMap;
 
 use naves_core::buildings::{
-    BUILDING_PRESET, BuildingId, BuildingModel, Category, GROUP_M, Group, GroupKind, Landuse,
+    BUILDING_PRESET, BuildingId, BuildingModel, Category, Foot, GROUP_M, Group, GroupKind, Landuse,
     ModelSet, PalaceSize, Part, ReadSites, Role, Shape, Site, Standing, Style, UserSite, UserSites,
-    apart_m, category, groups, groups_at, neighbours, palace, provisional, read_sites, roles,
+    apart_m, category, feet, groups, groups_at, neighbours, palace, provisional, read_sites, roles,
     shorter, smaller, smaller_palace, stand_ins, touching, user_sites, vary, whole,
 };
+use naves_core::features::{Feature, Source, classify};
 use naves_core::flat::{Point, Rect};
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{OrphanedEdit, Override, PinnedEdit};
 use naves_core::project::{Project, Scale};
+use naves_core::roadnet::{RoadGraph, build_graph};
 use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
 
 #[path = "common/buildings.rs"]
@@ -2857,4 +2859,346 @@ fn an_orphan_with_a_gone_model_is_no_object() {
     assert_eq!(found.orphans.len(), 1, "the edit is still an orphan");
     assert_eq!(found.orphan_objects, Vec::new());
     assert_eq!(found.missing, [(gone, "dz/gone.p3d".to_string())]);
+}
+
+// The side of a street a building belongs to (design 6.3, rule 4).
+//
+// Positions are map metres east and north of the middle of the map; a distance from a wall to a road is a real one,
+// and a place along a street is a map one.
+
+/// A street of a village or a town.
+const STREET: &[(&str, &str)] = &[("highway", "residential")];
+/// A narrower street.
+const NARROW: &[(&str, &str)] = &[("highway", "tertiary")];
+/// A driveway: painted, and no stretch of the road graph.
+const DRIVEWAY: &[(&str, &str)] = &[("highway", "service"), ("service", "driveway")];
+
+/// A way as [`classify`] makes it from these tags.
+fn feature(n: i64, tags: &[(&str, &str)], nodes: &[i64], points: &[Point]) -> Feature {
+    Feature {
+        id: format!("osm/way/{n}/0"),
+        way_id: n,
+        source: Source::Osm,
+        kind: classify(&tags_of(tags)).expect("a way of the map"),
+        points: points.to_vec(),
+        nodes: nodes.to_vec(),
+    }
+}
+
+/// Two streets crossing at the middle of the map, drawn west to east and south to north.
+fn crossed_streets() -> Vec<Feature> {
+    vec![
+        feature(
+            1,
+            STREET,
+            &[1, 2, 3],
+            &[(-200.0, 0.0), (0.0, 0.0), (200.0, 0.0)],
+        ),
+        feature(
+            2,
+            STREET,
+            &[4, 2, 5],
+            &[(0.0, -200.0), (0.0, 0.0), (0.0, 200.0)],
+        ),
+    ]
+}
+
+/// The id of the stretch that way `n` is made of.
+fn stretch_of(graph: &RoadGraph, n: i64) -> String {
+    graph
+        .stretches
+        .iter()
+        .find(|s| s.made_of().contains(&n))
+        .expect("a stretch of the way")
+        .id
+        .clone()
+}
+
+/// The lowest way id of the ways the stretch `id` is made of.
+fn way_of(graph: &RoadGraph, id: &str) -> i64 {
+    graph
+        .stretches
+        .iter()
+        .find(|s| s.id == id)
+        .expect("a stretch")
+        .made_of()
+        .into_iter()
+        .min()
+        .expect("a way")
+}
+
+/// The place `along` metres from the start of the stretch `id`.
+fn at(graph: &RoadGraph, id: &str, along: f64) -> Point {
+    let s = graph
+        .stretches
+        .iter()
+        .find(|s| s.id == id)
+        .expect("a stretch");
+    let mut run = 0.0;
+    for pair in s.points.windows(2) {
+        let &[a, b] = pair else { continue };
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        if along <= run + length {
+            let t = if length > 0.0 {
+                ((along - run) / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            return (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+        }
+        run += length;
+    }
+    s.points.last().copied().expect("a stretch has points")
+}
+
+/// Whether two lengths agree to the centimetre.
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 0.01
+}
+
+/// A group of buildings of one place.
+fn group(kind: GroupKind, members: impl IntoIterator<Item = usize>) -> Group {
+    Group {
+        kind,
+        members: members.into_iter().collect(),
+    }
+}
+
+/// The sides of a village of these houses, by id, whatever order they came in.
+fn sides_of(sites: &[Site], ways: &[Feature], scale: &Scale) -> Vec<(BuildingId, Option<Foot>)> {
+    let found = groups(sites, scale);
+    let assigned = roles(sites, &found, scale);
+    let graph = build_graph(ways);
+    let mut out: Vec<(BuildingId, Option<Foot>)> = feet(sites, &found, &assigned, &graph, scale)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, foot)| Some((sites.get(i)?.id, foot)))
+        .collect();
+    out.sort_by_key(|(id, _)| *id);
+    out
+}
+
+#[test]
+fn a_corner_house_belongs_to_the_nearer_road() {
+    let ways = crossed_streets();
+    let graph = build_graph(&ways);
+    // 10 x 10 m, its walls 14 m from the east-west street and 15 m from the north-south one
+    let sites = [site(1, (20.0, 19.0), 10.0, 10.0, HOUSE)];
+    let found = [group(GroupKind::Village, [0])];
+    let assigned = vec![Role::Main];
+    let scale = Scale {
+        horizontal: 1.0,
+        height: 1.0,
+    };
+    let beside = feet(&sites, &found, &assigned, &graph, &scale);
+    let foot = beside[0].clone().expect("a side of the nearer street");
+    assert_eq!(way_of(&graph, &foot.side.stretch), 1, "the nearer road");
+    // wall to edge: 14 m to the middle of the 10 m street, less its half
+    assert!(near(foot.away_m, 9.0), "{}", foot.away_m);
+    let (x, y) = at(&graph, &foot.side.stretch, foot.along_m);
+    assert!(near(x, 20.0) && near(y, 0.0), "the foot at ({x}, {y})");
+    assert!(foot.side.left, "north of a street drawn west to east");
+}
+
+#[test]
+fn a_tie_goes_to_the_bigger_road() {
+    let scale = Scale {
+        horizontal: 1.0,
+        height: 1.0,
+    };
+    let sites = [site(1, (0.0, 0.0), 10.0, 10.0, HOUSE)];
+    let found = [group(GroupKind::Village, [0])];
+    let assigned = vec![Role::Main];
+    // a 10 m street 30 m north and a 7 m one 28.5 m south: both edges 20 m from a wall
+    let ways = [
+        feature(1, STREET, &[1, 2], &[(-200.0, 30.0), (200.0, 30.0)]),
+        feature(2, NARROW, &[3, 4], &[(-200.0, -28.5), (200.0, -28.5)]),
+    ];
+    let graph = build_graph(&ways);
+    let beside = feet(&sites, &found, &assigned, &graph, &scale);
+    let foot = beside[0].clone().expect("a side");
+    assert!(near(foot.away_m, 20.0), "{}", foot.away_m);
+    assert!(!foot.side.left, "south of the bigger street");
+    assert_eq!(foot.side.stretch, stretch_of(&graph, 1), "the bigger road");
+    // of two roads of one size the lower way id wins, whatever the order of the ways
+    let ways = [
+        feature(4, NARROW, &[3, 4], &[(-200.0, -28.5), (200.0, -28.5)]),
+        feature(3, NARROW, &[1, 2], &[(-200.0, 28.5), (200.0, 28.5)]),
+    ];
+    let graph = build_graph(&ways);
+    let beside = feet(&sites, &found, &assigned, &graph, &scale);
+    let foot = beside[0].clone().expect("a side");
+    assert_eq!(foot.side.stretch, stretch_of(&graph, 3), "the lower way id");
+}
+
+#[test]
+fn left_and_right_of_a_street() {
+    let ways = [feature(1, STREET, &[1, 2], &[(-200.0, 0.0), (200.0, 0.0)])];
+    let graph = build_graph(&ways);
+    let sites = [
+        site(1, (0.0, 20.0), 10.0, 10.0, HOUSE),
+        site(2, (0.0, -20.0), 10.0, 10.0, HOUSE),
+    ];
+    let found = [group(GroupKind::Village, [0, 1])];
+    let assigned = vec![Role::Main; 2];
+    let scale = Scale {
+        horizontal: 1.0,
+        height: 1.0,
+    };
+    let beside = feet(&sites, &found, &assigned, &graph, &scale);
+    let north = beside[0].clone().expect("a side");
+    let south = beside[1].clone().expect("a side");
+    assert_eq!(north.side.stretch, south.side.stretch);
+    assert!(north.side.left, "north of a street drawn west to east");
+    assert!(!south.side.left, "south of the same street");
+    // the graph draws a stretch from its lower node id, so a street drawn the other way has the same two sides
+    let ways = [feature(1, STREET, &[2, 1], &[(200.0, 0.0), (-200.0, 0.0)])];
+    let graph = build_graph(&ways);
+    assert_eq!(feet(&sites, &found, &assigned, &graph, &scale), beside);
+}
+
+#[test]
+fn the_side_ends_at_41_m_real() {
+    // a 10 m street in the middle, and a 10 x 10 m house north of it: 40 m from a wall to the edge of the street is a
+    // side, 41 m is the yard. At 1:2 the house stands at half the map metres, so its wall is twice as far in reality.
+    for (horizontal, yes, no) in [(1.0, 50.0, 51.0), (0.5, 25.0, 25.5)] {
+        let scale = Scale {
+            horizontal,
+            height: 1.0,
+        };
+        let ways = [feature(1, STREET, &[1, 2], &[(-200.0, 0.0), (200.0, 0.0)])];
+        let graph = build_graph(&ways);
+        let found = [group(GroupKind::Village, [0])];
+        let assigned = vec![Role::Main];
+        let sites = [site(1, (0.0, yes), 10.0, 10.0, HOUSE)];
+        let beside = feet(&sites, &found, &assigned, &graph, &scale);
+        let foot = beside[0]
+            .clone()
+            .unwrap_or_else(|| panic!("a side at {yes} m"));
+        assert!(near(foot.away_m, 40.0), "{horizontal}: {}", foot.away_m);
+        let sites = [site(1, (0.0, no), 10.0, 10.0, HOUSE)];
+        let beside = feet(&sites, &found, &assigned, &graph, &scale);
+        assert_eq!(beside[0], None, "{horizontal}: 41 m is the yard");
+    }
+}
+
+#[test]
+fn a_house_on_a_driveway_belongs_to_the_street() {
+    let ways = [
+        feature(1, STREET, &[1, 2], &[(-100.0, 0.0), (100.0, 0.0)]),
+        // a driveway from the street up to its house, painted and in no graph
+        feature(2, DRIVEWAY, &[3, 4], &[(15.0, 0.0), (15.0, 30.0)]),
+    ];
+    let graph = build_graph(&ways);
+    assert_eq!(graph.stretches.len(), 1, "a driveway is no stretch");
+    let sites = [site(1, (25.0, 30.0), 10.0, 10.0, HOUSE)];
+    let found = [group(GroupKind::Village, [0])];
+    let assigned = vec![Role::Main];
+    let scale = Scale {
+        horizontal: 1.0,
+        height: 1.0,
+    };
+    let beside = feet(&sites, &found, &assigned, &graph, &scale);
+    let foot = beside[0].clone().expect("a side of the street");
+    assert_eq!(foot.side.stretch, stretch_of(&graph, 1));
+    // 5 m from the driveway, 20 m from the edge of the street
+    assert!(near(foot.away_m, 20.0), "{}", foot.away_m);
+}
+
+#[test]
+fn farms_and_outbuildings_have_no_side() {
+    let scale = Scale {
+        horizontal: 1.0,
+        height: 1.0,
+    };
+    // three houses of a farm in a row, a street 20 m south of them
+    let sites = [
+        site(1, (0.0, 0.0), 10.0, 10.0, HOUSE),
+        site(2, (30.0, 0.0), 10.0, 10.0, HOUSE),
+        site(3, (60.0, 0.0), 10.0, 10.0, HOUSE),
+    ];
+    let ways = [feature(
+        1,
+        STREET,
+        &[1, 2],
+        &[(-100.0, -20.0), (200.0, -20.0)],
+    )];
+    let graph = build_graph(&ways);
+    let found = groups(&sites, &scale);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].kind, GroupKind::Farm);
+    let assigned = roles(&sites, &found, &scale);
+    let beside = feet(&sites, &found, &assigned, &graph, &scale);
+    assert_eq!(beside, [None, None, None], "a farm has no street sides");
+    // a village: its main buildings and a church get a side, a shed beside one does not
+    let mut sites: Vec<Site> = (0..9)
+        .map(|i| {
+            let east = 30.0 * f64::from(u32::try_from(i).unwrap());
+            site(i64::from(i) + 1, (east, 0.0), 10.0, 10.0, HOUSE)
+        })
+        .collect();
+    sites.push(site(20, (8.0, 12.0), 4.0, 4.0, &[("building", "shed")]));
+    sites.push(site(
+        21,
+        (120.0, 0.0),
+        20.0,
+        12.0,
+        &[("building", "church")],
+    ));
+    let ways = [feature(
+        1,
+        STREET,
+        &[1, 2],
+        &[(-100.0, -20.0), (300.0, -20.0)],
+    )];
+    let graph = build_graph(&ways);
+    let found = groups(&sites, &scale);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].kind, GroupKind::Village);
+    let assigned = roles(&sites, &found, &scale);
+    assert_eq!(assigned[9], Role::Outbuilding);
+    assert_eq!(assigned[10], Role::Landmark);
+    let beside = feet(&sites, &found, &assigned, &graph, &scale);
+    assert_eq!(beside[9], None, "a shed has no side");
+    assert!(beside[10].is_some(), "a landmark has one");
+    for (i, foot) in beside.iter().take(9).enumerate() {
+        assert!(foot.is_some(), "main building {i} has a side");
+    }
+}
+
+#[test]
+fn the_sides_do_not_depend_on_the_input_order() {
+    let ways = crossed_streets();
+    let mut sites: Vec<Site> = Vec::new();
+    for i in 0..11_i64 {
+        let east = 25.0 * f64::from(u32::try_from(i).unwrap()) - 100.0;
+        sites.push(site(i + 1, (east, 18.0), 10.0, 10.0, HOUSE));
+    }
+    sites.push(site(
+        20,
+        (60.0, -12.0),
+        12.0,
+        9.0,
+        &[("building", "school")],
+    ));
+    sites.push(site(21, (-30.0, -14.0), 8.0, 8.0, HOUSE));
+    let scale = Scale {
+        horizontal: 1.0,
+        height: 1.0,
+    };
+    let forward = sides_of(&sites, &ways, &scale);
+    let mut backward: Vec<Site> = sites.iter().rev().cloned().collect();
+    let turned: Vec<Feature> = ways.iter().rev().cloned().collect();
+    let back = sides_of(&backward, &turned, &scale);
+    assert_eq!(forward, back);
+    // and the same with another scale, where the rects stay as large as they are in reality
+    backward.reverse();
+    let scale = Scale {
+        horizontal: 0.5,
+        height: 1.0,
+    };
+    assert_eq!(
+        sides_of(&sites, &ways, &scale),
+        sides_of(&backward, &ways, &scale)
+    );
 }

@@ -29,6 +29,10 @@ use crate::surround::{BuiltLine, LineKind as BuiltLineKind, ring_contains, segme
 
 mod served;
 
+/// The search for the lines near a building, which the sides of the streets ask with another reach
+/// ([`super::feet`]).
+pub(crate) use served::Lines;
+
 pub use served::{
     Served, StreetClass, at_lots, driveways, exempt, farm_roads, service_roads, street_classes,
 };
@@ -855,7 +859,7 @@ pub fn in_colours(graph: &RoadGraph, colours: &Colours) -> RoadGraph {
 }
 
 /// The rectangle of a building at its real place.
-fn real_rect(site: &Site, horizontal: f64) -> Rect {
+pub(crate) fn real_rect(site: &Site, horizontal: f64) -> Rect {
     let (x, y) = site.rect.centre;
     Rect {
         centre: (x / horizontal, y / horizontal),

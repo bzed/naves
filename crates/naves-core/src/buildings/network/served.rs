@@ -204,21 +204,25 @@ struct Piece {
     ends: (Point, Point),
 }
 
-/// Lines at their real places, to ask which is near to a building.
-struct Lines(RTree<GeomWithData<Rectangle<[f64; 2]>, Piece>>);
+/// Lines at their real places, to ask which is near to a building. The side of a street a building belongs to asks the
+/// same question, with another reach ([`crate::buildings::feet`]).
+pub(crate) struct Lines(RTree<GeomWithData<Rectangle<[f64; 2]>, Piece>>);
 
 /// The place on a line that is nearest to a wall.
 #[derive(Clone, Copy)]
-struct Foot {
+pub(crate) struct Foot {
     /// In real metres.
-    away: f64,
+    pub(crate) away: f64,
     /// Along the line, in map metres.
-    at: f64,
+    pub(crate) at: f64,
 }
 
 impl Lines {
     /// `parts`: each line with its number and the part of it that is there.
-    fn new<'a>(parts: impl Iterator<Item = (usize, &'a [Point], Part)>, horizontal: f64) -> Lines {
+    pub(crate) fn new<'a>(
+        parts: impl Iterator<Item = (usize, &'a [Point], Part)>,
+        horizontal: f64,
+    ) -> Lines {
         let mut pieces = Vec::new();
         for (line, points, (from, to)) in parts {
             let mut run = from;
@@ -244,10 +248,10 @@ impl Lines {
         Lines(RTree::bulk_load(pieces))
     }
 
-    /// The lines within [`SERVED_M`] of a building at its real place, each with its nearest place.
-    fn near(&self, rect: &Rect) -> BTreeMap<usize, Foot> {
+    /// The lines within `reach` real metres of a building at its real place, each with its nearest place.
+    pub(crate) fn near(&self, rect: &Rect, reach: f64) -> BTreeMap<usize, Foot> {
         let mut feet: BTreeMap<usize, Foot> = BTreeMap::new();
-        let corners = rect.grown(SERVED_M).corners();
+        let corners = rect.grown(reach).corners();
         if !corners
             .iter()
             .all(|p| p.0.abs() <= LIMIT && p.1.abs() <= LIMIT)
@@ -258,7 +262,7 @@ impl Lines {
         for found in self.0.locate_in_envelope_intersecting(around) {
             let piece = &found.data;
             let (away, share) = foot(rect, piece.ends.0, piece.ends.1);
-            if away > SERVED_M {
+            if away > reach {
                 continue;
             }
             let own = Foot {
@@ -449,7 +453,7 @@ impl<'a> Network<'a> {
             .sites
             .iter()
             .map(|site| {
-                let near = lines.near(&real_rect(site, horizontal));
+                let near = lines.near(&real_rect(site, horizontal), SERVED_M);
                 let nearest = near.values().map(|f| f.away).fold(f64::INFINITY, f64::min);
                 near.into_iter()
                     .filter(|(_, f)| f.away <= nearest + SAME_M)
@@ -888,7 +892,7 @@ pub fn driveways(features: &[Feature], served: &Served, lots: &[LotArea], out: &
     for (_, site) in (served.sites.iter().enumerate()).filter(|(i, _)| served.is_chosen(*i)) {
         let rect = real_rect(site, horizontal);
         let nearest = |lines: &Lines| {
-            let near = lines.near(&rect).into_iter();
+            let near = lines.near(&rect, SERVED_M).into_iter();
             near.min_by(|a, b| a.1.away.total_cmp(&b.1.away).then(a.0.cmp(&b.0)))
         };
         let road = nearest(&near_roads).map_or(f64::INFINITY, |r| r.1.away);
