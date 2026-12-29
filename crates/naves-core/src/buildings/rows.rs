@@ -685,7 +685,7 @@ pub enum NoStand {
     NotANumber,
     /// There is no free part of the front within reach of its wish.
     NoPart,
-    /// Its part is too short for all of its houses.
+    /// Its part is too short for all of its houses, or the others push it too far from its wish.
     PartFull,
     /// The curve pulls its rectangle into its neighbour's, and the part is full even with the gap widened.
     Curve,
@@ -711,6 +711,7 @@ struct Want {
 /// Each faces the way [`best_yaw`] decides at its wished place, with its walls along the road; a house that moves along
 /// a curve turns with the road. Its wish is carried over to the front, and it goes to the part of the front nearest to
 /// it when that part lies within [`REACH_M`] of its wish; a house whose nearest part lies further off has no place.
+/// Nobody is pushed further than that from its wish inside a part either: the house furthest off gives way.
 /// A part that is too short for all of its houses gives its least worth to the nearest part with room — within the same
 /// reach, and only to a part it has not been in — else it is dropped, and the order of reality holds within a part and
 /// not across the holes of a front. Two houses nearer to each other than their gap (a curve pulls them together) are
@@ -914,7 +915,8 @@ fn hand_on(
 /// The part is solved with the usual gaps and with the distances evened out among its houses. Two houses that stand
 /// nearer to each other than their gap — a curve pulls the rectangles of a row together — are told apart by widening
 /// that pair's gap by what is missing, at the least a quarter of a metre, and solving the part again. When the part is
-/// full even then, the one with the less worth of the two goes. Each round widens a gap within a part of finite length,
+/// full even then, the one with the less worth of the two goes. A house that the others push further than [`REACH_M`]
+/// from its wish goes too, the furthest first. Each round widens a gap within a part of finite length,
 /// so the work ends.
 fn solution(
     list: &[usize],
@@ -943,7 +945,20 @@ fn solution(
             return Err(full(NoStand::PartFull));
         };
         let Some((k, more)) = too_near(list, &found, houses, wants, &away, front) else {
-            return Ok((found, away));
+            // a crowd may push a house further along the part than it may go: the one furthest off gives way
+            let furthest = list
+                .iter()
+                .zip(&found)
+                .filter_map(|(&i, at)| Some((i, (at - want_at(i, wants)?.at_m).abs())))
+                .filter(|&(_, off)| off > REACH_M + 1e-9)
+                .max_by(|a, b| {
+                    a.1.total_cmp(&b.1)
+                        .then_with(|| order_of(b.0, a.0, wants, houses))
+                });
+            return match furthest {
+                Some((i, _)) => Err((i, NoStand::PartFull)),
+                None => Ok((found, away)),
+            };
         };
         // a wider front answers only in part on a curve: the chord of a bend grows with less than the front does, so
         // the gap is widened by a quarter each round on top of what is missing

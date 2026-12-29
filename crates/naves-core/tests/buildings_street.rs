@@ -1185,8 +1185,13 @@ proptest! {
             let wish = one.house.along_m;
             let foot = front.foot(wish).unwrap_or(f64::NAN);
             let at = along_of(bed.built(), *centre);
+            // the reach is measured along the front, `at` along the middle of the road: beside a bend the two differ by
+            // the turn times the distance between them
+            let turn: f64 = bends.iter().map(|bend| bend.abs()).sum();
+            let on = along_point(bed.built(), at);
+            let bend_m = turn * (centre.0 - on.0).hypot(centre.1 - on.1);
             prop_assert!(
-                (at - foot).abs() <= 60.0 + 1.0,
+                (at - foot).abs() <= 60.0 + 1.0 + bend_m,
                 "the house {} stays within 60 m of its foot {}: {}",
                 i,
                 foot,

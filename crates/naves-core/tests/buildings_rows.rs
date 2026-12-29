@@ -1373,6 +1373,40 @@ fn a_house_goes_at_most_60_m_along_the_street() {
 }
 
 #[test]
+fn a_crowd_pushes_no_house_further_than_60_m() {
+    // eight houses that all belong to the east end of a street: side by side they reach more than 60 m back from it
+    let bed = straight();
+    let front = bed.front(1, true).expect("a front");
+    let space = bed.space();
+    let shape = model(10.0, 8.0);
+    let far = front.length_m();
+    let houses: Vec<RowHouse<'_>> = (0..8_u32)
+        .map(|k| {
+            house(
+                &shape,
+                far - f64::from(k) * 0.1,
+                4.0,
+                100.0 - f64::from(k),
+                false,
+            )
+        })
+        .collect();
+    let stands = row(&houses, &front, &space);
+    let mut standing = 0;
+    for (one, stand) in houses.iter().zip(&stands) {
+        let Ok(stand) = stand else { continue };
+        let foot = front.foot(one.along_m).expect("a foot");
+        assert!(
+            (stand.at_m - foot).abs() <= 60.0 + 1e-6,
+            "a house of {foot} stands at {}",
+            stand.at_m
+        );
+        standing += 1;
+    }
+    assert!((4..8).contains(&standing), "{standing} stand: {stands:?}");
+}
+
+#[test]
 fn the_real_distances_decide_whether_neighbours_are_evened_out() {
     // 5.5 m and 30 m are more than 5 m apart in reality, though the second is held to 10 m
     let bed = straight();
