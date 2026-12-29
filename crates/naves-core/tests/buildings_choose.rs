@@ -296,6 +296,17 @@ impl Group {
             .sum()
     }
 
+    /// What the buildings that stay cover, in square metres of their outlines.
+    fn kept_all_m2(&self, chosen: &[bool]) -> f64 {
+        (0..self.cands.len())
+            .filter(|&i| chosen[i])
+            .map(|i| {
+                let half = self.cands[i].outline.half;
+                4.0 * half.0 * half.1
+            })
+            .sum()
+    }
+
     /// What all buildings cover, in square metres of their outlines.
     fn all_m2(&self) -> f64 {
         (0..self.cands.len())
@@ -654,7 +665,8 @@ fn settle_hands_out_the_rest_once() {
         "before settle: {chosen:?}"
     );
 
-    // with 36 m² more of main part only the 6 x 6 m one comes back: it is the only one the budget holds
+    // 120 m² more than what stays: the one whose loss costs most comes back first (20 x 11 = 220 against 6 x 13 = 78)
+    // and leaves 20 m², too little for the small one
     let mut again = chosen.clone();
     settle(
         &mut again,
@@ -665,12 +677,11 @@ fn settle_hands_out_the_rest_once() {
         GAP_M,
     );
     assert!(
-        !again[0] && again[1] && again[2] && again[3] && again[4],
+        again[0] && !again[1] && again[2] && again[3] && again[4],
         "the small budget: {again:?}"
     );
 
-    // with 136 m² more the one whose loss costs most comes back first (10 * 11 = 110 against 6 * 13 = 78), then the
-    // small one; then the part is used and nothing else comes back
+    // with 245 m² more both come back, the greater loss first, and then the budget is used
     let mut again = chosen.clone();
     settle(
         &mut again,
@@ -683,6 +694,157 @@ fn settle_hands_out_the_rest_once() {
     assert!(
         again.iter().all(|&kept| kept),
         "the bigger budget: {again:?}"
+    );
+}
+
+#[test]
+fn settle_gives_an_outbuilding_back() {
+    // a chapel with a 10 x 10 m house 4 m in front of it (crowded, so the house may go) and the 5 x 8 m shed of the
+    // house 27 m on the other side, further than 25 m from the chapel: in a group of nothing the house goes, and its
+    // shed goes with it, as no main building stands within 25 m of it.
+    let mut group = Group::new();
+    group.add(1, (0.0, 14.0), 10.0, 10.0, Role::Landmark);
+    group.add(2, (0.0, 0.0), 10.0, 10.0, Role::Main);
+    group.add(3, (0.0, -22.0), 5.0, 8.0, Role::Outbuilding);
+    let chosen = group.pick(0.0);
+    assert_eq!(chosen, vec![true, false, false], "before settle");
+
+    // a group of 300 m² holds all three: the house comes back and, once more by rule 6, its shed with it
+    let mut again = chosen.clone();
+    settle(
+        &mut again,
+        &group.cands,
+        &group.sites,
+        300.0,
+        &group.side_len,
+        GAP_M,
+    );
+    assert_eq!(again, vec![true, true, true], "after settle");
+}
+
+#[test]
+fn a_group_that_has_room_keeps_its_outbuildings() {
+    // two 10 x 10 m houses and two 5 x 8 m sheds each, 360 m² of outline in a group of 600 m²: under its budget, so
+    // only "at most two each" holds and no part of the budget is any limit.
+    let mut group = Group::new();
+    group.add(1, (0.0, 0.0), 10.0, 10.0, Role::Main);
+    group.add(2, (30.0, 0.0), 10.0, 10.0, Role::Main);
+    for (n, (east, north)) in [(0.0, -9.0), (-8.0, -9.0), (30.0, -9.0), (38.0, -9.0)]
+        .into_iter()
+        .enumerate()
+    {
+        group.add(
+            i64::try_from(n).unwrap() + 3,
+            (east, north),
+            5.0,
+            8.0,
+            Role::Outbuilding,
+        );
+    }
+    let chosen = group.pick(600.0);
+    assert!(chosen.iter().all(|&kept| kept), "before settle: {chosen:?}");
+    let mut again = chosen.clone();
+    settle(
+        &mut again,
+        &group.cands,
+        &group.sites,
+        600.0,
+        &group.side_len,
+        GAP_M,
+    );
+    assert!(
+        again.iter().all(|&kept| kept),
+        "settle took outbuildings from a group that has room: {again:?}"
+    );
+}
+
+#[test]
+fn the_parts_lend_to_each_other() {
+    // ten 10 x 10 m houses wall to wall (1000 m²) and one shed of 40 m², in a group of 1000 m²: the main part of 800 m²
+    // holds eight houses and the shed takes 40 of its 200 m². What the outbuildings cannot use goes to the main
+    // buildings after the choice: the whole budget of 1000 m² holds nine houses and the shed (940 m²).
+    let mut group = Group::new();
+    for n in 0..10 {
+        let east = 10.0 * f64::from(n) + 5.0;
+        group.add(i64::from(n) + 1, (east, -10.0), 10.0, 10.0, Role::Main);
+    }
+    group.add(11, (5.0, -22.0), 5.0, 8.0, Role::Outbuilding);
+    let chosen = group.pick(1000.0);
+    assert_eq!(
+        group.kept(&chosen, Role::Main).len(),
+        8,
+        "before settle: {chosen:?}"
+    );
+    let mut again = chosen.clone();
+    settle(
+        &mut again,
+        &group.cands,
+        &group.sites,
+        1000.0,
+        &group.side_len,
+        GAP_M,
+    );
+    assert_eq!(
+        group.kept(&again, Role::Main).len(),
+        9,
+        "the outbuilding's unused part was not lent: {again:?}"
+    );
+    assert!(again[10], "the shed went: {again:?}");
+}
+
+#[test]
+fn a_yard_house_on_another_ones_place_comes_back_once() {
+    // two 10 x 10 m houses on the same place, of which one stays: the one that is out comes back for its lost ground,
+    // but not onto the place of the one that stays — a yard has no order, so its outline must keep the 4 m gap.
+    let mut group = Group::new();
+    group.add(1, (0.0, 0.0), 10.0, 10.0, Role::Main);
+    group.add(2, (0.0, 0.0), 10.0, 10.0, Role::Main);
+    let chosen = group.pick(0.0);
+    assert_eq!(chosen, vec![true, false], "before settle");
+    let mut again = chosen.clone();
+    settle(
+        &mut again,
+        &group.cands,
+        &group.sites,
+        300.0,
+        &group.side_len,
+        GAP_M,
+    );
+    assert_eq!(again, vec![true, false], "after settle");
+}
+
+#[test]
+fn a_house_on_a_street_comes_back_by_its_length() {
+    // three 10 x 10 m houses on 4 m of street apart, the first two on each other's place after the choice; a street has
+    // an order and the rows are moved along it later, so the length of the side decides and not the outlines.
+    let mut group = Group::new();
+    for (n, along) in [6.0, 8.0, 10.0].into_iter().enumerate() {
+        group.on(
+            i64::try_from(n).unwrap() + 1,
+            (along, -8.0),
+            10.0,
+            10.0,
+            Role::Main,
+            "s",
+            along,
+        );
+    }
+    group.len("s", 100.0);
+    let chosen = group.pick(0.0);
+    assert_eq!(chosen, vec![false, false, true], "before settle");
+    let mut again = chosen.clone();
+    settle(
+        &mut again,
+        &group.cands,
+        &group.sites,
+        300.0,
+        &group.side_len,
+        GAP_M,
+    );
+    assert_eq!(
+        again,
+        vec![true, true, true],
+        "a street side comes back by its length"
     );
 }
 
@@ -914,6 +1076,62 @@ proptest! {
         let mains = group.kept(&chosen, Role::Main).len() + group.kept(&chosen, Role::Landmark).len();
         prop_assert!(sheds.len() <= 2 * mains, "{} outbuildings for {mains} buildings", sheds.len());
 
+        // rule 8: settle after the choice keeps the same promises, and hands out the rest once
+        let mut settled = chosen.clone();
+        settle(
+            &mut settled,
+            &group.cands,
+            &group.sites,
+            budget,
+            &group.side_len,
+            GAP_M,
+        );
+        for (n, cand) in group.cands.iter().enumerate() {
+            if cand.role == Role::Landmark || cand.wanted {
+                prop_assert!(settled[n], "a landmark or a wanted one went in settle: {n}");
+            }
+        }
+        for stretch in SIDES {
+            let on_side: Vec<usize> = (0..group.cands.len())
+                .filter(|&i| {
+                    settled[i]
+                        && group.cands[i].role != Role::Outbuilding
+                        && group.cands[i].foot.as_ref().is_some_and(|f| f.side.stretch == stretch)
+                })
+                .collect();
+            if on_side.is_empty() {
+                continue;
+            }
+            let only_always = on_side
+                .iter()
+                .all(|&i| group.cands[i].role == Role::Landmark || group.cands[i].wanted);
+            let len = group.side_len[&SideId { stretch: stretch.to_string(), left: true }];
+            let holds = group.length_of(&settled, stretch);
+            prop_assert!(
+                holds <= len + 1e-6 || only_always,
+                "after settle side {stretch} holds {holds} m of {len} m"
+            );
+        }
+        // over the budget only if the choice left it so
+        let after = group.kept_all_m2(&settled);
+        if after > budget + 1e-6 {
+            prop_assert!(
+                group.kept_all_m2(&chosen) > budget + 1e-6,
+                "settle took the group over its budget: {after} against {budget}"
+            );
+        }
+        let sheds: Vec<usize> = (0..group.cands.len())
+            .filter(|&i| {
+                settled[i] && group.cands[i].role == Role::Outbuilding && !group.cands[i].wanted
+            })
+            .collect();
+        let mains = group.kept(&settled, Role::Main).len() + group.kept(&settled, Role::Landmark).len();
+        prop_assert!(
+            sheds.len() <= 2 * mains,
+            "{} outbuildings for {mains} buildings after settle",
+            sheds.len()
+        );
+
         // rule 9: the answer does not depend on the order of the candidates
         let mut back = Group::new();
         for n in (0..plan.len()).rev() {
@@ -936,12 +1154,34 @@ proptest! {
             back.len(SIDES[n], m);
         }
         let reversed = back.pick(budget);
+        let mut back_settled = reversed.clone();
+        settle(
+            &mut back_settled,
+            &back.cands,
+            &back.sites,
+            budget,
+            &back.side_len,
+            GAP_M,
+        );
         let mut one: Vec<i64> = (0..group.cands.len())
             .filter(|&i| chosen[i])
             .map(|i| group.number(i))
             .collect();
         let mut other: Vec<i64> = (0..back.cands.len())
             .filter(|&i| reversed[i])
+            .map(|i| back.number(i))
+            .collect();
+        one.sort_unstable();
+        other.sort_unstable();
+        prop_assert_eq!(one, other);
+
+        // and what settle makes of them too
+        let mut one: Vec<i64> = (0..group.cands.len())
+            .filter(|&i| settled[i])
+            .map(|i| group.number(i))
+            .collect();
+        let mut other: Vec<i64> = (0..back.cands.len())
+            .filter(|&i| back_settled[i])
             .map(|i| back.number(i))
             .collect();
         one.sort_unstable();

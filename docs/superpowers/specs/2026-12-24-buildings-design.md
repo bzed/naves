@@ -143,7 +143,7 @@ Villages and towns, each group for itself:
    its own shed does not count. When no such
    building is left the thinning stops, even above the budget. A loose settlement thus loses nothing, whatever the formula says about it.
 3. Landmarks are chosen first and count against the budget, but none is left out for it.
-4. Of the rest, 80 % of the ground is for main buildings and 20 % for outbuildings, as on the official maps (17 to 22 % in villages and cities).
+4. Of the rest, 80 % of the ground is for main buildings and 20 % for outbuildings, as on the official maps (17 to 22 % in villages and cities); while both have takers, so what one of the two parts cannot use the other may take when the rest of the budget is handed out (6.3).
 5. Each street side gets a part of the main budget in proportion to the real ground area of its buildings, but never more than its length can hold
    (6.7). What it cannot use goes to the others.
 6. Within a street side buildings go one at a time until it fits: the one whose loss hurts least. The cost of a loss is the **square root** of its area times the gap it would leave
@@ -154,9 +154,9 @@ What these rules leave open, `buildings/choose.rs` decides so:
 
 - **What the length of a side holds** is a number of square metres: the outline of the largest set of its main buildings that its length holds once the landmarks and the wanted ones have taken their fronts and the gaps, the smallest fronts first. A side gets no more than that, and no more than its own buildings cover.
 - **The gap a loss leaves** (rule 6) runs to the ends of the side for the first and the last of a row; in a yard, which has no order, it is twice the distance to the nearest main building that stays.
-- **The two parts** (rule 4) hold only while the group is over its budget. Under it, only the two outbuildings of rule 7 bind; a side that nobody can leave any more keeps more than its part and the group stays over its budget, which is the rule and not an error.
-- **A distance between two buildings** — the 10 m of rule 2 and the 25 m of rule 7 — is the one between their outlines at their scaled places, as the map shows it; the areas are the real ones.
-- **After the final sides** (6.3): a side longer than its street loses by rule 5 first, then what is free of the budget goes to the main buildings that are out, the one whose loss costs most first and, of two equal ones, the higher id as when one goes, while the budget and the length of its side hold it; then the outbuildings are chosen once more by rule 7.
+- **The two parts** (rule 4) hold while both have takers: a group under its budget has no part limits at all, only the two outbuildings of rule 7, and a side that nobody can leave any more keeps more than its part and stays over its budget, which is the rule and not an error.
+- **A distance between two buildings** — the 10 m of rule 2 and the 25 m of rule 7 — is the one between their outlines at their scaled places, as the map shows it; the budget counts the outlines of the models, the shares and the costs the real ground.
+- **After the final sides** (6.3): a side longer than its street loses by rule 5 first; then the outbuildings stand beside the main buildings that stay, up to 20 % of the rest; then the main buildings that are out come back, the one whose loss costs most first and, of two equal ones, the higher id as when one goes, while the whole group stays within its budget and the place of its side holds them — the length of the street for a row, which is moved along it later, and the 4 m gap to every main building and landmark that stays in a yard, which has no order; then the outbuildings stand once more, beside the main buildings that came back.
 
 Measured on the example with rules 1 and 2, where any building within 10 m counted (with rule 2 as written a little more will stay): at 1:2 towns go from 56 to about 15 % covered ground and villages from 43 to 15 % (medians), so **about a quarter of the built ground of a town and a third of a
 village stays**. At 1:1 towns go from 22 to 15 %.

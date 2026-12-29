@@ -360,9 +360,10 @@ pub struct Candidate {
 /// main building that stays, at most two of it, the nearest first, until 20 % of the budget is used (rule 6). When the
 /// group is under its budget, nothing goes for it (rule 7).
 ///
-/// Every length and area is that of the map; the areas of a building are the real ones. A building of which a number is
-/// not finite, or beyond [`LIMIT`], goes unless it is a landmark or the user asked for it (rule 9), and the answer does
-/// not depend on the order of `cands`.
+/// The budget counts the outlines of the provisional models, in square metres of the map; the shares of the sides and
+/// the cost of a loss count the real ground of the buildings. A building of which a number is not finite, or beyond
+/// [`LIMIT`], goes unless it is a landmark or the user asked for it (rule 9), and the answer does not depend on the
+/// order of `cands`.
 #[must_use]
 pub fn choose(
     cands: &[Candidate],
@@ -569,11 +570,16 @@ impl<'a> Choice<'a> {
         }
     }
 
-    /// How many of the buildings near each candidate stay.
+    /// How many of the buildings near each candidate stay: a group that comes with some of them already out starts
+    /// with fewer.
     fn count_crowd(&mut self) {
         for (i, list) in self.near.iter().enumerate() {
+            let stays = list
+                .iter()
+                .filter(|&&j| self.keeps.get(j).copied().unwrap_or(false))
+                .count();
             if let Some(slot) = self.crowd.get_mut(i) {
-                *slot = list.len();
+                *slot = stays;
             }
         }
     }
@@ -953,14 +959,6 @@ impl<'a> Choice<'a> {
             .sum()
     }
 
-    /// What the main buildings that may go and stay cover, in square metres of the map.
-    fn main_m2(&self) -> f64 {
-        (0..self.cands.len())
-            .filter(|&i| self.keeps.get(i).copied().unwrap_or(false) && self.may_go(i))
-            .map(|i| self.area(i))
-            .sum()
-    }
-
     /// How long each side is, from the lengths of the streets.
     fn lengths(&mut self, side_len_m: &BTreeMap<SideId, f64>) {
         for side in &mut self.sides {
@@ -987,7 +985,7 @@ impl<'a> Choice<'a> {
             }
         }
         self.thin_length();
-        self.outbuildings(if under { f64::INFINITY } else { out });
+        self.outbuildings(if under { f64::INFINITY } else { out }, f64::INFINITY);
     }
 
     /// Takes the cheapest loss of a side until what is left of its main buildings fits its share (rule 4).
@@ -1059,8 +1057,11 @@ impl<'a> Choice<'a> {
     }
 
     /// Keeps the outbuildings of rule 6: beside a main building that stays, within [`BESIDE_M`], at most
-    /// [`BESIDE_EACH`] of it, the nearest first, until `out_budget_m2` is used.
-    fn outbuildings(&mut self, out_budget_m2: f64) {
+    /// [`BESIDE_EACH`] of it, the nearest first, until `share_m2` is used and while the whole group stays within
+    /// `whole_m2` — the whole budget bounds what comes back, never what already stands, as a group over its budget
+    /// keeps what it has (rule 7). One that is out is looked at too, so that it comes back beside a main building that
+    /// is in.
+    fn outbuildings(&mut self, share_m2: f64, whole_m2: f64) {
         let mains: Vec<usize> = (0..self.cands.len())
             .filter(|&i| {
                 self.keeps.get(i).copied().unwrap_or(false)
@@ -1072,10 +1073,7 @@ impl<'a> Choice<'a> {
             .collect();
         let mut plan: Vec<(f64, usize, usize)> = Vec::new();
         for (i, cand) in self.cands.iter().enumerate() {
-            if cand.role != Role::Outbuilding
-                || self.always(i)
-                || !self.keeps.get(i).copied().unwrap_or(false)
-            {
+            if cand.role != Role::Outbuilding || self.always(i) {
                 continue;
             }
             if !self.ok(i) {
@@ -1107,11 +1105,19 @@ impl<'a> Choice<'a> {
         plan.sort_by(|a, b| a.0.total_cmp(&b.0).then(self.id(a.1).cmp(&self.id(b.1))));
         let mut each: BTreeMap<usize, usize> = BTreeMap::new();
         let mut used = 0.0;
+        // what the group covers now; one that goes frees its ground, so the sum only ever errs on the safe side
+        let mut whole = self.total_m2();
         for (_, i, m) in plan {
             let count = each.entry(m).or_default();
-            if *count < BESIDE_EACH && used + self.area(i) <= out_budget_m2 {
+            let stays = self.keeps.get(i).copied().unwrap_or(false);
+            let add = if stays { 0.0 } else { self.area(i) };
+            if *count < BESIDE_EACH
+                && used + self.area(i) <= share_m2 + SAME_M
+                && (stays || whole + add <= whole_m2 + SAME_M)
+            {
                 *count += 1;
                 used += self.area(i);
+                whole += add;
                 self.put_in(i);
             } else {
                 self.take_out(i);
@@ -1119,7 +1125,7 @@ impl<'a> Choice<'a> {
         }
     }
 
-    /// Whether the side of `i` still holds `i` once it is in (rule 8).
+    /// Whether the side of `i` still holds `i` once it is in (rule 8): the fronts and the gaps of its street.
     fn side_holds(&self, i: usize) -> bool {
         let Some(&(at, _)) = self.where_of.get(i).and_then(Option::as_ref) else {
             return true;
@@ -1139,14 +1145,50 @@ impl<'a> Choice<'a> {
         self.length_of(side) + add <= len + SAME_M
     }
 
-    /// Rule 8: a side longer than its street loses by rule 5, then what is free of the main budget goes back to the
-    /// main buildings that are out, the one whose loss costs most first, and the outbuildings are chosen again.
+    /// Whether the place of `i` holds it once it is in (rule 8). A street side is a row that is moved along its
+    /// stretch later, so its length decides. A yard has no order: there the outline of `i` has to keep the gap of
+    /// [`Choice::gap_m`] to every main building and landmark that stays.
+    fn place_holds(&self, i: usize) -> bool {
+        let Some(cand) = self.cands.get(i) else {
+            return false;
+        };
+        if cand.foot.is_some() {
+            return self.side_holds(i);
+        }
+        for (j, other) in self.cands.iter().enumerate() {
+            if j == i
+                || other.role == Role::Outbuilding
+                || !self.keeps.get(j).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            if apart(&cand.outline, &other.outline) < self.gap_m - SAME_M {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Rule 8: a side longer than its street loses by rule 5, then the outbuildings beside the main buildings that
+    /// stay, then the main buildings that are out come back, the one whose loss costs most first, while the whole
+    /// group stays within its budget and the place of its side holds it, and then the outbuildings once more for the
+    /// main buildings that came back. A group under its budget has no part limits (rule 7).
     fn hand_out(&mut self, budget_m2: f64, side_len_m: &BTreeMap<SideId, f64>) {
         self.lengths(side_len_m);
+        // (a) rule 5
         self.thin_length();
-        let (main, out) = self.budgets(budget_m2);
+        let (_, out) = self.budgets(budget_m2);
+        // (b) the outbuildings beside the main buildings that stay, within the budget like (d)
+        let share = if self.total_m2() <= budget_m2 {
+            f64::INFINITY
+        } else {
+            out
+        };
+        self.outbuildings(share, budget_m2);
+        // (c) the main buildings that are out come back while the whole group stays within the budget (rule 4: what
+        // one part cannot use, the other may)
         loop {
-            let free = main - self.main_m2();
+            let free = budget_m2 - self.total_m2();
             if free.is_nan() || free <= 0.0 {
                 break;
             }
@@ -1156,13 +1198,11 @@ impl<'a> Choice<'a> {
                     continue;
                 }
                 // a building of no ground changes no figure, and the handing out would not end
-                if self.area(i) <= 0.0 || self.area(i) > free || !self.side_holds(i) {
+                if self.area(i) <= 0.0 || self.area(i) > free + SAME_M || !self.place_holds(i) {
                     continue;
                 }
+                // an endless cost is the greatest there is: a building alone in its yard gives up the most
                 let cost = self.cost(i);
-                if !cost.is_finite() {
-                    continue;
-                }
                 let better = best.is_none_or(|(most, other)| {
                     cost.total_cmp(&most).is_gt()
                         || (cost.total_cmp(&most).is_eq() && self.id(i) > self.id(other))
@@ -1176,7 +1216,14 @@ impl<'a> Choice<'a> {
             };
             self.put_in(i);
         }
-        self.outbuildings(out);
+        // (d) the outbuildings once more, for the main buildings of (c), within the budget
+        let (_, out) = self.budgets(budget_m2);
+        let share = if self.total_m2() <= budget_m2 {
+            f64::INFINITY
+        } else {
+            out
+        };
+        self.outbuildings(share, budget_m2);
     }
 }
 
