@@ -27,12 +27,14 @@ use crate::roadnet::{
 };
 use crate::surround::{BuiltLine, LineKind as BuiltLineKind, ring_contains, segment_distance};
 
+mod narrow;
 mod served;
 
 /// The search for the lines near a building, which the sides of the streets ask with another reach
 /// ([`super::feet`]).
 pub(crate) use served::Lines;
 
+pub use narrow::{NARROW_M, NarrowBlocks, narrow_blocks};
 pub use served::{
     Served, StreetClass, at_lots, driveways, exempt, farm_roads, service_roads, street_classes,
 };

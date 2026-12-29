@@ -23,10 +23,12 @@ use super::models::{
     ModelSet, Standing, category, palace, provisional, tags_make_a_house, touching, vary,
 };
 use super::network::{
-    RoadChanges, Served, StreetClass, at_lots, driveways, exempt, farm_roads, service_roads,
+    RoadChanges, Served, StreetClass, at_lots, driveways, exempt, farm_roads, narrow_blocks,
+    service_roads,
 };
 use super::place::Built;
 use super::read::{ReadSites, Site};
+use super::sides::{SideId, feet};
 use super::{BuildingId, BuildingModel, Category};
 use crate::catalog::same_model;
 use crate::features::Feature;
@@ -239,7 +241,7 @@ fn dwellings(sites: &[Site], groups: &[Group], roles: &[Role], touches: &[bool])
     dwelling
 }
 
-/// What the choice does to the roads (design 6.6, rules 2 to 4), in the order the rules need.
+/// What the choice does to the roads (design 6.6, rules 2 to 5), in the order the rules need.
 ///
 /// Every building that is placed counts as chosen, and so does every member of a group that is [`DropReason::NotYet`]:
 /// the roads and the driveways of villages and towns stay as they are until their buildings are chosen.
@@ -247,6 +249,7 @@ fn road_changes(
     input: &PlanInput,
     sites: &[Site],
     groups: &[Group],
+    roles: &[Role],
     chosen: &[Option<Chosen>],
     not_yet: &[bool],
 ) -> RoadChanges {
@@ -267,6 +270,26 @@ fn road_changes(
         at_lots(input.lots, input.cell_m),
     );
     let mut changes = RoadChanges::default();
+    // design 6.3 rule 4 (a): the blocks too narrow for houses come before the choice, because every side needs the
+    // roads as that rule leaves them. It needs the streets and the sides of the landmarks, nothing else. Task 20 turns
+    // the villages and towns on; until then `not_yet` names every member of one and the rule keeps its hands off.
+    if !not_yet.contains(&true) {
+        let landmarks: Vec<SideId> = feet(sites, groups, roles, input.graph, input.scale)
+            .into_iter()
+            .zip(roles)
+            .filter(|(_, role)| **role == Role::Landmark)
+            .filter_map(|(foot, _)| foot.map(|foot| foot.side))
+            .collect();
+        // what it found is for the report of a build, not for the plan
+        let _figures = narrow_blocks(
+            input.graph,
+            input.features,
+            &served,
+            &landmarks,
+            &untouched,
+            &mut changes,
+        );
+    }
     farm_roads(input.graph, &served, &untouched, &at_lots, &mut changes);
     driveways(input.features, &served, input.lots, &mut changes);
     service_roads(
@@ -440,7 +463,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
             entry.built = Some(Built::Model(model));
         }
     }
-    let changes = road_changes(input, sites, &groups, &chosen, &not_yet);
+    let changes = road_changes(input, sites, &groups, &roles, &chosen, &not_yet);
     dropped.sort_by_key(|(id, _)| *id);
     BuildingPlan {
         chosen,

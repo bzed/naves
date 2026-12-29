@@ -693,15 +693,19 @@ pub fn settle(chosen: &mut [bool], cands: &[Candidate], sites: &[Site], budget_m
 
 ### Task 18: Blocks too narrow for houses
 
-**Files:** modify `buildings/network.rs`; test `buildings_roads.rs`.
+**Files:** create `buildings/network/narrow.rs`, modify `buildings/network.rs`, `buildings/network/served.rs`, `netclean/face.rs`, `buildings/plan.rs`; test `buildings_roads.rs`; `building-check sides` measures it.
 
-**Interfaces, produces:** `pub fn narrow_blocks(graph: &RoadGraph, served: &Served, landmarks: &[usize], exempt: &dyn Fn(&Stretch) -> bool, out: &mut RoadChanges)`.
+**Interfaces, produces:** `pub fn narrow_blocks(graph: &RoadGraph, features: &[Feature], served: &Served, landmarks: &[SideId], exempt: &dyn Fn(&Stretch) -> bool, out: &mut RoadChanges) -> NarrowBlocks`, `pub const NARROW_M: f64 = 16.0`, `pub struct NarrowBlocks { blocks, narrow, taken, kept }` for the report. `netclean::face::free_radius_of` is the walk of one face generalized to a block of several.
 
-- Blocks are the inner faces of the graph's drivable stretches (reuse `netclean::face`) that hold a centre of a village or town building. Width = twice `netclean::face::free_radius` (it takes the half widths off). Under 16 m: of the small stretches between this block and another one, without a landmark's foot, the least important goes
-  (service, living street, residential, unclassified, tertiary; then shorter; then higher id), and the two blocks are one. Narrowest block first; again until none is left.
+- Blocks are the inner faces of the graph's drivable stretches (reuse `netclean::face`) that hold a centre of a village or town building. Width = twice `netclean::face::free_radius` (it takes the half widths off). Under 16 m: of the small stretches between this block and another inner block, without a landmark's foot, the least important goes
+  (service, living street, residential, unclassified, tertiary; then shorter; then higher id), and the two blocks are one. Narrowest block first, ties by the lowest stretch id around it; again until none is left.
+- **What the code decides** (the design's 6.6 says the same): a block is a face of the stretches `drivable` is true for; its width is in map metres with `built_width` (a small street is the 7 m family even where `small_street` is only a flag); a stretch goes only when the other side of it is another inner face, so the number of parts never grows; the classes come from `Served::class`; the reasons a street stays are `user`, `bridge`, `roundabout`, `main_road`, `lot` (from `exempt`), `landmark`, `changed`, `path`, `crossing` and `bridge_head` (from `service_roads`), and `outside` and `class`; a street a path that no rule may cut (an aisle of a car park, or one the user holds, told by `Served::classes` as `driveways` tells them) begins at stays.
+- Only the joined block is measured anew; the widths of the others are kept, and the faces are walked once. The example (108 villages and towns, 2989 stretches) takes 0.14 s.
+- `plan` calls it first in `road_changes`, as 6.3 rule 4 (a) asks, but only when no member of a village or town is `NotYet`: today every one of them is, so the plan is as it was. Task 20 changes that one condition. The sides of the landmarks come from `feet` on the graph before the rule.
+- A driveway that begins at a street that went and touches no other road that stays goes with it; `driveways` then keeps that word (`entry().or_insert`) instead of taking it back.
 
-- [ ] **Step 1: Failing tests:** `two_streets_14_m_apart_become_one`; `at_30_m_both_stay`; `the_service_road_goes_before_the_residential_one`; `a_main_road_and_a_landmarks_street_stay`; `a_dead_end_is_no_block`; `the_budget_of_the_removed_street_goes_to_the_other` (with `plan`); property test of Task 10 with this rule on.
-- [ ] **Step 2–5:** as before; commit `feat: one street where two leave no room for houses`.
+- [x] **Step 1: Failing tests:** `two_streets_14_m_apart_become_one`; `at_30_m_both_stay`; `the_service_road_goes_before_the_residential_one`; `a_main_road_and_a_landmarks_street_stay`; `a_street_the_user_holds_stays`; `a_dead_end_is_no_block`; `a_block_without_buildings_is_left_alone`; `a_street_with_a_car_park_aisle_stays`; `the_driveway_of_a_removed_street_goes`; `three_narrow_blocks_in_a_row_are_judged_again_after_each`; `the_houses_of_the_removed_street_belong_to_the_other` (with `feet`); `the_narrow_blocks_do_not_depend_on_the_input_order`; property test of Task 10 with this rule on.
+- [x] **Step 2–5:** as before; commit `feat: one street where two leave no room for houses`.
 
 ### Task 19: Landmarks and street rows
 

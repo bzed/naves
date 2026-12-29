@@ -237,6 +237,14 @@ It judges by the road family **before** these rules, so that a car park does not
 Rules that hold for all five: a road the user edited or marked `naves:keep` is not touched; the number of connected parts of the network never
 grows; each change is listed in the report with its rule.
 
+What rule 5 leaves open, `buildings/network/narrow.rs` decides so:
+
+- **A block** is an inner face of the graph of the stretches a vehicle drives on: a railway and a road no vehicle is meant to drive on do not divide one, and neither does a bridge or a tunnel. It counts when the centre of a building of a village or a town lies in it, that building chosen or not, all of them at their places on the map.
+- **The width** of a block is twice the free ground inside it — the largest distance from a point of the block to the edge of the nearest road around it — in map metres and with the widths the roads are built with, so a small street counts as the 7 m family. Less than 16 m leaves no room for a house of 8 m with its distances to both streets.
+- **Which street goes**: the least important of those between this block and another inner face that are no dead end — a stretch with the block on both sides separates nothing — and are no street at the outside of the network. Service before living street, residential, unclassified and tertiary, then the shorter, then the higher stretch id. A street is left alone when `exempt` names it (the user's, a bridge, a tunnel, a roundabout, a main road, a lot), when a landmark or a building the user wants stands on it, when it has no class of a small street, when another rule has changed it already, when the aisle of a car park or another path no rule may cut begins at it, when it lies on a level crossing, or when a bridge or a tunnel would be left without its road at one of its ends.
+- **The joining**: the two blocks are one, and the joined block is measured anew; the narrowest block goes first and the work starts again until no block under 16 m has a street it may lose. The faces of the graph are walked once, not once for each street that goes.
+- **The driveways**: one that begins at a street that went and touches no other road that stays goes with it (rule 4), the driveway of a house that the other street serves included; one that joins another road stays.
+
 ### 6.7 Placing
 
 On the roads, rails and water as built. In this order, each group for itself; what is placed is an obstacle for all that follows.

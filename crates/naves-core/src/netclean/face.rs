@@ -251,10 +251,10 @@ fn face_of(graph: &RoadGraph, walk: Vec<(usize, bool)>) -> Option<Face> {
 }
 
 /// A boundary segment (start, end) and half the width of its road.
-type HalfWidthSegment = ((f64, f64), (f64, f64), f64);
+pub(crate) type HalfWidthSegment = ((f64, f64), (f64, f64), f64);
 
 /// Whether `p` is inside the polygon (even-odd rule).
-fn inside(polygon: &[(f64, f64)], p: (f64, f64)) -> bool {
+pub(crate) fn inside(polygon: &[(f64, f64)], p: (f64, f64)) -> bool {
     let mut inside = false;
     let mut previous = polygon.last();
     for b in polygon {
@@ -270,7 +270,7 @@ fn inside(polygon: &[(f64, f64)], p: (f64, f64)) -> bool {
 }
 
 /// How many steps of at least [`GRID_STEP_MIN_M`] fit into `extent`, at most [`GRID_STEPS`], at least one.
-fn steps(extent: f64) -> u32 {
+pub(crate) fn steps(extent: f64) -> u32 {
     let fit = (extent / GRID_STEP_MIN_M).floor();
     (1..=GRID_STEPS)
         .rev()
@@ -278,16 +278,10 @@ fn steps(extent: f64) -> u32 {
         .unwrap_or(1)
 }
 
-/// The largest free ground inside a face: the maximum, over the points of a grid inside the polygon (the box of the
-/// face divided into 64 steps each way, a step not smaller than 0.25 m, sampled at the middle of each cell), of the
-/// minimum over the boundary segments of the distance to the segment minus half the width of its road. Negative if
-/// the roads cover the ground; `f64::NEG_INFINITY` if no grid point is inside.
+/// The largest free ground inside a face: the walk below over its polygon, with the half widths of its boundary.
 #[must_use]
 pub fn free_radius(graph: &RoadGraph, face: &Face, widths: &dyn Fn(Family) -> f64) -> f64 {
     let polygon = face.polygon(graph);
-    if polygon.is_empty() {
-        return f64::NEG_INFINITY;
-    }
     // (segment start, segment end, half width) of every boundary segment
     let mut segments: Vec<HalfWidthSegment> = Vec::new();
     for &(index, _) in &face.boundary {
@@ -300,13 +294,26 @@ pub fn free_radius(graph: &RoadGraph, face: &Face, widths: &dyn Fn(Family) -> f6
             Some((*a, *b, half))
         }));
     }
+    free_radius_of(&[&polygon[..]], &segments)
+}
+
+/// The largest free ground inside a block that is more than one face: the maximum, over the points of a grid inside
+/// one of `polygons` (the box of the block divided into 64 steps each way, a step not smaller than 0.25 m, sampled at
+/// the middle of each cell), of the minimum over `segments` of the distance to the segment minus half the width of its
+/// road. Negative if the roads cover the ground; `f64::NEG_INFINITY` if no grid point is inside and for a block
+/// without a polygon.
+#[must_use]
+pub(crate) fn free_radius_of(polygons: &[&[(f64, f64)]], segments: &[HalfWidthSegment]) -> f64 {
     let (mut lo, mut hi) = (
         (f64::INFINITY, f64::INFINITY),
         (f64::NEG_INFINITY, f64::NEG_INFINITY),
     );
-    for p in &polygon {
+    for p in polygons.iter().flat_map(|polygon| polygon.iter()) {
         lo = (lo.0.min(p.0), lo.1.min(p.1));
         hi = (hi.0.max(p.0), hi.1.max(p.1));
+    }
+    if !(lo.0.is_finite() && lo.1.is_finite() && hi.0.is_finite() && hi.1.is_finite()) {
+        return f64::NEG_INFINITY;
     }
     let (nx, ny) = (steps(hi.0 - lo.0), steps(hi.1 - lo.1));
     let (sx, sy) = ((hi.0 - lo.0) / f64::from(nx), (hi.1 - lo.1) / f64::from(ny));
@@ -317,7 +324,7 @@ pub fn free_radius(graph: &RoadGraph, face: &Face, widths: &dyn Fn(Family) -> f6
                 lo.0 + (f64::from(i) + 0.5) * sx,
                 lo.1 + (f64::from(j) + 0.5) * sy,
             );
-            if !inside(&polygon, p) {
+            if !polygons.iter().any(|polygon| inside(polygon, p)) {
                 continue;
             }
             let free = segments

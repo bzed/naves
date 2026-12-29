@@ -122,7 +122,7 @@ impl Served<'_> {
     }
 
     /// The highest class of the ways of a stretch, None if one of them has none.
-    fn class(&self, s: &Stretch) -> Option<StreetClass> {
+    pub(crate) fn class(&self, s: &Stretch) -> Option<StreetClass> {
         let mut highest = None;
         for way in s.made_of() {
             highest = highest.max(Some(*self.classes.get(&way)?));
@@ -917,8 +917,11 @@ pub fn driveways(features: &[Feature], served: &Served, lots: &[LotArea], out: &
     keep_closing(&mut list, &paved, CLOSING_M * horizontal);
     close_loops(&mut list);
     for drive in list.iter().filter(|d| !d.fixed) {
+        // a rule that ran before, such as the narrow blocks, has its word on a driveway
         if let Some(extent) = drive.extent() {
-            out.driveways.insert(drive.feature.id.clone(), extent);
+            out.driveways
+                .entry(drive.feature.id.clone())
+                .or_insert(extent);
         }
     }
 }
