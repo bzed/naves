@@ -27,6 +27,7 @@ mod sides;
 mod space;
 mod spread;
 mod stage;
+mod street;
 
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +62,7 @@ pub use stage::{
     BuildingsBuilt, Fault, LANDMARK_REACH_M, PlaceInput, PlacedBuilding, REACH_M, check_built,
     place, way_to_road,
 };
+pub use street::{HouseWish, SideHouse, place_side};
 
 /// Whether a build places buildings. Off until the maintainer has seen the result in the game.
 pub const BUILDINGS_ENABLED: bool = false;

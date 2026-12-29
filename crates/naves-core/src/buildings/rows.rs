@@ -48,13 +48,13 @@ const PART_MIN_M: f64 = 6.0;
 const AWAY_MIN_M: f64 = 2.0;
 /// And at a main road, which keeps one metre more (design 6.7).
 const AWAY_MIN_MAIN_M: f64 = 3.0;
-const AWAY_MAX_M: f64 = 10.0;
+pub(super) const AWAY_MAX_M: f64 = 10.0;
 /// Two neighbours in a row differ by at most this much in the distance to the road.
 const NEIGHBOUR_M: f64 = 2.0;
 /// Unless their real distances differ by more than this.
 const REAL_SPREAD_M: f64 = 5.0;
 /// How much nearer the road a house that has to move is tried first, in map metres.
-const AWAY_STEP_M: f64 = 1.0;
+pub(super) const AWAY_STEP_M: f64 = 1.0;
 /// The room between two buildings of a row (design 6.7: 4 m, and none between two row houses).
 const GAP_M: f64 = Obstacle::Building.distance_m();
 
@@ -199,6 +199,19 @@ impl Front {
     #[must_use]
     pub fn length_m(&self) -> f64 {
         self.run.last().copied().unwrap_or(0.0)
+    }
+
+    /// Whether `at_m` lies on a run of the front, that is beside a place where the road was built, and neither in a hole
+    /// between two runs nor beyond its ends.
+    #[must_use]
+    pub(super) fn on_a_run(&self, at_m: f64) -> bool {
+        self.runs.iter().any(|&(from, to)| {
+            let last = to.saturating_sub(1);
+            match (self.run.get(from), self.run.get(last)) {
+                (Some(&a), Some(&b)) => at_m >= a - 1e-9 && at_m <= b + 1e-9,
+                _ => false,
+            }
+        })
     }
 
     /// The least room a wall keeps from the edge of the road: 3 m at a main road, 2 m otherwise.
@@ -978,7 +991,7 @@ fn place_at(i: usize, at: &[Option<f64>]) -> f64 {
 }
 
 /// How many steps of [`AWAY_STEP_M`] the distances from `from` to `to` are.
-fn steps_between(from: f64, to: f64, step: f64) -> u32 {
+pub(super) fn steps_between(from: f64, to: f64, step: f64) -> u32 {
     let count = ((to.max(from) - from.min(to)) / step).ceil();
     #[expect(
         clippy::cast_possible_truncation,
@@ -995,7 +1008,7 @@ fn steps_between(from: f64, to: f64, step: f64) -> u32 {
 
 /// The `k`th distance to try, nearest to `own` first: the own one, then one step further, one nearer the road, and so
 /// on. Every distance within the bounds is reached when `k` runs to twice the steps between them.
-fn try_away(own: f64, k: u32) -> f64 {
+pub(super) fn try_away(own: f64, k: u32) -> f64 {
     if k == 0 {
         return own;
     }
@@ -1017,18 +1030,41 @@ fn want_of(house: &RowHouse, front: &Front, space: &Space) -> Result<Want, NoSta
     if !(house.along_m.is_finite() && house.away_m.is_finite() && house.worth.is_finite()) {
         return Err(NoStand::NotANumber);
     }
-    let Some(at_m) = front.foot(house.along_m) else {
+    let Some((at_m, turn, away_m)) = wish_of(house, house.shape, front, space) else {
         return Err(NoStand::NoPart);
     };
-    let Some((point, dir)) = front.at(at_m) else {
+    let Some((edge, dir, _)) = edge_at(front, at_m) else {
         return Err(NoStand::NoPart);
     };
+    let across = footprint(house.shape, edge, turn - angle(dir));
+    Ok(Want {
+        at_m,
+        half_m: radius(&across, dir),
+        // its yaw together with the direction of the road at its wish: at the place it stands the direction of the road
+        // there is taken off again, so that a house that moves along a curve turns with the road and not against it
+        turn,
+        away_m,
+    })
+}
+
+/// The edge of the road at `at_m` of the front, the unit direction of the road there and the unit way from the edge to
+/// the side the houses stand on.
+fn edge_at(front: &Front, at_m: f64) -> Option<(Point, Point, Point)> {
+    let (point, dir) = front.at(at_m)?;
     let n = front.normal(dir);
-    let edge = (
-        point.0 + n.0 * front.half_m(),
-        point.1 + n.1 * front.half_m(),
-    );
-    // the real building, its side nearest to the road counting as the one along it
+    Some((
+        (
+            point.0 + n.0 * front.half_m(),
+            point.1 + n.1 * front.half_m(),
+        ),
+        dir,
+        n,
+    ))
+}
+
+/// The real building of `house` as [`best_yaw`] needs it: its side nearest to the road counting as the one along the road,
+/// which runs in `dir` at `edge`.
+fn wall_at(house: &RowHouse, edge: Point, dir: Point, n: Point) -> Rect {
     let span = house.wall.along.0.hypot(house.wall.along.1);
     let unit = if span > 0.0 && span.is_finite() {
         (house.wall.along.0 / span, house.wall.along.1 / span)
@@ -1037,21 +1073,41 @@ fn want_of(house: &RowHouse, front: &Front, space: &Space) -> Result<Want, NoSta
     };
     let along_nearer = dot(unit, dir).abs() >= dot(unit, n).abs();
     let (a, b) = (house.wall.half.0.abs(), house.wall.half.1.abs());
-    let wall = Rect {
+    Rect {
         centre: edge,
         along: dir,
         half: if along_nearer { (a, b) } else { (b, a) },
-    };
-    let yaw = best_yaw(house.shape, edge, &wall, Some((-n.0, -n.1)), None, space);
-    let across = footprint(house.shape, edge, yaw);
-    Ok(Want {
+    }
+}
+
+/// The turn of a model of `shape` for the house `house`: its yaw at the edge of the road with the real long side along
+/// it, and the direction of the road there, so that at the place it stands the direction of the road there is taken off
+/// again and a house that moves along a curve turns with the road.
+///
+/// `None` when the wish of the house is no number or the front has no line there.
+fn turn_of(shape: &Shape, house: &RowHouse, front: &Front, space: &Space) -> Option<f64> {
+    let at_m = front.foot(house.along_m)?;
+    let (edge, dir, n) = edge_at(front, at_m)?;
+    let wall = wall_at(house, edge, dir, n);
+    let yaw = best_yaw(shape, edge, &wall, Some((-n.0, -n.1)), None, space);
+    Some(yaw + angle(dir))
+}
+
+/// Where the house `house` would stand on the front if a model of `shape` stood for it, and how it would be turned
+/// there: its foot point, its turn ([`turn_of`]) and the distance to the road it asks for, held to the bounds.
+pub(super) fn wish_of(
+    house: &RowHouse,
+    shape: &Shape,
+    front: &Front,
+    space: &Space,
+) -> Option<(f64, f64, f64)> {
+    let at_m = front.foot(house.along_m)?;
+    let turn = turn_of(shape, house, front, space)?;
+    Some((
         at_m,
-        half_m: radius(&across, dir),
-        // its yaw together with the direction of the road at its wish: at the place it stands the direction of the road
-        // there is taken off again, so that a house that moves along a curve turns with the road and not against it
-        turn: yaw + angle(dir),
-        away_m: house.away_m.clamp(front.away_min_m(), AWAY_MAX_M),
-    })
+        turn,
+        house.away_m.clamp(front.away_min_m(), AWAY_MAX_M),
+    ))
 }
 
 /// The parts of the front, nearest to `at_m` first.
@@ -1276,10 +1332,22 @@ fn gap_m(a: &Rect, b: &Rect) -> f64 {
 
 /// Where `house` stands at `at_m` on the front with its wall `away_m` from the edge of the road.
 fn stand_of(house: &RowHouse, front: &Front, want: &Want, at_m: f64, away_m: f64) -> Option<Stand> {
+    stand_where(house.shape, front, want.turn, at_m, away_m)
+}
+
+/// Where a model of `shape` stands at `at_m` on the front with its wall `away_m` from the edge of the road, turned by
+/// `turn` (see [`turn_of`]).
+pub(super) fn stand_where(
+    shape: &Shape,
+    front: &Front,
+    turn: f64,
+    at_m: f64,
+    away_m: f64,
+) -> Option<Stand> {
     let (point, dir) = front.at(at_m)?;
     let n = front.normal(dir);
-    let yaw = want.turn - angle(dir);
-    let across = radius(&footprint(house.shape, point, yaw), n);
+    let yaw = turn - angle(dir);
+    let across = radius(&footprint(shape, point, yaw), n);
     let edge = (
         point.0 + n.0 * front.half_m(),
         point.1 + n.1 * front.half_m(),
@@ -1291,7 +1359,7 @@ fn stand_of(house: &RowHouse, front: &Front, want: &Want, at_m: f64, away_m: f64
     Some(Stand {
         centre,
         yaw,
-        rect: footprint(house.shape, centre, yaw),
+        rect: footprint(shape, centre, yaw),
         at_m,
         away_m,
     })
@@ -1301,7 +1369,7 @@ fn stand_of(house: &RowHouse, front: &Front, want: &Want, at_m: f64, away_m: f64
 /// the ground before its doors free of that row both ways, and its middle on this side of every road.
 ///
 /// An empty set means it may stand.
-fn in_the_way(
+pub(super) fn in_the_way(
     stand: &Stand,
     house: &RowHouse,
     front: &Front,

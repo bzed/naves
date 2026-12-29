@@ -212,9 +212,57 @@ fn ready<'a>(
     out
 }
 
+/// A building where it stands, as taking its seat needs it.
+pub(super) struct Where {
+    /// The middle of its rectangle.
+    pub centre: Point,
+    /// Its turn, in radians clockwise from north.
+    pub yaw: f64,
+    /// The most the ground may be moved for it.
+    pub max_move_m: f64,
+    /// Whether it is a row house, which keeps nothing from another one.
+    pub row_house: bool,
+}
+
+/// Takes what stands where, with `kept` the ground before its entrances: its seat on the ground and the room it keeps in
+/// the space. `None` where the ground there does not take it.
+pub(super) fn take_seat(
+    built: &Built<'_>,
+    kept: &[Rect],
+    at: &Where,
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+) -> Option<Seat> {
+    let seat = ground
+        .seat(&built.placed(at.centre, at.yaw), at.max_move_m)
+        .ok()?;
+    take_room(&built.shape()?, at, &seat, kept, space, ground);
+    Some(seat)
+}
+
+/// Takes the room of a building whose seat is found: its rectangle and the ground before its entrances in the space, its
+/// seat in the ground.
+pub(super) fn take_room(
+    shape: &Shape,
+    at: &Where,
+    seat: &Seat,
+    kept: &[Rect],
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+) {
+    space.take(footprint(shape, at.centre, at.yaw), kept, at.row_house);
+    ground.take(seat);
+}
+
+/// The ground before the entrances of one building of a group, two metres deep as every entrance keeps it free.
+fn kept_ground(b: &Built<'_>, p: Point, turn: f64) -> Option<Vec<Rect>> {
+    let shape = b.shape()?;
+    Some(fronts(&shape, p, turn))
+}
+
 /// The ground that `b` takes at `p` turned by `turn`: what the space books for it and what the ground moves, if the
 /// ground there takes it. None where it does not.
-fn take_seat<'a>(
+fn seat_of_item<'a>(
     g: &GroupItem<'a>,
     b: &Built<'a>,
     p: Point,
@@ -222,15 +270,19 @@ fn take_seat<'a>(
     space: &mut Space,
     ground: &mut Ground<'_>,
 ) -> Option<Seat> {
-    let shape = b.shape()?;
-    let seat = ground.seat(&b.placed(p, turn), g.max_move_m).ok()?;
-    space.take(
-        footprint(&shape, p, turn),
-        &fronts(&shape, p, turn),
-        g.item.row_house,
-    );
-    ground.take(&seat);
-    Some(seat)
+    let kept = kept_ground(b, p, turn)?;
+    take_seat(
+        b,
+        &kept,
+        &Where {
+            centre: p,
+            yaw: turn,
+            max_move_m: g.max_move_m,
+            row_house: g.item.row_house,
+        },
+        space,
+        ground,
+    )
 }
 
 /// One round: spread the buildings of `pending` on the ground as it is and take what stands. What becomes of each is
@@ -302,7 +354,7 @@ fn round<'a>(
         let Some(p) = where_to else {
             continue;
         };
-        let Some(seat) = take_seat(g, b, p, turn, space, ground) else {
+        let Some(seat) = seat_of_item(g, b, p, turn, space, ground) else {
             refused.push(at);
             if let Some(slot) = out.get_mut(at) {
                 *slot = Some(Build::Dropped(NoPlace::Ground));
@@ -427,7 +479,7 @@ fn across_one<'a>(
         }
     };
     let (picked, turn, p) = found;
-    let Some(taken) = take_seat(g, &picked, p, turn, space, ground) else {
+    let Some(taken) = seat_of_item(g, &picked, p, turn, space, ground) else {
         return;
     };
     if let (Some(was), Some(turn_slot), Some(build)) =
