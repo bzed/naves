@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 400d1f0fa3af64a134e8f9805b7d5029df759b5b4ffc6b4c1ea024f7015943be # shrinks to wishes = [0.0, 0.0, 0.0], halves = [0.0, 0.0, 0.0], raw_gaps = []
+cc 1b653b6266eba508c960f1296fc88f90e384bd44ce25e01c7a429e874af2e0b1 # shrinks to bends = [0.0, 0.0, 0.0], wishes = [0.0, 0.0], halves = [2.0, 2.0], aways = [0.0, 0.0], walls = []
+cc e7562483b3d86a728ec2a38650b900dee3b4dd26655dd41ad4fc2875a95358dd # shrinks to bends = [0.0, 0.6990555732062426, 0.0], wishes = [106.22371266661135, 117.84593142150283], halves = [2.0, 2.0], aways = [6.873335991548596, 0.0], walls = []

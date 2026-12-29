@@ -223,17 +223,17 @@ impl Followers {
         })
     }
 
-    /// The point of the line as built nearest to `on`, a point of the course of `line`.
-    pub(crate) fn built_at(&self, line: u32, on: Point) -> Option<Point> {
+    /// The point of the line as built nearest to `on` within `reach_m`, a point of the course of `line`.
+    pub(crate) fn built_at(&self, line: u32, on: Point, reach_m: f64) -> Option<Point> {
         self.built
-            .nearest(on, FOLLOW_SEARCH_M, Some(line))
+            .nearest(on, reach_m, Some(line))
             .map(|(_, at, _, _)| at)
     }
 
     /// The point of the line as built that `at` lies beside; `None` where `at` is past an end of it, or no line was
-    /// built within [`FOLLOW_SEARCH_M`].
-    pub(crate) fn built_beside(&self, line: u32, at: Point) -> Option<Point> {
-        let (_, on, dir, _) = self.built.nearest(at, FOLLOW_SEARCH_M, Some(line))?;
+    /// built within `reach_m`.
+    pub(crate) fn built_beside(&self, line: u32, at: Point, reach_m: f64) -> Option<Point> {
+        let (_, on, dir, _) = self.built.nearest(at, reach_m, Some(line))?;
         // the foot of a point beside a segment is square to it
         if ((at.0 - on.0) * dir.0 + (at.1 - on.1) * dir.1).abs() <= SAME_FOOT_M {
             return Some(on);

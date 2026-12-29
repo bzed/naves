@@ -269,6 +269,12 @@ distances below, and through a group that grows or joins another, but not furthe
      real ones differ by more than 5 m;
    - on a curve a building stands square to the road at its own foot point, and the distances are checked on the real rectangles;
    - what does not fit into its part goes to the next part of the same side, else it is dropped, smallest loss first as in 6.4.
+
+What step 2 leaves open, `buildings/rows.rs` decides so:
+
+- **Two houses of a row that stand too near each other** — inside a curve the rectangles pull together — have that pair's gap widened by what is missing, at the least a quarter of a metre, and the part is solved again; only when the part is full even then does the one with the less worth go, and the part is solved again with the usual gaps.
+- **A house that finds no room at its distance to the road** is tried at the other distances within the bounds in steps of a metre, the nearest to its own first — one metre nearer the road and one further in turn — and dropped only when nothing of them is free.
+
 3. **Singles, farms and hamlets**: spread as in the study. Buildings push each other apart and obstacles push them, up to 60 m from their place (Ruling 66: 81 % of the farm buildings stand instead of 67 % at 30 m). They stay on
    their own side of a road, but for the two exceptions below. A landmark for which no place on its own side is found, with none of the models it may stand as, takes the nearest place within its
    reach across **any** road, a main one too, before the other buildings of its group are placed and would take that ground. Of the conflicts that are left the less important building goes, and the step repeats until none is left. A place where the ground takes no

@@ -707,38 +707,98 @@ pub fn settle(chosen: &mut [bool], cands: &[Candidate], sites: &[Site], budget_m
 - [x] **Step 1: Failing tests:** `two_streets_14_m_apart_become_one`; `at_30_m_both_stay`; `the_service_road_goes_before_the_residential_one`; `a_main_road_and_a_landmarks_street_stay`; `a_street_the_user_holds_stays`; `a_dead_end_is_no_block`; `a_block_without_buildings_is_left_alone`; `a_street_with_a_car_park_aisle_stays`; `the_driveway_of_a_removed_street_goes`; `three_narrow_blocks_in_a_row_are_judged_again_after_each`; `the_houses_of_the_removed_street_belong_to_the_other` (with `feet`); `the_narrow_blocks_do_not_depend_on_the_input_order`; property test of Task 10 with this rule on. Fix round 1 added `an_empty_block_beside_a_narrow_one_widens_it`, `a_joined_block_that_is_joined_again_is_measured_whole`, `a_track_between_two_blocks_stays`, `a_street_of_class_main_stays`, `a_driveway_into_a_car_park_keeps_the_street`, `a_driveway_with_an_aisle_behind_it_keeps_the_street`, `the_driveways_on_a_driveway_go_with_it`, `a_set_of_driveways_that_joins_another_road_stays`, and the property test `the_narrow_blocks_are_done_when_the_blocks_are_joined` (random grids of 3 to 5 streets by 3 to 5, empty blocks, streets missing: no block grows, a second run takes nothing, the order of the ways does not matter).
 - [x] **Step 2–5:** as before; commit `feat: one street where two leave no room for houses`.
 
-### Task 19: Landmarks and street rows
+### Task 19a: Rows of houses along a street (geometry)
 
-**Files:** create `buildings/landmarks.rs`, `buildings/rows.rs`; test `buildings_place.rs`.
+**Files:** create `buildings/rows.rs`; test `buildings_rows.rs`. Done on `buildings-towns`; no height (19b) and no
+wiring into `stage.rs` (Task 20), `BUILDINGS_ENABLED` stays off.
+
+**Interfaces, as built:**
+
+```rust
+// rows.rs, exported from buildings.rs as the other modules are
+pub struct RowItem { pub wish_m: f64, pub half_m: f64, pub worth: f64, pub row_house: bool }
+/// The places nearest to the wishes (least squares) that keep the order and the gaps and stay in [from, to]; None when
+/// they do not fit. `gaps[i]` is the least room between item i and i + 1.
+pub fn places(items: &[RowItem], gaps: &[f64], from: f64, to: f64) -> Option<Vec<f64>>;
+/// The side of a street as it was built: the centre line, its half width, whether it is a main road, which side, the
+/// free parts, and the way from a place on the planned stretch to one on the front.
+pub struct Front { /* ... */ }
+pub fn front(side: &SideId, stretch: &Stretch, followers: &Followers, space: &Space) -> Option<Front>;
+impl Front {
+    pub fn half_m(&self) -> f64;
+    pub fn main(&self) -> bool;
+    pub fn left(&self) -> bool;
+    pub fn parts(&self) -> &[(f64, f64)];
+    pub fn length_m(&self) -> f64;
+    pub fn away_min_m(&self) -> f64;
+    pub fn foot(&self, along_m: f64) -> Option<f64>;
+}
+pub struct RowHouse<'a> { pub shape: &'a Shape, pub along_m: f64, pub away_m: f64, pub wall: Rect,
+                          pub worth: f64, pub row_house: bool }
+pub struct Stand { pub centre: Point, pub yaw: f64, pub rect: Rect, pub at_m: f64, pub away_m: f64 }
+/// In the order of `houses`; `None` where a house has no place.
+pub fn row(houses: &[RowHouse], front: &Front, space: &Space) -> Vec<Option<Stand>>;
+```
+
+- **`places`** needs no iteration: subtract the sum of the half widths and gaps before each item from its wish, solve
+  the isotonic regression of these values by pooling neighbours that are out of order (each pool at its mean), hold it to
+  `[from + first half, to - rest]`, and add the sums again. A wish beyond a bound is that bound, and a pool is compared
+  held, so that two pools the bounds keep apart are not pooled needlessly. Crate review (`pav_regression`,
+  `sklears-isotonic`): both solve the unbounded variant only, so the 25 lines are ours; the commit message says why.
+- **Carrying over**: the planned line is sampled every 2 m and carried to the built one with `Followers::course_near` and
+  `built_beside`, search 40 m — the reach is a parameter now, the followers of vegetation and power keep their 25 m. A
+  sample without a built line is a hole, one whose course is another road than the sample before or that does not lie
+  further on is none either; the longest run of samples is the front.
+- **Front**: along the built line in steps of 0.5 m a probe 0.5 m wide and 8 m deep, from the least distance to the road
+  outwards, asked with `Space::conflicts`; every obstacle cuts it with its distance, so the crossing roads and the
+  junctions as built cut the front by themselves. Parts under 6 m are left out.
+- **Row**: `best_yaw` at the wished place with the road's direction as the wall's and the real sides along and across it;
+  the turn against the road is kept, so a house turns with the road at its own foot. A house goes to the nearest part;
+  an overfull part gives its least worth to the nearest part with room, else the house goes. The distance to the road is
+  the real one, held between 2 and 10 m (3 and 10 at a main road) and evened out in two passes, unless the real ones
+  differ by over 5 m. Two houses nearer to each other than their gap — a curve pulls a row together — are told apart by
+  widening that pair's gap by what is missing (at least 0.25 m); when the part is full even then, the lesser of the two
+  goes. A rectangle in conflict is tried at other distances in steps of a metre, nearest to its own first, then dropped.
+  The ground before its doors stays free of the row both ways, and no house has its middle across a road.
+- The result does not depend on the order of the houses: they are worked in a canonical order (the wish, then the worth,
+  the sizes, the real distance, the index), and only houses that agree in all of it tie by the index.
+
+- [x] **Step 1: Failing tests:** `wishes_that_fit_are_kept`; `crowded_wishes_are_shared_evenly`;
+  `the_row_stays_inside_its_part`; `row_houses_touch`; property `places_equals_brute_force` (up to 5 items, 0.25 m grid,
+  a search by dynamic programming: cost never above the search's); property `order_and_gaps_hold`;
+  `on_a_curve_nobody_overlaps` (inside and outside of a curve of 15 m radius); `a_church_cuts_the_front_in_two`;
+  `a_crossing_road_cuts_the_front`; `a_road_moved_10_m_takes_its_row_along`; `a_road_moved_35_m_too`;
+  `a_street_that_was_not_built_has_no_front`; `the_distances_are_evened_out`; `a_house_set_far_back_stays_back`;
+  `at_a_main_road_3_m_stay_free`; `a_river_behind_the_house_brings_it_nearer`; `the_door_faces_the_street`;
+  `an_overfull_part_loses_the_least_worth`; property `a_bent_street_keeps_its_row` (nobody overlaps, nobody in an
+  obstruction, the order kept, the same result for a reversed input).
+- [x] **Step 2–5:** as before; commit `feat: rows of houses along the streets`, then `building-check rows`.
+
+### Task 19b: Landmarks, and the heights beside the streets
+
+**Files:** create `buildings/landmarks.rs`; test `buildings_place.rs`, `buildings_rows.rs`.
 
 **Interfaces, produces:**
 
 ```rust
-// rows.rs
-/// Where the houses of a side go. All lengths along the front; `parts` are the free pieces of it, ascending.
-pub struct RowItem { pub wish_m: f64, pub half_m: f64, pub worth: f64, pub row_house: bool }
-/// For one part: the places nearest to the wishes (least squares) that keep order and gaps and stay in [from, to]; None when they do not fit.
-pub fn places(items: &[RowItem], from: f64, to: f64, gap_m: f64) -> Option<Vec<f64>>;
-pub struct Front { /* the built centre line of the side, its half width, the free parts */ }
-pub fn front(side: &SideId, stretch: &Stretch, lines: &Followers, space: &Space) -> Option<Front>;
-/// (index of the item, its rectangle); what is missing did not fit.
-pub fn row(items: &[(RowItem, &Shape, f64 /* away, real */)], front: &Front, space: &Space) -> Vec<(usize, Rect)>;
 // landmarks.rs
-pub fn landmark(wish: &Rect, m: &Shape, side: Option<&SideId>, reach_m: f64 /* 40 */, space: &Space, ground: &Ground) -> Option<(Point, f64, Seat)>;
+pub fn landmark(wish: &Rect, m: &Shape, side: Option<&SideId>, reach_m: f64 /* 40 */, space: &Space,
+                ground: &Ground) -> Option<(Point, f64, Seat)>;
 ```
 
-- **`places`** needs no iteration: subtract the sum of the half widths and gaps before each item from its wish, solve the isotonic regression of these values by pooling neighbours that are out of order (each pool at its mean), hold the result to `[from + first half, to − rest]`, and add the sums again. This is the exact optimum. Gap 4 m, 0 between two row houses. (Crate
-  review: `pav_regression`; else about 25 lines here.)
-- **Carrying over** (6.7): the foot point and the ends of the side go from the original line to the built one with `Followers::course_near` and `built_beside`, search 40 m. Nothing built there: the nearest built road within 40 m that vehicles use, on the side the building is on; none: the yard.
-- **Front**: the built line between the carried ends, less the ground of crossing roads, landmarks and obstacles with their distances; parts under 6 m are left out. An item goes to the part nearest to its wish; a part that is over its length gives its smallest loss (`sqrt(area) × gap`) to the next part of the side with room, else it is dropped (`NoRoom`).
-- **Distance to the road**: `away` held to 2 to 10 m (main road 3 to 10); neighbours in a row differ by at most 2 m unless the real ones differ by over 5 m: two passes that raise the smaller one. Rectangle square to the road at its own foot. Two that overlap on a curve: both back by 1 m up to 10 m, then the one with less worth goes.
-- **Landmarks**: rings of 2 m, 16 directions, up to 40 m, same side of the same road first; free, a height, the least distance wins. None: `smaller` until none, then dropped with `landmark_dropped`.
-- A palace of several parts (Task 9b) is placed as one rectangle (`whole`), made smaller with `smaller_palace`.
-- No height for a house in a row: further from the road in steps of 1 m up to 10 m, then `shorter`, then `NoHeight`; its neighbours are not moved again. The model of `shorter` is taken only if room, fit and budget still hold it.
+- **Landmarks**: rings of 2 m, 16 directions, up to 40 m, the same side of the same road first; free, a height, the
+  least distance wins. None: `smaller` until none, then dropped with `landmark_dropped`. A palace of several parts
+  (Task 9b) is placed as one rectangle (`whole`), made smaller with `smaller_palace`.
+- **Streets that changed**: where a street was merged away or is gone, the caller gives its houses to the nearest built
+  road within 40 m on their own side, else to the yard (Task 20); `Front::foot` answers for the places that have one.
+- **No height for a house in a row** (6.8, needs `Ground`): further from the road in steps of 1 m up to 10 m, then
+  `shorter`, then `NoHeight`; its neighbours are not moved again. The model of `shorter` is taken only if room, fit and
+  budget still hold it.
 
-- [ ] **Step 1: Failing tests:** `wishes_that_fit_are_kept`; `crowded_wishes_are_shared_evenly`; `the_row_stays_inside_its_part`; `row_houses_touch`; property test `places_equals_brute_force` (up to 5 items on a 0.25 m grid: cost not above the search's); property test `order_and_gaps_hold`; `on_a_curve_nobody_overlaps`; `a_church_cuts_the_front_in_two`;
-  `a_crossing_road_cuts_the_front`; `a_road_moved_10_m_takes_its_row_along`; `a_street_that_was_merged_away_gives_its_houses_to_the_other`; `a_street_that_is_gone_makes_yards`; `the_distances_are_evened_out`; `a_house_set_far_back_stays_back`; `a_landmark_takes_a_smaller_model_before_it_goes`; `a_landmark_stays_on_its_side`; `a_house_without_a_height_moves_back_first`.
-- [ ] **Step 2–5:** as before; commit `feat: rows of houses along the streets`.
+- [ ] **Step 1: Failing tests:** `a_landmark_takes_a_smaller_model_before_it_goes`; `a_landmark_stays_on_its_side`;
+  `a_house_without_a_height_moves_back_first`; `a_street_that_was_merged_away_gives_its_houses_to_the_other`;
+  `a_street_that_is_gone_makes_yards` (with Task 20).
+- [ ] **Step 2–5:** as before; commit `feat: the landmark and the height of a house in a row`.
 
 ### Task 20: Yards, and the town as a whole
 
