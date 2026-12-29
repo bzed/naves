@@ -548,7 +548,8 @@ pub fn place_group<'a>(items: &[GroupItem<'a>], space: &mut Space, ground: &mut 
   the very end each placed item takes the nearest ring place where it stands if that is at least 1 m nearer than where
   the pushes left it, one pass, the more important first.
 - `stands(item, centre)` is asked for the places that are free after a round, once per place; where it says no, the item takes the nearest free place to its wish on rings of 2 m and 16 directions within its reach where it says yes, else it goes (`NoStanding`). Items are worked on in the order of (site, wish, reach, worth, row), so their given order does not count.
-- Reach: farm and single 60 m (Ruling 66: 81 % of them stand instead of 67 % at 30 m); a landmark 40 m.
+- Reach: 60 m for every building (Ruling 66: 81 % of the farm buildings stand instead of 67 % at 30 m); a landmark had 40 m of its own
+  until Task 19b, fix round 1, and has the same reach as any other building since.
 - A palace of several parts (Task 9b) is placed as one item with `palace_shape` (the rectangle of `whole`, without the entrances between two parts); `palace_places` gives its parts.
 - For Task 14: `place_group` instead of `spread` and a `seat` loop. Its first round spreads with the ground as before the
   group, so that the buildings do not refuse each other for ground they will take; then each is seated and taken, ground
@@ -841,6 +842,30 @@ pub(super) fn take_room(shape: &Shape, at: &Where, seat: &Seat, kept: &[Rect], s
   metres before the main door of a landmark`, then the tool: `building-check rows` places the landmarks of a group with
   `place_group` first and then the sides, main roads first, each front made anew on the space as it then is, and prints
   what stands and how, the reasons of what does not, the move along the street, the check and the time.
+
+**Fix round 1 of the review** (commits `fix:` and `perf:`, the figures below with the tool of this round):
+
+- **60 m along the street, from the foot**: a house is tried up to `REACH_M` from its foot — in steps of a metre up to
+  20 m from the place the row found and of two beyond, the nearest first. `ALONG_M` is gone. Of the 948 houses 635 stand
+  (612 of them had a place by the row in the room as it is), 102 go for the room and 204 for the ground.
+- **One reach**: `LANDMARK_REACH_M` (40 m) is gone; landmarks, single buildings and farms all have `REACH_M` in
+  `stage.rs`, the example and the design. That also ends the special case of a hotel in a village, which was given 40 m
+  while its role there is a house again. 42 of the 48 points of interest stand; the 2 palaces do not, both for the ground.
+- **The points of interest of all groups come first** in the tool: the landmarks and the palaces of every group, groups
+  in the order of their lowest id, then the sides of all groups.
+- **The cache of the ground's answers is gone**: it held the model and the place but not the turn or the limit, so a
+  second house of the same model at the same place got the answer of another one.
+- **`Ground::seat` refuses early**: the ground that cannot change (the cells under the building that no zero can move)
+  says `Fixed` before the mean and the pads are worked out; a unit test holds the early and the late answer against each
+  other over random ground with held strips, value for value and reason for reason.
+- **The places of one model are asked side by side** (`rayon`, `find_map_first`): the first place in order that takes
+  the house stands, so the answer does not depend on the threads. Together with the early refusal the tool needs 5.3 s
+  instead of 15 s, with the same houses standing and the same earth (408 pads, 3.97 m the worst).
+- **The orders of the row and of the street compare every field** of a house — the distance to the road, the wall of the
+  real building, `row_house` and the limit — so that only two houses that agree in all of it tie on their index.
+- **The check of the tool includes the landmarks and the palaces with all their parts**, counts an overlap only beyond
+  the sliver the room leaves itself (`LEFT_M`), and the table of the ten places has a pair of columns for the houses and
+  one for the points of interest.
 
 ### Task 20: Yards, and the town as a whole
 

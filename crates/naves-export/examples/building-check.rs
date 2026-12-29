@@ -125,13 +125,14 @@ use naves_core::buildings::network::{
 use naves_core::buildings::{
     Build, BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built,
     Candidate, Category, DropReason, EarthReport, Fault, Foot as SideFoot, GROUP_M, Ground,
-    GroundFault, Group, GroupItem, GroupKind, HouseWish, Item, LANDMARK_MOST, MOVE_MAX_LANDMARK_M,
-    MOVE_MAX_M, ModelSet, NoHeight, NoPlace, Obstacle, Part, PlaceInput, Placed, PlacedBuilding,
-    PlanInput, REACH_M, ReadSites, Role, RowHouse, Seat, SideHouse, SideId, Site, Space, Standing,
-    UserSites, apart_m, best_yaw, built_up_m2, category, check, check_built, choose, feet, fits,
-    footprint, front, fronts, groups, groups_at, held_ground, name_of, place, place_group,
-    place_side, plan, provisional, read_sites, roles, row as place_row, settle, shorter, smaller,
-    stand_ins, touching, way_to_road, whole, worth, zero_at,
+    GroundFault, Group, GroupItem, GroupKind, HouseWish, Item, LANDMARK_MOST, LEFT_M,
+    MOVE_MAX_LANDMARK_M, MOVE_MAX_M, ModelSet, NoHeight, NoPlace, Obstacle, Part, PlaceInput,
+    Placed, PlacedBuilding, PlanInput, REACH_M, ReadSites, Role, RowHouse, Seat, Shape, SideHouse,
+    SideId, Site, Space, Standing, UserSites, apart_m, best_yaw, built_up_m2, category, centre_at,
+    check, check_built, choose, feet, fits, footprint, front, fronts, groups, groups_at,
+    held_ground, name_of, palace, place, place_group, place_side, plan, provisional, read_sites,
+    roles, row as place_row, settle, shorter, smaller, stand_ins, touching, way_to_road, whole,
+    worth, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::checks::PieceCheck;
@@ -140,7 +141,7 @@ use naves_core::edits::apply::apply_way_edits;
 use naves_core::edits::ways::WayEdits;
 use naves_core::features::{Feature, FeatureKind, road_features, small_streets};
 use naves_core::fill::rng::hash_of;
-use naves_core::flat::{Point, Rect, hull, overlap_area, push, segment_distance};
+use naves_core::flat::{Point, Rect, hull, push, segment_distance};
 use naves_core::heightmap::{Heightmap, MapGeo, build_heightmap};
 use naves_core::lot::LotArea;
 use naves_core::lot::areas;
@@ -155,7 +156,7 @@ use naves_core::roadnet::{
 };
 use naves_core::stop::Stop;
 use naves_core::surface::SurfaceClass;
-use naves_core::surround::{BuiltLine, Followers, LineKind as MapKind};
+use naves_core::surround::{BuiltLine, Followers, LineKind as MapKind, Surroundings};
 use naves_core::validate::{Rule, Violation};
 use naves_export::building_catalog::BuildingCatalog;
 use naves_export::generate::{BuiltSpan, Generated, Stages, StreetPieces, generate_with};
@@ -5081,12 +5082,12 @@ mod tests {
     }
 }
 
-/// A house that wants a place beside a street: its model, its foot point and what the row needs of it.
+/// A building that wants a place beside a street: what it stands as, its foot point and what the row needs of it.
 struct Wanted<'a> {
     /// The side of the street it belongs to.
     side: SideId,
-    /// The model of the plan.
-    model: &'a BuildingModel,
+    /// The model of the plan, or the parts of a palace, which is one item with its parts already.
+    built: Built<'a>,
     /// Its building, for the ground it stands on.
     site: usize,
     /// How far along its stretch it wants to stand.
@@ -5105,9 +5106,26 @@ struct Wanted<'a> {
     place: usize,
 }
 
+impl<'a> Wanted<'a> {
+    /// The model it stands as; `None` for a palace, which the houses of a side are no part of.
+    fn model(&self) -> Option<&'a BuildingModel> {
+        match &self.built {
+            Built::Model(model) => Some(model),
+            Built::Palace(_) => None,
+        }
+    }
+
+    /// The outline and the size of what it stands as.
+    fn shape(&self) -> Option<Shape> {
+        self.built.shape()
+    }
+}
+
 /// What the choice of a group of a village or a town needs, as `sides` measures it.
 struct RowChoice<'a> {
     sites: &'a [Site],
+    /// The scale of the map, for the parts of a palace.
+    scale: &'a Scale,
     assigned: &'a [Role],
     beside: &'a [Option<SideFoot>],
     touches: &'a [bool],
@@ -5174,14 +5192,26 @@ fn wanted_of<'a>(group: &Group, choice: &RowChoice<'a>) -> (Vec<Wanted<'a>>, usi
         let (Some(foot), Some(site)) = (cand.foot.as_ref(), choice.sites.get(cand.site)) else {
             continue;
         };
-        let Some(model) = models.get(at).copied().flatten() else {
-            no_model += 1;
-            continue;
-        };
         let kind = kinds.get(at).copied().unwrap_or(Category::House);
+        let built = match models.get(at).copied().flatten() {
+            Some(model) => Built::Model(model),
+            // a palace is no model of the catalogue: it stands as its parts, and as one item with them
+            None if kind == Category::Palace => {
+                let parts = palace(site, choice.scale, choice.set);
+                if parts.is_empty() {
+                    no_model += 1;
+                    continue;
+                }
+                Built::Palace(parts)
+            }
+            None => {
+                no_model += 1;
+                continue;
+            }
+        };
         out.push(Wanted {
             side: foot.side.clone(),
-            model,
+            built,
             site: cand.site,
             along_m: foot.along_m,
             away_m: foot.away_m,
@@ -5233,14 +5263,53 @@ struct LandmarkTally {
     ground: usize,
 }
 
-/// A house of a street where it stands, for the check of the whole run.
-struct StoodHouse<'a> {
+/// What became of the palaces of the map: one item each, placed as its parts.
+#[derive(Default)]
+struct PalaceTally {
+    /// How many want a place beside a street.
+    wanted: usize,
+    stand: usize,
+    room: usize,
+    ground: usize,
+}
+
+/// One part of a building that stands: its model, its rectangle and the ground before its entrances.
+struct StoodPart<'a> {
     model: &'a BuildingModel,
     centre: Point,
     yaw: f64,
-    seat: Seat,
     rect: Rect,
     doors: Vec<Rect>,
+}
+
+/// A building where it stands, for the check of the whole run: one part for a model, all of them for a palace.
+struct StoodHouse<'a> {
+    parts: Vec<StoodPart<'a>>,
+    seat: Seat,
+}
+
+impl<'a> StoodHouse<'a> {
+    /// `standing` at `centre` turned by `yaw`, with the height the ground gives it.
+    fn of(standing: &Built<'a>, centre: Point, yaw: f64, seat: &Seat) -> Self {
+        let parts = standing
+            .placed(centre, yaw)
+            .into_iter()
+            .map(|part| {
+                let middle = centre_at(&part.model.shape, part.at, part.yaw);
+                StoodPart {
+                    model: part.model,
+                    centre: middle,
+                    yaw: part.yaw,
+                    rect: footprint(&part.model.shape, middle, part.yaw),
+                    doors: fronts(&part.model.shape, middle, part.yaw),
+                }
+            })
+            .collect();
+        StoodHouse {
+            parts,
+            seat: seat.clone(),
+        }
+    }
 }
 
 /// What the rows and the points of interest of the map took, for the figures of the run.
@@ -5251,12 +5320,13 @@ struct RowFigures<'a> {
     gone: usize,
     houses: SideTally,
     landmarks: LandmarkTally,
+    palaces: PalaceTally,
     /// How far the houses that the row had put and the ground refused moved from there, in map metres.
     moves: Vec<f64>,
     /// The houses that stood, for the check.
     stood: Vec<StoodHouse<'a>>,
-    /// The houses of the places of the map, by the index of the place: how many wanted and how many stand.
-    places: Vec<(usize, usize)>,
+    /// The houses and the points of interest of the places of the map, by the index of the place.
+    places: Vec<PlaceRow>,
 }
 
 /// The figures of the houses beside the streets of villages and towns and of the points of interest (design 6.7, step 2,
@@ -5332,6 +5402,7 @@ fn rows_of(dir: &Path) -> Result<()> {
     let side_len = side_lengths(&after);
     let choice = RowChoice {
         sites,
+        scale,
         assigned: &assigned,
         beside: &beside,
         touches: &touches,
@@ -5367,15 +5438,82 @@ fn rows_of(dir: &Path) -> Result<()> {
     let mut ground = Ground::new(&out.heightmap, &fixed);
     let started = Instant::now();
     let mut figures: RowFigures<'_> = RowFigures {
-        places: vec![(0, 0); places.len()],
+        places: vec![PlaceRow::default(); places.len()],
         ..RowFigures::default()
     };
     for one in &wanted {
-        if let Some(row) = figures.places.get_mut(one.place) {
-            row.0 += 1;
+        let Some(row) = figures.places.get_mut(one.place) else {
+            continue;
+        };
+        // a palace has no model of the catalogue and goes with the points of interest, not with the houses of a side
+        if one.landmark || one.model().is_none() {
+            row.marks_wanted += 1;
+        } else {
+            row.wanted += 1;
         }
     }
+    figures.palaces.wanted = wanted.iter().filter(|one| one.model().is_none()).count();
     // the groups in the order of their lowest id
+    let order = places_by_id(&places, sites);
+    // 1. the points of interest and the palaces of every group first: a house of an early group must not take the ground
+    // of a church of a later one
+    for &at in &order {
+        place_marks(
+            &wanted,
+            at,
+            Around {
+                graph: &after,
+                followers: &followers,
+                map: around,
+            },
+            &mut space,
+            &mut ground,
+            &set,
+            &mut figures,
+            sites,
+        );
+    }
+    // 2. then the houses of the sides of every group, main roads first and then by their side
+    for &at in &order {
+        place_sides(
+            &wanted,
+            at,
+            Around {
+                graph: &after,
+                followers: &followers,
+                map: around,
+            },
+            &mut space,
+            &mut ground,
+            &set,
+            &mut figures,
+        );
+    }
+    let took_s = started.elapsed().as_secs_f64();
+    let (done, earth) = ground.finish();
+    let (overlaps, doors_blocked, hanging, buried, no_data) = check_stood(&done, &figures.stood);
+    print_rows(&figures, &wanted, &places, sites);
+    println!(
+        "  the check of all of them: {overlaps} overlaps, {doors_blocked} doors blocked, {hanging} hanging, {buried} buried, {no_data} without data (0 expected)"
+    );
+    println!(
+        "  the earth: {} pads, {:.2} m the worst; the time of all of it without the map build: {took_s:.3} s",
+        earth.pads, earth.worst_m
+    );
+    Ok(())
+}
+
+/// What the placement of one place needs beyond the room and the ground: the roads as built, the followers of the ways
+/// and the surroundings of the map.
+#[derive(Clone, Copy)]
+struct Around<'a> {
+    graph: &'a RoadGraph,
+    followers: &'a Followers,
+    map: &'a Surroundings,
+}
+
+/// The places of the map by the lowest OpenStreetMap id of their members, as the stage goes through them.
+fn places_by_id(places: &[&Group], sites: &[Site]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..places.len()).collect();
     order.sort_by_key(|&g| {
         places.get(g).and_then(|group| {
@@ -5386,235 +5524,342 @@ fn rows_of(dir: &Path) -> Result<()> {
                 .min()
         })
     });
-    for at in order {
-        if places.get(at).is_none() {
+    order
+}
+
+/// What became of one building of the first pass, to count it where it belongs.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    /// A point of interest.
+    Landmark,
+    /// A palace, which is one item with its parts.
+    Palace,
+}
+
+/// The points of interest and the palaces of the place `at`, in one [`place_group`] call, so that they keep each
+/// other's ground and the ground of the houses that come after them.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the room, the ground and the figures of one pass of the run"
+)]
+fn place_marks<'a>(
+    wanted: &[Wanted<'a>],
+    at: usize,
+    ways: Around<'_>,
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+    set: &ModelSet<'a>,
+    figures: &mut RowFigures<'a>,
+    sites: &[Site],
+) {
+    let mut items: Vec<GroupItem<'a>> = Vec::new();
+    let mut marks: Vec<Mark> = Vec::new();
+    for one in wanted
+        .iter()
+        .filter(|one| one.place == at && (one.landmark || one.model().is_none()))
+    {
+        let Some(site) = sites.get(one.site) else {
             continue;
-        }
-        // 1. the points of interest of the group, before the houses beside its streets take that ground
-        let mut items: Vec<GroupItem<'_>> = Vec::new();
-        for one in wanted.iter().filter(|one| one.place == at && one.landmark) {
-            let Some(site) = sites.get(one.site) else {
-                continue;
-            };
-            // it stays beside its street where the road was moved
-            let moved = landmark_move(&one.side, one.along_m, &after, &followers, &space)
-                .unwrap_or_default();
-            let centre = (site.rect.centre.0 + moved.0, site.rect.centre.1 + moved.1);
-            let road = way_to_road(around, centre);
-            let yaw = best_yaw(&one.model.shape, centre, &site.rect, road, None, &space);
-            items.push(GroupItem {
-                item: Item {
-                    site: one.site,
-                    wish: footprint(&one.model.shape, centre, yaw),
-                    reach_m: REACH_M,
-                    worth: one.worth,
-                    row_house: false,
-                },
-                wall: site.rect,
-                road,
-                yard: None,
-                built: Built::Model(one.model),
-                max_move_m: MOVE_MAX_LANDMARK_M,
-                landmark: true,
-                yaw,
-            });
-        }
-        if !items.is_empty() {
-            let built_marks = place_group(&items, &mut space, &mut ground, &set);
-            for (one, build) in items.iter().zip(&built_marks) {
+        };
+        let Some(shape) = one.shape() else {
+            continue;
+        };
+        // it stays beside its street where the road was moved
+        let moved = landmark_move(&one.side, one.along_m, ways.graph, ways.followers, space)
+            .unwrap_or_default();
+        let centre = (site.rect.centre.0 + moved.0, site.rect.centre.1 + moved.1);
+        let road = way_to_road(ways.map, centre);
+        let yaw = best_yaw(&shape, centre, &site.rect, road, None, space);
+        items.push(GroupItem {
+            item: Item {
+                site: one.site,
+                wish: footprint(&shape, centre, yaw),
+                reach_m: REACH_M,
+                worth: one.worth,
+                row_house: false,
+            },
+            wall: site.rect,
+            road,
+            yard: None,
+            built: one.built.clone(),
+            max_move_m: if one.landmark {
+                MOVE_MAX_LANDMARK_M
+            } else {
+                MOVE_MAX_M
+            },
+            landmark: one.landmark,
+            yaw,
+        });
+        // a palace is counted as one, not as the landmark it may be as well
+        marks.push(if one.model().is_some() {
+            Mark::Landmark
+        } else {
+            Mark::Palace
+        });
+    }
+    if items.is_empty() {
+        return;
+    }
+    let built_marks = place_group(&items, space, ground, set);
+    for ((one, build), mark) in items.iter().zip(&built_marks).zip(&marks) {
+        match mark {
+            Mark::Landmark => {
                 let tally = &mut figures.landmarks;
                 match build {
                     Build::Stands { centre, .. } => {
                         tally.stand += 1;
-                        tally.across +=
-                            usize::from(space.crosses_road(one.item.wish.centre, *centre));
-                        tally.own_side +=
-                            usize::from(!space.crosses_road(one.item.wish.centre, *centre));
+                        let across = space.crosses_road(one.item.wish.centre, *centre);
+                        tally.across += usize::from(across);
+                        tally.own_side += usize::from(!across);
                         tally.smaller += usize::from(build_model(build) != one.built.path());
                     }
                     Build::Dropped(NoPlace::Room) => tally.room += 1,
                     Build::Dropped(NoPlace::Ground) => tally.ground += 1,
                 }
             }
-        }
-        // 2. the houses of the sides of the group, main roads first and then by their side
-        let mut by_side: BTreeMap<SideId, Vec<usize>> = BTreeMap::new();
-        for (i, one) in wanted.iter().enumerate() {
-            if one.place != at || one.landmark {
-                continue;
-            }
-            by_side.entry(one.side.clone()).or_default().push(i);
-        }
-        let mut streets: Vec<&SideId> = by_side.keys().collect();
-        streets.sort_by(|a, b| {
-            let main = |side: &SideId| {
-                after
-                    .stretches
-                    .iter()
-                    .find(|stretch| stretch.id == side.stretch)
-                    .is_some_and(|stretch| {
-                        matches!(stretch.family, Family::Asf1 | Family::Asf2)
-                            || stretch.family.width_m() >= 8.0
-                    })
-            };
-            main(b).cmp(&main(a)).then_with(|| a.cmp(b))
-        });
-        for side in streets {
-            let Some(list) = by_side.get(side) else {
-                continue;
-            };
-            figures.sides += 1;
-            let Some(stretch) = after.stretches.iter().find(|one| one.id == side.stretch) else {
-                figures.gone += 1;
-                continue;
-            };
-            let Some(front) = front(side, stretch, &followers, &space) else {
-                figures.no_front += 1;
-                continue;
-            };
-            let houses: Vec<SideHouse<'_>> = list
-                .iter()
-                .filter_map(|&i| wanted.get(i))
-                .map(|one| SideHouse {
-                    house: HouseWish {
-                        along_m: one.along_m,
-                        away_m: one.away_m,
-                        wall: one.wall,
-                        worth: one.worth,
-                        row_house: one.row_house,
-                    },
-                    model: one.model,
-                    max_move_m: MOVE_MAX_M,
-                })
-                .collect();
-            // where the row alone would put them, to say how each found its place
-            let as_row: Vec<RowHouse<'_>> = houses
-                .iter()
-                .map(|one| RowHouse {
-                    shape: &one.model.shape,
-                    along_m: one.house.along_m,
-                    away_m: one.house.away_m,
-                    wall: one.house.wall,
-                    worth: one.house.worth,
-                    row_house: one.house.row_house,
-                })
-                .collect();
-            let by_row = place_row(&as_row, &front, &space);
-            let built_houses = place_side(&houses, &front, &mut space, &mut ground, &set);
-            figures.houses.row_places += by_row.iter().filter(|one| one.is_ok()).count();
-            for (k, build) in built_houses.iter().enumerate() {
-                let Some(one) = houses.get(k) else {
-                    continue;
-                };
-                let stand = by_row.get(k).and_then(|one| one.as_ref().ok());
-                let way = match build {
-                    Build::Stands { centre, .. } => {
-                        let same_model = build_model(build) == one.model.path;
-                        match stand {
-                            Some(stand)
-                                if same_model
-                                    && (centre.0 - stand.centre.0).abs() < 1e-6
-                                    && (centre.1 - stand.centre.1).abs() < 1e-6 =>
-                            {
-                                Way::ByRow
-                            }
-                            _ if same_model => Way::ByPlace,
-                            _ => Way::ByModel,
-                        }
-                    }
-                    Build::Dropped(NoPlace::Room) => Way::Room,
-                    Build::Dropped(NoPlace::Ground) => Way::Ground,
-                };
-                match way {
-                    Way::ByRow | Way::ByPlace | Way::ByModel => {
-                        let tally = &mut figures.houses;
-                        match way {
-                            Way::ByRow => tally.by_row += 1,
-                            Way::ByPlace => tally.by_place += 1,
-                            _ => tally.by_model += 1,
-                        }
-                        if let Some(row) = figures.places.get_mut(at) {
-                            row.1 += 1;
-                        }
-                        // how far it moved from where the row put it, where the row had a place for it
-                        if let (Some(stand), Some(centre)) = (stand, stood_centre(build))
-                            && way != Way::ByRow
-                        {
-                            figures
-                                .moves
-                                .push((centre.0 - stand.centre.0).hypot(centre.1 - stand.centre.1));
-                        }
-                        if let Build::Stands {
-                            standing,
-                            centre,
-                            yaw,
-                            seat,
-                        } = build
-                        {
-                            let Built::Model(model) = standing else {
-                                continue;
-                            };
-                            figures.stood.push(StoodHouse {
-                                model,
-                                centre: *centre,
-                                yaw: *yaw,
-                                seat: seat.clone(),
-                                rect: footprint(&model.shape, *centre, *yaw),
-                                doors: fronts(&model.shape, *centre, *yaw),
-                            });
-                        }
-                    }
-                    Way::Room => figures.houses.room += 1,
-                    Way::Ground => figures.houses.ground += 1,
+            Mark::Palace => {
+                let tally = &mut figures.palaces;
+                match build {
+                    Build::Stands { .. } => tally.stand += 1,
+                    Build::Dropped(NoPlace::Room) => tally.room += 1,
+                    Build::Dropped(NoPlace::Ground) => tally.ground += 1,
                 }
             }
+        }
+        match build {
+            Build::Stands {
+                standing,
+                centre,
+                yaw,
+                seat,
+            } => {
+                if let Some(row) = figures.places.get_mut(at) {
+                    row.marks_stand += 1;
+                }
+                figures
+                    .stood
+                    .push(StoodHouse::of(standing, *centre, *yaw, seat));
+            }
+            Build::Dropped(_) => {}
         }
     }
-    let took_s = started.elapsed().as_secs_f64();
-    let (done, earth) = ground.finish();
-    // the check of all of them: no overlap, no door blocked, nothing hanging and nothing buried
-    let mut overlaps = 0_usize;
-    let mut doors_blocked = 0_usize;
-    let mut hanging = 0_usize;
-    let mut buried = 0_usize;
-    let mut no_data = 0_usize;
-    for (i, one) in figures.stood.iter().enumerate() {
-        for other in figures.stood.iter().skip(i.saturating_add(1)) {
-            if overlap_area(&one.rect, &other.rect) > 0.01 {
-                overlaps += 1;
-            }
+}
+
+/// The houses of the sides of the place `at`, main roads first and then by their side: each front made anew on the room
+/// as it then is.
+fn place_sides<'a>(
+    wanted: &[Wanted<'a>],
+    at: usize,
+    ways: Around<'_>,
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+    set: &ModelSet<'a>,
+    figures: &mut RowFigures<'a>,
+) {
+    let mut by_side: BTreeMap<SideId, Vec<usize>> = BTreeMap::new();
+    for (i, one) in wanted.iter().enumerate() {
+        if one.place != at || one.landmark || one.model().is_none() {
+            continue;
         }
-        for (k, other) in figures.stood.iter().enumerate() {
-            if k == i {
-                continue;
+        by_side.entry(one.side.clone()).or_default().push(i);
+    }
+    let mut streets: Vec<&SideId> = by_side.keys().collect();
+    streets.sort_by(|a, b| {
+        let main = |side: &SideId| {
+            ways.graph
+                .stretches
+                .iter()
+                .find(|stretch| stretch.id == side.stretch)
+                .is_some_and(|stretch| {
+                    matches!(stretch.family, Family::Asf1 | Family::Asf2)
+                        || stretch.family.width_m() >= 8.0
+                })
+        };
+        main(b).cmp(&main(a)).then_with(|| a.cmp(b))
+    });
+    for side in streets {
+        let Some(list) = by_side.get(side) else {
+            continue;
+        };
+        figures.sides += 1;
+        place_one_side(wanted, at, side, list, ways, space, ground, set, figures);
+    }
+}
+
+/// The houses of one side of a street of the place `at`, from the room as it is now: each front made anew, then the row
+/// and the places along it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the room, the ground and the figures of one side of a street"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one side of a street: the front, the row, and what each house made of it"
+)]
+fn place_one_side<'a>(
+    wanted: &[Wanted<'a>],
+    at: usize,
+    side: &SideId,
+    list: &[usize],
+    ways: Around<'_>,
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+    set: &ModelSet<'a>,
+    figures: &mut RowFigures<'a>,
+) {
+    let Some(stretch) = ways
+        .graph
+        .stretches
+        .iter()
+        .find(|one| one.id == side.stretch)
+    else {
+        figures.gone += 1;
+        return;
+    };
+    let Some(front) = front(side, stretch, ways.followers, space) else {
+        figures.no_front += 1;
+        return;
+    };
+    let mut houses: Vec<SideHouse<'_>> = Vec::new();
+    for &i in list {
+        let Some(one) = wanted.get(i) else {
+            continue;
+        };
+        let Some(model) = one.model() else {
+            continue;
+        };
+        houses.push(SideHouse {
+            house: HouseWish {
+                along_m: one.along_m,
+                away_m: one.away_m,
+                wall: one.wall,
+                worth: one.worth,
+                row_house: one.row_house,
+            },
+            model,
+            max_move_m: MOVE_MAX_M,
+        });
+    }
+    // where the row alone would put them, to say how each found its place
+    let as_row: Vec<RowHouse<'_>> = houses
+        .iter()
+        .map(|one| RowHouse {
+            shape: &one.model.shape,
+            along_m: one.house.along_m,
+            away_m: one.house.away_m,
+            wall: one.house.wall,
+            worth: one.house.worth,
+            row_house: one.house.row_house,
+        })
+        .collect();
+    let by_row = place_row(&as_row, &front, space);
+    let built_houses = place_side(&houses, &front, space, ground, set);
+    figures.houses.row_places += by_row.iter().filter(|one| one.is_ok()).count();
+    for (k, build) in built_houses.iter().enumerate() {
+        let Some(one) = houses.get(k) else {
+            continue;
+        };
+        let stand = by_row.get(k).and_then(|one| one.as_ref().ok());
+        let way = match build {
+            Build::Stands { centre, .. } => {
+                let same_model = build_model(build) == one.model.path;
+                match stand {
+                    Some(stand)
+                        if same_model
+                            && (centre.0 - stand.centre.0).abs() < 1e-6
+                            && (centre.1 - stand.centre.1).abs() < 1e-6 =>
+                    {
+                        Way::ByRow
+                    }
+                    _ if same_model => Way::ByPlace,
+                    _ => Way::ByModel,
+                }
             }
-            for door in &one.doors {
-                if push(door, &other.rect, 0.0).is_some() {
-                    doors_blocked += 1;
+            Build::Dropped(NoPlace::Room) => Way::Room,
+            Build::Dropped(NoPlace::Ground) => Way::Ground,
+        };
+        match way {
+            Way::ByRow | Way::ByPlace | Way::ByModel => {
+                let tally = &mut figures.houses;
+                match way {
+                    Way::ByRow => tally.by_row += 1,
+                    Way::ByPlace => tally.by_place += 1,
+                    _ => tally.by_model += 1,
+                }
+                if let Some(row) = figures.places.get_mut(at) {
+                    row.stand += 1;
+                }
+                // how far it moved from where the row put it, where the row had a place for it
+                if let (Some(stand), Some(centre)) = (stand, stood_centre(build))
+                    && way != Way::ByRow
+                {
+                    figures
+                        .moves
+                        .push((centre.0 - stand.centre.0).hypot(centre.1 - stand.centre.1));
+                }
+                if let Build::Stands {
+                    standing,
+                    centre,
+                    yaw,
+                    seat,
+                } = build
+                {
+                    figures
+                        .stood
+                        .push(StoodHouse::of(standing, *centre, *yaw, seat));
+                }
+            }
+            Way::Room => figures.houses.room += 1,
+            Way::Ground => figures.houses.ground += 1,
+        }
+    }
+}
+
+/// The check of everything that stands: no overlap beyond what the room leaves itself ([`LEFT_M`]), no door blocked,
+/// nothing hanging and nothing buried. A palace is looked at with all its parts.
+fn check_stood(done: &Heightmap, stood: &[StoodHouse<'_>]) -> (usize, usize, usize, usize, usize) {
+    let (mut overlaps, mut doors_blocked) = (0, 0);
+    let (mut hanging, mut buried, mut no_data) = (0, 0, 0);
+    for (i, one) in stood.iter().enumerate() {
+        for part in &one.parts {
+            for other in stood.iter().skip(i.saturating_add(1)) {
+                for theirs in &other.parts {
+                    // the room leaves itself up to `LEFT_M`, so a sliver of that width is no overlap
+                    if push(&part.rect, &theirs.rect, -LEFT_M).is_some() {
+                        overlaps += 1;
+                    }
+                    // the ground before a door of one is not under the other, either way round
+                    doors_blocked += part
+                        .doors
+                        .iter()
+                        .filter(|door| push(door, &theirs.rect, 0.0).is_some())
+                        .count();
+                    doors_blocked += theirs
+                        .doors
+                        .iter()
+                        .filter(|door| push(door, &part.rect, 0.0).is_some())
+                        .count();
                 }
             }
         }
-        let parts = [Placed {
-            model: one.model,
-            at: zero_at(&one.model.shape, one.centre, one.yaw),
-            yaw: one.yaw,
-        }];
-        match check(&done, &parts, one.seat.zero_m) {
+        // nothing hanging and nothing buried, with every part of the building and the height its own seat gives it
+        let placed: Vec<Placed<'_>> = one
+            .parts
+            .iter()
+            .map(|part| Placed {
+                model: part.model,
+                at: zero_at(&part.model.shape, part.centre, part.yaw),
+                yaw: part.yaw,
+            })
+            .collect();
+        match check(done, &placed, one.seat.zero_m) {
             Some(GroundFault::Hanging { .. }) => hanging += 1,
             Some(GroundFault::Buried { .. }) => buried += 1,
             Some(GroundFault::NoData) => no_data += 1,
             None => {}
         }
     }
-    print_rows(&figures, &wanted, &places, sites);
-    println!(
-        "  the check of all of them: {overlaps} overlaps, {doors_blocked} doors blocked, {hanging} hanging, {buried} buried, {no_data} without data (0 expected)"
-    );
-    println!(
-        "  the earth: {} pads, {:.2} m the worst; the time of all of it without the map build: {took_s:.3} s",
-        earth.pads, earth.worst_m
-    );
-    Ok(())
+    (overlaps, doors_blocked, hanging, buried, no_data)
 }
 
 /// Where a house that stands has its middle.
@@ -5651,13 +5896,16 @@ fn landmark_move(
 }
 
 /// What one place of the map made of its houses and of its points of interest.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct PlaceRow {
     /// The buildings of the place, chosen or not.
     buildings: usize,
     /// The houses that want a place beside a street, and those that stand.
     wanted: usize,
     stand: usize,
+    /// The points of interest of the place, and those that stand.
+    marks_wanted: usize,
+    marks_stand: usize,
 }
 
 /// The figures of the whole run, with the ten largest places of the map.
@@ -5706,6 +5954,13 @@ fn print_rows(
         marks.room,
         marks.ground
     );
+    let palace_tally = &figures.palaces;
+    if palace_tally.wanted > 0 {
+        println!(
+            "  palaces that stand: {} of {}; dropped for the room {}, for the ground {}",
+            palace_tally.stand, palace_tally.wanted, palace_tally.room, palace_tally.ground
+        );
+    }
     // the ten largest places, with the houses beside their sides
     let mut rows: Vec<PlaceRow> = (0..places.len()).map(|_| PlaceRow::default()).collect();
     for (at, group) in places.iter().enumerate() {
@@ -5713,10 +5968,12 @@ fn print_rows(
             row.buildings = group.members.len();
         }
     }
-    for (at, (want, stand)) in figures.places.iter().enumerate() {
+    for (at, one) in figures.places.iter().enumerate() {
         if let Some(row) = rows.get_mut(at) {
-            row.wanted = *want;
-            row.stand = *stand;
+            row.wanted = one.wanted;
+            row.stand = one.stand;
+            row.marks_wanted = one.marks_wanted;
+            row.marks_stand = one.marks_stand;
         }
     }
     let mut order: Vec<usize> = (0..places.len()).collect();
@@ -5724,8 +5981,11 @@ fn print_rows(
         let big = |i: usize| rows.get(i).map_or(0, |row| row.buildings);
         big(b).cmp(&big(a)).then_with(|| a.cmp(&b))
     });
-    println!("  the ten largest places, with the houses beside their sides:");
-    println!("        buildings  at            wanted  stand");
+    println!(
+        "  the ten largest places, with the houses beside their sides and the points of interest:"
+    );
+    println!("        buildings  at            houses          points of interest");
+    println!("                               wanted  stand    wanted  stand");
     for at in order.iter().take(10) {
         let (Some(group), Some(row)) = (places.get(*at), rows.get(*at)) else {
             continue;
@@ -5736,8 +5996,14 @@ fn print_rows(
             .and_then(|&i| all_sites.get(i))
             .map_or((f64::NAN, f64::NAN), |site| site.rect.centre);
         println!(
-            "  {:>9}  ({:5.0}, {:5.0})  {:6}  {:5}",
-            row.buildings, centre.0, centre.1, row.wanted, row.stand
+            "  {:>9}  ({:5.0}, {:5.0})  {:6}  {:5}    {:6}  {:5}",
+            row.buildings,
+            centre.0,
+            centre.1,
+            row.wanted,
+            row.stand,
+            row.marks_wanted,
+            row.marks_stand
         );
     }
 }
