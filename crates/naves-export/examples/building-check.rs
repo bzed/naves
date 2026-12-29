@@ -2849,6 +2849,7 @@ fn sides(dir: &Path) -> Result<()> {
         &roads,
         &features,
         &served,
+        &lots,
         &landmarks,
         &untouched,
         &mut changes,

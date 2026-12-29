@@ -285,6 +285,7 @@ fn road_changes(
             input.graph,
             input.features,
             &served,
+            input.lots,
             &landmarks,
             &untouched,
             &mut changes,

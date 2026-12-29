@@ -142,6 +142,17 @@ fn cross(a: Point, b: Point, c: Point, d: Point) -> bool {
     side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
 }
 
+/// Whether no rule may cut a street path: one with no class of its own — the aisle of a car park, or a way the user
+/// holds —, one with a point that is not a number, one at the edge of the map, and one at a lot, which it is in or not
+/// farther from than its own width.
+pub(crate) fn fixed_path(f: &Feature, width_m: f64, served: &Served, lots: &[LotArea]) -> bool {
+    let finite = f.points.iter().all(|p| p.0.is_finite() && p.1.is_finite());
+    served.classes.get(&f.way_id) != Some(&StreetClass::Service)
+        || !finite
+        || f.nodes.iter().any(|n| *n < 0)
+        || lots.iter().any(|lot| at_lot(lot, &f.points, width_m))
+}
+
 /// Whether a line comes within `reach` of the edge of the lot or runs inside it.
 fn at_lot(lot: &LotArea, line: &[Point], reach: f64) -> bool {
     let ((low, high), (min, max)) = (bounds(&lot.outer), bounds(line));
@@ -848,12 +859,7 @@ pub fn driveways(features: &[Feature], served: &Served, lots: &[LotArea], out: &
                 width_m,
                 ..
             } => {
-                let finite = f.points.iter().all(|p| p.0.is_finite() && p.1.is_finite());
-                let fixed = served.classes.get(&f.way_id) != Some(&StreetClass::Service)
-                    || !finite
-                    || f.nodes.iter().any(|n| *n < 0)
-                    || lots.iter().any(|lot| at_lot(lot, &f.points, width_m));
-                list.push(Drive::new(f, fixed));
+                list.push(Drive::new(f, fixed_path(f, width_m, served, lots)));
             }
             FeatureKind::Road {
                 family,

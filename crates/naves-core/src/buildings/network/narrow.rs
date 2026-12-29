@@ -7,17 +7,19 @@
 //! A block is an inner face of the graph of the **drivable** stretches — a railway and a road no vehicle drives on do
 //! not divide one — that holds the centre of a village or town building. Its width is twice the free ground inside it
 //! ([`crate::netclean::face::free_radius`], which takes the half widths off), in map metres and with the widths the
-//! roads are built with. Two blocks that lose the street between them are one block, and only that one is measured
-//! anew: the faces of the graph are walked once.
+//! roads are built with. A face without such a building is a block too, joined by another but never acting on its own.
+//! Two blocks that lose the street between them are one block — all the faces of both — and only that one is measured
+//! anew: the faces of the graph are walked once, and a street that went is never picked again.
 //!
-//! What is removed is listed in [`RoadChanges::stretches`] with [`RoadRule::NarrowBlock`], and the driveways that hang
-//! on a removed street alone with [`RoadRule::Driveway`] in [`RoadChanges::driveways`] — the report tells both.
+//! What is removed is listed in [`RoadChanges::stretches`] with [`RoadRule::NarrowBlock`], and the sets of street paths
+//! that hang on a removed street alone with [`RoadRule::Driveway`] in [`RoadChanges::driveways`] — the report tells
+//! both. A path that no rule may cut keeps the street it touches, with the paths that hang on it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use rstar::{AABB, RTree};
 
-use super::served::{Lines, Served, StreetClass};
+use super::served::{Lines, Served, StreetClass, fixed_path};
 use super::{Extent, RoadChanges, RoadRule, level_crossings};
 use crate::buildings::group::GroupKind;
 use crate::buildings::read::boxed;
@@ -25,6 +27,7 @@ use crate::buildings::sides::SideId;
 use crate::catalog::{Family, LineKind};
 use crate::features::{Feature, FeatureKind};
 use crate::flat::{Point, Rect};
+use crate::lot::LotArea;
 use crate::netclean::face::{self, HalfWidthSegment, inside};
 use crate::roadnet::{EPS_M, RoadGraph, Stretch, polyline_length};
 
@@ -58,9 +61,11 @@ struct Frame {
     edges: Vec<(usize, bool, f64)>,
 }
 
-/// A block: the faces that have grown into one.
+/// A block: the faces that have grown into one, and whether a village or town building lies in any of them. A face
+/// without one is a block too — a block that is joined to it takes its ground — but it never acts on its own.
 struct Block {
     faces: Vec<usize>,
+    holds: bool,
 }
 
 /// The width a stretch is built with: a small street is the 7 m family, also where `small_street` is only a flag on a
@@ -96,6 +101,20 @@ fn at_point(p: Point) -> Rect {
         along: (1.0, 0.0),
         half: (0.0, 0.0),
     }
+}
+
+/// Whether a stretch is a small street by its class, one of the five a rule may take.
+fn small_street(class: Option<StreetClass>) -> bool {
+    matches!(
+        class,
+        Some(
+            StreetClass::Service
+                | StreetClass::LivingStreet
+                | StreetClass::Residential
+                | StreetClass::Unclassified
+                | StreetClass::Tertiary
+        )
+    )
 }
 
 /// Why a stretch that no rule may change may not go; the names are those of the report.
@@ -251,7 +270,7 @@ impl Narrow<'_> {
                 if !self.side_of.contains_key(&(stretch, !left)) {
                     return (stretch, Some("outside"));
                 }
-                if self.class.get(stretch).copied().flatten().is_none() {
+                if !small_street(self.class.get(stretch).copied().flatten()) {
                     return (stretch, Some("class"));
                 }
                 let bridged = graph.stretches.get(stretch).is_some_and(|s| {
@@ -285,12 +304,17 @@ impl Narrow<'_> {
         let around = self.around(root);
         let mut best: Option<(StreetClass, f64, String, usize, usize)> = None;
         for (stretch, left, _) in around {
-            if !open.contains(&stretch) {
+            if !open.contains(&stretch) || removed.contains(&stretch) {
                 continue;
             }
-            let Some(&other) = self.side_of.get(&(stretch, !left)) else {
+            let Some(&face) = self.side_of.get(&(stretch, !left)) else {
                 continue;
             };
+            // the block on the other side: a street with this block on both sides is no boundary of it
+            let other = self.find(face);
+            if other == root {
+                continue;
+            }
             let Some(s) = self.graph.stretches.get(stretch) else {
                 continue;
             };
@@ -349,7 +373,7 @@ fn frames_of(graph: &RoadGraph) -> (Vec<Frame>, BTreeMap<(usize, bool), usize>) 
     (frames, side_of)
 }
 
-/// One block for each face that holds the centre of a village or town building, that one chosen or not.
+/// One block for each inner face, marked when the centre of a village or town building lies in it, chosen or not.
 fn blocks_holding(frames: &[Frame], served: &Served) -> BTreeMap<usize, Block> {
     let mut kind_of: BTreeMap<usize, GroupKind> = BTreeMap::new();
     for group in served.groups {
@@ -384,24 +408,29 @@ fn blocks_holding(frames: &[Frame], served: &Served) -> BTreeMap<usize, Block> {
         }
     }
     (0..frames.len())
-        .filter(|f| holds.get(*f).copied().unwrap_or(false))
-        .map(|f| (f, Block { faces: vec![f] }))
+        .map(|f| {
+            (
+                f,
+                Block {
+                    faces: vec![f],
+                    holds: holds.get(f).copied().unwrap_or(false),
+                },
+            )
+        })
         .collect()
 }
 
 /// Why each stretch may not go, as far as that does not change while the rule works: what no rule may change, what
-/// another rule has changed already, the streets with a landmark on them and those a path begins at. A colour is no
-/// change of the network and does not count.
+/// another rule has changed already, the streets with a landmark on them and those a path that no rule may cut touches.
+/// A colour is no change of the network and does not count.
 fn refusals(
     graph: &RoadGraph,
-    features: &[Feature],
-    served: &Served,
+    kept_by_path: &BTreeSet<usize>,
     landmarks: &[SideId],
     out: &RoadChanges,
-    lines: &Lines,
+    crossings: &BTreeMap<usize, Vec<(f64, f64)>>,
     untouched: &dyn Fn(&Stretch) -> bool,
 ) -> Vec<Option<&'static str>> {
-    let kept = kept_by_path(features, served, lines);
     let landmark_streets: BTreeSet<&str> =
         landmarks.iter().map(|side| side.stretch.as_str()).collect();
     let changed: BTreeSet<&str> = out
@@ -410,7 +439,6 @@ fn refusals(
         .filter(|(_, c)| c.extent.is_some() || c.gravel.is_some())
         .map(|(id, _)| id.as_str())
         .collect();
-    let crossings = level_crossings(graph);
     graph
         .stretches
         .iter()
@@ -422,7 +450,7 @@ fn refusals(
                 Some("landmark")
             } else if changed.contains(s.id.as_str()) {
                 Some("changed")
-            } else if kept.contains(&i) {
+            } else if kept_by_path.contains(&i) {
                 Some("path")
             } else if crossings.contains_key(&i) {
                 Some("crossing")
@@ -433,23 +461,115 @@ fn refusals(
         .collect()
 }
 
-/// The stretches where a street path that no rule may cut begins: the aisle of a car park, which has no class, and the
-/// path the user holds. A driveway ([`StreetClass::Service`]) may go with its street (rule 6) and does not count.
-fn kept_by_path(features: &[Feature], served: &Served, lines: &Lines) -> BTreeSet<usize> {
-    let mut kept: BTreeSet<usize> = BTreeSet::new();
-    for f in features {
-        let FeatureKind::Path { street: true, .. } = f.kind else {
-            continue;
-        };
-        if served.classes.get(&f.way_id) == Some(&StreetClass::Service) {
-            continue;
+/// The street paths of the project, put into sets: paths that meet in a node hang on one another, and a set is held
+/// when one of its paths is one that no rule may cut ([`fixed_path`]).
+struct PathSets {
+    /// The index into the features of every street path.
+    paths: Vec<usize>,
+    /// The paths of each set.
+    sets: Vec<Vec<usize>>,
+    /// Whether a path of the set is one that no rule may cut.
+    held: Vec<bool>,
+}
+
+impl PathSets {
+    fn new(features: &[Feature], served: &Served, lots: &[LotArea]) -> PathSets {
+        let mut paths: Vec<usize> = Vec::new();
+        let mut widths: Vec<f64> = Vec::new();
+        for (i, f) in features.iter().enumerate() {
+            if let FeatureKind::Path {
+                street: true,
+                width_m,
+                ..
+            } = f.kind
+            {
+                paths.push(i);
+                widths.push(width_m);
+            }
         }
-        let ends = [f.points.first(), f.points.last()].into_iter().flatten();
-        for p in ends {
-            kept.extend(lines.near(&at_point(*p), TOUCH_M).into_keys());
+        // the sets: two paths that meet in a node hang on one another
+        let mut root: Vec<usize> = (0..paths.len()).collect();
+        let mut at: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+        for (n, &i) in paths.iter().enumerate() {
+            for node in features.get(i).map(|f| &f.nodes).into_iter().flatten() {
+                at.entry(*node).or_default().push(n);
+            }
         }
+        for same in at.values() {
+            let mut of = same.iter().copied();
+            if let Some(first) = of.next() {
+                for other in of {
+                    let (a, b) = (find_of(&mut root, first), find_of(&mut root, other));
+                    if a != b {
+                        let (low, high) = (a.min(b), a.max(b));
+                        if let Some(slot) = root.get_mut(high) {
+                            *slot = low;
+                        }
+                    }
+                }
+            }
+        }
+        let mut sets: Vec<Vec<usize>> = Vec::new();
+        let mut which: BTreeMap<usize, usize> = BTreeMap::new();
+        for n in 0..paths.len() {
+            let of = find_of(&mut root, n);
+            let next = sets.len();
+            let set = *which.entry(of).or_insert(next);
+            if set == next {
+                sets.push(Vec::new());
+            }
+            if let Some(list) = sets.get_mut(set) {
+                list.push(n);
+            }
+        }
+        let held: Vec<bool> = sets
+            .iter()
+            .map(|set| {
+                set.iter().any(|&n| {
+                    let (Some(&i), Some(&width)) = (paths.get(n), widths.get(n)) else {
+                        return false;
+                    };
+                    features
+                        .get(i)
+                        .is_some_and(|f| fixed_path(f, width, served, lots))
+                })
+            })
+            .collect();
+        PathSets { paths, sets, held }
     }
-    kept
+
+    /// The stretches each set touches: the roads its paths begin at, pass or end at.
+    fn touched(&self, features: &[Feature], lines: &Lines) -> Vec<BTreeSet<usize>> {
+        self.sets
+            .iter()
+            .map(|set| {
+                let mut found: BTreeSet<usize> = BTreeSet::new();
+                for &n in set {
+                    let points = self
+                        .paths
+                        .get(n)
+                        .and_then(|&i| features.get(i))
+                        .map(|f| f.points.as_slice())
+                        .unwrap_or_default();
+                    for p in points {
+                        found.extend(lines.near(&at_point(*p), TOUCH_M).into_keys());
+                    }
+                }
+                found
+            })
+            .collect()
+    }
+}
+
+/// The set a path is in, by the union of its parents.
+fn find_of(root: &mut [usize], mut at: usize) -> usize {
+    loop {
+        let up = root.get(at).copied().unwrap_or(at);
+        if up == at {
+            return at;
+        }
+        at = up;
+    }
 }
 
 /// Rule 5 of design 6.6 for every village and town on the map: the street that goes where two blocks leave less than
@@ -470,6 +590,7 @@ pub fn narrow_blocks(
     graph: &RoadGraph,
     features: &[Feature],
     served: &Served,
+    lots: &[LotArea],
     landmarks: &[SideId],
     exempt: &dyn Fn(&Stretch) -> bool,
     out: &mut RoadChanges,
@@ -489,7 +610,17 @@ pub fn narrow_blocks(
         roads.map(|(i, s)| (i, &s.points[..], (0.0, polyline_length(&s.points)))),
         1.0,
     );
-    let refusal = refusals(graph, features, served, landmarks, out, &lines, exempt);
+    // a path that no rule may cut keeps the street it touches, with the paths that hang on it
+    let paths = PathSets::new(features, served, lots);
+    let touched = paths.touched(features, &lines);
+    let kept_by_path: BTreeSet<usize> = touched
+        .iter()
+        .enumerate()
+        .filter(|(set, _)| paths.held.get(*set).copied().unwrap_or(false))
+        .flat_map(|(_, found)| found.iter().copied())
+        .collect();
+    let crossings = level_crossings(graph);
+    let refusal = refusals(graph, &kept_by_path, landmarks, out, &crossings, exempt);
     let mut at: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
     for (i, s) in graph.stretches.iter().enumerate() {
         if s.family.line_kind() != LineKind::Road {
@@ -500,19 +631,26 @@ pub fn narrow_blocks(
     }
     let class: Vec<Option<StreetClass>> = graph.stretches.iter().map(|s| served.class(s)).collect();
     let blocks = blocks_holding(&frames, served);
+    let faces = frames.len();
     let mut narrow = Narrow {
         graph,
         frames,
         side_of,
         class,
         refusal,
-        parent: (0..graph.stretches.len()).collect(),
+        parent: (0..faces).collect(),
         blocks,
         widths: BTreeMap::new(),
     };
-    // how many blocks there are, and how many of them are too narrow, before anything goes
-    count.blocks = narrow.blocks.len();
-    let roots: Vec<usize> = narrow.blocks.keys().copied().collect();
+    // how many blocks there are, and how many of them are too narrow, before anything goes; a face without a
+    // village or town building is no block of its own here
+    let roots: Vec<usize> = narrow
+        .blocks
+        .iter()
+        .filter(|(_, block)| block.holds)
+        .map(|(&root, _)| root)
+        .collect();
+    count.blocks = roots.len();
     for root in roots {
         if narrow.width(root) < NARROW_M {
             count.narrow += 1;
@@ -522,7 +660,9 @@ pub fn narrow_blocks(
     // what the blocks that stay narrow keep, and why
     let roots: Vec<usize> = narrow.blocks.keys().copied().collect();
     for root in roots {
-        if narrow.width(root) >= NARROW_M {
+        if !narrow.blocks.get(&root).is_some_and(|block| block.holds)
+            || narrow.width(root) >= NARROW_M
+        {
             continue;
         }
         let why = narrow.why_not(root, &removed, &at);
@@ -530,22 +670,20 @@ pub fn narrow_blocks(
             *count.kept.entry(reason).or_default() += 1;
         }
     }
-    // rule 6: a driveway that begins at a street that went and touches no other road that stays goes with it
-    for f in features {
-        let FeatureKind::Path { street: true, .. } = f.kind else {
-            continue;
-        };
-        if served.classes.get(&f.way_id) != Some(&StreetClass::Service) {
+    // rule 6: a set of paths that is not held, that touches a street that went and no road that stays, goes with it
+    for (set, found) in touched.iter().enumerate() {
+        if paths.held.get(set).copied().unwrap_or(false) {
             continue;
         }
-        let mut touched: BTreeSet<usize> = BTreeSet::new();
-        for p in &f.points {
-            touched.extend(lines.near(&at_point(*p), TOUCH_M).into_keys());
+        let gone = found.iter().any(|i| removed.contains(i));
+        let staying = found.iter().any(|i| !removed.contains(i));
+        if !gone || staying {
+            continue;
         }
-        let on_gone = touched.iter().any(|i| removed.contains(i));
-        let on_staying = touched.iter().any(|i| !removed.contains(i));
-        if on_gone && !on_staying {
-            out.driveways.insert(f.id.clone(), Extent::Remove);
+        for f in paths.sets.get(set).into_iter().flatten() {
+            if let Some(feature) = paths.paths.get(*f).and_then(|&i| features.get(i)) {
+                out.driveways.insert(feature.id.clone(), Extent::Remove);
+            }
         }
     }
     count
@@ -565,6 +703,9 @@ fn take_away(
         let roots: Vec<usize> = narrow.blocks.keys().copied().collect();
         let mut pick: Option<(f64, String, usize, usize, usize)> = None;
         for root in roots {
+            if !narrow.blocks.get(&root).is_some_and(|block| block.holds) {
+                continue;
+            }
             let width = narrow.width(root);
             if width >= NARROW_M {
                 continue;
@@ -583,6 +724,9 @@ fn take_away(
         let Some((_, _, root, stretch, other)) = pick else {
             break;
         };
+        if removed.contains(&stretch) || root == other {
+            break;
+        }
         let Some(s) = narrow.graph.stretches.get(stretch) else {
             break;
         };
@@ -602,6 +746,7 @@ fn take_away(
             && let Some(join) = narrow.blocks.get_mut(&root)
         {
             join.faces.extend(block.faces);
+            join.holds = join.holds || block.holds;
         }
         if let Some(slot) = narrow.parent.get_mut(other) {
             *slot = root;
