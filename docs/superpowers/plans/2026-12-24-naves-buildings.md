@@ -761,7 +761,7 @@ pub enum NoStand { NotANumber, NoPart, PartFull, Curve, Taken(BTreeSet<Obstacle>
   an overfull part gives its least worth to the nearest part with room, else the house goes. The distance to the road is
   the real one, held between 2 and 10 m (3 and 10 at a main road) and evened out in two passes, unless the real ones
   differ by over 5 m. Two houses nearer to each other than their gap — a curve pulls a row together — are told apart by
-  widening that pair's gap by what is missing (at least 0.25 m); when the part is full even then, the lesser of the two
+  widening that pair's gap by what is missing (at least 0.25 m and a quarter of the gap); when the part is full even then, the lesser of the two
   goes. A rectangle in conflict is tried at other distances in steps of a metre, nearest to its own first, then dropped.
   The ground before its doors stays free of the row both ways, and no house has its middle across a road.
 - The result does not depend on the order of the houses: they are worked in a canonical order (the wish, then the worth,

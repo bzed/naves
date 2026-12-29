@@ -1212,6 +1212,33 @@ fn a_strip_a_rounding_too_near_does_not_cut_the_front() {
 }
 
 #[test]
+fn a_house_a_rounding_too_near_keeps_its_distance() {
+    // the lot begins 10.85 m behind the edge of the road and keeps 1 m: a house 6 m deep that stands 4 m back is 0.15 m
+    // too near, which is less than the placement leaves anywhere
+    let mut bed = straight();
+    bed.around.kept.push(kept(
+        KeepKind::Lot,
+        Outline::Strip {
+            line: vec![(100.0, 314.45), (400.0, 314.45)],
+            half_m: 0.1,
+        },
+    ));
+    let shape = model(8.0, 6.0);
+    let front = bed.front(1, true).expect("a front");
+    let found = row(
+        &[house(&shape, 150.0, 4.0, 1.0, false)],
+        &front,
+        &bed.space(),
+    );
+    let stand = found[0].as_ref().expect("the house stands");
+    assert!(
+        (stand.away_m - 4.0).abs() < 1e-9,
+        "it stays where it is: {}",
+        stand.away_m
+    );
+}
+
+#[test]
 fn all_the_distances_within_the_bounds_are_tried() {
     // the water leaves room up to 5 m only, so a house that stands 10 m back has to be tried all the way down to it.
     // It is 12.5 m behind the edge of the road, past the 8 m the probe of a part reaches: a nearer strip would leave no
@@ -1488,7 +1515,7 @@ fn a_pair_that_cannot_be_kept_apart_says_so() {
     );
     let found = row(&houses, &front, &bed.space());
     assert!(
-        found.contains(&Err(NoStand::Curve)) || found.iter().all(Result::is_ok),
-        "either both stand or one says the curve is why not: {found:?}"
+        found.contains(&Err(NoStand::Curve)),
+        "one says the curve is why not: {found:?}"
     );
 }

@@ -938,7 +938,7 @@ fn seat(
         let mut blockers: BTreeSet<Obstacle> = BTreeSet::new();
         for k in 0..=steps.saturating_mul(2) {
             let distance = try_away(own, k);
-            if distance < front.away_min_m() - LEFT_M || distance > AWAY_MAX_M + LEFT_M {
+            if distance < front.away_min_m() - 1e-9 || distance > AWAY_MAX_M + 1e-9 {
                 continue;
             }
             let Some(stand) = stand_of(house, front, want, place, distance) else {
@@ -1014,7 +1014,7 @@ fn distance_to(from: f64, to: f64, at_m: f64) -> f64 {
 
 /// What `house` wants of the front, or why it can want nothing.
 fn want_of(house: &RowHouse, front: &Front, space: &Space) -> Result<Want, NoStand> {
-    if !(house.along_m.is_finite() && house.away_m.is_finite()) {
+    if !(house.along_m.is_finite() && house.away_m.is_finite() && house.worth.is_finite()) {
         return Err(NoStand::NotANumber);
     }
     let Some(at_m) = front.foot(house.along_m) else {
@@ -1309,7 +1309,13 @@ fn in_the_way(
     placed: &[(Rect, bool)],
     doors: &[Rect],
 ) -> BTreeSet<Obstacle> {
-    let mut blockers = space.blockers(&stand.rect, house.row_house);
+    // what the placement leaves anywhere is no obstacle, as for the parts of the front
+    let mut blockers: BTreeSet<Obstacle> = space
+        .bumps(&stand.rect, house.row_house)
+        .into_iter()
+        .filter(|&(amount, _)| amount > LEFT_M)
+        .map(|(_, kind)| kind)
+        .collect();
     let own = fronts(house.shape, stand.centre, stand.yaw);
     for &(other, other_row) in placed {
         // two row houses keep nothing from each other, any other pair keeps its distance
