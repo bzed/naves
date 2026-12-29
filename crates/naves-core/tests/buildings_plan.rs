@@ -502,6 +502,74 @@ fn a_church_is_a_landmark() {
     assert_eq!(roles_of(&map), expected);
 }
 
+const HOTEL: &[(&str, &str)] = &[("building", "hotel")];
+
+/// `n` houses of 10 by 8 m in a row 20 m apart, so that they are one group of `n`; the last of them has `tags`.
+fn row_with(map: &mut Map, n: u32, tags: &[(&str, &str)]) {
+    for i in 0..n {
+        let of = if i + 1 == n { tags } else { HOUSE };
+        map.house(i64::from(i) + 1, (20.0 * f64::from(i), 0.0), 10.0, 8.0, of);
+    }
+}
+
+#[test]
+fn a_hotel_in_a_village_is_a_main_building() {
+    let mut map = Map::new(0.5);
+    // nine buildings are a village, and the last of them a hotel
+    row_with(&mut map, 9, HOTEL);
+    // only points of interest stay: a hotel is one more house of a village
+    assert_eq!(roles_of(&map), vec![Role::Main; 9]);
+}
+
+#[test]
+fn a_hotel_alone_and_on_a_farm_is_a_landmark() {
+    let mut map = Map::new(0.5);
+    // alone
+    map.house(1, (0.0, 0.0), 10.0, 8.0, HOTEL);
+    // and on a farm of three buildings
+    map.house(2, (200.0, 0.0), 10.0, 8.0, HOTEL);
+    map.house(3, (220.0, 0.0), 10.0, 8.0, HOUSE);
+    map.house(4, (240.0, 0.0), 10.0, 8.0, HOUSE);
+    assert_eq!(
+        roles_of(&map),
+        [Role::Landmark, Role::Landmark, Role::Main, Role::Main]
+    );
+}
+
+#[test]
+fn a_historic_hotel_in_a_town_is_a_landmark() {
+    let mut map = Map::new(0.5);
+    // a town of 61 buildings, the last one a hotel that is a landmark for its age too
+    row_with(&mut map, 61, &[("building", "hotel"), ("historic", "yes")]);
+    let roles = roles_of(&map);
+    assert_eq!(roles.get(60), Some(&Role::Landmark));
+    assert!(roles.iter().take(60).all(|&role| role == Role::Main));
+}
+
+#[test]
+fn a_hotel_with_a_supermarket_inside_is_a_landmark_in_a_town() {
+    let mut map = Map::new(0.5);
+    row_with(&mut map, 61, HOTEL);
+    map.node((1200.0, 0.0), &[("shop", "supermarket")]);
+    let roles = roles_of(&map);
+    assert_eq!(roles.get(60), Some(&Role::Landmark));
+    assert!(roles.iter().take(60).all(|&role| role == Role::Main));
+}
+
+#[test]
+fn the_kind_of_a_group_does_not_depend_on_a_hotel() {
+    let mut map = Map::new(0.5);
+    row_with(&mut map, 8, HOUSE);
+    let eight = groups(&map.read().sites, map.scale());
+    assert_eq!(eight.len(), 1);
+    assert_eq!(eight[0].kind, GroupKind::Farm);
+    // a hotel counts for the size of its group as any other building does
+    map.house(9, (160.0, 0.0), 10.0, 8.0, HOTEL);
+    let nine = groups(&map.read().sites, map.scale());
+    assert_eq!(nine.len(), 1);
+    assert_eq!(nine[0].kind, GroupKind::Village);
+}
+
 #[test]
 fn a_garage_and_a_small_house_beside_a_larger_one_are_outbuildings() {
     let mut map = Map::new(0.5);

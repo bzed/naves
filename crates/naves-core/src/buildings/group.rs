@@ -263,7 +263,16 @@ pub fn apart_m(sites: &[Site], of: &[usize], a: usize, b: usize, scale: &Scale) 
 /// and a museum. Not other shops, restaurants, offices, banks or doctors. What model a landmark gets is another matter
 /// ([`super::category`]): of these, only a supermarket and a pharmacy are a shop, a clinic a hospital and a police
 /// station a police station; the others are a house or an office by their size and their group.
+///
+/// A hotel counts only where `hotels` says so ([`roles`] decides that): in a village or a town it is one more house,
+/// the room of which the points of interest of the group need (design 6.3 rule 3). Anything else that makes it a
+/// landmark counts there too: a hotel that is `historic`, one with a supermarket in it, and a named mountain hut.
 pub(super) fn is_landmark(site: &Site) -> bool {
+    is_landmark_at(site, true)
+}
+
+/// [`is_landmark`], with `hotels` saying whether being a hotel makes a landmark.
+fn is_landmark_at(site: &Site, hotels: bool) -> bool {
     match castle_or_palace(&site.tags) {
         // a ruin that was no castle
         Some(Category::Special) => return false,
@@ -283,6 +292,11 @@ pub(super) fn is_landmark(site: &Site) -> bool {
             Some("alpine_hut" | "wilderness_hut")
         ) && (tags.contains_key("name") || site.tags.contains_key("name"))
     };
+    // a hotel is its own `building` tag, and `tourism=hotel` on it or on what is inside it
+    let own_hotel = own("building") == Some("hotel");
+    let a_hotel = |tags: &BTreeMap<String, String>| {
+        matches!(tags.get("tourism").map(String::as_str), Some("hotel"))
+    };
     matches!(
         own("building"),
         Some(
@@ -296,7 +310,6 @@ pub(super) fn is_landmark(site: &Site) -> bool {
                 | "fire_station"
                 | "train_station"
                 | "station"
-                | "hotel"
                 | "supermarket"
                 | "police"
         )
@@ -304,6 +317,7 @@ pub(super) fn is_landmark(site: &Site) -> bool {
         || own("historic").is_some_and(|v| v != "no") && !castle_tag_of_an_outbuilding(&site.tags)
         // a prayer room in a nursing home makes no church of it
         || own("amenity") == Some("place_of_worship")
+        || hotels && own_hotel
         || std::iter::once(&site.tags).chain(inside).any(|tags| {
             matches!(
                 tags.get("amenity").map(String::as_str),
@@ -324,20 +338,33 @@ pub(super) fn is_landmark(site: &Site) -> bool {
             ) || matches!(
                 tags.get("shop").map(String::as_str),
                 Some("supermarket" | "department_store" | "mall")
-            ) || matches!(
-                tags.get("tourism").map(String::as_str),
-                Some("hotel" | "museum")
-            ) || named(tags)
+            ) || matches!(tags.get("tourism").map(String::as_str), Some("museum"))
+                || hotels && a_hotel(tags)
+                || named(tags)
         })
 }
 
-/// The role of every site, in the order of `sites`.
+/// The role of every site, in the order of `sites`. A hotel is a landmark only in a single or on a farm: in a village
+/// or a town it is one more house (design 6.3 rule 3), unless something else makes it a landmark.
 #[must_use]
 pub fn roles(sites: &[Site], groups: &[Group], scale: &Scale) -> Vec<Role> {
+    let mut kind_of: Vec<Option<GroupKind>> = vec![None; sites.len()];
+    for group in groups {
+        for &i in &group.members {
+            if let Some(slot) = kind_of.get_mut(i) {
+                *slot = Some(group.kind);
+            }
+        }
+    }
     let mut roles: Vec<Role> = sites
         .iter()
-        .map(|site| {
-            if is_landmark(site) {
+        .enumerate()
+        .map(|(i, site)| {
+            let hotels = !matches!(
+                kind_of.get(i).copied().flatten(),
+                Some(GroupKind::Village | GroupKind::Town)
+            );
+            if is_landmark_at(site, hotels) {
                 Role::Landmark
             } else if site
                 .tags

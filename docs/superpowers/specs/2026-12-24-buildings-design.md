@@ -122,6 +122,9 @@ It extends the `ModelCatalog` of the `model-catalog` branch. A mod's models can 
    castle (6.5) is none, nor is an outbuilding for a castle tag nor for what it holds. Maintainer, 2026-12-28: "churches, medieval castles,
    supermarkets and similar things" stay if possible, while normal houses may go when there is no room. What model a landmark gets is another
    matter (6.5): the tag decides the place, not the model); an *outbuilding* (tagged as shed, garage or farm auxiliary, or under 40 m² beside a larger building of the same group); else a *main building*.
+   In a village or a town a building that is a landmark only for being a hotel is no landmark: it is a main building or an outbuilding by the
+   rule of the sentence before, while in a single or on a farm a hotel stays a landmark, as does one that is a landmark for anything else, a
+   `historic` hotel or a supermarket inside it (ruling of 2026-12-29).
    Stations are reserved for the railway work and only keep their ground free.
 4. **Street side**: one side of a road between two junctions, **as the network is after the removals of 6.6**. In villages and towns a main building belongs to the side of the
    nearest such road that vehicles use, driveways excepted, within 40 m of its wall in reality. Its place in the row is its foot point along that road. A corner building belongs
@@ -179,8 +182,7 @@ stay are gone through in the order of their OpenStreetMap ids, and rule 5 may re
    If nothing fits, the nearest size of the category; then a neighbouring category (a table in the code); a building without any is dropped and counted.
    A school and a hospital (a clinic) are the exception (ruling of 2026-12-29): a landmark of theirs takes a model whose outline covers at most
    **2.0 times** its real ground, of its own category under that limit first and else of the neighbouring categories chosen as for an ordinary
-   building, and only when neither has one is it chosen as before. All other categories stay as they are, and it is the model alone that changes:
-   such a building stays a landmark.
+   building, and only when neither has one is it chosen as before; it stays a landmark either way.
 4. **Score** among the fitting: size match, storeys against `building:levels`, can be entered, has loot, the weight of the tag file.
 5. **Variety**: a model used by one of the three nearest already chosen buildings is taken only if no other fits. Row houses may repeat.
 6. A tie is broken by a random number made from the project's seed and the OpenStreetMap id, so a choice does not depend on the order of work.
