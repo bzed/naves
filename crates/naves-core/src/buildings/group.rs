@@ -267,11 +267,6 @@ pub fn apart_m(sites: &[Site], of: &[usize], a: usize, b: usize, scale: &Scale) 
 /// A hotel counts only where `hotels` says so ([`roles`] decides that): in a village or a town it is one more house,
 /// the room of which the points of interest of the group need (design 6.3 rule 3). Anything else that makes it a
 /// landmark counts there too: a hotel that is `historic`, one with a supermarket in it, and a named mountain hut.
-pub(super) fn is_landmark(site: &Site) -> bool {
-    is_landmark_at(site, true)
-}
-
-/// [`is_landmark`], with `hotels` saying whether being a hotel makes a landmark.
 fn is_landmark_at(site: &Site, hotels: bool) -> bool {
     match castle_or_palace(&site.tags) {
         // a ruin that was no castle

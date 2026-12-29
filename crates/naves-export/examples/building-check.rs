@@ -125,13 +125,13 @@ use naves_core::buildings::network::{
 use naves_core::buildings::{
     Build, BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built,
     Candidate, Category, DropReason, EarthReport, Fault, Foot as SideFoot, GROUP_M, Ground,
-    GroundFault, Group, GroupItem, GroupKind, HouseWish, Item, LANDMARK_MOST, LANDMARK_REACH_M,
-    MOVE_MAX_LANDMARK_M, MOVE_MAX_M, ModelSet, NoHeight, NoPlace, Obstacle, Part, PlaceInput,
-    Placed, PlacedBuilding, PlanInput, ReadSites, Role, RowHouse, Seat, SideHouse, SideId, Site,
-    Space, Standing, UserSites, apart_m, best_yaw, built_up_m2, category, check, check_built,
-    choose, feet, fits, footprint, front, fronts, groups, groups_at, held_ground, name_of, place,
-    place_group, place_side, plan, provisional, read_sites, roles, row as place_row, settle,
-    shorter, smaller, stand_ins, touching, way_to_road, whole, worth, zero_at,
+    GroundFault, Group, GroupItem, GroupKind, HouseWish, Item, LANDMARK_MOST, MOVE_MAX_LANDMARK_M,
+    MOVE_MAX_M, ModelSet, NoHeight, NoPlace, Obstacle, Part, PlaceInput, Placed, PlacedBuilding,
+    PlanInput, REACH_M, ReadSites, Role, RowHouse, Seat, SideHouse, SideId, Site, Space, Standing,
+    UserSites, apart_m, best_yaw, built_up_m2, category, check, check_built, choose, feet, fits,
+    footprint, front, fronts, groups, groups_at, held_ground, name_of, place, place_group,
+    place_side, plan, provisional, read_sites, roles, row as place_row, settle, shorter, smaller,
+    stand_ins, touching, way_to_road, whole, worth, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::checks::PieceCheck;
@@ -5406,7 +5406,7 @@ fn rows_of(dir: &Path) -> Result<()> {
                 item: Item {
                     site: one.site,
                     wish: footprint(&one.model.shape, centre, yaw),
-                    reach_m: LANDMARK_REACH_M,
+                    reach_m: REACH_M,
                     worth: one.worth,
                     row_house: false,
                 },

@@ -20,9 +20,9 @@ use std::collections::BTreeMap;
 use naves_core::buildings::network::{Extent, RoadRule, StreetClass, street_classes};
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingsBuilt, Built, Category, DropReason, Entrance,
-    EntranceKind, Fault, Ground, GroupKind, LANDMARK_REACH_M, MOVE_MAX_LANDMARK_M, Obstacle,
-    PlaceInput, Placed, PlacedBuilding, PlanInput, REACH_M, ReadSites, Role, Site, SkippedSites,
-    UserSite, UserSites, check_built, place, plan,
+    EntranceKind, Fault, Ground, GroupKind, MOVE_MAX_LANDMARK_M, Obstacle, PlaceInput, Placed,
+    PlacedBuilding, PlanInput, REACH_M, ReadSites, Role, Site, SkippedSites, UserSite, UserSites,
+    check_built, place, plan,
 };
 use naves_core::features::{Feature, Source, classify, small_streets};
 use naves_core::flat::{Point, Rect, overlap_area};
@@ -514,11 +514,10 @@ fn a_wanted_building_in_a_village_is_placed() {
 // --- place
 
 #[test]
-fn a_single_building_may_be_spread_60_m_and_a_landmark_40() {
+fn one_reach_of_60_m_for_every_building() {
     // Ruling 66: the maintainer was shown the figures of the example, where 81 % of the farm buildings stand at 60 m
-    // and 67 % at 30 m
+    // and 67 % at 30 m. A landmark had 40 m of its own until Task 19b, fix round 1; there is one reach now
     assert_eq!(REACH_M.to_bits(), 60.0_f64.to_bits());
-    assert_eq!(LANDMARK_REACH_M.to_bits(), 40.0_f64.to_bits());
 }
 
 /// A ground at 100 m that rises 30 m from 2 m out to 45 m around `at` and stays at 130 m beyond it. No building finds
@@ -565,13 +564,15 @@ fn a_wished_building_is_spread_as_far_as_one_that_is_no_landmark() {
     );
     let moved = stands[0].moved_m;
     assert!(
-        moved > LANDMARK_REACH_M && moved <= REACH_M,
+        moved > 45.0 && moved <= REACH_M,
         "the wished building stands {moved:.2} m from its place"
     );
 }
 
 #[test]
-fn a_landmark_that_is_wished_for_keeps_its_40_m() {
+fn a_landmark_reaches_as_far_as_a_single_building() {
+    // a landmark is no further away than any other building since Task 19b, fix round 1: it finds the ground beyond the
+    // rock where the wished building does, instead of being dropped at 40 m
     let at = (1000.0, 1000.0);
     let mut bed = bed_on_rock(at);
     bed.tagged(
@@ -581,12 +582,23 @@ fn a_landmark_that_is_wished_for_keeps_its_40_m() {
         8.0,
         &[("building", "house"), ("historic", "yes")],
     );
-    bed.user.by_id.insert(BuildingId::Way(1), UserSite::Wanted);
-    let (_, built) = bed.built();
+    let (plan, built) = bed.built();
     assert_eq!(
-        why_dropped(&built, BuildingId::Way(1)),
-        Some(DropReason::NoHeight),
-        "a landmark is spread 40 m, wished for or not"
+        plan.chosen[0].as_ref().map(|chosen| chosen.role),
+        Some(Role::Landmark),
+        "a church or the like is a landmark"
+    );
+    let stands = placed(&built, BuildingId::Way(1));
+    assert_eq!(
+        stands.len(),
+        1,
+        "the landmark stands nowhere: {:?}",
+        why_dropped(&built, BuildingId::Way(1))
+    );
+    let moved = stands[0].moved_m;
+    assert!(
+        moved > 45.0 && moved <= REACH_M,
+        "the landmark stands {moved:.2} m from its place"
     );
 }
 

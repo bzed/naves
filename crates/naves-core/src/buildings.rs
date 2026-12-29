@@ -62,8 +62,7 @@ pub use sides::{Foot, SideId, feet};
 pub use space::{Obstacle, Space};
 pub use spread::{Cross, Fate, Item, LEFT_M, WhyDropped, spread, worth};
 pub use stage::{
-    BuildingsBuilt, Fault, LANDMARK_REACH_M, PlaceInput, PlacedBuilding, REACH_M, check_built,
-    place, way_to_road,
+    BuildingsBuilt, Fault, PlaceInput, PlacedBuilding, REACH_M, check_built, place, way_to_road,
 };
 pub use street::{HouseWish, SideHouse, place_side};
 

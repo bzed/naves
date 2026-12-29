@@ -14,9 +14,9 @@ use std::cell::Cell;
 
 use naves_core::buildings::{
     Build, BuildingModel, Built, Category, Entrance, EntranceKind, Fate, Ground, GroupItem, Item,
-    LANDMARK_REACH_M, LEFT_M, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, ModelSet, NoPlace, Obstacle,
-    PalaceSize, Part, REACH_M, Shape, Space, Style, WhyDropped, best_yaw, check, footprint, fronts,
-    last_resort, palace_places, palace_shape, place_group, spread, zero_at,
+    LEFT_M, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, ModelSet, NoPlace, Obstacle, PalaceSize, Part,
+    REACH_M, Shape, Space, Style, WhyDropped, best_yaw, check, footprint, fronts, last_resort,
+    palace_places, palace_shape, place_group, spread, zero_at,
 };
 use naves_core::flat::{Point, Rect, overlap_area, push};
 use naves_core::heightmap::Heightmap;
@@ -1198,7 +1198,7 @@ fn a_pocket_south_of_a_road() -> Surroundings {
 fn as_landmark(mut g: GroupItem<'_>) -> GroupItem<'_> {
     g.landmark = true;
     g.item.worth = 1.0e6;
-    g.item.reach_m = LANDMARK_REACH_M;
+    g.item.reach_m = REACH_M;
     g.max_move_m = MOVE_MAX_LANDMARK_M;
     g
 }
@@ -1234,7 +1234,7 @@ fn a_landmark_crosses_a_road_when_its_own_side_has_no_place() {
     );
     // within its reach, and where nothing else is
     assert!(
-        distance(p, items[0].item.wish.centre) <= LANDMARK_REACH_M + 1e-9,
+        distance(p, items[0].item.wish.centre) <= REACH_M + 1e-9,
         "{p:?} is further than the reach: the ground is not free on its own side"
     );
     assert!(
