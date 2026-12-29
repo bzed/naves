@@ -38,11 +38,16 @@
 //! OpenStreetMap in them and their extent, and of the groups at [`GROUP_M`] those that hold two places, with the
 //! distance below which each would part and what that distance does to the rest of the map.
 //!
-//! `sides` is the side of a street a building belongs to (design 6.3, rule 4) and the built-up ground of a village or a
-//! town (design 6.4, rule 1), without a build and without the DayZ tools: how many main buildings and landmarks of each
-//! kind of group have a side and how many are of a yard, how many sides there are and how many buildings they hold,
-//! and of the ten largest groups the built-up ground, the ground of the real buildings in it and the share covered,
-//! with the medians of that share for villages and for towns, which the design puts at 43 % and 56 % at 1:2.
+//! `sides` is the side of a street a building belongs to (design 6.3, rule 4), the built-up ground of a village or a
+//! town (design 6.4, rule 1) and who of it the choice keeps (6.4), without a build: how many main buildings and
+//! landmarks of each kind of group have a side and how many are of a yard, how many sides there are and how many
+//! buildings they hold, and of the ten largest groups the built-up ground, the ground of the real buildings in it and
+//! the share covered, with the medians of that share for villages and for towns, which the design puts at 43 % and 56 %
+//! at 1:2. Then the choice, with the provisional models of the installed DayZ Server (the only thing here that needs
+//! it, no Wine): what the budget of `buildings.density` keeps of the main buildings, the landmarks and the
+//! outbuildings of each kind of group, how much ground that covers and what share of the real ground stays, and the
+//! same for the ten largest groups. The design expects about 15 % of the built-up ground covered and about a quarter of
+//! a town's and a third of a village's real ground kept.
 //!
 //! `town-heights` is the heights beside the streets of villages and towns (design 6.7 and 6.8, section 7). It builds
 //! the map as `place` does and, for every main building of a village or a town whose wall is within 40 m real of a
@@ -106,13 +111,13 @@ use naves_core::buildings::network::{
     service_roads, street_classes,
 };
 use naves_core::buildings::{
-    BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built, Category,
-    DropReason, EarthReport, Fault, Foot as SideFoot, GROUP_M, Ground, Group, GroupKind,
+    BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built, Candidate,
+    Category, DropReason, EarthReport, Fault, Foot as SideFoot, GROUP_M, Ground, Group, GroupKind,
     MOVE_MAX_M, ModelSet, NoHeight, Obstacle, Part, PlaceInput, Placed, PlacedBuilding, PlanInput,
-    ReadSites, Role, Seat, Site, Space, Standing, UserSites, apart_m, best_yaw, built_up_m2,
-    category, check, check_built, feet, fits, footprint, groups, groups_at, held_ground, name_of,
-    place, plan, provisional, read_sites, roles, shorter, smaller, stand_ins, touching, whole,
-    zero_at,
+    ReadSites, Role, Seat, SideId, Site, Space, Standing, UserSites, apart_m, best_yaw,
+    built_up_m2, category, check, check_built, choose, feet, fits, footprint, groups, groups_at,
+    held_ground, name_of, place, plan, provisional, read_sites, roles, shorter, smaller, stand_ins,
+    touching, whole, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::checks::PieceCheck;
@@ -2812,6 +2817,23 @@ fn sides(dir: &Path) -> Result<()> {
     print_side_counts(&found, &assigned, &beside);
     print_side_sizes(&beside);
     print_ground(sites, &found, scale);
+    let side_len = side_lengths(&roads);
+    let tools = Tools::locate()?;
+    let catalog = BuildingCatalog::open(&tools.dayz_server, &tools.cache_dir)?;
+    let set = ModelSet::new(catalog.models());
+    let touches = touching(sites, &found, &assigned, scale);
+    let input = ChoiceInput {
+        sites,
+        found: &found,
+        roles: &assigned,
+        beside: &beside,
+        side_len: &side_len,
+        set: &set,
+        touches: &touches,
+        density: project.buildings.density,
+        seed: project.buildings.seed,
+    };
+    print_choice(&input);
     Ok(())
 }
 
@@ -2956,6 +2978,267 @@ fn median(sorted: &[f64]) -> f64 {
 fn nearest_rank(sorted: &[f64], share: usize) -> f64 {
     let at = (sorted.len() * share).div_ceil(100).max(1);
     sorted.get(at - 1).copied().unwrap_or_default()
+}
+
+/// The gap the choice of design 6.4 keeps between two main buildings of a side, in real metres.
+const MIN_GAP_M: f64 = 4.0;
+
+/// The length of every side of every stretch of the roads, in map metres: what the fronts and the gaps of the
+/// buildings of a side have to fit in.
+fn side_lengths(roads: &RoadGraph) -> BTreeMap<SideId, f64> {
+    let mut lengths = BTreeMap::new();
+    for stretch in &roads.stretches {
+        let len = polyline_length(&stretch.points);
+        for left in [true, false] {
+            lengths.insert(
+                SideId {
+                    stretch: stretch.id.clone(),
+                    left,
+                },
+                len,
+            );
+        }
+    }
+    lengths
+}
+
+/// What the choice of design 6.4 needs of a project.
+struct ChoiceInput<'a> {
+    sites: &'a [Site],
+    found: &'a [Group],
+    roles: &'a [Role],
+    beside: &'a [Option<SideFoot>],
+    side_len: &'a BTreeMap<SideId, f64>,
+    set: &'a ModelSet<'a>,
+    touches: &'a [bool],
+    density: f64,
+    seed: u64,
+}
+
+/// What the choice made of one village or town.
+struct Kept {
+    kind: GroupKind,
+    /// How many buildings of the group are members at all, and of each part, before the choice.
+    members: usize,
+    /// The built-up ground the budget is measured on, in square metres of the map.
+    ground: f64,
+    /// What the budget of the group is, in square metres of the map.
+    budget: f64,
+    main: (usize, usize),
+    landmarks: (usize, usize),
+    sheds: (usize, usize),
+    /// The real ground of the buildings before and after the choice, in square metres.
+    real_before: f64,
+    real_after: f64,
+    /// What the outlines of those that stay cover, in square metres of the map.
+    outline_after: f64,
+    /// How many sides of the group the fronts and gaps of all its buildings are too long for, and by how much in all.
+    over: Vec<f64>,
+    /// How many main buildings and landmarks got no model and are measured with their real rectangle.
+    without_model: usize,
+}
+
+/// The choice of design 6.4 for one group: the candidates, then what `choose` kept of them.
+fn kept_of(input: &ChoiceInput<'_>, group: &Group) -> Kept {
+    let mut cands: Vec<Candidate> = Vec::new();
+    let mut without_model = 0;
+    let (mut real_before, mut members) = (0.0, 0_usize);
+    for &i in &group.members {
+        let (Some(site), Some(role)) = (input.sites.get(i), input.roles.get(i)) else {
+            continue;
+        };
+        members += 1;
+        real_before += site.area_m2;
+        let standing = Standing {
+            group: group.kind,
+            role: *role,
+        };
+        let touches = input.touches.get(i).copied().unwrap_or(false);
+        let wanted = category(site, group.kind, *role, false, touches);
+        let shape = provisional(site, wanted, standing, input.set, input.seed)
+            .map(|model| model.shape.rect);
+        if shape.is_none() {
+            without_model += 1;
+        }
+        // the model at the place of the real building, turned the way the building is
+        let rect = shape.unwrap_or(site.rect);
+        cands.push(Candidate {
+            site: i,
+            role: *role,
+            wanted: false,
+            outline: Rect {
+                centre: site.rect.centre,
+                along: site.rect.along,
+                half: rect.half,
+            },
+            // the side along the street: the long one, as the rows of design 6.7 will stand
+            front_m: 2.0 * rect.half.0.max(rect.half.1),
+            foot: if *role == Role::Outbuilding {
+                None
+            } else {
+                input.beside.get(i).and_then(Option::clone)
+            },
+        });
+    }
+    let ground = built_up_m2(input.sites, &group.members, &|_| false);
+    let budget = input.density * ground;
+    let chosen = choose(&cands, input.sites, budget, input.side_len, MIN_GAP_M);
+    let (mut main, mut landmarks, mut sheds) = ((0, 0), (0, 0), (0, 0));
+    let (mut real_after, mut outline_after) = (0.0, 0.0);
+    for (at, cand) in cands.iter().enumerate() {
+        let stays = chosen.get(at).copied().unwrap_or(false);
+        let count = match cand.role {
+            Role::Main => &mut main,
+            Role::Landmark => &mut landmarks,
+            Role::Outbuilding => &mut sheds,
+        };
+        count.1 += 1;
+        if !stays {
+            continue;
+        }
+        count.0 += 1;
+        let half = cand.outline.half;
+        outline_after += 4.0 * half.0 * half.1;
+        if let Some(site) = input.sites.get(cand.site) {
+            real_after += site.area_m2;
+        }
+    }
+    // the sides of the group, and how much too long their fronts and gaps are before the choice
+    let mut sides: BTreeMap<SideId, Vec<f64>> = BTreeMap::new();
+    for cand in &cands {
+        let Some(foot) = cand.foot.as_ref() else {
+            continue;
+        };
+        sides
+            .entry(foot.side.clone())
+            .or_default()
+            .push(cand.front_m);
+    }
+    let mut over = Vec::new();
+    for (side, fronts) in sides {
+        let Some(&len) = input.side_len.get(&side) else {
+            continue;
+        };
+        let total: f64 = fronts.iter().sum::<f64>()
+            + MIN_GAP_M
+                * f64::from(u32::try_from(fronts.len().saturating_sub(1)).unwrap_or(u32::MAX));
+        if total > len {
+            over.push(total - len);
+        }
+    }
+    Kept {
+        kind: group.kind,
+        members,
+        ground,
+        budget,
+        main,
+        landmarks,
+        sheds,
+        real_before,
+        real_after,
+        outline_after,
+        over,
+        without_model,
+    }
+}
+
+/// A share as a percentage, 0 for no ground at all.
+fn share(part: f64, whole: f64) -> f64 {
+    if whole > 0.0 {
+        100.0 * part / whole
+    } else {
+        0.0
+    }
+}
+
+/// What the choice of design 6.4 keeps of the villages and towns, by kind of group and for the ten largest.
+fn print_choice(input: &ChoiceInput<'_>) {
+    let started = Instant::now();
+    let mut kept: Vec<Kept> = Vec::new();
+    for group in input.found {
+        if !matches!(group.kind, GroupKind::Village | GroupKind::Town) {
+            continue;
+        }
+        kept.push(kept_of(input, group));
+    }
+    println!(
+        "\nthe choice of design 6.4 at a density of {:.3}, with the provisional models, in {:.3} s:",
+        input.density,
+        started.elapsed().as_secs_f64()
+    );
+    for kind in [GroupKind::Village, GroupKind::Town] {
+        let of: Vec<&Kept> = kept.iter().filter(|one| one.kind == kind).collect();
+        if of.is_empty() {
+            continue;
+        }
+        let mut main = (0_usize, 0_usize);
+        let mut landmarks = (0_usize, 0_usize);
+        let mut sheds = (0_usize, 0_usize);
+        let (mut members, mut without, mut over_sides, mut over_m) =
+            (0_usize, 0_usize, 0_usize, 0.0);
+        let (mut real_before, mut real_after) = (0.0, 0.0);
+        let mut covered: Vec<f64> = Vec::new();
+        let mut kept_share: Vec<f64> = Vec::new();
+        for one in &of {
+            for (into, part) in [
+                (&mut main, one.main),
+                (&mut landmarks, one.landmarks),
+                (&mut sheds, one.sheds),
+            ] {
+                into.0 += part.0;
+                into.1 += part.1;
+            }
+            members += one.members;
+            without += one.without_model;
+            over_sides += one.over.len();
+            over_m += one.over.iter().sum::<f64>();
+            real_before += one.real_before;
+            real_after += one.real_after;
+            covered.push(share(one.outline_after, one.ground));
+            kept_share.push(share(one.real_after, one.real_before));
+        }
+        covered.sort_by(f64::total_cmp);
+        kept_share.sort_by(f64::total_cmp);
+        let (groups, main_kept, main_all) = (of.len(), main.0, main.1);
+        let (mark_kept, mark_all) = (landmarks.0, landmarks.1);
+        let (shed_kept, shed_all) = (sheds.0, sheds.1);
+        println!(
+            "{kind:?}: {groups} groups, {members} buildings. Main buildings {main_kept} of {main_all} stay, landmarks {mark_kept} of {mark_all}, outbuildings {shed_kept} of {shed_all}; the real ground {real_after:.0} of {real_before:.0} m² ({:.0} %, median {:.0} %)",
+            share(real_after, real_before),
+            median(&kept_share)
+        );
+        println!(
+            "   covered after: median {:.1} % of the built-up ground, 90 % {:.1} %, most {:.1} %; the design expects about 15 %",
+            median(&covered),
+            nearest_rank(&covered, 90),
+            covered.last().copied().unwrap_or_default()
+        );
+        println!(
+            "   sides too long for their stretch before the choice: {over_sides}, {:.0} m too long in all, {:.1} m each; {without} buildings without a model, measured with their real rectangle",
+            over_m,
+            over_m / f64::from(u32::try_from(over_sides).unwrap_or(u32::MAX)).max(1.0)
+        );
+    }
+    let mut largest: Vec<&Kept> = kept.iter().collect();
+    largest.sort_by_key(|one| usize::MAX - one.members);
+    println!("  the ten largest:");
+    for one in largest.iter().take(10) {
+        println!(
+            "  {:5} buildings {:?}: main {} of {}, landmarks {} of {}, outbuildings {} of {}; ground {:8.0} m², budget {:7.0} m², covered {:4.1} %, real ground kept {:4.1} %",
+            one.members,
+            one.kind,
+            one.main.0,
+            one.main.1,
+            one.landmarks.0,
+            one.landmarks.1,
+            one.sheds.0,
+            one.sheds.1,
+            one.ground,
+            one.budget,
+            share(one.outline_after, one.ground),
+            share(one.real_after, one.real_before)
+        );
+    }
 }
 
 /// What the build measured on the road piece nearest to `at`: its grade over 12.5 m, its fall across, and the side
