@@ -995,9 +995,13 @@ fn seat(
     order.sort_by(|&a, &b| {
         let one = houses.get(a).map_or(0.0, |house| house.worth);
         let other = houses.get(b).map_or(0.0, |house| house.worth);
+        let (Some(one_house), Some(other_house)) = (houses.get(a), houses.get(b)) else {
+            return a.cmp(&b);
+        };
         other
             .total_cmp(&one)
             .then_with(|| place_at(a, &along.at).total_cmp(&place_at(b, &along.at)))
+            .then_with(|| by_house(one_house, other_house))
             .then_with(|| a.cmp(&b))
     });
     let mut placed: Vec<(Rect, bool)> = Vec::new();
@@ -1185,8 +1189,26 @@ fn nearest_parts(parts: &[(f64, f64)], at_m: f64) -> Vec<usize> {
     order.into_iter().map(|(_, i)| i).collect()
 }
 
-/// The order of reality inside a part: by the wish, then by what is more worth keeping, then by the sizes, then by the
-/// index. Two houses that agree in all of it are the same house for the row, so their order changes nothing.
+/// The order of two houses by what they are, for the tails of the orders below: the distance to the road, the sizes of
+/// the model, the wall of the real building and whether it is a row house. Two houses that agree in all of it are the
+/// same house for the row, so their order changes nothing.
+fn by_house(a: &RowHouse<'_>, b: &RowHouse<'_>) -> std::cmp::Ordering {
+    let (one, other) = (a.wall, b.wall);
+    a.away_m
+        .total_cmp(&b.away_m)
+        .then_with(|| a.shape.rect.half.0.total_cmp(&b.shape.rect.half.0))
+        .then_with(|| a.shape.rect.half.1.total_cmp(&b.shape.rect.half.1))
+        .then_with(|| one.centre.0.total_cmp(&other.centre.0))
+        .then_with(|| one.centre.1.total_cmp(&other.centre.1))
+        .then_with(|| one.along.0.total_cmp(&other.along.0))
+        .then_with(|| one.along.1.total_cmp(&other.along.1))
+        .then_with(|| one.half.0.total_cmp(&other.half.0))
+        .then_with(|| one.half.1.total_cmp(&other.half.1))
+        .then_with(|| a.row_house.cmp(&b.row_house))
+}
+
+/// The order of reality inside a part: by the wish, then by what is more worth keeping, then by the sizes, then by
+/// [`by_house`], then by the index.
 fn order_of(
     a: usize,
     b: usize,
@@ -1202,19 +1224,17 @@ fn order_of(
             house.map_or(f64::NAN, |house| house.along_m),
             house.map_or(0.0, |house| house.worth),
             want.map_or(0.0, |want| want.half_m),
-            house.map_or(0.0, |house| house.away_m),
-            house.map_or(0.0, |house| house.shape.rect.half.0),
-            house.map_or(0.0, |house| house.shape.rect.half.1),
         )
     };
     let (one, other) = (key(a), key(b));
+    let (Some(one_house), Some(other_house)) = (houses.get(a), houses.get(b)) else {
+        return a.cmp(&b);
+    };
     one.0
         .total_cmp(&other.0)
         .then_with(|| other.1.total_cmp(&one.1))
         .then_with(|| one.2.total_cmp(&other.2))
-        .then_with(|| one.3.total_cmp(&other.3))
-        .then_with(|| one.4.total_cmp(&other.4))
-        .then_with(|| one.5.total_cmp(&other.5))
+        .then_with(|| by_house(one_house, other_house))
         .then_with(|| a.cmp(&b))
 }
 
@@ -1228,22 +1248,19 @@ fn worth_order(
 ) -> std::cmp::Ordering {
     let key = |i: usize| {
         let want = want_at(i, wants);
-        let house = houses.get(i);
         (
-            house.map_or(0.0, |house| house.worth),
+            houses.get(i).map_or(0.0, |house| house.worth),
             want.map_or(0.0, |want| want.half_m),
-            house.map_or(0.0, |house| house.away_m),
-            house.map_or(0.0, |house| house.shape.rect.half.0),
-            house.map_or(0.0, |house| house.shape.rect.half.1),
         )
     };
     let (one, other) = (key(a), key(b));
+    let (Some(one_house), Some(other_house)) = (houses.get(a), houses.get(b)) else {
+        return a.cmp(&b);
+    };
     one.0
         .total_cmp(&other.0)
         .then_with(|| one.1.total_cmp(&other.1))
-        .then_with(|| one.2.total_cmp(&other.2))
-        .then_with(|| one.3.total_cmp(&other.3))
-        .then_with(|| one.4.total_cmp(&other.4))
+        .then_with(|| by_house(one_house, other_house))
         .then_with(|| a.cmp(&b))
 }
 

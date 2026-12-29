@@ -11,10 +11,8 @@
 //!
 //! Spreading them rather than dropping them is worth it: of the houses beside the streets of a town an earlier study lost
 //! 44 % of the ordinary ones for want of ground at one place with one model, and 21 % when other places along the street
-//! and other models were tried. An ordinary house may still go when there is no room for it within [`ALONG_M`] along its
-//! street.
-
-use std::collections::BTreeMap;
+//! and other models were tried. An ordinary house may still go when there is no room for it within [`REACH_M`] of its
+//! foot along its street.
 
 use super::face::{fronts, zero_at};
 use super::ground::{Ground, Seat};
@@ -25,13 +23,16 @@ use super::rows::{
     try_away, wish_of,
 };
 use super::space::Space;
+use super::stage::REACH_M;
 use super::{BuildingModel, Placed};
 use crate::flat::Rect;
 
-/// How far either way along the front a house that the row finds no ground for is tried, in map metres.
-const ALONG_M: f64 = 20.0;
-/// The step of those places along the front, in map metres.
-const ALONG_STEP_M: f64 = 1.0;
+/// How far from the place the row found a house is looked for in steps of a metre, in map metres.
+const NEAR_M: f64 = 20.0;
+/// The step of those places within [`NEAR_M`], in map metres.
+const NEAR_STEP_M: f64 = 1.0;
+/// The step of the places further off than [`NEAR_M`], up to [`REACH_M`] from the foot of the house, in map metres.
+const FAR_STEP_M: f64 = 2.0;
 
 /// What a house of a street side wants of the front: a [`super::RowHouse`] without the model, which [`SideHouse`]
 /// brings.
@@ -83,33 +84,47 @@ struct Place {
     away_m: f64,
 }
 
-/// The answers of the ground that one search has had, by model, place and turn, so that the same place is asked once:
-/// `None` where the ground refused it. It is emptied as soon as something is taken, as the ground changes then.
-type Asked = BTreeMap<(usize, u64, u64), Option<Seat>>;
+/// What one house wants of one front, as the places and the models need it, read from the front and the room as they
+/// are before anything of this side is taken.
+struct Want<'a> {
+    /// The places it is tried at, the nearest first.
+    places: Vec<Place>,
+    /// The models it may stand as, with the turn each would have.
+    candidates: Vec<(&'a BuildingModel, f64)>,
+}
 
-/// The places a house is tried at, the nearest to where the row put it first: up to [`ALONG_M`] either way along the
-/// front in steps of [`ALONG_STEP_M`], each with the distances to the road that the row tries, its own first, one metre
-/// apart within the bounds. The order is the move along the front plus the change of the distance, and of two places as
-/// near, the one earlier along the front goes first. A place in a hole of the front or beyond its ends is none.
-fn places_of(base_m: f64, away_m: f64, front: &Front) -> Vec<Place> {
+/// The places a house is tried at, the nearest to where the row put it first: up to [`REACH_M`] from its foot, in steps
+/// of [`NEAR_STEP_M`] up to [`NEAR_M`] and of [`FAR_STEP_M`] beyond, each with the distances to the road that the row
+/// tries, its own first, one metre apart within the bounds. The order is the way from the place the row found plus the
+/// change of the distance, and of two places as near, the one earlier along the front goes first. A place in a hole of
+/// the front, beyond its ends or further than [`REACH_M`] from the foot is none.
+fn places_of(base_m: f64, foot_m: f64, away_m: f64, front: &Front) -> Vec<Place> {
     let away_steps = steps_between(front.away_min_m(), AWAY_MAX_M, AWAY_STEP_M);
     let mut out: Vec<(f64, Place)> = Vec::new();
-    let mut along_m = -ALONG_M;
-    while along_m <= ALONG_M + 1e-9 {
+    let mut add = |along_m: f64| {
         let at_m = base_m + along_m;
-        if front.on_a_run(at_m) {
-            for k in 0..=away_steps.saturating_mul(2) {
-                let away = try_away(away_m, k);
-                if away < front.away_min_m() - 1e-9 || away > AWAY_MAX_M + 1e-9 {
-                    continue;
-                }
-                out.push((
-                    along_m.abs() + (away - away_m).abs(),
-                    Place { at_m, away_m: away },
-                ));
-            }
+        if (at_m - foot_m).abs() > REACH_M + 1e-9 || !front.on_a_run(at_m) {
+            return;
         }
-        along_m += ALONG_STEP_M;
+        for k in 0..=away_steps.saturating_mul(2) {
+            let away = try_away(away_m, k);
+            if away < front.away_min_m() - 1e-9 || away > AWAY_MAX_M + 1e-9 {
+                continue;
+            }
+            let way = along_m.abs() + (away - away_m).abs();
+            out.push((way, Place { at_m, away_m: away }));
+        }
+    };
+    let mut near = -NEAR_M;
+    while near <= NEAR_M + 1e-9 {
+        add(near);
+        near += NEAR_STEP_M;
+    }
+    let mut far = NEAR_M + FAR_STEP_M;
+    while far <= REACH_M + 1e-9 {
+        add(-far);
+        add(far);
+        far += FAR_STEP_M;
     }
     out.sort_by(|a, b| {
         a.0.total_cmp(&b.0)
@@ -161,26 +176,42 @@ fn order_of_models(candidates: &[(&BuildingModel, f64)], deeper_first: bool) -> 
     order
 }
 
-/// What a set of houses wants of one front, as the row and the places need it, read from the front and the room as they
-/// are before anything of this side is taken.
-struct Want<'a> {
-    /// The places it is tried at.
-    places: Vec<Place>,
-    /// The models it may stand as, with their turns.
-    candidates: Vec<(&'a BuildingModel, f64)>,
+/// What every house of the side wants of the front, read from the front and the room as they are now.
+fn wants_of<'a>(
+    houses: &[SideHouse<'a>],
+    stands: &[Result<Stand, super::rows::NoStand>],
+    front: &Front,
+    space: &Space,
+    set: &ModelSet<'a>,
+) -> Vec<Option<Want<'a>>> {
+    houses
+        .iter()
+        .enumerate()
+        .map(|(i, house)| {
+            let row_house = house.as_row(house.model);
+            let (foot_m, _, own_away_m) = wish_of(&row_house, &house.model.shape, front, space)?;
+            let (base_m, away_m) = match stands.get(i) {
+                Some(Ok(stand)) => (stand.at_m, stand.away_m),
+                _ => (foot_m, own_away_m),
+            };
+            Some(Want {
+                places: places_of(base_m, foot_m, away_m, front),
+                candidates: candidates_of(house, &row_house, front, space, set),
+            })
+        })
+        .collect()
 }
 
-/// The room and the ground of one side, as they are, with what the ground has answered so far.
+/// The room and the ground of one side, as they are.
 struct Room<'s, 'g> {
     front: &'s Front,
     space: &'s mut Space,
     ground: &'s mut Ground<'g>,
-    asked: Asked,
 }
 
 impl Room<'_, '_> {
-    /// The nearest of `places` where a model of `model` turned by `turn` stands, with its seat, taken in both; `None`
-    /// when there is none. `refused` says whether the ground turned down a place that was free.
+    /// The nearest of `places` where a model of `model` turned by `turn` stands, taken in both; `None` when there is
+    /// none. `refused` says whether the ground turned down a place that was free.
     fn nearest<'a>(
         &mut self,
         house: &SideHouse<'a>,
@@ -190,6 +221,7 @@ impl Room<'_, '_> {
     ) -> (Option<(Stand, Seat)>, bool) {
         let shape = &model.shape;
         let own = house.as_row(model);
+        let max_move_m = house.max_move_m;
         let mut refused = false;
         for place in places {
             let Some(stand) = stand_where(shape, self.front, turn, place.at_m, place.away_m) else {
@@ -199,46 +231,26 @@ impl Room<'_, '_> {
             if !in_the_way(&stand, &own, self.front, self.space, &[], &[]).is_empty() {
                 continue;
             }
-            let at = Where {
-                centre: stand.centre,
+            let parts = [Placed {
+                model,
+                at: zero_at(shape, stand.centre, stand.yaw),
                 yaw: stand.yaw,
-                max_move_m: house.max_move_m,
-                row_house: house.house.row_house,
-            };
-            let key = (
-                std::ptr::from_ref(model).addr(),
-                place.at_m.to_bits(),
-                place.away_m.to_bits(),
-            );
-            let seat = match self.asked.get(&key) {
-                Some(Some(seat)) => Some(seat.clone()),
-                Some(None) => None,
-                None => {
-                    let parts = [placed_of(model, stand)];
-                    let found = self.ground.seat(&parts, house.max_move_m).ok();
-                    let _ = self.asked.insert(key, found.clone());
-                    found
-                }
-            };
-            let Some(seat) = seat else {
+            }];
+            let Some(seat) = self.ground.seat(&parts, max_move_m).ok() else {
                 refused = true;
                 continue;
             };
+            let at = Where {
+                centre: stand.centre,
+                yaw: stand.yaw,
+                max_move_m,
+                row_house: house.house.row_house,
+            };
             let kept = fronts(shape, stand.centre, stand.yaw);
             take_room(shape, &at, &seat, &kept, self.space, self.ground);
-            self.asked.clear();
             return (Some((stand, seat)), refused);
         }
         (None, refused)
-    }
-}
-
-/// The one model of a house where it stands.
-fn placed_of(model: &BuildingModel, stand: Stand) -> Placed<'_> {
-    Placed {
-        model,
-        at: zero_at(&model.shape, stand.centre, stand.yaw),
-        yaw: stand.yaw,
     }
 }
 
@@ -250,14 +262,6 @@ fn placed_of(model: &BuildingModel, stand: Stand) -> Placed<'_> {
 /// place on the front at all is dropped for want of room. A house that is dropped for the ground is dropped for it when a
 /// free place was refused there; one that only found occupied places anywhere is dropped for the room.
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the houses where the row puts them, then the others: another place, then another model"
-)]
-#[expect(
-    clippy::similar_names,
-    reason = "`set` is the models of the catalogue, `seat` the height the ground gives a building"
-)]
 pub fn place_side<'a>(
     houses: &[SideHouse<'a>],
     front: &Front,
@@ -273,40 +277,41 @@ pub fn place_side<'a>(
         .map(|house| house.as_row(house.model))
         .collect();
     let stands = row(&rows, front, space);
-    // what each house wants, read from the front and the room before anything of this side is taken
-    let wants: Vec<Option<Want<'a>>> = rows
-        .iter()
-        .zip(houses)
-        .enumerate()
-        .map(|(i, (row_house, house))| {
-            let (foot_m, _, own_away_m) = wish_of(row_house, &house.model.shape, front, space)?;
-            let (base_m, away_m) = match stands.get(i) {
-                Some(Ok(stand)) => (stand.at_m, stand.away_m),
-                _ => (foot_m, own_away_m),
-            };
-            let candidates = candidates_of(house, row_house, front, space, set);
-            let places = places_of(base_m, away_m, front);
-            Some(Want { places, candidates })
-        })
-        .collect();
+    let wants = wants_of(houses, &stands, front, space, set);
     let mut room = Room {
         front,
         space,
         ground,
-        asked: Asked::new(),
     };
     // where the row puts them, the more worth first: the ground takes them there or leaves them to the places to come
-    for &i in &order {
+    where_the_row_puts_them(houses, &stands, &order, &mut room, &mut out);
+    // the others on what those left: another place, then another model
+    elsewhere(houses, &wants, &order, &mut room, &mut out);
+    out.into_iter()
+        .map(|one| one.unwrap_or(Build::Dropped(NoPlace::Room)))
+        .collect()
+}
+
+/// The houses the row gave a place, the more worth first: each is taken where the row puts it when the ground takes it
+/// there.
+fn where_the_row_puts_them<'a>(
+    houses: &[SideHouse<'a>],
+    stands: &[Result<Stand, super::rows::NoStand>],
+    order: &[usize],
+    room: &mut Room<'_, '_>,
+    out: &mut [Option<Build<'a>>],
+) {
+    for &i in order {
         let (Some(house), Some(Ok(stand))) = (houses.get(i), stands.get(i)) else {
             continue;
         };
-        let kept = fronts(&house.model.shape, stand.centre, stand.yaw);
         let at = Where {
             centre: stand.centre,
             yaw: stand.yaw,
             max_move_m: house.max_move_m,
             row_house: house.house.row_house,
         };
+        let kept = fronts(&house.model.shape, stand.centre, stand.yaw);
         let Some(seat) = take_seat(
             &Built::Model(house.model),
             &kept,
@@ -316,7 +321,6 @@ pub fn place_side<'a>(
         ) else {
             continue;
         };
-        room.asked.clear();
         if let Some(slot) = out.get_mut(i) {
             *slot = Some(Build::Stands {
                 standing: Built::Model(house.model),
@@ -326,8 +330,18 @@ pub fn place_side<'a>(
             });
         }
     }
-    // the others on what those left: another place, then another model
-    for &i in &order {
+}
+
+/// The houses the row left, the more worth first, each on what those before it left: another place along the street and
+/// another distance to the road, then another model.
+fn elsewhere<'a>(
+    houses: &[SideHouse<'a>],
+    wants: &[Option<Want<'a>>],
+    order: &[usize],
+    room: &mut Room<'_, '_>,
+    out: &mut [Option<Build<'a>>],
+) {
+    for &i in order {
         if out.get(i).is_some_and(Option::is_some) {
             continue;
         }
@@ -340,28 +354,7 @@ pub fn place_side<'a>(
             }
             continue;
         };
-        let mut refused_ground = false;
-        let mut found: Option<(Stand, Seat, &'a BuildingModel)> = None;
-        // the model it was chosen as, where the row would put it or at another place
-        if let Some(&(model, turn)) = want.candidates.first() {
-            let (one, refused) = room.nearest(house, model, turn, &want.places);
-            refused_ground |= refused;
-            found = one.map(|(stand, seat)| (stand, seat, model));
-        }
-        // the models that may stand in for it, the deeper foundation first when the ground refused the one it wants
-        if found.is_none() {
-            for k in order_of_models(&want.candidates, refused_ground) {
-                let Some(&(model, turn)) = want.candidates.get(k) else {
-                    continue;
-                };
-                let (one, refused) = room.nearest(house, model, turn, &want.places);
-                refused_ground |= refused;
-                if let Some((stand, seat)) = one {
-                    found = Some((stand, seat, model));
-                    break;
-                }
-            }
-        }
+        let (found, refused_ground) = best_of(house, want, room);
         let why = if refused_ground {
             NoPlace::Ground
         } else {
@@ -379,35 +372,106 @@ pub fn place_side<'a>(
             });
         }
     }
-    out.into_iter()
-        .map(|one| one.unwrap_or(Build::Dropped(NoPlace::Room)))
-        .collect()
 }
 
-/// The order the houses go in: the more worth first, then the one that wants to stand earlier, then the smaller, then the
-/// index. Houses that agree in all of it are the same house for this side, so their order changes nothing.
+/// The first place of a house among the versions it may stand as: the model it was chosen as first, where the row would
+/// put it or at another place, then the models that may stand in for it, the deeper foundation first when the ground
+/// refused that model. `refused` says whether the ground refused a free place anywhere.
+fn best_of<'a>(
+    house: &SideHouse<'a>,
+    want: &Want<'a>,
+    room: &mut Room<'_, '_>,
+) -> (Option<(Stand, Seat, &'a BuildingModel)>, bool) {
+    let mut refused_ground = false;
+    if let Some(&(model, turn)) = want.candidates.first() {
+        let (one, refused) = room.nearest(house, model, turn, &want.places);
+        refused_ground |= refused;
+        if let Some((stand, seat)) = one {
+            return (Some((stand, seat, model)), refused_ground);
+        }
+    }
+    for k in order_of_models(&want.candidates, refused_ground) {
+        let Some(&(model, turn)) = want.candidates.get(k) else {
+            continue;
+        };
+        let (one, refused) = room.nearest(house, model, turn, &want.places);
+        refused_ground |= refused;
+        if let Some((stand, seat)) = one {
+            return (Some((stand, seat, model)), refused_ground);
+        }
+    }
+    (None, refused_ground)
+}
+
+/// What a house of a side is in itself, for the order that must not depend on the order of the input.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HouseKey<'a> {
+    worth: f64,
+    along_m: f64,
+    path: &'a str,
+    half: (f64, f64),
+    wall: Rect,
+    row_house: bool,
+    away_m: f64,
+    max_move_m: f64,
+}
+
+impl HouseKey<'_> {
+    /// The two keys in the order the houses go in: the more worth first, then the one that wants to stand earlier,
+    /// then the smaller, then the wall of the real building, the kind, the distance to the road and the limit.
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .worth
+            .total_cmp(&self.worth)
+            .then_with(|| self.along_m.total_cmp(&other.along_m))
+            .then_with(|| self.path.cmp(other.path))
+            .then_with(|| self.half.0.total_cmp(&other.half.0))
+            .then_with(|| self.half.1.total_cmp(&other.half.1))
+            .then_with(|| self.away_m.total_cmp(&other.away_m))
+            .then_with(|| self.wall.centre.0.total_cmp(&other.wall.centre.0))
+            .then_with(|| self.wall.centre.1.total_cmp(&other.wall.centre.1))
+            .then_with(|| self.wall.along.0.total_cmp(&other.wall.along.0))
+            .then_with(|| self.wall.along.1.total_cmp(&other.wall.along.1))
+            .then_with(|| self.wall.half.0.total_cmp(&other.wall.half.0))
+            .then_with(|| self.wall.half.1.total_cmp(&other.wall.half.1))
+            .then_with(|| self.row_house.cmp(&other.row_house))
+            .then_with(|| self.max_move_m.total_cmp(&other.max_move_m))
+    }
+}
+
+/// The order the houses go in, from the houses themselves: only two that agree in every field of [`HouseKey`] tie, and
+/// then their order in the input says nothing that another input could not say differently.
 fn order_of_houses(a: usize, b: usize, houses: &[SideHouse<'_>]) -> std::cmp::Ordering {
     let key = |i: usize| {
-        houses
-            .get(i)
-            .map_or((0.0, f64::NAN, "", 0.0, 0.0), |house| {
+        houses.get(i).map_or(
+            HouseKey {
+                worth: 0.0,
+                along_m: f64::NAN,
+                path: "",
+                half: (0.0, 0.0),
+                wall: Rect {
+                    centre: (0.0, 0.0),
+                    along: (0.0, 0.0),
+                    half: (0.0, 0.0),
+                },
+                row_house: false,
+                away_m: 0.0,
+                max_move_m: 0.0,
+            },
+            |house| {
                 let shape = &house.model.shape;
-                (
-                    house.house.worth,
-                    house.house.along_m,
-                    house.model.path.as_str(),
-                    shape.rect.half.0,
-                    shape.rect.half.1,
-                )
-            })
+                HouseKey {
+                    worth: house.house.worth,
+                    along_m: house.house.along_m,
+                    path: house.model.path.as_str(),
+                    half: (shape.rect.half.0, shape.rect.half.1),
+                    wall: house.house.wall,
+                    row_house: house.house.row_house,
+                    away_m: house.house.away_m,
+                    max_move_m: house.max_move_m,
+                }
+            },
+        )
     };
-    let (one, other) = (key(a), key(b));
-    other
-        .0
-        .total_cmp(&one.0)
-        .then_with(|| one.1.total_cmp(&other.1))
-        .then_with(|| one.2.cmp(other.2))
-        .then_with(|| one.3.total_cmp(&other.3))
-        .then_with(|| one.4.total_cmp(&other.4))
-        .then_with(|| a.cmp(&b))
+    key(a).cmp(&key(b)).then_with(|| a.cmp(&b))
 }

@@ -17,8 +17,9 @@ use std::collections::BTreeMap;
 
 use naves_core::buildings::{
     Build, BuildingModel, Built, Category, Entrance, EntranceKind, Front, Ground, GroupItem,
-    HouseWish, Item, MOVE_MAX_M, ModelSet, NoPlace, Part, Placed, RowHouse, Shape, SideHouse,
-    Space, Style, check, footprint, fronts, landmark_fronts, place_group, place_side, row, zero_at,
+    HouseWish, Item, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, ModelSet, NoPlace, Part, Placed, REACH_M,
+    RowHouse, Shape, SideHouse, Space, Style, check, footprint, fronts, landmark_fronts,
+    place_group, place_side, row, zero_at,
 };
 use naves_core::features::{Feature, Source, classify};
 use naves_core::flat::{Point, Rect, overlap_area, push};
@@ -472,13 +473,13 @@ fn a_steep_spot_sends_it_along_the_street() {
         "the house leaves the steep spot: {moved_m} m"
     );
     assert!(
-        moved_m <= 20.0 + 1e-9,
-        "but not further than 20 m: {moved_m} m"
+        moved_m <= 12.0,
+        "and takes the nearest ground beyond the cliff: {moved_m} m"
     );
 }
 
 #[test]
-fn nothing_within_20_m_drops_it_with_the_ground_as_the_reason() {
+fn nothing_within_60_m_drops_it_with_the_ground_as_the_reason() {
     let bed = straight(190.0);
     let mut space = bed.space();
     let front = bed.front(1, &space).expect("a front of the street");
@@ -494,6 +495,133 @@ fn nothing_within_20_m_drops_it_with_the_ground_as_the_reason() {
         NoPlace::Ground,
         "the ground is the reason, not the room: {:?}",
         built[0]
+    );
+}
+
+#[test]
+fn a_house_crosses_a_slope_55_m_wide_and_not_one_70_m_wide() {
+    let models = [model("a.p3d", 10.0, 8.0, 1.8)];
+    let set = ModelSet::new(&models);
+    let houses = [house(&models[0], 42.0, 80.0)];
+    // a stair of 20 m every 6 m takes no house of this size, and a flat window in it takes one: 55 m from the foot of
+    // the house is found and 70 m is not, both beyond the 20 m that were tried before
+    for (from, to, stands) in [(96.0, 120.0, true), (110.0, 130.0, false)] {
+        let bed = straight(190.0);
+        let mut space = bed.space();
+        let front = bed.front(1, &space).expect("a front of the street");
+        let hm = terrain(SIDE_M, CELL_M, |x, _| {
+            if (from..to).contains(&x) {
+                0.0
+            } else {
+                20.0 * (x / 6.0).floor()
+            }
+        });
+        let mut ground = Ground::new(&hm, &free(&hm));
+        let built = place_side(&houses, &front, &mut space, &mut ground, &set);
+        if stands {
+            let (centre, _) = stood(&built[0])
+                .unwrap_or_else(|| panic!("no place in {from}..{to}: {:?}", built[0]));
+            assert!(
+                centre.0 > from && centre.0 < to,
+                "the house stands in the window {from}..{to}: {}",
+                centre.0
+            );
+        } else {
+            assert_eq!(
+                dropped(&built[0]),
+                NoPlace::Ground,
+                "nothing in {from}..{to} is within 60 m: {:?}",
+                built[0]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_second_house_of_the_same_model_asks_the_ground_with_its_own_limit() {
+    // the row has no part of this front, so both houses search the same places along it, and they agree in all but the
+    // earth they may move: the first finds no ground it may take, and the second must be asked about its own limit
+    // instead of being served the answers the first had
+    let mut bed = straight(14.0);
+    bed.around.kept.push(kept(
+        KeepKind::Lot,
+        Outline::Ring {
+            outer: vec![(0.0, 62.0), (14.0, 62.0), (14.0, 66.0), (0.0, 66.0)],
+            holes: Vec::new(),
+        },
+    ));
+    let models = [model("a.p3d", 10.0, 4.0, 1.8)];
+    let set = ModelSet::new(&models);
+    let houses = [
+        SideHouse {
+            max_move_m: 0.2,
+            ..house(&models[0], 6.0, 80.0)
+        },
+        house(&models[0], 6.0, 80.0),
+    ];
+    // a stair of 2.5 m every 6 m: no pad of this size stands as it is, and some of them stand within the 2.5 m of the
+    // second
+    let hm = terrain(SIDE_M, CELL_M, |x, _| 2.5 * (x / 6.0).floor());
+    let mut ground = Ground::new(&hm, &free(&hm));
+    let mut space = bed.space();
+    let front = bed.front(1, &space).expect("a front of the street");
+    let built = place_side(&houses, &front, &mut space, &mut ground, &set);
+    assert_eq!(
+        dropped(&built[0]),
+        NoPlace::Ground,
+        "the first may move no earth: {built:?}"
+    );
+    // with the answers of the first kept, the second would be dropped with the same places asked of the ground
+    assert!(
+        stood(&built[1]).is_some(),
+        "the second is asked for itself: {built:?}"
+    );
+}
+
+#[test]
+fn two_houses_that_agree_but_for_their_distance_keep_their_order() {
+    // the row has no part of this front — a lot keeps the eight metres a probe needs — so only the places along the front
+    // are left, and they hold one of these houses. The two agree in worth, foot, model and wall and differ only in the
+    // distance to the road they were drawn with: which one stands must follow from the houses themselves, not from the
+    // order the input comes in
+    let mut bed = straight(14.0);
+    bed.around.kept.push(kept(
+        KeepKind::Lot,
+        Outline::Ring {
+            outer: vec![(0.0, 62.0), (14.0, 62.0), (14.0, 66.0), (0.0, 66.0)],
+            holes: Vec::new(),
+        },
+    ));
+    let models = [model("a.p3d", 10.0, 4.0, 1.8)];
+    let set = ModelSet::new(&models);
+    let near = house(&models[0], 6.0, 80.0);
+    let far = SideHouse {
+        house: HouseWish {
+            away_m: 2.4,
+            ..near.house
+        },
+        ..near
+    };
+    let flat = terrain(SIDE_M, CELL_M, |_, _| 0.0);
+    let mut places = Vec::new();
+    for houses in [[near, far], [far, near]] {
+        let mut space = bed.space();
+        let front = bed.front(1, &space).expect("a front of the street");
+        let mut ground = Ground::new(&flat, &free(&flat));
+        let built = place_side(&houses, &front, &mut space, &mut ground, &set);
+        let standing: Vec<(Point, f64)> = built.iter().filter_map(stood).collect();
+        assert_eq!(
+            standing.len(),
+            1,
+            "one of the two stands: {standing:?} of {built:?}"
+        );
+        let (at, turn) = standing.first().copied().expect("the one that stands");
+        places.push((at.0.to_bits(), at.1.to_bits(), turn.to_bits()));
+    }
+    assert_eq!(
+        places.first(),
+        places.last(),
+        "the same house stands for both orders of the input"
     );
 }
 
@@ -656,7 +784,7 @@ fn no_house_stands_in_a_hole_of_the_front() {
     // the pieces lie on a slope that the ground holds, and the hole between them is flat: a house that the row put
     // refused would stand there if the places were taken from the planned line alone
     let hm = terrain(SIDE_M, CELL_M, |x, y| {
-        if (30.0..60.0).contains(&x) {
+        if (30.0..48.0).contains(&x) {
             0.0
         } else {
             0.3 * y
@@ -714,6 +842,59 @@ fn the_landmark_stays_beside_the_moved_road() {
         );
     }
     assert!(front.moved(f64::NAN).is_none());
+    // placed where the move puts it, the landmark stands beside the road as built: its wall keeps the two metres it was
+    // drawn with from the edge of that road, not from the edge of the one that was planned
+    let models = [model("a.p3d", 10.0, 8.0, 1.8)];
+    let set = ModelSet::new(&models);
+    // what the user drew: the south wall two metres from the planned road, at 55.5 m
+    let site = (100.0, STREET_Y + 3.5 + 2.0 + 4.0);
+    let mut space = bed.space();
+    let moved = front.moved(100.0).expect("the road was moved at that foot");
+    let centre = (site.0 + moved.0, site.1 + moved.1);
+    let flat = terrain(SIDE_M, CELL_M, |_, _| 0.0);
+    let mut ground = Ground::new(&flat, &free(&flat));
+    let item = GroupItem {
+        item: Item {
+            site: 0,
+            wish: footprint(&models[0].shape, centre, 0.0),
+            reach_m: REACH_M,
+            worth: 1e6,
+            row_house: false,
+        },
+        wall: Rect {
+            centre: site,
+            along: EAST,
+            half: models[0].shape.rect.half,
+        },
+        road: Some(SOUTH),
+        yard: None,
+        built: Built::Model(&models[0]),
+        max_move_m: MOVE_MAX_LANDMARK_M,
+        landmark: true,
+        yaw: 0.0,
+    };
+    let built = place_group(std::slice::from_ref(&item), &mut space, &mut ground, &set);
+    let (at, turn) = stood(&built[0]).expect("the landmark stands");
+    let rect = footprint(&models[0].shape, at, turn);
+    let away = rect.centre.1 - rect.half.1 - (60.0 + 3.5);
+    assert!(
+        (away - 2.0).abs() < 0.5,
+        "the landmark keeps its two metres from the road as built: {away} m at {at:?}"
+    );
+    // without the move the very same wish would stand in the road as built and be pushed off it, so the move is what
+    // puts it beside its road
+    let mut space = bed.space();
+    let mut ground = Ground::new(&flat, &free(&flat));
+    let mut item = item;
+    item.item.wish = footprint(&models[0].shape, site, 0.0);
+    let built = place_group(&[item], &mut space, &mut ground, &set);
+    let (at, turn) = stood(&built[0]).expect("the landmark stands somewhere");
+    let rect = footprint(&models[0].shape, at, turn);
+    let pushed = rect.centre.1 - rect.half.1 - (60.0 + 3.5);
+    assert!(
+        (pushed - 2.0).abs() > 0.5,
+        "without the move it does not stand its two metres from the road as built: {pushed} m at {at:?}"
+    );
 }
 
 #[test]
@@ -778,6 +959,68 @@ fn ten_metres_stay_free_before_a_church() {
 }
 
 #[test]
+fn a_house_goes_elsewhere_when_a_church_keeps_ten_metres_before_its_door() {
+    // a church beside the street, its door to the road, and a shallow house of the side whose middle lies in front of
+    // that door: with the ten metres of a landmark the house finds no room there, with the two of an ordinary house it
+    // stands where it wants to
+    let models = [
+        model("church.p3d", 16.0, 10.0, 1.8),
+        model("house.p3d", 10.0, 4.0, 1.8),
+    ];
+    let set = ModelSet::new(&models);
+    // the church stands 22 m north of the line of the street, its south wall at 67 m: ten metres before it reach down
+    // to 57 m, and the house of 4 m depth at its two metres from the road covers 55.5 to 59.5 m
+    let site = (100.0, STREET_Y + 22.0);
+    for landmark in [true, false] {
+        let bed = straight(190.0);
+        let mut space = bed.space();
+        let front = bed.front(1, &space).expect("a front of the street");
+        let flat = terrain(SIDE_M, CELL_M, |_, _| 0.0);
+        let mut ground = Ground::new(&flat, &free(&flat));
+        let item = GroupItem {
+            item: Item {
+                site: 0,
+                wish: footprint(&models[0].shape, site, 0.0),
+                reach_m: REACH_M,
+                worth: 1e6,
+                row_house: false,
+            },
+            wall: Rect {
+                centre: site,
+                along: EAST,
+                half: models[0].shape.rect.half,
+            },
+            road: Some(SOUTH),
+            yard: None,
+            built: Built::Model(&models[0]),
+            max_move_m: MOVE_MAX_LANDMARK_M,
+            landmark,
+            yaw: 0.0,
+        };
+        let church = place_group(&[item], &mut space, &mut ground, &set);
+        assert!(
+            matches!(church[0], Build::Stands { .. }),
+            "the church stands (landmark {landmark}): {:?}",
+            church[0]
+        );
+        let houses = [house(&models[1], 100.0, 80.0)];
+        let built = place_side(&houses, &front, &mut space, &mut ground, &set);
+        let (at, _) = stood(&built[0]).unwrap_or_else(|| panic!("lost: {:?}", built[0]));
+        if landmark {
+            assert!(
+                (at.0 - 100.0).abs() > 1.0,
+                "ten metres before the door are taken, so the house goes elsewhere: {at:?}"
+            );
+        } else {
+            assert!(
+                (at.0 - 100.0).abs() < 1.0,
+                "two metres only, so the house stands in front of the door: {at:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_palace_stands_beside_a_street() {
     let bed = straight(190.0);
     let mut space = bed.space();
@@ -807,7 +1050,7 @@ fn a_palace_stands_beside_a_street() {
         item: Item {
             site: 0,
             wish: footprint(&palace, centre, yaw),
-            reach_m: 40.0,
+            reach_m: REACH_M,
             worth: 1e6,
             row_house: false,
         },
@@ -916,68 +1159,88 @@ proptest! {
         let hm = terrain(SIDE_M, CELL_M, |x, y| slope * (x + y) / 2.0);
         let before = space.clone();
         let ground_before = Ground::new(&hm, &free(&hm));
-        let as_row: Vec<RowHouse<'_>> = houses.iter().map(as_row).collect();
-        let by_row = row(&as_row, &front, &before);
         let mut ground = ground_before.clone();
         let built = place_side(&houses, &front, &mut space, &mut ground, &set);
-        let mut placed: Vec<(Rect, Point, f64, String)> = Vec::new();
+        let mut placed: Vec<Held<'_>> = Vec::new();
         for (i, build) in built.iter().enumerate() {
-            let Some((centre, yaw)) = stood(build) else {
+            let Build::Stands {
+                standing: Built::Model(model),
+                centre,
+                yaw,
+                seat,
+            } = build
+            else {
                 continue;
             };
-            let path = model_of(build).expect("a house of one model").to_string();
             let one = &houses[i];
-            let model = if path == "a.p3d" { &models[0] } else { &models[1] };
-            let rect = footprint(&model.shape, centre, yaw);
+            let rect = footprint(&model.shape, *centre, *yaw);
             // each on the side of the street it belongs to
             prop_assert!(
-                on_the_left(&drawn, centre),
+                on_the_left(&drawn, *centre),
                 "the house {} stands on its side: {:?}",
                 i,
                 centre
             );
-            // each within 20 m along the street of where the row put it, or of its foot
+            // each within 60 m along the street of its foot
             let wish = one.house.along_m;
-            let base = match by_row.get(i).map(|one| one.as_ref()) {
-                Some(Ok(stand)) => stand.at_m,
-                _ => front.foot(wish).unwrap_or(f64::NAN),
-            };
-            let at = along_of(bed.built(), centre);
+            let foot = front.foot(wish).unwrap_or(f64::NAN);
+            let at = along_of(bed.built(), *centre);
             prop_assert!(
-                (at - base).abs() <= 20.0 + 1.0,
-                "the house {} stays within 20 m of {} : {}",
+                (at - foot).abs() <= 60.0 + 1.0,
+                "the house {} stays within 60 m of its foot {}: {}",
                 i,
-                base,
+                foot,
                 at
             );
-            // and the row houses keep nothing from each other, the others their four metres
-            for (other, _, _, _) in &placed {
+            // nobody overlaps anybody, and no door of one is blocked by another, either way round
+            for other in &placed {
                 prop_assert!(
-                    overlap_area(&rect, other) < 0.01,
+                    overlap_area(&rect, &other.rect) < 0.01,
                     "nobody overlaps: {:?} on {:?}",
                     rect,
-                    other
+                    other.rect
                 );
+                for door in &other.doors {
+                    prop_assert!(
+                        push(door, &rect, 0.0).is_none(),
+                        "the door {:?} of a house of {} m is free: {:?}",
+                        door,
+                        other.path,
+                        rect
+                    );
+                }
             }
-            placed.push((rect, centre, yaw, path));
-        }
-        // every seat holds on the finished ground
-        let (done, _) = ground.finish();
-        for (rect, centre, yaw, path) in &placed {
-            let model = if path == "a.p3d" { &models[0] } else { &models[1] };
-            let parts = [Placed {
+            placed.push(Held {
                 model,
-                at: zero_at(&model.shape, *centre, *yaw),
+                rect,
+                centre: *centre,
                 yaw: *yaw,
-            }];
-            let seat = ground_before.seat(&parts, MOVE_MAX_M);
-            prop_assert!(seat.is_ok());
-            let Ok(seat) = seat else { continue };
+                path: model.path.as_str(),
+                zero_m: seat.zero_m,
+                doors: fronts(&model.shape, *centre, *yaw),
+            });
+        }
+        // a house stands on gentle ground without walls to push it, so that none of this passes on nothing
+        if walls.is_empty() {
             prop_assert!(
-                check(&done, &parts, seat.zero_m).is_none(),
+                !placed.is_empty(),
+                "at least one house stands on gentle ground: {:?}",
+                built
+            );
+        }
+        // every seat holds on the finished ground, with the height its own `Build` carries
+        let (done, _) = ground.finish();
+        for one in &placed {
+            let parts = [Placed {
+                model: one.model,
+                at: zero_at(&one.model.shape, one.centre, one.yaw),
+                yaw: one.yaw,
+            }];
+            prop_assert!(
+                check(&done, &parts, one.zero_m).is_none(),
                 "the ground holds the house at {:?}: {:?}",
-                rect.centre,
-                check(&done, &parts, seat.zero_m)
+                one.centre,
+                check(&done, &parts, one.zero_m)
             );
         }
         // the same for a shuffled input
@@ -1000,6 +1263,17 @@ proptest! {
             prop_assert_eq!(model_of(build), model_of(one));
         }
     }
+}
+
+/// A house that stands, as the property test looks at it.
+struct Held<'a> {
+    model: &'a BuildingModel,
+    rect: Rect,
+    centre: Point,
+    yaw: f64,
+    path: &'a str,
+    zero_m: f64,
+    doors: Vec<Rect>,
 }
 
 /// A whole number as a number of the map.
