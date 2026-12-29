@@ -14,6 +14,10 @@
 //! and other models were tried. An ordinary house may still go when there is no room for it within [`REACH_M`] of its
 //! foot along its street.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use rayon::prelude::*;
+
 use super::face::{fronts, zero_at};
 use super::ground::{Ground, Seat};
 use super::models::{ModelSet, stand_ins};
@@ -222,35 +226,45 @@ impl Room<'_, '_> {
         let shape = &model.shape;
         let own = house.as_row(model);
         let max_move_m = house.max_move_m;
-        let mut refused = false;
-        for place in places {
-            let Some(stand) = stand_where(shape, self.front, turn, place.at_m, place.away_m) else {
-                continue;
-            };
+        // the room and the ground only read what they are asked, so the places of one model may be asked side by side:
+        // of those that take it the first in order stands, so that the answer does not depend on the threads
+        let front: &Front = self.front;
+        let space: &Space = self.space;
+        let ground: &Ground = self.ground;
+        let refused = AtomicBool::new(false);
+        let found = places.par_iter().find_map_first(|place| {
+            let stand = stand_where(shape, front, turn, place.at_m, place.away_m)?;
             // the room is asked first: it is cheap, and the ground is the slow part of the work
-            if !in_the_way(&stand, &own, self.front, self.space, &[], &[]).is_empty() {
-                continue;
+            if !in_the_way(&stand, &own, front, space, &[], &[]).is_empty() {
+                return None;
             }
             let parts = [Placed {
                 model,
                 at: zero_at(shape, stand.centre, stand.yaw),
                 yaw: stand.yaw,
             }];
-            let Some(seat) = self.ground.seat(&parts, max_move_m).ok() else {
-                refused = true;
-                continue;
-            };
-            let at = Where {
-                centre: stand.centre,
-                yaw: stand.yaw,
-                max_move_m,
-                row_house: house.house.row_house,
-            };
-            let kept = fronts(shape, stand.centre, stand.yaw);
-            take_room(shape, &at, &seat, &kept, self.space, self.ground);
-            return (Some((stand, seat)), refused);
-        }
-        (None, refused)
+            if let Ok(seat) = ground.seat(&parts, max_move_m) {
+                Some((stand, seat))
+            } else {
+                refused.store(true, Ordering::Relaxed);
+                None
+            }
+        });
+        // only when nothing was found were all the places asked, and only then does it matter that the ground refused
+        // one of them
+        let refused = refused.load(Ordering::Relaxed);
+        let Some((stand, seat)) = found else {
+            return (None, refused);
+        };
+        let at = Where {
+            centre: stand.centre,
+            yaw: stand.yaw,
+            max_move_m,
+            row_house: house.house.row_house,
+        };
+        let kept = fronts(shape, stand.centre, stand.yaw);
+        take_room(shape, &at, &seat, &kept, self.space, self.ground);
+        (Some((stand, seat)), refused)
     }
 }
 
