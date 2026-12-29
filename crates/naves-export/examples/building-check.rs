@@ -107,8 +107,8 @@ use std::time::Instant;
 
 use naves_core::buildings::network::StreetClass;
 use naves_core::buildings::network::{
-    Extent, RoadChanges, Served, apply, at_lots, driveways, exempt, farm_roads, grey_roads,
-    service_roads, street_classes,
+    Extent, NARROW_M, NarrowBlocks, RoadChanges, Served, apply, at_lots, driveways, exempt,
+    farm_roads, grey_roads, narrow_blocks, service_roads, street_classes,
 };
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built, Candidate,
@@ -136,7 +136,9 @@ use naves_core::osm::{RawWay, assemble, land_from, ways_from};
 use naves_core::osmcopy::project_data;
 use naves_core::project::{Project, Scale};
 use naves_core::rail::point_along;
-use naves_core::roadnet::{RoadGraph, build_graph, chains, polyline_length, split_rails};
+use naves_core::roadnet::{
+    RoadGraph, build_graph, chains, polyline_length, split_rails, stretch_ways,
+};
 use naves_core::stop::Stop;
 use naves_core::surface::SurfaceClass;
 use naves_core::surround::{BuiltLine, LineKind as MapKind};
@@ -2802,7 +2804,8 @@ fn sides(dir: &Path) -> Result<()> {
     let sites = &read.sites;
     let found = groups(sites, scale);
     let assigned = roles(sites, &found, scale);
-    let ways = ways_from(&data, frame.window(100.0)?);
+    let window = frame.window(100.0)?;
+    let ways = ways_from(&data, window);
     let mut features = road_features(&ways, &frame, project.map_size_m());
     small_streets(&mut features);
     let graph = build_graph(&features);
@@ -2822,6 +2825,37 @@ fn sides(dir: &Path) -> Result<()> {
     let catalog = BuildingCatalog::open(&tools.dayz_server, &tools.cache_dir)?;
     let set = ModelSet::new(catalog.models());
     let touches = touching(sites, &found, &assigned, scale);
+    // rule 5 of 6.6 comes before the choice (6.3 rule 4 (a)): how many streets leave no room for houses between them
+    let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
+    let (lots, _) = areas(&land_from(&data, window), &frame);
+    let classes = street_classes(&ways);
+    let landmarks: Vec<SideId> = beside
+        .iter()
+        .zip(&assigned)
+        .filter(|(_, role)| **role == Role::Landmark)
+        .filter_map(|(foot, _)| foot.as_ref().map(|foot| foot.side.clone()))
+        .collect();
+    let served = Served {
+        sites,
+        groups: &found,
+        chosen: &[],
+        classes: &classes,
+        scale,
+    };
+    let untouched = exempt(&lots, cell_m);
+    let mut changes = RoadChanges::default();
+    let started = Instant::now();
+    let count = narrow_blocks(
+        &roads,
+        &features,
+        &served,
+        &landmarks,
+        &untouched,
+        &mut changes,
+    );
+    let gone = started.elapsed().as_secs_f64();
+    let after = apply(&roads, &changes);
+    print_narrow(&count, &roads, &after, &changes, &data, gone);
     let input = ChoiceInput {
         sites,
         found: &found,
@@ -2834,8 +2868,92 @@ fn sides(dir: &Path) -> Result<()> {
         seed: project.buildings.seed,
     };
     print_landmark_models(&input);
-    print_choice(&input);
+    print_choice(&input, "with the roads as they are");
+    if changes.stretches.is_empty() {
+        return Ok(());
+    }
+    // the same choice on the roads as rule 5 leaves them
+    let beside = feet(sites, &found, &assigned, &after, scale);
+    let side_len = side_lengths(&after);
+    let input = ChoiceInput {
+        sites,
+        found: &found,
+        roles: &assigned,
+        beside: &beside,
+        side_len: &side_len,
+        set: &set,
+        touches: &touches,
+        density: project.buildings.density,
+        seed: project.buildings.seed,
+    };
+    print_choice(&input, "with rule 5 on");
     Ok(())
+}
+
+/// What rule 5 of design 6.6 found and what it took away: the blocks, the streets that go by class and length, why the
+/// blocks that stay narrow keep their streets, and the longest streets that go with their names and a place to look.
+fn print_narrow(
+    count: &NarrowBlocks,
+    before: &RoadGraph,
+    after: &RoadGraph,
+    changes: &RoadChanges,
+    data: &OsmData,
+    seconds: f64,
+) {
+    println!(
+        "\nthe blocks too narrow for houses (rule 5 of 6.6, less than {NARROW_M:.0} m of free ground), in {seconds:.3} s:"
+    );
+    println!(
+        "  blocks that hold a village or town building: {}, of them too narrow at first: {}; stretch ids {} -> {}, streets {} -> {}",
+        count.blocks,
+        count.narrow,
+        before.stretches.len(),
+        after.stretches.len(),
+        before.stretches.iter().filter(|s| s.drivable).count(),
+        after.stretches.iter().filter(|s| s.drivable).count()
+    );
+    for (class, &(many, metres)) in &count.taken {
+        println!("  {class:?}: {many} streets go, {metres:.0} m");
+    }
+    let kept: Vec<String> = count
+        .kept
+        .iter()
+        .map(|(reason, many)| format!("{reason} {many}"))
+        .collect();
+    println!(
+        "  the streets a block that stays narrow must keep: {}",
+        kept.join(", ")
+    );
+    let mut gone: Vec<(f64, String, String)> = changes
+        .stretches
+        .iter()
+        .filter(|(_, c)| c.extent.is_some())
+        .filter_map(|(id, _)| {
+            let stretch = before.stretches.iter().find(|s| &s.id == id)?;
+            let way = stretch_ways(id).first().copied()?;
+            let name = data
+                .ways
+                .get(&way)
+                .and_then(|w| w.tags.get("name").cloned())
+                .unwrap_or_else(|| format!("way {way}"));
+            let (x, y) = match (stretch.points.first(), stretch.points.last()) {
+                (Some(a), Some(b)) => (f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1)),
+                _ => (f64::NAN, f64::NAN),
+            };
+            Some((
+                polyline_length(&stretch.points),
+                name,
+                format!("({x:.0}, {y:.0})"),
+            ))
+        })
+        .collect();
+    gone.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    println!("  the streets that go, the longest first:");
+    for (length, name, at) in gone.iter().take(10) {
+        println!("    {length:6.0} m  {name}  at {at}");
+    }
+    let everything: f64 = gone.iter().map(|(length, ..)| length).sum();
+    println!("  {} streets go, {everything:.0} m in all", gone.len());
 }
 
 /// How many main buildings and landmarks of each kind of group have a side of a street, and how many are of a yard.
@@ -3332,7 +3450,7 @@ fn share(part: f64, whole: f64) -> f64 {
 }
 
 /// What the choice and the handing out keep of the villages and towns, by kind of group and for the ten largest.
-fn print_choice(input: &ChoiceInput<'_>) {
+fn print_choice(input: &ChoiceInput<'_>, title: &str) {
     let started = Instant::now();
     let mut kept: Vec<Kept> = Vec::new();
     for group in input.found {
@@ -3342,7 +3460,7 @@ fn print_choice(input: &ChoiceInput<'_>) {
         kept.push(kept_of(input, group));
     }
     println!(
-        "\nthe choice of design 6.4 at a density of {:.3}, with the provisional models, and then the handing out, in {:.3} s:",
+        "\n{title}: the choice of design 6.4 at a density of {:.3}, with the provisional models, and then the handing out, in {:.3} s:",
         input.density,
         started.elapsed().as_secs_f64()
     );
