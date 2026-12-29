@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use super::sides::{Foot, SideId};
-use super::{BuildingId, Role, Site};
+use super::{BuildingId, BuildingModel, Role, Site};
 use crate::flat::{LIMIT, Point, Rect, push};
 use crate::smooth::WaterTest;
 
@@ -320,6 +320,8 @@ fn meet(fp: f64, p: usize, fq: f64, q: usize) -> f64 {
 
 /// The share of the budget that is for main buildings; the rest is for outbuildings (design 6.4, rule 4).
 const MAIN_PART: f64 = 0.8;
+/// The gap the rules keep between two main buildings of a side, in real metres (design 6.4, rule 5 and 6.3 rule 4 (d)).
+pub const GAP_M: f64 = 4.0;
 /// How near another main building or a landmark must stand for a main building to be allowed to go for the budget
 /// (rule 2), in metres between their outlines at their scaled places.
 const CROWDED_M: f64 = 10.0;
@@ -330,6 +332,34 @@ const BESIDE_M: f64 = 25.0;
 const BESIDE_EACH: usize = 2;
 /// What two lengths may differ by and still be called the same, in metres.
 const SAME_M: f64 = 1e-9;
+
+/// The side of the outline of a building that faces its street, in real metres: its long one, as a row of design 6.7
+/// stands them (the side of a model's rectangle along the street).
+#[must_use]
+pub fn front_m(rect: &Rect) -> f64 {
+    2.0 * rect.half.0.max(rect.half.1)
+}
+
+/// The ground the outline of a building covers, in square metres of the map.
+fn outline_m2(rect: &Rect) -> f64 {
+    4.0 * rect.half.0.max(0.0) * rect.half.1.max(0.0)
+}
+
+/// How long fronts stand side by side with the gaps between them, in map metres: what the length of a side of a street
+/// holds (design 6.4, rules 5 and 8).
+fn row_length(fronts: impl Iterator<Item = f64>, gap_m: f64) -> f64 {
+    let mut count = 0_usize;
+    let mut sum = 0.0;
+    for front in fronts {
+        sum += front;
+        count += 1;
+    }
+    if count == 0 {
+        0.0
+    } else {
+        sum + gap_m * to_f64(count.saturating_sub(1))
+    }
+}
 
 /// A building of a village or a town that may stay or go (design 6.4).
 #[derive(Debug, Clone, PartialEq)]
@@ -650,11 +680,11 @@ impl<'a> Choice<'a> {
 
     /// The ground of the outline of `i`, in square metres of the map.
     fn area(&self, i: usize) -> f64 {
-        self.cands.get(i).map_or(0.0, |cand| {
-            let (long, wide) = cand.outline.half;
-            let area = 4.0 * long.max(0.0) * wide.max(0.0);
-            if area.is_finite() { area } else { 0.0 }
-        })
+        let area = self
+            .cands
+            .get(i)
+            .map_or(0.0, |cand| outline_m2(&cand.outline));
+        if area.is_finite() { area } else { 0.0 }
     }
 
     /// The front of `i`, in metres along its street; 0 for a value that is no number.
@@ -798,20 +828,13 @@ impl<'a> Choice<'a> {
 
     /// How long the fronts of a side stand with the gaps between them, in map metres.
     fn length_of(&self, side: &Standing) -> f64 {
-        let mut count = 0_usize;
-        let mut fronts = 0.0;
-        for &i in &side.members {
-            if !self.keeps.get(i).copied().unwrap_or(false) {
-                continue;
-            }
-            fronts += self.front(i);
-            count += 1;
-        }
-        if count == 0 {
-            0.0
-        } else {
-            fronts + self.gap_m * to_f64(count.saturating_sub(1))
-        }
+        row_length(
+            side.members
+                .iter()
+                .filter(|&&i| self.keeps.get(i).copied().unwrap_or(false))
+                .map(|&i| self.front(i)),
+            self.gap_m,
+        )
     }
 
     /// What the main buildings of a side that may go cover, in square metres of the map.
@@ -1224,6 +1247,132 @@ impl<'a> Choice<'a> {
             out
         };
         self.outbuildings(share, budget_m2);
+    }
+}
+
+/// What is left of a group of a village or a town while the models of its chosen ones may change (design 6.5, rule 5):
+/// the fronts and the gaps of every side against its street, and the ground the group covers against its budget.
+///
+/// [`settle`] leaves a group as this account starts from, and [`super::models::vary`] asks it before it takes another
+/// model. A model that is larger than the one that stands is taken only when both still hold it, and what it takes is
+/// booked, so that a second one of the group cannot take the same room.
+pub struct Account<'a> {
+    /// The candidates of the group, as [`settle`] left them.
+    cands: &'a [Candidate],
+    /// The side of each candidate, as an index into the sides of the account; `None` for the yard.
+    side_of: Vec<Option<usize>>,
+    /// The fronts and the gaps of each side as they stand now.
+    side_total: Vec<f64>,
+    /// How long the street of each side is; `None` when it is unknown.
+    side_len: Vec<Option<f64>>,
+    /// What the group covers now, and the budget it has, in square metres of the map.
+    covered_m2: f64,
+    budget_m2: f64,
+    /// The candidate of each site that stands.
+    of_site: BTreeMap<usize, usize>,
+}
+
+impl<'a> Account<'a> {
+    /// The account of the group of `cands` as `keeps` leaves it, with the lengths of the sides of the roads in
+    /// `side_len_m` and the budget of the group.
+    #[must_use]
+    pub fn new(
+        cands: &'a [Candidate],
+        keeps: &[bool],
+        side_len_m: &BTreeMap<SideId, f64>,
+        budget_m2: f64,
+    ) -> Account<'a> {
+        let mut members: BTreeMap<SideId, Vec<usize>> = BTreeMap::new();
+        let mut fronts: Vec<f64> = Vec::with_capacity(cands.len());
+        for (at, cand) in cands.iter().enumerate() {
+            let front = front_m(&cand.outline);
+            fronts.push(if front.is_finite() {
+                front.max(0.0)
+            } else {
+                0.0
+            });
+            if let Some(foot) = &cand.foot {
+                members.entry(foot.side.clone()).or_default().push(at);
+            }
+        }
+        let mut side_of: Vec<Option<usize>> = vec![None; cands.len()];
+        let mut side_len: Vec<Option<f64>> = Vec::with_capacity(members.len());
+        let mut side_total: Vec<f64> = Vec::with_capacity(members.len());
+        for (number, (key, list)) in members.iter().enumerate() {
+            for &at in list {
+                if let Some(slot) = side_of.get_mut(at) {
+                    *slot = Some(number);
+                }
+            }
+            side_len.push(side_len_m.get(key).copied());
+            side_total.push(row_length(
+                list.iter()
+                    .filter(|&&at| keeps.get(at) == Some(&true))
+                    .map(|&at| fronts.get(at).copied().unwrap_or(0.0)),
+                GAP_M,
+            ));
+        }
+        let mut covered_m2 = 0.0;
+        let mut of_site: BTreeMap<usize, usize> = BTreeMap::new();
+        for (at, cand) in cands.iter().enumerate() {
+            if keeps.get(at) != Some(&true) {
+                continue;
+            }
+            covered_m2 += outline_m2(&cand.outline);
+            of_site.insert(cand.site, at);
+        }
+        Account {
+            cands,
+            side_of,
+            side_total,
+            side_len,
+            covered_m2,
+            budget_m2,
+            of_site,
+        }
+    }
+
+    /// Whether `other` may stand at `site` instead of the model it has (design 6.5, rule 5): the side of its street and
+    /// the budget of its group still hold it. What it takes is booked, so a yes means that the caller replaces the
+    /// model.
+    pub fn holds(&mut self, site: usize, other: &BuildingModel) -> bool {
+        let Some(&at) = self.of_site.get(&site) else {
+            return false;
+        };
+        let Some(cand) = self.cands.get(at) else {
+            return false;
+        };
+        let now = front_m(&cand.outline);
+        let then = {
+            let front = front_m(&other.shape.rect);
+            if front.is_finite() {
+                front.max(0.0)
+            } else {
+                0.0
+            }
+        };
+        let beside = self.side_of.get(at).copied().flatten();
+        if let Some(number) = beside
+            && let (Some(total), Some(Some(len))) = (
+                self.side_total.get(number),
+                self.side_len.get(number).copied(),
+            )
+            && total - now + then > len + SAME_M
+        {
+            return false;
+        }
+        let covered = self.covered_m2 - outline_m2(&cand.outline) + outline_m2(&other.shape.rect);
+        if covered > self.budget_m2 + SAME_M {
+            return false;
+        }
+        // it is taken: what it needs is used up from now on
+        if let Some(number) = beside
+            && let Some(total) = self.side_total.get_mut(number)
+        {
+            *total = *total - now + then;
+        }
+        self.covered_m2 = covered;
+        true
     }
 }
 

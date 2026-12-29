@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d6a42c95877bfb5dc3b7cd46b235dbe30d2ec36f77c8da0c55909ea1f2b9a947 # shrinks to houses = [(0.0, 0.0, 0), (0.0, 0.0, 0), (0.0, 0.0, 0), (5.366909324363776, 56.06616025089078, 0), (52.58369775225853, 64.44684694551624, 0), (0.0, 38.92337328975049, 0), (0.0, 0.0, 2), (87.79812062871358, 82.4690768166537, 0), (0.0, 0.0, 0), (0.0, 0.0, 0)], density = 0.05, order = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]

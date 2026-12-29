@@ -617,7 +617,6 @@ pub fn drop_counts(dropped: &[(BuildingId, DropReason)]) -> BTreeMap<&'static st
             DropReason::NoHeight => "no height",
             DropReason::NoModel => "no model",
             DropReason::UserDeleted => "deleted by the user",
-            DropReason::NotYet => "villages and towns not yet",
         };
         *counts.entry(name).or_default() += 1;
     }

@@ -40,7 +40,7 @@ pub const REACH_M: f64 = 60.0;
 const FACE_ROAD_M: f64 = 60.0;
 /// A square of this side stands for a model of the game that is no building of the catalogue: as an obstacle, and as
 /// its outline.
-const FOREIGN_SIDE_M: f64 = 2.0;
+pub(super) const FOREIGN_SIDE_M: f64 = 2.0;
 /// Two outlines that share less than this are no overlap, in square metres.
 const OVERLAP_M2: f64 = 0.01;
 

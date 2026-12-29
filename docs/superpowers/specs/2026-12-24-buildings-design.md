@@ -133,6 +133,8 @@ It extends the `ModelCatalog` of the `model-catalog` branch. A mod's models can 
    (a) narrow blocks (6.6, rule 5), which need only streets and landmarks; (b) nearest road and choice (6.4); (c) driveways, then service roads (6.6, rules 4 and 3); (d) the final sides. After (d) the length limit of
    each side that changed is checked again, and what is left of the budget is handed out **once** to buildings that lost their place in (b).
 
+   How `buildings/plan.rs` goes through them: (a) before anything is chosen; (b) and (c) with what (b) keeps; (d) after every road change, so what the handing out brings back changes no road any more; and `vary` (6.5) last, over all the chosen ones of the map. Who is not chosen is dropped for `density`.
+
 ### 6.4 Who stays
 
 Singles, farms and hamlets: all are chosen. They are dropped only in 6.7 when there is no room.
@@ -160,6 +162,9 @@ What these rules leave open, `buildings/choose.rs` decides so:
 - **The two parts** (rule 4) hold while both have takers: a group under its budget has no part limits at all, only the two outbuildings of rule 7, and a side that nobody can leave any more keeps more than its part and stays over its budget, which is the rule and not an error.
 - **A distance between two buildings** — the 10 m of rule 2 and the 25 m of rule 7 — is the one between their outlines at their scaled places, as the map shows it; the budget counts the outlines of the models, the shares and the costs the real ground.
 - **After the final sides** (6.3): a side longer than its street loses by rule 5 first; then the outbuildings stand beside the main buildings that stay, up to 20 % of the rest; then the main buildings that are out come back, the one whose loss costs most first and, of two equal ones, the higher id as when one goes, while the whole group stays within its budget and the place of its side holds them — the length of the street for a row, which is moved along it later, and the 4 m gap to every main building and landmark that stays in a yard, which has no order; then the outbuildings stand once more, beside the main buildings that came back.
+- **Water is not taken off the built-up ground** (rule 1) yet: the plan is a pure step and sees no water, so the budget of a group is measured on all its real buildings. Open until the water stage hands its areas to the plan.
+- **A building the user put** (6.9) is always chosen and counts against the budget of its group with the outline of the model the edit names; where that is no model of the catalogue and stands on the ground as it is, with a square of a street side (`stage::FOREIGN_SIDE_M`). It is no part of a row, and a walk of `vary` leaves it alone.
+- **What the last two steps change** is counted by the plan itself: `BuildingPlan::raised` says how many buildings the handing out of 6.3 (d) chose back, `varied` how many sites `vary` gave another model, so a build report or the developer's tool can tell how much they do.
 
 Measured on the example with rules 1 and 2, where any building within 10 m counted (with rule 2 as written a little more will stay): at 1:2 towns go from 56 to about 15 % covered ground and villages from 43 to 15 % (medians), so **about a quarter of the built ground of a town and a third of a
 village stays**. At 1:1 towns go from 22 to 15 %.

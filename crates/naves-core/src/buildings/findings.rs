@@ -136,7 +136,6 @@ fn why_dropped(reason: DropReason, category: Option<Category>) -> String {
         DropReason::NoHeight => "nowhere within its reach was ground that takes it".to_string(),
         DropReason::NoModel => no_model_clause(category),
         DropReason::UserDeleted => "the user took it away".to_string(),
-        DropReason::NotYet => "villages and towns are not built yet".to_string(),
     }
 }
 

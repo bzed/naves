@@ -30,7 +30,7 @@ decides whether it is built:
 |---|---|
 | 1 or 2 buildings | each of them, alone |
 | 3 to 8 | a farm or a hamlet: every building of it |
-| 9 to 60 (a village) and more (a town) | nothing yet: **villages and towns are not built**. Only a building you [ask for](#why-a-building-is-missing-and-how-to-get-it-back) or place yourself stands there |
+| 9 to 60 (a village) and more (a town) | its buildings by the density below: the least crowded ones first, the landmarks always. They stand as the buildings of a farm do for now; rows along the streets and yards come with the placing |
 
 | The building | What you get |
 |---|---|
@@ -133,11 +133,10 @@ The build reports every building that does not stand, with its reason:
 
 | Reason | What it means |
 |---|---|
-| `not_yet` | its group is a village or a town, and those are not built yet |
 | `no_room` | there was no free place within its reach: the roads, the water, a lot or the other buildings leave none |
 | `no_height` | nowhere within its reach was ground that takes it (a steep bank, a cliff) |
 | `no_model` | the install has no model of what it is, nor of a category near it. A railway station and a ruin that was no castle are dropped this way on purpose |
-| `density` | the density limit of its group left no place for it (villages and towns only, so it does not occur yet) |
+| `density` | the density limit of its group left no place for it: a village or a town keeps about 15 % of its built-up ground covered |
 | `user_deleted` | you deleted it |
 
 The report lists them under `buildings.dropped_buildings`, one id and reason per line, and the landmarks by name under
@@ -187,7 +186,7 @@ for a relation, and slot 0. You can move, turn, replace and delete it in the
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | whether the map gets buildings. It changes nothing while the stage is off in the code |
-| `density` | 0.155 | 0 to 0.4, the share of the built-up ground of a village or a town that its buildings may cover. No part of the build reads it yet: villages and towns are not built, and farms and single buildings know no limit |
+| `density` | 0.155 | 0 to 0.4, the share of the built-up ground of a village or a town that its buildings may cover. It limits a village or a town only: a farm and a single building are always built, whatever the setting |
 | `seed` | 0 | 0 to 9223372036854775807. The same seed and the same inputs give the same buildings. Another seed decides otherwise between models that suit a building equally well, and a building of another size may then stand in another place |
 
 ## The report
@@ -203,7 +202,7 @@ for a relation, and slot 0. You can move, turn, replace and delete it in the
 | `skipped` | what is none of the buildings at all: `small` (under 12 m²), `kind` (a roof, a carport, a ruin without a castle tag), `broken` (no ring can be made of it), `outside` (its middle is off the map), `double` (twice in the data) |
 | `user_only` | the buildings that stand because you placed them, without one in OpenStreetMap |
 | `landmarks_dropped` | the landmarks that do not stand: `id`, `name` and `reason` |
-| `dropped_buildings` | every building that does not stand and is not `not_yet`, by id, with its kind and its reason: the list you copy an id from for a wish |
+| `dropped_buildings` | every building that does not stand, by id, with its kind and its reason: the list you copy an id from for a wish |
 | `moved` | how far the buildings that stand were moved from their place: `over_1_m`, `median_m`, `p95_m`, `largest_m` |
 | `gap_m` | the widest gap under a foundation, with the building |
 | `step_m` | the highest step at a door, with the building |

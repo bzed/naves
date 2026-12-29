@@ -9,24 +9,30 @@
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
-    reason = "test helpers may panic"
+    clippy::unused_self,
+    reason = "test helpers of one map may panic and need no own state"
 )]
 
 use std::collections::BTreeMap;
 
+use naves_core::buildings::network::{Extent, StreetClass, street_classes};
 use naves_core::buildings::{
-    BUILDING_PRESET, BuildingId, BuildingModel, Category, Foot, GROUP_M, Group, GroupKind, Landuse,
-    ModelSet, PalaceSize, Part, ReadSites, Role, Shape, Site, Standing, Style, UserSite, UserSites,
-    apart_m, category, feet, groups, groups_at, neighbours, palace, provisional, read_sites, roles,
-    shorter, smaller, smaller_palace, stand_ins, touching, user_sites, vary, whole,
+    BUILDING_PRESET, BuildingId, BuildingModel, BuildingPlan, Built, Category, DropReason, Foot,
+    GAP_M, GROUP_M, Group, GroupKind, Landuse, ModelSet, PalaceSize, Part, PlanInput, ReadSites,
+    Role, Shape, SideId, Site, SkippedSites, Standing, Style, UserSite, UserSites, apart_m,
+    built_up_m2, category, feet, groups, groups_at, neighbours, palace, plan, provisional,
+    read_sites, roles, shorter, side_lengths, smaller, smaller_palace, stand_ins, touching,
+    user_sites, vary, whole,
 };
 use naves_core::features::{Feature, Source, classify};
 use naves_core::flat::{Point, Rect};
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{OrphanedEdit, Override, PinnedEdit};
-use naves_core::project::{Project, Scale};
-use naves_core::roadnet::{RoadGraph, build_graph};
+use naves_core::osm::{OsmWay, OsmWays};
+use naves_core::project::{BuildingSettings, Project, Scale};
+use naves_core::roadnet::{RoadGraph, build_graph, polyline_length};
 use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
+use proptest::prelude::*;
 
 #[path = "common/buildings.rs"]
 mod buildings;
@@ -3360,4 +3366,891 @@ fn the_sides_do_not_depend_on_the_input_order() {
         sides_of(&sites, &ways, &scale),
         sides_of(&backward, &ways, &scale)
     );
+}
+
+// --- who stays in a village or a town (design 6.3 rule 4 and 6.4) ---------------------------------------------------
+
+/// The real size of the house every test of this section builds with.
+const HOUSE_W: f64 = 10.0;
+const HOUSE_D: f64 = 8.0;
+
+/// A model whose rectangle is around its zero, its long side east, so that the outline of a building is its own.
+fn a_model(path: &str, category: Category, width: f64, depth: f64) -> BuildingModel {
+    let mut one = model(path, category, width, depth);
+    one.shape.rect.centre = (0.0, 0.0);
+    one.shape.rect.along = (1.0, 0.0);
+    one
+}
+
+/// A project with the buildings, the roads and the models of a village or a town, as [`plan`] reads them.
+#[derive(Clone)]
+struct Town {
+    read: ReadSites,
+    features: Vec<Feature>,
+    ways: Vec<OsmWay>,
+    models: Vec<BuildingModel>,
+    user: UserSites,
+    settings: BuildingSettings,
+    scale: Scale,
+    classes: BTreeMap<i64, StreetClass>,
+    graph: RoadGraph,
+}
+
+impl Town {
+    /// A town of houses of [`HOUSE_W`] by [`HOUSE_D`] metres at 1:1, of the given density.
+    fn new(density: f64) -> Town {
+        Town {
+            read: ReadSites {
+                sites: Vec::new(),
+                skipped: SkippedSites::default(),
+            },
+            features: Vec::new(),
+            ways: Vec::new(),
+            models: vec![
+                a_model("house.p3d", Category::House, HOUSE_W, HOUSE_D),
+                a_model("church.p3d", Category::Church, 20.0, 12.0),
+            ],
+            user: UserSites::default(),
+            settings: BuildingSettings {
+                enabled: true,
+                density,
+                seed: 7,
+            },
+            scale: Scale {
+                horizontal: 1.0,
+                height: 1.0,
+            },
+            classes: BTreeMap::new(),
+            graph: build_graph(&[]),
+        }
+    }
+
+    /// The classes of the ways and their graph, as the plan reads them.
+    fn roads(&mut self) {
+        self.classes = street_classes(&OsmWays {
+            ways: self.ways.clone(),
+            skipped: 0,
+        });
+        self.graph = build_graph(&self.features);
+    }
+
+    /// The building of `n` with its own tags, a real [`HOUSE_W`] by [`HOUSE_D`] metres large.
+    fn tagged(&mut self, n: i64, at: Point, tags: &[(&str, &str)]) -> &mut Town {
+        let horizontal = self.scale.horizontal;
+        let mut one = site(n, at, HOUSE_W * horizontal, HOUSE_D * horizontal, tags);
+        one.long_m = HOUSE_W;
+        one.area_m2 = HOUSE_W * HOUSE_D;
+        self.read.sites.push(one);
+        self
+    }
+
+    /// The house of `n` at `at`, without a deciding tag.
+    fn house(&mut self, n: i64, at: Point) -> &mut Town {
+        self.tagged(n, at, HOUSE)
+    }
+
+    /// `count` houses from `first` on, `step` map metres apart, east of `at`.
+    fn row(&mut self, first: i64, at: Point, count: i64, step: f64) -> &mut Town {
+        for k in 0..count {
+            #[expect(clippy::cast_precision_loss, reason = "small whole numbers in a test")]
+            let east = at.0 + step * (k as f64);
+            self.house(first + k, (east, at.1));
+        }
+        self
+    }
+
+    /// The nodes of way `way` along `points`: one of its own at each point, as the graph reads them.
+    fn nodes(way: i64, points: &[Point]) -> Vec<i64> {
+        (0..points.len())
+            .map(|i| {
+                #[expect(clippy::cast_possible_wrap, reason = "a handful of points in a test")]
+                let at = i as i64;
+                way * 100 + at
+            })
+            .collect()
+    }
+
+    /// A road of way `way` along `points`.
+    fn road(&mut self, way: i64, highway: &str, points: &[Point]) -> &mut Town {
+        let nodes = Town::nodes(way, points);
+        self.street(way, highway, &nodes, points)
+    }
+
+    /// A road of way `way` along `points`, with the nodes the graph joins it by.
+    fn street(&mut self, way: i64, highway: &str, nodes: &[i64], points: &[Point]) -> &mut Town {
+        let tags = [("highway", highway)];
+        self.features.push(feature(way, &tags, nodes, points));
+        self.ways.push(OsmWay {
+            id: way,
+            tags: tags_of(&tags),
+            nodes: nodes.to_vec(),
+            points: points.to_vec(),
+        });
+        self.roads();
+        self
+    }
+
+    /// A village in a grid of streets: the vertical ones at `xs` from the first of `ys` to the second, joined by a
+    /// horizontal one at each of `ys`, with `per_block` houses in every block between two of them. A block narrower
+    /// than 16 m is too narrow for houses (design 6.6, rule 5).
+    fn grid(&mut self, xs: &[f64], ys: [f64; 2], per_block: usize) -> &mut Town {
+        let node = |at: usize, high: bool| {
+            let at = i64::try_from(10 * at + usize::from(high)).unwrap_or(0);
+            1000 + at
+        };
+        for (at, &x) in xs.iter().enumerate() {
+            let way = 11 + i64::try_from(at).unwrap_or(0);
+            self.street(
+                way,
+                "residential",
+                &[node(at, false), node(at, true)],
+                &[(x, ys[0]), (x, ys[1])],
+            );
+        }
+        for (n, &y) in ys.iter().enumerate() {
+            let way = 21 + i64::try_from(n).unwrap_or(0);
+            let nodes: Vec<i64> = (0..xs.len()).map(|at| node(at, n == 1)).collect();
+            let points: Vec<Point> = xs.iter().map(|&x| (x, y)).collect();
+            self.street(way, "residential", &nodes, &points);
+        }
+        let step = (ys[1] - ys[0]) / {
+            #[expect(clippy::cast_precision_loss, reason = "a handful of houses in a test")]
+            let count = (per_block + 1) as f64;
+            count
+        };
+        for (block, pair) in xs.windows(2).enumerate() {
+            let (Some(&from), Some(&to)) = (pair.first(), pair.last()) else {
+                continue;
+            };
+            let middle = f64::midpoint(from, to);
+            for k in 0..per_block {
+                #[expect(clippy::cast_precision_loss, reason = "a handful of houses in a test")]
+                let at_k = (k + 1) as f64;
+                #[expect(clippy::cast_possible_wrap, reason = "a handful of houses in a test")]
+                let id = 500 + 100 * (block as i64) + (k as i64);
+                self.house(id, (middle, ys[0] + step * at_k));
+            }
+        }
+        self
+    }
+
+    /// A driveway of way `way` along `points`: painted, and in no road graph.
+    fn driveway(&mut self, way: i64, points: &[Point]) -> &mut Town {
+        let tags = [("highway", "service"), ("service", "driveway")];
+        let nodes = Town::nodes(way, points);
+        self.features.push(feature(way, &tags, &nodes, points));
+        self.ways.push(OsmWay {
+            id: way,
+            tags: tags_of(&tags),
+            nodes,
+            points: points.to_vec(),
+        });
+        self.roads();
+        self
+    }
+
+    /// The plan of the map.
+    fn plan(&self) -> BuildingPlan<'_> {
+        plan(&PlanInput {
+            sites: &self.read,
+            graph: &self.graph,
+            classes: &self.classes,
+            features: &self.features,
+            lots: &[],
+            models: &self.models,
+            user: &self.user,
+            settings: &self.settings,
+            scale: &self.scale,
+            cell_m: 4.0,
+        })
+    }
+
+    /// The buildings of the plan that are chosen, by id.
+    fn chosen(&self, plan: &BuildingPlan<'_>) -> Vec<BuildingId> {
+        let mut found: Vec<BuildingId> = (0..self.read.sites.len())
+            .filter(|&i| plan.chosen.get(i).is_some_and(Option::is_some))
+            .filter_map(|i| self.read.sites.get(i).map(|site| site.id))
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// Why the plan left `id` out.
+    fn why(&self, plan: &BuildingPlan<'_>, id: BuildingId) -> Option<DropReason> {
+        plan.dropped
+            .iter()
+            .find(|(dropped, _)| *dropped == id)
+            .map(|(_, why)| *why)
+    }
+
+    /// The ground of the built-up area of the group `number` of the plan, in square metres of the map, and its budget.
+    fn ground_and_budget(&self, plan: &BuildingPlan<'_>, number: usize) -> (f64, f64) {
+        let group = plan.groups.get(number).expect("a group");
+        let ground = built_up_m2(&self.read.sites, &group.members, &|_| false);
+        (ground, self.settings.density * ground)
+    }
+
+    /// What the chosen ones of the group `number` cover, in square metres of the map: the outlines of their models.
+    fn covered(&self, plan: &BuildingPlan<'_>, number: usize) -> f64 {
+        let group = plan.groups.get(number).expect("a group");
+        group
+            .members
+            .iter()
+            .filter_map(|&i| plan.chosen.get(i)?.as_ref())
+            .map(|chosen| match chosen.built.as_ref() {
+                Some(Built::Model(model)) => {
+                    4.0 * model.shape.rect.half.0 * model.shape.rect.half.1
+                }
+                Some(Built::Palace(parts)) => {
+                    whole(parts).map_or(0.0, |rect| 4.0 * rect.half.0 * rect.half.1)
+                }
+                None => 0.0,
+            })
+            .sum()
+    }
+
+    /// The number of the group of `kind` of the plan.
+    fn group_of(&self, plan: &BuildingPlan<'_>, kind: GroupKind) -> usize {
+        plan.groups
+            .iter()
+            .position(|group| group.kind == kind)
+            .expect("a group of this kind")
+    }
+
+    /// The stretches of the map that way `way` is made of, by id: the roads as `plan` reads them.
+    fn stretches_of(&self, way: i64) -> Vec<String> {
+        self.graph
+            .stretches
+            .iter()
+            .filter(|stretch| stretch.made_of().contains(&way))
+            .map(|stretch| stretch.id.clone())
+            .collect()
+    }
+}
+
+/// Whether the plan takes the stretch `id` away (design 6.6).
+fn gone(plan: &BuildingPlan<'_>, id: &str) -> bool {
+    plan.changes
+        .stretches
+        .get(id)
+        .is_some_and(|change| matches!(change.extent, Some((_, Extent::Remove))))
+}
+
+/// A town of four streets with 20 houses on each side and a church: one group, more than 60 buildings.
+fn grid_town(density: f64, horizontal: f64) -> Town {
+    let mut town = Town::new(density);
+    town.scale.horizontal = horizontal;
+    for way in 1..=4_i64 {
+        #[expect(clippy::cast_precision_loss, reason = "small whole numbers in a test")]
+        let y = 40.0 * ((way - 1) as f64);
+        town.road(way, "residential", &[(-160.0, y), (160.0, y)]);
+        for (first, at) in [(0_i64, y + 10.0), (100, y - 10.0)] {
+            town.row(way * 1000 + first, (-152.0, at), 20, 16.0);
+        }
+    }
+    town.tagged(900, (0.0, -20.0), &[("building", "church")]);
+    town
+}
+
+/// The fronts of the chosen main buildings and landmarks of every side of the plan plus the gaps between them, against
+/// the length of its street (design 6.4, rules 5 and 8).
+fn sides_hold(plan: &BuildingPlan<'_>) {
+    let mut per_side: BTreeMap<(String, bool), Vec<f64>> = BTreeMap::new();
+    for (i, foot) in plan.feet.iter().enumerate() {
+        let (Some(foot), Some(Some(chosen))) = (foot, plan.chosen.get(i)) else {
+            continue;
+        };
+        if chosen.role == Role::Outbuilding {
+            continue;
+        }
+        let front = match chosen.built.as_ref() {
+            Some(Built::Model(model)) => 2.0 * model.shape.rect.half.0.max(model.shape.rect.half.1),
+            Some(Built::Palace(parts)) => {
+                whole(parts).map_or(0.0, |rect| 2.0 * rect.half.0.max(rect.half.1))
+            }
+            None => continue,
+        };
+        per_side
+            .entry((foot.side.stretch.clone(), foot.side.left))
+            .or_default()
+            .push(front);
+    }
+    for ((stretch, left), fronts) in per_side {
+        let len = plan
+            .side_len_m
+            .get(&SideId {
+                stretch: stretch.clone(),
+                left,
+            })
+            .copied()
+            .expect("a side of the plan");
+        #[expect(clippy::cast_precision_loss, reason = "a handful of houses in a test")]
+        let gaps = GAP_M * ((fronts.len() - 1) as f64);
+        let total: f64 = fronts.iter().sum::<f64>() + gaps;
+        assert!(
+            total <= len + 1e-6,
+            "the side {stretch} holds {total} m of {len} m"
+        );
+    }
+}
+
+#[test]
+fn a_town_keeps_to_its_density() {
+    // 0.155 is the density of the official maps: about a sixth of the built-up ground stays (design 6.4)
+    for horizontal in [1.0, 0.5] {
+        let town = grid_town(0.155, horizontal);
+        let plan = town.plan();
+        let number = town.group_of(&plan, GroupKind::Town);
+        let (ground, budget) = town.ground_and_budget(&plan, number);
+        assert!(ground > 5_000.0, "the ground of the town: {ground}");
+        let covered = town.covered(&plan, number);
+        let share = covered / ground;
+        assert!(
+            (0.14..=0.17).contains(&share),
+            "at 1:{} the chosen cover {share} of {ground} m², budget {budget}, covered {covered}",
+            1.0 / horizontal
+        );
+        assert!(
+            covered <= budget + 1e-6,
+            "over the budget: {covered} of {budget}"
+        );
+        sides_hold(&plan);
+        // the church is a landmark: it stays, whatever the density
+        let church = BuildingId::Way(900);
+        assert!(town.chosen(&plan).contains(&church), "the church went");
+    }
+    // a higher density keeps more
+    let low = grid_town(0.155, 1.0);
+    let low_plan = low.plan();
+    let high = grid_town(0.4, 1.0);
+    let high_plan = high.plan();
+    let low_number = low.group_of(&low_plan, GroupKind::Town);
+    let high_number = high.group_of(&high_plan, GroupKind::Town);
+    let low_share =
+        low.covered(&low_plan, low_number) / low.ground_and_budget(&low_plan, low_number).0;
+    let high_share =
+        high.covered(&high_plan, high_number) / high.ground_and_budget(&high_plan, high_number).0;
+    assert!(
+        high_share > low_share + 0.05,
+        "0.4 covers {high_share}, 0.155 covers {low_share}"
+    );
+    // a town of 8 x 320 m of side holds no more than the fronts of what stands in it, so 0.4 fills the sides and stops
+    // there rather than at its budget
+    assert!(high.chosen(&high_plan).len() > low.chosen(&low_plan).len());
+    // nothing goes for a density of 0 but what the rules keep anyway: the landmarks, the ones the user wants back and
+    // the ones that stand alone, as rule 2 thins only what is crowded
+    let mut none = grid_town(0.0, 1.0);
+    none.user
+        .by_id
+        .insert(BuildingId::Way(1010), UserSite::Wanted);
+    // two houses 45 m from the row and 40 m from each other: crowded with nothing
+    none.house(950, (100.0, 180.0));
+    none.house(951, (140.0, 180.0));
+    let plan = none.plan();
+    assert_eq!(
+        none.why(&plan, BuildingId::Way(900)),
+        None,
+        "a density of 0 drops its landmark"
+    );
+    assert_eq!(
+        none.why(&plan, BuildingId::Way(1010)),
+        None,
+        "a density of 0 drops the house the user wants back"
+    );
+    for alone in [950_i64, 951] {
+        assert_eq!(
+            none.why(&plan, BuildingId::Way(alone)),
+            None,
+            "a density of 0 drops the house that stands alone"
+        );
+    }
+    let chosen = none.chosen(&plan);
+    assert!(
+        chosen.len() < 161,
+        "a density of 0 kept all {} houses",
+        chosen.len()
+    );
+    // the rest is dropped for the density, and not for anything else
+    for id in [11_i64, 12, 21, 22, 900, 950, 951, 1010] {
+        let why = none.why(&plan, BuildingId::Way(id));
+        assert!(
+            why.is_none() || why == Some(DropReason::Density),
+            "{id} went for {why:?}"
+        );
+    }
+}
+
+#[test]
+fn a_village_under_its_budget_loses_nothing() {
+    let mut town = Town::new(0.5);
+    town.road(1, "residential", &[(-100.0, 0.0), (100.0, 0.0)]);
+    town.row(10, (-72.0, 10.0), 10, 16.0);
+    let plan = town.plan();
+    assert_eq!(plan.groups.len(), 1, "one group");
+    assert_eq!(plan.groups[0].kind, GroupKind::Village);
+    let (ground, budget) = town.ground_and_budget(&plan, 0);
+    let all = 10.0 * HOUSE_W * HOUSE_D;
+    assert!(
+        budget > all,
+        "the budget of {ground} m² is {budget}, all of them {all}"
+    );
+    assert_eq!(
+        town.chosen(&plan).len(),
+        10,
+        "a village under its budget loses nothing"
+    );
+    assert_eq!(plan.dropped, Vec::new());
+}
+
+#[test]
+fn a_narrow_block_goes_before_the_choice() {
+    // three streets at 0, 14 and 42 m: the block between the first two is too narrow for houses (design 6.6, rule 5)
+    let mut town = Town::new(0.9);
+    town.grid(&[0.0, 14.0, 42.0], [0.0, 80.0], 5);
+    let plan = town.plan();
+    let gone_street = town.stretches_of(12);
+    assert!(!gone_street.is_empty(), "the street at 14 m is no stretch");
+    for id in &gone_street {
+        assert!(gone(&plan, id), "the narrow block kept its street {id}");
+    }
+    for way in [11_i64, 13] {
+        for id in town.stretches_of(way) {
+            assert!(!gone(&plan, &id), "the street that stays went: {id}");
+        }
+    }
+    // the houses of the street that went belong to the other ones, and none has a foot on a stretch that went
+    let mut beside = 0;
+    for (i, foot) in plan.feet.iter().enumerate() {
+        let Some(foot) = foot else { continue };
+        assert!(
+            !gone_street.contains(&foot.side.stretch),
+            "house {i} has a foot on the street that went"
+        );
+        beside += 1;
+    }
+    assert_eq!(beside, 10, "every house belongs to a street that stays");
+    assert_eq!(town.chosen(&plan).len(), 10, "the village lost a house");
+}
+
+#[test]
+fn a_service_road_of_dropped_houses_goes() {
+    // a town whose houses stand at one street, and a service road that leads to three houses that are no candidates:
+    // they have no model at all (design 6.6, rule 3)
+    let mut town = Town::new(0.155);
+    town.road(1, "residential", &[(-160.0, 0.0), (160.0, 0.0)]);
+    town.row(10, (-152.0, 10.0), 20, 16.0);
+    town.road(2, "service", &[(0.0, 20.0), (0.0, 200.0)]);
+    for k in 0..3_u32 {
+        town.tagged(
+            100 + i64::from(k),
+            (0.0, 60.0 + 20.0 * f64::from(k)),
+            &[("building", "ruins")],
+        );
+    }
+    let plan = town.plan();
+    assert_eq!(
+        town.why(&plan, BuildingId::Way(100)),
+        Some(DropReason::NoModel),
+        "the ruin is no building of ours"
+    );
+    for id in town.stretches_of(2) {
+        assert!(
+            gone(&plan, &id),
+            "the service road of the ruins stays: {id}"
+        );
+    }
+    // the same road with a house that stands at it stays
+    let mut town = Town::new(0.155);
+    town.road(1, "residential", &[(-160.0, 0.0), (160.0, 0.0)]);
+    town.row(10, (-152.0, 10.0), 20, 16.0);
+    town.road(2, "service", &[(0.0, 20.0), (0.0, 200.0)]);
+    town.house(100, (0.0, 60.0));
+    let plan = town.plan();
+    assert_eq!(
+        town.why(&plan, BuildingId::Way(100)),
+        None,
+        "the house went"
+    );
+    for id in town.stretches_of(2) {
+        assert!(
+            !gone(&plan, &id),
+            "the road of the house that stands went: {id}"
+        );
+    }
+}
+
+#[test]
+fn a_driveway_of_a_dropped_house_goes() {
+    // a town with a driveway to a house that stands and one to a house that has no model (design 6.6, rule 4)
+    let mut town = Town::new(0.155);
+    town.road(1, "residential", &[(-160.0, 0.0), (160.0, 0.0)]);
+    town.row(10, (-152.0, 10.0), 20, 16.0);
+    town.driveway(2, &[(0.0, 30.0), (0.0, 60.0)]);
+    town.house(100, (0.0, 70.0));
+    town.driveway(3, &[(48.0, 30.0), (48.0, 60.0)]);
+    town.tagged(101, (48.0, 70.0), &[("building", "ruins")]);
+    let plan = town.plan();
+    let driveways = &plan.changes.driveways;
+    let stands = driveways.get("osm/way/2/0");
+    assert!(
+        !matches!(stands, Some(Extent::Remove)),
+        "the driveway of the house that stands goes: {driveways:?}"
+    );
+    let goes = driveways.get("osm/way/3/0");
+    assert!(
+        matches!(goes, Some(Extent::Remove)),
+        "the driveway of the ruin stays: {driveways:?}"
+    );
+}
+
+#[test]
+fn settle_gives_back_what_a_changed_side_frees() {
+    // choose thins every side to its part of 80 % of the rest; once the roads are changed, settle hands the rest of the
+    // budget out again, up to the lengths of the sides as they then are (design 6.4, rule 8)
+    let town = grid_town(0.155, 1.0);
+    let plan = town.plan();
+    let number = town.group_of(&plan, GroupKind::Town);
+    let (_, budget) = town.ground_and_budget(&plan, number);
+    let covered = town.covered(&plan, number);
+    assert!(
+        covered > 0.9 * budget,
+        "the plan left {covered} of its {budget} m² of budget to nobody"
+    );
+    assert!(covered <= budget + 1e-6, "{covered} of {budget}");
+    sides_hold(&plan);
+}
+
+#[test]
+fn a_wanted_house_comes_back() {
+    let town = grid_town(0.155, 1.0);
+    let plan = town.plan();
+    let lost = plan
+        .dropped
+        .iter()
+        .find(|(_, why)| *why == DropReason::Density)
+        .map(|(id, _)| *id)
+        .expect("a house the density leaves out");
+    let mut town = town;
+    town.user.by_id.insert(lost, UserSite::Wanted);
+    let plan = town.plan();
+    let chosen = plan
+        .chosen
+        .iter()
+        .enumerate()
+        .find(|(i, _)| town.read.sites.get(*i).map(|site| site.id) == Some(lost))
+        .and_then(|(_, chosen)| chosen.clone())
+        .unwrap_or_else(|| panic!("the house the user wants back is not chosen"));
+    assert_eq!(chosen.role, Role::Landmark, "a wish counts like a landmark");
+}
+
+#[test]
+fn a_deleted_house_leaves_its_budget_to_the_others() {
+    let mut town = grid_town(0.155, 1.0);
+    let plan = town.plan();
+    let dropped: Vec<BuildingId> = plan
+        .dropped
+        .iter()
+        .filter(|(_, why)| *why == DropReason::Density)
+        .map(|(id, _)| *id)
+        .collect();
+    assert!(dropped.len() > 2, "{dropped:?}");
+    let before = town.chosen(&plan);
+    let victim = before[0];
+    town.user.by_id.insert(victim, UserSite::Gone);
+    let plan = town.plan();
+    assert_eq!(
+        town.why(&plan, victim),
+        Some(DropReason::UserDeleted),
+        "the house the user took away stands"
+    );
+    let after: Vec<BuildingId> = plan
+        .dropped
+        .iter()
+        .filter(|(_, why)| *why == DropReason::Density)
+        .map(|(id, _)| *id)
+        .collect();
+    let back: Vec<&BuildingId> = dropped.iter().filter(|id| !after.contains(id)).collect();
+    assert!(
+        !back.is_empty(),
+        "the ground of the house that went came back to nobody"
+    );
+    let lost: Vec<&BuildingId> = town
+        .chosen(&plan)
+        .iter()
+        .filter(|id| **id != victim && !after.contains(id))
+        .count()
+        .eq(&0)
+        .then(Vec::new)
+        .unwrap_or_default();
+    let _ = lost;
+}
+
+#[test]
+fn a_put_house_counts_against_the_budget() {
+    let town = grid_town(0.155, 1.0);
+    let plan = town.plan();
+    let before = town.chosen(&plan);
+    let out = plan
+        .dropped
+        .iter()
+        .find(|(_, why)| *why == DropReason::Density)
+        .map(|(id, _)| *id)
+        .expect("a house the density leaves out");
+    let mut town = town;
+    // the user puts it west of the town, where nothing stands
+    town.user.by_id.insert(
+        out,
+        UserSite::Put {
+            at: (-300.0, 200.0),
+            yaw: 0.0,
+            model: "house.p3d".to_string(),
+        },
+    );
+    let plan = town.plan();
+    assert_eq!(
+        town.why(&plan, out),
+        None,
+        "the house the user put is not chosen"
+    );
+    let after = town.chosen(&plan);
+    let lost: Vec<&BuildingId> = before.iter().filter(|id| !after.contains(id)).collect();
+    assert!(
+        !lost.is_empty(),
+        "the house the user put took no place from another"
+    );
+    let grouped = town.group_of(&plan, GroupKind::Town);
+    let (_, budget) = town.ground_and_budget(&plan, grouped);
+    assert!(
+        town.covered(&plan, grouped) <= budget + 1e-6,
+        "over the budget"
+    );
+}
+
+#[test]
+fn variety_never_overfills_a_side_or_the_budget() {
+    // two models of a house, the second 10 % longer and deeper, and a street whose side holds two houses of 10 m and
+    // nothing more (design 6.5, rule 5)
+    let mut town = Town::new(0.9);
+    town.models
+        .push(a_model("house_big.p3d", Category::House, 10.8, 8.6));
+    town.road(1, "residential", &[(-200.0, 40.0), (200.0, 40.0)]);
+    // nine buildings make a village, whose houses have sides: three of them the nearest of the two below
+    town.row(10, (-8.0, 50.0), 3, 16.0);
+    town.row(13, (56.0, 50.0), 4, 16.0);
+    town.road(2, "residential", &[(-12.0, 0.0), (12.0, 0.0)]);
+    town.house(20, (-5.0, 10.0));
+    town.house(21, (5.0, 10.0));
+    let plan = town.plan();
+    for id in [20_i64, 21] {
+        let chosen = plan
+            .chosen
+            .iter()
+            .enumerate()
+            .find(|(i, _)| town.read.sites.get(*i).map(|site| site.id) == Some(BuildingId::Way(id)))
+            .and_then(|(_, chosen)| chosen.as_ref())
+            .unwrap_or_else(|| panic!("the house {id} is not chosen"));
+        assert_eq!(
+            chosen.built.as_ref().map(paths_of),
+            Some(vec!["house.p3d".to_string()]),
+            "the house {id} took a model the side of 24 m does not hold"
+        );
+    }
+    sides_hold(&plan);
+    // with a side long enough for it, variety does take the other model
+    let mut town = Town::new(0.9);
+    town.models
+        .push(a_model("house_big.p3d", Category::House, 10.8, 8.6));
+    town.road(1, "residential", &[(-200.0, 40.0), (200.0, 40.0)]);
+    town.row(10, (-8.0, 50.0), 3, 16.0);
+    town.row(13, (56.0, 50.0), 4, 16.0);
+    town.road(2, "residential", &[(-40.0, 0.0), (40.0, 0.0)]);
+    town.house(20, (-5.0, 10.0));
+    town.house(21, (5.0, 10.0));
+    let plan = town.plan();
+    let mut seen: Vec<String> = Vec::new();
+    for i in 0..town.read.sites.len() {
+        if let Some(Some(chosen)) = plan.chosen.get(i) {
+            seen.extend(chosen.built.as_ref().map(paths_of).unwrap_or_default());
+        }
+    }
+    assert!(
+        seen.contains(&"house_big.p3d".to_string()),
+        "variety never changes a model where the side holds it: {seen:?}"
+    );
+    let number = town.group_of(&plan, GroupKind::Village);
+    let (_, budget) = town.ground_and_budget(&plan, number);
+    assert!(town.covered(&plan, number) <= budget + 1e-6);
+}
+
+/// The models a building stands as, by path.
+fn paths_of(built: &Built<'_>) -> Vec<String> {
+    match built {
+        Built::Model(model) => vec![model.path.clone()],
+        Built::Palace(parts) => parts.iter().map(|part| part.model.path.clone()).collect(),
+    }
+}
+
+/// What the plan made of every site, by id: whether it is chosen, as what, and its side.
+fn by_id(
+    town: &Town,
+    plan: &BuildingPlan<'_>,
+) -> Vec<(BuildingId, Option<Vec<String>>, Option<Foot>)> {
+    let mut found: Vec<(BuildingId, Option<Vec<String>>, Option<Foot>)> =
+        (0..town.read.sites.len())
+            .filter_map(|i| {
+                let site = town.read.sites.get(i)?;
+                let models = plan
+                    .chosen
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .and_then(|chosen| chosen.built.as_ref())
+                    .map(paths_of);
+                Some((site.id, models, plan.feet.get(i).cloned().flatten()))
+            })
+            .collect();
+    found.sort_by_key(|(id, _, _)| *id);
+    found
+}
+
+#[test]
+fn a_street_that_changes_moves_no_group_out_of_reach() {
+    // a village in the west with a service road of its own, a farm in the middle and another village in the east
+    let mut town = Town::new(0.9);
+    town.grid(&[-1200.0, -1186.0, -1158.0], [0.0, 80.0], 5);
+    town.road(8, "service", &[(-1140.0, 90.0), (-1140.0, 140.0)]);
+    town.house(700, (-1140.0, 100.0));
+    town.house(701, (-1140.0, 120.0));
+    town.road(9, "track", &[(-100.0, 0.0), (-40.0, 0.0)]);
+    town.house(800, (-80.0, 10.0));
+    town.house(801, (-60.0, 10.0));
+    town.house(802, (-70.0, 20.0));
+    town.road(10, "residential", &[(900.0, 0.0), (1100.0, 0.0)]);
+    town.row(900, (908.0, 10.0), 9, 16.0);
+    let before = town.plan();
+    // the service road of the two houses that stand stays
+    let service = town.stretches_of(8);
+    assert!(!service.is_empty(), "the service road is no stretch");
+    for id in &service {
+        assert!(!gone(&before, id), "the service road went: {id}");
+    }
+    let far = |id: &BuildingId| {
+        let way = match id {
+            BuildingId::Way(n) => *n,
+            BuildingId::Relation(_) => 0,
+        };
+        (800..=802).contains(&way) || (900..=908).contains(&way)
+    };
+    let of_the_far_places =
+        |plan: &BuildingPlan<'_>| -> Vec<(BuildingId, Option<Vec<String>>, Option<Foot>)> {
+            by_id(&town, plan)
+                .into_iter()
+                .filter(|(id, _, _)| far(id))
+                .collect()
+        };
+    let first_run = of_the_far_places(&before);
+    // the user takes the houses of that service road away: it has nobody left, and goes
+    let mut changed = town.clone();
+    for n in [700_i64, 701] {
+        changed
+            .user
+            .by_id
+            .insert(BuildingId::Way(n), UserSite::Gone);
+    }
+    let after = changed.plan();
+    assert_ne!(
+        before.changes.stretches, after.changes.stretches,
+        "the change in the west changed no road"
+    );
+    assert_eq!(
+        of_the_far_places(&after),
+        first_run,
+        "a change in one village moved a farm and a village far away"
+    );
+}
+
+proptest! {
+    /// Whatever town the plan is given, and in whatever order its sites come: the same choice, every site chosen or
+    /// dropped once, and no foot on a stretch that went (design 6.3 rule 4 and 6.4).
+    #[test]
+    fn the_plan_does_not_depend_on_the_order_of_the_sites(
+        houses in proptest::collection::vec((0.0..140.0_f64, 0.0..100.0_f64, 0..3_u8), 3..24),
+        density in 0.05..0.4_f64,
+        order in proptest::collection::vec(0.0..1.0_f64, 24),
+    ) {
+        let mut town = Town::new(density);
+        town.road(1, "residential", &[(-20.0, 0.0), (160.0, 0.0)]);
+        town.road(2, "residential", &[(-20.0, 40.0), (160.0, 40.0)]);
+        for (n, &(east, north, kind)) in houses.iter().enumerate() {
+            #[expect(clippy::cast_possible_wrap, reason = "small whole numbers in a test")]
+            let id = n as i64 + 1;
+            match kind {
+                0 => { town.house(id, (east, north + 10.0)); }
+                1 => { town.tagged(id, (east, north + 10.0), &[("building", "church")]); }
+                _ => { town.tagged(id, (east, north + 10.0), &[("building", "ruins")]); }
+            }
+        }
+        let plan = town.plan();
+
+        // every site is chosen or dropped, once
+        let mut chosen: Vec<BuildingId> = town.chosen(&plan);
+        chosen.sort();
+        let mut dropped: Vec<BuildingId> = plan.dropped.iter().map(|(id, _)| *id).collect();
+        dropped.sort();
+        let mut all: Vec<BuildingId> = chosen.clone();
+        all.extend(&dropped);
+        all.sort();
+        let mut ids: Vec<BuildingId> = town.read.sites.iter().map(|site| site.id).collect();
+        ids.sort();
+        prop_assert_eq!(all, ids.clone());
+
+        // no house has a foot on a stretch that went
+        for foot in plan.feet.iter().flatten() {
+            prop_assert!(!gone(&plan, &foot.side.stretch), "a foot on a stretch that went");
+        }
+
+        // the same town in another order: the same choice, by id
+        let mut shuffled = town.read.sites.clone();
+        let mut keys: Vec<f64> = order.iter().copied().take(shuffled.len()).collect();
+        keys.resize(shuffled.len(), 0.0);
+        let mut paired: Vec<(f64, Site)> = keys.into_iter().zip(shuffled.drain(..)).collect();
+        paired.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut other = Town::new(density);
+        other.models = town.models.clone();
+        other.road(1, "residential", &[(-20.0, 0.0), (160.0, 0.0)]);
+        other.road(2, "residential", &[(-20.0, 40.0), (160.0, 40.0)]);
+        other.read.sites = paired.into_iter().map(|(_, site)| site).collect();
+        let again = other.plan();
+        prop_assert_eq!(by_id(&other, &again), by_id(&town, &plan));
+        prop_assert_eq!(again.dropped, plan.dropped);
+    }
+}
+
+#[test]
+fn every_side_of_a_stretch_is_as_long_as_it() {
+    let ways = crossed_streets();
+    let graph = build_graph(&ways);
+    let lengths = side_lengths(&graph);
+    assert_eq!(
+        lengths.len(),
+        2 * graph.stretches.len(),
+        "a side each way of every stretch"
+    );
+    for stretch in &graph.stretches {
+        let len = polyline_length(&stretch.points);
+        for left in [true, false] {
+            let side = SideId {
+                stretch: stretch.id.clone(),
+                left,
+            };
+            assert!(
+                near(lengths[&side], len),
+                "{side:?}: {} of {len}",
+                lengths[&side]
+            );
+        }
+    }
+    for len in lengths.values() {
+        // the graph splits the two ways at their crossing: four stretches of 200 m
+        assert!(near(*len, 200.0), "{len}");
+    }
 }

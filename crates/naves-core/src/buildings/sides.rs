@@ -53,6 +53,26 @@ fn drives(s: &Stretch) -> bool {
     s.drivable && !s.bridge && !s.tunnel
 }
 
+/// How long each side of each stretch of the roads is, in map metres, both sides of every stretch of `graph`: what the
+/// fronts and the gaps of the buildings of a side have to fit in (design 6.4, rule 5).
+#[must_use]
+pub fn side_lengths(graph: &RoadGraph) -> BTreeMap<SideId, f64> {
+    let mut lengths = BTreeMap::new();
+    for stretch in &graph.stretches {
+        let len = polyline_length(&stretch.points);
+        for left in [true, false] {
+            lengths.insert(
+                SideId {
+                    stretch: stretch.id.clone(),
+                    left,
+                },
+                len,
+            );
+        }
+    }
+    lengths
+}
+
 /// The side of a street that every building belongs to, in the order of `sites`: `None` for everything that is no main
 /// building or landmark of a village or a town, and for one that no such street stands within 40 m of, which is then of
 /// the yard of its block.

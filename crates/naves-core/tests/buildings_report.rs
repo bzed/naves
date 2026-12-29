@@ -133,6 +133,10 @@ impl Bed {
                 dropped: Vec::new(),
                 roles: Vec::new(),
                 categories: Vec::new(),
+                feet: Vec::new(),
+                side_len_m: BTreeMap::new(),
+                raised: 0,
+                varied: 0,
             },
             sites: Vec::new(),
             features: Vec::new(),
@@ -258,7 +262,7 @@ fn the_counts_of_a_mixed_plan_add_up() {
     ];
     bed.dropped = vec![
         (BuildingId::Way(2), DropReason::NoRoom),
-        (BuildingId::Way(3), DropReason::NotYet),
+        (BuildingId::Way(3), DropReason::Density),
         (BuildingId::Way(4), DropReason::UserDeleted),
     ];
     bed.plan.dropped = bed.dropped.clone();
@@ -302,7 +306,7 @@ fn the_counts_of_a_mixed_plan_add_up() {
     let village = of(&section, GroupKind::Village);
     assert_eq!(village.read, 1);
     assert_eq!(village.placed, 0);
-    assert_eq!(village.dropped.get("not_yet"), Some(&1));
+    assert_eq!(village.dropped.get("density"), Some(&1));
     assert_eq!(of(&section, GroupKind::Town).read, 0);
     // read = placed + dropped, for every kind and in total
     for kind in KINDS {
@@ -314,15 +318,21 @@ fn the_counts_of_a_mixed_plan_add_up() {
         );
     }
     assert_eq!(section.read, section.placed + section.dropped);
-    // the list the user copies an id from: no `not_yet` in it
+    // the list the user copies an id from: every building that does not stand
     let ids: Vec<&str> = section
         .dropped_buildings
         .iter()
         .map(|dropped| dropped.id.as_str())
         .collect();
-    assert_eq!(ids, ["way/2", "way/4"], "{:?}", section.dropped_buildings);
+    assert_eq!(
+        ids,
+        ["way/2", "way/3", "way/4"],
+        "{:?}",
+        section.dropped_buildings
+    );
     assert_eq!(section.dropped_buildings[0].kind, "farm");
-    assert_eq!(section.dropped_buildings[1].reason, "user_deleted");
+    assert_eq!(section.dropped_buildings[1].reason, "density");
+    assert_eq!(section.dropped_buildings[2].reason, "user_deleted");
     // the earth, rounded to two digits
     assert_eq!(
         Earth {

@@ -867,16 +867,79 @@ pub(super) fn take_room(shape: &Shape, at: &Where, seat: &Seat, kept: &[Rect], s
   the sliver the room leaves itself (`LEFT_M`), and the table of the ten places has a pair of columns for the houses and
   one for the points of interest.
 
-### Task 20: Yards, and the town as a whole
+### Task 20a: The plan chooses in villages and towns
 
-**Files:** modify `buildings.rs` (`plan`, `place`: `NotYet` goes), `spread.rs`; test `buildings_place.rs`, `naves-export/tests/buildings.rs`.
+**Files:** modify `buildings/plan.rs`, `choose.rs`, `sides.rs`, `findings.rs`, `report.rs`, `stage.rs` (one constant),
+`buildings.rs`; test `buildings_plan.rs`, `buildings_stage.rs`, `buildings_report.rs`, `buildings_findings.rs`,
+`naves-export/tests/buildings.rs`; the example `building-check`; the GUI's list of what is not placed. Done on
+`buildings-towns`; `BUILDINGS_ENABLED` stays off, and `stage::place` spreads a village or a town with `place_group` as it
+does a farm until 20b.
 
-- `place` per group: landmarks, rows in the order of `SideId`, then yards: main buildings without a street, then outbuildings, `spread` with 15 m reach. An item stays in its block (`crosses_road`) and an outbuilding behind the front line of its row: its wish starts 2 m behind the back wall of its main building, on the side it really is on.
-- `vary` runs after `settle`, before the placing. Its `fits` keeps account of the free length of each side and the free budget of the group: a larger model is taken only when both still hold it. Wires over a road with rows keep their finding.
+**Interfaces, as built:**
 
-- [ ] **Step 1: Failing tests:** `a_village_of_30_is_two_rows_and_yards`; `a_shed_stands_behind_its_house`; `a_town_has_the_density_of_the_setting` (synthetic grid town at 1:2, density 0.155: covered 0.14 to 0.17 of `built_up_m2`); `at_1_to_1_and_1_to_3_the_same_code_places_a_town_without_overlap`; `a_street_that_changes_moves_no_group_out_of_reach`;
-  `a_wanted_house_comes_back`; `variety_never_overfills_a_side_or_the_budget` (two 10 m houses on a side of 24 m); `a_car_park_in_town_keeps_its_surface`; `the_model_choice_does_not_depend_on_the_order_of_work`; in export: `a_town_builds_twice_the_same` with 1 and 8 threads; `every_placed_outline_is_free` (section 6.10 checks on the built world).
-- [ ] **Step 2–5:** as before; manual page: density, why a town has fewer houses; `CHANGELOG.md`; commit `feat: villages and towns (switched off)`.
+```rust
+// plan.rs
+pub struct BuildingPlan<'a> {
+    // ... chosen, groups, changes, dropped, roles, categories as before ...
+    /// The side of the street each site belongs to as the plan leaves the roads, in the order of the sites (6.7).
+    pub feet: Vec<Option<Foot>>,
+    /// How long each side of every stretch is as the plan leaves them, in map metres (6.4, rule 5).
+    pub side_len_m: BTreeMap<SideId, f64>,
+    /// How many buildings of the villages and towns settle chose back that choose left out (6.4, rule 8).
+    pub raised: usize,
+    /// How many sites vary gave another model (6.5, rule 5).
+    pub varied: usize,
+}
+// choose.rs
+pub const GAP_M: f64 = 4.0;
+pub fn front_m(rect: &Rect) -> f64;
+/// The free length of the sides and the free budget of one group, as vary asks them; what a model takes is booked.
+pub struct Account<'a> { /* ... */ }
+impl<'a> Account<'a> {
+    pub fn new(cands: &'a [Candidate], keeps: &'a [bool], side_len_m: &BTreeMap<SideId, f64>, budget_m2: f64) -> Self;
+    pub fn holds(&mut self, site: usize, other: &BuildingModel) -> bool;
+}
+// sides.rs
+pub fn side_lengths(graph: &RoadGraph) -> BTreeMap<SideId, f64>;
+```
+
+- The order of design 6.3 rule 4, as built: (a) `narrow_blocks`, now always; (b) `feet` on the graph as (a) leaves it,
+  `side_lengths`, then `choose` per village and town with `budget = density * built_up_m2(sites, members, &|_| false)`;
+  (c) `farm_roads`, `driveways`, `service_roads`, with what (b) keeps; (d) `feet` and `side_lengths` on the graph after
+  all changes, then `settle` once per group — what it brings back changes no road any more — and `vary` last, its `fits`
+  an `Account` per village and town and `true` for singles and farms.
+- **The candidates** are as `wanted_of` of the tool made them, but complete: a palace counts with the rectangle of all its
+  parts (`whole`); a building the user wants back has `wanted: true` and is a landmark; one the user deleted is no
+  candidate; one the user put has `built` from the catalogue where the edit names a model of it, `foot: None` (it is no
+  part of a row) and counts against the budget with the outline of that model, or a `FOREIGN_SIDE_M` square when it names
+  none; one without a model stays `NoModel`.
+- `DropReason::NotYet` is gone from core, export and the GUI: who is not chosen is `Density`, and
+  `dropped_buildings` of the report lists every building that was left out, with its reason.
+- [x] **Step 1: Failing tests:** `a_town_keeps_to_its_density` (a synthetic grid town at 1:2); `a_village_under_its_budget_loses_nothing`; `a_narrow_block_goes_before_the_choice`; `a_service_road_of_dropped_houses_goes`; `a_driveway_of_a_dropped_house_goes`; `settle_gives_back_what_a_changed_side_frees`; `a_wanted_house_comes_back`; `a_deleted_house_leaves_its_budget_to_the_others`; `a_put_house_counts_against_the_budget`; `variety_never_overfills_a_side_or_the_budget`; `a_street_that_changes_moves_no_group_out_of_reach`; `every_side_of_a_stretch_is_as_long_as_it`; the property test `the_plan_does_not_depend_on_the_order_of_the_sites`. The tests that pinned `NotYet` say what holds now: `the_buildings_of_a_village_are_chosen` (was `villages_and_towns_are_not_yet_and_keep_their_roads`), `a_wanted_building_in_a_village_is_placed`, `each_farmyard_of_a_town_has_its_dwelling`, the reasons of `buildings_report.rs` and of the GUI's `not_placed`.
+- [x] **Step 2–5:** the tool: `building-check sides` and `rows` take the choice, the feet and the models from `plan`
+  (`wanted_of` and `RowChoice` gone); `sides` prints by kind of group what is read, chosen and left out, the landmarks,
+  the covered share at the median and for the largest town, the changes of the roads by rule, how many buildings `settle`
+  chose back, how many sites `vary` gave another model, and the time of the plan. Commit `feat: the plan chooses in
+  villages and towns`.
+
+### Task 20b: Yards, and the town as a whole
+
+**Files:** modify `buildings/place.rs`, `stage.rs`, `spread.rs`, `buildings.rs`; test `buildings_place.rs`,
+`naves-export/tests/buildings.rs`.
+
+- `place` per group: landmarks, rows in the order of `SideId`, then yards: main buildings without a street, then
+  outbuildings, `spread` with 15 m reach. An item stays in its block (`crosses_road`) and an outbuilding behind the front
+  line of its row: its wish starts 2 m behind the back wall of its main building, on the side it really is on. The rows
+  take `BuildingPlan::feet` and `side_len_m` as `plan` leaves them (20a); the landmarks of all groups go before the houses
+  of any group (6.7).
+- `vary` already runs in the plan (20a), so the placing uses the models it gives; wires over a road with rows keep their
+  finding.
+- [ ] **Step 1: Failing tests:** `a_village_of_30_is_two_rows_and_yards`; `a_shed_stands_behind_its_house`;
+  `at_1_to_1_and_1_to_3_the_same_code_places_a_town_without_overlap`; `a_car_park_in_town_keeps_its_surface`; in export:
+  `a_town_builds_twice_the_same` with 1 and 8 threads; `every_placed_outline_is_free` (section 6.10 checks on the built
+  world).
+- [ ] **Step 2–5:** as before; manual page: density, why a town has fewer houses; `CHANGELOG.md`; commit `feat: villages
+  and towns (switched off)`.
 
 ### Task 21: The town of Berchtesgaden
 

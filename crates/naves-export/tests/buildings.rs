@@ -719,7 +719,7 @@ fn the_report_counts_add_up() {
             .as_object()
             .unwrap_or_else(|| panic!("no dropped of {kind}: {groups}"));
         // every reason is listed, also those with 0
-        assert_eq!(reasons.len(), 6, "{kind}: {groups}");
+        assert_eq!(reasons.len(), 5, "{kind}: {groups}");
         let gone: u64 = reasons.values().map(count).sum();
         assert_eq!(of_kind, there + gone, "{kind}: {groups}");
     }
@@ -734,12 +734,12 @@ fn the_report_counts_add_up() {
     assert!(section["earth"]["pads"].is_number(), "{section}");
     assert!(section["moved"]["largest_m"].is_number(), "{section}");
     assert!(section["driveways"]["kept"].is_number(), "{section}");
-    // the list the user copies an id from holds no building of a village or a town
+    // the list the user copies an id from names every building that was left out
     for dropped in section["dropped_buildings"]
         .as_array()
         .unwrap_or(&Vec::new())
     {
-        assert_ne!(dropped["reason"], "not_yet", "{dropped}");
+        assert!(dropped["reason"].is_string(), "{dropped}");
         let id = dropped["id"].as_str().unwrap_or_default();
         assert!(
             id.starts_with("way/") || id.starts_with("relation/"),

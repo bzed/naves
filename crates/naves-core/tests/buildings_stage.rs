@@ -328,10 +328,11 @@ fn why_dropped(built: &BuildingsBuilt, id: BuildingId) -> Option<DropReason> {
 // --- plan
 
 #[test]
-fn villages_and_towns_are_not_yet_and_keep_their_roads() {
+fn the_buildings_of_a_village_are_chosen() {
     let mut bed = Bed::new();
+    // the density of the official maps; nine houses in a row along the road, which is a village
+    bed.settings.density = 0.9;
     bed.road(1, "service", &[(1020.0, 1000.0), (1300.0, 1000.0)]);
-    // nine houses in a row along the road: a village
     for i in 0..9_i64 {
         bed.house(i + 1, (1040.0 + 25.0 * i as f64, 1016.0), 10.0, 8.0);
     }
@@ -342,21 +343,19 @@ fn villages_and_towns_are_not_yet_and_keep_their_roads() {
         .find(|group| group.kind == GroupKind::Village)
         .expect("a village");
     assert_eq!(village.members.len(), 9);
-    // none of them is chosen
+    // every one of them is chosen, and the sides are those of the road
     for member in &village.members {
         assert!(
-            plan.chosen[*member].is_none(),
-            "a village building was chosen"
+            plan.chosen[*member].is_some(),
+            "a village building was not chosen"
+        );
+        assert!(
+            plan.feet[*member].is_some(),
+            "a village building has no side of the road"
         );
     }
-    assert_eq!(
-        plan.dropped
-            .iter()
-            .filter(|(_, why)| *why == DropReason::NotYet)
-            .count(),
-        9
-    );
-    // and the road of the village stays, although nothing of it is chosen: its members count as chosen for the rules
+    assert_eq!(plan.dropped, Vec::new());
+    // and the service road they stand at stays, with a building of them at it
     assert_eq!(
         plan.changes.stretches,
         BTreeMap::new(),
@@ -441,8 +440,13 @@ fn each_farmyard_of_a_town_has_its_dwelling() {
         Some(Category::House),
         "the second farmyard has no dwelling"
     );
-    // the rest of the town is not chosen yet
-    assert!(plan.chosen[2].is_none(), "a town building was chosen");
+    // and the town is chosen as its density allows: every site is chosen or dropped, and none for "not yet"
+    for (i, site) in bed.read.sites.iter().enumerate() {
+        assert!(
+            plan.chosen[i].is_some() || plan.dropped.iter().any(|(id, _)| *id == site.id),
+            "the building {i} is neither chosen nor dropped"
+        );
+    }
 }
 
 #[test]
@@ -501,13 +505,13 @@ fn a_wanted_building_in_a_village_is_placed() {
     let chosen = plan.chosen[4].as_ref().expect("the wanted one is chosen");
     assert_eq!(chosen.role, Role::Landmark, "a wish counts like a landmark");
     assert_eq!(placed(&built, BuildingId::Way(5)).len(), 1);
-    assert_eq!(
+    // the rest of the village is chosen or left out for the density, and nothing else
+    assert!(
         plan.dropped
             .iter()
-            .filter(|(_, why)| *why == DropReason::NotYet)
-            .count(),
-        8,
-        "the rest of the village is still not chosen"
+            .all(|(_, why)| *why == DropReason::Density),
+        "{:?}",
+        plan.dropped
     );
 }
 

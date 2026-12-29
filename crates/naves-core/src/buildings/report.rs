@@ -63,7 +63,7 @@ pub struct BuildingReport {
     pub read: usize,
     /// Those that stand; a palace counts once.
     pub placed: usize,
-    /// Those that do not stand, for every reason including `not_yet`.
+    /// Those that do not stand, for every reason.
     pub dropped: usize,
     /// What is none of the buildings at all.
     pub skipped: Skipped,
@@ -71,7 +71,7 @@ pub struct BuildingReport {
     pub user_only: usize,
     /// The landmarks that were dropped, and the buildings the user wanted back that were.
     pub landmarks_dropped: Vec<Landmark>,
-    /// Every building that does not stand and is not `not_yet`, sorted by id.
+    /// Every building that does not stand, sorted by id: the list to copy an id from for a wish.
     pub dropped_buildings: Vec<Dropped>,
     /// How far the buildings that stand were moved from their wish.
     pub moved: Moved,
@@ -454,13 +454,11 @@ pub fn report(input: &ReportInput<'_>) -> BuildingReport {
     for (id, reason) in &dropped_by_id {
         let kind = kind_of(*id);
         let site = index.get(id).and_then(|&i| sites.get(i));
-        if *reason != DropReason::NotYet {
-            dropped_buildings.push(Dropped {
-                id: name_of(*id),
-                kind: kind_name(kind).to_string(),
-                reason: reason.id().to_string(),
-            });
-        }
+        dropped_buildings.push(Dropped {
+            id: name_of(*id),
+            kind: kind_name(kind).to_string(),
+            reason: reason.id().to_string(),
+        });
         // the parts of a palace are one building, and a building the user wants back counts like a landmark
         let landmark = input
             .plan

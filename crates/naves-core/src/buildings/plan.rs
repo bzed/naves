@@ -4,35 +4,44 @@
 //! Which buildings stand and as what, and what that does to the roads (design 6.4 to 6.6): the first of the two steps
 //! of the stage, and a pure one.
 //!
-//! In this part only the members of the single and the farm groups are chosen; the buildings of villages and towns are
-//! [`DropReason::NotYet`], and their roads stay as they are although none of them is chosen. A building the user put or
-//! wants back is chosen in every group (design 6.9), and a wanted one counts like a landmark.
+//! Every building of every group is chosen here: the members of a single or a farm all, and the members of a village or
+//! a town by the density of their group ([`super::choose`]). A building the user put or wants back is chosen in every
+//! group (design 6.9), and a wanted one counts like a landmark.
 //!
-//! The road rules come after the choice, in the order [`farm_roads`], [`driveways`] and [`service_roads`] need them:
-//! the driveways are cut for the buildings that stay, and the service roads go where nothing stays. What counts as
-//! chosen for them is every building that is placed and every member of a group that is [`DropReason::NotYet`]: its
-//! roads may not change before its buildings are chosen.
+//! The work follows the order of design 6.3 rule 4, because each step needs what the one before it left:
+//!
+//! (a) the blocks too narrow for houses ([`narrow_blocks`]), which need only the streets and the sides of the
+//!     landmarks; (b) the sides of the streets as that rule leaves them, and the choice of every village and town;
+//! (c) the road rules that need the choice, in the order [`farm_roads`], [`driveways`] and [`service_roads`] ask for:
+//!     the driveways are cut for the buildings that stay, and the service roads go where nothing stays; (d) the sides
+//!     of the roads as those rules leave them, and what the choice left of the budget handed out again ([`settle`]).
+//!
+//! [`vary`] comes last, over all the chosen ones, and may change a model only where the side of its street and the
+//! budget of its group still hold it.
 //!
 //! Same input, same output: nothing here reads an order but that of the ids.
 
 use std::collections::BTreeMap;
 
+use super::choose::{Account, Candidate, GAP_M, built_up_m2, choose, front_m, settle};
 use super::edits::{UserSite, UserSites};
+use super::face::{centre_at, footprint};
 use super::group::{Group, GroupKind, Role, groups, roles};
 use super::models::{
-    ModelSet, Standing, category, palace, provisional, tags_make_a_house, touching, vary,
+    ModelSet, Standing, category, palace, provisional, tags_make_a_house, touching, vary, whole,
 };
 use super::network::{
-    RoadChanges, Served, StreetClass, at_lots, driveways, exempt, farm_roads, narrow_blocks,
+    RoadChanges, Served, StreetClass, apply, at_lots, driveways, exempt, farm_roads, narrow_blocks,
     service_roads,
 };
 use super::place::Built;
 use super::read::{ReadSites, Site};
-use super::sides::{SideId, feet};
+use super::sides::{Foot, SideId, feet, side_lengths};
+use super::stage::FOREIGN_SIDE_M;
 use super::{BuildingId, BuildingModel, Category};
 use crate::catalog::same_model;
 use crate::features::Feature;
-use crate::flat::Point;
+use crate::flat::{Point, Rect};
 use crate::lot::LotArea;
 use crate::project::{BuildingSettings, Scale};
 use crate::roadnet::RoadGraph;
@@ -93,7 +102,7 @@ pub struct Chosen<'a> {
 /// Why a building is not chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DropReason {
-    /// The density limit of its group leaves it out.
+    /// The density of its group leaves no place for it (design 6.4).
     Density,
     /// There was no room for it.
     NoRoom,
@@ -103,8 +112,6 @@ pub enum DropReason {
     NoModel,
     /// The user took it away.
     UserDeleted,
-    /// The buildings of villages and towns are not chosen yet.
-    NotYet,
 }
 
 impl DropReason {
@@ -117,18 +124,16 @@ impl DropReason {
             Self::NoHeight => "no_height",
             Self::NoModel => "no_model",
             Self::UserDeleted => "user_deleted",
-            Self::NotYet => "not_yet",
         }
     }
 
     /// Every reason, in the order of the report.
-    pub const ALL: [DropReason; 6] = [
+    pub const ALL: [DropReason; 5] = [
         Self::Density,
         Self::NoRoom,
         Self::NoHeight,
         Self::NoModel,
         Self::UserDeleted,
-        Self::NotYet,
     ];
 }
 
@@ -147,8 +152,19 @@ pub struct BuildingPlan<'a> {
     /// landmark: what the findings and the report tell of a building that does not stand needs it too.
     pub roles: Vec<Role>,
     /// What each site would be built as, where the plan got that far, in the order of [`ReadSites::sites`]: `None` for
-    /// a site it never asked (one that is gone, or one of a village or a town).
+    /// a site it never asked (one that is gone).
     pub categories: Vec<Option<Category>>,
+    /// The side of the street each site belongs to as the plan leaves the roads, in the order of
+    /// [`ReadSites::sites`], for the placing of the rows (design 6.7).
+    pub feet: Vec<Option<Foot>>,
+    /// How long each side of every stretch of the roads is as the plan leaves them, in map metres: what the fronts and
+    /// the gaps of the buildings of a side fit in (design 6.4, rule 5).
+    pub side_len_m: BTreeMap<SideId, f64>,
+    /// How many buildings of the villages and towns [`settle`] chose back that [`choose`] had left out (design 6.4,
+    /// rule 8).
+    pub raised: usize,
+    /// How many sites of the map [`vary`] gave another model (design 6.5, rule 5).
+    pub varied: usize,
 }
 
 /// The group each site belongs to, in the order of the sites.
@@ -241,69 +257,91 @@ fn dwellings(sites: &[Site], groups: &[Group], roles: &[Role], touches: &[bool])
     dwelling
 }
 
-/// What the choice does to the roads (design 6.6, rules 2 to 5), in the order the rules need.
+/// The candidates of a village or a town (design 6.4): its main buildings, its landmarks and its outbuildings, each with
+/// the outline of the model it would be built as.
 ///
-/// Every building that is placed counts as chosen, and so does every member of a group that is [`DropReason::NotYet`]:
-/// the roads and the driveways of villages and towns stay as they are until their buildings are chosen.
-fn road_changes(
-    input: &PlanInput,
+/// A building the user wants back is a candidate that always stays, and one they put is a candidate that stands where
+/// they put it and is no part of a row. A building that is gone, and one that no model of the catalogue fits, is no
+/// candidate at all.
+fn candidates<'a>(
+    input: &PlanInput<'a>,
     sites: &[Site],
-    groups: &[Group],
+    group: &Group,
     roles: &[Role],
-    chosen: &[Option<Chosen>],
-    not_yet: &[bool],
-) -> RoadChanges {
-    let served_chosen: Vec<bool> = (0..sites.len())
-        .map(|i| {
-            chosen.get(i).is_some_and(Option::is_some) || not_yet.get(i).copied().unwrap_or(false)
-        })
-        .collect();
-    let served = Served {
-        sites,
-        groups,
-        chosen: &served_chosen,
-        classes: input.classes,
-        scale: input.scale,
-    };
-    let (untouched, at_lots) = (
-        exempt(input.lots, input.cell_m),
-        at_lots(input.lots, input.cell_m),
-    );
-    let mut changes = RoadChanges::default();
-    // design 6.3 rule 4 (a): the blocks too narrow for houses come before the choice, because every side needs the
-    // roads as that rule leaves them. It needs the streets and the sides of the landmarks, nothing else. Task 20 turns
-    // the villages and towns on; until then `not_yet` names every member of one and the rule keeps its hands off.
-    if !not_yet.contains(&true) {
-        let landmarks: Vec<SideId> = feet(sites, groups, roles, input.graph, input.scale)
-            .into_iter()
-            .zip(roles)
-            .filter(|(_, role)| **role == Role::Landmark)
-            .filter_map(|(foot, _)| foot.map(|foot| foot.side))
-            .collect();
-        // what it found is for the report of a build, not for the plan
-        let _figures = narrow_blocks(
-            input.graph,
-            input.features,
-            &served,
-            input.lots,
-            &landmarks,
-            &untouched,
-            &mut changes,
-        );
+    built: &[Option<Built<'a>>],
+    feet: &[Option<Foot>],
+) -> Vec<Candidate> {
+    let mut found: Vec<Candidate> = Vec::new();
+    for &i in &group.members {
+        let Some(site) = sites.get(i) else {
+            continue;
+        };
+        let edited = input.user.by_id.get(&site.id);
+        if edited == Some(&UserSite::Gone) {
+            continue;
+        }
+        let role = roles.get(i).copied().unwrap_or(Role::Main);
+        let put = matches!(edited, Some(UserSite::Put { .. }));
+        // what it stands as: where the user put it, with the model the edit names, or its provisional model
+        let outline = if let Some(UserSite::Put {
+            at,
+            yaw,
+            model: named,
+        }) = edited
+        {
+            match input
+                .models
+                .iter()
+                .find(|model| same_model(&model.path, named))
+            {
+                Some(model) => {
+                    let centre = centre_at(&model.shape, *at, *yaw);
+                    footprint(&model.shape, centre, *yaw)
+                }
+                // a model of the game that no archive of ours has: a square of the size the placing gives it
+                None => Rect {
+                    centre: *at,
+                    along: (1.0, 0.0),
+                    half: (FOREIGN_SIDE_M / 2.0, FOREIGN_SIDE_M / 2.0),
+                },
+            }
+        } else {
+            let Some(Some(one)) = built.get(i) else {
+                continue;
+            };
+            let half = match one {
+                Built::Model(model) => model.shape.rect.half,
+                Built::Palace(parts) => {
+                    let Some(rect) = whole(parts) else {
+                        continue;
+                    };
+                    rect.half
+                }
+            };
+            Rect {
+                centre: site.rect.centre,
+                along: site.rect.along,
+                half,
+            }
+        };
+        found.push(Candidate {
+            site: i,
+            role,
+            wanted: put || edited == Some(&UserSite::Wanted),
+            outline,
+            front_m: front_m(&outline),
+            // what the user put is no part of a row: it goes with the yard of its block
+            foot: if put {
+                None
+            } else {
+                feet.get(i).cloned().flatten()
+            },
+        });
     }
-    farm_roads(input.graph, &served, &untouched, &at_lots, &mut changes);
-    driveways(input.features, &served, input.lots, &mut changes);
-    service_roads(
-        input.graph,
-        input.features,
-        &served,
-        &untouched,
-        &mut changes,
-    );
-    changes
+    found
 }
 
-/// Which buildings stand, as what, and what that changes on the roads (design 6.4 to 6.6).
+/// Which buildings stand, as what, and what that changes on the roads (design 6.3 rule 4, 6.4 to 6.6).
 #[must_use]
 #[expect(
     clippy::too_many_lines,
@@ -335,10 +373,6 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
                 .map_or(GroupKind::Single, |g| g.kind)
         })
         .collect();
-    let not_yet: Vec<bool> = kinds
-        .iter()
-        .map(|kind| matches!(kind, GroupKind::Village | GroupKind::Town))
-        .collect();
     let standing: Vec<Standing> = (0..sites.len())
         .map(|i| Standing {
             group: kinds.get(i).copied().unwrap_or(GroupKind::Single),
@@ -349,12 +383,16 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
     let mut chosen: Vec<Option<Chosen<'a>>> = vec![None; sites.len()];
     let mut dropped: Vec<(BuildingId, DropReason)> = Vec::new();
     let mut categories: Vec<Option<Category>> = vec![None; sites.len()];
+    // the provisional model or the parts of a palace of every site, as design 6.5 chooses it before 6.4
+    let mut built: Vec<Option<Built<'a>>> = vec![None; sites.len()];
+    // the members of a village or a town: they are chosen below, with the roads as the plan leaves them
+    let mut of_a_place: Vec<bool> = vec![false; sites.len()];
     for (i, site) in sites.iter().enumerate() {
-        let (Some(group), Some(kind)) = (found.get(i).copied().flatten(), kinds.get(i).copied())
-        else {
-            dropped.push((site.id, DropReason::NotYet));
+        let Some(group) = found.get(i).copied().flatten() else {
+            // `groups` covers every site, so a site of no group is none of ours
             continue;
         };
+        let kind = kinds.get(i).copied().unwrap_or(GroupKind::Single);
         let role = standing.get(i).map_or(Role::Main, |s| s.role);
         let wanted = category(
             site,
@@ -378,7 +416,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
             }) => {
                 // a model of the catalogue stands as itself, in whatever spelling the edit names it; any other object
                 // of the game stands on the ground as it is, and needs no model of ours
-                let built = input
+                let put = input
                     .models
                     .iter()
                     .find(|candidate| same_model(&candidate.path, put_model))
@@ -389,7 +427,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
                         group,
                         role,
                         category: wanted,
-                        built,
+                        built: put,
                         put: Some(Put {
                             at: *at,
                             yaw: *yaw,
@@ -399,14 +437,9 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
                 }
                 continue;
             }
-            None if not_yet.get(i).copied().unwrap_or(false) => {
-                dropped.push((site.id, DropReason::NotYet));
-                continue;
-            }
-            // a building the user wants back is chosen here, as is one of a single or a farm group
             Some(UserSite::Wanted) | None => {}
         }
-        let built = if wanted == Category::Palace {
+        let one = if wanted == Category::Palace {
             let parts = palace(site, input.scale, &set);
             (!parts.is_empty()).then_some(Built::Palace(parts))
         } else {
@@ -422,15 +455,31 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
             )
             .map(Built::Model)
         };
-        match built {
-            Some(built) => {
+        if let Some(slot) = built.get_mut(i) {
+            slot.clone_from(&one);
+        }
+        if matches!(kind, GroupKind::Village | GroupKind::Town) {
+            match one {
+                // no model of its category: it is no candidate of the choice either (design 6.5, rule 3)
+                None => dropped.push((site.id, DropReason::NoModel)),
+                Some(_) => {
+                    if let Some(slot) = of_a_place.get_mut(i) {
+                        *slot = true;
+                    }
+                }
+            }
+            continue;
+        }
+        // a member of a single or a farm is chosen, or it has no model
+        match one {
+            Some(one) => {
                 if let Some(slot) = chosen.get_mut(i) {
                     *slot = Some(Chosen {
                         site: i,
                         group,
                         role,
                         category: wanted,
-                        built: Some(built),
+                        built: Some(one),
                         put: None,
                     });
                 }
@@ -438,7 +487,174 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
             None => dropped.push((site.id, DropReason::NoModel)),
         }
     }
-    // rule 5: variety among the chosen ones, by id, a building the user put excepted
+
+    // the rules of the roads, in the order design 6.3 rule 4 needs them
+    let (untouched, near_a_lot) = (
+        exempt(input.lots, input.cell_m),
+        at_lots(input.lots, input.cell_m),
+    );
+    let mut changes = RoadChanges::default();
+    // (a) the blocks too narrow for houses, which need only the streets and the sides of the landmarks
+    let open = feet(sites, &groups, &roles, input.graph, input.scale);
+    let landmarks: Vec<SideId> = open
+        .iter()
+        .zip(&roles)
+        .filter(|(_, role)| **role == Role::Landmark)
+        .filter_map(|(foot, _)| foot.as_ref().map(|foot| foot.side.clone()))
+        .collect();
+    let served_before = Served {
+        sites,
+        groups: &groups,
+        chosen: &[],
+        classes: input.classes,
+        scale: input.scale,
+    };
+    // what it found is for the report of a build, not for the plan
+    let _figures = narrow_blocks(
+        input.graph,
+        input.features,
+        &served_before,
+        input.lots,
+        &landmarks,
+        &untouched,
+        &mut changes,
+    );
+
+    // (b) the sides of the streets as (a) leaves them, and the choice of every village and town
+    let after_narrow = apply(input.graph, &changes);
+    let mut beside = feet(sites, &groups, &roles, &after_narrow, input.scale);
+    let mut side_len = side_lengths(&after_narrow);
+    // what the handing out of (d) chose back
+    let mut raised = 0_usize;
+    let mut cands: Vec<Option<Vec<Candidate>>> = vec![None; groups.len()];
+    let mut keeps: Vec<Option<Vec<bool>>> = vec![None; groups.len()];
+    let mut budgets: Vec<f64> = vec![0.0; groups.len()];
+    for (number, group) in groups.iter().enumerate() {
+        if !matches!(group.kind, GroupKind::Village | GroupKind::Town) {
+            continue;
+        }
+        let list = candidates(input, sites, group, &roles, &built, &beside);
+        let ground = built_up_m2(sites, &group.members, &|_| false);
+        let budget = input.settings.density * ground;
+        let list_keeps = choose(&list, sites, budget, &side_len, GAP_M);
+        if let (Some(entry), Some(kept), Some(slot)) = (
+            cands.get_mut(number),
+            keeps.get_mut(number),
+            budgets.get_mut(number),
+        ) {
+            *entry = Some(list);
+            *kept = Some(list_keeps);
+            *slot = budget;
+        }
+    }
+
+    // (c) the roads and the driveways, with the buildings the choice keeps
+    let mut stands: Vec<bool> = (0..sites.len())
+        .map(|i| chosen.get(i).is_some_and(Option::is_some))
+        .collect();
+    for (number, list) in cands.iter().enumerate() {
+        let Some(list) = list else { continue };
+        let Some(kept) = keeps.get(number).and_then(Option::as_ref) else {
+            continue;
+        };
+        for (at, cand) in list.iter().enumerate() {
+            if kept.get(at) == Some(&true)
+                && let Some(slot) = stands.get_mut(cand.site)
+            {
+                *slot = true;
+            }
+        }
+    }
+    let served = Served {
+        sites,
+        groups: &groups,
+        chosen: &stands,
+        classes: input.classes,
+        scale: input.scale,
+    };
+    farm_roads(input.graph, &served, &untouched, &near_a_lot, &mut changes);
+    driveways(input.features, &served, input.lots, &mut changes);
+    service_roads(
+        input.graph,
+        input.features,
+        &served,
+        &untouched,
+        &mut changes,
+    );
+
+    // (d) the sides as those rules leave them, and what the choice left of the budget handed out again
+    let after_all = apply(input.graph, &changes);
+    beside = feet(sites, &groups, &roles, &after_all, input.scale);
+    side_len = side_lengths(&after_all);
+    for (number, group) in groups.iter().enumerate() {
+        if !matches!(group.kind, GroupKind::Village | GroupKind::Town) {
+            continue;
+        }
+        let (Some(_), Some(kept), Some(&budget)) = (
+            cands.get(number),
+            keeps.get_mut(number),
+            budgets.get(number),
+        ) else {
+            continue;
+        };
+        let list = candidates(input, sites, group, &roles, &built, &beside);
+        let before_settle = kept.clone().unwrap_or_default();
+        let mut list_keeps = before_settle.clone();
+        list_keeps.resize(list.len(), true);
+        settle(&mut list_keeps, &list, sites, budget, &side_len, GAP_M);
+        raised += list_keeps
+            .iter()
+            .enumerate()
+            .filter(|&(at, kept)| *kept && before_settle.get(at) != Some(&true))
+            .count();
+        *kept = Some(list_keeps.clone());
+        // what the choice and the handing out kept, and what they left out for the density
+        for (at, cand) in list.iter().enumerate() {
+            let Some(site) = sites.get(cand.site) else {
+                continue;
+            };
+            // what the user put stands already
+            if chosen.get(cand.site).is_some_and(Option::is_some) {
+                continue;
+            }
+            if list_keeps.get(at) == Some(&true) {
+                if let Some(slot) = chosen.get_mut(cand.site) {
+                    *slot = Some(Chosen {
+                        site: cand.site,
+                        group: number,
+                        role: cand.role,
+                        category: categories
+                            .get(cand.site)
+                            .copied()
+                            .flatten()
+                            .unwrap_or(Category::House),
+                        built: built.get(cand.site).cloned().flatten(),
+                        put: None,
+                    });
+                }
+            } else {
+                dropped.push((site.id, DropReason::Density));
+            }
+        }
+    }
+    // rule 5 of 6.5: the models of the chosen ones, where the side of their street and the budget of their group hold
+    // them; a single, a farm and a building the user put keep theirs
+    let mut accounts: Vec<Option<Account>> = (0..groups.len()).map(|_| None).collect();
+    for (number, group) in groups.iter().enumerate() {
+        if !matches!(group.kind, GroupKind::Village | GroupKind::Town) {
+            continue;
+        }
+        let (Some(Some(list)), Some(kept), Some(&budget)) = (
+            cands.get(number),
+            keeps.get(number).and_then(Option::as_ref),
+            budgets.get(number),
+        ) else {
+            continue;
+        };
+        if let Some(slot) = accounts.get_mut(number) {
+            *slot = Some(Account::new(list, kept, &side_len, budget));
+        }
+    }
     let picked: Vec<(usize, &'a BuildingModel)> = chosen
         .iter()
         .enumerate()
@@ -457,14 +673,30 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         &standing,
         &set,
         input.settings.seed,
-        &mut |_, _, _| true,
+        &mut |site, _, other| {
+            match found
+                .get(site)
+                .copied()
+                .flatten()
+                .and_then(|number| accounts.get_mut(number))
+                .and_then(Option::as_mut)
+            {
+                Some(account) => account.holds(site, other),
+                // a single and a farm take what fits them
+                None => true,
+            }
+        },
     );
+    let varied_count = picked
+        .iter()
+        .zip(&varied)
+        .filter(|((_, was), now)| was.path != now.path)
+        .count();
     for (&(i, _), model) in picked.iter().zip(varied) {
         if let Some(Some(entry)) = chosen.get_mut(i) {
             entry.built = Some(Built::Model(model));
         }
     }
-    let changes = road_changes(input, sites, &groups, &roles, &chosen, &not_yet);
     dropped.sort_by_key(|(id, _)| *id);
     BuildingPlan {
         chosen,
@@ -473,5 +705,9 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         dropped,
         roles,
         categories,
+        feet: beside,
+        side_len_m: side_len,
+        raised,
+        varied: varied_count,
     }
 }

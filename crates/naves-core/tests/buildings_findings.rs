@@ -49,6 +49,10 @@ fn plan_of(
         dropped,
         roles,
         categories,
+        feet: vec![None; sites.len()],
+        side_len_m: BTreeMap::new(),
+        raised: 0,
+        varied: 0,
     }
 }
 
@@ -162,11 +166,7 @@ fn a_landmark_without_room_is_told_with_its_name() {
 #[test]
 fn a_landmark_dropped_for_another_reason_is_no_finding() {
     let sites = vec![site(7, (100.0, 100.0), 10.0, 8.0, CHURCH)];
-    for reason in [
-        DropReason::Density,
-        DropReason::UserDeleted,
-        DropReason::NotYet,
-    ] {
+    for reason in [DropReason::Density, DropReason::UserDeleted] {
         let plan = plan_of(
             &sites,
             vec![Role::Landmark],
