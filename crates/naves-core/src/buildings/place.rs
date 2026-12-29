@@ -22,7 +22,9 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use super::face::{best_yaw, footprint, fronts, palace_places, palace_shape, zero_at};
+use super::face::{
+    best_yaw, footprint, fronts, landmark_fronts, palace_places, palace_shape, zero_at,
+};
 use super::ground::{Ground, Placed, Seat};
 use super::models::{ModelSet, smaller_palace, stand_ins};
 use super::space::Space;
@@ -254,10 +256,15 @@ pub(super) fn take_room(
     ground.take(seat);
 }
 
-/// The ground before the entrances of one building of a group, two metres deep as every entrance keeps it free.
-fn kept_ground(b: &Built<'_>, p: Point, turn: f64) -> Option<Vec<Rect>> {
+/// The ground before the entrances of one building of a group: ten metres deep before the main entrance of a landmark
+/// (design 6.8), two before every entrance of anything else.
+fn kept_ground(g: &GroupItem<'_>, b: &Built<'_>, p: Point, turn: f64) -> Option<Vec<Rect>> {
     let shape = b.shape()?;
-    Some(fronts(&shape, p, turn))
+    Some(if g.landmark {
+        landmark_fronts(&shape, p, turn, g.road, g.yard)
+    } else {
+        fronts(&shape, p, turn)
+    })
 }
 
 /// The ground that `b` takes at `p` turned by `turn`: what the space books for it and what the ground moves, if the
@@ -270,7 +277,7 @@ fn seat_of_item<'a>(
     space: &mut Space,
     ground: &mut Ground<'_>,
 ) -> Option<Seat> {
-    let kept = kept_ground(b, p, turn)?;
+    let kept = kept_ground(g, b, p, turn)?;
     take_seat(
         b,
         &kept,

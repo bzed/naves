@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The houses of a street side on the ground (design 6.7, step 2): the place the row finds for them, and the other
-//! places and the other models that the ground leaves.
+//! The houses of a street side on the ground (design 6.7, step 2, and 6.8): the place the row finds for them, the other
+//! places and the other models that the ground leaves, and the ten metres in front of a landmark's main door.
 //!
 //! Positions are metres east and north of the south-west corner of the map. The map is 1:1, where a map metre is a real
 //! metre, so the figures of the design can be read here directly.
@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use naves_core::buildings::{
     Build, BuildingModel, Built, Category, Entrance, EntranceKind, Front, Ground, GroupItem,
     HouseWish, Item, MOVE_MAX_M, ModelSet, NoPlace, Part, Placed, RowHouse, Shape, SideHouse,
-    Space, Style, check, footprint, place_group, place_side, row, zero_at,
+    Space, Style, check, footprint, fronts, landmark_fronts, place_group, place_side, row, zero_at,
 };
 use naves_core::features::{Feature, Source, classify};
 use naves_core::flat::{Point, Rect, overlap_area, push};
@@ -35,6 +35,7 @@ use buildings::{SIDE_M, kept, terrain};
 const MAP_M: f64 = 256.0;
 const CELL_M: f32 = 4.0;
 const EAST: Point = (1.0, 0.0);
+const NORTH: Point = (0.0, 1.0);
 const SOUTH: Point = (0.0, -1.0);
 /// The line of the streets of these tests, and the way from it to its north side.
 const STREET_Y: f64 = 50.0;
@@ -692,7 +693,89 @@ fn row_houses_still_touch() {
     assert!(gap < 0.05, "row houses stand wall to wall: {gap} m");
 }
 
-// ---------------------------------------------------------------- a palace beside a street
+// ---------------------------------------------------------------- points of interest
+
+#[test]
+fn the_landmark_stays_beside_the_moved_road() {
+    // the street was planned along y = 50 and built along y = 60
+    let mut bed = Bed::new();
+    bed.street(
+        1,
+        &[(0.0, STREET_Y), (180.0, STREET_Y)],
+        &[(0.0, 60.0), (180.0, 60.0)],
+    );
+    let space = bed.space();
+    let front = bed.front(1, &space).expect("a front of the street");
+    for at in [0.0, 40.0, 80.0, 120.0] {
+        let moved = front.moved(at).expect("the road was moved at that foot");
+        assert!(
+            moved.0.abs() < 0.5 && (moved.1 - 10.0).abs() < 0.5,
+            "the move at {at} m is 10 m north: {moved:?}"
+        );
+    }
+    assert!(front.moved(f64::NAN).is_none());
+}
+
+#[test]
+fn ten_metres_stay_free_before_a_church() {
+    // a church with two doors of one width: the one that faces the road is the main one
+    let mut church = shape(16.0, 10.0, 1.8);
+    church.entrances = vec![
+        Entrance {
+            at: (0.0, -5.0),
+            dir: SOUTH,
+            width: 2.0,
+            sill: 0.1,
+            stairs: false,
+            kind: EntranceKind::Door,
+        },
+        Entrance {
+            at: (0.0, 5.0),
+            dir: NORTH,
+            width: 2.0,
+            sill: 0.1,
+            stairs: false,
+            kind: EntranceKind::Door,
+        },
+    ];
+    let centre = (100.0, 60.0);
+    let yaw = 0.0;
+    let kept = landmark_fronts(&church, centre, yaw, Some(SOUTH), None);
+    assert_eq!(
+        kept.len(),
+        2,
+        "both doors keep ground free in front of them"
+    );
+    let road = kept
+        .iter()
+        .min_by(|a, b| a.centre.1.total_cmp(&b.centre.1))
+        .copied()
+        .expect("the ground before the door towards the road");
+    assert!(
+        (2.0 * road.half.0 - 10.0).abs() < 1e-9,
+        "ten metres stay free before the main door: {} m",
+        2.0 * road.half.0
+    );
+    let away = kept
+        .iter()
+        .max_by(|a, b| a.centre.1.total_cmp(&b.centre.1))
+        .copied()
+        .expect("the ground before the door away from the road");
+    assert!(
+        (2.0 * away.half.0 - 2.0).abs() < 1e-9,
+        "and two before the other one: {} m",
+        2.0 * away.half.0
+    );
+    // an ordinary house keeps two metres in front of every door
+    let ordinary = shape(10.0, 8.0, 1.8);
+    for front in fronts(&ordinary, centre, yaw) {
+        assert!(
+            (2.0 * front.half.0 - 2.0).abs() < 1e-9,
+            "an ordinary house keeps two metres: {} m",
+            2.0 * front.half.0
+        );
+    }
+}
 
 #[test]
 fn a_palace_stands_beside_a_street() {

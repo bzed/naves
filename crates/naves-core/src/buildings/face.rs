@@ -64,9 +64,9 @@ fn open_side(e: &Entrance) -> bool {
     e.kind == EntranceKind::Opening && e.width > OPEN_SIDE_M
 }
 
-/// The ground kept free in front of an entrance of a model standing with its zero at `zero`: 2 m over its width, or
-/// over the middle 3 m of an open side.
-fn front(e: &Entrance, zero: Point, yaw: f64) -> Rect {
+/// The ground kept free in front of an entrance of a model standing with its zero at `zero`: `deep_m` metres over its
+/// width, or over the middle 3 m of an open side.
+fn front(e: &Entrance, zero: Point, yaw: f64, deep_m: f64) -> Rect {
     let at = turned(e.at, yaw);
     let dir = turned(e.dir, yaw);
     let length = dir.0.hypot(dir.1);
@@ -78,11 +78,11 @@ fn front(e: &Entrance, zero: Point, yaw: f64) -> Rect {
     };
     Rect {
         centre: (
-            zero.0 + at.0 + out.0 * FRONT_M / 2.0,
-            zero.1 + at.1 + out.1 * FRONT_M / 2.0,
+            zero.0 + at.0 + out.0 * deep_m / 2.0,
+            zero.1 + at.1 + out.1 * deep_m / 2.0,
         ),
         along: out,
-        half: (FRONT_M / 2.0, width.max(0.0) / 2.0),
+        half: (deep_m / 2.0, width.max(0.0) / 2.0),
     }
 }
 
@@ -95,7 +95,41 @@ pub fn fronts(shape: &Shape, centre: Point, yaw: f64) -> Vec<Rect> {
         .entrances
         .iter()
         .filter(|e| ground_floor(e))
-        .map(|e| front(e, zero, yaw))
+        .map(|e| front(e, zero, yaw, FRONT_M))
+        .collect()
+}
+
+/// The ground kept free in front of the main entrance of a landmark, in map metres (design 6.8: ten instead of two, over
+/// the width as for every entrance).
+pub const LANDMARK_FRONT_M: f64 = 10.0;
+
+/// The ground in front of the entrances of a landmark, with its rectangle's middle at `centre`: as [`fronts`], but
+/// [`LANDMARK_FRONT_M`] deep before the main entrance instead of the two metres of an ordinary building. `road` is the
+/// unit direction to the road and `yard` to the yard, which say which of equally wide doors is the main one.
+#[must_use]
+pub fn landmark_fronts(
+    shape: &Shape,
+    centre: Point,
+    yaw: f64,
+    road: Option<Point>,
+    yard: Option<Point>,
+) -> Vec<Rect> {
+    let zero = zero_at(shape, centre, yaw);
+    let counted = counted(shape);
+    let main = main_entrances(&counted);
+    let chosen = best_main(&main, zero, centre, yaw, road, yard).map(|(e, ..)| e);
+    shape
+        .entrances
+        .iter()
+        .filter(|e| ground_floor(e))
+        .map(|e| {
+            let deep_m = if chosen.is_some_and(|chosen| std::ptr::eq(chosen, e)) {
+                LANDMARK_FRONT_M
+            } else {
+                FRONT_M
+            };
+            front(e, zero, yaw, deep_m)
+        })
         .collect()
 }
 
@@ -118,6 +152,56 @@ fn main_entrances<'a>(of: &[&'a Entrance]) -> Vec<&'a Entrance> {
     of.into_iter()
         .filter(|e| e.width >= widest - SAME_WIDTH_M)
         .collect()
+}
+
+/// How well the main entrance `e` of a model whose zero stands at `zero` and whose rectangle's middle is `at`, turned by
+/// `yaw`, is turned towards the yard or the road: 3 towards it, 2 to a side, 0 away; with how near its place comes to the
+/// road, which tells equal ones apart.
+fn facing_of(
+    e: &Entrance,
+    zero: Point,
+    at: Point,
+    yaw: f64,
+    road: Option<Point>,
+    yard: Option<Point>,
+) -> (u32, f64) {
+    let (road, yard) = (unit(road), unit(yard));
+    let target = yard.or(road);
+    let front_limit = (PI / 4.0).cos() - 1e-9;
+    let out = turned(e.dir, yaw);
+    let facing = target.map_or(0, |target| {
+        let towards = dot(out, target) / out.0.hypot(out.1);
+        if towards >= front_limit {
+            3
+        } else if towards <= -front_limit {
+            0
+        } else {
+            2
+        }
+    });
+    let near = road.or(yard).map_or(0.0, |road| {
+        let place = turned(e.at, yaw);
+        dot((zero.0 + place.0 - at.0, zero.1 + place.1 - at.1), road)
+    });
+    (facing, near)
+}
+
+/// Of the main entrances `of`, the one that faces the yard or the road best with the model standing at `zero` in `at`
+/// turned by `yaw`, then the one nearest the road, with its score ([`facing_of`]).
+fn best_main<'e>(
+    of: &[&'e Entrance],
+    zero: Point,
+    at: Point,
+    yaw: f64,
+    road: Option<Point>,
+    yard: Option<Point>,
+) -> Option<(&'e Entrance, u32, f64)> {
+    of.iter()
+        .map(|&e| {
+            let (facing, near) = facing_of(e, zero, at, yaw, road, yard);
+            (e, facing, near)
+        })
+        .max_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)))
 }
 
 fn unit(v: Option<Point>) -> Option<Point> {
@@ -180,41 +264,18 @@ pub fn best_yaw(
     yard: Option<Point>,
     space: &Space,
 ) -> f64 {
-    let (road, yard) = (unit(road), unit(yard));
-    let target = yard.or(road);
     let entrances = counted(m);
     let main = main_entrances(&entrances);
-    let front_limit = (PI / 4.0).cos() - 1e-9;
     let mut best: Option<(u32, f64, f64)> = None;
     for (yaw, long_matches) in yaws(m, wall) {
         let zero = zero_at(m, at, yaw);
         // of the main entrances the one that faces best, then the one nearest the road
-        let (facing, near) = main
-            .iter()
-            .map(|e| {
-                let out = turned(e.dir, yaw);
-                let facing = target.map_or(0, |target| {
-                    let towards = dot(out, target) / out.0.hypot(out.1);
-                    if towards >= front_limit {
-                        3
-                    } else if towards <= -front_limit {
-                        0
-                    } else {
-                        2
-                    }
-                });
-                let near = road.or(yard).map_or(0.0, |road| {
-                    let place = turned(e.at, yaw);
-                    dot((zero.0 + place.0 - at.0, zero.1 + place.1 - at.1), road)
-                });
-                (facing, near)
-            })
-            .max_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
-            .unwrap_or((0, 0.0));
+        let (facing, near) = best_main(&main, zero, at, yaw, road, yard)
+            .map_or((0, 0.0), |(_, facing, near)| (facing, near));
         let mut score = facing + if long_matches { 2 } else { 0 };
         let free = entrances
             .iter()
-            .filter(|e| space.clear(&front(e, zero, yaw)))
+            .filter(|e| space.clear(&front(e, zero, yaw, FRONT_M)))
             .count();
         score += u32::try_from(free).unwrap_or(0);
         let better = best.is_none_or(|(s, n, _)| score > s || (score == s && near > n + 1e-9));

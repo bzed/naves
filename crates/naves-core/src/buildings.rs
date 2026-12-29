@@ -38,7 +38,10 @@ mod edits;
 
 pub use choose::{Candidate, built_up_m2, choose, settle};
 pub use edits::{UserSite, UserSites, user_sites};
-pub use face::{best_yaw, centre_at, footprint, fronts, palace_places, palace_shape, zero_at};
+pub use face::{
+    LANDMARK_FRONT_M, best_yaw, centre_at, footprint, fronts, landmark_fronts, palace_places,
+    palace_shape, zero_at,
+};
 pub use findings::{FindingsInput, findings, kind_words};
 pub use ground::{
     EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, PAD_M, Placed,

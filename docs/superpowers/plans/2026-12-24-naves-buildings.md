@@ -778,31 +778,69 @@ pub enum NoStand { NotANumber, NoPart, PartFull, Curve, Taken(BTreeSet<Obstacle>
   obstruction, the order kept, the same result for a reversed input).
 - [x] **Step 2–5:** as before; commit `feat: rows of houses along the streets`, then `building-check rows`.
 
-### Task 19b: Landmarks, and the heights beside the streets
+### Task 19b: The houses of a street on the ground, and points of interest
 
-**Files:** create `buildings/landmarks.rs`; test `buildings_place.rs`, `buildings_rows.rs`.
+**Files:** create `buildings/street.rs`; modify `rows.rs`, `face.rs` and `place.rs`; test `buildings_street.rs`. Done on
+`buildings-towns`; no wiring into `stage.rs` (Task 20), `BUILDINGS_ENABLED` stays off.
 
-**Interfaces, produces:**
+What for: `row` gives places by geometry alone, and of the 996 houses beside the streets of Berchtesgaden 678 got one; 104
+were in a full part and 57 had no part, and about 150 had a road, a lot or water behind them. The study: at one place with
+one model the ground refuses 44 % of the houses beside streets, with 20 m along the street and other models 21 %. The
+maintainer: spread rather than drop; an ordinary house may go when there is no room; a point of interest stays if at all
+possible.
+
+**Interfaces, as built:**
 
 ```rust
-// landmarks.rs
-pub fn landmark(wish: &Rect, m: &Shape, side: Option<&SideId>, reach_m: f64 /* 40 */, space: &Space,
-                ground: &Ground) -> Option<(Point, f64, Seat)>;
+// street.rs, exported from buildings.rs as the other modules are
+pub struct HouseWish { pub along_m: f64, pub away_m: f64, pub wall: Rect, pub worth: f64, pub row_house: bool }
+pub struct SideHouse<'a> { pub house: HouseWish, pub model: &'a BuildingModel, pub max_move_m: f64 }
+/// In the order of `houses`.
+pub fn place_side<'a>(houses: &[SideHouse<'a>], front: &Front, space: &mut Space,
+                      ground: &mut Ground<'_>, set: &ModelSet<'a>) -> Vec<Build<'a>>;
+// rows.rs, split out of `row` so that the street places use them and nothing is copied
+impl Front { pub fn moved(&self, along_m: f64) -> Option<Point>; }
+// face.rs
+pub const LANDMARK_FRONT_M: f64 = 10.0;
+pub fn landmark_fronts(shape: &Shape, centre: Point, yaw: f64, road: Option<Point>, yard: Option<Point>) -> Vec<Rect>;
+// place.rs
+pub(super) struct Where { pub centre: Point, pub yaw: f64, pub max_move_m: f64, pub row_house: bool }
+pub(super) fn take_seat(built: &Built<'_>, kept: &[Rect], at: &Where, space: &mut Space, ground: &mut Ground<'_>) -> Option<Seat>;
+pub(super) fn take_room(shape: &Shape, at: &Where, seat: &Seat, kept: &[Rect], space: &mut Space, ground: &mut Ground<'_>);
 ```
 
-- **Landmarks**: rings of 2 m, 16 directions, up to 40 m, the same side of the same road first; free, a height, the
-  least distance wins. None: `smaller` until none, then dropped with `landmark_dropped`. A palace of several parts
-  (Task 9b) is placed as one rectangle (`whole`), made smaller with `smaller_palace`.
-- **Streets that changed**: where a street was merged away or is gone, the caller gives its houses to the nearest built
-  road within 40 m on their own side, else to the yard (Task 20); `Front::foot` answers for the places that have one.
-- **No height for a house in a row** (6.8, needs `Ground`): further from the road in steps of 1 m up to 10 m, then
-  `shorter`, then `NoHeight`; its neighbours are not moved again. The model of `shorter` is taken only if room, fit and
-  budget still hold it.
+- **`place_side`** takes `row` first, with the models the houses were chosen as, and seats those the ground takes where
+  the row puts them, the more worth first, in the row's order of worth. The others go the more worth first on what those
+  left: their foot place, or where the row would have put them, ±20 m along the front in 1 m steps, each with the
+  distances to the road that `row` tries (their own first, 1 m apart, 2 or 3 to 10 m), ordered by the move along plus the
+  change of the distance, ties to the earlier place. A place in a hole of the front or beyond its ends is none. The room
+  is asked first (`in_the_way` against the space, which has the houses of this side in it) and the ground — the slow part
+  — only for a place that is free; an answer for one model, place and turn is kept while nothing is taken.
+- **The models that may stand in for it** (`stand_ins`) are tried next, turned with `best_yaw` as in `row`; when the
+  ground refused the model the house was chosen as — not the room — the ones whose foundation reaches at least as deep as
+  that model's come first, each half in the order of `stand_ins` (a stable sort). On a slope that is what decides.
+- **Dropped** with `NoPlace::Ground` when a free place was refused by the ground, else with `NoPlace::Room`.
+- **The result does not depend on the order of `houses`**: they are worked the more worth first, then by the wish, the
+  model's path and the sizes, so only houses that agree in all of it tie by the index.
+- **`Front::moved(along_m)`** is the built point less the planned one at that foot, read the way `Front::foot` reads the
+  place, so that a caller can carry a landmark along with its road. The front keeps the planned points of its samples for
+  it (one more `Vec<Point>`).
+- **Ten metres before the main door**: `landmark_fronts` is `fronts` with the main entrance — the widest door of the
+  ground floor, of equally wide ones the one that faces the road or the yard best — `LANDMARK_FRONT_M` deep. `take_seat`
+  gives the space that for a landmark (`GroupItem::landmark`), two metres for everything else; plants, findings and the
+  check keep their two metres, and it holds on farms.
 
-- [ ] **Step 1: Failing tests:** `a_landmark_takes_a_smaller_model_before_it_goes`; `a_landmark_stays_on_its_side`;
-  `a_house_without_a_height_moves_back_first`; `a_street_that_was_merged_away_gives_its_houses_to_the_other`;
-  `a_street_that_is_gone_makes_yards` (with Task 20).
-- [ ] **Step 2–5:** as before; commit `feat: the landmark and the height of a house in a row`.
+- [x] **Step 1: Failing tests** (`tests/buildings_street.rs`): `a_house_on_good_ground_stands_where_the_row_puts_it`;
+  `a_steep_spot_sends_it_along_the_street`; `nothing_within_20_m_drops_it_with_the_ground_as_the_reason`;
+  `a_deeper_foundation_comes_first_on_a_slope`; `a_smaller_model_fits_before_the_river`;
+  `a_full_part_still_takes_a_small_house_in_the_gap`; `no_house_stands_in_a_hole_of_the_front`; `row_houses_still_touch`;
+  `the_landmark_stays_beside_the_moved_road`; `ten_metres_stay_free_before_a_church`; `a_palace_stands_beside_a_street`;
+  property `houses_of_a_bent_street_keep_their_side_and_the_ground` (nobody overlaps, each on its side, each within 20 m
+  of the row's place or its foot, every seat holds on the finished ground, the same result for a shuffled input).
+- [x] **Step 2–5:** commit `feat: the houses of a street find ground, other places and other models`, then `feat: ten
+  metres before the main door of a landmark`, then the tool: `building-check rows` places the landmarks of a group with
+  `place_group` first and then the sides, main roads first, each front made anew on the space as it then is, and prints
+  what stands and how, the reasons of what does not, the move along the street, the check and the time.
 
 ### Task 20: Yards, and the town as a whole
 

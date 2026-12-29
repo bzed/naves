@@ -277,6 +277,8 @@ What step 2 leaves open, `buildings/rows.rs` decides so:
 - **The front may have holes**: it is every run of the street as built that goes on in the direction of the plan, so a street built in two pieces has a part in each and none between, and a place asked for in a hole takes the nearer end of it.
 - **A house goes at most 60 m from its wish along its street**: its part is the nearest one within that reach, and a house whose nearest part lies further off has no place there.
 - **The order of reality holds inside a part and not across the parts**: a house handed on to another part joins that one in the order of the wishes. What a house leaves behind it says why, for what to try next.
+- **A house that the ground refuses where the row puts it is spread along its street** (Task 19b): up to 20 m either way in steps of a metre, each place with the distances to the road that the row tries, the open room asked first and the ground — the slow part — only for a place that is free. Not only inside the free parts of the front: those are cut for a house eight metres deep, and a smaller one may fit in a gap the probe refuses. It never stands in a hole of the front. Only when no place this side of 20 m takes it does it go, and the reason says whether the ground or the room refused it. Of the 996 houses beside the streets of Berchtesgaden the row found a place for 678 by geometry alone, 104 were in a full part and 57 had no part; with the ground, another place along the street and another model 572 of the 948 that want one stand there — the row found a place in the room as it is for 625 of them — and 129 go for the room, 240 for the ground; the 212 that the ground refused where the row had put them came back within a median of 6 m, 90 % of them within 16 m.
+- **Where the ground refused the model and not the room**, the models that may stand in for it come in another order: those whose foundation reaches as deep as that of the model chosen first go first, each half in the order of 6.5. On a slope a deep foundation reaches into the ground where a shallow one cannot.
 
 3. **Singles, farms and hamlets**: spread as in the study. Buildings push each other apart and obstacles push them, up to 60 m from their place (Ruling 66: 81 % of the farm buildings stand instead of 67 % at 30 m). They stay on
    their own side of a road, but for the two exceptions below. A landmark for which no place on its own side is found, with none of the models it may stand as, takes the nearest place within its
@@ -319,6 +321,11 @@ shaped, is **fixed**: it is an input for the building and is never changed. Only
    this reason. A foundation is never left hanging in the air, and houses never change the road.
 5. The check that no ground shows inside and no foundation hangs is made on the terrain as written, over every cell the outline touches. Terrain cells are 4 m in the example and up to 16 m on other maps; on coarse cells more buildings
    will fail step 1, and the report says so.
+
+**In front of a landmark's main door ten metres stay free** (`LANDMARK_FRONT_M`, Task 19b) instead of the two metres of an ordinary entrance, over the
+width of the door as there: of equally wide doors the one that faces the road or the yard best is the main one, as it is for the facing. What is kept
+that way is the room that later buildings find taken, not a thing the landmark itself has to keep clear, and on a farm it holds as well. Nothing else
+that uses the ground before an entrance changes — the plant of a yard, a finding and a check keep their two metres.
 
 ### 6.9 What other parts get
 

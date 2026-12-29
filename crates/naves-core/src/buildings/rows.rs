@@ -152,6 +152,8 @@ fn number(n: usize) -> f64 {
 pub struct Front {
     /// The points of the centre line as built, run after run, in the direction of the stretch.
     line: Vec<Point>,
+    /// The points of the planned line the samples of `line` were carried over from.
+    plan: Vec<Point>,
     /// How far along the front each of them lies, ascending. Within a run it is the length as built; across a hole the
     /// planned line's length stands in, so that a hole is a stretch of the front where nothing was built and no house
     /// stands.
@@ -199,6 +201,63 @@ impl Front {
     #[must_use]
     pub fn length_m(&self) -> f64 {
         self.run.last().copied().unwrap_or(0.0)
+    }
+
+    /// How far the road was moved at the foot `along_m` of the planned stretch, in map metres: the built point less the
+    /// planned one, so that what stands beside the road as planned stands beside the road as built.
+    ///
+    /// The place is read the way [`Front::foot`] reads it: of the runs the one nearest to `along_m` answers, and the
+    /// points of both lines are taken at the same share of their run. `None` when `along_m` is no number.
+    #[must_use]
+    pub fn moved(&self, along_m: f64) -> Option<Point> {
+        if !along_m.is_finite() {
+            return None;
+        }
+        let mut best: Option<(f64, Point, Point)> = None;
+        for &(from, to) in &self.runs {
+            let last = to.checked_sub(1)?;
+            let (Some(&first), Some(&end)) = (self.planned.get(from), self.planned.get(last))
+            else {
+                continue;
+            };
+            let asked = along_m.clamp(first, end);
+            let mut i = from;
+            while i < last {
+                let (Some(&p0), Some(&p1)) = (self.planned.get(i), self.planned.get(i + 1)) else {
+                    break;
+                };
+                if p1 >= asked || i + 1 == last {
+                    let share = if p1 > p0 {
+                        ((asked - p0) / (p1 - p0)).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let (Some(&built_0), Some(&built_1)) = (self.line.get(i), self.line.get(i + 1))
+                    else {
+                        break;
+                    };
+                    let (Some(&plan_0), Some(&plan_1)) = (self.plan.get(i), self.plan.get(i + 1))
+                    else {
+                        break;
+                    };
+                    let built = (
+                        built_0.0 + share * (built_1.0 - built_0.0),
+                        built_0.1 + share * (built_1.1 - built_0.1),
+                    );
+                    let planned = (
+                        plan_0.0 + share * (plan_1.0 - plan_0.0),
+                        plan_0.1 + share * (plan_1.1 - plan_0.1),
+                    );
+                    let distance = (asked - along_m).abs();
+                    if best.is_none_or(|(least, ..)| distance < least) {
+                        best = Some((distance, built, planned));
+                    }
+                    break;
+                }
+                i += 1;
+            }
+        }
+        best.map(|(_, built, planned)| (built.0 - planned.0, built.1 - planned.1))
     }
 
     /// Whether `at_m` lies on a run of the front, that is beside a place where the road was built, and neither in a hole
@@ -402,6 +461,7 @@ pub fn front(
     let carried = carry(stretch, followers)?;
     let mut front = Front {
         line: carried.line,
+        plan: carried.plan,
         run: carried.run,
         planned: carried.planned,
         runs: carried.runs,
@@ -420,6 +480,7 @@ pub fn front(
 /// The samples of `stretch` that a built line follows, run after run.
 struct Carried {
     line: Vec<Point>,
+    plan: Vec<Point>,
     run: Vec<f64>,
     planned: Vec<f64>,
     runs: Vec<(usize, usize)>,
@@ -436,6 +497,7 @@ fn carry(stretch: &Stretch, followers: &Followers) -> Option<Carried> {
     }
     let mut carried = Carried {
         line: Vec::new(),
+        plan: Vec::new(),
         run: Vec::new(),
         planned: Vec::new(),
         runs: Vec::new(),
@@ -476,7 +538,7 @@ fn carry(stretch: &Stretch, followers: &Followers) -> Option<Carried> {
                 end_run(&mut carried, &mut open);
             }
         }
-        push_sample(&mut carried, &mut open, s, point, half_m, main);
+        push_sample(&mut carried, &mut open, s, at, point, half_m, main);
         last = Some(point);
     }
     end_run(&mut carried, &mut open);
@@ -495,6 +557,7 @@ fn push_sample(
     carried: &mut Carried,
     open: &mut Option<usize>,
     planned: f64,
+    planned_point: Point,
     point: Point,
     half_m: f64,
     main: bool,
@@ -524,6 +587,7 @@ fn push_sample(
     }
     carried.run.push(before + step);
     carried.line.push(point);
+    carried.plan.push(planned_point);
     carried.planned.push(planned);
 }
 
