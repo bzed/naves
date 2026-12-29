@@ -885,7 +885,7 @@ pub struct BuildingPlan<'a> {
     pub feet: Vec<Option<Foot>>,
     /// How long each side of every stretch is as the plan leaves them, in map metres (6.4, rule 5).
     pub side_len_m: BTreeMap<SideId, f64>,
-    /// How many buildings of the villages and towns settle chose back that choose left out (6.4, rule 8).
+    /// How many buildings of the villages and towns came back after the roads had changed (6.4, rule 8).
     pub raised: usize,
     /// How many sites vary gave another model (6.5, rule 5).
     pub varied: usize,
@@ -904,7 +904,7 @@ pub fn side_lengths(graph: &RoadGraph) -> BTreeMap<SideId, f64>;
 ```
 
 - The order of design 6.3 rule 4, as built: (a) `narrow_blocks`, now always; (b) `feet` on the graph as (a) leaves it,
-  `side_lengths`, then `choose` per village and town with `budget = density * built_up_m2(sites, members, &|_| false)`;
+  `side_lengths`, then `choose` and `settle` per village and town with `budget = density * built_up_m2(sites, members, &|_| false)`;
   (c) `farm_roads`, `driveways`, `service_roads`, with what (b) keeps; (d) `feet` and `side_lengths` on the graph after
   all changes, then `settle` once per group — what it brings back changes no road any more — and `vary` last, its `fits`
   an `Account` per village and town and `true` for singles and farms.

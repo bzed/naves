@@ -2999,7 +2999,7 @@ fn print_plan(plan: &BuildingPlan<'_>, inputs: &Inputs, density: f64) {
         plan.changes.driveways.len()
     );
     println!(
-        "  the handing out of 6.4 chose {} buildings back that the choice had left out; {} sites got another model (6.5)",
+        "  the handing out of 6.4 brought {} buildings back after the roads had changed; {} sites got another model (6.5)",
         plan.raised, plan.varied
     );
 }

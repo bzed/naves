@@ -1333,8 +1333,9 @@ impl<'a> Account<'a> {
     }
 
     /// Whether `other` may stand at `site` instead of the model it has (design 6.5, rule 5): the side of its street and
-    /// the budget of its group still hold it. What it takes is booked, so a yes means that the caller replaces the
-    /// model.
+    /// the budget of its group still hold it. One that needs no more of either than the model that stands is always
+    /// taken, also where a side or the budget is overdrawn by what always stays. What it takes is booked, so a yes
+    /// means that the caller replaces the model.
     pub fn holds(&mut self, site: usize, other: &BuildingModel) -> bool {
         let Some(&at) = self.of_site.get(&site) else {
             return false;
@@ -1357,12 +1358,14 @@ impl<'a> Account<'a> {
                 self.side_total.get(number),
                 self.side_len.get(number).copied(),
             )
+            && then > now
             && total - now + then > len + SAME_M
         {
             return false;
         }
-        let covered = self.covered_m2 - outline_m2(&cand.outline) + outline_m2(&other.shape.rect);
-        if covered > self.budget_m2 + SAME_M {
+        let (was, is) = (outline_m2(&cand.outline), outline_m2(&other.shape.rect));
+        let covered = self.covered_m2 - was + is;
+        if is > was && covered > self.budget_m2 + SAME_M {
             return false;
         }
         // it is taken: what it needs is used up from now on

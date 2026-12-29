@@ -11,10 +11,11 @@
 //! The work follows the order of design 6.3 rule 4, because each step needs what the one before it left:
 //!
 //! (a) the blocks too narrow for houses ([`narrow_blocks`]), which need only the streets and the sides of the
-//!     landmarks; (b) the sides of the streets as that rule leaves them, and the choice of every village and town;
+//!     landmarks; (b) the sides of the streets as that rule leaves them, and the choice of every village and town,
+//!     with what it leaves of the budget handed out, so that a building that comes back keeps its road;
 //! (c) the road rules that need the choice, in the order [`farm_roads`], [`driveways`] and [`service_roads`] ask for:
 //!     the driveways are cut for the buildings that stay, and the service roads go where nothing stays; (d) the sides
-//!     of the roads as those rules leave them, and what the choice left of the budget handed out again ([`settle`]).
+//!     of the roads as those rules leave them, and [`settle`] once more for the sides that changed.
 //!
 //! [`vary`] comes last, over all the chosen ones, and may change a model only where the side of its street and the
 //! budget of its group still hold it.
@@ -160,8 +161,7 @@ pub struct BuildingPlan<'a> {
     /// How long each side of every stretch of the roads is as the plan leaves them, in map metres: what the fronts and
     /// the gaps of the buildings of a side fit in (design 6.4, rule 5).
     pub side_len_m: BTreeMap<SideId, f64>,
-    /// How many buildings of the villages and towns [`settle`] chose back that [`choose`] had left out (design 6.4,
-    /// rule 8).
+    /// How many buildings of the villages and towns came back after the roads had changed (design 6.4, rule 8).
     pub raised: usize,
     /// How many sites of the map [`vary`] gave another model (design 6.5, rule 5).
     pub varied: usize,
@@ -536,7 +536,10 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         let list = candidates(input, sites, group, &roles, &built, &beside);
         let ground = built_up_m2(sites, &group.members, &|_| false);
         let budget = input.settings.density * ground;
-        let list_keeps = choose(&list, sites, budget, &side_len, GAP_M);
+        let mut list_keeps = choose(&list, sites, budget, &side_len, GAP_M);
+        // what the choice leaves of the budget is handed out before (c), so that a building that comes back keeps its
+        // road and its driveway; (d) then has only what the roads of (c) change
+        settle(&mut list_keeps, &list, sites, budget, &side_len, GAP_M);
         if let (Some(entry), Some(kept), Some(slot)) = (
             cands.get_mut(number),
             keeps.get_mut(number),
@@ -590,8 +593,8 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         if !matches!(group.kind, GroupKind::Village | GroupKind::Town) {
             continue;
         }
-        let (Some(_), Some(kept), Some(&budget)) = (
-            cands.get(number),
+        let (Some(before), Some(kept), Some(&budget)) = (
+            cands.get_mut(number),
             keeps.get_mut(number),
             budgets.get(number),
         ) else {
@@ -636,6 +639,8 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
                 dropped.push((site.id, DropReason::Density));
             }
         }
+        // `vary` keeps its account by the sides as they are now
+        *before = Some(list);
     }
     // rule 5 of 6.5: the models of the chosen ones, where the side of their street and the budget of their group hold
     // them; a single, a farm and a building the user put keep theirs

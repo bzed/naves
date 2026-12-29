@@ -3974,15 +3974,6 @@ fn a_deleted_house_leaves_its_budget_to_the_others() {
         !back.is_empty(),
         "the ground of the house that went came back to nobody"
     );
-    let lost: Vec<&BuildingId> = town
-        .chosen(&plan)
-        .iter()
-        .filter(|id| **id != victim && !after.contains(id))
-        .count()
-        .eq(&0)
-        .then(Vec::new)
-        .unwrap_or_default();
-    let _ = lost;
 }
 
 #[test]
@@ -4222,6 +4213,99 @@ proptest! {
         let again = other.plan();
         prop_assert_eq!(by_id(&other, &again), by_id(&town, &plan));
         prop_assert_eq!(again.dropped, plan.dropped);
+    }
+}
+
+/// A street with a row that is over its budget, and a service road north of it with `houses` houses in a row close to
+/// each other, of which the density leaves some out.
+fn a_service_road_with(density: f64, houses: i64) -> Town {
+    let mut town = Town::new(density);
+    town.road(1, "residential", &[(-160.0, 0.0), (160.0, 0.0)]);
+    town.row(10, (-152.0, 10.0), 20, 16.0);
+    town.road(2, "service", &[(0.0, 0.0), (0.0, 200.0)]);
+    #[expect(clippy::cast_precision_loss, reason = "small whole numbers in a test")]
+    for k in 0..houses {
+        town.house(100 + k, (10.0, 60.0 + 12.0 * (k as f64)));
+        town.driveway(
+            200 + k,
+            &[
+                (0.0, 60.0 + 12.0 * (k as f64)),
+                (4.0, 60.0 + 12.0 * (k as f64)),
+            ],
+        );
+    }
+    town
+}
+
+#[test]
+fn a_road_and_a_driveway_go_with_the_houses_the_density_drops_and_stay_with_the_others() {
+    let (mut kept, mut lost) = (0, 0);
+    for density in [0.02, 0.05, 0.1, 0.155, 0.25] {
+        let town = a_service_road_with(density, 8);
+        let plan = town.plan();
+        for k in 0..8_i64 {
+            let stands = town.why(&plan, BuildingId::Way(100 + k)).is_none();
+            let driveway = plan
+                .changes
+                .driveways
+                .get(&format!("osm/way/{}/0", 200 + k));
+            let went = matches!(driveway, Some(Extent::Remove));
+            assert_eq!(
+                went, !stands,
+                "at {density} house {k} stands: {stands}, its driveway: {driveway:?}"
+            );
+            if stands {
+                kept += 1;
+            } else {
+                lost += 1;
+            }
+        }
+    }
+    assert!(kept > 0 && lost > 0, "{kept} stand, {lost} do not");
+}
+
+#[test]
+fn a_smaller_model_is_taken_where_the_budget_is_used_up() {
+    // a density of 0: the houses that stand alone stay over the budget, and variety may still make them smaller
+    let mut town = Town::new(0.0);
+    town.models
+        .push(a_model("house_small.p3d", Category::House, 9.6, 7.8));
+    town.road(1, "residential", &[(-200.0, 0.0), (200.0, 0.0)]);
+    town.row(10, (-160.0, 12.0), 10, 30.0);
+    let plan = town.plan();
+    assert_eq!(plan.groups[0].kind, GroupKind::Village);
+    assert_eq!(town.chosen(&plan).len(), 10, "nobody is crowded");
+    assert!(
+        plan.chosen
+            .iter()
+            .flatten()
+            .filter_map(|chosen| chosen.built.as_ref())
+            .any(|built| paths_of(built) == ["house_small.p3d"]),
+        "no house took the smaller model"
+    );
+}
+
+proptest! {
+    /// Whatever goes on at the roads, no side of a street is given more fronts than it holds, by the roads as the plan
+    /// leaves them, and no group more ground than its budget (design 6.4, rules 5 and 8, and 6.5, rule 5).
+    #[test]
+    fn no_side_of_a_street_is_overfilled_by_the_roads_as_they_end(
+        houses in proptest::collection::vec((0.0..60.0_f64, 0.0..70.0_f64), 9..30),
+        density in 0.05..0.9_f64,
+        lane in 5.0..55.0_f64,
+        top in 20.0..45.0_f64,
+    ) {
+        let mut town = Town::new(density);
+        town.models.push(a_model("house_big.p3d", Category::House, 10.8, 8.6));
+        town.models.push(a_model("house_long.p3d", Category::House, 10.9, 7.5));
+        town.road(1, "residential", &[(0.0, 0.0), (60.0, 0.0)]);
+        town.road(2, "service", &[(lane, 6.0), (lane, top)]);
+        town.road(3, "residential", &[(0.0, 60.0), (30.0, 60.0)]);
+        for (n, &at) in houses.iter().enumerate() {
+            #[expect(clippy::cast_possible_wrap, reason = "small whole numbers in a test")]
+            town.house(n as i64 + 1, at);
+        }
+        sides_hold(&town.plan());
     }
 }
 
