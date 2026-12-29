@@ -1029,6 +1029,30 @@ finding `building_check` at either scale; the squares miss at 1:1 too (77 %). Th
 of its own, as the example's covers only the 1:2 area. Bischofswiesen is 100 m outside the example's northern edge and
 has no picture. See `docs/research/2026-12-29-buildings-towns.md`.
 
+### Task 21c: fewer streets in a village or a town at a scale under 1:1 — as built
+
+- [x] **Step 1:** rule 6 of design 6.6, in `buildings/network/apart.rs` and the pass of rule 5 in `narrow.rs` it reuses with its own width: the streets too close
+  (`STREET_APART_M`), the landmark that keeps its street only while no other street is near (`LANDMARK_REACH_M`), the dead ends no chosen building needs
+  (`dead_ends`) and the paths beside a road or another path (`apart_paths`, `PATH_APART_M` and `PATH_SHARE`). Only under 1:1; `BUILDINGS_ENABLED` and
+  `SMALL_STREETS_ENABLED` stay false.
+- [x] **Step 2:** `building-check judge` prints, for every village and town, the metres of street and of path per hectare of its built-up ground three times: as
+  the map has them, as the rules of 6.6 leave them, and as reality has them (real metres of the real network per real hectare). The value of `STREET_APART_M`
+  comes from that comparison: 30 m, see `docs/research/2026-12-29-buildings-towns.md`.
+- [x] **Step 3:** the tests of rule 6 in `crates/naves-core/tests/buildings_roads.rs`, red first against the rules switched off, and a property test over random
+  towns at 1:2: the connected parts of the network never grow, the order of the ways does not matter, and a second run of rule 6 changes nothing.
+
+As built: the pass of rule 5 is `narrow::take_closer`, with the width, the rule's name and the faces that act as parameters, so rule 6.1 is rule 5 with 30 m and
+every block acting; the landmark's protection became a set of stretches the caller tells it, which rule 5 fills with all of them and rule 6 with the lonely ones.
+`StreetClass::Path` is new: it is the class of a footpath, so that rule 6.4 tells a footpath of OpenStreetMap from a way the user holds, which `street_classes`
+gives no class. The changes carry three names of their own in the report: `street_apart`, `dead_end` and `path_apart` — rule 6.2 is no change of its own, it is
+the street of rule 6.1 the landmark no longer keeps.
+
+What the three widths of step 2 measured, `docs/research/2026-12-29-buildings-towns.md` section 7: at 24 and 30 map metres rule 6 takes 2.9 % of the street metres
+of the towns and 4.9 % of the villages', and 14.8 % and 17.2 % of the path metres; at 40 m the towns do not change and Berchtesgaden loses 0.4 % more of its
+streets for two standing houses fewer. 30 m is committed — it takes as much as 24 and 40 within a metre per hectare and loses no house that 24 keeps. What the
+brief wanted, a town at about reality's figure, is not reached by any of the three: rule 6.1 is rule 5 with a wider block, the lots and the blocks wider than
+40 m keep the rest, and reaching reality at 1:2 means halving the street length, which is another rule than "remove what is too close".
+
 ---
 
 ## Part F: switched on

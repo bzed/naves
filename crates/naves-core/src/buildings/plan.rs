@@ -10,12 +10,14 @@
 //!
 //! The work follows the order of design 6.3 rule 4, because each step needs what the one before it left:
 //!
-//! (a) the blocks too narrow for houses ([`narrow_blocks`]), which need only the streets and the sides of the
-//!     landmarks; (b) the sides of the streets as that rule leaves them, and the choice of every village and town,
-//!     with what it leaves of the budget handed out, so that a building that comes back keeps its road;
-//! (c) the road rules that need the choice, in the order [`farm_roads`], [`driveways`] and [`service_roads`] ask for:
-//!     the driveways are cut for the buildings that stay, and the service roads go where nothing stays; (d) the sides
-//!     of the roads as those rules leave them, and [`settle`] once more for the sides that changed.
+//! (a) the blocks too narrow for houses ([`narrow_blocks`]) and, at a scale under 1:1, the streets too close together
+//!     ([`apart_streets`]), which need only the streets and the sides of the landmarks; (b) the sides of the streets as
+//!     those rules leave them, and the choice of every village and town, with what it leaves of the budget handed out, so
+//!     that a building that comes back keeps its road;
+//! (c) the road rules that need the choice, in the order [`farm_roads`], [`driveways`], [`service_roads`],
+//!     [`dead_ends`] and [`apart_paths`] ask for: the driveways are cut for the buildings that stay, the service roads
+//!     go where nothing stays, and then the dead ends no building needs and the paths that run beside a road go; (d) the
+//!     sides of the roads as those rules leave them, and [`settle`] once more for the sides that changed.
 //!
 //! [`vary`] comes last, over all the chosen ones, and may change a model only where the side of its street and the
 //! budget of its group still hold it.
@@ -32,8 +34,8 @@ use super::models::{
     ModelSet, Standing, category, palace, provisional, tags_make_a_house, touching, vary, whole,
 };
 use super::network::{
-    RoadChanges, Served, StreetClass, apply, at_lots, driveways, exempt, farm_roads, narrow_blocks,
-    service_roads,
+    Landmark, RoadChanges, Served, StreetClass, apart_paths, apart_streets, apply, at_lots,
+    dead_ends, driveways, exempt, farm_roads, narrow_blocks, service_roads,
 };
 use super::place::Built;
 use super::read::{ReadSites, Site};
@@ -502,6 +504,19 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         .filter(|(_, role)| **role == Role::Landmark)
         .filter_map(|(foot, _)| foot.as_ref().map(|foot| foot.side.clone()))
         .collect();
+    // the same landmarks with their outlines, for rule 6.2 and for what a path of rule 6.4 leads to
+    let beside_landmarks: Vec<Landmark> = open
+        .iter()
+        .zip(&roles)
+        .enumerate()
+        .filter(|(_, (_, role))| **role == Role::Landmark)
+        .filter_map(|(i, (foot, _))| {
+            Some(Landmark {
+                side: foot.as_ref()?.side.clone(),
+                rect: sites.get(i)?.rect,
+            })
+        })
+        .collect();
     let served_before = Served {
         sites,
         groups: &groups,
@@ -516,6 +531,16 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         &served_before,
         input.lots,
         &landmarks,
+        &untouched,
+        &mut changes,
+    );
+    // rule 6.1 and 6.2: in a place at a scale under 1:1, the streets too close together
+    let _apart = apart_streets(
+        input.graph,
+        input.features,
+        &served_before,
+        input.lots,
+        &beside_landmarks,
         &untouched,
         &mut changes,
     );
@@ -582,6 +607,25 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         input.features,
         &served,
         &untouched,
+        &mut changes,
+    );
+    // rule 6.3 and 6.4: the dead ends no chosen building needs, and the paths that run beside a road that stays
+    dead_ends(
+        input.graph,
+        input.features,
+        &served,
+        input.lots,
+        &untouched,
+        &near_a_lot,
+        &beside_landmarks,
+        &mut changes,
+    );
+    apart_paths(
+        input.graph,
+        input.features,
+        &served,
+        input.lots,
+        &beside_landmarks,
         &mut changes,
     );
 

@@ -127,15 +127,16 @@
     reason = "a developer tool; it talks to its user"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use naves_core::buildings::network::StreetClass;
 use naves_core::buildings::network::{
-    Extent, RoadChanges, Served, apply, at_lots, driveways, exempt, farm_roads, grey_roads,
-    service_roads, street_classes,
+    Extent, RoadChanges, RoadRule, Served, apply, at_lots, driveways, exempt, farm_roads,
+    grey_roads, service_roads, street_classes,
 };
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built, Category,
@@ -5095,6 +5096,323 @@ fn kept_of(
     (now, all)
 }
 
+/// The streets and the paths of a place per hectare of the built-up ground it covers: as the map has them, as the rules
+/// of design 6.6 leave them, and as reality has them (real metres of the real network per real hectare).
+#[derive(Debug, Clone, PartialEq)]
+struct Dense {
+    name: String,
+    kind: GroupKind,
+    /// The built-up ground of the place, in map hectares.
+    ha: f64,
+    /// Metres of street per hectare of built-up ground: now, after the rules, in reality.
+    street: [f64; 3],
+    /// The same for the paths.
+    path: [f64; 3],
+}
+
+/// A side of a cell of [`Homes`], in the metres the question is asked in: the reach a road serves a building at.
+const HOMES_CELL_M: f64 = 40.0;
+
+/// The cell of a place, [`HOMES_CELL_M`] a side.
+fn homes_cell(v: f64) -> i64 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a cell of a map of at most 1e9 metres"
+    )]
+    let at = (v / HOMES_CELL_M).floor() as i64;
+    at
+}
+
+/// The buildings of the places, bucketed, so that the segments of a road or a path near one are found fast.
+struct Homes {
+    cells: BTreeMap<(i64, i64), Vec<(usize, Rect)>>,
+}
+
+impl Homes {
+    /// `places` pairs a place with the outline of one of its buildings, in the metres the question is asked in.
+    fn new(places: &[(usize, Rect)]) -> Homes {
+        let mut cells: BTreeMap<(i64, i64), Vec<(usize, Rect)>> = BTreeMap::new();
+        for &(place, rect) in places {
+            let (x, y) = rect.centre;
+            if x.abs() <= naves_core::flat::LIMIT && y.abs() <= naves_core::flat::LIMIT {
+                cells
+                    .entry((homes_cell(x), homes_cell(y)))
+                    .or_default()
+                    .push((place, rect));
+            }
+        }
+        Homes { cells }
+    }
+
+    /// The place whose building is nearest to `p`, if one is no further than a road serves a building.
+    fn near(&self, p: Point) -> Option<usize> {
+        let (x, y) = (homes_cell(p.0), homes_cell(p.1));
+        let mut best: Option<(f64, usize)> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for &(place, rect) in self.cells.get(&(x + dx, y + dy)).into_iter().flatten() {
+                    let away = rect.distance(p);
+                    if away <= HOMES_CELL_M && best.is_none_or(|(own, _)| away < own) {
+                        best = Some((away, place));
+                    }
+                }
+            }
+        }
+        best.map(|(_, place)| place)
+    }
+}
+
+/// The metres of `lines` near the buildings of each place, counted for every piece of a line whose middle lies no
+/// further than a road serves a building. `scale` takes the lines from the map to reality, where a map metre is `scale`
+/// real metres.
+fn metres_near(lines: &[&[Point]], homes: &Homes, scale: f64, places: usize) -> Vec<f64> {
+    let mut metres = vec![0.0; places];
+    for line in lines {
+        for pair in line.windows(2) {
+            let &[a, b] = pair else { continue };
+            let (a, b) = ((a.0 / scale, a.1 / scale), (b.0 / scale, b.1 / scale));
+            let middle = (f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1));
+            if let Some(place) = homes.near(middle)
+                && let Some(slot) = metres.get_mut(place)
+            {
+                *slot += (b.0 - a.0).hypot(b.1 - a.1);
+            }
+        }
+    }
+    metres
+}
+
+/// The streets and the paths of every village and town per hectare of its built-up ground: now, after the rules of 6.6,
+/// and in reality. A driveway the rules cut counts with all its length: what a cut leaves is not measured here.
+fn density_of(
+    sites: &[Site],
+    plan: &BuildingPlan<'_>,
+    graph: &RoadGraph,
+    after: &RoadGraph,
+    features: &[Feature],
+    scale: &Scale,
+    settlements: &[Settled],
+) -> Vec<Dense> {
+    fn roads(of: &RoadGraph) -> Vec<&[Point]> {
+        of.stretches
+            .iter()
+            .filter(|s| s.family.line_kind() == LineKind::Road)
+            .map(|s| s.points.as_slice())
+            .collect()
+    }
+    let now = roads(graph);
+    let left = roads(after);
+    let paths: Vec<&[Point]> = features
+        .iter()
+        .filter(|f| matches!(f.kind, FeatureKind::Path { .. }))
+        .map(|f| f.points.as_slice())
+        .collect();
+    let paths_left: Vec<&[Point]> = features
+        .iter()
+        .filter(|f| matches!(f.kind, FeatureKind::Path { .. }))
+        .filter(|f| plan.changes.driveways.get(&f.id) != Some(&Extent::Remove))
+        .map(|f| f.points.as_slice())
+        .collect();
+    let mut on_map: Vec<(usize, Rect)> = Vec::new();
+    let mut in_reality: Vec<(usize, Rect)> = Vec::new();
+    for (at, one) in settlements.iter().enumerate() {
+        let Some(group) = plan.groups.get(one.group) else {
+            continue;
+        };
+        for &i in &group.members {
+            let Some(site) = sites.get(i) else { continue };
+            on_map.push((at, site.rect));
+            in_reality.push((at, real_rect(site, scale)));
+        }
+    }
+    let map_homes = Homes::new(&on_map);
+    let real_homes = Homes::new(&in_reality);
+    let places = settlements.len();
+    let streets_now = metres_near(&now, &map_homes, 1.0, places);
+    let streets_after = metres_near(&left, &map_homes, 1.0, places);
+    let streets_real = metres_near(&now, &real_homes, scale.horizontal, places);
+    let paths_now = metres_near(&paths, &map_homes, 1.0, places);
+    let paths_after = metres_near(&paths_left, &map_homes, 1.0, places);
+    let paths_real = metres_near(&paths, &real_homes, scale.horizontal, places);
+    let horizontal = scale.horizontal;
+    let at = |v: &[f64], n: usize| v.get(n).copied().unwrap_or(0.0);
+    (0..places)
+        .filter_map(|n| {
+            let one = settlements.get(n)?;
+            let group = plan.groups.get(one.group)?;
+            let ground = built_up_m2(sites, &group.members, &|_| false);
+            let ha = ground / 10_000.0;
+            let real_ha = ground / (horizontal * horizontal) / 10_000.0;
+            let per = |m: f64, ha: f64| if ha > 0.0 { m / ha } else { 0.0 };
+            Some(Dense {
+                name: one.name.clone(),
+                kind: group.kind,
+                ha,
+                street: [
+                    per(at(&streets_now, n), ha),
+                    per(at(&streets_after, n), ha),
+                    per(at(&streets_real, n), real_ha),
+                ],
+                path: [
+                    per(at(&paths_now, n), ha),
+                    per(at(&paths_after, n), ha),
+                    per(at(&paths_real, n), real_ha),
+                ],
+            })
+        })
+        .collect()
+}
+
+/// The streets and the paths of the places per hectare, by kind, added up over the places: metres over ground.
+fn density_rows(dense: &[Dense], kind: GroupKind) -> (f64, [f64; 3], [f64; 3]) {
+    let mut ha = 0.0;
+    let mut street = [0.0; 3];
+    let mut path = [0.0; 3];
+    for one in dense.iter().filter(|one| one.kind == kind) {
+        ha += one.ha;
+        for n in 0..3 {
+            if let Some(slot) = street.get_mut(n) {
+                *slot += one.street.get(n).copied().unwrap_or(0.0) * one.ha;
+            }
+            if let Some(slot) = path.get_mut(n) {
+                *slot += one.path.get(n).copied().unwrap_or(0.0) * one.ha;
+            }
+        }
+    }
+    (ha, street, path)
+}
+
+/// The way round each street that rule 6 takes, in map metres.
+struct Detour {
+    /// The streets of rule 6 that went.
+    took: usize,
+    /// How many of them leave no way between their two ends once they are gone: dead ends, which lead nowhere.
+    stranded: usize,
+    /// The ways between the two ends of the others, as map metres and as a multiple of the street that went: their median
+    /// and their longest.
+    median_m: f64,
+    most_m: f64,
+    median_times: f64,
+    most_times: f64,
+}
+
+/// The longest way round that is worth looking for, in map metres: longer than any way round in a place of a few
+/// kilometres.
+const DETOUR_MOST_M: f64 = 20_000.0;
+
+/// The shortest way from a node to one that ends a street that went, at most `most_m` long; the lengths are not negative,
+/// so the bits of one sort it as a number, which a heap of floats alone does not.
+fn way(by_node: &BTreeMap<i64, Vec<(i64, f64)>>, from: i64, to: i64, most_m: f64) -> Option<f64> {
+    let mut best: BTreeMap<i64, f64> = BTreeMap::from([(from, 0.0)]);
+    let mut waiting = BinaryHeap::from([Reverse((0.0_f64.to_bits(), from))]);
+    let mut done: BTreeSet<i64> = BTreeSet::new();
+    while let Some(Reverse((_, node))) = waiting.pop() {
+        if !done.insert(node) {
+            continue;
+        }
+        let Some(&so_far) = best.get(&node) else {
+            continue;
+        };
+        if node == to {
+            return Some(so_far);
+        }
+        for &(other, length) in by_node.get(&node).into_iter().flatten() {
+            let length = so_far + length;
+            if length > most_m || done.contains(&other) {
+                continue;
+            }
+            if best.get(&other).is_none_or(|&was| length < was) {
+                best.insert(other, length);
+                waiting.push(Reverse((length.to_bits(), other)));
+            }
+        }
+    }
+    None
+}
+
+/// The way round each street that rule 6 takes, along the network that stays, by a search out of one end of it.
+fn detours(before: &RoadGraph, after: &RoadGraph, changes: &RoadChanges) -> Detour {
+    let mut by_node: BTreeMap<i64, Vec<(i64, f64)>> = BTreeMap::new();
+    for s in &after.stretches {
+        let length = polyline_length(&s.points);
+        by_node.entry(s.start).or_default().push((s.end, length));
+        by_node.entry(s.end).or_default().push((s.start, length));
+    }
+    let mut took = 0;
+    let mut stranded = 0;
+    let mut ways: Vec<(f64, f64)> = Vec::new();
+    for (id, change) in &changes.stretches {
+        let Some((rule, Extent::Remove)) = change.extent else {
+            continue;
+        };
+        if !matches!(
+            rule,
+            RoadRule::StreetApart | RoadRule::DeadEnd | RoadRule::PathApart
+        ) {
+            continue;
+        }
+        let Some(s) = before.stretches.iter().find(|s| &s.id == id) else {
+            continue;
+        };
+        took += 1;
+        match way(&by_node, s.start, s.end, DETOUR_MOST_M) {
+            Some(met) => ways.push((met, met / polyline_length(&s.points).max(1.0))),
+            None => stranded += 1,
+        }
+    }
+    let median = |mut v: Vec<f64>| -> f64 {
+        if v.is_empty() {
+            return 0.0;
+        }
+        v.sort_by(f64::total_cmp);
+        v.get((v.len() - 1) / 2).copied().unwrap_or(0.0)
+    };
+    let most = |v: &[f64]| v.iter().copied().fold(0.0_f64, f64::max);
+    let metres: Vec<f64> = ways.iter().map(|&(met, _)| met).collect();
+    let times: Vec<f64> = ways.iter().map(|&(_, times)| times).collect();
+    Detour {
+        took,
+        stranded,
+        median_m: median(metres.clone()),
+        most_m: most(&metres),
+        median_times: median(times.clone()),
+        most_times: most(&times),
+    }
+}
+
+/// One line of the table of [`Dense`]: the name, the streets and the paths, each as now, after, and in reality.
+fn print_dense(title: &str, dense: &[Dense], kind: GroupKind) {
+    println!(
+        "\n{title}: name, and the metres of street and of path per hectare of the built-up ground of the place — the map \
+         now, the map after the rules of 6.6, and reality"
+    );
+    for one in dense.iter().filter(|one| one.kind == kind) {
+        println!(
+            "  {:<28} streets {:>6.1} {:>6.1} {:>6.1}   paths {:>6.1} {:>6.1} {:>6.1}",
+            one.name,
+            one.street.first().copied().unwrap_or(0.0),
+            one.street.get(1).copied().unwrap_or(0.0),
+            one.street.get(2).copied().unwrap_or(0.0),
+            one.path.first().copied().unwrap_or(0.0),
+            one.path.get(1).copied().unwrap_or(0.0),
+            one.path.get(2).copied().unwrap_or(0.0)
+        );
+    }
+    let (ha, street, path) = density_rows(dense, kind);
+    if ha > 0.0 {
+        println!(
+            "  {:<28} streets {:>6.1} {:>6.1} {:>6.1}   paths {:>6.1} {:>6.1} {:>6.1}  ({ha:.1} ha)",
+            "all of them",
+            street.first().copied().unwrap_or(0.0) / ha,
+            street.get(1).copied().unwrap_or(0.0) / ha,
+            street.get(2).copied().unwrap_or(0.0) / ha,
+            path.first().copied().unwrap_or(0.0) / ha,
+            path.get(1).copied().unwrap_or(0.0) / ha,
+            path.get(2).copied().unwrap_or(0.0) / ha
+        );
+    }
+}
+
 /// The judge of design 8: one build of the map without the buildings, the plan and the placing as the stage does
 /// them, one table of figures against what design 8 wants, one line for every town and every village, the split of
 /// every figure that misses, and with a picture dir the pictures from above.
@@ -5525,6 +5843,30 @@ fn judge(dir: &Path, pictures: Option<&Path>) -> Result<()> {
         figure: Figure::at_most_s("seconds of place", place_s, PLACE_S),
         about: &[],
     });
+
+    // the streets and the paths of the places: the maintainer's question of 2026-12-29, "still too many streets"
+    let dense = density_of(
+        sites,
+        &plan,
+        &inputs.graph,
+        &after,
+        &inputs.features,
+        &project.scale,
+        &settlements,
+    );
+    print_dense("the towns, streets and paths", &dense, GroupKind::Town);
+    print_dense("the villages, the same", &dense, GroupKind::Village);
+    let around_rules = detours(&inputs.graph, &after, &plan.changes);
+    println!(
+        "\nthe way round the streets that rule 6 takes: {} went, {} of them leave no second way, and the others leave a \
+         way between their two ends of median {:.0} m ({:.1} times the street) and at most {:.0} m ({:.1} times)",
+        around_rules.took,
+        around_rules.stranded,
+        around_rules.median_m,
+        around_rules.median_times,
+        around_rules.most_m,
+        around_rules.most_times
+    );
 
     print_figures(&judged);
     println!(

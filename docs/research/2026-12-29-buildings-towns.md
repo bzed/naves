@@ -151,12 +151,13 @@ Two causes, both real:
    street and not to the stretch their foot names: a corner house, a house in a second row, a house of a village high
    street is near another small street than the one it was placed beside. Under the brief's own words — the nearest
    point of the street as built — they count against the figure.
-2. **Houses that stand away from their street.** 337 of the 407 misses are houses whose foot names a street, which the
-   row should have made square, and 196 of the 783 are square to neither. Square to the stretch of its own foot the
-   figure is 484 of 783, 62 %, still short of 80 %. A row puts its house square to the road at its foot; what is not
-   square is what the rows did not place — the yard places, which keep the real direction of the building and may go 60 m
-   from its wish, and the last resort. 82 of the 783 are yard houses; the rest of the gap comes from the houses that are
-   off the nearest street and off their own stretch as well, and the tool does not tell them apart.
+2. **Houses that stand away from their street.** The 407 are the houses that *are* square, so the misses are the other
+   376 of the 783. Of those 376, 337 are houses the row placed, which the row should have made square, and 39 are yard
+   places. Square to the stretch of its own foot the figure is 484 of 783, 62 %, still short of 80 %. A row puts its house
+   square to the road at its foot; what is not square is what the rows did not place — the yard places, which keep the real
+   direction of the building and may go 60 m from its wish, and the last resort. 82 of the 783 are houses in a yard and 39
+   of them miss; the rest of the gap comes from the houses that are off the nearest street and off their own stretch as
+   well, and the tool does not tell them apart.
 
 Which street a house is judged against — the nearest small street, or the one its foot names — is a question of the
 design's wording and not of the code, so the tool prints both and neither was changed.
@@ -210,3 +211,111 @@ Nothing in the four was repaired: the drawing shows the placing as it is.
 - The **`building_no_free_entrance` 487** findings of the same build are not part of design 8's figures, but they come
   from the same placing.
 - `place` at 1:3 takes 29.5 s; nothing demands 20 s there.
+
+## 7. Fewer streets in a scaled town: rule 6 at 24, 30 and 40 m
+
+The maintainer, 2026-12-29, on the picture of Berchtesgaden in section 5: "from the 1:2 scale, there are still too many
+streets. we need to simplify them more, maybe have a minimum distance. remove redundant ways if they are too close." The
+arithmetic behind it is in the opening of section 1: at 1:2 a town has a quarter of its ground and half of its street
+length, so twice the street metres per hectare of built-up ground. Design 6.6 gained rule 6 for that (Task 21c), and
+this is what its three distances do: `STREET_APART_M` at 24, 30 and 40 map metres, with `PATH_APART_M` 15 and the 70 %
+share of rule 6.4 unchanged. One `building-check judge` run per width on the project of section 1, at 1:2, each with 0
+faults, 0 overlapping outlines, 0 findings and `place` between 7.8 and 8.4 s.
+
+### What the three widths do
+
+Street and path metres per hectare of built-up ground, added up over the places of a kind, the map now, the map after
+rule 6, and reality:
+
+| | | streets | paths | ground |
+|---|---|---:|---:|---:|
+| the 19 towns | now | 461.9 | 251.3 | 76.3 ha |
+| | at 24 m | 449.2 | 214.1 | |
+| | at 30 m | 448.6 | 214.1 | |
+| | at 40 m | 448.6 | 214.1 | |
+| | reality | 152.4 | 76.8 | |
+| the 89 villages | now | 363.6 | 271.5 | 99.1 ha |
+| | at 24 m | 345.9 | 224.8 | |
+| | at 30 m | 345.9 | 224.8 | |
+| | at 40 m | 343.3 | 222.4 | |
+| | reality | 152.8 | 108.2 | |
+
+Berchtesgaden, the place the maintainer looked at: streets 378.9 now, 373.2 at 24, 373.2 at 30, 371.8 at 40, reality
+166.0; paths 472.7, 404.5, 404.5, 399.2, reality 195.6.
+
+The reality column is the network the map has and the ground the choice keeps, mapped back to real metres, so it is
+about half the map's figure: exactly half of Berchtesgaden's 378.9 would be 189.5, and the 166.0 it reads is what
+remains once the streets near no house at that size count for no place. Half is also what a 1:2 town has to lose to
+read like reality, which is the figure every row of the table is far from.
+
+So rule 6 takes 2.9 % of the street metres of the towns and 4.9 % of the villages' at 24 and 30 m; at 40 m the towns
+do not change and the villages lose 0.7 % more. The paths lose 14.8 % and 17.2 %. What it does not do is bring the map
+near reality: the towns still hold 2.9 times reality's street metres per hectare and 2.8 times its path metres.
+
+### Why the streets do not go
+
+Rule 6.1 is rule 5 with a wider block, so it only ever takes a street whose block has less than `STREET_APART_M` of free
+ground. On the same map rule 5 measures the 98 blocks that hold a building and takes 15 streets of them; rule 6.1
+measures 288 faces, of which 198 are narrower than 30 m, and takes 51 streets and 1 389 map metres. The other sides of
+those blocks are refused: 166 because a street lies at a lot, 139 because it is no street of a village or a town, 72
+because it is a main road, 45 because it is a roundabout, 30 because there is no block on the other side, 3 because a
+held path touches it, 5 because another rule changed it, 1 because of its class.
+
+Both of the two large ones are protections the brief asked for, and both are needed: a lot's streets are how the lot
+gets its surface, and a way outside a place is no way of that place. An experiment with the lot and the place
+protections lifted from rule 6.1 alone (not committed) takes 113 streets and 3 033 m instead of 51 and 1 389, and
+Berchtesgaden reads 365.7 against the 378.9 it reads now: still 2.2 times reality. So the minimum distance is not what
+is missing. At 1:2 a town would have to lose half of its street length to read like reality, which means a street every
+80 real metres — a rule that thins a grid, not one that removes what lies too close.
+
+### What the streets that go cost
+
+The 82 streets rule 6 removes at 30 m (51 too close together, 31 dead ends) are cheap to drive around: 24 of them leave
+a way between their two ends of median 116 m, that is 3.1 times the length of the street that went, and at most 436 m;
+the other 58 are stubs that led nowhere before and leave no second way by definition.
+
+The houses cost more than the driving. The 294 chosen houses of villages and towns that find no room or ground become
+298: `no_room` 224 to 226 and `no_height` 70 to 72. The standing houses of the whole map fall from 3 066 to 3 062. In
+Berchtesgaden 122 houses stand as before, but the group has 287 chosen instead of 286: the choice of the villages and
+towns runs after the streets have changed, and one building that was in another group now lies in this one. None of the
+four lost houses is a house that stood before: they were dropped for the room or the ground before and after.
+
+### The value chosen: 30
+
+24 and 30 m give the same result within a metre per hectare — the Berchtesgaden picture is byte for byte the same — and
+30 takes 0.6 m/ha fewer of the towns' streets. 40 m takes 0.4 % more of Berchtesgaden's streets (371.8 against 373.2)
+for two houses fewer that stand, 3 060 against 3 062. The brief's rule is "about as many street metres per hectare as
+reality has, up to a quarter more, and does not lose standing houses": none of the three comes near the first, so the
+second decides, and that is 24 or 30 m. 30 m is the middle of the three and the value the design names, so it is the
+one in the code. The switch between values is not committed.
+
+### What the pictures show at 30
+
+`/var/tmp/naves-towns.j5PSjM/30`: the same four places as section 5 — Bischofswiesen is still off the map — with
+`24` and `40` beside it for Berchtesgaden, the place the maintainer named.
+
+- **Berchtesgaden.** A handful of short pieces fewer in the middle and the south, each a piece between two parallel
+  streets or a stub; a small loop south of the market square is gone, and so is a triangle near the south edge. The
+  legend reads
+  32 main houses beside a street and 16 in a yard against 33 and 15 before. What the maintainer complained about is
+  still there: the comb of parallel streets east of the centre stands 15 to 40 map metres apart, and the row of short
+  crossings south of the main road keeps its spacing, because each of those streets lies at a lot and the rule may not
+  take it.
+- **Schönau am Königssee.** The best of the four before and after: a few streets fewer, and the long straight one west
+  of the church is cut back to a stub of some 50 m that ends in the meadow. That stub is the one shape the rule
+  leaves that looks wrong on the picture: a cut-back keeps `LEFT_MIN_M` of the dead end, and where no house stands near
+  the cut it is a road that leads nowhere visible.
+- **Anzenbach, the best village.** Nothing visible changes: 58 buildings read, 22 chosen and 18 standing as before, and
+  what rule 6 removes are the walks of the gardens. The village reads as before.
+- **Wimbachbrücke, the worst village.** 7 houses beside a street and 28 in a yard, as before: rule 6 does not help the
+  village whose houses stand in the fields, because it removes streets and not the placing.
+
+### What is open
+
+- **Half the streets, or none of the closeness.** The pictures that made the maintainer write have streets 15 to 40
+  real metres apart; at 1:2 those are the 40 m to 80 m blocks, and the ones the rule may take are mostly at lots. If
+  the figure of reality is wanted, the next rule takes every second street of a town grid and keeps the lots.
+- **A cut-back stub with no house near it** should go whole. The rule keeps 15 map metres of it so that the street is
+  still a street of the map, and the pictures of Schönau show the price.
+- **The four houses** that the removal costs their room or their ground are a real cost of a small gain; a rule that
+  took more streets would cost more, and the placing is where those 294 are lost (section 4).

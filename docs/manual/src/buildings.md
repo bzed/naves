@@ -137,6 +137,12 @@ build tells you.
 
 - **Farm roads become gravel**: in a farm or a hamlet, the `service` roads and the small streets that end there are laid
   with the game's 6 m gravel pieces. A road that goes on to another place keeps its surface.
+- **Fewer streets where the map is smaller than reality**: at a scale under 1:1 a village or a town has less ground but the same streets, so
+  they lie denser than in reality — at 1:2 twice as many street metres per hectare. Where two streets of a place leave less than 30 m
+  between them, the less important one is left out, also where no house stands in the block between them, and so is a dead end that no
+  building that stands has as its nearest street, and a footpath that runs beside a road or beside another footpath for most of its length.
+  A street beside a landmark stays when no other street comes within 40 m of the landmark. A lane that leaves the place, a street you hold,
+  a street at a lot, a bridge, a tunnel and a level crossing keep theirs. At 1:1 and above nothing of this happens.
 - **Service roads and driveways go with their buildings**: a service road goes unless it serves a building that stands,
   leads to a lot, has a driveway that stays, or joins two roads no other paved road joins; a dead end is cut back to the
   last building it serves. A driveway (a painted path) stays up to a building that stands and **ends at its wall**.

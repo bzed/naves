@@ -229,6 +229,20 @@ The plan hands a list to the road stage, applied before the clean-up:
 4. **Driveways** (painted paths) stay only up to a building that stays, and end at its wall after placing. A turning loop is kept whole or cut before it.
 5. **Blocks too narrow for houses**: where the free ground between streets is less than 16 m wide, the least important small street that separates the block from the next
    one is removed. Taking out an edge between two blocks never cuts the network. Main roads and streets with a landmark on them are never taken.
+6. **Fewer streets at a scale under 1:1**, in villages and towns only, all distances in map metres. At 1:2 a place has a quarter of its ground but half of its
+   street length, so it has twice the streets per hectare it has in reality, and its streets lie 15 to 40 m apart where a row of houses needs more. The maintainer,
+   2026-12-29, on the picture of Berchtesgaden: "from the 1:2 scale, there are still too many streets. we need to simplify them more, maybe have a minimum distance.
+   remove redundant ways if they are too close." At 1:1 and above this rule changes nothing.
+   1. **Streets too close**: rule 5 with a wider block, 30 m, also for a block that holds no building. The same order, protection of the network, joined blocks and
+      held paths as in rule 5, and the street that goes must be one of a place — at least half of it lies in a village or a town.
+   2. **Landmarks**: here a street beside a landmark may go when another street that stays runs within 40 m of the landmark's outline; without one it stays. Rule 5
+      itself keeps every such street, also in a town.
+   3. **Dead ends**: a dead end of a small street goes, or is cut back to the last building it serves, when no chosen building has it as its nearest street — again
+      until nothing changes. A dead end that leads to a lot, a landmark, a bridge, a level crossing, a road leaving the place or the edge of the map stays.
+   4. **Paths**: a footpath or other walk of a place that runs within 15 m of a road or of another path that stays for at least 70 % of its length goes, and of two paths
+      side by side the shorter one does. So does a dead end that leads to no chosen building and no landmark. A path that leaves the place, or that is the only way
+      between two parts of the network, stays. A driveway is rule 4's and is left alone here.
+   The buildings whose street goes belong to the next street that stays, as in rule 5, and the budget of a group does not shrink because a street went.
 
 **Junction pieces.** The game has a crossroads piece for two `city` streets but none for two `asf3` streets, and no junction with `grav` at all. Rules 1 and 2 therefore turn such
 junctions into overlays, as Náves already builds them where no piece exists. The **grey set has no junction piece at all**.
@@ -236,10 +250,10 @@ There are two variants: **A**, inside villages and towns every crossing with a g
 pictures of the game. Before either rule is switched on, the lost pieces and the new road findings are counted on the example, and a small crossroads and a farm turn-off
 are looked at in the game.
 
-**Lots.** A road inside a lot or touching one is not changed or removed by any of the rules 2 to 5. The lot step decides from these roads, and from the streets beside a lot without roads, whether the lot is paved, and it removes the inner ones itself.
+**Lots.** A road inside a lot or touching one is not changed or removed by any of the rules 2 to 6. The lot step decides from these roads, and from the streets beside a lot without roads, whether the lot is paved, and it removes the inner ones itself.
 It judges by the road family **before** these rules, so that a car park does not turn to grass because a road beside it became gravel.
 
-Rules that hold for all five: a road the user edited or marked `naves:keep` is not touched; the number of connected parts of the network never
+Rules that hold for all six: a road the user edited or marked `naves:keep` is not touched; the number of connected parts of the network never
 grows; each change is listed in the report with its rule.
 
 What rule 5 leaves open, `buildings/network/narrow.rs` decides so:
@@ -249,6 +263,26 @@ What rule 5 leaves open, `buildings/network/narrow.rs` decides so:
 - **Which street goes**: the least important of those between this block and the next that are no dead end and are no street at the outside of the network. Service before living street, residential, unclassified and tertiary, then the shorter, then the higher stretch id; a street of any other class — a track, a main road — never goes. A street is left alone when `exempt` names it (the user's, a bridge, a tunnel, a roundabout, a main road, a lot), when a landmark or a building the user wants stands on it, when its class is none of those five, when another rule has changed it already, when a set of paths that is held begins at it, when it lies on a level crossing, or when a bridge or a tunnel would be left without its road at one of its ends.
 - **The joining**: the two blocks are one — all the faces of both, so a block joined twice is measured whole — and only the joined block is measured anew; the narrowest block goes first, and a street that went is never picked again, so the work ends. It starts again until no block under 16 m has a street it may lose. The faces of the graph are walked once, not once for each street that goes.
 - **The paths**: the street paths of the project form sets, paths that meet in a node hanging on one another. A set is held when one of its paths is one that no rule may cut: a path with no class of a service road, one at a lot or within its own width of one, one at the edge of the map, or one with a point that is no number — the same test `driveways` uses. A held set keeps every street it touches, also through the paths that hang on it. A set that is not held and touches a street that went, and no road that stays, goes wholly with it (rule 4): the driveway of a house that the other street serves, and a driveway hanging on a driveway; a set that joins another road stays.
+
+What rule 6 leaves open, `buildings/network/apart.rs` decides so:
+
+- **The width of the block** is rule 5's, measured against 30 m instead of 16 m, and every face acts as a block, a town block without a building included. The street
+  that goes must nonetheless lie at least half in a village or a town, so that two lanes beside a field never lose one.
+- **The landmark** keeps its street when no other street comes within 40 m of its outline. Only the nearest street of a landmark is kept by it: a landmark beside a
+  street whose next street is 40 m away or more — a street at a park, at a river — keeps it, and in a town of 25 to 30 m blocks the next street is always near, so its
+  street may go, which is what rule 6.2 is for. The two reaches differ on purpose: the street a landmark is *beside* is told in real metres from its wall to the edge of
+  the road ([`sides`]), the 40 m of rule 6.2 in map metres from its outline, as a block's width is.
+- **A dead end** is a stretch of the five street classes with the network going on at one end and not at the other, on the network as the rules before it leave it. It
+  stays whole when a chosen building has it as its nearest street, when a landmark stands on it, and when it leads to a lot, a bridge, a tunnel, a level crossing, or
+  mostly out of the place. Otherwise it goes back to 2 map metres behind the last chosen building that stands at it, within the 40 real metres a road serves a building
+  at; at least 15 map metres of a stub stay, and a cut that saves less than 10 map metres is made as a removal of the whole stub. The work goes on until no dead end
+  changes, and the street paths that hang on a removed stub and on no road that stays go with it, as in rule 5.
+- **A path** is a footpath or another walk of OpenStreetMap, the ways `street_classes` gives the class `path`; a driveway is rule 4's and is left alone here, as a short
+  one lies within reach of the street it begins at for all its length. A path the user holds — a way no class names —, one at a lot and one at the edge of the map stay.
+  Of the rest the longest is judged first, so that of two paths side by side the shorter one goes; a path that leaves the place, one whose two ends join two different
+  parts of the network, and a dead end that leads to a chosen building or a landmark stay. The share beside a road or another path that stays is measured every 2 map
+  metres along the path. A path that leads to a summit, a view point or another named place is not known to this step: its data do not tell, so such a path stays only
+  through the rules above.
 
 ### 6.7 Placing
 

@@ -31,7 +31,7 @@ use crate::project::Scale;
 use crate::roadnet::{EPS_M, RoadGraph, Stretch, bounds, polyline_length, slice_points};
 
 /// A road or driveway further from the wall than this, in real metres, does not serve a building.
-const SERVED_M: f64 = 40.0;
+pub(crate) const SERVED_M: f64 = 40.0;
 /// Two roads are equally near to a building when they differ by less than this, in real metres.
 const SAME_M: f64 = 0.01;
 /// So far behind the foot point of the last building it serves a dead end goes on, in map metres.
@@ -40,7 +40,7 @@ const BEHIND_M: f64 = 2.0;
 /// shortest piece with its cap, and what the clean-up takes for a stub ([`crate::netclean::STUB_MAX_M`]) is less.
 const LEFT_MIN_M: f64 = 15.0;
 /// A cut that takes away less than this, in map metres, is not made.
-const SAVED_MIN_M: f64 = 10.0;
+pub(crate) const SAVED_MIN_M: f64 = 10.0;
 /// A driveway is not cut for less than this, in map metres; it is painted, so it can have any length.
 const PAINTED_MIN_M: f64 = 1.0;
 /// Driveways without a building of their own that close a loop with one that stays are a part of it when they are together
@@ -68,10 +68,17 @@ pub enum StreetClass {
     Track,
     /// `secondary` and above.
     Main,
+    /// A footpath, a cycleway, steps or a walk: no road, painted on the ground
+    /// ([`FeatureKind::Path`](crate::features::FeatureKind::Path)). Highest, so that no road ever gives way to one.
+    Path,
 }
 
 /// The class of each way, from the ways after the user's edits. A stretch has the highest class of the ways it is made
 /// of ([`Stretch::made_of`]).
+///
+/// [`StreetClass::Path`] is the one class no stretch ever has: a way of it is no road but a painted path. It tells a
+/// footpath of OpenStreetMap from a way no rule has a class for, which is what the user holds and what rule 6.4 of
+/// design 6.6 leaves alone.
 ///
 /// A way without a class is never changed by a rule, nor is a stretch that is partly made of one: a way with another
 /// `highway` value or none, a way with `naves:keep=yes` (which the editor gives to every way that is drawn or changed), and
@@ -92,6 +99,9 @@ pub fn street_classes(ways: &OsmWays) -> BTreeMap<i64, StreetClass> {
             "residential" => StreetClass::Residential,
             "living_street" => StreetClass::LivingStreet,
             "service" => StreetClass::Service,
+            "path" | "footway" | "cycleway" | "bridleway" | "steps" | "pedestrian" => {
+                StreetClass::Path
+            }
             _ => return None,
         })
     };
@@ -117,7 +127,7 @@ pub struct Served<'a> {
 }
 
 impl Served<'_> {
-    fn is_chosen(&self, site: usize) -> bool {
+    pub(crate) fn is_chosen(&self, site: usize) -> bool {
         self.chosen.get(site) == Some(&true)
     }
 
@@ -154,7 +164,7 @@ pub(crate) fn fixed_path(f: &Feature, width_m: f64, served: &Served, lots: &[Lot
 }
 
 /// Whether a line comes within `reach` of the edge of the lot or runs inside it.
-fn at_lot(lot: &LotArea, line: &[Point], reach: f64) -> bool {
+pub(crate) fn at_lot(lot: &LotArea, line: &[Point], reach: f64) -> bool {
     let ((low, high), (min, max)) = (bounds(&lot.outer), bounds(line));
     let apart = min.0 > high.0 + reach
         || max.0 < low.0 - reach
@@ -321,27 +331,31 @@ fn foot(rect: &Rect, a: Point, b: Point) -> (f64, f64) {
 
 /// What is left of a road.
 #[derive(Clone, Copy)]
-struct Left {
-    part: Part,
+pub(crate) struct Left {
+    pub(crate) part: Part,
     /// The nodes at the start and the end of the stretch, None where it was cut.
-    ends: [Option<i64>; 2],
+    pub(crate) ends: [Option<i64>; 2],
 }
 
 /// The road network as the changes so far leave it.
-struct Network<'a> {
+pub(crate) struct Network<'a> {
     graph: &'a RoadGraph,
     served: &'a Served<'a>,
-    class: Vec<Option<StreetClass>>,
+    pub(crate) class: Vec<Option<StreetClass>>,
     /// Whether a road is not paved, or not any more.
     track: Vec<bool>,
     /// None for a road that is gone and for a railway.
-    left: Vec<Option<Left>>,
+    pub(crate) left: Vec<Option<Left>>,
     /// The roads at each node, each once.
     at: BTreeMap<i64, BTreeSet<usize>>,
 }
 
 impl<'a> Network<'a> {
-    fn new(graph: &'a RoadGraph, served: &'a Served<'a>, changes: &RoadChanges) -> Network<'a> {
+    pub(crate) fn new(
+        graph: &'a RoadGraph,
+        served: &'a Served<'a>,
+        changes: &RoadChanges,
+    ) -> Network<'a> {
         let mut net = Network {
             graph,
             served,
@@ -377,23 +391,23 @@ impl<'a> Network<'a> {
         net
     }
 
-    fn left(&self, i: usize) -> Option<Left> {
+    pub(crate) fn left(&self, i: usize) -> Option<Left> {
         self.left.get(i).copied().flatten()
     }
 
     /// The other roads at a node.
-    fn others(&self, node: i64, but: usize) -> impl Iterator<Item = usize> + '_ {
+    pub(crate) fn others(&self, node: i64, but: usize) -> impl Iterator<Item = usize> + '_ {
         let here = self.at.get(&node).into_iter().flatten().copied();
         here.filter(move |&i| i != but)
     }
 
     /// Whether something goes on at a node without the road `but`.
-    fn goes_on(&self, node: i64, but: usize) -> bool {
+    pub(crate) fn goes_on(&self, node: i64, but: usize) -> bool {
         node < 0 || self.others(node, but).next().is_some()
     }
 
     /// Whether at a node without the road `but` a bridge or a tunnel would end in nothing.
-    fn leaves_a_bridge(&self, node: i64, but: usize) -> bool {
+    pub(crate) fn leaves_a_bridge(&self, node: i64, but: usize) -> bool {
         let mut others = self.others(node, but);
         let only = others.next().filter(|_| others.next().is_none());
         only.and_then(|i| self.graph.stretches.get(i))
@@ -401,7 +415,7 @@ impl<'a> Network<'a> {
     }
 
     /// Takes a road out; the roads at its ends are judged again.
-    fn remove(&mut self, i: usize) -> BTreeSet<usize> {
+    pub(crate) fn remove(&mut self, i: usize) -> BTreeSet<usize> {
         let mut touched = BTreeSet::new();
         let gone = self.left.get_mut(i).and_then(Option::take);
         for node in gone.iter().flat_map(|l| l.ends).flatten() {
@@ -449,7 +463,7 @@ impl<'a> Network<'a> {
 
     /// The road each building stands at, and where: the nearest one that vehicles use, at most [`SERVED_M`] away; of
     /// some that are equally near, as at a crossing, the most important. No deck and no tunnel serves a building.
-    fn feet(&self) -> Vec<Option<(usize, f64)>> {
+    pub(crate) fn feet(&self) -> Vec<Option<(usize, f64)>> {
         let horizontal = self.served.scale.horizontal;
         let roads = self
             .graph
@@ -729,15 +743,15 @@ pub fn service_roads(
 }
 
 /// Where the street paths that stay (driveways, and the aisles of car parks) begin or end at a road, or pass one.
-struct Paths {
-    nodes: BTreeSet<i64>,
+pub(crate) struct Paths {
+    pub(crate) nodes: BTreeSet<i64>,
     /// Those within a stretch, in map metres along it.
-    midway: BTreeMap<usize, Vec<f64>>,
+    pub(crate) midway: BTreeMap<usize, Vec<f64>>,
 }
 
 impl Paths {
     /// `changes` tells which driveways go, and which part of the others stays.
-    fn new(graph: &RoadGraph, features: &[Feature], changes: &RoadChanges) -> Paths {
+    pub(crate) fn new(graph: &RoadGraph, features: &[Feature], changes: &RoadChanges) -> Paths {
         let mut nodes = BTreeSet::new();
         for f in features {
             if !matches!(f.kind, FeatureKind::Path { street: true, .. }) {
@@ -803,7 +817,12 @@ fn places_of_nodes(feature: &Feature) -> Vec<(i64, f64)> {
 
 /// What stays of a dead end and what goes, None for a road that is none. `on` tells at which of its ends the network goes
 /// on, `feet` where the buildings stand at it, and `on_rails` the parts on level crossings, on which it must not end.
-fn shortened(on: [bool; 2], total: f64, feet: &[f64], on_rails: &[Part]) -> Option<(Part, Part)> {
+pub(crate) fn shortened(
+    on: [bool; 2],
+    total: f64,
+    feet: &[f64],
+    on_rails: &[Part],
+) -> Option<(Part, Part)> {
     let from_start = match on {
         [true, false] => true,
         [false, true] => false,

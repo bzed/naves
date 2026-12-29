@@ -13,9 +13,10 @@
 use std::collections::BTreeMap;
 
 use naves_core::buildings::network::{
-    ChangedRoad, Extent, NarrowBlocks, RoadChanges, RoadRule, Served, StreetClass, StretchChange,
-    apply, at_lots, changed_roads, cut_driveways, driveways, exempt, farm_roads, grey_roads,
-    in_colours, narrow_blocks, one_piece, service_roads, street_classes,
+    ChangedRoad, Extent, Landmark, NarrowBlocks, RoadChanges, RoadRule, Served, StreetClass,
+    StretchChange, apart_paths, apart_streets, apply, at_lots, changed_roads, cut_driveways,
+    dead_ends, driveways, exempt, farm_roads, grey_roads, in_colours, narrow_blocks, one_piece,
+    service_roads, street_classes,
 };
 use naves_core::buildings::{BuildingId, Role, SideId, Site, feet, groups, roles};
 use naves_core::catalog::testing::synthetic_catalog;
@@ -1644,6 +1645,9 @@ const LIVING: &[(&str, &str)] = &[("highway", "living_street")];
 const SERVICE: &[(&str, &str)] = &[("highway", "service")];
 const DRIVEWAY: &[(&str, &str)] = &[("highway", "service"), ("service", "driveway")];
 const TRACK: &[(&str, &str)] = &[("highway", "track")];
+const FOOTWAY: &[(&str, &str)] = &[("highway", "footway")];
+/// A footpath the user holds: no rule may change it.
+const KEPT_PATH: &[(&str, &str)] = &[("highway", "footway"), ("naves:keep", "yes")];
 const AISLE: &[(&str, &str)] = &[("highway", "service"), ("service", "parking_aisle")];
 const KEPT_DRIVEWAY: &[(&str, &str)] = &[
     ("highway", "service"),
@@ -1690,7 +1694,7 @@ fn the_class_of_a_way_is_its_highway_value() {
         ("residential;service", None),
         ("", None),
         ("\u{0}\u{202e}", None),
-        ("footway", None),
+        ("footway", Some(StreetClass::Path)),
     ];
     let mut list: Vec<OsmWay> = ways
         .iter()
@@ -3539,5 +3543,596 @@ proptest! {
             .collect();
         let places: Vec<(f64, f64)> = places.iter().rev().copied().collect();
         prop_assert_eq!(Case::new(&ways, &places).changes(), changes);
+    }
+}
+
+// ---- rule 6: fewer streets and paths in villages and towns at a scale under 1:1 ----
+
+impl Case {
+    /// The landmarks of the place with their outlines at their places on the map, as `plan` hands them to rule 6.
+    fn beside_landmarks(&self, graph: &RoadGraph) -> Vec<Landmark> {
+        let found = groups(&self.sites, &self.scale);
+        let assigned = roles(&self.sites, &found, &self.scale);
+        let beside = feet(&self.sites, &found, &assigned, graph, &self.scale);
+        beside
+            .iter()
+            .zip(&assigned)
+            .enumerate()
+            .filter(|(_, (_, role))| **role == Role::Landmark)
+            .filter_map(|(i, (foot, _))| {
+                Some(Landmark {
+                    side: foot.as_ref()?.side.clone(),
+                    rect: self.sites.get(i)?.rect,
+                })
+            })
+            .collect()
+    }
+
+    /// The buildings of a village or a town as the rules that follow the choice read them.
+    fn served<'a>(&'a self, found: &'a [naves_core::buildings::Group]) -> Served<'a> {
+        Served {
+            sites: &self.sites,
+            groups: found,
+            chosen: &self.chosen,
+            classes: &self.classes,
+            scale: &self.scale,
+        }
+    }
+
+    /// What rules 6.1 and 6.2 make of `graph`, and what they found.
+    fn apart_of(&self, graph: &RoadGraph) -> (RoadChanges, NarrowBlocks) {
+        let found = groups(&self.sites, &self.scale);
+        let exempt = exempt(&self.lots, 4.0);
+        let mut out = RoadChanges::default();
+        let count = apart_streets(
+            graph,
+            &self.features,
+            &self.served(&found),
+            &self.lots,
+            &self.beside_landmarks(graph),
+            &exempt,
+            &mut out,
+        );
+        (out, count)
+    }
+
+    /// Rules 6.1 and 6.2 on this case's own graph.
+    fn apart(&self) -> (RoadChanges, NarrowBlocks) {
+        self.apart_of(&self.graph())
+    }
+
+    /// Every rule of the roads in the order `plan` asks them for, on this case's graph and buildings.
+    fn everything(&self, graph: &RoadGraph, out: &mut RoadChanges) {
+        let found = groups(&self.sites, &self.scale);
+        let served = self.served(&found);
+        let exempt = exempt(&self.lots, 4.0);
+        let near_a_lot = at_lots(&self.lots, 4.0);
+        let marks = self.beside_landmarks(graph);
+        let _blocks = narrow_blocks(
+            graph,
+            &self.features,
+            &served,
+            &self.lots,
+            &self.landmarks_of(graph),
+            &exempt,
+            out,
+        );
+        let _apart = apart_streets(
+            graph,
+            &self.features,
+            &served,
+            &self.lots,
+            &marks,
+            &exempt,
+            out,
+        );
+        farm_roads(graph, &served, &exempt, &near_a_lot, out);
+        driveways(&self.features, &served, &self.lots, out);
+        service_roads(graph, &self.features, &served, &exempt, out);
+        dead_ends(
+            graph,
+            &self.features,
+            &served,
+            &self.lots,
+            &exempt,
+            &near_a_lot,
+            &marks,
+            out,
+        );
+        apart_paths(graph, &self.features, &served, &self.lots, &marks, out);
+    }
+
+    /// Rules 6.1, 6.2, 6.3 and 6.4, in the order `plan` asks them for, on a graph and on what is changed already.
+    fn scaled(&self, graph: &RoadGraph, out: &mut RoadChanges) {
+        let found = groups(&self.sites, &self.scale);
+        let served = self.served(&found);
+        let exempt = exempt(&self.lots, 4.0);
+        let near_a_lot = at_lots(&self.lots, 4.0);
+        let marks = self.beside_landmarks(graph);
+        let _apart = apart_streets(
+            graph,
+            &self.features,
+            &served,
+            &self.lots,
+            &marks,
+            &exempt,
+            out,
+        );
+        dead_ends(
+            graph,
+            &self.features,
+            &served,
+            &self.lots,
+            &exempt,
+            &near_a_lot,
+            &marks,
+            out,
+        );
+        apart_paths(graph, &self.features, &served, &self.lots, &marks, out);
+    }
+
+    /// Rules 6.3 and 6.4 alone, on a network nothing has changed yet.
+    fn dead_ends_and_paths(&self) -> RoadChanges {
+        let graph = self.graph();
+        let found = groups(&self.sites, &self.scale);
+        let served = self.served(&found);
+        let exempt = exempt(&self.lots, 4.0);
+        let near_a_lot = at_lots(&self.lots, 4.0);
+        let marks = self.beside_landmarks(&graph);
+        let mut out = RoadChanges::default();
+        dead_ends(
+            &graph,
+            &self.features,
+            &served,
+            &self.lots,
+            &exempt,
+            &near_a_lot,
+            &marks,
+            &mut out,
+        );
+        apart_paths(
+            &graph,
+            &self.features,
+            &served,
+            &self.lots,
+            &marks,
+            &mut out,
+        );
+        out
+    }
+
+    /// The ways that go by `rule`, ascending.
+    fn gone(changes: &RoadChanges, rule: RoadRule) -> Vec<i64> {
+        let mut ways: Vec<i64> = changes
+            .stretches
+            .iter()
+            .filter(|(_, c)| c.extent.is_some_and(|(one, _)| one == rule))
+            .flat_map(|(id, _)| naves_core::roadnet::stretch_ways(id))
+            .collect();
+        ways.sort_unstable();
+        ways
+    }
+
+    /// What one way of the changes keeps, if the rule is `rule`.
+    fn extent_of(changes: &RoadChanges, way: i64, rule: RoadRule) -> Option<Extent> {
+        changes
+            .stretches
+            .iter()
+            .filter(|(id, _)| naves_core::roadnet::stretch_ways(id).contains(&way))
+            .filter_map(|(_, c)| c.extent)
+            .find(|&(one, _)| one == rule)
+            .map(|(_, extent)| extent)
+    }
+
+    /// Whether the path of `way` goes.
+    fn path_gone(changes: &RoadChanges, way: i64) -> bool {
+        let id = format!("osm/way/{way}/0");
+        changes.driveways.get(&id) == Some(&Extent::Remove)
+    }
+}
+
+/// Houses along the middle of the blocks of the map grid `xs` from `from` to `to` every `step`, map metres in, real
+/// metres out (for a map at 1:2).
+fn block_houses(xs: &[f64], from: f64, to: f64, step: f64) -> Vec<(f64, f64)> {
+    let mut found = Vec::new();
+    for pair in xs.windows(2) {
+        let Some([a, b]) = pair.first().zip(pair.last()).map(|(a, b)| [*a, *b]) else {
+            continue;
+        };
+        let middle = f64::midpoint(a, b);
+        let mut y = from;
+        while y <= to + 1e-9 {
+            found.push((2.0 * middle, 2.0 * y));
+            y += step;
+        }
+    }
+    found
+}
+
+/// Houses in a row along `y`, from `from` to `to` every `step`, in real metres.
+fn row_houses(from: f64, to: f64, step: f64, y: f64) -> Vec<(f64, f64)> {
+    let mut found = Vec::new();
+    let mut at = from;
+    while at <= to + 1e-9 {
+        found.push((at, y));
+        at += step;
+    }
+    found
+}
+
+/// A grid of streets at `xs` joined by one east-west street at each of `ys`, at `scale`, with `extra` ways and
+/// `houses` (real metres).
+fn grid_at(
+    scale: &Scale,
+    xs: &[f64],
+    ys: [f64; 2],
+    class: &dyn Fn(usize) -> &'static [(&'static str, &'static str)],
+    extra: &[OwnWay],
+    houses: &[(f64, f64)],
+) -> Case {
+    let mut owned = grid_ways(xs, ys, class);
+    owned.extend(extra.iter().cloned());
+    let ways: Vec<Way> = owned
+        .iter()
+        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
+        .collect();
+    Case::at(scale, &ways, houses)
+}
+
+/// The ways of a case built from its own `ways` at `scale`, with houses in real metres.
+fn case_at(scale: &Scale, ways: &[OwnWay], houses: &[(f64, f64)]) -> Case {
+    let ways: Vec<Way> = ways
+        .iter()
+        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
+        .collect();
+    Case::at(scale, &ways, houses)
+}
+
+/// A landmark of 10 by 8 m with its centre at `at`, in real metres, and `building=church`.
+fn church(id: i64, at: (f64, f64), chosen: bool) -> (Site, bool) {
+    (
+        Site {
+            id: BuildingId::Way(id),
+            rect: Rect {
+                centre: at,
+                along: (1.0, 0.0),
+                half: (5.0, 4.0),
+            },
+            long_m: 10.0,
+            area_m2: 80.0,
+            tags: BTreeMap::from([("building".to_string(), "church".to_string())]),
+            around: None,
+            farmyard: None,
+            inside: Vec::new(),
+        },
+        chosen,
+    )
+}
+
+/// Adds a building to a case, at the end of its sites.
+fn with(mut case: Case, site: (Site, bool)) -> Case {
+    case.sites.push(site.0);
+    case.chosen.push(site.1);
+    case
+}
+
+#[test]
+fn two_town_streets_25_m_apart_lose_the_lesser_one_at_1_to_2() {
+    // 50 real metres are 25 on the map at 1:2, and 18 m of free ground stand between the two streets: one row of houses
+    // fits there, not two. The street the two blocks share goes.
+    let houses = block_houses(&[0.0, 25.0, 150.0], 10.0, 110.0, 20.0);
+    let case = grid_at(
+        &HALF,
+        &[0.0, 50.0, 300.0],
+        [0.0, 240.0],
+        &|_| RESIDENTIAL,
+        &[],
+        &houses,
+    );
+    let (changes, count) = case.apart();
+    assert_eq!(Case::gone(&changes, RoadRule::StreetApart), [11]);
+    assert_eq!(
+        count.taken.get(&StreetClass::Residential).map(|t| t.0),
+        Some(1)
+    );
+}
+
+#[test]
+fn a_town_at_1_to_1_keeps_its_streets_however_close_they_are() {
+    // the same 25 m of block at 1:1, where a town has as many street metres per hectare as it has in reality
+    let houses = row_houses(12.0, 288.0, 20.0, 20.0);
+    let case = grid_at(
+        &FULL,
+        &[0.0, 25.0, 300.0],
+        [0.0, 40.0],
+        &|_| RESIDENTIAL,
+        &[],
+        &houses,
+    );
+    let (changes, count) = case.apart();
+    assert_eq!(changes, RoadChanges::default());
+    assert_eq!(count, NarrowBlocks::default());
+}
+
+#[test]
+fn three_streets_too_close_in_a_row_lose_the_middle_and_no_more() {
+    // 25 map metres between the neighbours: the first block takes the street it shares with the next, and the block the
+    // two are joined to is then 50 m wide and keeps its street
+    let houses = block_houses(&[0.0, 25.0, 50.0, 200.0], 10.0, 110.0, 20.0);
+    let case = grid_at(
+        &HALF,
+        &[0.0, 50.0, 100.0, 400.0],
+        [0.0, 240.0],
+        &|_| RESIDENTIAL,
+        &[],
+        &houses,
+    );
+    let (changes, count) = case.apart();
+    assert_eq!(Case::gone(&changes, RoadRule::StreetApart), [11]);
+    assert_eq!(
+        count.taken.get(&StreetClass::Residential).map(|t| t.0),
+        Some(1)
+    );
+}
+
+#[test]
+fn a_landmark_keeps_its_street_only_when_no_other_street_runs_near_it() {
+    // a service street 25 map metres from a residential one, the only street of the narrow block a rule may take, with a
+    // church beside it. Alone, the church keeps it and nothing goes; with another street within 40 map metres of the
+    // church's outline the church does not keep it, and the service street goes.
+    let houses: Vec<(f64, f64)> = (0..=10)
+        .map(|n| (70.0, 20.0 * f64::from(n) - 100.0))
+        .collect();
+    let class = |at: usize| {
+        if at == 1 { SERVICE } else { RESIDENTIAL }
+    };
+    let alone = with(
+        grid_at(
+            &HALF,
+            &[0.0, 50.0, 290.0],
+            [-120.0, 120.0],
+            &class,
+            &[],
+            &houses,
+        ),
+        church(90, (47.5, 0.0), false),
+    );
+    let (changes, count) = alone.apart();
+    assert_eq!(
+        changes,
+        RoadChanges::default(),
+        "the church keeps its street"
+    );
+    assert_eq!(count.kept.get("landmark"), Some(&1));
+    let near = with(
+        grid_at(
+            &HALF,
+            &[0.0, 50.0, 180.0, 290.0],
+            [-120.0, 120.0],
+            &class,
+            &[],
+            &houses,
+        ),
+        church(90, (47.5, 0.0), false),
+    );
+    let (changes, _) = near.apart();
+    assert_eq!(Case::gone(&changes, RoadRule::StreetApart), [11]);
+    assert_eq!(
+        Case::extent_of(&changes, 11, RoadRule::StreetApart),
+        Some(Extent::Remove)
+    );
+}
+
+#[test]
+fn a_dead_end_of_a_small_street_without_a_building_goes() {
+    // a 24 m alley off the main road, with houses along the road that stand nearer the road than the alley
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let alley: OwnWay = (41, RESIDENTIAL, vec![2, 3], vec![(0.0, 0.0), (0.0, 24.0)]);
+    let mut houses = row_houses(-80.0, -20.0, 20.0, 10.0);
+    houses.extend(row_houses(20.0, 120.0, 20.0, 10.0));
+    let case = case_at(&HALF, &[main, alley], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert_eq!(Case::gone(&changes, RoadRule::DeadEnd), [41]);
+    assert_eq!(
+        Case::extent_of(&changes, 41, RoadRule::DeadEnd),
+        Some(Extent::Remove)
+    );
+}
+
+#[test]
+fn a_dead_end_is_cut_back_to_the_last_building_it_serves() {
+    // the alley with houses beside it, each of them nearer the track behind it: no house has the alley as its nearest
+    // street, so it goes back to 2 map metres behind the last house of its row
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let alley: OwnWay = (41, RESIDENTIAL, vec![2, 3], vec![(0.0, 0.0), (0.0, 240.0)]);
+    let track: OwnWay = (42, TRACK, vec![4, 5], vec![(40.0, 0.0), (40.0, 240.0)]);
+    let houses: Vec<(f64, f64)> = (1..=10).map(|n| (20.0, 20.0 * f64::from(n))).collect();
+    let case = case_at(&HALF, &[main, alley, track], &houses);
+    let changes = case.dead_ends_and_paths();
+    let extent = Case::extent_of(&changes, 41, RoadRule::DeadEnd);
+    let Some(Extent::Cut { from_m, to_m }) = extent else {
+        panic!("the alley is cut back: {extent:?}");
+    };
+    assert!((from_m - 0.0).abs() < 1.0, "{from_m}");
+    assert!((to_m - 102.0).abs() < 1.5, "{to_m}");
+}
+
+#[test]
+fn a_dead_end_at_a_lot_or_beside_a_landmark_stays() {
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let alley: OwnWay = (41, RESIDENTIAL, vec![2, 3], vec![(0.0, 0.0), (0.0, 24.0)]);
+    let mut houses = row_houses(-80.0, -20.0, 20.0, 10.0);
+    houses.extend(row_houses(20.0, 120.0, 20.0, 10.0));
+    let mut at_a_lot = case_at(&HALF, &[main.clone(), alley.clone()], &houses);
+    at_a_lot.lots.push(car_park(500, -30.0, -30.0));
+    let changes = at_a_lot.dead_ends_and_paths();
+    assert_eq!(changes, RoadChanges::default(), "a lot keeps the alley");
+    let beside_a_landmark = with(
+        case_at(&HALF, &[main, alley], &houses),
+        church(90, (16.0, 16.0), false),
+    );
+    let changes = beside_a_landmark.dead_ends_and_paths();
+    assert_eq!(
+        changes,
+        RoadChanges::default(),
+        "the church keeps the alley it stands at"
+    );
+}
+
+#[test]
+fn a_dead_end_the_user_holds_stays() {
+    const KEPT_ALLEY: &[(&str, &str)] = &[("highway", "residential"), ("naves:keep", "yes")];
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let alley: OwnWay = (41, KEPT_ALLEY, vec![2, 3], vec![(0.0, 0.0), (0.0, 24.0)]);
+    let mut houses = row_houses(-80.0, -20.0, 20.0, 10.0);
+    houses.extend(row_houses(20.0, 120.0, 20.0, 10.0));
+    let case = case_at(&HALF, &[main, alley], &houses);
+    assert_eq!(case.dead_ends_and_paths(), RoadChanges::default());
+}
+
+#[test]
+fn a_path_beside_a_road_goes() {
+    // a footpath that leaves the road, runs 5 map metres beside it and comes back: most of it is a second way of the
+    // same way
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let path: OwnWay = (
+        50,
+        FOOTWAY,
+        vec![3, 4, 5, 6],
+        vec![(-40.0, 0.0), (-40.0, -10.0), (120.0, -10.0), (120.0, 0.0)],
+    );
+    let houses = row_houses(-80.0, 120.0, 20.0, -24.0);
+    let case = case_at(&HALF, &[main, path], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert!(Case::path_gone(&changes, 50), "{changes:?}");
+}
+
+#[test]
+fn a_path_the_user_holds_stays_beside_the_same_road() {
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let path: OwnWay = (
+        50,
+        KEPT_PATH,
+        vec![3, 4, 5, 6],
+        vec![(-40.0, 0.0), (-40.0, -10.0), (120.0, -10.0), (120.0, 0.0)],
+    );
+    let houses = row_houses(-80.0, 120.0, 20.0, -24.0);
+    let case = case_at(&HALF, &[main, path], &houses);
+    assert_eq!(case.dead_ends_and_paths(), RoadChanges::default());
+}
+
+#[test]
+fn of_two_paths_side_by_side_the_shorter_one_goes() {
+    // two footpaths between the same roads, 10 map metres apart: the long one stays, the short one is a second way of it
+    let roads: Vec<OwnWay> = vec![
+        (40, TERTIARY, vec![1, 2], vec![(0.0, 0.0), (400.0, 0.0)]),
+        (41, TERTIARY, vec![2, 3], vec![(400.0, 0.0), (400.0, 200.0)]),
+        (42, TERTIARY, vec![3, 4], vec![(400.0, 200.0), (0.0, 200.0)]),
+        (
+            43,
+            TERTIARY,
+            vec![4, 5, 1],
+            vec![(0.0, 200.0), (0.0, 120.0), (0.0, 0.0)],
+        ),
+        (44, TERTIARY, vec![5, 6], vec![(0.0, 120.0), (400.0, 120.0)]),
+    ];
+    let long: OwnWay = (51, FOOTWAY, vec![7, 8], vec![(100.0, 0.0), (100.0, 200.0)]);
+    let short: OwnWay = (52, FOOTWAY, vec![9, 10], vec![(120.0, 0.0), (120.0, 120.0)]);
+    let houses: Vec<(f64, f64)> = (0..=12).map(|n| (110.0, 16.0 * f64::from(n))).collect();
+    let mut ways = roads.clone();
+    ways.extend([long, short]);
+    let case = case_at(&HALF, &ways, &houses);
+    let changes = case.dead_ends_and_paths();
+    assert!(Case::path_gone(&changes, 52), "{changes:?}");
+    assert!(!Case::path_gone(&changes, 51), "{changes:?}");
+}
+
+#[test]
+fn a_path_that_is_the_only_way_between_two_parts_stays() {
+    // a footpath over a 10 map metre gap between two roads no other road joins
+    let west: OwnWay = (40, TERTIARY, vec![1, 2], vec![(0.0, 0.0), (200.0, 0.0)]);
+    let east: OwnWay = (41, TERTIARY, vec![3, 4], vec![(220.0, 0.0), (600.0, 0.0)]);
+    let path: OwnWay = (50, FOOTWAY, vec![2, 3], vec![(200.0, 0.0), (220.0, 0.0)]);
+    let houses = row_houses(170.0, 250.0, 10.0, 24.0);
+    let case = case_at(&HALF, &[west.clone(), east.clone(), path.clone()], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert!(!Case::path_gone(&changes, 50), "{changes:?}");
+    // the same path with a road that joins the two parts: it is no way of its own any more
+    let link: OwnWay = (
+        42,
+        TERTIARY,
+        vec![2, 5, 6, 3],
+        vec![(200.0, 0.0), (200.0, 60.0), (220.0, 60.0), (220.0, 0.0)],
+    );
+    let joined = case_at(&HALF, &[west, east, link, path], &houses);
+    let changes = joined.dead_ends_and_paths();
+    assert!(Case::path_gone(&changes, 50), "{changes:?}");
+}
+
+proptest! {
+    #[test]
+    fn the_streets_of_a_scaled_town_never_fall_apart(
+        streets in proptest::collection::vec(0_usize..8, 38),
+        houses in proptest::collection::vec((5.0..295.0_f64, 5.0..175.0_f64), 0..45),
+        chosen in proptest::collection::vec(proptest::bool::weighted(0.3), 45),
+        paths in proptest::collection::vec((0_i64..62, 0_i64..62, 0_usize..3), 0..8),
+    ) {
+        #[expect(clippy::cast_precision_loss, reason = "small numbers")]
+        let corner = |n: i64| (120.0 * (n % CORNERS.0) as f64, 120.0 * (n / CORNERS.0) as f64);
+        let kinds: [&'static [(&str, &str)]; 8] = [
+            TERTIARY,
+            RESIDENTIAL,
+            UNCLASSIFIED,
+            LIVING,
+            SERVICE,
+            TRACK,
+            &[("highway", "service"), ("bridge", "yes")],
+            &[("highway", "service"), ("naves:keep", "yes")],
+        ];
+        let right = (0..CORNERS.0 * CORNERS.1)
+            .filter(|n| n % CORNERS.0 < CORNERS.0 - 1)
+            .map(|n| (n, n + 1));
+        let up = (0..CORNERS.0 * (CORNERS.1 - 1)).map(|n| (n, n + CORNERS.0));
+        let edges: Vec<(i64, i64)> = right.chain(up).collect();
+        let place = |n: i64| match usize::try_from(n - CORNERS.0 * CORNERS.1) {
+            Ok(edge) => {
+                let (a, b) = edges[edge];
+                let (p, q) = (corner(a), corner(b));
+                (f64::midpoint(p.0, q.0) + 4.0, f64::midpoint(p.1, q.1) + 2.0)
+            }
+            Err(_) => corner(n),
+        };
+        let mut ways: Vec<OwnWay> = Vec::new();
+        for ((&(a, b), kind), middle) in edges.iter().zip(&streets).zip(24..) {
+            let points = [a, middle, b].map(place).to_vec();
+            let tags = kinds.get(*kind).copied().unwrap_or(SERVICE);
+            ways.push((middle, tags, vec![a, middle, b], points));
+        }
+        for (&(a, b, kind), n) in paths.iter().zip(100..) {
+            let tags: &'static [(&str, &str)] = [FOOTWAY, FOOTWAY, KEPT_PATH][kind];
+            let (p, q) = (place(a), place(b));
+            ways.push((n, tags, vec![a, n + 100, b], vec![p, q]));
+        }
+        let mut case = case_at(&HALF, &ways, &houses);
+        case.chosen = chosen;
+        let graph = case.graph();
+        let mut out = RoadChanges::default();
+        case.everything(&graph, &mut out);
+        let after = apply(&graph, &out);
+        let parts = |g: &RoadGraph| netclean::components(&split_rails(g).0);
+        prop_assert!(parts(&after) <= parts(&graph), "{} > {}", parts(&after), parts(&graph));
+        // a second run of rule 6 changes nothing (the other rules of the roads are judged from what they change
+        // already, so they are no more a thing to run twice)
+        let once = out.clone();
+        case.scaled(&graph, &mut out);
+        prop_assert_eq!(&once, &out);
+        // the order of the ways does not matter
+        let mut back = ways.clone();
+        back.reverse();
+        let mut other = case_at(&HALF, &back, &houses);
+        other.chosen = case.chosen.clone();
+        let mut reversed = RoadChanges::default();
+        other.everything(&other.graph(), &mut reversed);
+        prop_assert_eq!(&once, &reversed);
     }
 }
