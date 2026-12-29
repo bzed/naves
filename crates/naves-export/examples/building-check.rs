@@ -5467,11 +5467,10 @@ fn judge(dir: &Path, pictures: Option<&Path>) -> Result<()> {
                     if length <= 0.0 {
                         continue;
                     }
-                    let (on, away) = nearest_on_segment(at, a, b);
+                    let (_, away) = nearest_on_segment(at, a, b);
                     if best.as_ref().is_none_or(|(near, _)| away < *near) {
                         best = Some((away, ((b.0 - a.0) / length, (b.1 - a.1) / length)));
                     }
-                    let _ = on;
                 }
                 best.map(|(_, dir)| square_to(&rect, dir, SQUARE_DEG))
             });

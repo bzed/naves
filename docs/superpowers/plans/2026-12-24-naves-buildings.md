@@ -1003,9 +1003,31 @@ Task 21's Step 1 may now judge the time.
 
 ### Task 21: The town of Berchtesgaden
 
-- [ ] **Step 1:** `building-check judge <project>` prints the figures of section 8 of the spec: overlaps; farms and hamlets kept (≥ 80 %); landmarks placed (at least 65 % of the landmarks read: the study counted 116, the reader 162, as it also knows hotels and huts by `tourism` and named huts); towns with 14 to 17 % covered ground (≥ half); main buildings within 25 m of a small street in villages and towns square to it within 10° (≥ 80 %) and not with their back to it (≥ 90 %); and the time of the stage (≤ 20 s).
+- [x] **Step 1:** `building-check judge <project>` prints the figures of section 8 of the spec: overlaps; farms and hamlets kept (≥ 80 %); landmarks placed (at least 65 % of the landmarks read: the study counted 116, the reader 162, as it also knows hotels and huts by `tourism` and named huts); towns with 14 to 17 % covered ground (≥ half); main buildings within 25 m of a small street in villages and towns square to it within 10° (≥ 80 %) and not with their back to it (≥ 90 %); and the time of the stage (≤ 20 s).
 - [ ] **Step 2:** Build at 1:2 and 2048, run it. A figure that misses is worked on in the rule it comes from, with a test. Also run 1:1 and 1:3 (plan and place only): no overlap, no finding `building_check`.
-- [ ] **Step 3:** Pictures from above of the town, Schönau, Bischofswiesen and two villages: streets, houses with their entrances, dropped ones as outlines by reason. Show the maintainer. Note `docs/research/<date>-buildings-towns.md`; commit `docs: the first towns`.
+  Run; the misses are reported in `docs/research/2026-12-29-buildings-towns.md` and wait for the maintainer, as a rule
+  is not changed to make a figure look better.
+- [x] **Step 3:** Pictures from above of the town, Schönau, Bischofswiesen and two villages: streets, houses with their entrances, dropped ones as outlines by reason. Show the maintainer. Note `docs/research/<date>-buildings-towns.md`; commit `docs: the first towns`.
+
+As built (Task 21b, `building-check judge`): the tool builds the map once without the buildings, plans and places as
+`place` does, and prints one table of figure, value, goal and `ok`/`MISSES`, one line for every town and every village
+with its name, buildings read, chosen, standing and the share of its built-up ground that the chosen and the standing
+outlines cover, the split of every figure that misses (dropped by reason, moved by median and 90 %, standing by the part
+that placed it, and for the houses beside a street also the distance bands and the street of their own foot), the
+pictures from above in SVG and PNG (`--pictures <dir>`): the roads, water, rail and lots as built with their width, the
+houses filled by the part that placed them with a mark across every entrance, the buildings the choice left out as
+outlines in the colour of the reason and those it never took light and thin, Okabe and Ito's colours, a legend, a scale
+bar and north. No rule, no constant and no library behaviour changed.
+
+At 1:2 on the example: no fault, no overlap, no finding `building_check`; farms and hamlets 87 % (goal 80),
+landmarks 82 % (65), not with the back to the street 94 % (90), `place` 15.2 s (16.2 and 16.7 s in two other runs; the
+brief allows 20). It misses on the towns' ground
+(3 of 19 within 14 to 17 %, because half of what the choice keeps does not stand) and on the houses square to a small
+street (52 % against 80 %: the nearest small street is not always the house's own, and the houses the rows do not place
+keep their real direction — square to the stretch of their own foot it is 62 %). 1:1 and 1:3: no fault, no overlap, no
+finding `building_check` at either scale; the squares miss at 1:1 too (77 %). The 1:3 run needed an OpenStreetMap copy
+of its own, as the example's covers only the 1:2 area. Bischofswiesen is 100 m outside the example's northern edge and
+has no picture. See `docs/research/2026-12-29-buildings-towns.md`.
 
 ---
 
