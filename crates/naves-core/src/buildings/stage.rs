@@ -7,6 +7,8 @@
 //! The buildings the user put come first, by id: they stand exactly where the user put them, the ground under them is
 //! shaped up to a landmark's earth, and they are obstacles for all that follows. Then the groups are placed in the
 //! order of their lowest building id, each with [`place_group`]: what one group takes is an obstacle for the next.
+//! What no group finds a place for is tried once more over all of them, [`last_resort`] across a small road, after the
+//! last group: so a house of an early group takes no ground that a building of a later group needs for its own place.
 //!
 //! A building the user put with a model that is not in the catalogue is no building of ours: it stands as the game's
 //! own object, at the height of the terrain there, and nothing of the ground changes under it.
@@ -19,7 +21,7 @@ use super::ground::{
 };
 use super::group::is_landmark;
 use super::models::ModelSet;
-use super::place::{Build, Built, GroupItem, NoPlace, place_group};
+use super::place::{Build, Built, GroupItem, NoPlace, last_resort, place_group};
 use super::plan::{BuildingPlan, DropReason, Put};
 use super::read::ReadSites;
 use super::space::{Obstacle, Space};
@@ -310,6 +312,45 @@ fn standing_of(
     found
 }
 
+/// What became of one building: its parts where they stand, with how far they were moved from `wish`, or why it does
+/// not stand.
+fn took_place(
+    site: BuildingId,
+    wish: Point,
+    what: &Build<'_>,
+) -> Result<Vec<PlacedBuilding>, NoPlace> {
+    match what {
+        Build::Stands {
+            standing,
+            centre,
+            yaw,
+            seat,
+        } => {
+            let moved_m = (centre.0 - wish.0).hypot(centre.1 - wish.1);
+            Ok(standing_of(site, moved_m, standing, *centre, *yaw, seat))
+        }
+        Build::Dropped(why) => Err(*why),
+    }
+}
+
+/// The reason the report gives for a building without a place.
+const fn reason_of(why: NoPlace) -> DropReason {
+    match why {
+        NoPlace::Room => DropReason::NoRoom,
+        NoPlace::Ground => DropReason::NoHeight,
+    }
+}
+
+/// A building that found no place in its group, for the last resort over all groups.
+struct Left<'a> {
+    /// What it wants and what it may stand as, as its group began it: its first model and its turn.
+    item: GroupItem<'a>,
+    /// Its place among the sites.
+    site: usize,
+    /// Why its group said it does not stand.
+    why: NoPlace,
+}
+
 /// Places the chosen buildings on the ground as it is (design 6.7 to 6.9): the user's first, then the groups in the
 /// order of their lowest id.
 ///
@@ -348,6 +389,7 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
                 .min()
         })
     });
+    let mut left: Vec<Left<'_>> = Vec::new();
     for number in order {
         input.stop.check()?;
         let Some(group) = input.plan.groups.get(number) else {
@@ -413,29 +455,36 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
         if items.is_empty() {
             continue;
         }
-        let built = place_group(&items, &mut space, &mut ground, &set);
-        for ((item, &i), what) in items.iter().zip(&of_site).zip(built) {
+        let found = place_group(&items, &mut space, &mut ground, &set);
+        for ((item, &i), what) in items.iter().zip(&of_site).zip(found) {
             let Some(site) = sites.get(i) else {
                 continue;
             };
-            match what {
-                Build::Stands {
-                    standing,
-                    centre,
-                    yaw,
-                    seat,
-                } => {
-                    let moved_m = (centre.0 - item.item.wish.centre.0)
-                        .hypot(centre.1 - item.item.wish.centre.1);
-                    buildings.extend(standing_of(site.id, moved_m, &standing, centre, yaw, &seat));
-                }
-                Build::Dropped(why) => dropped.push((
-                    site.id,
-                    match why {
-                        NoPlace::Room => DropReason::NoRoom,
-                        NoPlace::Ground => DropReason::NoHeight,
-                    },
-                )),
+            match took_place(site.id, item.item.wish.centre, &what) {
+                Ok(parts) => buildings.extend(parts),
+                // a building without a place is tried once more, over all the groups of the map, before it is dropped
+                Err(why) => left.push(Left {
+                    item: item.clone(),
+                    site: i,
+                    why,
+                }),
+            }
+        }
+    }
+    // the last resort over all groups at once, so that a house of an early group does not take the ground a building
+    // of a later group needs for its own place (design 6.7, rule 3)
+    if !left.is_empty() {
+        input.stop.check()?;
+        let wishes: Vec<GroupItem<'_>> = left.iter().map(|one| one.item.clone()).collect();
+        let placed = last_resort(&wishes, &mut space, &mut ground, &set, input.stop)?;
+        for (one, what) in left.iter().zip(placed) {
+            let Some(site) = sites.get(one.site) else {
+                continue;
+            };
+            match took_place(site.id, one.item.item.wish.centre, &what) {
+                Ok(parts) => buildings.extend(parts),
+                // the reason its own group gave it: the last resort does not change it
+                Err(_) => dropped.push((site.id, reason_of(one.why))),
             }
         }
     }

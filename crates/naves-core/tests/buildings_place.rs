@@ -16,10 +16,11 @@ use naves_core::buildings::{
     Build, BuildingModel, Built, Category, Entrance, EntranceKind, Fate, Ground, GroupItem, Item,
     LANDMARK_REACH_M, LEFT_M, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, ModelSet, NoPlace, Obstacle,
     PalaceSize, Part, REACH_M, Shape, Space, Style, WhyDropped, best_yaw, check, footprint, fronts,
-    palace_places, palace_shape, place_group, spread, zero_at,
+    last_resort, palace_places, palace_shape, place_group, spread, zero_at,
 };
 use naves_core::flat::{Point, Rect, overlap_area, push};
 use naves_core::heightmap::Heightmap;
+use naves_core::stop::Stop;
 use naves_core::surround::{BuiltLine, KeepKind, KeptShape, LineKind, Outline, Surroundings};
 
 #[path = "common/buildings.rs"]
@@ -1311,6 +1312,34 @@ fn a_house_never_crosses_a_main_road() {
 
 // ---- an ordinary building across a small road (design 6.7, rule 3, the last resort) ----
 
+/// [`place_group`] for one group and then [`last_resort`] over what is left of it, as the stage does for the whole map
+/// after all its groups: the fates in the order of the items.
+fn place_all<'a>(
+    items: &[GroupItem<'a>],
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+    set: &ModelSet<'a>,
+) -> Vec<Build<'a>> {
+    let mut built = place_group(items, space, ground, set);
+    let mut left: Vec<GroupItem<'a>> = Vec::new();
+    let mut at: Vec<usize> = Vec::new();
+    for (i, one) in built.iter().enumerate() {
+        if matches!(one, Build::Dropped(_))
+            && let Some(item) = items.get(i)
+        {
+            left.push(item.clone());
+            at.push(i);
+        }
+    }
+    let placed = last_resort(&left, space, ground, set, &Stop::NEVER).unwrap();
+    for (one, i) in placed.into_iter().zip(at) {
+        if let Some(slot) = built.get_mut(i) {
+            *slot = one;
+        }
+    }
+    built
+}
+
 /// [`north_side_is_a_lot`] with the road a main one.
 fn north_side_is_a_lot_across_a_main_road() -> Surroundings {
     let mut around = north_side_is_a_lot();
@@ -1359,7 +1388,7 @@ fn a_house_crosses_a_small_road_when_nothing_else_is_left() {
         80.0,
     )];
     let mut space = before.clone();
-    let built = place_group(&items, &mut space, &mut ground, &set);
+    let built = place_all(&items, &mut space, &mut ground, &set);
     let Some((p, yaw)) = stood(&built[0]) else {
         panic!("the house stands nowhere: {:?}", built[0]);
     };
@@ -1402,7 +1431,7 @@ fn a_house_with_a_place_on_its_side_stays_there() {
         80.0,
     )];
     let mut space = before.clone();
-    let built = place_group(&items, &mut space, &mut ground, &set);
+    let built = place_all(&items, &mut space, &mut ground, &set);
     let Some((p, yaw)) = stood(&built[0]) else {
         panic!("the house stands nowhere: {:?}", built[0]);
     };
@@ -1439,7 +1468,7 @@ fn crossing_takes_no_ground_from_the_others() {
     let house = group_item(1, house_at(100.0, 59.5), &models[0], REACH_M, 80.0);
     let mut ground = Ground::new(&hm, &free_ground(&hm));
     let mut space = before.clone();
-    let built = place_group(&[big.clone(), house.clone()], &mut space, &mut ground, &set);
+    let built = place_all(&[big.clone(), house.clone()], &mut space, &mut ground, &set);
     // what stands without the crossing house is the same, to the bit
     let mut alone_ground = Ground::new(&hm, &free_ground(&hm));
     let mut alone_space = before.clone();
@@ -1688,7 +1717,7 @@ fn the_group_does_not_depend_on_the_order() {
         let sites: Vec<usize> = chosen.iter().map(|g| g.item.site).collect();
         let mut ground = Ground::new(&hm, &free_ground(&hm));
         let mut space = Space::new(&around, MAP);
-        let built = place_group(&chosen, &mut space, &mut ground, &set);
+        let built = place_all(&chosen, &mut space, &mut ground, &set);
         let mut out: Vec<(usize, String)> = sites
             .into_iter()
             .zip(built.iter().map(|build| match build {

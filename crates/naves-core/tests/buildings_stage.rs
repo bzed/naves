@@ -1265,3 +1265,76 @@ fn a_landmark_across_the_road_is_placed_and_its_driveway_leads_to_its_place() {
     assert!(placed(&kept_built, BuildingId::Way(1))[0].moved_m < 0.01);
     assert_eq!(kept_plan.changes.driveways, plan.changes.driveways);
 }
+
+// --- the last resort over all groups (design 6.7, rule 3)
+
+/// A rectangle of `from` to `to`, as a lot.
+fn a_lot(from: (f64, f64), to: (f64, f64)) -> naves_core::surround::KeptShape {
+    kept(
+        KeepKind::Lot,
+        Outline::Ring {
+            outer: vec![from, (to.0, from.1), to, (from.0, to.1)],
+            holes: Vec::new(),
+        },
+    )
+}
+
+/// A small road along y = 1000 with a lot over all of its north side, and a lot over its south side but a pocket 20 m a
+/// side around (994, 985) that holds one house of 10 by 8 m and nothing else.
+fn a_pocket_south_of_a_small_road(bed: &mut Bed) -> &mut Bed {
+    bed.road(9, "residential", &[(800.0, 1000.0), (1200.0, 1000.0)]);
+    // north of the road, deeper than the reach of a single building, so that there is no place of one's own there
+    bed.around
+        .kept
+        .push(a_lot((850.0, 1003.5), (1150.0, 1150.0)));
+    // south of it, everything but the pocket
+    bed.around.kept.push(a_lot((850.0, 900.0), (984.0, 996.5)));
+    bed.around
+        .kept
+        .push(a_lot((1004.0, 900.0), (1150.0, 996.5)));
+    bed.around.kept.push(a_lot((984.0, 900.0), (1004.0, 975.0)));
+    bed.around.kept.push(a_lot((984.0, 995.0), (1004.0, 996.5)));
+    bed
+}
+
+#[test]
+fn a_house_of_an_early_group_does_not_take_the_place_of_a_later_group() {
+    // the group of id 1 has no place on its own side of the road: the nearest one across it is the only place of the
+    // house of the group of id 2, which is placed after it
+    let mut bed = Bed::new();
+    a_pocket_south_of_a_small_road(&mut bed);
+    // due north of the later house, 58 m away, so that the pocket is on one of the rings of the early one
+    bed.house(1, (994.0, 1043.5), 10.0, 8.0);
+    bed.house(2, (994.0, 985.5), 10.0, 8.0);
+    let (plan, built) = bed.built();
+    assert_eq!(plan.groups.len(), 2, "two groups");
+    let later = placed(&built, BuildingId::Way(2));
+    assert_eq!(later.len(), 1, "the later house: {:?}", built.dropped);
+    assert!(later[0].moved_m < 1e-9, "{:?}", later[0]);
+    assert!(
+        (later[0].at.0 - 994.0).abs() < 1e-9 && (later[0].at.1 - 985.5).abs() < 1e-9,
+        "{:?}",
+        later[0]
+    );
+    // the early house does not stand, and it keeps the reason its own group gave it
+    assert!(
+        placed(&built, BuildingId::Way(1)).is_empty(),
+        "{:?}",
+        placed(&built, BuildingId::Way(1))
+    );
+    assert_eq!(
+        why_dropped(&built, BuildingId::Way(1)),
+        Some(DropReason::NoRoom)
+    );
+    // and the house that stands without it is the same, field by field
+    let mut alone = Bed::new();
+    a_pocket_south_of_a_small_road(&mut alone);
+    alone.house(2, (994.0, 985.5), 10.0, 8.0);
+    let (_, only) = alone.built();
+    assert_eq!(only.buildings.len(), 1, "{:?}", only.dropped);
+    assert_eq!(built.buildings, only.buildings);
+    // nobody stands twice
+    let mut ids: Vec<BuildingId> = built.buildings.iter().map(|b| b.id).collect();
+    ids.dedup();
+    assert_eq!(ids.len(), built.buildings.len());
+}

@@ -13,9 +13,9 @@
 //! aeroways and forest things. [`Space::take`] adds the buildings placed so far and the ground in front of their
 //! doors.
 //!
-//! The road as a line that nothing is moved across is every road strip and every road [`BuiltLine::built`], so also
-//! the bridges. The line of a main road is never crossed by a building, the one of a small road only as the very last
-//! resort of the placement: [`Space::crosses_main_road`] tells the two apart.
+//! The road as a line that a building is not moved across is every road strip and every road [`BuiltLine::built`], so
+//! also the bridges. [`Space::crosses_road`] answers for all of them, [`Space::crosses_main_road`] for the main ones
+//! alone: the placement lets a building across a small road only, and a landmark across a main one as well.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -411,7 +411,8 @@ impl Space {
     }
 
     /// Whether the move from `from` to `to` goes over the centre line of a **main** road, from one side of it to the
-    /// other: that line is no barrier a building may cross, while a small road's is one as the very last resort.
+    /// other. Asked where a building may go across a small road but over no main one; a landmark is the exception its
+    /// caller makes, not this.
     #[must_use]
     pub fn crosses_main_road(&self, from: Point, to: Point) -> bool {
         self.crosses(from, to, |main| main)

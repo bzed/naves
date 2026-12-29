@@ -12,12 +12,12 @@
 //! The first round is [`spread`] on the ground before the group, so that the buildings do not refuse each other for
 //! ground they will take: that is what the caller would do on its own.
 //!
-//! A building never stands on the other side of the centre line of a **main** road. A small road's is crossed only
-//! when nothing else is left: a landmark for which no place of its own is found, with any of the models it may stand
-//! as, takes the nearest place across a road before the others of its group are placed, as they would take that ground
-//! otherwise; and a building that is still without a place when every round and every step is through takes the
-//! nearest one across a small road, with the space and the ground as the buildings that stand left them
-//! ([`across_the_road`]).
+//! A building stays on its own side of a road, but for two exceptions. A **landmark** for which no place of its own is
+//! found, with any of the models it may stand as, takes the nearest place across **any** road, a main one too, before
+//! the others of its group are placed, as they would take that ground otherwise ([`across_the_road`]). And the
+//! buildings that are left when every group of the map has been placed take the nearest place across a **small** road,
+//! with the space and the ground as the buildings that stand left them ([`last_resort`], which the stage calls once,
+//! after its loop over the groups).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -29,6 +29,7 @@ use super::space::Space;
 use super::spread::{Cross, Fate, Item, WhyDropped, nearest, spread};
 use super::{BuildingModel, Part, Shape};
 use crate::flat::{Point, Rect};
+use crate::stop::{Stop, Stopped};
 
 /// How often the buildings without a place are spread again among what is taken.
 const ROUNDS: usize = 4;
@@ -392,13 +393,62 @@ enum OwnSide {
     Take,
 }
 
-/// The buildings of `which` that find no place on their own side take the nearest one across a road that `cross`
-/// allows, and stand there at once, as a round takes a seat: the more important first.
+/// One building of `at` that finds no place on its own side takes the nearest one across a road that `cross` allows,
+/// and stands there at once, as a round takes a seat. `own_side` says what a place on its own side is worth.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the state of the group as it stands: what stands where, and what may still be placed"
+)]
+fn across_one<'a>(
+    at: usize,
+    items: &[GroupItem<'a>],
+    built: &mut [Option<Built<'a>>],
+    yaw: &mut [f64],
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+    out: &mut [Option<Build<'a>>],
+    set: &ModelSet<'a>,
+    cross: Cross,
+    own_side: OwnSide,
+) {
+    let Some(g) = items.get(at) else {
+        return;
+    };
+    let own = yaw.get(at).copied().unwrap_or(g.yaw);
+    let found = match find_place(g, own, space, ground, set, Cross::NoRoad) {
+        // a place on its own side: nobody crosses
+        Some(found) if own_side == OwnSide::Take => found,
+        Some(_) => return,
+        None => {
+            let Some(across) = find_place(g, own, space, ground, set, cross) else {
+                return;
+            };
+            across
+        }
+    };
+    let (picked, turn, p) = found;
+    let Some(taken) = take_seat(g, &picked, p, turn, space, ground) else {
+        return;
+    };
+    if let (Some(was), Some(turn_slot), Some(build)) =
+        (built.get_mut(at), yaw.get_mut(at), out.get_mut(at))
+    {
+        *was = Some(picked.clone());
+        *turn_slot = turn;
+        *build = Some(Build::Stands {
+            standing: picked,
+            centre: p,
+            yaw: turn,
+            seat: taken,
+        });
+    }
+}
+
+/// The landmarks of `which` that find no place on their own side take the nearest one across any road, and stand there
+/// at once, as a round takes a seat: the more important first (design 6.7, rule 3).
 ///
-/// A landmark comes this way before the other buildings of its group, so that it takes that ground first, and across
-/// any road (design 6.7, rule 3): where a place of its own is found nothing happens and the rounds place it as before.
-/// The buildings that are left when all rounds and steps are through come this way last, across a small road only, and
-/// [`OwnSide::Take`] takes the place on their own side that such a search may find, as nothing else will place them.
+/// A landmark comes this way before the other buildings of its group, so that it takes that ground first. Where a place
+/// of its own is found, nothing happens and the rounds place it as before.
 #[expect(
     clippy::too_many_arguments,
     reason = "the state of the group as it stands: what stands where, and what may still be placed"
@@ -411,71 +461,65 @@ fn across_the_road<'a>(
     ground: &mut Ground<'_>,
     out: &mut [Option<Build<'a>>],
     set: &ModelSet<'a>,
-    cross: Cross,
     which: &[usize],
-    own_side: OwnSide,
 ) {
     for at in worth_order(items, which) {
-        let Some(g) = items.get(at) else {
-            continue;
-        };
-        let own = yaw.get(at).copied().unwrap_or(g.yaw);
-        let found = match find_place(g, own, space, ground, set, Cross::NoRoad) {
-            // a place on its own side: nobody crosses
-            Some(found) if own_side == OwnSide::Take => found,
-            Some(_) => continue,
-            None => {
-                let Some(across) = find_place(g, own, space, ground, set, cross) else {
-                    continue;
-                };
-                across
-            }
-        };
-        let (picked, turn, p) = found;
-        let Some(taken) = take_seat(g, &picked, p, turn, space, ground) else {
-            continue;
-        };
-        if let (Some(was), Some(turn_slot), Some(build)) =
-            (built.get_mut(at), yaw.get_mut(at), out.get_mut(at))
-        {
-            *was = Some(picked.clone());
-            *turn_slot = turn;
-            *build = Some(Build::Stands {
-                standing: picked,
-                centre: p,
-                yaw: turn,
-                seat: taken,
-            });
-        }
+        across_one(
+            at,
+            items,
+            built,
+            yaw,
+            space,
+            ground,
+            out,
+            set,
+            Cross::AnyRoad,
+            OwnSide::Rounds,
+        );
     }
 }
 
-/// What is still without a place when every round and every step is through takes the nearest one across a small road,
-/// with the space and the ground as the buildings that stand left them (design 6.7, rule 3: the very last resort).
-fn last_resort<'a>(
+/// The buildings that find no place in their group take the nearest one across a small road, after every group of the
+/// map is placed: one `Build` for each item, in their order (design 6.7, rule 3, the very last resort).
+///
+/// It runs over all groups at once, so that a building of an early group does not take the ground a building of a later
+/// group needs for its own place: nobody that stands without it moves or changes. The more important first, each with
+/// the space and the ground as the ones before it left them, tried with its first model and then with its stand-ins.
+/// A building that finds no place here does not stand; the caller keeps the reason its group gave it.
+///
+/// # Errors
+///
+/// [`Stopped`] once `stop` was asked, before each building.
+pub fn last_resort<'a>(
     items: &[GroupItem<'a>],
-    built: &mut [Option<Built<'a>>],
-    yaw: &mut [f64],
     space: &mut Space,
     ground: &mut Ground<'_>,
-    out: &mut [Option<Build<'a>>],
     set: &ModelSet<'a>,
-) {
-    let left: Vec<usize> = (0..items.len())
-        .filter(|&at| !matches!(out.get(at), Some(Some(Build::Stands { .. }))))
-        .collect();
-    across_the_road(
-        items,
-        built,
-        yaw,
-        space,
-        ground,
-        out,
-        set,
-        Cross::SmallRoads,
-        &left,
-        OwnSide::Take,
-    );
+    stop: &Stop,
+) -> Result<Vec<Build<'a>>, Stopped> {
+    let mut built: Vec<Option<Built<'a>>> = items.iter().map(|g| Some(g.built.clone())).collect();
+    let mut yaw: Vec<f64> = items.iter().map(|g| g.yaw).collect();
+    let mut out: Vec<Option<Build<'a>>> = (0..items.len()).map(|_| None).collect();
+    let all: Vec<usize> = (0..items.len()).collect();
+    for at in worth_order(items, &all) {
+        stop.check()?;
+        across_one(
+            at,
+            items,
+            &mut built,
+            &mut yaw,
+            space,
+            ground,
+            &mut out,
+            set,
+            Cross::SmallRoads,
+            OwnSide::Take,
+        );
+    }
+    Ok(out
+        .into_iter()
+        .map(|one| one.unwrap_or(Build::Dropped(NoPlace::Room)))
+        .collect())
 }
 
 /// Places the buildings of one group on the ground as it is and in the space as it is, and holds both to what stands
@@ -493,10 +537,9 @@ fn last_resort<'a>(
 /// smaller than that of the model chosen first, the largest first — design 6.5, Ruling 63 and 64), turned again with
 /// [`best_yaw`] at its wish, one round each, until the list is through; a building whose list is through is only tried
 /// again when the round before has taken ground. A palace takes a part less, then the small one instead
-/// ([`smaller_palace`]). The model the caller chose first is not checked. What is still without a place after all
-/// that takes the nearest place within its reach across a small road, tried with its first model and then its stand-ins,
-/// with the space and the ground as they then are, the more important first — never across a main road. Nothing that
-/// stands without this last resort moves or changes by it, as it runs after everything else.
+/// ([`smaller_palace`]). The model the caller chose first is not checked. What is still without a place is no business
+/// of this function: [`last_resort`] takes those of all groups of the map at once, after every group is placed, so that
+/// a building of an early group does not take the ground a building of a later group needs for its own place.
 ///
 /// An item without a shape, or one whose model is no numbers, is dropped, as in [`spread`].
 #[must_use]
@@ -524,16 +567,7 @@ pub fn place_group<'a>(
         .filter(|&at| items.get(at).is_some_and(|g| g.landmark))
         .collect();
     across_the_road(
-        items,
-        &mut built,
-        &mut yaw,
-        space,
-        ground,
-        &mut out,
-        set,
-        Cross::AnyRoad,
-        &landmarks,
-        OwnSide::Rounds,
+        items, &mut built, &mut yaw, space, ground, &mut out, set, &landmarks,
     );
     let mut pending = worth_order(items, &all);
     // what stands already is not asked again
@@ -596,7 +630,6 @@ pub fn place_group<'a>(
             left
         };
     }
-    last_resort(items, &mut built, &mut yaw, space, ground, &mut out, set);
     out.into_iter()
         .map(|one| one.unwrap_or(Build::Dropped(NoPlace::Room)))
         .collect()
