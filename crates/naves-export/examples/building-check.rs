@@ -116,8 +116,8 @@ use naves_core::buildings::{
     MOVE_MAX_M, ModelSet, NoHeight, Obstacle, Part, PlaceInput, Placed, PlacedBuilding, PlanInput,
     ReadSites, Role, Seat, SideId, Site, Space, Standing, UserSites, apart_m, best_yaw,
     built_up_m2, category, check, check_built, choose, feet, fits, footprint, groups, groups_at,
-    held_ground, name_of, place, plan, provisional, read_sites, roles, shorter, smaller, stand_ins,
-    touching, whole, zero_at,
+    held_ground, name_of, place, plan, provisional, read_sites, roles, settle, shorter, smaller,
+    stand_ins, touching, whole, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::checks::PieceCheck;
@@ -126,7 +126,7 @@ use naves_core::edits::apply::apply_way_edits;
 use naves_core::edits::ways::WayEdits;
 use naves_core::features::{Feature, FeatureKind, road_features, small_streets};
 use naves_core::fill::rng::hash_of;
-use naves_core::flat::{Point, Rect, hull, segment_distance};
+use naves_core::flat::{Point, Rect, hull, push, segment_distance};
 use naves_core::heightmap::{Heightmap, MapGeo, build_heightmap};
 use naves_core::lot::LotArea;
 use naves_core::lot::areas;
@@ -3015,34 +3015,154 @@ struct ChoiceInput<'a> {
     seed: u64,
 }
 
-/// What the choice made of one village or town.
-struct Kept {
-    kind: GroupKind,
-    /// How many buildings of the group are members at all, and of each part, before the choice.
-    members: usize,
-    /// The built-up ground the budget is measured on, in square metres of the map.
-    ground: f64,
-    /// What the budget of the group is, in square metres of the map.
-    budget: f64,
+/// What one stage of design 6.4 keeps of a group.
+#[derive(Default)]
+struct Stage {
+    /// Buildings that stay of all there are, by role.
     main: (usize, usize),
     landmarks: (usize, usize),
     sheds: (usize, usize),
-    /// The real ground of the buildings before and after the choice, in square metres.
+    /// What those that stay cover, in square metres of the map: landmarks, main buildings, outbuildings.
+    ground: (f64, f64, f64),
+    /// The real ground of the main buildings that stay, in square metres.
+    real_main: f64,
+    /// How many sides had a main building or a landmark and have none left.
+    emptied: usize,
+}
+
+impl Stage {
+    fn covered(&self, ground: f64) -> f64 {
+        share(self.ground.0 + self.ground.1 + self.ground.2, ground)
+    }
+}
+
+/// What one stage kept of the candidates of a group.
+fn keep_stage(sites: &[Site], cands: &[Candidate], keeps: &[bool]) -> Stage {
+    let mut stage = Stage::default();
+    for (at, cand) in cands.iter().enumerate() {
+        let stays = keeps.get(at).copied().unwrap_or(false);
+        let count = match cand.role {
+            Role::Main => &mut stage.main,
+            Role::Landmark => &mut stage.landmarks,
+            Role::Outbuilding => &mut stage.sheds,
+        };
+        count.1 += 1;
+        if !stays {
+            continue;
+        }
+        count.0 += 1;
+        let half = cand.outline.half;
+        let area = 4.0 * half.0 * half.1;
+        match cand.role {
+            Role::Main => {
+                stage.ground.1 += area;
+                stage.real_main += sites.get(cand.site).map_or(0.0, |site| site.area_m2);
+            }
+            Role::Landmark => stage.ground.0 += area,
+            Role::Outbuilding => stage.ground.2 += area,
+        }
+    }
+    // the sides that had somebody and have nobody any more
+    let mut per_side: BTreeMap<Option<(String, bool)>, (usize, usize)> = BTreeMap::new();
+    for (at, cand) in cands.iter().enumerate() {
+        if cand.role == Role::Outbuilding {
+            continue;
+        }
+        let key = cand
+            .foot
+            .as_ref()
+            .map(|foot| (foot.side.stretch.clone(), foot.side.left));
+        let entry = per_side.entry(key).or_default();
+        entry.0 += 1;
+        entry.1 += usize::from(keeps.get(at).copied().unwrap_or(false));
+    }
+    stage.emptied = per_side
+        .values()
+        .filter(|&&(all, kept)| all > 0 && kept == 0)
+        .count();
+    stage
+}
+
+/// Why a group that is over its budget is over it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Over {
+    /// The landmarks alone cover more than the budget.
+    Landmarks,
+    /// Nobody stands within 10 m of the main buildings that may go any more.
+    Loose,
+    /// Neither: something else holds the rest, a side too short or a place taken.
+    Other,
+}
+
+/// Whether a side has main buildings that may go and none of them stands within 10 m of another building that stays
+/// (rule 2), which is what stops the thinning of that side.
+fn loose_side(cands: &[Candidate], keeps: &[bool]) -> bool {
+    let stays = |i: usize| keeps.get(i).copied().unwrap_or(false);
+    let mut sides: BTreeMap<Option<(String, bool)>, (usize, bool)> = BTreeMap::new();
+    for (i, one) in cands.iter().enumerate() {
+        if !stays(i) || one.role != Role::Main || one.wanted {
+            continue;
+        }
+        let crowded = cands.iter().enumerate().any(|(j, other)| {
+            j != i
+                && stays(j)
+                && other.role != Role::Outbuilding
+                && apart(&one.outline, &other.outline) <= 10.0
+        });
+        let key = one
+            .foot
+            .as_ref()
+            .map(|foot| (foot.side.stretch.clone(), foot.side.left));
+        let entry = sides.entry(key).or_default();
+        entry.0 += 1;
+        entry.1 |= crowded;
+    }
+    sides.values().any(|&(mains, any)| mains > 0 && !any)
+}
+
+/// The gap between two outlines at their scaled places, in metres; 0 when they touch or one holds the other.
+fn apart(a: &Rect, b: &Rect) -> f64 {
+    if push(a, b, 0.0).is_some() {
+        return 0.0;
+    }
+    let mut least = f64::INFINITY;
+    for corner in a.corners() {
+        least = least.min(b.distance(corner));
+    }
+    for corner in b.corners() {
+        least = least.min(a.distance(corner));
+    }
+    least
+}
+
+/// What the choice and the handing out made of one village or town.
+struct Kept {
+    kind: GroupKind,
+    /// How many buildings of the group are members at all.
+    members: usize,
+    /// The built-up ground the budget is measured on, and the budget itself, in square metres of the map.
+    ground: f64,
+    budget: f64,
+    /// What the choice and then the handing out keep.
+    chosen: Stage,
+    settled: Stage,
+    /// The real ground of all main buildings of the group, in square metres, for the average.
+    real_main: f64,
+    /// The real ground of all its buildings before any choice.
     real_before: f64,
-    real_after: f64,
-    /// What the outlines of those that stay cover, in square metres of the map.
-    outline_after: f64,
     /// How many sides of the group the fronts and gaps of all its buildings are too long for, and by how much in all.
     over: Vec<f64>,
     /// How many main buildings and landmarks got no model and are measured with their real rectangle.
     without_model: usize,
+    /// Why it is over its budget, if it is.
+    why: Option<Over>,
 }
 
-/// The choice of design 6.4 for one group: the candidates, then what `choose` kept of them.
+/// The choice of design 6.4 for one group, as the plan makes it: `choose`, then `settle` with the same sides.
 fn kept_of(input: &ChoiceInput<'_>, group: &Group) -> Kept {
     let mut cands: Vec<Candidate> = Vec::new();
     let mut without_model = 0;
-    let (mut real_before, mut members) = (0.0, 0_usize);
+    let (mut real_before, mut real_main, mut members) = (0.0, 0.0, 0_usize);
     for &i in &group.members {
         let (Some(site), Some(role)) = (input.sites.get(i), input.roles.get(i)) else {
             continue;
@@ -3059,6 +3179,9 @@ fn kept_of(input: &ChoiceInput<'_>, group: &Group) -> Kept {
             .map(|model| model.shape.rect);
         if shape.is_none() {
             without_model += 1;
+        }
+        if *role == Role::Main {
+            real_main += site.area_m2;
         }
         // the model at the place of the real building, turned the way the building is
         let rect = shape.unwrap_or(site.rect);
@@ -3083,26 +3206,15 @@ fn kept_of(input: &ChoiceInput<'_>, group: &Group) -> Kept {
     let ground = built_up_m2(input.sites, &group.members, &|_| false);
     let budget = input.density * ground;
     let chosen = choose(&cands, input.sites, budget, input.side_len, MIN_GAP_M);
-    let (mut main, mut landmarks, mut sheds) = ((0, 0), (0, 0), (0, 0));
-    let (mut real_after, mut outline_after) = (0.0, 0.0);
-    for (at, cand) in cands.iter().enumerate() {
-        let stays = chosen.get(at).copied().unwrap_or(false);
-        let count = match cand.role {
-            Role::Main => &mut main,
-            Role::Landmark => &mut landmarks,
-            Role::Outbuilding => &mut sheds,
-        };
-        count.1 += 1;
-        if !stays {
-            continue;
-        }
-        count.0 += 1;
-        let half = cand.outline.half;
-        outline_after += 4.0 * half.0 * half.1;
-        if let Some(site) = input.sites.get(cand.site) {
-            real_after += site.area_m2;
-        }
-    }
+    let mut settled = chosen.clone();
+    settle(
+        &mut settled,
+        &cands,
+        input.sites,
+        budget,
+        input.side_len,
+        MIN_GAP_M,
+    );
     // the sides of the group, and how much too long their fronts and gaps are before the choice
     let mut sides: BTreeMap<SideId, Vec<f64>> = BTreeMap::new();
     for cand in &cands {
@@ -3126,20 +3238,87 @@ fn kept_of(input: &ChoiceInput<'_>, group: &Group) -> Kept {
             over.push(total - len);
         }
     }
+    let after = keep_stage(input.sites, &cands, &settled);
+    let why = if after.ground.0 + after.ground.1 + after.ground.2 > budget {
+        if after.ground.0 >= budget {
+            Some(Over::Landmarks)
+        } else if loose_side(&cands, &settled) {
+            Some(Over::Loose)
+        } else {
+            Some(Over::Other)
+        }
+    } else {
+        None
+    };
     Kept {
         kind: group.kind,
         members,
         ground,
         budget,
-        main,
-        landmarks,
-        sheds,
+        chosen: keep_stage(input.sites, &cands, &chosen),
+        settled: after,
+        real_main,
         real_before,
-        real_after,
-        outline_after,
         over,
         without_model,
+        why,
     }
+}
+
+/// What one stage of the choice kept of these groups, in all and in the medians.
+fn print_stage(title: &str, of: &[&Kept], stage_of: fn(&Kept) -> &Stage) {
+    let real_main: f64 = of.iter().map(|one| one.real_main).sum();
+    let (mut main, mut mark, mut shed) = ((0, 0), (0, 0), (0, 0));
+    let (mut by_mark, mut by_main, mut by_shed) = (0.0, 0.0, 0.0);
+    let (mut emptied, mut real) = (0, 0.0);
+    let mut covered: Vec<f64> = Vec::new();
+    let mut kept_share: Vec<f64> = Vec::new();
+    for one in of {
+        let some = stage_of(one);
+        for (into, part) in [
+            (&mut main, some.main),
+            (&mut mark, some.landmarks),
+            (&mut shed, some.sheds),
+        ] {
+            into.0 += part.0;
+            into.1 += part.1;
+        }
+        by_mark += some.ground.0;
+        by_main += some.ground.1;
+        by_shed += some.ground.2;
+        emptied += some.emptied;
+        real += some.real_main;
+        covered.push(some.covered(one.ground));
+        kept_share.push(share(some.real_main, one.real_main));
+    }
+    covered.sort_by(f64::total_cmp);
+    kept_share.sort_by(f64::total_cmp);
+    let areas = by_mark + by_main + by_shed;
+    println!(
+        "  {title}: main buildings {} of {}, landmarks {} of {}, outbuildings {} of {}; real main ground {real:.0} of {real_main:.0} m² ({:.0} %, median {:.0} %)",
+        main.0,
+        main.1,
+        mark.0,
+        mark.1,
+        shed.0,
+        shed.1,
+        share(real, real_main),
+        median(&kept_share)
+    );
+    println!(
+        "     covered: median {:.1} % of the built-up ground, 10 % {:.1} %, 90 % {:.1} %; of that ground are landmarks {:.0} %, main buildings {:.0} %, outbuildings {:.0} %",
+        median(&covered),
+        nearest_rank(&covered, 10),
+        nearest_rank(&covered, 90),
+        share(by_mark, areas),
+        share(by_main, areas),
+        share(by_shed, areas)
+    );
+    println!(
+        "     a main building that stays covers {:.0} m² of the map against {:.0} m² of real ground of all of them; sides that had somebody and have nobody left: {emptied}",
+        by_main / f64::from(u32::try_from(main.0).unwrap_or(u32::MAX)).max(1.0),
+        real_main / f64::from(u32::try_from(main.1).unwrap_or(u32::MAX)).max(1.0)
+    );
 }
 
 /// A share as a percentage, 0 for no ground at all.
@@ -3151,7 +3330,7 @@ fn share(part: f64, whole: f64) -> f64 {
     }
 }
 
-/// What the choice of design 6.4 keeps of the villages and towns, by kind of group and for the ten largest.
+/// What the choice and the handing out keep of the villages and towns, by kind of group and for the ten largest.
 fn print_choice(input: &ChoiceInput<'_>) {
     let started = Instant::now();
     let mut kept: Vec<Kept> = Vec::new();
@@ -3162,7 +3341,7 @@ fn print_choice(input: &ChoiceInput<'_>) {
         kept.push(kept_of(input, group));
     }
     println!(
-        "\nthe choice of design 6.4 at a density of {:.3}, with the provisional models, in {:.3} s:",
+        "\nthe choice of design 6.4 at a density of {:.3}, with the provisional models, and then the handing out, in {:.3} s:",
         input.density,
         started.elapsed().as_secs_f64()
     );
@@ -3171,72 +3350,64 @@ fn print_choice(input: &ChoiceInput<'_>) {
         if of.is_empty() {
             continue;
         }
-        let mut main = (0_usize, 0_usize);
-        let mut landmarks = (0_usize, 0_usize);
-        let mut sheds = (0_usize, 0_usize);
-        let (mut members, mut without, mut over_sides, mut over_m) =
-            (0_usize, 0_usize, 0_usize, 0.0);
-        let (mut real_before, mut real_after) = (0.0, 0.0);
-        let mut covered: Vec<f64> = Vec::new();
-        let mut kept_share: Vec<f64> = Vec::new();
+        let groups = of.len();
+        let members: usize = of.iter().map(|one| one.members).sum();
+        let without: usize = of.iter().map(|one| one.without_model).sum();
+        let over_sides: usize = of.iter().map(|one| one.over.len()).sum();
+        let over_m: f64 = of.iter().flat_map(|one| one.over.iter().copied()).sum();
+        let real_before: f64 = of.iter().map(|one| one.real_before).sum();
+        let budget: f64 = of.iter().map(|one| one.budget).sum();
+        let mut why = [0_usize; 3];
         for one in &of {
-            for (into, part) in [
-                (&mut main, one.main),
-                (&mut landmarks, one.landmarks),
-                (&mut sheds, one.sheds),
-            ] {
-                into.0 += part.0;
-                into.1 += part.1;
+            match one.why {
+                Some(Over::Landmarks) => why[0] += 1,
+                Some(Over::Loose) => why[1] += 1,
+                Some(Over::Other) => why[2] += 1,
+                None => {}
             }
-            members += one.members;
-            without += one.without_model;
-            over_sides += one.over.len();
-            over_m += one.over.iter().sum::<f64>();
-            real_before += one.real_before;
-            real_after += one.real_after;
-            covered.push(share(one.outline_after, one.ground));
-            kept_share.push(share(one.real_after, one.real_before));
         }
-        covered.sort_by(f64::total_cmp);
-        kept_share.sort_by(f64::total_cmp);
-        let (groups, main_kept, main_all) = (of.len(), main.0, main.1);
-        let (mark_kept, mark_all) = (landmarks.0, landmarks.1);
-        let (shed_kept, shed_all) = (sheds.0, sheds.1);
         println!(
-            "{kind:?}: {groups} groups, {members} buildings. Main buildings {main_kept} of {main_all} stay, landmarks {mark_kept} of {mark_all}, outbuildings {shed_kept} of {shed_all}; the real ground {real_after:.0} of {real_before:.0} m² ({:.0} %, median {:.0} %)",
-            share(real_after, real_before),
-            median(&kept_share)
+            "{kind:?}: {groups} groups, {members} buildings, real ground {real_before:.0} m², budget {budget:.0} m²"
         );
+        print_stage("after the choice", &of, |one| &one.chosen);
+        print_stage("after the handing out", &of, |one| &one.settled);
         println!(
-            "   covered after: median {:.1} % of the built-up ground, 90 % {:.1} %, most {:.1} %; the design expects about 15 %",
-            median(&covered),
-            nearest_rank(&covered, 90),
-            covered.last().copied().unwrap_or_default()
-        );
-        println!(
-            "   sides too long for their stretch before the choice: {over_sides}, {:.0} m too long in all, {:.1} m each; {without} buildings without a model, measured with their real rectangle",
-            over_m,
-            over_m / f64::from(u32::try_from(over_sides).unwrap_or(u32::MAX)).max(1.0)
+            "  sides too long for their stretch before the choice: {over_sides}, {over_m:.0} m too long in all, {:.1} m each; {without} buildings without a model; over the budget: {} of {groups} groups, {} with the landmarks alone, {} with nobody crowded, {} neither",
+            over_m / f64::from(u32::try_from(over_sides).unwrap_or(u32::MAX)).max(1.0),
+            why[0] + why[1] + why[2],
+            why[0],
+            why[1],
+            why[2]
         );
     }
     let mut largest: Vec<&Kept> = kept.iter().collect();
     largest.sort_by_key(|one| usize::MAX - one.members);
-    println!("  the ten largest:");
+    println!("  the ten largest (after the choice -> after the handing out):");
     for one in largest.iter().take(10) {
         println!(
-            "  {:5} buildings {:?}: main {} of {}, landmarks {} of {}, outbuildings {} of {}; ground {:8.0} m², budget {:7.0} m², covered {:4.1} %, real ground kept {:4.1} %",
+            "  {:5} buildings {:?}: main {} -> {} of {}, landmarks {} of {}, outbuildings {} -> {} of {}; ground {:8.0} m², budget {:7.0} m², covered {:4.1} % -> {:4.1} %, real main kept {:4.1} % -> {:4.1} %{}",
             one.members,
             one.kind,
-            one.main.0,
-            one.main.1,
-            one.landmarks.0,
-            one.landmarks.1,
-            one.sheds.0,
-            one.sheds.1,
+            one.chosen.main.0,
+            one.settled.main.0,
+            one.chosen.main.1,
+            one.chosen.landmarks.0,
+            one.chosen.landmarks.1,
+            one.chosen.sheds.0,
+            one.settled.sheds.0,
+            one.chosen.sheds.1,
             one.ground,
             one.budget,
-            share(one.outline_after, one.ground),
-            share(one.real_after, one.real_before)
+            one.chosen.covered(one.ground),
+            one.settled.covered(one.ground),
+            share(one.chosen.real_main, one.real_main),
+            share(one.settled.real_main, one.real_main),
+            match one.why {
+                Some(Over::Landmarks) => ", over the budget: landmarks alone",
+                Some(Over::Loose) => ", over the budget: nobody crowded",
+                Some(Over::Other) => ", over the budget: neither",
+                None => "",
+            }
         );
     }
 }
