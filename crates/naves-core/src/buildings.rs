@@ -53,7 +53,7 @@ pub use place::{Build, Built, GroupItem, NoPlace, last_resort, place_group};
 pub use plan::{BuildingPlan, Chosen, DropReason, PlanInput, Put, plan};
 pub use read::{Landuse, ReadSites, Site, SkippedSites, read_sites};
 pub use report::{BuildingReport, ReportInput, report};
-pub use rows::{Front, RowHouse, RowItem, Stand, front, places, row};
+pub use rows::{Front, NoStand, RowHouse, RowItem, Stand, front, places, row};
 pub use sides::{Foot, SideId, feet};
 pub use space::{Obstacle, Space};
 pub use spread::{Cross, Fate, Item, LEFT_M, WhyDropped, spread, worth};

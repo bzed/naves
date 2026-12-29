@@ -154,6 +154,8 @@ impl SegGrid {
 struct LineInfo {
     keep: KeepKind,
     half_m: f64,
+    /// The line as built is a main road, whatever its family: what a building keeps further from.
+    main: bool,
 }
 
 /// The roads, railways and waterways of a [`Surroundings`], indexed for [`follow_point`] and [`follow_line`]:
@@ -185,7 +187,11 @@ impl Followers {
             } else {
                 0.0
             };
-            out.lines.push(LineInfo { keep, half_m });
+            out.lines.push(LineInfo {
+                keep,
+                half_m,
+                main: line.main,
+            });
             out.original.add_line(index, &line.original);
             for run in &line.built {
                 out.built.add_line(index, run);
@@ -205,7 +211,8 @@ impl Followers {
     ) -> Option<Course> {
         let parallel = |s: &Seg| (s.dir.0 * along.0 + s.dir.1 * along.1).abs() >= cos_min;
         let (line, on, dir, d) = self.original.nearest_of(at, reach_m, parallel)?;
-        let half_m = self.lines.get(line as usize)?.half_m;
+        let info = self.lines.get(line as usize)?;
+        let half_m = info.half_m;
         // the foot of `at` on the line of some segment of this course lies on the segment, as near as the nearest
         let inside = self
             .original
@@ -219,6 +226,7 @@ impl Followers {
             dir,
             d,
             half_m,
+            main: info.main,
             inside,
         })
     }
@@ -290,6 +298,8 @@ pub(crate) struct Course {
     pub(crate) d: f64,
     /// Half the width of the line as built.
     pub(crate) half_m: f64,
+    /// The line as built is a main road.
+    pub(crate) main: bool,
     /// The point lies beside the course, not beyond its end or outside a corner.
     pub(crate) inside: bool,
 }

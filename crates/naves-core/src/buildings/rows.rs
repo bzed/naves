@@ -14,13 +14,14 @@
 //! - [`row`] is the houses: which way each faces, which part each belongs to, where it stands along the front and how
 //!   far from the edge of the road, and what has no place.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use super::Shape;
-use super::face::{best_yaw, footprint, fronts};
+use super::face::{angle, best_yaw, footprint, fronts};
 use super::sides::SideId;
-use super::space::{Obstacle, Space};
+use super::space::{Obstacle, Space, radius};
 use super::spread::LEFT_M;
+use super::stage::REACH_M;
 use crate::catalog::Family;
 use crate::flat::{Point, Rect, dot, push};
 use crate::roadnet::Stretch;
@@ -149,12 +150,16 @@ fn number(n: usize) -> f64 {
 /// The side of a street as it was built.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Front {
-    /// The points of the centre line as built, in the direction of the stretch.
+    /// The points of the centre line as built, run after run, in the direction of the stretch.
     line: Vec<Point>,
-    /// How far along that line each of them lies, ascending, the first at 0.
+    /// How far along the front each of them lies, ascending. Within a run it is the length as built; across a hole the
+    /// planned line's length stands in, so that a hole is a stretch of the front where nothing was built and no house
+    /// stands.
     run: Vec<f64>,
     /// Where on the planned stretch each of them lies, ascending.
     planned: Vec<f64>,
+    /// The runs of samples that were built without a hole between them, as ranges of indices into `line`.
+    runs: Vec<(usize, usize)>,
     /// Half the width of the road as built, in map metres.
     half_m: f64,
     /// Whether the road is a main one, which a house keeps further from.
@@ -207,43 +212,85 @@ impl Front {
     }
 
     /// The place on the front of a foot point of the planned stretch, in map metres along the front; `None` when the
-    /// front has no line or the place is no number. Before and after the samples it is the first and the last of them.
+    /// front has no line or the place is no number.
+    ///
+    /// The place is taken from the run nearest to it on the planned line: the samples of a run are places on the planned
+    /// stretch as much as on the front, so a place between two of them lies between two places along the front. A place
+    /// inside a hole, or before or after the front, takes the nearer end of the run that is nearest to it, and so do the
+    /// places of a stretch that was built in pieces: the house goes to the piece nearest to where it belongs.
     #[must_use]
     pub fn foot(&self, along_m: f64) -> Option<f64> {
         if !along_m.is_finite() {
             return None;
         }
-        let first = *self.planned.first()?;
-        let last = *self.planned.last()?;
-        if along_m <= first {
-            return self.run.first().copied();
+        let mut best: Option<(f64, f64)> = None;
+        for &(from, to) in &self.runs {
+            let (Some(&first), Some(&last)) =
+                (self.planned.get(from), self.planned.get(to.checked_sub(1)?))
+            else {
+                continue;
+            };
+            let asked = along_m.clamp(first, last);
+            let Some(at) = self.place_in(from, to, asked) else {
+                continue;
+            };
+            let distance = (asked - along_m).abs();
+            if best.is_none_or(|(least, _)| distance < least) {
+                best = Some((distance, at));
+            }
         }
-        if along_m >= last {
-            return self.run.last().copied();
-        }
-        let at = self.planned.partition_point(|&p| p < along_m);
-        let (Some(&p0), Some(&p1), Some(&r0), Some(&r1)) = (
-            self.planned.get(at.checked_sub(1)?),
-            self.planned.get(at),
-            self.run.get(at.checked_sub(1)?),
-            self.run.get(at),
-        ) else {
-            return None;
-        };
-        let share = if p1 > p0 {
-            (along_m - p0) / (p1 - p0)
-        } else {
-            0.0
-        };
-        Some(r0 + share * (r1 - r0))
+        best.map(|(_, at)| at)
     }
 
     /// The point of the front at `at_m` along it, and the unit direction of the road there.
+    ///
+    /// Only a run has points: a place in a hole takes the nearer end of the run nearest to it, so that no house stands
+    /// where nothing was built.
     fn at(&self, at_m: f64) -> Option<(Point, Point)> {
         if !at_m.is_finite() {
             return None;
         }
-        along(&self.line, &self.run, at_m)
+        let mut best: Option<(f64, Point, Point)> = None;
+        for &(from, to) in &self.runs {
+            let (Some(first), Some(last)) = (self.run.get(from), self.run.get(to.checked_sub(1)?))
+            else {
+                continue;
+            };
+            let asked = at_m.clamp(*first, *last);
+            let Some((point, dir)) = along(&self.line, &self.run, from, to, asked) else {
+                continue;
+            };
+            let distance = (asked - at_m).abs();
+            if best.is_none_or(|(least, ..)| distance < least) {
+                best = Some((distance, point, dir));
+            }
+        }
+        best.map(|(_, point, dir)| (point, dir))
+    }
+
+    /// Where a place of the planned stretch between the first and the last sample of the run `from..to` lies along the
+    /// front.
+    fn place_in(&self, from: usize, to: usize, planned: f64) -> Option<f64> {
+        let last = to.checked_sub(1)?;
+        let mut i = from;
+        while i < last {
+            let (Some(&p0), Some(&p1)) = (self.planned.get(i), self.planned.get(i + 1)) else {
+                return None;
+            };
+            if p1 >= planned {
+                let (Some(&r0), Some(&r1)) = (self.run.get(i), self.run.get(i + 1)) else {
+                    return None;
+                };
+                let share = if p1 > p0 {
+                    ((planned - p0) / (p1 - p0)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                return Some(r0 + share * (r1 - r0));
+            }
+            i += 1;
+        }
+        self.run.get(last).copied()
     }
 
     /// The unit direction from the middle of the road to the side the houses stand on.
@@ -269,32 +316,36 @@ impl Front {
     }
 }
 
-/// The point of `line` at `s` along it, and the unit direction there.
-fn along(line: &[Point], run: &[f64], s: f64) -> Option<(Point, Point)> {
-    let total = run.last().copied()?;
-    let s = s.clamp(0.0, total);
-    let at = run.partition_point(|&r| r < s);
-    let i = at.max(1).min(run.len().saturating_sub(1));
-    let (Some(&r0), Some(&r1)) = (run.get(i.checked_sub(1)?), run.get(i)) else {
-        return None;
-    };
-    let (Some(&a), Some(&b)) = (line.get(i.checked_sub(1)?), line.get(i)) else {
-        return None;
-    };
-    let length = r1 - r0;
-    let share = if length > 0.0 {
-        ((s - r0) / length).clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let span = dx.hypot(dy);
-    let dir = if span > 0.0 {
-        (dx / span, dy / span)
-    } else {
-        (1.0, 0.0)
-    };
-    Some(((a.0 + share * dx, a.1 + share * dy), dir))
+/// The point of the front at `s` along it within the run `from..to`, and the unit direction of the road there.
+fn along(line: &[Point], run: &[f64], from: usize, to: usize, s: f64) -> Option<(Point, Point)> {
+    let last = to.checked_sub(1)?;
+    let mut i = from;
+    while i < last {
+        let (Some(&r0), Some(&r1)) = (run.get(i), run.get(i + 1)) else {
+            return None;
+        };
+        if r1 >= s || i + 1 == last {
+            let (Some(&a), Some(&b)) = (line.get(i), line.get(i + 1)) else {
+                return None;
+            };
+            let length = r1 - r0;
+            let share = if length > 0.0 {
+                ((s - r0) / length).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let span = dx.hypot(dy);
+            let dir = if span > 0.0 {
+                (dx / span, dy / span)
+            } else {
+                (1.0, 0.0)
+            };
+            return Some(((a.0 + share * dx, a.1 + share * dy), dir));
+        }
+        i += 1;
+    }
+    None
 }
 
 /// The running length of every point of `line`.
@@ -317,11 +368,14 @@ fn lengths(line: &[Point]) -> Vec<f64> {
 ///
 /// Every 2 m of the planned line is carried over to the line as built: the course of OpenStreetMap within 40 m that runs
 /// along it (`Followers::course_near`) and the point of its built run beside the sample (`Followers::built_beside`).
-/// A sample without a built line is a hole, a sample whose course is another road than the one before it, or whose built
-/// point does not lie further on, is none either. The longest run of samples that stands together is the front; a
-/// stretch that was built in two pieces apart is followed at its longer piece only.
+/// The samples that follow one another are kept as the runs of the front, and every run is followed: a stretch that was
+/// built in two pieces has a run in each of them. A sample without a built line ends the run before it and leaves no
+/// sample of its own, so a hole in the built line is a stretch of the front where nothing was built. A sample whose
+/// built point does not lie further on than the one before it ends the run as well, and one that lies a step forward
+/// after a jump starts a new one; a sample that stays on the same built point, as at a corner where the plans share it,
+/// is left out and does not end the run.
 ///
-/// The free parts are the ground where a row of houses has room: along the front in steps of half a metre a probe half a
+/// The free parts are the ground where a row of houses has room: along each run in steps of half a metre a probe half a
 /// metre wide and eight metres deep, from the least distance to the road outwards, asked of `space` with every
 /// obstacle's distance. So a crossing road, a landmark, water, a rail bed and a lot cut the front, and the junctions as
 /// built are where it ends. Parts under 6 m are left out.
@@ -334,131 +388,180 @@ pub fn front(
 ) -> Option<Front> {
     let carried = carry(stretch, followers)?;
     let mut front = Front {
-        line: carried.points,
-        run: Vec::new(),
+        line: carried.line,
+        run: carried.run,
         planned: carried.planned,
+        runs: carried.runs,
         half_m: carried.half_m,
-        main: matches!(stretch.family, Family::Asf1 | Family::Asf2),
+        main: carried.main || matches!(stretch.family, Family::Asf1 | Family::Asf2),
         left: side.left,
         parts: Vec::new(),
     };
-    front.run = lengths(&front.line);
-    if front.line.len() < 2 || front.length_m() <= 0.0 {
+    if front.runs.is_empty() || front.length_m() <= 0.0 {
         return None;
     }
     front.parts = free_parts(&front, space);
-    (!front.parts.is_empty() || front.length_m() > 0.0).then_some(front)
+    Some(front)
 }
 
-/// The longest run of the samples of `stretch` that has a built line, with the places of its samples on the planned
-/// stretch.
+/// The samples of `stretch` that a built line follows, run after run.
 struct Carried {
-    points: Vec<Point>,
+    line: Vec<Point>,
+    run: Vec<f64>,
     planned: Vec<f64>,
+    runs: Vec<(usize, usize)>,
     half_m: f64,
+    main: bool,
 }
 
-/// The longest run of samples of `stretch` that the built line follows.
+/// The samples of `stretch` that the built line follows, run after run.
 fn carry(stretch: &Stretch, followers: &Followers) -> Option<Carried> {
-    let run = lengths(&stretch.points);
-    let total = run.last().copied()?;
+    let planned_run = lengths(&stretch.points);
+    let total = planned_run.last().copied()?;
     if stretch.points.len() < 2 || total <= 0.0 || !total.is_finite() {
         return None;
     }
-    let mut best: Option<Carried> = None;
-    let mut points: Vec<Point> = Vec::new();
-    let mut planned: Vec<f64> = Vec::new();
-    let mut half_m = 0.0;
-    let mut last: Option<(u32, Point)> = None;
+    let mut carried = Carried {
+        line: Vec::new(),
+        run: Vec::new(),
+        planned: Vec::new(),
+        runs: Vec::new(),
+        half_m: 0.0,
+        main: false,
+    };
+    let mut last: Option<Point> = None;
+    let mut open: Option<usize> = None;
     let mut walked = 0.0;
     while walked <= total + 1e-9 {
         let s = walked.min(total);
-        let sample = along(&stretch.points, &run, s);
-        let carried = sample
-            .and_then(|(at, dir)| {
-                followers
-                    .course_near(at, CARRY_M, dir, PARALLEL)
-                    .map(|course| (at, dir, course))
-            })
-            .and_then(|(at, dir, course)| {
-                let line = course.line();
-                let beside = followers.built_beside(line, at, CARRY_M)?;
-                if let Some((before_line, before)) = last {
-                    if before_line != line {
-                        return None;
-                    }
-                    let step = (beside.0 - before.0, beside.1 - before.1);
-                    if dot(step, dir) <= 0.0 || step.0.hypot(step.1) > JUMP * SAMPLE_M {
-                        return None;
-                    }
-                }
-                Some((line, beside, course.half_m))
-            });
-        if let Some((line, point, half)) = carried {
-            if points.is_empty() {
-                half_m = half;
-            }
-            points.push(point);
-            planned.push(s);
-            last = Some((line, point));
-        } else {
-            keep_longest(&mut best, &mut points, &mut planned, half_m);
-            last = None;
-        }
         walked += SAMPLE_M;
+        let Some((at, dir)) = along(&stretch.points, &planned_run, 0, stretch.points.len(), s)
+        else {
+            continue;
+        };
+        let Some((point, half_m, main)) = follow(followers, at, dir) else {
+            end_run(&mut carried, &mut open);
+            last = None;
+            continue;
+        };
+        if let Some(before) = last {
+            let step = (point.0 - before.0, point.1 - before.1);
+            let span = step.0.hypot(step.1);
+            let on = dot(step, dir);
+            if on <= 0.0 {
+                if span <= JUMP * SAMPLE_M {
+                    // the same built point again, as at a corner where the plans share it: left out, the run goes on
+                    continue;
+                }
+                // it runs back: not followed, and what came before it ends here
+                end_run(&mut carried, &mut open);
+                last = None;
+                continue;
+            }
+            if span > JUMP * SAMPLE_M {
+                // a step forward across a gap: the run before it ends here and a new one starts
+                end_run(&mut carried, &mut open);
+            }
+        }
+        push_sample(&mut carried, &mut open, s, point, half_m, main);
+        last = Some(point);
     }
-    keep_longest(&mut best, &mut points, &mut planned, half_m);
-    best
+    end_run(&mut carried, &mut open);
+    (!carried.runs.is_empty()).then_some(carried)
 }
 
-/// Keeps the run just walked when it is longer than the one kept, and clears it.
-fn keep_longest(
-    best: &mut Option<Carried>,
-    points: &mut Vec<Point>,
-    planned: &mut Vec<f64>,
+/// The built point beside a sample of the planned line, with the half width and the kind of the line it was built from.
+fn follow(followers: &Followers, at: Point, dir: Point) -> Option<(Point, f64, bool)> {
+    let course = followers.course_near(at, CARRY_M, dir, PARALLEL)?;
+    let point = followers.built_beside(course.line(), at, CARRY_M)?;
+    Some((point, course.half_m, course.main))
+}
+
+/// Adds a sample to the run that is open, or opens one for it.
+fn push_sample(
+    carried: &mut Carried,
+    open: &mut Option<usize>,
+    planned: f64,
+    point: Point,
     half_m: f64,
+    main: bool,
 ) {
-    let run = lengths(points);
-    let length = run.last().copied().unwrap_or(0.0);
-    let before = best
-        .as_ref()
-        .map(|kept| lengths(&kept.points))
-        .and_then(|run| run.last().copied())
-        .unwrap_or(0.0);
-    if points.len() >= 2 && length > before {
-        *best = Some(Carried {
-            points: points.clone(),
-            planned: planned.clone(),
-            half_m,
-        });
+    let before = carried.run.last().copied().unwrap_or(0.0);
+    let step = if open.is_some() {
+        carried
+            .line
+            .last()
+            .copied()
+            .map_or(0.0, |a| (point.0 - a.0).hypot(point.1 - a.1))
+    } else {
+        // across a hole the planned line's length stands in, so that the hole has a length and no house in it
+        carried
+            .planned
+            .last()
+            .map_or(0.0, |&p| (planned - p).max(0.0))
+    };
+    if open.is_none() {
+        *open = Some(carried.line.len());
     }
-    points.clear();
-    planned.clear();
+    if carried.line.is_empty() {
+        carried.half_m = half_m;
+        carried.main = main;
+    } else {
+        carried.main |= main;
+    }
+    carried.run.push(before + step);
+    carried.line.push(point);
+    carried.planned.push(planned);
 }
 
-/// The free parts of the front: where the probe of a house finds nothing within its distance.
+/// Ends the run that is open, keeping it when it is long enough to be a piece of a front.
+fn end_run(carried: &mut Carried, open: &mut Option<usize>) {
+    let Some(from) = open.take() else {
+        return;
+    };
+    if carried.line.len().saturating_sub(from) >= 2 {
+        carried.runs.push((from, carried.line.len()));
+    } else {
+        // a run of one sample says nothing of a line
+        carried.line.truncate(from);
+        carried.run.truncate(from);
+        carried.planned.truncate(from);
+    }
+}
+
+/// The free parts of the front: where the probe of a house stands in nothing.
 fn free_parts(front: &Front, space: &Space) -> Vec<(f64, f64)> {
-    let total = front.length_m();
     let half = PROBE_W_M / 2.0;
     let mut parts: Vec<(f64, f64)> = Vec::new();
-    let mut open: Option<f64> = None;
-    let mut s = 0.0;
-    while s <= total + 1e-9 {
-        let free = front
-            .probe(s)
-            .is_some_and(|probe| space.conflicts(&probe, false).is_empty());
-        match (free, open) {
-            (true, None) => open = Some((s - half).max(0.0)),
-            (false, Some(from)) => {
-                parts.push((from, (s - PROBE_STEP_M + half).min(total)));
-                open = None;
+    for &(from, to) in &front.runs {
+        let (Some(&first), Some(&last)) =
+            (front.run.get(from), front.run.get(to.saturating_sub(1)))
+        else {
+            continue;
+        };
+        let mut open: Option<f64> = None;
+        let mut s = first;
+        while s <= last + 1e-9 {
+            let at = s.min(last);
+            let blocked = front.probe(at).is_none_or(|probe| {
+                space
+                    .conflicts(&probe, false)
+                    .iter()
+                    .any(|&(amount, _)| amount > LEFT_M)
+            });
+            match (blocked, open) {
+                (false, None) => open = Some((at - half).max(first)),
+                (true, Some(begun)) => {
+                    parts.push((begun, (at - PROBE_STEP_M + half).min(last)));
+                    open = None;
+                }
+                (false, Some(_)) | (true, None) => {}
             }
-            (true, Some(_)) | (false, None) => {}
+            s += PROBE_STEP_M;
         }
-        s += PROBE_STEP_M;
-    }
-    if let Some(from) = open {
-        parts.push((from, total));
+        if let Some(begun) = open {
+            parts.push((begun, last));
+        }
     }
     parts
         .into_iter()
@@ -498,6 +601,21 @@ pub struct Stand {
     pub away_m: f64,
 }
 
+/// Why a house has no place in a row (design 6.7, step 2), for the caller to decide what to try next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoStand {
+    /// Its wish, its distance to the road or its worth is no number.
+    NotANumber,
+    /// There is no free part of the front within reach of its wish.
+    NoPart,
+    /// Its part is too short for all of its houses.
+    PartFull,
+    /// The curve pulls its rectangle into its neighbour's, and the part is full even with the gap widened.
+    Curve,
+    /// Something of the map or of the row stands in the way, with what it is.
+    Taken(BTreeSet<Obstacle>),
+}
+
 /// What a house wants of the front.
 #[derive(Debug, Clone, Copy)]
 struct Want {
@@ -514,69 +632,107 @@ struct Want {
 /// The houses of one side of a street, placed beside the front (design 6.7, step 2), in the order of `houses`.
 ///
 /// Each faces the way [`best_yaw`] decides at its wished place, with its walls along the road; a house that moves along
-/// a curve turns with the road. It goes to the part of the front nearest to its wish, and a part that is too short for
-/// all of its houses gives its least worth to the nearest part with room, else it is dropped. Two houses nearer to each
-/// other than their gap (a curve pulls them together) are held apart by widening that gap before one of them goes. The
-/// distance to the road is the real one, held between 2 and 10 m (3 and 10 at a main road) and evened out, unless the
-/// real ones differ by more than 5 m; a house that finds no room at its distance is tried one metre nearer and one
-/// further in turn, and dropped when nothing is free. The ground before its doors stays free of the row, and no house
-/// has its middle across a road. Ties go by the index, and the result does not depend on the order of `houses`.
+/// a curve turns with the road. Its wish is carried over to the front, and it goes to the part of the front nearest to
+/// it when that part lies within [`REACH_M`] of its wish; a house whose nearest part lies further off has no place.
+/// A part that is too short for all of its houses gives its least worth to the nearest part with room — within the same
+/// reach, and only to a part it has not been in — else it is dropped, and the order of reality holds within a part and
+/// not across the holes of a front. Two houses nearer to each other than their gap (a curve pulls them together) are
+/// held apart by widening that gap before one of them goes.
+///
+/// The distance to the road is the real one, held between 2 and 10 m (3 and 10 at a main road) and evened out among the
+/// neighbours of a part, unless the real ones differ by more than 5 m; it is the same distance for the check of the gaps
+/// and for the place. A house that finds no room at its distance is tried one metre nearer and one further in turn, as
+/// far as the bounds allow, and dropped when nothing is free. The ground before its doors stays free of the row, and no
+/// house has its middle across a road. Of two houses competing for the same ground the one with more worth goes first.
+/// Ties go by the index, and the result does not depend on the order of `houses`.
 #[must_use]
-pub fn row(houses: &[RowHouse], front: &Front, space: &Space) -> Vec<Option<Stand>> {
-    let wants: Vec<Option<Want>> = houses
+pub fn row(houses: &[RowHouse], front: &Front, space: &Space) -> Vec<Result<Stand, NoStand>> {
+    let wants: Vec<Result<Want, NoStand>> = houses
         .iter()
         .map(|house| want_of(house, front, space))
         .collect();
+    let mut out: Vec<Result<Stand, NoStand>> = wants
+        .iter()
+        .map(|want| match want {
+            Err(why) => Err(why.clone()),
+            Ok(_) => Err(NoStand::NoPart),
+        })
+        .collect();
     let parts = front.parts();
     if parts.is_empty() || front.length_m() <= 0.0 {
-        return vec![None; houses.len()];
+        return out;
     }
-    let (at, standing) = along_of(&wants, houses, front, parts);
-    seat(houses, &wants, front, space, &standing, &at)
+    let along = along_of(&wants, houses, front, parts);
+    for (i, why) in along.why.iter().enumerate() {
+        if let (Some(why), Some(slot)) = (why, out.get_mut(i)) {
+            *slot = Err(why.clone());
+        }
+    }
+    seat(houses, &wants, front, space, &along, &mut out);
+    out
 }
 
-/// What became of one part of the front when its houses were given their places.
-#[derive(Debug, Clone, PartialEq)]
-enum Solved {
-    /// The places along it, one for each of its houses.
-    Places(Vec<f64>),
-    /// It is too short for its houses even with the usual gaps.
-    Full,
-    /// Two houses cannot be kept apart in it: these are the two.
-    Pair(usize, usize),
+/// What a part of the front holds: where each of its houses stands along it and how far from the road.
+struct Along {
+    /// Where each house stands along the front, where it has a place.
+    at: Vec<Option<f64>>,
+    /// The distance to the road each house of a part settled on.
+    away: Vec<Option<f64>>,
+    /// The houses of each part, in the order of reality.
+    standing: Vec<Vec<usize>>,
+    /// Why a house has no place, where it has none.
+    why: Vec<Option<NoStand>>,
 }
 
-/// Steps 2 and 3 of the row: the part each house belongs to and where it stands along it. Gives the places along the
-/// front and the houses of each part in the order of reality.
+/// Steps 2 and 3 of the row: the part each house belongs to and where it stands along it.
 ///
-/// A house goes to the part nearest to its wish. A part that cannot hold all of them gives its least worth to the
-/// nearest part with room — which is then solved again — and when no part has room it goes. Every round either drops a
-/// house or hands one to another part, and a part that takes one is solved again, so the work ends: the rounds are
-/// bounded by the houses times the parts.
+/// A house goes to the part nearest to its wish when that part lies within [`REACH_M`] of it. A part that cannot hold
+/// all of its houses gives its least worth to the nearest part with room — within the same reach — which is then solved
+/// again, and when no part has room the house goes. Every round either drops a house or hands one to a part it has not
+/// been in, so the work ends: the rounds are bounded by the houses times the parts.
 fn along_of(
-    wants: &[Option<Want>],
+    wants: &[Result<Want, NoStand>],
     houses: &[RowHouse],
     front: &Front,
     parts: &[(f64, f64)],
-) -> (Vec<Option<f64>>, Vec<Vec<usize>>) {
-    let mut standing: Vec<Vec<usize>> = vec![Vec::new(); parts.len()];
+) -> Along {
+    let mut along = Along {
+        at: vec![None; houses.len()],
+        away: vec![None; houses.len()],
+        standing: vec![Vec::new(); parts.len()],
+        why: vec![None; houses.len()],
+    };
     for (i, want) in wants.iter().enumerate() {
-        let Some(want) = want else { continue };
-        if let Some(part) = standing.get_mut(nearest_part(parts, want.at_m)) {
-            part.push(i);
+        let Ok(want) = want else { continue };
+        let nearest = nearest_parts(parts, want.at_m);
+        let Some(&part) = nearest.first() else {
+            continue;
+        };
+        let Some(&(from, to)) = parts.get(part) else {
+            continue;
+        };
+        if distance_to(from, to, want.at_m) > REACH_M {
+            if let Some(slot) = along.why.get_mut(i) {
+                *slot = Some(NoStand::NoPart);
+            }
+            continue;
+        }
+        if let Some(list) = along.standing.get_mut(part) {
+            list.push(i);
         }
     }
-    for list in &mut standing {
+    for list in &mut along.standing {
         list.sort_by(|&a, &b| order_of(a, b, wants, houses));
     }
-    let mut at: Vec<Option<f64>> = vec![None; houses.len()];
+    let mut tried: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); houses.len()];
     let bound = houses
         .len()
         .saturating_mul(parts.len())
+        .saturating_mul(2)
         .saturating_add(parts.len())
         .saturating_add(16);
-    let mut todo: VecDeque<usize> = (0..parts.len()).collect();
     let mut rounds = 0_usize;
+    let mut todo: VecDeque<usize> = (0..parts.len()).collect();
     while let Some(p) = todo.pop_front() {
         rounds += 1;
         if rounds > bound {
@@ -585,217 +741,235 @@ fn along_of(
         let Some(&(from, to)) = parts.get(p) else {
             continue;
         };
-        let list = standing.get(p).cloned().unwrap_or_default();
+        let mut list = along.standing.get(p).cloned().unwrap_or_default();
         if list.is_empty() {
             continue;
         }
-        let outcome = solve_part(&list, wants, houses, front, from, to);
-        if let Solved::Places(found) = &outcome {
-            for (k, &i) in list.iter().enumerate() {
-                if let (Some(slot), Some(place)) = (at.get_mut(i), found.get(k)) {
-                    *slot = Some(*place);
+        match solution(&list, wants, houses, front, from, to) {
+            Ok((found, away)) => {
+                for (k, &i) in list.iter().enumerate() {
+                    if let (Some(slot), Some(place)) = (along.at.get_mut(i), found.get(k)) {
+                        *slot = Some(*place);
+                    }
+                    if let (Some(slot), Some(value)) = (along.away.get_mut(i), away.get(k)) {
+                        *slot = Some(*value);
+                    }
                 }
             }
-            continue;
-        }
-        // the least worth goes: of the pair that cannot be kept apart, if there is one, else of the whole part
-        let pair = match &outcome {
-            Solved::Pair(a, b) => [*a, *b]
-                .into_iter()
-                .filter(|i| list.contains(i))
-                .min_by(|&a, &b| worth_order(a, b, wants, houses)),
-            Solved::Places(_) | Solved::Full => None,
-        };
-        let least = pair.or_else(|| {
-            list.iter()
-                .copied()
-                .min_by(|&a, &b| worth_order(a, b, wants, houses))
-        });
-        let Some(least) = least else {
-            continue;
-        };
-        if let Some(slot) = standing.get_mut(p) {
-            slot.retain(|&i| i != least);
-        }
-        for other in nearest_parts(parts, wish_of(least, wants)) {
-            if other == p {
-                continue;
-            }
-            let mut moved = standing.get(other).cloned().unwrap_or_default();
-            moved.push(least);
-            moved.sort_by(|&a, &b| order_of(a, b, wants, houses));
-            let (from, to) = parts.get(other).copied().unwrap_or((0.0, 0.0));
-            let room = pair_gaps(&moved, houses);
-            if places(&items_of(&moved, wants, houses), &room, from, to).is_some() {
-                if let Some(slot) = standing.get_mut(other) {
-                    *slot = moved;
+            Err((least, why)) => {
+                list.retain(|&i| i != least);
+                if let Some(slot) = along.standing.get_mut(p) {
+                    *slot = list;
                 }
-                todo.push_back(other);
-                break;
+                no_place(&mut along, least, why);
+                if let Some(slot) = tried.get_mut(least) {
+                    let _ = slot.insert(p);
+                }
+                if let Some(other) =
+                    hand_on(least, wants, houses, front, parts, &mut along, &mut tried)
+                {
+                    todo.push_back(other);
+                }
+                todo.push_back(p);
             }
         }
-        todo.push_back(p);
     }
-    (at, standing)
+    along
 }
 
-/// The places of one part of the front, or why it has none.
+/// Takes the place of a house away: it has none now, and `why` says what it was.
+fn no_place(along: &mut Along, i: usize, why: NoStand) {
+    if let Some(slot) = along.at.get_mut(i) {
+        *slot = None;
+    }
+    if let Some(slot) = along.away.get_mut(i) {
+        *slot = None;
+    }
+    if let Some(slot) = along.why.get_mut(i) {
+        *slot = Some(why);
+    }
+}
+
+/// Hands the house `least` on to the nearest part with room within the reach of its wish that it has not been in yet,
+/// and gives that part back so that it is solved again. `None` when no part takes it: it stays without a place.
+fn hand_on(
+    least: usize,
+    wants: &[Result<Want, NoStand>],
+    houses: &[RowHouse],
+    front: &Front,
+    parts: &[(f64, f64)],
+    along: &mut Along,
+    tried: &mut [BTreeSet<usize>],
+) -> Option<usize> {
+    let wish = want_at(least, wants).map_or(0.0, |want| want.at_m);
+    for other in nearest_parts(parts, wish) {
+        let Some(&(from, to)) = parts.get(other) else {
+            continue;
+        };
+        // the parts come nearest first: past the reach none of them is near enough
+        if distance_to(from, to, wish) > REACH_M {
+            return None;
+        }
+        if tried.get(least).is_some_and(|seen| seen.contains(&other)) {
+            continue;
+        }
+        let mut moved = along.standing.get(other).cloned().unwrap_or_default();
+        moved.push(least);
+        moved.sort_by(|&a, &b| order_of(a, b, wants, houses));
+        if solution(&moved, wants, houses, front, from, to).is_ok() {
+            if let Some(slot) = along.standing.get_mut(other) {
+                *slot = moved;
+            }
+            if let Some(slot) = along.why.get_mut(least) {
+                *slot = None;
+            }
+            if let Some(slot) = tried.get_mut(least) {
+                let _ = slot.insert(other);
+            }
+            return Some(other);
+        }
+    }
+    None
+}
+
+/// The places of one part and the distances to the road its houses settled on, or the house it loses and why.
 ///
-/// The part is solved with the usual gaps. Two houses that stand nearer to each other than their gap — a curve pulls the
-/// rectangles of a row together — are told apart by widening that pair's gap by what is missing, at the least a quarter
-/// of a metre, and solving the part again. When the part is full even then, the one with the less worth of the two goes
-/// and the part is solved again with the usual gaps. Each round widens a gap within a part of finite length, so the work
-/// ends.
-fn solve_part(
+/// The part is solved with the usual gaps and with the distances evened out among its houses. Two houses that stand
+/// nearer to each other than their gap — a curve pulls the rectangles of a row together — are told apart by widening
+/// that pair's gap by what is missing, at the least a quarter of a metre, and solving the part again. When the part is
+/// full even then, the one with the less worth of the two goes. Each round widens a gap within a part of finite length,
+/// so the work ends.
+fn solution(
     list: &[usize],
-    wants: &[Option<Want>],
+    wants: &[Result<Want, NoStand>],
     houses: &[RowHouse],
     front: &Front,
     from: f64,
     to: f64,
-) -> Solved {
+) -> Result<(Vec<f64>, Vec<f64>), (usize, NoStand)> {
+    let away = even_out(list, houses, front);
     let mut room = pair_gaps(list, houses);
     let mut tries = 0_usize;
+    let full = |why: NoStand| {
+        list.iter()
+            .copied()
+            .min_by(|&a, &b| worth_order(a, b, wants, houses))
+            .map_or((0, why.clone()), |least| (least, why))
+    };
     loop {
         tries += 1;
         if tries > list.len().saturating_mul(8).saturating_add(8) {
-            return Solved::Full;
+            return Err(full(NoStand::PartFull));
         }
         let items = items_of(list, wants, houses);
         let Some(found) = places(&items, &room, from, to) else {
-            return Solved::Full;
+            return Err(full(NoStand::PartFull));
         };
-        let Some((k, more)) = too_near(list, &found, houses, wants, front) else {
-            return Solved::Places(found);
+        let Some((k, more)) = too_near(list, &found, houses, wants, &away, front) else {
+            return Ok((found, away));
         };
+        // a wider front answers only in part on a curve: the chord of a bend grows with less than the front does, so
+        // the gap is widened by a quarter each round on top of what is missing
         let mut wider = room.clone();
         if let Some(gap) = wider.get_mut(k) {
-            *gap += more;
+            *gap = (*gap + more).max(*gap * 1.25);
         }
         if places(&items, &wider, from, to).is_some() {
             room = wider;
         } else {
-            return match (list.get(k), list.get(k.saturating_add(1))) {
-                (Some(&a), Some(&b)) => Solved::Pair(a, b),
-                _ => Solved::Full,
-            };
+            // of the pair that cannot be kept apart, the one with the less worth goes
+            let pair = [list.get(k), list.get(k.saturating_add(1))]
+                .into_iter()
+                .flatten()
+                .copied()
+                .min_by(|&a, &b| worth_order(a, b, wants, houses));
+            return Err(match pair {
+                Some(least) => (least, NoStand::Curve),
+                None => full(NoStand::PartFull),
+            });
         }
     }
 }
 
-/// The wish of a house along the front, for the parts nearest to it.
-fn wish_of(i: usize, wants: &[Option<Want>]) -> f64 {
-    wants
-        .get(i)
-        .and_then(|want| want.as_ref())
-        .map_or(0.0, |want| want.at_m)
+/// What `i` wants of the front, when its wish is a number and the front has a line there.
+fn want_at(i: usize, wants: &[Result<Want, NoStand>]) -> Option<&Want> {
+    wants.get(i).and_then(|want| want.as_ref().ok())
 }
 
 /// Steps 4 to 6 of the row: the distance to the road, the ground before the doors and the obstacles.
 ///
-/// The distance is the real one, held between 2 and 10 m — 3 and 10 at a main road — and evened out in two passes that
-/// raise the smaller of two neighbours, unless the two are more than 5 m apart in reality. A rectangle that finds no room
-/// is tried at the other distances in steps of a metre, the nearest to its own first, and dropped when nothing is free;
-/// what stands is taken into the room, so that the next house keeps its distance from it and no ground before a door lies
-/// under a house of the row.
+/// The houses go in the order of their worth, the one with more worth first, and within the same worth in the order of
+/// the row. The distance is the one the part settled on, and a rectangle that finds no room is tried at the other
+/// distances in steps of a metre, the nearest to its own first, as far as the bounds allow; what stands is taken into
+/// the room, so that the next house keeps its distance from it and no ground before a door lies under a house of the
+/// row. A house that finds nothing says what stood in its way.
 fn seat(
     houses: &[RowHouse],
-    wants: &[Option<Want>],
+    wants: &[Result<Want, NoStand>],
     front: &Front,
     space: &Space,
-    standing: &[Vec<usize>],
-    at: &[Option<f64>],
-) -> Vec<Option<Stand>> {
-    let mut out: Vec<Option<Stand>> = vec![None; houses.len()];
-    let mut away: Vec<f64> = wants
-        .iter()
-        .map(|want| want.map_or(f64::NAN, |want| want.away_m))
-        .collect();
-    for list in standing {
-        let kept: Vec<usize> = list
-            .iter()
-            .copied()
-            .filter(|&i| at.get(i).is_some_and(Option::is_some))
-            .collect();
-        for _ in 0..2 {
-            for pair in kept.windows(2) {
-                let (Some(&a), Some(&b)) = (pair.first(), pair.get(1)) else {
-                    continue;
-                };
-                let (Some(one), Some(other)) = (away.get(a).copied(), away.get(b).copied()) else {
-                    continue;
-                };
-                let (Some(want_a), Some(want_b)) = (
-                    wants.get(a).and_then(|want| want.as_ref()),
-                    wants.get(b).and_then(|want| want.as_ref()),
-                ) else {
-                    continue;
-                };
-                // two neighbours whose real distances are far apart keep their own
-                if (want_a.away_m - want_b.away_m).abs() > REAL_SPREAD_M {
-                    continue;
-                }
-                if other < one - NEIGHBOUR_M
-                    && let Some(slot) = away.get_mut(b)
-                {
-                    *slot = one - NEIGHBOUR_M;
-                }
-                if one < other - NEIGHBOUR_M
-                    && let Some(slot) = away.get_mut(a)
-                {
-                    *slot = other - NEIGHBOUR_M;
-                }
-            }
-        }
-    }
-    for value in &mut away {
-        *value = value.clamp(front.away_min_m(), AWAY_MAX_M);
-    }
+    along: &Along,
+    out: &mut [Result<Stand, NoStand>],
+) {
+    let steps = steps_between(front.away_min_m(), AWAY_MAX_M, AWAY_STEP_M);
     let mut order: Vec<usize> = (0..houses.len())
-        .filter(|&i| at.get(i).is_some_and(Option::is_some))
+        .filter(|&i| along.at.get(i).is_some_and(Option::is_some))
         .collect();
     order.sort_by(|&a, &b| {
-        place_at(a, at)
-            .total_cmp(&place_at(b, at))
+        let one = houses.get(a).map_or(0.0, |house| house.worth);
+        let other = houses.get(b).map_or(0.0, |house| house.worth);
+        other
+            .total_cmp(&one)
+            .then_with(|| place_at(a, &along.at).total_cmp(&place_at(b, &along.at)))
             .then_with(|| a.cmp(&b))
     });
-    let steps = steps_between(front.away_min_m(), AWAY_MAX_M, AWAY_STEP_M);
-    // the row's own houses stand in nothing of the space: the room is worth keeping, so only they are booked here
     let mut placed: Vec<(Rect, bool)> = Vec::new();
     let mut doors: Vec<Rect> = Vec::new();
     for &i in &order {
         let (Some(house), Some(want), Some(place)) = (
             houses.get(i),
-            wants.get(i).and_then(|want| want.as_ref()),
-            at.get(i).copied().flatten(),
+            want_at(i, wants),
+            along.at.get(i).copied().flatten(),
         ) else {
             continue;
         };
-        let own = away.get(i).copied().unwrap_or(want.away_m);
+        let own = along.away.get(i).copied().flatten().unwrap_or(want.away_m);
         let mut found: Option<Stand> = None;
-        for k in 0..=steps {
+        let mut blockers: BTreeSet<Obstacle> = BTreeSet::new();
+        for k in 0..=steps.saturating_mul(2) {
             let distance = try_away(own, k);
-            if distance < front.away_min_m() - 1e-9 || distance > AWAY_MAX_M + 1e-9 {
+            if distance < front.away_min_m() - LEFT_M || distance > AWAY_MAX_M + LEFT_M {
                 continue;
             }
             let Some(stand) = stand_of(house, front, want, place, distance) else {
                 continue;
             };
-            if !free(&stand, house, front, space, &placed, &doors) {
-                continue;
+            let in_the_way = in_the_way(&stand, house, front, space, &placed, &doors);
+            if in_the_way.is_empty() {
+                found = Some(stand);
+                break;
             }
-            found = Some(stand);
-            break;
+            if k == 0 {
+                blockers = in_the_way;
+            }
         }
         if let Some(stand) = found {
             doors.extend(fronts(house.shape, stand.centre, stand.yaw));
             placed.push((stand.rect, house.row_house));
             if let Some(slot) = out.get_mut(i) {
-                *slot = Some(stand);
+                *slot = Ok(stand);
+            }
+        } else {
+            let why = if blockers.is_empty() {
+                NoStand::NoPart
+            } else {
+                NoStand::Taken(blockers)
+            };
+            if let Some(slot) = out.get_mut(i) {
+                *slot = Err(why);
             }
         }
     }
-    out
 }
 
 /// The place of a house along the front, for the order of the row.
@@ -819,8 +993,8 @@ fn steps_between(from: f64, to: f64, step: f64) -> u32 {
     steps
 }
 
-/// The `k`th distance to try, nearest to `own` first: the own one, then one step nearer the road, one further, and so
-/// on.
+/// The `k`th distance to try, nearest to `own` first: the own one, then one step further, one nearer the road, and so
+/// on. Every distance within the bounds is reached when `k` runs to twice the steps between them.
 fn try_away(own: f64, k: u32) -> f64 {
     if k == 0 {
         return own;
@@ -833,13 +1007,22 @@ fn try_away(own: f64, k: u32) -> f64 {
     }
 }
 
-/// What `house` wants of the front, or `None` when its wish is no number or the front no line.
-fn want_of(house: &RowHouse, front: &Front, space: &Space) -> Option<Want> {
+/// The distance from `at_m` to the part `from..to`: 0 for a place inside it.
+fn distance_to(from: f64, to: f64, at_m: f64) -> f64 {
+    (from - at_m).max(at_m - to).max(0.0)
+}
+
+/// What `house` wants of the front, or why it can want nothing.
+fn want_of(house: &RowHouse, front: &Front, space: &Space) -> Result<Want, NoStand> {
     if !(house.along_m.is_finite() && house.away_m.is_finite()) {
-        return None;
+        return Err(NoStand::NotANumber);
     }
-    let at_m = front.foot(house.along_m)?;
-    let (point, dir) = front.at(at_m)?;
+    let Some(at_m) = front.foot(house.along_m) else {
+        return Err(NoStand::NoPart);
+    };
+    let Some((point, dir)) = front.at(at_m) else {
+        return Err(NoStand::NoPart);
+    };
     let n = front.normal(dir);
     let edge = (
         point.0 + n.0 * front.half_m(),
@@ -859,49 +1042,16 @@ fn want_of(house: &RowHouse, front: &Front, space: &Space) -> Option<Want> {
         along: dir,
         half: if along_nearer { (a, b) } else { (b, a) },
     };
-    let turn = best_yaw(house.shape, edge, &wall, Some((-n.0, -n.1)), None, space);
-    let across = footprint(house.shape, edge, turn);
-    Some(Want {
+    let yaw = best_yaw(house.shape, edge, &wall, Some((-n.0, -n.1)), None, space);
+    let across = footprint(house.shape, edge, yaw);
+    Ok(Want {
         at_m,
-        half_m: extent(&across, dir),
-        turn: turn - angle(dir),
+        half_m: radius(&across, dir),
+        // its yaw together with the direction of the road at its wish: at the place it stands the direction of the road
+        // there is taken off again, so that a house that moves along a curve turns with the road and not against it
+        turn: yaw + angle(dir),
         away_m: house.away_m.clamp(front.away_min_m(), AWAY_MAX_M),
     })
-}
-
-/// How far a rectangle reaches along the unit `axis`.
-fn extent(rect: &Rect, axis: Point) -> f64 {
-    let span = rect.along.0.hypot(rect.along.1);
-    let (ux, uy) = if span > 0.0 && span.is_finite() {
-        (rect.along.0 / span, rect.along.1 / span)
-    } else {
-        (1.0, 0.0)
-    };
-    rect.half.0.max(0.0) * dot((ux, uy), axis).abs()
-        + rect.half.1.max(0.0) * dot((-uy, ux), axis).abs()
-}
-
-/// The direction of a unit vector as an angle in radians, clockwise from north.
-fn angle(dir: Point) -> f64 {
-    dir.1.atan2(dir.0)
-}
-
-/// The part of the front nearest to `at_m`: 0 for a place inside it.
-fn nearest_part(parts: &[(f64, f64)], at_m: f64) -> usize {
-    let mut best = (f64::INFINITY, 0_usize);
-    for (i, &(from, to)) in parts.iter().enumerate() {
-        let distance = if at_m < from {
-            from - at_m
-        } else if at_m > to {
-            at_m - to
-        } else {
-            0.0
-        };
-        if distance < best.0 {
-            best = (distance, i);
-        }
-    }
-    best.1
 }
 
 /// The parts of the front, nearest to `at_m` first.
@@ -909,16 +1059,7 @@ fn nearest_parts(parts: &[(f64, f64)], at_m: f64) -> Vec<usize> {
     let mut order: Vec<(f64, usize)> = parts
         .iter()
         .enumerate()
-        .map(|(i, &(from, to))| {
-            let distance = if at_m < from {
-                from - at_m
-            } else if at_m > to {
-                at_m - to
-            } else {
-                0.0
-            };
-            (distance, i)
-        })
+        .map(|(i, &(from, to))| (distance_to(from, to, at_m), i))
         .collect();
     order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     order.into_iter().map(|(_, i)| i).collect()
@@ -926,12 +1067,19 @@ fn nearest_parts(parts: &[(f64, f64)], at_m: f64) -> Vec<usize> {
 
 /// The order of reality inside a part: by the wish, then by what is more worth keeping, then by the sizes, then by the
 /// index. Two houses that agree in all of it are the same house for the row, so their order changes nothing.
-fn order_of(a: usize, b: usize, wants: &[Option<Want>], houses: &[RowHouse]) -> std::cmp::Ordering {
+fn order_of(
+    a: usize,
+    b: usize,
+    wants: &[Result<Want, NoStand>],
+    houses: &[RowHouse],
+) -> std::cmp::Ordering {
     let key = |i: usize| {
-        let want = wants.get(i).and_then(|want| want.as_ref());
+        let want = want_at(i, wants);
         let house = houses.get(i);
         (
-            want.map_or(f64::NAN, |want| want.at_m),
+            // the wish of the planned stretch, not the place on the front: a foot point beyond the front or across a
+            // hole takes the same place for several houses, which says nothing of their order
+            house.map_or(f64::NAN, |house| house.along_m),
             house.map_or(0.0, |house| house.worth),
             want.map_or(0.0, |want| want.half_m),
             house.map_or(0.0, |house| house.away_m),
@@ -955,11 +1103,11 @@ fn order_of(a: usize, b: usize, wants: &[Option<Want>], houses: &[RowHouse]) -> 
 fn worth_order(
     a: usize,
     b: usize,
-    wants: &[Option<Want>],
+    wants: &[Result<Want, NoStand>],
     houses: &[RowHouse],
 ) -> std::cmp::Ordering {
     let key = |i: usize| {
-        let want = wants.get(i).and_then(|want| want.as_ref());
+        let want = want_at(i, wants);
         let house = houses.get(i);
         (
             house.map_or(0.0, |house| house.worth),
@@ -979,6 +1127,51 @@ fn worth_order(
         .then_with(|| a.cmp(&b))
 }
 
+/// The distance to the road of each house of a part: the real one, held to the bounds and evened out between the
+/// neighbours of the part.
+///
+/// Two neighbours that differ by more than [`NEIGHBOUR_M`] raise the smaller, unless their real distances differ by more
+/// than [`REAL_SPREAD_M`]. Two passes take it along the part, and the bounds are held again after them.
+fn even_out(list: &[usize], houses: &[RowHouse], front: &Front) -> Vec<f64> {
+    let min = front.away_min_m();
+    // the real distances, not those held to the bounds: 5.5 m and 30 m are more than 5 m apart
+    let real = |i: usize| houses.get(i).map_or(AWAY_MAX_M, |house| house.away_m);
+    let mut away: Vec<f64> = list
+        .iter()
+        .map(|&i| real(i).clamp(min, AWAY_MAX_M))
+        .collect();
+    for _ in 0..2 {
+        for k in 1..list.len() {
+            let (Some(&a), Some(&b)) = (list.get(k.saturating_sub(1)), list.get(k)) else {
+                continue;
+            };
+            // two neighbours whose real distances are far apart keep their own
+            if (real(a) - real(b)).abs() > REAL_SPREAD_M {
+                continue;
+            }
+            let (Some(one), Some(other)) =
+                (away.get(k.saturating_sub(1)).copied(), away.get(k).copied())
+            else {
+                continue;
+            };
+            if other < one - NEIGHBOUR_M
+                && let Some(slot) = away.get_mut(k)
+            {
+                *slot = one - NEIGHBOUR_M;
+            }
+            if one < other - NEIGHBOUR_M
+                && let Some(slot) = away.get_mut(k.saturating_sub(1))
+            {
+                *slot = other - NEIGHBOUR_M;
+            }
+        }
+    }
+    for value in &mut away {
+        *value = value.clamp(min, AWAY_MAX_M);
+    }
+    away
+}
+
 /// The least room between the neighbours of a part.
 fn pair_gaps(list: &[usize], houses: &[RowHouse]) -> Vec<f64> {
     list.windows(2)
@@ -994,10 +1187,10 @@ fn pair_gaps(list: &[usize], houses: &[RowHouse]) -> Vec<f64> {
 }
 
 /// The items of `places` for the houses of a part.
-fn items_of(list: &[usize], wants: &[Option<Want>], houses: &[RowHouse]) -> Vec<RowItem> {
+fn items_of(list: &[usize], wants: &[Result<Want, NoStand>], houses: &[RowHouse]) -> Vec<RowItem> {
     list.iter()
         .filter_map(|&i| {
-            let want = wants.get(i).and_then(|want| want.as_ref())?;
+            let want = want_at(i, wants)?;
             let house = houses.get(i)?;
             Some(RowItem {
                 wish_m: want.at_m,
@@ -1009,12 +1202,14 @@ fn items_of(list: &[usize], wants: &[Option<Want>], houses: &[RowHouse]) -> Vec<
         .collect()
 }
 
-/// The first pair of a part that stands nearer to each other than its gap asks, with how much is missing.
+/// The first pair of a part that stands nearer to each other than its gap asks, with how much is missing. The places
+/// are taken at the distances the part settled on, so that the check is the one `seat` sees.
 fn too_near(
     list: &[usize],
     found: &[f64],
     houses: &[RowHouse],
-    wants: &[Option<Want>],
+    wants: &[Result<Want, NoStand>],
+    away: &[f64],
     front: &Front,
 ) -> Option<(usize, f64)> {
     for (k, pair) in list.windows(2).enumerate() {
@@ -1024,18 +1219,30 @@ fn too_near(
         let (Some(one), Some(other)) = (houses.get(a), houses.get(b)) else {
             continue;
         };
-        let (Some(want_a), Some(want_b)) = (
-            wants.get(a).and_then(|w| w.as_ref()),
-            wants.get(b).and_then(|w| w.as_ref()),
-        ) else {
+        let (Some(want_a), Some(want_b)) = (want_at(a, wants), want_at(b, wants)) else {
             continue;
         };
-        let (Some(&place_a), Some(&place_b)) = (found.get(k), found.get(k + 1)) else {
+        let (Some(&place_a), Some(&place_b)) = (found.get(k), found.get(k.saturating_add(1)))
+        else {
             continue;
         };
         let (Some(first), Some(second)) = (
-            stand_of(one, front, want_a, place_a, want_a.away_m),
-            stand_of(other, front, want_b, place_b, want_b.away_m),
+            stand_of(
+                one,
+                front,
+                want_a,
+                place_a,
+                away.get(k).copied().unwrap_or(want_a.away_m),
+            ),
+            stand_of(
+                other,
+                front,
+                want_b,
+                place_b,
+                away.get(k.saturating_add(1))
+                    .copied()
+                    .unwrap_or(want_b.away_m),
+            ),
         ) else {
             continue;
         };
@@ -1071,8 +1278,8 @@ fn gap_m(a: &Rect, b: &Rect) -> f64 {
 fn stand_of(house: &RowHouse, front: &Front, want: &Want, at_m: f64, away_m: f64) -> Option<Stand> {
     let (point, dir) = front.at(at_m)?;
     let n = front.normal(dir);
-    let yaw = angle(dir) + want.turn;
-    let across = extent(&footprint(house.shape, point, yaw), n);
+    let yaw = want.turn - angle(dir);
+    let across = radius(&footprint(house.shape, point, yaw), n);
     let edge = (
         point.0 + n.0 * front.half_m(),
         point.1 + n.1 * front.half_m(),
@@ -1090,23 +1297,19 @@ fn stand_of(house: &RowHouse, front: &Front, want: &Want, at_m: f64, away_m: f64
     })
 }
 
-/// Whether the house may stand there: nothing of the map within its distance, nothing of its own row either, the ground
-/// before its doors free of that row both ways, and its middle on this side of every road.
-fn free(
+/// What stands in the way of the house there: nothing of the map within its distance, nothing of its own row either,
+/// the ground before its doors free of that row both ways, and its middle on this side of every road.
+///
+/// An empty set means it may stand.
+fn in_the_way(
     stand: &Stand,
     house: &RowHouse,
     front: &Front,
     space: &Space,
     placed: &[(Rect, bool)],
     doors: &[Rect],
-) -> bool {
-    if space
-        .conflicts(&stand.rect, house.row_house)
-        .iter()
-        .any(|&(amount, _)| amount > LEFT_M)
-    {
-        return false;
-    }
+) -> BTreeSet<Obstacle> {
+    let mut blockers = space.blockers(&stand.rect, house.row_house);
     let own = fronts(house.shape, stand.centre, stand.yaw);
     for &(other, other_row) in placed {
         // two row houses keep nothing from each other, any other pair keeps its distance
@@ -1116,23 +1319,30 @@ fn free(
             GAP_M
         };
         if push(&stand.rect, &other, gap).is_some_and(|(amount, _)| amount > LEFT_M) {
-            return false;
+            let _ = blockers.insert(Obstacle::Building);
         }
         if own.iter().any(|door| push(door, &other, 0.0).is_some())
             || doors
                 .iter()
                 .any(|door| push(door, &stand.rect, 0.0).is_some())
         {
-            return false;
+            let _ = blockers.insert(Obstacle::Entrance);
         }
     }
-    let Some((point, dir)) = front.at(stand.at_m) else {
-        return false;
-    };
-    let n = front.normal(dir);
-    let edge = (
-        point.0 + n.0 * front.half_m(),
-        point.1 + n.1 * front.half_m(),
-    );
-    !space.crosses_road(edge, stand.centre)
+    if let Some((point, dir)) = front.at(stand.at_m) {
+        let n = front.normal(dir);
+        let edge = (
+            point.0 + n.0 * front.half_m(),
+            point.1 + n.1 * front.half_m(),
+        );
+        if space.crosses_road(edge, stand.centre) {
+            let road = if space.crosses_main_road(edge, stand.centre) {
+                Obstacle::MainRoad
+            } else {
+                Obstacle::SmallRoad
+            };
+            let _ = blockers.insert(road);
+        }
+    }
+    blockers
 }

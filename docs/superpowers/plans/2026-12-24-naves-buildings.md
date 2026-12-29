@@ -736,8 +736,9 @@ impl Front {
 pub struct RowHouse<'a> { pub shape: &'a Shape, pub along_m: f64, pub away_m: f64, pub wall: Rect,
                           pub worth: f64, pub row_house: bool }
 pub struct Stand { pub centre: Point, pub yaw: f64, pub rect: Rect, pub at_m: f64, pub away_m: f64 }
-/// In the order of `houses`; `None` where a house has no place.
-pub fn row(houses: &[RowHouse], front: &Front, space: &Space) -> Vec<Option<Stand>>;
+/// In the order of `houses`; why a house has no place where it has none.
+pub fn row(houses: &[RowHouse], front: &Front, space: &Space) -> Vec<Result<Stand, NoStand>>;
+pub enum NoStand { NotANumber, NoPart, PartFull, Curve, Taken(BTreeSet<Obstacle>) }
 ```
 
 - **`places`** needs no iteration: subtract the sum of the half widths and gaps before each item from its wish, solve
@@ -747,13 +748,16 @@ pub fn row(houses: &[RowHouse], front: &Front, space: &Space) -> Vec<Option<Stan
   `sklears-isotonic`): both solve the unbounded variant only, so the 25 lines are ours; the commit message says why.
 - **Carrying over**: the planned line is sampled every 2 m and carried to the built one with `Followers::course_near` and
   `built_beside`, search 40 m — the reach is a parameter now, the followers of vegetation and power keep their 25 m. A
-  sample without a built line is a hole, one whose course is another road than the sample before or that does not lie
-  further on is none either; the longest run of samples is the front.
-- **Front**: along the built line in steps of 0.5 m a probe 0.5 m wide and 8 m deep, from the least distance to the road
-  outwards, asked with `Space::conflicts`; every obstacle cuts it with its distance, so the crossing roads and the
-  junctions as built cut the front by themselves. Parts under 6 m are left out.
+  sample without a built line is a hole and ends the run before it; a sample that does not move on, as at a corner whose
+  plans share the built point, is left out and the run goes on; a step forward across a gap starts a new one. Every run
+  that goes on is kept, so a street built in two pieces has a part in each and none in the hole between them.
+- **Front**: along each run in steps of 0.5 m a probe 0.5 m wide and 8 m deep, from the least distance to the road
+  outwards, asked with `Space::conflicts`; every obstacle cuts it with its distance, and only a push of more than
+  `LEFT_M` counts, so the rounding of a millimetre and the chord of a curve do not. Parts under 6 m are left out, and a
+  main road is one whose family says so or whose line as built does.
 - **Row**: `best_yaw` at the wished place with the road's direction as the wall's and the real sides along and across it;
-  the turn against the road is kept, so a house turns with the road at its own foot. A house goes to the nearest part;
+  the yaw plus the road's direction is kept and that of the road at the foot is taken off again, so a house turns with
+  the road and not against it. A house goes to the nearest part within 60 m of its wish — the reach of the farms —;
   an overfull part gives its least worth to the nearest part with room, else the house goes. The distance to the road is
   the real one, held between 2 and 10 m (3 and 10 at a main road) and evened out in two passes, unless the real ones
   differ by over 5 m. Two houses nearer to each other than their gap — a curve pulls a row together — are told apart by

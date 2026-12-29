@@ -159,7 +159,7 @@ fn line_rect(a: Point, b: Point) -> Rect {
 }
 
 /// Half the length of the shadow of `rect` on the unit vector `axis`.
-fn radius(rect: &Rect, axis: Point) -> f64 {
+pub(super) fn radius(rect: &Rect, axis: Point) -> f64 {
     let length = rect.along.0.hypot(rect.along.1);
     let along = if length > 0.0 {
         (rect.along.0 / length, rect.along.1 / length)

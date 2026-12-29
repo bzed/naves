@@ -126,7 +126,8 @@ fn unit(v: Option<Point>) -> Option<Point> {
     (length > 0.0 && length.is_finite()).then(|| (x / length, y / length))
 }
 
-fn angle((x, y): Point) -> f64 {
+/// The direction of a vector in radians, counter-clockwise from east; 0 for one without a direction.
+pub(super) fn angle((x, y): Point) -> f64 {
     let a = y.atan2(x);
     if a.is_finite() { a } else { 0.0 }
 }

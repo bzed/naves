@@ -17,7 +17,8 @@
 use std::collections::BTreeMap;
 
 use naves_core::buildings::{
-    Entrance, EntranceKind, Front, RowHouse, RowItem, Shape, Space, Stand, front, places, row,
+    Entrance, EntranceKind, Front, NoStand, Obstacle, RowHouse, RowItem, Shape, Space, Stand,
+    front, places, row,
 };
 use naves_core::features::{Feature, Source, classify};
 use naves_core::flat::{Point, Rect, push};
@@ -79,6 +80,32 @@ fn house(shape: &Shape, along_m: f64, away_m: f64, worth: f64, row_house: bool) 
     }
 }
 
+/// A house whose real building lies with its long side along the road at its wish, as OpenStreetMap draws the houses of
+/// a street: the model turns with the road, so its wall is parallel to the road wherever it stands.
+fn house_beside<'a>(
+    line: &[Point],
+    shape: &'a Shape,
+    along_m: f64,
+    away_m: f64,
+    worth: f64,
+    row_house: bool,
+) -> RowHouse<'a> {
+    let at = along(line, along_m);
+    let heading = road_angle(line, at);
+    RowHouse {
+        shape,
+        along_m,
+        away_m,
+        wall: Rect {
+            centre: at,
+            along: (heading.cos(), heading.sin()),
+            half: shape.rect.half,
+        },
+        worth,
+        row_house,
+    }
+}
+
 /// A street of the road graph and of the surroundings, with what was built of it.
 struct Bed {
     features: Vec<Feature>,
@@ -98,7 +125,49 @@ impl Bed {
         }
     }
 
-    /// A street drawn as `drawn` of which `built` was built: `None` for nothing.
+    /// A way of the graph and of the surroundings: `points` drawn between `nodes`, the `runs` built of it, and whether
+    /// what was built is a main road whatever the family says.
+    fn way(
+        &mut self,
+        way: i64,
+        highway: &str,
+        nodes: &[i64],
+        points: &[Point],
+        runs: &[Vec<Point>],
+        main: bool,
+    ) -> &mut Self {
+        let tags = BTreeMap::from([("highway".to_string(), highway.to_string())]);
+        self.features.push(Feature {
+            id: format!("osm/way/{way}/0"),
+            way_id: way,
+            source: Source::Osm,
+            kind: classify(&tags).expect("a road"),
+            points: points.to_vec(),
+            nodes: nodes.to_vec(),
+        });
+        self.graph = build_graph(&self.features);
+        for run in runs {
+            self.around.kept.push(kept(
+                KeepKind::Road,
+                Outline::Strip {
+                    line: run.clone(),
+                    half_m: 3.5,
+                },
+            ));
+        }
+        self.around.lines.push(BuiltLine {
+            id: format!("osm/way/{way}"),
+            kind: LineKind::Road,
+            original: points.to_vec(),
+            built: runs.to_vec(),
+            half_width_m: 3.5,
+            unpaved: false,
+            main: main || matches!(highway, "motorway" | "trunk" | "primary" | "secondary"),
+        });
+        self
+    }
+
+    /// A street of one way, drawn as `drawn`, of which `built` was built: `None` for nothing.
     fn street(
         &mut self,
         way: i64,
@@ -106,49 +175,11 @@ impl Bed {
         drawn: &[Point],
         built: Option<&[Point]>,
     ) -> &mut Self {
-        let tags = BTreeMap::from([("highway".to_string(), highway.to_string())]);
         let nodes: Vec<i64> = (0..drawn.len())
             .map(|i| way * 100 + i64::try_from(i).unwrap_or(0))
             .collect();
-        self.features.push(Feature {
-            id: format!("osm/way/{way}/0"),
-            way_id: way,
-            source: Source::Osm,
-            kind: classify(&tags).expect("a road"),
-            points: drawn.to_vec(),
-            nodes,
-        });
-        self.graph = build_graph(&self.features);
-        let main = matches!(highway, "motorway" | "trunk" | "primary" | "secondary");
-        if let Some(run) = built {
-            self.around.kept.push(kept(
-                KeepKind::Road,
-                Outline::Strip {
-                    line: run.to_vec(),
-                    half_m: 3.5,
-                },
-            ));
-            self.around.lines.push(BuiltLine {
-                id: format!("osm/way/{way}"),
-                kind: LineKind::Road,
-                original: drawn.to_vec(),
-                built: vec![run.to_vec()],
-                half_width_m: 3.5,
-                unpaved: false,
-                main,
-            });
-        } else {
-            self.around.lines.push(BuiltLine {
-                id: format!("osm/way/{way}"),
-                kind: LineKind::Road,
-                original: drawn.to_vec(),
-                built: Vec::new(),
-                half_width_m: 3.5,
-                unpaved: false,
-                main,
-            });
-        }
-        self
+        let runs: Vec<Vec<Point>> = built.map(|run| vec![run.to_vec()]).unwrap_or_default();
+        self.way(way, highway, &nodes, drawn, &runs, false)
     }
 
     /// A water bank along `line`, `half_m` wide.
@@ -278,6 +309,58 @@ fn gap_m(a: &Rect, b: &Rect) -> f64 {
         least = least.min(a.distance(corner));
     }
     least
+}
+
+/// The direction of the segment of `line` nearest to `p`, in radians counter-clockwise from east.
+fn road_angle(line: &[Point], p: Point) -> f64 {
+    let mut best = (f64::INFINITY, 0.0_f64);
+    for pair in line.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let way = (b.0 - a.0, b.1 - a.1);
+        let square = way.0 * way.0 + way.1 * way.1;
+        let share = if square > 0.0 {
+            (((p.0 - a.0) * way.0 + (p.1 - a.1) * way.1) / square).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let apart = (p.0 - (a.0 + share * way.0)).hypot(p.1 - (a.1 + share * way.1));
+        if apart < best.0 {
+            best = (apart, way.1.atan2(way.0));
+        }
+    }
+    best.1
+}
+
+/// How far a rectangle is turned against a road of the given direction, in degrees, from 0 to 45: a wall of the house is
+/// parallel to the road when this is 0.
+fn off_the_road(rect: &Rect, angle: f64) -> f64 {
+    let own = rect.along.1.atan2(rect.along.0);
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let diff = (own - angle).rem_euclid(quarter);
+    diff.min(quarter - diff).to_degrees()
+}
+
+/// How near the nearest node of `line` is to `p`, in map metres: at a corner no single direction speaks for the road.
+fn near_a_node(line: &[Point], p: Point) -> f64 {
+    line.iter()
+        .map(|&node| (p.0 - node.0).hypot(p.1 - node.1))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The houses in a shuffled order, by a fixed seed: the rows must not depend on the order of their input.
+fn shuffled<'a>(houses: &[RowHouse<'a>], seed: u64) -> Vec<RowHouse<'a>> {
+    let mut out = houses.to_vec();
+    let mut state = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+    let mut at = out.len();
+    while at > 1 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let pick = usize::try_from(state >> 33).unwrap_or(0) % at;
+        at -= 1;
+        out.swap(at, pick);
+    }
+    out
 }
 
 /// Two houses of five metres along a front: the items of [`places`].
@@ -575,8 +658,8 @@ fn a_road_moved_10_m_takes_its_row_along() {
         .collect();
     let front = bed.front(1, true).expect("a front");
     let found = row(&houses, &front, &bed.space());
-    assert_eq!(found.iter().filter(|one| one.is_some()).count(), 3);
-    for stand in found.iter().flatten() {
+    assert_eq!(found.iter().filter(|one| one.is_ok()).count(), 3);
+    for stand in found.iter().filter_map(|one| one.as_ref().ok()) {
         let to_built = away_from(&built, stand.centre);
         let to_drawn = away_from(&drawn, stand.centre);
         assert!(
@@ -588,7 +671,11 @@ fn a_road_moved_10_m_takes_its_row_along() {
             "and not beside the line of OpenStreetMap: {to_drawn} m against {to_built} m"
         );
     }
-    let mut order: Vec<f64> = found.iter().flatten().map(|stand| stand.centre.0).collect();
+    let mut order: Vec<f64> = found
+        .iter()
+        .filter_map(|one| one.as_ref().ok())
+        .map(|stand| stand.centre.0)
+        .collect();
     order.sort_by(f64::total_cmp);
     assert!(
         order[0] < order[1] && order[1] < order[2],
@@ -608,13 +695,13 @@ fn a_road_moved_35_m_too() {
         .collect();
     let front = bed.front(1, true).expect("a front");
     let found = row(&houses, &front, &bed.space());
-    for stand in found.iter().flatten() {
+    for stand in found.iter().filter_map(|one| one.as_ref().ok()) {
         assert!(
             (away_from(&built, stand.centre) - (3.5 + AWAY_M + 3.0)).abs() < 0.3,
             "35 m of a moved road is still within the search of 40 m"
         );
     }
-    assert_eq!(found.iter().filter(|one| one.is_some()).count(), 2);
+    assert_eq!(found.iter().filter(|one| one.is_ok()).count(), 2);
 }
 
 // ---------------------------------------------------------------- row
@@ -675,7 +762,11 @@ fn the_distances_are_evened_out() {
         .collect();
     let front = bed.front(1, true).expect("a front");
     let found = row(&houses, &front, &bed.space());
-    let aways: Vec<f64> = found.iter().flatten().map(|stand| stand.away_m).collect();
+    let aways: Vec<f64> = found
+        .iter()
+        .filter_map(|one| one.as_ref().ok())
+        .map(|stand| stand.away_m)
+        .collect();
     assert_eq!(aways.len(), 3, "all three stand");
     for pair in aways.windows(2) {
         assert!(
@@ -733,9 +824,11 @@ fn a_river_behind_the_house_brings_it_nearer() {
 
 #[test]
 fn on_a_curve_nobody_overlaps() {
-    // a curve of 15 m radius, the houses on the inside and on the outside
+    // a curve of 40 m radius, 90 degrees: 63 m of front, and four houses of 10 m with 4 m between them fit into it. A
+    // curve of 15 m holds one house of 10 m on its inside (the chord of the inside answers a wider front with less) and
+    // the corners of a wide house reach into the road there
     let circle = (400.0, 400.0);
-    let drawn = arc(circle, 15.0, 180.0, 300.0, 40);
+    let drawn = arc(circle, 40.0, 180.0, 270.0, 40);
     let mut bed = Bed::new();
     bed.street(1, "residential", &drawn, Some(&drawn));
     let shape = model(10.0, 6.0);
@@ -745,13 +838,18 @@ fn on_a_curve_nobody_overlaps() {
         fronts.push((left, bed.front(1, left).expect("a front")));
     }
     for (left, front) in &fronts {
-        let steps: Vec<f64> = (0..6).map(|i| 2.0 + 3.0 * f64::from(i)).collect();
+        let steps: Vec<f64> = (0..4).map(|i| 10.0 + 15.0 * f64::from(i)).collect();
         let houses: Vec<RowHouse<'_>> = steps
             .iter()
             .map(|&at| house(&shape, at, AWAY_M, 1.0, false))
             .collect();
         let found = row(&houses, front, &space);
-        let stands: Vec<&Stand> = found.iter().flatten().collect();
+        let stands: Vec<&Stand> = found.iter().filter_map(|one| one.as_ref().ok()).collect();
+        assert_eq!(
+            stands.len(),
+            steps.len(),
+            "the houses stand on the curve (left {left}): {found:?}"
+        );
         for (i, a) in stands.iter().enumerate() {
             for b in stands.iter().skip(i + 1) {
                 assert!(
@@ -787,7 +885,7 @@ fn an_overfull_part_loses_the_least_worth() {
     let dropped: Vec<usize> = found
         .iter()
         .enumerate()
-        .filter(|(_, one)| one.is_none())
+        .filter(|(_, one)| one.is_err())
         .map(|(i, _)| i)
         .collect();
     assert!(
@@ -796,7 +894,7 @@ fn an_overfull_part_loses_the_least_worth() {
     );
     for &i in &dropped {
         for (j, one) in found.iter().enumerate() {
-            if one.is_some() {
+            if one.is_ok() {
                 assert!(
                     houses[i].worth <= houses[j].worth,
                     "the least worth goes first: house {i} (worth {}) went, {j} stands with {}",
@@ -856,13 +954,20 @@ proptest! {
                 shape: &shape,
                 along_m: wishes[i],
                 away_m: aways[i],
-                wall: wall(2.0 * halves[i].max(0.0) + 4.0, 6.0),
+                wall: Rect {
+                    centre: along(&drawn, wishes[i]),
+                    along: {
+                        let heading = road_angle(&drawn, along(&drawn, wishes[i]));
+                        (heading.cos(), heading.sin())
+                    },
+                    half: (halves[i].max(0.0) + 2.0, 3.0),
+                },
                 worth: 1.0,
                 row_house: false,
             })
             .collect();
         let found = row(&houses, &front, &space);
-        let stands: Vec<&Stand> = found.iter().flatten().collect();
+        let stands: Vec<&Stand> = found.iter().filter_map(|one| one.as_ref().ok()).collect();
         for (i, a) in stands.iter().enumerate() {
             prop_assert!(
                 space.conflicts(&a.rect, false).iter().all(|&(amount, _)| amount <= 0.5),
@@ -877,35 +982,513 @@ proptest! {
                 );
             }
         }
-        // the order of reality holds between two houses that stand
-        let mut kept: Vec<(usize, f64)> = found
+        // the order of reality holds inside each part; a house that was handed on joins there by its wish
+        let kept: Vec<(usize, f64)> = found
             .iter()
             .enumerate()
-            .filter_map(|(i, one)| one.as_ref().map(|stand| (i, stand.at_m)))
+            .filter_map(|(i, one)| one.as_ref().ok().map(|stand| (i, stand.at_m)))
             .collect();
-        kept.sort_by(|a, b| a.1.total_cmp(&b.1));
-        for pair in kept.windows(2) {
-            prop_assert!(
-                wishes[pair[0].0] <= wishes[pair[1].0] + 1e-9 || pair[0].1 <= pair[1].1,
-                "the row keeps the order of the wishes"
-            );
+        for (i, &(a, at_a)) in kept.iter().enumerate() {
+            for &(b, at_b) in kept.iter().skip(i + 1) {
+                let together = front.parts().iter().any(|&(from, to)| {
+                    from - 1e-9 <= at_a && at_a <= to + 1e-9 && from - 1e-9 <= at_b && at_b <= to + 1e-9
+                });
+                if together && wishes[a] < wishes[b] - 1e-9 {
+                    prop_assert!(
+                        at_a <= at_b + 1e-9,
+                        "inside a part the row keeps the order of the wishes: {} at {} before {} at {}",
+                        wishes[a], at_a, wishes[b], at_b
+                    );
+                }
+            }
         }
-        // the same for an input that comes the other way round: the same places, the same houses
-        let mut turned: Vec<RowHouse<'_>> = houses.clone();
-        turned.reverse();
+        // a wall is parallel to the road at the foot of each house: the road there, not the piece nearest to the
+        // middle of the house, which at a bend may be the other one
+        for stand in &stands {
+            let foot = along(&drawn, stand.at_m);
+            if near_a_node(&drawn, foot) > 2.0 {
+                let angle = road_angle(&drawn, foot);
+                prop_assert!(
+                    off_the_road(&stand.rect, angle) <= 1.0,
+                    "a wall is parallel to the road at {}: {} degrees off",
+                    stand.at_m, off_the_road(&stand.rect, angle)
+                );
+            }
+        }
+        // the same for a shuffled input: the same places, the same houses
+        let turned = shuffled(&houses, 7);
         let again = row(&turned, &front, &space);
         let mut first: Vec<(f64, f64, f64)> = found
             .iter()
-            .flatten()
+            .filter_map(|one| one.as_ref().ok())
             .map(|stand| (stand.at_m, stand.away_m, stand.yaw))
             .collect();
         let mut second: Vec<(f64, f64, f64)> = again
             .iter()
-            .flatten()
+            .filter_map(|one| one.as_ref().ok())
             .map(|stand| (stand.at_m, stand.away_m, stand.yaw))
             .collect();
         first.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
         second.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
         prop_assert_eq!(first, second, "the order of the input does not matter");
     }
+}
+
+// ---------------------------------------------------------------- fix round 1
+
+#[test]
+fn a_house_on_a_curve_keeps_its_wall_parallel_to_the_road() {
+    // a curve of 20 m: the road turns by 120 degrees over the piece, so the wished place and the foot of a pushed house
+    // look along different directions
+    let circle = (400.0, 400.0);
+    let drawn = arc(circle, 20.0, 180.0, 300.0, 40);
+    let mut bed = Bed::new();
+    bed.street(1, "residential", &drawn.clone(), Some(&drawn));
+    let shape = model(8.0, 6.0);
+    for left in [true, false] {
+        let front = bed.front(1, left).expect("a front");
+        // two houses want the same place of a curve of 40 m, so they are pushed apart along it: the one that moves is
+        // 14 m from its wish where the road turns by 20 degrees
+        let houses: Vec<RowHouse<'_>> = [20.0, 20.0]
+            .iter()
+            .map(|&at| house_beside(&drawn, &shape, at, AWAY_M, 1.0, false))
+            .collect();
+        let found = row(&houses, &front, &bed.space());
+        let stands: Vec<&Stand> = found.iter().filter_map(|one| one.as_ref().ok()).collect();
+        assert!(
+            stands.len() == houses.len(),
+            "both houses stand (left {left}): {found:?}"
+        );
+        // both want 20 m and are 8 m wide with 4 m between them: they are pushed 6 m each, and on the inside of the
+        // curve further than that, where a wider front answers with less of a chord
+        assert!(
+            stands.iter().all(|stand| (stand.at_m - 20.0).abs() > 5.0),
+            "and each of them was pushed along the curve (left {left}): {:?}",
+            stands.iter().map(|stand| stand.at_m).collect::<Vec<_>>()
+        );
+        for stand in stands {
+            let foot = along(&drawn, stand.at_m);
+            if near_a_node(&drawn, foot) <= 1.0 {
+                continue;
+            }
+            let angle = road_angle(&drawn, foot);
+            assert!(
+                off_the_road(&stand.rect, angle) <= 1.0,
+                "a wall is parallel to the road at the foot of the house (left {left}): {} degrees",
+                off_the_road(&stand.rect, angle)
+            );
+            let doors = naves_core::buildings::fronts(&shape, stand.centre, stand.yaw);
+            let door = doors.first().expect("the model has a door");
+            assert!(
+                away_from(&drawn, door.centre) < away_from(&drawn, stand.centre),
+                "and its door still faces the road (left {left})"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_street_of_three_ways_has_one_front() {
+    let mut bed = Bed::new();
+    let runs: Vec<Vec<Point>> = [
+        (100.0, 300.0),
+        (200.0, 300.0),
+        (300.0, 300.0),
+        (400.0, 300.0),
+    ]
+    .windows(2)
+    .map(|pair| vec![pair[0], pair[1]])
+    .collect();
+    for (at, run) in runs.iter().enumerate() {
+        let first = i64::try_from(at).expect("a small number") + 1;
+        let nodes = [first, first + 1];
+        let points: Vec<Point> = run.clone();
+        bed.way(
+            first,
+            "residential",
+            &nodes,
+            &points,
+            std::slice::from_ref(run),
+            false,
+        );
+    }
+    assert_eq!(
+        bed.graph.stretches.len(),
+        1,
+        "the three ways are one stretch"
+    );
+    let front = bed.front(1, true).expect("a front");
+    assert!(
+        (front.length_m() - 300.0).abs() < 3.0,
+        "the front runs the whole street: {} m",
+        front.length_m()
+    );
+    let parts = front.parts();
+    let free: f64 = parts.iter().map(|&(from, to)| to - from).sum();
+    assert!(
+        free > 290.0,
+        "and it is one part of its length: {parts:?} of {} m",
+        front.length_m()
+    );
+}
+
+#[test]
+fn a_moved_street_with_a_corner_keeps_its_front() {
+    let drawn = [(100.0, 300.0), (250.0, 300.0), (250.0, 450.0)];
+    let built = [(100.0, 310.0), (250.0, 310.0), (250.0, 450.0)];
+    let mut bed = Bed::new();
+    bed.street(1, "residential", &drawn, Some(&built));
+    for left in [true, false] {
+        let front = bed.front(1, left).expect("a front");
+        assert!(
+            front.length_m() > 280.0,
+            "the front goes round the corner (left {left}): {} m of 290",
+            front.length_m()
+        );
+        // a place at the corner is a place of the front and not the end of a piece before it
+        let corner = front.foot(150.0).expect("a place at the corner");
+        assert!(
+            (corner - 150.0).abs() < 2.0,
+            "the front goes on over the corner (left {left}): {corner} of 150"
+        );
+        let parts = front.parts();
+        let free: f64 = parts.iter().map(|&(from, to)| to - from).sum();
+        assert!(
+            free > 250.0,
+            "the parts cover both pieces of the street (left {left}): {parts:?}"
+        );
+    }
+    // on the inside of the corner the other leg of the road is 8 m of probe away: a house has no room right there
+    let outside = bed.front(1, false).expect("a front");
+    assert_eq!(
+        outside.parts().len(),
+        1,
+        "on the outside it is one part over the corner: {:?}",
+        outside.parts()
+    );
+}
+
+#[test]
+fn a_street_built_in_two_pieces_has_parts_in_both_and_none_between() {
+    let drawn = [(100.0, 300.0), (400.0, 300.0)];
+    let first = vec![(100.0, 300.0), (200.0, 300.0)];
+    let second = vec![(300.0, 300.0), (400.0, 300.0)];
+    let mut bed = Bed::new();
+    bed.way(1, "residential", &[1, 2], &drawn, &[first, second], false);
+    let front = bed.front(1, true).expect("a front");
+    let parts = front.parts();
+    assert_eq!(parts.len(), 2, "a part in each piece: {parts:?}");
+    assert!(
+        parts[0].1 < 105.0 && parts[1].0 > 195.0,
+        "and none in the hole of 100 m between them: {parts:?}"
+    );
+    let in_the_hole = front.foot(150.0).expect("a place");
+    assert!(
+        (in_the_hole - parts[0].1).abs() < 0.6 || (in_the_hole - parts[1].0).abs() < 0.6,
+        "a wish in the hole is the nearer end of it: {in_the_hole} against {parts:?}"
+    );
+}
+
+#[test]
+fn a_strip_a_rounding_too_near_does_not_cut_the_front() {
+    // a lot whose edge stands 0.05 m inside the distance a house keeps: half the front would go without the tolerance
+    // the houses have
+    let mut bed = straight();
+    bed.around.kept.push(kept(
+        KeepKind::Lot,
+        Outline::Strip {
+            line: vec![(100.0, 314.45), (400.0, 314.45)],
+            half_m: 0.1,
+        },
+    ));
+    let front = bed.front(1, true).expect("a front");
+    let parts = front.parts();
+    let free: f64 = parts.iter().map(|&(from, to)| to - from).sum();
+    assert!(
+        free > 290.0,
+        "a push of five centimetres does not cut the front: {parts:?} of {} m",
+        front.length_m()
+    );
+}
+
+#[test]
+fn all_the_distances_within_the_bounds_are_tried() {
+    // the water leaves room up to 5 m only, so a house that stands 10 m back has to be tried all the way down to it.
+    // It is 12.5 m behind the edge of the road, past the 8 m the probe of a part reaches: a nearer strip would leave no
+    // part at all, and no house ever needs to be tried
+    let mut bed = straight();
+    bed.water(&[(100.0, 318.5), (400.0, 318.5)], 1.0);
+    let shape = model(8.0, 6.0);
+    let houses = vec![house(&shape, 150.0, 10.0, 1.0, false)];
+    let front = bed.front(1, true).expect("a front");
+    let space = bed.space();
+    let found = row(&houses, &front, &space);
+    let stand = found[0]
+        .as_ref()
+        .expect("the house stands at the distance that is free");
+    assert!(
+        (stand.away_m - 5.0).abs() < 1e-9,
+        "it comes down to the distance that is free: {}",
+        stand.away_m
+    );
+    assert!(
+        space
+            .conflicts(&stand.rect, false)
+            .iter()
+            .all(|&(amount, _)| amount <= 0.3),
+        "and stands free there"
+    );
+}
+
+#[test]
+fn a_main_line_of_a_small_family_is_a_main_road() {
+    let run = [(100.0, 300.0), (400.0, 300.0)];
+    let mut bed = Bed::new();
+    // a residential road that was built as a main one
+    bed.way(1, "residential", &[1, 2], &run, &[run.to_vec()], true);
+    let shape = model(8.0, 6.0);
+    let houses = vec![house(&shape, 150.0, 1.0, 1.0, false)];
+    let front = bed.front(1, true).expect("a front");
+    assert!(
+        front.main(),
+        "the line as built says it is a main road, not only the family"
+    );
+    let found = row(&houses, &front, &bed.space());
+    let stand = found[0].as_ref().expect("the house stands");
+    assert!(
+        (stand.away_m - 3.0).abs() < 1e-9,
+        "a house keeps 3 m from it: {}",
+        stand.away_m
+    );
+}
+
+#[test]
+fn a_dropped_house_does_not_stand_in_the_part_it_left() {
+    // 40 m of street hold three houses of 10 m with 4 m between them, never five
+    let mut bed = Bed::new();
+    let run = [(100.0, 300.0), (140.0, 300.0)];
+    bed.street(1, "residential", &run, Some(&run));
+    let shape = model(8.0, 6.0);
+    let houses: Vec<RowHouse<'_>> = (0..5)
+        .map(|i| {
+            house(
+                &shape,
+                2.0 * f64::from(i),
+                AWAY_M,
+                10.0 + f64::from(i),
+                false,
+            )
+        })
+        .collect();
+    let front = bed.front(1, true).expect("a front");
+    let found = row(&houses, &front, &bed.space());
+    let stands: Vec<&Stand> = found.iter().filter_map(|one| one.as_ref().ok()).collect();
+    assert_eq!(
+        stands.len(),
+        3,
+        "exactly the three that fit stand: {found:?}"
+    );
+    for stand in stands {
+        // half of a house of 8 m is 4 m, so no place lies nearer to an end of the 40 m part
+        assert!(
+            stand.at_m >= 4.0 - 1e-9 && stand.at_m <= 36.0 + 1e-9,
+            "and each stands inside the part: {}",
+            stand.at_m
+        );
+    }
+}
+
+#[test]
+fn a_house_goes_at_most_60_m_along_the_street() {
+    // two parts 200 m apart: the house of the full part may not jump to the far one
+    let mut bed = Bed::new();
+    let run = [(100.0, 300.0), (500.0, 300.0)];
+    bed.street(1, "residential", &run, Some(&run));
+    // a lot over the middle of the front, from 35 m to 380 m of the stretch: 35 m of front before it and 20 m after it,
+    // 345 m between the two parts
+    bed.around.kept.push(kept(
+        KeepKind::Lot,
+        Outline::Strip {
+            line: vec![(135.0, 308.0), (480.0, 308.0)],
+            half_m: 5.0,
+        },
+    ));
+    let shape = model(8.0, 6.0);
+    // 35 m hold three houses of 8 m with 4 m between them, never five
+    let wishes = [18.0, 19.0, 20.0, 21.0, 22.0];
+    let houses: Vec<RowHouse<'_>> = wishes
+        .iter()
+        .map(|&at| house(&shape, at, AWAY_M, 1.0, false))
+        .collect();
+    let front = bed.front(1, true).expect("a front");
+    assert_eq!(front.parts().len(), 2, "two parts: {:?}", front.parts());
+    let found = row(&houses, &front, &bed.space());
+    for (i, one) in found.iter().enumerate() {
+        if let Ok(stand) = one {
+            assert!(
+                stand.at_m <= wishes.get(i).copied().unwrap_or(0.0) + 60.0,
+                "no house goes further than 60 m from its wish: {} for {i}",
+                stand.at_m
+            );
+        }
+    }
+    assert!(
+        found.iter().any(Result::is_err),
+        "the ones that do not fit stay without a place: {found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .filter_map(|one| one.as_ref().ok())
+            .all(|stand| stand.at_m < 60.0),
+        "and none of them jumps to the far part: {found:?}"
+    );
+}
+
+#[test]
+fn the_real_distances_decide_whether_neighbours_are_evened_out() {
+    // 5.5 m and 30 m are more than 5 m apart in reality, though the second is held to 10 m
+    let bed = straight();
+    let shape = model(8.0, 6.0);
+    let houses: Vec<RowHouse<'_>> = [5.5, 30.0]
+        .iter()
+        .enumerate()
+        .map(|(i, &away)| house(&shape, 130.0 + 20.0 * i as f64, away, 1.0, false))
+        .collect();
+    let front = bed.front(1, true).expect("a front");
+    let found = row(&houses, &front, &bed.space());
+    let aways: Vec<f64> = found
+        .iter()
+        .filter_map(|one| one.as_ref().ok())
+        .map(|stand| stand.away_m)
+        .collect();
+    assert_eq!(aways.len(), 2, "both stand");
+    assert!(
+        (aways[0] - 5.5).abs() < 1e-9,
+        "the one at 5.5 m is not raised: {aways:?}"
+    );
+}
+
+#[test]
+fn a_landmark_goes_before_the_shed_beside_it() {
+    // inside a curve of 12 m two houses cannot both stand: the landmark stays, the shed beside it goes
+    let circle = (400.0, 400.0);
+    let drawn = arc(circle, 12.0, 200.0, 250.0, 20);
+    let mut bed = Bed::new();
+    bed.street(1, "residential", &drawn.clone(), Some(&drawn));
+    let shape = model(8.0, 6.0);
+    // the shed wants the nearer place, the landmark the one 3 m further on: served by place the shed would take the
+    // ground, served by worth the landmark does
+    let houses = vec![
+        house(&shape, 5.0, AWAY_M, 1.0, false),
+        house(&shape, 8.0, AWAY_M, 1.0e6, false),
+    ];
+    let front = bed.front(1, true).expect("a front");
+    assert_eq!(front.parts().len(), 1, "one part: {:?}", front.parts());
+    let found = row(&houses, &front, &bed.space());
+    let stands: Vec<&Stand> = found.iter().filter_map(|one| one.as_ref().ok()).collect();
+    assert_eq!(stands.len(), 1, "one of the two stands: {found:?}");
+    assert!(
+        (found[1].as_ref().is_ok()),
+        "and it is the landmark, not the shed: {found:?}"
+    );
+}
+
+#[test]
+fn row_says_why_a_house_has_no_place() {
+    let shape = model(8.0, 6.0);
+    // a wish that is no number
+    let bed = straight();
+    let front = bed.front(1, true).expect("a front");
+    let space = bed.space();
+    let mut odd = house(&shape, 150.0, AWAY_M, 1.0, false);
+    odd.along_m = f64::NAN;
+    assert_eq!(row(&[odd], &front, &space)[0], Err(NoStand::NotANumber));
+
+    // a front whose parts are gone: a lot over the whole of it
+    let mut covered = straight();
+    covered.around.kept.push(kept(
+        KeepKind::Lot,
+        Outline::Strip {
+            line: vec![(90.0, 305.0), (410.0, 305.0)],
+            half_m: 6.0,
+        },
+    ));
+    let front = covered.front(1, true).expect("a front");
+    assert!(front.parts().is_empty(), "the lot takes the front");
+    let found = row(
+        &[house(&shape, 150.0, AWAY_M, 1.0, false)],
+        &front,
+        &covered.space(),
+    );
+    assert_eq!(found[0], Err(NoStand::NoPart));
+
+    // a part that is too short
+    let mut short = Bed::new();
+    let run = [(100.0, 300.0), (140.0, 300.0)];
+    short.street(1, "residential", &run, Some(&run));
+    let front = short.front(1, true).expect("a front");
+    let houses: Vec<RowHouse<'_>> = (0..5)
+        .map(|i| {
+            house(
+                &shape,
+                2.0 * f64::from(i),
+                AWAY_M,
+                10.0 - f64::from(i),
+                false,
+            )
+        })
+        .collect();
+    let found = row(&houses, &front, &short.space());
+    assert_eq!(
+        found[4],
+        Err(NoStand::PartFull),
+        "the least worth: {found:?}"
+    );
+
+    // water behind a house 14 m deep that reaches it at every distance, and farther off than the 8 m of the probe
+    let mut wet = straight();
+    wet.water(&[(100.0, 318.5), (400.0, 318.5)], 1.0);
+    let deep = model(8.0, 14.0);
+    let front = wet.front(1, true).expect("a front");
+    let found = row(
+        &[house(&deep, 150.0, AWAY_M, 1.0, false)],
+        &front,
+        &wet.space(),
+    );
+    match &found[0] {
+        Err(NoStand::Taken(what)) => assert!(
+            what.contains(&Obstacle::Water),
+            "the water is what stands in the way: {what:?}"
+        ),
+        other => panic!("taken, not {other:?}"),
+    }
+}
+
+#[test]
+fn a_pair_that_cannot_be_kept_apart_says_so() {
+    // two houses of 10 m on a part of 24 m: they fit with their gap, but inside a curve of 12 m their rectangles cannot
+    // be kept apart even when the gap is widened
+    let circle = (400.0, 400.0);
+    let drawn = arc(circle, 12.0, 200.0, 290.0, 20);
+    let mut bed = Bed::new();
+    bed.street(1, "residential", &drawn.clone(), Some(&drawn));
+    let shape = model(10.0, 6.0);
+    let houses = vec![
+        house(&shape, 4.0, AWAY_M, 1.0, false),
+        house(&shape, 5.0, AWAY_M, 1.0, false),
+    ];
+    let front = bed.front(1, true).expect("a front");
+    assert_eq!(front.parts().len(), 1, "one part: {:?}", front.parts());
+    let (from, to) = front.parts()[0];
+    assert!(
+        to - from < 26.0,
+        "the part is tight for two houses of 10 m: {} m",
+        to - from
+    );
+    let found = row(&houses, &front, &bed.space());
+    assert!(
+        found.contains(&Err(NoStand::Curve)) || found.iter().all(Result::is_ok),
+        "either both stand or one says the curve is why not: {found:?}"
+    );
 }

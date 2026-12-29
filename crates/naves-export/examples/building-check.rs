@@ -122,7 +122,7 @@ use naves_core::buildings::network::{
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built, Candidate,
     Category, DropReason, EarthReport, Fault, Foot as SideFoot, GROUP_M, Ground, Group, GroupKind,
-    LANDMARK_MOST, MOVE_MAX_M, ModelSet, NoHeight, Obstacle, Part, PlaceInput, Placed,
+    LANDMARK_MOST, MOVE_MAX_M, ModelSet, NoHeight, NoStand, Obstacle, Part, PlaceInput, Placed,
     PlacedBuilding, PlanInput, ReadSites, Role, RowHouse, Seat, Shape, SideId, Site, Space,
     Standing, UserSites, apart_m, best_yaw, built_up_m2, category, check, check_built, choose,
     feet, fits, footprint, front, groups, groups_at, held_ground, name_of, place, plan,
@@ -5201,21 +5201,45 @@ struct SideRow {
     free_m: f64,
     /// The houses that want a place here.
     wanted: usize,
-    /// The houses that have none though the front has free ground at their place: the part was full, or a curve pulled
-    /// them together.
-    no_room: usize,
-    /// The houses that have none though the front is cut there: something stands in the way.
-    no_ground: usize,
+    /// The houses that have none because the part they belong to is too short for them.
+    full: usize,
+    /// The houses that have none because a curve pulls their rectangles together in a part that is full anyway.
+    curve: usize,
+    /// The houses that have none because no part of the front lies within the reach of their wish.
+    no_part: usize,
+    /// The houses whose wish or distance is no number.
+    no_number: usize,
+    /// The houses that have none because something stood in the way, counted by what it was.
+    taken: BTreeMap<Obstacle, usize>,
     /// Where each house that stands moved to along the street, from its wish, in map metres.
     moves: Vec<f64>,
     /// The distance of each house that stands to the edge of the road, in map metres.
     aways: Vec<f64>,
 }
 
+/// The words of an obstacle that a row hit, for the figures of the rows.
+fn obstacle_word(kind: Obstacle) -> &'static str {
+    match kind {
+        Obstacle::SmallRoad => "a small road",
+        Obstacle::MainRoad => "a main road",
+        Obstacle::RailBed => "a rail bed",
+        Obstacle::Water => "water",
+        Obstacle::Lot => "a lot",
+        Obstacle::Building => "a building",
+        Obstacle::PlacedModel => "a placed model",
+        Obstacle::Entrance => "the ground before a door",
+    }
+}
+
 impl SideRow {
     /// The houses that stand.
     fn stand(&self) -> usize {
         self.moves.len()
+    }
+
+    /// The houses without a place, of every reason.
+    fn lost(&self) -> usize {
+        self.full + self.curve + self.no_part + self.no_number + self.taken.values().sum::<usize>()
     }
 }
 
@@ -5385,21 +5409,19 @@ fn rows_by_side(
                 continue;
             };
             let wish = front.foot(one.along_m).unwrap_or(f64::NAN);
-            match stood.get(k).copied().flatten() {
-                Some(stand) => {
+            match stood.get(k).map(|one| one.as_ref()) {
+                Some(Ok(stand)) => {
                     side_row.moves.push((stand.at_m - wish).abs());
                     side_row.aways.push(stand.away_m);
                 }
-                // free ground at its place on the front or none: the first is the part, the second the ground
-                None => {
-                    if front
-                        .parts()
-                        .iter()
-                        .any(|&(from, to)| from <= wish && wish <= to)
-                    {
-                        side_row.no_room += 1;
-                    } else {
-                        side_row.no_ground += 1;
+                // the reason `row` gives, no guess of the way it might have come about
+                Some(Err(NoStand::PartFull)) | None => side_row.full += 1,
+                Some(Err(NoStand::Curve)) => side_row.curve += 1,
+                Some(Err(NoStand::NoPart)) => side_row.no_part += 1,
+                Some(Err(NoStand::NotANumber)) => side_row.no_number += 1,
+                Some(Err(NoStand::Taken(what))) => {
+                    for kind in what {
+                        *side_row.taken.entry(*kind).or_default() += 1;
                     }
                 }
             }
@@ -5434,13 +5456,24 @@ fn print_rows(sides: &BTreeMap<SideId, SideRow>, wanted: &[Wanted<'_>], tally: &
     );
     let want = wanted.len();
     let stand: usize = all.iter().map(|one| one.stand()).sum();
-    let no_room: usize = all.iter().map(|one| one.no_room).sum();
-    let no_ground: usize = all.iter().map(|one| one.no_ground).sum();
+    let full: usize = all.iter().map(|one| one.full).sum();
+    let curve: usize = all.iter().map(|one| one.curve).sum();
+    let no_part: usize = all.iter().map(|one| one.no_part).sum();
+    let no_number: usize = all.iter().map(|one| one.no_number).sum();
+    let mut taken: BTreeMap<Obstacle, usize> = BTreeMap::new();
+    for (kind, count) in all.iter().flat_map(|one| one.taken.iter()) {
+        *taken.entry(*kind).or_default() += count;
+    }
     println!(
-        "  houses that want a place: {want} ({} landmarks); that stand: {stand} ({:.0} %); no room in the part or a curve: {no_room}; no free ground at its place: {no_ground}",
+        "  houses that want a place: {want} ({} landmarks); that stand: {stand} ({:.0} %); part full: {full}; curve: {curve}; no part within 60 m: {no_part}; no number: {no_number}",
         wanted.iter().filter(|one| one.landmark).count(),
         100.0 * stand as f64 / want.max(1) as f64
     );
+    let words: Vec<String> = taken
+        .iter()
+        .map(|(kind, count)| format!("{} {}", obstacle_word(*kind), count))
+        .collect();
+    println!("  taken, by what stood in the way: {}", words.join(", "));
     let mut moves: Vec<f64> = all
         .iter()
         .flat_map(|one| one.moves.iter().copied())
@@ -5550,7 +5583,7 @@ fn print_worst(sides: &BTreeMap<SideId, SideRow>, wanted: &[Wanted<'_>], places:
                 row.sides
                     .iter()
                     .filter_map(|side| sides.get(side))
-                    .map(|one| one.no_room + one.no_ground)
+                    .map(SideRow::lost)
                     .sum()
             });
             (lost, at)

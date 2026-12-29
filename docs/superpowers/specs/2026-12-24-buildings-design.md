@@ -274,6 +274,9 @@ What step 2 leaves open, `buildings/rows.rs` decides so:
 
 - **Two houses of a row that stand too near each other** — inside a curve the rectangles pull together — have that pair's gap widened by what is missing, at the least a quarter of a metre, and the part is solved again; only when the part is full even then does the one with the less worth go, and the part is solved again with the usual gaps.
 - **A house that finds no room at its distance to the road** is tried at the other distances within the bounds in steps of a metre, the nearest to its own first — one metre nearer the road and one further in turn — and dropped only when nothing of them is free.
+- **The front may have holes**: it is every run of the street as built that goes on in the direction of the plan, so a street built in two pieces has a part in each and none between, and a place asked for in a hole takes the nearer end of it.
+- **A house goes at most 60 m from its wish along its street**: its part is the nearest one within that reach, and a house whose nearest part lies further off has no place there.
+- **The order of reality holds inside a part and not across the parts**: a house handed on to another part joins that one in the order of the wishes. What a house leaves behind it says why, for what to try next.
 
 3. **Singles, farms and hamlets**: spread as in the study. Buildings push each other apart and obstacles push them, up to 60 m from their place (Ruling 66: 81 % of the farm buildings stand instead of 67 % at 30 m). They stay on
    their own side of a road, but for the two exceptions below. A landmark for which no place on its own side is found, with none of the models it may stand as, takes the nearest place within its
