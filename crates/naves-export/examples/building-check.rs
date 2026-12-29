@@ -16,6 +16,7 @@
 //! `cargo run --release -p naves-export --example building-check sides <project dir>`
 //! `cargo run --release -p naves-export --example building-check rows <project dir>`
 //! `cargo run --release -p naves-export --example building-check town-heights <project dir> [picture dir]`
+//! `cargo run --release -p naves-export --example building-check judge <project dir> [--pictures <dir>]`
 //!
 //! `walls` is what the buildings change around them and what the build says of them: one build of the project with the
 //! buildings, the power lines and the vegetation on, and the figures of the driveways that end at a wall, the wires over
@@ -72,6 +73,20 @@
 //! three pictures from above (SVG, and PNG where a converter is there): Berchtesgaden, Schönau am Königssee and the
 //! largest village of the map.
 //!
+//! `judge` is the last measurement before the maintainer looks at the towns (design 8, Task 21). It builds the map once
+//! without the buildings, plans and places as the stage does, and prints one table: every fault of `check_built` and
+//! every pair of placed outlines that share ground (counted here as a second opinion), the findings `building_check`
+//! that the build would tell, the share of the farms and of the hamlets that stands, the share of the landmarks that
+//! stands, how many towns cover 14 to 17 % of their ground with the outlines of their houses (and the same for the
+//! villages, without a goal), how many of the main buildings beside a small street are square to it and how many do
+//! not turn their back to it, and the seconds of `place`. A figure that misses is printed with its cause: what was
+//! dropped and why, how far the buildings moved, and which part of the rules placed them. With a picture dir it writes
+//! pictures from above (SVG, and PNG where a converter is there) of Berchtesgaden, Schönau am Königssee,
+//! Bischofswiesen and the best and the worst village: the roads, water, rails and lots as built, the houses filled by
+//! the part that placed them with a mark at every entrance, and the buildings that do not stand as outlines — the ones
+//! the choice left out in the colour of the reason, the ones it never took light and thin. Nothing is written to the
+//! project.
+//!
 //! `sites` reads and groups the buildings of the project's copy of OpenStreetMap (design 6.3; without the user's
 //! edits, and without the DayZ tools) and prints how many there are, what is left out, the groups and roles, and every
 //! landmark with the kind of its group and the tags of `building`, `amenity`, `shop` and `tourism` that decide what it
@@ -114,7 +129,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use naves_core::buildings::network::StreetClass;
@@ -124,11 +139,12 @@ use naves_core::buildings::network::{
 };
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built, Category,
-    DropReason, EarthReport, Fault, GROUP_M, Ground, Group, GroupKind, MOVE_MAX_M, ModelSet,
-    NoHeight, Obstacle, Part, PlaceInput, Placed, PlacedBuilding, PlanInput, ReadSites, Role, Seat,
-    Site, Space, Standing, UserSites, apart_m, best_yaw, built_up_m2, category, check, check_built,
-    fits, footprint, groups, groups_at, held_ground, name_of, place, plan, provisional, read_sites,
-    roles, shorter, smaller, stand_ins, touching, whole, zero_at,
+    DropReason, EarthReport, Fault, FindingsInput, GROUP_M, Ground, Group, GroupKind, MOVE_MAX_M,
+    ModelSet, NoHeight, Obstacle, Part, PlaceInput, Placed, PlacedBuilding, PlanInput, ReadSites,
+    Role, Seat, Site, Space, Standing, UserSites, apart_m, best_yaw, built_up_m2, category,
+    centre_at, check, check_built, findings, fits, footprint, groups, groups_at, held_ground,
+    name_of, pads_moved, place, plan, provisional, read_sites, roles, shorter, smaller, stand_ins,
+    touching, whole, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::checks::PieceCheck;
@@ -137,7 +153,7 @@ use naves_core::edits::apply::apply_way_edits;
 use naves_core::edits::ways::WayEdits;
 use naves_core::features::{Feature, FeatureKind, road_features, small_streets};
 use naves_core::fill::rng::hash_of;
-use naves_core::flat::{Point, Rect, hull, push, segment_distance};
+use naves_core::flat::{Point, Rect, dot, hull, overlap_area, push, segment_distance};
 use naves_core::heightmap::{Heightmap, MapGeo, build_heightmap};
 use naves_core::lot::LotArea;
 use naves_core::lot::areas;
@@ -147,10 +163,12 @@ use naves_core::osm::{RawWay, assemble, land_from, ways_from};
 use naves_core::osmcopy::project_data;
 use naves_core::project::{Project, Scale};
 use naves_core::rail::point_along;
-use naves_core::roadnet::{RoadGraph, build_graph, chains, polyline_length, split_rails};
+use naves_core::roadnet::{RoadGraph, Stretch, build_graph, chains, polyline_length, split_rails};
 use naves_core::stop::Stop;
 use naves_core::surface::SurfaceClass;
-use naves_core::surround::{BuiltLine, Followers, LineKind as MapKind};
+use naves_core::surround::{
+    BuiltLine, Followers, KeepKind, LineKind as MapKind, Outline, Surroundings,
+};
 use naves_core::validate::{Rule, Violation};
 use naves_export::building_catalog::BuildingCatalog;
 use naves_export::generate::{BuiltSpan, Generated, Stages, StreetPieces, generate_with};
@@ -159,7 +177,7 @@ use naves_formats::osm::OsmData;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir> | walls <project dir> | groups <project dir> | sides <project dir> | rows <project dir> (the same run as place) | town-heights <project dir> [picture dir]";
+const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir> | walls <project dir> | groups <project dir> | sides <project dir> | rows <project dir> (the same run as place) | town-heights <project dir> [picture dir] | judge <project dir> [--pictures <dir>]";
 
 /// A piece further from its line than this is off it, in metres.
 const OFF_LINE_M: f64 = 4.0;
@@ -821,6 +839,16 @@ fn main() -> Result<()> {
     }
     if command == "town-heights" {
         return town_heights(Path::new(&dir), args.next().as_deref().map(Path::new));
+    }
+    if command == "judge" {
+        let mut pictures: Option<PathBuf> = None;
+        while let Some(option) = args.next() {
+            match option.as_str() {
+                "--pictures" => pictures = args.next().map(PathBuf::from),
+                other => return Err(format!("{USAGE}\nno option {other}").into()),
+            }
+        }
+        return judge(Path::new(&dir), pictures.as_deref());
     }
     if command != "streets" {
         return Err(USAGE.into());
@@ -4527,6 +4555,1546 @@ fn contours(map: &Heightmap, low: Point, high: Point, step_m: f64) -> Vec<(Point
     out
 }
 
+// ---- the judge: the last measurement before the maintainer looks at the towns (design 8) ----
+
+/// The most two placed outlines may share, in square map metres, for the figure that no two of them overlap: the same
+/// tolerance the check of the placed buildings uses, so that row houses that touch share nothing.
+const SHARED_M2: f64 = 0.01;
+
+/// How far a main building may be from a small street and still count for the figures of design 8, in map metres from
+/// its walls to the centre line of the street.
+const BESIDE_STREET_M: f64 = 25.0;
+
+/// How far a wall may be off square to its street and still count as square, in degrees.
+const SQUARE_DEG: f64 = 10.0;
+
+/// The share of the built-up ground of a town that the outlines of its buildings cover on the official maps, in
+/// percent (design 6.4, rule 1, measured in the study of section 2).
+const COVERED_PCT: (f64, f64) = (14.0, 17.0);
+
+/// What design 8 wants of the figures, in percent: the buildings of the farms and of the hamlets that stand, the
+/// landmarks that stand, the houses beside a street that are square to it and that do not turn their back to it.
+const FARM_KEPT_PCT: f64 = 80.0;
+/// The landmarks of design 8 that must stand.
+const LANDMARK_KEPT_PCT: f64 = 65.0;
+/// The houses beside a small street that must be square to it.
+const SQUARE_PCT: f64 = 80.0;
+/// And the ones that must not turn their back to it.
+const FACING_PCT: f64 = 90.0;
+
+/// The time `place` may take, in seconds (design 7; Task 21a).
+const PLACE_S: f64 = 20.0;
+
+/// The side of a picture of a town, in map metres, its width in pixels, and half the length of the mark at an
+/// entrance.
+const TOWN_M: f64 = 500.0;
+const TOWN_PX: u32 = 1600;
+const TICK_M: f64 = 1.8;
+
+/// A village is worth a picture from, so many buildings did the choice keep of it.
+const VILLAGE_MOST: usize = 20;
+
+/// The colours of the pictures: Okabe and Ito's palette, which a colour-blind reader can tell apart, and the greys of
+/// the roads.
+const MARK_COLOUR: &str = "#d55e00";
+const MAIN_HOUSE_COLOUR: &str = "#0072b2";
+const YARD_HOUSE_COLOUR: &str = "#56b4e9";
+const OUTBUILDING_COLOUR: &str = "#009e73";
+const NO_ROOM_LINE: &str = "#cc79a7";
+const NO_HEIGHT_LINE: &str = "#e69f00";
+const NO_MODEL_LINE: &str = "#000000";
+const DENSITY_LINE: &str = "#d0d0d0";
+const MAIN_ROAD: &str = "#4d4d4d";
+const SMALL_ROAD: &str = "#8c8c8c";
+const PATH_ROAD: &str = "#bdbdbd";
+const RAIL_LINE: &str = "#333333";
+const WATER_FILL: &str = "#c6dbef";
+const LOT_FILL: &str = "#f0e442";
+
+/// What one figure of [`judge`] came to: what it is, what came out, what design 8 wants of it, and whether it is met.
+struct Figure {
+    /// What it is.
+    name: String,
+    /// What came out, as it is printed.
+    value: String,
+    /// What is wanted, as it is printed; empty where nothing is.
+    goal: String,
+    /// Whether it is met; `None` where it has no goal.
+    met: Option<bool>,
+}
+
+impl Figure {
+    /// A figure that is printed and not judged.
+    fn plain(name: impl Into<String>, value: impl Into<String>) -> Figure {
+        Figure {
+            name: name.into(),
+            value: value.into(),
+            goal: String::new(),
+            met: None,
+        }
+    }
+
+    /// A figure that must be none of something.
+    fn none_of(name: impl Into<String>, count: usize) -> Figure {
+        Figure {
+            name: name.into(),
+            value: format!("{count}"),
+            goal: "0".to_string(),
+            met: Some(count == 0),
+        }
+    }
+
+    /// A share that must be at least `goal` percent.
+    fn at_least(name: impl Into<String>, part: usize, all: usize, goal: f64) -> Figure {
+        let percent = share_of(part, all);
+        Figure {
+            name: name.into(),
+            value: format!("{part} of {all} = {percent:.0} %"),
+            goal: format!("at least {goal:.0} %"),
+            met: Some(all > 0 && percent >= goal),
+        }
+    }
+
+    /// A figure that must be at most `goal` seconds.
+    fn at_most_s(name: impl Into<String>, seconds: f64, goal: f64) -> Figure {
+        Figure {
+            name: name.into(),
+            value: format!("{seconds:.1} s"),
+            goal: format!("at most {goal:.0} s"),
+            met: Some(seconds <= goal),
+        }
+    }
+}
+
+/// A figure of [`judge`] and, where it misses, what it is about: the kinds of group whose misses are told.
+struct Judged {
+    /// The figure itself.
+    figure: Figure,
+    /// The kinds of group the figure counts, for the split of a miss; empty for a figure that is about no group.
+    about: &'static [GroupKind],
+}
+
+/// The table of [`judge`]: what it is, what came out, what design 8 wants, and whether it is met.
+fn print_figures(judged: &[Judged]) {
+    println!("\n{:<62} {:>24} {:>14}  says", "figure", "value", "goal");
+    for one in judged {
+        let figure = &one.figure;
+        println!(
+            "{:<62} {:>24} {:>14}  {}",
+            figure.name,
+            figure.value,
+            figure.goal,
+            match figure.met {
+                Some(true) => "ok",
+                Some(false) => "MISSES",
+                None => "-",
+            }
+        );
+    }
+}
+
+/// Which part of design 6.7 placed a building: a point of interest, a house beside a street, a house in a yard, or an
+/// outbuilding.
+fn part_of(role: Role, has_a_foot: bool) -> &'static str {
+    match role {
+        Role::Landmark => "point of interest",
+        Role::Outbuilding => "outbuilding",
+        Role::Main if has_a_foot => "main beside a street",
+        Role::Main => "main in a yard",
+    }
+}
+
+/// What a figure that misses is made of (design 8: a figure that misses is reported with its cause, not repaired and
+/// not measured in a kinder way): what of the groups it counts was dropped and why, how far the buildings that stand
+/// moved, and which part of the rules placed them. How many the last resort saved is the whole map's: the placing
+/// counts them and keeps no record of which they are.
+fn print_cause(
+    title: &str,
+    kinds: &[GroupKind],
+    plan: &BuildingPlan<'_>,
+    sites: &[Site],
+    built: &BuildingsBuilt,
+    kind_of: &[Option<GroupKind>],
+    index: &BTreeMap<BuildingId, usize>,
+) {
+    let of_a_kind = |i: usize| {
+        kind_of
+            .get(i)
+            .copied()
+            .flatten()
+            .is_some_and(|kind| kinds.contains(&kind))
+    };
+    let standing: BTreeSet<BuildingId> = built.buildings.iter().map(|b| b.id).collect();
+    let mut dropped: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for (id, reason) in &built.dropped {
+        if index.get(id).copied().is_some_and(of_a_kind) {
+            *dropped.entry(reason.id()).or_default() += 1;
+        }
+    }
+    let mut moved: Vec<f64> = built
+        .buildings
+        .iter()
+        .filter(|building| index.get(&building.id).copied().is_some_and(of_a_kind))
+        .map(|building| building.moved_m)
+        .collect();
+    moved.sort_by(f64::total_cmp);
+    let mut parts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for (i, one) in plan.chosen.iter().enumerate() {
+        let Some(one) = one else { continue };
+        let Some(site) = sites.get(i) else { continue };
+        if !standing.contains(&site.id) || !of_a_kind(i) {
+            continue;
+        }
+        *parts
+            .entry(part_of(
+                one.role,
+                plan.feet.get(i).is_some_and(Option::is_some),
+            ))
+            .or_default() += 1;
+    }
+    println!("  why `{title}` misses:");
+    println!("    dropped by reason: {dropped:?}");
+    println!(
+        "    the buildings of those groups that stand moved median {:.1}, 90 % {:.1}, max {:.1} m",
+        median(&moved),
+        percent_of(&moved, 90),
+        percent_of(&moved, 100)
+    );
+    println!(
+        "    standing by the part that placed them: {parts:?}; {} of the whole map by the last resort",
+        built.saved
+    );
+}
+
+/// The pairs of rectangles of two placed buildings that share ground, with how much they share: counted here and not
+/// by [`check_built`], as a second opinion on the check and as the figure of design 8.
+fn overlaps(built: &BuildingsBuilt) -> Vec<(BuildingId, BuildingId, f64)> {
+    let rects = rects_of(built);
+    let mut found = Vec::new();
+    for (at, (id, rect)) in rects.iter().enumerate() {
+        let reach = rect.half.0.hypot(rect.half.1);
+        for (other, other_rect) in rects.iter().skip(at.saturating_add(1)) {
+            let apart =
+                (other_rect.centre.0 - rect.centre.0).hypot(other_rect.centre.1 - rect.centre.1);
+            if apart > reach + other_rect.half.0.hypot(other_rect.half.1) {
+                continue;
+            }
+            let shared = overlap_area(rect, other_rect);
+            if shared > SHARED_M2 {
+                found.push((*id, *other, shared));
+            }
+        }
+    }
+    found
+}
+
+/// The angle between two directions in degrees, 0 to 180; 90 where one of them has none.
+fn angle_between(a: Point, b: Point) -> f64 {
+    let (one, other) = (a.0.hypot(a.1), b.0.hypot(b.1));
+    if one <= 0.0 || other <= 0.0 || !one.is_finite() || !other.is_finite() {
+        return 90.0;
+    }
+    (((a.0 * b.0 + a.1 * b.1) / (one * other)).clamp(-1.0, 1.0))
+        .acos()
+        .to_degrees()
+}
+
+/// Whether a wall of `rect` is square to a street that runs in the direction `along`, within `degrees`: the walls are
+/// the two axes of the rectangle, a quarter turn apart, so a wall across the street is the same building as one along
+/// it and the two readings of "square" are one test.
+fn square_to(rect: &Rect, along: Point, degrees: f64) -> bool {
+    if unit(along).is_none() || unit(rect.along).is_none() {
+        return false;
+    }
+    let off = angle_between(rect.along, along);
+    let off = off.min((180.0 - off).abs());
+    off <= degrees || off >= 90.0 - degrees
+}
+
+/// Which wall of a building a direction belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wall {
+    /// The wall that faces the street.
+    Towards,
+    /// The wall opposite it.
+    Opposite,
+    /// One of the two between.
+    Side,
+}
+
+/// The unit direction of `v`, or `None` where it has none.
+fn unit(v: Point) -> Option<Point> {
+    let length = v.0.hypot(v.1);
+    if length > 0.0 && length.is_finite() {
+        Some((v.0 / length, v.1 / length))
+    } else {
+        None
+    }
+}
+
+/// Which of the four walls of `rect` a direction comes out of: the wall whose own unit direction is nearest to it.
+/// The walls are `+along`, `-along`, `+across` and `-across`, and the opposite of the n-th is its neighbour in that
+/// pair, `n ^ 1`.
+fn nearest_wall(rect: &Rect, out: Point) -> usize {
+    let (east, north) = unit(rect.along).unwrap_or((1.0, 0.0));
+    let side = (-north, east);
+    let walls = [(east, north), (-east, -north), side, (-side.0, -side.1)];
+    walls
+        .iter()
+        .enumerate()
+        .max_by(|a, b| dot(*a.1, out).total_cmp(&dot(*b.1, out)))
+        .map_or(0, |(number, _)| number)
+}
+
+/// Which wall of `rect` the direction `out` belongs to, of the walls told by the direction `towards` the street.
+fn wall_of(rect: &Rect, towards: Point, out: Point) -> Wall {
+    let (Some(towards), Some(out)) = (unit(towards), unit(out)) else {
+        return Wall::Side;
+    };
+    let facing = nearest_wall(rect, towards);
+    let mine = nearest_wall(rect, out);
+    if mine == facing {
+        Wall::Towards
+    } else if mine == facing ^ 1 {
+        Wall::Opposite
+    } else {
+        Wall::Side
+    }
+}
+
+/// How far the segment `a`-`b` is from the rectangle `rect`, in map metres, 0 where it cuts it.
+fn away_from_segment(rect: &Rect, a: Point, b: Point) -> f64 {
+    if cuts(rect, a, b) {
+        return 0.0;
+    }
+    let mut least = away_from(rect, a).min(away_from(rect, b));
+    for corner in rect.corners() {
+        least = least.min(segment_distance(corner, a, b));
+    }
+    least
+}
+
+/// Whether the segment `a`-`b` cuts the rectangle `rect`: the segment clipped by the four sides of the rectangle in
+/// its own frame, after Liang and Barsky.
+fn cuts(rect: &Rect, a: Point, b: Point) -> bool {
+    let (east, north) = unit(rect.along).unwrap_or((1.0, 0.0));
+    let frame = |p: Point| {
+        let (dx, dy) = (p.0 - rect.centre.0, p.1 - rect.centre.1);
+        (dot((dx, dy), (east, north)), dot((dx, dy), (-north, east)))
+    };
+    let (from, to) = (frame(a), frame(b));
+    let (mut low, mut high) = (0.0_f64, 1.0_f64);
+    for (start, end, half) in [
+        (from.0, to.0, rect.half.0.max(0.0)),
+        (from.1, to.1, rect.half.1.max(0.0)),
+    ] {
+        let way = end - start;
+        if way.abs() < 1e-12 {
+            if start.abs() > half {
+                return false;
+            }
+            continue;
+        }
+        let (one, other) = ((-half - start) / way, (half - start) / way);
+        low = low.max(one.min(other));
+        high = high.min(one.max(other));
+        if low > high {
+            return false;
+        }
+    }
+    high >= low
+}
+
+/// Where a rectangle is nearest to a street.
+struct Near {
+    /// How far the walls of the rectangle are from the nearest point of the centre line, in map metres.
+    away_m: f64,
+    /// The unit direction of the centre line there.
+    along: Point,
+    /// The nearest point of the centre line, in map metres.
+    at: Point,
+}
+
+/// The nearest point of the streets `runs` to `rect`, and the direction of the line there; `None` for no run.
+fn street_near(rect: &Rect, runs: &[&[Point]]) -> Option<Near> {
+    let mut best: Option<Near> = None;
+    for run in runs {
+        for pair in run.windows(2) {
+            let [a, b] = *pair else { continue };
+            let length = (b.0 - a.0).hypot(b.1 - a.1);
+            if length <= 0.0 {
+                continue;
+            }
+            let along = ((b.0 - a.0) / length, (b.1 - a.1) / length);
+            let away = away_from_segment(rect, a, b);
+            if !away.is_finite() || best.as_ref().is_some_and(|was| away >= was.away_m) {
+                continue;
+            }
+            best = Some(Near {
+                away_m: away,
+                along,
+                at: nearest_on_segment(rect.centre, a, b).0,
+            });
+        }
+    }
+    best
+}
+
+/// Whether a building turns its back to what lies in the direction `towards` (design 8): none of its entrances is in
+/// the wall that faces it or in a side wall, and one is in the wall opposite. `fronts` are the grounds kept free in
+/// front of its entrances, whose `along` is the direction out of the wall its entrance is in; a building whose model
+/// has no entrance on the ground floor turns its back to nothing.
+fn back_to(fronts: &[Rect], rect: &Rect, towards: Point) -> bool {
+    let mut opposite = false;
+    let mut any_other = false;
+    for front in fronts {
+        match wall_of(rect, towards, front.along) {
+            Wall::Opposite => opposite = true,
+            Wall::Towards | Wall::Side => any_other = true,
+        }
+    }
+    opposite && !any_other
+}
+
+/// Whether two names of a place are the same as far as a reader is concerned: the same letters, `ä`, `ö`, `ü` and `ß`
+/// also as `ae`, `oe`, `ue` and `ss`, without case, spaces, hyphens, apostrophes and full stops.
+fn same_name(one: &str, other: &str) -> bool {
+    fn folded(words: &str) -> String {
+        let mut out = String::with_capacity(words.len());
+        for letter in words.chars().flat_map(char::to_lowercase) {
+            match letter {
+                'ä' => out.push_str("ae"),
+                'ö' => out.push_str("oe"),
+                'ü' => out.push_str("ue"),
+                'ß' => out.push_str("ss"),
+                ' ' | '-' | '\'' | '.' => {}
+                other => out.push(other),
+            }
+        }
+        out
+    }
+    folded(one) == folded(other)
+}
+
+/// The five-metre band a distance falls in, for the count of the houses beside a street: 0 to 5 m is 0, 5 to 10 m is
+/// 1, and so on.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a distance on a map of some thousand metres, far inside a usize"
+)]
+fn band_of(metres: f64) -> usize {
+    if metres.is_finite() && metres > 0.0 {
+        (metres / 5.0) as usize
+    } else {
+        0
+    }
+}
+
+/// What one village or one town came to: its name, its group, and the figures of design 6.4 and 8.
+struct Settled {
+    /// The name of the place inside it, or a dash where none lies in it.
+    name: String,
+    /// Its group in [`BuildingPlan::groups`].
+    group: usize,
+    /// The buildings it was read with, the ones the plan chose, and the ones that stand.
+    read: usize,
+    chosen: usize,
+    standing: usize,
+    /// The share of its built-up ground that the outlines of its chosen cover, in percent.
+    planned_pct: f64,
+    /// And the same for the outlines of the ones that stand.
+    standing_pct: f64,
+}
+
+/// What every village and every town came to (design 6.4, rule 1, with what stands), in the order of the groups.
+///
+/// The built-up ground is measured with `&|_| false` for the water, as the plan measures it for the budget: a figure
+/// put against the budget must be about the same ground the budget is about.
+fn settled(
+    plan: &BuildingPlan<'_>,
+    sites: &[Site],
+    built: &BuildingsBuilt,
+    project: &Project,
+    places: &[Place],
+) -> Vec<Settled> {
+    let standing: BTreeSet<BuildingId> = built.buildings.iter().map(|b| b.id).collect();
+    let mut planned_m2: BTreeMap<BuildingId, f64> = BTreeMap::new();
+    for (i, one) in plan.chosen.iter().enumerate() {
+        let (Some(one), Some(site)) = (one, sites.get(i)) else {
+            continue;
+        };
+        let Some(shape) = one.built.as_ref().and_then(Built::shape) else {
+            continue;
+        };
+        planned_m2.insert(site.id, 4.0 * shape.rect.half.0 * shape.rect.half.1);
+    }
+    let mut standing_m2: BTreeMap<BuildingId, f64> = BTreeMap::new();
+    for (id, rect) in rects_of(built) {
+        *standing_m2.entry(id).or_default() += 4.0 * rect.half.0.max(0.0) * rect.half.1.max(0.0);
+    }
+    let mut out = Vec::new();
+    for (number, group) in plan.groups.iter().enumerate() {
+        if !matches!(group.kind, GroupKind::Village | GroupKind::Town) {
+            continue;
+        }
+        let ground = built_up_m2(sites, &group.members, &|_| false);
+        let members: Vec<&Site> = group.members.iter().filter_map(|&i| sites.get(i)).collect();
+        let planned: f64 = members
+            .iter()
+            .filter_map(|site| planned_m2.get(&site.id).copied())
+            .sum();
+        let stands: f64 = members
+            .iter()
+            .filter_map(|site| standing_m2.get(&site.id).copied())
+            .sum();
+        let (named, _) = group_places(sites, group, &project.scale, places);
+        out.push(Settled {
+            name: named
+                .first()
+                .map_or_else(|| "-".to_string(), |place| place.name.clone()),
+            group: number,
+            read: group.members.len(),
+            chosen: group
+                .members
+                .iter()
+                .filter(|&&i| plan.chosen.get(i).is_some_and(Option::is_some))
+                .count(),
+            standing: members
+                .iter()
+                .filter(|site| standing.contains(&site.id))
+                .count(),
+            planned_pct: share(planned, ground),
+            standing_pct: share(stands, ground),
+        });
+    }
+    out
+}
+
+/// The buildings of one kind of group or of several, and how many of them stand.
+fn kept_of(
+    kinds: &[GroupKind],
+    sites: &[Site],
+    kind_of: &[Option<GroupKind>],
+    standing: &BTreeSet<BuildingId>,
+) -> (usize, usize) {
+    let mut now = 0;
+    let mut all = 0;
+    for (i, site) in sites.iter().enumerate() {
+        if !kind_of
+            .get(i)
+            .copied()
+            .flatten()
+            .is_some_and(|kind| kinds.contains(&kind))
+        {
+            continue;
+        }
+        all += 1;
+        now += usize::from(standing.contains(&site.id));
+    }
+    (now, all)
+}
+
+/// The judge of design 8: one build of the map without the buildings, the plan and the placing as the stage does
+/// them, one table of figures against what design 8 wants, one line for every town and every village, the split of
+/// every figure that misses, and with a picture dir the pictures from above.
+///
+/// It is a measurement and not a gate: nothing here changes a rule, a constant or what the library answers, and a
+/// figure that misses is reported with its cause.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a developer tool: one measurement of a whole map in one place"
+)]
+fn judge(dir: &Path, pictures: Option<&Path>) -> Result<()> {
+    let project = Project::load(dir)?;
+    let tools = Tools::locate()?;
+    let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
+    let frame = MapGeo::new(&project)?;
+    println!(
+        "{}: {:.0} real metres at 1:{:.0}, {:.0} map metres, {} terrain cells of {:.1} m",
+        project.name,
+        project.map_size_m() / project.scale.horizontal,
+        1.0 / project.scale.horizontal,
+        project.map_size_m(),
+        project.grid.terrain_size,
+        project.map_size_m() / f64::from(project.grid.terrain_size)
+    );
+    let inputs = inputs(dir, &project, &data, &frame)?;
+    let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
+    let stages = Stages {
+        small_streets: true,
+        water: true,
+        keep_surroundings: true,
+        ..Stages::NO_PLANTS
+    };
+    eprintln!("building the map, without the buildings");
+    let started = Instant::now();
+    let out = generate_with(dir, &project, &tools, stages, &|_| {})?;
+    println!("map built in {:.0} s", started.elapsed().as_secs_f64());
+    let around = out.surroundings.as_ref().ok_or("no surroundings")?;
+    let catalog = BuildingCatalog::open(&tools.dayz_server, &tools.cache_dir)?;
+    let models = catalog.models();
+    // no building of this map is edited by hand: the figures are those of the rules alone
+    let user = UserSites::default();
+    let plan = plan_of(&inputs, &project, models, &user, cell_m);
+    let sites = &inputs.read.sites;
+    let index: BTreeMap<BuildingId, usize> = sites
+        .iter()
+        .enumerate()
+        .map(|(i, site)| (site.id, i))
+        .collect();
+    let mut kind_of: Vec<Option<GroupKind>> = vec![None; sites.len()];
+    for group in &plan.groups {
+        for &i in &group.members {
+            if let Some(slot) = kind_of.get_mut(i) {
+                *slot = Some(group.kind);
+            }
+        }
+    }
+    let fixed = held_ground(&out.heightmap, around);
+    let after = apply(&inputs.graph, &plan.changes);
+    let followers = Followers::new(around);
+    let started = Instant::now();
+    let built = place(&PlaceInput {
+        plan: &plan,
+        sites: &inputs.read,
+        models,
+        around,
+        graph: &after,
+        followers: &followers,
+        scale: &project.scale,
+        base: &out.heightmap,
+        fixed: &fixed,
+        map_m: project.map_size_m(),
+        stop: &Stop::NEVER,
+    })?;
+    let place_s = started.elapsed().as_secs_f64();
+    println!(
+        "place: {place_s:.1} s: the user's {:.2}, the points of interest {:.2}, the singles and farms {:.2}, the \
+         sides {:.2}, the yards {:.2}, the outbuildings {:.2}, the last resort {:.2}",
+        built.took_s.user,
+        built.took_s.marks,
+        built.took_s.farms,
+        built.took_s.sides,
+        built.took_s.yards,
+        built.took_s.outbuildings,
+        built.took_s.last_resort
+    );
+    let standing: BTreeSet<BuildingId> = built.buildings.iter().map(|b| b.id).collect();
+
+    // no fault of the check, and no two outlines on the same ground
+    let faults = check_built(&built, around, models, project.map_size_m());
+    let mut by_fault: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for (_, fault) in &faults {
+        let name: &'static str = match fault {
+            Fault::Overlap(_) => "overlap with the one before it",
+            Fault::On(_) => "on a road, a rail, water or a lot",
+            Fault::Ground(_) => "the ground under it",
+        };
+        *by_fault.entry(name).or_default() += 1;
+    }
+    let clashes = overlaps(&built);
+    for (one, other, shared) in clashes.iter().take(WORST) {
+        println!(
+            "  {} and {} share {shared:.2} m2",
+            name_of(*one),
+            name_of(*other)
+        );
+    }
+    if !faults.is_empty() {
+        println!("  the faults by kind: {by_fault:?}");
+    }
+
+    // what the build would tell of the buildings it placed, worked out here and not by a second build
+    let pads = pads_moved(&out.heightmap, &built.heightmap, &built.buildings);
+    let found = findings(&FindingsInput {
+        plan: &plan,
+        sites,
+        built: &built,
+        faults: &faults,
+        around,
+        placed: around,
+        pads: &pads,
+        user: &user,
+        map_m: project.map_size_m(),
+    });
+    let checks = found
+        .iter()
+        .filter(|violation| violation.rule == Rule::BuildingCheck)
+        .count();
+    let mut other_findings: BTreeMap<String, usize> = BTreeMap::new();
+    for violation in found.iter().filter(|one| one.rule != Rule::BuildingCheck) {
+        *other_findings
+            .entry(violation.rule.id().to_string())
+            .or_default() += 1;
+    }
+
+    let mut judged: Vec<Judged> = Vec::new();
+    judged.push(Judged {
+        figure: Figure::none_of("faults of the check", faults.len()),
+        about: &[],
+    });
+    judged.push(Judged {
+        figure: Figure::none_of(
+            "outlines of two buildings on the same ground",
+            clashes.len(),
+        ),
+        about: &[],
+    });
+    judged.push(Judged {
+        figure: Figure::none_of("findings building_check", checks),
+        about: &[],
+    });
+
+    // the farms and the hamlets keep their buildings
+    let (farm_now, farm_all) = kept_of(&[GroupKind::Farm], sites, &kind_of, &standing);
+    let (single_now, single_all) = kept_of(&[GroupKind::Single], sites, &kind_of, &standing);
+    let (small_now, small_all) = kept_of(
+        &[GroupKind::Farm, GroupKind::Single],
+        sites,
+        &kind_of,
+        &standing,
+    );
+    judged.push(Judged {
+        figure: Figure::plain(
+            "farm groups: buildings standing",
+            format!(
+                "{farm_now} of {farm_all} = {:.0} %",
+                share_of(farm_now, farm_all)
+            ),
+        ),
+        about: &[],
+    });
+    judged.push(Judged {
+        figure: Figure::plain(
+            "single buildings: standing",
+            format!(
+                "{single_now} of {single_all} = {:.0} %",
+                share_of(single_now, single_all)
+            ),
+        ),
+        about: &[],
+    });
+    judged.push(Judged {
+        figure: Figure::at_least(
+            "farms and hamlets: buildings standing",
+            small_now,
+            small_all,
+            FARM_KEPT_PCT,
+        ),
+        about: &[GroupKind::Single, GroupKind::Farm],
+    });
+
+    // the landmarks
+    let marks: Vec<usize> = (0..sites.len())
+        .filter(|&i| plan.roles.get(i).copied() == Some(Role::Landmark))
+        .collect();
+    let mark_chosen = marks
+        .iter()
+        .filter(|&&i| plan.chosen.get(i).is_some_and(Option::is_some))
+        .count();
+    let mark_now = marks
+        .iter()
+        .filter(|&&i| sites.get(i).is_some_and(|site| standing.contains(&site.id)))
+        .count();
+    judged.push(Judged {
+        figure: Figure::plain(
+            "landmarks: chosen",
+            format!("{mark_chosen} of {}", marks.len()),
+        ),
+        about: &[],
+    });
+    judged.push(Judged {
+        figure: Figure::at_least(
+            "landmarks: standing",
+            mark_now,
+            marks.len(),
+            LANDMARK_KEPT_PCT,
+        ),
+        about: &[
+            GroupKind::Single,
+            GroupKind::Farm,
+            GroupKind::Village,
+            GroupKind::Town,
+        ],
+    });
+
+    // the ground the houses of a town and of a village cover
+    let named_places = places_of(&data, &frame, &project);
+    let settlements = settled(&plan, sites, &built, &project, &named_places);
+    let kind_of_group = |one: &Settled| plan.groups.get(one.group).map(|group| group.kind);
+    let mut towns: Vec<&Settled> = settlements
+        .iter()
+        .filter(|one| kind_of_group(one) == Some(GroupKind::Town))
+        .collect();
+    let mut villages: Vec<&Settled> = settlements
+        .iter()
+        .filter(|one| kind_of_group(one) == Some(GroupKind::Village))
+        .collect();
+    towns.sort_by(|a, b| b.read.cmp(&a.read).then_with(|| a.name.cmp(&b.name)));
+    villages.sort_by(|a, b| b.read.cmp(&a.read).then_with(|| a.name.cmp(&b.name)));
+    let in_the_bounds = |one: &Settled| (COVERED_PCT.0..=COVERED_PCT.1).contains(&one.standing_pct);
+    let towns_covered = towns.iter().filter(|one| in_the_bounds(one)).count();
+    let villages_covered = villages.iter().filter(|one| in_the_bounds(one)).count();
+    println!(
+        "\nthe towns: name, buildings read, chosen, standing, and the share of the built-up ground that the outlines \
+         of the chosen cover and that the outlines of the standing ones cover"
+    );
+    for one in &towns {
+        println!(
+            "  {:<28} {:>5} {:>6} {:>6}   planned {:>5.1} %, standing {:>5.1} %",
+            one.name, one.read, one.chosen, one.standing, one.planned_pct, one.standing_pct
+        );
+    }
+    println!("\nthe villages, the same");
+    for one in &villages {
+        println!(
+            "  {:<28} {:>5} {:>6} {:>6}   planned {:>5.1} %, standing {:>5.1} %",
+            one.name, one.read, one.chosen, one.standing, one.planned_pct, one.standing_pct
+        );
+    }
+    judged.push(Judged {
+        figure: Figure::at_least(
+            "towns whose standing buildings cover 14 to 17 % of their ground",
+            towns_covered,
+            towns.len(),
+            50.0,
+        ),
+        about: &[GroupKind::Town],
+    });
+    judged.push(Judged {
+        figure: Figure::plain(
+            "villages the same (no goal)",
+            format!(
+                "{villages_covered} of {} = {:.0} %",
+                villages.len(),
+                share_of(villages_covered, villages.len())
+            ),
+        ),
+        about: &[],
+    });
+
+    // the houses beside a small street: square to it, and not with their back to it
+    let small: BTreeSet<&str> = inputs
+        .features
+        .iter()
+        .filter(|feature| is_small_street(&feature.kind))
+        .map(|feature| feature.id.as_str())
+        .collect();
+    let small_lines: Vec<(String, Vec<&[Point]>)> = around
+        .lines
+        .iter()
+        .filter(|line| line.kind == MapKind::Road && small.contains(line.id.as_str()))
+        .map(|line| {
+            (
+                line.id.clone(),
+                line.built.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let streets: Vec<&[Point]> = small_lines
+        .iter()
+        .flat_map(|(_, runs)| runs.iter().copied())
+        .collect();
+    let by_path: BTreeMap<&str, &BuildingModel> = models
+        .iter()
+        .map(|model| (model.path.as_str(), model))
+        .collect();
+    // the stretches of the roads as the plan leaves them, by id, for the street of a foot
+    let stretches: BTreeMap<&str, &Stretch> = after
+        .stretches
+        .iter()
+        .map(|stretch| (stretch.id.as_str(), stretch))
+        .collect();
+    let mut cross_tab: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let (mut beside, mut square, mut back, mut without_doors) =
+        (0_usize, 0_usize, 0_usize, 0_usize);
+    let mut by_distance: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
+    let mut square_misses: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut back_misses: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for building in &built.buildings {
+        // the first part of a palace is the building; the other parts are no building of their own
+        if building.slot != 0 {
+            continue;
+        }
+        let Some(&i) = index.get(&building.id) else {
+            continue;
+        };
+        if plan.roles.get(i).copied() != Some(Role::Main)
+            || !matches!(
+                kind_of.get(i).copied().flatten(),
+                Some(GroupKind::Village | GroupKind::Town)
+            )
+        {
+            continue;
+        }
+        let Some(model) = by_path.get(building.model.as_str()) else {
+            continue;
+        };
+        let rect = footprint(
+            &model.shape,
+            centre_at(&model.shape, building.at, building.yaw),
+            building.yaw,
+        );
+        let Some(near) = street_near(&rect, &streets) else {
+            continue;
+        };
+        if near.away_m > BESIDE_STREET_M {
+            continue;
+        }
+        beside += 1;
+        let part = plan
+            .chosen
+            .get(i)
+            .and_then(Option::as_ref)
+            .map_or("main", |one| {
+                part_of(one.role, plan.feet.get(i).is_some_and(Option::is_some))
+            });
+        let ok = square_to(&rect, near.along, SQUARE_DEG);
+        let bucket = band_of(near.away_m);
+        let entry = by_distance.entry(bucket).or_default();
+        entry.0 += 1;
+        entry.1 += usize::from(ok);
+        {
+            // is it square to its own street, the stretch of its foot as the plan leaves it?
+            let own = plan.feet.get(i).and_then(Option::as_ref).and_then(|foot| {
+                let stretch = stretches.get(foot.side.stretch.as_str())?;
+                let at = point_along(&stretch.points, foot.along_m);
+                let mut best: Option<(f64, Point)> = None;
+                for pair in stretch.points.windows(2) {
+                    let [a, b] = *pair else { continue };
+                    let length = (b.0 - a.0).hypot(b.1 - a.1);
+                    if length <= 0.0 {
+                        continue;
+                    }
+                    let (on, away) = nearest_on_segment(at, a, b);
+                    if best.as_ref().is_none_or(|(near, _)| away < *near) {
+                        best = Some((away, ((b.0 - a.0) / length, (b.1 - a.1) / length)));
+                    }
+                    let _ = on;
+                }
+                best.map(|(_, dir)| square_to(&rect, dir, SQUARE_DEG))
+            });
+            let own = match own {
+                None => "no foot",
+                Some(true) => "square to its own stretch",
+                Some(false) => "off its own stretch",
+            };
+            let key: &'static str = match (ok, own) {
+                (true, "square to its own stretch") => "square to both",
+                (true, _) => "square to the nearest only",
+                (false, "square to its own stretch") => "off the nearest, square to its own",
+                _ => "off both",
+            };
+            *cross_tab.entry(key).or_default() += 1;
+        }
+        if ok {
+            square += 1;
+        } else {
+            *square_misses.entry(part).or_default() += 1;
+        }
+        if building.fronts.is_empty() {
+            without_doors += 1;
+            continue;
+        }
+        let towards = (near.at.0 - rect.centre.0, near.at.1 - rect.centre.1);
+        if back_to(&building.fronts, &rect, towards) {
+            back += 1;
+            *back_misses.entry(part).or_default() += 1;
+        }
+    }
+    judged.push(Judged {
+        figure: Figure::at_least(
+            "main buildings of villages and towns within 25 m of a small street, a wall square to it within 10 \
+             degrees",
+            square,
+            beside,
+            SQUARE_PCT,
+        ),
+        about: &[GroupKind::Village, GroupKind::Town],
+    });
+    judged.push(Judged {
+        figure: Figure::at_least(
+            "the same, not with the back to the street",
+            beside.saturating_sub(back),
+            beside,
+            FACING_PCT,
+        ),
+        about: &[GroupKind::Village, GroupKind::Town],
+    });
+    judged.push(Judged {
+        figure: Figure::at_most_s("seconds of place", place_s, PLACE_S),
+        about: &[],
+    });
+
+    print_figures(&judged);
+    println!(
+        "\nof the {beside} houses beside a small street: {square} square to it (off square by part: \
+         {square_misses:?}), {back} with their back to it (by part: {back_misses:?}), {without_doors} whose model has \
+         no entrance on the ground floor"
+    );
+    // what the figure of the squares is made of: how near the street is, and the street of their own foot
+    println!(
+        "  by the distance from their walls to the nearest small street (every five metres: of how many, how many \
+         square): {by_distance:?}"
+    );
+    println!("  against the stretch their own foot names: {cross_tab:?}");
+    if !other_findings.is_empty() {
+        println!("the other findings of the build: {other_findings:?}");
+    }
+    println!(
+        "sites: {} read, {} chosen, {} standing",
+        sites.len(),
+        plan.chosen.iter().filter(|one| one.is_some()).count(),
+        standing.len()
+    );
+    for one in &judged {
+        if one.figure.met == Some(false) && !one.about.is_empty() {
+            print_cause(
+                &one.figure.name,
+                one.about,
+                &plan,
+                sites,
+                &built,
+                &kind_of,
+                &index,
+            );
+        }
+    }
+    if let Some(pictures) = pictures {
+        write_towns(
+            pictures,
+            &plan,
+            sites,
+            &built,
+            around,
+            &project,
+            &named_places,
+            &settlements,
+            &index,
+        )?;
+    }
+    Ok(())
+}
+
+/// The buildings of a picture that do not stand, as outlines at their wish: those the choice left out in the colour
+/// of the reason it gave, those it never took thin and light.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a developer tool: which buildings to draw and where"
+)]
+fn write_left_out(
+    svg: &mut String,
+    plan: &BuildingPlan<'_>,
+    sites: &[Site],
+    built: &BuildingsBuilt,
+    standing: &BTreeSet<BuildingId>,
+    on: &dyn Fn(Point) -> bool,
+    points: &dyn Fn(&[Point]) -> String,
+    counts: &mut BTreeMap<&'static str, usize>,
+) -> Result<()> {
+    for (i, site) in sites.iter().enumerate() {
+        if !on(site.rect.centre) || standing.contains(&site.id) {
+            continue;
+        }
+        let chosen = plan.chosen.get(i).is_some_and(Option::is_some);
+        let reason = built
+            .dropped
+            .iter()
+            .find(|(id, _)| *id == site.id)
+            .map(|(_, reason)| *reason);
+        let (colour, width, dashed, words) = match reason {
+            Some(DropReason::Density) => (DENSITY_LINE, 0.6, false, "left out for the density"),
+            Some(DropReason::NoHeight) => (
+                NO_HEIGHT_LINE,
+                1.3,
+                true,
+                "dropped after it was chosen: no ground",
+            ),
+            Some(DropReason::NoModel) => (
+                NO_MODEL_LINE,
+                1.3,
+                true,
+                "dropped after it was chosen: no model",
+            ),
+            Some(DropReason::UserDeleted) => {
+                (DENSITY_LINE, 1.3, true, "dropped: the user took it away")
+            }
+            Some(DropReason::NoRoom) | None => (
+                NO_ROOM_LINE,
+                1.3,
+                chosen,
+                if chosen {
+                    "dropped after it was chosen: no room"
+                } else {
+                    "left out for the density"
+                },
+            ),
+        };
+        *counts.entry(words).or_default() += 1;
+        let dash = if dashed {
+            r#" stroke-dasharray="4 3""#
+        } else {
+            ""
+        };
+        writeln!(
+            svg,
+            r#"<polygon points="{}" fill="none" stroke="{colour}" stroke-width="{width}"{dash}/>"#,
+            points(&site.rect.corners())
+        )?;
+    }
+    Ok(())
+}
+
+/// The pictures of [`judge`] (design 8, Task 21 step 3): Berchtesgaden, Schönau am Königssee, Bischofswiesen and the
+/// best and the worst of the villages the choice kept at least [`VILLAGE_MOST`] buildings of, each as SVG and as PNG
+/// where a converter is there.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a developer tool: what the pictures are drawn from"
+)]
+fn write_towns(
+    dir: &Path,
+    plan: &BuildingPlan<'_>,
+    sites: &[Site],
+    built: &BuildingsBuilt,
+    around: &Surroundings,
+    project: &Project,
+    places: &[Place],
+    settlements: &[Settled],
+    index: &BTreeMap<BuildingId, usize>,
+) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let horizontal = project.scale.horizontal;
+    let mut views: Vec<(String, Point)> = Vec::new();
+    for name in ["Berchtesgaden", "Schönau am Königssee", "Bischofswiesen"] {
+        match places.iter().find(|place| same_name(&place.name, name)) {
+            Some(place) => views.push((
+                place.name.clone(),
+                (place.at.0 * horizontal, place.at.1 * horizontal),
+            )),
+            None => eprintln!("no place called {name} on this map"),
+        }
+    }
+    let mut villages: Vec<&Settled> = settlements
+        .iter()
+        .filter(|one| {
+            plan.groups
+                .get(one.group)
+                .is_some_and(|group| group.kind == GroupKind::Village)
+                && one.chosen >= VILLAGE_MOST
+        })
+        .collect();
+    villages.sort_by(|a, b| {
+        a.standing_pct
+            .total_cmp(&b.standing_pct)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    println!(
+        "\nthe villages of at least {VILLAGE_MOST} chosen buildings, by the share that stands: {}",
+        villages
+            .iter()
+            .map(|one| format!("{} {:.1} %", one.name, one.standing_pct))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    for (one, words) in [
+        (villages.first(), "the worst village"),
+        (villages.last(), "the best village"),
+    ] {
+        let Some(one) = one.filter(|_| villages.len() > 1) else {
+            continue;
+        };
+        let Some(group) = plan.groups.get(one.group) else {
+            continue;
+        };
+        views.push((format!("{} ({words})", one.name), middle_of(sites, group)));
+    }
+    for (name, centre) in &views {
+        write_town(
+            dir, name, *centre, plan, sites, built, around, project, index,
+        )?;
+    }
+    Ok(())
+}
+
+/// The middle of `group` on the map: the mean of its buildings, in map metres. The node of the place in OpenStreetMap
+/// is not used: it is often well aside of the houses that belong to it.
+fn middle_of(sites: &[Site], group: &Group) -> Point {
+    let members: Vec<Point> = group
+        .members
+        .iter()
+        .filter_map(|&i| sites.get(i))
+        .map(|site| site.rect.centre)
+        .collect();
+    let count = members.len().max(1) as f64;
+    let sum = members
+        .iter()
+        .fold((0.0, 0.0), |(x, y), point| (x + point.0, y + point.1));
+    (sum.0 / count, sum.1 / count)
+}
+
+/// Writes one picture of a town from above: the roads as built with their width, the water, the rails and the lots,
+/// the houses that stand filled by the part that placed them with a mark at every entrance, and the buildings that do
+/// not stand as outlines — those the choice left out in the colour of the reason, those it never took light and thin.
+/// With a legend, a scale bar, north up and the scale of the map in the title.
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "a developer tool: x and y of a picture, and every part of one drawing"
+)]
+fn write_town(
+    dir: &Path,
+    name: &str,
+    centre: Point,
+    plan: &BuildingPlan<'_>,
+    sites: &[Site],
+    built: &BuildingsBuilt,
+    around: &Surroundings,
+    project: &Project,
+    index: &BTreeMap<BuildingId, usize>,
+) -> Result<()> {
+    let half = TOWN_M / 2.0;
+    let low = (centre.0 - half, centre.1 - half);
+    let high = (centre.0 + half, centre.1 + half);
+    let scale = f64::from(TOWN_PX) / TOWN_M;
+    let x = |v: f64| (v - low.0) * scale;
+    let y = |v: f64| (high.1 - v) * scale;
+    let on = |p: Point| p.0 >= low.0 && p.0 <= high.0 && p.1 >= low.1 && p.1 <= high.1;
+    let points = |corners: &[Point]| -> String {
+        corners
+            .iter()
+            .map(|point| format!("{:.1},{:.1}", x(point.0), y(point.1)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut svg = String::new();
+    writeln!(svg, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
+    writeln!(
+        svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{TOWN_PX}" height="{TOWN_PX}" viewBox="0 0 {TOWN_PX} {TOWN_PX}">"#
+    )?;
+    writeln!(
+        svg,
+        r##"<rect width="{TOWN_PX}" height="{TOWN_PX}" fill="#ffffff"/>"##
+    )?;
+    // the lots: a pale ground of their own
+    for shape in around
+        .kept
+        .iter()
+        .filter(|shape| shape.kind == KeepKind::Lot)
+    {
+        if let Outline::Ring { outer, .. } = &shape.outline
+            && outer.first().is_some_and(|point| on(*point))
+        {
+            writeln!(
+                svg,
+                r#"<polygon points="{}" fill="{LOT_FILL}" fill-opacity="0.45" stroke="{LOT_FILL}" stroke-width="0.6"/>"#,
+                points(outer)
+            )?;
+        }
+    }
+    // the water: the banks the build kept, as areas and as strips
+    for shape in around
+        .kept
+        .iter()
+        .filter(|shape| shape.kind == KeepKind::WaterBank)
+    {
+        match &shape.outline {
+            Outline::Ring { outer, .. } if outer.first().is_some_and(|point| on(*point)) => {
+                writeln!(
+                    svg,
+                    r#"<polygon points="{}" fill="{WATER_FILL}"/>"#,
+                    points(outer)
+                )?;
+            }
+            Outline::Strip { line, half_m } => {
+                if !line.first().is_some_and(|point| on(*point)) {
+                    continue;
+                }
+                let mut path = String::new();
+                for point in line {
+                    let step = if path.is_empty() { "M" } else { "L" };
+                    write!(path, "{step}{:.1} {:.1}", x(point.0), y(point.1))?;
+                }
+                let width = (2.0 * half_m * scale).max(1.0);
+                writeln!(
+                    svg,
+                    r#"<path d="{path}" stroke="{WATER_FILL}" stroke-width="{width:.1}" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#
+                )?;
+            }
+            Outline::Ring { .. } => {}
+        }
+    }
+    // the lines as built, each with its width: the rail bed, the paths, the small streets and the main roads
+    let lines = |pick: &dyn Fn(&BuiltLine) -> bool,
+                 colour: &str,
+                 least: f64,
+                 dash: &str|
+     -> String {
+        let mut out = String::new();
+        for line in around.lines.iter().filter(|line| pick(line)) {
+            let width = (2.0 * line.half_width_m * scale).max(least);
+            for run in &line.built {
+                let mut path = String::new();
+                for point in run {
+                    let step = if path.is_empty() { "M" } else { "L" };
+                    let _ = write!(path, "{step}{:.1} {:.1}", x(point.0), y(point.1));
+                }
+                if !path.is_empty() {
+                    let _ = writeln!(
+                        out,
+                        r#"<path d="{path}" stroke="{colour}" stroke-width="{width:.1}" fill="none" stroke-linecap="round" stroke-linejoin="round"{dash}/>"#
+                    );
+                }
+            }
+        }
+        out
+    };
+    // the railway is dashed, so that it is told from a road of the same darkness
+    svg.push_str(&lines(
+        &|line| line.kind == MapKind::Rail,
+        RAIL_LINE,
+        1.8,
+        r#" stroke-dasharray="9 5""#,
+    ));
+    svg.push_str(&lines(
+        &|line| line.kind == MapKind::Path,
+        PATH_ROAD,
+        1.0,
+        "",
+    ));
+    svg.push_str(&lines(
+        &|line| line.kind == MapKind::Road && !line.main,
+        SMALL_ROAD,
+        1.4,
+        "",
+    ));
+    svg.push_str(&lines(
+        &|line| line.kind == MapKind::Road && line.main,
+        MAIN_ROAD,
+        2.0,
+        "",
+    ));
+    // the houses that stand, filled by the part that placed them, with a mark at every entrance
+    let standing: BTreeSet<BuildingId> = built.buildings.iter().map(|b| b.id).collect();
+    let mut houses: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for building in &built.buildings {
+        let Some(&i) = index.get(&building.id) else {
+            continue;
+        };
+        let count = building.outline.len().max(1) as f64;
+        let sum = building
+            .outline
+            .iter()
+            .fold((0.0, 0.0), |(ax, ay), point| (ax + point.0, ay + point.1));
+        if !on((sum.0 / count, sum.1 / count)) {
+            continue;
+        }
+        let part = plan
+            .chosen
+            .get(i)
+            .and_then(Option::as_ref)
+            .map_or("main in a yard", |one| {
+                part_of(one.role, plan.feet.get(i).is_some_and(Option::is_some))
+            });
+        let colour = match part {
+            "point of interest" => MARK_COLOUR,
+            "main beside a street" => MAIN_HOUSE_COLOUR,
+            "outbuilding" => OUTBUILDING_COLOUR,
+            _ => YARD_HOUSE_COLOUR,
+        };
+        *houses.entry(part).or_default() += 1;
+        writeln!(
+            svg,
+            r##"<polygon points="{}" fill="{colour}" fill-opacity="0.9" stroke="#1a1a1a" stroke-width="0.4"/>"##,
+            points(&building.outline)
+        )?;
+        for front in &building.fronts {
+            // across the door and outside its wall, so that the mark is seen and no house is written over
+            let across = (-front.along.1, front.along.0);
+            let (from, to) = (
+                (
+                    front.centre.0 + front.along.0 * TICK_M / 2.0 - across.0 * TICK_M,
+                    front.centre.1 + front.along.1 * TICK_M / 2.0 - across.1 * TICK_M,
+                ),
+                (
+                    front.centre.0 + front.along.0 * TICK_M / 2.0 + across.0 * TICK_M,
+                    front.centre.1 + front.along.1 * TICK_M / 2.0 + across.1 * TICK_M,
+                ),
+            );
+            writeln!(
+                svg,
+                r##"<path d="M{:.1} {:.1}L{:.1} {:.1}" stroke="#111111" stroke-width="1.7"/>"##,
+                x(from.0),
+                y(from.1),
+                x(to.0),
+                y(to.1)
+            )?;
+        }
+    }
+    let mut left_out: BTreeMap<&'static str, usize> = BTreeMap::new();
+    write_left_out(
+        &mut svg,
+        plan,
+        sites,
+        built,
+        &standing,
+        &on,
+        &points,
+        &mut left_out,
+    )?;
+    // the title, the legend, the scale bar and north
+    let title = format!("{name}, 1:{:.0}", 1.0 / project.scale.horizontal);
+    writeln!(
+        svg,
+        r##"<rect x="8" y="6" width="820" height="62" fill="#ffffff" fill-opacity="0.92"/>"##
+    )?;
+    writeln!(
+        svg,
+        r##"<text x="18" y="33" font-family="sans-serif" font-size="25" fill="#1a1a1a">{}</text>"##,
+        escape(&title)
+    )?;
+    writeln!(
+        svg,
+        r##"<text x="18" y="57" font-family="sans-serif" font-size="16" fill="#4a4a4a">{TOWN_M:.0} map metres a side, roads as built with their width, houses filled by the part that placed them</text>"##
+    )?;
+    let legend: Vec<(&str, bool, String)> = vec![
+        (
+            MAIN_HOUSE_COLOUR,
+            true,
+            format!(
+                "main house beside a street: {}",
+                houses.get("main beside a street").copied().unwrap_or(0)
+            ),
+        ),
+        (
+            YARD_HOUSE_COLOUR,
+            true,
+            format!(
+                "main house in a yard: {}",
+                houses.get("main in a yard").copied().unwrap_or(0)
+            ),
+        ),
+        (
+            MARK_COLOUR,
+            true,
+            format!(
+                "point of interest: {}",
+                houses.get("point of interest").copied().unwrap_or(0)
+            ),
+        ),
+        (
+            OUTBUILDING_COLOUR,
+            true,
+            format!(
+                "outbuilding: {}",
+                houses.get("outbuilding").copied().unwrap_or(0)
+            ),
+        ),
+        (
+            NO_ROOM_LINE,
+            false,
+            format!(
+                "dropped after it was chosen, no room: {}",
+                left_out
+                    .get("dropped after it was chosen: no room")
+                    .copied()
+                    .unwrap_or(0)
+            ),
+        ),
+        (
+            NO_HEIGHT_LINE,
+            false,
+            format!(
+                "dropped after it was chosen, no ground: {}",
+                left_out
+                    .get("dropped after it was chosen: no ground")
+                    .copied()
+                    .unwrap_or(0)
+            ),
+        ),
+        (
+            DENSITY_LINE,
+            false,
+            format!(
+                "left out for the density: {}",
+                left_out
+                    .get("left out for the density")
+                    .copied()
+                    .unwrap_or(0)
+            ),
+        ),
+    ];
+    let rows = u32::try_from(legend.len()).unwrap_or(7);
+    let tall = 24 * rows + 46;
+    let top = TOWN_PX.saturating_sub(tall).saturating_sub(18);
+    writeln!(
+        svg,
+        r##"<rect x="10" y="{top}" width="700" height="{tall}" fill="#ffffff" fill-opacity="0.95" stroke="#bbbbbb"/>"##
+    )?;
+    writeln!(
+        svg,
+        r##"<text x="22" y="{}" font-family="sans-serif" font-size="14" fill="#4a4a4a">a short black tick across the door of every entrance; the railway is the dashed line</text>"##,
+        top + 20
+    )?;
+    for (row, (colour, filled, words)) in legend.iter().enumerate() {
+        let at = top + 48 + 24 * u32::try_from(row).unwrap_or_default();
+        if *filled {
+            writeln!(
+                svg,
+                r##"<rect x="22" y="{}" width="18" height="14" fill="{colour}" stroke="#1a1a1a" stroke-width="0.4"/>"##,
+                at.saturating_sub(12)
+            )?;
+        } else {
+            writeln!(
+                svg,
+                r#"<rect x="22" y="{}" width="18" height="14" fill="none" stroke="{colour}" stroke-width="1.6"/>"#,
+                at.saturating_sub(12)
+            )?;
+        }
+        writeln!(
+            svg,
+            r##"<text x="50" y="{at}" font-family="sans-serif" font-size="16" fill="#1a1a1a">{}</text>"##,
+            escape(words)
+        )?;
+    }
+    let bar = 100.0 * scale;
+    let (right, bottom) = (TOWN_PX.saturating_sub(40), TOWN_PX.saturating_sub(30));
+    let start = right.saturating_sub(narrow_to_u32(bar));
+    writeln!(
+        svg,
+        r##"<path d="M{start} {bottom}h{bar:.0}" stroke="#1a1a1a" stroke-width="5"/>"##
+    )?;
+    writeln!(
+        svg,
+        r##"<text x="{start}" y="{}" font-family="sans-serif" font-size="16" fill="#1a1a1a">100 m</text>"##,
+        bottom.saturating_sub(10)
+    )?;
+    // north, up
+    let (arrow, tip) = (TOWN_PX.saturating_sub(60), TOWN_PX.saturating_sub(140));
+    writeln!(
+        svg,
+        r##"<path d="M{arrow} {tip}l14 34l-14 -10l-14 10z" fill="#1a1a1a"/>"##
+    )?;
+    writeln!(
+        svg,
+        r##"<text x="{}" y="{}" font-family="sans-serif" font-size="18" fill="#1a1a1a">N</text>"##,
+        arrow.saturating_sub(7),
+        tip.saturating_sub(6)
+    )?;
+    writeln!(svg, "</svg>")?;
+    let safe: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect();
+    let file = dir.join(format!("town-{safe}.svg"));
+    std::fs::write(&file, svg)?;
+    println!("picture: {}", file.display());
+    convert(&file);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4659,5 +6227,119 @@ mod tests {
         assert!(!replaced((2.0, 6.0), &objects, &entries));
         // something else stands there
         assert!(!replaced((3.0, 5.0), &objects, &entries));
+    }
+
+    /// A rectangle 20 by 8 m whose long side runs east, with its middle at the origin.
+    const WALL: Rect = Rect {
+        centre: (0.0, 0.0),
+        along: (1.0, 0.0),
+        half: (10.0, 4.0),
+    };
+
+    #[test]
+    fn a_wall_is_square_to_the_street_within_ten_degrees() {
+        let east = (1.0, 0.0);
+        assert!(square_to(&WALL, east, SQUARE_DEG));
+        // 10 degrees off is still square, 11 is not
+        let skew = |degrees: f64| {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            (cos, sin)
+        };
+        assert!(square_to(&WALL, skew(9.9), SQUARE_DEG));
+        assert!(!square_to(&WALL, skew(10.1), SQUARE_DEG));
+        // a street that runs north is as square to this house as one that runs east: its walls are both
+        assert!(square_to(&WALL, (0.0, 1.0), SQUARE_DEG));
+        // a street at 45 degrees is square to neither wall
+        assert!(!square_to(&WALL, skew(45.0), SQUARE_DEG));
+        // a street that runs the other way is the same street
+        assert!(square_to(&WALL, (-1.0, 0.0), SQUARE_DEG));
+        assert!((angle_between((1.0, 0.0), (0.0, 1.0)) - 90.0).abs() < 1e-9);
+        assert!((angle_between((1.0, 0.0), (2.0, 0.0))).abs() < 1e-9);
+        // a direction without one is square to nothing
+        assert!(!square_to(&WALL, (0.0, 0.0), SQUARE_DEG));
+    }
+
+    #[test]
+    fn the_distance_of_a_house_to_its_street() {
+        // the street runs east 6 m south of the wall of the house
+        let runs: Vec<&[Point]> = vec![&[(-100.0, -10.0), (100.0, -10.0)]];
+        let near = street_near(&WALL, &runs).expect("a street");
+        assert!((near.away_m - 6.0).abs() < 1e-9, "{:?}", near.away_m);
+        assert!((near.along.0 - 1.0).abs() < 1e-9 && near.along.1.abs() < 1e-9);
+        assert!((near.at.1 + 10.0).abs() < 1e-9);
+        // a street that runs through the house is at no distance at all
+        let through: Vec<&[Point]> = vec![&[(-100.0, 0.0), (100.0, 0.0)]];
+        assert!(street_near(&WALL, &through).expect("a street").away_m.abs() < 1e-9);
+        // one that ends beside it keeps its corner's distance
+        let ending: Vec<&[Point]> = vec![&[(-50.0, -10.0), (0.0, -10.0)]];
+        assert!((street_near(&WALL, &ending).expect("a street").away_m - 6.0).abs() < 1e-9);
+        // turned a quarter the long side runs north, so the street south of it is 4 m from its short side
+        let quarter = Rect {
+            along: (0.0, 1.0),
+            ..WALL
+        };
+        let beside: Vec<&[Point]> = vec![&[(-100.0, -14.0), (100.0, -14.0)]];
+        assert!((street_near(&quarter, &beside).expect("a street").away_m - 4.0).abs() < 1e-9);
+        // no street at all
+        assert!(street_near(&WALL, &[]).is_none());
+    }
+
+    #[test]
+    fn a_house_with_its_door_away_from_the_street_turns_its_back_to_it() {
+        // the street lies to the south of the house, so the wall that faces it is the south one
+        let towards = (0.0, -1.0);
+        let front = |out: Point| Rect {
+            centre: (out.0 * 5.0, out.1 * 4.0),
+            along: out,
+            half: (2.0, 1.0),
+        };
+        let south = front((0.0, -1.0));
+        let north = front((0.0, 1.0));
+        let east = front((1.0, 0.0));
+        // a door in the wall towards the street, or in a side wall: no back
+        assert!(!back_to(&[south], &WALL, towards));
+        assert!(!back_to(&[east], &WALL, towards));
+        assert!(!back_to(&[north, south], &WALL, towards));
+        // its only door in the wall away from the street: its back
+        assert!(back_to(&[north], &WALL, towards));
+        // no door at all: no back either
+        assert!(!back_to(&[], &WALL, towards));
+        // and the walls are told apart as the house stands turned
+        let quarter = Rect {
+            along: (0.0, 1.0),
+            ..WALL
+        };
+        let door = |out: Point| Rect {
+            centre: (out.0 * 4.0, out.1 * 5.0),
+            along: out,
+            half: (2.0, 1.0),
+        };
+        assert!(!back_to(&[door((0.0, -1.0))], &quarter, towards));
+        assert!(back_to(&[door((0.0, 1.0))], &quarter, towards));
+    }
+
+    #[test]
+    fn a_place_is_found_by_its_name_however_it_is_spelled() {
+        assert!(same_name("Schönau am Königssee", "Schoenau am Koenigssee"));
+        assert!(same_name("Schönau am Königssee", "schoenau am koenigssee"));
+        assert!(same_name("Berchtesgaden", "Berchtesgaden"));
+        assert!(!same_name("Berchtesgaden", "Bischofswiesen"));
+        assert!(same_name("Königssee-Süd", "Koenigssee Süd"));
+    }
+
+    #[test]
+    fn a_figure_says_ok_or_misses_where_its_goal_is() {
+        let half = Figure::at_least("x", 4, 5, 80.0);
+        assert_eq!(half.met, Some(true));
+        assert_eq!(half.value, "4 of 5 = 80 %");
+        let under = Figure::at_least("x", 3, 5, 80.0);
+        assert_eq!(under.met, Some(false));
+        // nothing to count is no "ok": there is nothing that met the goal
+        assert_eq!(Figure::at_least("x", 0, 0, 80.0).met, Some(false));
+        assert_eq!(Figure::none_of("x", 0).met, Some(true));
+        assert_eq!(Figure::none_of("x", 2).met, Some(false));
+        assert_eq!(Figure::at_most_s("x", 19.9, 20.0).met, Some(true));
+        assert_eq!(Figure::at_most_s("x", 20.4, 20.0).met, Some(false));
+        assert_eq!(Figure::plain("x", "y").met, None);
     }
 }
