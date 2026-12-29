@@ -150,14 +150,15 @@ impl Grid {
         if !corners.iter().all(|p| on_map(*p)) {
             return;
         }
-        let first = (
-            self.column(rect.centre.0 - rect.half.0),
-            self.row(rect.centre.1 - rect.half.1),
-        );
-        let last = (
-            self.column(rect.centre.0 + rect.half.0),
-            self.row(rect.centre.1 + rect.half.1),
-        );
+        // the box of the corners: a turned rectangle reaches further than its half sides
+        let mut low = (f64::INFINITY, f64::INFINITY);
+        let mut high = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for &(x, y) in &corners {
+            low = (low.0.min(x), low.1.min(y));
+            high = (high.0.max(x), high.1.max(y));
+        }
+        let first = (self.column(low.0), self.row(low.1));
+        let last = (self.column(high.0), self.row(high.1));
         let mut inside = false;
         for col in first.0..=last.0 {
             for row in first.1..=last.1 {

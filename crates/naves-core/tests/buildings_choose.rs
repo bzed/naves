@@ -105,6 +105,22 @@ fn built_up_ground_does_not_depend_on_the_order() {
 }
 
 #[test]
+fn a_turned_house_has_the_ground_of_an_unturned_one() {
+    // 40 x 10 m, whose box on the grid is another one when it is turned
+    let straight = [site(1, (0.0, 0.0), 40.0, 10.0, HOUSE)];
+    let want = ground(&straight);
+    for degrees in [30.0_f64, 45.0, 90.0, 135.0] {
+        let mut turned = straight.clone();
+        turned[0].rect.along = (degrees.to_radians().cos(), degrees.to_radians().sin());
+        let area = ground(&turned);
+        assert!(
+            (area - want).abs() <= want * 0.05,
+            "turned by {degrees}: {area} against {want}"
+        );
+    }
+}
+
+#[test]
 fn no_members_is_no_ground() {
     let sites = [site(1, (0.0, 0.0), 10.0, 10.0, HOUSE)];
     assert_eq!(built_up_m2(&sites, &[], &|_| false), 0.0);
