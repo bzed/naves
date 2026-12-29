@@ -33,6 +33,9 @@ const GAIN: f64 = 1.3;
 /// of the placed buildings ([`super::stage::check_built`]) allows exactly this much and no more, so that it reports a
 /// fault of the rules and not their own tolerance.
 pub const LEFT_M: f64 = 0.3;
+/// The most two buildings may share, in square map metres, so that row houses that touch are not parted by the last digits
+/// of the numbers. The placement and the check of the placed buildings ask the same.
+pub(super) const OVERLAP_M2: f64 = 0.01;
 /// And under this for two row houses, which may touch.
 const TOUCHING_M: f64 = 0.01;
 /// The rings and directions on which an item that may not stand somewhere is tried.
@@ -276,9 +279,8 @@ impl Field<'_> {
         let (Some(body), Some(rect)) = (self.bodies.get(i), self.rect(i, p)) else {
             return false;
         };
-        // two buildings may touch, but one may not stand in the other, however little: the conflict the placement may
-        // leave itself is the map's, and this is no part of it
-        if self.space.inside_a_building(&rect) {
+        // the conflict that may be left is one of distance: two buildings may touch, but not stand in each other
+        if self.space.overlaps_a_building(&rect) {
             return false;
         }
         if self

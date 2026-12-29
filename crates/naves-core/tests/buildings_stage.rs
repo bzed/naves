@@ -2150,3 +2150,104 @@ fn a_town_of(houses: usize, sheds: usize) -> Bed {
     );
     bed
 }
+
+/// The road, the nine houses 25 m apart north of it and the shed of `a_shed_stands_behind_its_house`, for the tests that
+/// change one thing of it.
+fn a_street_of_nine() -> Bed {
+    let mut bed = Bed::new();
+    bed.settings.density = 0.9;
+    bed.road(1, "residential", &[(900.0, 1000.0), (1400.0, 1000.0)]);
+    for i in 0..9_i64 {
+        bed.house(1 + i, (960.0 + 30.0 * i as f64, 1014.0), 10.0, 8.0);
+    }
+    bed
+}
+
+#[test]
+fn a_shed_goes_along_with_its_own_house() {
+    // the ground of the first house is a lot, so it goes west along the street; its shed belongs to it all the same,
+    // and not to the neighbour that stands nearer to the place of the shed now
+    let mut bed = a_street_of_nine();
+    bed.tagged(20, (965.0, 1030.0), 6.0, 5.0, &[("building", "shed")]);
+    bed.around
+        .kept
+        .push(a_lot((930.0, 1004.0), (990.0, 1100.0)));
+    let (_, built) = bed.built();
+    let house = placed(&built, BuildingId::Way(1));
+    let house = middle_of(house.first().expect("the first house stands"));
+    assert!(house.0 < 930.0, "the house did not go west: {house:?}");
+    let shed = placed(&built, BuildingId::Way(20));
+    let shed = middle_of(shed.first().unwrap_or_else(|| {
+        panic!(
+            "the shed does not stand: {:?}",
+            why_dropped(&built, BuildingId::Way(20))
+        )
+    }));
+    assert!(
+        (shed.0 - house.0).hypot(shed.1 - house.1) < 20.0,
+        "the shed at {shed:?} is not behind its house at {house:?}"
+    );
+}
+
+#[test]
+fn a_shed_stands_behind_a_house_with_its_gable_to_the_street() {
+    // a house 8 m wide and 16 m deep whose door is in its gable, and a shed that really is 2 m to the east of its middle
+    let mut bed = a_street_of_nine();
+    let mut gable = house_model("gable.p3d", Category::House, 16.0, 8.0);
+    for entrance in &mut gable.shape.entrances {
+        entrance.at = (-8.0, 0.0);
+        entrance.dir = (-1.0, 0.0);
+    }
+    bed.models.push(gable);
+    if let Some(one) = bed.read.sites.get_mut(3) {
+        one.rect.half = (4.0, 8.0);
+        one.rect.centre.1 = 1018.0;
+        one.long_m = 16.0;
+        one.area_m2 = 128.0;
+    }
+    bed.tagged(20, (1052.0, 1038.0), 5.0, 4.0, &[("building", "shed")]);
+    let (_, built) = bed.built();
+    let house = placed(&built, BuildingId::Way(4));
+    let house = *house.first().expect("the house stands");
+    assert_eq!(house.model, "gable.p3d");
+    let (low, high) = north_of(house);
+    assert!(high - low > 15.0, "its gable is not to the street");
+    let shed = placed(&built, BuildingId::Way(20));
+    let shed = *shed.first().expect("the shed stands");
+    let gap = north_of(shed).0 - high;
+    assert!(
+        (gap - Obstacle::Building.distance_m()).abs() < 0.5,
+        "the shed keeps {gap} m from the back wall"
+    );
+    let beside = middle_of(shed).0 - middle_of(house).0;
+    assert!(
+        (0.5..=2.5).contains(&beside),
+        "the shed stands {beside} m beside the middle of the house instead of 1 or 2"
+    );
+}
+
+#[test]
+fn a_house_turns_its_door_away_from_what_stands_before_it_by_then() {
+    // two single houses without a road. The ground of the first is a lot, so it goes north until it stands before the
+    // south wall of the second, which opens to the north for that
+    let mut bed = Bed::new();
+    bed.house(1, (1000.0, 940.0), 10.0, 8.0);
+    bed.house(2, (1000.0, 1000.0), 10.0, 8.0);
+    bed.around.kept.push(a_lot((880.0, 860.0), (1120.0, 986.3)));
+    let (plan, built) = bed.built();
+    assert_eq!(plan.groups.len(), 2, "two singles");
+    let first = placed(&built, BuildingId::Way(1));
+    let first = *first.first().expect("the first house stands");
+    let second = placed(&built, BuildingId::Way(2));
+    let second = *second.first().expect("the second house stands");
+    assert!(
+        (middle_of(first).0 - 1000.0).abs() < 5.0,
+        "the first house is not before the second: {:?}",
+        middle_of(first)
+    );
+    let door = second.fronts.first().expect("a door");
+    assert!(
+        door.centre.1 > middle_of(second).1,
+        "the door of the second house opens on the first"
+    );
+}

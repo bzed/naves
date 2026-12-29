@@ -32,7 +32,7 @@ use super::read::ReadSites;
 use super::rows::front;
 use super::sides::{Foot, SideId};
 use super::space::{Obstacle, Space, radius};
-use super::spread::{Item, LEFT_M, worth};
+use super::spread::{Item, LEFT_M, OVERLAP_M2, worth};
 use super::street::{HouseWish, SideHouse, place_side};
 use super::{BuildingId, BuildingModel, Category, GroupKind, Role, Shape, Site};
 use crate::catalog::Family;
@@ -55,8 +55,6 @@ const FACE_ROAD_M: f64 = 60.0;
 /// A square of this side stands for a model of the game that is no building of the catalogue: as an obstacle, and as
 /// its outline.
 pub(super) const FOREIGN_SIDE_M: f64 = 2.0;
-/// Two outlines that share less than this are no overlap, in square metres.
-const OVERLAP_M2: f64 = 0.01;
 
 /// What [`place`] needs: the plan, the ground as it is, and where the buildings may go.
 pub struct PlaceInput<'a> {
@@ -380,6 +378,8 @@ pub struct StepTimes {
     pub user: f64,
     /// The points of interest of every village and town.
     pub marks: f64,
+    /// The single buildings and the farms.
+    pub farms: f64,
     /// The houses beside the streets.
     pub sides: f64,
     /// The main buildings of the yards.
@@ -427,6 +427,13 @@ impl<'a> Part<'a> {
         }
     }
 
+    /// What it wants at its own place, turned by what stands there by now: the groups before it may have taken the ground
+    /// before one of its doors.
+    fn item_now(&self, input: &PlaceInput<'_>, space: &Space) -> GroupItem<'a> {
+        let at = self.item.item.wish.centre;
+        wished_at(&self.item, at, self.item.yard, input, space)
+    }
+
     /// Whether it is a point of interest: a landmark, or a palace (design 6.7, rules 1 and 4).
     fn point_of_interest(&self) -> bool {
         self.item.landmark || matches!(self.item.built, Built::Palace(_))
@@ -437,12 +444,10 @@ impl<'a> Part<'a> {
 struct Standing {
     /// Its building, for the ties.
     id: BuildingId,
-    /// The middle of its rectangle where it stands.
-    centre: Point,
     /// Its rectangle where it stands.
     rect: Rect,
-    /// The unit direction from its middle to the nearest road.
-    road: Option<Point>,
+    /// The unit direction square to its front wall, the one of its walls that looks most towards the nearest road.
+    front: Option<Point>,
     /// Where its real building is on the map, which says where around it an outbuilding stood.
     real: Point,
 }
@@ -510,16 +515,17 @@ fn wished_at<'a>(
     out.item.wish = footprint(&shape, at, yaw);
     out.yaw = yaw;
     out.road = road;
+    out.yard = yard;
     out
 }
 
-/// The main building of a group that stands nearest to `at` at the scaled places, within [`YARD_LINK_M`] real metres of
+/// The main building of a group whose own scaled place is nearest to `at`, of those that stand, within [`YARD_LINK_M`] real metres of
 /// it, ties going to the lower id (design 6.7, rule 4).
 fn nearest_standing<'s>(stands: &'s [Standing], at: Point, scale: &Scale) -> Option<&'s Standing> {
     let most = YARD_LINK_M * scale.horizontal;
     stands
         .iter()
-        .map(|one| ((one.centre.0 - at.0).hypot(one.centre.1 - at.1), one))
+        .map(|one| ((one.real.0 - at.0).hypot(one.real.1 - at.1), one))
         .filter(|(apart, _)| *apart <= most)
         .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)))
         .map(|(_, one)| one)
@@ -539,51 +545,70 @@ fn outbuilding_item<'a>(
     let mut out = part.item.clone();
     out.item.reach_m = YARD_REACH_M;
     out.behind = None;
-    let mut centre = site.rect.centre;
-    let mut wall = site.rect;
-    let mut yard = None;
-    // the way to the road is not its unit vector: the distance is part of it
-    if let Some(road) = main.road.and_then(unit) {
-        let away = (-road.0, -road.1);
-        let along = unit(main.rect.along).unwrap_or((1.0, 0.0));
-        let off = (
-            site.rect.centre.0 - main.real.0,
-            site.rect.centre.1 - main.real.1,
-        );
-        // as far sideways as it really stands, held to the width of the main building
-        let most = (radius(&main.rect, along) - radius(&site.rect, along)).max(0.0);
-        let beside = cropped(dot(off, along), most);
-        // and behind its back wall, as far as two buildings keep from each other
-        let back =
-            radius(&main.rect, away) + Obstacle::Building.distance_m() + radius(&site.rect, away);
-        centre = (
-            main.centre.0 + along.0 * beside + away.0 * back,
-            main.centre.1 + along.1 * beside + away.1 * back,
-        );
-        wall = Rect {
-            centre: site.rect.centre,
-            along,
-            half: site.rect.half,
-        };
-        // no corner nearer to the road than the front wall of the main building
-        let front = radius(&main.rect, road);
-        out.behind = Some(Behind {
-            at: (
-                main.centre.0 + road.0 * front,
-                main.centre.1 + road.1 * front,
-            ),
-            away,
-            room_m: 0.0,
-        });
-        yard = unit((main.centre.0 - centre.0, main.centre.1 - centre.1));
+    let Some(front) = main.front else {
+        return wished_at(&out, site.rect.centre, None, input, space);
+    };
+    let away = (-front.0, -front.1);
+    let beside = square_to(away);
+    let middle = main.rect.centre;
+    out.wall = Rect {
+        along: unit(main.rect.along).unwrap_or((1.0, 0.0)),
+        ..site.rect
+    };
+    out.behind = Some(Behind {
+        at: along_way(middle, front, radius(&main.rect, front)),
+        away,
+        room_m: 0.0,
+    });
+    // behind the back wall as far as two buildings keep from each other, and as far sideways as it really stands, held to
+    // the width of the main building
+    let off = (
+        site.rect.centre.0 - main.real.0,
+        site.rect.centre.1 - main.real.1,
+    );
+    let place = |yaw: f64| {
+        let own = footprint(shape, middle, yaw);
+        let most = (radius(&main.rect, beside) - radius(&own, beside)).max(0.0);
+        let back = radius(&main.rect, away) + Obstacle::Building.distance_m() + radius(&own, away);
+        along_way(
+            along_way(middle, away, back),
+            beside,
+            cropped(dot(off, beside), most),
+        )
+    };
+    // how deep it is there depends on its turn, and its turn on what is around its place: turned at the place of the
+    // first turn, and put where that turn wants it
+    let first = wished_at(&out, place(out.yaw), Some(front), input, space);
+    let centre = place(first.yaw);
+    GroupItem {
+        item: Item {
+            wish: footprint(shape, centre, first.yaw),
+            ..first.item
+        },
+        ..first
     }
-    out.wall = wall;
-    out.yard = yard;
-    let road = way_to_road(input.around, centre);
-    out.road = road;
-    out.yaw = best_yaw(shape, centre, &wall, road, yard, space);
-    out.item.wish = footprint(shape, centre, out.yaw);
-    out
+}
+
+/// The point `far_m` from `at` along the unit direction `way`.
+fn along_way(at: Point, way: Point, far_m: f64) -> Point {
+    (at.0 + way.0 * far_m, at.1 + way.1 * far_m)
+}
+
+/// The unit direction square to the wall of `rect` that looks most towards `way`.
+fn wall_towards(rect: &Rect, way: Point) -> Point {
+    let along = unit(rect.along).unwrap_or((1.0, 0.0));
+    let (of_along, of_across) = (dot(way, along), dot(way, square_to(along)));
+    if of_along.abs() > of_across.abs() {
+        (along.0 * of_along.signum(), along.1 * of_along.signum())
+    } else {
+        let across = square_to(along);
+        (across.0 * of_across.signum(), across.1 * of_across.signum())
+    }
+}
+
+/// `way` turned by a quarter.
+const fn square_to(way: Point) -> Point {
+    (-way.1, way.0)
 }
 
 /// `value` held to `-most..=most`: how far sideways an outbuilding may stand beside its main building.
@@ -623,12 +648,11 @@ fn as_standing(site: &Site, what: &Build<'_>, around: &Surroundings) -> Option<S
     else {
         return None;
     };
-    let shape = standing.shape()?;
+    let rect = footprint(&standing.shape()?, *centre, *yaw);
     Some(Standing {
         id: site.id,
-        centre: *centre,
-        rect: footprint(&shape, *centre, *yaw),
-        road: way_to_road(around, *centre),
+        rect,
+        front: way_to_road(around, *centre).map(|road| wall_towards(&rect, road)),
         real: site.rect.centre,
     })
 }
@@ -857,8 +881,12 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
     for plan in &plans {
         input.stop.check()?;
         if matches!(plan.kind, GroupKind::Single | GroupKind::Farm) {
-            let items: Vec<GroupItem<'_>> =
-                plan.parts.iter().map(|part| part.item.clone()).collect();
+            let started = Instant::now();
+            let items: Vec<GroupItem<'_>> = plan
+                .parts
+                .iter()
+                .map(|part| part.item_now(input, &space))
+                .collect();
             let of_site: Vec<usize> = plan.parts.iter().map(|part| part.site).collect();
             let found = place_group(&items, &mut space, &mut ground, &set);
             took_them(
@@ -871,6 +899,7 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
                 &mut buildings,
                 &mut left,
             );
+            took_s.farms += started.elapsed().as_secs_f64();
             continue;
         }
         let mut yards: Vec<usize> = Vec::new();
@@ -963,7 +992,7 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
             let items: Vec<GroupItem<'_>> = yards
                 .iter()
                 .filter_map(|&k| plan.parts.get(k))
-                .map(|part| part.item.clone())
+                .map(|part| part.item_now(input, &space))
                 .collect();
             let of_site: Vec<usize> = yards
                 .iter()

@@ -1633,8 +1633,14 @@ fn stage(dir: &Path) -> Result<()> {
     let place_s = started.elapsed().as_secs_f64();
     let took = built.took_s;
     println!(
-        "time: plan {plan_s:.3} s, place {place_s:.3} s: the user's {:.3}, the points of interest {:.3}, the sides {:.3}, the yards {:.3}, the outbuildings {:.3}, the last resort {:.3}",
-        took.user, took.marks, took.sides, took.yards, took.outbuildings, took.last_resort
+        "time: plan {plan_s:.3} s, place {place_s:.3} s: the user's {:.3}, the points of interest {:.3}, the singles and farms {:.3}, the sides {:.3}, the yards {:.3}, the outbuildings {:.3}, the last resort {:.3}",
+        took.user,
+        took.marks,
+        took.farms,
+        took.sides,
+        took.yards,
+        took.outbuildings,
+        took.last_resort
     );
     println!(
         "  {} of the buildings that stand were saved by the last resort",
@@ -1694,8 +1700,13 @@ fn print_by_part(plan: &BuildingPlan<'_>, sites: &[Site], built: &BuildingsBuilt
     let standing: BTreeSet<BuildingId> = built.buildings.iter().map(|b| b.id).collect();
     let mut chosen: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut stand: BTreeMap<&'static str, usize> = BTreeMap::new();
-    for (i, one) in plan.chosen.iter().enumerate() {
-        let Some(one) = one else {
+    let in_a_place = plan
+        .groups
+        .iter()
+        .filter(|group| matches!(group.kind, GroupKind::Village | GroupKind::Town))
+        .flat_map(|group| group.members.iter().copied());
+    for i in in_a_place {
+        let Some(Some(one)) = plan.chosen.get(i) else {
             continue;
         };
         let part = match one.role {
@@ -1714,7 +1725,7 @@ fn print_by_part(plan: &BuildingPlan<'_>, sites: &[Site], built: &BuildingsBuilt
             *stand.entry(part).or_default() += 1;
         }
     }
-    println!("by the part they play: chosen {chosen:?}");
+    println!("villages and towns by the part they play: chosen {chosen:?}");
     println!("                        standing {stand:?}");
     let palaces = (0..sites.len())
         .filter(|&i| plan.categories.get(i).copied().flatten() == Some(Category::Palace))

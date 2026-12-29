@@ -821,6 +821,42 @@ fn row_houses_still_touch() {
     assert!(gap < 0.05, "row houses stand wall to wall: {gap} m");
 }
 
+/// Three row houses wall to wall on streets of many directions: the last digits of the numbers do not part them.
+#[test]
+fn row_houses_touch_beside_a_street_of_any_direction() {
+    let models = [model("a.p3d", 8.0, 8.0, 1.8)];
+    let set = ModelSet::new(&models);
+    let flat = terrain(SIDE_M, CELL_M, |_, _| 0.0);
+    for step in 0..60_u32 {
+        let turn = 0.013 + f64::from(step) * std::f64::consts::TAU / 60.0;
+        let at = |away: f64| (128.0 + away * turn.cos(), 128.0 + away * turn.sin());
+        let line = [at(-100.0), at(100.0)];
+        let mut bed = Bed::new();
+        bed.street(1, &line, &line);
+        let mut space = bed.space();
+        let front = bed.front(1, &space).expect("a front of the street");
+        let mut ground = Ground::new(&flat, &free(&flat));
+        let houses = [
+            row_house(&models[0], 92.0, 80.0),
+            row_house(&models[0], 100.0, 80.0),
+            row_house(&models[0], 108.0, 80.0),
+        ];
+        let built = place_side(&houses, &front, &mut space, &mut ground, &set);
+        let mut at_m: Vec<f64> = built
+            .iter()
+            .filter_map(|one| stood(one).map(|(centre, _)| along_of(&line, centre)))
+            .collect();
+        at_m.sort_by(f64::total_cmp);
+        assert_eq!(at_m.len(), 3, "one is lost at {turn}: {built:?}");
+        for pair in at_m.windows(2) {
+            assert!(
+                (pair[1] - pair[0] - 8.0).abs() < 0.05,
+                "they do not stand wall to wall at {turn}: {at_m:?}"
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------- points of interest
 
 #[test]

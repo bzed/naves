@@ -105,7 +105,7 @@ then the other sides. Each house stands square to its road at its own foot point
 to 10 m beside a main road), with its doors towards the street. A house that finds no room where the row puts it is tried
 at another place along the same street, up to 60 m from its foot, and then as a smaller model; only when none of that
 takes it does it go. What no street takes — a main building more than 40 m from the edge of a road, or one whose street
-was not built — stands in the **yard** of its block, up to 15 m from its place.
+was not built — stands in the **yard** of its block, up to 60 m from its place.
 
 An **outbuilding** — a shed, a garage, a workshop — belongs to the nearest main building of its group that stands,
 within 40 m of it, and stands **behind** that building, on the side away from its road: its walls run with the walls of

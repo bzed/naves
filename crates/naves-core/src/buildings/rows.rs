@@ -20,10 +20,10 @@ use super::Shape;
 use super::face::{angle, best_yaw, footprint, fronts};
 use super::sides::SideId;
 use super::space::{Obstacle, Space, radius};
-use super::spread::LEFT_M;
+use super::spread::{LEFT_M, OVERLAP_M2};
 use super::stage::REACH_M;
 use crate::catalog::Family;
-use crate::flat::{Point, Rect, dot, push};
+use crate::flat::{Point, Rect, dot, overlap_area, push};
 use crate::roadnet::Stretch;
 use crate::surround::Followers;
 
@@ -1480,20 +1480,19 @@ pub(super) fn in_the_way(
         .filter(|&(amount, _)| amount > LEFT_M)
         .map(|(_, kind)| kind)
         .collect();
-    // two buildings may touch, but one may not stand in the other, however little: the room the placement leaves
-    // itself is the map's, not a building's
-    if space.inside_a_building(&stand.rect) {
+    // what may be left is distance: two buildings may touch, but not stand in each other
+    if space.overlaps_a_building(&stand.rect) {
         let _ = blockers.insert(Obstacle::Building);
     }
     let own = fronts(house.shape, stand.centre, stand.yaw);
     for &(other, other_row) in placed {
         // two row houses keep nothing from each other, any other pair keeps its distance
-        let gap = if house.row_house && other_row {
-            0.0
+        let too_near = if house.row_house && other_row {
+            overlap_area(&stand.rect, &other) > OVERLAP_M2
         } else {
-            GAP_M
+            push(&stand.rect, &other, GAP_M).is_some_and(|(amount, _)| amount > LEFT_M)
         };
-        if push(&stand.rect, &other, gap).is_some_and(|(amount, _)| amount > LEFT_M.min(gap)) {
+        if too_near {
             let _ = blockers.insert(Obstacle::Building);
         }
         if own.iter().any(|door| push(door, &other, 0.0).is_some())

@@ -939,7 +939,7 @@ pub fn side_lengths(graph: &RoadGraph) -> BTreeMap<SideId, f64>;
   `SideId`, each front made anew on the room as it then is), the yard (`place_group` with `REACH_M` for the main
   buildings without a side or whose side has no front), and the outbuildings (one `place_group`, `YARD_REACH_M` = 15 m).
 - `GroupItem::behind` is the half-plane of an outbuilding: no corner of it nearer to the road than the front wall of its
-  main building. `keeps_behind` holds it in every place the placing takes, pushed, ringed or with a stand-in.
+  main building, the wall of it that looks most towards its road. `keeps_behind` holds it in every place the placing takes, pushed, ringed or with a stand-in.
 - An outbuilding belongs to the nearest main building of its group that stands, centre to centre at the scaled places,
   ties by id, within 40 real metres. Its wish is behind its back wall at the space's 4 m, as far sideways as it really
   stands and held to the width of that building, its walls along its walls; `best_yaw` decides which way its door looks,

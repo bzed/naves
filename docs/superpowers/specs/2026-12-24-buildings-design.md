@@ -304,9 +304,9 @@ What step 2 leaves open, `buildings/rows.rs` decides so:
    side of a **small** road, tried with its first model and then its stand-ins, with the ground and the space as the buildings that stand left them, the
    more important first. It runs once, over the buildings of all groups, so that a house of an early group does not take the ground a house of a later
    group needs for its own place: nothing that stands without this rule moves or changes by it. A main road is never crossed by an ordinary building.
-4. **Yards**: main buildings without a street and then outbuildings, spread the same way within their block, up to 15 m. An outbuilding stays behind the front
+4. **Yards**: main buildings without a street and then outbuildings, spread the same way within their block, the main buildings up to 60 m like every other and the outbuildings up to 15 m. An outbuilding stays behind the front
    line of its row. An outbuilding belongs to the nearest main building of its group that **stands**, centre to centre at
-   the scaled places, ties going to the lower id, within 40 m of real distance; without one it is dropped for want of
+   the scaled places of both (not where the main building stands by now: a shed goes along with its own house), ties going to the lower id, within 40 m of real distance; without one it is dropped for want of
    room. It wants to stand behind the back wall of that building, on the side away from the road it faces, as far behind
    as the space keeps two buildings apart (4 m under 6.7's distances), as far sideways as it really stands and held to
    the width of that building, with its walls parallel to its walls; which way its door looks [`best_yaw`] decides, the

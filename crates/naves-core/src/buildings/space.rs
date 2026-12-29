@@ -22,7 +22,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 
-use crate::flat::{LIMIT, Point, Rect, dot, push, segment_distance};
+use super::spread::OVERLAP_M2;
+use crate::flat::{LIMIT, Point, Rect, dot, overlap_area, push, segment_distance};
 use crate::surround::{KeepKind, LineKind, Outline, Surroundings, ring_contains, ring_holds};
 
 /// What a wall keeps a distance from.
@@ -404,20 +405,19 @@ impl Space {
             .collect()
     }
 
-    /// Whether `rect` stands in a building of ours, however little. Two buildings may touch, they may not overlap: the
-    /// room the placement leaves itself is the map's, and this is no part of it.
+    /// Whether `rect` stands in a building of ours, by the measure of [`super::stage::check_built`]. Two buildings may
+    /// touch, they may not overlap.
     #[must_use]
-    pub fn inside_a_building(&self, rect: &Rect) -> bool {
+    pub fn overlaps_a_building(&self, rect: &Rect) -> bool {
         self.near(rect).into_iter().any(|i| {
-            match self.parts.get(i) {
-                Some(&Part::Block {
+            matches!(
+                self.parts.get(i),
+                Some(Part::Block {
                     rect: other,
                     kind: Obstacle::Building,
                     ..
-                }) => push(rect, &other, 0.0),
-                _ => None,
-            }
-            .is_some()
+                }) if overlap_area(rect, other) > OVERLAP_M2
+            )
         })
     }
 
