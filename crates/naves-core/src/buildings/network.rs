@@ -28,6 +28,7 @@ use crate::roadnet::{
 use crate::surround::{BuiltLine, LineKind as BuiltLineKind, ring_contains, segment_distance};
 
 mod apart;
+mod grown;
 mod narrow;
 mod served;
 
@@ -38,6 +39,10 @@ pub(crate) use served::Lines;
 pub use apart::{
     LANDMARK_REACH_M, Landmark, PATH_APART_M, PATH_SHARE, STREET_APART_M, apart_paths,
     apart_streets, dead_ends,
+};
+pub use grown::{
+    Ending, GrownNet, HOMES_CELL_M, Homes, LOOP_LOOK_M, LOOP_MIN_M, LOOP_TIMES, NetInput, PlaceNet,
+    REALITY_SHARE, grown_net, metres_near,
 };
 pub use narrow::{NARROW_M, NarrowBlocks, narrow_blocks};
 pub use served::{
@@ -81,6 +86,8 @@ pub enum RoadRule {
     DeadEnd,
     /// A path of a village or a town that runs beside a road or another path goes.
     PathApart,
+    /// A street of a village or a town that the study of the net grown up from the main roads takes away.
+    StreetNet,
 }
 
 impl RoadRule {
@@ -96,6 +103,7 @@ impl RoadRule {
             Self::StreetApart => "street_apart",
             Self::DeadEnd => "dead_end",
             Self::PathApart => "path_apart",
+            Self::StreetNet => "street_net",
         }
     }
 }

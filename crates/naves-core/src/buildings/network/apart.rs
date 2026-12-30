@@ -527,7 +527,7 @@ fn beside_staying(
 }
 
 /// The part of the network each road stretch belongs to, `None` for a railway.
-fn parts_of(graph: &RoadGraph) -> Vec<Option<usize>> {
+pub(super) fn parts_of(graph: &RoadGraph) -> Vec<Option<usize>> {
     let mut index: BTreeMap<i64, usize> = BTreeMap::new();
     let roads = || {
         graph

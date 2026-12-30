@@ -17,6 +17,7 @@
 //! `cargo run --release -p naves-export --example building-check rows <project dir>`
 //! `cargo run --release -p naves-export --example building-check town-heights <project dir> [picture dir]`
 //! `cargo run --release -p naves-export --example building-check judge <project dir> [--pictures <dir>]`
+//! `cargo run --release -p naves-export --example building-check street-net <project dir> [--pictures <dir>]`
 //!
 //! `walls` is what the buildings change around them and what the build says of them: one build of the project with the
 //! buildings, the power lines and the vegetation on, and the figures of the driveways that end at a wall, the wires over
@@ -72,6 +73,14 @@
 //! water or lot are counted apart, as that is a matter of room and not of height. With a picture dir it also writes
 //! three pictures from above (SVG, and PNG where a converter is there): Berchtesgaden, Schönau am Königssee and the
 //! largest village of the map.
+//!
+//! `street-net` is the study of Task 21e: instead of taking streets out of the full net as rule 6 of 6.6 does, it grows
+//! the net of every village and town up from its main roads — the points of interest first, then the streets with the most
+//! houses per metre, until the ground of design 6.4, the street metres of reality or the houses themselves end it — and
+//! places the houses of that net with the same `place` `judge` runs, so that its figures (standing, square, overlaps,
+//! faults) compare. It prints the street and path metres per hectare three times (the map, the net, reality), what ended
+//! every place, the figures of `judge` for the new net, and with a picture dir the same four places as `judge`, with the
+//! streets that are in dark and those that are out pale. Nothing is written to the project.
 //!
 //! `judge` is the last measurement before the maintainer looks at the towns (design 8, Task 21). It builds the map once
 //! without the buildings, plans and places as the stage does, and prints one table: every fault of `check_built` and
@@ -135,17 +144,17 @@ use std::time::Instant;
 
 use naves_core::buildings::network::StreetClass;
 use naves_core::buildings::network::{
-    Extent, RoadChanges, RoadRule, Served, apply, at_lots, driveways, exempt, farm_roads,
-    grey_roads, service_roads, street_classes,
+    Extent, GrownNet, NetInput, RoadChanges, RoadRule, Served, apply, at_lots, driveways, exempt,
+    farm_roads, grey_roads, grown_net, service_roads, street_classes,
 };
 use naves_core::buildings::{
     BuildingId, BuildingModel, BuildingPlan, BuildingReport, BuildingsBuilt, Built, Category,
-    DropReason, EarthReport, Fault, FindingsInput, GROUP_M, Ground, Group, GroupKind, MOVE_MAX_M,
-    ModelSet, NoHeight, Obstacle, Part, PlaceInput, Placed, PlacedBuilding, PlanInput, ReadSites,
-    Role, Seat, Site, Space, Standing, UserSites, apart_m, best_yaw, built_up_m2, category,
-    centre_at, check, check_built, findings, fits, footprint, groups, groups_at, held_ground,
-    name_of, pads_moved, place, plan, provisional, read_sites, roles, shorter, smaller, stand_ins,
-    touching, whole, zero_at,
+    Chosen, DropReason, EarthReport, Fault, FindingsInput, GROUP_M, Ground, Group, GroupKind,
+    MOVE_MAX_M, ModelSet, NoHeight, Obstacle, Part, PlaceInput, Placed, PlacedBuilding, PlanInput,
+    ReadSites, Role, Seat, Site, Space, Standing, UserSites, apart_m, best_yaw, built_up_m2,
+    category, centre_at, check, check_built, feet, findings, fits, footprint, groups, groups_at,
+    held_ground, name_of, pads_moved, palace, place, plan, provisional, read_sites, roles, shorter,
+    side_lengths, smaller, stand_ins, touching, whole, zero_at,
 };
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::checks::PieceCheck;
@@ -178,7 +187,7 @@ use naves_formats::osm::OsmData;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir> | walls <project dir> | groups <project dir> | sides <project dir> | rows <project dir> (the same run as place) | town-heights <project dir> [picture dir] | judge <project dir> [--pictures <dir>]";
+const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir> | walls <project dir> | groups <project dir> | sides <project dir> | rows <project dir> (the same run as place) | town-heights <project dir> [picture dir] | judge <project dir> [--pictures <dir>] | street-net <project dir> [--pictures <dir>]";
 
 /// A piece further from its line than this is off it, in metres.
 const OFF_LINE_M: f64 = 4.0;
@@ -841,7 +850,7 @@ fn main() -> Result<()> {
     if command == "town-heights" {
         return town_heights(Path::new(&dir), args.next().as_deref().map(Path::new));
     }
-    if command == "judge" {
+    if command == "judge" || command == "street-net" {
         let mut pictures: Option<PathBuf> = None;
         while let Some(option) = args.next() {
             match option.as_str() {
@@ -849,7 +858,12 @@ fn main() -> Result<()> {
                 other => return Err(format!("{USAGE}\nno option {other}").into()),
             }
         }
-        return judge(Path::new(&dir), pictures.as_deref());
+        let which = if command == "judge" {
+            Which::Density
+        } else {
+            Which::Study
+        };
+        return judge_with(Path::new(&dir), pictures.as_deref(), which);
     }
     if command != "streets" {
         return Err(USAGE.into());
@@ -4467,14 +4481,15 @@ fn write_view(
     let file = dir.join(format!("heights-{safe}.svg"));
     std::fs::write(&file, svg)?;
     println!("picture: {}", file.display());
-    convert(&file);
+    convert(&file, PICTURE_PX);
     Ok(())
 }
 
-/// The PNG of `svg` beside it, with whichever converter is on the machine.
-fn convert(svg: &Path) {
+/// The PNG of `svg` beside it, with whichever converter is on the machine: `wide` pixels across, which is
+/// [`PICTURE_PX`] for the pictures of a place and more for one that has a legend beside it.
+fn convert(svg: &Path, wide: u32) {
     let png = svg.with_extension("png");
-    let width = PICTURE_PX.to_string();
+    let width = wide.to_string();
     let tries: [(&str, Vec<String>); 2] = [
         (
             "inkscape",
@@ -4590,6 +4605,13 @@ const PLACE_S: f64 = 20.0;
 /// entrance.
 const TOWN_M: f64 = 500.0;
 const TOWN_PX: u32 = 1600;
+
+/// The width of the band right of the map where the legend stands: the legend is drawn outside the map, as Task 21e
+/// asks, so that it hides no house.
+const LEGEND_PX: u32 = 470;
+
+/// A street the study of Task 21e left out of the net, in the pictures of `street-net`.
+const OUT_ROAD: &str = "#dcdcdc";
 const TICK_M: f64 = 1.8;
 
 /// A village is worth a picture from, so many buildings did the choice keep of it.
@@ -5380,11 +5402,12 @@ fn detours(before: &RoadGraph, after: &RoadGraph, changes: &RoadChanges) -> Deto
     }
 }
 
-/// One line of the table of [`Dense`]: the name, the streets and the paths, each as now, after, and in reality.
-fn print_dense(title: &str, dense: &[Dense], kind: GroupKind) {
+/// One line of the table of [`Dense`]: the name, the streets and the paths, each as the map has them, as `after` leaves
+/// them and as reality has them.
+fn print_dense(title: &str, dense: &[Dense], kind: GroupKind, after: &str) {
     println!(
         "\n{title}: name, and the metres of street and of path per hectare of the built-up ground of the place — the map \
-         now, the map after the rules of 6.6, and reality"
+         now, {after}, and reality"
     );
     for one in dense.iter().filter(|one| one.kind == kind) {
         println!(
@@ -5413,17 +5436,288 @@ fn print_dense(title: &str, dense: &[Dense], kind: GroupKind) {
     }
 }
 
+/// Which choice of the houses and of the streets the figures are measured on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Which {
+    /// The choice of design 6.4 on the full net: what [`judge`] measures.
+    Density,
+    /// The net grown up from the main roads (Task 21e, `street-net`), with its own choice of the houses.
+    Study,
+}
+
+/// The outline of the provisional model of every building at its place on the map (design 6.5): what design 6.4 counts
+/// against the budget and what a row of 6.7 has to fit. `plan` works it out for its candidates only; the study needs it
+/// for every building, since its own choice is not `plan`'s.
+fn outlines_of(
+    inputs: &Inputs,
+    project: &Project,
+    models: &[BuildingModel],
+    density: &BuildingPlan<'_>,
+) -> Vec<Option<Rect>> {
+    let set = ModelSet::new(models);
+    let mut kind_of: Vec<Option<GroupKind>> = vec![None; inputs.read.sites.len()];
+    for group in &density.groups {
+        for &i in &group.members {
+            if let Some(slot) = kind_of.get_mut(i) {
+                *slot = Some(group.kind);
+            }
+        }
+    }
+    inputs
+        .read
+        .sites
+        .iter()
+        .enumerate()
+        .map(|(i, site)| {
+            let category = density.categories.get(i).copied().flatten()?;
+            let role = density.roles.get(i).copied().unwrap_or(Role::Main);
+            let kind = kind_of
+                .get(i)
+                .copied()
+                .flatten()
+                .unwrap_or(GroupKind::Single);
+            let half = if category == Category::Palace {
+                let parts = palace(site, &project.scale, &set);
+                whole(&parts)?.half
+            } else {
+                let model = provisional(
+                    site,
+                    category,
+                    Standing { group: kind, role },
+                    &set,
+                    project.buildings.seed,
+                )?;
+                model.shape.rect.half
+            };
+            Some(Rect {
+                centre: site.rect.centre,
+                along: site.rect.along,
+                half,
+            })
+        })
+        .collect()
+}
+
+/// The plan of the study of Task 21e: the houses the net it grew serves, chosen by design 6.4 among all houses read
+/// beside the streets that are in, with the models of design 6.5 — and the singles and farms of the density plan, which
+/// the study does not touch.
+///
+/// The sides of the streets are those of the network as the study leaves it, since the rows of design 6.7 place a house
+/// along the street its foot names. Nothing here varies a model (`vary`) and nothing comes back after the roads changed
+/// (`raised`): the study has no such step.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a developer tool: the plan of a place whose net the study grew, in one reading"
+)]
+fn study_plan<'a>(
+    inputs: &'a Inputs,
+    project: &'a Project,
+    models: &'a [BuildingModel],
+    grown: &GrownNet,
+    density: &BuildingPlan<'a>,
+) -> BuildingPlan<'a> {
+    let sites = &inputs.read.sites;
+    let after = apply(&inputs.graph, &grown.changes);
+    let beside = feet(
+        sites,
+        &density.groups,
+        &density.roles,
+        &after,
+        &project.scale,
+    );
+    let side_len = side_lengths(&after);
+    let set = ModelSet::new(models);
+    let mut group_of: Vec<Option<usize>> = vec![None; sites.len()];
+    let mut kind_of: Vec<Option<GroupKind>> = vec![None; sites.len()];
+    for (n, group) in density.groups.iter().enumerate() {
+        for &i in &group.members {
+            if let Some(slot) = group_of.get_mut(i) {
+                *slot = Some(n);
+            }
+            if let Some(slot) = kind_of.get_mut(i) {
+                *slot = Some(group.kind);
+            }
+        }
+    }
+    let mut chosen: Vec<Option<Chosen<'a>>> = vec![None; sites.len()];
+    let mut dropped: Vec<(BuildingId, DropReason)> = Vec::new();
+    for (i, site) in sites.iter().enumerate() {
+        let kind = kind_of.get(i).copied().flatten();
+        let of_a_place = matches!(kind, Some(GroupKind::Village | GroupKind::Town));
+        if !of_a_place {
+            // a single and a farm are the density plan's, and the study does not change them
+            if let Some(one) = density.chosen.get(i).cloned().flatten() {
+                if let Some(slot) = chosen.get_mut(i) {
+                    *slot = Some(one);
+                }
+            } else if let Some(reason) = density
+                .dropped
+                .iter()
+                .find(|(id, _)| *id == site.id)
+                .map(|(_, reason)| *reason)
+            {
+                dropped.push((site.id, reason));
+            }
+            continue;
+        }
+        let Some(group) = group_of.get(i).copied().flatten() else {
+            continue;
+        };
+        if !grown.chosen.contains(&i) {
+            dropped.push((site.id, DropReason::Density));
+            continue;
+        }
+        // what the density plan chose keeps the model it was given
+        if let Some(one) = density.chosen.get(i).cloned().flatten() {
+            if let Some(slot) = chosen.get_mut(i) {
+                *slot = Some(one);
+            }
+            continue;
+        }
+        let role = density.roles.get(i).copied().unwrap_or(Role::Main);
+        let category = density
+            .categories
+            .get(i)
+            .copied()
+            .flatten()
+            .unwrap_or(Category::House);
+        let kind = kind.unwrap_or(GroupKind::Town);
+        let one = if category == Category::Palace {
+            let parts = palace(site, &project.scale, &set);
+            (!parts.is_empty()).then_some(Built::Palace(parts))
+        } else {
+            provisional(
+                site,
+                category,
+                Standing { group: kind, role },
+                &set,
+                project.buildings.seed,
+            )
+            .map(Built::Model)
+        };
+        match one {
+            Some(built) => {
+                if let Some(slot) = chosen.get_mut(i) {
+                    *slot = Some(Chosen {
+                        site: i,
+                        group,
+                        role,
+                        category,
+                        built: Some(built),
+                        put: None,
+                    });
+                }
+            }
+            None => dropped.push((site.id, DropReason::NoModel)),
+        }
+    }
+    dropped.sort_by_key(|(id, _)| *id);
+    BuildingPlan {
+        chosen,
+        groups: density.groups.clone(),
+        changes: grown.changes.clone(),
+        dropped,
+        roles: density.roles.clone(),
+        categories: density.categories.clone(),
+        feet: beside,
+        side_len_m: side_len,
+        raised: 0,
+        varied: 0,
+    }
+}
+
+/// What the study of the net grew, place by place: the street metres of the start net, of the net and of its hard
+/// limit, the same for the paths, what ended the growing, the houses it keeps and the ground they cover.
+fn print_net(grown: &GrownNet, settlements: &[Settled]) {
+    println!(
+        "\nthe study, place by place: the metres of street of the start net, of the net and of its hard limit, the same \
+         for the paths, what ended it, and the houses the net keeps with the ground their outlines cover"
+    );
+    for place in &grown.places {
+        let named = settlements.iter().find(|one| one.group == place.group);
+        println!(
+            "  {:<28} streets {:>6.0} {:>6.0} of {:>6.0}   paths {:>6.0} of {:>6.0}   {:<16} houses {:>4} standing {:>4} \
+             of {:>5}   served {:>5}   ground {:>5.1} %",
+            named.map_or("-", |one| one.name.as_str()),
+            place.street_start_m,
+            place.street_m,
+            place.street_budget_m,
+            place.path_m,
+            place.path_budget_m,
+            place.ended.id(),
+            place.chosen,
+            named.map_or(0, |one| one.standing),
+            named.map_or(0, |one| one.read),
+            place.served,
+            share(place.ground_m2, place.ha * 10_000.0),
+        );
+    }
+    for kind in [GroupKind::Town, GroupKind::Village] {
+        let mut ha = 0.0;
+        let mut start = 0.0;
+        let mut street = 0.0;
+        let mut limit = 0.0;
+        let mut path = 0.0;
+        let mut path_limit = 0.0;
+        let mut over = 0_usize;
+        for place in grown.places.iter().filter(|one| one.kind == kind) {
+            ha += place.ha;
+            start += place.street_start_m;
+            street += place.street_m;
+            limit += place.street_budget_m;
+            path += place.path_m;
+            path_limit += place.path_budget_m;
+            over += usize::from(place.street_m > place.street_budget_m);
+        }
+        println!(
+            "  {:<28} the {:.1} ha of them: {:.1} m of street per hectare of the start net, {:.1} of the net, the limit \
+             {:.1} ({over} of them over it); paths {:.1} of the limit {:.1}",
+            format!("the {kind:?}s"),
+            ha,
+            if ha > 0.0 { start / ha } else { 0.0 },
+            if ha > 0.0 { street / ha } else { 0.0 },
+            if ha > 0.0 { limit / ha } else { 0.0 },
+            if ha > 0.0 { path / ha } else { 0.0 },
+            if ha > 0.0 { path_limit / ha } else { 0.0 },
+        );
+    }
+    let mut ended: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut by_reason: BTreeMap<&'static str, f64> = BTreeMap::new();
+    for place in &grown.places {
+        *ended.entry(place.ended.id()).or_default() += 1;
+        for (reason, metres) in &place.start_by {
+            *by_reason.entry(reason).or_default() += metres;
+        }
+    }
+    println!("  the start net by the reason a stretch stays: {by_reason:?}");
+    let landmarks: usize = grown.places.iter().map(|one| one.landmarks).sum();
+    let lots: usize = grown.places.iter().map(|one| one.lots).sum();
+    let loops: usize = grown.places.iter().map(|one| one.loops).sum();
+    let loop_m: f64 = grown.places.iter().map(|one| one.loop_m).sum();
+    let too_close: usize = grown.places.iter().map(|one| one.too_close).sum();
+    let served: usize = grown.places.iter().map(|one| one.served).sum();
+    println!(
+        "  what ended the growing: {ended:?}; landmarks the net reaches: {landmarks}; lots that hold a street of the \
+         net: {lots}; loops closed: {loops} ({loop_m:.0} m); candidates a street already in stood too near to: \
+         {too_close} (the count of the last round of every place); buildings with a street of the net: {served}"
+    );
+}
+
 /// The judge of design 8: one build of the map without the buildings, the plan and the placing as the stage does
 /// them, one table of figures against what design 8 wants, one line for every town and every village, the split of
 /// every figure that misses, and with a picture dir the pictures from above.
 ///
 /// It is a measurement and not a gate: nothing here changes a rule, a constant or what the library answers, and a
 /// figure that misses is reported with its cause.
+///
+/// `which` decides whose net and whose houses are placed: those of the density choice of design 6.4, or those of the
+/// study that grows the net of a place up from its main roads. Everything else — the build, the placing, the figures and
+/// the pictures — is the same for both, which is what makes the two compare.
 #[expect(
     clippy::too_many_lines,
     reason = "a developer tool: one measurement of a whole map in one place"
 )]
-fn judge(dir: &Path, pictures: Option<&Path>) -> Result<()> {
+fn judge_with(dir: &Path, pictures: Option<&Path>, which: Which) -> Result<()> {
     let project = Project::load(dir)?;
     let tools = Tools::locate()?;
     let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
@@ -5454,7 +5748,48 @@ fn judge(dir: &Path, pictures: Option<&Path>) -> Result<()> {
     let models = catalog.models();
     // no building of this map is edited by hand: the figures are those of the rules alone
     let user = UserSites::default();
-    let plan = plan_of(&inputs, &project, models, &user, cell_m);
+    let density_plan = plan_of(&inputs, &project, models, &user, cell_m);
+    // the study of Task 21e grows the net of every village and town up from its main roads, and chooses the houses of
+    // that net; `judge` measures the net and the choice of design 6.4 as they are
+    let mut studied: Option<GrownNet> = None;
+    let mut study: Option<BuildingPlan<'_>> = None;
+    if which == Which::Study {
+        let mut changes = RoadChanges::default();
+        let outlines = outlines_of(&inputs, &project, models, &density_plan);
+        let grown = grown_net(
+            &inputs.graph,
+            &NetInput {
+                sites: &inputs.read.sites,
+                groups: &density_plan.groups,
+                roles: &density_plan.roles,
+                classes: &inputs.classes,
+                features: &inputs.features,
+                lots: &inputs.lots,
+                scale: &project.scale,
+                cell_m,
+                density: project.buildings.density,
+                outlines: &outlines,
+            },
+            &mut changes,
+        );
+        println!(
+            "\nthe study: {} places grown, {} roads taken away, {} paths taken away, {} stretches of the net, {} \
+             buildings chosen",
+            grown.places.len(),
+            (grown.changes.stretches.values())
+                .filter(|change| change.extent.is_some())
+                .count(),
+            grown.changes.driveways.len(),
+            grown.kept.len(),
+            grown.chosen.len()
+        );
+        study = Some(study_plan(&inputs, &project, models, &grown, &density_plan));
+        studied = Some(grown);
+    }
+    let plan: &BuildingPlan<'_> = match (which, study.as_ref()) {
+        (Which::Study, Some(one)) => one,
+        _ => &density_plan,
+    };
     let sites = &inputs.read.sites;
     let index: BTreeMap<BuildingId, usize> = sites
         .iter()
@@ -5474,7 +5809,7 @@ fn judge(dir: &Path, pictures: Option<&Path>) -> Result<()> {
     let followers = Followers::new(around);
     let started = Instant::now();
     let built = place(&PlaceInput {
-        plan: &plan,
+        plan,
         sites: &inputs.read,
         models,
         around,
@@ -5526,7 +5861,7 @@ fn judge(dir: &Path, pictures: Option<&Path>) -> Result<()> {
     // what the build would tell of the buildings it placed, worked out here and not by a second build
     let pads = pads_moved(&out.heightmap, &built.heightmap, &built.buildings);
     let found = findings(&FindingsInput {
-        plan: &plan,
+        plan,
         sites,
         built: &built,
         faults: &faults,
@@ -5639,7 +5974,7 @@ fn judge(dir: &Path, pictures: Option<&Path>) -> Result<()> {
 
     // the ground the houses of a town and of a village cover
     let named_places = places_of(&data, &frame, &project);
-    let settlements = settled(&plan, sites, &built, &project, &named_places);
+    let settlements = settled(plan, sites, &built, &project, &named_places);
     let kind_of_group = |one: &Settled| plan.groups.get(one.group).map(|group| group.kind);
     let mut towns: Vec<&Settled> = settlements
         .iter()
@@ -5847,15 +6182,33 @@ fn judge(dir: &Path, pictures: Option<&Path>) -> Result<()> {
     // the streets and the paths of the places: the maintainer's question of 2026-12-29, "still too many streets"
     let dense = density_of(
         sites,
-        &plan,
+        plan,
         &inputs.graph,
         &after,
         &inputs.features,
         &project.scale,
         &settlements,
     );
-    print_dense("the towns, streets and paths", &dense, GroupKind::Town);
-    print_dense("the villages, the same", &dense, GroupKind::Village);
+    let after_rules = if which == Which::Study {
+        "the net grown from the main roads"
+    } else {
+        "the map after the rules of 6.6"
+    };
+    print_dense(
+        "the towns, streets and paths",
+        &dense,
+        GroupKind::Town,
+        after_rules,
+    );
+    print_dense(
+        "the villages, the same",
+        &dense,
+        GroupKind::Village,
+        after_rules,
+    );
+    if let Some(grown) = &studied {
+        print_net(grown, &settlements);
+    }
     let around_rules = detours(&inputs.graph, &after, &plan.changes);
     println!(
         "\nthe way round the streets that rule 6 takes: {} went, {} of them leave no second way, and the others leave a \
@@ -5894,7 +6247,7 @@ fn judge(dir: &Path, pictures: Option<&Path>) -> Result<()> {
             print_cause(
                 &one.figure.name,
                 one.about,
-                &plan,
+                plan,
                 sites,
                 &built,
                 &kind_of,
@@ -5905,11 +6258,20 @@ fn judge(dir: &Path, pictures: Option<&Path>) -> Result<()> {
     if let Some(pictures) = pictures {
         write_towns(
             pictures,
-            &plan,
+            plan,
             sites,
             &built,
             around,
             &project,
+            studied
+                .as_ref()
+                .map(|grown| NetView {
+                    graph: &inputs.graph,
+                    kept: &grown.kept,
+                    features: &inputs.features,
+                    kept_paths: &grown.kept_paths,
+                })
+                .as_ref(),
             &named_places,
             &settlements,
             &index,
@@ -6001,6 +6363,7 @@ fn write_towns(
     built: &BuildingsBuilt,
     around: &Surroundings,
     project: &Project,
+    net: Option<&NetView<'_>>,
     places: &[Place],
     settlements: &[Settled],
     index: &BTreeMap<BuildingId, usize>,
@@ -6053,10 +6416,21 @@ fn write_towns(
     }
     for (name, centre) in &views {
         write_town(
-            dir, name, *centre, plan, sites, built, around, project, index,
+            dir, name, *centre, plan, sites, built, around, project, index, net,
         )?;
     }
     Ok(())
+}
+
+/// The net the study of Task 21e grew of the place a picture shows: the streets that are in and those that are out, to
+/// draw the one dark and the other pale, and the paths of the same kind.
+struct NetView<'a> {
+    graph: &'a RoadGraph,
+    /// The stretches of the net, by index into `graph`.
+    kept: &'a BTreeSet<usize>,
+    features: &'a [Feature],
+    /// The paths that are in, by index into `features`.
+    kept_paths: &'a BTreeSet<usize>,
 }
 
 /// The middle of `group` on the map: the mean of its buildings, in map metres. The node of the place in OpenStreetMap
@@ -6094,6 +6468,7 @@ fn write_town(
     around: &Surroundings,
     project: &Project,
     index: &BTreeMap<BuildingId, usize>,
+    net: Option<&NetView<'_>>,
 ) -> Result<()> {
     let half = TOWN_M / 2.0;
     let low = (centre.0 - half, centre.1 - half);
@@ -6109,15 +6484,16 @@ fn write_town(
             .collect::<Vec<_>>()
             .join(" ")
     };
+    let wide = TOWN_PX.saturating_add(LEGEND_PX);
     let mut svg = String::new();
     writeln!(svg, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
     writeln!(
         svg,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{TOWN_PX}" height="{TOWN_PX}" viewBox="0 0 {TOWN_PX} {TOWN_PX}">"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{wide}" height="{TOWN_PX}" viewBox="0 0 {wide} {TOWN_PX}">"#
     )?;
     writeln!(
         svg,
-        r##"<rect width="{TOWN_PX}" height="{TOWN_PX}" fill="#ffffff"/>"##
+        r##"<rect width="{wide}" height="{TOWN_PX}" fill="#ffffff"/>"##
     )?;
     // the lots: a pale ground of their own
     for shape in around
@@ -6199,24 +6575,68 @@ fn write_town(
         1.8,
         r#" stroke-dasharray="9 5""#,
     ));
-    svg.push_str(&lines(
-        &|line| line.kind == MapKind::Path,
-        PATH_ROAD,
-        1.0,
-        "",
-    ));
-    svg.push_str(&lines(
-        &|line| line.kind == MapKind::Road && !line.main,
-        SMALL_ROAD,
-        1.4,
-        "",
-    ));
-    svg.push_str(&lines(
-        &|line| line.kind == MapKind::Road && line.main,
-        MAIN_ROAD,
-        2.0,
-        "",
-    ));
+    // the net of the study: the streets that are in dark, those that are out pale, and the paths the same
+    if let Some(net) = net {
+        let mut run = |line: &[Point], colour: &str, width: f64| {
+            let mut path = String::new();
+            for point in line {
+                let step = if path.is_empty() { "M" } else { "L" };
+                let _ = write!(path, "{step}{:.1} {:.1}", x(point.0), y(point.1));
+            }
+            if !path.is_empty() {
+                let _ = writeln!(
+                    svg,
+                    r#"<path d="{path}" stroke="{colour}" stroke-width="{width:.1}" fill="none" stroke-linecap="round" stroke-linejoin="round"/>"#
+                );
+            }
+        };
+        for (i, stretch) in net.graph.stretches.iter().enumerate() {
+            if stretch.family.line_kind() != LineKind::Road {
+                continue;
+            }
+            let width = (2.0 * stretch.family.width_m() / 2.0 * scale).max(1.2);
+            let colour = if net.kept.contains(&i) {
+                if matches!(stretch.family, Family::Asf1 | Family::Asf2) {
+                    MAIN_ROAD
+                } else {
+                    SMALL_ROAD
+                }
+            } else {
+                OUT_ROAD
+            };
+            run(&stretch.points, colour, width);
+        }
+        for (i, feature) in net.features.iter().enumerate() {
+            if !matches!(feature.kind, FeatureKind::Path { .. }) {
+                continue;
+            }
+            let colour = if net.kept_paths.contains(&i) {
+                PATH_ROAD
+            } else {
+                OUT_ROAD
+            };
+            run(&feature.points, colour, 1.0);
+        }
+    } else {
+        svg.push_str(&lines(
+            &|line| line.kind == MapKind::Path,
+            PATH_ROAD,
+            1.0,
+            "",
+        ));
+        svg.push_str(&lines(
+            &|line| line.kind == MapKind::Road && !line.main,
+            SMALL_ROAD,
+            1.4,
+            "",
+        ));
+        svg.push_str(&lines(
+            &|line| line.kind == MapKind::Road && line.main,
+            MAIN_ROAD,
+            2.0,
+            "",
+        ));
+    }
     // the houses that stand, filled by the part that placed them, with a mark at every entrance
     let standing: BTreeSet<BuildingId> = built.buildings.iter().map(|b| b.id).collect();
     let mut houses: BTreeMap<&'static str, usize> = BTreeMap::new();
@@ -6367,36 +6787,92 @@ fn write_town(
             ),
         ),
     ];
-    let rows = u32::try_from(legend.len()).unwrap_or(7);
-    let tall = 24 * rows + 46;
-    let top = TOWN_PX.saturating_sub(tall).saturating_sub(18);
+    // the study's own reading: which streets and paths are in the net it grew, and which are out
+    let legend = match net {
+        None => legend,
+        Some(net) => {
+            let streets = |inside: bool| {
+                net.graph
+                    .stretches
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.family.line_kind() == LineKind::Road)
+                    .filter(|(i, _)| net.kept.contains(i) == inside)
+                    .count()
+            };
+            let paths = |inside: bool| {
+                net.features
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, f)| matches!(f.kind, FeatureKind::Path { .. }))
+                    .filter(|(i, _)| net.kept_paths.contains(i) == inside)
+                    .count()
+            };
+            let mut rows = legend;
+            rows.insert(
+                0,
+                (
+                    MAIN_ROAD,
+                    false,
+                    format!("street of the net: {}", streets(true)),
+                ),
+            );
+            rows.insert(
+                1,
+                (
+                    OUT_ROAD,
+                    false,
+                    format!("street left out: {}", streets(false)),
+                ),
+            );
+            rows.push((
+                PATH_ROAD,
+                false,
+                format!("path of the net: {}", paths(true)),
+            ));
+            rows.push((OUT_ROAD, false, format!("path left out: {}", paths(false))));
+            rows
+        }
+    };
+    // the legend stands in a band right of the map, so that it hides nothing of the place
+    let left = TOWN_PX.saturating_add(8);
     writeln!(
         svg,
-        r##"<rect x="10" y="{top}" width="700" height="{tall}" fill="#ffffff" fill-opacity="0.95" stroke="#bbbbbb"/>"##
+        r##"<rect x="{left}" y="6" width="{}" height="{}" fill="#ffffff" stroke="#bbbbbb"/>"##,
+        LEGEND_PX.saturating_sub(16),
+        TOWN_PX.saturating_sub(12)
     )?;
     writeln!(
         svg,
-        r##"<text x="22" y="{}" font-family="sans-serif" font-size="14" fill="#4a4a4a">a short black tick across the door of every entrance; the railway is the dashed line</text>"##,
-        top + 20
+        r##"<text x="{}" y="34" font-family="sans-serif" font-size="14" fill="#4a4a4a">a short black tick across the door of every entrance;</text>"##,
+        left + 12
+    )?;
+    writeln!(
+        svg,
+        r##"<text x="{}" y="54" font-family="sans-serif" font-size="14" fill="#4a4a4a">the railway is the dashed line; a pale line is one the study left out</text>"##,
+        left + 12
     )?;
     for (row, (colour, filled, words)) in legend.iter().enumerate() {
-        let at = top + 48 + 24 * u32::try_from(row).unwrap_or_default();
+        let at = 86 + 26 * u32::try_from(row).unwrap_or_default();
         if *filled {
             writeln!(
                 svg,
-                r##"<rect x="22" y="{}" width="18" height="14" fill="{colour}" stroke="#1a1a1a" stroke-width="0.4"/>"##,
+                r##"<rect x="{}" y="{}" width="18" height="14" fill="{colour}" stroke="#1a1a1a" stroke-width="0.4"/>"##,
+                left + 12,
                 at.saturating_sub(12)
             )?;
         } else {
             writeln!(
                 svg,
-                r#"<rect x="22" y="{}" width="18" height="14" fill="none" stroke="{colour}" stroke-width="1.6"/>"#,
+                r#"<rect x="{}" y="{}" width="18" height="14" fill="none" stroke="{colour}" stroke-width="1.6"/>"#,
+                left + 12,
                 at.saturating_sub(12)
             )?;
         }
         writeln!(
             svg,
-            r##"<text x="50" y="{at}" font-family="sans-serif" font-size="16" fill="#1a1a1a">{}</text>"##,
+            r##"<text x="{}" y="{at}" font-family="sans-serif" font-size="15" fill="#1a1a1a">{}</text>"##,
+            left + 38,
             escape(words)
         )?;
     }
@@ -6432,7 +6908,7 @@ fn write_town(
     let file = dir.join(format!("town-{safe}.svg"));
     std::fs::write(&file, svg)?;
     println!("picture: {}", file.display());
-    convert(&file);
+    convert(&file, wide);
     Ok(())
 }
 
