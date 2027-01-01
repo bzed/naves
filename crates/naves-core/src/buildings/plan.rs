@@ -689,14 +689,33 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
             continue;
         };
         let list = candidates(input, sites, group, &roles, &built, &beside);
-        let before_settle = kept.clone().unwrap_or_default();
+        // what (b) decided, by the building it decided for: the roads of (c) may take the last street of a building the
+        // choice left out, so that it is no candidate any more, and the ones behind it in the list keep their own
+        // decision rather than the one of a neighbour that went. A building the list did not hold at (b) starts as one
+        // the budget has not weighed yet
+        let was = kept.as_ref();
+        let decided: BTreeMap<usize, bool> = before
+            .as_ref()
+            .map(|old| {
+                old.iter()
+                    .enumerate()
+                    .map(|(at, cand)| {
+                        let chosen = was.and_then(|keeps| keeps.get(at)).copied();
+                        (cand.site, chosen.unwrap_or(true))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let before_settle: Vec<bool> = list
+            .iter()
+            .map(|cand| decided.get(&cand.site).copied().unwrap_or(true))
+            .collect();
         let mut list_keeps = before_settle.clone();
-        list_keeps.resize(list.len(), true);
         settle(&mut list_keeps, &list, sites, budget, &side_len, GAP_M);
         raised += list_keeps
             .iter()
-            .enumerate()
-            .filter(|&(at, kept)| *kept && before_settle.get(at) != Some(&true))
+            .zip(&before_settle)
+            .filter(|&(kept, was)| *kept && !*was)
             .count();
         *kept = Some(list_keeps.clone());
         // what the choice and the handing out kept, and what they left out for the density

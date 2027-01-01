@@ -161,6 +161,7 @@ fn rect((x, y): (f64, f64), width: f64, depth: f64) -> Vec<(f64, f64)> {
 }
 
 const HOUSE: &[(&str, &str)] = &[("building", "yes")];
+const SHED: &[(&str, &str)] = &[("building", "shed")];
 
 fn ids(read: &ReadSites) -> Vec<BuildingId> {
     read.sites.iter().map(|s| s.id).collect()
@@ -3455,8 +3456,7 @@ impl Town {
 
     /// The building of `n` with its own tags, a real [`HOUSE_W`] by [`HOUSE_D`] metres large.
     fn tagged(&mut self, n: i64, at: Point, tags: &[(&str, &str)]) -> &mut Town {
-        let horizontal = self.scale.horizontal;
-        let mut one = site(n, at, HOUSE_W * horizontal, HOUSE_D * horizontal, tags);
+        let mut one = site(n, at, HOUSE_W, HOUSE_D, tags);
         one.long_m = HOUSE_W;
         one.area_m2 = HOUSE_W * HOUSE_D;
         self.read.sites.push(one);
@@ -4513,4 +4513,57 @@ fn a_driveway_goes_with_the_street_the_net_takes() {
     assert!(!left.contains(&3) && !left.contains(&4), "{left:?}");
     let extent = plan.changes.driveways.get("osm/way/50/0");
     assert_eq!(extent, Some(&Extent::Remove), "it hangs on nothing");
+}
+
+/// A village at 1:1.05 (a map at 0.95 of the ground): a short street west to east, and off it a stub going north to
+/// one house only, which a church 15 map metres further east crowds. The sheds of the yard hold the group together
+/// along the stub. That house is the one the budget leaves out for the density, and the roads cut the stub back behind
+/// the houses of the street, so it has no street any more once the roads are done with.
+fn a_village_with_a_stub() -> Town {
+    let mut town = Town::new(0.088);
+    town.scale.horizontal = 0.95;
+    let east = [(-60.0, 0.0), (0.0, 0.0), (60.0, 0.0)];
+    let nodes = Town::nodes(1, &east);
+    town.street(1, "residential", &nodes, &east);
+    town.street(2, "residential", &[nodes[1], 201], &[(0.0, 0.0), (0.0, 110.0)]);
+    // the house the stub reaches, and the church that crowds it, which stands beside no street
+    town.house(100, (45.0, 110.0));
+    town.tagged(300, (60.0, 110.0), &[("building", "church")]);
+    // the sheds along the stub, which no street needs to serve and which hold the group together
+    for (at, y) in [20.0, 45.0, 70.0, 95.0].into_iter().enumerate() {
+        #[expect(clippy::cast_possible_wrap, reason = "a handful of sheds in a test")]
+        let id = 310 + at as i64;
+        town.tagged(id, (20.0, y), SHED);
+    }
+    // the houses of the street itself
+    for (at, x) in [-40.0, -18.0, 18.0, 40.0].into_iter().enumerate() {
+        #[expect(clippy::cast_possible_wrap, reason = "a handful of houses in a test")]
+        let id = 200 + at as i64;
+        town.house(id, (x, 12.0));
+    }
+    town
+}
+
+#[test]
+fn a_house_that_leaves_the_list_leaves_its_decision_with_its_site() {
+    let town = a_village_with_a_stub();
+    let plan = town.plan();
+    let left = ways_left(&town, &plan);
+    assert!(left.contains(&1), "the street stays: {left:?}");
+    // the stub is cut back behind the houses of the street, so that house 100 has no street any more
+    let kept = plan.changes.stretches.get("2:101-201");
+    assert!(
+        matches!(kept.and_then(|c| c.extent), Some((_, Extent::Cut { to_m, .. })) if to_m < 20.0),
+        "the stub is cut back: {kept:?}"
+    );
+    assert_eq!(
+        town.why(&plan, BuildingId::Way(100)),
+        Some(DropReason::Density),
+        "house 100"
+    );
+    assert!(
+        town.chosen(&plan).contains(&BuildingId::Way(300)),
+        "the church stands: {:?}",
+        town.why(&plan, BuildingId::Way(300))
+    );
 }
