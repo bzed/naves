@@ -548,10 +548,12 @@ fn around(points: &[Point]) -> (Point, Point) {
 }
 
 fn edges(polygon: &[Point]) -> impl Iterator<Item = (Point, Point)> {
+    let last = polygon.last().copied().zip(polygon.first().copied());
     polygon
         .iter()
         .copied()
-        .zip(polygon.iter().copied().cycle().skip(1))
+        .zip(polygon.iter().copied().skip(1))
+        .chain(last)
 }
 
 /// Whether `p` is inside or on a convex polygon, whichever way it goes round.
@@ -685,7 +687,18 @@ impl Grid {
     }
 
     /// The vertices of the cells that come within `within` of the polygon.
-    fn cells(self, polygon: &[Point], within: f64, mut found: impl FnMut([usize; 4])) {
+    fn cells(self, polygon: &[Point], within: f64, found: impl FnMut([usize; 4])) {
+        self.cells_that(polygon, within, |_| true, found);
+    }
+
+    /// Those of [`Grid::cells`] for which `picked` says yes, which is asked before the polygon is looked at.
+    fn cells_that(
+        self,
+        polygon: &[Point],
+        within: f64,
+        picked: impl Fn([usize; 4]) -> bool,
+        mut found: impl FnMut([usize; 4]),
+    ) {
         let (min, max) = around(polygon);
         let last = self.size - 2;
         let (side, cell) = (self.side_m(), self.cell);
@@ -709,10 +722,11 @@ impl Grid {
                 if gap > reach {
                     continue;
                 }
+                let v = row * self.size + col;
+                let corners = [v, v + 1, v + self.size, v + self.size + 1];
                 let square = [(x, y), (x + cell, y), (x + cell, y + cell), (x, y + cell)];
-                if within_reach(polygon, &square, reach) {
-                    let v = row * self.size + col;
-                    found([v, v + 1, v + self.size, v + self.size + 1]);
+                if picked(corners) && within_reach(polygon, &square, reach) {
+                    found(corners);
                 }
             }
         }
@@ -778,8 +792,11 @@ fn within_side(p: Point, a: Point, b: Point, reach: f64) -> bool {
 /// Whether two convex polygons overlap or come within `reach` of each other: the [`distance`] between them is no more
 /// than `reach`, and the search stops as soon as one side is that close.
 fn within_reach(a: &[Point], b: &[Point], reach: f64) -> bool {
-    // no side of either separates them
-    let overlap = edges(a).chain(edges(b)).all(|(p, q)| {
+    // how far apart they are across a side is never more than their distance: a side that parts them by more than
+    // `reach` ends it, but for the last digits
+    let surely = reach + 1e-6;
+    let mut overlap = true;
+    for (p, q) in edges(a).chain(edges(b)) {
         let axis = (p.1 - q.1, q.0 - p.0);
         let span = |points: &[Point]| {
             points
@@ -789,9 +806,15 @@ fn within_reach(a: &[Point], b: &[Point], reach: f64) -> bool {
                     (lo.min(d), hi.max(d))
                 })
         };
-        let (a, b) = (span(a), span(b));
-        a.0 <= b.1 && b.0 <= a.1
-    });
+        let (one, other) = (span(a), span(b));
+        let apart = (one.0 - other.1).max(other.0 - one.1);
+        if apart > 0.0 {
+            if apart * apart > surely * surely * (axis.0 * axis.0 + axis.1 * axis.1) {
+                return false;
+            }
+            overlap = false;
+        }
+    }
     overlap
         || a.iter().any(|&p| within_polygon(b, p, reach))
         || b.iter().any(|&q| within_polygon(a, q, reach))
@@ -1303,7 +1326,8 @@ impl<'a> Ground<'a> {
     }
 
     /// The height for the parts of one building; with `early`, the ground that cannot change refuses before the mean and
-    /// the pads are worked out, which is the same answer as refusing after them.
+    /// the pads are worked out, and a slope too steep before the pads, which is the same answer as refusing after them.
+    /// Where both reasons hold, which of them is given may differ.
     fn seat_with(&self, parts: &[Placed], max_move_m: f64, early: bool) -> Result<Seat, NoHeight> {
         let grid = Grid::of(self.base).ok_or(NoHeight::Fixed)?;
         let shapes = Self::shapes(parts).ok_or(NoHeight::Fixed)?;
@@ -1316,7 +1340,6 @@ impl<'a> Ground<'a> {
         let now = |v| self.now(v);
         // the zero the ground under the building leaves room for, and its mean
         let (mut from, mut to) = (f64::NEG_INFINITY, f64::INFINITY);
-        let (mut sum, mut samples) = (0.0, 0.0);
         for shape in &shapes {
             let (low, high) = extremes(grid, self.base, &shape.outline, &now);
             if !low.is_finite() || !high.is_finite() {
@@ -1331,13 +1354,20 @@ impl<'a> Ground<'a> {
                     to = to.min(low + front.down);
                 }
             }
+        }
+        let as_it_is = from <= to + SAME_M;
+        if early && !as_it_is && self.too_steep(grid, &shapes, max_move_m) {
+            return Err(NoHeight::TooMuchEarth);
+        }
+        let (mut sum, mut samples) = (0.0, 0.0);
+        for shape in &shapes {
             spread(&shape.outline, |p| {
                 sum += read(self.base, p, &now);
                 samples += 1.0;
             });
         }
         let mean = sum / samples;
-        if from <= to + SAME_M {
+        if as_it_is {
             let zero = mean.max(from).min(to.max(from));
             return Ok(Seat {
                 zero_m: zero,
@@ -1350,16 +1380,48 @@ impl<'a> Ground<'a> {
         self.shape(grid, &shapes, mean, max_move_m)
     }
 
+    /// Whether the free ground at the corners of the parts alone, a little way out, lies too far apart for one zero with
+    /// earth moved by at most `max_move_m`. These vertices are a part of the pad that [`Ground::shape`] works out, with
+    /// bounds no tighter than it has for them, so it would refuse the building too; this is much cheaper, and most places
+    /// on a slope are refused here.
+    fn too_steep(&self, grid: Grid, shapes: &[Shape], max_move_m: f64) -> bool {
+        // inside the reach of the pad, so that the cell there is one of it
+        let out_m = 0.9 * PAD_M;
+        let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
+        for shape in shapes {
+            let (min, max) = around(&shape.outline);
+            let centre = (f64::midpoint(min.0, max.0), f64::midpoint(min.1, max.1));
+            for &corner in &shape.outline {
+                let way = (corner.0 - centre.0, corner.1 - centre.1);
+                let far = way.0.hypot(way.1);
+                let k = if far > 0.0 { out_m / far } else { 0.0 };
+                let (x, y) = (corner.0 + way.0 * k, corner.1 + way.1 * k);
+                let (col, row) = (
+                    index(x / grid.cell, grid.size - 2),
+                    index(y / grid.cell, grid.size - 2),
+                );
+                let v = row * grid.size + col;
+                for v in [v, v + 1, v + grid.size, v + grid.size + 1] {
+                    if self.held(v) || !self.base_at(v).is_finite() {
+                        continue;
+                    }
+                    let (bottom, top) = self.reach(v, max_move_m);
+                    low = low.max(bottom - shape.bounds.up);
+                    high = high.min(top + shape.bounds.down);
+                }
+            }
+        }
+        low > high + SAME_M
+    }
+
     /// The range the zero may take from the ground that cannot change alone: the cells under the parts whose every corner
     /// is held to one height. `None` when that ground alone leaves no zero, which no mean and no pad can undo — the cells
     /// are a part of what [`Ground::shape`] takes in, so the range is no wider than the one it ends with.
     fn sealed_range(&self, grid: Grid, shapes: &[Shape]) -> Option<(f64, f64)> {
         let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
         for shape in shapes {
-            grid.cells(&shape.outline, 0.0, |cell| {
-                if !cell.iter().all(|&v| self.still(v)) {
-                    return;
-                }
+            let still = |cell: [usize; 4]| cell.iter().all(|&v| self.still(v));
+            grid.cells_that(&shape.outline, 0.0, still, |cell| {
                 let corner = grid.position(cell.first().copied().unwrap_or(0));
                 let inside = in_cell(&shape.outline, corner, grid.cell);
                 let (lowest, highest) = extremes(grid, self.base, &inside, &|v| self.now(v));
@@ -1700,7 +1762,7 @@ pub fn check(hm: &Heightmap, parts: &[Placed], zero_m: f64) -> Option<GroundFaul
 #[cfg(test)]
 mod tests {
     use super::super::{BuildingModel, Category, Shape, Style};
-    use super::{Ground, Placed, Point, distance, edges, hull, narrow, within_reach};
+    use super::{Ground, NoHeight, Placed, Point, distance, edges, hull, narrow, within_reach};
     use crate::flat::Rect;
     use crate::heightmap::Heightmap;
 
@@ -1797,7 +1859,8 @@ mod tests {
     #[test]
     fn the_early_refusal_answers_as_the_late_one() {
         // ground with strips it holds, and houses all over it: refusing before the mean and the pads are worked out
-        // answers what refusing after them answered, value for value and reason for reason
+        // answers what refusing after them answered, value for value; where ground is both held and too steep either
+        // reason is right
         let mut rolls = Rolls(11);
         let size = 26_u32;
         let cell = 8.0_f32;
@@ -1805,7 +1868,7 @@ mod tests {
             size,
             cell_m: cell,
             h: (0..size * size)
-                .map(|_| narrow(12.0 * rolls.fraction()))
+                .map(|_| narrow(5.0 + 12.0 * rolls.fraction()))
                 .collect(),
         };
         // the ground in two bands holds every vertex: a road and a water, to refuse a house on them
@@ -1817,8 +1880,8 @@ mod tests {
             .collect();
         let ground = Ground::new(&map, &fixed);
         let models = [house(10.0, 8.0, 1.8), house(6.0, 5.0, 0.9)];
-        let (mut shaped, mut refused) = (0, 0);
-        for _ in 0..400 {
+        let (mut shaped, mut refused, mut steep) = (0, 0, 0);
+        for _ in 0..2000 {
             let model = models
                 .get(usize::try_from(rolls.below(2)).unwrap_or(0))
                 .unwrap_or(&models[0]);
@@ -1840,13 +1903,18 @@ mod tests {
                 }
                 (Err(one), Err(other)) => {
                     refused += 1;
-                    assert_eq!(one, other, "the reason at {at:?} is the same");
+                    steep += usize::from(one == NoHeight::TooMuchEarth);
+                    assert!(
+                        one == other || (one, other) == (NoHeight::TooMuchEarth, NoHeight::Fixed),
+                        "the reason at {at:?}: {one:?} against {other:?}"
+                    );
                 }
                 (one, other) => panic!("the answer at {at:?}: {one:?} against {other:?}"),
             }
         }
         assert!(shaped > 0, "no house of the run was shaped");
         assert!(refused > 0, "no house of the run was refused");
+        assert!(steep > 0, "no house of the run stood too steep");
     }
 
     #[test]
