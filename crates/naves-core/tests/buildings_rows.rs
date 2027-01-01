@@ -1553,3 +1553,61 @@ fn a_pair_that_cannot_be_kept_apart_says_so() {
         "one says the curve is why not: {found:?}"
     );
 }
+
+#[test]
+fn a_sample_of_its_own_leaves_no_point_of_the_planned_line_behind() {
+    // the road as drawn is built except for two holes of 2 m each with one sample between them: that sample is a run of
+    // one and says nothing of a line. The samples after it must still be carried over from their own places on the
+    // planned line, so a road that was built as drawn was moved by nothing
+    let drawn = [(100.0, 300.0), (400.0, 300.0)];
+    let pieces = [
+        vec![(100.0, 300.0), (203.0, 300.0)],
+        vec![(205.0, 300.0), (207.0, 300.0)],
+        vec![(209.0, 300.0), (400.0, 300.0)],
+    ];
+    let mut bed = Bed::new();
+    bed.way(1, "residential", &[1, 2], &drawn, &pieces, false);
+    let front = bed.front(1, true).expect("a front");
+    // the sample between the two holes is no run of its own
+    assert_eq!(front.parts().len(), 2, "{:?}", front.parts());
+    for along in [250.0, 280.0, 295.0] {
+        let moved = front.moved(along).expect("a place on the front");
+        assert!(
+            moved.0.hypot(moved.1) < 0.01,
+            "at {along} m the road was moved by {moved:?}, though it was built as drawn"
+        );
+    }
+}
+
+#[test]
+fn a_raise_runs_back_to_the_houses_before_it_too() {
+    // four houses side by side whose real distances to the road are 2, 2, 5 and 9 m: the last one raises the third, the
+    // third the second and the second the first, so no two neighbours end up further apart than 2 m
+    let bed = straight();
+    let shape = model(8.0, 6.0);
+    let houses: Vec<RowHouse<'_>> = [AWAY_M, AWAY_M, 5.0, 9.0]
+        .iter()
+        .enumerate()
+        .map(|(i, &away)| house(&shape, 100.0 + 20.0 * i as f64, away, 1.0, false))
+        .collect();
+    let front = bed.front(1, true).expect("a front");
+    let found = row(&houses, &front, &bed.space());
+    let aways: Vec<f64> = found
+        .iter()
+        .filter_map(|one| one.as_ref().ok())
+        .map(|stand| stand.away_m)
+        .collect();
+    assert_eq!(aways.len(), 4, "all four stand");
+    for (n, pair) in aways.windows(2).enumerate() {
+        assert!(
+            (pair[1] - pair[0]).abs() <= 2.0 + 1e-9,
+            "the neighbours {n} and {} differ by more than 2 m: {aways:?}",
+            n + 1
+        );
+    }
+    // and nothing is lowered for it: the house that stands 9 m back stays 9 m back
+    assert!(
+        (aways[3] - 9.0).abs() < 1e-9,
+        "the farthest back keeps its distance: {aways:?}"
+    );
+}

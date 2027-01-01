@@ -599,9 +599,10 @@ fn end_run(carried: &mut Carried, open: &mut Option<usize>) {
     if carried.line.len().saturating_sub(from) >= 2 {
         carried.runs.push((from, carried.line.len()));
     } else {
-        // a run of one sample says nothing of a line
+        // a run of one sample says nothing of a line, and its point on the planned line goes with the rest of it
         carried.line.truncate(from);
         carried.run.truncate(from);
+        carried.plan.truncate(from);
         carried.planned.truncate(from);
     }
 }
@@ -1283,7 +1284,8 @@ fn worth_order(
 /// neighbours of the part.
 ///
 /// Two neighbours that differ by more than [`NEIGHBOUR_M`] raise the smaller, unless their real distances differ by more
-/// than [`REAL_SPREAD_M`]. Two passes take it along the part, and the bounds are held again after them.
+/// than [`REAL_SPREAD_M`]. Two passes take it along the part and back again, and the bounds are held again after them: a
+/// raise that a house needs must reach the houses before it as well as those after it.
 fn even_out(list: &[usize], houses: &[RowHouse], front: &Front) -> Vec<f64> {
     let min = front.away_min_m();
     // the real distances, not those held to the bounds: 5.5 m and 30 m are more than 5 m apart
@@ -1292,8 +1294,10 @@ fn even_out(list: &[usize], houses: &[RowHouse], front: &Front) -> Vec<f64> {
         .iter()
         .map(|&i| real(i).clamp(min, AWAY_MAX_M))
         .collect();
+    let along: Vec<usize> = (1..list.len()).collect();
+    let back: Vec<usize> = along.iter().rev().copied().collect();
     for _ in 0..2 {
-        for k in 1..list.len() {
+        for &k in along.iter().chain(&back) {
             let (Some(&a), Some(&b)) = (list.get(k.saturating_sub(1)), list.get(k)) else {
                 continue;
             };

@@ -119,16 +119,17 @@ fn places_of(base_m: f64, foot_m: f64, away_m: f64, front: &Front) -> Vec<Place>
             out.push((way, Place { at_m, away_m: away }));
         }
     };
-    let mut near = -NEAR_M;
-    while near <= NEAR_M + 1e-9 {
-        add(near);
-        near += NEAR_STEP_M;
-    }
-    let mut far = NEAR_M + FAR_STEP_M;
-    while far <= REACH_M + 1e-9 {
-        add(-far);
-        add(far);
-        far += FAR_STEP_M;
+    // the whole reach around the foot, not only around the place the row found: a house the row moved is tried at the
+    // places its own foot allows as well, the nearest to the place the row found first
+    let (low, high) = (foot_m - REACH_M - base_m, foot_m + REACH_M - base_m);
+    let mut along = (low / NEAR_STEP_M).ceil() * NEAR_STEP_M;
+    while along <= high + 1e-9 {
+        add(along);
+        along += if along.abs() <= NEAR_M {
+            NEAR_STEP_M
+        } else {
+            FAR_STEP_M
+        };
     }
     out.sort_by(|a, b| {
         a.0.total_cmp(&b.0)

@@ -1333,3 +1333,60 @@ struct Held<'a> {
 fn num(i: usize) -> f64 {
     f64::from(u32::try_from(i).unwrap_or(0))
 }
+
+#[test]
+fn a_house_the_row_moved_looks_for_ground_around_its_own_foot() {
+    // five 10 m houses that all want to stand at 100 m, 4 m apart: the row spreads them over 56 m and puts the last of them
+    // 28 m past its foot. The ground takes a house only in a wide window at the row and in one 55 m from the foot of the
+    // last: that one must be found, though the row put the house far from its foot
+    let bed = straight(190.0);
+    let mut space = bed.space();
+    let front = bed.front(1, &space).expect("a front of the street");
+    let models = [model("a.p3d", 10.0, 8.0, 1.8)];
+    let set = ModelSet::new(&models);
+    let houses: Vec<SideHouse<'_>> = (0..5)
+        .map(|n| house(&models[0], 100.0, 100.0 - 10.0 * f64::from(n)))
+        .collect();
+    let as_row_houses: Vec<RowHouse<'_>> = houses.iter().map(as_row).collect();
+    let by_row = row(&as_row_houses, &front, &space);
+    let at_row: Vec<f64> = by_row
+        .iter()
+        .filter_map(|one| one.as_ref().ok())
+        .map(|stand| stand.at_m)
+        .collect();
+    assert_eq!(at_row.len(), 5, "{by_row:?}");
+    assert!(
+        (at_row[4] - 128.0).abs() < 1.5,
+        "the row puts the last of them at 128 m: {at_row:?}"
+    );
+    // a stair of 20 m every 6 m takes no house of 10 m, and the two windows are flat
+    let hm = terrain(SIDE_M, CELL_M, |x, _| {
+        if (60.0..124.0).contains(&x) || (40.0..64.0).contains(&x) {
+            0.0
+        } else {
+            20.0 * (x / 6.0).floor()
+        }
+    });
+    let mut ground = Ground::new(&hm, &free(&hm));
+    let built = place_side(&houses, &front, &mut space, &mut ground, &set);
+    for (n, build) in built.iter().enumerate().take(4) {
+        let stood_at = stood(build).unwrap_or_else(|| panic!("{n} lost: {build:?}"));
+        assert!(
+            (stood_at.0.0 - at_row[n]).abs() < 1.5,
+            "{n} stands where the row put it: {} against {}",
+            stood_at.0.0,
+            at_row[n]
+        );
+    }
+    let last = stood(&built[4]).unwrap_or_else(|| {
+        panic!(
+            "the house the row put at 128 m found no ground 55 m from its foot: {:?}",
+            built[4]
+        )
+    });
+    assert!(
+        (40.0..64.0).contains(&last.0.0),
+        "the last one stands in the window around its foot: {}",
+        last.0.0
+    );
+}
