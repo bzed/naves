@@ -339,72 +339,183 @@ pub fn apart_paths(
         }),
         1.0,
     );
+    // what the ways are, each of them alone before the rule judges it
     let mut stays: BTreeSet<usize> = BTreeSet::new();
-    for &i in &list {
-        let Some(f) = features.get(i) else { continue };
-        let total = polyline_length(&f.points);
+    for way in joined_paths(features, &list, &roads, &parts) {
+        let total = way.total;
         if total <= 0.0 {
             continue;
         }
-        // a path that leaves the place stays
-        if 2.0 * sum(&places.along(&f.points, horizontal)) < total {
-            stays.insert(i);
-            continue;
-        }
-        let ends: Vec<Point> = [f.points.first(), f.points.last()]
-            .into_iter()
-            .flatten()
-            .copied()
-            .collect();
-        // the parts of the network the two ends join, by the stretch each touches
-        let at_ends: Vec<BTreeSet<usize>> = ends
-            .iter()
-            .map(|&p| {
-                roads
-                    .near(&at_point(p), TOUCH_M)
-                    .into_keys()
-                    .filter_map(|road| parts.get(road).copied().flatten())
-                    .collect()
-            })
-            .collect();
-        let joined = at_ends.iter().filter(|roads| !roads.is_empty()).count();
-        // the only way between two parts of the network
-        if let [one, other] = at_ends.as_slice()
-            && !one.is_empty()
-            && !other.is_empty()
-            && one.is_disjoint(other)
-        {
-            stays.insert(i);
-            continue;
-        }
-        if joined <= 1 {
-            // a dead end: the end that touches no road is the one it leads to, and it goes unless something that stays
-            // stands there
-            let far = if at_ends.first().is_some_and(BTreeSet::is_empty) {
-                ends.first()
-            } else {
-                ends.last()
+        // a way that leaves the place stays
+        let (mut within, mut beside) = (0.0, 0.0);
+        for &i in &way.at {
+            let Some(f) = features.get(i) else {
+                continue;
             };
-            if far.is_some_and(|&p| built.near(p, horizontal) || reaches_mark(p)) {
-                stays.insert(i);
-            } else {
-                out.driveways.insert(f.id.clone(), Extent::Remove);
+            within += sum(&places.along(&f.points, horizontal));
+            beside += beside_staying(f, i, &roads, &paths, &stays);
+        }
+        if 2.0 * within < total {
+            stays.extend(way.at.iter().copied());
+            continue;
+        }
+        // the only way between two parts of the network
+        if connectors(&way) {
+            stays.extend(way.at.iter().copied());
+            continue;
+        }
+        let joined = way
+            .ends
+            .iter()
+            .filter(|(_, parts)| !parts.is_empty())
+            .count();
+        let gone = if joined <= 1 {
+            // a dead end: the ends that touch no road are the ones it leads to, and it goes unless something that
+            // stays stands there
+            !way.ends
+                .iter()
+                .filter(|(_, parts)| parts.is_empty())
+                .any(|&(p, _)| built.near(p, horizontal) || reaches_mark(p))
+        } else {
+            // most of it beside a road that stays, or beside another path that stays
+            beside >= PATH_SHARE * total
+        };
+        if gone {
+            for &i in &way.at {
+                if let Some(f) = features.get(i) {
+                    out.driveways.insert(f.id.clone(), Extent::Remove);
+                }
             }
-            continue;
+        } else {
+            stays.extend(way.at.iter().copied());
         }
-        // most of it beside a road that stays, or beside another path that stays
-        if beside_staying(f, i, &roads, &paths, &stays) < PATH_SHARE * total {
-            stays.insert(i);
+    }
+}
+
+/// Whether `way` is the only way between two parts of the road network: its two ends touch two of them that nothing
+/// else joins.
+fn connectors(way: &JoinedPath) -> bool {
+    if let [(_, one), (_, other)] = way.ends.as_slice() {
+        !one.is_empty() && !other.is_empty() && one.is_disjoint(other)
+    } else {
+        false
+    }
+}
+
+/// One way of the footpaths of a place: the ways of OpenStreetMap that make it together, because they meet at a node
+/// that no road touches, and where that way ends.
+struct JoinedPath {
+    /// Its paths, by their place among the features.
+    at: Vec<usize>,
+    /// Its length, in map metres.
+    total: f64,
+    /// Its loose ends, each with the parts of the network it touches: an end a road reaches is a loose one.
+    ends: Vec<(Point, BTreeSet<usize>)>,
+}
+
+/// The ways that the footpaths `list` make together, each with its loose ends and the parts of the network they touch.
+/// Two footpaths that meet at a node no road touches are one way: a boundary of OpenStreetMap's ways turns no through
+/// path into a dead end.
+fn joined_paths(
+    features: &[Feature],
+    list: &[usize],
+    roads: &Lines,
+    parts: &[Option<usize>],
+) -> Vec<JoinedPath> {
+    let mut parent: Vec<usize> = (0..list.len()).collect();
+    let mut at: BTreeMap<i64, usize> = BTreeMap::new();
+    for (k, &i) in list.iter().enumerate() {
+        let Some(f) = features.get(i) else {
             continue;
+        };
+        for (&node, &p) in f.nodes.iter().zip(&f.points) {
+            // a node a road touches is where a way may begin or end
+            if !roads.near(&at_point(p), TOUCH_M).is_empty() {
+                continue;
+            }
+            match at.get(&node).copied() {
+                Some(other) => meet(&mut parent, other, k),
+                None => {
+                    let _ = at.insert(node, k);
+                }
+            }
         }
-        out.driveways.insert(f.id.clone(), Extent::Remove);
+    }
+    let mut of: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for k in 0..list.len() {
+        of.entry(root(&mut parent, k)).or_default().push(k);
+    }
+    of.into_values()
+        .map(|of| {
+            let at_of: Vec<usize> = (of.iter()).filter_map(|&k| list.get(k).copied()).collect();
+            // how many of the ways of this one each node of it is in: a node of two of them is no loose end
+            let mut in_ways: BTreeMap<i64, BTreeSet<usize>> = BTreeMap::new();
+            for &i in &at_of {
+                if let Some(f) = features.get(i) {
+                    for &node in &f.nodes {
+                        in_ways.entry(node).or_default().insert(i);
+                    }
+                }
+            }
+            let mut ends: Vec<(Point, BTreeSet<usize>)> = Vec::new();
+            let mut total = 0.0;
+            for &i in &at_of {
+                let Some(f) = features.get(i) else {
+                    continue;
+                };
+                total += polyline_length(&f.points);
+                let shared = |node: &i64| in_ways.get(node).is_some_and(|at| at.len() > 1);
+                for (node, p) in [
+                    (f.nodes.first(), f.points.first()),
+                    (f.nodes.last(), f.points.last()),
+                ] {
+                    let (Some(node), Some(&p)) = (node, p) else {
+                        continue;
+                    };
+                    if shared(node) {
+                        continue;
+                    }
+                    let touched = roads
+                        .near(&at_point(p), TOUCH_M)
+                        .into_keys()
+                        .filter_map(|road| parts.get(road).copied().flatten())
+                        .collect();
+                    ends.push((p, touched));
+                }
+            }
+            JoinedPath {
+                at: at_of,
+                total,
+                ends,
+            }
+        })
+        .collect()
+}
+
+/// Whether the ways `a` and `b` are one, by the root of the one.
+fn meet(parent: &mut [usize], a: usize, b: usize) {
+    let (a, b) = (root(parent, a), root(parent, b));
+    if let Some(slot) = parent.get_mut(a.max(b)) {
+        *slot = a.min(b);
+    }
+}
+
+/// The root of a way, by the union of its parents.
+fn root(parent: &mut [usize], mut at: usize) -> usize {
+    loop {
+        let up = parent.get(at).copied().unwrap_or(at);
+        if up == at {
+            return at;
+        }
+        at = up;
     }
 }
 
 /// Rule 6.5 of design 6.6: a village or a town keeps at most [`PATH_SHARE_OF_REAL`] times the metres of path per hectare
 /// that it has in reality. The paths that no rule holds come back one after the other as long as that lasts: always one
 /// that hangs on a road or a path that stays, one that joins two such places before a dead end, and the longer one
-/// first. What is left goes, and so does a path that hangs on nothing.
+/// first. What is left goes, and so does a path that hangs on nothing. A path that is the only way between two parts of
+/// the network stays whatever the place has room for, and counts against it: the free paths get what is left.
 ///
 /// At 1:1 and above nothing changes.
 pub fn few_paths(
@@ -444,7 +555,7 @@ pub fn few_paths(
         // a path of no place is none of this rule
         .filter(|(_, near)| !near.is_empty())
         .collect();
-    let judged: BTreeSet<usize> = open.iter().map(|(i, _)| *i).collect();
+    let judged: Vec<usize> = open.iter().map(|(i, _)| *i).collect();
     for (_, near) in &open {
         for (place, metres) in near {
             *has.entry(*place).or_default() -= metres;
@@ -457,11 +568,32 @@ pub fn few_paths(
             .filter_map(|(i, s)| Some((i, &s.points[..], net.left(i)?.part))),
         1.0,
     );
+    // a path that is the only way between two parts of the network stays, whatever the place has room for: it counts
+    // against what a place may have, and the free paths get what is left
+    let mut required: BTreeSet<usize> = BTreeSet::new();
+    for way in joined_paths(features, &judged, &roads, &parts_of(graph)) {
+        if connectors(&way) {
+            required.extend(way.at.iter().copied());
+        }
+    }
     let mut nodes: BTreeSet<i64> = (features.iter().enumerate())
         .filter(|(i, f)| is_path(f) && stays(f, out) && !judged.contains(i))
         .flat_map(|(_, f)| f.nodes.iter().copied())
         .collect();
-    let mut waiting = open;
+    let mut waiting: Vec<(usize, BTreeMap<usize, f64>)> = Vec::new();
+    for (i, near) in open {
+        let Some(f) = features.get(i) else {
+            continue;
+        };
+        if required.contains(&i) {
+            for (place, metres) in near {
+                *has.entry(place).or_default() += metres;
+            }
+            nodes.extend(f.nodes.iter().copied());
+        } else {
+            waiting.push((i, near));
+        }
+    }
     for both in [true, false] {
         // the longest first, and from the start again once one came in: others may hang on it
         let mut at = 0;

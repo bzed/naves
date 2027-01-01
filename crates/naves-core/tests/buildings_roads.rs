@@ -3961,6 +3961,107 @@ fn a_path_that_is_the_only_way_between_two_parts_stays() {
 }
 
 #[test]
+fn a_footpath_of_two_ways_between_two_parts_stays() {
+    // the connector of the test above as two ways, one of 350 m from the west road and one of 50 m to the east road,
+    // with the village beside the long one: OpenStreetMap's way boundary turns no through path into two dead ends
+    let west: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-200.0, 0.0), (0.0, 0.0)]);
+    let east: OwnWay = (41, TERTIARY, vec![3, 4], vec![(400.0, 0.0), (600.0, 0.0)]);
+    let long: OwnWay = (50, FOOTWAY, vec![2, 7], vec![(0.0, 0.0), (350.0, 0.0)]);
+    let short: OwnWay = (51, FOOTWAY, vec![7, 3], vec![(350.0, 0.0), (400.0, 0.0)]);
+    let houses: Vec<(f64, f64)> = (0..=10).map(|n| (30.0 * f64::from(n), 20.0)).collect();
+    let case = case_at(&HALF, &[west, east, long, short], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert!(!Case::path_gone(&changes, 50), "{changes:?}");
+    assert!(!Case::path_gone(&changes, 51), "{changes:?}");
+}
+
+#[test]
+fn a_footpath_of_two_ways_that_ends_at_a_house_stays_whole() {
+    // an L of two ways from the main road, the second one ending 30 m from a house: the way is one dead end and the
+    // house at its end keeps both of its ways, not only the one the house stands at
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let up: OwnWay = (50, FOOTWAY, vec![2, 7], vec![(0.0, 0.0), (0.0, 60.0)]);
+    let on: OwnWay = (51, FOOTWAY, vec![7, 8], vec![(0.0, 60.0), (120.0, 60.0)]);
+    // a village around both of them, none of its houses within 40 m of the corner they meet at
+    let houses: Vec<(f64, f64)> = vec![
+        (-30.0, 10.0),
+        (-30.0, 20.0),
+        (-30.0, 30.0),
+        (-5.0, 5.0),
+        (30.0, 20.0),
+        (30.0, 30.0),
+        (45.0, 70.0),
+        (60.0, 90.0),
+        (80.0, 90.0),
+        (100.0, 90.0),
+        (120.0, 90.0),
+    ];
+    let case = case_at(&HALF, &[main.clone(), up.clone(), on.clone()], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert!(!Case::path_gone(&changes, 50), "{changes:?}");
+    assert!(!Case::path_gone(&changes, 51), "{changes:?}");
+    // the same L as one way, as the rule reads a way that OpenStreetMap does not split
+    let whole: OwnWay = (
+        50,
+        FOOTWAY,
+        vec![2, 7, 8],
+        vec![(0.0, 0.0), (0.0, 60.0), (120.0, 60.0)],
+    );
+    let case = case_at(&HALF, &[main.clone(), whole], &houses);
+    assert!(!Case::path_gone(&case.dead_ends_and_paths(), 50));
+}
+
+#[test]
+fn a_footpath_of_two_ways_that_ends_at_nothing_goes_whole() {
+    // the same L with its house gone: the way leads to nothing and neither of its ways stays
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let up: OwnWay = (50, FOOTWAY, vec![2, 7], vec![(0.0, 0.0), (0.0, 60.0)]);
+    let on: OwnWay = (51, FOOTWAY, vec![7, 8], vec![(0.0, 60.0), (120.0, 60.0)]);
+    let houses: Vec<(f64, f64)> = vec![
+        (-30.0, 10.0),
+        (-30.0, 20.0),
+        (-30.0, 30.0),
+        (-5.0, 5.0),
+        (30.0, 20.0),
+        (30.0, 30.0),
+        (45.0, 70.0),
+        (60.0, 90.0),
+        (80.0, 90.0),
+    ];
+    let case = case_at(&HALF, &[main.clone(), up.clone(), on.clone()], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert!(Case::path_gone(&changes, 50), "{changes:?}");
+    assert!(Case::path_gone(&changes, 51), "{changes:?}");
+    // and the same L as one way goes as well, as the rule reads it
+    let whole: OwnWay = (
+        50,
+        FOOTWAY,
+        vec![2, 7, 8],
+        vec![(0.0, 0.0), (0.0, 60.0), (120.0, 60.0)],
+    );
+    let case = case_at(&HALF, &[main.clone(), whole], &houses);
+    assert!(Case::path_gone(&case.dead_ends_and_paths(), 50));
+}
+
+#[test]
+fn a_path_that_is_the_only_way_between_two_parts_stays_over_the_room_too() {
+    // the connector of the test above, with the houses 60 real metres from it: at 1:2 they lie 30 map metres away, so
+    // it fills their room as the metre count sees it while it counts for none of their paths in reality. It is still the
+    // only way between the two parts, so the room of the place does not take it away
+    let west: OwnWay = (40, TERTIARY, vec![1, 2], vec![(0.0, 0.0), (200.0, 0.0)]);
+    let east: OwnWay = (41, TERTIARY, vec![3, 4], vec![(220.0, 0.0), (600.0, 0.0)]);
+    let path: OwnWay = (50, FOOTWAY, vec![2, 3], vec![(200.0, 0.0), (220.0, 0.0)]);
+    let houses: Vec<(f64, f64)> = (0..12)
+        .map(|n| (170.0 + 8.0 * f64::from(n), 60.0))
+        .collect();
+    let case = case_at(&HALF, &[west, east, path], &houses);
+    let graph = case.graph();
+    let mut changes = RoadChanges::default();
+    case.everything(&graph, &mut changes);
+    assert!(!Case::path_gone(&changes, 50), "{changes:?}");
+}
+
+#[test]
 fn a_dead_end_a_house_was_given_to_stays() {
     // no house has the alley as its nearest street, but the choice gave one a place at it
     let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
