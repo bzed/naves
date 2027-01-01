@@ -152,6 +152,7 @@ use naves_core::buildings::{
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::checks::PieceCheck;
 use naves_core::dem::Dem;
+use naves_core::edits::ElementId;
 use naves_core::edits::apply::apply_way_edits;
 use naves_core::edits::objects::{ObjectAction, ObjectEdits};
 use naves_core::edits::ways::WayEdits;
@@ -5837,9 +5838,14 @@ fn empty_dead_ends(
 /// only the first half of the road was built.
 fn built_end(around: &Surroundings, ways: &[i64], end: Point, other: Point) -> Option<Point> {
     let apart = |a: Point, b: Point| (a.0 - b.0).hypot(a.1 - b.1);
-    // the id of a line is `osm/way/<way>/<part>`
+    // the id of a line is `osm/way/<way>/<part>`, and `user/way/<n>/<part>` of a road the user drew
     let of_way = |line: &BuiltLine| {
-        let way = line.id.split('/').nth(2).and_then(|way| way.parse().ok());
+        let mut parts = line.id.split('/');
+        let (source, way) = (parts.next(), parts.nth(1));
+        let way = way.and_then(|way| match source {
+            Some("user") => ElementId::User(way.parse().ok()?).raw(),
+            _ => way.parse().ok(),
+        });
         way.is_some_and(|way: i64| ways.contains(&way))
     };
     (around.lines.iter())
@@ -7151,21 +7157,28 @@ mod tests {
         ));
     }
 
-    /// A dead end of 50 m to the north from a road along y = 1000, as planned, and `built` of it, with a building 8 m beyond
-    /// its end as planned.
-    fn a_dead_end(built: Vec<Vec<Point>>) -> (RoadGraph, Vec<Site>, Surroundings) {
+    /// The dead end `way` of 50 m to the north from a road along y = 1000, as planned, and `built` of it, with a
+    /// building 8 m beyond its end as planned.
+    fn a_dead_end(way: ElementId, built: Vec<Vec<Point>>) -> (RoadGraph, Vec<Site>, Surroundings) {
         let ways: [(i64, Vec<i64>, Vec<Point>); 2] = [
             (
                 1,
                 vec![1, 2, 3],
                 vec![(900.0, 1000.0), (1000.0, 1000.0), (1100.0, 1000.0)],
             ),
-            (2, vec![2, 4], vec![(1000.0, 1000.0), (1000.0, 1050.0)]),
+            (
+                way.raw().expect("an id"),
+                vec![2, 4],
+                vec![(1000.0, 1000.0), (1000.0, 1050.0)],
+            ),
         ];
         let tags = BTreeMap::from([("highway".to_string(), "residential".to_string())]);
         let features: Vec<Feature> = (ways.iter())
             .map(|(way, nodes, points)| Feature {
-                id: format!("osm/way/{way}/0"),
+                id: match ElementId::from_raw(*way) {
+                    Some(ElementId::User(n)) => format!("user/way/{n}/0"),
+                    _ => format!("osm/way/{way}/0"),
+                },
                 way_id: *way,
                 source: naves_core::features::Source::Osm,
                 kind: naves_core::features::classify(&tags).expect("a road"),
@@ -7218,7 +7231,7 @@ mod tests {
             height: 1.0,
         };
         let empty = |built: Vec<Vec<Point>>, house: Point| {
-            let (graph, sites, around) = a_dead_end(built);
+            let (graph, sites, around) = a_dead_end(ElementId::Osm(2), built);
             let rects = [(BuildingId::Way(9), house_around(house))];
             empty_dead_ends(&graph, &sites, &rects, &around, &scale, 2048.0)
         };
@@ -7240,6 +7253,20 @@ mod tests {
         assert_eq!(empty(Vec::new(), (1000.0, 1100.0)), (0, Vec::new()));
         let start = vec![vec![(1000.0, 1000.0), (1000.0, 1010.0)]];
         assert_eq!(empty(start, (1000.0, 1100.0)), (0, Vec::new()));
+    }
+
+    #[test]
+    fn a_dead_end_the_user_drew_counts_as_any_other() {
+        let scale = Scale {
+            horizontal: 1.0,
+            height: 1.0,
+        };
+        let built = vec![vec![(1000.0, 1000.0), (1000.0, 1050.0)]];
+        let (graph, sites, around) = a_dead_end(ElementId::User(2), built);
+        assert_eq!(
+            empty_dead_ends(&graph, &sites, &[], &around, &scale, 2048.0),
+            (1, vec![((1000.0, 1050.0), BuildingId::Way(9))])
+        );
     }
 
     #[test]
