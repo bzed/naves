@@ -40,7 +40,7 @@ use crate::catalog::{Family, LineKind};
 use crate::flat::{LIMIT, Point, Rect};
 use crate::lot::LotArea;
 use crate::project::Scale;
-use crate::roadnet::{EPS_M, RoadGraph, Stretch, polyline_length};
+use crate::roadnet::{EPS_M, RoadGraph, Stretch, polyline_length, slice_points};
 
 /// A place grows until it has this many times the metres of street per hectare that it has in reality.
 pub const GROWN_SHARE: f64 = 1.15;
@@ -273,6 +273,18 @@ impl<'a> Net<'a> {
         } else {
             0.0
         }
+    }
+
+    /// The stretches `keep(chain)` would take in: `chain`, each with the whole roundabout it is a part of, once each.
+    fn retains(&self, chain: &[usize]) -> Vec<usize> {
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        for &i in chain {
+            let ring = self.ring.get(i).map_or(&[][..], Vec::as_slice);
+            for k in std::iter::once(i).chain(ring.iter().copied()) {
+                let _ = seen.insert(k);
+            }
+        }
+        seen.into_iter().collect()
     }
 
     /// Keeps `chain`, a ring with all its stretches. The answer is what came in.
@@ -929,10 +941,13 @@ fn grow(net: &mut Net<'_>, ways: &mut Ways, town: &mut Town) {
                 .flatten()
                 {
                     let gain = town.wants.gain(net, &chain);
-                    let length: f64 = (chain.iter())
+                    // what `keep` takes in is the chain with the whole of every roundabout in it: the room of the place
+                    // is judged by all of it, and the same metres are the ones it then has
+                    let taken = net.retains(&chain);
+                    let length: f64 = (taken.iter())
                         .map(|&k| net.fresh(k) * get(&net.length, k))
                         .sum();
-                    let more: f64 = (chain.iter())
+                    let more: f64 = (taken.iter())
                         .filter_map(|&k| Some(net.fresh(k) * town.near.get(k)?.get(&place.group)?))
                         .sum();
                     if has + more > limit || gain <= 0.0 {
@@ -1036,16 +1051,23 @@ impl Close {
         let mut near = Close {
             pieces: RTree::new(),
         };
-        near.took(net, &net.whole());
+        let roads: Vec<usize> = net.order.clone();
+        near.took(net, &roads);
         near
     }
 
+    /// Takes in the ground of what stays of `came`: a street cut short keeps its free ground as a stub does, and one that
+    /// grows is taken in again with the metres it has now.
     fn took(&mut self, net: &Net<'_>, came: &[usize]) {
         for &i in came {
             let Some(s) = net.graph.stretches.get(i) else {
                 continue;
             };
-            for pair in s.points.windows(2) {
+            let Some((from, to)) = net.part(i) else {
+                continue;
+            };
+            let line = slice_points(&s.points, from, to);
+            for pair in line.windows(2) {
                 let &[a, b] = pair else { continue };
                 if [a.0, a.1, b.0, b.1].iter().all(|v| v.abs() <= LIMIT) {
                     self.pieces.insert(boxed(&[a, b], (i, a, b)));
@@ -1087,8 +1109,12 @@ impl Close {
                         .locate_in_envelope_intersecting(around)
                         .any(|found| {
                             let (other, from, to) = found.data;
-                            crate::flat::segment_distance(p, from, to) - half(i) - half(other)
-                                < APART_M
+                            // a street is never too close to itself: the chain it was laid along stays as it is
+                            other != i
+                                && crate::flat::segment_distance(p, from, to)
+                                    - half(i)
+                                    - half(other)
+                                    < APART_M
                         });
                     if near {
                         close += of * length;
