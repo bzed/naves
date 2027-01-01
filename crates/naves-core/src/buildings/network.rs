@@ -703,7 +703,7 @@ pub struct Colours {
 }
 
 /// The id of the stretch that a part of a split one was, as [`apply`] names the parts.
-fn whole_id(id: &str) -> &str {
+pub(super) fn whole_id(id: &str) -> &str {
     match id.rsplit_once("/look") {
         Some((whole, n)) if n.parse::<u32>().is_ok() => whole,
         _ => id,

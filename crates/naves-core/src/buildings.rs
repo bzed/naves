@@ -60,7 +60,7 @@ pub use report::{BuildingReport, ReportInput, report};
 pub use rows::{Front, NoStand, RowHouse, RowItem, Stand, front, places, row};
 pub use sides::{Foot, SideId, feet, side_lengths};
 pub use space::{Obstacle, Space};
-pub use spread::{Cross, Fate, Item, LEFT_M, WhyDropped, spread, worth};
+pub use spread::{Cross, Fate, Item, LEFT_M, NearRoad, WhyDropped, spread, worth};
 pub use stage::{
     BuildingsBuilt, Fault, PlaceInput, PlacedBuilding, REACH_M, StepTimes, YARD_REACH_M,
     check_built, place,

@@ -951,6 +951,7 @@ fn the_landmark_stays_beside_the_moved_road() {
             reach_m: REACH_M,
             worth: 1e6,
             row_house: false,
+            road: None,
         },
         wall: Rect {
             centre: site,
@@ -1076,6 +1077,7 @@ fn a_house_goes_elsewhere_when_a_church_keeps_ten_metres_before_its_door() {
                 reach_m: REACH_M,
                 worth: 1e6,
                 row_house: false,
+                road: None,
             },
             wall: Rect {
                 centre: site,
@@ -1146,6 +1148,7 @@ fn a_palace_stands_beside_a_street() {
             reach_m: REACH_M,
             worth: 1e6,
             row_house: false,
+            road: None,
         },
         wall: Rect {
             centre,

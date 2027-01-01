@@ -42,7 +42,7 @@ use super::network::{
 };
 use super::place::Built;
 use super::read::{ReadSites, Site};
-use super::sides::{Foot, SideId, feet, feet_within, side_lengths};
+use super::sides::{Foot, SideId, at_road, feet, feet_within, side_lengths};
 use super::stage::FOREIGN_SIDE_M;
 use super::{BuildingId, BuildingModel, Category};
 use crate::catalog::same_model;
@@ -165,7 +165,8 @@ pub struct BuildingPlan<'a> {
     /// a site it never asked (one that is gone).
     pub categories: Vec<Option<Category>>,
     /// The side of the street each site belongs to as the plan leaves the roads, in the order of
-    /// [`ReadSites::sites`], for the placing of the rows (design 6.7).
+    /// [`ReadSites::sites`], for the placing of the rows (design 6.7), and the side of the road that a single building or
+    /// one of a farm stands at, if it stands at one in reality (design 6.7, rule 3).
     pub feet: Vec<Option<Foot>>,
     /// How long each side of every stretch of the roads is as the plan leaves them, in map metres: what the fronts and
     /// the gaps of the buildings of a side fit in (design 6.4, rule 5).
@@ -676,6 +677,20 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
     // (d) the sides as those rules leave them, and what the choice left of the budget handed out again
     let after_all = apply(input.graph, &changes);
     beside = feet_within(sites, &groups, &roles, &after_all, input.scale, reach_m);
+    let small = at_road(
+        sites,
+        &groups,
+        input.graph,
+        &after_all,
+        input.scale,
+        reach_m,
+    );
+    for (slot, foot) in beside.iter_mut().zip(small) {
+        // a building has a side as one of a place or as one outside of them, never both
+        if foot.is_some() {
+            *slot = foot;
+        }
+    }
     side_len = side_lengths(&after_all);
     for (number, group) in groups.iter().enumerate() {
         if !matches!(group.kind, GroupKind::Village | GroupKind::Town) {

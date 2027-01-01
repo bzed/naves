@@ -12,18 +12,25 @@
 //! takes the nearest ring place to its wish that is free and stands, if that is at least [`BACK_M`] nearer than where
 //! the pushes left it: they overshoot.
 //!
+//! An item that stands at a road in reality ([`Item::road`]) counts more than the metres from its wish: every metre a
+//! place is further from every road than in reality counts [`OFF_ROAD`] more, so that it rather goes along its road than
+//! into the field behind it, and a place further off than [`NearRoad::most_m`] is none. Its own wish is never too far.
+//!
 //! An item's rectangle is moved, never turned: its yaw is chosen before ([`super::best_yaw`] at the wish), so that
 //! what [`Space::take`] books with the place of [`Fate::At`] is what stands.
 //!
 //! The result does not depend on the order of the items: they are worked on in the order of their site, then their
 //! wish, size, reach, worth and row house flag, and ties go to the earlier one.
 
+use std::sync::OnceLock;
+
 use rayon::prelude::*;
 use rstar::primitives::GeomWithData;
 use rstar::{AABB, RTree};
 
-use super::space::{Obstacle, REACH_M, Space};
-use crate::flat::{LIMIT, Point, Rect, push};
+use super::rows::gap_m;
+use super::space::{Obstacle, REACH_M, Space, line_rect};
+use crate::flat::{LIMIT, Point, Rect, push, segment_distance};
 
 const STEPS: u32 = 60;
 const STEPS_PER_ROUND: u32 = 25;
@@ -44,6 +51,12 @@ const RING_M: f64 = 2.0;
 const DIRECTIONS: u32 = 16;
 /// How much nearer to its wish a placed item comes at the end, at the least.
 const BACK_M: f64 = 1.0;
+/// What a metre further from every road than in reality costs an item that stands at a road, in metres from its wish. So
+/// up to three times the way along a road goes before the way straight into the field. At 1, 2 and 4 nearly the same houses
+/// stand far off their road in the example, so the value is not a fine one.
+const OFF_ROAD: f64 = 2.0;
+/// How much further from a road than in reality is told apart, in map metres.
+const ROADS_M: f64 = 60.0;
 /// The most an item moves from its wish, whatever it says.
 const REACH_MAX_M: f64 = 100.0;
 /// An item with a longer diagonal is no building.
@@ -56,12 +69,23 @@ pub struct Item {
     pub site: usize,
     /// Where it wants to stand, turned as it will stand ([`super::footprint`]).
     pub wish: Rect,
-    /// How far from the wish it may go: 30 m for farms and single buildings.
+    /// How far from the wish it may go: [`super::REACH_M`] for every building but an outbuilding.
     pub reach_m: f64,
     /// How important it is ([`worth`]).
     pub worth: f64,
     /// Row houses keep nothing from each other.
     pub row_house: bool,
+    /// The road it stands at in reality, if it does: then a place near a road goes before one far from it.
+    pub road: Option<NearRoad>,
+}
+
+/// The road an item stands at in reality (design 6.7, rule 3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NearRoad {
+    /// From its wall to the middle of the road, in map metres, as the rules would have it beside that road.
+    pub wall_m: f64,
+    /// How much further than that from every road it may stand at the most; infinite for what is never given up for it.
+    pub most_m: f64,
 }
 
 /// Why an item has no place.
@@ -120,6 +144,54 @@ struct Body {
     parts: Vec<usize>,
     /// The other bodies it can meet.
     near: Vec<usize>,
+    /// The middle lines of the roads around it, for an item that stands at a road.
+    roads: Vec<(Point, Point)>,
+    /// How far from the middle of a road it belongs, for an item that stands at one and has one around it.
+    road_m: Option<f64>,
+    /// The places it may be tried at, for [`Field::by_cost`].
+    places: OnceLock<Vec<(f64, Point)>>,
+}
+
+impl Body {
+    /// From its wall at `at` to the middle of the nearest road, in map metres; `None` where there is none nearer than
+    /// `most`.
+    fn to_road(&self, at: Point, most: f64) -> Option<f64> {
+        let rect = Rect {
+            centre: at,
+            ..self.item.wish
+        };
+        let mut least = most;
+        for &(a, b) in &self.roads {
+            // the line is at least this far off: most of them need no more than that
+            if segment_distance(at, a, b) - self.radius < least {
+                least = least.min(gap_m(&rect, &line_rect(a, b)));
+            }
+        }
+        (least < most).then_some(least)
+    }
+
+    /// How much further from every road than in reality its wall is at `at`, in map metres: 0 for an item that stands at no
+    /// road or has none around it, and at most `most`, as far as is looked. At its wish it is where it belongs, however
+    /// far its model is from the road there.
+    fn off_road(&self, at: Point, most: f64) -> f64 {
+        self.road_m.map_or(0.0, |own| {
+            self.to_road(at, own + most)
+                .map_or(most, |away| (away - own).max(0.0))
+        })
+    }
+
+    /// What a place at `at` costs: the metres from the wish, and [`OFF_ROAD`] times the metres it is further from every road
+    /// than in reality. `None` where that is too far from every road.
+    fn cost(&self, at: Point) -> Option<f64> {
+        let (Some(road), Some(own)) = (self.item.road, self.road_m) else {
+            return Some(distance(at, self.item.wish.centre));
+        };
+        // its own place is never too far, and one no further from a road than that is not either
+        let most = (road.wall_m + road.most_m - own).max(0.0);
+        // a metre more than that is too far already, and looking no further is much cheaper
+        let off = self.off_road(at, ROADS_M.min(most + 1.0));
+        (off <= most).then(|| distance(at, self.item.wish.centre) + OFF_ROAD * off)
+    }
 }
 
 struct Field<'a> {
@@ -314,6 +386,28 @@ impl Field<'_> {
         })
     }
 
+    /// The wish of `i` and the places on the rings around it, the cheapest first ([`Body::cost`]): the nearest for an item
+    /// that stands at no road. Places too far from every road are none. Worked out the first time it is asked.
+    fn by_cost(&self, i: usize) -> &[(f64, Point)] {
+        let Some(body) = self.bodies.get(i) else {
+            return &[];
+        };
+        if let Some(places) = body.places.get() {
+            return places;
+        }
+        // outside of the lock, as the costs are worked out side by side
+        let rings: Vec<Point> = self.rings(i).collect();
+        let mut out: Vec<(f64, Point)> = rings
+            .into_par_iter()
+            .filter_map(|p| Some((body.cost(p)?, p)))
+            .collect();
+        // a stable sort: of two that cost the same the earlier on the rings goes first
+        if body.item.road.is_some() {
+            out.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        body.places.get_or_init(|| out)
+    }
+
     /// The wish of `i`, then the places on rings of [`RING_M`] around it within its reach, nearest first, sixteen
     /// around each ring.
     fn rings(&self, i: usize) -> impl Iterator<Item = Point> + '_ {
@@ -363,7 +457,8 @@ impl Field<'_> {
         }
         let index = body.index;
         let found = stands(index, at).then_some(at).or_else(|| {
-            first_of(self.rings(i).filter(|&p| distance(p, at) > 1e-9), |p| {
+            let places = self.by_cost(i).iter().map(|(_, p)| *p);
+            first_of(places.filter(|&p| distance(p, at) > 1e-9), |p| {
                 self.ok(i, p, stands, Cross::NoRoad)
             })
         });
@@ -458,7 +553,8 @@ impl Field<'_> {
         let worth = |i: usize| self.bodies.get(i).map_or(0.0, |b| b.worth);
         left.sort_by(|&a, &b| worth(b).total_cmp(&worth(a)).then(a.cmp(&b)));
         for i in left {
-            let found = first_of(self.rings(i), |p| self.ok(i, p, stands, Cross::NoRoad));
+            let places = self.by_cost(i).iter().map(|(_, p)| *p);
+            let found = first_of(places, |p| self.ok(i, p, stands, Cross::NoRoad));
             if let Some(p) = found
                 && let (Some(slot), Some(gone)) = (self.at.get_mut(i), self.gone.get_mut(i))
             {
@@ -468,8 +564,9 @@ impl Field<'_> {
         }
     }
 
-    /// Each placed item takes the nearest place of the rings to its wish where it may stand, if that is at least
-    /// [`BACK_M`] nearer than where the pushes left it. One pass, the more important first.
+    /// Each placed item takes the cheapest place of the rings where it may stand, which is the nearest one to its wish for
+    /// an item that stands at no road, if that is at least [`BACK_M`] cheaper than where the pushes left it. One pass, the
+    /// more important first. An item that is still too far from every road then goes.
     fn pull_back(&mut self, stands: &(dyn Fn(usize, Point) -> bool + Sync)) {
         let mut placed: Vec<usize> = (0..self.bodies.len()).filter(|&i| self.alive(i)).collect();
         let worth = |i: usize| self.bodies.get(i).map_or(0.0, |b| b.worth);
@@ -478,19 +575,19 @@ impl Field<'_> {
             let (Some(body), Some(&at)) = (self.bodies.get(i), self.at.get(i)) else {
                 continue;
             };
-            let wish = body.item.wish.centre;
-            let near = distance(at, wish) - BACK_M;
+            let cost = body.cost(at);
+            let near = cost.unwrap_or(f64::INFINITY) - BACK_M;
             if near <= 0.0 {
                 continue;
             }
-            let found = first_of(
-                self.rings(i).take_while(|p| distance(*p, wish) <= near),
-                |p| self.ok(i, p, stands, Cross::NoRoad),
-            );
-            if let Some(p) = found
-                && let Some(slot) = self.at.get_mut(i)
-            {
-                *slot = p;
+            let cheaper = (self.by_cost(i).iter())
+                .take_while(|(cost, _)| *cost <= near)
+                .map(|(_, p)| *p);
+            let found = first_of(cheaper, |p| self.ok(i, p, stands, Cross::NoRoad));
+            match (found, self.at.get_mut(i)) {
+                (Some(p), Some(slot)) => *slot = p,
+                _ if cost.is_none() => self.drop(i, WhyDropped::NoRoom),
+                _ => {}
             }
         }
     }
@@ -499,13 +596,21 @@ impl Field<'_> {
 /// Whether the item is made of numbers and a size a building can have.
 fn sound(item: &Item) -> bool {
     numbers(&item.wish).iter().all(|v| v.abs() <= LIMIT)
+        && item
+            .road
+            .is_none_or(|road| (0.0..=LIMIT).contains(&road.wall_m))
         && item.wish.half.0.hypot(item.wish.half.1) <= SIZE_MAX_M
 }
 
 fn key(a: &Item, b: &Item) -> std::cmp::Ordering {
     let values = |i: &Item| {
         let r = numbers(&i.wish);
-        [r[0], r[1], r[2], r[3], r[4], r[5], i.reach_m, i.worth]
+        let road = i
+            .road
+            .map_or((-1.0, -1.0), |road| (road.wall_m, road.most_m));
+        [
+            r[0], r[1], r[2], r[3], r[4], r[5], i.reach_m, i.worth, road.0, road.1,
+        ]
     };
     a.site
         .cmp(&b.site)
@@ -532,7 +637,7 @@ fn field<'a>(items: &[Item], space: &'a Space) -> Field<'a> {
             let radius = item.wish.half.0.max(0.0).hypot(item.wish.half.1.max(0.0));
             let around = reach + radius + REACH_M;
             let c = item.wish.centre;
-            Body {
+            let mut body = Body {
                 item,
                 index,
                 reach,
@@ -540,7 +645,24 @@ fn field<'a>(items: &[Item], space: &'a Space) -> Field<'a> {
                 radius,
                 parts: space.within([c.0 - around, c.1 - around], [c.0 + around, c.1 + around]),
                 near: Vec::new(),
-            }
+                roads: item.road.map_or_else(Vec::new, |road| {
+                    let far = reach + radius + road.wall_m + ROADS_M;
+                    let mut lines =
+                        space.road_lines([c.0 - far, c.1 - far], [c.0 + far, c.1 + far]);
+                    // the nearest first, which spares most of the others a closer look
+                    lines.sort_by(|one, other| {
+                        let away = |line: &(Point, Point)| segment_distance(c, line.0, line.1);
+                        away(one).total_cmp(&away(other))
+                    });
+                    lines
+                }),
+                road_m: None,
+                places: OnceLock::new(),
+            };
+            // measured however far it is: a limit in its place would make every place, the wish as well, one too far off
+            body.road_m =
+                (item.road).and_then(|road| Some(road.wall_m.max(body.to_road(c, f64::INFINITY)?)));
+            body
         })
         .collect();
     let tree = RTree::bulk_load(
@@ -608,13 +730,17 @@ pub fn nearest(
 ) -> Option<Point> {
     let one = [item];
     let field = field(&one, space);
-    let mut places = field.rings(0);
     // the wish first: it is the nearest place of all, and usually the one that stands
-    if let Some(first) = places.next()
+    if let Some(first) = field.rings(0).next()
+        && field
+            .bodies
+            .first()
+            .is_some_and(|b| b.off_road(first, ROADS_M) <= 0.0)
         && field.ok(0, first, stands, cross)
     {
         return Some(first);
     }
+    let places = field.by_cost(0).iter().map(|(_, p)| *p);
     first_of(places, |p| field.ok(0, p, stands, cross))
 }
 
