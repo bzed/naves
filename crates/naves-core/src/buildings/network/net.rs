@@ -11,8 +11,8 @@
 //!
 //! 1. **What stays anyway**: every road outside the places, and inside them what the user holds, the main roads and the
 //!    through roads (`tertiary`).
-//! 2. **They are joined** where taking the streets out parted them, along the cheapest streets there are.
-//! 3. **Farms and points of interest** get one connection each, the cheapest to a street they stand at.
+//! 2. **They are joined** where taking the streets out parted them, along the shortest streets there are.
+//! 3. **Farms and points of interest** get one connection each, the shortest to a street they stand at.
 //! 4. **The place grows**: again and again the street whose houses bring the most ground per metre of new street, until
 //!    the place has [`GROWN_SHARE`] times the street per hectare it has in reality. A street that would run too close to
 //!    one that stays is passed over, and one that closes a loop is preferred to a dead end. Where no whole street fits
@@ -55,13 +55,6 @@ const FAR_WORTH: f64 = 0.2;
 /// The ground of houses that fits beside a metre of street, both sides together, in square metres: a row of houses 10 m
 /// deep with as much gap as front on every third metre.
 const ROW_M2: f64 = 14.0;
-/// What a metre of a through road costs on the way to something, against one of a street: a way along the wider road is
-/// the one people take.
-const THROUGH_COST: f64 = 0.7;
-/// The same for a track, which is no street of a place where there is another one.
-const TRACK_COST: f64 = 1.5;
-/// The same for a service road.
-const SERVICE_COST: f64 = 1.2;
 /// What a junction costs besides the street, in metres: no house stands at it.
 const JUNCTION_M: f64 = 20.0;
 /// A metre of way that a street saves between its two ends counts like this much ground of houses, in square metres, so
@@ -77,8 +70,6 @@ const SHORTEST_M: f64 = 15.0;
 const SAVED_MIN_M: f64 = 10.0;
 /// The beginning of a street is worth having from this length on, in map metres: two houses on each side.
 const BEGIN_M: f64 = 30.0;
-/// A street brings houses for the ground of at least this many square metres per metre, or it does not come in.
-const WORTH_MIN: f64 = 1.0;
 /// The free ground two streets keep between them, in map metres: two rows of houses back to back.
 const APART_M: f64 = 30.0;
 /// Half the width of the widest road, in metres.
@@ -156,8 +147,6 @@ struct Net<'a> {
     at: Vec<Vec<usize>>,
     /// The length of every stretch.
     length: Vec<f64>,
-    /// What a stretch costs on the way to something.
-    cost: Vec<f64>,
     /// The ring of a roundabout a stretch is a part of: its stretches stay or go together.
     ring: Vec<Vec<usize>>,
     /// What stays of a stretch.
@@ -183,7 +172,7 @@ fn is_road(s: &Stretch) -> bool {
 }
 
 impl<'a> Net<'a> {
-    fn new(graph: &'a RoadGraph, class: &[Option<StreetClass>]) -> Net<'a> {
+    fn new(graph: &'a RoadGraph) -> Net<'a> {
         let n = graph.stretches.len();
         let road = |i: usize| graph.stretches.get(i).filter(|s| is_road(s));
         let mut order: Vec<usize> = (0..n).filter(|&i| road(i).is_some()).collect();
@@ -202,7 +191,6 @@ impl<'a> Net<'a> {
                 .iter()
                 .map(|s| polyline_length(&s.points))
                 .collect(),
-            cost: vec![0.0; n],
             ring: vec![Vec::new(); n],
             kept: vec![Kept::Out; n],
             order,
@@ -218,13 +206,6 @@ impl<'a> Net<'a> {
                     here.push(i);
                 }
             }
-            let share = match class.get(i).copied().flatten() {
-                Some(StreetClass::Tertiary | StreetClass::Main) => THROUGH_COST,
-                Some(StreetClass::Track) => TRACK_COST,
-                Some(StreetClass::Service) => SERVICE_COST,
-                _ => 1.0,
-            };
-            set(&mut net.cost, i, share * get(&net.length, i));
         }
         net.find_rings();
         net
@@ -408,10 +389,10 @@ fn set<T>(list: &mut [T], at: usize, to: T) {
     }
 }
 
-/// The cheapest way from the nearest of the nodes the search began at to every other one. The search goes on when more
+/// The shortest way from the nearest of the nodes the search began at to every other one. The search goes on when more
 /// nodes are of the net.
 struct Ways {
-    cost: Vec<f64>,
+    metres: Vec<f64>,
     /// The road that leads to a node.
     by: Vec<Option<usize>>,
     /// The node the way began at.
@@ -421,7 +402,7 @@ struct Ways {
 impl Ways {
     fn new(net: &Net<'_>, begin: impl Iterator<Item = usize>) -> Ways {
         let mut ways = Ways {
-            cost: vec![f64::INFINITY; net.at.len()],
+            metres: vec![f64::INFINITY; net.at.len()],
             by: vec![None; net.at.len()],
             from: (0..net.at.len()).collect(),
         };
@@ -430,11 +411,11 @@ impl Ways {
     }
 
     fn begin_at(&mut self, net: &Net<'_>, begin: impl Iterator<Item = usize>) {
-        // no cost is below 0, and the bits of such numbers are in their order
+        // no length is below 0, and the bits of such numbers are in their order
         let mut waiting: BinaryHeap<Reverse<(u64, usize)>> = BinaryHeap::new();
         for node in begin {
             if self.at(node) > 0.0 {
-                set(&mut self.cost, node, 0.0);
+                set(&mut self.metres, node, 0.0);
                 set(&mut self.by, node, None);
                 set(&mut self.from, node, node);
                 waiting.push(Reverse((0, node)));
@@ -448,20 +429,20 @@ impl Ways {
             for &i in net.roads_at(node) {
                 let (a, b) = get(&net.ends, i);
                 let over = if a == node { b } else { a };
-                let cost = so_far + get(&net.cost, i).max(0.0);
-                if cost < self.at(over) {
-                    set(&mut self.cost, over, cost);
+                let metres = so_far + get(&net.length, i);
+                if metres < self.at(over) {
+                    set(&mut self.metres, over, metres);
                     set(&mut self.by, over, Some(i));
                     let from = get(&self.from, node);
                     set(&mut self.from, over, from);
-                    waiting.push(Reverse((cost.to_bits(), over)));
+                    waiting.push(Reverse((metres.to_bits(), over)));
                 }
             }
         }
     }
 
     fn at(&self, node: usize) -> f64 {
-        get_or(&self.cost, node, f64::INFINITY)
+        get_or(&self.metres, node, f64::INFINITY)
     }
 
     /// The roads from `node` back to where the way began.
@@ -478,11 +459,11 @@ impl Ways {
         chain
     }
 
-    /// What it costs to have the whole of road `i` at the net, and at which of its nodes the way to it ends.
+    /// The metres it takes to have the whole of road `i` at the net, and at which of its nodes the way to it ends.
     fn to_road(&self, net: &Net<'_>, i: usize) -> (f64, usize) {
         let (a, b) = get(&net.ends, i);
         let node = if self.at(b) < self.at(a) { b } else { a };
-        (self.at(node) + get(&net.cost, i), node)
+        (self.at(node) + get(&net.length, i), node)
     }
 
     /// The roads of that way, `i` the first.
@@ -648,7 +629,7 @@ pub fn street_net(input: &NetInput<'_>, out: &mut RoadChanges) -> StreetNet {
     let class: Vec<Option<StreetClass>> = (input.graph.stretches.iter())
         .map(|s| class_of(s, input.classes))
         .collect();
-    let mut net = Net::new(input.graph, &class);
+    let mut net = Net::new(input.graph);
     let mut town = Town::new(input, &net);
     if town.places.is_empty() {
         return StreetNet::default();
@@ -747,8 +728,8 @@ fn class_of(s: &Stretch, classes: &BTreeMap<i64, StreetClass>) -> Option<StreetC
     of?.into_iter().max()
 }
 
-/// Joins the roads that stay wherever all the roads joined them: a tree over the parts of what stays, along the cheapest
-/// streets. Every node is given to the part nearest to it, and of the roads between two parts the cheapest come first
+/// Joins the roads that stay wherever all the roads joined them: a tree over the parts of what stays, along the shortest
+/// streets. Every node is given to the part nearest to it, and of the roads between two parts the shortest come first
 /// (Mehlhorn, "A faster approximation algorithm for the Steiner problem in graphs", 1988).
 ///
 /// A part without a road of `leads` that is shorter than the way to it is not worth the way, and goes before that.
@@ -762,11 +743,14 @@ fn join(net: &mut Net<'_>, leads: &BTreeSet<usize>) {
         for &i in leads {
             lanes.remove(&get(&part, get(&net.ends, i).0));
         }
-        // the joints are in the order of their cost, so the first of a part is its cheapest
+        // the joints are in the order of their length, so the first of a part is its shortest
         let mut gone: BTreeSet<usize> = BTreeSet::new();
         for joint in &joints {
             for own in [joint.parts.0, joint.parts.1] {
-                if lanes.remove(&own).is_some_and(|metres| metres < joint.cost) {
+                if lanes
+                    .remove(&own)
+                    .is_some_and(|metres| metres < joint.metres)
+                {
                     gone.insert(own);
                 }
             }
@@ -795,31 +779,35 @@ fn join(net: &mut Net<'_>, leads: &BTreeSet<usize>) {
     }
 }
 
-/// A road between two parts of the roads that stay, with the cheapest way from both to it.
+/// A road between two parts of the roads that stay, with the shortest way from both to it.
 struct Joint {
     road: usize,
-    cost: f64,
+    metres: f64,
     /// The parts, by their first nodes.
     parts: (usize, usize),
 }
 
 /// The part every node is in over the roads that stay, the ways from those roads to all nodes, and the roads between two
-/// of the parts, the cheapest first.
+/// of the parts, the shortest first.
 fn joints(net: &Net<'_>) -> (Vec<usize>, Ways, Vec<Joint>) {
     let part = net.parts(|i| net.stays(i));
     let ways = Ways::new(net, net.nodes_of(&net.whole()));
     let mut found: Vec<Joint> = Vec::new();
     for &road in net.order.iter().filter(|&&i| !net.stays(i)) {
         let (a, b) = get(&net.ends, road);
-        let cost = ways.at(a) + ways.at(b) + get(&net.cost, road);
+        let metres = ways.at(a) + ways.at(b) + get(&net.length, road);
         let of = |node: usize| get(&part, get(&ways.from, node));
         let parts = (of(a), of(b));
-        if cost.is_finite() && parts.0 != parts.1 {
-            found.push(Joint { road, cost, parts });
+        if metres.is_finite() && parts.0 != parts.1 {
+            found.push(Joint {
+                road,
+                metres,
+                parts,
+            });
         }
     }
     // a stable sort keeps the order of the ids
-    found.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+    found.sort_by(|a, b| a.metres.total_cmp(&b.metres));
     (part, ways, found)
 }
 
@@ -831,15 +819,18 @@ fn root(part: &[usize], mut node: usize) -> usize {
     node
 }
 
-/// Joins everything in `marks` to the net by the cheapest street of it, always the one that costs least next, and no
+/// Joins everything in `marks` to the net by the shortest street of it, always the one that needs least next, and no
 /// further than to the place it stands at. One that no street reaches is left out.
 fn connect(net: &mut Net<'_>, ways: &mut Ways, mut marks: Vec<Mark>) {
-    // what it costs to reach the place `at` on road `i`, and from which of its nodes
+    // the metres to the place `at` on road `i`, and from which of its nodes
     let reach = |net: &Net<'_>, ways: &Ways, i: usize, at: f64| {
         let (a, b) = get(&net.ends, i);
-        let (length, cost) = (get(&net.length, i), get(&net.cost, i));
+        let length = get(&net.length, i);
         let share = if length > 0.0 { at / length } else { 0.0 };
-        let (from_a, from_b) = (ways.at(a) + share * cost, ways.at(b) + (1.0 - share) * cost);
+        let (from_a, from_b) = (
+            ways.at(a) + share * length,
+            ways.at(b) + (1.0 - share) * length,
+        );
         if from_b < from_a {
             (from_b, b)
         } else {
@@ -852,11 +843,11 @@ fn connect(net: &mut Net<'_>, ways: &mut Ways, mut marks: Vec<Mark>) {
                 (net.part(i)).is_some_and(|(from, to)| from <= at + EPS_M && at <= to + EPS_M)
             })
         });
-        let cheapest = (marks.iter().flatten())
+        let nearest = (marks.iter().flatten())
             .map(|&(i, at)| (reach(net, ways, i, at), i, at))
-            .filter(|((cost, _), ..)| cost.is_finite())
+            .filter(|((metres, _), ..)| metres.is_finite())
             .min_by(|x, y| x.0.0.total_cmp(&y.0.0));
-        let Some(((_, node), i, at)) = cheapest else {
+        let Some(((_, node), i, at)) = nearest else {
             return;
         };
         let way = ways.back(net, node);
@@ -904,7 +895,7 @@ fn grow(net: &mut Net<'_>, ways: &mut Ways, town: &mut Town) {
                     let more: f64 = (chain.iter())
                         .filter_map(|&k| Some(net.fresh(k) * town.near.get(k)?.get(&place.group)?))
                         .sum();
-                    if has + more > limit || gain < WORTH_MIN * length {
+                    if has + more > limit || gain <= 0.0 {
                         continue;
                     }
                     let junction = if saves > 0.0 { 0.0 } else { JUNCTION_M };
@@ -954,9 +945,9 @@ fn begin_a_street(
     // the worth, the road, its node, and the metres of it
     let mut best: Option<(f64, usize, usize, f64)> = None;
     for &i in mine.iter().filter(|&&i| !net.stays(i)) {
-        let (cost, node) = ways.to_road(net, i);
+        let (way_m, node) = ways.to_road(net, i);
         let (length, of_place) = (get(&net.length, i), counts(town, i));
-        if !cost.is_finite() || get(&town.in_lot, i) || of_place <= 0.0 {
+        if !way_m.is_finite() || get(&town.in_lot, i) || of_place <= 0.0 {
             continue;
         }
         let way = ways.back(net, node);
@@ -972,7 +963,7 @@ fn begin_a_street(
                 .map(|&k| net.fresh(k) * get(&net.length, k))
                 .sum::<f64>();
         let worth = gain / (metres + JUNCTION_M);
-        if gain >= WORTH_MIN * metres && best.is_none_or(|(own, ..)| worth > own) {
+        if gain > 0.0 && best.is_none_or(|(own, ..)| worth > own) {
             best = Some((worth, i, node, part));
         }
     }

@@ -244,7 +244,7 @@ The plan hands a list to the road stage, applied before the clean-up:
    remove redundant ways if they are too close." At 1:1 and above this rule changes nothing.
    1. **The net** of a village or a town is chosen anew instead of thinned (`buildings/network/net.rs`; Task 21f, in place of "streets too close" of Task 21c, which reached twice the
       streets of reality). What stays is always joined, because a street only comes in as the end of a chain that begins at the net:
-      (a) every road outside the places, the user's roads, the main roads and `tertiary` stay anyway; (b) where taking the streets out parted them, they are joined along the cheapest
+      (a) every road outside the places, the user's roads, the main roads and `tertiary` stay anyway; (b) where taking the streets out parted them, they are joined along the shortest
       streets; (c) every farm beside the place and every landmark gets **one** connection, no further than to its own place; (d) the place grows by the street with the most ground of houses per metre of new street, one that
       closes a loop before a dead end, until it has 1.15 times the metres of street per hectare **of its own reality**. A street that would leave less than 30 m, two rows of houses back to back, to one
       that stays is passed over. Where no whole street fits and the place has less than in reality, it gets the beginning of one.
