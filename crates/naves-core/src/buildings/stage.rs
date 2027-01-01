@@ -532,6 +532,11 @@ impl<'a> Part<'a> {
         near && own.0 >= its.0 && own.1 >= its.1
     }
 
+    /// Whether it may be placed along its road: an ordinary building of one model.
+    fn goes_along(&self) -> bool {
+        !self.point_of_interest() && self.model().is_some()
+    }
+
     /// Whether it is a point of interest: a landmark, or a palace (design 6.7, rules 1 and 4).
     fn point_of_interest(&self) -> bool {
         self.item.landmark || matches!(self.item.built, Built::Palace(_))
@@ -961,7 +966,7 @@ impl<'s, 'a> Roadside<'s, 'a> {
         ground: &mut Ground<'_>,
         set: &ModelSet<'a>,
     ) -> Option<Build<'a>> {
-        let model = part.model().filter(|_| !part.point_of_interest())?;
+        let model = part.model().filter(|_| part.goes_along())?;
         let front = self.front(&at.foot.side)?;
         let house = SideHouse {
             house: HouseWish {
@@ -1125,9 +1130,11 @@ impl<'a> SideRow<'_, '_, 'a> {
 
 /// Places a single building, two that stand together, or a farm (design 6.7, rule 3), with what each of them wished.
 ///
-/// A building that stands at a road in reality belongs to that road. A single one is placed along it first, the more
-/// important first, and only what finds no place there is spread around its own. The buildings of a farm are spread first,
-/// as they keep the shape of their yard, and only the ones that find no place near a road so are placed along it.
+/// A building that stands at a road in reality belongs to that road. A single one is placed along it first, and only what
+/// finds no place there is spread around its own. Of two the points of interest go first and then the more important,
+/// whether they stand at a road or not: what has no place along a road is spread before a lesser one goes along it. The
+/// buildings of a farm are spread first, as they keep the shape of their yard, and only the ones that find no place near
+/// a road so are placed along it.
 fn place_small<'a>(
     plan: &GroupPlan<'a>,
     roadside: &mut Roadside<'_, 'a>,
@@ -1151,48 +1158,63 @@ fn place_small<'a>(
         at_road.push(own);
     }
     let mut order: Vec<usize> = (0..items.len()).collect();
-    let worth = |k: usize| {
-        items
-            .get(k)
-            .map_or((0.0, 0), |g| (g.item.worth, g.item.site))
+    let first = |k: usize| {
+        let interest = plan.parts.get(k).is_some_and(Part::point_of_interest);
+        let (worth, site) = (items.get(k)).map_or((0.0, 0), |g| (g.item.worth, g.item.site));
+        (interest, worth, site)
     };
     order.sort_by(|&a, &b| {
-        let (one, other) = (worth(a), worth(b));
-        other.0.total_cmp(&one.0).then(one.1.cmp(&other.1))
+        let (one, other) = (first(a), first(b));
+        (other.0.cmp(&one.0))
+            .then(other.1.total_cmp(&one.1))
+            .then(one.2.cmp(&other.2))
     });
     let mut out: Vec<Option<Build<'a>>> = (0..items.len()).map(|_| None).collect();
-    let mut along = |out: &mut [Option<Build<'a>>], space: &mut Space, ground: &mut Ground<'_>| {
-        for &k in &order {
-            let (Some(part), Some(Some(at)), Some(slot)) =
-                (plan.parts.get(k), at_road.get(k), out.get_mut(k))
-            else {
-                continue;
-            };
-            if !matches!(slot, Some(Build::Stands { .. }))
-                && let Some(build) = roadside.place(part, at, space, ground, set)
-            {
+    // spreads the buildings `list` together
+    let spread = |list: &mut Vec<usize>,
+                  out: &mut [Option<Build<'a>>],
+                  space: &mut Space,
+                  ground: &mut Ground<'_>| {
+        let of_list: Vec<GroupItem<'a>> = (list.iter())
+            .filter_map(|&k| items.get(k).cloned())
+            .collect();
+        for (k, build) in list
+            .drain(..)
+            .zip(place_group(&of_list, space, ground, set))
+        {
+            if let Some(slot) = out.get_mut(k) {
                 *slot = Some(build);
             }
         }
     };
-    if plan.kind == GroupKind::Single {
-        along(&mut out, space, ground);
+    let mut waiting: Vec<usize> = Vec::new();
+    if plan.kind == GroupKind::Farm {
+        waiting.extend(0..items.len());
+        spread(&mut waiting, &mut out, space, ground);
     }
-    let rest: Vec<usize> = (0..items.len())
-        .filter(|&k| out.get(k).is_some_and(Option::is_none))
-        .collect();
-    let of_rest: Vec<GroupItem<'a>> = rest.iter().filter_map(|&k| items.get(k).cloned()).collect();
-    for (k, build) in rest
-        .into_iter()
-        .zip(place_group(&of_rest, space, ground, set))
-    {
-        if let Some(slot) = out.get_mut(k) {
-            *slot = Some(build);
+    for &k in &order {
+        let (Some(part), Some(at), Some(slot)) = (plan.parts.get(k), at_road.get(k), out.get(k))
+        else {
+            continue;
+        };
+        if matches!(slot, Some(Build::Stands { .. })) {
+            continue;
+        }
+        let along = at.as_ref().filter(|_| part.goes_along());
+        if along.is_some() && !waiting.is_empty() {
+            // those before it have their ground first
+            spread(&mut waiting, &mut out, space, ground);
+        }
+        let build = along.and_then(|at| roadside.place(part, at, space, ground, set));
+        match (build, out.get_mut(k)) {
+            (Some(build), Some(slot)) => *slot = Some(build),
+            (None, _) if plan.kind == GroupKind::Single => waiting.push(k),
+            _ => {}
         }
     }
-    if plan.kind == GroupKind::Farm {
-        along(&mut out, space, ground);
-    }
+    // in the order of the group, as a farm's
+    waiting.sort_unstable();
+    spread(&mut waiting, &mut out, space, ground);
     let found = out
         .into_iter()
         .map(|one| one.unwrap_or(Build::Dropped(NoPlace::Room)))

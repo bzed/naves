@@ -86,7 +86,7 @@ A single building, or one of a farm or a hamlet, that stands **at a road** in re
 from the edge of one — stands at a road on the map too. A single one is first looked for a place along that road, on its
 own side, as far from it as in reality (held between 2 and 10 m, 3 and 10 m at a main road), the nearest to its own place
 first; where the road ends, also round its end. If that road was not built, the nearest one that was within 60 m takes its
-place. A
+place. Of two single buildings that stand together a landmark has the first choice, then the more important one. A
 farm keeps the shape of its yard instead: each building is looked for a place around its own. Where that finds nothing,
 a place near a road counts more than one in the field, and a building that would stand **more than 10 m further from every
 road than in reality** (or than its own place on the map does) is dropped rather than left alone in a field. A landmark is

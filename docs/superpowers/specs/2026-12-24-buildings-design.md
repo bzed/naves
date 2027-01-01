@@ -370,7 +370,8 @@ What step 2 leaves open, `buildings/rows.rs` decides so:
      it stands as, its middle is at most 60 m from its place moved with the road. Where its road **ends** (a node of one
      stretch), the places round that end count as well, from beside the road on its own side to beside it on the other; a
      house that stands beyond the end is tried round the end first and then back along the road.
-     Two singles in one group: the more important first.
+   - **Two singles in one group**: landmarks first, then the more important, whether they stand at a road or not. One that
+     has no road, or no place along it, is spread before a lesser one goes along its own.
    - **A farm keeps its yard**: its buildings are spread first, and only one that finds no place goes along its road,
      at most 60 m from its own place, which is not moved with the road.
      Farms along their roads first were measured too: 12 more of their 1440 buildings stand in Berchtesgaden and 63

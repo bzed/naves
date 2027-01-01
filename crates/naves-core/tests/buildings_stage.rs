@@ -2438,6 +2438,29 @@ fn a_building_of_a_farm_goes_no_further_than_its_reach_along_a_moved_road() {
 }
 
 #[test]
+fn a_lesser_house_at_the_road_takes_no_ground_of_a_worthier_building_behind_it() {
+    // at 1:2 the building behind the house at the road stands where that house wants to: a landmark, smaller than the
+    // house, and an ordinary building of more worth that is too far from the road to stand at it
+    let landmark: &[(&str, &str)] = &[("building", "house"), ("historic", "yes")];
+    for (tags, width, depth) in [(landmark, 8.0, 6.0), (HOUSE, 14.0, 10.0)] {
+        let mut bed = Bed::new();
+        bed.scale.horizontal = 0.5;
+        bed.road(1, "residential", &[(900.0, 1000.0), (1300.0, 1000.0)]);
+        bed.house(1, (1100.0, 1005.0), 10.0, 8.0);
+        bed.tagged(2, (1100.0, 1012.0), width, depth, tags);
+        let (plan, built) = bed.built();
+        assert_eq!(plan.groups[0].kind, GroupKind::Single);
+        assert_eq!(plan.groups[0].members.len(), 2);
+        assert!(plan.feet[0].is_some() && plan.feet[1].is_none());
+        let behind = placed(&built, BuildingId::Way(2))[0];
+        assert!(behind.moved_m < 1e-6, "{tags:?}: {behind:?}");
+        let house = placed(&built, BuildingId::Way(1))[0];
+        assert!(house.moved_m > 1.0, "{tags:?}: {house:?}");
+        assert_eq!(check_built(&built, &bed.around, &bed.models, MAP_M), []);
+    }
+}
+
+#[test]
 fn a_model_that_stands_in_goes_no_further_than_the_reach_either() {
     // a house with its gable to the road; the only room is a pocket 60 m along it, too narrow for the model it was chosen
     // as, and the middle of the smaller one is nearer to the road, so more than 60 m from the real building
