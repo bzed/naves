@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use naves_core::buildings::network::{
-    NetInput, PlaceNet, RoadChanges, StreetNet, apply, street_classes, street_net,
+    GROWN_SHARE, NetInput, PlaceNet, RoadChanges, StreetNet, apply, street_classes, street_net,
 };
 use naves_core::buildings::{BuildingId, Group, Role, Site, groups, roles};
 use naves_core::features::{Feature, Source, classify, small_streets};
@@ -499,6 +499,37 @@ fn a_roundabout_stays_whole() {
             .sum()
     };
     assert!((of_ring(&left) - of_ring(&case.graph())).abs() < 1e-6);
+}
+
+#[test]
+fn a_village_pays_for_the_whole_roundabout_its_street_goes_through() {
+    // the only street of a village leaves a roundabout at its side: the way to the main road needs one half of the ring,
+    // and the other half comes in with it, which is more street than the village has room for
+    let round = [
+        (0.0, 40.0),
+        (40.0, 80.0),
+        (0.0, 120.0),
+        (-40.0, 80.0),
+        (0.0, 40.0),
+    ];
+    let ways = [
+        way(MAIN, PRIMARY, &[(-900.0, 0.0), (0.0, 0.0), (900.0, 0.0)]),
+        way(2, RESIDENTIAL, &[(0.0, 0.0), (0.0, 40.0)]),
+        way(3, ROUND, &round),
+        way(4, RESIDENTIAL, &[(40.0, 80.0), (240.0, 80.0)]),
+    ];
+    let mut houses = rows((-120.0, 0.0), (120.0, 0.0), 20.0);
+    houses.extend(rows((40.0, 80.0), (240.0, 80.0), 20.0));
+    let (net, ..) = Case::new(&HALF, &ways, &houses, &[]).chosen();
+    assert_eq!(
+        net.places.len(),
+        2,
+        "one at the main road, one behind the ring"
+    );
+    for place in &net.places {
+        let most = (GROWN_SHARE * place.real_m).max(place.marks_m) + 0.1;
+        assert!(place.street_m <= most, "{place:?}");
+    }
 }
 
 /// Places of different shapes: what each is called, its ways and its houses. All the roads of each are joined.
