@@ -151,6 +151,7 @@ use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::checks::PieceCheck;
 use naves_core::dem::Dem;
 use naves_core::edits::apply::apply_way_edits;
+use naves_core::edits::objects::{ObjectAction, ObjectEdits};
 use naves_core::edits::ways::WayEdits;
 use naves_core::features::{Feature, FeatureKind, road_features, small_streets};
 use naves_core::fill::rng::hash_of;
@@ -159,7 +160,7 @@ use naves_core::heightmap::{Heightmap, MapGeo, build_heightmap};
 use naves_core::lot::LotArea;
 use naves_core::lot::areas;
 use naves_core::netclean::components;
-use naves_core::objects::PlacedObject;
+use naves_core::objects::{ObjectId, PlacedObject};
 use naves_core::osm::{RawWay, assemble, land_from, ways_from};
 use naves_core::osmcopy::project_data;
 use naves_core::project::{Project, Scale};
@@ -168,7 +169,7 @@ use naves_core::roadnet::{RoadGraph, Stretch, build_graph, chains, polyline_leng
 use naves_core::stop::Stop;
 use naves_core::surface::SurfaceClass;
 use naves_core::surround::{
-    BuiltLine, Followers, KeepKind, LineKind as MapKind, Outline, Surroundings,
+    BuiltLine, Followers, KeepKind, LineKind as MapKind, Outline, Surroundings, area_surroundings,
 };
 use naves_core::validate::{Rule, Violation};
 use naves_export::building_catalog::BuildingCatalog;
@@ -1597,6 +1598,64 @@ fn ring_holds(ring: &[(f64, f64)], (px, py): (f64, f64)) -> bool {
     inside
 }
 
+/// Whether `p` lies in the box `low`..`high`, `low` being its south-west corner and `high` its north-east one.
+fn in_the_picture(low: Point, high: Point, p: Point) -> bool {
+    p.0 >= low.0 && p.0 <= high.0 && p.1 >= low.1 && p.1 <= high.1
+}
+
+/// Whether the segment `a`-`b` comes into the box `low`..`high`: a river may cross a picture with both of its ends
+/// outside it.
+fn line_comes_in(low: Point, high: Point, a: Point, b: Point) -> bool {
+    // the part of the segment that is inside, as a share of its length: the sides of the box narrow it, and where it
+    // turns empty nothing of the segment is in there
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let mut from = 0.0_f64;
+    let mut to = 1.0_f64;
+    for (p, q) in [
+        (-dx, a.0 - low.0),
+        (dx, high.0 - a.0),
+        (-dy, a.1 - low.1),
+        (dy, high.1 - a.1),
+    ] {
+        if p == 0.0 {
+            // the segment runs along this side: no part of it is in the box where it starts outside it
+            if q < 0.0 {
+                return false;
+            }
+            continue;
+        }
+        let cross = q / p;
+        if p < 0.0 {
+            from = from.max(cross);
+        } else {
+            to = to.min(cross);
+        }
+        if from > to {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the line of points comes into the box, a strip of water, a rail bed or a path among them.
+fn polyline_comes_in(low: Point, high: Point, line: &[Point]) -> bool {
+    if let [only] = line {
+        return in_the_picture(low, high, *only);
+    }
+    line.windows(2)
+        .any(|pair| matches!(pair, [a, b] if line_comes_in(low, high, *a, *b)))
+}
+
+/// Whether a ring comes into the box: a corner of it inside, a wall of it crossing the box, or the ring around the box
+/// as a whole, as a lake that holds the whole picture does.
+fn ring_comes_in(low: Point, high: Point, ring: &[Point]) -> bool {
+    if ring.iter().any(|&p| in_the_picture(low, high, p)) {
+        return true;
+    }
+    polyline_comes_in(low, high, ring)
+        || ring_holds(ring, (f64::midpoint(low.0, high.0), f64::midpoint(low.1, high.1)))
+}
+
 /// The two steps of the stage on the whole map, as the build will call them: `plan` and `place`, with the ground, the
 /// models and the lots as built, and the figures of both.
 #[expect(
@@ -1610,17 +1669,12 @@ fn stage(dir: &Path) -> Result<()> {
     let frame = MapGeo::new(&project)?;
     let inputs = inputs(dir, &project, &data, &frame)?;
     let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
-    eprintln!("building the map");
     let stages = Stages {
         small_streets: true,
         water: true,
         keep_surroundings: true,
         ..Stages::NO_PLANTS
     };
-    let started = Instant::now();
-    let out = generate_with(dir, &project, &tools, stages, &|_| {})?;
-    println!("map built in {:.0} s", started.elapsed().as_secs_f64());
-    let around = out.surroundings.as_ref().ok_or("no surroundings")?;
     let catalog = BuildingCatalog::open(&tools.dayz_server, &tools.cache_dir)?;
     let models = catalog.models();
     // no building of this map is edited: the figures are those of the rules alone
@@ -1628,6 +1682,12 @@ fn stage(dir: &Path) -> Result<()> {
     let started = Instant::now();
     let plan = plan_of(&inputs, &project, models, &user, cell_m);
     let plan_s = started.elapsed().as_secs_f64();
+    // the roads as this plan leaves them: a map with every road would hold the houses off streets that are not there
+    eprintln!("building the map with the roads of the plan");
+    let started = Instant::now();
+    let out = generate_changed(dir, &project, &tools, stages, &plan.changes, &|_| {})?;
+    println!("map built in {:.0} s", started.elapsed().as_secs_f64());
+    let around = out.surroundings.as_ref().ok_or("no surroundings")?;
     let kind_of: BTreeMap<BuildingId, Option<GroupKind>> = {
         let mut kinds: Vec<Option<GroupKind>> = vec![None; inputs.read.sites.len()];
         for group in &plan.groups {
@@ -2840,6 +2900,13 @@ fn away_from(rect: &Rect, p: Point) -> f64 {
 }
 
 /// The real rectangle of `site`, in real metres from the south-west corner of the map.
+/// The real metres from the wall of `room` to the edge of a small street whose centre line runs `at` map metres from
+/// the map's origin and whose half width is `half_m` map metres. The house is at its real place, so the half width of
+/// the street is scaled to reality as well.
+fn wall_to_street_edge(room: &Rect, at: Point, half_m: f64, horizontal: f64) -> f64 {
+    away_from(room, (at.0 / horizontal, at.1 / horizontal)) - half_m / horizontal
+}
+
 fn real_rect(site: &Site, scale: &Scale) -> Rect {
     let horizontal = scale.horizontal;
     Rect {
@@ -3177,10 +3244,7 @@ fn print_plan(plan: &BuildingPlan<'_>, inputs: &Inputs, density: f64) {
             entry.1 += length;
         }
         if let Some((rule, extent)) = &change.extent {
-            let metres = match extent {
-                Extent::Remove => length,
-                Extent::Cut { from_m, to_m } => (to_m - from_m).max(0.0),
-            };
+            let metres = changed_m(length, extent);
             let entry = gone.entry(rule.id()).or_default();
             entry.0 += 1;
             entry.1 += metres;
@@ -3209,6 +3273,15 @@ fn print_plan(plan: &BuildingPlan<'_>, inputs: &Inputs, density: f64) {
 }
 
 /// The middle of the values of `sorted`.
+/// The metres of a stretch of `length` that a rule takes away: all of it where it goes, and where it is cut the part
+/// that does not stay. [`Extent::Cut`] names the part of the stretch that is left.
+fn changed_m(length: f64, extent: &Extent) -> f64 {
+    match extent {
+        Extent::Remove => length,
+        Extent::Cut { from_m, to_m } => (length - (to_m - from_m)).max(0.0),
+    }
+}
+
 fn median(sorted: &[f64]) -> f64 {
     let Some(middle) = sorted.len().checked_div(2) else {
         return 0.0;
@@ -3348,11 +3421,7 @@ fn print_parting(sites: &[Site], places: &[Place], project: &Project) {
             place_words(&yes, other)
         );
     }
-    let parting: Vec<(f64, &Group, &Place, &Place)> = pairs
-        .iter()
-        .filter(|(was, _, _, _)| *was < below)
-        .map(|&(was, group, one, other)| (was, group, one, other))
-        .collect();
+    let parting = parting(&pairs, below);
     println!(
         "   at {below:.2} m the map has {} groups (was {}); {} of the {} pairs part, in {} groups:",
         lower.len(),
@@ -3379,6 +3448,16 @@ fn print_parting(sites: &[Site], places: &[Place], project: &Project) {
     };
     println!("   by kind at {GROUP_M} m: {}", by_kind(&found));
     println!("   by kind at {below:.2} m: {}", by_kind(&lower));
+}
+
+/// The pairs that part at a grouping distance of `below`: a pair stays together up to the distance [`apart_m`] names and
+/// parts below it, so its own distance is more than `below`.
+fn parting<'a, T: Copy>(pairs: &[(f64, &'a Group, T, T)], below: f64) -> Vec<(f64, &'a Group, T, T)> {
+    pairs
+        .iter()
+        .filter(|(was, _, _, _)| *was > below)
+        .copied()
+        .collect()
 }
 
 /// How many groups the pairs in `pairs` are in.
@@ -3803,8 +3882,7 @@ fn town_heights(dir: &Path, pictures: Option<&Path>) -> Result<()> {
             let Some(foot) = foot_on(street, site.rect.centre) else {
                 continue;
             };
-            let wall_to_edge =
-                away_from(&room, (foot.at.0 / horizontal, foot.at.1 / horizontal)) - street.half_m;
+            let wall_to_edge = wall_to_street_edge(&room, foot.at, street.half_m, horizontal);
             if wall_to_edge <= BESIDE_M
                 && best
                     .as_ref()
@@ -5144,12 +5222,25 @@ impl Homes {
     fn new(places: &[(usize, Rect)]) -> Homes {
         let mut cells: BTreeMap<(i64, i64), Vec<(usize, Rect)>> = BTreeMap::new();
         for &(place, rect) in places {
-            let (x, y) = rect.centre;
-            if x.abs() <= naves_core::flat::LIMIT && y.abs() <= naves_core::flat::LIMIT {
-                cells
-                    .entry((homes_cell(x), homes_cell(y)))
-                    .or_default()
-                    .push((place, rect));
+            // the walls of the building, cell by cell: the question is one of the wall to the place, so a building
+            // whose middle is two cells away can still be near it
+            let corners = rect.corners();
+            if !corners
+                .iter()
+                .all(|&(x, y)| x.abs() <= naves_core::flat::LIMIT && y.abs() <= naves_core::flat::LIMIT)
+            {
+                continue;
+            }
+            let mut low = (f64::INFINITY, f64::INFINITY);
+            let mut high = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+            for &(x, y) in &corners {
+                low = (low.0.min(x), low.1.min(y));
+                high = (high.0.max(x), high.1.max(y));
+            }
+            for cx in homes_cell(low.0)..=homes_cell(high.0) {
+                for cy in homes_cell(low.1)..=homes_cell(high.1) {
+                    cells.entry((cx, cy)).or_default().push((place, rect));
+                }
             }
         }
         Homes { cells }
@@ -5598,6 +5689,36 @@ fn half_at(around: &Surroundings, at: Point) -> Option<f64> {
     clippy::too_many_lines,
     reason = "a developer tool: one measurement of a whole map in one place"
 )]
+/// The surroundings of the models the user put in the map, in map metres, and of nothing else: the objects no generated
+/// one made, and the generated ones an edit replaced. A road, a path or a lot is not among them, and none of them keeps
+/// the ground in front of a door free of its own.
+fn user_models(out: &Generated, edits: &ObjectEdits) -> Surroundings {
+    let replaced: BTreeMap<&ObjectId, &str> = edits
+        .objects
+        .iter()
+        .filter_map(|edit| match &edit.edit {
+            ObjectAction::Replaced { model } => Some((&edit.object, model.as_str())),
+            _ => None,
+        })
+        .collect();
+    let outlines: Vec<Vec<Point>> = out
+        .objects
+        .iter()
+        .zip(&out.footprints)
+        .filter(|(object, _)| by_the_user(object, &replaced))
+        .map(|(_, outline)| outline.clone())
+        .collect();
+    area_surroundings(&[], &[], &outlines)
+}
+
+/// Whether `object` is a model the user put: one no generated object made, or one an edit gave another model.
+fn by_the_user(object: &PlacedObject, replaced: &BTreeMap<&ObjectId, &str>) -> bool {
+    match object.id.as_ref() {
+        None => true,
+        Some(id) => replaced.get(id) == Some(&object.model.as_str()),
+    }
+}
+
 fn judge(dir: &Path, pictures: Option<&Path>, names: &[String]) -> Result<()> {
     let project = Project::load(dir)?;
     let tools = Tools::locate()?;
@@ -5701,13 +5822,14 @@ fn judge(dir: &Path, pictures: Option<&Path>, names: &[String]) -> Result<()> {
 
     // what the build would tell of the buildings it placed, worked out here and not by a second build
     let pads = pads_moved(&out.heightmap, &built.heightmap, &built.buildings);
+    let placed_models = user_models(&out, &ObjectEdits::load(dir)?);
     let found = findings(&FindingsInput {
         plan,
         sites,
         built: &built,
         faults: &faults,
         around,
-        placed: around,
+        placed: &placed_models,
         pads: &pads,
         user: &user,
         map_m: project.map_size_m(),
@@ -6374,7 +6496,7 @@ fn write_town(
         .filter(|shape| shape.kind == KeepKind::Lot)
     {
         if let Outline::Ring { outer, .. } = &shape.outline
-            && outer.first().is_some_and(|point| on(*point))
+            && ring_comes_in(low, high, outer)
         {
             writeln!(
                 svg,
@@ -6390,7 +6512,7 @@ fn write_town(
         .filter(|shape| shape.kind == KeepKind::WaterBank)
     {
         match &shape.outline {
-            Outline::Ring { outer, .. } if outer.first().is_some_and(|point| on(*point)) => {
+            Outline::Ring { outer, .. } if ring_comes_in(low, high, outer) => {
                 writeln!(
                     svg,
                     r#"<polygon points="{}" fill="{WATER_FILL}"/>"#,
@@ -6398,7 +6520,7 @@ fn write_town(
                 )?;
             }
             Outline::Strip { line, half_m } => {
-                if !line.first().is_some_and(|point| on(*point)) {
+                if !polyline_comes_in(low, high, line) {
                     continue;
                 }
                 let mut path = String::new();
@@ -6694,6 +6816,121 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_what_the_user_put_keeps_the_ground_before_a_door_free() {
+        let id: ObjectId = "road/1:1-5/4".parse().expect("an object id");
+        let object = |id: Option<ObjectId>, model: &str| PlacedObject {
+            id,
+            model: model.to_string(),
+            x: 0.0,
+            y: 0.0,
+            yaw: 0.0,
+            scale: 1.0,
+        };
+        let model = "DZ/roads/road.p3d";
+        let replaced = BTreeMap::from([(&id, model)]);
+        // a model the user placed stands on no generated object, so it is one of the user's
+        assert!(by_the_user(&object(None, model), &replaced));
+        // a generated object the user did not touch is none, and it keeps no ground free in front of a door
+        assert!(!by_the_user(&object(Some(id.clone()), "DZ/tracks/track.p3d"), &replaced));
+        // one an edit gave another model is the user's
+        assert!(by_the_user(&object(Some(id.clone()), model), &replaced));
+    }
+
+    #[test]
+    fn a_shape_that_crosses_the_picture_is_drawn_in_it() {
+        let (low, high) = ((0.0, 0.0), (100.0, 100.0));
+        // a river from the west to the east, both of its ends outside the picture
+        assert!(line_comes_in(low, high, (-50.0, 50.0), (150.0, 50.0)));
+        // one across a corner
+        assert!(line_comes_in(low, high, (-50.0, -50.0), (150.0, 150.0)));
+        // one that passes beside the picture stays out, and one wholly inside is in it
+        assert!(!line_comes_in(low, high, (-50.0, 150.0), (150.0, 150.0)));
+        assert!(line_comes_in(low, high, (10.0, 10.0), (20.0, 20.0)));
+        // a lake around the whole picture is in it, although no corner of it is
+        let held = [
+            (-50.0, -50.0),
+            (150.0, -50.0),
+            (150.0, 150.0),
+            (-50.0, 150.0),
+        ];
+        assert!(ring_comes_in(low, high, &held));
+        // one beside the picture is not, and a lot crossing it is, without a corner inside
+        let beside = [(150.0, 0.0), (200.0, 0.0), (200.0, 20.0), (150.0, 20.0)];
+        assert!(!ring_comes_in(low, high, &beside));
+        let across = [(-50.0, 10.0), (150.0, 10.0), (150.0, 30.0), (-50.0, 30.0)];
+        assert!(ring_comes_in(low, high, &across));
+        // a strip of water along the picture is in it, one beside it is not
+        assert!(polyline_comes_in(
+            low,
+            high,
+            &[(-10.0, 20.0), (110.0, 20.0), (110.0, 40.0)]
+        ));
+        assert!(!polyline_comes_in(
+            low,
+            high,
+            &[(-10.0, -20.0), (110.0, -20.0)]
+        ));
+    }
+
+    #[test]
+    fn a_building_is_found_by_its_walls_and_not_by_its_middle() {
+        let room = Rect {
+            centre: (85.0, 20.0),
+            along: (1.0, 0.0),
+            half: (10.0, 4.0),
+        };
+        // its middle is two cells of 40 m away from the question, its west wall only 36 m
+        let homes = Homes::new(&[(3, room)]);
+        assert_eq!(homes.near((39.0, 20.0)), Some(3));
+        // and one whose walls are out of reach is none
+        let far = Rect {
+            centre: (200.0, 20.0),
+            ..room
+        };
+        let homes = Homes::new(&[(3, far)]);
+        assert_eq!(homes.near((39.0, 20.0)), None);
+    }
+
+    #[test]
+    fn a_cut_stretch_reports_the_metres_it_loses() {
+        let length = 100.0;
+        assert!((changed_m(length, &Extent::Remove) - 100.0).abs() < 1e-9);
+        // a 100 m stretch cut to the first 30 m loses the 70 m behind them
+        let head = Extent::Cut {
+            from_m: 0.0,
+            to_m: 30.0,
+        };
+        assert!((changed_m(length, &head) - 70.0).abs() < 1e-9);
+        // a piece out of the middle loses both ends
+        let middle = Extent::Cut {
+            from_m: 10.0,
+            to_m: 90.0,
+        };
+        assert!((changed_m(length, &middle) - 20.0).abs() < 1e-9);
+        // a part that holds more than the stretch is no loss of its own
+        let beyond = Extent::Cut {
+            from_m: -10.0,
+            to_m: 120.0,
+        };
+        assert!((changed_m(length, &beyond) - 0.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_wall_is_measured_to_the_edge_of_the_street_in_real_metres() {
+        let room = Rect {
+            centre: (0.0, 0.0),
+            along: (1.0, 0.0),
+            half: (4.0, 3.0),
+        };
+        // the centre line 50 real metres east of the middle of the house, 3.5 map metres to each side
+        let at_1_to_1 = wall_to_street_edge(&room, (50.0, 0.0), 3.5, 1.0);
+        assert!((at_1_to_1 - 42.5).abs() < 1e-9, "{at_1_to_1}");
+        // on a map at 1:2 the same half width is 7 real metres, so a wall 46 real metres off the line is 39 from it
+        let at_1_to_2 = wall_to_street_edge(&room, (25.0, 0.0), 3.5, 0.5);
+        assert!((at_1_to_2 - 39.0).abs() < 1e-9, "{at_1_to_2}");
+    }
+
+    #[test]
     fn a_house_is_over_a_road_by_the_width_of_the_road_beside_it() {
         // a street 3 m to each side with a junction of 6 m at its end, and a bridge, which keeps no strip
         let strip = |line: Vec<Point>, half_m: f64| KeptShape {
@@ -6986,5 +7223,25 @@ mod tests {
         assert_eq!(Figure::at_most_s("x", 19.9, 20.0).met, Some(true));
         assert_eq!(Figure::at_most_s("x", 20.4, 20.0).met, Some(false));
         assert_eq!(Figure::plain("x", "y").met, None);
+    }
+
+    #[test]
+    fn a_pair_parts_at_a_distance_below_its_own() {
+        let group = Group {
+            kind: GroupKind::Farm,
+            members: vec![0, 1],
+        };
+        let pairs = [
+            (3.0, &group, "a", "b"),
+            (5.0, &group, "c", "d"),
+            (7.0, &group, "e", "f"),
+        ];
+        // just below the largest distance of the three, only the pair that stands that far apart parts
+        let parted = parting(&pairs, 6.9);
+        assert_eq!(parted.len(), 1, "{parted:?}");
+        assert_eq!(parted.first().map(|(was, ..)| *was), Some(7.0));
+        // above every one of them nothing parts, and below every one of them all do
+        assert!(parting(&pairs, 7.1).is_empty());
+        assert_eq!(parting(&pairs, 2.9).len(), 3);
     }
 }
