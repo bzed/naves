@@ -11855,13 +11855,15 @@ pub(crate) fn generate_in_pool(
             let names = way_names(&read, osm_data.as_deref());
             found.changed_roads(&read.changes, &names)
         });
-        cut_driveways(&mut read.features, &read.changes);
         plan = Some(made);
     }
-    // the changes of a plan that is placed by the caller ([`generate_changed`])
+    // the changes of a plan that is placed by the caller ([`generate_changed`]), behind those of the stage's own plan
     if let Some(changes) = given {
         read.changes.merge(changes);
-        cut_driveways(&mut read.features, changes);
+    }
+    // once, with what both say: a second cut would measure its metres on a driveway that is shorter already
+    if prepared.is_some() || given.is_some() {
+        cut_driveways(&mut read.features, &read.changes);
     }
     // the ground edits come before the roads, which are fitted on that ground and do not change those shapes
     let way_exists = |id: ElementId| id.raw().is_some_and(|raw| read.way_ids.contains(&raw));
