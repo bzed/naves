@@ -4135,6 +4135,61 @@ fn the_only_way_to_two_paths_that_lead_to_houses_stays_beside_its_road() {
 }
 
 #[test]
+fn the_arms_of_a_fork_between_three_parts_of_the_network_stay() {
+    // three roads no other road joins, and a fork of three paths between them: the first arm runs beside its own road,
+    // but it is the only way from there to the others, also where the place has more paths than it may have
+    let a: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let b: OwnWay = (
+        41,
+        TERTIARY,
+        vec![3, 4],
+        vec![(160.0, -160.0), (600.0, -160.0)],
+    );
+    let c: OwnWay = (
+        42,
+        TERTIARY,
+        vec![5, 6],
+        vec![(200.0, -200.0), (600.0, -200.0)],
+    );
+    let to_a: OwnWay = (
+        50,
+        FOOTWAY,
+        vec![7, 8, 9],
+        vec![(0.0, 0.0), (0.0, -10.0), (160.0, -10.0)],
+    );
+    let to_b: OwnWay = (
+        51,
+        FOOTWAY,
+        vec![9, 3],
+        vec![(160.0, -10.0), (160.0, -160.0)],
+    );
+    let to_c: OwnWay = (
+        52,
+        FOOTWAY,
+        vec![9, 5],
+        vec![(160.0, -10.0), (200.0, -200.0)],
+    );
+    let near: Vec<(f64, f64)> = (row_houses(-20.0, 200.0, 20.0, 24.0).into_iter())
+        .chain((1..=8).map(|n| (130.0, -24.0 * f64::from(n))))
+        .collect();
+    let ways = [a, b, c, to_a, to_b, to_c];
+    let case = case_at(&HALF, &ways, &near);
+    let changes = case.dead_ends_and_paths();
+    for stays in [50, 51, 52] {
+        assert!(!Case::path_gone(&changes, stays), "{stays}: {changes:?}");
+    }
+    // houses 60 m from the paths: in reality they are nobody's, on the map they fill the room of the place
+    let far: Vec<(f64, f64)> = (0..12).map(|n| (20.0 * f64::from(n), 60.0)).collect();
+    let case = case_at(&HALF, &ways, &far);
+    let graph = case.graph();
+    let mut changes = RoadChanges::default();
+    case.everything(&graph, &mut changes);
+    for stays in [50, 51, 52] {
+        assert!(!Case::path_gone(&changes, stays), "{stays}: {changes:?}");
+    }
+}
+
+#[test]
 fn three_paths_from_three_roads_to_one_place_stay() {
     // each of them ends where the others do and at a road: none of them is a dead end
     let road: OwnWay = (

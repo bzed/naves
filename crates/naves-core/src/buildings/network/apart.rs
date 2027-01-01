@@ -363,20 +363,21 @@ pub fn apart_paths(
         1.0,
     );
     let mut stays: BTreeSet<usize> = BTreeSet::new();
+    let here = meetings(&ways);
     let mut gone: BTreeSet<usize> = BTreeSet::new();
     for (k, way) in ways.iter().enumerate() {
         let beside: f64 = (way.at.iter())
             .filter_map(|&i| Some(beside_staying(features.get(i)?, i, &roads, &paths, &stays)))
             .sum();
         // a way that leaves the place stays, and so do the only way between two parts of the network and a dead end that
-        // is still here; of the others the ones go that run mostly beside a road or another path that stays, unless a path
-        // that hangs on them would lose its last way to a road
+        // is still here; of the others the ones go that run mostly beside a road or another path that stays, unless what
+        // they join would fall apart without them
         if way.total > 0.0
             && 2.0 * within(way) >= way.total
             && !way.connects()
             && way.joined > 1
             && beside >= PATH_SHARE * way.total
-            && !cuts_off(&ways, &gone, k)
+            && held_together(&ways, &here, &gone, k).len() <= 1
         {
             gone.insert(k);
             for f in way.at.iter().filter_map(|&i| features.get(i)) {
@@ -388,35 +389,66 @@ pub fn apart_paths(
     }
 }
 
-/// Whether a path that meets the way `at` reaches a road only over it: the ways `gone` are no help any more.
-fn cuts_off(ways: &[JoinedPath], gone: &BTreeSet<usize>, at: usize) -> bool {
+/// The ways at every node where paths meet.
+fn meetings(ways: &[JoinedPath]) -> BTreeMap<i64, Vec<usize>> {
     let mut here: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
     for (k, way) in ways.iter().enumerate() {
-        if k != at && !gone.contains(&k) {
-            for &node in &way.met {
-                here.entry(node).or_default().push(k);
-            }
+        for &node in &way.met {
+            here.entry(node).or_default().push(k);
         }
     }
-    let beside = |k: usize| {
-        (ways.get(k).into_iter())
-            .flat_map(|way| &way.met)
+    here
+}
+
+/// What the way `at` holds together: what it touches, as the groups that are left without it, each by the parts of the
+/// road network in it. A group without one is of paths that reach no road any more. The ways `gone` join nothing.
+fn held_together(
+    ways: &[JoinedPath],
+    here: &BTreeMap<i64, Vec<usize>>,
+    gone: &BTreeSet<usize>,
+    at: usize,
+) -> Vec<BTreeSet<usize>> {
+    let Some(way) = ways.get(at) else {
+        return Vec::new();
+    };
+    let beside = |way: &JoinedPath| -> Vec<usize> {
+        (way.met.iter())
             .filter_map(|node| here.get(node))
             .flatten()
             .copied()
+            .filter(|k| *k != at && !gone.contains(k))
+            .collect()
     };
-    // the ways that reach a road without `at`, from the roads on
-    let mut reached: BTreeSet<usize> = BTreeSet::new();
-    let mut next: Vec<usize> = (ways.iter().enumerate())
-        .filter(|&(k, way)| k != at && !gone.contains(&k) && !way.parts.is_empty())
-        .map(|(k, _)| k)
+    let mut groups: Vec<BTreeSet<usize>> = (way.parts.iter())
+        .filter(|of| !of.is_empty())
+        .cloned()
         .collect();
-    while let Some(k) = next.pop() {
-        if reached.insert(k) {
-            next.extend(beside(k));
+    // the paths that hang together at each of its nodes
+    let mut seen: BTreeSet<usize> = BTreeSet::new();
+    for first in beside(way) {
+        if seen.contains(&first) {
+            continue;
         }
+        let mut of: BTreeSet<usize> = BTreeSet::new();
+        let mut next = vec![first];
+        while let Some(k) = next.pop() {
+            if let Some(other) = ways.get(k).filter(|_| seen.insert(k)) {
+                of.extend(other.parts.iter().flatten());
+                next.extend(beside(other));
+            }
+        }
+        groups.push(of);
     }
-    beside(at).any(|k| !reached.contains(&k))
+    // two groups at one part of the network are one
+    let mut left: Vec<BTreeSet<usize>> = Vec::new();
+    for mut group in groups {
+        let (same, others): (Vec<_>, Vec<_>) =
+            left.into_iter().partition(|one| !one.is_disjoint(&group));
+        group.extend(same.into_iter().flatten());
+        left = others;
+        left.push(group);
+    }
+    left
 }
 
 /// One way of the footpaths of a place: the ways of OpenStreetMap that run on into each other, and what that way
@@ -443,6 +475,19 @@ impl JoinedPath {
         matches!(self.parts.as_slice(), [one, other]
             if !one.is_empty() && !other.is_empty() && one.is_disjoint(other))
     }
+}
+
+/// The paths of `ways` that are the only way between two parts of the road network, alone or as an arm of a fork.
+fn required_paths(ways: &[JoinedPath]) -> BTreeSet<usize> {
+    let here = meetings(ways);
+    let none = BTreeSet::new();
+    (ways.iter().enumerate())
+        .filter(|&(k, way)| {
+            let parts = held_together(ways, &here, &none, k);
+            way.connects() || parts.iter().filter(|of| !of.is_empty()).count() > 1
+        })
+        .flat_map(|(_, way)| way.at.iter().copied())
+        .collect()
 }
 
 /// The ways that the footpaths `list` make together, the longest first. Two footpaths are one way when the one ends where
@@ -621,12 +666,7 @@ pub fn few_paths(
     );
     // a path that is the only way between two parts of the network stays, whatever the place has room for: it counts
     // against what a place may have, and the free paths get what is left
-    let mut required: BTreeSet<usize> = BTreeSet::new();
-    for way in joined_paths(features, &judged, &roads, &parts_of(graph)) {
-        if way.connects() {
-            required.extend(way.at.iter().copied());
-        }
-    }
+    let required = required_paths(&joined_paths(features, &judged, &roads, &parts_of(graph)));
     let mut nodes: BTreeSet<i64> = (features.iter().enumerate())
         .filter(|(i, f)| is_path(f) && stays(f, out) && !judged.contains(i))
         .flat_map(|(_, f)| f.nodes.iter().copied())
