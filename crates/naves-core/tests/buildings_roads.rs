@@ -4044,6 +4044,85 @@ fn a_footpath_of_two_ways_that_ends_at_nothing_goes_whole() {
 }
 
 #[test]
+fn a_spur_goes_and_the_way_it_hangs_on_stays() {
+    // three ways meet at node 7: two make the only way between two parts of the network, the third forks
+    // into two that lead to nothing
+    let west: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-200.0, 0.0), (0.0, 0.0)]);
+    let east: OwnWay = (41, TERTIARY, vec![3, 4], vec![(400.0, 0.0), (600.0, 0.0)]);
+    let one: OwnWay = (50, FOOTWAY, vec![2, 7], vec![(0.0, 0.0), (200.0, 0.0)]);
+    let two: OwnWay = (51, FOOTWAY, vec![7, 3], vec![(200.0, 0.0), (400.0, 0.0)]);
+    // the fork and the two ends are more than 40 m from every house
+    let spur: OwnWay = (52, FOOTWAY, vec![7, 8], vec![(200.0, 0.0), (200.0, -28.0)]);
+    let on: OwnWay = (
+        53,
+        FOOTWAY,
+        vec![8, 9, 10, 11],
+        vec![
+            (200.0, -28.0),
+            (230.0, -10.0),
+            (260.0, -10.0),
+            (260.0, -28.0),
+        ],
+    );
+    let and: OwnWay = (
+        54,
+        FOOTWAY,
+        vec![8, 12, 13, 14],
+        vec![
+            (200.0, -28.0),
+            (170.0, -10.0),
+            (140.0, -10.0),
+            (140.0, -28.0),
+        ],
+    );
+    let houses: Vec<(f64, f64)> = (0..=13).map(|n| (30.0 * f64::from(n), 20.0)).collect();
+    let case = case_at(&HALF, &[west, east, one, two, spur, on, and], &houses);
+    let graph = case.graph();
+    let mut everything = RoadChanges::default();
+    case.everything(&graph, &mut everything);
+    for changes in [case.dead_ends_and_paths(), everything] {
+        for stays in [50, 51] {
+            assert!(!Case::path_gone(&changes, stays), "{stays}: {changes:?}");
+        }
+        for goes in [52, 53, 54] {
+            assert!(Case::path_gone(&changes, goes), "{goes}: {changes:?}");
+        }
+    }
+}
+
+#[test]
+fn three_paths_from_three_roads_to_one_place_stay() {
+    // each of them ends where the others do and at a road: none of them is a dead end
+    let road: OwnWay = (
+        40,
+        TERTIARY,
+        vec![1, 2, 3, 4, 5],
+        vec![
+            (0.0, 0.0),
+            (200.0, 0.0),
+            (400.0, 0.0),
+            (400.0, 300.0),
+            (0.0, 300.0),
+        ],
+    );
+    let back: OwnWay = (41, TERTIARY, vec![5, 1], vec![(0.0, 300.0), (0.0, 0.0)]);
+    let south: OwnWay = (50, FOOTWAY, vec![2, 9], vec![(200.0, 0.0), (200.0, 150.0)]);
+    let north: OwnWay = (51, FOOTWAY, vec![9, 5], vec![(200.0, 150.0), (0.0, 300.0)]);
+    let east: OwnWay = (
+        52,
+        FOOTWAY,
+        vec![9, 4],
+        vec![(200.0, 150.0), (400.0, 300.0)],
+    );
+    let houses: Vec<(f64, f64)> = (0..=14).map(|n| (230.0, 20.0 * f64::from(n))).collect();
+    let case = case_at(&HALF, &[road, back, south, north, east], &houses);
+    let changes = case.dead_ends_and_paths();
+    for stays in [50, 51, 52] {
+        assert!(!Case::path_gone(&changes, stays), "{stays}: {changes:?}");
+    }
+}
+
+#[test]
 fn a_path_that_is_the_only_way_between_two_parts_stays_over_the_room_too() {
     // the connector of the test above, with the houses 60 real metres from it: at 1:2 they lie 30 map metres away, so
     // it fills their room as the metre count sees it while it counts for none of their paths in reality. It is still the
