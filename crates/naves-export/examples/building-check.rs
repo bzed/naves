@@ -5085,7 +5085,7 @@ fn band_of(metres: f64) -> usize {
 
 /// What one village or one town came to: its name, its group, and the figures of design 6.4 and 8.
 struct Settled {
-    /// The name of the place inside it, or a dash where none lies in it.
+    /// The name of the place inside it, or its middle on the map, `x,y`, where none lies in it.
     name: String,
     /// Its group in [`BuildingPlan::groups`].
     group: usize,
@@ -5142,9 +5142,13 @@ fn settled(
             .sum();
         let (named, _) = group_places(sites, group, &project.scale, places);
         out.push(Settled {
-            name: named
-                .first()
-                .map_or_else(|| "-".to_string(), |place| place.name.clone()),
+            name: named.first().map_or_else(
+                || {
+                    let at = middle_of(sites, group);
+                    format!("{:.0},{:.0}", at.0, at.1)
+                },
+                |place| place.name.clone(),
+            ),
             group: number,
             read: group.members.len(),
             chosen: group
@@ -6384,7 +6388,10 @@ fn write_towns(
                 place.name.clone(),
                 (place.at.0 * horizontal, place.at.1 * horizontal),
             )),
-            None => eprintln!("no place called {name} on this map"),
+            None => match name.split_once(',').map(|(x, y)| (x.parse(), y.parse())) {
+                Some((Ok(x), Ok(y))) => views.push((format!("at {x:.0} {y:.0}"), (x, y))),
+                _ => eprintln!("no place called {name} on this map"),
+            },
         }
     }
     let mut villages: Vec<&Settled> = settlements
