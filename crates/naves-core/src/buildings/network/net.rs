@@ -1034,11 +1034,18 @@ fn begin_a_street(
     } else {
         get(&net.length, i) - behind
     };
-    net.keep_to(i, node, at);
+    lay_to(net, near, i, node, at);
     came.extend(net.stays(i).then_some(i));
     ways.begin_at(net, net.nodes_of(&came));
     town.wants.took(&came);
     near.took(net, &came);
+}
+
+/// [`Net::keep_to`] for a road laid while the places grow: also what is only a part of it keeps its free ground against
+/// the streets of the places after this one.
+fn lay_to(net: &mut Net<'_>, near: &mut Close, i: usize, node: usize, at: f64) {
+    net.keep_to(i, node, at);
+    near.took(net, &[i]);
 }
 
 /// The streets that stay, to ask whether another one runs too close.
@@ -1354,5 +1361,101 @@ impl Town {
             }
         }
         found
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "a test fails loudly")]
+mod tests {
+    use super::*;
+    use crate::features::{Feature, Source, classify};
+    use crate::roadnet::build_graph;
+
+    /// The graph of ways with their nodes and places, each a residential street.
+    fn graph(ways: &[(i64, &[(i64, Point)], bool)]) -> RoadGraph {
+        let features: Vec<Feature> = (ways.iter())
+            .map(|&(id, nodes, round)| {
+                let mut tags = BTreeMap::from([("highway".to_string(), "residential".to_string())]);
+                if round {
+                    tags.insert("junction".to_string(), "roundabout".to_string());
+                }
+                Feature {
+                    id: format!("osm/way/{id}/0"),
+                    way_id: id,
+                    source: Source::Osm,
+                    kind: classify(&tags).unwrap(),
+                    points: nodes.iter().map(|&(_, p)| p).collect(),
+                    nodes: nodes.iter().map(|&(node, _)| node).collect(),
+                }
+            })
+            .collect();
+        build_graph(&features)
+    }
+
+    /// The stretch of a way that is one stretch.
+    fn of_way(net: &Net<'_>, way: i64) -> usize {
+        (net.graph.stretches.iter())
+            .position(|s| crate::roadnet::stretch_ways(&s.id).contains(&way))
+            .unwrap()
+    }
+
+    /// Two streets of 200 m, 20 m from each other.
+    fn two() -> RoadGraph {
+        graph(&[
+            (71, &[(1, (0.0, 0.0)), (2, (0.0, 200.0))], false),
+            (82, &[(3, (20.0, 0.0)), (4, (20.0, 200.0))], false),
+        ])
+    }
+
+    #[test]
+    fn what_stays_of_a_cut_street_keeps_others_off_but_not_itself() {
+        let graph = two();
+        let mut net = Net::new(&graph);
+        let (one, other) = (of_way(&net, 71), of_way(&net, 82));
+        assert!(
+            !Close::new(&net).too_close(&net, &[other]),
+            "nothing stays yet"
+        );
+        set(&mut net.kept, one, Kept::To(150.0));
+        let near = Close::new(&net);
+        assert!(near.too_close(&net, &[other]));
+        assert!(
+            !near.too_close(&net, &[one]),
+            "the rest of the street itself"
+        );
+    }
+
+    #[test]
+    fn the_beginning_of_a_street_keeps_the_later_ones_off() {
+        let graph = two();
+        let mut net = Net::new(&graph);
+        let (one, other) = (of_way(&net, 71), of_way(&net, 82));
+        let mut near = Close::new(&net);
+        let (node, _) = get(&net.ends, one);
+        lay_to(&mut net, &mut near, one, node, 140.0);
+        assert!(!net.stays(one), "only its beginning was laid");
+        assert!(near.too_close(&net, &[other]));
+    }
+
+    #[test]
+    fn a_chain_is_weighed_with_all_that_keeping_it_takes_in() {
+        // a street to a roundabout of two ways, and one on from it
+        let (south, north) = ((0.0, 0.0), (0.0, 40.0));
+        let graph = graph(&[
+            (71, &[(1, (0.0, -100.0)), (2, south)], false),
+            (82, &[(2, south), (5, (20.0, 20.0)), (3, north)], true),
+            (93, &[(3, north), (6, (-20.0, 20.0)), (2, south)], true),
+            (64, &[(3, north), (4, (0.0, 140.0))], false),
+        ]);
+        let mut net = Net::new(&graph);
+        let chain = [of_way(&net, 71), of_way(&net, 82)];
+        let weighed = net.retains(&chain);
+        let mut came = net.keep(&chain);
+        came.sort_unstable();
+        assert_eq!(weighed, came);
+        assert!(
+            came.contains(&of_way(&net, 93)),
+            "the other half of the ring"
+        );
     }
 }
