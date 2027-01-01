@@ -72,14 +72,14 @@ fn node(p: P) -> i64 {
     1 + (of(p.0) + 5_000) * 100_000 + of(p.1) + 5_000
 }
 
-/// A house of 10 m by 8 m in reality with its centre at `centre` of a map at `k` to 1.
-fn house(n: usize, centre: P, building: &str, k: f64) -> Site {
+/// A house of 10 m by 8 m in reality with its centre at `centre`, which is a place of the ground, on a map.
+fn house(n: usize, centre: P, building: &str) -> Site {
     Site {
         id: BuildingId::Way(10_000 + i64::try_from(n).unwrap()),
         rect: Rect {
             centre,
             along: (1.0, 0.0),
-            half: (5.0 * k, 4.0 * k),
+            half: (5.0, 4.0),
         },
         long_m: 10.0,
         area_m2: 80.0,
@@ -107,7 +107,7 @@ impl Case {
         let buildings = houses.iter().map(|&at| (at, "house"));
         let buildings = buildings.chain(churches.iter().map(|&at| (at, "church")));
         let sites = (buildings.enumerate())
-            .map(|(n, (at, what))| house(n, (at.0 * k, at.1 * k), what, k))
+            .map(|(n, (at, what))| house(n, (at.0 * k, at.1 * k), what))
             .collect();
         Case::of(scale, ways, sites)
     }
