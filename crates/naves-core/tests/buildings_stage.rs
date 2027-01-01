@@ -33,6 +33,7 @@ use naves_core::roadnet::{RoadGraph, build_graph, stretch_ways};
 use naves_core::stop::{Stop, Stopped};
 use naves_core::surround::{BuiltLine, Followers, KeepKind, LineKind, Outline, Surroundings};
 use proptest::prelude::*;
+use proptest::test_runner::{FileFailurePersistence, RngSeed};
 
 #[path = "common/buildings.rs"]
 mod buildings;
@@ -2129,6 +2130,14 @@ fn farms_and_singles_stand_as_before() {
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig {
+        rng_seed: RngSeed::Fixed(20_270_101),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
+            "tests/proptest-regressions/buildings-stage.txt",
+        ))),
+        ..ProptestConfig::default()
+    })]
+
     /// Whatever small town the stage is given, and in whatever order its sites come: the same buildings stand, the same
     /// ones are dropped, and nothing of them is wrong (design 6.7, rules 1, 2 and 4).
     #[test]

@@ -27,6 +27,7 @@ use naves_core::heightmap::Heightmap;
 use naves_core::roadnet::{RoadGraph, Stretch, build_graph};
 use naves_core::surround::{BuiltLine, Followers, KeepKind, LineKind, Outline, Surroundings};
 use proptest::prelude::*;
+use proptest::test_runner::{FileFailurePersistence, RngSeed};
 
 #[path = "common/buildings.rs"]
 mod buildings;
@@ -1177,7 +1178,10 @@ fn a_palace_stands_beside_a_street() {
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 16,
-        failure_persistence: None,
+        rng_seed: RngSeed::Fixed(20_270_102),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
+            "tests/proptest-regressions/buildings-street.txt",
+        ))),
         ..ProptestConfig::default()
     })]
 
