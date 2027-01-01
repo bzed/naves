@@ -363,18 +363,22 @@ pub fn apart_paths(
         1.0,
     );
     let mut stays: BTreeSet<usize> = BTreeSet::new();
-    for way in ways {
+    let mut gone: BTreeSet<usize> = BTreeSet::new();
+    for (k, way) in ways.iter().enumerate() {
         let beside: f64 = (way.at.iter())
             .filter_map(|&i| Some(beside_staying(features.get(i)?, i, &roads, &paths, &stays)))
             .sum();
         // a way that leaves the place stays, and so do the only way between two parts of the network and a dead end that
-        // is still here; of the others the ones go that run mostly beside a road or another path that stays
+        // is still here; of the others the ones go that run mostly beside a road or another path that stays, unless a path
+        // that hangs on them would lose its last way to a road
         if way.total > 0.0
-            && 2.0 * within(&way) >= way.total
+            && 2.0 * within(way) >= way.total
             && !way.connects()
             && way.joined > 1
             && beside >= PATH_SHARE * way.total
+            && !cuts_off(&ways, &gone, k)
         {
+            gone.insert(k);
             for f in way.at.iter().filter_map(|&i| features.get(i)) {
                 out.driveways.insert(f.id.clone(), Extent::Remove);
             }
@@ -382,6 +386,37 @@ pub fn apart_paths(
             stays.extend(way.at.iter().copied());
         }
     }
+}
+
+/// Whether a path that meets the way `at` reaches a road only over it: the ways `gone` are no help any more.
+fn cuts_off(ways: &[JoinedPath], gone: &BTreeSet<usize>, at: usize) -> bool {
+    let mut here: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (k, way) in ways.iter().enumerate() {
+        if k != at && !gone.contains(&k) {
+            for &node in &way.met {
+                here.entry(node).or_default().push(k);
+            }
+        }
+    }
+    let beside = |k: usize| {
+        (ways.get(k).into_iter())
+            .flat_map(|way| &way.met)
+            .filter_map(|node| here.get(node))
+            .flatten()
+            .copied()
+    };
+    // the ways that reach a road without `at`, from the roads on
+    let mut reached: BTreeSet<usize> = BTreeSet::new();
+    let mut next: Vec<usize> = (ways.iter().enumerate())
+        .filter(|&(k, way)| k != at && !gone.contains(&k) && !way.parts.is_empty())
+        .map(|(k, _)| k)
+        .collect();
+    while let Some(k) = next.pop() {
+        if reached.insert(k) {
+            next.extend(beside(k));
+        }
+    }
+    beside(at).any(|k| !reached.contains(&k))
 }
 
 /// One way of the footpaths of a place: the ways of OpenStreetMap that run on into each other, and what that way
@@ -395,6 +430,8 @@ struct JoinedPath {
     parts: Vec<BTreeSet<usize>>,
     /// Its ends that touch no road and no other path.
     loose: Vec<Point>,
+    /// Its nodes on another path, where no road is.
+    met: BTreeSet<i64>,
     /// The places where it is joined to something: its ends at a road and its nodes on another path.
     joined: usize,
 }
@@ -469,6 +506,7 @@ fn joined_paths(
                 total: 0.0,
                 parts: Vec::new(),
                 loose: Vec::new(),
+                met: BTreeSet::new(),
                 joined: 0,
             };
             // the nodes where another path meets it, and those where two paths of its own run on into each other
@@ -497,6 +535,7 @@ fn joined_paths(
                 }
             }
             way.joined = at_roads + met.len();
+            way.met = met;
             way
         })
         .collect();

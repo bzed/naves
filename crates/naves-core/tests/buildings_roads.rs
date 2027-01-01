@@ -4091,6 +4091,50 @@ fn a_spur_goes_and_the_way_it_hangs_on_stays() {
 }
 
 #[test]
+fn the_only_way_to_two_paths_that_lead_to_houses_stays_beside_its_road() {
+    // a path runs 10 map metres beside the main road and forks; both branches end at a house. It is a second way of the
+    // road, but without it the branches would hang on nothing
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let stem: OwnWay = (
+        50,
+        FOOTWAY,
+        vec![3, 4, 5],
+        vec![(0.0, 0.0), (0.0, -10.0), (160.0, -10.0)],
+    );
+    let one: OwnWay = (
+        51,
+        FOOTWAY,
+        vec![5, 6],
+        vec![(160.0, -10.0), (160.0, -40.0)],
+    );
+    let two: OwnWay = (
+        52,
+        FOOTWAY,
+        vec![5, 7],
+        vec![(160.0, -10.0), (200.0, -40.0)],
+    );
+    let mut houses = row_houses(-20.0, 200.0, 20.0, 24.0);
+    houses.extend([(160.0, -50.0), (200.0, -50.0)]);
+    let case = case_at(
+        &HALF,
+        &[main.clone(), stem.clone(), one.clone(), two.clone()],
+        &houses,
+    );
+    let changes = case.dead_ends_and_paths();
+    for stays in [50, 51, 52] {
+        assert!(!Case::path_gone(&changes, stays), "{stays}: {changes:?}");
+    }
+    // with a way of its own from the fork to the road the one beside it is a double again
+    let other: OwnWay = (53, FOOTWAY, vec![5, 8], vec![(160.0, -10.0), (160.0, 0.0)]);
+    let case = case_at(&HALF, &[main, stem, one, two, other], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert!(Case::path_gone(&changes, 50), "{changes:?}");
+    for stays in [51, 52, 53] {
+        assert!(!Case::path_gone(&changes, stays), "{stays}: {changes:?}");
+    }
+}
+
+#[test]
 fn three_paths_from_three_roads_to_one_place_stay() {
     // each of them ends where the others do and at a road: none of them is a dead end
     let road: OwnWay = (
