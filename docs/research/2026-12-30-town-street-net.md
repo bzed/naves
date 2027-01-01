@@ -177,13 +177,23 @@ The second region is the foreland at Traunstein, flat and dense; its pictures we
 scale, the more of a place its through roads take: at 1:3 three times their real share. 1:3 reads a larger part of the
 country, so its figures are of other places.
 
+**A third region, run in the review** and seen by nobody before: the dry south-east of Gran Canaria (16.4 km around Arinaga and
+Ingenio, 1:2, 21 towns and 159 villages; towns on a grid, terraced houses wall to wall). Towns have 1.15 times the
+streets of their reality at the median (1.04 to 1.25 between 10 % and 90 %, 2 of 21 over 1.25), villages 1.22 times;
+85 % of the farms and hamlets and 113 of 121 points of interest stand, 76 % of the houses are square to their street,
+9 of 21 towns cover 14 to 17 %, no fault, no overlap, no building over a road, `place` 12.0 s. It had one loose street:
+the lane of a car park that the data join to a footway only. It stayed as the only street of its place although a road
+runs through it, and is repaired.
+
 ### 6.3 What is still wrong
 
 - **Villages with one through road.** At 1:2 a place has a quarter of the ground and half of the road, so a through road
   alone is twice its real share. The limit then leaves nothing: 59 of 89 villages and 5 of 19 towns get no street for
   their houses, and a quarter that hung on a side street goes with it. In the worst village about 40 houses on a slope
   are gone that way, and 4.5 % of the ground is covered. Another limit for such places, e.g. one street of houses beside
-  the through road, is a decision and not a repair.
+  the through road, is a decision and not a repair. Tried in the review: one street of at most half the metres of reality
+  for every place that got none brings 8 more standing buildings in all villages together (472 to 480) and puts 9 more
+  villages over 1.25 times reality (60 to 69 of 89), so the limit stays.
 - **The ground decides more than the room.** Berchtesgaden is to cover 15.5 % and covers 9.2 %: slopes at 1:2 are as
   steep as in reality under houses of full size, and the reserve falls to the same slopes.
 - **Square to the street 69 %.** Of the 198 that are not, 109 stand square to the street they belong to and nearer to

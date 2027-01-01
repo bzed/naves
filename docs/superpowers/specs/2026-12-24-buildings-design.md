@@ -248,7 +248,7 @@ The plan hands a list to the road stage, applied before the clean-up:
       streets; (c) every farm beside the place and every landmark gets **one** connection, no further than to its own place; (d) the place grows by the street with the most ground of houses per metre of new street, one that
       closes a loop before a dead end, until it has 1.15 times the metres of street per hectare **of its own reality**. A street that would leave less than 30 m, two rows of houses back to back, to one
       that stays is passed over. Where no whole street fits and the place has less than in reality, it gets the beginning of one.
-      A bridge or a tunnel goes with the only street behind it. A street no road leads to goes; only where no street of a place leads anywhere, its longest one is what the others are joined to.
+      A bridge or a tunnel goes with the only street behind it. A street no road leads to goes; only where no road near a place leads anywhere, its longest street is what the others are joined to.
    2. **The houses** follow the net (6.4): an ordinary main building is chosen only at a street that stays.
    3. **Dead ends**: a dead end of a small street goes, or is cut back to the last building it serves, when no chosen building has it as its nearest street — again
       until nothing changes. A dead end that leads to a lot, a landmark, a bridge, a level crossing, a road leaving the place or the edge of the map stays.

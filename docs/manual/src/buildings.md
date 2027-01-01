@@ -107,6 +107,11 @@ at another place along the same street, up to 60 m from its foot, and then as a 
 takes it does it go. What no street takes — a main building more than 40 m from the edge of a road, or one whose street
 was not built — stands in the **yard** of its block, up to 60 m from its place.
 
+**At a scale under 1:1** the streets of the place are fewer (see [below](#what-else-changes-on-the-map)), and an ordinary house stands at a
+street that stays or not at all: none stands in a yard. A house whose street went may stand at the next one, up to 60 m
+on the map from its place. Where a chosen house finds no ground, a smaller one that the density had left out stands
+instead.
+
 An **outbuilding** — a shed, a garage, a workshop — belongs to the nearest main building of its group that stands,
 within 40 m of it, and stands **behind** that building, on the side away from its road: its walls run with the walls of
 that building, it keeps the same 4 m from it as any two buildings, and no corner of it ever comes nearer to the road than
@@ -137,12 +142,14 @@ build tells you.
 
 - **Farm roads become gravel**: in a farm or a hamlet, the `service` roads and the small streets that end there are laid
   with the game's 6 m gravel pieces. A road that goes on to another place keeps its surface.
-- **Fewer streets where the map is smaller than reality**: at a scale under 1:1 a village or a town has less ground but the same streets, so
-  they lie denser than in reality — at 1:2 twice as many street metres per hectare. Where two streets of a place leave less than 30 m
-  between them, the less important one is left out, also where no house stands in the block between them, and so is a dead end that no
-  building that stands has as its nearest street, and a footpath that runs beside a road or beside another footpath for most of its length.
-  A street beside a landmark stays when no other street comes within 40 m of the landmark. A lane that leaves the place, a street you hold,
-  a street at a lot, a bridge, a tunnel and a level crossing keep theirs. At 1:1 and above nothing of this happens.
+- **Fewer streets where the map is smaller than reality**: at a scale under 1:1 a village or a town has less ground but
+  the same streets, so they would lie denser than in reality — at 1:2 twice as many street metres per hectare. There the
+  build chooses the streets anew. The main roads, the roads that go through and the streets you hold stay, and they stay
+  joined. Every farm and every landmark gets one street to it. Then the place gets the streets with the most houses along
+  them, until it has 1.15 times the street metres per hectare it has in reality. No street runs for long less than 30 m
+  beside another one, and every street that stays leads to a road that leaves the place. The other streets, their
+  driveways and most footpaths are left out. A village whose through road takes all of that gets no other street for its
+  houses. At 1:1 and above nothing of this happens.
 - **Service roads and driveways go with their buildings**: a service road goes unless it serves a building that stands,
   leads to a lot, has a driveway that stays, or joins two roads no other paved road joins; a dead end is cut back to the
   last building it serves. A driveway (a painted path) stays up to a building that stands and **ends at its wall**.
