@@ -421,6 +421,51 @@ fn shuffled<'a>(houses: &[SideHouse<'a>], seed: u64) -> Vec<SideHouse<'a>> {
 
 // ---------------------------------------------------------------- the houses of a side on the ground
 
+/// A house with a door in the middle of its south side and one in the middle of its west side.
+fn shape_two_doors(long: f64, short: f64, depth: f64) -> Shape {
+    let mut one = shape(long, short, depth);
+    one.entrances.push(Entrance {
+        at: (-long / 2.0, 0.0),
+        dir: (-1.0, 0.0),
+        width: 1.2,
+        sill: 0.1,
+        stairs: false,
+        kind: EntranceKind::Door,
+    });
+    one
+}
+
+#[test]
+fn a_side_door_may_not_open_into_the_house_beside_it() {
+    // a row house stands with its west wall at 110 m, and another one wants to stand 1 m east of it: two row houses may
+    // touch, but the door in the west wall of the second needs the two metres before it, which is the first one's ground
+    let bed = straight(190.0);
+    let mut space = bed.space();
+    let front = bed.front(1, &space).expect("a front of the street");
+    let models = [BuildingModel {
+        shape: shape_two_doors(10.0, 8.0, 1.8),
+        ..model("a.p3d", 10.0, 8.0, 1.8)
+    }];
+    let set = ModelSet::new(&models);
+    let standing = footprint(&models[0].shape, (105.0, STREET_Y + 3.5 + AWAY_M + 4.0), 0.0);
+    space.take(standing, &[], true);
+    let houses = [row_house(&models[0], 116.0, 100.0)];
+    let flat = terrain(SIDE_M, CELL_M, |_, _| 0.0);
+    let mut ground = Ground::new(&flat, &free(&flat));
+    let built = place_side(&houses, &front, &mut space, &mut ground, &set);
+    let (centre, yaw) = stood(&built[0]).unwrap_or_else(|| panic!("lost: {:?}", built[0]));
+    let placed = footprint(&models[0].shape, centre, yaw);
+    let doors = fronts(&models[0].shape, centre, yaw);
+    for door in &doors {
+        assert!(
+            push(door, &standing, 0.0).is_none(),
+            "a door keeps its ground free of the house at 110 m: {door:?} meets {standing:?}, the house stands at \
+             {:?}",
+            placed.centre
+        );
+    }
+}
+
 #[test]
 fn a_house_on_good_ground_stands_where_the_row_puts_it() {
     let bed = straight(190.0);

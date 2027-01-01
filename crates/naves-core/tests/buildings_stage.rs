@@ -1644,6 +1644,44 @@ fn a_shed_stands_behind_its_house() {
 }
 
 #[test]
+fn a_shed_stands_behind_a_house_the_user_put() {
+    // nine houses along a street, one of them put by the user where it stands, and a shed whose only main building within
+    // 40 real metres is that one: it stands behind it as behind any other
+    let mut bed = Bed::new();
+    bed.settings.density = 1.0;
+    bed.road(1, "residential", &[(800.0, 1000.0), (1300.0, 1000.0)]);
+    for i in 0..5_i64 {
+        bed.house(1 + i, (860.0 + 25.0 * i as f64, 1014.0), 10.0, 8.0);
+    }
+    bed.house(7, (1010.0, 1014.0), 10.0, 8.0);
+    bed.house(8, (1045.0, 1014.0), 10.0, 8.0);
+    bed.house(9, (1070.0, 1014.0), 10.0, 8.0);
+    bed.house(10, (1095.0, 1014.0), 10.0, 8.0);
+    // it stands 21 m behind the seventh house, and more than 40 m from every other
+    bed.tagged(20, (1010.0, 1035.0), 6.0, 5.0, &[("building", "shed")]);
+    // the seventh house is the one the user put, at the place it stands
+    bed.user.by_id.insert(
+        BuildingId::Way(7),
+        UserSite::Put {
+            at: (1010.0, 1014.0),
+            yaw: 0.0,
+            model: "house.p3d".to_string(),
+        },
+    );
+    let (_, built) = bed.built();
+    let mine = placed(&built, BuildingId::Way(7));
+    assert_eq!(mine.len(), 1, "the user's house stands");
+    assert!(mine[0].by_user, "it is the user's building");
+    let shed = placed(&built, BuildingId::Way(20));
+    assert_eq!(
+        shed.len(),
+        1,
+        "the shed does not stand behind the house the user put: {:?}",
+        why_dropped(&built, BuildingId::Way(20))
+    );
+}
+
+#[test]
 fn a_shed_without_a_standing_house_is_dropped() {
     let mut bed = Bed::new();
     bed.settings.density = 0.9;

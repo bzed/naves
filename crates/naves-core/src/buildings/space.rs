@@ -421,6 +421,22 @@ impl Space {
         })
     }
 
+    /// Whether `rect` meets a building of ours: the ground before an entrance keeps clear of one, also of a building
+    /// that stands where no row of this side placed it.
+    #[must_use]
+    pub fn on_a_building(&self, rect: &Rect) -> bool {
+        self.near(rect).into_iter().any(|i| {
+            matches!(
+                self.parts.get(i),
+                Some(Part::Block {
+                    rect: other,
+                    kind: Obstacle::Building,
+                    ..
+                }) if push(rect, other, 0.0).is_some()
+            )
+        })
+    }
+
     /// Whether the move from `from` to `to` goes over the centre line of a road, from one side of it to the other.
     #[must_use]
     pub fn crosses_road(&self, from: Point, to: Point) -> bool {

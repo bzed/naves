@@ -1507,6 +1507,11 @@ pub(super) fn in_the_way(
             let _ = blockers.insert(Obstacle::Entrance);
         }
     }
+    // the ground before its own doors keeps clear of every building of ours, not only of the ones this side placed: two
+    // row houses may touch, and a door in the shared wall still needs its ground
+    if own.iter().any(|door| space.on_a_building(door)) {
+        let _ = blockers.insert(Obstacle::Entrance);
+    }
     if let Some((point, dir)) = front.at(stand.at_m) {
         let n = front.normal(dir);
         let edge = (

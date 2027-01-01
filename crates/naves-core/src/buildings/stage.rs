@@ -468,6 +468,8 @@ struct GroupPlan<'a> {
     parts: Vec<Part<'a>>,
     /// The houses that may stand where one of its houses finds no place ([`BuildingPlan::reserve`]).
     reserve: Vec<Part<'a>>,
+    /// The main buildings that stand already, put by the user: the outbuildings of the group belong to them too.
+    hosts: Vec<Standing>,
 }
 
 /// One building of a group, with what the placing needs of it.
@@ -533,6 +535,7 @@ impl<'a> Part<'a> {
 }
 
 /// A main building of a group that stands, as the outbuildings of the group need it.
+#[derive(Clone)]
 struct Standing {
     /// Its building, for the ties.
     id: BuildingId,
@@ -814,11 +817,38 @@ fn group_plan<'a>(
             role: chosen.role,
         });
     }
+    let hosts = chosen_here
+        .iter()
+        .filter(|chosen| chosen.role == Role::Main)
+        .filter_map(|chosen| {
+            let site = sites.get(chosen.site)?;
+            stood_put(site, chosen, roads)
+        })
+        .collect();
     GroupPlan {
         kind,
         parts,
         reserve: Vec::new(),
+        hosts,
     }
+}
+
+/// A main building that the user put, as the outbuildings of its group need it: it stands where the user said, and the
+/// place of its site says where around it an outbuilding stood.
+fn stood_put(site: &Site, chosen: &Chosen<'_>, roads: &RoadNear) -> Option<Standing> {
+    let put = chosen.put.as_ref()?;
+    let Some(Built::Model(model)) = chosen.built.as_ref() else {
+        return None;
+    };
+    let shape = &model.shape;
+    let centre = centre_at(shape, put.at, put.yaw);
+    let rect = footprint(shape, centre, put.yaw);
+    Some(Standing {
+        id: site.id,
+        rect,
+        front: roads.way_to(centre).map(|road| wall_towards(&rect, road)),
+        real: site.rect.centre,
+    })
 }
 
 /// The sides of the streets of one village or town while its houses are placed at them.
@@ -1171,7 +1201,7 @@ pub fn place<'a>(input: &PlaceInput<'a>) -> Result<BuildingsBuilt, Stopped> {
         }
         // (a) the houses beside the streets, main roads first and then by their side, each side with a front made anew
         // on the room as it then is (design 6.7, rule 2)
-        let mut stands: Vec<Standing> = Vec::new();
+        let mut stands: Vec<Standing> = plan.hosts.clone();
         let started = Instant::now();
         let mut side_row = SideRow {
             input,
