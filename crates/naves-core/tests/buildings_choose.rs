@@ -556,6 +556,33 @@ fn three_sheds_of_one_house_are_two() {
 }
 
 #[test]
+fn a_house_of_no_area_goes_even_under_the_budget() {
+    // a real ground that is no number is not a small ground: rule 9 takes the house out, whatever the budget holds
+    let pick = |area: f64| {
+        let mut group = Group::new();
+        let at = group.add(1, (0.0, 0.0), 10.0, 10.0, Role::Main);
+        group.sites[group.cands[at].site].area_m2 = area;
+        (group.cands[at].site, group.pick(1000.0)[at])
+    };
+    assert!(!pick(f64::NAN).1, "a house of no area stayed");
+    assert!(!pick(f64::INFINITY).1, "a house of no area stayed");
+    assert!(!pick(f64::NEG_INFINITY).1, "a house of no area stayed");
+    // the control: a finite one of the same size stays
+    assert!(pick(100.0).1, "a house of 100 m² went");
+    // rule 1 holds: the user's word and a landmark stay whatever their ground says
+    for role in [Role::Landmark, Role::Main] {
+        let mut group = Group::new();
+        let at = group.add(1, (0.0, 0.0), 10.0, 10.0, role);
+        let site = group.cands[at].site;
+        group.sites[site].area_m2 = f64::NAN;
+        if role == Role::Main {
+            group.want(at);
+        }
+        assert!(group.pick(1000.0)[at], "{role:?} of no area went");
+    }
+}
+
+#[test]
 fn a_side_holds_no_more_than_its_length() {
     // five 10 x 6 m houses on a side of 30 m, in a group well under its budget: fronts and gaps come to 66 m, so three
     // go although nobody is within reach of a budget. What is left is 10 + 4 + 10 = 24 m.

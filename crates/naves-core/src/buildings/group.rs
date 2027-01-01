@@ -73,11 +73,16 @@ fn real(site: &Site, scale: &Scale) -> Point {
 
 type Cell = (i64, i64);
 
-/// The side of the cells the search for neighbours uses: two centres in one cell are within the group distance,
-/// which is the diagonal of the square.
+/// The side of the cells the search for neighbours uses: two centres in one cell are within the group distance, which is
+/// the diagonal of the square. Under [`MIN_CELL_M`] the grid stays at a millimetre, so that its indices stay small, and
+/// the pairs of a cell are measured one by one instead.
 fn cell_m(group_m: f64) -> f64 {
-    group_m.max(1e-3) / std::f64::consts::SQRT_2
+    group_m.max(MIN_CELL_M) / std::f64::consts::SQRT_2
 }
+
+/// The smallest side of a cell, in real metres: below it a distance is measured pair by pair rather than trusted to
+/// the cell, whose diagonal is [`MIN_CELL_M`] then and no longer the group distance.
+const MIN_CELL_M: f64 = 1e-3;
 
 #[expect(
     clippy::cast_possible_truncation,
@@ -125,9 +130,20 @@ pub fn groups_at(sites: &[Site], scale: &Scale, group_m: f64) -> Vec<Group> {
         .map(|(&at, points)| (at, RTree::bulk_load(points.clone())))
         .collect();
     for (&(x, y), points) in &cells {
-        for pair in points.windows(2) {
-            if let [a, b] = pair {
-                join(&mut parent, a.data, b.data);
+        // the whole cell is one group only while its diagonal is the group distance: under a millimetre it is wider, so
+        // the pairs are measured
+        if grid_m * std::f64::consts::SQRT_2 <= group_m {
+            for pair in points.windows(2) {
+                if let [a, b] = pair {
+                    join(&mut parent, a.data, b.data);
+                }
+            }
+        } else if let Some(here) = trees.get(&(x, y)) {
+            for p in points {
+                let near = here.locate_within_distance(*p.geom(), group_m * group_m);
+                for other in near {
+                    join(&mut parent, p.data, other.data);
+                }
             }
         }
         // the cells after this one that can hold a neighbour

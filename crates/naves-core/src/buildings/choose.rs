@@ -646,7 +646,15 @@ impl<'a> Choice<'a> {
             .into_iter()
             .all(|v| v.is_finite() && v.abs() <= LIMIT)
             && foot
-            && self.real_m2(i).is_finite()
+            && self
+                .area_of(i)
+                .is_some_and(|m2| m2.is_finite() && m2.abs() <= LIMIT)
+    }
+
+    /// The real ground of `i` as its site has it, before [`Self::real_m2`] turns a value that is no number into zero.
+    fn area_of(&self, i: usize) -> Option<f64> {
+        let site = self.cands.get(i)?.site;
+        Some(self.sites.get(site)?.area_m2)
     }
 
     /// Whether `i` is a landmark or the user asked for it: it always stays (rule 1).

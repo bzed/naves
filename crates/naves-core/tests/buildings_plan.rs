@@ -2316,6 +2316,25 @@ fn the_group_distance_can_be_given_from_outside() {
 }
 
 #[test]
+fn two_centres_a_tenth_of_a_millimetre_apart_are_two_groups() {
+    // the search of the groups goes over cells of a millimetre at least, so that their numbers stay small; a distance
+    // under that is still a distance: the public contract is the distance, not the cell
+    let scale = Scale {
+        horizontal: 1.0,
+        height: 1.0,
+    };
+    let apart = |east: f64| site(1, (east, 0.0), 10.0, 8.0, HOUSE);
+    let two = [apart(0.0), apart(0.0005)];
+    assert_eq!(groups_at(&two, &scale, 0.0001).len(), 2);
+    // and over their distance they are one group, as for any other
+    assert_eq!(groups_at(&two, &scale, 0.001).len(), 1);
+    // a chain of three 0.0004 m apart is three groups at 0.0001 and one at 0.0005
+    let three = [apart(0.0), apart(0.0004), apart(0.0008)];
+    assert_eq!(groups_at(&three, &scale, 0.0001).len(), 3);
+    assert_eq!(groups_at(&three, &scale, 0.0005).len(), 1);
+}
+
+#[test]
 fn two_houses_50_m_apart_are_one_group_and_52_m_apart_are_two() {
     assert_eq!(GROUP_M, 51.0, "the constant of the maintainer, 2026-12-28");
     let group_of = |apart: f64| {
