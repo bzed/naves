@@ -28,8 +28,8 @@ use crate::roadnet::{
 use crate::surround::{BuiltLine, LineKind as BuiltLineKind, ring_contains, segment_distance};
 
 mod apart;
-mod grown;
 mod narrow;
+mod net;
 mod served;
 
 /// The search for the lines near a building, which the sides of the streets ask with another reach
@@ -37,14 +37,13 @@ mod served;
 pub(crate) use served::Lines;
 
 pub use apart::{
-    LANDMARK_REACH_M, Landmark, PATH_APART_M, PATH_SHARE, STREET_APART_M, apart_paths,
-    apart_streets, dead_ends,
+    LANDMARK_REACH_M, Landmark, PATH_APART_M, PATH_SHARE, PATH_SHARE_OF_REAL, apart_paths,
+    dead_ends, few_paths,
 };
-pub use grown::{
-    Ending, GrownNet, HOMES_CELL_M, Homes, LOOP_LOOK_M, LOOP_MIN_M, LOOP_TIMES, NetInput, PlaceNet,
-    REALITY_SHARE, grown_net, metres_near,
-};
+pub(crate) use narrow::drop_paths_of_gone;
 pub use narrow::{NARROW_M, NarrowBlocks, narrow_blocks};
+pub(crate) use net::MOVE_M;
+pub use net::{GROWN_SHARE, NetInput, PlaceNet, StreetNet, street_net};
 pub use served::{
     Served, StreetClass, at_lots, driveways, exempt, farm_roads, service_roads, street_classes,
 };
@@ -80,13 +79,11 @@ pub enum RoadRule {
     Driveway,
     /// A street that leaves a block too narrow for houses goes.
     NarrowBlock,
-    /// Two streets of a village or a town are too close together for the scale the map is built at.
-    StreetApart,
     /// A dead end of a small street that no chosen building has as its nearest street goes, or is cut back.
     DeadEnd,
     /// A path of a village or a town that runs beside a road or another path goes.
     PathApart,
-    /// A street of a village or a town that the study of the net grown up from the main roads takes away.
+    /// A street of a village or a town that its net has no room for at the scale the map is built at.
     StreetNet,
 }
 
@@ -100,7 +97,6 @@ impl RoadRule {
             Self::ServiceRoad => "service_road",
             Self::Driveway => "driveway",
             Self::NarrowBlock => "narrow_block",
-            Self::StreetApart => "street_apart",
             Self::DeadEnd => "dead_end",
             Self::PathApart => "path_apart",
             Self::StreetNet => "street_net",

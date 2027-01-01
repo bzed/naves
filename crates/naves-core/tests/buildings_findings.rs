@@ -53,6 +53,8 @@ fn plan_of(
         feet: vec![None; sites.len()],
         side_len_m: BTreeMap::new(),
         raised: 0,
+        reserve: Vec::new(),
+        streets: Vec::new(),
         varied: 0,
     }
 }

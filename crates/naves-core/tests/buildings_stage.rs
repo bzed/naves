@@ -15,7 +15,7 @@
     reason = "test code; failing loudly is the point, and the numbers are small"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use naves_core::buildings::network::{Extent, RoadRule, StreetClass, apply, street_classes};
 use naves_core::buildings::{
@@ -1959,8 +1959,10 @@ fn at_1_to_1_and_1_to_3_the_same_code_places_a_town_without_overlap() {
             "buildings overlap at 1:{:.0}: {overlaps:?}",
             1.0 / horizontal
         );
+        // on the smaller map no house stands behind the row of the one street there is (design 6.6, rule 6)
+        let least = if horizontal < 1.0 { 15 } else { 30 };
         assert!(
-            built.buildings.len() >= 30,
+            built.buildings.len() >= least,
             "only {} of 63 stand at 1:{:.0}: {:?}",
             built.buildings.len(),
             1.0 / horizontal,
@@ -2249,5 +2251,55 @@ fn a_house_turns_its_door_away_from_what_stands_before_it_by_then() {
     assert!(
         door.centre.1 > middle_of(second).1,
         "the door of the second house opens on the first"
+    );
+}
+
+#[test]
+fn another_house_of_the_street_stands_for_one_that_finds_no_ground() {
+    // a village at 1:2 along one street of 400 map metres, whose western half runs over ground no house stands on: the
+    // houses chosen there find no place, and houses the density had left out stand in the eastern half instead
+    let mut bed = Bed::new();
+    bed.scale.horizontal = 0.5;
+    bed.map = terrain(|x, _| {
+        if x < 1090.0 {
+            100.0 + 12.0 * (x / 8.0).sin()
+        } else {
+            100.0
+        }
+    });
+    bed.road(1, "residential", &[(880.0, 1000.0), (1280.0, 1000.0)]);
+    for i in 0..32_i64 {
+        let east = 890.0 + 12.0 * i as f64;
+        bed.real(1 + i, (east, 1010.0), 10.0, 8.0, HOUSE);
+        bed.real(101 + i, (east, 990.0), 10.0, 8.0, HOUSE);
+    }
+    let (plan, built) = bed.built();
+    let standing: BTreeSet<BuildingId> = built.buildings.iter().map(|one| one.id).collect();
+    let instead = (plan.reserve.iter())
+        .filter(|one| standing.contains(&bed.read.sites[one.site].id))
+        .count();
+    assert!(
+        instead > 0,
+        "nobody stands for another: {:?}",
+        built.dropped
+    );
+    // every building stands or is told as dropped, and none is both
+    for site in &bed.read.sites {
+        let told = (built.dropped.iter())
+            .filter(|(id, _)| *id == site.id)
+            .count();
+        assert_eq!(
+            told + usize::from(standing.contains(&site.id)),
+            1,
+            "{:?}",
+            site.id
+        );
+    }
+    // and no more of them than the choice had kept
+    let chosen = plan.chosen.iter().filter(|one| one.is_some()).count();
+    assert!(standing.len() <= chosen, "{} of {chosen}", standing.len());
+    assert_eq!(
+        check_built(&built, &bed.around, &bed.models, MAP_M),
+        Vec::new()
     );
 }

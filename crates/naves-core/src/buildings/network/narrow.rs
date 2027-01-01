@@ -2,22 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Blocks too narrow for houses (design 6.6, rule 5): where two streets of a village or a town leave less free ground
-//! between them than a house needs, the less important one of them goes. Rule 6.1 is the same rule with a wider block,
-//! [`STREET_APART_M`], for a map at a scale under 1:1, where a place has a quarter of its ground but half of its street
-//! length: [`apart_streets`].
+//! between them than a house needs, the less important one of them goes.
 //!
 //! A block is an inner face of the graph of the **drivable** stretches — a railway and a road no vehicle drives on do
 //! not divide one — that holds the centre of a village or town building. Its width is twice the free ground inside it
 //! ([`crate::netclean::face::free_radius`], which takes the half widths off), in map metres and with the widths the
-//! roads are built with. A face without such a building is a block too, joined by another but never acting on its own;
-//! rule 6.1 lets every block act, as a town block may hold no building at all.
+//! roads are built with. A face without such a building is a block too, joined by another but never acting on its own.
 //! Two blocks that lose the street between them are one block — all the faces of both — and only that one is measured
 //! anew: the faces of the graph are walked once, and a street that went is never picked again.
 //!
-//! What is removed is listed in [`RoadChanges::stretches`] with [`RoadRule::NarrowBlock`] or [`RoadRule::StreetApart`],
-//! and the sets of street paths that hang on a removed street alone with [`RoadRule::Driveway`] in
-//! [`RoadChanges::driveways`] — the report tells both. A path that no rule may cut keeps the street it touches, with the
-//! paths that hang on it.
+//! What is removed is listed in [`RoadChanges::stretches`] with [`RoadRule::NarrowBlock`], and the sets of street paths
+//! that hang on a removed street alone with [`RoadRule::Driveway`] in [`RoadChanges::driveways`] — the report tells
+//! both. A path that no rule may cut keeps the street it touches, with the paths that hang on it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -377,9 +373,8 @@ fn frames_of(graph: &RoadGraph) -> (Vec<Frame>, BTreeMap<(usize, bool), usize>) 
     (frames, side_of)
 }
 
-/// One block for each inner face, marked when the centre of a village or town building lies in it, chosen or not. With
-/// `every`, every face is a block that acts on its own, as rule 6.1 lets it: a town block may hold no building at all.
-fn blocks_holding(frames: &[Frame], served: &Served, every: bool) -> BTreeMap<usize, Block> {
+/// One block for each inner face, marked when the centre of a village or town building lies in it, chosen or not.
+fn blocks_holding(frames: &[Frame], served: &Served) -> BTreeMap<usize, Block> {
     let mut kind_of: BTreeMap<usize, GroupKind> = BTreeMap::new();
     for group in served.groups {
         for &site in &group.members {
@@ -418,7 +413,7 @@ fn blocks_holding(frames: &[Frame], served: &Served, every: bool) -> BTreeMap<us
                 f,
                 Block {
                     faces: vec![f],
-                    holds: every || holds.get(f).copied().unwrap_or(false),
+                    holds: holds.get(f).copied().unwrap_or(false),
                 },
             )
         })
@@ -426,18 +421,18 @@ fn blocks_holding(frames: &[Frame], served: &Served, every: bool) -> BTreeMap<us
 }
 
 /// Why each stretch may not go, as far as that does not change while the rule works: what no rule may change, what
-/// another rule has changed already, the streets a landmark keeps ([`Landmark::side`]) and those a path that no rule may
-/// cut touches, and — for rule 6.1 — the streets that are no street of a village or a town.
+/// another rule has changed already, the streets with a landmark on them and those a path that no rule may cut touches.
 /// A colour is no change of the network and does not count.
 fn refusals(
     graph: &RoadGraph,
     kept_by_path: &BTreeSet<usize>,
-    kept_by_landmark: &BTreeSet<usize>,
-    of_a_place: &dyn Fn(&Stretch) -> bool,
+    landmarks: &[SideId],
     out: &RoadChanges,
     crossings: &BTreeMap<usize, Vec<(f64, f64)>>,
     untouched: &dyn Fn(&Stretch) -> bool,
 ) -> Vec<Option<&'static str>> {
+    let landmark_streets: BTreeSet<&str> =
+        landmarks.iter().map(|side| side.stretch.as_str()).collect();
     let changed: BTreeSet<&str> = out
         .stretches
         .iter()
@@ -451,10 +446,8 @@ fn refusals(
         .map(|(i, s)| {
             if untouched(s) {
                 Some(reason_of(s))
-            } else if kept_by_landmark.contains(&i) {
+            } else if landmark_streets.contains(s.id.as_str()) {
                 Some("landmark")
-            } else if !of_a_place(s) {
-                Some("place")
             } else if changed.contains(s.id.as_str()) {
                 Some("changed")
             } else if kept_by_path.contains(&i) {
@@ -602,49 +595,6 @@ pub fn narrow_blocks(
     exempt: &dyn Fn(&Stretch) -> bool,
     out: &mut RoadChanges,
 ) -> NarrowBlocks {
-    let keeps: BTreeSet<usize> = landmarks
-        .iter()
-        .filter_map(|side| graph.stretches.iter().position(|s| s.id == side.stretch))
-        .collect();
-    take_closer(
-        graph,
-        features,
-        served,
-        lots,
-        &keeps,
-        exempt,
-        NARROW_M,
-        false,
-        &|_| true,
-        RoadRule::NarrowBlock,
-        out,
-    )
-}
-
-/// The pass that rule 5 and rule 6.1 share: every block whose width is below `width_m` loses the least important small
-/// street it may lose, the narrowest block first, until no such block has one; the two blocks it separated are one
-/// afterwards and are measured anew.
-///
-/// `kept_by_landmark` are the stretches a landmark keeps ([`Landmark::side`]); `every_block` lets a face without a
-/// village or town building act on its own, as rule 6.1 does; `of_a_place` tells the streets a rule may take at all
-/// (all of them for rule 5); `rule` is the name the changes carry.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one parameter for each word of the design's rules 5 and 6.1"
-)]
-pub(super) fn take_closer(
-    graph: &RoadGraph,
-    features: &[Feature],
-    served: &Served,
-    lots: &[LotArea],
-    kept_by_landmark: &BTreeSet<usize>,
-    exempt: &dyn Fn(&Stretch) -> bool,
-    width_m: f64,
-    every_block: bool,
-    of_a_place: &dyn Fn(&Stretch) -> bool,
-    rule: RoadRule,
-    out: &mut RoadChanges,
-) -> NarrowBlocks {
     let mut count = NarrowBlocks::default();
     let (frames, side_of) = frames_of(graph);
     if frames.is_empty() {
@@ -662,15 +612,7 @@ pub(super) fn take_closer(
         .flat_map(|(_, found)| found.iter().copied())
         .collect();
     let crossings = level_crossings(graph);
-    let refusal = refusals(
-        graph,
-        &kept_by_path,
-        kept_by_landmark,
-        of_a_place,
-        out,
-        &crossings,
-        exempt,
-    );
+    let refusal = refusals(graph, &kept_by_path, landmarks, out, &crossings, exempt);
     let mut at: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
     for (i, s) in graph.stretches.iter().enumerate() {
         if s.family.line_kind() != LineKind::Road {
@@ -680,7 +622,7 @@ pub(super) fn take_closer(
         at.entry(s.end).or_default().push(i);
     }
     let class: Vec<Option<StreetClass>> = graph.stretches.iter().map(|s| served.class(s)).collect();
-    let blocks = blocks_holding(&frames, served, every_block);
+    let blocks = blocks_holding(&frames, served);
     let faces = frames.len();
     let mut narrow = Narrow {
         graph,
@@ -693,7 +635,7 @@ pub(super) fn take_closer(
         widths: BTreeMap::new(),
     };
     // how many blocks there are, and how many of them are too narrow, before anything goes; a face without a
-    // village or town building is no block of its own here, unless the rule lets every face act
+    // village or town building is no block of its own here
     let roots: Vec<usize> = narrow
         .blocks
         .iter()
@@ -702,16 +644,16 @@ pub(super) fn take_closer(
         .collect();
     count.blocks = roots.len();
     for root in roots {
-        if narrow.width(root) < width_m {
+        if narrow.width(root) < NARROW_M {
             count.narrow += 1;
         }
     }
-    let removed = take_away(&mut narrow, &mut count, &at, width_m, rule, out);
+    let removed = take_away(&mut narrow, &mut count, &at, out);
     // what the blocks that stay narrow keep, and why
     let roots: Vec<usize> = narrow.blocks.keys().copied().collect();
     for root in roots {
         if !narrow.blocks.get(&root).is_some_and(|block| block.holds)
-            || narrow.width(root) >= width_m
+            || narrow.width(root) >= NARROW_M
         {
             continue;
         }
@@ -757,6 +699,25 @@ pub(crate) fn drop_paths_hanging_on(
     }
 }
 
+/// The same for every street that `out` takes away whole already, whatever rule took it: for the ones the net of a place
+/// leaves out ([`super::street_net`]), which does not look at the painted paths itself.
+pub(crate) fn drop_paths_of_gone(
+    graph: &RoadGraph,
+    features: &[Feature],
+    served: &Served,
+    lots: &[LotArea],
+    out: &mut RoadChanges,
+) {
+    let removed: BTreeSet<usize> = (graph.stretches.iter().enumerate())
+        .filter(|(_, s)| {
+            (out.stretches.get(&s.id))
+                .is_some_and(|change| matches!(change.extent, Some((_, Extent::Remove))))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    drop_paths_hanging_on(&removed, features, served, lots, &road_lines(graph), out);
+}
+
 /// The lines of every road of the graph at its map place, to find the paths that begin at one.
 pub(crate) fn road_lines(graph: &RoadGraph) -> Lines {
     let roads = graph
@@ -771,13 +732,11 @@ pub(crate) fn road_lines(graph: &RoadGraph) -> Lines {
 }
 
 /// Takes the streets away, the narrowest block first, each time joining the two blocks and measuring the joined one
-/// anew, until no block narrower than `width_m` has a street it may lose. Answers the stretches that went.
+/// anew, until no narrow block has a street it may lose. Answers the stretches that went.
 fn take_away(
     narrow: &mut Narrow<'_>,
     count: &mut NarrowBlocks,
     at: &BTreeMap<i64, Vec<usize>>,
-    width_m: f64,
-    rule: RoadRule,
     out: &mut RoadChanges,
 ) -> BTreeSet<usize> {
     let mut removed: BTreeSet<usize> = BTreeSet::new();
@@ -790,7 +749,7 @@ fn take_away(
                 continue;
             }
             let width = narrow.width(root);
-            if width >= width_m {
+            if width >= NARROW_M {
                 continue;
             }
             let Some((stretch, other)) = narrow.takeable(root, &removed, at) else {
@@ -819,7 +778,7 @@ fn take_away(
             taken.1 += polyline_length(&s.points);
         }
         let change = super::StretchChange {
-            extent: Some((rule, Extent::Remove)),
+            extent: Some((RoadRule::NarrowBlock, Extent::Remove)),
             ..super::StretchChange::default()
         };
         out.stretches.insert(s.id.clone(), change);

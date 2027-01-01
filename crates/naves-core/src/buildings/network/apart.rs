@@ -1,48 +1,37 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Fewer streets in villages and towns on a map at a scale under 1:1 (design 6.6, rule 6). At 1:2 a place has a quarter
-//! of its ground but half of its street length, so it has twice the streets per hectare it has in reality, and they lie
-//! 15 to 40 m apart where a row of houses needs more. The maintainer, 2026-12-29, on the picture of Berchtesgaden:
-//! "from the 1:2 scale, there are still too many streets. we need to simplify them more, maybe have a minimum distance.
-//! remove redundant ways if they are too close."
+//! What the net of a village or a town loses once its buildings are chosen, on a map at a scale under 1:1 (design 6.6,
+//! rule 6). Its streets are chosen before, by [`super::street_net`]; this is what no chosen building needs of them and
+//! of the paths:
 //!
-//! The rule has four parts, and every change it makes carries a name of its own in the report
-//! ([`RoadRule::StreetApart`], [`RoadRule::DeadEnd`], [`RoadRule::PathApart`]):
-//!
-//! 1. **Streets too close** ([`apart_streets`]): rule 5 with a wider block, [`STREET_APART_M`], also for a block that
-//!    holds no building — the two blocks of a town that holds streets 25 m apart are joined and measured anew as rule 5
-//!    does it. The pass itself is [`super::narrow::narrow_blocks`]'s, not a copy of it.
-//! 2. **Landmarks** (in [`apart_streets`]): a street beside a landmark may go here when another street stays within
-//!    [`LANDMARK_REACH_M`] of the landmark's outline; without one it stays. Rule 5 itself keeps every such street.
-//! 3. **Dead ends** ([`dead_ends`]): a dead end of a small street goes, or is cut back to the last building it serves,
+//! 1. **Dead ends** ([`dead_ends`]): a dead end of a small street goes, or is cut back to the last building it serves,
 //!    when no chosen building has it as its nearest street, again until nothing changes.
-//! 4. **Paths** ([`apart_paths`]): a footpath of a place that runs within [`PATH_APART_M`] of a road or of another path
-//!    that stays for at least [`PATH_SHARE`] of its length goes, and of two paths side by side the shorter one does.
+//! 2. **Paths beside a road** ([`apart_paths`]): a footpath of a place that runs within [`PATH_APART_M`] of a road or of
+//!    another path that stays for at least [`PATH_SHARE`] of its length goes, and of two paths side by side the shorter
+//!    one does.
+//! 3. **Few paths** ([`few_paths`]): no place keeps more than [`PATH_SHARE_OF_REAL`] times the metres of path per
+//!    hectare it has in reality, as far as the paths that no rule holds allow it.
 //!
-//! All four hold back what the other rules hold back: what the user edited or marked `naves:keep`, a lot, a bridge, a
+//! All three hold back what the other rules hold back: what the user edited or marked `naves:keep`, a lot, a bridge, a
 //! tunnel, a roundabout, a level crossing, and a way another rule has changed already. The number of connected parts of
-//! the network never grows, and the buildings whose street goes belong to the next street that stays, as in rule 5.
+//! the network never grows. The changes carry [`RoadRule::DeadEnd`] and [`RoadRule::PathApart`] in the report.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::narrow::{TOUCH_M, at_point, drop_paths_hanging_on, road_lines, small_street};
+use super::net::Homes;
 use super::served::{
     Lines, Network, Paths, SAVED_MIN_M, SERVED_M, Served, StreetClass, at_lot, shortened,
 };
 use super::{Extent, Places, RoadChanges, RoadRule, level_crossings, real_rect, sum};
 use crate::buildings::group::GroupKind;
-use crate::buildings::sides::SideId;
+use crate::buildings::sides::{Foot, SideId};
 use crate::catalog::LineKind;
 use crate::features::{Feature, FeatureKind};
 use crate::flat::{Point, Rect};
 use crate::lot::LotArea;
 use crate::roadnet::{EPS_M, RoadGraph, Stretch, polyline_length, slice_points};
-
-/// Two streets of a village or a town whose blocks leave less free ground between them than this, in map metres, are too
-/// close: rule 6.1 takes the less important of them. It is two rows of houses back to back with the ground between them,
-/// and it is the value the comparison of `docs/research/2026-12-29-buildings-towns.md` found best.
-pub const STREET_APART_M: f64 = 30.0;
 
 /// A footpath of a village or a town that runs this near to a road or to another path that stays, in map metres, for
 /// [`PATH_SHARE`] of its length, is no way of its own (rule 6.4).
@@ -51,8 +40,10 @@ pub const PATH_APART_M: f64 = 15.0;
 /// The share of its length a path must run beside a road or another path that stays to go (rule 6.4).
 pub const PATH_SHARE: f64 = 0.70;
 
-/// A street beside a landmark may go when another street that stays runs this near to the landmark's outline, in map
-/// metres (rule 6.2).
+/// A village or a town keeps at most this many times the metres of path per hectare that it has in reality (rule 6.5).
+pub const PATH_SHARE_OF_REAL: f64 = 1.25;
+
+/// A path that ends this near to the outline of a landmark leads to it, in map metres.
 pub const LANDMARK_REACH_M: f64 = 40.0;
 
 /// A path is measured every this many metres, in map metres, for the share of it that runs beside something.
@@ -65,82 +56,6 @@ pub struct Landmark {
     pub side: SideId,
     /// Its outline at its place on the map, in map metres.
     pub rect: Rect,
-}
-
-/// Rule 6.1 and 6.2 of design 6.6 for every village and town on a map at a scale under 1:1: the street that goes where
-/// two blocks leave less than [`STREET_APART_M`] of free ground between them, also where a block holds no building, the
-/// least important street first and the narrowest block first, as rule 5 does it.
-///
-/// A street that goes must be one of a village or a town — at least half its length lies in one — so that two lanes
-/// beside a field never lose one. `landmarks` are the landmarks of the place with their outlines: a street beside one
-/// may go here when another street stays within [`LANDMARK_REACH_M`] of that outline, and stays otherwise. What no rule
-/// may change, a lot, a bridge, a tunnel, a roundabout and a level crossing keep their street as in rule 5, and so does
-/// a way another rule has changed already.
-///
-/// At 1:1 and above nothing changes: there the streets of a place are as many per hectare as they are in reality.
-#[must_use]
-pub fn apart_streets(
-    graph: &RoadGraph,
-    features: &[Feature],
-    served: &Served,
-    lots: &[LotArea],
-    landmarks: &[Landmark],
-    exempt: &dyn Fn(&Stretch) -> bool,
-    out: &mut RoadChanges,
-) -> super::NarrowBlocks {
-    if served.scale.horizontal >= 1.0 {
-        return super::NarrowBlocks::default();
-    }
-    let horizontal = served.scale.horizontal;
-    let places = Places::new(served.sites, served.groups, horizontal, |kind| {
-        kind != GroupKind::Single
-    });
-    let of_a_place = |s: &Stretch| {
-        let total = polyline_length(&s.points);
-        total > 0.0 && 2.0 * sum(&places.along(&s.points, horizontal)) >= total
-    };
-    super::narrow::take_closer(
-        graph,
-        features,
-        served,
-        lots,
-        &kept_by_landmark(graph, landmarks),
-        exempt,
-        STREET_APART_M,
-        true,
-        &of_a_place,
-        RoadRule::StreetApart,
-        out,
-    )
-}
-
-/// The stretches a landmark keeps for rule 6.2: those whose landmark has no other street within [`LANDMARK_REACH_M`] of
-/// its outline. Only the nearest street of a landmark is kept by it, and the others of a place need not be.
-fn kept_by_landmark(graph: &RoadGraph, landmarks: &[Landmark]) -> BTreeSet<usize> {
-    let mut keeps: BTreeSet<usize> = BTreeSet::new();
-    if landmarks.is_empty() {
-        return keeps;
-    }
-    let index: BTreeMap<&str, usize> = graph
-        .stretches
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.id.as_str(), i))
-        .collect();
-    let lines = road_lines(graph);
-    for one in landmarks {
-        let Some(&own) = index.get(one.side.stretch.as_str()) else {
-            continue;
-        };
-        if !lines
-            .near(&one.rect, LANDMARK_REACH_M)
-            .keys()
-            .any(|&i| i != own)
-        {
-            keeps.insert(own);
-        }
-    }
-    keeps
 }
 
 /// Rule 6.3 of design 6.6: a dead end of a small street of a village or a town goes, or is cut back to the last building
@@ -166,6 +81,7 @@ pub fn dead_ends(
     untouched: &dyn Fn(&Stretch) -> bool,
     at_lots: &dyn Fn(&Stretch) -> bool,
     landmarks: &[Landmark],
+    beside: &[Option<Foot>],
     out: &mut RoadChanges,
 ) {
     if served.scale.horizontal >= 1.0 {
@@ -184,7 +100,7 @@ pub fn dead_ends(
         feet,
         marks,
         path_nodes,
-    } = needs_of(graph, features, served, landmarks, &net, out);
+    } = needs_of(graph, features, served, landmarks, beside, &net, out);
     let crossings = level_crossings(graph);
     let open: BTreeSet<usize> = graph
         .stretches
@@ -282,6 +198,7 @@ fn needs_of(
     features: &[Feature],
     served: &Served,
     landmarks: &[Landmark],
+    beside: &[Option<Foot>],
     net: &Network<'_>,
     out: &mut RoadChanges,
 ) -> Needs {
@@ -305,6 +222,18 @@ fn needs_of(
         }
         for (road, foot) in roads.near(&real_rect(site_at, horizontal), SERVED_M) {
             feet.entry(road).or_default().push(foot.at);
+        }
+    }
+    // the house of a street that went stands at the one the choice gave it to, which may be further away
+    let index: BTreeMap<&str, usize> = (graph.stretches.iter().enumerate())
+        .map(|(i, s)| (s.id.as_str(), i))
+        .collect();
+    for (site, foot) in beside.iter().enumerate() {
+        if let Some(foot) = foot.as_ref().filter(|_| served.is_chosen(site))
+            && let Some(&road) = index.get(foot.side.stretch.as_str())
+        {
+            nearest.insert(road);
+            feet.entry(road).or_default().push(foot.along_m);
         }
     }
     // a path that stays keeps the last road at the node it begins at
@@ -463,6 +392,103 @@ pub fn apart_paths(
             continue;
         }
         out.driveways.insert(f.id.clone(), Extent::Remove);
+    }
+}
+
+/// Rule 6.5 of design 6.6: a village or a town keeps at most [`PATH_SHARE_OF_REAL`] times the metres of path per hectare
+/// that it has in reality. The paths that no rule holds come back one after the other as long as that lasts: always one
+/// that hangs on a road or a path that stays, one that joins two such places before a dead end, and the longer one
+/// first. What is left goes, and so does a path that hangs on nothing.
+///
+/// At 1:1 and above nothing changes.
+pub fn few_paths(
+    graph: &RoadGraph,
+    features: &[Feature],
+    served: &Served,
+    lots: &[LotArea],
+    out: &mut RoadChanges,
+) {
+    let horizontal = served.scale.horizontal;
+    if horizontal >= 1.0 {
+        return;
+    }
+    let is_path = |f: &Feature| matches!(f.kind, FeatureKind::Path { .. });
+    let stays = |f: &Feature, out: &RoadChanges| out.driveways.get(&f.id) != Some(&Extent::Remove);
+    let (on_map, in_reality) = (
+        Homes::of_places(served, false),
+        Homes::of_places(served, true),
+    );
+    // what each place has and may have, in map metres
+    let mut has: BTreeMap<usize, f64> = BTreeMap::new();
+    let mut may: BTreeMap<usize, f64> = BTreeMap::new();
+    for f in features.iter().filter(|f| is_path(f)) {
+        for (place, metres) in in_reality.metres(&f.points, 1.0 / horizontal) {
+            *may.entry(place).or_default() += PATH_SHARE_OF_REAL * horizontal * metres;
+        }
+        if stays(f, out) {
+            for (place, metres) in on_map.metres(&f.points, 1.0) {
+                *has.entry(place).or_default() += metres;
+            }
+        }
+    }
+    let open: Vec<(usize, BTreeMap<usize, f64>)> = paths_to_judge(features, served, lots)
+        .into_iter()
+        .filter_map(|i| Some((i, features.get(i).filter(|f| stays(f, out))?)))
+        .map(|(i, f)| (i, on_map.metres(&f.points, 1.0)))
+        // a path of no place is none of this rule
+        .filter(|(_, near)| !near.is_empty())
+        .collect();
+    let judged: BTreeSet<usize> = open.iter().map(|(i, _)| *i).collect();
+    for (_, near) in &open {
+        for (place, metres) in near {
+            *has.entry(*place).or_default() -= metres;
+        }
+    }
+    let net = Network::new(graph, served, out);
+    let roads = Lines::new(
+        (graph.stretches.iter().enumerate())
+            .filter(|(_, s)| s.family.line_kind() == LineKind::Road)
+            .filter_map(|(i, s)| Some((i, &s.points[..], net.left(i)?.part))),
+        1.0,
+    );
+    let mut nodes: BTreeSet<i64> = (features.iter().enumerate())
+        .filter(|(i, f)| is_path(f) && stays(f, out) && !judged.contains(i))
+        .flat_map(|(_, f)| f.nodes.iter().copied())
+        .collect();
+    let mut waiting = open;
+    for both in [true, false] {
+        // the longest first, and from the start again once one came in: others may hang on it
+        let mut at = 0;
+        while let Some((i, near)) = waiting.get(at) {
+            at += 1;
+            let Some(f) = features.get(*i) else { continue };
+            let hangs = |node: Option<&i64>, p: Option<&Point>| {
+                node.is_some_and(|node| nodes.contains(node))
+                    || p.is_some_and(|&p| !roads.near(&at_point(p), TOUCH_M).is_empty())
+            };
+            let ends = [
+                hangs(f.nodes.first(), f.points.first()),
+                hangs(f.nodes.last(), f.points.last()),
+            ];
+            let fits = (near.iter()).all(|(place, metres)| {
+                let limit = may.get(place).copied().unwrap_or(0.0);
+                has.get(place).copied().unwrap_or(0.0) + metres <= limit
+            });
+            if !fits || !ends.contains(&true) || (both && ends.contains(&false)) {
+                continue;
+            }
+            for (place, metres) in near {
+                *has.entry(*place).or_default() += metres;
+            }
+            nodes.extend(f.nodes.iter().copied());
+            waiting.remove(at - 1);
+            at = 0;
+        }
+    }
+    for (i, _) in waiting {
+        if let Some(f) = features.get(i) {
+            out.driveways.insert(f.id.clone(), Extent::Remove);
+        }
     }
 }
 

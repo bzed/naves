@@ -10,14 +10,16 @@
 //!
 //! The work follows the order of design 6.3 rule 4, because each step needs what the one before it left:
 //!
-//! (a) the blocks too narrow for houses ([`narrow_blocks`]) and, at a scale under 1:1, the streets too close together
-//!     ([`apart_streets`]), which need only the streets and the sides of the landmarks; (b) the sides of the streets as
-//!     those rules leave them, and the choice of every village and town, with what it leaves of the budget handed out, so
-//!     that a building that comes back keeps its road;
+//! (a) at a scale under 1:1 the net of every village and town ([`street_net`]) without the driveways of the streets that
+//!     go, then the blocks too narrow for houses ([`narrow_blocks`]), which need only the streets, the houses read and
+//!     the sides of the landmarks; (b) the sides of the streets as those rules leave them, and the choice of every village
+//!     and town, with what it leaves of the budget handed out, so that a building that comes back keeps its road. At a
+//!     scale under 1:1 a house belongs to a street that stays as far as the placing would move it, and an ordinary house
+//!     without one is no candidate;
 //! (c) the road rules that need the choice, in the order [`farm_roads`], [`driveways`], [`service_roads`],
-//!     [`dead_ends`] and [`apart_paths`] ask for: the driveways are cut for the buildings that stay, the service roads
-//!     go where nothing stays, and then the dead ends no building needs and the paths that run beside a road go; (d) the
-//!     sides of the roads as those rules leave them, and [`settle`] once more for the sides that changed.
+//!     [`dead_ends`], [`apart_paths`] and [`few_paths`] ask for: the driveways are cut for the buildings that stay, the
+//!     service roads go where nothing stays, and then the dead ends no building needs and the paths a place has too many
+//!     of go; (d) the sides of the roads as those rules leave them, and [`settle`] once more for the sides that changed.
 //!
 //! [`vary`] comes last, over all the chosen ones, and may change a model only where the side of its street and the
 //! budget of its group still hold it.
@@ -34,12 +36,13 @@ use super::models::{
     ModelSet, Standing, category, palace, provisional, tags_make_a_house, touching, vary, whole,
 };
 use super::network::{
-    Landmark, RoadChanges, Served, StreetClass, apart_paths, apart_streets, apply, at_lots,
-    dead_ends, driveways, exempt, farm_roads, narrow_blocks, service_roads,
+    Landmark, MOVE_M, NetInput, PlaceNet, RoadChanges, Served, StreetClass, apart_paths, apply,
+    at_lots, dead_ends, driveways, drop_paths_of_gone, exempt, farm_roads, few_paths,
+    narrow_blocks, service_roads, street_net,
 };
 use super::place::Built;
 use super::read::{ReadSites, Site};
-use super::sides::{Foot, SideId, feet, side_lengths};
+use super::sides::{Foot, SideId, feet, feet_within, side_lengths};
 use super::stage::FOREIGN_SIDE_M;
 use super::{BuildingId, BuildingModel, Category};
 use crate::catalog::same_model;
@@ -47,7 +50,7 @@ use crate::features::Feature;
 use crate::flat::{Point, Rect};
 use crate::lot::LotArea;
 use crate::project::{BuildingSettings, Scale};
-use crate::roadnet::RoadGraph;
+use crate::roadnet::{RoadGraph, Stretch};
 
 /// Where the user put a building, and as what (design 6.9).
 #[derive(Debug, Clone, PartialEq)]
@@ -145,6 +148,10 @@ impl DropReason {
 pub struct BuildingPlan<'a> {
     /// One entry per site, in the order of [`ReadSites::sites`]: what is chosen of it, or nothing.
     pub chosen: Vec<Option<Chosen<'a>>>,
+    /// The main buildings of the villages and towns that the density left out although they have a side of a street that
+    /// stays, at a scale under 1:1: one of them may stand where a chosen one finds no place (design 6.7, rule 2). Each is
+    /// in [`BuildingPlan::dropped`] too.
+    pub reserve: Vec<Chosen<'a>>,
     /// The groups of the sites, as [`groups`] found them.
     pub groups: Vec<Group>,
     /// What the choice does to the roads.
@@ -165,6 +172,8 @@ pub struct BuildingPlan<'a> {
     pub side_len_m: BTreeMap<SideId, f64>,
     /// How many buildings of the villages and towns came back after the roads had changed (design 6.4, rule 8).
     pub raised: usize,
+    /// What the villages and towns keep of their streets (design 6.6, rule 6); empty at 1:1 and above.
+    pub streets: Vec<PlaceNet>,
     /// How many sites of the map [`vary`] gave another model (design 6.5, rule 5).
     pub varied: usize,
 }
@@ -284,6 +293,14 @@ fn candidates<'a>(
         }
         let role = roles.get(i).copied().unwrap_or(Role::Main);
         let put = matches!(edited, Some(UserSite::Put { .. }));
+        // on a smaller map an ordinary house stands at a street that stays, or not at all
+        if input.scale.horizontal < 1.0
+            && role == Role::Main
+            && edited.is_none()
+            && feet.get(i).is_none_or(Option::is_none)
+        {
+            continue;
+        }
         // what it stands as: where the user put it, with the model the edit names, or its provisional model
         let outline = if let Some(UserSite::Put {
             at,
@@ -384,6 +401,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
     let set = ModelSet::new(input.models);
     let mut chosen: Vec<Option<Chosen<'a>>> = vec![None; sites.len()];
     let mut dropped: Vec<(BuildingId, DropReason)> = Vec::new();
+    let mut reserve: Vec<Chosen<'a>> = Vec::new();
     let mut categories: Vec<Option<Category>> = vec![None; sites.len()];
     // the provisional model or the parts of a palace of every site, as design 6.5 chooses it before 6.4
     let mut built: Vec<Option<Built<'a>>> = vec![None; sites.len()];
@@ -504,7 +522,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         .filter(|(_, role)| **role == Role::Landmark)
         .filter_map(|(foot, _)| foot.as_ref().map(|foot| foot.side.clone()))
         .collect();
-    // the same landmarks with their outlines, for rule 6.2 and for what a path of rule 6.4 leads to
+    // the same landmarks with their outlines, for what a path of rule 6.4 leads to
     let beside_landmarks: Vec<Landmark> = open
         .iter()
         .zip(&roles)
@@ -524,9 +542,31 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         classes: input.classes,
         scale: input.scale,
     };
-    // what it found is for the report of a build, not for the plan
-    let _figures = narrow_blocks(
+    // at a scale under 1:1 first the streets that stay in the villages and towns; nothing at 1:1 and above
+    let net = street_net(
+        &NetInput {
+            graph: input.graph,
+            sites,
+            groups: &groups,
+            roles: &roles,
+            classes: input.classes,
+            lots: input.lots,
+            scale: input.scale,
+        },
+        &mut changes,
+    );
+    // the driveways of the streets that went go with them
+    drop_paths_of_gone(
         input.graph,
+        input.features,
+        &served_before,
+        input.lots,
+        &mut changes,
+    );
+    // on the roads the net leaves: a street that went is no way round any more. What it found is for the report of a
+    // build, not for the plan
+    let _figures = narrow_blocks(
+        &apply(input.graph, &changes),
         input.features,
         &served_before,
         input.lots,
@@ -534,20 +574,16 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         &untouched,
         &mut changes,
     );
-    // rule 6.1 and 6.2: in a place at a scale under 1:1, the streets too close together
-    let _apart = apart_streets(
-        input.graph,
-        input.features,
-        &served_before,
-        input.lots,
-        &beside_landmarks,
-        &untouched,
-        &mut changes,
-    );
+    // a house whose street went belongs to the next one that stays, as far as the placing would move it
+    let reach_m = if input.scale.horizontal < 1.0 {
+        MOVE_M / input.scale.horizontal
+    } else {
+        0.0
+    };
 
     // (b) the sides of the streets as (a) leaves them, and the choice of every village and town
     let after_narrow = apply(input.graph, &changes);
-    let mut beside = feet(sites, &groups, &roles, &after_narrow, input.scale);
+    let mut beside = feet_within(sites, &groups, &roles, &after_narrow, input.scale, reach_m);
     let mut side_len = side_lengths(&after_narrow);
     // what the handing out of (d) chose back
     let mut raised = 0_usize;
@@ -606,10 +642,10 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         input.graph,
         input.features,
         &served,
-        &untouched,
+        &|s: &Stretch| untouched(s) || net.streets.contains(&s.id),
         &mut changes,
     );
-    // rule 6.3 and 6.4: the dead ends no chosen building needs, and the paths that run beside a road that stays
+    // rules 6.3 to 6.5: the dead ends no chosen building needs, and the paths a place has too many of
     dead_ends(
         input.graph,
         input.features,
@@ -618,6 +654,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         &untouched,
         &near_a_lot,
         &beside_landmarks,
+        &beside,
         &mut changes,
     );
     apart_paths(
@@ -628,10 +665,17 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         &beside_landmarks,
         &mut changes,
     );
+    few_paths(
+        input.graph,
+        input.features,
+        &served,
+        input.lots,
+        &mut changes,
+    );
 
     // (d) the sides as those rules leave them, and what the choice left of the budget handed out again
     let after_all = apply(input.graph, &changes);
-    beside = feet(sites, &groups, &roles, &after_all, input.scale);
+    beside = feet_within(sites, &groups, &roles, &after_all, input.scale, reach_m);
     side_len = side_lengths(&after_all);
     for (number, group) in groups.iter().enumerate() {
         if !matches!(group.kind, GroupKind::Village | GroupKind::Town) {
@@ -664,22 +708,35 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
             if chosen.get(cand.site).is_some_and(Option::is_some) {
                 continue;
             }
+            let one = Chosen {
+                site: cand.site,
+                group: number,
+                role: cand.role,
+                category: categories
+                    .get(cand.site)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(Category::House),
+                built: built.get(cand.site).cloned().flatten(),
+                put: None,
+            };
             if list_keeps.get(at) == Some(&true) {
                 if let Some(slot) = chosen.get_mut(cand.site) {
-                    *slot = Some(Chosen {
-                        site: cand.site,
-                        group: number,
-                        role: cand.role,
-                        category: categories
-                            .get(cand.site)
-                            .copied()
-                            .flatten()
-                            .unwrap_or(Category::House),
-                        built: built.get(cand.site).cloned().flatten(),
-                        put: None,
-                    });
+                    *slot = Some(one);
                 }
             } else {
+                dropped.push((site.id, DropReason::Density));
+                if input.scale.horizontal < 1.0 && cand.role == Role::Main && cand.foot.is_some() {
+                    reserve.push(one);
+                }
+            }
+        }
+        // a house without a street is no candidate, and goes for the density too
+        for &i in &group.members {
+            if let Some(site) = sites.get(i)
+                && of_a_place.get(i) == Some(&true)
+                && !list.iter().any(|cand| cand.site == i)
+            {
                 dropped.push((site.id, DropReason::Density));
             }
         }
@@ -749,6 +806,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
     dropped.sort_by_key(|(id, _)| *id);
     BuildingPlan {
         chosen,
+        reserve,
         groups,
         changes,
         dropped,
@@ -757,6 +815,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         feet: beside,
         side_len_m: side_len,
         raised,
+        streets: net.places,
         varied: varied_count,
     }
 }

@@ -130,7 +130,8 @@ It extends the `ModelCatalog` of the `model-catalog` branch. A mod's models can 
    nearest such road that vehicles use, driveways excepted, within 40 m of its wall in reality. Its place in the row is its foot point along that road. A corner building belongs
    to the nearer road; ties go to the bigger road, then the lower way id. Main buildings without such a road form the *yard* of their block. Choosing service roads needs the chosen
    buildings and the sides need the roads, so the order is:
-   (a) narrow blocks (6.6, rule 5), which need only streets and landmarks; (b) nearest road and choice (6.4); (c) driveways, then service roads (6.6, rules 4 and 3); (d) the final sides. After (d) the length limit of
+   (a) at a scale under 1:1 the net of every village and town (6.6, rule 6.1), which needs the streets, the buildings read and the lots; then the narrow blocks (6.6, rule 5)
+   on the roads it leaves, which need only streets and landmarks; (b) nearest road and choice (6.4); (c) driveways, then service roads (6.6, rules 4 and 3); (d) the final sides. After (d) the length limit of
    each side that changed is checked again, and what is left of the budget is handed out **once** to buildings that lost their place in (b).
 
    How `buildings/plan.rs` goes through them: (a) before anything is chosen; (b) with the budget handed out at once, so that a building that comes back keeps its road and its driveway; (c) with what (b) keeps; (d) after every road change, for the sides that changed, so what comes back there changes no road any more; and `vary` (6.5) last, over all the chosen ones of the map. Who is not chosen is dropped for `density`.
@@ -170,6 +171,14 @@ Measured on the example with rules 1 and 2, where any building within 10 m count
 village stays**. At 1:1 towns go from 22 to 15 %.
 
 If all buildings are within the budget, all are chosen.
+
+**At a scale under 1:1 the streets and the houses are one decision** (Task 21f). The net of rule 6.1 of 6.6 says which streets of the place stay, and the choice above runs on them:
+
+- A main building belongs to the nearest street that **stays**, up to the 60 map metres the placing may move it (`MOVE_M`, `REACH_M`), and not only to one within 40 real metres of its wall. So the budget is
+  spent along the streets that stay, and a house whose street went may move to the next one.
+- A main building without such a street is **not chosen**: there is no house in a yard whose street is gone. The budget of the group does not shrink for it, its part goes to the sides there are.
+- The main buildings of a side that the density leaves out are its **reserve** (`BuildingPlan::reserve`). Where the ground or the room refuses a chosen house in 6.7, another one of the reserve stands for it.
+- Landmarks, outbuildings, the buildings the user wants or put, farms, hamlets and singles are chosen as before. At 1:1 and above nothing changes.
 
 ### 6.5 Which model
 
@@ -233,15 +242,21 @@ The plan hands a list to the road stage, applied before the clean-up:
    street length, so it has twice the streets per hectare it has in reality, and its streets lie 15 to 40 m apart where a row of houses needs more. The maintainer,
    2026-12-29, on the picture of Berchtesgaden: "from the 1:2 scale, there are still too many streets. we need to simplify them more, maybe have a minimum distance.
    remove redundant ways if they are too close." At 1:1 and above this rule changes nothing.
-   1. **Streets too close**: rule 5 with a wider block, 30 m, also for a block that holds no building. The same order, protection of the network, joined blocks and
-      held paths as in rule 5, and the street that goes must be one of a place — at least half of it lies in a village or a town.
-   2. **Landmarks**: here a street beside a landmark may go when another street that stays runs within 40 m of the landmark's outline; without one it stays. Rule 5
-      itself keeps every such street, also in a town.
+   1. **The net** of a village or a town is chosen anew instead of thinned (`buildings/network/net.rs`; Task 21f, in place of "streets too close" of Task 21c, which reached twice the
+      streets of reality). What stays is always joined, because a street only comes in as the end of a chain that begins at the net:
+      (a) every road outside the places, the user's roads, the main roads and `tertiary` stay anyway; (b) where taking the streets out parted them, they are joined along the cheapest
+      streets; (c) every farm beside the place and every landmark gets **one** connection, no further than to its own place; (d) the place grows by the street with the most ground of houses per metre of new street, one that
+      closes a loop before a dead end, until it has 1.15 times the metres of street per hectare **of its own reality**. A street that would leave less than 30 m, two rows of houses back to back, to one
+      that stays is passed over. Where no whole street fits and the place has less than in reality, it gets the beginning of one.
+      A street no road leads to goes; only where no street of a place leads anywhere, its longest one is what the others are joined to.
+   2. **The houses** follow the net (6.4): an ordinary main building is chosen only at a street that stays.
    3. **Dead ends**: a dead end of a small street goes, or is cut back to the last building it serves, when no chosen building has it as its nearest street — again
       until nothing changes. A dead end that leads to a lot, a landmark, a bridge, a level crossing, a road leaving the place or the edge of the map stays.
-   4. **Paths**: a footpath or other walk of a place that runs within 15 m of a road or of another path that stays for at least 70 % of its length goes, and of two paths
+   4. **Paths beside something**: a footpath or other walk of a place that runs within 15 m of a road or of another path that stays for at least 70 % of its length goes, and of two paths
       side by side the shorter one does. So does a dead end that leads to no chosen building and no landmark. A path that leaves the place, or that is the only way
       between two parts of the network, stays. A driveway is rule 4's and is left alone here.
+   5. **Few paths**: what is left of the paths of a place comes back one after the other, one that joins two places of the net before a dead end and the longer one first, until the place has 1.25 times
+      the metres of path per hectare of its own reality. The rest goes, and so does a path that hangs on nothing.
    The buildings whose street goes belong to the next street that stays, as in rule 5, and the budget of a group does not shrink because a street went.
 
 **Junction pieces.** The game has a crossroads piece for two `city` streets but none for two `asf3` streets, and no junction with `grav` at all. Rules 1 and 2 therefore turn such
@@ -250,7 +265,7 @@ There are two variants: **A**, inside villages and towns every crossing with a g
 pictures of the game. Before either rule is switched on, the lost pieces and the new road findings are counted on the example, and a small crossroads and a farm turn-off
 are looked at in the game.
 
-**Lots.** A road inside a lot or touching one is not changed or removed by any of the rules 2 to 6. The lot step decides from these roads, and from the streets beside a lot without roads, whether the lot is paved, and it removes the inner ones itself.
+**Lots.** A road inside a lot or touching one is not changed or removed by any of the rules 2 to 5; rule 6 alone may take a street that touches a lot, so that a lot does not hold every street around it (a lot without a street counts as much as two houses for the street that reaches it). The lot step decides from these roads, and from the streets beside a lot without roads, whether the lot is paved, and it removes the inner ones itself.
 It judges by the road family **before** these rules, so that a car park does not turn to grass because a road beside it became gravel.
 
 Rules that hold for all six: a road the user edited or marked `naves:keep` is not touched; the number of connected parts of the network never
@@ -264,14 +279,17 @@ What rule 5 leaves open, `buildings/network/narrow.rs` decides so:
 - **The joining**: the two blocks are one — all the faces of both, so a block joined twice is measured whole — and only the joined block is measured anew; the narrowest block goes first, and a street that went is never picked again, so the work ends. It starts again until no block under 16 m has a street it may lose. The faces of the graph are walked once, not once for each street that goes.
 - **The paths**: the street paths of the project form sets, paths that meet in a node hanging on one another. A set is held when one of its paths is one that no rule may cut: a path with no class of a service road, one at a lot or within its own width of one, one at the edge of the map, or one with a point that is no number — the same test `driveways` uses. A held set keeps every street it touches, also through the paths that hang on it. A set that is not held and touches a street that went, and no road that stays, goes wholly with it (rule 4): the driveway of a house that the other street serves, and a driveway hanging on a driveway; a set that joins another road stays.
 
-What rule 6 leaves open, `buildings/network/apart.rs` decides so:
+What rule 6 leaves open, `buildings/network/net.rs` (6.1) and `buildings/network/apart.rs` (6.3 to 6.5) decide so:
 
-- **The width of the block** is rule 5's, measured against 30 m instead of 16 m, and every face acts as a block, a town block without a building included. The street
-  that goes must nonetheless lie at least half in a village or a town, so that two lanes beside a field never lose one.
-- **The landmark** keeps its street when no other street comes within 40 m of its outline. Only the nearest street of a landmark is kept by it: a landmark beside a
-  street whose next street is 40 m away or more — a street at a park, at a river — keeps it, and in a town of 25 to 30 m blocks the next street is always near, so its
-  street may go, which is what rule 6.2 is for. The two reaches differ on purpose: the street a landmark is *beside* is told in real metres from its wall to the edge of
-  the road ([`sides`]), the 40 m of rule 6.2 in map metres from its outline, as a block's width is.
+- **Every measure is a ratio to the place itself or a size of the game's houses and roads**, so that the rule holds for any region and any scale under 1:1. The streets and paths a place may have come from its own
+  metres per hectare in reality; the 30 m between two streets and the ground a metre of street holds come from the houses, which keep their size at every scale.
+- **The metres of a place** are those within 40 m of one of its buildings, on the map and in reality, each counted for the nearest place. A street belongs to a place when half of it lies there.
+- **A house wants its own street first**: it counts with its real ground for the street nearest to it, and by its distance less for one further away, down to a fifth at the reach of the placing. What a street brings is
+  never more than the houses that fit beside it, 14 m² a metre.
+- **A town stays a net**: a street that closes a loop counts the way it saves as well, and a dead end counts 20 m more for its junction. A roundabout stays or goes as a whole. Two streets may be closer than 30 m for up to
+  three tenths of the new one, and within 45 m of where they meet.
+- **Two streets that were joined stay joined**, also when rule 5 runs after the net: it looks only at the roads the net left. Driveways that hang on a street the net takes and on no road that stays go with it.
+- **More than reality** is possible in a place where the roads that stay anyway, or what joins them and its farms, are more by themselves; then no street of houses is added.
 - **A dead end** is a stretch of the five street classes with the network going on at one end and not at the other, on the network as the rules before it leave it. It
   stays whole when a chosen building has it as its nearest street, when a landmark stands on it, and when it leads to a lot, a bridge, a tunnel, a level crossing, or
   mostly out of the place. Otherwise it goes back to 2 map metres behind the last chosen building that stands at it, within the 40 real metres a road serves a building
@@ -324,6 +342,9 @@ What step 2 leaves open, `buildings/rows.rs` decides so:
 - **The points of interest of every group come first** (Task 19b, fix round 1): the landmarks and the palaces of all the groups of the map are placed before the houses of any street side, so that a house of an early group does not take the ground a church of a later one needs. The groups keep the order of their lowest id, and the sides follow it.
 - **A house that the ground refuses where the row puts it is spread along its street** (Task 19b): up to 60 m from its foot, the reach of every building, in steps of a metre up to 20 m from the place the row found and of two beyond, the nearest first; each place with the distances to the road that the row tries, the open room asked first and the ground — the slow part — only for a place that is free, the places of one model asked side by side and the first in order winning so that the answer does not depend on the threads. Not only inside the free parts of the front: those are cut for a house eight metres deep, and a smaller one may fit in a gap the probe refuses. It never stands in a hole of the front. Only when no place within 60 m takes it does it go, and the reason says whether the ground or the room refused it. Of the 996 houses beside the streets of Berchtesgaden the row found a place for 678 by geometry alone, 104 were in a full part and 57 had no part; with the ground, another place along the street and another model 635 of the 948 that want one stand there — the row found a place in the room as it is for 612 of them — and 102 go for the room, 204 for the ground; of the 48 points of interest 42 stand and 6 go for the room; the 242 houses that stood at another place than the row's came there within a median of 8.9 m, 90 % of them within 39 m.
 - **Where the ground refused the model and not the room**, the models that may stand in for it come in another order: those whose foundation reaches as deep as that of the model chosen first go first, each half in the order of 6.5. On a slope a deep foundation reaches into the ground where a shallow one cannot.
+- **The reserve fills what a street lost** (Task 21f, only at a scale under 1:1, where 6.4 makes one): when the houses of all sides of a group have been tried, the ground of those that found no place is given to houses of
+  the reserve, on their own side first and then on all sides of the group, the smallest house first, as long as the ground lasts. One that is no smaller than another the same side refused within 45 m is not tried. They are
+  placed like every other house of a row, and a house they stand for is reported as dropped all the same.
 
 3. **Singles, farms and hamlets**: spread as in the study. Buildings push each other apart and obstacles push them, up to 60 m from their place (Ruling 66: 81 % of the farm buildings stand instead of 67 % at 30 m). They stay on
    their own side of a road, but for the two exceptions below. A landmark for which no place on its own side is found, with none of the models it may stand as, takes the nearest place within its

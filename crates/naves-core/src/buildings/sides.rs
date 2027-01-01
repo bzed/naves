@@ -105,6 +105,20 @@ pub fn feet(
     graph: &RoadGraph,
     scale: &Scale,
 ) -> Vec<Option<Foot>> {
+    feet_within(sites, groups, roles, graph, scale, SIDE_M)
+}
+
+/// [`feet`] with another reach for the ordinary main buildings, in real metres from their walls: on a map at a scale
+/// under 1:1 a house whose street went belongs to the next one that stays (design 6.4).
+#[must_use]
+pub(crate) fn feet_within(
+    sites: &[Site],
+    groups: &[Group],
+    roles: &[Role],
+    graph: &RoadGraph,
+    scale: &Scale,
+    reach_m: f64,
+) -> Vec<Option<Foot>> {
     let horizontal = scale.horizontal;
     let kinds: BTreeMap<usize, GroupKind> = groups
         .iter()
@@ -126,8 +140,13 @@ pub fn feet(
         {
             continue;
         }
+        let side_m = if roles.get(i) == Some(&Role::Main) {
+            reach_m.max(SIDE_M)
+        } else {
+            SIDE_M
+        };
         // the roads whose edge may reach the wall, that is whose line is no further than the widest half beyond
-        let near = lines.near(&real_rect(site, horizontal), SIDE_M + WIDEST_HALF_M);
+        let near = lines.near(&real_rect(site, horizontal), side_m + WIDEST_HALF_M);
         let mut found: Vec<(f64, f64, i64, usize)> = Vec::new();
         for (&line, near) in &near {
             let Some(stretch) = graph.stretches.get(line) else {
@@ -136,7 +155,7 @@ pub fn feet(
             let width = stretch.family.width_m();
             let away = near.away - width / 2.0;
             // a value that is no number keeps nothing
-            if away > SIDE_M || away.is_nan() {
+            if away > side_m || away.is_nan() {
                 continue;
             }
             let way = stretch.made_of().into_iter().min().unwrap_or(i64::MAX);

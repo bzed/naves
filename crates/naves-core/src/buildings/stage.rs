@@ -27,7 +27,7 @@ use super::ground::{
 };
 use super::models::ModelSet;
 use super::place::{Behind, Build, Built, GroupItem, NoPlace, last_resort, place_group};
-use super::plan::{BuildingPlan, DropReason, Put};
+use super::plan::{BuildingPlan, Chosen, DropReason, Put};
 use super::read::ReadSites;
 use super::rows::front;
 use super::sides::{Foot, SideId};
@@ -466,6 +466,8 @@ struct GroupPlan<'a> {
     kind: GroupKind,
     /// Its buildings.
     parts: Vec<Part<'a>>,
+    /// The houses that may stand where one of its houses finds no place ([`BuildingPlan::reserve`]).
+    reserve: Vec<Part<'a>>,
 }
 
 /// One building of a group, with what the placing needs of it.
@@ -494,6 +496,34 @@ impl<'a> Part<'a> {
     fn item_now(&self, space: &Space, roads: &RoadNear) -> GroupItem<'a> {
         let at = self.item.item.wish.centre;
         wished_at(&self.item, at, self.item.yard, space, roads)
+    }
+
+    /// The ground of its model, in square metres.
+    fn ground_m2(&self) -> f64 {
+        let half = self
+            .item
+            .built
+            .shape()
+            .map_or((0.0, 0.0), |shape| shape.rect.half);
+        4.0 * half.0 * half.1
+    }
+
+    /// Whether it is at least as large as `other` both ways and wants to stand near it on the same side of a street.
+    fn no_smaller(&self, other: &Part<'_>) -> bool {
+        let half = |part: &Part<'_>| {
+            let (a, b) = part
+                .item
+                .built
+                .shape()
+                .map_or((0.0, 0.0), |shape| shape.rect.half);
+            (a.max(b), a.min(b))
+        };
+        let (own, its) = (half(self), half(other));
+        let near = match (&self.foot, &other.foot) {
+            (Some(a), Some(b)) => (a.along_m - b.along_m).abs() <= 0.75 * REACH_M,
+            _ => false,
+        };
+        near && own.0 >= its.0 && own.1 >= its.1
     }
 
     /// Whether it is a point of interest: a landmark, or a palace (design 6.7, rules 1 and 4).
@@ -727,7 +757,7 @@ fn as_standing(site: &Site, what: &Build<'_>, roads: &RoadNear) -> Option<Standi
 fn group_plan<'a>(
     input: &PlaceInput<'a>,
     kind: GroupKind,
-    members: &[usize],
+    chosen_here: &[&Chosen<'a>],
     middle: Point,
     rank: &[usize],
     space: &Space,
@@ -736,10 +766,8 @@ fn group_plan<'a>(
 ) -> GroupPlan<'a> {
     let sites = &input.sites.sites;
     let mut parts: Vec<Part<'a>> = Vec::new();
-    for &i in members {
-        let Some(Some(chosen)) = input.plan.chosen.get(i) else {
-            continue;
-        };
+    for &chosen in chosen_here {
+        let i = chosen.site;
         // a building the user put stands already, and is no part of the group's spreading
         if chosen.put.is_some() {
             continue;
@@ -786,7 +814,155 @@ fn group_plan<'a>(
             role: chosen.role,
         });
     }
-    GroupPlan { kind, parts }
+    GroupPlan {
+        kind,
+        parts,
+        reserve: Vec::new(),
+    }
+}
+
+/// The sides of the streets of one village or town while its houses are placed at them.
+struct SideRow<'s, 'g, 'a> {
+    input: &'s PlaceInput<'a>,
+    stretches: &'s Stretches<'a>,
+    roads: &'s RoadNear,
+    set: &'s ModelSet<'a>,
+    space: &'s mut Space,
+    ground: &'s mut Ground<'g>,
+    buildings: &'s mut Vec<PlacedBuilding>,
+    stands: &'s mut Vec<Standing>,
+}
+
+impl<'a> SideRow<'_, '_, 'a> {
+    /// Places the houses `list` of `parts` at `side`, each as its model or as one of `set` that may stand in for it. The
+    /// answer is which of them found no place, with the wish each had and the reason; `None` when nothing of the street was built.
+    fn place(
+        &mut self,
+        side: &SideId,
+        parts: &[Part<'a>],
+        list: &[usize],
+    ) -> Option<Vec<(usize, Point, NoPlace)>> {
+        let stretch = stretch_of(self.stretches, side)?;
+        let front = front(side, stretch, self.input.followers, self.space)?;
+        let mut houses: Vec<SideHouse<'a>> = Vec::new();
+        // the part each house is, and its wish
+        let mut wanted: Vec<(usize, Point)> = Vec::new();
+        for &k in list {
+            let Some(part) = parts.get(k) else { continue };
+            let (Some(foot), Some(model)) = (part.foot.as_ref(), part.model()) else {
+                continue;
+            };
+            // the wish at its place moved with the road as built, which is what `moved_m` counts from
+            let own = part.item.item.wish.centre;
+            let wish = front
+                .moved(foot.along_m)
+                .map_or(own, |moved| (own.0 + moved.0, own.1 + moved.1));
+            houses.push(SideHouse {
+                house: HouseWish {
+                    along_m: foot.along_m,
+                    away_m: foot.away_m,
+                    wall: part.item.wall,
+                    worth: part.item.item.worth,
+                    row_house: part.item.item.row_house,
+                },
+                model,
+                max_move_m: part.item.max_move_m,
+            });
+            wanted.push((k, wish));
+        }
+        let mut refused = Vec::new();
+        if houses.is_empty() {
+            return Some(refused);
+        }
+        let found = place_side(&houses, &front, self.space, self.ground, self.set);
+        for ((k, wish), what) in wanted.into_iter().zip(found) {
+            let Some(building) =
+                (parts.get(k)).and_then(|part| self.input.sites.sites.get(part.site))
+            else {
+                continue;
+            };
+            match took_place(building.id, wish, &what) {
+                Ok(placed) => self.buildings.extend(placed),
+                Err(why) => refused.push((k, wish, why)),
+            }
+            if let Some(one) = as_standing(building, &what, self.roads) {
+                self.stands.push(one);
+            }
+        }
+        Some(refused)
+    }
+
+    /// Puts houses of `reserve` where others found no place, until as much ground is covered as `missing` says for each
+    /// side: at that side first, and then at every other side of the group. The smallest house comes first: it finds a
+    /// place where a larger one does not, and the row has more of them. The answer is the houses that stand now.
+    fn fill(
+        &mut self,
+        reserve: &[Part<'a>],
+        missing: &BTreeMap<SideId, f64>,
+    ) -> Result<Vec<BuildingId>, Stopped> {
+        let mut instead = Vec::new();
+        let mut open: f64 = missing.values().sum();
+        if open <= 0.0 {
+            return Ok(instead);
+        }
+        let mut by_side: BTreeMap<SideId, Vec<usize>> = BTreeMap::new();
+        for (k, part) in reserve.iter().enumerate() {
+            if let Some(foot) = part.foot.as_ref().filter(|_| part.model().is_some()) {
+                by_side.entry(foot.side.clone()).or_default().push(k);
+            }
+        }
+        let ground = |k: usize| reserve.get(k).map_or(f64::INFINITY, Part::ground_m2);
+        for list in by_side.values_mut() {
+            // the last of the list is the next one
+            let id = |k: usize| reserve.get(k).map(|part| part.item.item.site);
+            list.sort_by(|&a, &b| ground(b).total_cmp(&ground(a)).then(id(b).cmp(&id(a))));
+        }
+        let order = sides_in_order(&by_side, self.stretches);
+        // the houses no place was found for, by their side: a larger one near by finds none either
+        let mut refused: BTreeMap<&SideId, Vec<usize>> = BTreeMap::new();
+        for own_side in [true, false] {
+            for side in &order {
+                let mut most = if own_side {
+                    missing.get(side).copied().unwrap_or(0.0).min(open)
+                } else {
+                    open
+                };
+                let (Some(list), refused) =
+                    (by_side.get_mut(side), refused.entry(side).or_default())
+                else {
+                    continue;
+                };
+                while let Some(k) = list.pop() {
+                    self.input.stop.check()?;
+                    if ground(k) > most {
+                        // the others are larger still
+                        list.push(k);
+                        break;
+                    }
+                    let Some(part) = reserve.get(k) else { continue };
+                    if refused
+                        .iter()
+                        .filter_map(|&k| reserve.get(k))
+                        .any(|small| part.no_smaller(small))
+                    {
+                        continue;
+                    }
+                    let Some(none) = self.place(side, reserve, &[k]) else {
+                        list.clear();
+                        break;
+                    };
+                    if !none.is_empty() {
+                        refused.push(k);
+                    } else if let Some(site) = self.input.sites.sites.get(part.site) {
+                        instead.push(site.id);
+                        most -= ground(k);
+                        open -= ground(k);
+                    }
+                }
+            }
+        }
+        Ok(instead)
+    }
 }
 
 /// What [`place_group`] made of the buildings of one group: what stands goes in `buildings`, what a main building that
@@ -839,7 +1015,7 @@ fn took_them<'a>(
     clippy::too_many_lines,
     reason = "the user's buildings, the points of interest, the groups and the ground"
 )]
-pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
+pub fn place<'a>(input: &PlaceInput<'a>) -> Result<BuildingsBuilt, Stopped> {
     let sites = &input.sites.sites;
     // the place of each site among all of them by id, which is what orders the spreading: the order the sites come in
     // must not count
@@ -882,21 +1058,30 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
     // what every group is, before anything of it is placed: the points of interest of a later group stand before the
     // houses of an earlier one (design 6.7, rules 1 and 2)
     let mut plans: Vec<GroupPlan<'_>> = Vec::new();
+    let mut reserves: BTreeMap<usize, Vec<&'a Chosen<'a>>> = BTreeMap::new();
+    for one in &input.plan.reserve {
+        reserves.entry(one.group).or_default().push(one);
+    }
     for number in order {
         let Some(group) = input.plan.groups.get(number) else {
             continue;
         };
         let middle = middle_of(sites, &group.members);
-        let plan = group_plan(
-            input,
-            group.kind,
-            &group.members,
-            middle,
-            &rank,
-            &space,
-            &roads,
-            &mut dropped,
-        );
+        let chosen: Vec<&'a Chosen<'a>> = (group.members.iter())
+            .filter_map(|&i| input.plan.chosen.get(i)?.as_ref())
+            .collect();
+        let of = |chosen: Vec<&'a Chosen<'a>>, dropped: &mut Vec<(BuildingId, DropReason)>| {
+            group_plan(
+                input, group.kind, &chosen, middle, &rank, &space, &roads, dropped,
+            )
+        };
+        let mut plan = of(chosen, &mut dropped);
+        // the plan says already why the houses of the reserve are out
+        plan.reserve = of(
+            reserves.remove(&number).unwrap_or_default(),
+            &mut Vec::new(),
+        )
+        .parts;
         if !plan.parts.is_empty() {
             plans.push(plan);
         }
@@ -988,73 +1173,49 @@ pub fn place(input: &PlaceInput<'_>) -> Result<BuildingsBuilt, Stopped> {
         // on the room as it then is (design 6.7, rule 2)
         let mut stands: Vec<Standing> = Vec::new();
         let started = Instant::now();
+        let mut side_row = SideRow {
+            input,
+            stretches: &stretches,
+            roads: &roads,
+            set: &set,
+            space: &mut space,
+            ground: &mut ground,
+            buildings: &mut buildings,
+            stands: &mut stands,
+        };
+        // the ground of the houses that found no place at their side
+        let mut missing: BTreeMap<SideId, f64> = BTreeMap::new();
         for side in sides_in_order(&by_side, &stretches) {
             input.stop.check()?;
             let Some(list) = by_side.get(&side) else {
                 continue;
             };
-            let Some(stretch) = stretch_of(&stretches, &side) else {
+            let Some(refused) = side_row.place(&side, &plan.parts, list) else {
                 yards.extend(list);
                 continue;
             };
-            let Some(front) = front(&side, stretch, input.followers, &space) else {
-                yards.extend(list);
-                continue;
-            };
-            let mut houses: Vec<SideHouse<'_>> = Vec::new();
-            // the site of each house, the part of the group it is, and its wish: the part is not the site
-            let mut wanted: Vec<(usize, usize, Point)> = Vec::new();
-            for &k in list {
+            for (k, wish, why) in refused {
                 let Some(part) = plan.parts.get(k) else {
                     continue;
                 };
-                let (Some(foot), Some(model)) = (part.foot.as_ref(), part.model()) else {
-                    continue;
-                };
-                // the wish at its place moved with the road as built, which is what `moved_m` counts from
-                let own = part.item.item.wish.centre;
-                let wish = front
-                    .moved(foot.along_m)
-                    .map_or(own, |moved| (own.0 + moved.0, own.1 + moved.1));
-                houses.push(SideHouse {
-                    house: HouseWish {
-                        along_m: foot.along_m,
-                        away_m: foot.away_m,
-                        wall: part.item.wall,
-                        worth: part.item.item.worth,
-                        row_house: part.item.item.row_house,
-                    },
-                    model,
-                    max_move_m: part.item.max_move_m,
-                });
-                wanted.push((part.site, k, wish));
-            }
-            if houses.is_empty() {
-                continue;
-            }
-            let found = place_side(&houses, &front, &mut space, &mut ground, &set);
-            for ((site_at, part_at, wish), what) in wanted.iter().copied().zip(found) {
-                let Some(site) = sites.get(site_at) else {
-                    continue;
-                };
-                match took_place(site.id, wish, &what) {
-                    Ok(parts) => buildings.extend(parts),
-                    // a house of a side that finds no place is tried over all the groups of the map as well
-                    Err(why) => {
-                        if let Some(part) = plan.parts.get(part_at) {
-                            left.push(Left {
-                                item: wished_at(&part.item, wish, None, &space, &roads),
-                                site: site_at,
-                                why,
-                            });
-                        }
+                if input.scale.horizontal < 1.0 {
+                    // on a smaller map another house of the street stands instead
+                    *missing.entry(side.clone()).or_default() += part.ground_m2();
+                    if let Some(site) = sites.get(part.site) {
+                        dropped.push((site.id, reason_of(why)));
                     }
+                    continue;
                 }
-                if let Some(one) = as_standing(site, &what, &roads) {
-                    stands.push(one);
-                }
+                // a house of a side that finds no place is tried over all the groups of the map as well
+                left.push(Left {
+                    item: wished_at(&part.item, wish, None, side_row.space, &roads),
+                    site: part.site,
+                    why,
+                });
             }
         }
+        let instead = side_row.fill(&plan.reserve, &missing)?;
+        dropped.retain(|(id, _)| !instead.contains(id));
         took_s.sides += started.elapsed().as_secs_f64();
         // (b) the yard: the main buildings without a side of a street, or whose side has no front
         if !yards.is_empty() {

@@ -136,6 +136,8 @@ impl Bed {
                 feet: Vec::new(),
                 side_len_m: BTreeMap::new(),
                 raised: 0,
+                reserve: Vec::new(),
+                streets: Vec::new(),
                 varied: 0,
             },
             sites: Vec::new(),

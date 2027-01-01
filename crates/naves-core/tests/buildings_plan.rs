@@ -13,9 +13,9 @@
     reason = "test helpers of one map may panic and need no own state"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use naves_core::buildings::network::{Extent, StreetClass, street_classes};
+use naves_core::buildings::network::{Extent, StreetClass, apply, street_classes};
 use naves_core::buildings::{
     BUILDING_PRESET, BuildingId, BuildingModel, BuildingPlan, Built, Category, DropReason, Foot,
     GAP_M, GROUP_M, Group, GroupKind, Landuse, ModelSet, PalaceSize, Part, PlanInput, ReadSites,
@@ -30,7 +30,7 @@ use naves_core::heightmap::MapGeo;
 use naves_core::objects::{OrphanedEdit, Override, PinnedEdit};
 use naves_core::osm::{OsmWay, OsmWays};
 use naves_core::project::{BuildingSettings, Project, Scale};
-use naves_core::roadnet::{RoadGraph, build_graph, polyline_length};
+use naves_core::roadnet::{RoadGraph, build_graph, polyline_length, stretch_ways};
 use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
 use proptest::prelude::*;
 
@@ -3648,6 +3648,17 @@ fn grid_town(density: f64, horizontal: f64) -> Town {
             town.row(way * 1000 + first, (-152.0, at), 20, 16.0);
         }
     }
+    // the road the four of them join
+    let nodes: Vec<i64> = (1..=4)
+        .flat_map(|way| Town::nodes(way, &[(0.0, 0.0)]))
+        .collect();
+    let ends = [
+        (-160.0, 0.0),
+        (-160.0, 40.0),
+        (-160.0, 80.0),
+        (-160.0, 120.0),
+    ];
+    town.street(5, "tertiary", &nodes, &ends);
     town.tagged(900, (0.0, -20.0), &[("building", "church")]);
     town
 }
@@ -3705,8 +3716,10 @@ fn a_town_keeps_to_its_density() {
         assert!(ground > 5_000.0, "the ground of the town: {ground}");
         let covered = town.covered(&plan, number);
         let share = covered / ground;
+        // at 1:2 two of the four streets stay, and their sides are full before the last houses of the budget
+        let least = if horizontal < 1.0 { 0.13 } else { 0.14 };
         assert!(
-            (0.14..=0.17).contains(&share),
+            (least..=0.17).contains(&share),
             "at 1:{} the chosen cover {share} of {ground} m², budget {budget}, covered {covered}",
             1.0 / horizontal
         );
@@ -4337,4 +4350,148 @@ fn every_side_of_a_stretch_is_as_long_as_it() {
         // the graph splits the two ways at their crossing: four stretches of 200 m
         assert!(near(*len, 200.0), "{len}");
     }
+}
+
+/// The ways that have a road left after the plan.
+fn ways_left(town: &Town, plan: &BuildingPlan<'_>) -> BTreeSet<i64> {
+    (apply(&town.graph, &plan.changes).stretches.iter())
+        .flat_map(|s| stretch_ways(&s.id))
+        .collect()
+}
+
+/// A town at 1:2 on both sides of a main road: a long street with houses to the north, whose houses want to stay, and
+/// behind it houses that no street stands at.
+fn street_and_yard() -> Town {
+    let mut town = Town::new(0.08);
+    town.scale.horizontal = 0.5;
+    town.street(
+        1,
+        "primary",
+        &[1, 2, 3],
+        &[(-900.0, 0.0), (0.0, 0.0), (900.0, 0.0)],
+    );
+    town.street(2, "residential", &[2, 4], &[(0.0, 0.0), (0.0, 300.0)]);
+    town.street(3, "residential", &[4, 5], &[(0.0, 300.0), (200.0, 300.0)]);
+    for n in 0..18_i32 {
+        let y = 12.0 + 16.0 * f64::from(n);
+        let id = 100 + i64::from(n);
+        town.tagged(id, (-9.0, y), HOUSE);
+        town.tagged(100 + id, (9.0, y), HOUSE);
+        // behind the rows, further from the street than a house stands at it, and no further than the placing moves one
+        town.tagged(200 + id, (31.0, y), HOUSE);
+    }
+    town
+}
+
+#[test]
+fn on_a_smaller_map_every_ordinary_house_belongs_to_a_street_that_stays() {
+    for horizontal in [1.0 / 3.0, 0.5, 1.0 / 1.5, 0.8] {
+        let mut town = street_and_yard();
+        town.scale.horizontal = horizontal;
+        let plan = town.plan();
+        let left: BTreeSet<String> = (apply(&town.graph, &plan.changes).stretches.iter())
+            .map(|s| s.id.clone())
+            .collect();
+        let mut many = 0;
+        for (i, chosen) in plan.chosen.iter().enumerate() {
+            if chosen.as_ref().is_none_or(|one| one.role != Role::Main) {
+                continue;
+            }
+            let foot = plan.feet[i].as_ref().expect("a house in a yard");
+            assert!(left.contains(&foot.side.stretch), "{foot:?} is gone");
+            many += 1;
+        }
+        assert!(many > 10, "{many} houses at {horizontal}");
+        // the others of those streets wait for a place one of these does not find, and are told as left out
+        assert_ne!(plan.reserve.len(), 0);
+        for one in &plan.reserve {
+            assert!(plan.chosen[one.site].is_none() && plan.feet[one.site].is_some());
+            let id = town.read.sites[one.site].id;
+            assert!(plan.dropped.contains(&(id, DropReason::Density)), "{id:?}");
+        }
+    }
+}
+
+#[test]
+fn at_full_scale_there_is_no_reserve() {
+    let mut town = street_and_yard();
+    town.scale.horizontal = 1.0;
+    let plan = town.plan();
+    assert!(plan.reserve.is_empty() && plan.streets.is_empty());
+}
+
+/// A town at 1:2 with two ways to the end of its street, 12 map metres apart: the net keeps way 2 and takes ways 3
+/// and 4.
+fn two_side_by_side() -> Town {
+    let mut town = Town::new(0.155);
+    town.scale.horizontal = 0.5;
+    town.street(
+        1,
+        "primary",
+        &[1, 8, 2, 3, 4],
+        &[
+            (-900.0, 0.0),
+            (-200.0, 0.0),
+            (0.0, 0.0),
+            (12.0, 0.0),
+            (900.0, 0.0),
+        ],
+    );
+    town.street(2, "residential", &[2, 5], &[(0.0, 0.0), (0.0, 112.0)]);
+    town.street(3, "residential", &[3, 6], &[(12.0, 0.0), (12.0, 120.0)]);
+    town.street(4, "residential", &[5, 6], &[(0.0, 112.0), (12.0, 120.0)]);
+    town.street(5, "residential", &[5, 7], &[(0.0, 112.0), (0.0, 400.0)]);
+    // a long way round, which makes a block of the ground west of the two
+    town.street(
+        6,
+        "residential",
+        &[8, 9, 7],
+        &[(-200.0, 0.0), (-200.0, 400.0), (0.0, 400.0)],
+    );
+    town.street(7, "residential", &[7, 10], &[(0.0, 400.0), (0.0, 440.0)]);
+    for n in 0..24_i32 {
+        let y = 12.0 + 16.0 * f64::from(n);
+        let id = 100 + i64::from(n);
+        town.tagged(id, (-9.0, y), HOUSE);
+        town.tagged(100 + id, (21.0, y), HOUSE);
+    }
+    // the block between the two is one to the rule, as a house stands in it
+    town.tagged(500, (6.0, 60.0), HOUSE);
+    town.tagged(900, (9.0, 396.0), &[("building", "church")]);
+    town
+}
+
+#[test]
+fn of_two_streets_side_by_side_the_last_way_stays() {
+    // the rule of the narrow blocks must not take the one the net keeps as if the other were still there
+    let town = two_side_by_side();
+    let plan = town.plan();
+    let left = ways_left(&town, &plan);
+    assert!(!left.contains(&3), "the net keeps one of the two: {left:?}");
+    assert!(left.contains(&5) && left.contains(&2), "{left:?}");
+}
+
+#[test]
+fn a_driveway_goes_with_the_street_the_net_takes() {
+    let mut town = two_side_by_side();
+    // a church between way 5 and a driveway that begins where ways 3 and 4 meet, nearer to the driveway
+    (town.features).push(feature(
+        50,
+        DRIVEWAY,
+        &[6, 51],
+        &[(12.0, 120.0), (12.0, 160.0)],
+    ));
+    town.ways.push(OsmWay {
+        id: 50,
+        tags: tags_of(DRIVEWAY),
+        nodes: Vec::new(),
+        points: Vec::new(),
+    });
+    town.roads();
+    town.tagged(901, (21.0, 150.0), &[("building", "church")]);
+    let plan = town.plan();
+    let left = ways_left(&town, &plan);
+    assert!(!left.contains(&3) && !left.contains(&4), "{left:?}");
+    let extent = plan.changes.driveways.get("osm/way/50/0");
+    assert_eq!(extent, Some(&Extent::Remove), "it hangs on nothing");
 }

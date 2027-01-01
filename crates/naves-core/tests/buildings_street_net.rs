@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The study of Task 21e: the street net of a village or a town grown up from its main roads, with the houses of the
-//! streets that are in (`crates/naves-core/src/buildings/network/grown.rs`). Nothing here is a rule of the plan.
+//! The streets a village or a town keeps on a map at a scale under 1:1 (design 6.6, rule 6): every one of them is
+//! joined to a main road, and they are about as many per hectare as in reality.
 
 #![expect(
     clippy::unwrap_used,
@@ -13,127 +13,137 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use naves_core::buildings::network::{
-    Ending, GrownNet, Homes, NetInput, PlaceNet, RoadChanges, StreetClass, apply, grown_net,
-    metres_near,
+    NetInput, PlaceNet, RoadChanges, StreetNet, apply, street_classes, street_net,
 };
-use naves_core::buildings::{BuildingId, Group, Role, Site, feet, groups, roles};
-use naves_core::catalog::{Family, LineKind};
+use naves_core::buildings::{BuildingId, Group, Role, Site, groups, roles};
 use naves_core::features::{Feature, Source, classify, small_streets};
-use naves_core::flat::Rect;
+use naves_core::flat::{Rect, segment_distance};
 use naves_core::osm::{OsmWay, OsmWays};
 use naves_core::project::Scale;
-use naves_core::roadnet::{RoadGraph, build_graph, stretch_ways};
+use naves_core::roadnet::{RoadGraph, Stretch, build_graph, polyline_length, stretch_ways};
 use proptest::prelude::*;
 
 const FULL: Scale = Scale {
     horizontal: 1.0,
     height: 1.0,
 };
-/// 1:2, the scale of the study: 2 real metres are one on the map.
+/// 1:2: two real metres are one on the map.
 const HALF: Scale = Scale {
     horizontal: 0.5,
     height: 0.5,
 };
-/// A main road of the design (`Family::Asf1`): no rule of the study takes it away.
+/// The scales every shape of a town is tried at.
+const SCALES: [f64; 4] = [1.0 / 3.0, 0.5, 1.0 / 1.5, 0.8];
 const PRIMARY: &[(&str, &str)] = &[("highway", "primary")];
 const RESIDENTIAL: &[(&str, &str)] = &[("highway", "residential")];
-const FOOTWAY: &[(&str, &str)] = &[("highway", "footway")];
+const UNCLASSIFIED: &[(&str, &str)] = &[("highway", "unclassified")];
+const ROUND: &[(&str, &str)] = &[("highway", "residential"), ("junction", "roundabout")];
 
-/// A way for the study: id, tags, nodes and places in real metres.
-type Way<'a> = (i64, &'a [(&'a str, &'a str)], &'a [i64], &'a [(f64, f64)]);
+type P = (f64, f64);
 
-/// A way a fixture gives before it is made a [`Feature`]: id, tags, nodes and places in real metres, owned.
-type Owned = (
-    i64,
-    &'static [(&'static str, &'static str)],
-    Vec<i64>,
-    Vec<(f64, f64)>,
-);
+/// A way in real metres; its nodes are named by their places, so that two ways meet where they have a place in common.
+#[derive(Debug, Clone)]
+struct Way {
+    id: i64,
+    tags: &'static [(&'static str, &'static str)],
+    points: Vec<P>,
+}
 
-fn way(id: i64, tags: &[(&str, &str)], nodes: &[i64], points: &[(f64, f64)]) -> Feature {
-    let tags: BTreeMap<String, String> = tags
-        .iter()
-        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-        .collect();
-    Feature {
-        id: format!("osm/way/{id}/0"),
-        way_id: id,
-        source: Source::Osm,
-        kind: classify(&tags).unwrap(),
+fn way(id: i64, tags: &'static [(&'static str, &'static str)], points: &[P]) -> Way {
+    Way {
+        id,
+        tags,
         points: points.to_vec(),
-        nodes: nodes.to_vec(),
     }
 }
 
-/// Houses of 10 m by 8 m with their centres at `places`, in real metres.
-fn sites_at(places: impl IntoIterator<Item = (f64, f64)>) -> Vec<Site> {
-    places
-        .into_iter()
-        .enumerate()
-        .map(|(n, centre)| Site {
-            id: BuildingId::Way(10_000 + i64::try_from(n).unwrap()),
-            rect: Rect {
-                centre,
-                along: (1.0, 0.0),
-                half: (5.0, 4.0),
-            },
-            long_m: 10.0,
-            area_m2: 80.0,
-            tags: BTreeMap::from([("building".to_string(), "house".to_string())]),
-            around: None,
-            farmyard: None,
-            inside: Vec::new(),
-        })
-        .collect()
+/// The node at a place of whole metres.
+fn node(p: P) -> i64 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "whole metres of a small map"
+    )]
+    let of = |v: f64| v.round() as i64;
+    1 + (of(p.0) + 5_000) * 100_000 + of(p.1) + 5_000
 }
 
-/// A map for the study: the ways, the houses of one place, and the scale.
+/// A house of 10 m by 8 m in reality with its centre at `centre` of a map at `k` to 1.
+fn house(n: usize, centre: P, building: &str, k: f64) -> Site {
+    Site {
+        id: BuildingId::Way(10_000 + i64::try_from(n).unwrap()),
+        rect: Rect {
+            centre,
+            along: (1.0, 0.0),
+            half: (5.0 * k, 4.0 * k),
+        },
+        long_m: 10.0,
+        area_m2: 80.0,
+        tags: BTreeMap::from([("building".to_string(), building.to_string())]),
+        around: None,
+        farmyard: None,
+        inside: Vec::new(),
+    }
+}
+
+/// A place: its roads and its buildings.
 struct Case {
     features: Vec<Feature>,
-    classes: BTreeMap<i64, StreetClass>,
+    ways: OsmWays,
     sites: Vec<Site>,
     group_list: Vec<Group>,
     role_list: Vec<Role>,
     scale: Scale,
-    /// The share of the built-up ground design 6.4 lets the houses cover.
-    density: f64,
 }
 
 impl Case {
-    /// The ways of `ways` and the houses at `houses`, both in real metres.
-    fn at(scale: &Scale, ways: &[Way], houses: &[(f64, f64)]) -> Case {
+    /// The ways and the houses, and the churches after them, all in real metres.
+    fn new(scale: &Scale, ways: &[Way], houses: &[P], churches: &[P]) -> Case {
         let k = scale.horizontal;
-        let mut features: Vec<Feature> = ways
-            .iter()
-            .map(|(id, tags, nodes, points)| {
-                let points: Vec<(f64, f64)> = points.iter().map(|&(x, y)| (x * k, y * k)).collect();
-                way(*id, tags, nodes, &points)
+        let buildings = houses.iter().map(|&at| (at, "house"));
+        let buildings = buildings.chain(churches.iter().map(|&at| (at, "church")));
+        let sites = (buildings.enumerate())
+            .map(|(n, (at, what))| house(n, (at.0 * k, at.1 * k), what, k))
+            .collect();
+        Case::of(scale, ways, sites)
+    }
+
+    fn of(scale: &Scale, ways: &[Way], sites: Vec<Site>) -> Case {
+        let k = scale.horizontal;
+        let tags = |way: &Way| -> BTreeMap<String, String> {
+            (way.tags.iter())
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect()
+        };
+        let mut features: Vec<Feature> = (ways.iter())
+            .map(|way| Feature {
+                id: format!("osm/way/{}/0", way.id),
+                way_id: way.id,
+                source: Source::Osm,
+                kind: classify(&tags(way)).unwrap(),
+                points: way.points.iter().map(|p| (p.0 * k, p.1 * k)).collect(),
+                nodes: way.points.iter().map(|&p| node(p)).collect(),
             })
             .collect();
         small_streets(&mut features);
-        let owned: Vec<OsmWay> = ways
-            .iter()
-            .map(|(id, tags, ..)| OsmWay {
-                id: *id,
-                tags: tags
-                    .iter()
-                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-                    .collect(),
-                nodes: Vec::new(),
-                points: Vec::new(),
-            })
-            .collect();
-        let sites = sites_at(houses.iter().map(|&(x, y)| (x * k, y * k)));
         let group_list = groups(&sites, scale);
         let role_list = roles(&sites, &group_list, scale);
         Case {
-            classes: street_classes_of(&owned),
             features,
+            ways: OsmWays {
+                ways: (ways.iter())
+                    .map(|way| OsmWay {
+                        id: way.id,
+                        tags: tags(way),
+                        nodes: Vec::new(),
+                        points: Vec::new(),
+                    })
+                    .collect(),
+                skipped: 0,
+            },
             sites,
             group_list,
             role_list,
             scale: scale.clone(),
-            density: 1.0,
         }
     }
 
@@ -141,508 +151,477 @@ impl Case {
         build_graph(&self.features)
     }
 
-    fn grown(&self) -> GrownNet {
+    /// What the choice answers, what it changes, and the roads it leaves.
+    fn chosen(&self) -> (StreetNet, RoadChanges, RoadGraph) {
         let graph = self.graph();
         let mut changes = RoadChanges::default();
-        grown_net(
-            &graph,
+        let net = street_net(
             &NetInput {
+                graph: &graph,
                 sites: &self.sites,
                 groups: &self.group_list,
                 roles: &self.role_list,
-                classes: &self.classes,
-                features: &self.features,
+                classes: &street_classes(&self.ways),
                 lots: &[],
                 scale: &self.scale,
-                cell_m: 4.0,
-                density: self.density,
-                outlines: &[],
             },
             &mut changes,
-        )
+        );
+        let left = apply(&graph, &changes);
+        (net, changes, left)
     }
 
-    /// The ways of the map a kept stretch is made of.
-    fn kept_roads(&self, grown: &GrownNet) -> Vec<i64> {
-        let graph = self.graph();
-        grown
-            .kept
-            .iter()
-            .filter_map(|&i| graph.stretches.get(i))
-            .filter(|s| s.family.line_kind() == LineKind::Road)
-            .flat_map(|s| stretch_ways(&s.id))
-            .collect()
-    }
-
-    /// The ways of the map whose roads the study takes away.
-    fn gone_roads(&self, grown: &GrownNet) -> Vec<i64> {
-        let graph = self.graph();
-        (0..graph.stretches.len())
-            .filter(|i| !grown.kept.contains(i))
-            .filter_map(|i| graph.stretches.get(i))
-            .filter(|s| s.family.line_kind() == LineKind::Road)
-            .flat_map(|s| stretch_ways(&s.id))
-            .collect()
-    }
-
-    /// The houses that have a street of the net at their foot, as the design gives it.
-    fn at_a_street(&self, grown: &GrownNet) -> usize {
-        let after = apply(&self.graph(), &grown.changes);
-        feet(
-            &self.sites,
-            &self.group_list,
-            &self.role_list,
-            &after,
-            &self.scale,
-        )
-        .iter()
-        .filter(|foot| foot.is_some())
-        .count()
+    /// The ways that have a road left.
+    fn left(&self) -> BTreeSet<i64> {
+        ways_of(&self.chosen().2)
     }
 }
 
-/// The root of `node` in the union-find of the nodes of the net.
-fn root(parent: &mut BTreeMap<i64, i64>, node: i64) -> i64 {
-    let mut at = node;
-    while let Some(&up) = parent.get(&at) {
-        if up == at {
-            return at;
+fn ways_of(graph: &RoadGraph) -> BTreeSet<i64> {
+    (graph.stretches.iter())
+        .flat_map(|s| stretch_ways(&s.id))
+        .collect()
+}
+
+fn place(net: &StreetNet) -> PlaceNet {
+    *net.places.first().expect("one village or town")
+}
+
+/// The houses on both sides of a street from `a` to `b`, `step` metres apart, 14 m from its line, in real metres.
+fn rows(a: P, b: P, step: f64) -> Vec<P> {
+    let length = (b.0 - a.0).hypot(b.1 - a.1);
+    let along = ((b.0 - a.0) / length, (b.1 - a.1) / length);
+    let mut out = Vec::new();
+    let mut at = step;
+    while at < length {
+        for side in [14.0, -14.0] {
+            out.push((
+                a.0 + along.0 * at - along.1 * side,
+                a.1 + along.1 * at + along.0 * side,
+            ));
         }
-        at = up;
+        at += step;
     }
-    at
+    out
 }
 
-/// The village or the town of these houses: the largest place of the net.
-fn place(grown: &GrownNet) -> &PlaceNet {
-    grown.places.first().expect("one village or town")
+/// For every stretch the lowest stretch it is joined to over the roads of the graph.
+fn parts(graph: &RoadGraph) -> Vec<usize> {
+    let mut part: Vec<usize> = (0..graph.stretches.len()).collect();
+    loop {
+        let mut lowest: BTreeMap<i64, usize> = BTreeMap::new();
+        for (s, &own) in graph.stretches.iter().zip(&part) {
+            for end in [s.start, s.end] {
+                let slot = lowest.entry(end).or_insert(own);
+                *slot = own.min(*slot);
+            }
+        }
+        let next: Vec<usize> = (graph.stretches.iter())
+            .filter_map(|s| Some(*lowest.get(&s.start)?.min(lowest.get(&s.end)?)))
+            .collect();
+        if next == part {
+            return part;
+        }
+        part = next;
+    }
 }
 
-fn street_classes_of(ways: &[OsmWay]) -> BTreeMap<i64, StreetClass> {
-    naves_core::buildings::network::street_classes(&OsmWays {
-        ways: ways.to_vec(),
-        skipped: 0,
-    })
+fn is_main(s: &Stretch) -> bool {
+    stretch_ways(&s.id).contains(&MAIN)
 }
 
-/// The main road every case hangs on: three nodes 30 real metres apart across `y = 0`, with a house on each side, so
-/// that it stands inside the place and is the stretch the study grows streets from.
-const MAIN: (i64, i64, i64) = (1, 2, 3);
-
-/// The houses of the street at `x` on its west side, `count` of them 16 m apart from `y = 20`, in real metres.
-fn west_of(x: f64, count: usize) -> Vec<(f64, f64)> {
-    (0..count)
-        .map(|n| (x - 16.0, 20.0 + 16.0 * f64::from(u32::try_from(n).unwrap())))
+/// The roads one can drive to from the main road.
+fn joined_to_main(graph: &RoadGraph) -> BTreeSet<String> {
+    let part = parts(graph);
+    let of = |i: usize| part.get(i).copied();
+    let main = graph.stretches.iter().position(is_main).and_then(of);
+    (graph.stretches.iter().enumerate())
+        .filter(|(i, _)| of(*i) == main)
+        .map(|(_, s)| s.id.clone())
         .collect()
 }
 
-/// The houses of the street at `x` on its west side, `count` of them 16 m apart from `y = from`, in real metres.
-fn west_from(x: f64, from: f64, count: usize) -> Vec<(f64, f64)> {
-    (0..count)
-        .map(|n| (x - 16.0, from + 16.0 * f64::from(u32::try_from(n).unwrap())))
-        .collect()
-}
+/// The main road of every case.
+const MAIN: i64 = 1;
 
-/// A street at `x` from the main road up to `y = 130`, in real metres, hanging on node `from` of the main road.
-fn street(id: i64, from: i64, x: f64) -> Owned {
-    (
-        id,
-        RESIDENTIAL,
-        vec![from, 100 + id, 200 + id],
-        vec![(430.0, 0.0), (x, 0.0), (x, 130.0)],
-    )
+/// A town of 400 m by 300 m with a street every 50 m both ways over a main road, and houses along all of them.
+fn town() -> (Vec<Way>, Vec<P>) {
+    let xs: Vec<f64> = (0..9).map(|n| 50.0 * f64::from(n)).collect();
+    let ys: Vec<f64> = (0..7).map(|n| 50.0 * f64::from(n)).collect();
+    let mut ways = Vec::new();
+    let mut houses = Vec::new();
+    for (&y, id) in ys.iter().zip(1..) {
+        // the main road leaves the town on both sides
+        let mut line: Vec<P> = xs.iter().map(|&x| (x, y)).collect();
+        let tags = if id == MAIN {
+            line.insert(0, (-900.0, y));
+            line.push((1300.0, y));
+            PRIMARY
+        } else {
+            RESIDENTIAL
+        };
+        ways.push(way(id, tags, &line));
+        houses.extend(rows((0.0, y), (400.0, y), 25.0));
+    }
+    for (&x, id) in xs.iter().zip(20..) {
+        let line: Vec<P> = ys.iter().map(|&y| (x, y)).collect();
+        ways.push(way(id, RESIDENTIAL, &line));
+    }
+    (ways, houses)
 }
-
-/// The main road of a case, with a house on each side of it.
-fn main_road() -> Vec<Owned> {
-    vec![(
-        MAIN.0,
-        PRIMARY,
-        vec![MAIN.0, MAIN.1, MAIN.2],
-        vec![(370.0, 0.0), (400.0, 0.0), (430.0, 0.0)],
-    )]
-}
-
-/// A house on each side of the main road, so that the place holds it.
-const AT_THE_MAIN: [(f64, f64); 2] = [(384.0, 12.0), (384.0, -12.0)];
 
 #[test]
-fn the_net_starts_at_the_main_road_alone() {
-    // a village beside four town streets at a main road: the start net is the main road only, and the streets that are
-    // out are grown back where the houses need them
-    let mut ways = main_road();
-    ways.push((
-        4,
-        RESIDENTIAL,
-        vec![MAIN.1, 104],
-        vec![(400.0, 0.0), (400.0, 130.0)],
-    ));
-    ways.push(street(5, MAIN.2, 448.0));
-    ways.push(street(6, MAIN.2, 496.0));
-    ways.push(street(7, MAIN.2, 544.0));
-    let mut houses: Vec<(f64, f64)> = AT_THE_MAIN.to_vec();
-    houses.extend(west_of(400.0, 4));
-    houses.extend(west_of(448.0, 4));
-    houses.extend(west_of(496.0, 4));
-    houses.extend(west_of(544.0, 4));
-    let borrowed: Vec<Way> = ways
-        .iter()
-        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
-        .collect();
-    let case = Case::at(&HALF, &borrowed, &houses);
-    let grown = case.grown();
-    let place = place(&grown);
-    // the main road is in before anything is added, and no street of the houses is
-    assert!(
-        (place.start_by.get("main road").copied().unwrap_or_default() - 30.0).abs() < 1.0,
-        "{:?}",
-        place.start_by
-    );
-    assert!(
-        (place.street_start_m - 30.0).abs() < 1.0,
-        "{:?}",
-        place.street_start_m
-    );
-    // the street beside the main road is grown back, since it brings houses
-    let kept = case.kept_roads(&grown);
-    assert!(kept.contains(&4), "{kept:?}");
+fn a_street_that_no_road_reaches_goes() {
+    // the houses of way 3 are as good as those of way 2, but nobody could drive to them
+    let ways = [
+        way(MAIN, PRIMARY, &[(-900.0, 0.0), (0.0, 0.0), (900.0, 0.0)]),
+        way(2, RESIDENTIAL, &[(0.0, 0.0), (0.0, 300.0)]),
+        way(3, RESIDENTIAL, &[(60.0, 40.0), (60.0, 640.0)]),
+    ];
+    let mut houses = rows((0.0, 0.0), (0.0, 300.0), 20.0);
+    houses.extend(rows((60.0, 40.0), (60.0, 640.0), 20.0));
+    let case = Case::new(&HALF, &ways, &houses, &[]);
+    assert_eq!(case.left(), BTreeSet::from([MAIN, 2]));
+}
+
+#[test]
+fn a_village_no_road_leads_to_keeps_its_longest_street() {
+    // a village cut out of its surroundings: there is no road its streets could be joined to, and it is no empty field
+    let ways = [
+        way(2, RESIDENTIAL, &[(0.0, 0.0), (300.0, 0.0)]),
+        way(3, RESIDENTIAL, &[(300.0, 0.0), (300.0, 100.0)]),
+        way(4, RESIDENTIAL, &[(200.0, 60.0), (100.0, 60.0)]),
+    ];
+    let mut houses = rows((0.0, 0.0), (300.0, 0.0), 20.0);
+    houses.extend(rows((300.0, 0.0), (300.0, 100.0), 20.0));
+    let left = Case::new(&HALF, &ways, &houses, &[]).left();
+    assert!(left.contains(&2) && !left.contains(&4), "{left:?}");
 }
 
 #[test]
 fn nothing_changes_at_full_scale() {
-    // at 1:1 a place has the streets per hectare it has in reality, so the study has nothing to say
-    let mut ways = main_road();
-    ways.push((
-        4,
-        RESIDENTIAL,
-        vec![MAIN.1, 104],
-        vec![(400.0, 0.0), (400.0, 130.0)],
-    ));
-    let mut houses: Vec<(f64, f64)> = AT_THE_MAIN.to_vec();
-    houses.extend(west_of(400.0, 8));
-    let borrowed: Vec<Way> = ways
-        .iter()
-        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
-        .collect();
-    let case = Case::at(&FULL, &borrowed, &houses);
-    assert_eq!(case.grown(), GrownNet::default());
-}
-
-#[test]
-fn a_street_that_brings_no_house_is_not_added() {
-    // the value of a street is the ground of the houses along it that no street of the net serves yet: a lane behind the
-    // main road, whose houses the main road already serves, is no candidate at all and goes
-    let mut ways = main_road();
-    // a lane behind the main road, along the houses it already serves
-    ways.push((
-        5,
-        RESIDENTIAL,
-        vec![3, 105],
-        vec![(380.0, 30.0), (420.0, 30.0)],
-    ));
-    let mut houses: Vec<(f64, f64)> = AT_THE_MAIN.to_vec();
-    houses.extend(west_from(400.0, 20.0, 8));
-    let borrowed: Vec<Way> = ways
-        .iter()
-        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
-        .collect();
-    let case = Case::at(&HALF, &borrowed, &houses);
-    let grown = case.grown();
-    let kept = case.kept_roads(&grown);
-    assert!(
-        !kept.contains(&5),
-        "the lane that brings no house: {kept:?}"
-    );
-    assert!(
-        case.gone_roads(&grown).contains(&5),
-        "{:?}",
-        case.gone_roads(&grown)
-    );
-    // the main road is the whole net: the lane brought nothing to grow
-    assert!(kept.iter().all(|&w| w == 1), "{kept:?}");
-}
-
-#[test]
-fn a_street_the_houses_need_is_added_and_its_way_is_kept_whole() {
-    // the study never builds a street of its own: the way it adds is one of the map's, and it goes in whole or not at all
-    let mut ways = main_road();
-    ways.push((
-        4,
-        RESIDENTIAL,
-        vec![MAIN.1, 104],
-        vec![(400.0, 0.0), (400.0, 130.0)],
-    ));
-    ways.push(street(5, MAIN.2, 496.0));
-    ways.push(street(6, MAIN.2, 544.0));
-    let mut houses: Vec<(f64, f64)> = AT_THE_MAIN.to_vec();
-    houses.extend(west_of(400.0, 6));
-    houses.extend(west_of(448.0, 4));
-    houses.extend(west_of(496.0, 4));
-    houses.extend(west_of(544.0, 4));
-    let borrowed: Vec<Way> = ways
-        .iter()
-        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
-        .collect();
-    let case = Case::at(&HALF, &borrowed, &houses);
-    let grown = case.grown();
-    let kept: Vec<i64> = case.kept_roads(&grown);
-    assert!(kept.contains(&4), "{kept:?}");
-    // every stretch of the way is in the net, not a part of it
-    let graph = case.graph();
-    let of_way = graph
-        .stretches
-        .iter()
-        .filter(|s| stretch_ways(&s.id).contains(&4))
-        .count();
+    let (ways, houses) = town();
+    let (net, changes, _) = Case::new(&FULL, &ways, &houses, &[]).chosen();
     assert_eq!(
-        kept.iter().filter(|&&w| w == 4).count(),
-        of_way,
-        "{kept:?} of {of_way} stretch(es)"
-    );
-    let gone = case.gone_roads(&grown);
-    assert!(!gone.contains(&4), "{gone:?}");
-    // and the houses of the street that is in stand beside a street
-    assert!(
-        case.at_a_street(&grown) >= 6,
-        "{}",
-        case.at_a_street(&grown)
+        (net, changes),
+        (StreetNet::default(), RoadChanges::default())
     );
 }
 
 #[test]
-fn a_house_that_stands_beside_no_street_is_still_a_candidate() {
-    // design 6.4 keeps a house that stands beside no street in the yard of its block, and the study leaves the choice to
-    // the design: the houses of a street that is out are chosen still, and so is a house that stood in a yard before
-    let mut ways = main_road();
-    ways.push((
-        4,
-        RESIDENTIAL,
-        vec![MAIN.1, 104],
-        vec![(400.0, 0.0), (400.0, 130.0)],
-    ));
-    let mut houses: Vec<(f64, f64)> = AT_THE_MAIN.to_vec();
-    houses.extend(west_of(400.0, 8));
-    // a house in the yard of the block: more than 40 real metres from every street, and near enough to the others to be
-    // of the same village
-    houses.extend([(417.0, 100.0), (450.0, 100.0)]);
-    let borrowed: Vec<Way> = ways
-        .iter()
-        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
+fn a_town_keeps_about_the_streets_of_reality_and_stays_a_net() {
+    let (ways, houses) = town();
+    let case = Case::new(&HALF, &ways, &houses, &[]);
+    let (net, _, left) = case.chosen();
+    let place = place(&net);
+    assert!(
+        place.all_m > 1.8 * place.real_m,
+        "the town is too dense before: {place:?}"
+    );
+    assert!(
+        (0.6 * place.real_m..=1.15 * place.real_m + 0.1).contains(&place.street_m),
+        "{place:?}"
+    );
+    // a net has more roads than a tree over its junctions
+    let nodes: BTreeSet<i64> = (left.stretches.iter())
+        .flat_map(|s| [s.start, s.end])
         .collect();
-    let case = Case::at(&HALF, &borrowed, &houses);
-    let grown = case.grown();
-    let place = place(&grown);
     assert!(
-        case.group_list[place.group].members.len() >= 9,
-        "a village: {:?}",
-        case.group_list
+        left.stretches.len() >= nodes.len() + 2,
+        "{} roads, {} junctions",
+        left.stretches.len(),
+        nodes.len()
     );
-    // it stands beside no street, which is why design 6.4 keeps it in the yard, and the study chooses it still
-    let after = apply(&case.graph(), &grown.changes);
-    let feet = feet(
-        &case.sites,
-        &case.group_list,
-        &case.role_list,
-        &after,
-        &case.scale,
-    );
-    let yard = houses.len() - 1;
-    assert_eq!(houses[yard], (450.0, 100.0));
-    assert!(feet[yard].is_none(), "{:?}", feet[yard]);
-    assert!(
-        grown.chosen.contains(&yard),
-        "the house in the yard is no candidate"
-    );
-    assert!(place.chosen >= 8, "{place:?}");
 }
 
 #[test]
-fn the_growth_stops_at_the_hard_limit_of_the_place() {
-    // a place whose start net already has the street metres the place has in reality: the study adds nothing, and the
-    // limit is what stopped it
-    let points: Vec<(f64, f64)> = (0..6).map(|n| (40.0 * f64::from(n), 0.0)).collect();
-    let mut ways: Vec<Way> = vec![(1, PRIMARY, &[1, 2, 3, 4, 5, 6], &points)];
-    let mut houses: Vec<(f64, f64)> = Vec::new();
-    for n in 0..5 {
-        houses.push((20.0 + 40.0 * f64::from(n), 12.0));
-        houses.push((20.0 + 40.0 * f64::from(n), -12.0));
+fn a_village_with_one_long_street_keeps_the_beginning_of_it() {
+    // all of the street is more than the village has per hectare in reality, and none of it would leave a village
+    // without houses
+    let ways = [
+        way(MAIN, PRIMARY, &[(-900.0, 0.0), (0.0, 0.0), (900.0, 0.0)]),
+        way(2, RESIDENTIAL, &[(0.0, 0.0), (0.0, 800.0)]),
+    ];
+    let case = Case::new(&HALF, &ways, &rows((0.0, 0.0), (0.0, 800.0), 20.0), &[]);
+    let (net, _, left) = case.chosen();
+    let of_street = |graph: &RoadGraph| -> f64 {
+        (graph.stretches.iter())
+            .filter(|s| !is_main(s))
+            .map(|s| polyline_length(&s.points))
+            .sum()
+    };
+    let (all, kept) = (of_street(&case.graph()), of_street(&left));
+    assert!(kept > 0.3 * all && kept < 0.7 * all, "{kept} of {all}");
+    let place = place(&net);
+    assert!((place.street_m - place.real_m).abs() < 10.0, "{place:?}");
+    let main = joined_to_main(&left);
+    assert!(left.stretches.iter().all(|s| main.contains(&s.id)));
+}
+
+#[test]
+fn two_streets_side_by_side_do_not_both_stay() {
+    // 24 real metres apart are 12 on the map: no row of houses stands between them
+    let ways = [
+        way(
+            MAIN,
+            PRIMARY,
+            &[(-900.0, 0.0), (0.0, 0.0), (24.0, 0.0), (900.0, 0.0)],
+        ),
+        way(2, RESIDENTIAL, &[(0.0, 0.0), (0.0, 1200.0)]),
+        way(3, RESIDENTIAL, &[(24.0, 0.0), (24.0, 1200.0)]),
+    ];
+    let mut houses: Vec<P> = Vec::new();
+    for n in 0..59 {
+        let y = 20.0 + 20.0 * f64::from(n);
+        houses.extend([(-12.0, y), (36.0, y), (-32.0, y)]);
     }
-    // a street that is out, with two houses beside it that no street of the net serves
-    ways.push((2, RESIDENTIAL, &[3, 7], &[(80.0, 0.0), (80.0, 80.0)]));
-    houses.push((96.0, 60.0));
-    houses.push((96.0, 76.0));
-    let case = Case::at(&HALF, &ways, &houses);
-    let grown = case.grown();
-    let place = place(&grown);
-    assert_eq!(place.ended, Ending::StreetMetres, "{place:?}");
-    assert!(
-        case.gone_roads(&grown).contains(&2),
-        "{:?}",
-        case.gone_roads(&grown)
+    let left = Case::new(&HALF, &ways, &houses, &[]).left();
+    assert_eq!(
+        [2, 3].iter().filter(|id| left.contains(id)).count(),
+        1,
+        "{left:?}"
     );
-    // the figure shows what the limit is: a stopping rule of the growth, not a bound of the net
-    assert!(place.street_budget_m > 0.0, "{place:?}");
 }
 
 #[test]
-fn a_footpath_that_is_no_way_between_two_parts_and_leads_nowhere_goes() {
-    // the tests of the brief for a path: it leaves the place, it is the only way between two parts of the net, or it is a
-    // dead end that leads to a point of interest. A path that is none of the three goes — and the path to the church of
-    // this village stays. `building-check street-net` counts the same rule over every path of a real map.
-    let mut ways = main_road();
-    ways.push((
-        4,
-        RESIDENTIAL,
-        vec![MAIN.1, 104],
-        vec![(400.0, 0.0), (400.0, 130.0)],
-    ));
-    ways.push(street(5, MAIN.2, 496.0));
-    let mut houses: Vec<(f64, f64)> = AT_THE_MAIN.to_vec();
-    houses.extend(west_of(400.0, 6));
-    houses.extend(west_of(448.0, 4));
-    houses.extend(west_of(496.0, 4));
-    // one footpath from the street into the open
-    ways.push((
-        20,
-        FOOTWAY,
-        vec![200, 201],
-        vec![(400.0, 20.0), (420.0, 20.0)],
-    ));
-    let borrowed: Vec<Way> = ways
-        .iter()
-        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
+fn a_church_gets_one_street() {
+    // no house stands at the two ways to the church; it gets the shorter one
+    let ways = [
+        way(
+            MAIN,
+            PRIMARY,
+            &[(-900.0, 0.0), (-100.0, 0.0), (0.0, 0.0), (900.0, 0.0)],
+        ),
+        way(2, RESIDENTIAL, &[(0.0, 0.0), (0.0, 80.0)]),
+        way(
+            3,
+            RESIDENTIAL,
+            &[(-100.0, 0.0), (-100.0, 70.0), (-30.0, 70.0)],
+        ),
+    ];
+    let houses = rows((-160.0, 0.0), (160.0, 0.0), 20.0);
+    let left = Case::new(&HALF, &ways, &houses, &[(-16.0, 84.0)]).left();
+    assert_eq!(left, BTreeSet::from([MAIN, 2]));
+    // without the church neither is worth anything
+    let left = Case::new(&HALF, &ways, &houses, &[]).left();
+    assert_eq!(left, BTreeSet::from([MAIN]));
+}
+
+#[test]
+fn a_roundabout_stays_whole() {
+    // the way to the church goes through a roundabout, and needs only one half of it
+    let round = [
+        (0.0, 60.0),
+        (20.0, 80.0),
+        (0.0, 100.0),
+        (-20.0, 80.0),
+        (0.0, 60.0),
+    ];
+    let ways = [
+        way(MAIN, PRIMARY, &[(-900.0, 0.0), (0.0, 0.0), (900.0, 0.0)]),
+        way(2, RESIDENTIAL, &[(0.0, 0.0), (0.0, 60.0)]),
+        way(3, ROUND, &round),
+        way(4, RESIDENTIAL, &[(20.0, 80.0), (220.0, 80.0)]),
+    ];
+    let houses = rows((20.0, 80.0), (220.0, 80.0), 20.0);
+    let case = Case::new(&HALF, &ways, &houses, &[(210.0, 96.0)]);
+    let (_, _, left) = case.chosen();
+    assert_eq!(ways_of(&left), BTreeSet::from([MAIN, 2, 3, 4]));
+    let of_ring = |graph: &RoadGraph| -> f64 {
+        (graph.stretches.iter())
+            .filter(|s| s.roundabout)
+            .map(|s| polyline_length(&s.points))
+            .sum()
+    };
+    assert!((of_ring(&left) - of_ring(&case.graph())).abs() < 1e-6);
+}
+
+/// Places of different shapes: what each is called, its ways and its houses. All the roads of each are joined.
+fn shapes() -> Vec<(&'static str, Vec<Way>, Vec<P>)> {
+    let mut all = Vec::new();
+    let (ways, houses) = town();
+    all.push(("a grid over a main road", ways, houses));
+
+    // the same grid without a main road: the road that leaves the town is tagged like a lane
+    let (mut ways, houses) = town();
+    for way in &mut ways {
+        way.tags = if way.id == MAIN {
+            UNCLASSIFIED
+        } else {
+            RESIDENTIAL
+        };
+    }
+    all.push(("a grid without a main road", ways, houses));
+
+    // the same, mapped with few of its houses
+    let (ways, houses) = town();
+    let houses = houses.into_iter().step_by(3).collect();
+    all.push(("a grid with a third of its houses", ways, houses));
+
+    // a village in two rows along its only road, with four lanes to the fields
+    let cross: Vec<P> = (0..5).map(|n| (150.0 * f64::from(n), 0.0)).collect();
+    let (first, last) = ((-700.0, 0.0), (1300.0, 0.0));
+    let line: Vec<P> = (std::iter::once(first).chain(cross.clone()))
+        .chain([last])
         .collect();
-    let case = Case::at(&HALF, &borrowed, &houses);
-    let grown = case.grown();
-    let gone: Vec<String> = grown.changes.driveways.keys().cloned().collect();
-    assert!(
-        gone.iter().any(|id| id.starts_with("osm/way/20/")),
-        "the path that leads nowhere: {gone:?}"
-    );
+    let mut ways = vec![way(MAIN, UNCLASSIFIED, &line)];
+    let mut houses = rows((-20.0, 0.0), (620.0, 0.0), 20.0);
+    for (&at, id) in cross.iter().skip(1).zip(2..) {
+        let end = (at.0, 120.0);
+        ways.push(way(id, RESIDENTIAL, &[at, end]));
+        houses.extend(rows((at.0, 30.0), end, 30.0));
+    }
+    all.push(("a row village", ways, houses));
+
+    // eight streets that leave a square, every second one a road to somewhere else, and a ring behind the first rows
+    let on = |turn: f64, far: f64| -> P {
+        let angle = turn * std::f64::consts::FRAC_PI_4;
+        ((far * angle.cos()).round(), (far * angle.sin()).round())
+    };
+    let round = |far: f64| -> Vec<P> { (0..=8).map(|n| on(f64::from(n % 8), far)).collect() };
+    let mut ways = vec![
+        way(100, RESIDENTIAL, &round(40.0)),
+        way(101, RESIDENTIAL, &round(150.0)),
+    ];
+    let mut houses = Vec::new();
+    for (n, id) in (0..8).map(f64::from).zip(MAIN..) {
+        let (near, ring) = (on(n, 40.0), on(n, 150.0));
+        let end = on(n, if id % 2 == 0 { 260.0 } else { 1200.0 });
+        let tags = if id % 2 == 0 {
+            RESIDENTIAL
+        } else {
+            UNCLASSIFIED
+        };
+        ways.push(way(id, tags, &[near, ring, end]));
+        houses.extend(rows(near, on(n, 260.0), 22.0));
+        houses.extend(rows(ring, on(n + 1.0, 150.0), 22.0).into_iter().step_by(2));
+    }
+    all.push(("a star around a square", ways, houses));
+    all
 }
 
 #[test]
-fn the_metres_of_street_are_counted_only_near_the_houses_of_the_place() {
-    // the figures of a place are the streets near its houses: a street across the map is no street of that place
-    let homes = Homes::new(&[
-        (
-            0,
-            Rect {
-                centre: (100.0, 100.0),
-                along: (1.0, 0.0),
-                half: (5.0, 4.0),
-            },
-        ),
-        (
-            1,
-            Rect {
-                centre: (9000.0, 9000.0),
-                along: (1.0, 0.0),
-                half: (5.0, 4.0),
-            },
-        ),
-    ]);
-    // a segment of 20 map metres whose middle stands beside the first house, and one beside the second
-    let near: Vec<(f64, f64)> = vec![(100.0, 110.0), (120.0, 110.0)];
-    let far: Vec<(f64, f64)> = vec![(9000.0, 9010.0), (9020.0, 9010.0)];
-    let metres = metres_near(&[&near[..], &far[..]], &homes, 1.0, 2);
-    assert_eq!(metres, vec![20.0, 20.0]);
-    // a line that is nowhere near a house is no metre of any place
-    let far_off: Vec<(f64, f64)> = vec![(5000.0, 5000.0), (5020.0, 5000.0)];
-    assert_eq!(metres_near(&[&far_off[..]], &homes, 1.0, 2), vec![0.0, 0.0]);
+fn a_place_of_any_shape_keeps_a_joined_net_with_houses_at_every_scale() {
+    for (name, ways, houses) in shapes() {
+        for k in SCALES {
+            let scale = Scale {
+                horizontal: k,
+                height: k,
+            };
+            let case = Case::new(&scale, &ways, &houses, &[]);
+            let (net, _, left) = case.chosen();
+            let one_part = |graph: &RoadGraph| parts(graph).iter().all(|&part| part == 0);
+            assert!(one_part(&case.graph()), "{name}: the case is torn");
+            assert!(one_part(&left), "{name} at {k}: a street is loose");
+            let place = place(&net);
+            // as much street as in reality, or all there is; half of it where two streets side by side leave no room
+            // for the houses between them, or few houses are mapped; more only where the joining needs it
+            let (least, most) = (
+                0.5 * place.real_m.min(place.all_m),
+                (1.25 * place.real_m).max(place.joined_m) + 0.1,
+            );
+            assert!(
+                (least..=most).contains(&place.street_m),
+                "{name} at {k}: {place:?}"
+            );
+            // as many houses stand at a street that stays as there is room for: a place at k to 1 has that share of its
+            // streets, and a house has the size it has in reality
+            let at = |site: &&Site| {
+                (left.stretches.iter())
+                    .flat_map(|s| s.points.windows(2))
+                    .any(|pair| matches!(pair, &[a, b] if segment_distance(site.rect.centre, a, b) <= 20.0 * k))
+            };
+            let many = |sites: Vec<&Site>| sites.iter().map(|_| 1.0).sum::<f64>();
+            let (served, all) = (
+                many(case.sites.iter().filter(at).collect()),
+                many(case.sites.iter().collect()),
+            );
+            assert!(
+                served >= 0.6 * k * all,
+                "{name} at {k}: {served} of {all} houses at a street"
+            );
+        }
+    }
+}
+
+/// The streets and houses of a town of which some are missing: a street between two junctions of a grid stands for each
+/// bit of `there`, and every third place beside one has a house.
+fn torn(there: &[bool], built: &[bool]) -> (Vec<Way>, Vec<P>) {
+    let mut ways = vec![way(
+        MAIN,
+        PRIMARY,
+        &[
+            (-900.0, 0.0),
+            (0.0, 0.0),
+            (60.0, 0.0),
+            (120.0, 0.0),
+            (180.0, 0.0),
+            (240.0, 0.0),
+            (1200.0, 0.0),
+        ],
+    )];
+    let mut houses = rows((0.0, 0.0), (240.0, 0.0), 30.0);
+    let mut edges: Vec<(P, P)> = Vec::new();
+    for row in 0..5 {
+        for column in 0..5 {
+            let at = |c: i32, r: i32| (60.0 * f64::from(c), 60.0 * f64::from(r));
+            if row > 0 && column < 4 {
+                edges.push((at(column, row), at(column + 1, row)));
+            }
+            if row < 4 {
+                edges.push((at(column, row), at(column, row + 1)));
+            }
+        }
+    }
+    for (((a, b), id), n) in edges.into_iter().zip(2..).zip(0..) {
+        if there.get(n) != Some(&true) {
+            continue;
+        }
+        ways.push(way(id, RESIDENTIAL, &[a, b]));
+        if built.get(n) == Some(&true) {
+            houses.extend(rows(a, b, 15.0));
+        }
+    }
+    (ways, houses)
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig::with_cases(96))]
 
-    /// Nothing the study adds stands on its own: every street of the net reaches the start net over streets that are in.
+    /// Whatever streets a town has: a road that stays and led to the main road leads to it still, and so does every
+    /// street the choice keeps.
     #[test]
-    fn every_chain_the_study_adds_begins_at_the_net(
-        rows in 1_usize..4,
-        columns in 2_usize..4,
-        side_at in proptest::collection::vec(0_usize..4, 1..6),
+    fn what_stays_still_leads_to_the_main_road(
+        there in prop::collection::vec(prop::bool::weighted(0.7), 40),
+        built in prop::collection::vec(prop::bool::weighted(0.6), 40),
     ) {
-        // a grid of town streets with a main road across it, and houses along the sides
-        let mut ways: Vec<Owned> = Vec::new();
-        let mut id: i64 = 1;
-        ways.push((id, PRIMARY, vec![1, 2], vec![(-100.0, 0.0), (2000.0, 0.0)]));
-        id += 1;
-        let mut houses: Vec<(f64, f64)> = Vec::new();
-        let mut node = 100_i64;
-        for row in 0..rows {
-            let y = 60.0 + 90.0 * f64::from(u32::try_from(row).unwrap());
-            let ns = vec![node, node + 1];
-            node += 2;
-            ways.push((id, RESIDENTIAL, ns, vec![(0.0, y), (700.0, y)]));
-            id += 1;
+        let (ways, houses) = torn(&there, &built);
+        let case = Case::new(&HALF, &ways, &houses, &[(190.0, 196.0)]);
+        let (_, _, left) = case.chosen();
+        let (before, after) = (joined_to_main(&case.graph()), joined_to_main(&left));
+        for s in &left.stretches {
+            prop_assert!(after.contains(&s.id) || !before.contains(&s.id), "{} is loose", s.id);
         }
-        for column in 0..columns {
-            let x = 100.0 + 130.0 * f64::from(u32::try_from(column).unwrap());
-            let ns = vec![node, node + 1];
-            node += 2;
-            ways.push((id, RESIDENTIAL, ns, vec![(x, 60.0), (x, 400.0)]));
-            id += 1;
-            for &n in &side_at {
-                let y = 80.0 + 40.0 * f64::from(u32::try_from(n).unwrap());
-                houses.push((x + 14.0, y));
-            }
-        }
-        let borrowed: Vec<Way> = ways
-            .iter()
-            .map(|(i, tags, nodes, points)| (*i, *tags, &nodes[..], &points[..]))
-            .collect();
-        let case = Case::at(&HALF, &borrowed, &houses);
-        let grown = case.grown();
-        let graph = case.graph();
-        // the net, joined by the nodes its stretches share
-        let mut parent: BTreeMap<i64, i64> = BTreeMap::new();
-        for &i in &grown.kept {
-            let Some(s) = graph.stretches.get(i) else { continue };
-            for node in [s.start, s.end] {
-                parent.entry(node).or_insert(node);
-            }
-        }
-        let kept: Vec<usize> = grown.kept.iter().copied().collect();
-        for &i in &kept {
-            let Some(s) = graph.stretches.get(i) else { continue };
-            let (a, b) = (root(&mut parent, s.start), root(&mut parent, s.end));
-            if a != b {
-                parent.insert(a, b);
-            }
-        }
-        // the stretches that stay whatever the study does anchor the pieces of the net
-        let mut anchored: BTreeSet<i64> = BTreeSet::new();
-        for &i in &kept {
-            let Some(s) = graph.stretches.get(i) else { continue };
-            let stays = s.held
-                || s.bridge
-                || s.tunnel
-                || s.roundabout
-                || matches!(s.family, Family::Asf1 | Family::Asf2)
-                || s.family.line_kind() != LineKind::Road;
-            if stays {
-                anchored.insert(root(&mut parent, s.start));
-            }
-        }
-        for &i in &kept {
-            let Some(s) = graph.stretches.get(i) else { continue };
-            if s.family.line_kind() != LineKind::Road {
-                continue;
-            }
-            prop_assert!(
-                anchored.contains(&root(&mut parent, s.start)),
-                "stretch {} of way {:?} reaches nothing that stays",
-                s.id,
-                stretch_ways(&s.id)
-            );
-        }
-        // what the figures of a place say about the ground the houses of the net cover, and nothing chosen twice
-        for place in &grown.places {
-            prop_assert!(place.street_budget_m.is_finite());
-            prop_assert!(place.path_budget_m.is_finite());
-            prop_assert!(place.ground_m2 <= place.ground_budget_m2 * (1.0 + 1e-6) + 1e-6);
-        }
-        prop_assert!(grown.chosen.iter().all(|&i| i < case.sites.len()));
-        prop_assert!(grown.kept.iter().all(|&i| i < graph.stretches.len()));
+    }
+
+    /// The order of the ways and of the buildings says nothing.
+    #[test]
+    fn the_order_of_the_input_changes_nothing(
+        there in prop::collection::vec(prop::bool::weighted(0.8), 40),
+        built in prop::collection::vec(prop::bool::weighted(0.6), 40),
+        turn in 0_usize..500,
+    ) {
+        let (mut ways, houses) = torn(&there, &built);
+        let case = Case::new(&HALF, &ways, &houses, &[(190.0, 196.0)]);
+        let many = ways.len();
+        ways.rotate_left(turn % many);
+        ways.reverse();
+        let mut sites = case.sites.clone();
+        let many = sites.len();
+        sites.rotate_left(turn % many);
+        let other = Case::of(&HALF, &ways, sites);
+        let (one, two) = (case.chosen(), other.chosen());
+        prop_assert_eq!(one.1, two.1);
+        prop_assert_eq!(one.0.streets, two.0.streets);
     }
 }
