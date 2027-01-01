@@ -5535,13 +5535,15 @@ fn loose_streets(
 
 /// The buildings whose outline lies over a road as it was built, with the road and how deep: a second opinion to
 /// [`check_built`], from the lines of the roads and their width instead of the ground the placing keeps free.
-fn over_roads(built: &BuildingsBuilt, around: &Surroundings) -> Vec<(BuildingId, String, f64)> {
-    let rects = rects_of(built);
+fn over_roads(
+    rects: &[(BuildingId, Rect)],
+    around: &Surroundings,
+) -> Vec<(BuildingId, String, f64)> {
     let mut out = Vec::new();
     for line in (around.lines.iter()).filter(|line| line.kind == MapKind::Road) {
         for pair in line.built.iter().flat_map(|run| run.windows(2)) {
             let [a, b] = *pair else { continue };
-            for (id, rect) in &rects {
+            for (id, rect) in rects {
                 let reach = line.half_width_m + rect.half.0.hypot(rect.half.1);
                 let c = rect.centre;
                 if c.0 < a.0.min(b.0) - reach
@@ -5551,7 +5553,13 @@ fn over_roads(built: &BuildingsBuilt, around: &Surroundings) -> Vec<(BuildingId,
                 {
                     continue;
                 }
-                let deep_m = line.half_width_m - away_from_segment(rect, a, b);
+                let away_m = away_from_segment(rect, a, b);
+                if line.half_width_m - away_m <= OVER_ROAD_M {
+                    continue;
+                }
+                // the width of a line is that of its widest piece, often a junction somewhere else on it
+                let middle = (a.0.midpoint(b.0), a.1.midpoint(b.1));
+                let deep_m = half_at(around, middle).unwrap_or(line.half_width_m) - away_m;
                 if deep_m > OVER_ROAD_M {
                     out.push((*id, line.id.clone(), deep_m));
                 }
@@ -5565,6 +5573,19 @@ fn over_roads(built: &BuildingsBuilt, around: &Surroundings) -> Vec<(BuildingId,
     });
     out.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
     out
+}
+
+/// Half the width of the widest road piece whose middle line runs through `at`; none on a bridge, which keeps no strip.
+fn half_at(around: &Surroundings, at: Point) -> Option<f64> {
+    (around.kept.iter())
+        .filter(|shape| shape.kind == KeepKind::Road)
+        .filter_map(|shape| match &shape.outline {
+            Outline::Strip { line, half_m } => (line.windows(2))
+                .any(|w| matches!(w, &[a, b] if segment_distance(at, a, b) < OVER_ROAD_M))
+                .then_some(*half_m),
+            Outline::Ring { .. } => None,
+        })
+        .max_by(f64::total_cmp)
 }
 
 /// The judge of design 8: one build of the map without the buildings, the plan and the placing as the stage does
@@ -6025,7 +6046,7 @@ fn judge(dir: &Path, pictures: Option<&Path>, names: &[String]) -> Result<()> {
         println!("  {id} of {metres:.0} m hangs on no road that leaves its place");
     }
     let planned = loose_streets(&after, sites, &kind_of);
-    let on_roads = over_roads(&built, around);
+    let on_roads = over_roads(&rects_of(&built), around);
     for (id, road, deep_m) in on_roads.iter().take(WORST) {
         println!("  {} lies {deep_m:.1} m over {road}", name_of(*id));
     }
@@ -6668,7 +6689,60 @@ fn write_town(
 
 #[cfg(test)]
 mod tests {
+    use naves_core::surround::KeptShape;
+
     use super::*;
+
+    #[test]
+    fn a_house_is_over_a_road_by_the_width_of_the_road_beside_it() {
+        // a street 3 m to each side with a junction of 6 m at its end, and a bridge, which keeps no strip
+        let strip = |line: Vec<Point>, half_m: f64| KeptShape {
+            kind: KeepKind::Road,
+            outline: Outline::Strip { line, half_m },
+            trees_m: 0.0,
+            bushes_m: 0.0,
+            crown_air_m: None,
+            way: None,
+        };
+        let line = |id: &str, run: Vec<Point>| BuiltLine {
+            id: id.to_string(),
+            kind: MapKind::Road,
+            original: run.clone(),
+            built: vec![run],
+            half_width_m: 6.0,
+            unpaved: false,
+            main: false,
+        };
+        let around = Surroundings {
+            lines: vec![
+                line("street", vec![(0.0, 0.0), (50.0, 0.0), (60.0, 0.0)]),
+                line("bridge", vec![(0.0, 100.0), (50.0, 100.0)]),
+            ],
+            kept: vec![
+                strip(vec![(0.0, 0.0), (50.0, 0.0)], 3.0),
+                strip(vec![(50.0, 0.0), (60.0, 0.0)], 6.0),
+            ],
+            ..Surroundings::default()
+        };
+        let house = |n: i64, centre: Point| {
+            let rect = Rect {
+                centre,
+                along: (1.0, 0.0),
+                half: (4.0, 4.0),
+            };
+            (BuildingId::Way(n), rect)
+        };
+        let over = over_roads(
+            &[
+                house(1, (20.0, 9.0)),
+                house(2, (20.0, -6.0)),
+                house(3, (20.0, 109.0)),
+            ],
+            &around,
+        );
+        let ids: Vec<BuildingId> = over.iter().map(|(id, ..)| *id).collect();
+        assert_eq!(ids, [BuildingId::Way(2), BuildingId::Way(3)]);
+    }
 
     #[test]
     fn a_grey_build_more_than_5_percent_above_the_brown_one_is_marked() {
