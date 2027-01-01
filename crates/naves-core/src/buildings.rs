@@ -11,6 +11,7 @@
 //! In a model, lengths are metres in the frame of the model's author: x and z are the plane, y is up, and zero is the
 //! author's zero. A [`Point`] is (x, z).
 
+mod choose;
 mod face;
 mod findings;
 mod ground;
@@ -21,9 +22,12 @@ mod place;
 mod plan;
 mod read;
 pub mod report;
+mod rows;
+mod sides;
 mod space;
 mod spread;
 mod stage;
+mod street;
 
 use serde::{Deserialize, Serialize};
 
@@ -32,28 +36,36 @@ use crate::objects::ObjectId;
 
 mod edits;
 
+pub use choose::{Candidate, GAP_M, built_up_m2, choose, front_m, settle};
 pub use edits::{UserSite, UserSites, user_sites};
-pub use face::{best_yaw, centre_at, footprint, fronts, palace_places, palace_shape, zero_at};
+pub use face::{
+    LANDMARK_FRONT_M, best_yaw, centre_at, footprint, fronts, landmark_fronts, palace_places,
+    palace_shape, zero_at,
+};
 pub use findings::{FindingsInput, findings, kind_words};
 pub use ground::{
     EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, PAD_M, Placed,
     ROAD_HOLD_M, SLOPE, SLOPE_REACH_M, Seat, check, held_ground, move_max_m, pads_moved,
 };
-pub use group::{Group, GroupKind, Role, groups, roles};
+pub use group::{GROUP_M, Group, GroupKind, Role, apart_m, groups, groups_at, roles};
 pub use models::{
-    LEAST_OF_REAL, MOST_OF_REAL, ModelSet, Part, Standing, category, fits, neighbours, palace,
-    provisional, shorter, smaller, smaller_palace, stand_ins, touching, vary, whole,
+    LANDMARK_MOST, LEAST_OF_REAL, MOST_OF_REAL, ModelSet, Part, Standing, category, fits,
+    neighbours, palace, provisional, shorter, smaller, smaller_palace, stand_ins, touching, vary,
+    whole,
 };
-pub use place::{Build, Built, GroupItem, NoPlace, place_group};
+pub use place::{Behind, Build, Built, GroupItem, NoPlace, last_resort, place_group};
 pub use plan::{BuildingPlan, Chosen, DropReason, PlanInput, Put, plan};
 pub use read::{Landuse, ReadSites, Site, SkippedSites, read_sites};
 pub use report::{BuildingReport, ReportInput, report};
+pub use rows::{Front, NoStand, RowHouse, RowItem, Stand, front, places, row};
+pub use sides::{Foot, SideId, feet, side_lengths};
 pub use space::{Obstacle, Space};
-pub use spread::{Fate, Item, LEFT_M, WhyDropped, spread, worth};
+pub use spread::{Cross, Fate, Item, LEFT_M, WhyDropped, spread, worth};
 pub use stage::{
-    BuildingsBuilt, Fault, LANDMARK_REACH_M, PlaceInput, PlacedBuilding, REACH_M, check_built,
-    place, way_to_road,
+    BuildingsBuilt, Fault, PlaceInput, PlacedBuilding, REACH_M, StepTimes, YARD_REACH_M,
+    check_built, place,
 };
+pub use street::{HouseWish, SideHouse, place_side};
 
 /// Whether a build places buildings. Off until the maintainer has seen the result in the game.
 pub const BUILDINGS_ENABLED: bool = false;

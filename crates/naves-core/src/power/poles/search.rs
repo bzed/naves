@@ -11,8 +11,8 @@ use crate::fill::Form;
 use crate::power::LineClass;
 use crate::power::models::{HV_TOWER, WOOD5, WOOD5_END};
 use crate::surround::{
-    Course, ExclusionMask, FOLLOW_ANGLE_DEG, FOLLOW_REAL_M, Followers, KeepKind, KeptShape,
-    Surroundings,
+    Course, ExclusionMask, FOLLOW_ANGLE_DEG, FOLLOW_REAL_M, FOLLOW_SEARCH_M, Followers, KeepKind,
+    KeptShape, Surroundings,
 };
 
 /// What a pole keeps from the edge of a road, lot, building and the like, besides its own half width.
@@ -280,7 +280,10 @@ impl Field {
             course,
             on_course,
             normal: (side * normal.0, side * normal.1),
-            sided: self.followers.built_beside(course.line(), at).is_some(),
+            sided: self
+                .followers
+                .built_beside(course.line(), at, FOLLOW_SEARCH_M)
+                .is_some(),
         })
     }
 
@@ -463,14 +466,14 @@ impl Field {
             return true;
         }
         self.followers
-            .built_at(home.course.line(), p)
+            .built_at(home.course.line(), p, FOLLOW_SEARCH_M)
             .is_none_or(|centre| dot((p.0 - centre.0, p.1 - centre.1), home.normal) > 0.0)
     }
 
     /// Whether the road of `course` was built to the side of where it was drawn.
     fn moved(&self, course: &Course) -> bool {
         self.followers
-            .built_at(course.line(), course.on)
+            .built_at(course.line(), course.on, FOLLOW_SEARCH_M)
             .is_some_and(|built| {
                 let offset = (built.0 - course.on.0, built.1 - course.on.1);
                 dot(offset, left(course.dir)).abs() > MOVED_COURSE_M
@@ -508,7 +511,9 @@ impl Field {
             along,
             FOLLOW_ANGLE_DEG.to_radians().cos(),
         )?;
-        let centre = self.followers.built_beside(course.line(), at)?;
+        let centre = self
+            .followers
+            .built_beside(course.line(), at, FOLLOW_SEARCH_M)?;
         let normal = left(course.dir);
         let side = if dot((at.0 - centre.0, at.1 - centre.1), normal) < 0.0 {
             -1.0

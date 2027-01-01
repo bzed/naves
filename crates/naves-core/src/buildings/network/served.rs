@@ -31,7 +31,7 @@ use crate::project::Scale;
 use crate::roadnet::{EPS_M, RoadGraph, Stretch, bounds, polyline_length, slice_points};
 
 /// A road or driveway further from the wall than this, in real metres, does not serve a building.
-const SERVED_M: f64 = 40.0;
+pub(crate) const SERVED_M: f64 = 40.0;
 /// Two roads are equally near to a building when they differ by less than this, in real metres.
 const SAME_M: f64 = 0.01;
 /// So far behind the foot point of the last building it serves a dead end goes on, in map metres.
@@ -40,7 +40,7 @@ const BEHIND_M: f64 = 2.0;
 /// shortest piece with its cap, and what the clean-up takes for a stub ([`crate::netclean::STUB_MAX_M`]) is less.
 const LEFT_MIN_M: f64 = 15.0;
 /// A cut that takes away less than this, in map metres, is not made.
-const SAVED_MIN_M: f64 = 10.0;
+pub(crate) const SAVED_MIN_M: f64 = 10.0;
 /// A driveway is not cut for less than this, in map metres; it is painted, so it can have any length.
 const PAINTED_MIN_M: f64 = 1.0;
 /// Driveways without a building of their own that close a loop with one that stays are a part of it when they are together
@@ -68,10 +68,17 @@ pub enum StreetClass {
     Track,
     /// `secondary` and above.
     Main,
+    /// A footpath, a cycleway, steps or a walk: no road, painted on the ground
+    /// ([`FeatureKind::Path`](crate::features::FeatureKind::Path)). Highest, so that no road ever gives way to one.
+    Path,
 }
 
 /// The class of each way, from the ways after the user's edits. A stretch has the highest class of the ways it is made
 /// of ([`Stretch::made_of`]).
+///
+/// [`StreetClass::Path`] is the one class no stretch ever has: a way of it is no road but a painted path. It tells a
+/// footpath of OpenStreetMap from a way no rule has a class for, which is what the user holds and what rule 6.4 of
+/// design 6.6 leaves alone.
 ///
 /// A way without a class is never changed by a rule, nor is a stretch that is partly made of one: a way with another
 /// `highway` value or none, a way with `naves:keep=yes` (which the editor gives to every way that is drawn or changed), and
@@ -92,6 +99,9 @@ pub fn street_classes(ways: &OsmWays) -> BTreeMap<i64, StreetClass> {
             "residential" => StreetClass::Residential,
             "living_street" => StreetClass::LivingStreet,
             "service" => StreetClass::Service,
+            "path" | "footway" | "cycleway" | "bridleway" | "steps" | "pedestrian" => {
+                StreetClass::Path
+            }
             _ => return None,
         })
     };
@@ -117,12 +127,12 @@ pub struct Served<'a> {
 }
 
 impl Served<'_> {
-    fn is_chosen(&self, site: usize) -> bool {
+    pub(crate) fn is_chosen(&self, site: usize) -> bool {
         self.chosen.get(site) == Some(&true)
     }
 
     /// The highest class of the ways of a stretch, None if one of them has none.
-    fn class(&self, s: &Stretch) -> Option<StreetClass> {
+    pub(crate) fn class(&self, s: &Stretch) -> Option<StreetClass> {
         let mut highest = None;
         for way in s.made_of() {
             highest = highest.max(Some(*self.classes.get(&way)?));
@@ -142,8 +152,19 @@ fn cross(a: Point, b: Point, c: Point, d: Point) -> bool {
     side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
 }
 
+/// Whether no rule may cut a street path: one with no class of its own — the aisle of a car park, or a way the user
+/// holds —, one with a point that is not a number, one at the edge of the map, and one at a lot, which it is in or not
+/// farther from than its own width.
+pub(crate) fn fixed_path(f: &Feature, width_m: f64, served: &Served, lots: &[LotArea]) -> bool {
+    let finite = f.points.iter().all(|p| p.0.is_finite() && p.1.is_finite());
+    served.classes.get(&f.way_id) != Some(&StreetClass::Service)
+        || !finite
+        || f.nodes.iter().any(|n| *n < 0)
+        || lots.iter().any(|lot| at_lot(lot, &f.points, width_m))
+}
+
 /// Whether a line comes within `reach` of the edge of the lot or runs inside it.
-fn at_lot(lot: &LotArea, line: &[Point], reach: f64) -> bool {
+pub(crate) fn at_lot(lot: &LotArea, line: &[Point], reach: f64) -> bool {
     let ((low, high), (min, max)) = (bounds(&lot.outer), bounds(line));
     let apart = min.0 > high.0 + reach
         || max.0 < low.0 - reach
@@ -204,21 +225,25 @@ struct Piece {
     ends: (Point, Point),
 }
 
-/// Lines at their real places, to ask which is near to a building.
-struct Lines(RTree<GeomWithData<Rectangle<[f64; 2]>, Piece>>);
+/// Lines at their real places, to ask which is near to a building. The side of a street a building belongs to asks the
+/// same question, with another reach ([`crate::buildings::feet`]).
+pub(crate) struct Lines(RTree<GeomWithData<Rectangle<[f64; 2]>, Piece>>);
 
 /// The place on a line that is nearest to a wall.
 #[derive(Clone, Copy)]
-struct Foot {
+pub(crate) struct Foot {
     /// In real metres.
-    away: f64,
+    pub(crate) away: f64,
     /// Along the line, in map metres.
-    at: f64,
+    pub(crate) at: f64,
 }
 
 impl Lines {
     /// `parts`: each line with its number and the part of it that is there.
-    fn new<'a>(parts: impl Iterator<Item = (usize, &'a [Point], Part)>, horizontal: f64) -> Lines {
+    pub(crate) fn new<'a>(
+        parts: impl Iterator<Item = (usize, &'a [Point], Part)>,
+        horizontal: f64,
+    ) -> Lines {
         let mut pieces = Vec::new();
         for (line, points, (from, to)) in parts {
             let mut run = from;
@@ -244,10 +269,10 @@ impl Lines {
         Lines(RTree::bulk_load(pieces))
     }
 
-    /// The lines within [`SERVED_M`] of a building at its real place, each with its nearest place.
-    fn near(&self, rect: &Rect) -> BTreeMap<usize, Foot> {
+    /// The lines within `reach` real metres of a building at its real place, each with its nearest place.
+    pub(crate) fn near(&self, rect: &Rect, reach: f64) -> BTreeMap<usize, Foot> {
         let mut feet: BTreeMap<usize, Foot> = BTreeMap::new();
-        let corners = rect.grown(SERVED_M).corners();
+        let corners = rect.grown(reach).corners();
         if !corners
             .iter()
             .all(|p| p.0.abs() <= LIMIT && p.1.abs() <= LIMIT)
@@ -258,7 +283,7 @@ impl Lines {
         for found in self.0.locate_in_envelope_intersecting(around) {
             let piece = &found.data;
             let (away, share) = foot(rect, piece.ends.0, piece.ends.1);
-            if away > SERVED_M {
+            if away > reach {
                 continue;
             }
             let own = Foot {
@@ -306,27 +331,31 @@ fn foot(rect: &Rect, a: Point, b: Point) -> (f64, f64) {
 
 /// What is left of a road.
 #[derive(Clone, Copy)]
-struct Left {
-    part: Part,
+pub(crate) struct Left {
+    pub(crate) part: Part,
     /// The nodes at the start and the end of the stretch, None where it was cut.
-    ends: [Option<i64>; 2],
+    pub(crate) ends: [Option<i64>; 2],
 }
 
 /// The road network as the changes so far leave it.
-struct Network<'a> {
+pub(crate) struct Network<'a> {
     graph: &'a RoadGraph,
     served: &'a Served<'a>,
-    class: Vec<Option<StreetClass>>,
+    pub(crate) class: Vec<Option<StreetClass>>,
     /// Whether a road is not paved, or not any more.
     track: Vec<bool>,
     /// None for a road that is gone and for a railway.
-    left: Vec<Option<Left>>,
+    pub(crate) left: Vec<Option<Left>>,
     /// The roads at each node, each once.
     at: BTreeMap<i64, BTreeSet<usize>>,
 }
 
 impl<'a> Network<'a> {
-    fn new(graph: &'a RoadGraph, served: &'a Served<'a>, changes: &RoadChanges) -> Network<'a> {
+    pub(crate) fn new(
+        graph: &'a RoadGraph,
+        served: &'a Served<'a>,
+        changes: &RoadChanges,
+    ) -> Network<'a> {
         let mut net = Network {
             graph,
             served,
@@ -362,23 +391,23 @@ impl<'a> Network<'a> {
         net
     }
 
-    fn left(&self, i: usize) -> Option<Left> {
+    pub(crate) fn left(&self, i: usize) -> Option<Left> {
         self.left.get(i).copied().flatten()
     }
 
     /// The other roads at a node.
-    fn others(&self, node: i64, but: usize) -> impl Iterator<Item = usize> + '_ {
+    pub(crate) fn others(&self, node: i64, but: usize) -> impl Iterator<Item = usize> + '_ {
         let here = self.at.get(&node).into_iter().flatten().copied();
         here.filter(move |&i| i != but)
     }
 
     /// Whether something goes on at a node without the road `but`.
-    fn goes_on(&self, node: i64, but: usize) -> bool {
+    pub(crate) fn goes_on(&self, node: i64, but: usize) -> bool {
         node < 0 || self.others(node, but).next().is_some()
     }
 
     /// Whether at a node without the road `but` a bridge or a tunnel would end in nothing.
-    fn leaves_a_bridge(&self, node: i64, but: usize) -> bool {
+    pub(crate) fn leaves_a_bridge(&self, node: i64, but: usize) -> bool {
         let mut others = self.others(node, but);
         let only = others.next().filter(|_| others.next().is_none());
         only.and_then(|i| self.graph.stretches.get(i))
@@ -386,7 +415,7 @@ impl<'a> Network<'a> {
     }
 
     /// Takes a road out; the roads at its ends are judged again.
-    fn remove(&mut self, i: usize) -> BTreeSet<usize> {
+    pub(crate) fn remove(&mut self, i: usize) -> BTreeSet<usize> {
         let mut touched = BTreeSet::new();
         let gone = self.left.get_mut(i).and_then(Option::take);
         for node in gone.iter().flat_map(|l| l.ends).flatten() {
@@ -434,7 +463,7 @@ impl<'a> Network<'a> {
 
     /// The road each building stands at, and where: the nearest one that vehicles use, at most [`SERVED_M`] away; of
     /// some that are equally near, as at a crossing, the most important. No deck and no tunnel serves a building.
-    fn feet(&self) -> Vec<Option<(usize, f64)>> {
+    pub(crate) fn feet(&self) -> Vec<Option<(usize, f64)>> {
         let horizontal = self.served.scale.horizontal;
         let roads = self
             .graph
@@ -449,7 +478,7 @@ impl<'a> Network<'a> {
             .sites
             .iter()
             .map(|site| {
-                let near = lines.near(&real_rect(site, horizontal));
+                let near = lines.near(&real_rect(site, horizontal), SERVED_M);
                 let nearest = near.values().map(|f| f.away).fold(f64::INFINITY, f64::min);
                 near.into_iter()
                     .filter(|(_, f)| f.away <= nearest + SAME_M)
@@ -714,15 +743,15 @@ pub fn service_roads(
 }
 
 /// Where the street paths that stay (driveways, and the aisles of car parks) begin or end at a road, or pass one.
-struct Paths {
-    nodes: BTreeSet<i64>,
+pub(crate) struct Paths {
+    pub(crate) nodes: BTreeSet<i64>,
     /// Those within a stretch, in map metres along it.
-    midway: BTreeMap<usize, Vec<f64>>,
+    pub(crate) midway: BTreeMap<usize, Vec<f64>>,
 }
 
 impl Paths {
     /// `changes` tells which driveways go, and which part of the others stays.
-    fn new(graph: &RoadGraph, features: &[Feature], changes: &RoadChanges) -> Paths {
+    pub(crate) fn new(graph: &RoadGraph, features: &[Feature], changes: &RoadChanges) -> Paths {
         let mut nodes = BTreeSet::new();
         for f in features {
             if !matches!(f.kind, FeatureKind::Path { street: true, .. }) {
@@ -788,7 +817,12 @@ fn places_of_nodes(feature: &Feature) -> Vec<(i64, f64)> {
 
 /// What stays of a dead end and what goes, None for a road that is none. `on` tells at which of its ends the network goes
 /// on, `feet` where the buildings stand at it, and `on_rails` the parts on level crossings, on which it must not end.
-fn shortened(on: [bool; 2], total: f64, feet: &[f64], on_rails: &[Part]) -> Option<(Part, Part)> {
+pub(crate) fn shortened(
+    on: [bool; 2],
+    total: f64,
+    feet: &[f64],
+    on_rails: &[Part],
+) -> Option<(Part, Part)> {
     let from_start = match on {
         [true, false] => true,
         [false, true] => false,
@@ -844,12 +878,7 @@ pub fn driveways(features: &[Feature], served: &Served, lots: &[LotArea], out: &
                 width_m,
                 ..
             } => {
-                let finite = f.points.iter().all(|p| p.0.is_finite() && p.1.is_finite());
-                let fixed = served.classes.get(&f.way_id) != Some(&StreetClass::Service)
-                    || !finite
-                    || f.nodes.iter().any(|n| *n < 0)
-                    || lots.iter().any(|lot| at_lot(lot, &f.points, width_m));
-                list.push(Drive::new(f, fixed));
+                list.push(Drive::new(f, fixed_path(f, width_m, served, lots)));
             }
             FeatureKind::Road {
                 family,
@@ -888,7 +917,7 @@ pub fn driveways(features: &[Feature], served: &Served, lots: &[LotArea], out: &
     for (_, site) in (served.sites.iter().enumerate()).filter(|(i, _)| served.is_chosen(*i)) {
         let rect = real_rect(site, horizontal);
         let nearest = |lines: &Lines| {
-            let near = lines.near(&rect).into_iter();
+            let near = lines.near(&rect, SERVED_M).into_iter();
             near.min_by(|a, b| a.1.away.total_cmp(&b.1.away).then(a.0.cmp(&b.0)))
         };
         let road = nearest(&near_roads).map_or(f64::INFINITY, |r| r.1.away);
@@ -913,8 +942,11 @@ pub fn driveways(features: &[Feature], served: &Served, lots: &[LotArea], out: &
     keep_closing(&mut list, &paved, CLOSING_M * horizontal);
     close_loops(&mut list);
     for drive in list.iter().filter(|d| !d.fixed) {
+        // a rule that ran before, such as the narrow blocks, has its word on a driveway
         if let Some(extent) = drive.extent() {
-            out.driveways.insert(drive.feature.id.clone(), extent);
+            out.driveways
+                .entry(drive.feature.id.clone())
+                .or_insert(extent);
         }
     }
 }

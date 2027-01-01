@@ -706,9 +706,9 @@ place, with how many there are beside its title. Only a build that has buildings
 start, and [Buildings](buildings.md) says why the build leaves one out.
 
 - The buildings are grouped by why they do not stand, in this order: *No room*, *Ground too steep*, *No model of this
-  kind*, *Left out by the density* and *In villages and towns, not built yet*, each with how many buildings it holds. A
-  group with no building in it is left out. A click on the row of a group folds it or opens it again; the villages and
-  towns are closed at the start, since a map of a town has thousands of them, and only the rows in view are drawn.
+  kind* and *Left out by the density*, each with how many buildings it holds. A group with no building in it is left out.
+  A click on the row of a group folds it or opens it again; the buildings the density leaves out are closed at the start,
+  since a map of a town has thousands of them, and only the rows in view are drawn.
 - A row says the name of the building, or what it is when OpenStreetMap has no name for it, and under it what kind of
   building it is (when it has a name) and its element: *way 123*, or *relation 123*. A click on the text of a row shows
   the place of the building on the map and keeps the level you are on.

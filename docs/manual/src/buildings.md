@@ -23,14 +23,14 @@ Every building of OpenStreetMap becomes the smallest rectangle around its outlin
 building under 12 m² is left out, and so is a roof, a carport, a construction site and a `building=ruins` that has no
 castle tag.
 
-Buildings whose middles are at most 55 m apart in reality, directly or through others, are one group. What the group is
+Buildings whose middles are at most 51 m apart in reality, directly or through others, are one group. What the group is
 decides whether it is built:
 
 | The group | What you get |
 |---|---|
 | 1 or 2 buildings | each of them, alone |
 | 3 to 8 | a farm or a hamlet: every building of it |
-| 9 to 60 (a village) and more (a town) | nothing yet: **villages and towns are not built**. Only a building you [ask for](#why-a-building-is-missing-and-how-to-get-it-back) or place yourself stands there |
+| 9 to 60 (a village) and more (a town) | its buildings by the density below: the least crowded ones first, the landmarks always. The main buildings stand in rows along their streets, what no street takes stands in the yard, and the sheds behind the buildings they belong to (below) |
 
 | The building | What you get |
 |---|---|
@@ -49,8 +49,15 @@ a hut under 40 m², a house up to 250 m², a barn above.
 **Then the size**: a model fits when its longer and its shorter side are 0.7 to 1.25 times those of the real building.
 Among the models that fit, the size counts most; the storeys that `building:levels` says, a house that can be entered,
 loot in the mission's `mapgroupproto.xml` and a style that suits a farm or a single house count as well. A **landmark** (a church, a chapel, a castle,
-a school, a hospital, a town hall, a fire station, a hotel, a named mountain hut) takes the best model of its category
-whatever its size. Where nothing fits, the nearest size of the category is taken. A category the install has no
+a school, a hospital, a town hall, a fire station, a hotel, a supermarket, a department store, a mall, a police station, a
+clinic, a pharmacy, a petrol station, a library, a theatre, a cinema, a museum, a named mountain hut) takes the best model
+of its category whatever its size. A hotel counts as one only where it stands alone or on a farm: in a village or a town
+it is one more house that may go where the points of interest need the room, unless something else makes it a landmark
+too (`historic`, a supermarket inside it). Only a school and a clinic do
+not take a model of any size: theirs covers at most twice the ground of the real building. Where the install has none
+that small, they take one of a category near them (a school an office building), so that a small school does not use up
+the room of the houses around it; where that has none either, the best of their own. A landmark is a building that should stay: it is placed before the others of its
+group and it may cross any road, where an ordinary building crosses none but a small one. Where nothing fits, the nearest size of the category is taken. A category the install has no
 model of takes those of a category near it (a school those of an office building). Where the model finds no place, smaller
 ones of its category are tried, down to half the sides of the real building, before the building is dropped.
 
@@ -67,11 +74,13 @@ single small town house.
 
 ## Where it stands
 
-A building stands as near to its place on the map as it can, **at most 60 m away**, a landmark at most 40 m. It moves
+A building stands as near to its place on the map as it can, **at most 60 m away**, a landmark no further. It moves
 only as far as it must: buildings push each other apart before one of them is dropped, and what is left of a conflict
-goes by importance, the less important building first. It never crosses to the other side of a road — except a
-landmark for which nothing on its own side takes it, with none of its smaller models either: that one takes the nearest
-free place across the road, before the other buildings of its farm or hamlet are placed.
+goes by importance, the less important building first. It stays on its own side of a road, but for two exceptions. A
+**landmark** for which nothing on its own side takes it, with none of its smaller models either, takes the nearest free
+place across **any** road, a main road too, before the other buildings of its farm or hamlet are placed. **Another
+building** crosses a small road only, and only at the very end, after every farm and single house of the map stands: it
+then takes the nearest free place across that road. Neither exception moves a building that stands without it.
 
 A building keeps its distance, wall to edge:
 
@@ -88,6 +97,31 @@ A building keeps its distance, wall to edge:
 widest door on the ground floor towards the road wins, then one that keeps its long side as it is in reality, then one
 with free ground in front of its doors. On a farm the doors face the yard, the middle of the group or the road. The
 **2 m in front of every door** stay free of buildings.
+
+### Villages and towns
+
+The main buildings of a village or a town stand in **rows along the streets**, the sides of the main roads first and
+then the other sides. Each house stands square to its road at its own foot point, 2 to 10 m from the edge of the road (3
+to 10 m beside a main road), with its doors towards the street. A house that finds no room where the row puts it is tried
+at another place along the same street, up to 60 m from its foot, and then as a smaller model; only when none of that
+takes it does it go. What no street takes — a main building more than 40 m from the edge of a road, or one whose street
+was not built — stands in the **yard** of its block, up to 60 m from its place.
+
+**At a scale under 1:1** the streets of the place are fewer (see [below](#what-else-changes-on-the-map)), and an ordinary house stands at a
+street that stays or not at all: none stands in a yard. A house whose street went may stand at the next one, up to 60 m
+on the map from its place. Where a chosen house finds no ground, a smaller one that the density had left out stands
+instead.
+
+An **outbuilding** — a shed, a garage, a workshop — belongs to the nearest main building of its group that stands,
+within 40 m of it, and stands **behind** that building, on the side away from its road: its walls run with the walls of
+that building, it keeps the same 4 m from it as any two buildings, and no corner of it ever comes nearer to the road than
+the front wall of its main building. Beside a main building that does not stand it is left out.
+
+**A town keeps a smaller share of its houses than a village of the same ground.** What is chosen is a share of the ground
+its buildings cover (`density`, 0.155 by default), and a town covers far more of its ground than a village does — about
+56 % against 43 % — so the same share takes a smaller part of them: of a town's built ground about a quarter stays, of a
+village's about a third. What is left out is what stands crowded: a main building goes only while another one or a
+landmark stands within 10 m of it, so a loose settlement loses nothing whatever the formula says.
 
 ## The ground under it
 
@@ -108,6 +142,14 @@ build tells you.
 
 - **Farm roads become gravel**: in a farm or a hamlet, the `service` roads and the small streets that end there are laid
   with the game's 6 m gravel pieces. A road that goes on to another place keeps its surface.
+- **Fewer streets where the map is smaller than reality**: at a scale under 1:1 a village or a town has less ground but
+  the same streets, so they would lie denser than in reality — at 1:2 twice as many street metres per hectare. There the
+  build chooses the streets anew. The main roads, the roads that go through and the streets you hold stay, and they stay
+  joined. Every farm and every landmark gets one street to it. Then the place gets the streets with the most houses along
+  them, until it has 1.15 times the street metres per hectare it has in reality. No street runs for long less than 30 m
+  beside another one, and every street that stays leads to a road that leaves the place. The other streets, their
+  driveways and most footpaths are left out. A village whose through road takes all of that gets no other street for its
+  houses. At 1:1 and above nothing of this happens.
 - **Service roads and driveways go with their buildings**: a service road goes unless it serves a building that stands,
   leads to a lot, has a driveway that stays, or joins two roads no other paved road joins; a dead end is cut back to the
   last building it serves. A driveway (a painted path) stays up to a building that stands and **ends at its wall**.
@@ -124,11 +166,10 @@ The build reports every building that does not stand, with its reason:
 
 | Reason | What it means |
 |---|---|
-| `not_yet` | its group is a village or a town, and those are not built yet |
 | `no_room` | there was no free place within its reach: the roads, the water, a lot or the other buildings leave none |
 | `no_height` | nowhere within its reach was ground that takes it (a steep bank, a cliff) |
 | `no_model` | the install has no model of what it is, nor of a category near it. A railway station and a ruin that was no castle are dropped this way on purpose |
-| `density` | the density limit of its group left no place for it (villages and towns only, so it does not occur yet) |
+| `density` | the density limit of its group left no place for it: a village or a town keeps about 15 % of its built-up ground covered |
 | `user_deleted` | you deleted it |
 
 The report lists them under `buildings.dropped_buildings`, one id and reason per line, and the landmarks by name under
@@ -138,8 +179,8 @@ The report lists them under `buildings.dropped_buildings`, one id and reason per
 **To get one back**, ask for it in `edits/objects.toml` with its id: `building/way/<number>/0`, the number from its
 address on openstreetmap.org. One wish per building, and the building then counts like a landmark: it is tried first,
 its ground may be shaped by up to 4 m, and it is built in a village or a town too. It is placed at most 60 m from its
-place, as far as a building that was not dropped; a landmark of its own keeps its 40 m, wished for or not. The report
-and the findings write an id as `way/1234`; the wish needs it as `building/way/1234/0`.
+place, as far as a building that was not dropped; a landmark keeps its 4 m of shaped ground, wished for or not. The
+report and the findings write an id as `way/1234`; the wish needs it as `building/way/1234/0`.
 
 ```toml
 # a house of OpenStreetMap that the plan dropped, asked for again
@@ -178,7 +219,7 @@ for a relation, and slot 0. You can move, turn, replace and delete it in the
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | whether the map gets buildings. It changes nothing while the stage is off in the code |
-| `density` | 0.155 | 0 to 0.4, the share of the built-up ground of a village or a town that its buildings may cover. No part of the build reads it yet: villages and towns are not built, and farms and single buildings know no limit |
+| `density` | 0.155 | 0 to 0.4, the share of the built-up ground of a village or a town that its buildings may cover. It limits a village or a town only: a farm and a single building are always built, whatever the setting |
 | `seed` | 0 | 0 to 9223372036854775807. The same seed and the same inputs give the same buildings. Another seed decides otherwise between models that suit a building equally well, and a building of another size may then stand in another place |
 
 ## The report
@@ -194,7 +235,7 @@ for a relation, and slot 0. You can move, turn, replace and delete it in the
 | `skipped` | what is none of the buildings at all: `small` (under 12 m²), `kind` (a roof, a carport, a ruin without a castle tag), `broken` (no ring can be made of it), `outside` (its middle is off the map), `double` (twice in the data) |
 | `user_only` | the buildings that stand because you placed them, without one in OpenStreetMap |
 | `landmarks_dropped` | the landmarks that do not stand: `id`, `name` and `reason` |
-| `dropped_buildings` | every building that does not stand and is not `not_yet`, by id, with its kind and its reason: the list you copy an id from for a wish |
+| `dropped_buildings` | every building that does not stand, by id, with its kind and its reason: the list you copy an id from for a wish |
 | `moved` | how far the buildings that stand were moved from their place: `over_1_m`, `median_m`, `p95_m`, `largest_m` |
 | `gap_m` | the widest gap under a foundation, with the building |
 | `step_m` | the highest step at a door, with the building |

@@ -12,20 +12,26 @@
 //! The first round is [`spread`] on the ground before the group, so that the buildings do not refuse each other for
 //! ground they will take: that is what the caller would do on its own.
 //!
-//! A building never stands on the other side of a road's centre line, except a landmark for which no place of its own
-//! is found with any of the models it may stand as: that one takes the nearest place across a road before the others of
-//! its group are placed, as they would take that ground otherwise ([`cross_the_road`]).
+//! A building stays on its own side of a road, but for two exceptions. A **landmark** for which no place of its own is
+//! found, with any of the models it may stand as, takes the nearest place across **any** road, a main one too, before
+//! the others of its group are placed, as they would take that ground otherwise ([`across_the_road`]). And the
+//! buildings that are left when every group of the map has been placed take the nearest place across a **small** road,
+//! with the space and the ground as the buildings that stand left them ([`last_resort`], which the stage calls once,
+//! after its loop over the groups).
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
-use super::face::{best_yaw, footprint, fronts, palace_places, palace_shape, zero_at};
+use super::face::{
+    best_yaw, footprint, fronts, landmark_fronts, palace_places, palace_shape, zero_at,
+};
 use super::ground::{Ground, Placed, Seat};
 use super::models::{ModelSet, smaller_palace, stand_ins};
 use super::space::Space;
-use super::spread::{Fate, Item, WhyDropped, nearest, spread};
+use super::spread::{Cross, Fate, Item, WhyDropped, nearest, spread};
 use super::{BuildingModel, Part, Shape};
-use crate::flat::{Point, Rect};
+use crate::flat::{Point, Rect, dot};
+use crate::stop::{Stop, Stopped};
 
 /// How often the buildings without a place are spread again among what is taken.
 const ROUNDS: usize = 4;
@@ -101,6 +107,18 @@ impl<'a> Built<'a> {
     }
 }
 
+/// A line that a building may not pass: no corner of it nearer to the road than the front wall of the building it
+/// belongs to (design 6.7, rule 4). An outbuilding stays behind the row of its house, never before it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Behind {
+    /// The middle of the front wall.
+    pub at: Point,
+    /// The unit direction away from the road, the side the building keeps to.
+    pub away: Point,
+    /// How far from `at` along `away` the nearest corner has to stand at the least, in map metres.
+    pub room_m: f64,
+}
+
 /// One building of a group: what it wants, and what it may stand as.
 #[derive(Debug, Clone)]
 pub struct GroupItem<'a> {
@@ -121,6 +139,9 @@ pub struct GroupItem<'a> {
     pub landmark: bool,
     /// The turn of its model at the wish (design 6.7: settled there, before spreading).
     pub yaw: f64,
+    /// The line it may not pass, for an outbuilding that stays behind the row of its house. `None` for everything else,
+    /// and then nothing of the placing changes.
+    pub behind: Option<Behind>,
 }
 
 /// Why a building of a group stands nowhere.
@@ -208,9 +229,122 @@ fn ready<'a>(
     out
 }
 
+/// A building where it stands, as taking its seat needs it.
+pub(super) struct Where {
+    /// The middle of its rectangle.
+    pub centre: Point,
+    /// Its turn, in radians clockwise from north.
+    pub yaw: f64,
+    /// The most the ground may be moved for it.
+    pub max_move_m: f64,
+    /// Whether it is a row house, which keeps nothing from another one.
+    pub row_house: bool,
+    /// The line it may not pass, if any (design 6.7, rule 4).
+    pub behind: Option<Behind>,
+}
+
+/// Whether `shape` at `p` turned by `yaw` keeps the half-plane `behind`: no corner of it nearer to the road than the
+/// front wall the line runs through. `None` is kept by every place.
+pub(super) fn keeps_behind(behind: Option<Behind>, shape: &Shape, p: Point, yaw: f64) -> bool {
+    let Some(behind) = behind else {
+        return true;
+    };
+    let rect = footprint(shape, p, yaw);
+    rect.corners()
+        .iter()
+        .all(|c| dot((c.0 - behind.at.0, c.1 - behind.at.1), behind.away) >= behind.room_m - 1e-9)
+}
+
+/// Whether the item `g` may stand at `p` turned by `yaw` as far as its half-plane says, in the shape `b` it is built as.
+pub(super) fn keeps_of(g: &GroupItem<'_>, b: &Built<'_>, p: Point, yaw: f64) -> bool {
+    match g.behind {
+        None => true,
+        Some(behind) => b
+            .shape()
+            .is_some_and(|shape| keeps_behind(Some(behind), &shape, p, yaw)),
+    }
+}
+
+/// The answers about a place that hold while nothing is taken: whether the ground takes the building there, and in
+/// [`find_place`] whether the place keeps the half-plane of an outbuilding. A place refused is refused again, so it is
+/// asked once. Within a round of a group nothing is taken before the seats, and between the two ways over the roads of
+/// one building ([`find_place`] with [`Cross::NoRoad`] and with [`Cross::SmallRoads`]) nothing at all. The places of one
+/// building are asked side by side, so the answers are shared with the other threads.
+#[derive(Default)]
+struct Asked {
+    /// The answers, by the building (or the version of it) and the place.
+    answers: Mutex<BTreeMap<(usize, u64, u64), bool>>,
+}
+
+impl Asked {
+    /// The answer for `which` at `p`, worked out by `ask` the first time. Two threads that ask at once work out the
+    /// same answer twice, which is worth less than a lock held over the work.
+    fn answer(&self, which: usize, p: Point, ask: impl FnOnce() -> bool) -> bool {
+        let key = (which, p.0.to_bits(), p.1.to_bits());
+        let known = self
+            .answers
+            .lock()
+            .ok()
+            .and_then(|answers| answers.get(&key).copied());
+        if let Some(answer) = known {
+            return answer;
+        }
+        let answer = ask();
+        if let Ok(mut answers) = self.answers.lock() {
+            answers.insert(key, answer);
+        }
+        answer
+    }
+}
+
+/// Takes what stands where, with `kept` the ground before its entrances: its seat on the ground and the room it keeps in
+/// the space. `None` where the ground there does not take it or where the place does not keep the half-plane of `at`.
+pub(super) fn take_seat(
+    built: &Built<'_>,
+    kept: &[Rect],
+    at: &Where,
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+) -> Option<Seat> {
+    let shape = built.shape()?;
+    if !keeps_behind(at.behind, &shape, at.centre, at.yaw) {
+        return None;
+    }
+    let seat = ground
+        .seat(&built.placed(at.centre, at.yaw), at.max_move_m)
+        .ok()?;
+    take_room(&shape, at, &seat, kept, space, ground);
+    Some(seat)
+}
+
+/// Takes the room of a building whose seat is found: its rectangle and the ground before its entrances in the space, its
+/// seat in the ground.
+pub(super) fn take_room(
+    shape: &Shape,
+    at: &Where,
+    seat: &Seat,
+    kept: &[Rect],
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+) {
+    space.take(footprint(shape, at.centre, at.yaw), kept, at.row_house);
+    ground.take(seat);
+}
+
+/// The ground before the entrances of one building of a group: ten metres deep before the main entrance of a landmark
+/// (design 6.8), two before every entrance of anything else.
+fn kept_ground(g: &GroupItem<'_>, b: &Built<'_>, p: Point, turn: f64) -> Option<Vec<Rect>> {
+    let shape = b.shape()?;
+    Some(if g.landmark {
+        landmark_fronts(&shape, p, turn, g.road, g.yard)
+    } else {
+        fronts(&shape, p, turn)
+    })
+}
+
 /// The ground that `b` takes at `p` turned by `turn`: what the space books for it and what the ground moves, if the
 /// ground there takes it. None where it does not.
-fn take_seat<'a>(
+fn seat_of_item<'a>(
     g: &GroupItem<'a>,
     b: &Built<'a>,
     p: Point,
@@ -218,15 +352,20 @@ fn take_seat<'a>(
     space: &mut Space,
     ground: &mut Ground<'_>,
 ) -> Option<Seat> {
-    let shape = b.shape()?;
-    let seat = ground.seat(&b.placed(p, turn), g.max_move_m).ok()?;
-    space.take(
-        footprint(&shape, p, turn),
-        &fronts(&shape, p, turn),
-        g.item.row_house,
-    );
-    ground.take(&seat);
-    Some(seat)
+    let kept = kept_ground(g, b, p, turn)?;
+    take_seat(
+        b,
+        &kept,
+        &Where {
+            centre: p,
+            yaw: turn,
+            max_move_m: g.max_move_m,
+            row_house: g.item.row_house,
+            behind: g.behind,
+        },
+        space,
+        ground,
+    )
 }
 
 /// One round: spread the buildings of `pending` on the ground as it is and take what stands. What becomes of each is
@@ -243,25 +382,21 @@ fn round<'a>(
     let known = ready(items, built, yaw, pending);
     // `settle`, `again` and `pull_back` ask `spread` about the same places: within a round the answer for one place
     // of one building cannot change, as nothing is taken before the seats below
-    let asked: RefCell<BTreeMap<(usize, u64, u64), bool>> = RefCell::new(BTreeMap::new());
+    let asked = Asked::default();
     let now: &Ground<'_> = ground;
     let standing = |k: usize, p: Point| {
         let Some(one) = known.get(k) else {
             return false;
         };
-        let key = (one.at, p.0.to_bits(), p.1.to_bits());
-        if let Some(&answer) = asked.borrow().get(&key) {
-            return answer;
-        }
         let (Some(g), Some(b)) = (
             items.get(one.at),
             built.get(one.at).and_then(Option::as_ref),
         ) else {
             return false;
         };
-        let answer = now.seat(&b.placed(p, one.yaw), g.max_move_m).is_ok();
-        asked.borrow_mut().insert(key, answer);
-        answer
+        asked.answer(one.at, p, || {
+            now.seat(&b.placed(p, one.yaw), g.max_move_m).is_ok() && keeps_of(g, b, p, one.yaw)
+        })
     };
     let wishes: Vec<Item> = known.iter().map(|one| one.item).collect();
     let fates = spread(&wishes, space, &standing);
@@ -298,7 +433,7 @@ fn round<'a>(
         let Some(p) = where_to else {
             continue;
         };
-        let Some(seat) = take_seat(g, b, p, turn, space, ground) else {
+        let Some(seat) = seat_of_item(g, b, p, turn, space, ground) else {
             refused.push(at);
             if let Some(slot) = out.get_mut(at) {
                 *slot = Some(Build::Dropped(NoPlace::Ground));
@@ -343,15 +478,17 @@ fn versions<'a>(g: &GroupItem<'a>, set: &ModelSet<'a>) -> Vec<Built<'a>> {
 }
 
 /// The first place of `g` among the versions its rounds try it as, with `own` the turn of the model chosen first: the
-/// building that stands there, its turn and the middle of its rectangle. `cross` lets it take a place on the other
-/// side of a road's centre line, which a building otherwise never crosses.
+/// building that stands there, its turn and the middle of its rectangle. `cross` says which roads' centre lines the way
+/// to that place may go over ([`Cross`]), and a building crosses none of them otherwise. `asked` keeps what the ground
+/// said of a place, which does not depend on `cross`.
 fn find_place<'a>(
     g: &GroupItem<'a>,
     own: f64,
     space: &Space,
     ground: &Ground<'_>,
     set: &ModelSet<'a>,
-    cross: bool,
+    cross: Cross,
+    asked: &Asked,
 ) -> Option<(Built<'a>, f64, Point)> {
     let centre = g.item.wish.centre;
     for (n, candidate) in versions(g, set).into_iter().enumerate() {
@@ -369,9 +506,12 @@ fn find_place<'a>(
             ..g.item
         };
         let stands = |_: usize, p: Point| {
-            ground
-                .seat(&candidate.placed(p, turn), g.max_move_m)
-                .is_ok()
+            asked.answer(n, p, || {
+                keeps_behind(g.behind, &shape, p, turn)
+                    && ground
+                        .seat(&candidate.placed(p, turn), g.max_move_m)
+                        .is_ok()
+            })
         };
         if let Some(p) = nearest(item, space, &stands, cross) {
             return Some((candidate, turn, p));
@@ -380,13 +520,24 @@ fn find_place<'a>(
     None
 }
 
-/// A landmark whose own side has no place takes the nearest one across a road, before the other buildings of its group
-/// take that ground (design 6.7, rule 3). Everybody else never crosses.
-///
-/// For each landmark, the more important first: where a place of its own is found, nothing happens and the rounds
-/// place it as before; where none is, the first place across a road is taken at once, as a round takes a seat, and the
-/// landmark stands. Where that finds none either, the rounds go on and give the reason as before.
-fn cross_the_road<'a>(
+/// What `across_the_road` does with a building that has a place on its own side of the roads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnSide {
+    /// Nothing for the model chosen first: the rounds place it there. A place that only a model standing in for it has
+    /// is taken at once, as the rounds try those last, when the others have taken that ground.
+    Rounds,
+    /// It is taken at once, as nothing would place it any more.
+    Take,
+}
+
+/// One building of `at` that finds no place on its own side takes the nearest one across a road that `cross` allows,
+/// and stands there at once, as a round takes a seat. `own_side` says what a place on its own side is worth.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the state of the group as it stands: what stands where, and what may still be placed"
+)]
+fn across_one<'a>(
+    at: usize,
     items: &[GroupItem<'a>],
     built: &mut [Option<Built<'a>>],
     yaw: &mut [f64],
@@ -394,47 +545,130 @@ fn cross_the_road<'a>(
     ground: &mut Ground<'_>,
     out: &mut [Option<Build<'a>>],
     set: &ModelSet<'a>,
+    cross: Cross,
+    own_side: OwnSide,
 ) {
-    let landmarks: Vec<usize> = (0..items.len())
-        .filter(|&at| items.get(at).is_some_and(|g| g.landmark))
-        .collect();
-    for at in worth_order(items, &landmarks) {
-        let Some(g) = items.get(at) else {
-            continue;
-        };
-        let own = yaw.get(at).copied().unwrap_or(g.yaw);
-        // a place on its own side: the rounds place it as they did before
-        if find_place(g, own, space, ground, set, false).is_some() {
-            continue;
+    let Some(g) = items.get(at) else {
+        return;
+    };
+    let own = yaw.get(at).copied().unwrap_or(g.yaw);
+    // nothing is taken between the two: what the space and the ground said of a place holds for both
+    let asked = Asked::default();
+    let found = match find_place(g, own, space, ground, set, Cross::NoRoad, &asked) {
+        // a place on its own side: nobody crosses
+        Some(found) if own_side == OwnSide::Take || found.0 != g.built => found,
+        Some(_) => return,
+        None => {
+            let Some(across) = find_place(g, own, space, ground, set, cross, &asked) else {
+                return;
+            };
+            across
         }
-        // the nearest place across a road, taken at once
-        let Some((picked, turn, p)) = find_place(g, own, space, ground, set, true) else {
-            continue;
-        };
-        let Some(taken) = take_seat(g, &picked, p, turn, space, ground) else {
-            continue;
-        };
-        if let (Some(was), Some(turn_slot), Some(build)) =
-            (built.get_mut(at), yaw.get_mut(at), out.get_mut(at))
-        {
-            *was = Some(picked.clone());
-            *turn_slot = turn;
-            *build = Some(Build::Stands {
-                standing: picked,
-                centre: p,
-                yaw: turn,
-                seat: taken,
-            });
-        }
+    };
+    let (picked, turn, p) = found;
+    let Some(taken) = seat_of_item(g, &picked, p, turn, space, ground) else {
+        return;
+    };
+    if let (Some(was), Some(turn_slot), Some(build)) =
+        (built.get_mut(at), yaw.get_mut(at), out.get_mut(at))
+    {
+        *was = Some(picked.clone());
+        *turn_slot = turn;
+        *build = Some(Build::Stands {
+            standing: picked,
+            centre: p,
+            yaw: turn,
+            seat: taken,
+        });
     }
+}
+
+/// The landmarks of `which` that find no place on their own side with the model chosen first take the nearest one with a
+/// model that may stand in for it, and if none has one, the nearest across any road. They stand there at once, as a
+/// round takes a seat: the more important first (design 6.7, rule 3).
+///
+/// A landmark comes this way before the other buildings of its group, so that it takes that ground first. Where the
+/// model chosen first has a place of its own, nothing happens and the rounds place it as before.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the state of the group as it stands: what stands where, and what may still be placed"
+)]
+fn across_the_road<'a>(
+    items: &[GroupItem<'a>],
+    built: &mut [Option<Built<'a>>],
+    yaw: &mut [f64],
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+    out: &mut [Option<Build<'a>>],
+    set: &ModelSet<'a>,
+    which: &[usize],
+) {
+    for at in worth_order(items, which) {
+        across_one(
+            at,
+            items,
+            built,
+            yaw,
+            space,
+            ground,
+            out,
+            set,
+            Cross::AnyRoad,
+            OwnSide::Rounds,
+        );
+    }
+}
+
+/// The buildings that find no place in their group take the nearest one across a small road, after every group of the
+/// map is placed: one `Build` for each item, in their order (design 6.7, rule 3, the very last resort).
+///
+/// It runs over all groups at once, so that a building of an early group does not take the ground a building of a later
+/// group needs for its own place: nobody that stands without it moves or changes. The more important first, each with
+/// the space and the ground as the ones before it left them, tried with its first model and then with its stand-ins.
+/// A building that finds no place here does not stand; the caller keeps the reason its group gave it.
+///
+/// # Errors
+///
+/// [`Stopped`] once `stop` was asked, before each building.
+pub fn last_resort<'a>(
+    items: &[GroupItem<'a>],
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+    set: &ModelSet<'a>,
+    stop: &Stop,
+) -> Result<Vec<Build<'a>>, Stopped> {
+    let mut built: Vec<Option<Built<'a>>> = items.iter().map(|g| Some(g.built.clone())).collect();
+    let mut yaw: Vec<f64> = items.iter().map(|g| g.yaw).collect();
+    let mut out: Vec<Option<Build<'a>>> = (0..items.len()).map(|_| None).collect();
+    let all: Vec<usize> = (0..items.len()).collect();
+    for at in worth_order(items, &all) {
+        stop.check()?;
+        across_one(
+            at,
+            items,
+            &mut built,
+            &mut yaw,
+            space,
+            ground,
+            &mut out,
+            set,
+            Cross::SmallRoads,
+            OwnSide::Take,
+        );
+    }
+    Ok(out
+        .into_iter()
+        .map(|one| one.unwrap_or(Build::Dropped(NoPlace::Room)))
+        .collect())
 }
 
 /// Places the buildings of one group on the ground as it is and in the space as it is, and holds both to what stands
 /// (design 6.7, rule 3).
 ///
 /// `space` and `ground` must already have everything before this group in them; what stands is taken in them. A
-/// landmark for which no place of its own is found, with none of the models it may stand as, first takes the nearest
-/// one across a road, before the others take that ground (a building the user wants back is a landmark too). The
+/// landmark that has a place of its own only as a model that may stand in for it takes that one first, and one that has
+/// none at all the nearest across a road, before the others take that ground (a building the user wants back is a
+/// landmark too). The
 /// buildings are then placed the more important first, each on the ground as the ones before it left it. The first
 /// round looks at the free places with the ground before the group, so that the buildings do not refuse each other for
 /// ground they will take; the ones that then find no place are spread again among what is taken, with the ground as it
@@ -444,7 +678,9 @@ fn cross_the_road<'a>(
 /// smaller than that of the model chosen first, the largest first — design 6.5, Ruling 63 and 64), turned again with
 /// [`best_yaw`] at its wish, one round each, until the list is through; a building whose list is through is only tried
 /// again when the round before has taken ground. A palace takes a part less, then the small one instead
-/// ([`smaller_palace`]). The model the caller chose first is not checked.
+/// ([`smaller_palace`]). The model the caller chose first is not checked. What is still without a place is no business
+/// of this function: [`last_resort`] takes those of all groups of the map at once, after every group is placed, so that
+/// a building of an early group does not take the ground a building of a later group needs for its own place.
 ///
 /// An item without a shape, or one whose model is no numbers, is dropped, as in [`spread`].
 #[must_use]
@@ -467,11 +703,17 @@ pub fn place_group<'a>(
         .collect();
     let mut next_at: Vec<usize> = vec![0; items.len()];
     let mut out: Vec<Option<Build<'a>>> = (0..items.len()).map(|_| None).collect();
-    // a landmark whose own side has no place takes one across a road first, as the others take that ground otherwise
-    cross_the_road(items, &mut built, &mut yaw, space, ground, &mut out, set);
+    // a landmark that has no place as it is takes a smaller one or one across any road first, as the others would take
+    // that ground
+    let landmarks: Vec<usize> = (0..items.len())
+        .filter(|&at| items.get(at).is_some_and(|g| g.landmark))
+        .collect();
+    across_the_road(
+        items, &mut built, &mut yaw, space, ground, &mut out, set, &landmarks,
+    );
     let mut pending = worth_order(items, &all);
     // what stands already is not asked again
-    pending.retain(|&at| !matches!(out.get(at), Some(Some(_))));
+    pending.retain(|&at| !matches!(out.get(at), Some(Some(Build::Stands { .. }))));
     let mut rounds = 0;
     while !pending.is_empty() && rounds < ROUNDS {
         rounds += 1;

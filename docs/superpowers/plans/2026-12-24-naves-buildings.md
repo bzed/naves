@@ -297,7 +297,7 @@ pub fn roles(sites: &[Site], groups: &[Group], scale: &Scale) -> Vec<Role>;
 - Skipped: under 12 m², `building` = `roof`, `ruins`, `carport`, `service`, `construction`, `no`; rings without area or that cross themselves; centre outside the map. The rectangle is `smallest_rect` of the ring, both sides multiplied by √(area / rectangle area).
 - **Double**, judged with the real sizes at the real, unscaled places (at 1:3 two real neighbours overlap): of two sites where one's rectangle holds the other's centre and they overlap by 60 % of the smaller one, the smaller goes, if also a point of the smaller outline (its centroid; where that lies outside itself, as for a U or a courtyard house, the middle of its widest stretch west to east) is in the real outline of the other, holes excepted (else a house in the nook or courtyard of an L or U would go); equal areas: the higher id. The one that stays takes over the tags that decide role or category where it lacks them. `building:part` without `building` is no site.
 - `inside`: tags of nodes and areas with `shop`, `office`, `amenity`, `tourism`, `craft` in the ring. `around`: the smallest landuse area that holds the centre.
-- Groups: centres within 55 m **real**, directly or through others (`rstar`, union-find). 1 or 2 single, 3 to 8 farm, 9 to 60 village, over 60 town. Roles by 6.3 point 3; "larger building beside" is within 25 m real in the same group.
+- Groups: centres within 51 m **real** (maintainer, 2026-12-28; the measurement in `docs/research/2026-12-28-town-measurement.md` is at 55 m), directly or through others (`rstar`, union-find). 1 or 2 single, 3 to 8 farm, 9 to 60 village, over 60 town. Roles by 6.3 point 3; "larger building beside" is within 25 m real in the same group.
 
 - [ ] **Step 1: Failing tests:** `the_borders_of_the_group_sizes` (2, 3, 8, 9, 60, 61); `the_group_does_not_depend_on_the_scale`; `an_l_shaped_house_keeps_its_area`; `a_roof_and_a_shed_of_11_m2_are_left_out`; `broken_rings_are_counted_and_the_rest_is_read` (Review Focus 3); `a_house_and_its_part_are_one` and `a_way_and_a_relation_on_each_other_are_one`, `two_neighbours_at_1_to_3_stay_two`
   (Review Focus 4); `a_house_across_the_map_edge` (Review Focus 2: centre inside is read, centre outside not); `a_way_and_a_relation_with_one_number_differ`; `a_church_is_a_landmark`; `a_garage_and_a_small_house_beside_a_larger_one_are_outbuildings`; `a_lone_hut_of_30_m2_is_a_main_building`; `the_order_of_the_input_does_not_count`; `density_over_0_4_is_an_error`.
@@ -548,7 +548,8 @@ pub fn place_group<'a>(items: &[GroupItem<'a>], space: &mut Space, ground: &mut 
   the very end each placed item takes the nearest ring place where it stands if that is at least 1 m nearer than where
   the pushes left it, one pass, the more important first.
 - `stands(item, centre)` is asked for the places that are free after a round, once per place; where it says no, the item takes the nearest free place to its wish on rings of 2 m and 16 directions within its reach where it says yes, else it goes (`NoStanding`). Items are worked on in the order of (site, wish, reach, worth, row), so their given order does not count.
-- Reach: farm and single 60 m (Ruling 66: 81 % of them stand instead of 67 % at 30 m); a landmark 40 m.
+- Reach: 60 m for every building (Ruling 66: 81 % of the farm buildings stand instead of 67 % at 30 m); a landmark had 40 m of its own
+  until Task 19b, fix round 1, and has the same reach as any other building since.
 - A palace of several parts (Task 9b) is placed as one item with `palace_shape` (the rectangle of `whole`, without the entrances between two parts); `palace_places` gives its parts.
 - For Task 14: `place_group` instead of `spread` and a `seat` loop. Its first round spreads with the ground as before the
   group, so that the buildings do not refuse each other for ground they will take; then each is seated and taken, ground
@@ -693,65 +694,386 @@ pub fn settle(chosen: &mut [bool], cands: &[Candidate], sites: &[Site], budget_m
 
 ### Task 18: Blocks too narrow for houses
 
-**Files:** modify `buildings/network.rs`; test `buildings_roads.rs`.
+**Files:** create `buildings/network/narrow.rs`, modify `buildings/network.rs`, `buildings/network/served.rs`, `netclean/face.rs`, `buildings/plan.rs`; test `buildings_roads.rs`; `building-check sides` measures it.
 
-**Interfaces, produces:** `pub fn narrow_blocks(graph: &RoadGraph, served: &Served, landmarks: &[usize], exempt: &dyn Fn(&Stretch) -> bool, out: &mut RoadChanges)`.
+**Interfaces, produces:** `pub fn narrow_blocks(graph: &RoadGraph, features: &[Feature], served: &Served, lots: &[LotArea], landmarks: &[SideId], exempt: &dyn Fn(&Stretch) -> bool, out: &mut RoadChanges) -> NarrowBlocks`, `pub const NARROW_M: f64 = 16.0`, `pub struct NarrowBlocks { blocks, narrow, taken, kept }` for the report. `netclean::face::free_radius_of` is the walk of one face generalized to a block of several.
 
-- Blocks are the inner faces of the graph's drivable stretches (reuse `netclean::face`) that hold a centre of a village or town building. Width = twice `netclean::face::free_radius` (it takes the half widths off). Under 16 m: of the small stretches between this block and another one, without a landmark's foot, the least important goes
-  (service, living street, residential, unclassified, tertiary; then shorter; then higher id), and the two blocks are one. Narrowest block first; again until none is left.
+- Blocks are the inner faces of the graph's drivable stretches (reuse `netclean::face`) that hold a centre of a village or town building. Width = twice `netclean::face::free_radius` (it takes the half widths off). Under 16 m: of the small stretches between this block and another inner block, without a landmark's foot, the least important goes
+  (service, living street, residential, unclassified, tertiary; then shorter; then higher id), and the two blocks are one. Narrowest block first, ties by the lowest stretch id around it; again until none is left.
+- **What the code decides** (the design's 6.6 says the same): a block is a face of the stretches `drivable` is true for; its width is in map metres with `built_width` (a small street is the 7 m family even where `small_street` is only a flag); a stretch goes only when the other side of it is another inner face, so the number of parts never grows; the classes come from `Served::class`; the reasons a street stays are `user`, `bridge`, `roundabout`, `main_road`, `lot` (from `exempt`), `landmark`, `changed`, `path`, `crossing` and `bridge_head` (from `service_roads`), and `outside` and `class`. The street paths form sets, paths that meet in a node hanging on one another; a set is held when one of its paths is one that no rule may cut (an aisle of a car park, a path at a lot or within its own width of one, at the edge of the map, with a point that is no number, or one the user holds — `fixed_path`, which `driveways` uses too), and a held set keeps every street it touches.
+- Only the joined block is measured anew; the widths of the others are kept, and the faces are walked once. A block is the faces it has grown to and keeps whether a village or town building lies in any of them: a face without one is a block too, joined by another but never acting on its own, and a block joined twice is measured whole. The take-away moves whole blocks and never picks a street twice, so it ends. The example (108 villages and towns, 2989 stretches) takes 0.14 s.
+- `plan` calls it first in `road_changes`, as 6.3 rule 4 (a) asks, but only when no member of a village or town is `NotYet`: today every one of them is, so the plan is as it was. Task 20 changes that one condition. The sides of the landmarks come from `feet` on the graph before the rule.
+- A set of paths that is not held, that touches a street that went and no road that stays, goes wholly with it — a driveway hanging on a driveway too, not only a service one; `driveways` then keeps that word (`entry().or_insert`) instead of taking it back.
 
-- [ ] **Step 1: Failing tests:** `two_streets_14_m_apart_become_one`; `at_30_m_both_stay`; `the_service_road_goes_before_the_residential_one`; `a_main_road_and_a_landmarks_street_stay`; `a_dead_end_is_no_block`; `the_budget_of_the_removed_street_goes_to_the_other` (with `plan`); property test of Task 10 with this rule on.
-- [ ] **Step 2–5:** as before; commit `feat: one street where two leave no room for houses`.
+- [x] **Step 1: Failing tests:** `two_streets_14_m_apart_become_one`; `at_30_m_both_stay`; `the_service_road_goes_before_the_residential_one`; `a_main_road_and_a_landmarks_street_stay`; `a_street_the_user_holds_stays`; `a_dead_end_is_no_block`; `a_block_without_buildings_is_left_alone`; `a_street_with_a_car_park_aisle_stays`; `the_driveway_of_a_removed_street_goes`; `three_narrow_blocks_in_a_row_are_judged_again_after_each`; `the_houses_of_the_removed_street_belong_to_the_other` (with `feet`); `the_narrow_blocks_do_not_depend_on_the_input_order`; property test of Task 10 with this rule on. Fix round 1 added `an_empty_block_beside_a_narrow_one_widens_it`, `a_joined_block_that_is_joined_again_is_measured_whole`, `a_track_between_two_blocks_stays`, `a_street_of_class_main_stays`, `a_driveway_into_a_car_park_keeps_the_street`, `a_driveway_with_an_aisle_behind_it_keeps_the_street`, `the_driveways_on_a_driveway_go_with_it`, `a_set_of_driveways_that_joins_another_road_stays`, and the property test `the_narrow_blocks_are_done_when_the_blocks_are_joined` (random grids of 3 to 5 streets by 3 to 5, empty blocks, streets missing: no block grows, a second run takes nothing, the order of the ways does not matter).
+- [x] **Step 2–5:** as before; commit `feat: one street where two leave no room for houses`.
 
-### Task 19: Landmarks and street rows
+### Task 19a: Rows of houses along a street (geometry)
 
-**Files:** create `buildings/landmarks.rs`, `buildings/rows.rs`; test `buildings_place.rs`.
+**Files:** create `buildings/rows.rs`; test `buildings_rows.rs`. Done on `buildings-towns`; no height (19b) and no
+wiring into `stage.rs` (Task 20), `BUILDINGS_ENABLED` stays off.
 
-**Interfaces, produces:**
+**Interfaces, as built:**
 
 ```rust
-// rows.rs
-/// Where the houses of a side go. All lengths along the front; `parts` are the free pieces of it, ascending.
+// rows.rs, exported from buildings.rs as the other modules are
 pub struct RowItem { pub wish_m: f64, pub half_m: f64, pub worth: f64, pub row_house: bool }
-/// For one part: the places nearest to the wishes (least squares) that keep order and gaps and stay in [from, to]; None when they do not fit.
-pub fn places(items: &[RowItem], from: f64, to: f64, gap_m: f64) -> Option<Vec<f64>>;
-pub struct Front { /* the built centre line of the side, its half width, the free parts */ }
-pub fn front(side: &SideId, stretch: &Stretch, lines: &Followers, space: &Space) -> Option<Front>;
-/// (index of the item, its rectangle); what is missing did not fit.
-pub fn row(items: &[(RowItem, &Shape, f64 /* away, real */)], front: &Front, space: &Space) -> Vec<(usize, Rect)>;
-// landmarks.rs
-pub fn landmark(wish: &Rect, m: &Shape, side: Option<&SideId>, reach_m: f64 /* 40 */, space: &Space, ground: &Ground) -> Option<(Point, f64, Seat)>;
+/// The places nearest to the wishes (least squares) that keep the order and the gaps and stay in [from, to]; None when
+/// they do not fit. `gaps[i]` is the least room between item i and i + 1.
+pub fn places(items: &[RowItem], gaps: &[f64], from: f64, to: f64) -> Option<Vec<f64>>;
+/// The side of a street as it was built: the centre line, its half width, whether it is a main road, which side, the
+/// free parts, and the way from a place on the planned stretch to one on the front.
+pub struct Front { /* ... */ }
+pub fn front(side: &SideId, stretch: &Stretch, followers: &Followers, space: &Space) -> Option<Front>;
+impl Front {
+    pub fn half_m(&self) -> f64;
+    pub fn main(&self) -> bool;
+    pub fn left(&self) -> bool;
+    pub fn parts(&self) -> &[(f64, f64)];
+    pub fn length_m(&self) -> f64;
+    pub fn away_min_m(&self) -> f64;
+    pub fn foot(&self, along_m: f64) -> Option<f64>;
+}
+pub struct RowHouse<'a> { pub shape: &'a Shape, pub along_m: f64, pub away_m: f64, pub wall: Rect,
+                          pub worth: f64, pub row_house: bool }
+pub struct Stand { pub centre: Point, pub yaw: f64, pub rect: Rect, pub at_m: f64, pub away_m: f64 }
+/// In the order of `houses`; why a house has no place where it has none.
+pub fn row(houses: &[RowHouse], front: &Front, space: &Space) -> Vec<Result<Stand, NoStand>>;
+pub enum NoStand { NotANumber, NoPart, PartFull, Curve, Taken(BTreeSet<Obstacle>) }
 ```
 
-- **`places`** needs no iteration: subtract the sum of the half widths and gaps before each item from its wish, solve the isotonic regression of these values by pooling neighbours that are out of order (each pool at its mean), hold the result to `[from + first half, to − rest]`, and add the sums again. This is the exact optimum. Gap 4 m, 0 between two row houses. (Crate
-  review: `pav_regression`; else about 25 lines here.)
-- **Carrying over** (6.7): the foot point and the ends of the side go from the original line to the built one with `Followers::course_near` and `built_beside`, search 40 m. Nothing built there: the nearest built road within 40 m that vehicles use, on the side the building is on; none: the yard.
-- **Front**: the built line between the carried ends, less the ground of crossing roads, landmarks and obstacles with their distances; parts under 6 m are left out. An item goes to the part nearest to its wish; a part that is over its length gives its smallest loss (`sqrt(area) × gap`) to the next part of the side with room, else it is dropped (`NoRoom`).
-- **Distance to the road**: `away` held to 2 to 10 m (main road 3 to 10); neighbours in a row differ by at most 2 m unless the real ones differ by over 5 m: two passes that raise the smaller one. Rectangle square to the road at its own foot. Two that overlap on a curve: both back by 1 m up to 10 m, then the one with less worth goes.
-- **Landmarks**: rings of 2 m, 16 directions, up to 40 m, same side of the same road first; free, a height, the least distance wins. None: `smaller` until none, then dropped with `landmark_dropped`.
-- A palace of several parts (Task 9b) is placed as one rectangle (`whole`), made smaller with `smaller_palace`.
-- No height for a house in a row: further from the road in steps of 1 m up to 10 m, then `shorter`, then `NoHeight`; its neighbours are not moved again. The model of `shorter` is taken only if room, fit and budget still hold it.
+- **`places`** needs no iteration: subtract the sum of the half widths and gaps before each item from its wish, solve
+  the isotonic regression of these values by pooling neighbours that are out of order (each pool at its mean), hold it to
+  `[from + first half, to - rest]`, and add the sums again. A wish beyond a bound is that bound, and a pool is compared
+  held, so that two pools the bounds keep apart are not pooled needlessly. Crate review (`pav_regression`,
+  `sklears-isotonic`): both solve the unbounded variant only, so the 25 lines are ours; the commit message says why.
+- **Carrying over**: the planned line is sampled every 2 m and carried to the built one with `Followers::course_near` and
+  `built_beside`, search 40 m — the reach is a parameter now, the followers of vegetation and power keep their 25 m. A
+  sample without a built line is a hole and ends the run before it; a sample that does not move on, as at a corner whose
+  plans share the built point, is left out and the run goes on; a step forward across a gap starts a new one. Every run
+  that goes on is kept, so a street built in two pieces has a part in each and none in the hole between them.
+- **Front**: along each run in steps of 0.5 m a probe 0.5 m wide and 8 m deep, from the least distance to the road
+  outwards, asked with `Space::conflicts`; every obstacle cuts it with its distance, and only a push of more than
+  `LEFT_M` counts, so the rounding of a millimetre and the chord of a curve do not. Parts under 6 m are left out, and a
+  main road is one whose family says so or whose line as built does.
+- **Row**: `best_yaw` at the wished place with the road's direction as the wall's and the real sides along and across it;
+  the yaw plus the road's direction is kept and that of the road at the foot is taken off again, so a house turns with
+  the road and not against it. A house goes to the nearest part within 60 m of its wish — the reach of the farms —;
+  an overfull part gives its least worth to the nearest part with room, else the house goes. The distance to the road is
+  the real one, held between 2 and 10 m (3 and 10 at a main road) and evened out in two passes, unless the real ones
+  differ by over 5 m. Two houses nearer to each other than their gap — a curve pulls a row together — are told apart by
+  widening that pair's gap by what is missing (at least 0.25 m and a quarter of the gap); when the part is full even then, the lesser of the two
+  goes. A rectangle in conflict is tried at other distances in steps of a metre, nearest to its own first, then dropped.
+  The ground before its doors stays free of the row both ways, and no house has its middle across a road.
+- The result does not depend on the order of the houses: they are worked in a canonical order (the wish, then the worth,
+  the sizes, the real distance, the index), and only houses that agree in all of it tie by the index.
 
-- [ ] **Step 1: Failing tests:** `wishes_that_fit_are_kept`; `crowded_wishes_are_shared_evenly`; `the_row_stays_inside_its_part`; `row_houses_touch`; property test `places_equals_brute_force` (up to 5 items on a 0.25 m grid: cost not above the search's); property test `order_and_gaps_hold`; `on_a_curve_nobody_overlaps`; `a_church_cuts_the_front_in_two`;
-  `a_crossing_road_cuts_the_front`; `a_road_moved_10_m_takes_its_row_along`; `a_street_that_was_merged_away_gives_its_houses_to_the_other`; `a_street_that_is_gone_makes_yards`; `the_distances_are_evened_out`; `a_house_set_far_back_stays_back`; `a_landmark_takes_a_smaller_model_before_it_goes`; `a_landmark_stays_on_its_side`; `a_house_without_a_height_moves_back_first`.
-- [ ] **Step 2–5:** as before; commit `feat: rows of houses along the streets`.
+- [x] **Step 1: Failing tests:** `wishes_that_fit_are_kept`; `crowded_wishes_are_shared_evenly`;
+  `the_row_stays_inside_its_part`; `row_houses_touch`; property `places_equals_brute_force` (up to 5 items, 0.25 m grid,
+  a search by dynamic programming: cost never above the search's); property `order_and_gaps_hold`;
+  `on_a_curve_nobody_overlaps` (inside and outside of a curve of 15 m radius); `a_church_cuts_the_front_in_two`;
+  `a_crossing_road_cuts_the_front`; `a_road_moved_10_m_takes_its_row_along`; `a_road_moved_35_m_too`;
+  `a_street_that_was_not_built_has_no_front`; `the_distances_are_evened_out`; `a_house_set_far_back_stays_back`;
+  `at_a_main_road_3_m_stay_free`; `a_river_behind_the_house_brings_it_nearer`; `the_door_faces_the_street`;
+  `an_overfull_part_loses_the_least_worth`; property `a_bent_street_keeps_its_row` (nobody overlaps, nobody in an
+  obstruction, the order kept, the same result for a reversed input).
+- [x] **Step 2–5:** as before; commit `feat: rows of houses along the streets`, then `building-check rows`.
 
-### Task 20: Yards, and the town as a whole
+### Task 19b: The houses of a street on the ground, and points of interest
 
-**Files:** modify `buildings.rs` (`plan`, `place`: `NotYet` goes), `spread.rs`; test `buildings_place.rs`, `naves-export/tests/buildings.rs`.
+**Files:** create `buildings/street.rs`; modify `rows.rs`, `face.rs` and `place.rs`; test `buildings_street.rs`. Done on
+`buildings-towns`; no wiring into `stage.rs` (Task 20), `BUILDINGS_ENABLED` stays off.
 
-- `place` per group: landmarks, rows in the order of `SideId`, then yards: main buildings without a street, then outbuildings, `spread` with 15 m reach. An item stays in its block (`crosses_road`) and an outbuilding behind the front line of its row: its wish starts 2 m behind the back wall of its main building, on the side it really is on.
-- `vary` runs after `settle`, before the placing. Its `fits` keeps account of the free length of each side and the free budget of the group: a larger model is taken only when both still hold it. Wires over a road with rows keep their finding.
+What for: `row` gives places by geometry alone, and of the 996 houses beside the streets of Berchtesgaden 678 got one; 104
+were in a full part and 57 had no part, and about 150 had a road, a lot or water behind them. The study: at one place with
+one model the ground refuses 44 % of the houses beside streets, with 20 m along the street and other models 21 %. The
+maintainer: spread rather than drop; an ordinary house may go when there is no room; a point of interest stays if at all
+possible.
 
-- [ ] **Step 1: Failing tests:** `a_village_of_30_is_two_rows_and_yards`; `a_shed_stands_behind_its_house`; `a_town_has_the_density_of_the_setting` (synthetic grid town at 1:2, density 0.155: covered 0.14 to 0.17 of `built_up_m2`); `at_1_to_1_and_1_to_3_the_same_code_places_a_town_without_overlap`; `a_street_that_changes_moves_no_group_out_of_reach`;
-  `a_wanted_house_comes_back`; `variety_never_overfills_a_side_or_the_budget` (two 10 m houses on a side of 24 m); `a_car_park_in_town_keeps_its_surface`; `the_model_choice_does_not_depend_on_the_order_of_work`; in export: `a_town_builds_twice_the_same` with 1 and 8 threads; `every_placed_outline_is_free` (section 6.10 checks on the built world).
-- [ ] **Step 2–5:** as before; manual page: density, why a town has fewer houses; `CHANGELOG.md`; commit `feat: villages and towns (switched off)`.
+**Interfaces, as built:**
+
+```rust
+// street.rs, exported from buildings.rs as the other modules are
+pub struct HouseWish { pub along_m: f64, pub away_m: f64, pub wall: Rect, pub worth: f64, pub row_house: bool }
+pub struct SideHouse<'a> { pub house: HouseWish, pub model: &'a BuildingModel, pub max_move_m: f64 }
+/// In the order of `houses`.
+pub fn place_side<'a>(houses: &[SideHouse<'a>], front: &Front, space: &mut Space,
+                      ground: &mut Ground<'_>, set: &ModelSet<'a>) -> Vec<Build<'a>>;
+// rows.rs, split out of `row` so that the street places use them and nothing is copied
+impl Front { pub fn moved(&self, along_m: f64) -> Option<Point>; }
+// face.rs
+pub const LANDMARK_FRONT_M: f64 = 10.0;
+pub fn landmark_fronts(shape: &Shape, centre: Point, yaw: f64, road: Option<Point>, yard: Option<Point>) -> Vec<Rect>;
+// place.rs
+pub(super) struct Where { pub centre: Point, pub yaw: f64, pub max_move_m: f64, pub row_house: bool }
+pub(super) fn take_seat(built: &Built<'_>, kept: &[Rect], at: &Where, space: &mut Space, ground: &mut Ground<'_>) -> Option<Seat>;
+pub(super) fn take_room(shape: &Shape, at: &Where, seat: &Seat, kept: &[Rect], space: &mut Space, ground: &mut Ground<'_>);
+```
+
+- **`place_side`** takes `row` first, with the models the houses were chosen as, and seats those the ground takes where
+  the row puts them, the more worth first, in the row's order of worth. The others go the more worth first on what those
+  left: their foot place, or where the row would have put them, ±20 m along the front in 1 m steps, each with the
+  distances to the road that `row` tries (their own first, 1 m apart, 2 or 3 to 10 m), ordered by the move along plus the
+  change of the distance, ties to the earlier place. A place in a hole of the front or beyond its ends is none. The room
+  is asked first (`in_the_way` against the space, which has the houses of this side in it) and the ground — the slow part
+  — only for a place that is free; an answer for one model, place and turn is kept while nothing is taken.
+- **The models that may stand in for it** (`stand_ins`) are tried next, turned with `best_yaw` as in `row`; when the
+  ground refused the model the house was chosen as — not the room — the ones whose foundation reaches at least as deep as
+  that model's come first, each half in the order of `stand_ins` (a stable sort). On a slope that is what decides.
+- **Dropped** with `NoPlace::Ground` when a free place was refused by the ground, else with `NoPlace::Room`.
+- **The result does not depend on the order of `houses`**: they are worked the more worth first, then by the wish, the
+  model's path and the sizes, so only houses that agree in all of it tie by the index.
+- **`Front::moved(along_m)`** is the built point less the planned one at that foot, read the way `Front::foot` reads the
+  place, so that a caller can carry a landmark along with its road. The front keeps the planned points of its samples for
+  it (one more `Vec<Point>`).
+- **Ten metres before the main door**: `landmark_fronts` is `fronts` with the main entrance — the widest door of the
+  ground floor, of equally wide ones the one that faces the road or the yard best — `LANDMARK_FRONT_M` deep. `take_seat`
+  gives the space that for a landmark (`GroupItem::landmark`), two metres for everything else; plants, findings and the
+  check keep their two metres, and it holds on farms.
+
+- [x] **Step 1: Failing tests** (`tests/buildings_street.rs`): `a_house_on_good_ground_stands_where_the_row_puts_it`;
+  `a_steep_spot_sends_it_along_the_street`; `nothing_within_20_m_drops_it_with_the_ground_as_the_reason`;
+  `a_deeper_foundation_comes_first_on_a_slope`; `a_smaller_model_fits_before_the_river`;
+  `a_full_part_still_takes_a_small_house_in_the_gap`; `no_house_stands_in_a_hole_of_the_front`; `row_houses_still_touch`;
+  `the_landmark_stays_beside_the_moved_road`; `ten_metres_stay_free_before_a_church`; `a_palace_stands_beside_a_street`;
+  property `houses_of_a_bent_street_keep_their_side_and_the_ground` (nobody overlaps, each on its side, each within 20 m
+  of the row's place or its foot, every seat holds on the finished ground, the same result for a shuffled input).
+- [x] **Step 2–5:** commit `feat: the houses of a street find ground, other places and other models`, then `feat: ten
+  metres before the main door of a landmark`, then the tool: `building-check rows` places the landmarks of a group with
+  `place_group` first and then the sides, main roads first, each front made anew on the space as it then is, and prints
+  what stands and how, the reasons of what does not, the move along the street, the check and the time.
+
+**Fix round 1 of the review** (commits `fix:` and `perf:`, the figures below with the tool of this round):
+
+- **60 m along the street, from the foot**: a house is tried up to `REACH_M` from its foot — in steps of a metre up to
+  20 m from the place the row found and of two beyond, the nearest first. `ALONG_M` is gone. Of the 948 houses 635 stand
+  (612 of them had a place by the row in the room as it is), 102 go for the room and 204 for the ground.
+- **One reach**: `LANDMARK_REACH_M` (40 m) is gone; landmarks, single buildings and farms all have `REACH_M` in
+  `stage.rs`, the example and the design. That also ends the special case of a hotel in a village, which was given 40 m
+  while its role there is a house again. 42 of the 48 points of interest stand and one of the 2 palaces: a landmark that has a place only as a smaller model takes it before the others are placed.
+- **The points of interest of all groups come first** in the tool: the landmarks and the palaces of every group, groups
+  in the order of their lowest id, then the sides of all groups.
+- **The cache of the ground's answers is gone**: it held the model and the place but not the turn or the limit, so a
+  second house of the same model at the same place got the answer of another one.
+- **`Ground::seat` refuses early**: the ground that cannot change (the cells under the building that no zero can move)
+  says `Fixed` before the mean and the pads are worked out; a unit test holds the early and the late answer against each
+  other over random ground with held strips, value for value and reason for reason.
+- **The places of one model are asked side by side** (`rayon`, `find_map_first`): the first place in order that takes
+  the house stands, so the answer does not depend on the threads. Together with the early refusal the tool needs 5.3 s
+  instead of 15 s, with the same houses standing and the same earth (408 pads, 3.97 m the worst).
+- **The orders of the row and of the street compare every field** of a house — the distance to the road, the wall of the
+  real building, `row_house` and the limit — so that only two houses that agree in all of it tie on their index.
+- **The check of the tool includes the landmarks and the palaces with all their parts**, counts an overlap only beyond
+  the sliver the room leaves itself (`LEFT_M`), and the table of the ten places has a pair of columns for the houses and
+  one for the points of interest.
+
+### Task 20a: The plan chooses in villages and towns
+
+**Files:** modify `buildings/plan.rs`, `choose.rs`, `sides.rs`, `findings.rs`, `report.rs`, `stage.rs` (one constant),
+`buildings.rs`; test `buildings_plan.rs`, `buildings_stage.rs`, `buildings_report.rs`, `buildings_findings.rs`,
+`naves-export/tests/buildings.rs`; the example `building-check`; the GUI's list of what is not placed. Done on
+`buildings-towns`; `BUILDINGS_ENABLED` stays off, and `stage::place` spreads a village or a town with `place_group` as it
+does a farm until 20b.
+
+**Interfaces, as built:**
+
+```rust
+// plan.rs
+pub struct BuildingPlan<'a> {
+    // ... chosen, groups, changes, dropped, roles, categories as before ...
+    /// The side of the street each site belongs to as the plan leaves the roads, in the order of the sites (6.7).
+    pub feet: Vec<Option<Foot>>,
+    /// How long each side of every stretch is as the plan leaves them, in map metres (6.4, rule 5).
+    pub side_len_m: BTreeMap<SideId, f64>,
+    /// How many buildings of the villages and towns came back after the roads had changed (6.4, rule 8).
+    pub raised: usize,
+    /// How many sites vary gave another model (6.5, rule 5).
+    pub varied: usize,
+}
+// choose.rs
+pub const GAP_M: f64 = 4.0;
+pub fn front_m(rect: &Rect) -> f64;
+/// The free length of the sides and the free budget of one group, as vary asks them; what a model takes is booked.
+pub struct Account<'a> { /* ... */ }
+impl<'a> Account<'a> {
+    pub fn new(cands: &'a [Candidate], keeps: &'a [bool], side_len_m: &BTreeMap<SideId, f64>, budget_m2: f64) -> Self;
+    pub fn holds(&mut self, site: usize, other: &BuildingModel) -> bool;
+}
+// sides.rs
+pub fn side_lengths(graph: &RoadGraph) -> BTreeMap<SideId, f64>;
+```
+
+- The order of design 6.3 rule 4, as built: (a) `narrow_blocks`, now always; (b) `feet` on the graph as (a) leaves it,
+  `side_lengths`, then `choose` and `settle` per village and town with `budget = density * built_up_m2(sites, members, &|_| false)`;
+  (c) `farm_roads`, `driveways`, `service_roads`, with what (b) keeps; (d) `feet` and `side_lengths` on the graph after
+  all changes, then `settle` once per group — what it brings back changes no road any more — and `vary` last, its `fits`
+  an `Account` per village and town and `true` for singles and farms.
+- **The candidates** are as `wanted_of` of the tool made them, but complete: a palace counts with the rectangle of all its
+  parts (`whole`); a building the user wants back has `wanted: true` and is a landmark; one the user deleted is no
+  candidate; one the user put has `built` from the catalogue where the edit names a model of it, `foot: None` (it is no
+  part of a row) and counts against the budget with the outline of that model, or a `FOREIGN_SIDE_M` square when it names
+  none; one without a model stays `NoModel`.
+- `DropReason::NotYet` is gone from core, export and the GUI: who is not chosen is `Density`, and
+  `dropped_buildings` of the report lists every building that was left out, with its reason.
+- [x] **Step 1: Failing tests:** `a_town_keeps_to_its_density` (a synthetic grid town at 1:2); `a_village_under_its_budget_loses_nothing`; `a_narrow_block_goes_before_the_choice`; `a_service_road_of_dropped_houses_goes`; `a_driveway_of_a_dropped_house_goes`; `settle_gives_back_what_a_changed_side_frees`; `a_wanted_house_comes_back`; `a_deleted_house_leaves_its_budget_to_the_others`; `a_put_house_counts_against_the_budget`; `variety_never_overfills_a_side_or_the_budget`; `a_street_that_changes_moves_no_group_out_of_reach`; `every_side_of_a_stretch_is_as_long_as_it`; the property test `the_plan_does_not_depend_on_the_order_of_the_sites`. The tests that pinned `NotYet` say what holds now: `the_buildings_of_a_village_are_chosen` (was `villages_and_towns_are_not_yet_and_keep_their_roads`), `a_wanted_building_in_a_village_is_placed`, `each_farmyard_of_a_town_has_its_dwelling`, the reasons of `buildings_report.rs` and of the GUI's `not_placed`.
+- [x] **Step 2–5:** the tool: `building-check sides` and `rows` take the choice, the feet and the models from `plan`
+  (`wanted_of` and `RowChoice` gone); `sides` prints by kind of group what is read, chosen and left out, the landmarks,
+  the covered share at the median and for the largest town, the changes of the roads by rule, how many buildings `settle`
+  chose back, how many sites `vary` gave another model, and the time of the plan. Commit `feat: the plan chooses in
+  villages and towns`.
+
+### Task 20b: Yards, and the town as a whole — as built
+
+**Files:** `buildings/stage.rs`, `place.rs`, `street.rs`, `buildings.rs`, `naves-export/src/building_stage.rs`,
+`naves-export/examples/building-check.rs`; tests `naves-core/tests/buildings_stage.rs`,
+`naves-export/tests/buildings.rs`; docs 6.7 and the manual.
+
+- [`place`] takes the road graph after the plan's changes and the `Followers` of the ways as built (`PlaceInput::graph`
+  and `PlaceInput::followers`), and the scale, for the one distance the rules give in real metres. The build gives the
+  graph as `apply(prepared.graph(), plan.changes)` — the one `BuildingPlan::feet` is named by — and the followers from the
+  surroundings as built.
+- The buildings of every group are read first (`group_plan`), so that the **points of interest of all villages and towns**
+  are placed before the first house of any group: one `place_group` per group, each wish moved with its road
+  (`Front::moved` at its foot). Then the groups in the order of their lowest id: a single and a farm with `place_group` as
+  before, a village and a town in three steps — the sides of the streets (`place_side`, main roads first and then by
+  `SideId`, each front made anew on the room as it then is), the yard (`place_group` with `REACH_M` for the main
+  buildings without a side or whose side has no front), and the outbuildings (one `place_group`, `YARD_REACH_M` = 15 m).
+- `GroupItem::behind` is the half-plane of an outbuilding: no corner of it nearer to the road than the front wall of its
+  main building, the wall of it that looks most towards its road. `keeps_behind` holds it in every place the placing takes, pushed, ringed or with a stand-in.
+- An outbuilding belongs to the nearest main building of its group that stands, centre to centre at the scaled places,
+  ties by id, within 40 real metres. Its wish is behind its back wall at the space's 4 m, as far sideways as it really
+  stands and held to the width of that building, its walls along its walls; `best_yaw` decides which way its door looks,
+  the way to its main building counting as the yard. An outbuilding that finds no place, or whose main building does not
+  stand, is dropped and not tried again over the map.
+- The last resort over all groups stays one pass for everything but the outbuildings; a house of a side that found no
+  place goes there too, with its wish at its place moved with the road. `moved_m` counts from that wish.
+- `BuildingsBuilt` gains `saved` (how many buildings stand only because of the last resort) and `took_s` (`StepTimes`,
+  the time of each step), so the tool reads its figures from it instead of placing the map a second time.
+- `building-check place` prints the figures of the village run as well (by the part each building plays, the palaces, the
+  ten largest places, the doors blocked, the saved ones, the times of the steps); `building-check rows` is the same run.
+  `place_marks`, `place_sides`, `place_one_side`, `landmark_move`, `Wanted`, `Mark`, `RowFigures`, `PlaceRow`,
+  `print_rows`, `check_stood` and `StoodHouse` are gone.
+- Tests, in `buildings_stage.rs`: `a_village_of_30_is_two_rows_and_yards`, `a_shed_stands_behind_its_house`,
+  `a_shed_without_a_standing_house_is_dropped`, `a_shed_never_stands_before_the_front_line`,
+  `a_church_of_a_later_group_keeps_its_ground`, `a_landmark_moves_with_its_road`,
+  `a_house_without_a_street_stands_in_the_yard`,
+  `at_1_to_1_and_1_to_3_the_same_code_places_a_town_without_overlap`, `a_car_park_in_town_keeps_its_surface`,
+  `farms_and_singles_stand_as_before` (the values of the code before it), `the_order_of_the_sites_counts_for_nothing`
+  (property). In `naves-export/tests/buildings.rs`: `a_town_builds_twice_the_same` (1 and 8 threads) and
+  `every_placed_outline_is_free`, on a test map that now has a town of 62 buildings.
+- Manual `buildings.md`: the row of villages and towns, a section of rows, yards and outbuildings, and why a town keeps a
+  smaller share of its houses than a village. `BUILDINGS_ENABLED` stays off; no changelog line, as the switch is off.
+
+### Task 21a: Placing the buildings in 20 seconds or less — as built
+
+**Files:** `buildings/place.rs`, `spread.rs`, `stage.rs`; test `naves-core/tests/buildings_place.rs`. No rule and no
+constant changes, so design 6.7 is as it was; `BUILDINGS_ENABLED` stays off.
+
+What for: Task 21's Step 1 asks for the stage in 20 s or less, and `stage::place` took 42 to 51 s on the example.
+
+- **Ask nothing twice.** `find_place` asks every place of a building once for its own side of the roads
+  (`Cross::NoRoad`) and then once more across them (`Cross::SmallRoads`), and nothing is taken between the two, so a
+  place the ground refused the first time is refused the second time too. `Asked` (a `BTreeMap` under a `Mutex`) keeps
+  what the ground said of a place and whether it keeps the half-plane of an outbuilding; `round` keeps its answers for
+  one round the same way, instead of in the `RefCell` it had.
+- **Ask side by side.** `spread::first_of` is the first of a list of places, in their order, where the question is
+  answered yes, asked with `rayon`'s `find_map_first` ("the sequentially first, the attempts to the right of it are
+  stopped"); `settle`, `again`, `pull_back` and `nearest` use it, and `nearest` asks its wish first, as the place that
+  stands most often. The buildings themselves stay one after the other, no pool of its own, the caller's is used; the
+  answer does not depend on how many threads ask, which `the_places_do_not_depend_on_the_threads` (a pool of one
+  against a pool of eight) holds. `stands` is `&(dyn Fn(usize, Point) -> bool + Sync)` in `spread` and `nearest`; the
+  two tests that counted their calls in a `Cell` count in an `AtomicUsize` now, their assertions unchanged; the cliff
+  asks in a pool of one thread, as the number of places asked after the first good one depends on the threads.
+- **Cheap questions first.** In `find_place` the half-plane of an outbuilding is asked before the ground, which is the
+  dear question. No early refusal in `Ground::seat` beyond `sealed_range` was found that does not change the answer: a
+  refusal only the pads can see cannot be known earlier without a necessary condition on the zero, and the two bounds a
+  cheap pass gives are supersets of what the pads then intersect.
+- **The nearest road in a tree.** `stage::RoadNear` holds the pieces of all road runs once, in the order of
+  the map, with an `rstar` tree over their boxes, and `place` builds it once and hands it to `wished_at`,
+  `group_plan`, `outbuilding_item` and `as_standing`: 9 376 questions of 250 µs became 0.1 s in all. The pieces that
+  may be the nearest one are walked in the order of the map with the same strict `<`, so the answer is the same to the
+  bit. It replaces `way_to_road`.
+- The result is unchanged field by field: a dump of every placed building (id, slot, model, position, yaw, zero,
+  moved, gap, step, height, outline, fronts), of every dropped one with its reason, of `saved` and of a hash of the
+  heights, 27 848 lines, is byte for byte equal after each step and between one and eight threads.
+
+As built: `place` 50.6 s → **16.1 s** on four cores (the points of interest 0.26, the singles and farms 6.50, the
+sides 4.59, the yards 0.19, the outbuildings 0.17, the last resort 4.27), 18.6 s with eight threads, 54.2 s with one.
+Task 21's Step 1 may now judge the time.
 
 ### Task 21: The town of Berchtesgaden
 
-- [ ] **Step 1:** `building-check judge <project>` prints the figures of section 8 of the spec: overlaps; farms and hamlets kept (≥ 80 %); landmarks placed (at least 65 % of the landmarks read: the study counted 116, the reader 162, as it also knows hotels and huts by `tourism` and named huts); towns with 14 to 17 % covered ground (≥ half); main buildings within 25 m of a small street in villages and towns square to it within 10° (≥ 80 %) and not with their back to it (≥ 90 %); and the time of the stage (≤ 20 s).
+- [x] **Step 1:** `building-check judge <project>` prints the figures of section 8 of the spec: overlaps; farms and hamlets kept (≥ 80 %); landmarks placed (at least 65 % of the landmarks read: the study counted 116, the reader 162, as it also knows hotels and huts by `tourism` and named huts); towns with 14 to 17 % covered ground (≥ half); main buildings within 25 m of a small street in villages and towns square to it within 10° (≥ 80 %) and not with their back to it (≥ 90 %); and the time of the stage (≤ 20 s).
 - [ ] **Step 2:** Build at 1:2 and 2048, run it. A figure that misses is worked on in the rule it comes from, with a test. Also run 1:1 and 1:3 (plan and place only): no overlap, no finding `building_check`.
-- [ ] **Step 3:** Pictures from above of the town, Schönau, Bischofswiesen and two villages: streets, houses with their entrances, dropped ones as outlines by reason. Show the maintainer. Note `docs/research/<date>-buildings-towns.md`; commit `docs: the first towns`.
+  Run; the misses are reported in `docs/research/2026-12-29-buildings-towns.md` and wait for the maintainer, as a rule
+  is not changed to make a figure look better.
+- [x] **Step 3:** Pictures from above of the town, Schönau, Bischofswiesen and two villages: streets, houses with their entrances, dropped ones as outlines by reason. Show the maintainer. Note `docs/research/<date>-buildings-towns.md`; commit `docs: the first towns`.
+
+As built (Task 21b, `building-check judge`): the tool builds the map once without the buildings, plans and places as
+`place` does, and prints one table of figure, value, goal and `ok`/`MISSES`, one line for every town and every village
+with its name, buildings read, chosen, standing and the share of its built-up ground that the chosen and the standing
+outlines cover, the split of every figure that misses (dropped by reason, moved by median and 90 %, standing by the part
+that placed it, and for the houses beside a street also the distance bands and the street of their own foot), the
+pictures from above in SVG and PNG (`--pictures <dir>`): the roads, water, rail and lots as built with their width, the
+houses filled by the part that placed them with a mark across every entrance, the buildings the choice left out as
+outlines in the colour of the reason and those it never took light and thin, Okabe and Ito's colours, a legend, a scale
+bar and north. No rule, no constant and no library behaviour changed.
+
+At 1:2 on the example: no fault, no overlap, no finding `building_check`; farms and hamlets 87 % (goal 80),
+landmarks 82 % (65), not with the back to the street 94 % (90), `place` 15.2 s (16.2 and 16.7 s in two other runs; the
+brief allows 20). It misses on the towns' ground
+(3 of 19 within 14 to 17 %, because half of what the choice keeps does not stand) and on the houses square to a small
+street (52 % against 80 %: the nearest small street is not always the house's own, and the houses the rows do not place
+keep their real direction — square to the stretch of their own foot it is 62 %). 1:1 and 1:3: no fault, no overlap, no
+finding `building_check` at either scale; the squares miss at 1:1 too (77 %). The 1:3 run needed an OpenStreetMap copy
+of its own, as the example's covers only the 1:2 area. Bischofswiesen is 100 m outside the example's northern edge and
+has no picture. See `docs/research/2026-12-29-buildings-towns.md`.
+
+### Task 21c: fewer streets in a village or a town at a scale under 1:1 — as built
+
+- [x] **Step 1:** rule 6 of design 6.6, in `buildings/network/apart.rs` and the pass of rule 5 in `narrow.rs` it reuses with its own width: the streets too close
+  (`STREET_APART_M`), the landmark that keeps its street only while no other street is near (`LANDMARK_REACH_M`), the dead ends no chosen building needs
+  (`dead_ends`) and the paths beside a road or another path (`apart_paths`, `PATH_APART_M` and `PATH_SHARE`). Only under 1:1; `BUILDINGS_ENABLED` and
+  `SMALL_STREETS_ENABLED` stay false.
+- [x] **Step 2:** `building-check judge` prints, for every village and town, the metres of street and of path per hectare of its built-up ground three times: as
+  the map has them, as the rules of 6.6 leave them, and as reality has them (real metres of the real network per real hectare). The value of `STREET_APART_M`
+  comes from that comparison: 30 m, see `docs/research/2026-12-29-buildings-towns.md`.
+- [x] **Step 3:** the tests of rule 6 in `crates/naves-core/tests/buildings_roads.rs`, red first against the rules switched off, and a property test over random
+  towns at 1:2: the connected parts of the network never grow, the order of the ways does not matter, and a second run of rule 6 changes nothing.
+
+As built: the pass of rule 5 is `narrow::take_closer`, with the width, the rule's name and the faces that act as parameters, so rule 6.1 is rule 5 with 30 m and
+every block acting; the landmark's protection became a set of stretches the caller tells it, which rule 5 fills with all of them and rule 6 with the lonely ones.
+`StreetClass::Path` is new: it is the class of a footpath, so that rule 6.4 tells a footpath of OpenStreetMap from a way the user holds, which `street_classes`
+gives no class. The changes carry three names of their own in the report: `street_apart`, `dead_end` and `path_apart` — rule 6.2 is no change of its own, it is
+the street of rule 6.1 the landmark no longer keeps.
+
+What the three widths of step 2 measured, `docs/research/2026-12-29-buildings-towns.md` section 7: at 24 and 30 map metres rule 6 takes 2.9 % of the street metres
+of the towns and 4.9 % of the villages', and 14.8 % and 17.2 % of the path metres; at 40 m the towns do not change and Berchtesgaden loses 0.4 % more of its
+streets for two standing houses fewer. 30 m is committed — it takes as much as 24 and 40 within a metre per hectare and loses no house that 24 keeps. What the
+brief wanted, a town at about reality's figure, is not reached by any of the three: rule 6.1 is rule 5 with a wider block, the lots and the blocks wider than
+40 m keep the rest, and reaching reality at 1:2 means halving the street length, which is another rule than "remove what is too close".
+
+Rule 6.1 (`street_apart`) is replaced by Task 21f; the dead ends and the paths beside something stay.
+
+### Task 21f: the streets and the houses of a scaled town are one decision — as built
+
+- [x] **Step 1:** why streets hung loose, houses lay on streets and places were uneven in Task 21e: `docs/research/2026-12-30-town-street-net.md`, section 6. The tool measured a plan on a map built with every
+  road; it builds the map with the plan's roads now (`generate_changed`), and checks the roads **as built** for loose streets and for buildings over a road.
+- [x] **Step 2:** design 6.4 and 6.6 rule 6, only under 1:1, `BUILDINGS_ENABLED` and `SMALL_STREETS_ENABLED` stay false. `buildings/network/net.rs`: `street_net(&NetInput, &mut RoadChanges) -> StreetNet`, the net
+  of every village and town (`RoadRule::StreetNet`, in the report `street_net`); `apart.rs`: `few_paths`; `plan.rs`: the net first, `narrow_blocks` on the roads it leaves, the sides of the streets that stay
+  (`feet_within`), no candidate without one, `BuildingPlan::reserve` and `streets`; `stage.rs`: the reserve fills the ground of houses that found no place.
+- [x] **Step 3:** tests red first: `tests/buildings_street_net.rs` (two property tests over torn towns: what stays leads to the main road, the order of the input does not matter; five shapes of a place at
+  1:3, 1:2, 1:1.5 and 1:1.25), `tests/buildings_plan.rs`, `tests/buildings_roads.rs`, `tests/buildings_stage.rs`.
+- [x] **Step 4:** `judge` prints the spread of the street metres over all places, what alone is too much in a place over 1.25 times, loose streets and buildings over a road as built, ordinary houses in a yard, and
+  the reserve; `--place <name>` names the places to draw.
+
+- [x] **Step 5:** general, not the example's: no names, places or ids in the code; the shapes of step 3; plans of a second region (the foreland at Traunstein, 357 places) and of the example at 1:3, 1:1.5
+  and 1:1, where nothing changes; every tried constant a quarter smaller and larger on both regions. Found that way and repaired: an isolated track or aisle at the edge of a place (`Town::nowhere`), a
+  bridge whose only street went (`Net::drop_empty_decks`), and four constants without an effect, which are out.
+
+Open, for the maintainer: 59 of the example's 89 villages get no street for their houses, because at 1:2 their through road alone is more than 1.15 times reality (note, section 6.3).
+
+Replaced and gone: `apart_streets` (`STREET_APART_M`) with the landmark's second reach, the widened `take_closer`, and the study of Task 21e (`grown.rs`, `building-check street-net`).
 
 ---
 

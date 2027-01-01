@@ -27,8 +27,23 @@ use crate::roadnet::{
 };
 use crate::surround::{BuiltLine, LineKind as BuiltLineKind, ring_contains, segment_distance};
 
+mod apart;
+mod narrow;
+mod net;
 mod served;
 
+/// The search for the lines near a building, which the sides of the streets ask with another reach
+/// ([`super::feet`]).
+pub(crate) use served::Lines;
+
+pub use apart::{
+    LANDMARK_REACH_M, Landmark, PATH_APART_M, PATH_SHARE, PATH_SHARE_OF_REAL, apart_paths,
+    dead_ends, few_paths,
+};
+pub(crate) use narrow::drop_paths_of_gone;
+pub use narrow::{NARROW_M, NarrowBlocks, narrow_blocks};
+pub(crate) use net::MOVE_M;
+pub use net::{GROWN_SHARE, NetInput, PlaceNet, StreetNet, street_net};
 pub use served::{
     Served, StreetClass, at_lots, driveways, exempt, farm_roads, service_roads, street_classes,
 };
@@ -64,6 +79,12 @@ pub enum RoadRule {
     Driveway,
     /// A street that leaves a block too narrow for houses goes.
     NarrowBlock,
+    /// A dead end of a small street that no chosen building has as its nearest street goes, or is cut back.
+    DeadEnd,
+    /// A path of a village or a town that runs beside a road or another path goes.
+    PathApart,
+    /// A street of a village or a town that its net has no room for at the scale the map is built at.
+    StreetNet,
 }
 
 impl RoadRule {
@@ -76,6 +97,9 @@ impl RoadRule {
             Self::ServiceRoad => "service_road",
             Self::Driveway => "driveway",
             Self::NarrowBlock => "narrow_block",
+            Self::DeadEnd => "dead_end",
+            Self::PathApart => "path_apart",
+            Self::StreetNet => "street_net",
         }
     }
 }
@@ -855,7 +879,7 @@ pub fn in_colours(graph: &RoadGraph, colours: &Colours) -> RoadGraph {
 }
 
 /// The rectangle of a building at its real place.
-fn real_rect(site: &Site, horizontal: f64) -> Rect {
+pub(crate) fn real_rect(site: &Site, horizontal: f64) -> Rect {
     let (x, y) = site.rect.centre;
     Rect {
         centre: (x / horizontal, y / horizontal),

@@ -10,17 +10,20 @@
     reason = "test code; failing loudly is the point"
 )]
 
-use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use naves_core::buildings::{
     Build, BuildingModel, Built, Category, Entrance, EntranceKind, Fate, Ground, GroupItem, Item,
-    LANDMARK_REACH_M, LEFT_M, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, ModelSet, NoPlace, Obstacle,
-    PalaceSize, Part, REACH_M, Shape, Space, Style, WhyDropped, best_yaw, check, footprint, fronts,
-    palace_places, palace_shape, place_group, spread, zero_at,
+    LEFT_M, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, ModelSet, NoPlace, Obstacle, PalaceSize, Part,
+    REACH_M, Seat, Shape, Space, Style, WhyDropped, best_yaw, check, footprint, fronts,
+    landmark_fronts, last_resort, palace_places, palace_shape, place_group, spread, stand_ins,
+    zero_at,
 };
 use naves_core::flat::{Point, Rect, overlap_area, push};
 use naves_core::heightmap::Heightmap;
+use naves_core::stop::Stop;
 use naves_core::surround::{BuiltLine, KeepKind, KeptShape, LineKind, Outline, Surroundings};
+use rayon::ThreadPoolBuilder;
 
 #[path = "common/buildings.rs"]
 mod buildings;
@@ -471,45 +474,49 @@ fn a_house_pushed_too_far_comes_back() {
 
 #[test]
 fn a_house_on_a_cliff_finds_the_ledge() {
+    // one thread: how many places after the first good one are asked too depends on the threads
+    let pool = ThreadPoolBuilder::new().num_threads(1).build().unwrap();
     let items = [item(7, house_at(100.0, 100.0), 30.0, 80.0)];
-    let calls = Cell::new(0);
+    let calls = AtomicUsize::new(0);
     // only a ledge 12 to 20 m east of the wish holds a house
     let ledge = |site: usize, p: Point| {
-        calls.set(calls.get() + 1);
+        calls.fetch_add(1, Ordering::Relaxed);
         assert_eq!(site, 0, "the index of the item");
         (112.0..=120.0).contains(&p.0) && (96.0..=104.0).contains(&p.1)
     };
-    let p = at(spread(&items, &empty(), &ledge)[0]);
+    let p = at(pool.install(|| spread(&items, &empty(), &ledge))[0]);
     assert!((112.0..=120.0).contains(&p.0), "{p:?}");
     // the nearest place of the rings to the wish
     assert!(distance(p, (100.0, 100.0)) < 12.5, "{p:?}");
     // there, and the 5 rings nearer again in the pull back, which keeps it where it is
-    assert!(calls.get() < 200, "{} calls", calls.get());
+    let asked = calls.load(Ordering::Relaxed);
+    assert!(asked < 200, "{asked} calls");
 
-    let calls = Cell::new(0);
+    let calls = AtomicUsize::new(0);
     let nowhere = |_, _| {
-        calls.set(calls.get() + 1);
+        calls.fetch_add(1, Ordering::Relaxed);
         false
     };
     assert_eq!(
-        spread(&items, &empty(), &nowhere),
+        pool.install(|| spread(&items, &empty(), &nowhere)),
         [Fate::Dropped(WhyDropped::NoStanding)]
     );
     // the wish and each place of the 15 rings, once in settle and once more in again
-    assert!(calls.get() <= 2 * (1 + 15 * 16), "{} calls", calls.get());
+    let asked = calls.load(Ordering::Relaxed);
+    assert!(asked <= 2 * (1 + 15 * 16), "{asked} calls");
 }
 
 #[test]
 fn a_house_that_stands_is_asked_once() {
-    let calls = Cell::new(0);
+    let calls = AtomicUsize::new(0);
     let items: Vec<Item> = (0..5)
         .map(|i| item(i, house_at(50.0 + 40.0 * num(i), 100.0), 30.0, 80.0))
         .collect();
     let _ = spread(&items, &empty(), &|_, _| {
-        calls.set(calls.get() + 1);
+        calls.fetch_add(1, Ordering::Relaxed);
         true
     });
-    assert_eq!(calls.get(), 5);
+    assert_eq!(calls.load(Ordering::Relaxed), 5);
 }
 
 #[test]
@@ -1047,6 +1054,7 @@ fn group_item(
         max_move_m: MOVE_MAX_M,
         landmark: false,
         yaw: 0.0,
+        behind: None,
     }
 }
 
@@ -1197,7 +1205,7 @@ fn a_pocket_south_of_a_road() -> Surroundings {
 fn as_landmark(mut g: GroupItem<'_>) -> GroupItem<'_> {
     g.landmark = true;
     g.item.worth = 1.0e6;
-    g.item.reach_m = LANDMARK_REACH_M;
+    g.item.reach_m = REACH_M;
     g.max_move_m = MOVE_MAX_LANDMARK_M;
     g
 }
@@ -1233,7 +1241,7 @@ fn a_landmark_crosses_a_road_when_its_own_side_has_no_place() {
     );
     // within its reach, and where nothing else is
     assert!(
-        distance(p, items[0].item.wish.centre) <= LANDMARK_REACH_M + 1e-9,
+        distance(p, items[0].item.wish.centre) <= REACH_M + 1e-9,
         "{p:?} is further than the reach: the ground is not free on its own side"
     );
     assert!(
@@ -1283,10 +1291,53 @@ fn a_landmark_stays_on_its_side_when_a_lower_model_fits_there() {
 }
 
 #[test]
-fn a_house_does_not_cross_where_a_landmark_would() {
-    // the same surroundings as the landmark that crosses, and the same open ground south of the road: a house stays
-    let around = north_side_is_a_lot();
+fn a_landmark_that_only_fits_smaller_comes_before_the_house_that_wants_its_place() {
+    // the only free ground is the pocket south of the road: it holds the smaller model of the landmark or the house,
+    // and the house would fit there at once
+    let mut space = Space::new(&a_pocket_south_of_a_road(), MAP);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let models = [
+        house_model("big.p3d", 16.0, 12.0, 6.0),
+        house_model("small.p3d", 8.0, 8.0, 6.0),
+    ];
+    let set = ModelSet::new(&models);
+    let items = [
+        as_landmark(group_item(
+            1,
+            rect((100.0, 38.0), EAST, 16.0, 12.0),
+            &models[0],
+            0.0,
+            0.0,
+        )),
+        group_item(
+            2,
+            rect((100.0, 38.0), EAST, 8.0, 8.0),
+            &models[1],
+            REACH_M,
+            80.0,
+        ),
+    ];
+    let built = place_group(&items, &mut space, &mut ground, &set);
+    assert_eq!(
+        stands_as(&built[0]),
+        Some("small.p3d".to_string()),
+        "the landmark takes the pocket: {built:?}"
+    );
+    assert!(
+        matches!(built[1], Build::Dropped(_)),
+        "and the house goes: {built:?}"
+    );
+}
+
+#[test]
+fn a_house_never_crosses_a_main_road() {
+    // the surroundings of the house that crosses a small road, the same open ground south of it, but the road a main
+    // one: a main road's line is crossed by nobody, so the house stays on its own side and has no place there
+    let around = north_side_is_a_lot_across_a_main_road();
     let mut space = Space::new(&around, MAP);
+    assert!(space.crosses_road((100.0, 59.5), (100.0, 39.5)));
+    assert!(space.crosses_main_road((100.0, 59.5), (100.0, 39.5)));
     let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
     let mut ground = Ground::new(&hm, &free_ground(&hm));
     let models = [house_model("a.p3d", 10.0, 8.0, 6.0)];
@@ -1303,6 +1354,193 @@ fn a_house_does_not_cross_where_a_landmark_would() {
         matches!(built[0], Build::Dropped(NoPlace::Room | NoPlace::Ground)),
         "{:?}",
         built[0]
+    );
+}
+
+// ---- an ordinary building across a small road (design 6.7, rule 3, the last resort) ----
+
+/// [`place_group`] for one group and then [`last_resort`] over what is left of it, as the stage does for the whole map
+/// after all its groups: the fates in the order of the items.
+fn place_all<'a>(
+    items: &[GroupItem<'a>],
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+    set: &ModelSet<'a>,
+) -> Vec<Build<'a>> {
+    let mut built = place_group(items, space, ground, set);
+    let mut left: Vec<GroupItem<'a>> = Vec::new();
+    let mut at: Vec<usize> = Vec::new();
+    for (i, one) in built.iter().enumerate() {
+        if matches!(one, Build::Dropped(_))
+            && let Some(item) = items.get(i)
+        {
+            left.push(item.clone());
+            at.push(i);
+        }
+    }
+    let placed = last_resort(&left, space, ground, set, &Stop::NEVER).unwrap();
+    for (one, i) in placed.into_iter().zip(at) {
+        if let Some(slot) = built.get_mut(i) {
+            *slot = one;
+        }
+    }
+    built
+}
+
+/// [`north_side_is_a_lot`] with the road a main one.
+fn north_side_is_a_lot_across_a_main_road() -> Surroundings {
+    let mut around = north_side_is_a_lot();
+    for line in &mut around.lines {
+        line.main = true;
+    }
+    around
+}
+
+/// A small road at y = 50 with a lot over all of its north side, and south of it a lot everywhere but a yard 40 m wide
+/// and 16.5 m deep from x = 80 to 120: a big building stands there and one house beside it, nothing else.
+fn a_yard_south_of_a_road() -> Surroundings {
+    let mut around = north_side_is_a_lot();
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &[(0.0, 0.0), (256.0, 0.0), (256.0, 30.0), (0.0, 30.0)],
+        Vec::new(),
+    ));
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &[(0.0, 30.0), (80.0, 30.0), (80.0, 46.5), (0.0, 46.5)],
+        Vec::new(),
+    ));
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &[(120.0, 30.0), (256.0, 30.0), (256.0, 46.5), (120.0, 46.5)],
+        Vec::new(),
+    ));
+    around
+}
+
+#[test]
+fn a_house_crosses_a_small_road_when_nothing_else_is_left() {
+    // the surroundings of the landmark that crosses: the north side of a small road is a lot, the south side is open
+    let around = north_side_is_a_lot();
+    let before = Space::new(&around, MAP);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let models = [house_model("a.p3d", 10.0, 8.0, 6.0)];
+    let set = ModelSet::new(&models);
+    let items = [group_item(
+        1,
+        house_at(100.0, 59.5),
+        &models[0],
+        REACH_M,
+        80.0,
+    )];
+    let mut space = before.clone();
+    let built = place_all(&items, &mut space, &mut ground, &set);
+    let Some((p, yaw)) = stood(&built[0]) else {
+        panic!("the house stands nowhere: {:?}", built[0]);
+    };
+    assert!(p.1 < 50.0, "the house did not cross the road: {p:?}");
+    // off the road and its keep, but for what the placement may leave itself
+    let rect = footprint(&items[0].built.shape().unwrap(), p, yaw);
+    assert!(
+        before
+            .conflicts(&rect, false)
+            .iter()
+            .all(|(amount, _)| *amount <= LEFT_M + 1e-9),
+        "{rect:?} is not free"
+    );
+    assert!(
+        distance(p, items[0].item.wish.centre) <= REACH_M + 1e-9,
+        "{p:?} is further than the reach"
+    );
+}
+
+#[test]
+fn a_house_with_a_place_on_its_side_stays_there() {
+    // a lot patch 10 m wide on the north side of a small road: the house has no place at its wish, but one 11 m to
+    // either side on its own side, and the south side of the road is open
+    let mut around = road(&[(0.0, 50.0), (500.0, 50.0)], 3.5);
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &[(95.0, 53.5), (105.0, 53.5), (105.0, 70.0), (95.0, 70.0)],
+        Vec::new(),
+    ));
+    let before = Space::new(&around, MAP);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let models = [house_model("a.p3d", 10.0, 8.0, 6.0)];
+    let set = ModelSet::new(&models);
+    let items = [group_item(
+        1,
+        house_at(100.0, 59.5),
+        &models[0],
+        REACH_M,
+        80.0,
+    )];
+    let mut space = before.clone();
+    let built = place_all(&items, &mut space, &mut ground, &set);
+    let Some((p, yaw)) = stood(&built[0]) else {
+        panic!("the house stands nowhere: {:?}", built[0]);
+    };
+    assert!(p.1 > 53.5, "the house crossed the road: {p:?}");
+    let rect = footprint(&items[0].built.shape().unwrap(), p, yaw);
+    assert!(
+        before
+            .conflicts(&rect, false)
+            .iter()
+            .all(|(amount, _)| *amount <= LEFT_M + 1e-9),
+        "{rect:?} is not free"
+    );
+}
+
+#[test]
+fn crossing_takes_no_ground_from_the_others() {
+    // the north side of the road is a lot, so the house has no place of its own; south of the road a yard holds a big
+    // building and one place beside it
+    let around = a_yard_south_of_a_road();
+    let before = Space::new(&around, MAP);
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
+    let models = [
+        house_model("a.p3d", 10.0, 8.0, 6.0),
+        house_model("big.p3d", 14.0, 10.0, 6.0),
+    ];
+    let set = ModelSet::new(&models);
+    let big = group_item(
+        2,
+        rect((92.0, 38.0), EAST, 14.0, 10.0),
+        &models[1],
+        30.0,
+        420.0,
+    );
+    let house = group_item(1, house_at(100.0, 59.5), &models[0], REACH_M, 80.0);
+    let mut ground = Ground::new(&hm, &free_ground(&hm));
+    let mut space = before.clone();
+    let built = place_all(&[big.clone(), house.clone()], &mut space, &mut ground, &set);
+    // what stands without the crossing house is the same, to the bit
+    let mut alone_ground = Ground::new(&hm, &free_ground(&hm));
+    let mut alone_space = before.clone();
+    let alone = place_group(&[big], &mut alone_space, &mut alone_ground, &set);
+    assert_eq!(built[0], alone[0], "the crossing house moved the big one");
+    // and the house takes the place beside it, on the other side of the road
+    let Some((p, yaw)) = stood(&built[1]) else {
+        panic!("the house stands nowhere: {:?}", built[1]);
+    };
+    assert!(p.1 < 46.5, "the house did not cross the road: {p:?}");
+    let rect = footprint(&models[0].shape, p, yaw);
+    let Some((other, _)) = stood(&built[0]) else {
+        panic!("the big building stands nowhere: {:?}", built[0]);
+    };
+    let big_rect = footprint(&models[1].shape, other, yaw);
+    assert!(
+        overlap_area(&rect, &big_rect) < 0.01,
+        "{rect:?} on {big_rect:?}"
+    );
+    assert!(
+        before
+            .conflicts(&rect, false)
+            .iter()
+            .all(|(amount, _)| *amount <= LEFT_M + 1e-9),
+        "{rect:?} is not free"
     );
 }
 
@@ -1509,6 +1747,8 @@ fn the_group_does_not_depend_on_the_order() {
         group_item(3, house_at(109.0, 99.0), &models[0], 30.0, 40.0),
         // a landmark whose own side of a road at y = 20 is a lot: it takes a place across the road
         as_landmark(group_item(4, house_at(100.0, 29.5), &models[0], 0.0, 0.0)),
+        // and a house in the same lot, which crosses the same road as the last resort
+        group_item(5, house_at(140.0, 29.5), &models[0], REACH_M, 80.0),
     ];
     let mut around = road(&[(0.0, 20.0), (500.0, 20.0)], 3.5);
     around.kept.push(ring(
@@ -1524,7 +1764,7 @@ fn the_group_does_not_depend_on_the_order() {
         let sites: Vec<usize> = chosen.iter().map(|g| g.item.site).collect();
         let mut ground = Ground::new(&hm, &free_ground(&hm));
         let mut space = Space::new(&around, MAP);
-        let built = place_group(&chosen, &mut space, &mut ground, &set);
+        let built = place_all(&chosen, &mut space, &mut ground, &set);
         let mut out: Vec<(usize, String)> = sites
             .into_iter()
             .zip(built.iter().map(|build| match build {
@@ -1540,7 +1780,316 @@ fn the_group_does_not_depend_on_the_order() {
         out.sort();
         out
     };
-    assert_eq!(once(&[0, 1, 2, 3]), once(&[0, 1, 2, 3]));
-    // the same places whatever the order of the buildings in the list, a landmark across the road too
-    assert_eq!(once(&[0, 1, 2, 3]), once(&[3, 2, 1, 0]));
+    assert_eq!(once(&[0, 1, 2, 3, 4]), once(&[0, 1, 2, 3, 4]));
+    // the same places whatever the order of the buildings in the list, a landmark and a house across the road too
+    assert_eq!(once(&[0, 1, 2, 3, 4]), once(&[4, 3, 2, 1, 0]));
+}
+
+// --- the threads and the places (Task 21a) ---
+
+/// How far apart the rings of places are, and how many directions each has: the rule of [`naves_core::buildings::spread`],
+/// written out here so that the plain search below can be held against it.
+const RING_M: f64 = 2.0;
+const DIRECTIONS: u32 = 16;
+
+/// The places a building is tried at, the wish first and then the rings around it, as the placement has them.
+fn rings_of(wish: Point, reach_m: f64) -> Vec<Point> {
+    let mut out = vec![wish];
+    let mut around = RING_M;
+    while around <= reach_m {
+        for d in 0..DIRECTIONS {
+            let turn = f64::from(d) * std::f64::consts::TAU / f64::from(DIRECTIONS);
+            out.push((wish.0 + around * turn.sin(), wish.1 + around * turn.cos()));
+        }
+        around += RING_M;
+    }
+    out
+}
+
+/// [`place_group`] and then [`last_resort`] over what it left, as the stage does, all of it asked by `threads` threads:
+/// the buildings of the group and the last resort, each in the order of the items.
+fn placed_by<'a>(
+    threads: usize,
+    items: &[GroupItem<'a>],
+    space: &Space,
+    ground: &Ground<'_>,
+    set: &ModelSet<'a>,
+) -> (Vec<Build<'a>>, Vec<Build<'a>>) {
+    let pool = ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap();
+    let mut space = space.clone();
+    let mut ground = ground.clone();
+    pool.install(|| {
+        let group = place_group(items, &mut space, &mut ground, set);
+        let left: Vec<GroupItem<'a>> = items
+            .iter()
+            .zip(&group)
+            .filter(|(_, build)| matches!(build, Build::Dropped(_)))
+            .map(|(item, _)| item.clone())
+            .collect();
+        let resort = if left.is_empty() {
+            Vec::new()
+        } else {
+            last_resort(&left, &mut space, &mut ground, set, &Stop::NEVER).unwrap()
+        };
+        (group, resort)
+    })
+}
+
+/// The place the last resort takes for `g`, worked out plainly: every version the building may stand as, in its order,
+/// and around each the wish and then the rings, the first place that is free and stands — first without a road, and if
+/// there is none at all, across a small one. `None` where there is none.
+fn plain_across_the_road<'a>(
+    g: &GroupItem<'a>,
+    space: &Space,
+    ground: &Ground<'_>,
+    set: &ModelSet<'a>,
+) -> Option<(Built<'a>, f64, Point, Seat)> {
+    let centre = g.item.wish.centre;
+    let mut versions: Vec<Built<'a>> = vec![g.built.clone()];
+    if let Built::Model(first) = &g.built {
+        versions.extend(
+            stand_ins(first, &g.wall, g.landmark, set)
+                .into_iter()
+                .map(Built::Model),
+        );
+    }
+    for across_small in [false, true] {
+        for (n, candidate) in versions.iter().enumerate() {
+            let Some(shape) = candidate.shape() else {
+                continue;
+            };
+            let turn = if n == 0 {
+                g.yaw
+            } else {
+                best_yaw(&shape, centre, &g.wall, g.road, g.yard, space)
+            };
+            for p in rings_of(centre, g.item.reach_m) {
+                let over = if across_small {
+                    space.crosses_main_road(centre, p)
+                } else {
+                    space.crosses_road(centre, p)
+                };
+                if over {
+                    continue;
+                }
+                let rect = footprint(&shape, p, turn);
+                if space.overlaps_a_building(&rect)
+                    || space
+                        .bumps(&rect, g.item.row_house)
+                        .iter()
+                        .any(|&(amount, _)| amount > LEFT_M)
+                {
+                    continue;
+                }
+                let Ok(taken) = ground.seat(&candidate.placed(p, turn), g.max_move_m) else {
+                    continue;
+                };
+                return Some((candidate.clone(), turn, p, taken));
+            }
+        }
+    }
+    None
+}
+
+/// The last resort over `items` written out in the test: the more important first, each taking its room in the space and
+/// its seat in the ground as the ones before it left them. The model, the place and the turn of each that stands.
+fn plain_last_resort<'a>(
+    items: &[GroupItem<'a>],
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+    set: &ModelSet<'a>,
+) -> Vec<Option<(String, Point, f64)>> {
+    let mut out: Vec<Option<(String, Point, f64)>> = vec![None; items.len()];
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by(|&a, &b| {
+        let key = |i: usize| {
+            items.get(i).map_or((0.0, usize::MAX, usize::MAX), |g| {
+                (g.item.worth, g.item.site, i)
+            })
+        };
+        let (wa, sa, ia) = key(a);
+        let (wb, sb, ib) = key(b);
+        wb.total_cmp(&wa).then(sa.cmp(&sb)).then(ia.cmp(&ib))
+    });
+    for at in order {
+        let Some(g) = items.get(at) else {
+            continue;
+        };
+        let Some((built, turn, p, taken)) = plain_across_the_road(g, space, ground, set) else {
+            continue;
+        };
+        let Some(shape) = built.shape() else {
+            continue;
+        };
+        let kept = if g.landmark {
+            landmark_fronts(&shape, p, turn, g.road, g.yard)
+        } else {
+            fronts(&shape, p, turn)
+        };
+        space.take(footprint(&shape, p, turn), &kept, g.item.row_house);
+        ground.take(&taken);
+        if let Some(slot) = out.get_mut(at) {
+            *slot = Some((built.path(), p, turn));
+        }
+    }
+    out
+}
+
+/// What a [`Build`] made of a building, for a comparison: its model, its place and its turn, or that it has no place.
+fn model_and_place(build: &Build<'_>) -> Option<(String, Point, f64)> {
+    match build {
+        Build::Stands {
+            standing,
+            centre,
+            yaw,
+            ..
+        } => Some((standing.path(), *centre, *yaw)),
+        Build::Dropped(_) => None,
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 24,
+        rng_seed: RngSeed::Fixed(20_261_230),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
+            "tests/proptest-regressions/buildings-place.txt",
+        ))),
+        ..ProptestConfig::default()
+    })]
+
+    /// The buildings of a group on a slope with roads stand where they stand, and the ones left over take the place the
+    /// last resort finds for them, whether one thread asks or eight: the places of one building are asked side by side,
+    /// and of those that take it the first in order stands.
+    #[test]
+    fn the_places_do_not_depend_on_the_threads(
+        group in prop::collection::vec(
+            (40.0..160.0_f64, 40.0..160.0_f64, 0_usize..2, 0.0..3.2_f64,
+             4.0..14.0_f64, 3.0..8.0_f64, 0.0..30.0_f64, 1.0..400.0_f64),
+            1..5),
+        roads in prop::collection::vec(
+            ((0.0..200.0_f64, 0.0..200.0_f64),
+             (0.0..200.0_f64, 0.0..200.0_f64), 2.0..5.0_f64, any::<bool>()),
+            0..3),
+        slope in 0.0..0.5_f64,
+    ) {
+        let hm = buildings::terrain(SIDE_M, 4.0, |x, y| 10.0 + slope * (x + y));
+        let models = [
+            house_model("a.p3d", 10.0, 8.0, 6.0),
+            house_model("b.p3d", 8.0, 6.0, 4.0),
+        ];
+        let set = ModelSet::new(&models);
+        let mut around = Surroundings::default();
+        for (a, b, half, main) in roads {
+            add_road(&mut around, &[a, b], half, main);
+        }
+        let space = Space::new(&around, MAP);
+        let ground = Ground::new(&hm, &free_ground(&hm));
+        let items: Vec<GroupItem<'_>> = group
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y, which, turn, long, short, reach, worth))| {
+                let model = models.get(which).unwrap_or(&models[0]);
+                let wish = rect((x, y), (turn.cos(), turn.sin()), long.max(short), short);
+                group_item(i, wish, model, reach, worth)
+            })
+            .collect();
+        let alone = placed_by(1, &items, &space, &ground, &set);
+        let many = placed_by(8, &items, &space, &ground, &set);
+        prop_assert_eq!(&alone, &many, "the group of {} buildings", items.len());
+    }
+
+    /// The last resort over a group of a map takes the place a search written out here finds: every version of the
+    /// building in its order, the wish and then the rings around it, the first place that is free and stands, first
+    /// without a road and, if there is none, across a small one — the more important building first, each on what the
+    /// ones before it left.
+    #[test]
+    fn the_last_resort_takes_what_a_plain_search_takes(
+        group in prop::collection::vec(
+            (40.0..160.0_f64, 40.0..160.0_f64, 0_usize..2, 0.0..3.2_f64,
+             4.0..14.0_f64, 3.0..8.0_f64, 0.0..30.0_f64, 1.0..400.0_f64, any::<bool>()),
+            1..4),
+        roads in prop::collection::vec(
+            ((0.0..200.0_f64, 0.0..200.0_f64), (0.0..200.0_f64, 0.0..200.0_f64), 2.0..5.0_f64, any::<bool>()),
+            0..3),
+        slope in 0.0..0.5_f64,
+    ) {
+        let hm = buildings::terrain(SIDE_M, 4.0, |x, y| 10.0 + slope * (x * 0.5 + y));
+        let models = [
+            house_model("a.p3d", 10.0, 8.0, 6.0),
+            house_model("b.p3d", 8.0, 6.0, 4.0),
+        ];
+        let set = ModelSet::new(&models);
+        let mut around = Surroundings::default();
+        for (a, b, half, main) in roads {
+            add_road(&mut around, &[a, b], half, main);
+        }
+        let space = Space::new(&around, MAP);
+        let ground = Ground::new(&hm, &free_ground(&hm));
+        let items: Vec<GroupItem<'_>> = group
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y, which, turn, long, short, reach, worth, landmark))| {
+                let model = models.get(which).unwrap_or(&models[0]);
+                let wish = rect((x, y), (turn.cos(), turn.sin()), long.max(short), short);
+                let item = group_item(i, wish, model, reach, worth);
+                if landmark { as_landmark(item) } else { item }
+            })
+            .collect();
+        let mut mine = space.clone();
+        let mut my_ground = ground.clone();
+        let found = last_resort(&items, &mut mine, &mut my_ground, &set, &Stop::NEVER).unwrap();
+        let mut theirs = space.clone();
+        let mut their_ground = ground.clone();
+        let plain = plain_last_resort(&items, &mut theirs, &mut their_ground, &set);
+        for (i, (one, other)) in found.iter().zip(&plain).enumerate() {
+            let mine = model_and_place(one);
+            let theirs = other
+                .as_ref()
+                .map(|(path, p, turn)| (path.clone(), *p, *turn));
+            prop_assert_eq!(mine, theirs, "building {} of {}", i, items.len());
+        }
+    }
+}
+
+#[test]
+fn the_last_resort_moves_a_house_out_of_a_lot() {
+    // flat ground, a lot over the wish and all the rings nearer than its edge: the house takes the nearest place where it
+    // is free, which is the place the plain search of the test finds, and it is off its wish there
+    let hm = buildings::terrain(SIDE_M, 4.0, |_, _| 10.0);
+    let models = [house_model("a.p3d", 10.0, 8.0, 6.0)];
+    let set = ModelSet::new(&models);
+    let mut around = Surroundings::default();
+    around.kept.push(ring(
+        KeepKind::Lot,
+        &[(80.0, 80.0), (120.0, 80.0), (120.0, 120.0), (80.0, 120.0)],
+        Vec::new(),
+    ));
+    let space = Space::new(&around, MAP);
+    let ground = Ground::new(&hm, &free_ground(&hm));
+    let items = [group_item(
+        0,
+        house_at(100.0, 100.0),
+        &models[0],
+        REACH_M,
+        80.0,
+    )];
+    let mut my_space = space.clone();
+    let mut my_ground = ground.clone();
+    let found = last_resort(&items, &mut my_space, &mut my_ground, &set, &Stop::NEVER).unwrap();
+    let mut their_space = space.clone();
+    let mut their_ground = ground.clone();
+    let plain = plain_last_resort(&items, &mut their_space, &mut their_ground, &set);
+    assert_eq!(
+        model_and_place(&found[0]),
+        plain[0].clone(),
+        "the place the plain search finds"
+    );
+    let Some((_, p, _)) = model_and_place(&found[0]) else {
+        panic!("the house stands");
+    };
+    assert!(p.1 > 120.0 || p.0 > 120.0, "off the lot: {p:?}");
 }

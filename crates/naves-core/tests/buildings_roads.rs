@@ -13,11 +13,12 @@
 use std::collections::BTreeMap;
 
 use naves_core::buildings::network::{
-    ChangedRoad, Extent, RoadChanges, RoadRule, Served, StreetClass, StretchChange, apply, at_lots,
-    changed_roads, cut_driveways, driveways, exempt, farm_roads, grey_roads, in_colours, one_piece,
-    service_roads, street_classes,
+    ChangedRoad, Extent, Landmark, NarrowBlocks, NetInput, RoadChanges, RoadRule, Served,
+    StreetClass, StretchChange, apart_paths, apply, at_lots, changed_roads, cut_driveways,
+    dead_ends, driveways, exempt, farm_roads, few_paths, grey_roads, in_colours, narrow_blocks,
+    one_piece, service_roads, street_classes, street_net,
 };
-use naves_core::buildings::{BuildingId, Site, groups};
+use naves_core::buildings::{BuildingId, Foot, Role, SideId, Site, feet, groups, roles};
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::catalog::{Family, LineKind, RoadLook};
 use naves_core::features::{
@@ -1559,7 +1560,7 @@ impl Case {
         build_graph(&self.features)
     }
 
-    /// What the three rules change.
+    /// What the rules change: the narrow blocks first, then the three that follow the choice of the buildings.
     fn changes(&self) -> RoadChanges {
         let groups = groups(&self.sites, &self.scale);
         let served = Served {
@@ -1571,7 +1572,7 @@ impl Case {
         };
         let graph = self.graph();
         let exempt = exempt(&self.lots, 4.0);
-        let mut out = RoadChanges::default();
+        let mut out = self.narrow().0;
         let at_lots = at_lots(&self.lots, 4.0);
         farm_roads(&graph, &served, &exempt, &at_lots, &mut out);
         driveways(&self.features, &served, &self.lots, &mut out);
@@ -1599,7 +1600,10 @@ impl Case {
             .iter()
             .filter_map(|(id, c)| {
                 let (rule, extent) = c.extent?;
-                assert_eq!(rule, RoadRule::ServiceRoad);
+                // what the narrow blocks take away is told apart
+                if rule != RoadRule::ServiceRoad {
+                    return None;
+                }
                 let way = naves_core::roadnet::stretch_ways(id).first().copied()?;
                 Some((way, extent))
             })
@@ -1637,9 +1641,13 @@ const HALF: Scale = Scale {
 const TERTIARY: &[(&str, &str)] = &[("highway", "tertiary")];
 const RESIDENTIAL: &[(&str, &str)] = &[("highway", "residential")];
 const UNCLASSIFIED: &[(&str, &str)] = &[("highway", "unclassified")];
+const LIVING: &[(&str, &str)] = &[("highway", "living_street")];
 const SERVICE: &[(&str, &str)] = &[("highway", "service")];
 const DRIVEWAY: &[(&str, &str)] = &[("highway", "service"), ("service", "driveway")];
 const TRACK: &[(&str, &str)] = &[("highway", "track")];
+const FOOTWAY: &[(&str, &str)] = &[("highway", "footway")];
+/// A footpath the user holds: no rule may change it.
+const KEPT_PATH: &[(&str, &str)] = &[("highway", "footway"), ("naves:keep", "yes")];
 const AISLE: &[(&str, &str)] = &[("highway", "service"), ("service", "parking_aisle")];
 const KEPT_DRIVEWAY: &[(&str, &str)] = &[
     ("highway", "service"),
@@ -1686,7 +1694,7 @@ fn the_class_of_a_way_is_its_highway_value() {
         ("residential;service", None),
         ("", None),
         ("\u{0}\u{202e}", None),
-        ("footway", None),
+        ("footway", Some(StreetClass::Path)),
     ];
     let mut list: Vec<OsmWay> = ways
         .iter()
@@ -1765,10 +1773,10 @@ fn a_farm_yard_is_gravel_whole() {
     let end: Way = (5, SERVICE, &[14, 16], &[(550.0, 450.0), (650.0, 450.0)]);
     let houses = [
         (480.0, 370.0),
-        (525.0, 390.0),
-        (490.0, 430.0),
-        (565.0, 425.0),
-        (600.0, 460.0),
+        (520.0, 390.0),
+        (495.0, 420.0),
+        (545.0, 415.0),
+        (575.0, 440.0),
     ];
     let case = Case::new(&[MAIN, lane(RESIDENTIAL), ring[0], ring[1], end], &houses);
     assert_eq!(case.gravel(), [2, 3, 4, 5]);
@@ -2861,5 +2869,1577 @@ proptest! {
         }
         // the same answer again
         prop_assert_eq!(case.changes(), changes);
+    }
+}
+
+// ---- rule 5: blocks too narrow for houses ----
+
+/// A road of a class that may never go: a secondary road, the 9 m family.
+const SECONDARY: &[(&str, &str)] = &[("highway", "secondary")];
+
+/// A service road the user holds: no rule may change it, and it has no class.
+const KEPT_SERVICE: &[(&str, &str)] = &[("highway", "service"), ("naves:keep", "yes")];
+
+/// The east-west streets of the grids below: the 7 m family like the small streets, but no small street itself, so that
+/// a street that turns a corner stays a stretch of its own.
+const CROSS: &[(&str, &str)] = TERTIARY;
+
+/// The ways of a grid: north-south streets at `xs`, joined by one east-west street at each of `ys`. The way ids are
+/// 10, 11, 12 ... for the north-south streets and 100 and 101 for the east-west ones.
+fn grid_ways(
+    xs: &[f64],
+    ys: [f64; 2],
+    class: &dyn Fn(usize) -> &'static [(&'static str, &'static str)],
+) -> Vec<OwnWay> {
+    let node = |at: usize, high: bool| i64::try_from(10 * at + usize::from(high) + 1).unwrap();
+    let mut ways: Vec<OwnWay> = Vec::new();
+    for (at, &x) in xs.iter().enumerate() {
+        ways.push((
+            i64::try_from(10 + at).unwrap(),
+            class(at),
+            vec![node(at, false), node(at, true)],
+            vec![(x, ys[0]), (x, ys[1])],
+        ));
+    }
+    for (n, &y) in ys.iter().enumerate() {
+        ways.push((
+            i64::try_from(100 + n).unwrap(),
+            CROSS,
+            (0..xs.len()).map(|at| node(at, n == 1)).collect(),
+            xs.iter().map(|&x| (x, y)).collect(),
+        ));
+    }
+    ways
+}
+
+/// A village in a grid of streets at 1:1, so a metre on the map is a metre in reality: `extra` ways (paths, a lane)
+/// beyond the grid, and a house of 10 by 8 m at each of `houses`.
+fn grid_with(
+    xs: &[f64],
+    ys: [f64; 2],
+    class: &dyn Fn(usize) -> &'static [(&'static str, &'static str)],
+    extra: &[OwnWay],
+    houses: &[(f64, f64)],
+) -> Case {
+    let mut owned = grid_ways(xs, ys, class);
+    owned.extend(extra.iter().cloned());
+    let ways: Vec<Way> = owned
+        .iter()
+        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
+        .collect();
+    Case::new(&ways, houses)
+}
+
+/// The same grid without extra ways, from y = 0 to y = 40.
+fn grid(
+    xs: &[f64],
+    class: &dyn Fn(usize) -> &'static [(&'static str, &'static str)],
+    houses: &[(f64, f64)],
+) -> Case {
+    grid_with(xs, [0.0, 40.0], class, &[], houses)
+}
+
+/// Five houses in each block of the grid `xs`: enough of them for a village.
+fn houses_in(xs: &[f64]) -> Vec<(f64, f64)> {
+    let mut houses = Vec::new();
+    for pair in xs.windows(2) {
+        let (from, to) = (pair.first().copied(), pair.last().copied());
+        if let (Some(from), Some(to)) = (from, to) {
+            let middle = f64::midpoint(from, to);
+            houses.extend([7.0, 14.0, 21.0, 28.0, 35.0].map(|y| (middle, y)));
+        }
+    }
+    houses
+}
+
+/// The way of a street path from `from` to `to`, with these tags.
+fn street_path(
+    id: i64,
+    tags: &'static [(&'static str, &'static str)],
+    from: i64,
+    to: i64,
+    at: [(f64, f64); 2],
+) -> OwnWay {
+    (id, tags, vec![from, to], at.to_vec())
+}
+
+impl Case {
+    /// The sides of the landmarks, as `plan` hands them to the rule, on `graph`.
+    fn landmarks_of(&self, graph: &RoadGraph) -> Vec<SideId> {
+        let found = groups(&self.sites, &self.scale);
+        let assigned = roles(&self.sites, &found, &self.scale);
+        let beside = feet(&self.sites, &found, &assigned, graph, &self.scale);
+        let roles = &assigned;
+        let of = beside.iter().zip(roles);
+        of.filter(|(_, role)| **role == Role::Landmark)
+            .filter_map(|(foot, _)| foot.as_ref().map(|foot| foot.side.clone()))
+            .collect()
+    }
+
+    /// What the narrow blocks rule makes of `graph`, on this case's ways and buildings.
+    fn narrow_of(&self, graph: &RoadGraph) -> (RoadChanges, NarrowBlocks) {
+        let found = groups(&self.sites, &self.scale);
+        let served = Served {
+            sites: &self.sites,
+            groups: &found,
+            chosen: &self.chosen,
+            classes: &self.classes,
+            scale: &self.scale,
+        };
+        let exempt = exempt(&self.lots, 4.0);
+        let mut out = RoadChanges::default();
+        let count = narrow_blocks(
+            graph,
+            &self.features,
+            &served,
+            &self.lots,
+            &self.landmarks_of(graph),
+            &exempt,
+            &mut out,
+        );
+        (out, count)
+    }
+
+    /// What the narrow blocks rule changes, and what it found.
+    fn narrow(&self) -> (RoadChanges, NarrowBlocks) {
+        self.narrow_of(&self.graph())
+    }
+
+    /// The ways the narrow blocks rule removes, ascending.
+    fn narrow_ways(&self) -> Vec<i64> {
+        let (changes, _) = self.narrow();
+        let mut ways: Vec<i64> = changes
+            .stretches
+            .iter()
+            .filter(|(_, c)| {
+                c.extent
+                    .is_some_and(|(rule, _)| rule == RoadRule::NarrowBlock)
+            })
+            .flat_map(|(id, _)| naves_core::roadnet::stretch_ways(id))
+            .collect();
+        ways.sort_unstable();
+        ways
+    }
+}
+
+#[test]
+fn two_streets_14_m_apart_become_one() {
+    // blocks of 14 m: between two 7 m small streets 7 m of free ground is left, less than a house and its distances
+    let case = grid(
+        &[0.0, 14.0, 42.0],
+        &|_| RESIDENTIAL,
+        &houses_in(&[0.0, 14.0, 42.0]),
+    );
+    let (changes, count) = case.narrow();
+    assert_eq!(count.blocks, 2);
+    assert_eq!(count.narrow, 1);
+    assert_eq!(case.narrow_ways(), [11]);
+    let removed = changes
+        .stretches
+        .iter()
+        .find(|(id, _)| id.starts_with("11:"))
+        .map(|(_, c)| c.extent);
+    assert_eq!(removed, Some(Some((RoadRule::NarrowBlock, Extent::Remove))));
+    assert_eq!(
+        count.taken.get(&StreetClass::Residential).map(|t| t.0),
+        Some(1)
+    );
+}
+
+#[test]
+fn at_30_m_both_stay() {
+    // 23 m of free ground between the roads: a house fits, with room to spare
+    let case = grid(
+        &[0.0, 30.0, 60.0],
+        &|_| RESIDENTIAL,
+        &houses_in(&[0.0, 30.0, 60.0]),
+    );
+    let (_, count) = case.narrow();
+    assert_eq!(count.blocks, 2);
+    assert_eq!(count.narrow, 0);
+    assert_eq!(case.narrow_ways(), [0_i64; 0]);
+}
+
+#[test]
+fn the_service_road_goes_before_the_residential_one() {
+    // the block between the two middle streets has a service road on one side and a residential one on the other, and
+    // both lead on to another block, so the service road goes although its way has the lower id
+    let houses = [houses_in(&[-14.0, 0.0]), houses_in(&[14.0, 42.0])].concat();
+    let both = grid(&[-28.0, -14.0, 0.0, 14.0, 42.0], &|_| RESIDENTIAL, &houses);
+    let service = grid(
+        &[-28.0, -14.0, 0.0, 14.0, 42.0],
+        &|at| if at == 1 { SERVICE } else { RESIDENTIAL },
+        &houses,
+    );
+    // of two roads of one class the higher way id goes
+    assert_eq!(both.narrow_ways(), [12]);
+    // the class counts before the id
+    assert_eq!(service.narrow_ways(), [11]);
+}
+
+#[test]
+fn a_main_road_and_a_landmarks_street_stay() {
+    // a secondary road on one side of the block and a street with a church on the other: neither may go
+    let mut houses = vec![(-5.0, 20.0)];
+    houses.extend(houses_in(&[14.0, 42.0]));
+    houses.extend(houses_in(&[-14.0, 0.0]));
+    let case = grid(
+        &[-28.0, -14.0, 0.0, 14.0, 42.0],
+        &|at| if at == 1 { SECONDARY } else { RESIDENTIAL },
+        &houses,
+    );
+    let mut case = case;
+    if let Some(church) = case.sites.first_mut() {
+        church
+            .tags
+            .insert("building".to_string(), "church".to_string());
+    }
+    let graph = case.graph();
+    assert!(
+        case.landmarks_of(&graph)
+            .iter()
+            .any(|side| side.stretch.starts_with("12:"))
+    );
+    let (_, count) = case.narrow();
+    assert_eq!(count.narrow, 1);
+    assert_eq!(case.narrow_ways(), [0_i64; 0]);
+    assert_eq!(count.kept.get("main_road"), Some(&1));
+    assert_eq!(count.kept.get("landmark"), Some(&1));
+}
+
+#[test]
+fn a_street_the_user_holds_stays() {
+    // the service road is the user's: the residential one goes, although it is the more important one
+    let houses = [houses_in(&[-14.0, 0.0]), houses_in(&[14.0, 42.0])].concat();
+    let case = grid(
+        &[-28.0, -14.0, 0.0, 14.0, 42.0],
+        &|at| {
+            if at == 1 { KEPT_SERVICE } else { RESIDENTIAL }
+        },
+        &houses,
+    );
+    assert_eq!(case.narrow_ways(), [12]);
+}
+
+#[test]
+fn a_dead_end_is_no_block() {
+    // a service lane that ends inside the block separates nothing: the residential street goes, the lane stays
+    let houses = [houses_in(&[-14.0, 0.0]), houses_in(&[14.0, 42.0])].concat();
+    let lane = street_path(200, SERVICE, 21, 201, [(0.0, 0.0), (-7.0, 20.0)]);
+    let case = grid_with(
+        &[-28.0, -14.0, 0.0, 14.0, 42.0],
+        [0.0, 40.0],
+        &|at| if at == 1 { SECONDARY } else { RESIDENTIAL },
+        &[lane],
+        &houses,
+    );
+    assert_eq!(case.narrow_ways(), [12]);
+    let (changes, _) = case.narrow();
+    assert!(
+        !changes.stretches.keys().any(|id| id.starts_with("200:")),
+        "{:?}",
+        changes.stretches.keys().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_block_without_buildings_is_left_alone() {
+    // only the two first blocks hold houses: the third one is narrow too, but no rule looks at it
+    let houses = houses_in(&[0.0, 14.0, 28.0]);
+    let case = grid(&[0.0, 14.0, 28.0, 42.0], &|_| RESIDENTIAL, &houses);
+    let (_, count) = case.narrow();
+    assert_eq!(count.blocks, 2);
+    assert_eq!(case.narrow_ways(), [11]);
+}
+
+#[test]
+fn a_street_with_a_car_park_aisle_stays() {
+    // the aisle of a car park that no rule may cut begins at the street: the street may not go
+    let aisle = street_path(900, AISLE, 30, 901, [(14.0, 20.0), (24.0, 20.0)]);
+    let mut ways = grid_ways(&[0.0, 14.0, 42.0], [0.0, 40.0], &|_| RESIDENTIAL);
+    // the street that would go has a node where the aisle begins
+    for way in &mut ways {
+        if way.0 == 11 {
+            way.2 = vec![11, 30, 12];
+            way.3 = vec![(14.0, 0.0), (14.0, 20.0), (14.0, 40.0)];
+        }
+    }
+    ways.push(aisle);
+    let ways: Vec<Way> = ways
+        .iter()
+        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
+        .collect();
+    let case = Case::new(&ways, &houses_in(&[0.0, 14.0, 42.0]));
+    let (_, count) = case.narrow();
+    assert_eq!(count.narrow, 1);
+    assert_eq!(case.narrow_ways(), [0_i64; 0]);
+    assert_eq!(count.kept.get("path"), Some(&1));
+}
+
+#[test]
+fn the_driveway_of_a_removed_street_goes() {
+    // one driveway leaves the street that goes and touches nothing else, the other leaves a street that stays
+    let goes = street_path(900, DRIVEWAY, 30, 901, [(14.0, 20.0), (24.0, 20.0)]);
+    let stays = street_path(902, DRIVEWAY, 22, 903, [(42.0, 40.0), (48.0, 52.0)]);
+    let mut ways = grid_ways(&[0.0, 14.0, 42.0], [0.0, 40.0], &|_| RESIDENTIAL);
+    for way in &mut ways {
+        if way.0 == 11 {
+            way.2 = vec![11, 30, 12];
+            way.3 = vec![(14.0, 0.0), (14.0, 20.0), (14.0, 40.0)];
+        }
+    }
+    ways.extend([goes, stays]);
+    let ways: Vec<Way> = ways
+        .iter()
+        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
+        .collect();
+    let case = Case::new(&ways, &houses_in(&[0.0, 14.0, 42.0]));
+    let (changes, _) = case.narrow();
+    assert_eq!(
+        changes.driveways.get("osm/way/900/0"),
+        Some(&Extent::Remove)
+    );
+    assert!(!changes.driveways.contains_key("osm/way/902/0"));
+}
+
+#[test]
+fn three_narrow_blocks_in_a_row_are_judged_again_after_each() {
+    // four blocks of 14 m and three streets between them: the first and the last street between two blocks go, the
+    // middle one stays, which is only so because the joined blocks are measured anew
+    let xs = [0.0, 14.0, 28.0, 42.0, 56.0];
+    let case = grid(&xs, &|_| RESIDENTIAL, &houses_in(&xs));
+    let (_, count) = case.narrow();
+    assert_eq!(count.blocks, 4);
+    assert_eq!(count.narrow, 4);
+    assert_eq!(case.narrow_ways(), [11, 13]);
+}
+
+#[test]
+fn the_houses_of_the_removed_street_belong_to_the_other() {
+    let mut houses = houses_in(&[0.0, 14.0, 42.0]);
+    houses[0] = (8.0, 20.0);
+    let case = grid(&[0.0, 14.0, 42.0], &|_| RESIDENTIAL, &houses);
+    let found = groups(&case.sites, &case.scale);
+    let before = feet(
+        &case.sites,
+        &found,
+        &roles(&case.sites, &found, &case.scale),
+        &case.graph(),
+        &case.scale,
+    );
+    let front = before.first().cloned().flatten();
+    assert!(
+        front
+            .as_ref()
+            .is_some_and(|f| f.side.stretch.starts_with("11:")),
+        "{front:?}"
+    );
+    let (changes, _) = case.narrow();
+    let after = apply(&case.graph(), &changes);
+    let sides = feet(
+        &case.sites,
+        &found,
+        &roles(&case.sites, &found, &case.scale),
+        &after,
+        &case.scale,
+    );
+    let front = sides.first().cloned().flatten();
+    assert!(
+        front
+            .as_ref()
+            .is_some_and(|f| f.side.stretch.starts_with("10:")),
+        "{front:?}"
+    );
+}
+
+#[test]
+fn the_narrow_blocks_do_not_depend_on_the_input_order() {
+    let xs = [0.0, 14.0, 28.0, 42.0, 56.0];
+    let houses = houses_in(&xs);
+    let first = grid(&xs, &|_| RESIDENTIAL, &houses);
+    let mut ways = grid_ways(&xs, [0.0, 40.0], &|_| RESIDENTIAL);
+    ways.reverse();
+    let ways: Vec<Way> = ways
+        .iter()
+        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
+        .collect();
+    let other = Case::new(&ways, &houses.iter().rev().copied().collect::<Vec<_>>());
+    let (a, count_a) = first.narrow();
+    let (b, count_b) = other.narrow();
+    assert_eq!(count_a, count_b);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn an_empty_block_beside_a_narrow_one_widens_it() {
+    // the block with the houses is 10 m wide, the empty block beside it 20 m: joined they are 30 m wide, so the street
+    // on the other side stays. Measured without the empty block the joined one would still be narrow and take it.
+    let houses: Vec<(f64, f64)> = [3.0, 7.0, 11.0, 15.0, 19.0, 23.0, 27.0, 31.0, 35.0, 39.0]
+        .iter()
+        .map(|&y| (5.0, y))
+        .collect();
+    let case = grid(&[-60.0, 0.0, 10.0, 30.0], &|_| RESIDENTIAL, &houses);
+    let (_, count) = case.narrow();
+    assert_eq!(count.blocks, 1);
+    assert_eq!(count.narrow, 1);
+    assert_eq!(case.narrow_ways(), [12]);
+}
+
+#[test]
+fn a_joined_block_that_is_joined_again_is_measured_whole() {
+    // blocks of 7 m, so that a joined block stays narrow and is joined once more: each street goes once, and the
+    // union of two blocks is what is measured
+    let xs = [0.0, 7.0, 14.0, 21.0, 28.0, 35.0];
+    let case = grid(&xs, &|_| RESIDENTIAL, &houses_in(&xs));
+    let (_, count) = case.narrow();
+    assert_eq!(count.blocks, 5);
+    let taken: usize = count.taken.values().map(|t| t.0).sum();
+    assert_eq!(case.narrow_ways(), [11, 12, 13, 14]);
+    assert_eq!(taken, 4);
+}
+
+#[test]
+fn a_track_between_two_blocks_stays() {
+    // a track is no small street a rule may take
+    let case = grid(
+        &[0.0, 14.0, 42.0],
+        &|at| if at == 1 { TRACK } else { RESIDENTIAL },
+        &houses_in(&[0.0, 14.0, 42.0]),
+    );
+    let (_, count) = case.narrow();
+    assert_eq!(count.narrow, 1);
+    assert_eq!(case.narrow_ways(), [0_i64; 0]);
+    assert_eq!(count.kept.get("class"), Some(&1));
+}
+
+#[test]
+fn a_street_of_class_main_stays() {
+    // the way is small, but the ways after the user's edits give it the class of a main road: it stays
+    let mut case = grid(
+        &[0.0, 14.0, 42.0],
+        &|_| RESIDENTIAL,
+        &houses_in(&[0.0, 14.0, 42.0]),
+    );
+    case.classes.insert(11, StreetClass::Main);
+    let (_, count) = case.narrow();
+    assert_eq!(count.narrow, 1);
+    assert_eq!(case.narrow_ways(), [0_i64; 0]);
+    assert_eq!(count.kept.get("class"), Some(&1));
+}
+
+#[test]
+fn a_driveway_into_a_car_park_keeps_the_street() {
+    // a path to a lot is no driveway a rule may cut: the street it begins at stays
+    let drive = street_path(900, DRIVEWAY, 30, 901, [(14.0, 20.0), (35.0, -5.0)]);
+    let mut ways = grid_ways(&[0.0, 14.0, 42.0], [0.0, 40.0], &|_| RESIDENTIAL);
+    for way in &mut ways {
+        if way.0 == 11 {
+            way.2 = vec![11, 30, 12];
+            way.3 = vec![(14.0, 0.0), (14.0, 20.0), (14.0, 40.0)];
+        }
+    }
+    ways.push(drive);
+    let ways: Vec<Way> = ways
+        .iter()
+        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
+        .collect();
+    let mut case = Case::new(&ways, &houses_in(&[0.0, 14.0, 42.0]));
+    case.lots.push(car_park(1000, 30.0, -30.0));
+    let (changes, count) = case.narrow();
+    assert_eq!(count.narrow, 1);
+    assert_eq!(case.narrow_ways(), [0_i64; 0]);
+    assert_eq!(count.kept.get("path"), Some(&1));
+    assert!(changes.driveways.is_empty());
+}
+
+#[test]
+fn a_driveway_with_an_aisle_behind_it_keeps_the_street() {
+    // the driveway and the aisle hang on one another: the set holds a path no rule may cut, so the street stays
+    let drive = street_path(900, DRIVEWAY, 30, 901, [(14.0, 20.0), (24.0, 20.0)]);
+    let aisle = street_path(902, AISLE, 901, 902, [(24.0, 20.0), (24.0, 32.0)]);
+    let mut ways = grid_ways(&[0.0, 14.0, 42.0], [0.0, 40.0], &|_| RESIDENTIAL);
+    for way in &mut ways {
+        if way.0 == 11 {
+            way.2 = vec![11, 30, 12];
+            way.3 = vec![(14.0, 0.0), (14.0, 20.0), (14.0, 40.0)];
+        }
+    }
+    ways.extend([drive, aisle]);
+    let ways: Vec<Way> = ways
+        .iter()
+        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
+        .collect();
+    let case = Case::new(&ways, &houses_in(&[0.0, 14.0, 42.0]));
+    let (changes, count) = case.narrow();
+    assert_eq!(count.narrow, 1);
+    assert_eq!(case.narrow_ways(), [0_i64; 0]);
+    assert_eq!(count.kept.get("path"), Some(&1));
+    assert!(changes.driveways.is_empty());
+}
+
+#[test]
+fn the_driveways_on_a_driveway_go_with_it() {
+    // both hang on the street that goes and on nothing else: the whole set goes
+    let drive = street_path(900, DRIVEWAY, 30, 901, [(14.0, 20.0), (24.0, 20.0)]);
+    let behind = street_path(902, DRIVEWAY, 901, 903, [(24.0, 20.0), (24.0, 32.0)]);
+    let mut ways = grid_ways(&[0.0, 14.0, 42.0], [0.0, 40.0], &|_| RESIDENTIAL);
+    for way in &mut ways {
+        if way.0 == 11 {
+            way.2 = vec![11, 30, 12];
+            way.3 = vec![(14.0, 0.0), (14.0, 20.0), (14.0, 40.0)];
+        }
+    }
+    ways.extend([drive, behind]);
+    let ways: Vec<Way> = ways
+        .iter()
+        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
+        .collect();
+    let case = Case::new(&ways, &houses_in(&[0.0, 14.0, 42.0]));
+    let (changes, _) = case.narrow();
+    assert_eq!(
+        changes.driveways.get("osm/way/900/0"),
+        Some(&Extent::Remove)
+    );
+    assert_eq!(
+        changes.driveways.get("osm/way/902/0"),
+        Some(&Extent::Remove)
+    );
+}
+
+#[test]
+fn a_set_of_driveways_that_joins_another_road_stays() {
+    // the second driveway of the set reaches a street that stays: the set stays whole
+    let drive = street_path(900, DRIVEWAY, 30, 901, [(14.0, 20.0), (24.0, 20.0)]);
+    let through = street_path(902, DRIVEWAY, 901, 903, [(24.0, 20.0), (42.0, 20.0)]);
+    let mut ways = grid_ways(&[0.0, 14.0, 42.0], [0.0, 40.0], &|_| RESIDENTIAL);
+    for way in &mut ways {
+        if way.0 == 11 {
+            way.2 = vec![11, 30, 12];
+            way.3 = vec![(14.0, 0.0), (14.0, 20.0), (14.0, 40.0)];
+        }
+    }
+    ways.extend([drive, through]);
+    let ways: Vec<Way> = ways
+        .iter()
+        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
+        .collect();
+    let case = Case::new(&ways, &houses_in(&[0.0, 14.0, 42.0]));
+    let (changes, _) = case.narrow();
+    assert!(changes.driveways.is_empty(), "{:?}", changes.driveways);
+}
+
+/// A class for a street of the random grid: the five the rule may take, a track, a main road, or none at all.
+fn grid_class(kind: usize) -> Option<&'static [(&'static str, &'static str)]> {
+    match kind {
+        0 => Some(SERVICE),
+        1 => Some(LIVING),
+        2 => Some(RESIDENTIAL),
+        3 => Some(UNCLASSIFIED),
+        4 => Some(TERTIARY),
+        5 => Some(TRACK),
+        6 => Some(SECONDARY),
+        _ => None,
+    }
+}
+
+/// A grid of `columns` by `rows` streets at the spacings of `steps`, each of the class `kinds` gives it (a street may be
+/// missing), and three houses in each of the blocks `houses` marks: the ways and the places of the houses.
+fn random_grid(
+    columns: usize,
+    rows: usize,
+    steps: &[f64],
+    kinds: &[usize],
+    houses: &[bool],
+) -> (Vec<OwnWay>, Vec<(f64, f64)>) {
+    let mut x: Vec<f64> = vec![0.0];
+    for k in 0..columns.saturating_sub(1) {
+        x.push(x.last().copied().unwrap_or_default() + steps.get(k).copied().unwrap_or(20.0));
+    }
+    let mut y: Vec<f64> = vec![0.0];
+    for k in 0..rows.saturating_sub(1) {
+        y.push(y.last().copied().unwrap_or_default() + steps.get(6 + k).copied().unwrap_or(20.0));
+    }
+    let node = |at: usize, other: usize| i64::try_from(100 * at + other + 1).unwrap();
+    let mut ways: Vec<OwnWay> = Vec::new();
+    for (i, &at) in x.iter().enumerate() {
+        let Some(tags) = kinds.get(i).and_then(|&k| grid_class(k)) else {
+            continue;
+        };
+        let (low, high) = (y.first().copied(), y.last().copied());
+        let (Some(low), Some(high)) = (low, high) else {
+            continue;
+        };
+        ways.push((
+            i64::try_from(10 + i).unwrap(),
+            tags,
+            vec![node(i, 0), node(i, rows.saturating_sub(1))],
+            vec![(at, low), (at, high)],
+        ));
+    }
+    for (j, &at) in y.iter().enumerate() {
+        let Some(tags) = kinds.get(columns + j).and_then(|&k| grid_class(k)) else {
+            continue;
+        };
+        let points: Vec<(f64, f64)> = x.iter().map(|&across| (across, at)).collect();
+        ways.push((
+            i64::try_from(40 + j).unwrap(),
+            tags,
+            (0..x.len()).map(|i| node(i, j)).collect(),
+            points,
+        ));
+    }
+    let mut places: Vec<(f64, f64)> = Vec::new();
+    for i in 0..columns.saturating_sub(1) {
+        for j in 0..rows.saturating_sub(1) {
+            if !houses.get(i * rows + j).copied().unwrap_or(false) {
+                continue;
+            }
+            let (Some(&left), Some(&right)) = (x.get(i), x.get(i + 1)) else {
+                continue;
+            };
+            let (Some(&low), Some(&high)) = (y.get(j), y.get(j + 1)) else {
+                continue;
+            };
+            for share in [0.25, 0.5, 0.75] {
+                places.push((f64::midpoint(left, right), low + share * (high - low)));
+            }
+        }
+    }
+    (ways, places)
+}
+
+proptest! {
+    // the bookkeeping of the joined blocks, told by the faces walked anew after the removals
+    #[test]
+    fn the_narrow_blocks_are_done_when_the_blocks_are_joined(
+        columns in 3_usize..6,
+        rows in 3_usize..6,
+        steps in proptest::collection::vec(6.0..22.0_f64, 12),
+        kinds in proptest::collection::vec(0_usize..8, 12),
+        houses in proptest::collection::vec(proptest::bool::weighted(0.55), 25),
+    ) {
+        let (owned, places) = random_grid(columns, rows, &steps, &kinds, &houses);
+        let ways: Vec<Way> = owned
+            .iter()
+            .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
+            .collect();
+        let case = Case::new(&ways, &places);
+        let graph = case.graph();
+        let changes = case.changes();
+        let after = apply(&graph, &changes);
+        // the number of connected parts of the network never grows
+        let parts = |g: &RoadGraph| netclean::components(&split_rails(g).0);
+        prop_assert!(parts(&after) <= parts(&graph), "{} instead of {}", parts(&after), parts(&graph));
+        // on the roads as they are now, the rule takes nothing more
+        let (more, _) = case.narrow_of(&after);
+        prop_assert!(more.stretches.is_empty(), "{:?}", more.stretches.keys().collect::<Vec<_>>());
+        prop_assert!(more.driveways.is_empty(), "{:?}", more.driveways.keys().collect::<Vec<_>>());
+        // the order of the ways and of the houses does not matter
+        let mut backwards = owned;
+        backwards.reverse();
+        let ways: Vec<Way> = backwards
+            .iter()
+            .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
+            .collect();
+        let places: Vec<(f64, f64)> = places.iter().rev().copied().collect();
+        prop_assert_eq!(Case::new(&ways, &places).changes(), changes);
+    }
+}
+
+// ---- rule 6: fewer streets and paths in villages and towns at a scale under 1:1 ----
+
+impl Case {
+    /// The landmarks of the place with their outlines at their places on the map, as `plan` hands them to rule 6.
+    fn beside_landmarks(&self, graph: &RoadGraph) -> Vec<Landmark> {
+        let found = groups(&self.sites, &self.scale);
+        let assigned = roles(&self.sites, &found, &self.scale);
+        let beside = feet(&self.sites, &found, &assigned, graph, &self.scale);
+        beside
+            .iter()
+            .zip(&assigned)
+            .enumerate()
+            .filter(|(_, (_, role))| **role == Role::Landmark)
+            .filter_map(|(i, (foot, _))| {
+                Some(Landmark {
+                    side: foot.as_ref()?.side.clone(),
+                    rect: self.sites.get(i)?.rect,
+                })
+            })
+            .collect()
+    }
+
+    /// The buildings of a village or a town as the rules that follow the choice read them.
+    fn served<'a>(&'a self, found: &'a [naves_core::buildings::Group]) -> Served<'a> {
+        Served {
+            sites: &self.sites,
+            groups: found,
+            chosen: &self.chosen,
+            classes: &self.classes,
+            scale: &self.scale,
+        }
+    }
+
+    /// Every rule of the roads in the order `plan` asks them for, on this case's graph and buildings.
+    fn everything(&self, graph: &RoadGraph, out: &mut RoadChanges) {
+        let found = groups(&self.sites, &self.scale);
+        let served = self.served(&found);
+        let exempt = exempt(&self.lots, 4.0);
+        let near_a_lot = at_lots(&self.lots, 4.0);
+        let assigned = roles(&self.sites, &found, &self.scale);
+        let net = street_net(
+            &NetInput {
+                graph,
+                sites: &self.sites,
+                groups: &found,
+                roles: &assigned,
+                classes: &self.classes,
+                lots: &self.lots,
+                scale: &self.scale,
+            },
+            out,
+        );
+        let _blocks = narrow_blocks(
+            &apply(graph, out),
+            &self.features,
+            &served,
+            &self.lots,
+            &self.landmarks_of(graph),
+            &exempt,
+            out,
+        );
+        farm_roads(graph, &served, &exempt, &near_a_lot, out);
+        driveways(&self.features, &served, &self.lots, out);
+        let held = |s: &Stretch| exempt(s) || net.streets.contains(&s.id);
+        service_roads(graph, &self.features, &served, &held, out);
+        self.scaled(graph, out);
+    }
+
+    /// Rules 6.3 to 6.5, in the order `plan` asks them for, on a graph and on what is changed already.
+    fn scaled(&self, graph: &RoadGraph, out: &mut RoadChanges) {
+        let found = groups(&self.sites, &self.scale);
+        let served = self.served(&found);
+        let exempt = exempt(&self.lots, 4.0);
+        let near_a_lot = at_lots(&self.lots, 4.0);
+        let marks = self.beside_landmarks(graph);
+        let assigned = roles(&self.sites, &found, &self.scale);
+        let beside = feet(
+            &self.sites,
+            &found,
+            &assigned,
+            &apply(graph, out),
+            &self.scale,
+        );
+        dead_ends(
+            graph,
+            &self.features,
+            &served,
+            &self.lots,
+            &exempt,
+            &near_a_lot,
+            &marks,
+            &beside,
+            out,
+        );
+        apart_paths(graph, &self.features, &served, &self.lots, &marks, out);
+        few_paths(graph, &self.features, &served, &self.lots, out);
+    }
+
+    /// Rules 6.3 and 6.4 alone, on a network nothing has changed yet.
+    fn dead_ends_and_paths(&self) -> RoadChanges {
+        let graph = self.graph();
+        let found = groups(&self.sites, &self.scale);
+        let served = self.served(&found);
+        let exempt = exempt(&self.lots, 4.0);
+        let near_a_lot = at_lots(&self.lots, 4.0);
+        let marks = self.beside_landmarks(&graph);
+        let mut out = RoadChanges::default();
+        dead_ends(
+            &graph,
+            &self.features,
+            &served,
+            &self.lots,
+            &exempt,
+            &near_a_lot,
+            &marks,
+            &[],
+            &mut out,
+        );
+        apart_paths(
+            &graph,
+            &self.features,
+            &served,
+            &self.lots,
+            &marks,
+            &mut out,
+        );
+        out
+    }
+
+    /// The ways that go by `rule`, ascending.
+    fn gone(changes: &RoadChanges, rule: RoadRule) -> Vec<i64> {
+        let mut ways: Vec<i64> = changes
+            .stretches
+            .iter()
+            .filter(|(_, c)| c.extent.is_some_and(|(one, _)| one == rule))
+            .flat_map(|(id, _)| naves_core::roadnet::stretch_ways(id))
+            .collect();
+        ways.sort_unstable();
+        ways
+    }
+
+    /// What one way of the changes keeps, if the rule is `rule`.
+    fn extent_of(changes: &RoadChanges, way: i64, rule: RoadRule) -> Option<Extent> {
+        changes
+            .stretches
+            .iter()
+            .filter(|(id, _)| naves_core::roadnet::stretch_ways(id).contains(&way))
+            .filter_map(|(_, c)| c.extent)
+            .find(|&(one, _)| one == rule)
+            .map(|(_, extent)| extent)
+    }
+
+    /// Whether the path of `way` goes.
+    fn path_gone(changes: &RoadChanges, way: i64) -> bool {
+        let id = format!("osm/way/{way}/0");
+        changes.driveways.get(&id) == Some(&Extent::Remove)
+    }
+}
+
+/// Houses in a row along `y`, from `from` to `to` every `step`, in real metres.
+fn row_houses(from: f64, to: f64, step: f64, y: f64) -> Vec<(f64, f64)> {
+    let mut found = Vec::new();
+    let mut at = from;
+    while at <= to + 1e-9 {
+        found.push((at, y));
+        at += step;
+    }
+    found
+}
+
+/// The ways of a case built from its own `ways` at `scale`, with houses in real metres.
+fn case_at(scale: &Scale, ways: &[OwnWay], houses: &[(f64, f64)]) -> Case {
+    let ways: Vec<Way> = ways
+        .iter()
+        .map(|(id, tags, nodes, points)| (*id, *tags, &nodes[..], &points[..]))
+        .collect();
+    Case::at(scale, &ways, houses)
+}
+
+/// A landmark of 10 by 8 m with its centre at `at`, in real metres, and `building=church`.
+fn church(id: i64, at: (f64, f64), chosen: bool) -> (Site, bool) {
+    (
+        Site {
+            id: BuildingId::Way(id),
+            rect: Rect {
+                centre: at,
+                along: (1.0, 0.0),
+                half: (5.0, 4.0),
+            },
+            long_m: 10.0,
+            area_m2: 80.0,
+            tags: BTreeMap::from([("building".to_string(), "church".to_string())]),
+            around: None,
+            farmyard: None,
+            inside: Vec::new(),
+        },
+        chosen,
+    )
+}
+
+/// Adds a building to a case, at the end of its sites.
+fn with(mut case: Case, site: (Site, bool)) -> Case {
+    case.sites.push(site.0);
+    case.chosen.push(site.1);
+    case
+}
+
+#[test]
+fn a_dead_end_of_a_small_street_without_a_building_goes() {
+    // a 24 m alley off the main road, with houses along the road that stand nearer the road than the alley
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let alley: OwnWay = (41, RESIDENTIAL, vec![2, 3], vec![(0.0, 0.0), (0.0, 24.0)]);
+    let mut houses = row_houses(-80.0, -20.0, 20.0, 10.0);
+    houses.extend(row_houses(20.0, 120.0, 20.0, 10.0));
+    let case = case_at(&HALF, &[main, alley], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert_eq!(Case::gone(&changes, RoadRule::DeadEnd), [41]);
+    assert_eq!(
+        Case::extent_of(&changes, 41, RoadRule::DeadEnd),
+        Some(Extent::Remove)
+    );
+}
+
+#[test]
+fn a_dead_end_is_cut_back_to_the_last_building_it_serves() {
+    // the alley with houses beside it, each of them nearer the track behind it: no house has the alley as its nearest
+    // street, so it goes back to 2 map metres behind the last house of its row
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let alley: OwnWay = (41, RESIDENTIAL, vec![2, 3], vec![(0.0, 0.0), (0.0, 240.0)]);
+    let track: OwnWay = (42, TRACK, vec![4, 5], vec![(40.0, 0.0), (40.0, 240.0)]);
+    let houses: Vec<(f64, f64)> = (1..=10).map(|n| (20.0, 20.0 * f64::from(n))).collect();
+    let case = case_at(&HALF, &[main, alley, track], &houses);
+    let changes = case.dead_ends_and_paths();
+    let extent = Case::extent_of(&changes, 41, RoadRule::DeadEnd);
+    let Some(Extent::Cut { from_m, to_m }) = extent else {
+        panic!("the alley is cut back: {extent:?}");
+    };
+    assert!((from_m - 0.0).abs() < 1.0, "{from_m}");
+    assert!((to_m - 102.0).abs() < 1.5, "{to_m}");
+}
+
+#[test]
+fn a_dead_end_is_cut_the_same_way_whichever_end_it_is_drawn_from() {
+    // the alley of the test above, once with the junction at the lower node id and once with it at the higher one: a
+    // stretch is drawn from its lower node id, so what stays of the second lies at the other end of the same metres
+    let houses: Vec<(f64, f64)> = (1..=10).map(|n| (20.0, 20.0 * f64::from(n))).collect();
+    let track: OwnWay = (42, TRACK, vec![7, 8], vec![(40.0, 0.0), (40.0, 240.0)]);
+    let near: OwnWay = (
+        40,
+        TERTIARY,
+        vec![1, 2, 6],
+        vec![(-400.0, 0.0), (0.0, 0.0), (800.0, 0.0)],
+    );
+    let from_junction: OwnWay = (41, RESIDENTIAL, vec![2, 3], vec![(0.0, 0.0), (0.0, 240.0)]);
+    let far: OwnWay = (
+        40,
+        TERTIARY,
+        vec![1, 5, 6],
+        vec![(-400.0, 0.0), (0.0, 0.0), (800.0, 0.0)],
+    );
+    let from_end: OwnWay = (41, RESIDENTIAL, vec![5, 3], vec![(0.0, 0.0), (0.0, 240.0)]);
+    let cut = |main: OwnWay, alley: OwnWay| {
+        let case = case_at(&HALF, &[main, alley, track.clone()], &houses);
+        let changes = case.dead_ends_and_paths();
+        Case::extent_of(&changes, 41, RoadRule::DeadEnd)
+    };
+    let Some(Extent::Cut { from_m, to_m }) = cut(near, from_junction) else {
+        panic!("the alley drawn from its junction is cut back");
+    };
+    assert!((from_m - 0.0).abs() < 1.0, "{from_m}");
+    assert!((to_m - 102.0).abs() < 1.5, "{to_m}");
+    let Some(Extent::Cut { from_m, to_m }) = cut(far, from_end) else {
+        panic!("the alley drawn from its far end is cut back");
+    };
+    assert!((from_m - 18.0).abs() < 1.5, "{from_m}");
+    assert!((to_m - 120.0).abs() < 1.0, "{to_m}");
+}
+
+#[test]
+fn a_dead_end_a_parking_aisle_begins_at_stays_whole() {
+    // the alley ends where a parking aisle begins: cutting it back would leave the aisle on no road, and no cut of the
+    // alley saves enough to be worth making, so it stays as it is
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let alley: OwnWay = (41, RESIDENTIAL, vec![2, 3], vec![(0.0, 0.0), (0.0, 24.0)]);
+    let aisle: OwnWay = (50, AISLE, vec![3, 4], vec![(0.0, 24.0), (0.0, 60.0)]);
+    let mut houses = row_houses(-80.0, -20.0, 20.0, 10.0);
+    houses.extend(row_houses(20.0, 120.0, 20.0, 10.0));
+    let case = case_at(&HALF, &[main.clone(), alley.clone(), aisle], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert_eq!(
+        Case::extent_of(&changes, 41, RoadRule::DeadEnd),
+        None,
+        "the alley stays whole: {changes:?}"
+    );
+    // the control: without the aisle nothing needs the alley and it goes
+    let alone = case_at(&HALF, &[main, alley], &houses);
+    assert_eq!(
+        Case::extent_of(&alone.dead_ends_and_paths(), 41, RoadRule::DeadEnd),
+        Some(Extent::Remove)
+    );
+}
+
+#[test]
+fn a_dead_end_at_a_lot_or_beside_a_landmark_stays() {
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let alley: OwnWay = (41, RESIDENTIAL, vec![2, 3], vec![(0.0, 0.0), (0.0, 24.0)]);
+    let mut houses = row_houses(-80.0, -20.0, 20.0, 10.0);
+    houses.extend(row_houses(20.0, 120.0, 20.0, 10.0));
+    let mut at_a_lot = case_at(&HALF, &[main.clone(), alley.clone()], &houses);
+    at_a_lot.lots.push(car_park(500, -30.0, -30.0));
+    let changes = at_a_lot.dead_ends_and_paths();
+    assert_eq!(changes, RoadChanges::default(), "a lot keeps the alley");
+    let beside_a_landmark = with(
+        case_at(&HALF, &[main, alley], &houses),
+        church(90, (16.0, 16.0), false),
+    );
+    let changes = beside_a_landmark.dead_ends_and_paths();
+    assert_eq!(
+        changes,
+        RoadChanges::default(),
+        "the church keeps the alley it stands at"
+    );
+}
+
+#[test]
+fn a_dead_end_the_user_holds_stays() {
+    const KEPT_ALLEY: &[(&str, &str)] = &[("highway", "residential"), ("naves:keep", "yes")];
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let alley: OwnWay = (41, KEPT_ALLEY, vec![2, 3], vec![(0.0, 0.0), (0.0, 24.0)]);
+    let mut houses = row_houses(-80.0, -20.0, 20.0, 10.0);
+    houses.extend(row_houses(20.0, 120.0, 20.0, 10.0));
+    let case = case_at(&HALF, &[main, alley], &houses);
+    assert_eq!(case.dead_ends_and_paths(), RoadChanges::default());
+}
+
+#[test]
+fn a_path_beside_a_road_goes() {
+    // a footpath that leaves the road, runs 5 map metres beside it and comes back: most of it is a second way of the
+    // same way
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let path: OwnWay = (
+        50,
+        FOOTWAY,
+        vec![3, 4, 5, 6],
+        vec![(-40.0, 0.0), (-40.0, -10.0), (120.0, -10.0), (120.0, 0.0)],
+    );
+    let houses = row_houses(-80.0, 120.0, 20.0, -24.0);
+    let case = case_at(&HALF, &[main, path], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert!(Case::path_gone(&changes, 50), "{changes:?}");
+}
+
+#[test]
+fn a_path_the_user_holds_stays_beside_the_same_road() {
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let path: OwnWay = (
+        50,
+        KEPT_PATH,
+        vec![3, 4, 5, 6],
+        vec![(-40.0, 0.0), (-40.0, -10.0), (120.0, -10.0), (120.0, 0.0)],
+    );
+    let houses = row_houses(-80.0, 120.0, 20.0, -24.0);
+    let case = case_at(&HALF, &[main, path], &houses);
+    assert_eq!(case.dead_ends_and_paths(), RoadChanges::default());
+}
+
+#[test]
+fn of_two_paths_side_by_side_the_shorter_one_goes() {
+    // two footpaths between the same roads, 10 map metres apart: the long one stays, the short one is a second way of it
+    let roads: Vec<OwnWay> = vec![
+        (40, TERTIARY, vec![1, 2], vec![(0.0, 0.0), (400.0, 0.0)]),
+        (41, TERTIARY, vec![2, 3], vec![(400.0, 0.0), (400.0, 200.0)]),
+        (42, TERTIARY, vec![3, 4], vec![(400.0, 200.0), (0.0, 200.0)]),
+        (
+            43,
+            TERTIARY,
+            vec![4, 5, 1],
+            vec![(0.0, 200.0), (0.0, 120.0), (0.0, 0.0)],
+        ),
+        (44, TERTIARY, vec![5, 6], vec![(0.0, 120.0), (400.0, 120.0)]),
+    ];
+    let long: OwnWay = (51, FOOTWAY, vec![7, 8], vec![(100.0, 0.0), (100.0, 200.0)]);
+    let short: OwnWay = (52, FOOTWAY, vec![9, 10], vec![(120.0, 0.0), (120.0, 120.0)]);
+    let houses: Vec<(f64, f64)> = (0..=12).map(|n| (110.0, 16.0 * f64::from(n))).collect();
+    let mut ways = roads.clone();
+    ways.extend([long, short]);
+    let case = case_at(&HALF, &ways, &houses);
+    let changes = case.dead_ends_and_paths();
+    assert!(Case::path_gone(&changes, 52), "{changes:?}");
+    assert!(!Case::path_gone(&changes, 51), "{changes:?}");
+}
+
+#[test]
+fn a_path_that_is_the_only_way_between_two_parts_stays() {
+    // a footpath over a 10 map metre gap between two roads no other road joins
+    let west: OwnWay = (40, TERTIARY, vec![1, 2], vec![(0.0, 0.0), (200.0, 0.0)]);
+    let east: OwnWay = (41, TERTIARY, vec![3, 4], vec![(220.0, 0.0), (600.0, 0.0)]);
+    let path: OwnWay = (50, FOOTWAY, vec![2, 3], vec![(200.0, 0.0), (220.0, 0.0)]);
+    let houses = row_houses(170.0, 250.0, 10.0, 24.0);
+    let case = case_at(&HALF, &[west.clone(), east.clone(), path.clone()], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert!(!Case::path_gone(&changes, 50), "{changes:?}");
+    // the same path with a road that joins the two parts: it is no way of its own any more
+    let link: OwnWay = (
+        42,
+        TERTIARY,
+        vec![2, 5, 6, 3],
+        vec![(200.0, 0.0), (200.0, 60.0), (220.0, 60.0), (220.0, 0.0)],
+    );
+    let joined = case_at(&HALF, &[west, east, link, path], &houses);
+    let changes = joined.dead_ends_and_paths();
+    assert!(Case::path_gone(&changes, 50), "{changes:?}");
+}
+
+#[test]
+fn a_footpath_of_two_ways_between_two_parts_stays() {
+    // the connector of the test above as two ways, one of 350 m from the west road and one of 50 m to the east road,
+    // with the village beside the long one: OpenStreetMap's way boundary turns no through path into two dead ends
+    let west: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-200.0, 0.0), (0.0, 0.0)]);
+    let east: OwnWay = (41, TERTIARY, vec![3, 4], vec![(400.0, 0.0), (600.0, 0.0)]);
+    let long: OwnWay = (50, FOOTWAY, vec![2, 7], vec![(0.0, 0.0), (350.0, 0.0)]);
+    let short: OwnWay = (51, FOOTWAY, vec![7, 3], vec![(350.0, 0.0), (400.0, 0.0)]);
+    let houses: Vec<(f64, f64)> = (0..=10).map(|n| (30.0 * f64::from(n), 20.0)).collect();
+    let case = case_at(&HALF, &[west, east, long, short], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert!(!Case::path_gone(&changes, 50), "{changes:?}");
+    assert!(!Case::path_gone(&changes, 51), "{changes:?}");
+}
+
+#[test]
+fn a_footpath_of_two_ways_that_ends_at_a_house_stays_whole() {
+    // an L of two ways from the main road, the second one ending 30 m from a house: the way is one dead end and the
+    // house at its end keeps both of its ways, not only the one the house stands at
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let up: OwnWay = (50, FOOTWAY, vec![2, 7], vec![(0.0, 0.0), (0.0, 60.0)]);
+    let on: OwnWay = (51, FOOTWAY, vec![7, 8], vec![(0.0, 60.0), (120.0, 60.0)]);
+    // a village around both of them, none of its houses within 40 m of the corner they meet at
+    let houses: Vec<(f64, f64)> = vec![
+        (-30.0, 10.0),
+        (-30.0, 20.0),
+        (-30.0, 30.0),
+        (-5.0, 5.0),
+        (30.0, 20.0),
+        (30.0, 30.0),
+        (45.0, 70.0),
+        (60.0, 90.0),
+        (80.0, 90.0),
+        (100.0, 90.0),
+        (120.0, 90.0),
+    ];
+    let case = case_at(&HALF, &[main.clone(), up.clone(), on.clone()], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert!(!Case::path_gone(&changes, 50), "{changes:?}");
+    assert!(!Case::path_gone(&changes, 51), "{changes:?}");
+    // the same L as one way, as the rule reads a way that OpenStreetMap does not split
+    let whole: OwnWay = (
+        50,
+        FOOTWAY,
+        vec![2, 7, 8],
+        vec![(0.0, 0.0), (0.0, 60.0), (120.0, 60.0)],
+    );
+    let case = case_at(&HALF, &[main.clone(), whole], &houses);
+    assert!(!Case::path_gone(&case.dead_ends_and_paths(), 50));
+}
+
+#[test]
+fn a_footpath_of_two_ways_that_ends_at_nothing_goes_whole() {
+    // the same L with its house gone: the way leads to nothing and neither of its ways stays
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let up: OwnWay = (50, FOOTWAY, vec![2, 7], vec![(0.0, 0.0), (0.0, 60.0)]);
+    let on: OwnWay = (51, FOOTWAY, vec![7, 8], vec![(0.0, 60.0), (120.0, 60.0)]);
+    let houses: Vec<(f64, f64)> = vec![
+        (-30.0, 10.0),
+        (-30.0, 20.0),
+        (-30.0, 30.0),
+        (-5.0, 5.0),
+        (30.0, 20.0),
+        (30.0, 30.0),
+        (45.0, 70.0),
+        (60.0, 90.0),
+        (80.0, 90.0),
+    ];
+    let case = case_at(&HALF, &[main.clone(), up.clone(), on.clone()], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert!(Case::path_gone(&changes, 50), "{changes:?}");
+    assert!(Case::path_gone(&changes, 51), "{changes:?}");
+    // and the same L as one way goes as well, as the rule reads it
+    let whole: OwnWay = (
+        50,
+        FOOTWAY,
+        vec![2, 7, 8],
+        vec![(0.0, 0.0), (0.0, 60.0), (120.0, 60.0)],
+    );
+    let case = case_at(&HALF, &[main.clone(), whole], &houses);
+    assert!(Case::path_gone(&case.dead_ends_and_paths(), 50));
+}
+
+#[test]
+fn a_spur_goes_and_the_way_it_hangs_on_stays() {
+    // three ways meet at node 7: two make the only way between two parts of the network, the third forks
+    // into two that lead to nothing
+    let west: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-200.0, 0.0), (0.0, 0.0)]);
+    let east: OwnWay = (41, TERTIARY, vec![3, 4], vec![(400.0, 0.0), (600.0, 0.0)]);
+    let one: OwnWay = (50, FOOTWAY, vec![2, 7], vec![(0.0, 0.0), (200.0, 0.0)]);
+    let two: OwnWay = (51, FOOTWAY, vec![7, 3], vec![(200.0, 0.0), (400.0, 0.0)]);
+    // the fork and the two ends are more than 40 m from every house
+    let spur: OwnWay = (52, FOOTWAY, vec![7, 8], vec![(200.0, 0.0), (200.0, -28.0)]);
+    let on: OwnWay = (
+        53,
+        FOOTWAY,
+        vec![8, 9, 10, 11],
+        vec![
+            (200.0, -28.0),
+            (230.0, -10.0),
+            (260.0, -10.0),
+            (260.0, -28.0),
+        ],
+    );
+    let and: OwnWay = (
+        54,
+        FOOTWAY,
+        vec![8, 12, 13, 14],
+        vec![
+            (200.0, -28.0),
+            (170.0, -10.0),
+            (140.0, -10.0),
+            (140.0, -28.0),
+        ],
+    );
+    let houses: Vec<(f64, f64)> = (0..=13).map(|n| (30.0 * f64::from(n), 20.0)).collect();
+    let case = case_at(&HALF, &[west, east, one, two, spur, on, and], &houses);
+    let graph = case.graph();
+    let mut everything = RoadChanges::default();
+    case.everything(&graph, &mut everything);
+    for changes in [case.dead_ends_and_paths(), everything] {
+        for stays in [50, 51] {
+            assert!(!Case::path_gone(&changes, stays), "{stays}: {changes:?}");
+        }
+        for goes in [52, 53, 54] {
+            assert!(Case::path_gone(&changes, goes), "{goes}: {changes:?}");
+        }
+    }
+}
+
+#[test]
+fn the_only_way_to_two_paths_that_lead_to_houses_stays_beside_its_road() {
+    // a path runs 10 map metres beside the main road and forks; both branches end at a house. It is a second way of the
+    // road, but without it the branches would hang on nothing
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let stem: OwnWay = (
+        50,
+        FOOTWAY,
+        vec![3, 4, 5],
+        vec![(0.0, 0.0), (0.0, -10.0), (160.0, -10.0)],
+    );
+    let one: OwnWay = (
+        51,
+        FOOTWAY,
+        vec![5, 6],
+        vec![(160.0, -10.0), (160.0, -40.0)],
+    );
+    let two: OwnWay = (
+        52,
+        FOOTWAY,
+        vec![5, 7],
+        vec![(160.0, -10.0), (200.0, -40.0)],
+    );
+    let mut houses = row_houses(-20.0, 200.0, 20.0, 24.0);
+    houses.extend([(160.0, -50.0), (200.0, -50.0)]);
+    let case = case_at(
+        &HALF,
+        &[main.clone(), stem.clone(), one.clone(), two.clone()],
+        &houses,
+    );
+    let changes = case.dead_ends_and_paths();
+    for stays in [50, 51, 52] {
+        assert!(!Case::path_gone(&changes, stays), "{stays}: {changes:?}");
+    }
+    // with a way of its own from the fork to the road the one beside it is a double again
+    let other: OwnWay = (53, FOOTWAY, vec![5, 8], vec![(160.0, -10.0), (160.0, 0.0)]);
+    let case = case_at(&HALF, &[main, stem, one, two, other], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert!(Case::path_gone(&changes, 50), "{changes:?}");
+    for stays in [51, 52, 53] {
+        assert!(!Case::path_gone(&changes, stays), "{stays}: {changes:?}");
+    }
+}
+
+#[test]
+fn the_arms_of_a_fork_between_three_parts_of_the_network_stay() {
+    // three roads no other road joins, and a fork of three paths between them: the first arm runs beside its own road,
+    // but it is the only way from there to the others, also where the place has more paths than it may have
+    let a: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let b: OwnWay = (
+        41,
+        TERTIARY,
+        vec![3, 4],
+        vec![(160.0, -160.0), (600.0, -160.0)],
+    );
+    let c: OwnWay = (
+        42,
+        TERTIARY,
+        vec![5, 6],
+        vec![(200.0, -200.0), (600.0, -200.0)],
+    );
+    let to_a: OwnWay = (
+        50,
+        FOOTWAY,
+        vec![7, 8, 9],
+        vec![(0.0, 0.0), (0.0, -10.0), (160.0, -10.0)],
+    );
+    let to_b: OwnWay = (
+        51,
+        FOOTWAY,
+        vec![9, 3],
+        vec![(160.0, -10.0), (160.0, -160.0)],
+    );
+    let to_c: OwnWay = (
+        52,
+        FOOTWAY,
+        vec![9, 5],
+        vec![(160.0, -10.0), (200.0, -200.0)],
+    );
+    let near: Vec<(f64, f64)> = (row_houses(-20.0, 200.0, 20.0, 24.0).into_iter())
+        .chain((1..=8).map(|n| (130.0, -24.0 * f64::from(n))))
+        .collect();
+    let ways = [a, b, c, to_a, to_b, to_c];
+    let case = case_at(&HALF, &ways, &near);
+    let changes = case.dead_ends_and_paths();
+    for stays in [50, 51, 52] {
+        assert!(!Case::path_gone(&changes, stays), "{stays}: {changes:?}");
+    }
+    // houses 60 m from the paths: in reality they are nobody's, on the map they fill the room of the place
+    let far: Vec<(f64, f64)> = (0..12).map(|n| (20.0 * f64::from(n), 60.0)).collect();
+    let case = case_at(&HALF, &ways, &far);
+    let graph = case.graph();
+    let mut changes = RoadChanges::default();
+    case.everything(&graph, &mut changes);
+    for stays in [50, 51, 52] {
+        assert!(!Case::path_gone(&changes, stays), "{stays}: {changes:?}");
+    }
+}
+
+#[test]
+fn three_paths_from_three_roads_to_one_place_stay() {
+    // each of them ends where the others do and at a road: none of them is a dead end
+    let road: OwnWay = (
+        40,
+        TERTIARY,
+        vec![1, 2, 3, 4, 5],
+        vec![
+            (0.0, 0.0),
+            (200.0, 0.0),
+            (400.0, 0.0),
+            (400.0, 300.0),
+            (0.0, 300.0),
+        ],
+    );
+    let back: OwnWay = (41, TERTIARY, vec![5, 1], vec![(0.0, 300.0), (0.0, 0.0)]);
+    let south: OwnWay = (50, FOOTWAY, vec![2, 9], vec![(200.0, 0.0), (200.0, 150.0)]);
+    let north: OwnWay = (51, FOOTWAY, vec![9, 5], vec![(200.0, 150.0), (0.0, 300.0)]);
+    let east: OwnWay = (
+        52,
+        FOOTWAY,
+        vec![9, 4],
+        vec![(200.0, 150.0), (400.0, 300.0)],
+    );
+    let houses: Vec<(f64, f64)> = (0..=14).map(|n| (230.0, 20.0 * f64::from(n))).collect();
+    let case = case_at(&HALF, &[road, back, south, north, east], &houses);
+    let changes = case.dead_ends_and_paths();
+    for stays in [50, 51, 52] {
+        assert!(!Case::path_gone(&changes, stays), "{stays}: {changes:?}");
+    }
+}
+
+#[test]
+fn a_path_that_is_the_only_way_between_two_parts_stays_over_the_room_too() {
+    // the connector of the test above, with the houses 60 real metres from it: at 1:2 they lie 30 map metres away, so
+    // it fills their room as the metre count sees it while it counts for none of their paths in reality. It is still the
+    // only way between the two parts, so the room of the place does not take it away
+    let west: OwnWay = (40, TERTIARY, vec![1, 2], vec![(0.0, 0.0), (200.0, 0.0)]);
+    let east: OwnWay = (41, TERTIARY, vec![3, 4], vec![(220.0, 0.0), (600.0, 0.0)]);
+    let path: OwnWay = (50, FOOTWAY, vec![2, 3], vec![(200.0, 0.0), (220.0, 0.0)]);
+    let houses: Vec<(f64, f64)> = (0..12)
+        .map(|n| (170.0 + 8.0 * f64::from(n), 60.0))
+        .collect();
+    let case = case_at(&HALF, &[west, east, path], &houses);
+    let graph = case.graph();
+    let mut changes = RoadChanges::default();
+    case.everything(&graph, &mut changes);
+    assert!(!Case::path_gone(&changes, 50), "{changes:?}");
+}
+
+#[test]
+fn a_dead_end_a_house_was_given_to_stays() {
+    // no house has the alley as its nearest street, but the choice gave one a place at it
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let alley: OwnWay = (41, RESIDENTIAL, vec![2, 3], vec![(0.0, 0.0), (0.0, 24.0)]);
+    let mut houses = row_houses(-80.0, -20.0, 20.0, 10.0);
+    houses.extend(row_houses(20.0, 120.0, 20.0, 10.0));
+    let case = case_at(&HALF, &[main, alley], &houses);
+    let graph = case.graph();
+    let found = groups(&case.sites, &case.scale);
+    let dead_end = |beside: &[Option<Foot>]| {
+        let mut out = RoadChanges::default();
+        dead_ends(
+            &graph,
+            &case.features,
+            &case.served(&found),
+            &[],
+            &exempt(&[], 4.0),
+            &at_lots(&[], 4.0),
+            &[],
+            beside,
+            &mut out,
+        );
+        Case::extent_of(&out, 41, RoadRule::DeadEnd)
+    };
+    assert_eq!(dead_end(&[]), Some(Extent::Remove));
+    let of_alley = (graph.stretches.iter())
+        .find(|s| naves_core::roadnet::stretch_ways(&s.id) == [41])
+        .unwrap();
+    let foot = Foot {
+        side: SideId {
+            stretch: of_alley.id.clone(),
+            left: true,
+        },
+        along_m: 11.0,
+        away_m: 5.0,
+    };
+    assert_eq!(dead_end(&[Some(foot)]), None);
+}
+
+/// The footpaths of the next case: `many` of them side by side between two roads, 40 map metres apart.
+fn footpaths(many: i64) -> Vec<OwnWay> {
+    #[expect(clippy::cast_precision_loss, reason = "small numbers")]
+    let x = |n: i64| 80.0 * n as f64;
+    let nodes = |from: i64| (0..many).map(|n| from + n).collect::<Vec<i64>>();
+    let line = |y: f64| (0..many).map(|n| (x(n), y)).collect::<Vec<_>>();
+    let mut ways: Vec<OwnWay> = vec![
+        (40, TERTIARY, nodes(1), line(0.0)),
+        (41, TERTIARY, nodes(101), line(160.0)),
+        (42, TERTIARY, vec![1, 101], vec![(0.0, 0.0), (0.0, 160.0)]),
+    ];
+    // the first of them is the road
+    ways.extend((1..many).map(|n| {
+        (
+            50 + n,
+            FOOTWAY,
+            vec![1 + n, 101 + n],
+            vec![(x(n), 0.0), (x(n), 160.0)],
+        )
+    }));
+    ways
+}
+
+#[test]
+fn a_scaled_place_keeps_about_the_paths_of_reality() {
+    let ways = footpaths(8);
+    let houses: Vec<(f64, f64)> = (0..14)
+        .flat_map(|n| (0..4).map(move |m| (20.0 + 40.0 * f64::from(n), 20.0 + 40.0 * f64::from(m))))
+        .collect();
+    let few = |scale: &Scale| {
+        let case = case_at(scale, &ways, &houses);
+        let graph = case.graph();
+        let found = groups(&case.sites, &case.scale);
+        let mut out = RoadChanges::default();
+        few_paths(&graph, &case.features, &case.served(&found), &[], &mut out);
+        (51..58).filter(|&way| Case::path_gone(&out, way)).count()
+    };
+    // all seven run wholly through the place, on the map and in reality: at 1:2 that is twice as much as in reality per
+    // hectare, of which a place keeps 1.25 times
+    assert_eq!(few(&HALF), 3);
+    assert_eq!(few(&FULL), 0);
+}
+
+#[test]
+fn a_path_that_hangs_on_nothing_goes() {
+    let mut ways = footpaths(8);
+    ways.push((
+        70,
+        FOOTWAY,
+        vec![900, 901],
+        vec![(40.0, 60.0), (40.0, 90.0)],
+    ));
+    let houses: Vec<(f64, f64)> = (0..12)
+        .map(|n| (20.0 + 40.0 * f64::from(n), 80.0))
+        .collect();
+    let case = case_at(&HALF, &ways, &houses);
+    let found = groups(&case.sites, &case.scale);
+    let mut out = RoadChanges::default();
+    few_paths(
+        &case.graph(),
+        &case.features,
+        &case.served(&found),
+        &[],
+        &mut out,
+    );
+    assert!(Case::path_gone(&out, 70));
+}
+
+/// The part of the network every road is in, by the number of its first road.
+fn part_of(graph: &RoadGraph) -> BTreeMap<String, usize> {
+    let roads: Vec<&Stretch> = (graph.stretches.iter())
+        .filter(|s| s.family.line_kind() == LineKind::Road)
+        .collect();
+    let mut part: Vec<usize> = (0..roads.len()).collect();
+    loop {
+        let mut lowest: BTreeMap<i64, usize> = BTreeMap::new();
+        for (s, &own) in roads.iter().zip(&part) {
+            for end in [s.start, s.end] {
+                let slot = lowest.entry(end).or_insert(own);
+                *slot = own.min(*slot);
+            }
+        }
+        let next: Vec<usize> = (roads.iter())
+            .filter_map(|s| Some(*lowest.get(&s.start)?.min(lowest.get(&s.end)?)))
+            .collect();
+        if next == part {
+            return roads.iter().map(|s| s.id.clone()).zip(part).collect();
+        }
+        part = next;
+    }
+}
+
+proptest! {
+    #[test]
+    fn the_streets_of_a_scaled_town_never_fall_apart(
+        streets in proptest::collection::vec(0_usize..8, 38),
+        houses in proptest::collection::vec((5.0..295.0_f64, 5.0..175.0_f64), 0..45),
+        chosen in proptest::collection::vec(proptest::bool::weighted(0.3), 45),
+        paths in proptest::collection::vec((0_i64..62, 0_i64..62, 0_usize..3), 0..8),
+    ) {
+        #[expect(clippy::cast_precision_loss, reason = "small numbers")]
+        let corner = |n: i64| (120.0 * (n % CORNERS.0) as f64, 120.0 * (n / CORNERS.0) as f64);
+        let kinds: [&'static [(&str, &str)]; 8] = [
+            TERTIARY,
+            RESIDENTIAL,
+            UNCLASSIFIED,
+            LIVING,
+            SERVICE,
+            TRACK,
+            &[("highway", "service"), ("bridge", "yes")],
+            &[("highway", "service"), ("naves:keep", "yes")],
+        ];
+        let right = (0..CORNERS.0 * CORNERS.1)
+            .filter(|n| n % CORNERS.0 < CORNERS.0 - 1)
+            .map(|n| (n, n + 1));
+        let up = (0..CORNERS.0 * (CORNERS.1 - 1)).map(|n| (n, n + CORNERS.0));
+        let edges: Vec<(i64, i64)> = right.chain(up).collect();
+        let place = |n: i64| match usize::try_from(n - CORNERS.0 * CORNERS.1) {
+            Ok(edge) => {
+                let (a, b) = edges[edge];
+                let (p, q) = (corner(a), corner(b));
+                (f64::midpoint(p.0, q.0) + 4.0, f64::midpoint(p.1, q.1) + 2.0)
+            }
+            Err(_) => corner(n),
+        };
+        let mut ways: Vec<OwnWay> = Vec::new();
+        for ((&(a, b), kind), middle) in edges.iter().zip(&streets).zip(24..) {
+            let points = [a, middle, b].map(place).to_vec();
+            let tags = kinds.get(*kind).copied().unwrap_or(SERVICE);
+            ways.push((middle, tags, vec![a, middle, b], points));
+        }
+        for (&(a, b, kind), n) in paths.iter().zip(100..) {
+            let tags: &'static [(&str, &str)] = [FOOTWAY, FOOTWAY, KEPT_PATH][kind];
+            let (p, q) = (place(a), place(b));
+            ways.push((n, tags, vec![a, n + 100, b], vec![p, q]));
+        }
+        let mut case = case_at(&HALF, &ways, &houses);
+        case.chosen = chosen;
+        let graph = case.graph();
+        let mut out = RoadChanges::default();
+        case.everything(&graph, &mut out);
+        let after = apply(&graph, &out);
+        // what was joined and stays is joined still
+        let (before, now) = (part_of(&graph), part_of(&after));
+        let mut same: BTreeMap<usize, usize> = BTreeMap::new();
+        for (id, part) in &now {
+            let was = before[id.split("/look").next().unwrap()];
+            prop_assert_eq!(same.entry(was).or_insert(*part), part, "{} is cut off", id);
+        }
+        // a second run of rule 6 changes nothing (the other rules of the roads are judged from what they change
+        // already, so they are no more a thing to run twice)
+        let once = out.clone();
+        case.scaled(&graph, &mut out);
+        prop_assert_eq!(&once, &out);
+        // the order of the ways does not matter
+        let mut back = ways.clone();
+        back.reverse();
+        let mut other = case_at(&HALF, &back, &houses);
+        other.chosen = case.chosen.clone();
+        let mut reversed = RoadChanges::default();
+        other.everything(&other.graph(), &mut reversed);
+        prop_assert_eq!(&once, &reversed);
     }
 }

@@ -13,15 +13,17 @@
 //! aeroways and forest things. [`Space::take`] adds the buildings placed so far and the ground in front of their
 //! doors.
 //!
-//! The road as a line that nothing is moved across is every road strip and every road [`BuiltLine::built`], so also
-//! the bridges.
+//! The road as a line that a building is not moved across is every road strip and every road [`BuiltLine::built`], so
+//! also the bridges. [`Space::crosses_road`] answers for all of them, [`Space::crosses_main_road`] for the main ones
+//! alone: the placement lets a building across a small road only, and a landmark across a main one as well.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 
-use crate::flat::{LIMIT, Point, Rect, dot, push, segment_distance};
+use super::spread::OVERLAP_M2;
+use crate::flat::{LIMIT, Point, Rect, dot, overlap_area, push, segment_distance};
 use crate::surround::{KeepKind, LineKind, Outline, Surroundings, ring_contains, ring_holds};
 
 /// What a wall keeps a distance from.
@@ -87,8 +89,8 @@ enum Part {
         kind: Obstacle,
         row_house: bool,
     },
-    /// The centre line of a road.
-    Centre { a: Point, b: Point },
+    /// The centre line of a road, and whether it is a main one.
+    Centre { a: Point, b: Point, main: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -158,7 +160,7 @@ fn line_rect(a: Point, b: Point) -> Rect {
 }
 
 /// Half the length of the shadow of `rect` on the unit vector `axis`.
-fn radius(rect: &Rect, axis: Point) -> f64 {
+pub(super) fn radius(rect: &Rect, axis: Point) -> f64 {
     let length = rect.along.0.hypot(rect.along.1);
     let along = if length > 0.0 {
         (rect.along.0 / length, rect.along.1 / length)
@@ -287,7 +289,12 @@ impl Space {
                         };
                         space.add(&mut found, part, boxed(&[a, b], *half_m));
                         if road {
-                            space.add(&mut found, Part::Centre { a, b }, boxed(&[a, b], 0.0));
+                            let centre = Part::Centre {
+                                a,
+                                b,
+                                main: on_main,
+                            };
+                            space.add(&mut found, centre, boxed(&[a, b], 0.0));
                         }
                     }
                 }
@@ -305,8 +312,14 @@ impl Space {
         }
         // the roads as built, also the bridges, which keep no strip
         let roads = around.lines.iter().filter(|l| l.kind == LineKind::Road);
-        for (a, b) in roads.flat_map(|l| &l.built).flat_map(|run| segments(run)) {
-            space.add(&mut found, Part::Centre { a, b }, boxed(&[a, b], 0.0));
+        for (a, b, main) in roads.flat_map(|l| {
+            l.built
+                .iter()
+                .flat_map(|run| segments(run))
+                .map(|(a, b)| (a, b, l.main))
+        }) {
+            let centre = Part::Centre { a, b, main };
+            space.add(&mut found, centre, boxed(&[a, b], 0.0));
         }
         space.tree = RTree::bulk_load(found);
         space
@@ -392,9 +405,55 @@ impl Space {
             .collect()
     }
 
+    /// Whether `rect` stands in a building of ours, by the measure of [`super::stage::check_built`]. Two buildings may
+    /// touch, they may not overlap.
+    #[must_use]
+    pub fn overlaps_a_building(&self, rect: &Rect) -> bool {
+        self.near(rect).into_iter().any(|i| {
+            matches!(
+                self.parts.get(i),
+                Some(Part::Block {
+                    rect: other,
+                    kind: Obstacle::Building,
+                    ..
+                }) if overlap_area(rect, other) > OVERLAP_M2
+            )
+        })
+    }
+
+    /// Whether `rect` meets a building of ours: the ground before an entrance keeps clear of one, also of a building
+    /// that stands where no row of this side placed it.
+    #[must_use]
+    pub fn on_a_building(&self, rect: &Rect) -> bool {
+        self.near(rect).into_iter().any(|i| {
+            matches!(
+                self.parts.get(i),
+                Some(Part::Block {
+                    rect: other,
+                    kind: Obstacle::Building,
+                    ..
+                }) if push(rect, other, 0.0).is_some()
+            )
+        })
+    }
+
     /// Whether the move from `from` to `to` goes over the centre line of a road, from one side of it to the other.
     #[must_use]
     pub fn crosses_road(&self, from: Point, to: Point) -> bool {
+        self.crosses(from, to, |_| true)
+    }
+
+    /// Whether the move from `from` to `to` goes over the centre line of a **main** road, from one side of it to the
+    /// other. Asked where a building may go across a small road but over no main one; a landmark is the exception its
+    /// caller makes, not this.
+    #[must_use]
+    pub fn crosses_main_road(&self, from: Point, to: Point) -> bool {
+        self.crosses(from, to, |main| main)
+    }
+
+    /// Whether the move from `from` to `to` goes over the centre line of a road that `wanted` takes, from one side of
+    /// it to the other.
+    fn crosses(&self, from: Point, to: Point, wanted: impl Fn(bool) -> bool) -> bool {
         if !(usable(from) && usable(to)) {
             return false;
         }
@@ -407,10 +466,11 @@ impl Space {
         self.tree
             .locate_in_envelope_intersecting(area)
             .any(|found| {
-                let Some(&Part::Centre { a, b }) = self.parts.get(found.data) else {
+                let Some(&Part::Centre { a, b, main }) = self.parts.get(found.data) else {
                     return false;
                 };
-                side(a, b, from) * side(a, b, to) < 0.0
+                wanted(main)
+                    && side(a, b, from) * side(a, b, to) < 0.0
                     && side(from, to, a) * side(from, to, b) <= 0.0
             })
     }

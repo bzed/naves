@@ -73,7 +73,7 @@ fn no_section_without_buildings() {
         &mut s,
         vec![
             not_placed_of(7, DropReason::NoRoom, Some("Farm house")),
-            not_placed_of(8, DropReason::NotYet, None),
+            not_placed_of(8, DropReason::Density, None),
         ],
     );
     s.level(Key::Num7);
@@ -98,17 +98,16 @@ fn the_list_says_why() {
             not_placed_of(8, DropReason::NoHeight, None),
             not_placed_of(9, DropReason::NoModel, None),
             not_placed_of(10, DropReason::Density, None),
-            not_placed_of(11, DropReason::NotYet, None),
+            not_placed_of(11, DropReason::NoRoom, None),
         ],
     );
     open_the_section(&mut s);
     // each group with its words and how many it holds, in the order of the list
     for words in [
-        "No room, 1",
+        "No room, 2",
         "Ground too steep, 1",
         "No model of this kind, 1",
         "Left out by the density, 1",
-        "In villages and towns, not built yet, 1",
     ] {
         assert!(
             s.h.query_by_label(words).is_some(),
@@ -129,16 +128,16 @@ fn the_list_says_why() {
         s.h.query_by_label("Bring back way 7").is_some(),
         "the button that asks for it back"
     );
-    // the buildings of villages and towns are folded at the start: their rows are not laid out at all
+    // the buildings the density leaves out are folded at the start: their rows are not laid out at all
     assert!(
-        s.h.query_by_label("Bring back way 11").is_none(),
-        "the villages and towns are closed at the start"
+        s.h.query_by_label("Bring back way 10").is_none(),
+        "the buildings the density leaves out are closed at the start"
     );
-    s.h.get_by_role_and_label(Role::Button, "In villages and towns, not built yet, 1")
+    s.h.get_by_role_and_label(Role::Button, "Left out by the density, 1")
         .click();
     s.h.run_steps(3);
     assert!(
-        s.h.query_by_label("Bring back way 11").is_some(),
+        s.h.query_by_label("Bring back way 10").is_some(),
         "a click on the group opens it"
     );
     // a building that no model fits has a button that does nothing: a wish does not help it
@@ -276,12 +275,12 @@ fn a_list_of_thousands_lays_out_only_the_rows_in_view() {
     with_buildings(
         &mut s,
         (0..5000)
-            .map(|way| not_placed_of(way, DropReason::NotYet, None))
+            .map(|way| not_placed_of(way, DropReason::Density, None))
             .collect(),
     );
     open_the_section(&mut s);
     assert!(
-        s.h.query_by_label("In villages and towns, not built yet, 5000")
+        s.h.query_by_label("Left out by the density, 5000")
             .is_some(),
         "the group says how many it holds"
     );
@@ -292,7 +291,7 @@ fn a_list_of_thousands_lays_out_only_the_rows_in_view() {
         closed <= 2,
         "{closed} rows laid out while the group is closed"
     );
-    s.h.get_by_role_and_label(Role::Button, "In villages and towns, not built yet, 5000")
+    s.h.get_by_role_and_label(Role::Button, "Left out by the density, 5000")
         .click();
     s.h.run_steps(3);
     let open = rows_laid_out(&s);
@@ -318,7 +317,7 @@ fn picture_of_the_buildings_that_do_not_stand() {
                 not_placed_of(11, DropReason::NoModel, None),
                 "farm building",
             ),
-            meant_to_be(not_placed_of(12, DropReason::NotYet, None), "house"),
+            meant_to_be(not_placed_of(12, DropReason::Density, None), "house"),
         ],
     );
     open_the_section(&mut s);

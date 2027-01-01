@@ -1267,9 +1267,25 @@ impl<'a> Ground<'a> {
     /// `max_move_m` from the terrain (where a neighbour has already taken it further: further still) or further than
     /// [`SLOPE_REACH_M`] from the pad would change.
     pub fn seat(&self, parts: &[Placed], max_move_m: f64) -> Result<Seat, NoHeight> {
+        self.seat_with(parts, max_move_m, true)
+    }
+
+    /// [`Ground::seat`] without the early refusal of the ground that cannot change: the way it was before it, for the
+    /// tests that hold the two against each other.
+    #[cfg(test)]
+    fn seat_late(&self, parts: &[Placed], max_move_m: f64) -> Result<Seat, NoHeight> {
+        self.seat_with(parts, max_move_m, false)
+    }
+
+    /// The height for the parts of one building; with `early`, the ground that cannot change refuses before the mean and
+    /// the pads are worked out, which is the same answer as refusing after them.
+    fn seat_with(&self, parts: &[Placed], max_move_m: f64, early: bool) -> Result<Seat, NoHeight> {
         let grid = Grid::of(self.base).ok_or(NoHeight::Fixed)?;
         let shapes = Self::shapes(parts).ok_or(NoHeight::Fixed)?;
         if !shapes.iter().all(|s| grid.on_map(&s.outline)) {
+            return Err(NoHeight::Fixed);
+        }
+        if early && self.sealed_range(grid, &shapes).is_none() {
             return Err(NoHeight::Fixed);
         }
         let now = |v| self.now(v);
@@ -1307,6 +1323,29 @@ impl<'a> Ground<'a> {
             });
         }
         self.shape(grid, &shapes, mean, max_move_m)
+    }
+
+    /// The range the zero may take from the ground that cannot change alone: the cells under the parts whose every corner
+    /// is held to one height. `None` when that ground alone leaves no zero, which no mean and no pad can undo — the cells
+    /// are a part of what [`Ground::shape`] takes in, so the range is no wider than the one it ends with.
+    fn sealed_range(&self, grid: Grid, shapes: &[Shape]) -> Option<(f64, f64)> {
+        let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
+        for shape in shapes {
+            grid.cells(&shape.outline, 0.0, |cell| {
+                if !cell.iter().all(|&v| self.still(v)) {
+                    return;
+                }
+                let corner = grid.position(cell.first().copied().unwrap_or(0));
+                let inside = in_cell(&shape.outline, corner, grid.cell);
+                let (lowest, highest) = extremes(grid, self.base, &inside, &|v| self.now(v));
+                if !lowest.is_finite() || !highest.is_finite() {
+                    return;
+                }
+                low = low.max(highest - shape.bounds.up);
+                high = high.min(lowest + shape.bounds.down);
+            });
+        }
+        (low <= high + SAME_M).then_some((low, high))
     }
 
     /// The ranges of a building that leaves the ground as it is: each cell it stands on stays within the bounds, or,
@@ -1635,7 +1674,10 @@ pub fn check(hm: &Heightmap, parts: &[Placed], zero_m: f64) -> Option<GroundFaul
 
 #[cfg(test)]
 mod tests {
-    use super::{Point, distance, edges, hull, within_reach};
+    use super::super::{BuildingModel, Category, Shape, Style};
+    use super::{Ground, Placed, Point, distance, edges, hull, narrow, within_reach};
+    use crate::flat::Rect;
+    use crate::heightmap::Heightmap;
 
     /// The distance between two convex polygons, 0 where they overlap: the plain way, as it was, for
     /// [`within_reach`] to be held against.
@@ -1696,6 +1738,90 @@ mod tests {
                 .collect();
             hull(&points)
         }
+    }
+
+    /// A house of `long` x `wide` metres with a foundation `depth` deep.
+    fn house(long: f64, wide: f64, depth: f64) -> BuildingModel {
+        let (a, b) = (long / 2.0, wide / 2.0);
+        BuildingModel {
+            path: "a.p3d".to_string(),
+            shape: Shape {
+                rect: Rect {
+                    centre: (0.0, 0.0),
+                    along: (1.0, 0.0),
+                    half: (a, b),
+                },
+                outline: vec![(-a, -b), (a, -b), (a, b), (-a, b)],
+                height: 6.0,
+                depth,
+                floor: Some(0.6),
+                entrances: Vec::new(),
+                enterable: true,
+            },
+            category: Category::House,
+            style: Style::Any,
+            weight: 1.0,
+            storeys: 1,
+            palace: None,
+            usage: Vec::new(),
+            loot: false,
+            archive: "a.pbo".to_string(),
+        }
+    }
+
+    #[test]
+    fn the_early_refusal_answers_as_the_late_one() {
+        // ground with strips it holds, and houses all over it: refusing before the mean and the pads are worked out
+        // answers what refusing after them answered, value for value and reason for reason
+        let mut rolls = Rolls(11);
+        let size = 26_u32;
+        let cell = 8.0_f32;
+        let map = Heightmap {
+            size,
+            cell_m: cell,
+            h: (0..size * size)
+                .map(|_| narrow(12.0 * rolls.fraction()))
+                .collect(),
+        };
+        // the ground in two bands holds every vertex: a road and a water, to refuse a house on them
+        let fixed: Vec<bool> = (0..map.h.len())
+            .map(|v| {
+                let col = u32::try_from(v).unwrap_or(0) % size;
+                (8..11).contains(&col) || (17..19).contains(&col)
+            })
+            .collect();
+        let ground = Ground::new(&map, &fixed);
+        let models = [house(10.0, 8.0, 1.8), house(6.0, 5.0, 0.9)];
+        let (mut shaped, mut refused) = (0, 0);
+        for _ in 0..400 {
+            let model = models
+                .get(usize::try_from(rolls.below(2)).unwrap_or(0))
+                .unwrap_or(&models[0]);
+            let at = (
+                f64::from(cell) * f64::from(rolls.below(size - 2)),
+                f64::from(cell) * f64::from(rolls.below(size - 2)),
+            );
+            let parts = [Placed {
+                model,
+                at,
+                yaw: 0.3 * f64::from(rolls.below(10)),
+            }];
+            let early = ground.seat(&parts, 2.5);
+            let late = ground.seat_late(&parts, 2.5);
+            match (early, late) {
+                (Ok(one), Ok(other)) => {
+                    shaped += usize::from(one.shaped);
+                    assert_eq!(one, other, "the seat at {at:?} is the same");
+                }
+                (Err(one), Err(other)) => {
+                    refused += 1;
+                    assert_eq!(one, other, "the reason at {at:?} is the same");
+                }
+                (one, other) => panic!("the answer at {at:?}: {one:?} against {other:?}"),
+            }
+        }
+        assert!(shaped > 0, "no house of the run was shaped");
+        assert!(refused > 0, "no house of the run was refused");
     }
 
     #[test]

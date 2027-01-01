@@ -2343,6 +2343,7 @@ fn generate_for_build(
         tools,
         stages,
         None,
+        None,
         without,
         stop,
         progress,

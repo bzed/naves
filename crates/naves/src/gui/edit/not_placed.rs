@@ -41,7 +41,7 @@ const UNDO: &str = "Undo";
 const WANTED: &str = "Wanted";
 /// The reasons the list groups the buildings by, in the order it shows them: the reason, the words of its group, and
 /// the words of a row of it that is wanted back and was placed nowhere all the same.
-const GROUPS: [(DropReason, &str, &str); 5] = [
+const GROUPS: [(DropReason, &str, &str); 4] = [
     (DropReason::NoRoom, "No room", "still no room"),
     (DropReason::NoHeight, "Ground too steep", "still too steep"),
     (
@@ -53,11 +53,6 @@ const GROUPS: [(DropReason, &str, &str); 5] = [
         DropReason::Density,
         "Left out by the density",
         "still left out",
-    ),
-    (
-        DropReason::NotYet,
-        "In villages and towns, not built yet",
-        "not built yet",
     ),
 ];
 
@@ -160,7 +155,7 @@ fn act(app: &mut NavesApp, stage: &BuildingStage, action: Action) {
 }
 
 /// The rows of the list: each group that has buildings, with its buildings while it is open.
-fn rows(stage: &BuildingStage, open: [bool; 5]) -> Vec<Row> {
+fn rows(stage: &BuildingStage, open: [bool; 4]) -> Vec<Row> {
     let mut rows = Vec::new();
     for (group, (reason, _, _)) in GROUPS.iter().enumerate() {
         let count = stage
@@ -207,7 +202,6 @@ fn list(ui: &mut egui::Ui, stage: &BuildingStage, wished: &BTreeSet<BuildingId>)
         is_open(ui, 1),
         is_open(ui, 2),
         is_open(ui, 3),
-        is_open(ui, 4),
     ];
     let rows = rows(stage, open);
     if rows.is_empty() {
@@ -268,12 +262,12 @@ pub(crate) fn laid_out() -> egui::Id {
     egui::Id::unique(("objects-not-placed", "rows laid out"))
 }
 
-/// Whether the group at `group` is open. The buildings of villages and towns are closed at the start, since a map has
-/// thousands of them; the other groups have a handful and are open.
+/// Whether the group at `group` is open. The buildings the density leaves out are closed at the start, since a map has
+/// thousands of them, above all in its villages and towns; the other groups have a handful and are open.
 fn is_open(ui: &egui::Ui, group: usize) -> bool {
     let start = GROUPS
         .get(group)
-        .is_some_and(|(reason, _, _)| !matches!(reason, DropReason::NotYet));
+        .is_some_and(|(reason, _, _)| !matches!(reason, DropReason::Density));
     let id = fold_id(group);
     ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(start)
 }
@@ -545,19 +539,19 @@ mod tests {
     fn only_the_rows_in_view_are_laid_out() {
         let stage = stage_of(
             (0..5000)
-                .map(|way| not_placed_of(way, DropReason::NotYet, None))
+                .map(|way| not_placed_of(way, DropReason::Density, None))
                 .collect(),
         );
-        let folded = rows(&stage, [true, true, true, true, false]);
-        // the group of the villages and towns is closed: the rows are its own one and nothing of its buildings
+        let folded = rows(&stage, [true, true, true, false]);
+        // the group of the buildings the density leaves out is closed: the rows are its own one and nothing of them
         assert_eq!(
             folded,
             vec![Row::Group {
-                group: 4,
+                group: 3,
                 count: 5000
             }]
         );
-        let open = rows(&stage, [true, true, true, true, true]);
+        let open = rows(&stage, [true, true, true, true]);
         assert_eq!(open.len(), 5001);
         let offsets = offsets(&open);
         let shown = palette_list::visible_range(&offsets, 0.0, LIST_PX);
