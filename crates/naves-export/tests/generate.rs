@@ -15,13 +15,14 @@ use common::{
     MAP_M, Ways, assert_golden, copy_dir, golden_text, project, project_full, project_village,
     project_water, project_with, quiet, setup, stages, tree,
 };
+use naves_core::buildings::network::{Extent, RoadChanges, RoadRule, StretchChange};
 use naves_core::catalog::Family;
 use naves_core::edits::{By, ElementId, WayAction, WayEdit, WayEdits};
 use naves_core::features::{FeatureKind, SMALL_STREETS_ENABLED};
 use naves_core::project::Project;
 use naves_core::rail::RAIL_ENABLED;
 use naves_export::build::build_with;
-use naves_export::generate::{Stages, StreetPieces, generate_with};
+use naves_export::generate::{Stages, StreetPieces, generate_changed, generate_with};
 
 #[test]
 fn the_default_follows_the_constant() {
@@ -186,6 +187,47 @@ fn the_small_streets_are_laid_with_the_brown_pieces_and_need_no_grey_ones() {
     let without = build();
     assert_eq!(out.objects, without.objects);
     assert!(!without.warnings.iter().any(|w| w.contains("grey")));
+}
+
+#[test]
+fn the_map_a_plan_is_placed_on_has_the_roads_as_the_plan_leaves_them() {
+    let (_dir, env, proj) = setup();
+    let p = project_village(&proj);
+    let stages = Stages {
+        keep_surroundings: true,
+        ..with_small_streets()
+    };
+    // whether the map as built has the far street: in the graph it was placed from, and in what a building keeps off
+    let has_far = |out: &naves_export::generate::Generated| {
+        let graph = out.road_graph.as_ref().unwrap();
+        let line = out.surroundings.as_ref().unwrap().lines.iter();
+        (
+            graph.stretches.iter().any(|s| s.ways == [702]),
+            line.filter(|l| l.id.starts_with("osm/way/702"))
+                .any(|l| !l.built.is_empty()),
+        )
+    };
+    let full = generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap();
+    assert_eq!(has_far(&full), (true, true));
+    let gone = StretchChange {
+        extent: Some((RoadRule::StreetNet, Extent::Remove)),
+        ..StretchChange::default()
+    };
+    let graph = full.road_graph.as_ref().unwrap();
+    let changes = RoadChanges {
+        stretches: (graph.stretches.iter())
+            .filter(|s| s.ways == [702])
+            .map(|s| (s.id.clone(), gone.clone()))
+            .collect(),
+        ..RoadChanges::default()
+    };
+    let planned = generate_changed(&proj, &p, &env.tools(), stages, &changes, &quiet).unwrap();
+    assert_eq!(has_far(&planned), (false, false));
+    assert!(planned.objects.len() < full.objects.len());
+    // a plan that changes nothing leaves the map as it is
+    let none = RoadChanges::default();
+    let same = generate_changed(&proj, &p, &env.tools(), stages, &none, &quiet).unwrap();
+    assert_eq!(same.objects, full.objects);
 }
 
 /// The names of the road pieces of a build.

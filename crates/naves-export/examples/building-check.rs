@@ -181,7 +181,9 @@ use naves_core::surround::{
 };
 use naves_core::validate::{Rule, Violation};
 use naves_export::building_catalog::BuildingCatalog;
-use naves_export::generate::{BuiltSpan, Generated, Stages, StreetPieces, generate_with};
+use naves_export::generate::{
+    BuiltSpan, Generated, Stages, StreetPieces, generate_changed, generate_with,
+};
 use naves_export::tools::Tools;
 use naves_formats::osm::OsmData;
 
@@ -5739,11 +5741,6 @@ fn judge_with(dir: &Path, pictures: Option<&Path>, which: Which) -> Result<()> {
         keep_surroundings: true,
         ..Stages::NO_PLANTS
     };
-    eprintln!("building the map, without the buildings");
-    let started = Instant::now();
-    let out = generate_with(dir, &project, &tools, stages, &|_| {})?;
-    println!("map built in {:.0} s", started.elapsed().as_secs_f64());
-    let around = out.surroundings.as_ref().ok_or("no surroundings")?;
     let catalog = BuildingCatalog::open(&tools.dayz_server, &tools.cache_dir)?;
     let models = catalog.models();
     // no building of this map is edited by hand: the figures are those of the rules alone
@@ -5790,6 +5787,12 @@ fn judge_with(dir: &Path, pictures: Option<&Path>, which: Which) -> Result<()> {
         (Which::Study, Some(one)) => one,
         _ => &density_plan,
     };
+    // the roads as this plan leaves them: a map with every road would hold the houses off streets that are not there
+    eprintln!("building the map with the roads of the plan, without the buildings");
+    let started = Instant::now();
+    let out = generate_changed(dir, &project, &tools, stages, &plan.changes, &|_| {})?;
+    println!("map built in {:.0} s", started.elapsed().as_secs_f64());
+    let around = out.surroundings.as_ref().ok_or("no surroundings")?;
     let sites = &inputs.read.sites;
     let index: BTreeMap<BuildingId, usize> = sites
         .iter()

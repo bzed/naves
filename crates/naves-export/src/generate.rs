@@ -661,6 +661,9 @@ pub struct Generated {
     /// The map as built before the power lines, with the lines of OpenStreetMap; `None` unless
     /// [`Stages::keep_surroundings`] is on.
     pub surroundings: Option<Surroundings>,
+    /// The road graph the roads were placed from: after the changes of the buildings and the clean-up, so what is joined
+    /// to what as built. `None` unless [`Stages::keep_surroundings`] is on.
+    pub road_graph: Option<RoadGraph>,
 }
 
 /// The roads of a project: nothing when it has none.
@@ -11603,6 +11606,36 @@ pub fn generate_with(
     generate_from(project_dir, project, tools, stages, None, progress)
 }
 
+/// [`generate_with`] with `changes` made on the roads and driveways, as the building stage would make them, but without the
+/// buildings: the map a plan of the buildings is placed on ([`naves_core::buildings::place`]), for tools that measure
+/// one. With the building stage on, what its own plan says of a road comes first.
+///
+/// # Errors
+/// As [`generate`].
+pub fn generate_changed(
+    project_dir: &Path,
+    project: &Project,
+    tools: &Tools,
+    stages: Stages,
+    changes: &RoadChanges,
+    progress: &dyn Fn(&str),
+) -> Result<Generated, BuildError> {
+    let thread_count = crate::threads::threads(stages.threads, &|key| std::env::var_os(key))?;
+    crate::threads::in_pool_with_progress(thread_count, progress, |report| {
+        generate_in_pool(
+            project_dir,
+            project,
+            tools,
+            stages,
+            None,
+            Some(changes),
+            WithoutPlants::LeaveOut,
+            &Stop::NEVER,
+            report,
+        )
+    })?
+}
+
 /// [`generate_with`] with the source layer already read: with `Some(source)` the extract and the edits are not read
 /// again (the editor has them), with `None` they are read from `project_dir`. This is the one pipeline.
 ///
@@ -11644,6 +11677,7 @@ pub fn generate_until(
             tools,
             stages,
             source,
+            None,
             without,
             stop,
             report,
@@ -11662,6 +11696,7 @@ pub(crate) fn generate_in_pool(
     tools: &Tools,
     stages: Stages,
     source: Option<Source>,
+    given: Option<&RoadChanges>,
     without: WithoutPlants,
     stop: &Stop,
     progress: &dyn Fn(&str),
@@ -11822,6 +11857,11 @@ pub(crate) fn generate_in_pool(
         });
         cut_driveways(&mut read.features, &read.changes);
         plan = Some(made);
+    }
+    // the changes of a plan that is placed by the caller ([`generate_changed`])
+    if let Some(changes) = given {
+        read.changes.merge(changes);
+        cut_driveways(&mut read.features, changes);
     }
     // the ground edits come before the roads, which are fitted on that ground and do not change those shapes
     let way_exists = |id: ElementId| id.raw().is_some_and(|raw| read.way_ids.contains(&raw));
@@ -12425,6 +12465,7 @@ pub(crate) fn generate_in_pool(
     // the map as built, for the power lines and the plants: with the buildings that stand in it, which keep their own
     // ground free and are in the way of the poles, so it is made after them
     let surroundings = around.clone().filter(|_| stages.keep_surroundings);
+    let road_graph = stages.keep_surroundings.then(|| roads.graph.clone());
     // the power lines: poles on the finished terrain, then the strips of their lines as built
     let power = if let Some(around) = around.as_mut().filter(|_| stages.power) {
         // its time, which `building-check walls` reads beside the findings of the wires
@@ -13179,6 +13220,7 @@ pub(crate) fn generate_in_pool(
         vegetation,
         vegetation_heights,
         surroundings,
+        road_graph,
         vegetation_tilts,
         vegetation_report,
         water_report,
