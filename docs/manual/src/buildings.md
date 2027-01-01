@@ -74,7 +74,7 @@ single small town house.
 
 ## Where it stands
 
-A building stands as near to its place on the map as it can, **at most 60 m away**, a landmark at most 40 m. It moves
+A building stands as near to its place on the map as it can, **at most 60 m away**, a landmark no further. It moves
 only as far as it must: buildings push each other apart before one of them is dropped, and what is left of a conflict
 goes by importance, the less important building first. It stays on its own side of a road, but for two exceptions. A
 **landmark** for which nothing on its own side takes it, with none of its smaller models either, takes the nearest free
@@ -179,8 +179,8 @@ The report lists them under `buildings.dropped_buildings`, one id and reason per
 **To get one back**, ask for it in `edits/objects.toml` with its id: `building/way/<number>/0`, the number from its
 address on openstreetmap.org. One wish per building, and the building then counts like a landmark: it is tried first,
 its ground may be shaped by up to 4 m, and it is built in a village or a town too. It is placed at most 60 m from its
-place, as far as a building that was not dropped; a landmark of its own keeps its 40 m, wished for or not. The report
-and the findings write an id as `way/1234`; the wish needs it as `building/way/1234/0`.
+place, as far as a building that was not dropped; a landmark keeps its 4 m of shaped ground, wished for or not. The
+report and the findings write an id as `way/1234`; the wish needs it as `building/way/1234/0`.
 
 ```toml
 # a house of OpenStreetMap that the plan dropped, asked for again
