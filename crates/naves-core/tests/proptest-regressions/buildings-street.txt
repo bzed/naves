@@ -7,3 +7,4 @@
 #
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
+cc cf20809e14a02fb6857095fcafe511f713b3e75f62f75e6ae87fd60f8b53c6e7 # shrinks to bends = [0.0, 0.0], wishes = [10.0], slope = 0.0, walls = []

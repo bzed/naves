@@ -45,7 +45,7 @@ pub use face::{
 pub use findings::{FindingsInput, findings, kind_words};
 pub use ground::{
     EarthReport, Ground, GroundFault, MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, PAD_M, Placed,
-    ROAD_HOLD_M, SLOPE, SLOPE_REACH_M, Seat, check, held_ground, move_max_m, pads_moved,
+    ROAD_HOLD_M, SEA_M, SLOPE, SLOPE_REACH_M, Seat, check, held_ground, move_max_m, pads_moved,
 };
 pub use group::{GROUP_M, Group, GroupKind, Role, apart_m, groups, groups_at, roles};
 pub use models::{

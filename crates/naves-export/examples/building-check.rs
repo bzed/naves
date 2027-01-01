@@ -944,7 +944,7 @@ struct Tally {
     unshaped: usize,
     shaped: usize,
     without: usize,
-    /// By [`NoHeight`]: refused, of those stand moved, of the rest stand with another model.
+    /// By [`NoHeight`], the sea with the fixed ground: refused, of those stand moved, of the rest stand with another model.
     too_much: [usize; 3],
     fixed: [usize; 3],
     step_m: f64,
@@ -1133,7 +1133,7 @@ fn heights(dir: &Path) -> Result<()> {
         let (moved, other) = elsewhere(&ground, site, model, &set);
         let counts = match why {
             NoHeight::TooMuchEarth => &mut tally.too_much,
-            NoHeight::Fixed => &mut tally.fixed,
+            NoHeight::Fixed | NoHeight::Sea => &mut tally.fixed,
         };
         for (count, add) in counts.iter_mut().zip([true, moved, other]) {
             *count += usize::from(add);
@@ -4098,7 +4098,10 @@ fn town_heights(dir: &Path, pictures: Option<&Path>) -> Result<()> {
     let mut at_nearest = [0_usize; 2];
     for b in &without {
         let has = |what: NoHeight| b.why.iter().flatten().any(|reason| *reason == what);
-        match (has(NoHeight::Fixed), has(NoHeight::TooMuchEarth)) {
+        match (
+            has(NoHeight::Fixed) || has(NoHeight::Sea),
+            has(NoHeight::TooMuchEarth),
+        ) {
             (true, true) => both += 1,
             (true, false) => fixed += 1,
             (false, true) => too_much += 1,
@@ -4137,6 +4140,7 @@ fn town_heights(dir: &Path, pictures: Option<&Path>) -> Result<()> {
                 .collect();
             let why = match b.why.first().copied().flatten() {
                 Some(NoHeight::Fixed) => "fixed",
+                Some(NoHeight::Sea) => "sea",
                 Some(NoHeight::TooMuchEarth) => "too_much_earth",
                 None => "seat",
             };

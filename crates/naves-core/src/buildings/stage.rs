@@ -272,9 +272,7 @@ fn put_buildings(
                 }];
                 // it is never dropped: where no height satisfies the bounds, it stands just high enough that no ground
                 // shows inside (design 6.9)
-                let seat = ground
-                    .seat(&parts, MOVE_MAX_LANDMARK_M)
-                    .unwrap_or_else(|_| ground.seat_anyway(&parts));
+                let seat = ground.seat_anyway(&parts);
                 let outline = footprint(shape, centre, put.yaw);
                 space.take(outline, &fronts(shape, centre, put.yaw), false);
                 ground.take(&seat);

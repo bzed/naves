@@ -53,6 +53,11 @@
 //! A palace is several models ([`Placed`]) with one zero: the bounds are those of all parts at once, and the floor
 //! wins across them, so `down` is at least 0.1 less the smallest `up` of all.
 //!
+//! # The sea
+//!
+//! The game's sea lies at 0 m on every map. Where tide and waves reach the ground under a building ([`SEA_M`]), it has
+//! [`NoHeight::Sea`]; what the user put there stands all the same.
+//!
 //! # The edge and no data
 //!
 //! A building whose outline reaches off the map, or that stands on a vertex without data (NaN, infinite), has
@@ -274,6 +279,9 @@ pub fn move_max_m(landmark: bool, by_user: bool) -> f64 {
     }
 }
 
+/// How high the sea reaches, in the map's metres: the tide (`MaxTide`, 1.5) and a wave on it (`MaxWave`, 0.25) of the
+/// game's `CAWorld`, which every world inherits. The game's sea lies at 0 m on all of them, whatever the map shows there.
+pub const SEA_M: f64 = 1.75;
 /// The steepest slope of the ground back to the terrain, rise per metre.
 pub const SLOPE: f64 = 1.0 / 1.5;
 /// How far from the pad the ground may be shaped, in map metres. The slope back to the terrain rises or falls by
@@ -348,6 +356,8 @@ pub enum NoHeight {
     Fixed,
     /// Free ground would be cut or filled too much.
     TooMuchEarth,
+    /// The sea reaches the ground there ([`SEA_M`]).
+    Sea,
 }
 
 /// What is wrong with a building on the finished terrain.
@@ -1265,9 +1275,24 @@ impl<'a> Ground<'a> {
     ///
     /// [`NoHeight`] when held ground or a neighbour is in the way, or a free vertex would end further than
     /// `max_move_m` from the terrain (where a neighbour has already taken it further: further still) or further than
-    /// [`SLOPE_REACH_M`] from the pad would change.
+    /// [`SLOPE_REACH_M`] from the pad would change. [`NoHeight::Sea`] where the sea reaches the ground under it.
     pub fn seat(&self, parts: &[Placed], max_move_m: f64) -> Result<Seat, NoHeight> {
-        self.seat_with(parts, max_move_m, true)
+        let seat = self.seat_with(parts, max_move_m, true)?;
+        if self.in_the_sea(parts) {
+            return Err(NoHeight::Sea);
+        }
+        Ok(seat)
+    }
+
+    /// Whether the sea reaches the ground under one of the parts, by [`SEA_M`].
+    fn in_the_sea(&self, parts: &[Placed]) -> bool {
+        let (Some(grid), Some(shapes)) = (Grid::of(self.base), Self::shapes(parts)) else {
+            return false;
+        };
+        let now = |v| self.now(v);
+        shapes
+            .iter()
+            .any(|shape| extremes(grid, self.base, &shape.outline, &now).0 < SEA_M)
     }
 
     /// [`Ground::seat`] without the early refusal of the ground that cannot change: the way it was before it, for the
@@ -1537,10 +1562,10 @@ impl<'a> Ground<'a> {
     /// For what the user put there: never fails. Its free ground is shaped as for a landmark, by at most
     /// [`MOVE_MAX_LANDMARK_M`]. Where no height satisfies the bounds within that, it stands just high enough that no
     /// ground shows inside and the ground stays as it is: `shaped` is false, and `step_m` and `gap_m` tell the step at
-    /// the doors and the foundation in the air. Without data there the zero is 0.
+    /// the doors and the foundation in the air. Without data there the zero is 0. The sea keeps nothing of the user's away.
     #[must_use]
     pub fn seat_anyway(&self, parts: &[Placed]) -> Seat {
-        self.seat(parts, MOVE_MAX_LANDMARK_M)
+        self.seat_with(parts, MOVE_MAX_LANDMARK_M, true)
             .unwrap_or_else(|_| self.seat_as_it_is(parts))
     }
 
