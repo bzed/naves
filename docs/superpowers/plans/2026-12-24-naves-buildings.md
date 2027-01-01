@@ -1067,6 +1067,12 @@ Rule 6.1 (`street_apart`) is replaced by Task 21f; the dead ends and the paths b
 - [x] **Step 4:** `judge` prints the spread of the street metres over all places, what alone is too much in a place over 1.25 times, loose streets and buildings over a road as built, ordinary houses in a yard, and
   the reserve; `--place <name>` names the places to draw.
 
+- [x] **Step 5:** general, not the example's: no names, places or ids in the code; the shapes of step 3; plans of a second region (the foreland at Traunstein, 357 places) and of the example at 1:3, 1:1.5
+  and 1:1, where nothing changes; every tried constant a quarter smaller and larger on both regions. Found that way and repaired: an isolated track or aisle at the edge of a place (`Town::nowhere`), a
+  bridge whose only street went (`Net::drop_empty_decks`), and four constants without an effect, which are out.
+
+Open, for the maintainer: 59 of the example's 89 villages get no street for their houses, because at 1:2 their through road alone is more than 1.15 times reality (note, section 6.3).
+
 Replaced and gone: `apart_streets` (`STREET_APART_M`) with the landmark's second reach, the widened `take_closer`, and the study of Task 21e (`grown.rs`, `building-check street-net`).
 
 ---
