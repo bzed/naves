@@ -319,7 +319,8 @@ On the roads, rails and water as built. In this order, each group for itself; wh
 (`BuiltLine`). Where nothing was built of a street, its buildings go to the nearest built road within 40 m, on the side they are on, else to the yard. The fronts are cut at the junctions as built.
 
 **What every building owes the road.** A house of a side and a point of interest wish at their own place moved by
-`Front::moved` at their foot, so that what stood beside the road as planned stands beside the road as built; a building
+`Front::moved` at their foot, so that what stood beside the road as planned stands beside the road as built, and so does a
+single building that stands at a road (rule 3); a farm stays where it is, as its yard is one thing, and a building
 without a foot, or whose side has no front, is not moved. `moved_m` of what stands counts from that wish, not from the
 place on the map.
 
@@ -355,7 +356,43 @@ What step 2 leaves open, `buildings/rows.rs` decides so:
   the reserve, on their own side first and then on all sides of the group, the smallest house first, as long as the ground lasts. One that is no smaller than another the same side refused within 45 m is not tried. They are
   placed like every other house of a row, and a house they stand for is reported as dropped all the same.
 
-3. **Singles, farms and hamlets**: spread as in the study. Buildings push each other apart and obstacles push them, up to 60 m from their place (Ruling 66: 81 % of the farm buildings stand instead of 67 % at 30 m). They stay on
+3. **Singles, farms and hamlets**: at their road, else spread as in the study. **A building that stands at a road in
+   reality stands at a road in the game** (Task 22a, the maintainer: single houses with their own driveway stood in the
+   field next to it):
+   - **At a road** is one whose wall is at most 10 real metres from the edge of a road, the most a row leaves (rule 2): its
+     real distance is then one the rules of a row can keep. The plan gives it a foot like the house of a street. Where the
+     plan took that road, or nothing was built of it, its foot is on the nearest one that is there within its reach.
+   - **A single building goes along its road first**: on its own side, at its real distance held to the bounds of a row,
+     the nearest to its foot first, up to 60 m, in steps of 2 m along the road and away from it, then as its stand-ins. Where
+     its road **ends** (a node of one stretch), the places round that end count as well, from beside the road on its own
+     side to beside it on the other; a house that stands beyond the end is tried round the end first and then back along
+     the road. Two singles in one group: the more important first.
+   - **A farm keeps its yard**: its buildings are spread first, and only one that finds no place goes along its road.
+     Farms along their roads first were measured too: 12 more of their 1440 buildings stand in Berchtesgaden and 63
+     instead of 76 stand over 10 m too far off, which is not worth taking the yards apart.
+   - **Where it is spread, near a road counts**: a place costs the metres from the wish and two more for every metre that it is
+     further from every road than in reality. **A place more than 10 m further off than in reality is none**, but for one no
+     further from a road than its own place on the map: a building that only has such places is dropped, for want of room.
+     A landmark has no limit; a point of interest keeps its rules and its order, and only the cost counts for it. A
+     building at no road is spread as before, and a building the user put is never touched.
+
+   The limit was decided by measurement (Berchtesgaden at 1:2, 3783 chosen; wall to the nearest road as built, against the
+   distance in reality, of the buildings that stand and have a road within 15 real metres):
+
+   | | stand | singles over 10 m / 20 m too far | of farms over 10 m / 20 m |
+   |---|---|---|---|
+   | before, no road in the search | 3188 | 122 / 44 | 250 / 112 |
+   | along the road, no limit | 3198 | 83 / 33 | 211 / 97 |
+   | limit 20 m | 3157 | 68 / 10 | 161 / 30 |
+   | **limit 10 m** | **3112** | **34 / 5** | **76 / 15** |
+   | limit 5 m | 3057 | 23 / 5 | 37 / 15 |
+
+   Without a limit most of the fault stays, as a house that finds no place near its road finds one in the field. 10 m costs 2.4 % of the
+   standing buildings; 5 m costs as much again and mends much less. What is left over 20 m are landmarks, buildings whose
+   road was not built near them, which stand near their real place, and buildings a little further from their road than *at a road* means.
+   The weight of the metre off the road (1, 2 or 4) changes next to nothing.
+
+   **The spreading.** Buildings push each other apart and obstacles push them, up to 60 m from their place (Ruling 66: 81 % of the farm buildings stand instead of 67 % at 30 m). They stay on
    their own side of a road, but for the two exceptions below. A landmark for which no place on its own side is found, with none of the models it may stand as, takes the nearest place within its
    reach across **any** road, a main one too, before the other buildings of its group are placed and would take that ground. So does one that has a place on its own side only as a smaller model: it takes that place first (without this the palace of Berchtesgaden lost all its places to less important buildings). Of the conflicts that are left the less important building goes, and the step repeats until none is left. A place where the ground takes no
    building (6.8) counts as taken: the building goes to the nearest free place where it stands. A building that goes tries its wish and the rings around it once more on

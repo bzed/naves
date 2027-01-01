@@ -7,8 +7,9 @@
 //! The buildings the user put come first, by id: they stand exactly where the user put them, the ground under them is
 //! shaped up to a landmark's earth, and they are obstacles for all that follows. Then the **points of interest** of every
 //! village and town, group by group in the order of the lowest id, each wish moved with its road: a house of an early
-//! group must not take the ground a church of a later one needs. Then the groups in that order: a single building and a
-//! farm with [`place_group`] each, and a village or a town in three steps — [`place_side`] for the houses beside its
+//! group must not take the ground a church of a later one needs. Then the groups in that order: a single building along
+//! the road it stands at in reality ([`place_one`]) and, where it stands at none or finds no place there, with
+//! [`place_group`]; a farm the other way round, as its yard keeps its shape; and a village or a town in three steps — [`place_side`] for the houses beside its
 //! streets, [`place_group`] for what stands in its yard, and [`place_group`] once more for its outbuildings, each behind
 //! the main building it belongs to (design 6.7, rules 2 and 4). What one group takes is an obstacle for the next.
 //!
@@ -19,7 +20,7 @@
 //! A building the user put with a model that is not in the catalogue is no building of ours: it stands as the game's
 //! own object, at the height of the terrain there, and nothing of the ground changes under it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::face::{best_yaw, centre_at, footprint, fronts};
 use super::ground::{
@@ -29,11 +30,11 @@ use super::models::ModelSet;
 use super::place::{Behind, Build, Built, GroupItem, NoPlace, last_resort, place_group};
 use super::plan::{BuildingPlan, Chosen, DropReason, Put};
 use super::read::ReadSites;
-use super::rows::front;
-use super::sides::{Foot, SideId};
+use super::rows::{AWAY_MAX_M, Front, front, front_of_one};
+use super::sides::{Foot, SideId, Streets};
 use super::space::{Obstacle, Space, radius};
-use super::spread::{Item, LEFT_M, OVERLAP_M2, worth};
-use super::street::{HouseWish, SideHouse, place_side};
+use super::spread::{Item, LEFT_M, NearRoad, OVERLAP_M2, worth};
+use super::street::{HouseWish, SideHouse, place_one, place_side};
 use super::{BuildingId, BuildingModel, Category, GroupKind, Role, Shape, Site};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
@@ -53,6 +54,11 @@ use std::time::Instant;
 /// 81 % of the farm buildings stand, at 30 m 67 % (Task 12b). A landmark had 40 m of its own until Task 19b, fix round
 /// 1: one reach for every building is simpler, and spreading is what the maintainer wants.
 pub const REACH_M: f64 = 60.0;
+/// A single building or one of a farm that stands at a road in reality is dropped rather than placed more than this much
+/// further from every road than in reality, in map metres (design 6.7, rule 3). The limit is what keeps houses out of the
+/// fields, more than any preference does: without it nearly three times as many stand that far off. It costs about 2 %
+/// of the standing buildings (Task 22a).
+const OFF_ROAD_MAX_M: f64 = 10.0;
 /// Roads further than this, in map metres, do not say which way a building faces.
 const FACE_ROAD_M: f64 = 60.0;
 /// A square of this side stands for a model of the game that is no building of the catalogue: as an obstacle, and as
@@ -797,6 +803,7 @@ fn group_plan<'a>(
                     reach_m: REACH_M,
                     worth: worth(site.area_m2, landmark, is_farm_house(kind, chosen.category)),
                     row_house: chosen.category == Category::RowHouse,
+                    road: None,
                 },
                 wall: site.rect,
                 road,
@@ -847,6 +854,116 @@ fn stood_put(site: &Site, chosen: &Chosen<'_>, roads: &RoadNear) -> Option<Stand
         front: roads.way_to(centre).map(|road| wall_towards(&rect, road)),
         real: site.rect.centre,
     })
+}
+
+/// The roads that single buildings and the buildings of farms stand at in reality, as they were built.
+struct Roadside<'s, 'a> {
+    input: &'s PlaceInput<'a>,
+    streets: Streets<'s>,
+    stretches: &'s Stretches<'a>,
+    /// How many roads meet at each node: at one of a single road that road ends.
+    at_node: BTreeMap<i64, usize>,
+    /// The sides asked for so far: many buildings stand at one road.
+    fronts: BTreeMap<SideId, Option<Front>>,
+}
+
+/// A building of a group at the road it stands at in reality.
+struct AtRoad {
+    foot: Foot,
+    /// Its place on the map, moved with its road.
+    wish: Point,
+}
+
+impl<'s, 'a> Roadside<'s, 'a> {
+    fn new(input: &'s PlaceInput<'a>, stretches: &'s Stretches<'a>) -> Roadside<'s, 'a> {
+        let mut at_node: BTreeMap<i64, usize> = BTreeMap::new();
+        for stretch in &input.graph.stretches {
+            for node in [stretch.start, stretch.end] {
+                *at_node.entry(node).or_default() += 1;
+            }
+        }
+        Roadside {
+            input,
+            streets: Streets::new(input.graph, input.scale),
+            stretches,
+            at_node,
+            fronts: BTreeMap::new(),
+        }
+    }
+
+    /// The front of `side` as built, `None` where nothing of its road was built.
+    fn front(&mut self, side: &SideId) -> Option<&Front> {
+        if !self.fronts.contains_key(side) {
+            let front = stretch_of(self.stretches, side).and_then(|stretch| {
+                let ends = |node: i64| self.at_node.get(&node) == Some(&1);
+                let free = (ends(stretch.start), ends(stretch.end));
+                front_of_one(side, stretch, self.input.followers, free)
+            });
+            self.fronts.insert(side.clone(), front);
+        }
+        self.fronts.get(side).and_then(Option::as_ref)
+    }
+
+    /// The side of the road that `part` stands at, as the plan says, or of the nearest one that was built where nothing was
+    /// built of that.
+    fn foot(&mut self, part: &Part<'a>) -> Option<Foot> {
+        let own = part.foot.as_ref()?;
+        let site = self.input.sites.sites.get(part.site)?;
+        let mut foot = own.clone();
+        let mut not: BTreeSet<String> = BTreeSet::new();
+        while self.front(&foot.side).is_none() {
+            not.insert(foot.side.stretch);
+            let reach_m = REACH_M / self.input.scale.horizontal;
+            foot = self.streets.foot_of(own, site, reach_m, &not)?;
+        }
+        Some(foot)
+    }
+
+    /// Where `part` stands at a road in reality, with what its item says of that road; `None` for one that stands at none,
+    /// or where no road was built near it.
+    fn of(&mut self, part: &Part<'a>) -> Option<(AtRoad, NearRoad)> {
+        let foot = self.foot(part)?;
+        let front = self.front(&foot.side)?;
+        let own = part.item.item.wish.centre;
+        let moved = front.moved(foot.along_m).unwrap_or((0.0, 0.0));
+        let road = NearRoad {
+            wall_m: front.half_m() + foot.away_m.clamp(front.away_min_m(), AWAY_MAX_M),
+            most_m: if part.item.landmark {
+                f64::INFINITY
+            } else {
+                OFF_ROAD_MAX_M
+            },
+        };
+        let wish = (own.0 + moved.0, own.1 + moved.1);
+        Some((AtRoad { foot, wish }, road))
+    }
+
+    /// Places an ordinary building of one model along the road it stands at ([`place_one`]); a point of interest keeps
+    /// the rules it has, and has no place here.
+    fn place(
+        &mut self,
+        part: &Part<'a>,
+        at: &AtRoad,
+        space: &mut Space,
+        ground: &mut Ground<'_>,
+        set: &ModelSet<'a>,
+    ) -> Option<Build<'a>> {
+        let model = part.model().filter(|_| !part.point_of_interest())?;
+        let front = self.front(&at.foot.side)?;
+        let house = SideHouse {
+            house: HouseWish {
+                along_m: at.foot.along_m,
+                away_m: at.foot.away_m,
+                wall: part.item.wall,
+                worth: part.item.item.worth,
+                row_house: part.item.item.row_house,
+            },
+            model,
+            max_move_m: part.item.max_move_m,
+        };
+        let build = place_one(&house, at.wish, front, space, ground, set);
+        matches!(build, Build::Stands { .. }).then_some(build)
+    }
 }
 
 /// The sides of the streets of one village or town while its houses are placed at them.
@@ -993,6 +1110,83 @@ impl<'a> SideRow<'_, '_, 'a> {
     }
 }
 
+/// Places a single building, two that stand together, or a farm (design 6.7, rule 3), with what each of them wished.
+///
+/// A building that stands at a road in reality belongs to that road. A single one is placed along it first, the more
+/// important first, and only what finds no place there is spread around its own. The buildings of a farm are spread first,
+/// as they keep the shape of their yard, and only the ones that find no place near a road so are placed along it.
+fn place_small<'a>(
+    plan: &GroupPlan<'a>,
+    roadside: &mut Roadside<'_, 'a>,
+    roads: &RoadNear,
+    space: &mut Space,
+    ground: &mut Ground<'_>,
+    set: &ModelSet<'a>,
+) -> (Vec<GroupItem<'a>>, Vec<Build<'a>>) {
+    let mut items: Vec<GroupItem<'a>> = Vec::new();
+    let mut at_road: Vec<Option<AtRoad>> = Vec::new();
+    for part in &plan.parts {
+        let mut item = part.item_now(space, roads);
+        let own = roadside.of(part).map(|(at, road)| {
+            if plan.kind == GroupKind::Single {
+                item = wished_at(&part.item, at.wish, part.item.yard, space, roads);
+            }
+            item.item.road = Some(road);
+            at
+        });
+        items.push(item);
+        at_road.push(own);
+    }
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    let worth = |k: usize| {
+        items
+            .get(k)
+            .map_or((0.0, 0), |g| (g.item.worth, g.item.site))
+    };
+    order.sort_by(|&a, &b| {
+        let (one, other) = (worth(a), worth(b));
+        other.0.total_cmp(&one.0).then(one.1.cmp(&other.1))
+    });
+    let mut out: Vec<Option<Build<'a>>> = (0..items.len()).map(|_| None).collect();
+    let mut along = |out: &mut [Option<Build<'a>>], space: &mut Space, ground: &mut Ground<'_>| {
+        for &k in &order {
+            let (Some(part), Some(Some(at)), Some(slot)) =
+                (plan.parts.get(k), at_road.get(k), out.get_mut(k))
+            else {
+                continue;
+            };
+            if !matches!(slot, Some(Build::Stands { .. }))
+                && let Some(build) = roadside.place(part, at, space, ground, set)
+            {
+                *slot = Some(build);
+            }
+        }
+    };
+    if plan.kind == GroupKind::Single {
+        along(&mut out, space, ground);
+    }
+    let rest: Vec<usize> = (0..items.len())
+        .filter(|&k| out.get(k).is_some_and(Option::is_none))
+        .collect();
+    let of_rest: Vec<GroupItem<'a>> = rest.iter().filter_map(|&k| items.get(k).cloned()).collect();
+    for (k, build) in rest
+        .into_iter()
+        .zip(place_group(&of_rest, space, ground, set))
+    {
+        if let Some(slot) = out.get_mut(k) {
+            *slot = Some(build);
+        }
+    }
+    if plan.kind == GroupKind::Farm {
+        along(&mut out, space, ground);
+    }
+    let found = out
+        .into_iter()
+        .map(|one| one.unwrap_or(Build::Dropped(NoPlace::Room)))
+        .collect();
+    (items, found)
+}
+
 /// What [`place_group`] made of the buildings of one group: what stands goes in `buildings`, what a main building that
 /// stands is goes in `stood` for the outbuildings, and what found no place is left for the last resort.
 #[expect(
@@ -1033,7 +1227,7 @@ fn took_them<'a>(
 ///
 /// A group of a village or a town is placed in three steps: the houses beside its streets (design 6.7, rule 2), the main
 /// buildings without a side in its yard (rule 4), and its outbuildings behind the main buildings they belong to (rules 4
-/// and 6.8). A single building and a farm are spread as they were.
+/// and 6.8). A single building goes along its road first, and a farm is spread (rule 3).
 ///
 /// # Errors
 ///
@@ -1122,6 +1316,7 @@ pub fn place<'a>(input: &PlaceInput<'a>) -> Result<BuildingsBuilt, Stopped> {
     // church of a later one needs (design 6.7, rule 2)
     let started = Instant::now();
     let mut none: Vec<Standing> = Vec::new();
+    let mut roadside = Roadside::new(input, &stretches);
     for plan in &plans {
         input.stop.check()?;
         if !matches!(plan.kind, GroupKind::Village | GroupKind::Town) {
@@ -1165,13 +1360,9 @@ pub fn place<'a>(input: &PlaceInput<'a>) -> Result<BuildingsBuilt, Stopped> {
         input.stop.check()?;
         if matches!(plan.kind, GroupKind::Single | GroupKind::Farm) {
             let started = Instant::now();
-            let items: Vec<GroupItem<'_>> = plan
-                .parts
-                .iter()
-                .map(|part| part.item_now(&space, &roads))
-                .collect();
             let of_site: Vec<usize> = plan.parts.iter().map(|part| part.site).collect();
-            let found = place_group(&items, &mut space, &mut ground, &set);
+            let (items, found) =
+                place_small(plan, &mut roadside, &roads, &mut space, &mut ground, &set);
             took_them(
                 sites,
                 &items,

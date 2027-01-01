@@ -2129,6 +2129,250 @@ fn farms_and_singles_stand_as_before() {
     );
 }
 
+/// A road along y = 1000 and a single house of 10 by 8 m north of it, its wall 2.5 m from the edge of the road, with
+/// lots on the ground around.
+fn a_house_at_a_road(lots: &[[Point; 2]]) -> Bed {
+    let mut bed = Bed::new();
+    bed.road(1, "residential", &[(900.0, 1000.0), (1300.0, 1000.0)]);
+    bed.house(1, (1100.0, 1010.0), 10.0, 8.0);
+    for &[from, to] in lots {
+        bed.around.kept.push(a_lot(from, to));
+    }
+    bed
+}
+
+/// How far the wall of the one model of `id` is from the line y = 1000.
+fn off_the_road(built: &BuildingsBuilt, id: BuildingId) -> f64 {
+    let own = placed(built, id);
+    assert_eq!(own.len(), 1, "it stands once: {:?}", built.dropped);
+    let corners = own[0].outline.iter();
+    corners
+        .map(|p| (p.1 - 1000.0).abs())
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn a_single_house_at_a_road_goes_along_it_and_not_into_the_field() {
+    // its own place is a lot that reaches 35 m along the road either way and 30 m deep: behind it there is room 25 m
+    // off, beside the road 41 m off
+    let bed = a_house_at_a_road(&[[(1065.0, 1003.5), (1135.0, 1030.0)]]);
+    let (_, built) = bed.built();
+    let house = placed(&built, BuildingId::Way(1))[0];
+    let off = off_the_road(&built, BuildingId::Way(1));
+    assert!(
+        (off - 6.0).abs() < 1e-6,
+        "2.5 m from the edge as in reality: {off}"
+    );
+    let at = middle_of(house);
+    assert!(at.1 > 1000.0, "on its own side: {at:?}");
+    assert!((40.0..44.0).contains(&(at.0 - 1100.0).abs()), "{at:?}");
+    assert_eq!(check_built(&built, &bed.around, &bed.models, MAP_M), []);
+}
+
+#[test]
+fn a_single_house_at_a_road_on_a_small_map_keeps_its_real_distance() {
+    // at 1:2 its place on the map is on the road, and the pushes would leave it 1.5 m from it
+    let mut bed = Bed::new();
+    bed.scale.horizontal = 0.5;
+    bed.road(1, "residential", &[(900.0, 1000.0), (1300.0, 1000.0)]);
+    // 12.5 real metres from its middle to the middle of the road, 8.5 of them before its wall
+    bed.house(1, (1100.0, 1006.25), 10.0, 8.0);
+    let wall_m = (6.25 / 0.5 - 4.0) - 3.5;
+    let (_, built) = bed.built();
+    let off = off_the_road(&built, BuildingId::Way(1));
+    assert!(
+        (off - 3.5 - wall_m).abs() < 1e-6,
+        "{off}, in reality {wall_m} from the edge"
+    );
+}
+
+#[test]
+fn a_house_without_a_road_near_it_stands_where_it_did() {
+    // 30 m from the edge of the road, on a lot: the nearest free place around its own, whatever the road does
+    let mut bed = Bed::new();
+    bed.road(1, "residential", &[(900.0, 1000.0), (1300.0, 1000.0)]);
+    bed.house(1, (1100.0, 1037.5), 10.0, 8.0);
+    bed.around
+        .kept
+        .push(a_lot((1065.0, 1020.0), (1135.0, 1050.0)));
+    let (_, built) = bed.built();
+    let at = middle_of(placed(&built, BuildingId::Way(1))[0]);
+    // the code before the houses went along their roads put it there
+    assert!(
+        (at.0 - 1100.0).abs() < 1e-6 && (at.1 - 1055.5).abs() < 1e-6,
+        "{at:?}"
+    );
+}
+
+#[test]
+fn a_farm_keeps_its_yard_beside_a_road() {
+    // four buildings round a yard, two of them at the road: nothing is in their way, and none of them moves
+    let mut bed = Bed::new();
+    bed.road(1, "residential", &[(900.0, 1000.0), (1300.0, 1000.0)]);
+    let wished = [
+        (1, (1100.0, 1012.0)),
+        (2, (1126.0, 1014.0)),
+        (3, (1100.0, 1034.0)),
+        (4, (1126.0, 1038.0)),
+    ];
+    for (n, at) in wished {
+        bed.house(n, at, 10.0, 8.0);
+    }
+    let (plan, built) = bed.built();
+    assert_eq!(plan.groups[0].kind, GroupKind::Farm);
+    for (n, at) in wished {
+        let own = middle_of(placed(&built, BuildingId::Way(n))[0]);
+        assert!(
+            (own.0 - at.0).hypot(own.1 - at.1) < 1e-6,
+            "{n} moved from {at:?} to {own:?}"
+        );
+    }
+}
+
+#[test]
+fn a_house_at_the_end_of_its_road_goes_back_along_it() {
+    // a lane that ends before the house, with lots round its end: there is room 16 m off in the field behind them, and
+    // beside the lane 25 m before its end
+    let mut bed = Bed::new();
+    bed.road(1, "residential", &[(900.0, 1000.0), (1300.0, 1000.0)]);
+    bed.road(2, "service", &[(1100.0, 1000.0), (1100.0, 1080.0)]);
+    bed.house(1, (1101.0, 1093.0), 10.0, 8.0);
+    for (from, to) in [
+        ((1060.0, 1060.0), (1096.0, 1084.0)),
+        ((1104.0, 1060.0), (1140.0, 1084.0)),
+        ((1060.0, 1084.0), (1140.0, 1104.0)),
+    ] {
+        bed.around.kept.push(a_lot(from, to));
+    }
+    let (_, built) = bed.built();
+    let rect = box_of(placed(&built, BuildingId::Way(1))[0]);
+    let beside = (rect.centre.0 - 1100.0).abs();
+    assert!(
+        rect.centre.1 < 1060.0 && rect.centre.1 > 1040.0 && beside < 20.0,
+        "{rect:?}"
+    );
+    assert_eq!(check_built(&built, &bed.around, &bed.models, MAP_M), []);
+}
+
+#[test]
+fn a_house_goes_round_the_end_of_its_road() {
+    // lots on the west and before the end of the lane, and beside all of it to 10 m before its end: a house that stood
+    // straight before the end finds room in the field 8 m further off, and goes round the end
+    let mut bed = Bed::new();
+    bed.road(1, "residential", &[(900.0, 1000.0), (1300.0, 1000.0)]);
+    bed.road(2, "service", &[(1100.0, 1000.0), (1100.0, 1100.0)]);
+    bed.house(1, (1100.0, 1111.0), 10.0, 8.0);
+    for (from, to) in [
+        ((1040.0, 1010.0), (1096.0, 1114.0)),
+        ((1104.0, 1010.0), (1160.0, 1090.0)),
+        ((1096.5, 1104.0), (1104.0, 1114.0)),
+    ] {
+        bed.around.kept.push(a_lot(from, to));
+    }
+    let (_, built) = bed.built();
+    let rect = box_of(placed(&built, BuildingId::Way(1))[0]);
+    assert!(
+        rect.centre.0 > 1105.0 && rect.distance((1100.0, 1100.0)) < 13.0 + 1e-6,
+        "{rect:?}"
+    );
+    assert_eq!(check_built(&built, &bed.around, &bed.models, MAP_M), []);
+}
+
+/// Lots on both sides of the road of [`a_house_at_a_road`], from its edge to `deep` metres from its middle: no house finds
+/// room beside it, and across it is none either.
+fn a_full_roadside(deep: f64) -> Bed {
+    a_house_at_a_road(&[
+        [(900.0, 1003.5), (1300.0, 1000.0 + deep)],
+        [(900.0, 1000.0 - deep), (1300.0, 996.5)],
+    ])
+}
+
+#[test]
+fn a_house_whose_roadside_is_full_stands_as_near_to_it_as_there_is_room() {
+    // behind the lots it is 9 m further off than in reality, and a place as far from its own as one further out
+    let bed = a_full_roadside(14.0);
+    let (_, built) = bed.built();
+    let off = off_the_road(&built, BuildingId::Way(1));
+    assert!((15.0 - 0.3..16.0).contains(&off), "{off}");
+    assert_eq!(check_built(&built, &bed.around, &bed.models, MAP_M), []);
+}
+
+#[test]
+fn a_house_with_room_only_far_off_its_road_is_dropped() {
+    // the same road with lots 10 m deeper: the nearest room is 19 m further off than in reality, in the field
+    let bed = a_full_roadside(24.0);
+    let (_, built) = bed.built();
+    assert_eq!(placed(&built, BuildingId::Way(1)).len(), 0);
+    assert_eq!(
+        why_dropped(&built, BuildingId::Way(1)),
+        Some(DropReason::NoRoom)
+    );
+    // a landmark is never given up for its road
+    let mut bed = a_full_roadside(24.0);
+    bed.read.sites.clear();
+    bed.tagged(
+        1,
+        (1100.0, 1010.0),
+        10.0,
+        8.0,
+        &[("building", "house"), ("historic", "yes")],
+    );
+    let (_, built) = bed.built();
+    let off = off_the_road(&built, BuildingId::Way(1));
+    assert!((25.0 - 0.3..29.0).contains(&off), "{off}");
+}
+
+#[test]
+fn a_house_whose_roadside_is_too_steep_stands_behind_the_slope() {
+    // ridges of 10 m across both sides of the road, to 12 m from its middle; beyond them the ground is flat
+    let mut bed = a_house_at_a_road(&[]);
+    bed.map = terrain(|x, y| {
+        let beside = (2.0..=12.0).contains(&(y - 1000.0).abs());
+        let ridge = (x / f64::from(CELL_M)).round().rem_euclid(2.0) > 0.5;
+        if beside && ridge { 110.0 } else { 100.0 }
+    });
+    let (_, built) = bed.built();
+    let off = off_the_road(&built, BuildingId::Way(1));
+    assert!((12.0..=16.0).contains(&off), "{off}");
+    assert_eq!(check_built(&built, &bed.around, &bed.models, MAP_M), []);
+}
+
+#[test]
+fn a_house_whose_road_was_not_built_goes_to_the_next_one() {
+    // the plan keeps the road of the house and nothing is built of it; 50 m north there is another one
+    let mut bed = a_house_at_a_road(&[]);
+    bed.around.lines.clear();
+    bed.around.kept.clear();
+    bed.road(2, "residential", &[(900.0, 1050.0), (1300.0, 1050.0)]);
+    let (_, built) = bed.built();
+    let rect = box_of(placed(&built, BuildingId::Way(1))[0]);
+    let wall = 1050.0 - 3.5 - (rect.centre.1 + 4.0);
+    assert!(
+        (wall - 2.5).abs() < 1e-6,
+        "as far from that road as from its own: {rect:?}"
+    );
+    assert!((rect.centre.0 - 1100.0).abs() < 1e-6, "{rect:?}");
+}
+
+#[test]
+fn the_houses_along_a_road_do_not_depend_on_the_order_of_the_sites() {
+    let build = |reversed: bool| {
+        let mut bed = a_house_at_a_road(&[[(1065.0, 1003.5), (1135.0, 1030.0)]]);
+        // another one 60 m on, in a group of its own, whose place the first one would like, and one across the road
+        bed.house(2, (1160.0, 1011.0), 12.0, 8.0);
+        bed.house(3, (1212.0, 989.0), 10.0, 8.0);
+        if reversed {
+            bed.read.sites.reverse();
+        }
+        let (_, built) = bed.built();
+        (built.buildings, built.dropped)
+    };
+    let forward = build(false);
+    assert_eq!(forward.0.len(), 3);
+    assert_eq!(forward, build(true));
+    assert_eq!(forward, build(false));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         rng_seed: RngSeed::Fixed(20_270_101),

@@ -15,6 +15,7 @@
 //!   far from the edge of the road, and what has no place.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::f64::consts::PI;
 
 use super::Shape;
 use super::face::{angle, best_yaw, footprint, fronts};
@@ -54,7 +55,7 @@ const NEIGHBOUR_M: f64 = 2.0;
 /// Unless their real distances differ by more than this.
 const REAL_SPREAD_M: f64 = 5.0;
 /// How much nearer the road a house that has to move is tried first, in map metres.
-pub(super) const AWAY_STEP_M: f64 = 1.0;
+const AWAY_STEP_M: f64 = 1.0;
 /// The room between two buildings of a row (design 6.7: 4 m, and none between two row houses).
 const GAP_M: f64 = Obstacle::Building.distance_m();
 
@@ -170,6 +171,21 @@ pub struct Front {
     left: bool,
     /// The free parts of the front, as running lengths, ascending and apart.
     parts: Vec<(f64, f64)>,
+    /// The ends of the front where the road ends, which a house may stand round ([`front_of_one`]).
+    ends: Vec<RoadEnd>,
+}
+
+/// An end of a front where the road ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct RoadEnd {
+    /// Its place along the front.
+    pub at_m: f64,
+    /// Where the line as built ends.
+    at: Point,
+    /// The unit direction of the front there.
+    dir: Point,
+    /// The unit direction in which the road would go on: the one of the front at its last point, against it at its first.
+    out: Point,
 }
 
 impl Front {
@@ -195,6 +211,19 @@ impl Front {
     #[must_use]
     pub fn parts(&self) -> &[(f64, f64)] {
         &self.parts
+    }
+
+    /// The ends of the front where the road ends.
+    pub(super) fn ends(&self) -> &[RoadEnd] {
+        &self.ends
+    }
+
+    /// How far round `end` the place `wish` lies, as an angle from the side the houses stand on: 0 beside the road, a
+    /// quarter turn straight before its end, half a turn on the other side.
+    pub(super) fn angle_round(&self, end: &RoadEnd, wish: Point) -> f64 {
+        let way = (wish.0 - end.at.0, wish.1 - end.at.1);
+        let beside = self.normal(end.dir);
+        dot(way, end.out).atan2(dot(way, beside)).clamp(0.0, PI)
     }
 
     /// How long the front is, in map metres.
@@ -458,8 +487,51 @@ pub fn front(
     followers: &Followers,
     space: &Space,
 ) -> Option<Front> {
+    let mut front = line_of(side, stretch, followers)?;
+    front.parts = free_parts(&front, space);
+    Some(front)
+}
+
+/// The side of `stretch` as it was built for a building that stands at the road by itself and in no row: [`front`]
+/// without the free parts, which only a row asks for, and with the ends where the road ends. `free` says of the start and
+/// of the end of the stretch whether no other road goes on there. An end that was not built within 4 m is none.
+#[must_use]
+pub(super) fn front_of_one(
+    side: &SideId,
+    stretch: &Stretch,
+    followers: &Followers,
+    free: (bool, bool),
+) -> Option<Front> {
+    let mut front = line_of(side, stretch, followers)?;
+    let total = lengths(&stretch.points).last().copied()?;
+    let first = front.planned.first().copied()?;
+    let last = front.planned.last().copied()?;
+    if free.0 && first <= 2.0 * SAMPLE_M {
+        let (at, dir) = front.at(0.0)?;
+        front.ends.push(RoadEnd {
+            at_m: 0.0,
+            at,
+            dir,
+            out: (-dir.0, -dir.1),
+        });
+    }
+    if free.1 && total - last <= 2.0 * SAMPLE_M {
+        let at_m = front.length_m();
+        let (at, dir) = front.at(at_m)?;
+        front.ends.push(RoadEnd {
+            at_m,
+            at,
+            dir,
+            out: dir,
+        });
+    }
+    Some(front)
+}
+
+/// The line of the side of `stretch` as it was built, without the free parts of it.
+fn line_of(side: &SideId, stretch: &Stretch, followers: &Followers) -> Option<Front> {
     let carried = carry(stretch, followers)?;
-    let mut front = Front {
+    let front = Front {
         line: carried.line,
         plan: carried.plan,
         run: carried.run,
@@ -469,12 +541,9 @@ pub fn front(
         main: carried.main || matches!(stretch.family, Family::Asf1 | Family::Asf2),
         left: side.left,
         parts: Vec::new(),
+        ends: Vec::new(),
     };
-    if front.runs.is_empty() || front.length_m() <= 0.0 {
-        return None;
-    }
-    front.parts = free_parts(&front, space);
-    Some(front)
+    (!front.runs.is_empty() && front.length_m() > 0.0).then_some(front)
 }
 
 /// The samples of `stretch` that a built line follows, run after run.
@@ -1034,7 +1103,7 @@ fn seat(
         let mut found: Option<Stand> = None;
         let mut blockers: BTreeSet<Obstacle> = BTreeSet::new();
         for k in 0..=steps.saturating_mul(2) {
-            let distance = try_away(own, k);
+            let distance = try_away(own, k, AWAY_STEP_M);
             if distance < front.away_min_m() - 1e-9 || distance > AWAY_MAX_M + 1e-9 {
                 continue;
             }
@@ -1090,13 +1159,13 @@ pub(super) fn steps_between(from: f64, to: f64, step: f64) -> u32 {
     steps
 }
 
-/// The `k`th distance to try, nearest to `own` first: the own one, then one step further, one nearer the road, and so
+/// The `k`th distance to try, nearest to `own` first: the own one, then one `step_m` nearer the road, one further, and so
 /// on. Every distance within the bounds is reached when `k` runs to twice the steps between them.
-pub(super) fn try_away(own: f64, k: u32) -> f64 {
+pub(super) fn try_away(own: f64, k: u32, step_m: f64) -> f64 {
     if k == 0 {
         return own;
     }
-    let step = AWAY_STEP_M * f64::from(k.div_ceil(2));
+    let step = step_m * f64::from(k.div_ceil(2));
     if k.is_multiple_of(2) {
         own + step
     } else {
@@ -1416,7 +1485,7 @@ fn too_near(
 }
 
 /// The gap between two rectangles in map metres: 0 when they touch or one holds the other.
-fn gap_m(a: &Rect, b: &Rect) -> f64 {
+pub(super) fn gap_m(a: &Rect, b: &Rect) -> f64 {
     if push(a, b, 0.0).is_some() {
         return 0.0;
     }
@@ -1445,6 +1514,36 @@ pub(super) fn stand_where(
     away_m: f64,
 ) -> Option<Stand> {
     let (point, dir) = front.at(at_m)?;
+    Some(stand_beside(shape, front, turn, at_m, away_m, (point, dir)))
+}
+
+/// Where a model of `shape` stands round `end` with its wall `away_m` from it, `by` the angle from the side the houses
+/// stand on ([`Front::angle_round`]): turned as beside the road, with the road turned by that angle as well.
+pub(super) fn stand_round(
+    shape: &Shape,
+    front: &Front,
+    turn: f64,
+    end: &RoadEnd,
+    by: f64,
+    away_m: f64,
+) -> Stand {
+    // the way from the end to the house, and the direction of a road that has the house on its own side there
+    let (sin, cos) = by.sin_cos();
+    let n = front.normal(end.dir);
+    let n = (n.0 * cos + end.out.0 * sin, n.1 * cos + end.out.1 * sin);
+    let dir = if front.left { (n.1, -n.0) } else { (-n.1, n.0) };
+    stand_beside(shape, front, turn, end.at_m, away_m, (end.at, dir))
+}
+
+/// Where a model of `shape` stands beside the point `at.0` of a road that runs in the direction `at.1` there.
+fn stand_beside(
+    shape: &Shape,
+    front: &Front,
+    turn: f64,
+    at_m: f64,
+    away_m: f64,
+    (point, dir): (Point, Point),
+) -> Stand {
     let n = front.normal(dir);
     let yaw = turn - angle(dir);
     let across = radius(&footprint(shape, point, yaw), n);
@@ -1456,13 +1555,13 @@ pub(super) fn stand_where(
         edge.0 + n.0 * (away_m + across),
         edge.1 + n.1 * (away_m + across),
     );
-    Some(Stand {
+    Stand {
         centre,
         yaw,
         rect: footprint(shape, centre, yaw),
         at_m,
         away_m,
-    })
+    }
 }
 
 /// What stands in the way of the house there: nothing of the map within its distance, nothing of its own row either,

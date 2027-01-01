@@ -82,6 +82,16 @@ place across **any** road, a main road too, before the other buildings of its fa
 building** crosses a small road only, and only at the very end, after every farm and single house of the map stands: it
 then takes the nearest free place across that road. Neither exception moves a building that stands without it.
 
+A single building, or one of a farm or a hamlet, that stands **at a road** in reality — its wall at most 10 m in reality
+from the edge of one — stands at a road on the map too. A single one is first looked for a place along that road, on its
+own side, as far from it as in reality (held between 2 and 10 m, 3 and 10 m at a main road), the nearest to its own place
+first; where the road ends, also round its end. If that road was not built, the next one within 60 m takes its place. A
+farm keeps the shape of its yard instead: each building is looked for a place around its own. Where that finds nothing,
+a place near a road counts more than one in the field, and a building that would stand **more than 10 m further from every
+road than in reality** (or than its own place on the map does) is dropped rather than left alone in a field. A landmark is
+never dropped for that. A building that stands at no road in reality takes the nearest place around its own, wherever the
+roads are.
+
 A building keeps its distance, wall to edge:
 
 | From | Distance |
@@ -171,7 +181,7 @@ The build reports every building that does not stand, with its reason:
 
 | Reason | What it means |
 |---|---|
-| `no_room` | there was no free place within its reach: the roads, the water, a lot or the other buildings leave none |
+| `no_room` | there was no free place within its reach: the roads, the water, a lot or the other buildings leave none, or only one too far from the road it stands at |
 | `no_height` | nowhere within its reach was ground that takes it (a steep bank, a cliff, the sea) |
 | `no_model` | the install has no model of what it is, nor of a category near it. A railway station and a ruin that was no castle are dropped this way on purpose |
 | `density` | the density limit of its group left no place for it: a village or a town keeps about 15 % of its built-up ground covered |

@@ -89,8 +89,14 @@ enum Part {
         kind: Obstacle,
         row_house: bool,
     },
-    /// The centre line of a road, and whether it is a main one.
-    Centre { a: Point, b: Point, main: bool },
+    /// The centre line of a road, whether it is a main one, and whether it is of the line as built and not of one of the
+    /// pieces that were laid along it.
+    Centre {
+        a: Point,
+        b: Point,
+        main: bool,
+        whole: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -145,7 +151,7 @@ fn boxed(points: &[Point], by: f64) -> Rectangle<[f64; 2]> {
 }
 
 /// The segment as a rectangle without a width.
-fn line_rect(a: Point, b: Point) -> Rect {
+pub(super) fn line_rect(a: Point, b: Point) -> Rect {
     let way = (b.0 - a.0, b.1 - a.1);
     let length = way.0.hypot(way.1);
     Rect {
@@ -293,6 +299,7 @@ impl Space {
                                 a,
                                 b,
                                 main: on_main,
+                                whole: false,
                             };
                             space.add(&mut found, centre, boxed(&[a, b], 0.0));
                         }
@@ -318,7 +325,12 @@ impl Space {
                 .flat_map(|run| segments(run))
                 .map(|(a, b)| (a, b, l.main))
         }) {
-            let centre = Part::Centre { a, b, main };
+            let centre = Part::Centre {
+                a,
+                b,
+                main,
+                whole: true,
+            };
             space.add(&mut found, centre, boxed(&[a, b], 0.0));
         }
         space.tree = RTree::bulk_load(found);
@@ -437,6 +449,19 @@ impl Space {
         })
     }
 
+    /// The segments of the centre lines of the roads as built in the box, in their order.
+    pub(super) fn road_lines(&self, low: [f64; 2], high: [f64; 2]) -> Vec<(Point, Point)> {
+        self.within(low, high)
+            .into_iter()
+            .filter_map(|i| match self.parts.get(i) {
+                Some(&Part::Centre {
+                    a, b, whole: true, ..
+                }) => Some((a, b)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Whether the move from `from` to `to` goes over the centre line of a road, from one side of it to the other.
     #[must_use]
     pub fn crosses_road(&self, from: Point, to: Point) -> bool {
@@ -466,7 +491,7 @@ impl Space {
         self.tree
             .locate_in_envelope_intersecting(area)
             .any(|found| {
-                let Some(&Part::Centre { a, b, main }) = self.parts.get(found.data) else {
+                let Some(&Part::Centre { a, b, main, .. }) = self.parts.get(found.data) else {
                     return false;
                 };
                 wanted(main)
