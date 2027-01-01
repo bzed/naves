@@ -366,12 +366,13 @@ What step 2 leaves open, `buildings/rows.rs` decides so:
      nothing was built of it, on the one that is nearest **as built**: of a road nearer on the plan perhaps only the far
      end was.
    - **A single building goes along its road first**: on its own side, at its real distance held to the bounds of a row,
-     the nearest to its foot first, up to 60 m, in steps of 2 m along the road and away from it, then as its
-     stand-ins. Where its road **ends** (a node of one
+     the nearest to its foot first, in steps of 2 m along the road and away from it, then as its stand-ins. Whatever model
+     it stands as, its middle is at most 60 m from its place moved with the road. Where its road **ends** (a node of one
      stretch), the places round that end count as well, from beside the road on its own side to beside it on the other; a
      house that stands beyond the end is tried round the end first and then back along the road.
      Two singles in one group: the more important first.
-   - **A farm keeps its yard**: its buildings are spread first, and only one that finds no place goes along its road.
+   - **A farm keeps its yard**: its buildings are spread first, and only one that finds no place goes along its road,
+     at most 60 m from its own place, which is not moved with the road.
      Farms along their roads first were measured too: 12 more of their 1440 buildings stand in Berchtesgaden and 63
      instead of 76 stand over 10 m too far off, which is not worth taking the yards apart.
    - **Where it is spread, near a road counts**: a place costs the metres from the wish and two more for every metre that it is

@@ -870,7 +870,7 @@ struct Roadside<'s, 'a> {
 /// A building of a group at the road it stands at in reality.
 struct AtRoad {
     foot: Foot,
-    /// Its place on the map, moved with its road.
+    /// Its place on the map, which its reach is measured from: that of a single building is moved with its road.
     wish: Point,
 }
 
@@ -930,12 +930,15 @@ impl<'s, 'a> Roadside<'s, 'a> {
     }
 
     /// Where `part` stands at a road in reality, with what its item says of that road; `None` for one that stands at none,
-    /// or where no road was built near it.
-    fn of(&mut self, part: &Part<'a>) -> Option<(AtRoad, NearRoad)> {
+    /// or where no road was built near it. `kind` is that of its group: a farm keeps the shape of its yard, so that its
+    /// buildings are not moved with the road.
+    fn of(&mut self, part: &Part<'a>, kind: GroupKind) -> Option<(AtRoad, NearRoad)> {
         let foot = self.foot(part)?;
         let front = self.front(&foot.side)?;
         let own = part.item.item.wish.centre;
-        let moved = front.moved(foot.along_m).unwrap_or((0.0, 0.0));
+        let moved = (front.moved(foot.along_m))
+            .filter(|_| kind == GroupKind::Single)
+            .unwrap_or((0.0, 0.0));
         let road = NearRoad {
             wall_m: front.half_m() + foot.away_m.clamp(front.away_min_m(), AWAY_MAX_M),
             most_m: if part.item.landmark {
@@ -1137,7 +1140,7 @@ fn place_small<'a>(
     let mut at_road: Vec<Option<AtRoad>> = Vec::new();
     for part in &plan.parts {
         let mut item = part.item_now(space, roads);
-        let own = roadside.of(part).map(|(at, road)| {
+        let own = roadside.of(part, plan.kind).map(|(at, road)| {
             if plan.kind == GroupKind::Single {
                 item = wished_at(&part.item, at.wish, part.item.yard, space, roads);
             }

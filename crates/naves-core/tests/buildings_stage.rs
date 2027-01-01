@@ -2409,6 +2409,60 @@ fn a_house_whose_road_was_not_built_goes_to_the_one_nearest_as_built() {
 }
 
 #[test]
+fn a_building_of_a_farm_goes_no_further_than_its_reach_along_a_moved_road() {
+    // the road was built 15 m south of its place, and the only room beside it is a pocket 60 m along it, which is 62 m
+    // from where a building of the farm stands that was not moved with the road
+    let mut bed = Bed::new();
+    bed.road_as_built(
+        1,
+        "residential",
+        &[(900.0, 1000.0), (1300.0, 1000.0)],
+        (0.0, -15.0),
+    );
+    bed.house(1, (1100.0, 1012.5), 10.0, 8.0);
+    bed.house(2, (1080.0, 1040.0), 10.0, 8.0);
+    bed.house(3, (1060.0, 1040.0), 10.0, 8.0);
+    for (from, to) in [
+        ((900.0, 988.5), (1153.5, 1120.0)),
+        ((1166.5, 988.5), (1300.0, 1120.0)),
+        ((1153.5, 1003.0), (1166.5, 1120.0)),
+        ((900.0, 860.0), (1300.0, 981.5)),
+    ] {
+        bed.around.kept.push(a_lot(from, to));
+    }
+    let (plan, built) = bed.built();
+    assert_eq!(plan.groups[0].kind, GroupKind::Farm);
+    for building in &built.buildings {
+        assert!(building.moved_m <= REACH_M + 1e-6, "{building:?}");
+    }
+}
+
+#[test]
+fn a_model_that_stands_in_goes_no_further_than_the_reach_either() {
+    // a house with its gable to the road; the only room is a pocket 60 m along it, too narrow for the model it was chosen
+    // as, and the middle of the smaller one is nearer to the road, so more than 60 m from the real building
+    let mut bed = Bed::new();
+    bed.models = vec![
+        house_model("house.p3d", Category::House, 16.0, 8.0),
+        house_model("small.p3d", Category::House, 11.0, 5.0),
+    ];
+    bed.road(1, "residential", &[(900.0, 1000.0), (1300.0, 1000.0)]);
+    bed.house(1, (1100.0, 1014.0), 8.0, 16.0);
+    for (from, to) in [
+        ((900.0, 1003.5), (1156.3, 1120.0)),
+        ((1163.7, 1003.5), (1300.0, 1120.0)),
+        ((1156.3, 1019.0), (1163.7, 1120.0)),
+        ((900.0, 880.0), (1300.0, 996.5)),
+    ] {
+        bed.around.kept.push(a_lot(from, to));
+    }
+    let (_, built) = bed.built();
+    for building in &built.buildings {
+        assert!(building.moved_m <= REACH_M + 1e-6, "{building:?}");
+    }
+}
+
+#[test]
 fn the_houses_along_a_road_do_not_depend_on_the_order_of_the_sites() {
     let build = |reversed: bool| {
         let mut bed = a_house_at_a_road(&[[(1065.0, 1003.5), (1135.0, 1030.0)]]);

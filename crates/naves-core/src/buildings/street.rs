@@ -111,6 +111,17 @@ struct Want<'a> {
     places: Vec<Place>,
     /// The models it may stand as, with the turn each would have.
     candidates: Vec<(&'a BuildingModel, f64)>,
+    /// The place of the real building, for a house that stands nowhere further than [`REACH_M`] from it, whatever model it
+    /// stands as; a house of a row is held by its foot alone.
+    around: Option<Point>,
+}
+
+impl Want<'_> {
+    /// Whether a house may stand at `stand` as far as its reach goes.
+    fn reaches(&self, stand: &Stand) -> bool {
+        let to = stand.centre;
+        (self.around).is_none_or(|at| (to.0 - at.0).hypot(to.1 - at.1) <= REACH_M)
+    }
 }
 
 /// The places a house is tried at, the nearest to where the row put it first: up to [`REACH_M`] from its foot, in steps
@@ -243,6 +254,7 @@ fn wants_of<'a>(
             Some(Want {
                 places: places_of(base_m, foot_m, away_m, NEAR_STEP_M, front),
                 candidates: candidates_of(house, &row_house, front, space, set),
+                around: None,
             })
         })
         .collect()
@@ -256,14 +268,14 @@ struct Room<'s, 'g> {
 }
 
 impl Room<'_, '_> {
-    /// The nearest of `places` where a model of `model` turned by `turn` stands, taken in both; `None` when there is
-    /// none. `refused` says whether the ground turned down a place that was free.
+    /// The nearest of the places of `want` where a model of `model` turned by `turn` stands, taken in both; `None` when
+    /// there is none. `refused` says whether the ground turned down a place that was free.
     fn nearest<'a>(
         &mut self,
         house: &SideHouse<'a>,
         model: &'a BuildingModel,
         turn: f64,
-        places: &[Place],
+        want: &Want<'_>,
     ) -> (Option<(Stand, Seat)>, bool) {
         let shape = &model.shape;
         let own = house.as_row(model);
@@ -274,8 +286,11 @@ impl Room<'_, '_> {
         let space: &Space = self.space;
         let ground: &Ground = self.ground;
         let refused = AtomicBool::new(false);
-        let found = places.par_iter().find_map_first(|place| {
+        let found = want.places.par_iter().find_map_first(|place| {
             let stand = place.stand(shape, front, turn)?;
+            if !want.reaches(&stand) {
+                return None;
+            }
             // the room is asked first: it is cheap, and the ground is the slow part of the work
             if !in_the_way(&stand, &own, front, space, &[], &[]).is_empty() {
                 return None;
@@ -368,16 +383,12 @@ pub(super) fn place_one<'a>(
         return Build::Dropped(NoPlace::Room);
     };
     let candidates = candidates_of(house, &row_house, front, space, set);
-    let mut places = places_of_one(foot_m, away_m, at, front);
-    // the foot may lie far from the building, where only a part of the road was built: the reach is that of the building
-    if let Some(&(model, turn)) = candidates.first() {
-        places.retain(|place| {
-            (place.stand(&model.shape, front, turn)).is_some_and(|stand| {
-                (stand.centre.0 - at.0).hypot(stand.centre.1 - at.1) <= REACH_M
-            })
-        });
-    }
-    let want = Want { places, candidates };
+    let want = Want {
+        places: places_of_one(foot_m, away_m, at, front),
+        candidates,
+        // the foot may lie far from the building, where only a part of the road was built
+        around: Some(at),
+    };
     let mut out = [None];
     let mut room = Room {
         front,
@@ -555,7 +566,7 @@ fn best_of<'a>(
 ) -> (Option<(Stand, Seat, &'a BuildingModel)>, bool) {
     let mut refused_ground = false;
     if let Some(&(model, turn)) = want.candidates.first() {
-        let (one, refused) = room.nearest(house, model, turn, &want.places);
+        let (one, refused) = room.nearest(house, model, turn, want);
         refused_ground |= refused;
         if let Some((stand, seat)) = one {
             return (Some((stand, seat, model)), refused_ground);
@@ -565,7 +576,7 @@ fn best_of<'a>(
         let Some(&(model, turn)) = want.candidates.get(k) else {
             continue;
         };
-        let (one, refused) = room.nearest(house, model, turn, &want.places);
+        let (one, refused) = room.nearest(house, model, turn, want);
         refused_ground |= refused;
         if let Some((stand, seat)) = one {
             return (Some((stand, seat, model)), refused_ground);
