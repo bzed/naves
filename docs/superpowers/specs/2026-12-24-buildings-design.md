@@ -248,7 +248,9 @@ The plan hands a list to the road stage, applied before the clean-up:
       streets; (c) every farm beside the place and every landmark gets **one** connection, no further than to its own place; (d) the place grows by the street with the most ground of houses per metre of new street, one that
       closes a loop before a dead end, until it has 1.15 times the metres of street per hectare **of its own reality**. A street that would leave less than 30 m, two rows of houses back to back, to one
       that stays is passed over. Where no whole street fits and the place has less than in reality, it gets the beginning of one.
-      A bridge or a tunnel goes with the only street behind it. A street no road leads to goes; only where no road near a place leads anywhere, its longest street is what the others are joined to.
+      A bridge or a tunnel goes with the only street behind it. A street is weighed with all that keeping it takes in, the whole roundabout it reaches once
+      each, and those are the metres the place has after it. The streets a place already has are held as they stay, a stretch that is cut short as its part.
+      A street no road leads to goes; only where no road near a place leads anywhere, its longest street is what the others are joined to.
    2. **The houses** follow the net (6.4): an ordinary main building is chosen only at a street that stays.
    3. **Dead ends**: a dead end of a small street goes, or is cut back to the last building it serves, when no chosen building has it as its nearest street — again
       until nothing changes. A dead end that leads to a lot, a landmark, a bridge, a level crossing, a road leaving the place or the edge of the map stays.
@@ -290,10 +292,13 @@ What rule 6 leaves open, `buildings/network/net.rs` (6.1) and `buildings/network
   three tenths of the new one, and within 45 m of where they meet.
 - **Two streets that were joined stay joined**, also when rule 5 runs after the net: it looks only at the roads the net left. Driveways that hang on a street the net takes and on no road that stays go with it.
 - **More than reality** is possible in a place where the roads that stay anyway, or what joins them and its farms, are more by themselves; then no street of houses is added.
+- **A path that is the only way between two parts of the network** stays, in rule 4 and in rule 5, also where the place is over its 1.25 times reality: it counts
+  against the limit, and the paths that nothing holds get what is left of it. Two ways that meet at a node no road touches are one path for both questions.
 - **A dead end** is a stretch of the five street classes with the network going on at one end and not at the other, on the network as the rules before it leave it. It
   stays whole when a chosen building has it as its nearest street, when a landmark stands on it, and when it leads to a lot, a bridge, a tunnel, a level crossing, or
   mostly out of the place. Otherwise it goes back to 2 map metres behind the last chosen building that stands at it, within the 40 real metres a road serves a building
-  at; at least 15 map metres of a stub stay, and a cut that saves less than 10 map metres is made as a removal of the whole stub. The work goes on until no dead end
+  at; at least 15 map metres of a stub stay, and a cut that saves less than 10 map metres is made as a removal of the whole stub. A stub that a held path begins
+  at and that no cut is worth making for stays whole. The work goes on until no dead end
   changes, and the street paths that hang on a removed stub and on no road that stays go with it, as in rule 5.
 - **A path** is a footpath or another walk of OpenStreetMap, the ways `street_classes` gives the class `path`; a driveway is rule 4's and is left alone here, as a short
   one lies within reach of the street it begins at for all its length. A path the user holds — a way no class names —, one at a lot and one at the edge of the map stay.
