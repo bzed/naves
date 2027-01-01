@@ -378,7 +378,8 @@ What step 2 leaves open, `buildings/rows.rs` decides so:
      further from every road than in reality. **A place more than 10 m further off than in reality is none**, but for one no
      further from a road than its own place on the map: a building that only has such places is dropped, for want of room.
      A landmark has no limit; a point of interest keeps its rules and its order, and only the cost counts for it. A
-     building at no road is spread as before, and a building the user put is never touched.
+     building at no road, or with no road as built around it, is spread as before, and a building the user put is never
+     touched.
 
    The limit was decided by measurement (Berchtesgaden at 1:2, 3783 chosen; wall to the nearest road as built, against the
    distance in reality, of the buildings that stand and have a road within 15 real metres):

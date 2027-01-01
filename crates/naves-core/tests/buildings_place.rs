@@ -191,6 +191,29 @@ fn a_house_on_a_road_moves_to_its_side() {
 }
 
 #[test]
+fn a_house_whose_road_is_nowhere_near_keeps_its_place() {
+    // it stands at a road in reality and none was built near it: its own place is never too far off, and where that is
+    // taken it goes to the nearest other one
+    let space = Space::new(&road(&[(0.0, 50.0), (500.0, 50.0)], 3.5), MAP);
+    let at_road = |y: f64| Item {
+        road: Some(NearRoad {
+            wall_m: 6.0,
+            most_m: 10.0,
+        }),
+        ..item(1, house_at(200.0, y), 60.0, 80.0)
+    };
+    for y in [150.0, 400.0] {
+        let p = at(spread(&[at_road(y)], &space, &|_, _| true)[0]);
+        assert!(distance(p, (200.0, y)) < 1e-9, "{p:?}");
+        let away = |_: usize, p: Point| distance(p, (200.0, y)) > 3.0;
+        let p = at(spread(&[at_road(y)], &space, &away)[0]);
+        assert!(distance(p, (200.0, y)) < 6.0, "{p:?}");
+        // as far as the road is known, no further from it than its own place
+        assert!(y > 200.0 || p.1 <= y + 1e-9, "{p:?}");
+    }
+}
+
+#[test]
 fn a_house_at_a_road_keeps_near_it_when_it_has_to_go() {
     // a house 6 m from the middle of a road that may not stand within 14 m of its own place, and not beside the road
     // within 20 m: away from the road there is a place at 14 m, along it at 20 m

@@ -146,15 +146,16 @@ struct Body {
     near: Vec<usize>,
     /// The middle lines of the roads around it, for an item that stands at a road.
     roads: Vec<(Point, Point)>,
-    /// How far from the middle of a road it belongs, for an item that stands at one.
+    /// How far from the middle of a road it belongs, for an item that stands at one and has one around it.
     road_m: Option<f64>,
     /// The places it may be tried at, for [`Field::by_cost`].
     places: OnceLock<Vec<(f64, Point)>>,
 }
 
 impl Body {
-    /// From its wall at `at` to the middle of the nearest road, in map metres, and no more than `most`.
-    fn to_road(&self, at: Point, most: f64) -> f64 {
+    /// From its wall at `at` to the middle of the nearest road, in map metres; `None` where there is none nearer than
+    /// `most`.
+    fn to_road(&self, at: Point, most: f64) -> Option<f64> {
         let rect = Rect {
             centre: at,
             ..self.item.wish
@@ -166,15 +167,17 @@ impl Body {
                 least = least.min(gap_m(&rect, &line_rect(a, b)));
             }
         }
-        least
+        (least < most).then_some(least)
     }
 
     /// How much further from every road than in reality its wall is at `at`, in map metres: 0 for an item that stands at no
-    /// road, and at most `most`, as far as is looked. At its wish it is where it belongs, however far its model is from the
-    /// road there.
+    /// road or has none around it, and at most `most`, as far as is looked. At its wish it is where it belongs, however
+    /// far its model is from the road there.
     fn off_road(&self, at: Point, most: f64) -> f64 {
-        self.road_m
-            .map_or(0.0, |own| (self.to_road(at, own + most) - own).max(0.0))
+        self.road_m.map_or(0.0, |own| {
+            self.to_road(at, own + most)
+                .map_or(most, |away| (away - own).max(0.0))
+        })
     }
 
     /// What a place at `at` costs: the metres from the wish, and [`OFF_ROAD`] times the metres it is further from every road
@@ -656,10 +659,9 @@ fn field<'a>(items: &[Item], space: &'a Space) -> Field<'a> {
                 road_m: None,
                 places: OnceLock::new(),
             };
-            body.road_m = (item.road).map(|road| {
-                let at_wish = body.to_road(c, road.wall_m + ROADS_M);
-                road.wall_m.max(at_wish)
-            });
+            // measured however far it is: a limit in its place would make every place, the wish as well, one too far off
+            body.road_m =
+                (item.road).and_then(|road| Some(road.wall_m.max(body.to_road(c, f64::INFINITY)?)));
             body
         })
         .collect();
