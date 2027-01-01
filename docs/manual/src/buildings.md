@@ -136,6 +136,9 @@ at most 1:1.5 back to the terrain, at most 40 m out. **No vertex ends more than 
 4 m for a landmark and for a building you placed. Ground under a road, a rail, water, a lot or a model you placed is
 never touched, and the terrain is not changed anywhere else.
 
+The game's sea lies at 0 m on every map, and its tide and waves reach 1.75 m. No building is put on ground lower than
+that.
+
 A building that finds no height within that is dropped. One **you placed is never dropped**: where no height satisfies
 the bounds, it stands just high enough that no ground shows inside, with a step or a foundation in the air, and the
 build tells you.
@@ -169,7 +172,7 @@ The build reports every building that does not stand, with its reason:
 | Reason | What it means |
 |---|---|
 | `no_room` | there was no free place within its reach: the roads, the water, a lot or the other buildings leave none |
-| `no_height` | nowhere within its reach was ground that takes it (a steep bank, a cliff) |
+| `no_height` | nowhere within its reach was ground that takes it (a steep bank, a cliff, the sea) |
 | `no_model` | the install has no model of what it is, nor of a category near it. A railway station and a ruin that was no castle are dropped this way on purpose |
 | `density` | the density limit of its group left no place for it: a village or a town keeps about 15 % of its built-up ground covered |
 | `user_deleted` | you deleted it |

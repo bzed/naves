@@ -7,7 +7,7 @@
 
 use naves_core::buildings::{
     BuildingId, BuildingModel, Category, Entrance, EntranceKind, Ground, GroundFault,
-    MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, Placed, PlacedBuilding, ROAD_HOLD_M, SLOPE,
+    MOVE_MAX_LANDMARK_M, MOVE_MAX_M, NoHeight, Placed, PlacedBuilding, ROAD_HOLD_M, SEA_M, SLOPE,
     SLOPE_REACH_M, Seat, Shape, Style, check, held_ground, move_max_m, pads_moved,
 };
 use naves_core::flat::{Point, Rect, hull, segment_distance};
@@ -259,6 +259,32 @@ fn flat_ground_stays() {
     }
 }
 
+/// A beach that rises by 5 % to the north: the sea reaches as far as [`SEA_M`].
+#[test]
+fn a_house_stands_only_where_the_sea_does_not_reach() {
+    for cell in CELLS {
+        let hm = terrain(SIDE_M, cell, |_, y| (0.05 * (y - 64.0)).max(0.0));
+        let m = house(0.5, vec![south(0.2)]);
+        let shore = 64.0 + SEA_M / 0.05;
+        // the south wall, 4 m before the middle, is the lowest
+        for (at, stands) in [
+            ((130.0, 30.0), false),
+            ((130.0, shore), false),
+            ((130.0, shore + 3.5), false),
+            ((130.0, shore + 4.5), true),
+            ((130.0, 200.0), true),
+        ] {
+            let ground = Ground::new(&hm, &free(&hm));
+            let seat = ground.seat(&put(&m, at), MOVE_MAX_M);
+            assert_eq!(seat.is_ok(), stands, "{at:?} {seat:?}");
+            // what the user puts there stands, on a beach or in the sea, and as it would on dry land
+            let users = ground.seat_anyway(&put(&m, at));
+            assert!((users.zero_m - under(&hm, at).0).abs() < 1.0, "{users:?}");
+            assert!(users.step_m <= 0.4 + 1e-4, "{users:?}");
+        }
+    }
+}
+
 #[test]
 fn a_gentle_slope_stays_and_the_foundation_covers_it() {
     for cell in CELLS {
@@ -352,7 +378,7 @@ fn at_15_percent_it_has_no_height() {
 fn no_fixed_vertex_moves() {
     for cell in CELLS {
         let hm = buildings::terrain(SIDE_M, cell, |x, y| {
-            3.0 * (x / 17.0).sin() + 2.0 * (y / 11.0).cos()
+            10.0 + 3.0 * (x / 17.0).sin() + 2.0 * (y / 11.0).cos()
         });
         let fixed = fixed_where(&hm, |x, y| {
             (x - 128.0).abs() < 10.0 || (y - 100.0).abs() < 8.0
@@ -379,10 +405,10 @@ fn no_fixed_vertex_moves() {
     }
 }
 
-/// A house over a step in the ground: held at 0 to the south, free and 5 m higher to the north.
+/// A house over a step in the ground: held at 100 m to the south, free and 5 m higher to the north.
 fn over_a_step(cell: f32, max_move: f64) -> Result<(Seat, Heightmap, Heightmap), NoHeight> {
     let step = 128.0;
-    let hm = buildings::terrain(SIDE_M, cell, |_, y| if y <= step { 0.0 } else { 5.0 });
+    let hm = buildings::terrain(SIDE_M, cell, |_, y| if y <= step { 100.0 } else { 105.0 });
     let fixed = fixed_where(&hm, |_, y| y <= step);
     let m = house(0.6, Vec::new());
     let mut all = Ground::new(&hm, &fixed);
@@ -585,7 +611,7 @@ fn a_users_house_at_15_percent_stands_and_tells_its_step() {
 fn a_users_house_gets_its_free_ground_shaped_up_to_a_landmarks_limit() {
     for cell in CELLS {
         let step = 128.0;
-        let hm = buildings::terrain(SIDE_M, cell, |_, y| if y <= step { 0.0 } else { 5.0 });
+        let hm = buildings::terrain(SIDE_M, cell, |_, y| if y <= step { 100.0 } else { 105.0 });
         let fixed = fixed_where(&hm, |_, y| y <= step);
         let m = house(0.6, Vec::new());
         let mut all = Ground::new(&hm, &fixed);
@@ -687,17 +713,17 @@ fn the_floor_of_one_part_wins_over_the_foundation_of_another() {
 
 #[test]
 fn a_house_beside_a_landmarks_pad_is_not_charged_its_earth() {
-    // held at 0 to the south; to the north a mound of 5 m under the landmark, and beside it a hollow that makes the
+    // held at 100 m to the south; to the north a mound of 5 m under the landmark, and beside it a hollow that makes the
     // house there shape the ground too
     let hm = buildings::terrain(SIDE_M, 4.0, |x, y| {
         if y <= 128.0 {
-            0.0
+            100.0
         } else if (120.0..=140.0).contains(&x) {
-            5.0
+            105.0
         } else if (144.0..=152.0).contains(&x) {
-            -0.5
+            99.5
         } else {
-            0.0
+            100.0
         }
     });
     let fixed = fixed_where(&hm, |_, y| y <= 128.0);
@@ -715,17 +741,17 @@ fn a_house_beside_a_landmarks_pad_is_not_charged_its_earth() {
     assert_eq!(check(&after, &put(&m, second), seat.zero_m), None);
 }
 
-/// Held at 0 to the south; to the north a mound of 5 m under the first house, and beside it a hollow.
+/// Held at 100 m to the south; to the north a mound of 5 m under the first house, and beside it a hollow.
 fn mound_and_hollow() -> (Heightmap, Vec<bool>) {
     let hm = buildings::terrain(SIDE_M, 4.0, |x, y| {
         if y <= 128.0 {
-            0.0
+            100.0
         } else if (120.0..=140.0).contains(&x) {
-            5.0
+            105.0
         } else if (144.0..=152.0).contains(&x) {
-            -0.5
+            99.5
         } else {
-            0.0
+            100.0
         }
     });
     let fixed = fixed_where(&hm, |_, y| y <= 128.0);
@@ -1041,7 +1067,7 @@ fn a_shaped_house_takes_the_zero_with_the_least_earth() {
 #[test]
 fn a_house_at_the_map_edge_does_not_panic() {
     for cell in CELLS {
-        let mut hm = buildings::terrain(SIDE_M, cell, |x, _| 0.05 * x);
+        let mut hm = buildings::terrain(SIDE_M, cell, |x, _| 10.0 + 0.05 * x);
         let m = house(0.6, vec![south(0.2)]);
         let side = f64::from(SIDE_M);
         let places = [

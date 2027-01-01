@@ -405,6 +405,8 @@ shaped, is **fixed**: it is an input for the building and is never changed. Only
    this reason. A foundation is never left hanging in the air, and houses never change the road.
 5. The check that no ground shows inside and no foundation hangs is made on the terrain as written, over every cell the outline touches. Terrain cells are 4 m in the example and up to 16 m on other maps; on coarse cells more buildings
    will fail step 1, and the report says so.
+6. **The sea.** The game's sea lies at 0 m on every map, whatever the DEM shows there, and tide and waves reach 1.75 m (`SEA_M`: `MaxTide` 1.5 and `MaxWave` 0.25 of `CAWorld`). A place with lower ground anywhere under the outline is no height, as in step 4.
+   What the user put there stands.
 
 **In front of a landmark's main door ten metres stay free** (`LANDMARK_FRONT_M`, Task 19b) instead of the two metres of an ordinary entrance, over the
 width of the door as there: of equally wide doors the one that faces the road or the yard best is the main one, as it is for the facing. What is kept

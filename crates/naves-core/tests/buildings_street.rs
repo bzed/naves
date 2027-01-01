@@ -32,7 +32,12 @@ use proptest::test_runner::{FileFailurePersistence, RngSeed};
 #[path = "common/buildings.rs"]
 mod buildings;
 
-use buildings::{SIDE_M, kept, terrain};
+use buildings::{SIDE_M, kept};
+
+/// A terrain 100 m above the sea, which takes the ground below `SEA_M` from the houses.
+fn terrain(size_m: f32, cell: f32, height: impl Fn(f64, f64) -> f64) -> Heightmap {
+    buildings::terrain(size_m, cell, |x, y| 100.0 + height(x, y))
+}
 
 const MAP_M: f64 = 256.0;
 const CELL_M: f32 = 4.0;
