@@ -477,17 +477,22 @@ impl JoinedPath {
     }
 }
 
-/// The paths of `ways` that are the only way between two parts of the road network, alone or as an arm of a fork.
+/// The paths of `ways` that the parts of the road network need to hang together, alone or as an arm of a fork. The ways
+/// are asked from the longest on, as [`joined_paths`] gives them, and one that is not needed joins nothing for the next:
+/// of two ways between the same two forks the shorter one is needed.
 fn required_paths(ways: &[JoinedPath]) -> BTreeSet<usize> {
     let here = meetings(ways);
-    let none = BTreeSet::new();
-    (ways.iter().enumerate())
-        .filter(|&(k, way)| {
-            let parts = held_together(ways, &here, &none, k);
-            way.connects() || parts.iter().filter(|of| !of.is_empty()).count() > 1
-        })
-        .flat_map(|(_, way)| way.at.iter().copied())
-        .collect()
+    let mut gone: BTreeSet<usize> = BTreeSet::new();
+    let mut required: BTreeSet<usize> = BTreeSet::new();
+    for (k, way) in ways.iter().enumerate() {
+        let parts = held_together(ways, &here, &gone, k);
+        if way.connects() || parts.iter().filter(|of| !of.is_empty()).count() > 1 {
+            required.extend(way.at.iter().copied());
+        } else {
+            gone.insert(k);
+        }
+    }
+    required
 }
 
 /// The ways that the footpaths `list` make together, the longest first. Two footpaths are one way when the one ends where

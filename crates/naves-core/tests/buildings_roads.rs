@@ -4190,6 +4190,45 @@ fn the_arms_of_a_fork_between_three_parts_of_the_network_stay() {
 }
 
 #[test]
+fn of_two_paths_between_the_same_forks_the_shorter_one_stays() {
+    // two roads no other road joins, and between them a path that parts in two and comes together again: either of the
+    // two arms would do, but without both the roads are apart. The place has more paths than it may have
+    let a: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-320.0, 0.0), (-160.0, 0.0)]);
+    let b: OwnWay = (41, TERTIARY, vec![3, 4], vec![(480.0, 0.0), (640.0, 0.0)]);
+    let to_a: OwnWay = (50, FOOTWAY, vec![2, 5], vec![(-160.0, 0.0), (0.0, 0.0)]);
+    let to_b: OwnWay = (51, FOOTWAY, vec![6, 3], vec![(320.0, 0.0), (480.0, 0.0)]);
+    let arm = |id: i64, node: i64, y: f64| -> OwnWay {
+        (
+            id,
+            FOOTWAY,
+            vec![5, node, node + 1, 6],
+            vec![(0.0, 0.0), (0.0, y), (320.0, y), (320.0, 0.0)],
+        )
+    };
+    let houses: Vec<(f64, f64)> = (0..10)
+        .map(|n| (-20.0 + 40.0 * f64::from(n), 0.0))
+        .collect();
+    for (upper, lower, stays, goes) in [(80.0, -90.0, 52, 53), (90.0, -80.0, 53, 52)] {
+        let ways = [
+            a.clone(),
+            b.clone(),
+            to_a.clone(),
+            to_b.clone(),
+            arm(52, 10, upper),
+            arm(53, 20, lower),
+        ];
+        let case = case_at(&HALF, &ways, &houses);
+        let graph = case.graph();
+        let mut changes = RoadChanges::default();
+        case.everything(&graph, &mut changes);
+        for id in [50, 51, stays] {
+            assert!(!Case::path_gone(&changes, id), "{id}: {changes:?}");
+        }
+        assert!(Case::path_gone(&changes, goes), "{goes}: {changes:?}");
+    }
+}
+
+#[test]
 fn three_paths_from_three_roads_to_one_place_stay() {
     // each of them ends where the others do and at a road: none of them is a dead end
     let road: OwnWay = (
