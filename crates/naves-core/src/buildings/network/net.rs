@@ -1365,14 +1365,16 @@ impl Town {
 }
 
 #[cfg(test)]
-#[expect(clippy::unwrap_used, reason = "a test fails loudly")]
 mod tests {
     use super::*;
     use crate::features::{Feature, Source, classify};
     use crate::roadnet::build_graph;
 
-    /// The graph of ways with their nodes and places, each a residential street.
-    fn graph(ways: &[(i64, &[(i64, Point)], bool)]) -> RoadGraph {
+    /// A way: its id, its nodes with their places, and whether it is part of a roundabout.
+    type Way<'a> = (i64, &'a [(i64, Point)], bool);
+
+    /// The graph of `ways`, each a residential street.
+    fn graph(ways: &[Way<'_>]) -> RoadGraph {
         let features: Vec<Feature> = (ways.iter())
             .map(|&(id, nodes, round)| {
                 let mut tags = BTreeMap::from([("highway".to_string(), "residential".to_string())]);
