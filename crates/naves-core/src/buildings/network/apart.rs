@@ -31,7 +31,7 @@ use crate::catalog::LineKind;
 use crate::features::{Feature, FeatureKind};
 use crate::flat::{Point, Rect};
 use crate::lot::LotArea;
-use crate::roadnet::{EPS_M, RoadGraph, Stretch, polyline_length, slice_points};
+use crate::roadnet::{RoadGraph, Stretch, polyline_length, slice_points};
 
 /// A footpath of a village or a town that runs this near to a road or to another path that stays, in map metres, for
 /// [`PATH_SHARE`] of its length, is no way of its own (rule 6.4).
@@ -143,18 +143,21 @@ pub fn dead_ends(
             _ => s.points.first().copied(),
         };
         let mut needs = feet.get(&i).cloned().unwrap_or_default();
+        // a held path that begins at an end of the stub needs that end: the stub may not lose it
+        let mut required = false;
         for (node, at) in left.ends.into_iter().zip([0.0, total]) {
             let last = |n: i64| net.others(n, i).next().is_none();
             if node.is_some_and(|n| last(n) && path_nodes.contains(&n)) {
                 needs.push(at);
+                required = true;
             }
         }
-        // back to the last building that stands at it, or the whole stub when that saves nothing worth keeping
+        // back to the last building that stands at it: the metres the cut saves decide, at whichever end of the stretch
+        // the part that stays then lies
         let cut = if needs.is_empty() {
             None
         } else {
-            shortened(on, total, &needs, &[])
-                .filter(|(kept, gone)| gone.1 - gone.0 >= SAVED_MIN_M && kept.1 < total - EPS_M)
+            shortened(on, total, &needs, &[]).filter(|(_, gone)| gone.1 - gone.0 >= SAVED_MIN_M)
         };
         let extent = if let Some((kept, gone)) = cut {
             if !mostly_in_place(&places, horizontal, &s.points, gone, free) {
@@ -167,6 +170,9 @@ pub fn dead_ends(
                 from_m: kept.0,
                 to_m: kept.1,
             }
+        } else if required {
+            // what needs the street cannot do without it and no cut of it is worth making: it stays as it is
+            continue;
         } else {
             if !mostly_in_place(&places, horizontal, &s.points, left.part, free) {
                 continue;

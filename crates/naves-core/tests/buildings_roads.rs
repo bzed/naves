@@ -3788,6 +3788,67 @@ fn a_dead_end_is_cut_back_to_the_last_building_it_serves() {
 }
 
 #[test]
+fn a_dead_end_is_cut_the_same_way_whichever_end_it_is_drawn_from() {
+    // the alley of the test above, once with the junction at the lower node id and once with it at the higher one: a
+    // stretch is drawn from its lower node id, so what stays of the second lies at the other end of the same metres
+    let houses: Vec<(f64, f64)> = (1..=10).map(|n| (20.0, 20.0 * f64::from(n))).collect();
+    let track: OwnWay = (42, TRACK, vec![7, 8], vec![(40.0, 0.0), (40.0, 240.0)]);
+    let near: OwnWay = (
+        40,
+        TERTIARY,
+        vec![1, 2, 6],
+        vec![(-400.0, 0.0), (0.0, 0.0), (800.0, 0.0)],
+    );
+    let from_junction: OwnWay = (41, RESIDENTIAL, vec![2, 3], vec![(0.0, 0.0), (0.0, 240.0)]);
+    let far: OwnWay = (
+        40,
+        TERTIARY,
+        vec![1, 5, 6],
+        vec![(-400.0, 0.0), (0.0, 0.0), (800.0, 0.0)],
+    );
+    let from_end: OwnWay = (41, RESIDENTIAL, vec![5, 3], vec![(0.0, 0.0), (0.0, 240.0)]);
+    let cut = |main: OwnWay, alley: OwnWay| {
+        let case = case_at(&HALF, &[main, alley, track.clone()], &houses);
+        let changes = case.dead_ends_and_paths();
+        Case::extent_of(&changes, 41, RoadRule::DeadEnd)
+    };
+    let Some(Extent::Cut { from_m, to_m }) = cut(near, from_junction) else {
+        panic!("the alley drawn from its junction is cut back");
+    };
+    assert!((from_m - 0.0).abs() < 1.0, "{from_m}");
+    assert!((to_m - 102.0).abs() < 1.5, "{to_m}");
+    let Some(Extent::Cut { from_m, to_m }) = cut(far, from_end) else {
+        panic!("the alley drawn from its far end is cut back");
+    };
+    assert!((from_m - 18.0).abs() < 1.5, "{from_m}");
+    assert!((to_m - 120.0).abs() < 1.0, "{to_m}");
+}
+
+#[test]
+fn a_dead_end_a_parking_aisle_begins_at_stays_whole() {
+    // the alley ends where a parking aisle begins: cutting it back would leave the aisle on no road, and no cut of the
+    // alley saves enough to be worth making, so it stays as it is
+    let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
+    let alley: OwnWay = (41, RESIDENTIAL, vec![2, 3], vec![(0.0, 0.0), (0.0, 24.0)]);
+    let aisle: OwnWay = (50, AISLE, vec![3, 4], vec![(0.0, 24.0), (0.0, 60.0)]);
+    let mut houses = row_houses(-80.0, -20.0, 20.0, 10.0);
+    houses.extend(row_houses(20.0, 120.0, 20.0, 10.0));
+    let case = case_at(&HALF, &[main.clone(), alley.clone(), aisle], &houses);
+    let changes = case.dead_ends_and_paths();
+    assert_eq!(
+        Case::extent_of(&changes, 41, RoadRule::DeadEnd),
+        None,
+        "the alley stays whole: {changes:?}"
+    );
+    // the control: without the aisle nothing needs the alley and it goes
+    let alone = case_at(&HALF, &[main, alley], &houses);
+    assert_eq!(
+        Case::extent_of(&alone.dead_ends_and_paths(), 41, RoadRule::DeadEnd),
+        Some(Extent::Remove)
+    );
+}
+
+#[test]
 fn a_dead_end_at_a_lot_or_beside_a_landmark_stays() {
     let main: OwnWay = (40, TERTIARY, vec![1, 2], vec![(-400.0, 0.0), (800.0, 0.0)]);
     let alley: OwnWay = (41, RESIDENTIAL, vec![2, 3], vec![(0.0, 0.0), (0.0, 24.0)]);
