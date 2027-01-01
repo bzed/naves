@@ -21,8 +21,8 @@
 //! A bridge or a tunnel goes with the only street behind it, also outside the place.
 //!
 //! Roads at a place that the data join to no road that leads anywhere go: nobody could drive to them. Only where no
-//! street of a place leads anywhere, on a map cut out of its surroundings, its longest one is what the others are joined
-//! to.
+//! road near a place leads anywhere, on a map cut out of its surroundings, its longest street is what the others are
+//! joined to.
 //!
 //! The answer depends on the ids of the roads and of the buildings, not on their order.
 
@@ -1286,7 +1286,7 @@ impl Town {
     }
 
     /// The longest street of every place of which no street leads to one of the roads `anyway`, in the part of its streets
-    /// with the most metres.
+    /// with the most metres. A place that a road from there runs by has that one, also when the road is none of its own.
     fn alone(&self, net: &Net<'_>, anyway: &[usize]) -> Vec<usize> {
         let part = net.parts(|_| true);
         let of = |i: usize| get(&part, get(&net.ends, i).0);
@@ -1297,7 +1297,11 @@ impl Town {
                 streets.entry(place).or_default().push(i);
             }
         }
-        streets.retain(|_, list| !list.iter().any(|&i| led.contains(&of(i))));
+        for &i in net.order.iter().filter(|&&i| led.contains(&of(i))) {
+            for place in self.near.get(i).into_iter().flat_map(BTreeMap::keys) {
+                streets.remove(place);
+            }
+        }
         (streets.into_values())
             .filter_map(|list| {
                 let mut metres: BTreeMap<usize, f64> = BTreeMap::new();

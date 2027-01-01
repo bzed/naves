@@ -307,6 +307,18 @@ fn a_road_that_leads_nowhere_goes_when_it_touches_a_place() {
 }
 
 #[test]
+fn a_lone_lane_goes_when_a_road_runs_through_the_village() {
+    // the road is so long that it is no street of the village, and the lane is joined to nothing
+    let ways = [
+        way(MAIN, PRIMARY, &[(-900.0, 0.0), (900.0, 0.0)]),
+        way(2, RESIDENTIAL, &[(-60.0, 50.0), (60.0, 50.0)]),
+    ];
+    let houses = rows((-150.0, 0.0), (150.0, 0.0), 15.0);
+    let left = Case::new(&HALF, &ways, &houses, &[]).left();
+    assert_eq!(left, BTreeSet::from([MAIN]));
+}
+
+#[test]
 fn a_bridge_goes_with_the_only_street_behind_it() {
     // three bridges of the main road outside the village: behind the first one lies a street that runs too close to the
     // main road to stay, behind the second one a track of the fields, and the third one ends in nothing already
