@@ -4525,10 +4525,15 @@ fn a_village_with_a_stub() -> Town {
     let east = [(-60.0, 0.0), (0.0, 0.0), (60.0, 0.0)];
     let nodes = Town::nodes(1, &east);
     town.street(1, "residential", &nodes, &east);
+    // the stub hangs on the node of the street at its middle
+    let middle = nodes
+        .get(1)
+        .copied()
+        .expect("the node at the middle of the street");
     town.street(
         2,
         "residential",
-        &[nodes[1], 201],
+        &[middle, 201],
         &[(0.0, 0.0), (0.0, 110.0)],
     );
     // the house the stub reaches, and the church that crowds it, which stands beside no street
