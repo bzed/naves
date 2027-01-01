@@ -1653,7 +1653,10 @@ fn ring_comes_in(low: Point, high: Point, ring: &[Point]) -> bool {
         return true;
     }
     polyline_comes_in(low, high, ring)
-        || ring_holds(ring, (f64::midpoint(low.0, high.0), f64::midpoint(low.1, high.1)))
+        || ring_holds(
+            ring,
+            (f64::midpoint(low.0, high.0), f64::midpoint(low.1, high.1)),
+        )
 }
 
 /// The two steps of the stage on the whole map, as the build will call them: `plan` and `place`, with the ground, the
@@ -3452,7 +3455,10 @@ fn print_parting(sites: &[Site], places: &[Place], project: &Project) {
 
 /// The pairs that part at a grouping distance of `below`: a pair stays together up to the distance [`apart_m`] names and
 /// parts below it, so its own distance is more than `below`.
-fn parting<'a, T: Copy>(pairs: &[(f64, &'a Group, T, T)], below: f64) -> Vec<(f64, &'a Group, T, T)> {
+fn parting<'a, T: Copy>(
+    pairs: &[(f64, &'a Group, T, T)],
+    below: f64,
+) -> Vec<(f64, &'a Group, T, T)> {
     pairs
         .iter()
         .filter(|(was, _, _, _)| *was > below)
@@ -5225,10 +5231,9 @@ impl Homes {
             // the walls of the building, cell by cell: the question is one of the wall to the place, so a building
             // whose middle is two cells away can still be near it
             let corners = rect.corners();
-            if !corners
-                .iter()
-                .all(|&(x, y)| x.abs() <= naves_core::flat::LIMIT && y.abs() <= naves_core::flat::LIMIT)
-            {
+            if !corners.iter().all(|&(x, y)| {
+                x.abs() <= naves_core::flat::LIMIT && y.abs() <= naves_core::flat::LIMIT
+            }) {
                 continue;
             }
             let mut low = (f64::INFINITY, f64::INFINITY);
@@ -6831,7 +6836,10 @@ mod tests {
         // a model the user placed stands on no generated object, so it is one of the user's
         assert!(by_the_user(&object(None, model), &replaced));
         // a generated object the user did not touch is none, and it keeps no ground free in front of a door
-        assert!(!by_the_user(&object(Some(id.clone()), "DZ/tracks/track.p3d"), &replaced));
+        assert!(!by_the_user(
+            &object(Some(id.clone()), "DZ/tracks/track.p3d"),
+            &replaced
+        ));
         // one an edit gave another model is the user's
         assert!(by_the_user(&object(Some(id.clone()), model), &replaced));
     }

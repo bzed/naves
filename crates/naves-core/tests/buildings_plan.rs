@@ -4525,7 +4525,12 @@ fn a_village_with_a_stub() -> Town {
     let east = [(-60.0, 0.0), (0.0, 0.0), (60.0, 0.0)];
     let nodes = Town::nodes(1, &east);
     town.street(1, "residential", &nodes, &east);
-    town.street(2, "residential", &[nodes[1], 201], &[(0.0, 0.0), (0.0, 110.0)]);
+    town.street(
+        2,
+        "residential",
+        &[nodes[1], 201],
+        &[(0.0, 0.0), (0.0, 110.0)],
+    );
     // the house the stub reaches, and the church that crowds it, which stands beside no street
     town.house(100, (45.0, 110.0));
     town.tagged(300, (60.0, 110.0), &[("building", "church")]);

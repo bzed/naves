@@ -448,7 +448,11 @@ fn a_side_door_may_not_open_into_the_house_beside_it() {
         ..model("a.p3d", 10.0, 8.0, 1.8)
     }];
     let set = ModelSet::new(&models);
-    let standing = footprint(&models[0].shape, (105.0, STREET_Y + 3.5 + AWAY_M + 4.0), 0.0);
+    let standing = footprint(
+        &models[0].shape,
+        (105.0, STREET_Y + 3.5 + AWAY_M + 4.0),
+        0.0,
+    );
     space.take(standing, &[], true);
     let houses = [row_house(&models[0], 116.0, 100.0)];
     let flat = terrain(SIDE_M, CELL_M, |_, _| 0.0);
