@@ -79,7 +79,9 @@
 //! that the build would tell, the share of the farms and of the hamlets that stands, the share of the landmarks that
 //! stands, how many towns cover 14 to 17 % of their ground with the outlines of their houses (and the same for the
 //! villages, without a goal), how many of the main buildings beside a small street are square to it and how many do
-//! not turn their back to it, and the seconds of `place`. A figure that misses is printed with its cause: what was
+//! not turn their back to it, the seconds of `place`, how many of the buildings near a road in reality stand 5, 10 and
+//! 20 m further from every road as built than in reality, and how many short dead ends lead to a building in reality and
+//! to none in the game. A figure that misses is printed with its cause: what was
 //! dropped and why, how far the buildings moved, and which part of the rules placed them. With a picture dir it writes
 //! pictures from above (SVG, and PNG where a converter is there) of the places named with `--place`, or of the largest
 //! ones, and of the best and the worst village: the roads, water, rails and lots as built, the houses filled by the
@@ -5640,6 +5642,187 @@ fn loose_streets(
         .collect()
 }
 
+/// Near a road in reality, for [`off_their_road`]: real metres from a wall to the centre line, which is about the 10 m
+/// to the edge of a small road that a row keeps at the most, and its half width.
+const NEAR_ROAD_M: f64 = 15.0;
+/// How much further from every road than in reality a building counts as off its road, in metres.
+const OFF_ROAD_M: [f64; 3] = [5.0, 10.0, 20.0];
+/// The longest dead end that counts as the way to one building, in map metres.
+const DEAD_END_M: f64 = 60.0;
+/// A dead end this near the edge of the map goes on beyond it, in map metres.
+const MAP_EDGE_M: f64 = 10.0;
+
+/// The distance from `rect` to the nearest of `segments`, infinite where there is none. A segment whose box is no nearer
+/// than what was found already is passed over.
+fn nearest_road_m(rect: &Rect, segments: &[(Point, Point)]) -> f64 {
+    let radius = rect.half.0.hypot(rect.half.1);
+    let c = rect.centre;
+    let mut best = f64::INFINITY;
+    for &(a, b) in segments {
+        let out = (a.0.min(b.0) - c.0).max(c.0 - a.0.max(b.0)).max(0.0);
+        let up = (a.1.min(b.1) - c.1).max(c.1 - a.1.max(b.1)).max(0.0);
+        if out.hypot(up) - radius < best {
+            best = best.min(away_from_segment(rect, a, b));
+        }
+    }
+    best
+}
+
+/// One building that stands and is near a road in reality: how far its wall is from the centre line of the nearest road
+/// in reality and from the nearest one as built, in real and in map metres.
+struct AtRoad {
+    id: BuildingId,
+    kind: Option<GroupKind>,
+    landmark: bool,
+    real_m: f64,
+    built_m: f64,
+    at: Point,
+}
+
+/// The buildings that stand and that [`NEAR_ROAD_M`] of a road lie at in reality, the furthest off its road first. In
+/// reality every road of OpenStreetMap counts, also one the plan took; in the game those that were built.
+fn off_their_road(
+    inputs: &Inputs,
+    plan: &BuildingPlan<'_>,
+    kind_of: &[Option<GroupKind>],
+    rects: &[(BuildingId, Rect)],
+    around: &Surroundings,
+    scale: &Scale,
+) -> Vec<AtRoad> {
+    let pairs = |line: &[Point], by: f64| -> Vec<(Point, Point)> {
+        line.windows(2)
+            .filter_map(|pair| match *pair {
+                [a, b] => Some(((a.0 / by, a.1 / by), (b.0 / by, b.1 / by))),
+                _ => None,
+            })
+            .collect()
+    };
+    let real: Vec<(Point, Point)> = (inputs.graph.stretches.iter())
+        .filter(|s| s.drivable && !s.tunnel)
+        .flat_map(|s| pairs(&s.points, scale.horizontal))
+        .collect();
+    let built: Vec<(Point, Point)> = (around.lines.iter())
+        .filter(|line| line.kind == MapKind::Road)
+        .flat_map(|line| line.built.iter().flat_map(|run| pairs(run, 1.0)))
+        .collect();
+    let mut stands: BTreeMap<BuildingId, Vec<Rect>> = BTreeMap::new();
+    for (id, rect) in rects {
+        stands.entry(*id).or_default().push(*rect);
+    }
+    let mut found: Vec<AtRoad> = Vec::new();
+    for (i, site) in inputs.read.sites.iter().enumerate() {
+        let Some(parts) = stands.get(&site.id) else {
+            continue;
+        };
+        let real_m = nearest_road_m(&real_rect(site, scale), &real);
+        if real_m > NEAR_ROAD_M {
+            continue;
+        }
+        found.push(AtRoad {
+            id: site.id,
+            kind: kind_of.get(i).copied().flatten(),
+            landmark: plan.roles.get(i) == Some(&Role::Landmark),
+            real_m,
+            built_m: (parts.iter())
+                .map(|rect| nearest_road_m(rect, &built))
+                .fold(f64::INFINITY, f64::min),
+            at: parts.first().map_or((0.0, 0.0), |rect| rect.centre),
+        });
+    }
+    found.sort_by(|a, b| {
+        (b.built_m - b.real_m)
+            .total_cmp(&(a.built_m - a.real_m))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    found
+}
+
+/// Prints [`off_their_road`]: how many of them stand more than each of [`OFF_ROAD_M`] further off, by kind of group, and
+/// the worst.
+fn print_off_their_road(found: &[AtRoad]) {
+    let off = |one: &AtRoad, by: f64| one.built_m - one.real_m > by;
+    println!(
+        "\nthe buildings near a road in reality, by kind of group: how many stand, and how many further off by"
+    );
+    for kind in [
+        GroupKind::Single,
+        GroupKind::Farm,
+        GroupKind::Village,
+        GroupKind::Town,
+    ] {
+        let of: Vec<&AtRoad> = found.iter().filter(|one| one.kind == Some(kind)).collect();
+        let counts: Vec<String> = (OFF_ROAD_M.iter())
+            .map(|&by| {
+                let marks = of.iter().filter(|one| one.landmark && off(one, by)).count();
+                let all = of.iter().filter(|one| off(one, by)).count();
+                format!("{by:.0} m: {all} (landmarks {marks})")
+            })
+            .collect();
+        println!("  {kind:?}: {} stand; {}", of.len(), counts.join(", "));
+    }
+    for one in found.iter().take(WORST) {
+        println!(
+            "  {} {:?} at {:.0}/{:.0}: {:.1} m in reality, {:.1} m in the game",
+            name_of(one.id),
+            one.kind,
+            one.at.0,
+            one.at.1,
+            one.real_m,
+            one.built_m
+        );
+    }
+}
+
+/// The short dead ends that lead to a building in reality and to none in the game: a road as built of at most
+/// [`DEAD_END_M`] map metres with an end that no other road shares, a building of OpenStreetMap within [`NEAR_ROAD_M`]
+/// real metres of that end, and nothing that stands within those metres and the real distance of it. How many of them
+/// lead to a building in reality at all, and those that lead nowhere by their end, with the building.
+fn empty_dead_ends(
+    graph: &RoadGraph,
+    sites: &[Site],
+    rects: &[(BuildingId, Rect)],
+    scale: &Scale,
+    map_m: f64,
+) -> (usize, Vec<(Point, BuildingId)>) {
+    let roads: Vec<&Stretch> = (graph.stretches.iter())
+        .filter(|s| s.family.line_kind() == LineKind::Road)
+        .collect();
+    let mut ends: BTreeMap<i64, usize> = BTreeMap::new();
+    for s in &roads {
+        *ends.entry(s.start).or_default() += 1;
+        *ends.entry(s.end).or_default() += 1;
+    }
+    let mut all = 0;
+    let mut empty = Vec::new();
+    for s in roads {
+        if !s.drivable || polyline_length(&s.points) > DEAD_END_M {
+            continue;
+        }
+        for (node, end) in [(s.start, s.points.first()), (s.end, s.points.last())] {
+            let Some(&end) = end.filter(|_| ends.get(&node) == Some(&1)) else {
+                continue;
+            };
+            let edge = end.0.min(end.1).min(map_m - end.0).min(map_m - end.1);
+            if edge < MAP_EDGE_M {
+                continue;
+            }
+            let real_end = (end.0 / scale.horizontal, end.1 / scale.horizontal);
+            let nearest = (sites.iter())
+                .map(|site| (away_from(&real_rect(site, scale), real_end), site.id))
+                .filter(|(away, _)| *away <= NEAR_ROAD_M)
+                .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let Some((away, id)) = nearest else {
+                continue;
+            };
+            all += 1;
+            if !(rects.iter()).any(|(_, rect)| away_from(rect, end) <= NEAR_ROAD_M + away) {
+                empty.push((end, id));
+            }
+        }
+    }
+    (all, empty)
+}
+
 /// The buildings whose outline lies over a road as it was built, with the road and how deep: a second opinion to
 /// [`check_built`], from the lines of the roads and their width instead of the ground the placing keeps free.
 fn over_roads(
@@ -6210,6 +6393,34 @@ fn judge(dir: &Path, pictures: Option<&Path>, names: &[String]) -> Result<()> {
             about: &[],
         });
     }
+    let rects = rects_of(&built);
+    let at_road = off_their_road(&inputs, plan, &kind_of, &rects, around, &project.scale);
+    for by in OFF_ROAD_M {
+        let off = (at_road.iter())
+            .filter(|one| one.built_m - one.real_m > by)
+            .count();
+        judged.push(Judged {
+            figure: Figure::plain(
+                format!("near a road in reality, over {by:.0} m further from any as built"),
+                format!("{off} of {}", at_road.len()),
+            ),
+            about: &[],
+        });
+    }
+    let (dead_ends, empty) = empty_dead_ends(
+        out.road_graph.as_ref().ok_or("no road graph")?,
+        sites,
+        &rects,
+        &project.scale,
+        project.map_size_m(),
+    );
+    judged.push(Judged {
+        figure: Figure::plain(
+            "short dead ends to a building, and to none in the game",
+            format!("{} of {dead_ends}", empty.len()),
+        ),
+        about: &[],
+    });
     let after_rules = "the map after the rules of 6.6";
     print_dense(
         "the towns, streets and paths",
@@ -6242,6 +6453,22 @@ fn judge(dir: &Path, pictures: Option<&Path>, names: &[String]) -> Result<()> {
          {square_misses:?}), {back} with their back to it (by part: {back_misses:?}), {without_doors} whose model has \
          no entrance on the ground floor"
     );
+    print_off_their_road(&at_road);
+    println!(
+        "the short dead ends that lead to no building in the game: {} by what became of it",
+        empty.len()
+    );
+    let mut became: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for (_, id) in &empty {
+        let reason = (built.dropped.iter().find(|(one, _)| one == id)).map(|(_, why)| why.id());
+        *became
+            .entry(reason.unwrap_or("stands elsewhere"))
+            .or_default() += 1;
+    }
+    println!("  {became:?}");
+    for (end, id) in empty.iter().take(WORST) {
+        println!("  {:.0}/{:.0} for {}", end.0, end.1, name_of(*id));
+    }
     // what the figure of the squares is made of: how near the street is, and the street of their own foot
     println!(
         "  by the distance from their walls to the nearest small street (every five metres: of how many, how many \
