@@ -5773,14 +5773,16 @@ fn print_off_their_road(found: &[AtRoad]) {
     }
 }
 
-/// The short dead ends that lead to a building in reality and to none in the game: a road as built of at most
-/// [`DEAD_END_M`] map metres with an end that no other road shares, a building of OpenStreetMap within [`NEAR_ROAD_M`]
-/// real metres of that end, and nothing that stands within those metres and the real distance of it. How many of them
-/// lead to a building in reality at all, and those that lead nowhere by their end, with the building.
+/// The short dead ends that lead to a building in reality and to none in the game: a road of at most [`DEAD_END_M`] map
+/// metres with an end that no other road shares, a building of OpenStreetMap within [`NEAR_ROAD_M`] real metres of that
+/// end, and nothing that stands within those metres and the real distance of the end as built ([`built_end`]). An end that
+/// was not built is none. How many of them lead to a building in reality at all, and those that lead nowhere by their
+/// end as built, with the building.
 fn empty_dead_ends(
     graph: &RoadGraph,
     sites: &[Site],
     rects: &[(BuildingId, Rect)],
+    around: &Surroundings,
     scale: &Scale,
     map_m: f64,
 ) -> (usize, Vec<(Point, BuildingId)>) {
@@ -5798,10 +5800,14 @@ fn empty_dead_ends(
         if !s.drivable || polyline_length(&s.points) > DEAD_END_M {
             continue;
         }
-        for (node, end) in [(s.start, s.points.first()), (s.end, s.points.last())] {
-            let Some(&end) = end.filter(|_| ends.get(&node) == Some(&1)) else {
+        let (Some(&first), Some(&last)) = (s.points.first(), s.points.last()) else {
+            continue;
+        };
+        let ways = s.made_of();
+        for (node, end, other) in [(s.start, first, last), (s.end, last, first)] {
+            if ends.get(&node) != Some(&1) {
                 continue;
-            };
+            }
             let edge = end.0.min(end.1).min(map_m - end.0).min(map_m - end.1);
             if edge < MAP_EDGE_M {
                 continue;
@@ -5814,13 +5820,36 @@ fn empty_dead_ends(
             let Some((away, id)) = nearest else {
                 continue;
             };
+            let Some(built) = built_end(around, &ways, end, other) else {
+                continue;
+            };
             all += 1;
-            if !(rects.iter()).any(|(_, rect)| away_from(rect, end) <= NEAR_ROAD_M + away) {
-                empty.push((end, id));
+            if !(rects.iter()).any(|(_, rect)| away_from(rect, built) <= NEAR_ROAD_M + away) {
+                empty.push((built, id));
             }
         }
     }
     (all, empty)
+}
+
+/// Where the dead end `end` of a road of the OpenStreetMap ways `ways` whose other end is `other`, both as planned, was
+/// built: the nearest end of a run of one of those ways. `None` where that is nearer to the other end, as where nothing or
+/// only the first half of the road was built.
+fn built_end(around: &Surroundings, ways: &[i64], end: Point, other: Point) -> Option<Point> {
+    let apart = |a: Point, b: Point| (a.0 - b.0).hypot(a.1 - b.1);
+    // the id of a line is `osm/way/<way>/<part>`
+    let of_way = |line: &BuiltLine| {
+        let way = line.id.split('/').nth(2).and_then(|way| way.parse().ok());
+        way.is_some_and(|way: i64| ways.contains(&way))
+    };
+    (around.lines.iter())
+        .filter(|line| line.kind == MapKind::Road && of_way(line))
+        .flat_map(|line| &line.built)
+        .flat_map(|run| [run.first(), run.last()])
+        .flatten()
+        .copied()
+        .min_by(|a, b| apart(*a, end).total_cmp(&apart(*b, end)))
+        .filter(|&built| apart(built, end) < apart(built, other))
 }
 
 /// The buildings whose outline lies over a road as it was built, with the road and how deep: a second opinion to
@@ -6411,6 +6440,7 @@ fn judge(dir: &Path, pictures: Option<&Path>, names: &[String]) -> Result<()> {
         out.road_graph.as_ref().ok_or("no road graph")?,
         sites,
         &rects,
+        around,
         &project.scale,
         project.map_size_m(),
     );
@@ -7119,6 +7149,97 @@ mod tests {
             high,
             &[(-10.0, -20.0), (110.0, -20.0)]
         ));
+    }
+
+    /// A dead end of 50 m to the north from a road along y = 1000, as planned, and `built` of it, with a building 8 m beyond
+    /// its end as planned.
+    fn a_dead_end(built: Vec<Vec<Point>>) -> (RoadGraph, Vec<Site>, Surroundings) {
+        let ways: [(i64, Vec<i64>, Vec<Point>); 2] = [
+            (
+                1,
+                vec![1, 2, 3],
+                vec![(900.0, 1000.0), (1000.0, 1000.0), (1100.0, 1000.0)],
+            ),
+            (2, vec![2, 4], vec![(1000.0, 1000.0), (1000.0, 1050.0)]),
+        ];
+        let tags = BTreeMap::from([("highway".to_string(), "residential".to_string())]);
+        let features: Vec<Feature> = (ways.iter())
+            .map(|(way, nodes, points)| Feature {
+                id: format!("osm/way/{way}/0"),
+                way_id: *way,
+                source: naves_core::features::Source::Osm,
+                kind: naves_core::features::classify(&tags).expect("a road"),
+                points: points.clone(),
+                nodes: nodes.clone(),
+            })
+            .collect();
+        let line = |n: usize, built: Vec<Vec<Point>>| BuiltLine {
+            id: features[n].id.clone(),
+            kind: MapKind::Road,
+            // the clean-up of the roads moved them 4 m, so that the plan does not run on them
+            original: (features[n].points.iter())
+                .map(|p| (p.0 + 4.0, p.1))
+                .collect(),
+            built,
+            half_width_m: 3.5,
+            unpaved: false,
+            main: false,
+        };
+        let around = Surroundings {
+            lines: vec![line(0, vec![features[0].points.clone()]), line(1, built)],
+            ..Surroundings::default()
+        };
+        let site = Site {
+            id: BuildingId::Way(9),
+            rect: house_around((1000.0, 1062.0)),
+            long_m: 10.0,
+            area_m2: 80.0,
+            tags: BTreeMap::new(),
+            around: None,
+            farmyard: None,
+            inside: Vec::new(),
+        };
+        (build_graph(&features), vec![site], around)
+    }
+
+    /// The rectangle of a house of 10 by 8 m around `centre`.
+    fn house_around(centre: Point) -> Rect {
+        Rect {
+            centre,
+            along: (1.0, 0.0),
+            half: (5.0, 4.0),
+        }
+    }
+
+    #[test]
+    fn a_dead_end_is_empty_by_its_end_as_built() {
+        let scale = Scale {
+            horizontal: 1.0,
+            height: 1.0,
+        };
+        let empty = |built: Vec<Vec<Point>>, house: Point| {
+            let (graph, sites, around) = a_dead_end(built);
+            let rects = [(BuildingId::Way(9), house_around(house))];
+            empty_dead_ends(&graph, &sites, &rects, &around, &scale, 2048.0)
+        };
+        let planned = vec![vec![(1000.0, 1000.0), (1000.0, 1050.0)]];
+        let id = BuildingId::Way(9);
+        assert_eq!(empty(planned.clone(), (1000.0, 1062.0)), (1, Vec::new()));
+        assert_eq!(
+            empty(planned, (1000.0, 1100.0)),
+            (1, vec![((1000.0, 1050.0), id)])
+        );
+        // built 12 m to the east: the building stands by that end, and not by the one of the plan
+        let moved = vec![vec![(1012.0, 1000.0), (1012.0, 1050.0)]];
+        assert_eq!(empty(moved.clone(), (1032.0, 1062.0)), (1, Vec::new()));
+        assert_eq!(
+            empty(moved, (980.0, 1062.0)),
+            (1, vec![((1012.0, 1050.0), id)])
+        );
+        // nothing was built of it, or only its first metres: there is no dead end to a building
+        assert_eq!(empty(Vec::new(), (1000.0, 1100.0)), (0, Vec::new()));
+        let start = vec![vec![(1000.0, 1000.0), (1000.0, 1010.0)]];
+        assert_eq!(empty(start, (1000.0, 1100.0)), (0, Vec::new()));
     }
 
     #[test]
