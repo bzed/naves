@@ -136,10 +136,10 @@ The example at 1:2, each state on a map with its own roads; metres per hectare a
 | | reality | before (21c) | the study (21e) | now |
 |---|---|---|---|---|
 | streets | 152.8 / 152.4 / 166.0 | 345.9 / 448.6 / 373.2 | 185.4 / 232.3 / 259.0 | **192.5 / 265.7 / 193.0** |
-| paths | 108.2 / 76.8 / 195.6 | 224.8 / 214.1 / 404.5 | 195.3 / 211.8 / 334.7 | **133.8 / 105.3 / 248.0** |
-| chosen / standing | | 3813 / 3077 | 3762 / 3126 | 3783 / **3189** |
-| standing in towns / villages | | 560 / 533 | 588 / 543 | **711 / 474** |
-| Berchtesgaden, standing | | 127 | 132 | **200** |
+| paths | 108.2 / 76.8 / 195.6 | 224.8 / 214.1 / 404.5 | 195.3 / 211.8 / 334.7 | **134.5 / 105.3 / 248.1** |
+| chosen / standing | | 3813 / 3077 | 3762 / 3126 | 3783 / **3188** |
+| standing in towns / villages | | 560 / 533 | 588 / 543 | **709 / 475** |
+| Berchtesgaden, standing | | 127 | 132 | **202** |
 | points of interest standing, of 124 | | 103 | 103 | **108** |
 | ordinary houses in a yard | | 83 | 508 | **0** |
 | square to the street, goal 80 % | | 52 % | 46 % | **69 %** |
@@ -149,7 +149,7 @@ The example at 1:2, each state on a map with its own roads; metres per hectare a
 | streets of a place as built that no road leads to | | | | **0** |
 | buildings over a road as built | | 0 | 0 | **0** |
 | findings of the build for a door with no free way | | | | **0** (was 505 with the roads of the map counted as models of the user) |
-| seconds of `place` | | 16.3 | 13.7 | 17.8 |
+| seconds of `place` | | 16.3 | 13.7 | 16.8 |
 
 **The spread**, as times of the place's own reality: towns 1.16 at the median, 0.95 at 10 %, 1.59 at 90 %, over 1.25 in 7
 of 19; villages 1.83, 0.93, 3.05, over in 61 of 89. What alone is too much there: in villages the roads that stay anyway
@@ -182,7 +182,7 @@ country, so its figures are of other places.
 Ingenio, 1:2, 21 towns and 159 villages; towns on a grid, terraced houses wall to wall). Towns have 1.14 times the
 streets of their reality at the median (1.07 to 1.22 between 10 % and 90 %, 2 of 21 over 1.25), villages 1.23 times
 (over 1.25 in 75 of 159); 85 % of the farms and hamlets and 113 of 121 points of interest stand, 76 % of the houses are
-square to their street, 8 of 21 towns cover 14 to 17 %, no fault, no overlap, no building over a road, `place` 13.8 s. It had one loose street:
+square to their street, 8 of 21 towns cover 14 to 17 %, no fault, no overlap, no building over a road, `place` 11.1 s. It had one loose street:
 the lane of a car park that the data join to a footway only. It stayed as the only street of its place although a road
 runs through it, and is repaired.
 

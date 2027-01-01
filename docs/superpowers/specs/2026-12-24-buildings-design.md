@@ -295,7 +295,7 @@ What rule 6 leaves open, `buildings/network/net.rs` (6.1) and `buildings/network
 - **A path that is the only way between two parts of the network** stays, in rule 4 and in rule 5, also where the place is over its 1.25 times reality: it counts
   against the limit, and the paths that nothing holds get what is left of it. Two ways are one path for both questions where
   the one ends at the end of the other and neither a road nor a third path is there. Where paths fork each of them is judged for itself: the dead ends go first, until none is
-  left, and a path that ends at another one that stays is none.
+  left, and a path that ends at another one that stays is none. A path beside a road stays when another path reaches a road only over it.
 - **A dead end** is a stretch of the five street classes with the network going on at one end and not at the other, on the network as the rules before it leave it. It
   stays whole when a chosen building has it as its nearest street, when a landmark stands on it, and when it leads to a lot, a bridge, a tunnel, a level crossing, or
   mostly out of the place. Otherwise it goes back to 2 map metres behind the last chosen building that stands at it, within the 40 real metres a road serves a building
