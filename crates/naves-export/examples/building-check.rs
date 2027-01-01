@@ -16,7 +16,7 @@
 //! `cargo run --release -p naves-export --example building-check sides <project dir>`
 //! `cargo run --release -p naves-export --example building-check rows <project dir>`
 //! `cargo run --release -p naves-export --example building-check town-heights <project dir> [picture dir]`
-//! `cargo run --release -p naves-export --example building-check judge <project dir> [--pictures <dir>] [--place <name>]...`
+//! `cargo run --release -p naves-export --example building-check judge <project dir> [--pictures <dir>] [--place <name or x,y>]...`
 //!
 //! `walls` is what the buildings change around them and what the build says of them: one build of the project with the
 //! buildings, the power lines and the vegetation on, and the figures of the driveways that end at a wall, the wires over
@@ -181,7 +181,7 @@ use naves_formats::osm::OsmData;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir> | walls <project dir> | groups <project dir> | sides <project dir> | rows <project dir> (the same run as place) | town-heights <project dir> [picture dir] | judge <project dir> [--pictures <dir>] [--place <name>]...";
+const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir> | walls <project dir> | groups <project dir> | sides <project dir> | rows <project dir> (the same run as place) | town-heights <project dir> [picture dir] | judge <project dir> [--pictures <dir>] [--place <name or x,y>]...";
 
 /// A piece further from its line than this is off it, in metres.
 const OFF_LINE_M: f64 = 4.0;
@@ -5048,6 +5048,13 @@ fn back_to(fronts: &[Rect], rect: &Rect, towards: Point) -> bool {
     opposite && !any_other
 }
 
+/// The place on the map that `words` name as `x,y`, in map metres.
+fn position_of(words: &str) -> Option<Point> {
+    let (x, y) = words.split_once(',')?;
+    let (x, y): (f64, f64) = (x.trim().parse().ok()?, y.trim().parse().ok()?);
+    (x.is_finite() && y.is_finite()).then_some((x, y))
+}
+
 /// Whether two names of a place are the same as far as a reader is concerned: the same letters, `ä`, `ö`, `ü` and `ß`
 /// also as `ae`, `oe`, `ue` and `ss`, without case, spaces, hyphens, apostrophes and full stops.
 fn same_name(one: &str, other: &str) -> bool {
@@ -5085,7 +5092,7 @@ fn band_of(metres: f64) -> usize {
 
 /// What one village or one town came to: its name, its group, and the figures of design 6.4 and 8.
 struct Settled {
-    /// The name of the place inside it, or a dash where none lies in it.
+    /// The name of the place inside it, or its middle on the map, `x,y`, where none lies in it.
     name: String,
     /// Its group in [`BuildingPlan::groups`].
     group: usize,
@@ -5142,9 +5149,13 @@ fn settled(
             .sum();
         let (named, _) = group_places(sites, group, &project.scale, places);
         out.push(Settled {
-            name: named
-                .first()
-                .map_or_else(|| "-".to_string(), |place| place.name.clone()),
+            name: named.first().map_or_else(
+                || {
+                    let at = middle_of(sites, group);
+                    format!("{:.0},{:.0}", at.0, at.1)
+                },
+                |place| place.name.clone(),
+            ),
             group: number,
             read: group.members.len(),
             chosen: group
@@ -6384,7 +6395,10 @@ fn write_towns(
                 place.name.clone(),
                 (place.at.0 * horizontal, place.at.1 * horizontal),
             )),
-            None => eprintln!("no place called {name} on this map"),
+            None => match position_of(name) {
+                Some(at) => views.push((format!("at {} {}", at.0, at.1), at)),
+                None => eprintln!("no place called {name} on this map"),
+            },
         }
     }
     let mut villages: Vec<&Settled> = settlements
@@ -7202,6 +7216,14 @@ mod tests {
         };
         assert!(!back_to(&[door((0.0, -1.0))], &quarter, towards));
         assert!(back_to(&[door((0.0, 1.0))], &quarter, towards));
+    }
+
+    #[test]
+    fn a_position_is_two_finite_numbers() {
+        assert_eq!(position_of("1512.5, 6576"), Some((1512.5, 6576.0)));
+        for words in ["NaN,200", "1e309,200", "200,-inf", "200", "Berg,Tal"] {
+            assert_eq!(position_of(words), None, "{words}");
+        }
     }
 
     #[test]

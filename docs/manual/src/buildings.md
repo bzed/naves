@@ -86,12 +86,14 @@ A building keeps its distance, wall to edge:
 
 | From | Distance |
 |---|---|
-| a small road, a footpath, a bridge deck | 1.5 m |
+| a small road, a bridge deck | 1.5 m |
 | a main road (a motorway, trunk, primary or secondary road) | 3 m |
 | a rail bed | 6 m |
 | water | 3 m |
 | a lot, a model you placed | 1 m |
 | another building (row houses: 0) | 4 m |
+
+A footpath is only painted on the ground and keeps no building away: a house may stand on one.
 
 **It is always upright.** Its doors face the street where they can: of the ways a model can stand, the one that puts the
 widest door on the ground floor towards the road wins, then one that keeps its long side as it is in reality, then one
