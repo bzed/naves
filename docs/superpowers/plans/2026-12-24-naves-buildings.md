@@ -1053,6 +1053,22 @@ streets for two standing houses fewer. 30 m is committed — it takes as much as
 brief wanted, a town at about reality's figure, is not reached by any of the three: rule 6.1 is rule 5 with a wider block, the lots and the blocks wider than
 40 m keep the rest, and reaching reality at 1:2 means halving the street length, which is another rule than "remove what is too close".
 
+Rule 6.1 (`street_apart`) is replaced by Task 21f; the dead ends and the paths beside something stay.
+
+### Task 21f: the streets and the houses of a scaled town are one decision — as built
+
+- [x] **Step 1:** why streets hung loose, houses lay on streets and places were uneven in Task 21e: `docs/research/2026-12-30-town-street-net.md`, section 6. The tool measured a plan on a map built with every
+  road; it builds the map with the plan's roads now (`generate_changed`), and checks the roads **as built** for loose streets and for buildings over a road.
+- [x] **Step 2:** design 6.4 and 6.6 rule 6, only under 1:1, `BUILDINGS_ENABLED` and `SMALL_STREETS_ENABLED` stay false. `buildings/network/net.rs`: `street_net(&NetInput, &mut RoadChanges) -> StreetNet`, the net
+  of every village and town (`RoadRule::StreetNet`, in the report `street_net`); `apart.rs`: `few_paths`; `plan.rs`: the net first, `narrow_blocks` on the roads it leaves, the sides of the streets that stay
+  (`feet_within`), no candidate without one, `BuildingPlan::reserve` and `streets`; `stage.rs`: the reserve fills the ground of houses that found no place.
+- [x] **Step 3:** tests red first: `tests/buildings_street_net.rs` (two property tests over torn towns: what stays leads to the main road, the order of the input does not matter; five shapes of a place at
+  1:3, 1:2, 1:1.5 and 1:1.25), `tests/buildings_plan.rs`, `tests/buildings_roads.rs`, `tests/buildings_stage.rs`.
+- [x] **Step 4:** `judge` prints the spread of the street metres over all places, what alone is too much in a place over 1.25 times, loose streets and buildings over a road as built, ordinary houses in a yard, and
+  the reserve; `--place <name>` names the places to draw.
+
+Replaced and gone: `apart_streets` (`STREET_APART_M`) with the landmark's second reach, the widened `take_closer`, and the study of Task 21e (`grown.rs`, `building-check street-net`).
+
 ---
 
 ## Part F: switched on

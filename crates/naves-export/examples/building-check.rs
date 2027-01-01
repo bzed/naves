@@ -16,7 +16,7 @@
 //! `cargo run --release -p naves-export --example building-check sides <project dir>`
 //! `cargo run --release -p naves-export --example building-check rows <project dir>`
 //! `cargo run --release -p naves-export --example building-check town-heights <project dir> [picture dir]`
-//! `cargo run --release -p naves-export --example building-check judge <project dir> [--pictures <dir>]`
+//! `cargo run --release -p naves-export --example building-check judge <project dir> [--pictures <dir>] [--place <name>]...`
 //!
 //! `walls` is what the buildings change around them and what the build says of them: one build of the project with the
 //! buildings, the power lines and the vegetation on, and the figures of the driveways that end at a wall, the wires over
@@ -81,9 +81,9 @@
 //! villages, without a goal), how many of the main buildings beside a small street are square to it and how many do
 //! not turn their back to it, and the seconds of `place`. A figure that misses is printed with its cause: what was
 //! dropped and why, how far the buildings moved, and which part of the rules placed them. With a picture dir it writes
-//! pictures from above (SVG, and PNG where a converter is there) of Berchtesgaden, Schönau am Königssee,
-//! Anzenbach, Bischofswiesen and the best and the worst village: the roads, water, rails and lots as built, the houses filled by
-//! the part that placed them with a mark at every entrance, and the buildings that do not stand as outlines — the ones
+//! pictures from above (SVG, and PNG where a converter is there) of the places named with `--place`, or of the largest
+//! ones, and of the best and the worst village: the roads, water, rails and lots as built, the houses filled by the
+//! part that placed them with a mark at every entrance, and the buildings that do not stand as outlines — the ones
 //! the choice left out in the colour of the reason, the ones it never took light and thin. Nothing is written to the
 //! project.
 //!
@@ -180,7 +180,7 @@ use naves_formats::osm::OsmData;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir> | walls <project dir> | groups <project dir> | sides <project dir> | rows <project dir> (the same run as place) | town-heights <project dir> [picture dir] | judge <project dir> [--pictures <dir>]";
+const USAGE: &str = "usage: building-check streets <project dir> [dump dir] | colours <project dir> | follow <project dir> [dump dir] | sites <project dir> | models <project dir> | heights <project dir> | place <project dir> | walls <project dir> | groups <project dir> | sides <project dir> | rows <project dir> (the same run as place) | town-heights <project dir> [picture dir] | judge <project dir> [--pictures <dir>] [--place <name>]...";
 
 /// A piece further from its line than this is off it, in metres.
 const OFF_LINE_M: f64 = 4.0;
@@ -845,13 +845,15 @@ fn main() -> Result<()> {
     }
     if command == "judge" {
         let mut pictures: Option<PathBuf> = None;
+        let mut names: Vec<String> = Vec::new();
         while let Some(option) = args.next() {
             match option.as_str() {
                 "--pictures" => pictures = args.next().map(PathBuf::from),
+                "--place" => names.extend(args.next()),
                 other => return Err(format!("{USAGE}\nno option {other}").into()),
             }
         }
-        return judge(Path::new(&dir), pictures.as_deref());
+        return judge(Path::new(&dir), pictures.as_deref(), &names);
     }
     if command != "streets" {
         return Err(USAGE.into());
@@ -5575,7 +5577,7 @@ fn over_roads(built: &BuildingsBuilt, around: &Surroundings) -> Vec<(BuildingId,
     clippy::too_many_lines,
     reason = "a developer tool: one measurement of a whole map in one place"
 )]
-fn judge(dir: &Path, pictures: Option<&Path>) -> Result<()> {
+fn judge(dir: &Path, pictures: Option<&Path>, names: &[String]) -> Result<()> {
     let project = Project::load(dir)?;
     let tools = Tools::locate()?;
     let data = project_data(dir, &project)?.ok_or("the project lists no OpenStreetMap data")?;
@@ -6112,6 +6114,7 @@ fn judge(dir: &Path, pictures: Option<&Path>) -> Result<()> {
     if let Some(pictures) = pictures {
         write_towns(
             pictures,
+            names,
             plan,
             sites,
             &built,
@@ -6194,7 +6197,10 @@ fn write_left_out(
     Ok(())
 }
 
-/// The pictures of [`judge`] (design 8, Task 21 step 3): Berchtesgaden, Schönau am Königssee, Anzenbach, Bischofswiesen
+/// So many of the largest places get a picture when the command names none.
+const LARGEST: usize = 4;
+
+/// The pictures of [`judge`] (design 8, Task 21 step 3): the places the command names, or the [`LARGEST`] of the map,
 /// and the best and the worst of the villages the choice kept at least [`VILLAGE_MOST`] buildings of, each as SVG and as PNG
 /// where a converter is there.
 #[expect(
@@ -6203,6 +6209,7 @@ fn write_left_out(
 )]
 fn write_towns(
     dir: &Path,
+    names: &[String],
     plan: &BuildingPlan<'_>,
     sites: &[Site],
     built: &BuildingsBuilt,
@@ -6215,12 +6222,19 @@ fn write_towns(
     std::fs::create_dir_all(dir)?;
     let horizontal = project.scale.horizontal;
     let mut views: Vec<(String, Point)> = Vec::new();
-    for name in [
-        "Berchtesgaden",
-        "Schönau am Königssee",
-        "Anzenbach",
-        "Bischofswiesen",
-    ] {
+    if names.is_empty() {
+        let mut largest: Vec<&Settled> = settlements.iter().collect();
+        largest.sort_by(|a, b| b.read.cmp(&a.read).then_with(|| a.name.cmp(&b.name)));
+        for (one, rank) in largest.into_iter().zip(1..=LARGEST) {
+            if let Some(group) = plan.groups.get(one.group) {
+                views.push((
+                    format!("{} (by size {rank})", one.name),
+                    middle_of(sites, group),
+                ));
+            }
+        }
+    }
+    for name in names {
         match places.iter().find(|place| same_name(&place.name, name)) {
             Some(place) => views.push((
                 place.name.clone(),
@@ -6520,7 +6534,7 @@ fn write_town(
             YARD_HOUSE_COLOUR,
             true,
             format!(
-                "main house in a yard: {}",
+                "main house of a farm, a hamlet or a yard: {}",
                 houses.get("main in a yard").copied().unwrap_or(0)
             ),
         ),
