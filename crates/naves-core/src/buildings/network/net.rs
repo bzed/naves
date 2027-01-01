@@ -18,6 +18,8 @@
 //!    one that stays is passed over, and one that closes a loop is preferred to a dead end. Where no whole street fits
 //!    any more and the place has less than in reality, it gets the beginning of one.
 //!
+//! A bridge or a tunnel goes with the only street behind it, also outside the place.
+//!
 //! Roads at a place that the data join to no road that leads anywhere go: nobody could drive to them. Only where no
 //! street of a place leads anywhere, on a map cut out of its surroundings, its longest one is what the others are joined
 //! to.
@@ -293,13 +295,12 @@ impl<'a> Net<'a> {
         let total = get(&self.length, i);
         let (start, end) = get(&self.ends, i);
         let ring = self.ring.get(i).is_some_and(|ring| !ring.is_empty());
-        let deck = (self.graph.stretches.get(i)).is_some_and(|s| s.bridge || s.tunnel);
         let to = if from == start {
             (at + BEHIND_M).max(SHORTEST_M)
         } else {
             (total - at + BEHIND_M).max(SHORTEST_M)
         };
-        if ring || deck || start == end || total - to < SAVED_MIN_M {
+        if ring || self.is_deck(i) || start == end || total - to < SAVED_MIN_M {
             self.keep(&[i]);
             return;
         }
@@ -312,6 +313,44 @@ impl<'a> Net<'a> {
             (Kept::To(_), false) | (Kept::From(_), true) => Kept::All,
         };
         set(&mut self.kept, i, new);
+    }
+
+    fn is_deck(&self, i: usize) -> bool {
+        (self.graph.stretches.get(i)).is_some_and(|s| s.bridge || s.tunnel)
+    }
+
+    /// Takes out every bridge and tunnel that led on and leads to nothing now, but for what the user holds. Nothing else
+    /// hangs on such an end, so what stays is as joined as before.
+    fn drop_empty_decks(&mut self) {
+        loop {
+            let empty: Vec<usize> = (self.order.iter().copied())
+                .filter(|&i| self.stays(i) && self.is_deck(i))
+                .filter(|&i| self.graph.stretches.get(i).is_some_and(|s| !s.held))
+                .filter(|&i| {
+                    <[usize; 2]>::from(get(&self.ends, i)).iter().any(|&node| {
+                        let mut others = self.roads_at(node).iter().filter(|&&k| k != i);
+                        others.clone().next().is_some() && others.all(|&k| !self.reaches(k, node))
+                    })
+                })
+                .collect();
+            if empty.is_empty() {
+                return;
+            }
+            for i in empty {
+                set(&mut self.kept, i, Kept::Out);
+            }
+        }
+    }
+
+    /// Whether what stays of road `i` begins at its node `node`.
+    fn reaches(&self, i: usize, node: usize) -> bool {
+        let (start, end) = get(&self.ends, i);
+        match get(&self.kept, i) {
+            Kept::Out => false,
+            Kept::To(_) => node == start,
+            Kept::From(_) => node == end,
+            Kept::All => true,
+        }
     }
 
     fn nodes_of<'b>(&'b self, stretches: &'b [usize]) -> impl Iterator<Item = usize> + 'b {
@@ -685,6 +724,7 @@ pub fn street_net(input: &NetInput<'_>, out: &mut RoadChanges) -> StreetNet {
     note(&net, &mut town, |p| &mut p.marks_m);
     // 4. the streets with the most houses per metre
     grow(&mut net, &mut ways, &mut town);
+    net.drop_empty_decks();
     note(&net, &mut town, |p| &mut p.street_m);
     let mut streets = BTreeSet::new();
     for &i in &net.order {

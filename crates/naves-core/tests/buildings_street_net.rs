@@ -40,6 +40,8 @@ const UNCLASSIFIED: &[(&str, &str)] = &[("highway", "unclassified")];
 const TRACK: &[(&str, &str)] = &[("highway", "track")];
 /// The lane of a car park, as some are tagged: a way no rule has a class for.
 const AISLE: &[(&str, &str)] = &[("highway", "track"), ("service", "parking_aisle")];
+/// A bridge of a road no place has as its own.
+const BRIDGE: &[(&str, &str)] = &[("highway", "service"), ("bridge", "yes")];
 const ROUND: &[(&str, &str)] = &[("highway", "residential"), ("junction", "roundabout")];
 
 type P = (f64, f64);
@@ -302,6 +304,37 @@ fn a_road_that_leads_nowhere_goes_when_it_touches_a_place() {
     let left = Case::new(&HALF, &ways, &houses, &[]).left();
     // the one in the fields is of no place, and nothing of the net changes it
     assert_eq!(left, BTreeSet::from([MAIN, 2, 5]));
+}
+
+#[test]
+fn a_bridge_goes_with_the_only_street_behind_it() {
+    // three bridges of the main road outside the village: behind the first one lies a street that runs too close to the
+    // main road to stay, behind the second one a track of the fields, and the third one ends in nothing already
+    let ways = [
+        way(
+            MAIN,
+            PRIMARY,
+            &[
+                (-900.0, 0.0),
+                (-500.0, 0.0),
+                (150.0, 0.0),
+                (700.0, 0.0),
+                (900.0, 0.0),
+            ],
+        ),
+        way(2, BRIDGE, &[(150.0, 0.0), (150.0, -60.0)]),
+        way(
+            3,
+            RESIDENTIAL,
+            &[(150.0, -60.0), (80.0, -50.0), (-300.0, -50.0)],
+        ),
+        way(4, BRIDGE, &[(-500.0, 0.0), (-500.0, -60.0)]),
+        way(5, TRACK, &[(-500.0, -60.0), (-500.0, -400.0)]),
+        way(6, BRIDGE, &[(700.0, 0.0), (700.0, -60.0)]),
+    ];
+    let houses = rows((-300.0, 0.0), (0.0, 0.0), 20.0);
+    let left = Case::new(&HALF, &ways, &houses, &[]).left();
+    assert_eq!(left, BTreeSet::from([MAIN, 4, 5, 6]));
 }
 
 #[test]
