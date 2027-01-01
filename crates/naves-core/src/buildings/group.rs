@@ -74,14 +74,13 @@ fn real(site: &Site, scale: &Scale) -> Point {
 type Cell = (i64, i64);
 
 /// The side of the cells the search for neighbours uses: two centres in one cell are within the group distance, which is
-/// the diagonal of the square. Under [`MIN_CELL_M`] the grid stays at a millimetre, so that its indices stay small, and
-/// the pairs of a cell are measured one by one instead.
+/// the diagonal of the square.
 fn cell_m(group_m: f64) -> f64 {
     group_m.max(MIN_CELL_M) / std::f64::consts::SQRT_2
 }
 
-/// The smallest side of a cell, in real metres: below it a distance is measured pair by pair rather than trusted to
-/// the cell, whose diagonal is [`MIN_CELL_M`] then and no longer the group distance.
+/// The smallest group distance the cells are used for, in real metres, so that their indices stay small: under it every
+/// pair is measured.
 const MIN_CELL_M: f64 = 1e-3;
 
 #[expect(
@@ -116,13 +115,24 @@ pub fn groups_at(sites: &[Site], scale: &Scale, group_m: f64) -> Vec<Group> {
     // Everything in one cell belongs together; then it is enough to find one near pair of two cells. So the work
     // stays in step with the number of sites, however close they are.
     let mut cells: BTreeMap<Cell, Vec<GeomWithData<[f64; 2], usize>>> = BTreeMap::new();
+    // under the smallest cell that does not hold, and every pair is measured
+    let mut measured: Vec<GeomWithData<[f64; 2], usize>> = Vec::new();
     for (i, site) in sites.iter().enumerate() {
         let (x, y) = real(site, scale);
         if x.abs() <= LIMIT && y.abs() <= LIMIT {
-            cells
-                .entry((cell(x, grid_m), cell(y, grid_m)))
-                .or_default()
-                .push(GeomWithData::new([x, y], i));
+            let point = GeomWithData::new([x, y], i);
+            if group_m < MIN_CELL_M {
+                measured.push(point);
+            } else {
+                let at = (cell(x, grid_m), cell(y, grid_m));
+                cells.entry(at).or_default().push(point);
+            }
+        }
+    }
+    let tree = RTree::bulk_load(measured.clone());
+    for p in &measured {
+        for near in tree.locate_within_distance(*p.geom(), group_m.max(0.0).powi(2)) {
+            join(&mut parent, p.data, near.data);
         }
     }
     let trees: BTreeMap<Cell, RTree<GeomWithData<[f64; 2], usize>>> = cells
@@ -130,20 +140,9 @@ pub fn groups_at(sites: &[Site], scale: &Scale, group_m: f64) -> Vec<Group> {
         .map(|(&at, points)| (at, RTree::bulk_load(points.clone())))
         .collect();
     for (&(x, y), points) in &cells {
-        // the whole cell is one group only while its diagonal is the group distance: under a millimetre it is wider, so
-        // the pairs are measured
-        if grid_m * std::f64::consts::SQRT_2 <= group_m {
-            for pair in points.windows(2) {
-                if let [a, b] = pair {
-                    join(&mut parent, a.data, b.data);
-                }
-            }
-        } else if let Some(here) = trees.get(&(x, y)) {
-            for p in points {
-                let near = here.locate_within_distance(*p.geom(), group_m * group_m);
-                for other in near {
-                    join(&mut parent, p.data, other.data);
-                }
+        for pair in points.windows(2) {
+            if let [a, b] = pair {
+                join(&mut parent, a.data, b.data);
             }
         }
         // the cells after this one that can hold a neighbour

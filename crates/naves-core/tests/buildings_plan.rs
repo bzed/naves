@@ -2333,6 +2333,13 @@ fn two_centres_a_tenth_of_a_millimetre_apart_are_two_groups() {
     let three = [apart(0.0), apart(0.0004), apart(0.0008)];
     assert_eq!(groups_at(&three, &scale, 0.0001).len(), 3);
     assert_eq!(groups_at(&three, &scale, 0.0005).len(), 1);
+    // two of one cell apart from each other, and the third beside the second in the next cell
+    let across = [apart(0.0), apart(0.000_65), apart(0.000_72)];
+    let members: Vec<Vec<usize>> = groups_at(&across, &scale, 0.0001)
+        .into_iter()
+        .map(|group| group.members)
+        .collect();
+    assert_eq!(members, [vec![0], vec![1, 2]]);
 }
 
 #[test]
