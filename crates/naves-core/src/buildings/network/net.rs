@@ -18,7 +18,7 @@
 //!    one that stays is passed over, and one that closes a loop is preferred to a dead end. Where no whole street fits
 //!    any more and the place has less than in reality, it gets the beginning of one.
 //!
-//! Streets of a place that the data join to no road that leads anywhere go: nobody could drive to them. Only where no
+//! Roads at a place that the data join to no road that leads anywhere go: nobody could drive to them. Only where no
 //! street of a place leads anywhere, on a map cut out of its surroundings, its longest one is what the others are joined
 //! to.
 //!
@@ -638,7 +638,7 @@ impl Wants {
 /// ([`RoadRule::StreetNet`]). The answer tells what each place has, by the number of its group; at 1:1 and above nothing
 /// changes and it is empty.
 ///
-/// A stretch belongs to a place when at least half of it runs within [`NEAR_M`] of its buildings.
+/// A stretch belongs to a place when at least half of it runs within 40 m of its buildings.
 #[must_use]
 pub fn street_net(input: &NetInput<'_>, out: &mut RoadChanges) -> StreetNet {
     let horizontal = input.scale.horizontal;
@@ -660,9 +660,15 @@ pub fn street_net(input: &NetInput<'_>, out: &mut RoadChanges) -> StreetNet {
         }
     };
     // 1. what stays anyway; a part of the network without any of it goes as a whole
+    let nowhere = town.nowhere(&net, &class);
     let mut anyway: Vec<usize> = (net.order.iter().copied())
         .filter(|&i| {
-            let Some(s) = input.graph.stretches.get(i) else {
+            let Some(s) = input
+                .graph
+                .stretches
+                .get(i)
+                .filter(|_| !nowhere.contains(&i))
+            else {
                 return false;
             };
             get(&town.place_of, i).is_none()
@@ -679,14 +685,12 @@ pub fn street_net(input: &NetInput<'_>, out: &mut RoadChanges) -> StreetNet {
     // 2. joined where they were joined, but for the lanes that are shorter than the way to them
     let leads: BTreeSet<usize> = (town.farms.iter().flatten().map(|&(i, _)| i))
         .chain(net.order.iter().copied().filter(|&i| {
-            (input.graph.stretches.get(i)).is_some_and(|s| {
-                s.held
-                    || s.start < 0
-                    || s.end < 0
-                    || matches!(s.family, Family::Asf1 | Family::Asf2)
-                    || get(&class, i)
-                        .is_none_or(|c| matches!(c, StreetClass::Main | StreetClass::Tertiary))
-            })
+            get(&class, i).is_none()
+                || input
+                    .graph
+                    .stretches
+                    .get(i)
+                    .is_some_and(|s| goes_on(s, get(&class, i)))
         }))
         .collect();
     join(&mut net, &leads);
@@ -723,6 +727,16 @@ pub fn street_net(input: &NetInput<'_>, out: &mut RoadChanges) -> StreetNet {
         places: town.places.into_values().collect(),
         streets,
     }
+}
+
+/// Whether a road leads somewhere by itself: a through road, one cut at the edge of the map, where its node has a number
+/// under 0, and one the user holds.
+fn goes_on(s: &Stretch, class: Option<StreetClass>) -> bool {
+    s.held
+        || s.start < 0
+        || s.end < 0
+        || matches!(s.family, Family::Asf1 | Family::Asf2)
+        || matches!(class, Some(StreetClass::Main | StreetClass::Tertiary))
 }
 
 /// The highest class of the ways a stretch is made of, `None` when one of them has none.
@@ -1221,6 +1235,23 @@ impl Town {
                 }
             }
         }
+    }
+
+    /// The roads in the parts of the network that lead nowhere: every road of such a part touches a place, and none of
+    /// them goes on ([`goes_on`]).
+    fn nowhere(&self, net: &Net<'_>, class: &[Option<StreetClass>]) -> BTreeSet<usize> {
+        let part = net.parts(|_| true);
+        let of = |i: usize| get(&part, get(&net.ends, i).0);
+        let leads: BTreeSet<usize> = (net.order.iter().copied())
+            .filter(|&i| {
+                self.near.get(i).is_none_or(BTreeMap::is_empty)
+                    || (net.graph.stretches.get(i)).is_some_and(|s| goes_on(s, get(class, i)))
+            })
+            .map(of)
+            .collect();
+        (net.order.iter().copied())
+            .filter(|&i| !leads.contains(&of(i)))
+            .collect()
     }
 
     /// The longest street of every place of which no street leads to one of the roads `anyway`, in the part of its streets

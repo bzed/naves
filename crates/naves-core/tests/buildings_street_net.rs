@@ -37,6 +37,9 @@ const SCALES: [f64; 4] = [1.0 / 3.0, 0.5, 1.0 / 1.5, 0.8];
 const PRIMARY: &[(&str, &str)] = &[("highway", "primary")];
 const RESIDENTIAL: &[(&str, &str)] = &[("highway", "residential")];
 const UNCLASSIFIED: &[(&str, &str)] = &[("highway", "unclassified")];
+const TRACK: &[(&str, &str)] = &[("highway", "track")];
+/// The lane of a car park, as some are tagged: a way no rule has a class for.
+const AISLE: &[(&str, &str)] = &[("highway", "track"), ("service", "parking_aisle")];
 const ROUND: &[(&str, &str)] = &[("highway", "residential"), ("junction", "roundabout")];
 
 type P = (f64, f64);
@@ -282,6 +285,23 @@ fn a_street_that_no_road_reaches_goes() {
     houses.extend(rows((60.0, 40.0), (60.0, 640.0), 20.0));
     let case = Case::new(&HALF, &ways, &houses, &[]);
     assert_eq!(case.left(), BTreeSet::from([MAIN, 2]));
+}
+
+#[test]
+fn a_road_that_leads_nowhere_goes_when_it_touches_a_place() {
+    // joined to nothing: a track with its beginning at the village and the most of it outside, the lane of a car park,
+    // and a track in the fields
+    let ways = [
+        way(MAIN, PRIMARY, &[(-900.0, 0.0), (0.0, 0.0), (900.0, 0.0)]),
+        way(2, RESIDENTIAL, &[(0.0, 0.0), (0.0, 600.0)]),
+        way(3, TRACK, &[(60.0, 280.0), (300.0, 280.0)]),
+        way(4, AISLE, &[(60.0, 60.0), (60.0, 120.0)]),
+        way(5, TRACK, &[(700.0, 600.0), (900.0, 600.0)]),
+    ];
+    let houses = rows((0.0, 0.0), (0.0, 600.0), 20.0);
+    let left = Case::new(&HALF, &ways, &houses, &[]).left();
+    // the one in the fields is of no place, and nothing of the net changes it
+    assert_eq!(left, BTreeSet::from([MAIN, 2, 5]));
 }
 
 #[test]
