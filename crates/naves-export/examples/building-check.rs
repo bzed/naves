@@ -3349,10 +3349,6 @@ fn nearest_building(sites: &[Site], group: &Group, place: &Place, scale: &Scale)
 /// The groups at [`GROUP_M`] that hold more than one settlement place, and how far the constant has to fall before
 /// each pair of places parts: which places they are, the distance, and what just below the largest of them does to the
 /// rest of the map.
-#[expect(
-    clippy::too_many_lines,
-    reason = "a developer tool: the pairs of places, the distance, and what it does to the map"
-)]
 fn print_parting(sites: &[Site], places: &[Place], project: &Project) {
     let found = groups_at(sites, &project.scale, GROUP_M);
     let mut pairs: Vec<(f64, &Group, &Place, &Place)> = Vec::new();
@@ -5684,16 +5680,6 @@ fn half_at(around: &Surroundings, at: Point) -> Option<f64> {
         .max_by(f64::total_cmp)
 }
 
-/// The judge of design 8: one build of the map without the buildings, the plan and the placing as the stage does
-/// them, one table of figures against what design 8 wants, one line for every town and every village, the split of
-/// every figure that misses, and with a picture dir the pictures from above.
-///
-/// It is a measurement and not a gate: nothing here changes a rule, a constant or what the library answers, and a
-/// figure that misses is reported with its cause.
-#[expect(
-    clippy::too_many_lines,
-    reason = "a developer tool: one measurement of a whole map in one place"
-)]
 /// The surroundings of the models the user put in the map, in map metres, and of nothing else: the objects no generated
 /// one made, and the generated ones an edit replaced. A road, a path or a lot is not among them, and none of them keeps
 /// the ground in front of a door free of its own.
@@ -5724,6 +5710,16 @@ fn by_the_user(object: &PlacedObject, replaced: &BTreeMap<&ObjectId, &str>) -> b
     }
 }
 
+/// The judge of design 8: one build of the map without the buildings, the plan and the placing as the stage does
+/// them, one table of figures against what design 8 wants, one line for every town and every village, the split of
+/// every figure that misses, and with a picture dir the pictures from above.
+///
+/// It is a measurement and not a gate: nothing here changes a rule, a constant or what the library answers, and a
+/// figure that misses is reported with its cause.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a developer tool: one measurement of a whole map in one place"
+)]
 fn judge(dir: &Path, pictures: Option<&Path>, names: &[String]) -> Result<()> {
     let project = Project::load(dir)?;
     let tools = Tools::locate()?;
