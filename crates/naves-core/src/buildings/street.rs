@@ -122,20 +122,32 @@ fn places_of(base_m: f64, foot_m: f64, away_m: f64, front: &Front) -> Vec<Place>
     // the whole reach around the foot, not only around the place the row found: a house the row moved is tried at the
     // places its own foot allows as well, the nearest to the place the row found first
     let (low, high) = (foot_m - REACH_M - base_m, foot_m + REACH_M - base_m);
-    let mut along = (low / NEAR_STEP_M).ceil() * NEAR_STEP_M;
-    while along <= high + 1e-9 {
+    for along in ways_along(low, high) {
         add(along);
-        along += if along.abs() <= NEAR_M {
-            NEAR_STEP_M
-        } else {
-            FAR_STEP_M
-        };
     }
     out.sort_by(|a, b| {
         a.0.total_cmp(&b.0)
             .then_with(|| a.1.at_m.total_cmp(&b.1.at_m))
     });
     out.into_iter().map(|(_, place)| place).collect()
+}
+
+/// The ways along the front that lie between `low` and `high`, from the place the row found: every [`NEAR_STEP_M`] up to
+/// [`NEAR_M`] to either side of it and every [`FAR_STEP_M`] beyond.
+fn ways_along(low: f64, high: f64) -> Vec<f64> {
+    let mut out = Vec::new();
+    let mut way = 0.0;
+    while way <= high.abs().max(low.abs()) + 1e-9 {
+        out.extend([-way, way]);
+        way += if way < NEAR_M - 1e-9 {
+            NEAR_STEP_M
+        } else {
+            FAR_STEP_M
+        };
+    }
+    out.retain(|way| (low - 1e-9..=high + 1e-9).contains(way));
+    out.dedup();
+    out
 }
 
 /// The models a house may stand as, with the turn each would have there: the one it was chosen as first, then the ones
@@ -493,4 +505,30 @@ fn order_of_houses(a: usize, b: usize, houses: &[SideHouse<'_>]) -> std::cmp::Or
         )
     };
     key(a).cmp(&key(b)).then_with(|| a.cmp(&b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_metre_near_the_row_is_tried_whatever_the_foot_is() {
+        // a foot 7 m and one 8 m before the place the row found: the reach begins at an odd and at an even metre
+        for foot in [-7.0, -8.0] {
+            let ways = ways_along(foot - REACH_M, foot + REACH_M);
+            for metre in -20..=20 {
+                let wanted = f64::from(metre);
+                assert!(
+                    ways.iter().any(|way| (way - wanted).abs() < 1e-9),
+                    "{wanted} is not tried from a foot at {foot}: {ways:?}"
+                );
+            }
+            let reached = |way: f64| ways.iter().any(|one| (one - way).abs() <= FAR_STEP_M);
+            assert!(
+                reached(foot - REACH_M) && reached(foot + REACH_M),
+                "{ways:?}"
+            );
+            assert!(ways.iter().all(|way| (way - foot).abs() <= REACH_M + 1e-9));
+        }
+    }
 }
