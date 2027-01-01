@@ -20,7 +20,7 @@
 //! A building the user put with a model that is not in the catalogue is no building of ours: it stands as the game's
 //! own object, at the height of the terrain there, and nothing of the ground changes under it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use super::face::{best_yaw, centre_at, footprint, fronts};
 use super::ground::{
@@ -31,7 +31,7 @@ use super::place::{Behind, Build, Built, GroupItem, NoPlace, last_resort, place_
 use super::plan::{BuildingPlan, Chosen, DropReason, Put};
 use super::read::ReadSites;
 use super::rows::{AWAY_MAX_M, Front, front, front_of_one};
-use super::sides::{Foot, SideId, Streets};
+use super::sides::{Foot, SideId, Streets, away_as_built};
 use super::space::{Obstacle, Space, radius};
 use super::spread::{Item, LEFT_M, NearRoad, OVERLAP_M2, worth};
 use super::street::{HouseWish, SideHouse, place_one, place_side};
@@ -905,18 +905,28 @@ impl<'s, 'a> Roadside<'s, 'a> {
     }
 
     /// The side of the road that `part` stands at, as the plan says, or of the nearest one that was built where nothing was
-    /// built of that.
+    /// built of that: nearest as built, as only a part of a road may have been.
     fn foot(&mut self, part: &Part<'a>) -> Option<Foot> {
         let own = part.foot.as_ref()?;
-        let site = self.input.sites.sites.get(part.site)?;
-        let mut foot = own.clone();
-        let mut not: BTreeSet<String> = BTreeSet::new();
-        while self.front(&foot.side).is_none() {
-            not.insert(foot.side.stretch);
-            let reach_m = REACH_M / self.input.scale.horizontal;
-            foot = self.streets.foot_of(own, site, reach_m, &not)?;
+        if self.front(&own.side).is_some() {
+            return Some(own.clone());
         }
-        Some(foot)
+        let site = self.input.sites.sites.get(part.site)?;
+        let horizontal = self.input.scale.horizontal;
+        let reach_m = REACH_M / horizontal;
+        let mut best: Option<(f64, Foot)> = None;
+        for foot in self.streets.feet_of(own, site, reach_m) {
+            let away_m = self.front(&foot.side).and_then(|front| {
+                away_as_built(site, front.runs(), front.half_m(), horizontal, reach_m)
+            });
+            // of two as near the one that is nearer on the plan
+            if let Some(away_m) = away_m
+                && best.as_ref().is_none_or(|(least, _)| away_m < *least)
+            {
+                best = Some((away_m, foot));
+            }
+        }
+        best.map(|(_, foot)| foot)
     }
 
     /// Where `part` stands at a road in reality, with what its item says of that road; `None` for one that stands at none,

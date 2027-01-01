@@ -7,9 +7,9 @@
 //! places, and the distance from a wall to the edge of the road is real metres. A place along a road is a map one, as
 //! the parts of a stretch are in every change of the roads.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use super::network::{Lines, real_rect};
+use super::network::{Lines, real_rect, whole_id};
 use super::rows::AWAY_MAX_M;
 use super::{Group, GroupKind, Role, Site};
 use crate::flat::Point;
@@ -129,7 +129,6 @@ pub(crate) fn feet_within(
         .flat_map(|group| group.members.iter().map(move |&i| (i, group.kind)))
         .collect();
     let streets = Streets::new(graph, scale);
-    let none = BTreeSet::new();
     sites
         .iter()
         .enumerate()
@@ -138,8 +137,8 @@ pub(crate) fn feet_within(
                 return None;
             }
             match roles.get(i) {
-                Some(Role::Main) => streets.foot(site, reach_m.max(SIDE_M), &none),
-                Some(Role::Landmark) => streets.foot(site, SIDE_M, &none),
+                Some(Role::Main) => streets.foot(site, reach_m.max(SIDE_M)),
+                Some(Role::Landmark) => streets.foot(site, SIDE_M),
                 _ => None,
             }
         })
@@ -150,9 +149,10 @@ pub(crate) fn feet_within(
 /// of `sites`, as the plan leaves the roads (design 6.7, rule 3): `None` for a building of a village or a town, and for
 /// one whose wall is more than [`AT_ROAD_M`] from the edge of every road of `before`.
 ///
-/// The roads of `after` are those that stay. A building whose own road went belongs to the nearest of them whose edge is
-/// at most `reach_m` real metres from its wall, as a house of a town does, and keeps the distance to the road that it has
-/// from its own.
+/// The roads of `after` are those that stay. A building keeps its own road as long as that runs past it, also when it
+/// became narrower and another one is nearer now. One whose own road went belongs to the nearest of them whose edge is at
+/// most `reach_m` real metres from its wall, as a house of a town does. Either way it keeps the distance to the road that
+/// it has from its own.
 #[must_use]
 pub(crate) fn at_road(
     sites: &[Site],
@@ -171,9 +171,16 @@ pub(crate) fn at_road(
         let (Some(site), Some(slot)) = (sites.get(i), out.get_mut(i)) else {
             continue;
         };
-        *slot = real
-            .foot(site, AT_ROAD_M, &BTreeSet::new())
-            .and_then(|own| stay.foot_of(&own, site, reach_m, &BTreeSet::new()));
+        *slot = real.nearest(site, AT_ROAD_M).and_then(|near| {
+            let own = near.foot(site)?;
+            let line_m = near.away_m + near.width_m / 2.0;
+            let foot = (stay.same_road(&own, site, line_m))
+                .or_else(|| stay.foot(site, reach_m.max(AT_ROAD_M)))?;
+            Some(Foot {
+                away_m: own.away_m,
+                ..foot
+            })
+        });
     }
     out
 }
@@ -204,59 +211,122 @@ impl<'a> Streets<'a> {
         }
     }
 
-    /// The side of these streets that a building belongs to which stands at `own` in reality ([`at_road`]): the nearest one
-    /// but for the stretches `not`, with the distance to the road it has there.
-    pub(super) fn foot_of(
-        &self,
-        own: &Foot,
-        site: &Site,
-        reach_m: f64,
-        not: &BTreeSet<String>,
-    ) -> Option<Foot> {
-        let foot = self.foot(site, reach_m.max(AT_ROAD_M), not)?;
-        Some(Foot {
-            away_m: own.away_m,
-            ..foot
-        })
+    /// The side of the nearest street whose edge is at most `side_m` real metres from the wall of `site` (see [`feet`]).
+    fn foot(&self, site: &Site, side_m: f64) -> Option<Foot> {
+        self.nearest(site, side_m)?.foot(site)
     }
 
-    /// The side of the nearest street whose edge is at most `side_m` real metres from the wall of `site` (see [`feet`]),
-    /// but for the stretches `not`.
-    fn foot(&self, site: &Site, side_m: f64, not: &BTreeSet<String>) -> Option<Foot> {
+    /// The side of the road of `own` that `site` stands at, where that road still runs past it: its stretch, or a part of
+    /// it, no further from the wall than `line_m`, in real metres to the middle of the road. That it became narrower
+    /// makes it no other road.
+    fn same_road(&self, own: &Foot, site: &Site, line_m: f64) -> Option<Foot> {
+        let line = |near: &NearStretch| near.away_m + near.width_m / 2.0;
+        let near = (self.near(site, line_m).into_iter())
+            .filter(|near| whole_id(&near.stretch.id) == own.side.stretch)
+            .filter(|near| line(near) <= line_m + SAME_M)
+            .min_by(|a, b| line(a).total_cmp(&line(b)).then(a.place.cmp(&b.place)))?;
+        near.foot(site)
+    }
+
+    /// A side of each street whose edge is at most `reach_m` real metres from the wall of `site`, the one it stands on,
+    /// for a building that stands at `own` in reality ([`at_road`]): the nearest first as in [`feet`], each with the
+    /// distance to the road that the building has there.
+    pub(super) fn feet_of(&self, own: &Foot, site: &Site, reach_m: f64) -> Vec<Foot> {
+        let mut near = self.near(site, reach_m.max(AT_ROAD_M));
+        near.sort_by(|a, b| a.away_m.total_cmp(&b.away_m).then_with(|| a.bigger(b)));
+        (near.iter())
+            .filter_map(|near| near.foot(site))
+            .map(|foot| Foot {
+                away_m: own.away_m,
+                ..foot
+            })
+            .collect()
+    }
+
+    /// The streets whose edge is at most `side_m` real metres from the wall of `site`, in the order of the graph.
+    fn near(&self, site: &Site, side_m: f64) -> Vec<NearStretch<'a>> {
         // the roads whose edge may reach the wall, that is whose line is no further than the widest half beyond
         let near = self
             .lines
             .near(&real_rect(site, self.horizontal), side_m + WIDEST_HALF_M);
-        let mut found: Vec<(f64, f64, i64, usize)> = Vec::new();
-        for (&line, near) in &near {
-            let Some(stretch) = self.graph.stretches.get(line) else {
-                continue;
-            };
-            let width = stretch.family.width_m();
-            let away = near.away - width / 2.0;
-            // a value that is no number keeps nothing
-            if away > side_m || away.is_nan() || not.contains(&stretch.id) {
-                continue;
-            }
-            let way = stretch.made_of().into_iter().min().unwrap_or(i64::MAX);
-            found.push((away, width, way, line));
-        }
-        let nearest = found.iter().map(|own| own.0).fold(f64::INFINITY, f64::min);
-        // the bigger road, then the lower way id; of two stretches of one way the one the graph lists first
-        let (away_m, _, _, line) = found
-            .into_iter()
-            .filter(|own| own.0 <= nearest + SAME_M)
-            .max_by(|a, b| a.1.total_cmp(&b.1).then(b.2.cmp(&a.2)).then(b.3.cmp(&a.3)))?;
-        let stretch = self.graph.stretches.get(line)?;
-        let (along_m, left) = foot_on(stretch, site.rect.centre)?;
+        near.iter()
+            .filter_map(|(&place, near)| {
+                let stretch = self.graph.stretches.get(place)?;
+                let width_m = stretch.family.width_m();
+                let away_m = near.away - width_m / 2.0;
+                // a value that is no number keeps nothing
+                (away_m <= side_m).then(|| NearStretch {
+                    stretch,
+                    place,
+                    away_m,
+                    width_m,
+                    way: stretch.made_of().into_iter().min().unwrap_or(i64::MAX),
+                })
+            })
+            .collect()
+    }
+
+    /// The nearest of [`Streets::near`].
+    fn nearest(&self, site: &Site, side_m: f64) -> Option<NearStretch<'a>> {
+        let found = self.near(site, side_m);
+        let nearest = (found.iter())
+            .map(|near| near.away_m)
+            .fold(f64::INFINITY, f64::min);
+        (found.into_iter())
+            .filter(|near| near.away_m <= nearest + SAME_M)
+            .min_by(NearStretch::bigger)
+    }
+}
+
+/// From the wall of `site` to the edge of a road of which `runs` were built, `half_m` to either side of them, in real metres
+/// as in [`feet`]; `None` where that is more than `reach_m`.
+pub(super) fn away_as_built<'p>(
+    site: &Site,
+    runs: impl Iterator<Item = &'p [Point]>,
+    half_m: f64,
+    horizontal: f64,
+    reach_m: f64,
+) -> Option<f64> {
+    let lines = Lines::new(
+        runs.map(|run| (0, run, (0.0, polyline_length(run)))),
+        horizontal,
+    );
+    let near = lines.near(&real_rect(site, horizontal), reach_m + half_m);
+    near.get(&0).map(|near| near.away - half_m)
+}
+
+/// A street near a building.
+struct NearStretch<'a> {
+    stretch: &'a Stretch,
+    /// Its place in the graph.
+    place: usize,
+    /// From the wall of the building to its edge, in real metres.
+    away_m: f64,
+    width_m: f64,
+    /// The lowest way it is made of.
+    way: i64,
+}
+
+impl NearStretch<'_> {
+    /// The side of it that `site` stands on, and where along it.
+    fn foot(&self, site: &Site) -> Option<Foot> {
+        let (along_m, left) = foot_on(self.stretch, site.rect.centre)?;
         Some(Foot {
             side: SideId {
-                stretch: stretch.id.clone(),
+                stretch: self.stretch.id.clone(),
                 left,
             },
             along_m,
-            away_m,
+            away_m: self.away_m,
         })
+    }
+
+    /// Of two as near the bigger road first, then the lower way id; of two stretches of one way the one the graph lists
+    /// first.
+    fn bigger(&self, other: &Self) -> std::cmp::Ordering {
+        (other.width_m.total_cmp(&self.width_m))
+            .then(self.way.cmp(&other.way))
+            .then(self.place.cmp(&other.place))
     }
 }
 

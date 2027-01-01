@@ -213,6 +213,11 @@ impl Front {
         &self.parts
     }
 
+    /// The runs of the centre line as built.
+    pub(super) fn runs(&self) -> impl Iterator<Item = &[Point]> {
+        (self.runs.iter()).filter_map(|&(from, to)| self.line.get(from..to))
+    }
+
     /// The ends of the front where the road ends.
     pub(super) fn ends(&self) -> &[RoadEnd] {
         &self.ends

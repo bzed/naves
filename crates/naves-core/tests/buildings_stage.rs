@@ -2355,6 +2355,60 @@ fn a_house_whose_road_was_not_built_goes_to_the_next_one() {
 }
 
 #[test]
+fn a_farm_keeps_to_its_own_road_when_that_becomes_a_narrower_one() {
+    // the lane of a farm, which the plan makes gravel, a metre narrower; another road passes the other wall of its house,
+    // a fifth of a metre further off than the lane was
+    let mut bed = Bed::new();
+    bed.road(1, "service", &[(900.0, 1000.0), (1050.0, 1000.0)]);
+    bed.house(1, (1040.0, 1012.5), 10.0, 8.0);
+    bed.house(2, (1075.0, 1003.0), 12.0, 8.0);
+    bed.house(3, (1060.0, 990.0), 8.0, 6.0);
+    let edge = |bed: &Bed, way: i64| {
+        let stretch = (bed.graph.stretches.iter())
+            .find(|s| stretch_ways(&s.id) == [way])
+            .expect("the road");
+        (stretch.id.clone(), stretch.family.width_m() / 2.0)
+    };
+    let own_m = 8.5 - edge(&bed, 1).1;
+    bed.road(2, "tertiary", &[(900.0, 1100.0), (1300.0, 1100.0)]);
+    let other = 1016.5 + own_m + 0.2 + edge(&bed, 2).1;
+    bed.ways.pop();
+    bed.features.pop();
+    bed.around.lines.pop();
+    bed.around.kept.pop();
+    bed.road(2, "tertiary", &[(900.0, other), (1300.0, other)]);
+    let (lane, _) = edge(&bed, 1);
+    let plan = bed.plan();
+    assert_eq!(
+        plan.changes.stretches[&lane].gravel,
+        Some(RoadRule::FarmRoad)
+    );
+    let foot = plan.feet[0].as_ref().expect("it stands at a road");
+    assert_eq!(foot.side.stretch, lane);
+    assert!((foot.away_m - own_m).abs() < 1e-6, "{foot:?}");
+}
+
+#[test]
+fn a_house_whose_road_was_not_built_goes_to_the_one_nearest_as_built() {
+    // nothing is built of its road. The nearest other one on the plan runs 42 m north of it, and only its far end was
+    // built, 50 m off; the one 43 m south was built as planned
+    let mut bed = a_house_at_a_road(&[]);
+    bed.around.lines.clear();
+    bed.around.kept.clear();
+    bed.road(2, "residential", &[(900.0, 1042.0), (1300.0, 1042.0)]);
+    let line = vec![(900.0, 1042.0), (1050.0, 1042.0)];
+    bed.around.lines[0].built = vec![line.clone()];
+    bed.around.kept[0].outline = Outline::Strip { line, half_m: 3.5 };
+    bed.road(3, "residential", &[(900.0, 957.0), (1300.0, 957.0)]);
+    let (_, built) = bed.built();
+    let at = middle_of(placed(&built, BuildingId::Way(1))[0]);
+    assert!(
+        (at.0 - 1100.0).abs() < 1e-6 && (at.1 - 967.0).abs() < 1e-6,
+        "{at:?}"
+    );
+}
+
+#[test]
 fn the_houses_along_a_road_do_not_depend_on_the_order_of_the_sites() {
     let build = |reversed: bool| {
         let mut bed = a_house_at_a_road(&[[(1065.0, 1003.5), (1135.0, 1030.0)]]);
