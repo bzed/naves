@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::warning::Warnings;
-use naves_core::buildings::{BuildingId, DropReason};
+use naves_core::buildings::{BuildingId, DropReason, GroupKind};
 use naves_core::catalog::Family;
 use naves_core::edits::{
     By, Height, HeightMode, NewModel, NewObjectEdit, NewShape, ObjectAction, ObjectEdits,
@@ -253,7 +253,7 @@ fn project(proj: &Path, opts: Opts) -> Project {
             let east = 170.0 + 25.0 * i as f64;
             for (row, north, first) in [
                 (100 + i, 666.0, 1100 + 10 * i),
-                (200 + i, 634.0, 1300 + 10 * i),
+                (200 + i, 634.0, 2000 + 10 * i),
             ] {
                 for (k, (px, py)) in corners((east, north)).into_iter().enumerate() {
                     put(first + k as i64, px, py);
@@ -264,7 +264,7 @@ fn project(proj: &Path, opts: Opts) -> Project {
         }
         for i in 0..10_i64 {
             let east = 195.0 + 75.0 * i as f64;
-            let first = 1500 + 10 * i;
+            let first = 3000 + 10 * i;
             for (k, (px, py)) in corners((east, 682.0)).into_iter().enumerate() {
                 put(first + k as i64, px, py);
             }
@@ -1072,6 +1072,15 @@ fn every_placed_outline_is_free() {
     map.with_buildings();
     let generated = map.generate(stages(true));
     let stage = generated.buildings.as_ref().expect("the stage ran");
+    // 52 houses and 10 sheds, each on ground of its own: a town is more than 60 buildings
+    assert!(
+        stage
+            .groups
+            .iter()
+            .any(|group| group.kind == GroupKind::Town),
+        "no town: {:?}",
+        stage.group_counts
+    );
     assert!(
         stage.buildings.len() > 40,
         "only {} buildings stand: {:?}",
