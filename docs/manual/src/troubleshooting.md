@@ -648,9 +648,15 @@ measures the place (`density_measured_share` in `report.json` is low). Run [`nav
 A `[[fill]]` `forest` of your own does not use the data. A project in Europe that lists only the Hansen file (fetched
 with `--source hansen`) gets the finer Copernicus data with `naves treecover fetch`.
 
+**`the EU source failed: ...` (warning, `naves treecover fetch`, `naves fetch`)**
+The Copernicus service did not answer, so the run went on with the Hansen data, which covers the whole world at 30 m
+instead of 10 m, and `sources.tree_cover` lists the Hansen file. A Copernicus file from an earlier run stays listed.
+Once the service answers again, `naves treecover fetch --source eu` fetches the finer data.
+
 **`the EU source failed: ...` or `the Hansen source failed: ...` (`naves treecover fetch`, `naves fetch`)**
-One of the two tree cover sources cannot be reached or answered something unusable. Try again later, or take only the
-other one with [`--source`](cli.md#naves-treecover-fetch), which the message names.
+The source you asked for with [`--source`](cli.md#naves-treecover-fetch) cannot be reached or answered something
+unusable, or both sources of a default run failed; the message names each and its reason. Try again later, or take
+only the other one with `--source`, which the message names.
 
 **`tree_on_road`, `tree_in_water`, `tree_on_rail`, `tree_in_building` (warning)**
 A tree, bush or hedge plant stands inside the outline of a road or path, a water bank, a rail bed, or a building, lot,

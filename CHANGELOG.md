@@ -29,6 +29,11 @@ All notable changes to this project are documented here. The format follows
   affected. Railways are laid as before. Some findings become more frequent (above all roads that are not drivable,
   `road_not_drivable`, and end caps that lie above the road they end on, `overlay_end_above`), also because a track that
   was laid straight across its hairpins now follows them up the slope. Generating a map takes longer.
+- **`naves treecover fetch` goes on with the Hansen data when the Copernicus service fails**, instead of ending
+  without a file: one warning says what failed, that the map has the Hansen data instead, and that
+  `naves treecover fetch --source eu` fetches the Copernicus data once the service answers again. A Copernicus file
+  from an earlier run stays on disk and in `sources.tree_cover`. `--source eu` still ends with the error, and when
+  both sources fail the error names both.
 
 ### Added
 

@@ -262,9 +262,14 @@ There are two sources, and by default both are fetched, the more detailed one fi
   400 MB each), by range requests from `https://storage.googleapis.com/earthenginepartners-hansen/GFC-2025-v1.13/`;
   for a map of 16 km that is about 17 MB. One fetch downloads at most 1 GiB.
 
-`--source eu` or `--source hansen` fetches only that one. It never takes the other source instead: if a source cannot
-be reached, the command fails, names the source and the `--source` that goes around it, and leaves `naves.toml` as it
-was. A file that was already written whole stays.
+A default run goes on when the EU service does not answer: it fetches the Hansen data, which covers the whole world,
+and says in one warning what failed, that the map has the Hansen data instead, and that `--source eu` fetches the
+Copernicus data once the service answers again. A file the EU wrote earlier stays, and so does its entry in
+`sources.tree_cover`. When both sources fail, the error names both.
+
+`--source eu` or `--source hansen` fetches only that one. It never takes the other source instead: if that source
+cannot be reached, the command fails, names the source and the `--source` that goes around it, and leaves
+`naves.toml` as it was. A file that was already written whole stays.
 
 It writes, inside the project:
 

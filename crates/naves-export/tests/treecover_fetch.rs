@@ -936,12 +936,12 @@ fn tiles_the_service_leaves_out_are_zeros() {
     }
 }
 
-/// The error text of a default fetch whose EU service answers `answer`; nothing is written or listed.
+/// The error text of a fetch for the EU only whose service answers `answer`; nothing is written or listed.
 fn eu_refused(answer: Answer) -> String {
     let (eu, hansen) = (Eu::serve(answer), hansen_server());
     let (dir, _) = project_dir(small_project());
     let before = std::fs::read(dir.path().join("naves.toml")).unwrap();
-    let error = run_sources(dir.path(), &eu.base, &hansen.base, None)
+    let error = run_sources(dir.path(), &eu.base, &hansen.base, Some(Source::Eu))
         .0
         .unwrap_err();
     assert!(!dir.path().join(EU_FILE).exists());
@@ -1056,11 +1056,11 @@ fn an_old_eu_file_stays_when_the_eu_has_nothing_for_the_new_area() {
 }
 
 #[test]
-fn a_failing_eu_names_the_way_around_it() {
+fn source_eu_ends_with_the_error_and_names_the_way_around_it() {
     let hansen = hansen_server();
     let (dir, _) = project_dir(small_project());
     let before = std::fs::read(dir.path().join("naves.toml")).unwrap();
-    let error = run_sources(dir.path(), NOWHERE, &hansen.base, None)
+    let error = run_sources(dir.path(), NOWHERE, &hansen.base, Some(Source::Eu))
         .0
         .unwrap_err();
     let text = error.to_string();
@@ -1072,8 +1072,73 @@ fn a_failing_eu_names_the_way_around_it() {
         std::fs::read(dir.path().join("naves.toml")).unwrap(),
         before
     );
-    // it never quietly takes the worse data
+    // an explicit source does not take the other one
     assert_eq!(hansen.asked(), 0);
+}
+
+/// The one warning a line list has, which must say what failed, what stands in, and how to get the EU back.
+fn one_warning(lines: &[String]) -> String {
+    let warnings: Vec<&String> = lines.iter().filter(|l| l.starts_with("warning")).collect();
+    assert_eq!(warnings.len(), 1, "{lines:?}");
+    warnings[0].clone()
+}
+
+#[test]
+fn a_default_run_goes_on_with_hansen_and_warns_once() {
+    let hansen = hansen_server();
+    let (dir, _) = project_dir(small_project());
+    let (files, lines) = run_sources(dir.path(), NOWHERE, &hansen.base, None);
+    assert_eq!(files.unwrap(), paths([FILE]));
+    assert_eq!(listed(dir.path()), paths([FILE]));
+    let warning = one_warning(&lines);
+    assert!(
+        warning.contains("EU") && warning.contains("failed"),
+        "{warning}"
+    );
+    assert!(warning.contains("Hansen"), "{warning}");
+    assert!(warning.contains("--source eu"), "{warning}");
+}
+
+#[test]
+fn a_failed_eu_try_keeps_the_earlier_eu_file_and_its_entry() {
+    let (eu, hansen) = (Eu::values(|_, _| 40), hansen_server());
+    let (dir, _) = project_dir(small_project());
+    run_sources(dir.path(), &eu.base, &hansen.base, None)
+        .0
+        .unwrap();
+    let before = std::fs::read(dir.path().join(EU_FILE)).unwrap();
+    // the area moves, so the file of that run no longer covers the map
+    let mut project = Project::load(dir.path()).unwrap();
+    project.area.center_lon = 8.0;
+    project.save(dir.path()).unwrap();
+    let (files, lines) = run_sources(dir.path(), NOWHERE, &hansen.base, None);
+    assert_eq!(files.unwrap(), paths([FILE]));
+    assert_eq!(listed(dir.path()), paths([EU_FILE, FILE]));
+    assert_eq!(std::fs::read(dir.path().join(EU_FILE)).unwrap(), before);
+    let warning = one_warning(&lines);
+    assert!(warning.contains("EU"), "{warning}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(EU_FILE) && l.contains("stay")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn both_sources_failing_name_both() {
+    let (dir, _) = project_dir(small_project());
+    let before = std::fs::read(dir.path().join("naves.toml")).unwrap();
+    let error = run_sources(dir.path(), NOWHERE, NOWHERE, None)
+        .0
+        .unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains("the EU source failed"), "{text}");
+    assert!(text.contains("the Hansen source failed"), "{text}");
+    assert_eq!(
+        std::fs::read(dir.path().join("naves.toml")).unwrap(),
+        before
+    );
 }
 
 #[test]
