@@ -71,6 +71,10 @@ pub enum LotKind {
     CampSite,
     /// `tourism=caravan_site`.
     CaravanSite,
+    /// `highway=pedestrian` tagged `area=yes`: a place where people walk, paved ground like a car park.
+    PedestrianArea,
+    /// `place=square` whose own `surface` says paved: a marketplace or another paved square.
+    Square,
 }
 
 /// Where the lot lies.
@@ -86,12 +90,14 @@ pub enum Placement {
 
 impl LotKind {
     /// Every kind, in the order the reports count them.
-    pub const ALL: [LotKind; 5] = [
+    pub const ALL: [LotKind; 7] = [
         LotKind::CarPark,
         LotKind::BusParking,
         LotKind::RestArea,
         LotKind::CampSite,
         LotKind::CaravanSite,
+        LotKind::PedestrianArea,
+        LotKind::Square,
     ];
 
     /// The stable name of the kind, for the report and the findings.
@@ -103,6 +109,8 @@ impl LotKind {
             LotKind::RestArea => "rest_area",
             LotKind::CampSite => "camp_site",
             LotKind::CaravanSite => "caravan_site",
+            LotKind::PedestrianArea => "pedestrian_area",
+            LotKind::Square => "square",
         }
     }
 
@@ -115,6 +123,8 @@ impl LotKind {
             LotKind::RestArea => ("rest area", "rest areas"),
             LotKind::CampSite => ("camp site", "camp sites"),
             LotKind::CaravanSite => ("caravan site", "caravan sites"),
+            LotKind::PedestrianArea => ("pedestrian area", "pedestrian areas"),
+            LotKind::Square => ("square", "squares"),
         }
     }
 }
@@ -208,6 +218,9 @@ fn kind_of(tags: &std::collections::BTreeMap<String, String>) -> Option<LotKind>
         (_, Some("rest_area"), _) => Some(LotKind::RestArea),
         (_, _, Some("camp_site")) => Some(LotKind::CampSite),
         (_, _, Some("caravan_site")) => Some(LotKind::CaravanSite),
+        // the places where people walk, which `crate::osm::lot_tags` takes as a lot the same way
+        (_, Some("pedestrian"), _) if get("area") == Some("yes") => Some(LotKind::PedestrianArea),
+        _ if get("place") == Some("square") => Some(LotKind::Square),
         _ => None,
     }
 }

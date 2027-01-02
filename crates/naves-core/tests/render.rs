@@ -438,6 +438,7 @@ fn path_feature(points: &[(f64, f64)]) -> Feature {
             width_m: 1.6,
             street: false,
             trackbed: false,
+            paving: None,
         },
         points: points.to_vec(),
         nodes: (1..=i64::try_from(points.len()).unwrap()).collect(),

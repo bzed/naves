@@ -13,6 +13,31 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **A paved footpath through a village or a town is pavement, not brown earth**: a `path`, `footway`, `cycleway` or any
+  other painted line whose own `surface` tag says paved (`asphalt`, `paved`, `concrete`, paving stones, sett,
+  cobblestone and their variants) is painted with the settlement's tarmac where it runs over a settlement, and stays
+  brown earth anywhere else. The build reports `roads.paved_path_m` and `roads.paved_path_earth_m` in
+  `build/report.json`; where a terrain tile has no material slot left for tarmac the cells are drawn as soil, which
+  `ground.merged` counts.
+- **A place where people walk is paved ground**: a `highway=pedestrian` tagged `area=yes` or drawn as a
+  multipolygon, and a `place=square` whose
+  own `surface` says paved are now lots, shaped exactly as a car park is: flattened, tarmac like a paved car park,
+  roads inside them removed and access roads cut, with the same limits of size and slope. Their own `surface` tag still
+  decides (a place tagged `surface=grass` stays grass), and a square of gravel or grass is no lot at all. Nothing of a
+  car park is put on them: no parking bays, no parking tag. `roads.lots` in `build/report.json` counts them as
+  `pedestrian_area` and `square`, and the build's lot line names them.
+- **A `highway=pedestrian` line is built as a street**: a lane where only people walk, a marketplace or a shopping
+  street gets road pieces like a `residential` street, with the same joins, findings and house fronts beside it, where
+  it was a 1.6 m painted path before. Its `surface` tag decides the paving of the road and nothing else, and a hiking
+  grade or a bad `trail_visibility` counts as it does for any road. A pedestrian way tagged `area=yes` is no line but
+  paved ground, which the lot stage shapes like a car park (see below). **Every map's roads change with the next
+  build** where its OpenStreetMap data has pedestrian lines; the build finds more road to lay, and `roads.km_by_family`
+  counts it under `city`.
+- **Generating a map with rivers and streams takes about a third of the time**: the Berchtesgaden example at
+  `terrain_size` 2048 on four cores 124 s instead of 386 s, without water 53 s instead of 65 s. The step that makes room
+  for roads, railways and water side by side now solves every part of the network that does not touch another by itself.
+  Its answers are also closer to the rules, so **some roads, railways and streams lie a little differently with the next
+  build**, at a few places by metres; look at your edits of road pieces there.
 - **Streams come down far enough for a pipe under the roads and railways they cross**: up to 4 m instead of 2 m, with
   a sloped bed before the crossing instead of a fall at the road. Where that is not enough, because the stream ends in
   a lake or a river right behind the road, the road rises within its grade. Every crossing that still gets no pipe is
@@ -26,11 +51,6 @@ All notable changes to this project are documented here. The format follows
 - **The main stream of a valley keeps its bridges**: a bridge of OpenStreetMap over the upper course of a river is no longer
   turned into a fill over pipes. The water comes down under a low deck before the road is raised. `river_closed` is now also
   told where such a stream has no water under its bridge.
-- **Generating a map with rivers and streams takes about a third of the time**: the Berchtesgaden example at
-  `terrain_size` 2048 on four cores 124 s instead of 386 s, without water 53 s instead of 65 s. The step that makes room
-  for roads, railways and water side by side now solves every part of the network that does not touch another by itself.
-  Its answers are also closer to the rules, so **some roads, railways and streams lie a little differently with the next
-  build**, at a few places by metres; look at your edits of road pieces there.
 - Roads lie nearer to their streets at tight bends and follow more of them: a row of pieces that stays near its line is
   preferred over one that swings wide to end at a slightly better heading, and line that a row leaves without a road
   counts against it. A road before a bridge turns towards the deck as early as before.

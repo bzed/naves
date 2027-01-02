@@ -441,7 +441,9 @@ fn every_kind_and_every_outcome_has_its_stable_name() {
             "bus_parking",
             "rest_area",
             "camp_site",
-            "caravan_site"
+            "caravan_site",
+            "pedestrian_area",
+            "square"
         ]
     );
     assert_eq!(
@@ -451,7 +453,9 @@ fn every_kind_and_every_outcome_has_its_stable_name() {
             ("coach park", "coach parks"),
             ("rest area", "rest areas"),
             ("camp site", "camp sites"),
-            ("caravan site", "caravan sites")
+            ("caravan site", "caravan sites"),
+            ("pedestrian area", "pedestrian areas"),
+            ("square", "squares")
         ]
     );
     assert_eq!(Form::Plane.id(), "plane");
@@ -470,6 +474,7 @@ fn every_kind_and_every_outcome_has_its_stable_name() {
     assert_eq!(SurfaceSource::Roads.id(), "roads");
     assert_eq!(SurfaceSource::Street.id(), "street");
     assert_eq!(SurfaceSource::Unserved.id(), "none");
+    assert_eq!(SurfaceSource::Kind.id(), "kind");
     assert_eq!(
         Outcome::Excluded { reason: "in_water" }.reason(),
         Some("in_water")

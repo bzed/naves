@@ -137,6 +137,12 @@ pub const ROAD_CLASSES: &[RoadClass] = &[
         &[("highway", "residential")],
     ),
     class(
+        "pedestrian",
+        "Pedestrian street",
+        "Roads",
+        &[("highway", "pedestrian")],
+    ),
+    class(
         "service",
         "Service road",
         "Roads",

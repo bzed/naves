@@ -58,7 +58,7 @@ pub enum StreetClass {
     Service,
     /// `living_street`.
     LivingStreet,
-    /// `residential`.
+    /// `residential`, and `pedestrian`, which is built as a residential street is.
     Residential,
     /// `unclassified`.
     Unclassified,
@@ -78,7 +78,7 @@ pub enum StreetClass {
 ///
 /// [`StreetClass::Path`] is the one class no stretch ever has: a way of it is no road but a painted path. It tells a
 /// footpath of OpenStreetMap from a way no rule has a class for, which is what the user holds and what rule 6.4 of
-/// design 6.6 leaves alone.
+/// design 6.6 leaves alone. A pedestrian line is no path but a street, a [`StreetClass::Residential`] one.
 ///
 /// A way without a class is never changed by a rule, nor is a stretch that is partly made of one: a way with another
 /// `highway` value or none, a way with `naves:keep=yes` (which the editor gives to every way that is drawn or changed), and
@@ -96,12 +96,11 @@ pub fn street_classes(ways: &OsmWays) -> BTreeMap<i64, StreetClass> {
             "track" => StreetClass::Track,
             "tertiary" | "tertiary_link" => StreetClass::Tertiary,
             "unclassified" => StreetClass::Unclassified,
-            "residential" => StreetClass::Residential,
+            // a pedestrian line is built as a street, and a street beside houses like a residential one
+            "residential" | "pedestrian" => StreetClass::Residential,
             "living_street" => StreetClass::LivingStreet,
             "service" => StreetClass::Service,
-            "path" | "footway" | "cycleway" | "bridleway" | "steps" | "pedestrian" => {
-                StreetClass::Path
-            }
+            "path" | "footway" | "cycleway" | "bridleway" | "steps" => StreetClass::Path,
             _ => return None,
         })
     };

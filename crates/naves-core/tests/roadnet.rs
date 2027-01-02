@@ -206,6 +206,7 @@ fn paths_are_not_in_the_graph() {
         width_m: 1.6,
         street: false,
         trackbed: false,
+        paving: None,
     };
     assert_eq!(build_graph(&[p]).stretches.len(), 0);
 }

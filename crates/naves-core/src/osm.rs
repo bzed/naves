@@ -98,7 +98,7 @@ pub struct GroundArea {
 }
 
 /// The tags kept on a [`LotPolygon`].
-pub const LOT_TAGS: [&str; 10] = [
+pub const LOT_TAGS: [&str; 12] = [
     "amenity",
     "tourism",
     "highway",
@@ -109,6 +109,8 @@ pub const LOT_TAGS: [&str; 10] = [
     "location",
     "access",
     "caravan_site:type",
+    "area",
+    "place",
 ];
 
 /// The areas of a window and the number of rings that could not be built.
@@ -167,14 +169,21 @@ fn classify<'a>(tags: impl Iterator<Item = (&'a str, &'a str)>) -> Option<(Surfa
 }
 
 /// The kept tags of an area that is a lot: a way or relation tagged `amenity=parking`, `amenity=tourist_bus_parking`,
-/// `highway=rest_area`, `tourism=camp_site` or `tourism=caravan_site`. Single bays (`amenity=parking_space`) and
-/// pitches (`tourism=camp_pitch`) are not lots.
+/// `highway=rest_area`, `tourism=camp_site` or `tourism=caravan_site`, or a place where people walk — `highway=pedestrian`
+/// tagged `area=yes`, and `place=square` whose own `surface` says paved. Single bays (`amenity=parking_space`) and
+/// pitches (`tourism=camp_pitch`) are not lots, and neither is a square of gravel, ground or grass: only a paved one is
+/// paved ground.
+///
+/// A multipolygon is an area by its type, so a pedestrian one needs no `area=yes`; it is kept with that tag, because the
+/// kind of the lot is read from the kept tags, which do not have the type.
 fn lot_tags<'a>(
     tags: impl Iterator<Item = (&'a str, &'a str)>,
 ) -> Option<BTreeMap<String, String>> {
     let mut is_lot = false;
+    let mut multipolygon = false;
     let mut kept = BTreeMap::new();
     for (key, value) in tags {
+        multipolygon |= (key, value) == ("type", "multipolygon");
         is_lot |= matches!(
             (key, value),
             ("amenity", "parking" | "tourist_bus_parking")
@@ -185,7 +194,18 @@ fn lot_tags<'a>(
             kept.insert(key.to_string(), value.to_string());
         }
     }
-    is_lot.then_some(kept)
+    if multipolygon
+        && kept
+            .get("highway")
+            .is_some_and(|value| value == "pedestrian")
+    {
+        kept.insert("area".to_string(), "yes".to_string());
+    }
+    let get = |key: &str| kept.get(key).map(String::as_str);
+    let walks = get("highway") == Some("pedestrian") && get("area") == Some("yes");
+    let square = get("place") == Some("square")
+        && get("surface").and_then(crate::lot::paving) == Some(crate::lot::Paving::Paved);
+    (is_lot || walks || square).then_some(kept)
 }
 
 /// The kept tags of `tags` if they make a lot (see [`LOT_TAGS`]), else `None`: the test the reader of an extract
