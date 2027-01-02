@@ -45,6 +45,26 @@ All notable changes to this project are documented here. The format follows
   affected. Railways are laid as before. Some findings become more frequent (above all roads that are not drivable,
   `road_not_drivable`, and end caps that lie above the road they end on, `overlay_end_above`), also because a track that
   was laid straight across its hairpins now follows them up the slope. Generating a map takes longer.
+- **`naves treecover fetch` goes on with the Hansen data when the Copernicus service fails**, instead of ending
+  without a file: one warning says what failed, that the map has the Hansen data instead, and that
+  `naves treecover fetch --source eu` fetches the Copernicus data once the service answers again. A Copernicus file
+  from an earlier run stays on disk and in `sources.tree_cover`. `--source eu` still ends with the error, and when
+  both sources fail the error names both.
+- **A track keeps being a road whatever its hiking grade says**: `sac_scale=hiking` and `mountain_hiking` make a
+  footpath of a `path` only, no longer of a `highway=track` or of a road above it — in the Alps mappers put the grade
+  of a marked trail on the forestry road that belongs to it. On the Berchtesgaden example about 18 km of track that
+  had no road at all appear, and the driveway bridges of such a track are built as roads, so `bridge_painted` tells
+  them no more. `demanding_mountain_hiking` and harder, and a bad `trail_visibility`, keep their meaning.
+- **The highest temperature of a map is 30 °C by default**, where a resting player in light clothes starts to
+  overheat: the game's scripts build the heat comfort of the air alone as `(T - 24) / 40` and warn from 0.15 on,
+  which is 30 °C. The hot months of a fetched table are not clamped onto the limit: up to 5 °C under it a month
+  keeps its value, above that it comes down towards the limit, so a July of 38.4 °C becomes 29.7 °C and stays warmer
+  than June. The night goes through the same rule and stays below its day, and a `max_temp_c` of your own counts the
+  same way. A dry map has the limit also without a `[weather]` section, where Nasdara's July days had 38.4 °C; those
+  days are cut off at 30 °C.
+- **A build says whose temperatures a map without `[weather.real]` has**, with the command that fetches the real
+  ones of its place: "The map has the temperatures of Nasdara; `naves weather fetch` fetches the real ones of its
+  place". Until now nothing said so (#149).
 
 ### Added
 

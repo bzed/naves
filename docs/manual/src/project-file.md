@@ -555,7 +555,7 @@ and nothing else, and a table written by hand needs no fetch at all.
 | Field | Default | Valid values |
 |---|---|---|
 | `min_temp_c` | -20 | a finite number; the lowest temperature of the map in °C, below `max_temp_c` |
-| `max_temp_c` | 38 | a finite number; the highest temperature of the map in °C, above `min_temp_c` |
+| `max_temp_c` | 30 | a finite number; the highest temperature of the map in °C, above `min_temp_c` |
 | `real` | absent | the real monthly weather, written by `naves weather fetch` (below) |
 
 ### `[weather.real]`
@@ -563,15 +563,16 @@ and nothing else, and a table written by hand needs no fetch at all.
 The real weather of the project's place: the mean daily maximum and minimum temperature, the probability of a wet day,
 the share of the precipitation that falls as snow, the cloud cover, the relative humidity, the mean wind direction, and the mean
 of the daily maximum wind speed, for every month of the year. `naves weather fetch` asks [Open-Meteo](https://open-meteo.com/) for the area of the
-project (the reference period 1991 to 2020) and writes the table; the script clamps the month's temperature, height
-term included, into `min_temp_c` to `max_temp_c` and gives the game one weather per month. The table can also be
+project (the reference period 1991 to 2020) and writes the table; the script brings a hot month down towards
+`max_temp_c` (a month up to 5 °C under it keeps its value, see [Weather](weather.md#the-limits)), clamps it,
+height term included, into `min_temp_c` to `max_temp_c`, and gives the game one weather per month. The table can also be
 written by hand or taken from another source: only the rules below are checked, and its `source` becomes the weather
 credit of the map.
 
 ```toml
 [weather]
 min_temp_c = -20.0
-max_temp_c = 38.0
+max_temp_c = 30.0
 
 [weather.real]
 source = "Open-Meteo ERA5-Land / ERA5, 1991-2020"

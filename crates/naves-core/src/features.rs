@@ -9,7 +9,10 @@
 //! here".
 //!
 //! The classification is the table of the roads plan: what OSM calls a road becomes a family of vanilla
-//! road pieces or a footpath, and `sac_scale` or `trail_visibility` never give a road.
+//! road pieces or a footpath. A grade of `hiking` or `mountain_hiking` makes a path a footpath, but leaves a
+//! `highway=track` and every road above it what their other tags make them: in the Alps a forest road that
+//! belongs to a marked trail carries the grade too. A demanding grade is a trail of its own, and
+//! `alpine_hiking` and harder, like a bad `trail_visibility`, leaves no trace at all.
 
 use std::collections::BTreeMap;
 
@@ -287,8 +290,16 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
     {
         return None;
     }
+    // A grade of `hiking` or `mountain_hiking` makes a footpath of a path, and nothing of a track or of a road above
+    // it: in the Alps mappers put the grade of a marked trail on the forest roads that belong to it, which are still
+    // the roads their own tags make them (#135). A demanding grade and a bad `trail_visibility` are about the ground
+    // itself and hold for every way.
+    let flat = matches!(
+        highway,
+        "path" | "footway" | "cycleway" | "bridleway" | "steps" | "pedestrian"
+    );
     match get("sac_scale") {
-        Some("hiking" | "mountain_hiking") => {
+        Some("hiking" | "mountain_hiking") if flat => {
             return Some(FeatureKind::Path {
                 width_m: FOOTPATH_M,
                 street: false,
