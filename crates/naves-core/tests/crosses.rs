@@ -837,6 +837,25 @@ fn a_wayside_cross_does_not_step_from_one_road_onto_another() {
 }
 
 #[test]
+fn a_wayside_cross_at_a_fork_stands_between_the_roads() {
+    let mut world = World::new();
+    let through = [(200.0, 500.0), (800.0, 500.0)];
+    // another road leaves the through road both ways just where the cross would stand beside it
+    let side = [(500.0, 400.0), (500.0, 600.0)];
+    world.way(KeepKind::Road, &through, 3.0);
+    world.way(KeepKind::Road, &side, 2.5);
+    world.simple(1, (500.2, 501.0), &[("historic", "wayside_cross")]);
+    let built = world.built();
+    let crosses = crosses_of(&built);
+    assert_eq!(crosses.len(), 1, "{:?}", built.report);
+    let at = (crosses[0].x, crosses[0].y);
+    for (line, half) in [(through, 3.0), (side, 2.5)] {
+        let off = off_the_way(at, &line, half);
+        assert!((1.4..4.0).contains(&off), "{at:?} is {off} m off {line:?}");
+    }
+}
+
+#[test]
 fn a_wayside_cross_drawn_as_a_building_is_not_ours() {
     let mut world = World::new();
     world.simple(

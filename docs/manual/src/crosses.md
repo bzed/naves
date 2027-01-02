@@ -33,7 +33,8 @@ summit stands where it is mapped, or at the nearest free place. A summit whose h
 and the report counts it.
 
 A wayside cross or shrine stands where it is mapped. One that stands on a road or a path moves 1.5 m beside its edge and
-faces it, on the other side where its own is taken by another road or a railway; one that cannot step beside it within 15 m is left out and counted. It is not built inside a building or in
+faces it, on the other side where its own is taken by another road or a railway, and at a fork at the nearest place between the
+roads; one that cannot step beside it within 15 m is left out and counted. It is not built inside a building or in
 water. A cross or shrine drawn as a `building` belongs to the [buildings](buildings.md), not here.
 
 ## How big, and which way it faces

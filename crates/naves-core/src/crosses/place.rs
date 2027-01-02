@@ -205,13 +205,15 @@ pub(super) fn wayside(
                         (0.0, 1.0)
                     }
                 };
-                // on its own side if that is free: another way or a railway may run there
-                let put = [1.0, -1.0].into_iter().find_map(|way| {
+                // on its own side if that is free: another way or a railway may run there. At a fork neither side is
+                let beside_it = [1.0, -1.0].into_iter().find_map(|way| {
                     let beside = way * (half + BESIDE_M);
                     let put = (foot.0 + side.0 * beside, foot.1 + side.1 * beside);
                     let near = (put.0 - from.0).hypot(put.1 - from.1) <= AWAY_M * horizontal;
                     (near && !grid.blocked_at(put, on_a_way)).then_some(put)
-                })?;
+                });
+                let put = beside_it
+                    .or_else(|| free_between_ways(grid, from, AWAY_M * horizontal, &on_a_way))?;
                 (put, azimuth(put, foot))
             } else {
                 (from, azimuth(from, foot))
@@ -222,6 +224,26 @@ pub(super) fn wayside(
     let closed =
         |kind: KeepKind| matches!(kind, KeepKind::Building | KeepKind::WaterBank).then_some(0.0);
     (!grid.blocked_at(at, closed)).then_some(WaysidePlace { at, yaw })
+}
+
+/// The place nearest to `from`, in steps of a metre and at most `reach` metres away, that is [`BESIDE_M`] off everything
+/// that `on_a_way` names. Of two as near the one further south, then west.
+fn free_between_ways(
+    grid: &KeepGrid,
+    from: Point,
+    reach: f64,
+    on_a_way: &dyn Fn(KeepKind) -> Option<f64>,
+) -> Option<Point> {
+    let steps = || (-20_i32..=20).map(f64::from);
+    steps()
+        .flat_map(|north| steps().map(move |east| (east, north)))
+        .filter(|&(east, north)| east.hypot(north) <= reach)
+        .map(|(east, north)| (east.hypot(north), (from.0 + east, from.1 + north)))
+        .filter(|&(_, at)| {
+            grid.on_map(at) && !grid.blocked_at(at, |kind| on_a_way(kind).map(|off| off + BESIDE_M))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, at)| at)
 }
 
 /// The stones at the foot of the cross of `feature` at `at`: two to four of the rock stage's stones, none of them on
