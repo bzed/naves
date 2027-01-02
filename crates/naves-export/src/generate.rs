@@ -3490,25 +3490,28 @@ fn water_mouths(
     (pipes, closed)
 }
 
-/// The `river_closed` findings of the `closed` places, with what is left of the pipes of the mouths among the `placed` objects.
+/// The `river_closed` findings of the `closed` places, with what is left of the pipes of the mouths and
+/// of the rows under the roads among the `placed` objects.
 fn closed_water_findings(
     closed: &[naves_core::water::openings::Closed],
     placed: &[PlacedObject],
 ) -> Vec<Violation> {
-    let pipes: Vec<&PlacedObject> = placed
+    // each pipe with how far outside the closed stretch it may lie: one of a row under a road lies on it
+    let pipes: Vec<(&PlacedObject, f64)> = placed
         .iter()
-        .filter(|object| {
-            object.id.as_ref().is_some_and(|id| {
-                id.preset == naves_core::culvert::PIPE_PRESET && id.feature.starts_with("mouth/")
-            })
+        .filter_map(|object| {
+            let id = object.id.as_ref()?;
+            let mouth = id.feature.starts_with("mouth/");
+            (id.preset == naves_core::culvert::PIPE_PRESET)
+                .then_some((object, if mouth { CLOSED_PIPE_M } else { 0.0 }))
         })
         .collect();
     closed
         .iter()
         .map(|place| {
             let length = place.to_m - place.from_m;
-            let beside = pipes.iter().any(|pipe| {
-                (pipe.x - place.at.0).hypot(pipe.y - place.at.1) <= length / 2.0 + CLOSED_PIPE_M
+            let beside = pipes.iter().any(|(pipe, outside)| {
+                (pipe.x - place.at.0).hypot(pipe.y - place.at.1) <= length / 2.0 + outside
             });
             Violation {
                 rule: Rule::RiverClosed,
@@ -3527,7 +3530,7 @@ fn closed_water_findings(
         .collect()
 }
 
-/// How far from the end of a closed stretch a pipe of it lies at most, in metres.
+/// How far from the end of a closed stretch a pipe of its mouths lies at most, in metres.
 const CLOSED_PIPE_M: f64 = 10.0;
 
 /// The `bridge_end_hole` findings: every end of a bridge where the carriageway has neither the deck nor ground under it
@@ -13977,8 +13980,19 @@ mod tests {
         };
         let told =
             |placed: &[PlacedObject]| closed_water_findings(&closed, placed)[0].message.clone();
-        assert!(told(&[pipe]).ends_with("it runs through the ground in a pipe there"));
+        assert!(
+            told(std::slice::from_ref(&pipe))
+                .ends_with("it runs through the ground in a pipe there")
+        );
         assert!(told(&[]).ends_with("it stops and goes on behind that"));
+        // a row of pipes under a road leads the river on only where it lies on the closed stretch itself
+        let under_road = |y: f64| PlacedObject {
+            id: Some("culvert/20:1-2/0".parse().expect("an id")),
+            y,
+            ..pipe.clone()
+        };
+        assert!(told(&[under_road(53.0)]).ends_with("it runs through the ground in a pipe there"));
+        assert!(told(&[under_road(56.0)]).ends_with("it stops and goes on behind that"));
     }
 
     #[test]
