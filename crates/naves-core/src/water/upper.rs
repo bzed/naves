@@ -33,11 +33,12 @@ const OVER_M: f64 = 1.0;
 fn lengths_down(net: &FlowNetwork, arriving: &[Vec<usize>]) -> Vec<f64> {
     let mut longest: Vec<f64> = net.reaches.iter().map(Reach::length_m).collect();
     let mut waits: Vec<usize> = arriving.iter().map(Vec::len).collect();
-    let mut into: Vec<Option<usize>> = vec![None; net.reaches.len()];
+    // a reach that ends at a fork goes on in each of its arms
+    let mut into: Vec<Vec<usize>> = vec![Vec::new(); net.reaches.len()];
     for (down, arms) in arriving.iter().enumerate() {
         for &arm in arms {
-            if let Some(place) = into.get_mut(arm) {
-                *place = Some(down);
+            if let Some(list) = into.get_mut(arm) {
+                list.push(down);
             }
         }
     }
@@ -48,20 +49,19 @@ fn lengths_down(net: &FlowNetwork, arriving: &[Vec<usize>]) -> Vec<f64> {
         .map(|(index, _)| index)
         .collect();
     while let Some(at) = ready.pop_front() {
-        let Some(down) = into.get(at).copied().flatten() else {
-            continue;
-        };
-        let Some(own) = net.reaches.get(down).map(Reach::length_m) else {
-            continue;
-        };
-        let here = longest.get(at).copied().unwrap_or(0.0) + own;
-        if let Some(length) = longest.get_mut(down) {
-            *length = length.max(here);
-        }
-        if let Some(left) = waits.get_mut(down) {
-            *left = left.saturating_sub(1);
-            if *left == 0 {
-                ready.push_back(down);
+        let above = longest.get(at).copied().unwrap_or(0.0);
+        for &down in into.get(at).into_iter().flatten() {
+            let Some(own) = net.reaches.get(down).map(Reach::length_m) else {
+                continue;
+            };
+            if let Some(length) = longest.get_mut(down) {
+                *length = length.max(above + own);
+            }
+            if let Some(left) = waits.get_mut(down) {
+                *left = left.saturating_sub(1);
+                if *left == 0 {
+                    ready.push_back(down);
+                }
             }
         }
     }

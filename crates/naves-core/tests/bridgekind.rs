@@ -2155,23 +2155,34 @@ fn a_bridge_over_the_upper_course_of_a_river_stays_a_bridge() {
         );
     }
     // nor is a short one plain road, as one over a side stream is
+    let dip = |along: f64, _: f64| {
+        if (along - 1.25).abs() <= 0.75 {
+            -0.5
+        } else {
+            0.0
+        }
+    };
     let short = |water: WaterUnder| {
-        let mut site = over_channel(
-            0.5,
-            vec![WaterUnder {
-                station: 1.25,
-                at: (1.25, 0.0),
-                ..water
-            }],
-        );
-        site.length = 2.5;
+        let mut site = site_line(2.5, Family::Asf1, ROOM, &[], vec![(0.5, 2.0)], &dip);
+        site.waters = vec![WaterUnder {
+            station: 1.25,
+            at: (1.25, 0.0),
+            ..water
+        }];
         choose(&synthetic_catalog(), &site).kind
     };
     assert_eq!(
         short(water_at_middle(WaterKind::Stream, 2.0)),
         BridgeKind::Fill
     );
-    assert_ne!(short(main), BridgeKind::Fill);
+    let kept = short(main);
+    assert!(
+        !matches!(
+            kept,
+            BridgeKind::Culvert { .. } | BridgeKind::Fill | BridgeKind::Embankment
+        ),
+        "{kept:?}"
+    );
 }
 
 #[test]

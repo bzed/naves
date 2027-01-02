@@ -75,6 +75,41 @@ fn the_longest_arm_is_the_upper_course_of_a_river_up_to_its_source() {
 }
 
 #[test]
+fn a_reach_that_feeds_both_arms_of_a_fork_counts_for_each_of_them() {
+    use WaterClass::{River, Stream};
+    // `feed` ends where `bend` and `straight` begin; both end where the river begins, and `bend` takes the longer way
+    let arm = |id: &str, points: Vec<Pt>| Reach {
+        nodes: [2, 3],
+        ..reach(id, Stream, points, Some("river"))
+    };
+    let long = arm("bend", vec![(200.0, 200.0), (205.0, 211.0), (210.0, 200.0)]);
+    let short = arm("straight", vec![(200.0, 200.0), (210.0, 200.0)]);
+    for arms in [[long.clone(), short.clone()], [short, long]] {
+        for into in ["bend", "straight"] {
+            let mut net = one_reach("river", River, 6.0, vec![(210.0, 200.0), (390.0, 200.0)]);
+            net.reaches[0].nodes = [3, 4];
+            net.reaches.push(Reach {
+                nodes: [1, 2],
+                ..reach(
+                    "feed",
+                    Stream,
+                    vec![(100.0, 200.0), (200.0, 200.0)],
+                    Some(into),
+                )
+            });
+            net.reaches.extend(arms.clone());
+            let expected: BTreeSet<String> = ["bend", "feed"].map(str::to_string).into();
+            assert_eq!(
+                upper_courses(&net),
+                expected,
+                "{into}, {} first",
+                arms[0].id
+            );
+        }
+    }
+}
+
+#[test]
 fn a_river_that_goes_on_in_another_reach_begins_only_once_and_a_stream_has_no_upper_course() {
     let mut net = valley();
     net.reaches[0].downstream = Some(NodeRef::Reach("below".to_string(), 0.0));
