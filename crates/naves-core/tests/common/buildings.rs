@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use naves_core::buildings::{BuildingId, Site};
+use naves_core::buildings::{BuildingId, BuildingModel, Category, Shape, Site, Style};
 use naves_core::flat::{Point, Rect};
 use naves_core::heightmap::Heightmap;
 use naves_core::surround::{KeepKind, KeptShape, Outline};
@@ -72,6 +72,39 @@ pub fn site(n: i64, at: Point, width: f64, depth: f64, tags: &[(&str, &str)]) ->
         tags: tags_of(tags),
         around: None,
         farmyard: None,
+        setting: naves_core::buildings::Setting::default(),
         inside: Vec::new(),
+    }
+}
+
+/// A model of `width` by `depth` metres, one storey, anywhere at home, without loot and closed.
+pub fn model(path: &str, category: Category, width: f64, depth: f64) -> BuildingModel {
+    BuildingModel {
+        path: path.to_string(),
+        shape: Shape {
+            rect: Rect {
+                centre: (3.0, -2.0),
+                along: (0.0, 1.0),
+                half: (width / 2.0, depth / 2.0),
+            },
+            outline: Vec::new(),
+            height: 6.0,
+            depth: 0.0,
+            floor: None,
+            entrances: Vec::new(),
+            enterable: false,
+        },
+        category,
+        style: Style::Any,
+        weight: 1.0,
+        storeys: 1,
+        palace: None,
+        set: None,
+        places: Vec::new(),
+        climate: None,
+        purpose: None,
+        usage: Vec::new(),
+        loot: false,
+        archive: "a.pbo".to_string(),
     }
 }

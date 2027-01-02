@@ -74,7 +74,12 @@ All notable changes to this project are documented here. The format follows
   limit, and `build/report.json` has a section `buildings` with the numbers, the buildings that do not stand and the ids
   to ask for them back ([Buildings](docs/manual/src/buildings.md)). A building is edited in the editor like a pole:
   picked by its outline, moved, turned, replaced, deleted and reset, with a palace of several models picked, edited and
-  outlined as one building.
+  outlined as one building. A model made for one thing (a petrol station, a police station, a mine) stands only for that,
+  the cabins of a holiday camp only where a building is alone in the forest or the mountains, a hut for hikers is a cabin
+  or a large wooden house, and a railway station gets the game's own. No building is more than a storey higher than
+  OpenStreetMap says, or than the buildings around it, and on a slope a smaller house is taken.
+  A dry map has the flat-roofed houses of Nasdara. The houses of a village and of each part of a town are of one family
+  (wood, paint or red roofs, as OpenStreetMap says where it does), with some of brick and plaster among them.
 
 - **The editor lists the buildings a build did not place**, on the Objects level under **Buildings not placed**,
   grouped by why they do not stand (*No room*, *Ground too steep*, *No model of this kind*, *Left out by the density*,

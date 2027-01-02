@@ -133,6 +133,7 @@ impl Bed {
                 dropped: Vec::new(),
                 roles: Vec::new(),
                 categories: Vec::new(),
+                suits: Vec::new(),
                 feet: Vec::new(),
                 side_len_m: BTreeMap::new(),
                 raised: 0,

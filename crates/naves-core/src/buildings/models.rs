@@ -98,14 +98,27 @@ use rstar::RTree;
 use rstar::primitives::GeomWithData;
 
 use super::group::OUTBUILDING_KINDS;
-use super::read::{boxed, envelope};
-use super::{BuildingModel, Category, Group, GroupKind, Landuse, PalaceSize, Role, Site, Style};
+use super::look::named_by;
+use super::read::{Tags, boxed, envelope};
+use super::suit::{Suits, is_hall, is_of_a_works, no_higher};
+use super::{
+    BuildingModel, Category, Group, GroupKind, HouseSet, Landuse, PalaceSize, Purpose, Role, Site,
+    Style, purposes,
+};
+use crate::climate::Climate;
 use crate::fill::rng::hash_of;
 use crate::flat::{Rect, push};
 use crate::project::Scale;
 
 /// Each side of a model that fits is between these parts of the building's.
 const FIT: (f64, f64) = (0.7, 1.25);
+/// On a slope a model is taken whose sides are down to this part of the building's ([`Suits::fall_m`]).
+const LEAST_ON_A_SLOPE: f64 = 0.5;
+/// What a metre of fall under a model takes off its score.
+const FALL_COST: f64 = 1.0;
+/// A house of the better set that does not fit is taken before one of the next set while its size is no more than this
+/// further off ([`off`]) than that of the nearest house of any set. A house that does not fit varies among those.
+const SET_BEFORE_SIZE: f64 = 0.4;
 /// Scores closer than this are a tie.
 const TIE: f64 = 1e-9;
 /// How many of the nearest buildings done are looked at for [`vary`].
@@ -139,6 +152,8 @@ const INDUSTRIAL_M2: f64 = 250.0;
 const SMALL_M2: f64 = 40.0;
 /// A house larger than this is an apartment house, or alone a barn.
 const HOUSE_M2: f64 = 250.0;
+/// A hut for hikers above this is a house.
+const HUT_M2: f64 = 120.0;
 /// A palace from this size is a row of big models, else one small one.
 const BIG_PALACE_M2: f64 = 1500.0;
 /// The fewest and the most parts of a row.
@@ -198,8 +213,6 @@ enum Says {
     Farm,
 }
 
-type Tags = BTreeMap<String, String>;
-
 fn of_building(value: &str) -> Option<Says> {
     use Category as C;
     Some(Says::Is(match value {
@@ -226,7 +239,10 @@ fn of_building(value: &str) -> Option<Says> {
         "terrace" => C::RowHouse,
         "apartments" | "dormitory" => C::Apartment,
         "house" | "semidetached_house" => return Some(Says::House),
-        "residential" => return Some(Says::Home),
+        // a home for the old or the sick is a large house of its place
+        "residential" | "nursing_home" | "social_facility" | "childcare" => {
+            return Some(Says::Home);
+        }
         "farm_auxiliary" | "cowshed" => return Some(Says::Farm),
         _ => return None,
     }))
@@ -240,6 +256,7 @@ fn of_use(key: &str, value: &str) -> Option<Says> {
         ("amenity", "place_of_worship") => return Some(Says::Worship),
         ("amenity", "monastery") | ("historic", "church" | "monastery") => C::Church,
         ("historic", "chapel" | "wayside_chapel" | "wayside_shrine") => C::Chapel,
+        ("amenity", "nursing_home" | "social_facility" | "childcare") => return Some(Says::Home),
         ("amenity", "school" | "kindergarten" | "college" | "university") => C::School,
         ("amenity", "hospital" | "clinic") => C::Hospital,
         ("amenity", "fire_station") => C::FireStation,
@@ -282,10 +299,58 @@ pub(super) fn has_castle_tag(tags: &Tags) -> bool {
         || castle_type(tags).is_some()
 }
 
-fn is_station(tags: &Tags) -> bool {
+/// Whether the building is a railway station, in use or not.
+pub(super) fn is_station(tags: &Tags) -> bool {
+    named_by(tags).contains(&Purpose::Station)
+}
+
+/// Whether the building is a hut for hikers, by its tags or by those of what is inside it.
+pub(super) fn is_mountain_hut(site: &Site) -> bool {
+    std::iter::once(&site.tags)
+        .chain(&site.inside)
+        .any(is_hikers_hut)
+}
+
+fn is_hikers_hut(tags: &Tags) -> bool {
+    matches!(
+        tags.get("tourism").map(String::as_str),
+        Some("alpine_hut" | "wilderness_hut")
+    )
+}
+
+/// The one special thing the tags of a building name, where its `building` says only what shape it has or what else
+/// goes on there: it counts before that. A `building` that names another thing, a school or a barn, stays what it is.
+fn special_thing(tags: &Tags) -> Option<Says> {
     let value = |key: &str| tags.get(key).map(String::as_str);
-    matches!(value("railway"), Some("station" | "halt"))
-        || matches!(value("building"), Some("train_station" | "station"))
+    if is_station(tags) {
+        return Some(Says::Is(Category::Station));
+    }
+    let a_shape = matches!(
+        value("building"),
+        None | Some(
+            "yes"
+                | "house"
+                | "detached"
+                | "semidetached_house"
+                | "residential"
+                | "bungalow"
+                | "villa"
+                | "farm"
+                | "farmhouse"
+                | "hut"
+                | "cabin"
+                | "public"
+                | "civic"
+        )
+    );
+    let a_side_use = matches!(
+        value("building"),
+        Some("hotel" | "commercial" | "retail" | "apartments")
+    );
+    if is_hikers_hut(tags) && (a_shape || a_side_use) {
+        return Some(Says::Is(Category::Hut));
+    }
+    (a_shape && value("amenity") == Some("place_of_worship")).then_some(Says::Worship)
 }
 
 /// Whether the building's own `building` tag makes it a shed, a garage or a farm building.
@@ -340,12 +405,9 @@ pub(super) fn castle_or_palace(tags: &Tags) -> Option<Category> {
 
 fn own(tags: &Tags) -> Option<Says> {
     let value = |key: &str| tags.get(key).map(String::as_str);
-    if matches!(value("railway"), Some("station" | "halt")) {
-        return Some(Says::Is(Category::Station));
-    }
     let building = value("building");
-    building
-        .and_then(of_building)
+    special_thing(tags)
+        .or_else(|| building.and_then(of_building))
         .or_else(|| {
             [
                 "amenity", "shop", "tourism", "office", "craft", "historic", "man_made",
@@ -379,6 +441,9 @@ fn inside(site: &Site) -> Option<Says> {
                 of_use(key, value)
             })
     };
+    if site.inside.iter().any(is_hikers_hut) {
+        return Some(Says::Is(Category::Hut));
+    }
     [true, false]
         .iter()
         .find_map(|&main| site.inside.iter().find_map(|tags| uses(tags, main)))
@@ -470,6 +535,17 @@ pub fn category(
             if farm {
                 return on_farm(farm_size(area));
             }
+            let purposes = purposes(site);
+            if purposes.contains(&Purpose::Fuel) {
+                return Category::Shop;
+            }
+            if is_of_a_works(&purposes) {
+                return if area < FARM_SHED_M2 {
+                    Category::Shed
+                } else {
+                    Category::Industrial
+                };
+            }
             match site.around {
                 Some(Landuse::Industrial) if area < FARM_SHED_M2 => Category::Shed,
                 Some(Landuse::Industrial) if area < INDUSTRIAL_M2 => Category::Workshop,
@@ -478,7 +554,9 @@ pub fn category(
                 Some(Landuse::Commercial) => Category::Office,
                 Some(Landuse::Retail) => Category::Shop,
                 None if group == GroupKind::Single && area < SMALL_M2 => Category::Hut,
-                None if group == GroupKind::Single && area > HOUSE_M2 => Category::Barn,
+                None if group == GroupKind::Single && area > HOUSE_M2 && site.setting.farmed => {
+                    Category::Barn
+                }
                 _ => home(),
             }
         }
@@ -533,9 +611,21 @@ pub struct ModelSet<'a> {
 }
 
 impl<'a> ModelSet<'a> {
-    /// Those of `models` that are ever chosen: not special, and with a weight above 0.
+    /// Those of `models` that are ever chosen: not special, and with a weight above 0. Of every climate.
     #[must_use]
     pub fn new(models: &'a [BuildingModel]) -> ModelSet<'a> {
+        Self::of_models(models.iter())
+    }
+
+    /// [`ModelSet::new`] for a map of this climate: without the models that are made for another.
+    #[must_use]
+    pub fn for_climate(models: &'a [BuildingModel], climate: Climate) -> ModelSet<'a> {
+        Self::of_models(
+            (models.iter()).filter(|m| m.climate.is_none_or(|made_for| made_for.suits(climate))),
+        )
+    }
+
+    fn of_models(models: impl Iterator<Item = &'a BuildingModel>) -> ModelSet<'a> {
         let mut by: BTreeMap<Category, Vec<&'a BuildingModel>> = BTreeMap::new();
         for model in models {
             if model.category != Category::Special && model.weight > 0.0 {
@@ -552,13 +642,27 @@ impl<'a> ModelSet<'a> {
         self.models.get(&category).map_or(&[], Vec::as_slice)
     }
 
-    /// The models of the category, or of its first neighbour that has any.
-    fn or_neighbour(&self, category: Category) -> &[&'a BuildingModel] {
+    /// The models of the category that suit the building.
+    fn suiting(&self, category: Category, suits: &Suits) -> Vec<&'a BuildingModel> {
+        (self.of(category).iter().copied())
+            .filter(|model| suits.allows(model))
+            .collect()
+    }
+
+    /// The suiting models of the category, or of its first neighbour that has any.
+    fn or_neighbour(&self, category: Category, suits: &Suits) -> Vec<&'a BuildingModel> {
         std::iter::once(&category)
             .chain(neighbours(category))
-            .map(|&c| self.of(c))
+            .map(|&c| self.suiting(c, suits))
             .find(|list| !list.is_empty())
             .unwrap_or_default()
+    }
+
+    /// The suiting houses of every size, from the cottage to the block of flats.
+    pub(super) fn houses(&self, suits: &Suits) -> Vec<&'a BuildingModel> {
+        let mut houses = self.suiting(Category::House, suits);
+        houses.extend(self.suiting(Category::Apartment, suits));
+        houses
     }
 }
 
@@ -582,27 +686,29 @@ fn size_match(site: &Site, model: &BuildingModel) -> f64 {
 /// Whether each side of the model is 0.7 to 1.25 times that of the building.
 #[must_use]
 pub fn fits(site: &Site, model: &BuildingModel) -> bool {
+    sides_within(site, model, FIT)
+}
+
+/// Whether each side of the model is between these parts of that of the building.
+fn sides_within(site: &Site, model: &BuildingModel, parts: (f64, f64)) -> bool {
     let ((long, short), (l, w)) = (sides(&model.shape.rect), sides(&site.rect));
-    let fits = |model: f64, real: f64| (FIT.0 * real..=FIT.1 * real).contains(&model);
-    fits(long, l) && fits(short, w)
+    let within = |model: f64, real: f64| (parts.0 * real..=parts.1 * real).contains(&model);
+    within(long, l) && within(short, w)
 }
 
-/// `building:levels` as a whole number.
-fn levels(site: &Site) -> Option<f64> {
+/// `building:levels` as a whole number, from 1.
+pub(super) fn levels(site: &Site) -> Option<u8> {
     let levels: f64 = site.tags.get("building:levels")?.trim().parse().ok()?;
-    (levels.is_finite() && levels >= 0.5).then(|| levels.round())
+    (1..=u8::MAX)
+        .rev()
+        .find(|n| (levels - f64::from(*n)).abs() <= 0.5)
 }
 
-fn score(site: &Site, model: &BuildingModel, group: GroupKind) -> f64 {
-    let storeys = levels(site).map_or(0.0, |levels| {
-        let off = (f64::from(model.storeys) - levels).abs();
-        if off < 0.5 {
-            1.0
-        } else if off < 1.5 {
-            0.5
-        } else {
-            0.0
-        }
+fn score(site: &Site, model: &BuildingModel, group: GroupKind, suits: &Suits) -> f64 {
+    let storeys = levels(site).map_or(0.0, |levels| match model.storeys.abs_diff(levels) {
+        0 => 1.0,
+        1 => 0.5,
+        _ => 0.0,
     });
     let at_home = match model.style {
         Style::City => group == GroupKind::Town,
@@ -614,7 +720,7 @@ fn score(site: &Site, model: &BuildingModel, group: GroupKind) -> f64 {
         + storeys
         + f64::from(u8::from(model.shape.enterable))
         + 0.5 * f64::from(u8::from(model.loot));
-    sum * model.weight * if at_home { 1.0 } else { 0.5 }
+    sum * model.weight * if at_home { 1.0 } else { 0.5 } - FALL_COST * suits.fall_m(model)
 }
 
 /// The number that decides between equal scores.
@@ -639,79 +745,187 @@ fn take_best<'a>(
     Some(models.remove(at))
 }
 
-/// The model of `site` by rules 1 to 4 and 6 of 6.5, looking only at the site itself. None: neither the category
-/// nor a neighbour of it has a model, or the category is [`Category::Palace`], which is no single model: ask
-/// [`palace`] for its parts.
+/// The model of `site` by rules 1 to 4 and 6 of 6.5, looking only at the site itself and at what `suits` it. None:
+/// neither the category nor a neighbour of it has a model, or the category is [`Category::Palace`], which is no single
+/// model: ask [`palace`] for its parts.
 #[must_use]
 pub fn provisional<'a>(
     site: &Site,
     category: Category,
     standing: Standing,
+    suits: &Suits,
     set: &ModelSet<'a>,
     seed: u64,
 ) -> Option<&'a BuildingModel> {
-    if category == Category::Palace {
-        return None;
-    }
-    let mut pool = if standing.role != Role::Landmark {
-        by_size(site, set.or_neighbour(category).to_vec())
-    } else if by_ground(category) {
-        match under_limit(site, category, set) {
-            Some(under) => by_size(site, under),
-            // nothing under the limit: the landmark is chosen as it always was
-            None => set.or_neighbour(category).to_vec(),
+    let mut pool = pool(site, category, standing.role, suits, set);
+    take_best(&mut pool, site, seed, |m| {
+        score(site, m, standing.group, suits)
+    })
+}
+
+/// The models of which [`provisional`] takes the best.
+fn pool<'a>(
+    site: &Site,
+    category: Category,
+    role: Role,
+    suits: &Suits,
+    set: &ModelSet<'a>,
+) -> Vec<&'a BuildingModel> {
+    match category {
+        Category::Palace => Vec::new(),
+        Category::Hut => by_size(site, suits, low(huts(site, suits, set), suits)),
+        // the game has a big and a small one
+        Category::Station => by_size(site, suits, low(set.or_neighbour(category, suits), suits)),
+        // the models of the game are far larger than the schools and clinics of the map
+        Category::School | Category::Hospital => match under_limit(site, category, suits, set) {
+            Some(under) => by_size(site, suits, under),
+            // nothing under the limit: a landmark is chosen as it always was
+            None if role == Role::Landmark => low(set.or_neighbour(category, suits), suits),
+            None => by_size(site, suits, low(set.or_neighbour(category, suits), suits)),
+        },
+        // a large house is one of the large houses, or a small block of flats
+        Category::Apartment | Category::Hotel => {
+            let own = set.suiting(category, suits);
+            let all = if category == Category::Hotel && !own.is_empty() {
+                own
+            } else {
+                set.houses(suits)
+            };
+            by_size(site, suits, low(all, suits))
         }
-    } else {
-        set.or_neighbour(category).to_vec()
-    };
-    take_best(&mut pool, site, seed, |m| score(site, m, standing.group))
+        _ => {
+            let mut all = low(set.or_neighbour(category, suits), suits);
+            if role != Role::Landmark {
+                return by_size(site, suits, all);
+            }
+            // what is made for the landmark shows best what it is
+            if all.iter().any(|m| m.purpose.is_some()) {
+                all.retain(|m| m.purpose.is_some());
+            }
+            all
+        }
+    }
 }
 
-/// Whether a landmark of `category` is chosen by the ground it covers ([`LANDMARK_MOST`]) instead of taking the best
-/// model whatever its size: a school and a clinic, of which the game's models are far larger than the buildings of the
-/// map. A fire station or a church that is too big stays recognised for what it is.
-fn by_ground(category: Category) -> bool {
-    matches!(category, Category::School | Category::Hospital)
+/// The models for a hut: the huts that may stand there, else the sheds and the small wooden houses. A hut for hikers is
+/// no shed, and above [`HUT_M2`] it is a wooden house.
+fn huts<'a>(site: &Site, suits: &Suits, set: &ModelSet<'a>) -> Vec<&'a BuildingModel> {
+    let for_hikers = is_mountain_hut(site);
+    let huts = set.suiting(Category::Hut, suits);
+    let too_large = for_hikers && site.area_m2 > HUT_M2;
+    if !huts.is_empty() && !too_large {
+        return huts;
+    }
+    let houses = set.houses(suits);
+    let wooden: Vec<&'a BuildingModel> = (houses.iter().copied())
+        .filter(|m| m.set == Some(HouseSet::Timber))
+        .collect();
+    let mut found = if wooden.is_empty() { houses } else { wooden };
+    if !for_hikers {
+        found.extend(set.suiting(Category::Shed, suits));
+    }
+    if found.is_empty() {
+        return set.or_neighbour(Category::Hut, suits);
+    }
+    found
 }
 
-/// The models of `category` or of its neighbours that cover at most [`LANDMARK_MOST`] times the real ground of `site`:
-/// those of the category itself first, else those of the first neighbour that has any. None when neither has one.
+/// The suiting models of `category` that cover at most [`LANDMARK_MOST`] times the real ground of `site`, else those of
+/// its neighbours and of the houses. None when there is none.
 fn under_limit<'a>(
     site: &Site,
     category: Category,
+    suits: &Suits,
     set: &ModelSet<'a>,
 ) -> Option<Vec<&'a BuildingModel>> {
     let room = LANDMARK_MOST * site.area_m2;
-    let of = |category: Category| -> Vec<&'a BuildingModel> {
-        set.of(category)
-            .iter()
-            .copied()
-            .filter(|m| area(m) <= room)
-            .collect()
+    let under = |models: Vec<&'a BuildingModel>| -> Option<Vec<&'a BuildingModel>> {
+        let found: Vec<_> = (models.into_iter())
+            .filter(|m| area(m) <= room && suits.low_enough(m))
+            .collect();
+        (!found.is_empty()).then_some(found)
     };
-    let own = of(category);
-    if !own.is_empty() {
-        return Some(own);
+    under(set.suiting(category, suits)).or_else(|| {
+        let mut others: Vec<&'a BuildingModel> = (neighbours(category).iter())
+            .flat_map(|&other| set.suiting(other, suits))
+            .collect();
+        others.extend(set.houses(suits));
+        under(others)
+    })
+}
+
+/// `pool` narrowed to the models that are low enough for the building, else to the lowest of it.
+fn low<'a>(mut pool: Vec<&'a BuildingModel>, suits: &Suits) -> Vec<&'a BuildingModel> {
+    if pool.iter().any(|m| suits.low_enough(m)) {
+        pool.retain(|m| suits.low_enough(m));
+        return pool;
     }
-    neighbours(category)
-        .iter()
-        .map(|&c| of(c))
-        .find(|l| !l.is_empty())
+    let height = |m: &BuildingModel| {
+        if is_hall(m.category) {
+            m.shape.height
+        } else {
+            f64::from(m.storeys)
+        }
+    };
+    if let Some(lowest) = pool.iter().map(|m| height(m)).min_by(f64::total_cmp) {
+        pool.retain(|m| height(m) <= lowest + TIE);
+    }
+    pool
 }
 
 /// `pool` narrowed to the models that fit `site` if any does, else to those of the nearest size: the rule of an
-/// ordinary building (design 6.5 rule 3).
-fn by_size<'a>(site: &Site, mut pool: Vec<&'a BuildingModel>) -> Vec<&'a BuildingModel> {
-    if pool.iter().any(|m| fits(site, m)) {
-        pool.retain(|m| fits(site, m));
-    } else if let Some(nearest) = pool
-        .iter()
+/// ordinary building (design 6.5 rule 3). Where the ground falls more under one of these than it can take up, the ones
+/// down to half the sides of the building are in it too, and the score weighs size against fall.
+///
+/// Before that it is narrowed to the houses of the first set of [`Suits::sets`] that has one of about the right size,
+/// with the models that belong to no set.
+fn by_size<'a>(site: &Site, suits: &Suits, pool: Vec<&'a BuildingModel>) -> Vec<&'a BuildingModel> {
+    let pool = of_its_set(site, suits, pool);
+    let nearest = (pool.iter())
         .map(|m| size_match(site, m))
         .max_by(f64::total_cmp)
-    {
-        pool.retain(|m| size_match(site, m) >= nearest - TIE);
+        .unwrap_or(0.0);
+    let fitting = pool.iter().any(|m| fits(site, m));
+    let of_the_size = |m: &BuildingModel| {
+        if fitting {
+            fits(site, m)
+        } else {
+            size_match(site, m) >= nearest - TIE
+        }
+    };
+    let steep = (pool.iter()).any(|m| of_the_size(m) && suits.fall_m(m) > 0.0);
+    (pool.into_iter())
+        .filter(|m| of_the_size(m) || steep && sides_within(site, m, (LEAST_ON_A_SLOPE, FIT.1)))
+        .collect()
+}
+
+/// How far the sides of a model are from those of the building: 0 for the same, 0.7 where both are at the edge of what
+/// fits.
+fn off(site: &Site, model: &BuildingModel) -> f64 {
+    1.0 / size_match(site, model).max(f64::MIN_POSITIVE) - 1.0
+}
+
+/// The models of `pool` of the first set the building may have that holds a house that fits it, or one that is not much
+/// further off than the nearest of all sets; where no set does, those of the first set that has any. With the models that
+/// belong to no set. All of `pool` where none of the sets has one.
+fn of_its_set<'a>(
+    site: &Site,
+    suits: &Suits,
+    pool: Vec<&'a BuildingModel>,
+) -> Vec<&'a BuildingModel> {
+    let nearest = (pool.iter().map(|m| off(site, m))).fold(f64::INFINITY, f64::min);
+    let found = |m: &BuildingModel, set: HouseSet| m.set.is_none_or(|of| of == set);
+    let about = |m: &BuildingModel| fits(site, m) || off(site, m) <= nearest + SET_BEFORE_SIZE;
+    let holds = |set: HouseSet, about: &dyn Fn(&BuildingModel) -> bool| {
+        pool.iter().any(|m| found(m, set) && about(m))
+    };
+    let set = (suits.sets.iter().copied())
+        .find(|&set| holds(set, &about))
+        .or_else(|| (suits.sets.iter().copied()).find(|&set| holds(set, &|_| true)));
+    match set {
+        Some(set) => pool.into_iter().filter(|m| found(m, set)).collect(),
+        None => pool,
     }
-    pool
 }
 
 fn close(of: &BuildingModel, to: &BuildingModel) -> bool {
@@ -722,12 +936,13 @@ fn close(of: &BuildingModel, to: &BuildingModel) -> bool {
 /// Rule 5: goes through the chosen sites (index into `sites`, its model) in the order of their ids. A model that one
 /// of the three nearest sites done has is replaced by the best other one of its category that none of them has, is
 /// within 10 % of its length and width and `fits` (site, the model now, the one instead). Row houses, castles,
-/// palaces and landmarks keep theirs. `standing` is that of every site. Gives the models in the order of `chosen`.
+/// palaces and landmarks keep theirs. `standing` and `suits` are those of every site. Gives the models in the order of `chosen`.
 #[must_use]
 pub fn vary<'a>(
     chosen: &[(usize, &'a BuildingModel)],
     sites: &[Site],
     standing: &[Standing],
+    suits: &[Suits],
     set: &ModelSet<'a>,
     seed: u64,
     fits: &mut dyn FnMut(usize, &BuildingModel, &BuildingModel) -> bool,
@@ -742,7 +957,8 @@ pub fn vary<'a>(
     let mut done: RTree<GeomWithData<[f64; 2], usize>> = RTree::new();
     for (site, i, at) in order {
         let centre = [site.rect.centre.0, site.rect.centre.1];
-        if let (Some(&now), Some(&standing)) = (models.get(at), standing.get(i))
+        if let (Some(&now), Some(&standing), Some(suits)) =
+            (models.get(at), standing.get(i), suits.get(i))
             && standing.role != Role::Landmark
             && !matches!(
                 now.category,
@@ -756,15 +972,28 @@ pub fn vary<'a>(
                 .map(|m| m.path.as_str())
                 .collect();
             if near.contains(&now.path.as_str()) {
-                let mut others: Vec<&'a BuildingModel> = set
-                    .of(now.category)
-                    .iter()
-                    .copied()
-                    .filter(|m| !near.contains(&m.path.as_str()) && close(m, now))
+                // a house varies among the houses of its set that fit the building too, not only those of one size, and
+                // where not even its own does, among those that are not much further off
+                let of_a_set = now.set.is_some() && is_a_house(now.category);
+                let all = if of_a_set {
+                    set.houses(suits)
+                } else {
+                    set.suiting(now.category, suits)
+                };
+                let too_far = !sides_within(site, now, FIT);
+                let alike = |m: &BuildingModel| {
+                    close(m, now)
+                        || of_a_set
+                            && (sides_within(site, m, FIT)
+                                || too_far && off(site, m) <= off(site, now) + SET_BEFORE_SIZE)
+                };
+                let mut others: Vec<&'a BuildingModel> = (all.into_iter())
+                    .filter(|m| !near.contains(&m.path.as_str()) && m.set == now.set && alike(m))
+                    .filter(|m| suits.low_enough(m) || no_higher(now, m))
                     .collect();
-                while let Some(other) =
-                    take_best(&mut others, site, seed, |m| score(site, m, standing.group))
-                {
+                while let Some(other) = take_best(&mut others, site, seed, |m| {
+                    score(site, m, standing.group, suits)
+                }) {
                     if fits(i, now, other) {
                         if let Some(slot) = models.get_mut(at) {
                             *slot = other;
@@ -777,6 +1006,19 @@ pub fn vary<'a>(
         done.insert(GeomWithData::new(centre, at));
     }
     models
+}
+
+fn is_a_house(category: Category) -> bool {
+    matches!(category, Category::House | Category::Apartment)
+}
+
+/// Whether `other` may stand where `first` was chosen to: what it is made for and the places it may stand in are no
+/// narrower than what is known of the building through `first`, and it is no higher than that or than any building may
+/// be.
+fn stands_for(first: &BuildingModel, other: &BuildingModel) -> bool {
+    no_higher(first, other)
+        && (other.purpose.is_none() || other.purpose == first.purpose)
+        && (other.places.is_empty() || other.places.iter().any(|p| first.places.contains(p)))
 }
 
 fn area(model: &BuildingModel) -> f64 {
@@ -799,7 +1041,8 @@ fn next_below<'a>(
 /// ([`smaller_palace`]).
 #[must_use]
 pub fn smaller<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel> {
-    next_below(than, set.of(than.category).iter().copied(), area)
+    let all = set.of(than.category).iter().copied();
+    next_below(than, all.filter(|m| stands_for(than, m)), area)
 }
 
 /// The next lower model of the category by height, for a site without a height: one that is larger than `than` on
@@ -811,7 +1054,7 @@ pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a Build
         let (l, w) = sides(&m.shape.rect);
         l <= long + TIE && w <= short + TIE
     };
-    let all = || set.of(than.category).iter().copied();
+    let all = || (set.of(than.category).iter().copied()).filter(|m| stands_for(than, m));
     let height = |m: &BuildingModel| m.shape.height;
     next_below(than, all().filter(no_larger), height).or_else(|| next_below(than, all(), height))
 }
@@ -819,8 +1062,10 @@ pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a Build
 /// What may stand in for a building whose model chosen first does not fit (Ruling 64, design 6.5): the models of the
 /// category of `first` whose longer and shorter side are within [`MOST_OF_REAL`] and, unless it is a landmark,
 /// [`LEAST_OF_REAL`] of the sides of the real building `wall`, and whose outline has a smaller area than that of
-/// `first`. The largest area first, ties by path, so that the order of `set` counts for nothing. Height is of no
-/// account: what helps with room and ground is a smaller outline.
+/// `first`. The houses of its own set first, then those of `look`, the set of its place; one of another set stands in only
+/// for a landmark and where no `look` is known. Of each set the largest area first, ties by path, so that the order of
+/// `set` counts for nothing. Height is of no account: what helps with room and ground is a smaller outline. A model made
+/// for one thing stands in only for another of the same, and one with places only for one that may stand in one of them.
 ///
 /// A model whose sides are both within 5 % of `first`, or of one already in the list, is left out: it would fail for
 /// the same reason. A `wall` without a size leaves the sides free.
@@ -829,23 +1074,32 @@ pub fn stand_ins<'a>(
     first: &BuildingModel,
     wall: &Rect,
     landmark: bool,
+    look: Option<HouseSet>,
     set: &ModelSet<'a>,
 ) -> Vec<&'a BuildingModel> {
     let largest = area(first) - TIE;
     let (real_long, real_short) = sides(wall);
     let sized = real_long > 0.0 && real_short > 0.0;
+    let wanted = [first.set, look];
+    let rank =
+        |m: &BuildingModel| (wanted.iter().position(|set| m.set == *set)).unwrap_or(wanted.len());
     let mut candidates: Vec<(f64, &'a BuildingModel)> = set
         .of(first.category)
         .iter()
         .copied()
-        .filter(|model| area(model) < largest)
+        .filter(|model| area(model) < largest && stands_for(first, model))
         .filter(|model| {
             let (long, short) = sides(&model.shape.rect);
             !sized || (within(long, real_long, landmark) && within(short, real_short, landmark))
         })
+        .filter(|m| landmark || look.is_none() || m.set.is_none() || rank(m) < wanted.len())
         .map(|model| (area(model), model))
         .collect();
-    candidates.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.path.cmp(&b.1.path)));
+    candidates.sort_by(|a, b| {
+        (rank(a.1).cmp(&rank(b.1)))
+            .then(b.0.total_cmp(&a.0))
+            .then_with(|| a.1.path.cmp(&b.1.path))
+    });
     let mut found: Vec<&'a BuildingModel> = Vec::new();
     for (_, model) in candidates {
         let size = sides(&model.shape.rect);

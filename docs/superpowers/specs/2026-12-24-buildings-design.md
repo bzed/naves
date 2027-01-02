@@ -47,7 +47,8 @@ railway or river moved for a house; game data in the repository or the mod.
 - `AGENTS.md` holds: test first, crates before own code, no panics on input, reproducible output, documentation and `CHANGELOG.md` in the
   same commits.
 - Placement and the street rule follow the merge of the railways and water branch, because both change the road stage. The catalogue does not wait.
-- Only models of the base game's archives. Nasdara and other DLC models stay out while it is open what players without the DLC see.
+- Only models of the base game's archives, and on a dry map the houses of Nasdara that our tags name: its ground needs that DLC
+  already (2027-01-02, part 1, point 10). Models of other DLCs stay out while it is open what players without the DLC see.
 - Example for all figures: Berchtesgaden, scale 1:2, `terrain_size` 2048. The stage adds at most 20 s to its build.
 
 ## 5. Approaches
@@ -104,6 +105,8 @@ It extends the `ModelCatalog` of the `model-catalog` branch. A mod's models can 
   `special` (never chosen by itself).
 - **Tag file**: `crates/naves-export/data/buildings.toml`, written by us, keyed by the model path in lower case. It sets the category, style and
   weight, corrects entrances, floor, storeys and "can be entered" where the geometry gets them wrong, and excludes models. It holds names and our numbers only.
+  It also says which houses go together (`set`), where a model may stand (`places`, `climate`) and the one thing it is made for (`purpose`):
+  `2027-01-02-houses-that-fit-design.md`, parts 1 and 2.
 - **Damaged and snow variants** (`_dam`, `_snow`) are excluded by a rule on the name.
 - Models without a tag still work through the rules. A model whose category is unclear is `special`.
 - **Check by eye**: a developer tool renders all chosen models from above with their entrances drawn in, on one sheet. The sheet is looked at once per
@@ -125,7 +128,7 @@ It extends the `ModelCatalog` of the `model-catalog` branch. A mod's models can 
    In a village or a town a building that is a landmark only for being a hotel is no landmark: it is a main building or an outbuilding by the
    rule of the sentence before, while in a single or on a farm a hotel stays a landmark, as does one that is a landmark for anything else, a
    `historic` hotel or a supermarket inside it (ruling of 2026-12-29).
-   Stations are reserved for the railway work and only keep their ground free.
+   A station, also one out of use, gets the game's big or small one by its size (2027-01-02, part 1).
 4. **Street side**: one side of a road between two junctions, **as the network is after the removals of 6.6**. In villages and towns a main building belongs to the side of the
    nearest such road that vehicles use, driveways excepted, within 40 m of its wall in reality. Its place in the row is its foot point along that road. A corner building belongs
    to the nearer road; ties go to the bigger road, then the lower way id. Main buildings without such a road form the *yard* of their block. Choosing service roads needs the chosen
@@ -182,6 +185,9 @@ If all buildings are within the budget, all are chosen.
 
 ### 6.5 Which model
 
+**Before all of it** stands what suits the building (`2027-01-02-houses-that-fit-design.md`, part 1; `buildings/suit.rs`): a model tagged with a purpose or with places is only
+ever looked at for a building that is that thing, or stands in one of those places. The rules below choose among the models that are left.
+
 Chosen in two rounds, as size decides how much fits and variety depends on who stays. **Before** the choice of 6.4 every building gets its provisional model, by rules 1 to 4 and 6, looking only at itself. **After** it the buildings that
 stay are gone through in the order of their OpenStreetMap ids, and rule 5 may replace the model by another whose outline differs by at most 10 % in length and width, if the length of its street side and the budget of its group still hold it. So neither is exceeded.
 
@@ -192,19 +198,22 @@ stay are gone through in the order of their OpenStreetMap ids, and rule 5 may re
    per `landuse=farmyard` area that holds main buildings, also in a town; a lone building or a pair on a farmyard the same way. None where the farm or
    that farmyard already has a main building which its own tags make a house.
 2. **Row houses**: main buildings in a town that touch in reality (gap under 0.5 m) take `row_house` models.
-3. **Fit**: length and width each 0.7 to 1.25 times the real ones. A landmark takes the best model of its category whatever its size.
+3. **Fit**: length and width each 0.7 to 1.25 times the real ones. A landmark takes the best model of its category whatever its size, the ones made for it (`purpose`) before the others; a
+   station the one of the nearer size. A large house (`apartment`) is chosen by size among the houses and the blocks of flats.
    If nothing fits, the nearest size of the category; then a neighbouring category (a table in the code); a building without any is dropped and counted.
    A school and a hospital (a clinic) are the exception (ruling of 2026-12-29): a landmark of theirs takes a model whose outline covers at most
    **2.0 times** its real ground, of its own category under that limit first and else of the neighbouring categories chosen as for an ordinary
-   building, and only when neither has one is it chosen as before; it stays a landmark either way.
-4. **Score** among the fitting: size match, storeys against `building:levels`, can be entered, has loot, the weight of the tag file.
-5. **Variety**: a model used by one of the three nearest already chosen buildings is taken only if no other fits. Row houses may repeat.
+   building, with the houses beside them, and only when none has one is it chosen as before; it stays a landmark either way.
+   Before the size comes the height (2027-01-02, part 1, point 7): of the models of the category only those that are low enough, or the lowest.
+4. **Score** among the fitting: size match, storeys against `building:levels`, can be entered, has loot, the weight of the tag file; less the fall of the ground under the model (2027-01-02, part 1, point 9).
+5. **Variety**: a model used by one of the three nearest already chosen buildings is taken only if no other of its set fits. Row houses may repeat.
+   Before the size comes the set of the place (2027-01-02, part 2, villages and quarters).
 6. A tie is broken by a random number made from the project's seed and the OpenStreetMap id, so a choice does not depend on the order of work.
 
 **What may stand for it later** (Ruling 63 and 64). A placed building that finds no ground is tried with another model (6.7), from a list made
 once, when the group is placed: the models of the chosen model's category whose longer and shorter side are at most 1.25 times and at least 0.5 times
 the sides of the real building, long with long and short with short, and whose outline is smaller than that of the model chosen first, the largest
-first. A model of the size of the first one, or of one already on the list, within 5 % on both sides, is left out: it would fail for the same reason.
+first. For a house that is no landmark they are of its own set, then of the main set of its place (2027-01-02, part 2). A model of the size of the first one, or of one already on the list, within 5 % on both sides, is left out: it would fail for the same reason.
 Height is of no account, as only a smaller outline helps with room and ground; the list is gone through one model per round, and when it is through the
 building is dropped. A landmark may be much smaller, a palace takes a part less, then the small one, and a real building without a size has no limits.
 The model chosen above is not checked.

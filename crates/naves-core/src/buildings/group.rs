@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 
-use super::models::{castle_or_palace, castle_tag_of_an_outbuilding, is_bare_ruin};
+use super::models::{castle_or_palace, castle_tag_of_an_outbuilding, is_bare_ruin, is_station};
 use super::read::boxed;
 use super::{Category, Site};
 use crate::flat::{LIMIT, Point, Rect, push};
@@ -323,7 +323,7 @@ fn is_landmark_at(site: &Site, hotels: bool) -> bool {
                 | "supermarket"
                 | "police"
         )
-    ) || matches!(own("railway"), Some("station" | "halt"))
+    ) || is_station(&site.tags)
         || own("historic").is_some_and(|v| v != "no") && !castle_tag_of_an_outbuilding(&site.tags)
         // a prayer room in a nursing home makes no church of it
         || own("amenity") == Some("place_of_worship")
