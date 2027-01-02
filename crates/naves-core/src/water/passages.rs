@@ -31,7 +31,7 @@ use crate::water::crossings::{
 };
 use crate::water::levels::{Levels, arriving_at};
 use crate::water::network::{FlowNetwork, NodeRef, Reach};
-use crate::water::stands::{Built, Stand};
+use crate::water::stands::{Built, SAME_PLACE_M, Stand};
 
 /// The smallest pipe under a road, by its outer diameter in metres.
 pub const PIPE_MIN_M: f64 = 1.0;
@@ -132,7 +132,7 @@ fn under_road(passage: &Passage, part: &Part, reach: &Reach) -> Vec<(f64, Pt)> {
         .then_some((passage.crossing.along_m, passage.crossing.at));
     steps
         .map(|at| (at, crate::rail::point_along(&reach.points, at)))
-        .filter(|&(_, p)| distance_to_line(p, &passage.line) <= passage.half_m)
+        .filter(|&(_, p)| distance_to_line(p, &passage.line) <= passage.half_m + SAME_PLACE_M)
         .chain(own)
         .collect()
 }
@@ -178,7 +178,7 @@ fn lowest_between(road: &[(f64, f64)], from: f64, to: f64) -> Option<f64> {
     let off = |along: f64| (from - along).max(along - to).max(0.0);
     let nearest = road.iter().map(|&(along, _)| off(along)).reduce(f64::min)?;
     road.iter()
-        .filter(|&&(along, _)| off(along) <= nearest)
+        .filter(|&&(along, _)| off(along) <= nearest + SAME_PLACE_M)
         .map(|&(_, height)| height)
         .reduce(f64::min)
 }

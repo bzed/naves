@@ -283,6 +283,43 @@ fn a_road_that_falls_with_the_water_is_read_place_by_place() {
 }
 
 #[test]
+fn the_last_digit_of_the_line_of_the_water_moves_its_levels_by_no_more() {
+    // the road climbs along its line, and the water crosses it exactly between two of its places
+    let base = grid(CELL_M, 400.0, |_, _| 100.0);
+    let places: Vec<Stand> = (100..300)
+        .map(|y| {
+            let y = f64::from(y) + 0.5;
+            Stand {
+                at: (200.0, y),
+                height_m: 99.0 + (y - 200.0) * 0.1,
+                half_m: 3.0,
+                heading: Some((0.0, 1.0)),
+            }
+        })
+        .collect();
+    let caps = |off: f64| {
+        let mut net = stream();
+        for p in &mut net.reaches[0].points {
+            p.1 += off;
+        }
+        let mut over = passage("w", 200.0, 180.0, false);
+        over.crossing.at.1 += off;
+        // wider than what its places cover: the height beside them is that of the nearest
+        over.half_m = 5.0;
+        let (first, _) = water_levels(&net, &base);
+        pipe_caps(&net, &first, &[over], &places)["w"].clone()
+    };
+    let exact = caps(0.0);
+    for off in [-1e-9, 1e-9] {
+        for (knot, (a, b)) in exact.iter().zip(caps(off)).enumerate() {
+            // a knot nothing caps is infinite
+            let apart = (a.min(1e6) - b.min(1e6)).abs();
+            assert!(apart < 1e-6, "{off} at {knot}: {a}, {b}");
+        }
+    }
+}
+
+#[test]
 fn the_bed_stays_low_as_far_as_a_road_covers_the_water() {
     // beside the crossing the ground over the water is road for 12 m more on either side, lower the further it goes
     let base = grid(CELL_M, 400.0, |_, _| 100.0);

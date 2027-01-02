@@ -40,6 +40,11 @@ pub const LAKE_LOWER_FOR_ROADS_M: f64 = 1.0;
 /// ([`crate::water::wet::WET_MIN_M`]), because the pieces are laid straight over a profile that bends.
 pub const ROAD_DRY_M: f64 = 0.1;
 
+/// How much further a place may be and still count as equally near or as on the edge, in metres. The places of a road lie at
+/// round distances from each other and from water that crosses it at a right angle: without this the last digit of a
+/// projected node would choose between two of them, and that digit differs from machine to machine.
+pub const SAME_PLACE_M: f64 = 0.01;
+
 /// A place of a road, a track or a lot on the ground.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Stand {
@@ -62,8 +67,8 @@ impl Stand {
         // the places of a line are a metre apart, and fan out on the outer side of a bend
         let abeam = self
             .heading
-            .is_none_or(|(hx, hy)| (dx * hx + dy * hy).abs() <= 0.75 + 0.1 * apart);
-        apart <= self.half_m + BESIDE_M && abeam
+            .is_none_or(|(hx, hy)| (dx * hx + dy * hy).abs() <= 0.75 + 0.1 * apart + SAME_PLACE_M);
+        apart <= self.half_m + BESIDE_M + SAME_PLACE_M && abeam
     }
 }
 
@@ -130,12 +135,20 @@ impl Built {
         }
     }
 
-    /// The height of the stand next to `p`, where one is within `reach_m` of it.
+    /// The height of the stand next to `p`, where one is within `reach_m` of it: the lowest of those that are equally near
+    /// ([`SAME_PLACE_M`]).
     #[must_use]
     pub fn near(&self, p: Pt, reach_m: f64) -> Option<f64> {
-        let near = self.tree.nearest_neighbor([p.0, p.1])?;
-        let &[x, y] = near.geom();
-        ((x - p.0).hypot(y - p.1) <= reach_m).then_some(near.data.height_m)
+        let &[x, y] = self.tree.nearest_neighbor([p.0, p.1])?.geom();
+        let nearest = (x - p.0).hypot(y - p.1);
+        if nearest > reach_m + SAME_PLACE_M {
+            return None;
+        }
+        let as_near = nearest + SAME_PLACE_M;
+        self.tree
+            .locate_within_distance([p.0, p.1], as_near * as_near)
+            .map(|stand| stand.data.height_m)
+            .reduce(f64::min)
     }
 
     /// The lowest height of the roads, tracks and lots that lie over `p`, half a metre beside them included.
