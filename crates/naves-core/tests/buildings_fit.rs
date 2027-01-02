@@ -7,10 +7,11 @@
 use std::collections::BTreeSet;
 
 use naves_core::buildings::{
-    BuildingModel, Category, GroupKind, HouseSet, Landuse, ModelSet, PlaceKind, Purpose, Role,
-    Site, Standing, Suits, SuitsInput, category, provisional, purposes, smaller, stand_ins, suits,
-    vary,
+    BuildingModel, Category, GroupKind, HouseSet, Landuse, ModelClimate, ModelSet, PlaceKind,
+    Purpose, Role, Site, Standing, Suits, SuitsInput, category, provisional, purposes, smaller,
+    stand_ins, suits, vary,
 };
+use naves_core::climate::Climate;
 use naves_core::heightmap::Heightmap;
 use naves_core::project::Scale;
 
@@ -761,4 +762,34 @@ fn on_a_slope_a_smaller_house_wins_and_on_flat_ground_the_one_that_fits() {
         // never one of less than half the sides
         assert_eq!(of(0.35, category).as_deref(), Some("middle"));
     }
+}
+
+// --- the climate (part 1, point 10)
+
+#[test]
+fn a_map_has_no_model_of_another_climate() {
+    let of_climate = |path, climate| BuildingModel {
+        climate,
+        ..model(path, Category::House, 12.0, 10.0)
+    };
+    let models = [
+        of_climate("dry", Some(ModelClimate::Dry)),
+        of_climate("temperate", Some(ModelClimate::Temperate)),
+        of_climate("any", None),
+    ];
+    let one = site(1, (0.0, 0.0), 12.0, 10.0, &[("building", "house")]);
+    let of = |climate| -> BTreeSet<String> {
+        let set = ModelSet::for_climate(&models, climate);
+        (0..40)
+            .filter_map(|seed| {
+                let at = main_in(GroupKind::Village);
+                provisional(&one, Category::House, at, &Suits::default(), &set, seed)
+            })
+            .map(|m| m.path.clone())
+            .collect()
+    };
+    let paths = |of: [&str; 2]| of.map(str::to_string).into_iter().collect::<BTreeSet<_>>();
+    assert_eq!(of(Climate::Dry), paths(["any", "dry"]));
+    assert_eq!(of(Climate::Temperate), paths(["any", "temperate"]));
+    assert_eq!(of(Climate::Cold), paths(["any", "temperate"]));
 }

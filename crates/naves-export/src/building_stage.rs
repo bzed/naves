@@ -22,6 +22,7 @@ use naves_core::buildings::{
     user_sites,
 };
 use naves_core::catalog::same_model;
+use naves_core::climate::Climate;
 use naves_core::edits::{WayEdits, apply_way_edits};
 use naves_core::features::Feature;
 use naves_core::fill::Form;
@@ -75,6 +76,8 @@ pub struct Inputs<'a> {
 /// What the stage read, and what the plan makes of it. Everything the plan borrows lives here, so that the plan can
 /// outlive the step that made it: it is made before the roads are placed and placed with them.
 pub struct Prepared {
+    /// The climate of the map.
+    climate: Climate,
     read: ReadSites,
     user: UserSites,
     /// The buildings the wishes of the file named, for the editor: see [`BuildingStage::wanted`].
@@ -142,6 +145,7 @@ impl Prepared {
         cell_m: f64,
     ) -> BuildingPlan<'a> {
         plan(&PlanInput {
+            climate: project.climate,
             terrain: Some(terrain),
             sites: &self.read,
             graph: &self.graph,
@@ -272,7 +276,7 @@ pub fn prepare(inputs: &Inputs<'_>) -> Result<Option<Prepared>, BuildError> {
     // the catalogue is read from the server install, the files of the models are copied into the world from the game
     // install: what the latter has lost since is left out before the plan chooses
     let mut warnings = catalogue.warnings().to_vec();
-    warnings.extend(catalogue.keep_installed(&inputs.tools.binarize.dayz));
+    warnings.extend(catalogue.keep_installed(&inputs.tools.binarize.dayz, project.climate));
     // the files of the install are listed only when an edit names a model that has to be looked for
     let user = if inputs.edits.is_empty() {
         user_sites(inputs.edits, inputs.wanted, &read.sites, &|_| false)
@@ -296,6 +300,7 @@ pub fn prepare(inputs: &Inputs<'_>) -> Result<Option<Prepared>, BuildError> {
     wanted.sort_unstable();
     wanted.dedup();
     Ok(Some(Prepared {
+        climate: project.climate,
         read,
         user,
         wanted,
@@ -438,6 +443,7 @@ pub fn place_all(
     let graph = apply(&prepared.graph, &plan.changes);
     let followers = Followers::new(around);
     let built = place(&PlaceInput {
+        climate: prepared.climate,
         plan,
         sites: &prepared.read,
         models: &prepared.models,

@@ -47,6 +47,7 @@ use super::stage::FOREIGN_SIDE_M;
 use super::suit::{Suits, SuitsInput, suits};
 use super::{BuildingId, BuildingModel, Category};
 use crate::catalog::same_model;
+use crate::climate::Climate;
 use crate::features::Feature;
 use crate::flat::{Point, Rect};
 use crate::heightmap::Heightmap;
@@ -89,6 +90,8 @@ pub struct PlanInput<'a> {
     pub cell_m: f64,
     /// The ground as the terrain data has it, before anything is built on it: what tells the mountains.
     pub terrain: Option<&'a Heightmap>,
+    /// The climate of the map: the models made for another are not chosen.
+    pub climate: Climate,
 }
 
 /// One building that is chosen, and what it is built as.
@@ -409,7 +412,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         scale: input.scale,
         terrain: input.terrain,
     });
-    let set = ModelSet::new(input.models);
+    let set = ModelSet::for_climate(input.models, input.climate);
     let mut chosen: Vec<Option<Chosen<'a>>> = vec![None; sites.len()];
     let mut dropped: Vec<(BuildingId, DropReason)> = Vec::new();
     let mut reserve: Vec<Chosen<'a>> = Vec::new();

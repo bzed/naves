@@ -25,6 +25,7 @@ use dayzmake_core::index::files::{FileIndexOptions, pbo_files_with};
 use dayzmake_core::odol::{Odol, ReadOptions};
 use dayzmake_core::warning::Warnings;
 use naves_core::buildings::BuildingModel;
+use naves_core::climate::Climate;
 use naves_core::osmcopy::sha256_hex_of;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -40,7 +41,7 @@ use crate::game_files::GameFiles;
 use crate::mission::{PROTO_PATH, parse_loot_usage};
 
 /// Bumped when the models are read or judged differently, so that caches are rebuilt.
-const EPOCH: u32 = 9;
+const EPOCH: u32 = 10;
 /// How many models are read at a time.
 const CHUNK: usize = 60;
 /// A building is at most this long and wide.
@@ -246,9 +247,11 @@ impl BuildingCatalog {
     /// one model; here its models are left out before the plan chooses, so that a building that would have taken one is
     /// built of another.
     ///
+    /// A model that is made for another climate than `climate` is none the map would get: its archive is not missed.
+    ///
     /// `root` is no install and nothing is left out when it does not exist or holds no archive at all: a generation of
     /// the map alone needs no game install, and the staging names the model it cannot find.
-    pub fn keep_installed(&mut self, root: &Path) -> Vec<String> {
+    pub fn keep_installed(&mut self, root: &Path, climate: Climate) -> Vec<String> {
         if !root.is_dir() {
             return Vec::new();
         }
@@ -266,16 +269,16 @@ impl BuildingCatalog {
         if there.is_empty() {
             return Vec::new();
         }
-        let known = self.content.models.len();
+        let mut left_out = 0_usize;
         let mut missing: BTreeSet<String> = BTreeSet::new();
         self.content.models.retain(|model| {
             let here = there.contains(&model.archive.to_ascii_lowercase());
-            if !here {
+            if !here && model.climate.is_none_or(|of| of.suits(climate)) {
+                left_out += 1;
                 missing.insert(model.archive.clone());
             }
             here
         });
-        let left_out = known.saturating_sub(self.content.models.len());
         if missing.is_empty() {
             return Vec::new();
         }

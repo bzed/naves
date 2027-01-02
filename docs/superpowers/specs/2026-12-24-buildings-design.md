@@ -47,7 +47,8 @@ railway or river moved for a house; game data in the repository or the mod.
 - `AGENTS.md` holds: test first, crates before own code, no panics on input, reproducible output, documentation and `CHANGELOG.md` in the
   same commits.
 - Placement and the street rule follow the merge of the railways and water branch, because both change the road stage. The catalogue does not wait.
-- Only models of the base game's archives. Nasdara and other DLC models stay out while it is open what players without the DLC see.
+- Only models of the base game's archives, and on a dry map the houses of Nasdara that our tags name: its ground needs that DLC
+  already (2027-01-02, part 1, point 10). Models of other DLCs stay out while it is open what players without the DLC see.
 - Example for all figures: Berchtesgaden, scale 1:2, `terrain_size` 2048. The stage adds at most 20 s to its build.
 
 ## 5. Approaches

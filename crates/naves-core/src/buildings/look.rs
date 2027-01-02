@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Site;
 use super::read::Tags;
+use crate::climate::Climate;
 
 /// The houses that look alike and stand together well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -78,6 +79,14 @@ pub enum ModelClimate {
     Dry,
     /// Every other one, a cold one too.
     Temperate,
+}
+
+impl ModelClimate {
+    /// Whether a map of this climate has the models made for this one.
+    #[must_use]
+    pub fn suits(self, climate: Climate) -> bool {
+        (self == Self::Dry) == (climate == Climate::Dry)
+    }
 }
 
 /// The one thing a model is made for: it is taken for no other building, and never to fill a gap.

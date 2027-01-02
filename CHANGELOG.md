@@ -45,6 +45,7 @@ All notable changes to this project are documented here. The format follows
   the cabins of a holiday camp only where a building is alone in the forest or the mountains, a hut for hikers is a cabin
   or a large wooden house, and a railway station gets the game's own. No building is more than a storey higher than
   OpenStreetMap says, or than the buildings around it, and on a slope a smaller house is taken.
+  A dry map has the flat-roofed houses of Nasdara.
 
 - **The editor lists the buildings a build did not place**, on the Objects level under **Buildings not placed**,
   grouped by why they do not stand (*No room*, *Ground too steep*, *No model of this kind*, *Left out by the density*,

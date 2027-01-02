@@ -24,6 +24,7 @@ use naves_core::buildings::{
     read_sites, roles, shorter, side_lengths, smaller, smaller_palace, stand_ins, touching,
     user_sites, vary, whole,
 };
+use naves_core::climate::Climate;
 use naves_core::features::{Feature, Source, classify};
 use naves_core::flat::{Point, Rect};
 use naves_core::heightmap::MapGeo;
@@ -3707,6 +3708,7 @@ impl Town {
     /// The plan of the map.
     fn plan(&self) -> BuildingPlan<'_> {
         plan(&PlanInput {
+            climate: Climate::Temperate,
             terrain: None,
             sites: &self.read,
             graph: &self.graph,

@@ -24,6 +24,7 @@ use naves_core::buildings::{
     PlacedBuilding, PlanInput, REACH_M, ReadSites, Role, Site, SkippedSites, UserSite, UserSites,
     check_built, place, plan,
 };
+use naves_core::climate::Climate;
 use naves_core::features::{Feature, Source, classify, small_streets};
 use naves_core::flat::{Point, Rect, overlap_area};
 use naves_core::heightmap::Heightmap;
@@ -313,6 +314,7 @@ impl Bed {
 
     fn plan(&self) -> BuildingPlan<'_> {
         plan(&PlanInput {
+            climate: Climate::Temperate,
             terrain: None,
             sites: &self.read,
             graph: &self.graph,
@@ -336,6 +338,7 @@ impl Bed {
         let after = apply(&self.graph, &plan.changes);
         let followers = Followers::new(&self.around);
         place(&PlaceInput {
+            climate: Climate::Temperate,
             plan,
             sites: &self.read,
             models: &self.models,

@@ -4,18 +4,22 @@
 //! Which models of the game are buildings, by their path alone.
 //!
 //! What the table leaves out with a whole folder may still be named by our tag file ([`may_be_named`]): a railway station
-//! stands among the things of the railway.
+//! stands among the things of the railway, and the houses of Nasdara are for a dry map only.
 //!
 //! The table is the filter of `docs/research/2026-12-24-buildings-study.md`. Left out as well: the archives of Sakhal
 //! and Nasdara, containers, and the damaged and snow variants of a model.
 
 /// The base game's buildings, Livonia's included. Sakhal's are below `structures_sakhal` and Nasdara's below
-/// `structures_takistan`: both are left out.
+/// `structures_takistan`: both are left out, but for the models our tags name for a dry map.
 const ROOTS: [&str; 2] = [r"dz\structures\", r"dz\structures_bliss\"];
 
 /// Folders whose buildings the filter leaves out with their neighbours: of these a model is a building when our tag file
 /// names it.
-const BY_NAME: [&str; 1] = [r"dz\structures\rail\houses\"];
+const BY_NAME: [&str; 3] = [
+    r"dz\structures\rail\houses\",
+    r"dz\structures_takistan\residential\",
+    r"dz\structures_takistan\specific\fuelstation\",
+];
 
 /// Folders that hold no buildings.
 const FOLDERS: [&str; 14] = [

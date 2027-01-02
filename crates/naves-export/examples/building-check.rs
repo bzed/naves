@@ -1093,7 +1093,7 @@ fn heights(dir: &Path) -> Result<()> {
     let sites = &inputs.read.sites;
     let found = groups(sites, &project.scale);
     let all_roles = roles(sites, &found, &project.scale);
-    let set = ModelSet::new(catalog.models());
+    let set = ModelSet::for_climate(catalog.models(), project.climate);
     let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
     let user = UserSites::default();
     let plan = plan_of(&inputs, &project, catalog.models(), &user, cell_m);
@@ -1236,6 +1236,7 @@ fn plan_of<'a>(
     cell_m: f64,
 ) -> BuildingPlan<'a> {
     plan(&PlanInput {
+        climate: project.climate,
         terrain: Some(&inputs.terrain),
         sites: &inputs.read,
         graph: &inputs.graph,
@@ -1771,6 +1772,7 @@ fn stage(dir: &Path) -> Result<()> {
     let followers = Followers::new(around);
     let started = Instant::now();
     let built = place(&PlaceInput {
+        climate: project.climate,
         plan: &plan,
         sites: &inputs.read,
         models,
@@ -2208,7 +2210,7 @@ fn models(dir: &Path) -> Result<()> {
     let found = groups(sites, &project.scale);
     let all_roles = roles(sites, &found, &project.scale);
     let started = Instant::now();
-    let set = ModelSet::new(catalog.models());
+    let set = ModelSet::for_climate(catalog.models(), project.climate);
     let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
     let user = UserSites::default();
     let plan = plan_of(&inputs, &project, catalog.models(), &user, cell_m);
@@ -3908,7 +3910,7 @@ fn town_heights(dir: &Path, pictures: Option<&Path>) -> Result<()> {
     }
     let catalog = BuildingCatalog::open(&tools.dayz_server, &tools.cache_dir)?;
     let models = catalog.models();
-    let set = ModelSet::new(models);
+    let set = ModelSet::for_climate(models, project.climate);
     let seed = project.buildings.seed;
     let small: BTreeSet<&str> = inputs
         .features
@@ -6345,6 +6347,7 @@ fn judge(
     let followers = Followers::new(around);
     let started = Instant::now();
     let built = place(&PlaceInput {
+        climate: project.climate,
         plan,
         sites: &inputs.read,
         models,

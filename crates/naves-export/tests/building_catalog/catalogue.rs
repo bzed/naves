@@ -13,6 +13,7 @@ use naves_core::buildings::{
     BuildingModel, Category, HouseSet, ModelClimate, PalaceSize, PlaceKind, Purpose, Style,
     neighbours,
 };
+use naves_core::climate::Climate;
 use naves_export::building_catalog::{
     BuildingCatalog, BuildingCatalogError, is_building, is_house, may_be_named, parse_tags,
 };
@@ -903,6 +904,7 @@ fn every_set_has_models_and_the_models_of_one_thing_are_no_house() {
         HouseSet::TownA,
         HouseSet::TownB,
         HouseSet::TownC,
+        HouseSet::TownD,
     ] {
         let models = tags.models.values().filter(|tag| tag.set == Some(set));
         assert!(models.count() >= 3, "{}", set.id());
@@ -916,6 +918,46 @@ fn every_set_has_models_and_the_models_of_one_thing_are_no_house() {
             assert!(!tag.places.contains(&PlaceKind::Town), "{path}");
         }
     }
+}
+
+#[test]
+fn a_dry_map_has_the_houses_of_nasdara_and_no_other_map_has() {
+    let tags = parse_tags(include_str!("../../data/buildings.toml")).unwrap();
+    for (path, tag) in &tags.models {
+        if path.contains("structures_takistan") {
+            assert_eq!(tag.climate, Some(ModelClimate::Dry), "{path}");
+        }
+        // the houses of a dry country, and only where these have no size the plain town houses
+        let expected = match tag.set {
+            None => continue,
+            Some(HouseSet::TownD) => Some(ModelClimate::Dry),
+            Some(HouseSet::TownC) => None,
+            Some(_) => Some(ModelClimate::Temperate),
+        };
+        assert_eq!(tag.climate, expected, "{path}");
+    }
+}
+
+#[test]
+fn the_archive_of_another_climate_is_not_missed() {
+    let install = Install::new(&[("houses/house_a.p3d", model())]);
+    let tags = "[model.'dz\\structures\\residential\\houses\\house_a.p3d']\nclimate = \"dry\"\n";
+    let other = tempfile::tempdir().unwrap();
+    pbo_pack::pack(
+        other.path(),
+        "addons/structures_other.pbo",
+        r"DZ\structures\other",
+        &[("houses/other.p3d", model())],
+    );
+    let told = |climate| {
+        let mut catalog = install.open(tags);
+        let told = catalog.keep_installed(other.path(), climate);
+        assert_eq!(catalog.models(), []);
+        told.len()
+    };
+    assert_eq!(told(Climate::Temperate), 0);
+    assert_eq!(told(Climate::Cold), 0);
+    assert_eq!(told(Climate::Dry), 1);
 }
 
 #[test]
@@ -935,13 +977,16 @@ fn a_model_whose_archive_the_install_has_not_is_left_out() {
     // the install has its archive, and one without any archive or without a folder at all leaves nothing out: a
     // generation of the map alone needs no game install
     assert_eq!(
-        catalog.keep_installed(&install.server()),
+        catalog.keep_installed(&install.server(), Climate::Temperate),
         Vec::<String>::new()
     );
     let bare = tempfile::tempdir().unwrap();
-    assert_eq!(catalog.keep_installed(bare.path()), Vec::<String>::new());
     assert_eq!(
-        catalog.keep_installed(&bare.path().join("nowhere")),
+        catalog.keep_installed(bare.path(), Climate::Temperate),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        catalog.keep_installed(&bare.path().join("nowhere"), Climate::Temperate),
         Vec::<String>::new()
     );
     assert_eq!(catalog.models().len(), 1);
@@ -952,11 +997,14 @@ fn a_model_whose_archive_the_install_has_not_is_left_out() {
         r"DZ\structures\other",
         &[("houses/other.p3d", model())],
     );
-    let told = catalog.keep_installed(bare.path());
+    let told = catalog.keep_installed(bare.path(), Climate::Temperate);
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].contains("structures_residential.pbo"), "{told:?}");
     assert!(told[0].contains("one model"), "{told:?}");
     assert_eq!(catalog.models(), []);
     // and what is left is left: the second run has nothing to say
-    assert_eq!(catalog.keep_installed(bare.path()), Vec::<String>::new());
+    assert_eq!(
+        catalog.keep_installed(bare.path(), Climate::Temperate),
+        Vec::<String>::new()
+    );
 }

@@ -57,6 +57,11 @@ shed or a small wooden house. A **hut for hikers** (`tourism=alpine_hut` or `wil
 120 m² and a large wooden house above, never a town house, a shop or a shed. A building is *in the mountains* where the
 ground within 500 m in reality rises or falls by 150 m or more.
 
+**Then the climate.** A dry map (`climate = "dry"`) has the houses of the Nasdara DLC, which its ground needs already: flat
+roofs and plaster, mud brick on farms and in the mountains, and its police, fire and petrol stations. The wooden and
+brick houses of the other maps do not stand there, only the plain town houses where Nasdara has none of the size. No other
+map has anything of Nasdara.
+
 **Then the height.** A building gets at most one storey more than its `building:levels` says. Without that tag it gets as
 many as the middle one of the tagged buildings within 200 m in reality has, where there are three at least; else two, or
 three in a town. Halls and barns in a village are at most 9 m high and in a town 12 m (with `building:levels`, 4 m for each

@@ -57,7 +57,12 @@ building whose tags name that purpose, never to fill a gap).
    of the building are in the choice.
 10. Climate: in `dry` the flat-roofed Nasdara houses (set D) and plain plastered ones (set C only where D has no size);
     everywhere else nothing of `structures_takistan`. A dry map needs that DLC already. Blocks of flats of five and more
-    storeys may be `tenement_high_*` in `dry`.
+    storeys may be `tenement_high_*` in `dry`: its two models have about fifteen storeys and are tagged with six, so that the
+    limit of point 7 lets them stand for a building of five storeys and more and for none lower.
+    The houses `1c1`, `2c1` to `2c4` and `3c1` of Nasdara belong to set D, and so do those on a cellar (`1s1` to `3s2`, for
+    slopes) and those of mud brick (`1m1` to `2m2`, farms and mountains only). The catalogue takes of `structures_takistan`
+    what our tags name and nothing else, and an archive missing in the install is told only for a dry map. Sheds, barns,
+    shops and churches without a climate stand in both.
 11. Markets **(maintainer)**: in `dry` a marketplace is filled with rows of stalls inside its real outline, aisles 3.5 m,
     paved; elsewhere a mapped market hall is a large plain building and an open market stays a paved square.
 12. Masts: `man_made=mast|tower` of communication get `tower_tc1`, `tc3_*`, `tc5`, `tc6` or `transmitter_small*` by
@@ -76,7 +81,7 @@ building whose tags name that purpose, never to fill a gap).
 | `town_a` orange cornice | 1f2, 1f3, 1f4, 2f2, 2f8, 2f9 |
 | `town_b` dark stone base | 2f3 to 2f7, 2f_corner |
 | `town_c` plain, shops | 1f1, 2f1, 3f1, 3f2, 5f, 1f_corner, 3f_corner1, 3f_corner2 |
-| `town_d` flat roofs, dry | 2c1, 2c2, 3c1 to 3c4, 4c1, 2c_corner*, 3c_corner* |
+| `town_d` flat roofs, dry | 2c1, 2c2, 3c1 to 3c4, 4c1, 2c_corner*, 3c_corner*; the houses 1c1, 2c1 to 2c4, 3c1, 1s1 to 3s2, 1m1 to 2m2 |
 
 Ten more colours of these houses (1w01_red, 1w02_blue, 1w03_yellow, 1w04_yellow, 1w06_blue, 1w07_green, 1w08_blue, 1w11_blue,
 2w01_yellow, 2w04_blue) are only in the archives of Sakhal. They are left out: a map of a temperate country must not need that

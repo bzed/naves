@@ -105,6 +105,7 @@ use super::{
     BuildingModel, Category, Group, GroupKind, HouseSet, Landuse, PalaceSize, Purpose, Role, Site,
     Style, purposes,
 };
+use crate::climate::Climate;
 use crate::fill::rng::hash_of;
 use crate::flat::{Rect, push};
 use crate::project::Scale;
@@ -607,9 +608,21 @@ pub struct ModelSet<'a> {
 }
 
 impl<'a> ModelSet<'a> {
-    /// Those of `models` that are ever chosen: not special, and with a weight above 0.
+    /// Those of `models` that are ever chosen: not special, and with a weight above 0. Of every climate.
     #[must_use]
     pub fn new(models: &'a [BuildingModel]) -> ModelSet<'a> {
+        Self::of_models(models.iter())
+    }
+
+    /// [`ModelSet::new`] for a map of this climate: without the models that are made for another.
+    #[must_use]
+    pub fn for_climate(models: &'a [BuildingModel], climate: Climate) -> ModelSet<'a> {
+        Self::of_models(
+            (models.iter()).filter(|m| m.climate.is_none_or(|made_for| made_for.suits(climate))),
+        )
+    }
+
+    fn of_models(models: impl Iterator<Item = &'a BuildingModel>) -> ModelSet<'a> {
         let mut by: BTreeMap<Category, Vec<&'a BuildingModel>> = BTreeMap::new();
         for model in models {
             if model.category != Category::Special && model.weight > 0.0 {

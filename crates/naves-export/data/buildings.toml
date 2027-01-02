@@ -225,10 +225,12 @@ entrances = [
 # One floor, up the steps of a porch.
 [model.'dz\structures\residential\houses\house_1w05.p3d']
 set = "painted"
+climate = "temperate"
 floor = 2.18
 
 [model.'dz\structures\residential\houses\house_1w05_yellow.p3d']
 set = "painted"
+climate = "temperate"
 floor = 2.18
 
 # Barns and stables.
@@ -556,14 +558,17 @@ category = "castle"
 
 [model.'dz\structures\residential\houseblocks\houseblock_2f8.p3d']
 set = "town_a"
+climate = "temperate"
 palace = "big"
 
 [model.'dz\structures\residential\houseblocks\houseblock_2f9.p3d']
 set = "town_a"
+climate = "temperate"
 palace = "big"
 
 [model.'dz\structures\residential\houses\house_2b03.p3d']
 set = "masonry"
+climate = "temperate"
 palace = "small"
 
 # The houses that go together, judged by their pictures.
@@ -571,113 +576,148 @@ palace = "small"
 # Wood, bare or stained.
 [model.'dz\structures\residential\houses\house_1w03.p3d']
 set = "timber"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_1w04.p3d']
 set = "timber"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_1w08_brown.p3d']
 set = "timber"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_1w10.p3d']
 set = "timber"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_1w10_brown.p3d']
 set = "timber"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_1w11.p3d']
 set = "timber"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_1w12.p3d']
 set = "timber"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_1w12_brown.p3d']
 set = "timber"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_2w02.p3d']
 set = "timber"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_2w03.p3d']
 set = "timber"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_2w03_brown.p3d']
 set = "timber"
+climate = "temperate"
 
 # Wood in light paint.
 [model.'dz\structures\residential\houses\house_1w01.p3d']
 set = "painted"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_1w02.p3d']
 set = "painted"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_1w08.p3d']
 set = "painted"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_1w09.p3d']
 set = "painted"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_1w09_yellow.p3d']
 set = "painted"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_2w04.p3d']
 set = "painted"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_2w04_yellow.p3d']
 set = "painted"
+climate = "temperate"
 
 # Under a red roof.
 [model.'dz\structures\residential\houses\house_1w06.p3d']
 set = "red_roof"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_1w07.p3d']
 set = "red_roof"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_2w01.p3d']
 set = "red_roof"
+climate = "temperate"
 
 # Brick and plaster; these go with every other set.
 [model.'dz\structures\residential\houses\house_1b01_pub.p3d']
 set = "masonry"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_2b01.p3d']
 set = "masonry"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_2b02.p3d']
 set = "masonry"
+climate = "temperate"
 
 [model.'dz\structures\residential\houses\house_2b04.p3d']
 set = "masonry"
+climate = "temperate"
 
 # An orange cornice.
 [model.'dz\structures\residential\houseblocks\houseblock_1f2.p3d']
 set = "town_a"
+climate = "temperate"
 
 [model.'dz\structures\residential\houseblocks\houseblock_1f3.p3d']
 set = "town_a"
+climate = "temperate"
 
 [model.'dz\structures\residential\houseblocks\houseblock_1f4.p3d']
 set = "town_a"
+climate = "temperate"
 
 [model.'dz\structures\residential\houseblocks\houseblock_2f2.p3d']
 set = "town_a"
+climate = "temperate"
 
 # A base of dark stone.
 [model.'dz\structures\residential\houseblocks\houseblock_2f3.p3d']
 set = "town_b"
+climate = "temperate"
 
 [model.'dz\structures\residential\houseblocks\houseblock_2f4.p3d']
 set = "town_b"
+climate = "temperate"
 
 [model.'dz\structures\residential\houseblocks\houseblock_2f5.p3d']
 set = "town_b"
+climate = "temperate"
 
 [model.'dz\structures\residential\houseblocks\houseblock_2f6.p3d']
 set = "town_b"
+climate = "temperate"
 
 [model.'dz\structures\residential\houseblocks\houseblock_2f7.p3d']
 set = "town_b"
+climate = "temperate"
 
 [model.'dz\structures\residential\houseblocks\houseblock_2f_corner.p3d']
 set = "town_b"
+climate = "temperate"
 
 # Plain, many with a shop.
 [model.'dz\structures\residential\houseblocks\houseblock_1f1.p3d']
@@ -742,3 +782,315 @@ purpose = "station"
 [model.'dz\structures\rail\houses\rail_station_small.p3d']
 category = "station"
 purpose = "station"
+
+# The houses of Nasdara, for a dry map only: it needs that DLC for its ground already. Flat roofs and plaster.
+
+[model.'dz\structures_takistan\residential\houses\house_1c1.p3d']
+category = "house"
+style = "any"
+storeys = 1
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_2c1.p3d']
+category = "house"
+style = "any"
+storeys = 2
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_2c2.p3d']
+category = "house"
+style = "any"
+storeys = 2
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_2c3_1.p3d']
+category = "house"
+style = "any"
+storeys = 2
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_2c3_2.p3d']
+category = "house"
+style = "any"
+storeys = 2
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_2c3_3.p3d']
+category = "house"
+style = "any"
+storeys = 2
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_2c4.p3d']
+category = "house"
+style = "any"
+storeys = 2
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_3c1.p3d']
+category = "house"
+style = "any"
+storeys = 3
+set = "town_d"
+climate = "dry"
+
+# On a cellar of 3 to 6 m, for a slope.
+
+[model.'dz\structures_takistan\residential\houses\house_1s1.p3d']
+category = "house"
+style = "any"
+storeys = 1
+weight = 0.7
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_1s2.p3d']
+category = "house"
+style = "any"
+storeys = 1
+weight = 0.7
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_2s1.p3d']
+category = "house"
+style = "any"
+storeys = 2
+weight = 0.7
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_2s2.p3d']
+category = "house"
+style = "any"
+storeys = 2
+weight = 0.7
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_3s1.p3d']
+category = "house"
+style = "any"
+storeys = 3
+weight = 0.7
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_3s2.p3d']
+category = "house"
+style = "any"
+storeys = 3
+weight = 0.7
+set = "town_d"
+climate = "dry"
+
+# Of mud brick: farms and the mountains.
+
+[model.'dz\structures_takistan\residential\houses\house_1m1.p3d']
+category = "house"
+style = "rural"
+storeys = 1
+set = "town_d"
+places = ["farm", "mountain"]
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_1m2.p3d']
+category = "house"
+style = "rural"
+storeys = 1
+set = "town_d"
+places = ["farm", "mountain"]
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_1m3.p3d']
+category = "house"
+style = "rural"
+storeys = 1
+set = "town_d"
+places = ["farm", "mountain"]
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_1m4.p3d']
+category = "house"
+style = "rural"
+storeys = 1
+set = "town_d"
+places = ["farm", "mountain"]
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_1m5.p3d']
+category = "house"
+style = "rural"
+storeys = 1
+set = "town_d"
+places = ["farm", "mountain"]
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_2m1.p3d']
+category = "house"
+style = "rural"
+storeys = 2
+set = "town_d"
+places = ["farm", "mountain"]
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houses\house_2m2.p3d']
+category = "house"
+style = "rural"
+storeys = 2
+set = "town_d"
+places = ["farm", "mountain"]
+climate = "dry"
+
+# Made to stand wall to wall.
+
+[model.'dz\structures_takistan\residential\houseblocks\houseblock_2c1.p3d']
+category = "row_house"
+style = "city"
+storeys = 3
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houseblocks\houseblock_2c2.p3d']
+category = "row_house"
+style = "city"
+storeys = 3
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houseblocks\houseblock_3c1.p3d']
+category = "row_house"
+style = "city"
+storeys = 4
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houseblocks\houseblock_3c2.p3d']
+category = "row_house"
+style = "city"
+storeys = 4
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houseblocks\houseblock_3c3.p3d']
+category = "row_house"
+style = "city"
+storeys = 4
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houseblocks\houseblock_3c4.p3d']
+category = "row_house"
+style = "city"
+storeys = 4
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houseblocks\houseblock_4c1.p3d']
+category = "row_house"
+style = "city"
+storeys = 5
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houseblocks\houseblock_2c_corner.p3d']
+category = "special"
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houseblocks\houseblock_2c_corner2.p3d']
+category = "special"
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houseblocks\houseblock_2c_corner3.p3d']
+category = "special"
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houseblocks\houseblock_3c_corner.p3d']
+category = "special"
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houseblocks\houseblock_3c_corner2.p3d']
+category = "special"
+set = "town_d"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\houseblocks\houseblock_3c_corner3.p3d']
+category = "special"
+set = "town_d"
+climate = "dry"
+
+# Blocks of flats of fifteen storeys. They count as six, so that a building of five storeys and more may be one.
+
+[model.'dz\structures_takistan\residential\tenements\tenement_high_apartments1.p3d']
+category = "apartment"
+style = "city"
+storeys = 6
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\tenements\tenement_high_apartments2.p3d']
+category = "apartment"
+style = "city"
+storeys = 6
+climate = "dry"
+
+# Made for one thing.
+
+[model.'dz\structures_takistan\residential\firedep\city_firestation_takistan.p3d']
+category = "fire_station"
+purpose = "fire"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\police\policestation_small_takistan.p3d']
+category = "police"
+purpose = "police"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\police\policestation_large_takistan.p3d']
+category = "police"
+purpose = "police"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\medical\healthcare_takistan.p3d']
+category = "hospital"
+purpose = "hospital"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\medical\hospital_takistan.p3d']
+category = "hospital"
+purpose = "hospital"
+climate = "dry"
+
+[model.'dz\structures_takistan\specific\fuelstation\fuelstation_build_takistan.p3d']
+category = "shop"
+purpose = "fuel"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\schools\city_school_takistan.p3d']
+category = "school"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\stores\store_street1.p3d']
+category = "shop"
+style = "any"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\stores\store_street2.p3d']
+category = "shop"
+style = "any"
+climate = "dry"
+
+[model.'dz\structures_takistan\residential\stores\store_carservice.p3d']
+category = "workshop"
+style = "any"
+climate = "dry"

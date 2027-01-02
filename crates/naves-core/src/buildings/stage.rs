@@ -40,6 +40,7 @@ use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 
 use crate::catalog::Family;
+use crate::climate::Climate;
 use crate::flat::{Point, Rect, dot, overlap_area};
 use crate::heightmap::Heightmap;
 use crate::project::Scale;
@@ -89,6 +90,8 @@ pub struct PlaceInput<'a> {
     pub fixed: &'a [bool],
     /// The side of the map, in map metres.
     pub map_m: f64,
+    /// The climate of the map: no model made for another stands in for a house.
+    pub climate: Climate,
     /// The wish that this ends early, asked between two groups.
     pub stop: &'a Stop,
 }
@@ -1286,7 +1289,7 @@ pub fn place<'a>(input: &PlaceInput<'a>) -> Result<BuildingsBuilt, Stopped> {
     }
     let mut space = Space::new(input.around, input.map_m);
     let mut ground = Ground::new(input.base, input.fixed);
-    let set = ModelSet::new(input.models);
+    let set = ModelSet::for_climate(input.models, input.climate);
     // the stretches the plan's feet are named by, by id: the roads as the plan leaves them
     let stretches: Stretches<'_> = input
         .graph
