@@ -67,6 +67,7 @@ fn stands(x: f64, z: f64) -> Vec<Stand> {
             at: (x, f64::from(y)),
             height_m: z,
             half_m: 3.0,
+            heading: Some((0.0, 1.0)),
         })
         .collect()
 }
@@ -199,6 +200,7 @@ fn a_road_that_falls_with_the_water_is_read_place_by_place() {
             at: (f64::from(x), 197.0 + f64::from(x - 150) * 0.06),
             height_m: bed(&first, f64::from(x) - 20.0) + 2.0,
             half_m: 3.0,
+            heading: Some((1.0, 0.0)),
         })
         .collect();
     let mut over = passage("w", 200.0, 180.0, false);

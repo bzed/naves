@@ -2241,6 +2241,7 @@ fn a_ford_tells_how_far_the_water_came_down_under_it() {
         at: (200.0, 200.0),
         height_m: 98.5,
         half_m: 3.0,
+        heading: None,
     };
     let caps = Caps::of(
         &map.net,

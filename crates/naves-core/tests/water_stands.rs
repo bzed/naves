@@ -15,7 +15,7 @@ use naves_core::water::levels::{Levels, water_levels, water_levels_under};
 use naves_core::water::network::{FlowNetwork, NodeRef};
 use naves_core::water::pieces::{LakePlanes, lake_planes, lake_planes_beside};
 use naves_core::water::stands::{
-    Caps, LAKE_LOWER_FOR_ROADS_M, REACH_LOWER_MAX_M, ROAD_DRY_M, Stand, stands_of_strips,
+    Built, Caps, LAKE_LOWER_FOR_ROADS_M, REACH_LOWER_MAX_M, ROAD_DRY_M, Stand, stands_of_strips,
 };
 use waterfix::{grid, lake_of, lakes_net, one_reach, rectangle, water_catalog};
 
@@ -73,6 +73,22 @@ fn a_stream_comes_down_under_a_road_in_a_cut_and_never_rises_again() {
         knots.windows(2).all(|pair| pair[1].1 <= pair[0].1),
         "the water rises on its way"
     );
+}
+
+#[test]
+fn a_road_covers_the_ground_beside_its_end_whatever_begins_there() {
+    // one road ends where another goes on at a right angle: the ground beside the end of the first is under it
+    let first = road(&[(0.0, 10.0), (0.0, 0.0)], 100.0, None);
+    let second = road(&[(0.0, 0.0), (10.0, 0.0)], 100.0, None);
+    for strips in [
+        vec![first.clone()],
+        vec![first.clone(), second.clone()],
+        vec![second, first],
+    ] {
+        let built = Built::of(&stands_of_strips(&strips));
+        assert_eq!(built.over((-2.0, 0.5)), Some(100.0), "{}", strips.len());
+        assert_eq!(built.over((-2.0, -2.0)), None, "before its end");
+    }
 }
 
 #[test]

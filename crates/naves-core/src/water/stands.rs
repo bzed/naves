@@ -49,6 +49,22 @@ pub struct Stand {
     pub height_m: f64,
     /// How far to either side of the place it has to be dry, in metres.
     pub half_m: f64,
+    /// The unit vector along the road or the track, where it is a place of one: the surface beside it is that of the place.
+    pub heading: Option<Pt>,
+}
+
+impl Stand {
+    /// Whether the surface beside the place, and not that of another place up or down its line, lies over `p`.
+    fn lies_over(&self, p: Pt) -> bool {
+        const BESIDE_M: f64 = 0.5;
+        let (dx, dy) = (p.0 - self.at.0, p.1 - self.at.1);
+        let apart = dx.hypot(dy);
+        // the places of a line are a metre apart, and fan out on the outer side of a bend
+        let abeam = self
+            .heading
+            .is_none_or(|(hx, hy)| (dx * hx + dy * hy).abs() <= 0.75 + 0.1 * apart);
+        apart <= self.half_m + BESIDE_M && abeam
+    }
 }
 
 /// The places of `strips` on the ground, a metre apart; a bridge has none.
@@ -62,12 +78,14 @@ pub fn stands_of_strips(strips: &[RoadStrip]) -> Vec<Stand> {
                 continue;
             }
             let length = (b.0 - a.0).hypot(b.1 - a.1);
+            let heading = (length > 1e-6).then(|| ((b.0 - a.0) / length, (b.1 - a.1) / length));
             for at in steps((a.0, a.1), (b.0, b.1)).1 {
                 let share = (at.0 - a.0).hypot(at.1 - a.1) / length;
                 out.push(Stand {
                     at,
                     height_m: a.2 + (b.2 - a.2) * share,
                     half_m: strip.half_width * WET_WIDTH_SHARE,
+                    heading,
                 });
             }
         }
@@ -87,6 +105,7 @@ pub fn stands_of_lots(areas: &[AreaPatch], base: &Heightmap) -> Vec<Stand> {
                 at,
                 height_m: area.surface.target(at, ground),
                 half_m: cell / 2.0,
+                heading: None,
             });
         }
     }
@@ -94,56 +113,18 @@ pub fn stands_of_lots(areas: &[AreaPatch], base: &Heightmap) -> Vec<Stand> {
     out
 }
 
-/// What stands at a place of [`Built`].
-struct Over {
-    height_m: f64,
-    half_m: f64,
-    /// The unit heading of the line it is a place of, where it is one of a line.
-    heading: Option<Pt>,
-}
-
-impl Over {
-    /// Whether the surface beside the place `at`, and not that of another place up or down its line, lies over `p`.
-    fn lies_over(&self, at: Pt, p: Pt) -> bool {
-        const BESIDE_M: f64 = 0.5;
-        let (dx, dy) = (p.0 - at.0, p.1 - at.1);
-        let apart = dx.hypot(dy);
-        // the places of a line are a metre apart, and fan out on the outer side of a bend
-        let abeam = self
-            .heading
-            .is_none_or(|(hx, hy)| (dx * hx + dy * hy).abs() <= 0.75 + 0.1 * apart);
-        apart <= self.half_m + BESIDE_M && abeam
-    }
-}
-
 /// The places the built roads, tracks and lots stand at, as a lookup by place.
 pub struct Built {
-    tree: RTree<GeomWithData<[f64; 2], Over>>,
+    tree: RTree<GeomWithData<[f64; 2], Stand>>,
 }
 
 impl Built {
-    /// The lookup of `stands`: places that follow each other a metre or so apart are one line.
+    /// The lookup of `stands`.
     #[must_use]
     pub fn of(stands: &[Stand]) -> Built {
-        const ONE_LINE_M: f64 = 1.5;
-        let heading = |a: &Stand, b: &Stand| {
-            let (dx, dy) = (b.at.0 - a.at.0, b.at.1 - a.at.1);
-            let apart = dx.hypot(dy);
-            (apart > 1e-3 && apart <= ONE_LINE_M).then_some((dx / apart, dy / apart))
-        };
-        let places = stands.iter().enumerate().map(|(index, s)| {
-            let next = stands.get(index + 1).and_then(|next| heading(s, next));
-            let last = index
-                .checked_sub(1)
-                .and_then(|last| stands.get(last))
-                .and_then(|last| heading(last, s));
-            let over = Over {
-                height_m: s.height_m,
-                half_m: s.half_m,
-                heading: next.or(last),
-            };
-            GeomWithData::new([s.at.0, s.at.1], over)
-        });
+        let places = stands
+            .iter()
+            .map(|stand| GeomWithData::new([stand.at.0, stand.at.1], *stand));
         Built {
             tree: RTree::bulk_load(places.collect()),
         }
@@ -163,10 +144,7 @@ impl Built {
         const WIDEST_M: f64 = 12.0;
         self.tree
             .locate_within_distance([p.0, p.1], WIDEST_M * WIDEST_M)
-            .filter(|stand| {
-                let &[x, y] = stand.geom();
-                stand.data.lies_over((x, y), p)
-            })
+            .filter(|stand| stand.data.lies_over(p))
             .map(|stand| stand.data.height_m)
             .reduce(f64::min)
     }

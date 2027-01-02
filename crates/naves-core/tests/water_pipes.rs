@@ -88,6 +88,7 @@ fn road(x: f64, z: f64) -> Vec<Stand> {
             at: (x, f64::from(y)),
             height_m: z,
             half_m: 3.0,
+            heading: Some((0.0, 1.0)),
         })
         .collect()
 }

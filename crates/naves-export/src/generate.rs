@@ -3332,6 +3332,7 @@ fn decks_over_pipes(
         // the cover a pipe keeps under a road is not needed under a deck
         height_m: deck.underside_m + naves_core::bridgekind::COVER_M,
         half_m: DECK_HALF_M,
+        heading: None,
     })
     .collect()
 }
