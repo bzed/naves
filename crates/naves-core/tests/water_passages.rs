@@ -168,6 +168,73 @@ fn the_slope_goes_on_into_the_water_that_arrives() {
     assert!((at(&under, 150.0) - at(&first, 150.0)).abs() < 1e-9);
 }
 
+/// Two streams that meet at (196, 200) and go on as `w`: `high` from the west over level ground, and `low` from the north
+/// through a hollow 10 m deep, which takes `w` down with it.
+fn arms_of_unequal_height() -> (FlowNetwork, Heightmap) {
+    let mut net = stream();
+    let reach = |id: &str, points: Vec<Pt>, nodes: [i64; 2], into: Option<&str>| Reach {
+        id: id.to_string(),
+        points,
+        nodes,
+        downstream: into.map(|into| NodeRef::Reach(into.to_string(), 0.0)),
+        ..net.reaches[0].clone()
+    };
+    net.reaches = vec![
+        reach(
+            "high",
+            vec![(20.0, 200.0), (196.0, 200.0)],
+            [1, 2],
+            Some("w"),
+        ),
+        reach(
+            "low",
+            vec![(196.0, 380.0), (196.0, 200.0)],
+            [3, 2],
+            Some("w"),
+        ),
+        reach("w", vec![(196.0, 200.0), (380.0, 200.0)], [2, 4], None),
+    ];
+    let base = grid(CELL_M, 400.0, |_, y| {
+        if (260.0..300.0).contains(&y) {
+            90.0
+        } else {
+            100.0
+        }
+    });
+    (net, base)
+}
+
+#[test]
+fn an_arm_of_a_confluence_stays_where_the_crossing_behind_it_has_room() {
+    let (net, base) = arms_of_unequal_height();
+    let mut over = passage("w", 202.0, 6.0, false);
+    over.parts[0].from_m = 1.0;
+    let (first, under) = solved(&net, &base, &[over], &stands(202.0, 97.5));
+    let end = |levels: &Levels, id: &str| levels.bank_top(id, 176.0).unwrap();
+    assert!(end(&first, "high") - bed(&first, 0.0) > 9.0);
+    assert!(bed(&first, 6.0) + PIPE_ROOM_M < 97.5, "room as it is");
+    assert!(under == first, "an arm came down for nothing");
+}
+
+#[test]
+fn each_arm_of_a_confluence_comes_down_by_no_more_than_the_limit_under_its_own_level() {
+    let (net, base) = arms_of_unequal_height();
+    let (first, _) = water_levels(&net, &base);
+    let mut over = passage("w", 202.0, 6.0, false);
+    over.parts[0].from_m = 1.0;
+    let road = bed(&first, 6.0) + PIPE_ROOM_M - 2.0;
+    let (first, under) = solved(&net, &base, &[over], &stands(202.0, road));
+    assert!(bed(&under, 6.0) < bed(&first, 6.0) - 1.9);
+    for knot in 0..first.reach_bank_top["high"].len() {
+        let (along, before) = first.reach_bank_top["high"][knot];
+        let down = before - under.reach_bank_top["high"][knot].1;
+        assert!(
+            down <= CROSSING_LOWER_MAX_M + 1e-6,
+            "{along} m along the higher arm: {down:.2} m"
+        );
+    }
+}
+
 #[test]
 fn on_a_hillside_steeper_than_the_slope_the_cut_ends() {
     // ground that falls 24 degrees along the water

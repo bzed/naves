@@ -218,7 +218,7 @@ impl<'a> Lowered<'a> {
         let to = knots
             .partition_point(|&(at, _)| at < span.1)
             .min(knots.len().saturating_sub(1));
-        let mut first_top = None;
+        let mut lowered_from = None;
         for knot in from..=to {
             let knots = self.knots(&reach.id);
             let Some(&(along, top)) = knots.get(knot) else {
@@ -228,11 +228,13 @@ impl<'a> Lowered<'a> {
             let after = knots.get(knot + 1);
             let wanted = wanted(before.map_or(along, |k| k.0), after.map_or(along, |k| k.0));
             let cap = wanted.max(top - CROSSING_LOWER_MAX_M);
-            self.cap(&reach.id, knot, cap);
-            first_top.get_or_insert(cap.min(top));
+            if self.cap(&reach.id, knot, cap) {
+                lowered_from.get_or_insert((knot, cap));
+            }
         }
-        if let Some(top) = first_top {
-            self.slope_up(index, from, top);
+        // what was low enough already asks for nothing up the water: an arm that ends higher keeps its fall
+        if let Some((knot, top)) = lowered_from {
+            self.slope_up(index, knot, top);
         }
     }
 
@@ -308,9 +310,13 @@ impl<'a> Lowered<'a> {
                 let Some(arrives) = self.net.reaches.get(up) else {
                     continue;
                 };
-                let Some(last) = self.knots(&arrives.id).len().checked_sub(1) else {
+                let knots = self.knots(&arrives.id);
+                let (Some(last), Some(&(_, own))) = (knots.len().checked_sub(1), knots.last())
+                else {
                     continue;
                 };
+                // the arms of a confluence may end at different heights, and each has the limit under its own
+                let top = top.max(own - CROSSING_LOWER_MAX_M);
                 if self.cap(&arrives.id, last, top) {
                     open.push((up, last, top, flat));
                 }
