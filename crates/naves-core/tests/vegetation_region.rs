@@ -5,7 +5,13 @@
 
 use naves_core::heightmap::Heightmap;
 use naves_core::project::{BandSetting, Project, TreeCoverFile};
-use naves_core::vegetation::region::{in_europe, map_warnings};
+use naves_core::vegetation::bands::{project_bands, tree_line_m};
+use naves_core::vegetation::region::{self, in_europe};
+
+/// The warnings of a map with the tree line of its bands.
+fn map_warnings(p: &Project, hm: &Heightmap) -> Vec<String> {
+    region::map_warnings(p, hm, tree_line_m(&project_bands(p)))
+}
 
 #[test]
 fn the_outline_holds_europe_and_not_its_neighbours() {
@@ -79,6 +85,19 @@ fn a_map_outside_europe_with_the_default_bands_is_warned() {
     let mut own = project(39.74, -104.99);
     own_band(&mut own);
     assert_eq!(map_warnings(&own, &ground(1600.0)), Vec::<String>::new());
+}
+
+#[test]
+fn a_tree_line_from_the_drawn_wood_counts_for_a_high_map() {
+    // the map lies above the 2000 m of the profile, but the wood that it draws reaches 2400 m
+    let p = project(47.63, 13.0);
+    let mut hm = ground(2800.0);
+    hm.h[17] = 2100.0;
+    assert_eq!(
+        region::map_warnings(&p, &hm, Some(2400.0)),
+        Vec::<String>::new()
+    );
+    assert_eq!(region::map_warnings(&p, &hm, Some(2000.0)).len(), 1);
 }
 
 #[test]

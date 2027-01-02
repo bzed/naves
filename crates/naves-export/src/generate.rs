@@ -12655,7 +12655,6 @@ pub(crate) fn generate_in_pool(
         // road beds are painted over it
         let planted = if let Some(around) = around.filter(|_| stages.vegetation) {
             stop.check()?;
-            warnings.extend(map_warnings(project, &heightmap));
             progress("Deciding where the forest grows");
             // the user's ground edits on a copy (their report comes from the real application below): the forest stays off
             // what the user painted to a class that is no forest
@@ -12682,11 +12681,9 @@ pub(crate) fn generate_in_pool(
                 &mut surfaces,
             )?;
             stop.check()?;
-            warnings.extend(tree_cover_warning(
-                project,
-                &heightmap,
-                ground.tree_line.map(|(line, _)| line),
-            ));
+            let tree_line_m = ground.tree_line.map(|(line, _)| line);
+            warnings.extend(map_warnings(project, &heightmap, tree_line_m));
+            warnings.extend(tree_cover_warning(project, &heightmap, tree_line_m));
             if project.sources.tree_cover.is_empty()
                 && project.vegetation.density > 0.0
                 && ground.forest.has_forest()

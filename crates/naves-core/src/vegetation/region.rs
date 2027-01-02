@@ -6,7 +6,7 @@
 
 use crate::heightmap::Heightmap;
 use crate::project::Project;
-use crate::vegetation::bands::{TreeLineProfile, Wander, project_bands, tree_line_m};
+use crate::vegetation::bands::{TreeLineProfile, Wander};
 
 /// A very rough outline of Europe as `(longitude, latitude)`, with the British Isles, Iceland, the north side of the
 /// Caucasus and up to the Urals. The corners are hundreds of kilometres apart and it is only meant to tell a map in
@@ -93,10 +93,10 @@ pub fn tree_cover_warning(
 }
 
 /// The warnings of the vegetation stage about a map that the default bands do not fit: one outside Europe that uses
-/// them, and one with no ground below the tree line of the bands and no tree cover file, where little or no forest
-/// grows (the line of a place moves with its aspect and the noise, so that a slope just above it can carry trees).
+/// them, and one with no ground below the tree line `line_m` (real metres, the one that the stage uses: it can come from
+/// the drawn wood) and no tree cover file, where little or no forest grows (the line of a place moves with its aspect and the noise, so that a slope just above it can carry trees).
 #[must_use]
-pub fn map_warnings(project: &Project, hm: &Heightmap) -> Vec<String> {
+pub fn map_warnings(project: &Project, hm: &Heightmap, line_m: Option<f64>) -> Vec<String> {
     let mut warnings = Vec::new();
     if project.vegetation.bands.is_empty()
         && !in_europe(project.area.center_lat, project.area.center_lon)
@@ -112,7 +112,7 @@ pub fn map_warnings(project: &Project, hm: &Heightmap) -> Vec<String> {
     let lowest = hm.h.iter().copied().fold(f32::INFINITY, f32::min);
     if project.sources.tree_cover.is_empty()
         && lowest.is_finite()
-        && let Some(line) = tree_line_m(&project_bands(project))
+        && let Some(line) = line_m
         && f64::from(lowest) / height_scale >= line
     {
         let remedy = if project.vegetation.bands.is_empty() {

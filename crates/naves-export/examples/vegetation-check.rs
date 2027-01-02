@@ -515,13 +515,23 @@ fn place(text: Option<String>) -> Result<At> {
     Ok((x.parse()?, y.parse()?))
 }
 
+/// The line of `--line`: one with a length, so that places can be measured along it.
+fn line_between(from: At, to: At) -> Result<(At, At)> {
+    let length = (to.0 - from.0).hypot(to.1 - from.1);
+    if length.is_finite() && length > 0.0 {
+        Ok((from, to))
+    } else {
+        Err("the two ends of --line must be different places on the map".into())
+    }
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let dir = args.next().ok_or(USAGE)?;
     let dir = Path::new(&dir);
     let line = match args.next().as_deref() {
         None => None,
-        Some("--line") => Some((place(args.next())?, place(args.next())?)),
+        Some("--line") => Some(line_between(place(args.next())?, place(args.next())?)?),
         Some(_) => return Err(USAGE.into()),
     };
     let project = Project::load(dir)?;
