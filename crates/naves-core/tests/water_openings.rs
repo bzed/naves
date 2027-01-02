@@ -222,6 +222,26 @@ fn a_fill_over_the_place_where_two_reaches_meet_is_one_closed_place() {
     assert_eq!(closed(&net, &levels, &ground), []);
 }
 
+#[test]
+fn two_bridged_parts_of_a_stream_are_two_closed_places() {
+    let (mut net, levels) = river(200.0);
+    net.reaches[0].class = WaterClass::Stream;
+    let part = |from_m: f64, to_m: f64| Part {
+        reach: "1#0".to_owned(),
+        from_m,
+        to_m,
+    };
+    // closed from 68 to 72 m and from 128 to 132 m, and open between them, where no part lies
+    let wet = |p: Pt, _: f64| {
+        let along = p.0 - 100.0;
+        (along - 70.0).abs() > 2.0 && (along - 130.0).abs() > 2.0
+    };
+    let parts = [part(30.0, 70.0), part(130.0, 170.0)];
+    let found = closed_rivers(&net, &levels, &parts, 400.0, &wet);
+    let spans: Vec<(f64, f64)> = found.iter().map(|c| (c.from_m, c.to_m)).collect();
+    assert_eq!(spans, [(68.0, 70.0), (130.0, 132.0)]);
+}
+
 /// The slab of the game's panels.
 #[test]
 fn a_stream_is_opened_where_it_is_bridged_and_no_deeper_than_its_bed() {

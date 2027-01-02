@@ -315,7 +315,7 @@ fn is_closed(place: &Place, wet: &dyn Fn(Pt, f64) -> bool) -> bool {
 
 /// The stretches of the rivers of `net`, and of the parts `bridged` of its other waters, on a map of `extent_m` metres with
 /// less than a metre of water across them, in the order of the reaches: `wet` is asked with a place and the height of the
-/// river's surface there. A run in a culvert of OpenStreetMap is none.
+/// river's surface there. A run in a culvert of OpenStreetMap is none, and a run ends where the parts of its water do.
 #[must_use]
 pub fn closed_rivers(
     net: &FlowNetwork,
@@ -331,12 +331,16 @@ pub fn closed_rivers(
         // the runs of closed places of this reach
         let mut runs: Vec<Vec<&Place>> = Vec::new();
         let mut before = None;
+        let follows = |before: Option<usize>, k: usize| {
+            let behind = before.and_then(|before| places.next.get(before));
+            behind.is_some_and(|behind| behind.contains(&k))
+        };
         for k in range.clone() {
             let (Some(place), true) = (places.list.get(k), closed.get(k) == Some(&true)) else {
                 continue;
             };
             match runs.last_mut() {
-                Some(run) if k.checked_sub(1) == before => run.push(place),
+                Some(run) if follows(before, k) => run.push(place),
                 _ => runs.push(vec![place]),
             }
             before = Some(k);
