@@ -21,6 +21,7 @@ mod models;
 pub mod network;
 mod place;
 mod plan;
+mod quarter;
 mod read;
 pub mod report;
 mod rows;

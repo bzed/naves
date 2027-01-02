@@ -29,7 +29,7 @@ use super::ground::{Ground, Placed, Seat};
 use super::models::{ModelSet, smaller_palace, stand_ins};
 use super::space::Space;
 use super::spread::{Cross, Fate, Item, WhyDropped, nearest, spread};
-use super::{BuildingModel, Part, Shape};
+use super::{BuildingModel, HouseSet, Part, Shape};
 use crate::flat::{Point, Rect, dot};
 use crate::stop::{Stop, Stopped};
 
@@ -137,6 +137,8 @@ pub struct GroupItem<'a> {
     /// Whether it is a landmark: a landmark may be stepped down to a model much smaller than the real building, only
     /// not to a much larger one (design 6.5, Ruling 63).
     pub landmark: bool,
+    /// The set of the houses around it, if the plan knows one: what stands in for its model is of that before any other.
+    pub look: Option<HouseSet>,
     /// The turn of its model at the wish (design 6.7: settled there, before spreading).
     pub yaw: f64,
     /// The line it may not pass, for an outbuilding that stays behind the row of its house. `None` for everything else,
@@ -459,7 +461,7 @@ fn versions<'a>(g: &GroupItem<'a>, set: &ModelSet<'a>) -> Vec<Built<'a>> {
     let mut list = vec![g.built.clone()];
     match &g.built {
         Built::Model(first) => list.extend(
-            stand_ins(first, &g.wall, g.landmark, set)
+            stand_ins(first, &g.wall, g.landmark, g.look, set)
                 .into_iter()
                 .map(Built::Model),
         ),
@@ -697,7 +699,7 @@ pub fn place_group<'a>(
     let lists: Vec<Option<Vec<&'a BuildingModel>>> = items
         .iter()
         .map(|g| match &g.built {
-            Built::Model(first) => Some(stand_ins(first, &g.wall, g.landmark, set)),
+            Built::Model(first) => Some(stand_ins(first, &g.wall, g.landmark, g.look, set)),
             Built::Palace(_) => None,
         })
         .collect();

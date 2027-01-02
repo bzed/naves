@@ -35,6 +35,7 @@ use super::sides::{Foot, SideId, Streets, away_as_built};
 use super::space::{Obstacle, Space, radius};
 use super::spread::{Item, LEFT_M, NearRoad, OVERLAP_M2, worth};
 use super::street::{HouseWish, SideHouse, place_one, place_side};
+use super::suit::Suits;
 use super::{BuildingId, BuildingModel, Category, GroupKind, Role, Shape, Site};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
@@ -823,6 +824,7 @@ fn group_plan<'a>(
                     MOVE_MAX_M
                 },
                 landmark,
+                look: input.plan.suits.get(i).and_then(Suits::look),
                 yaw,
                 behind: None,
             },
@@ -980,6 +982,7 @@ impl<'s, 'a> Roadside<'s, 'a> {
                 row_house: part.item.item.row_house,
             },
             model,
+            look: part.item.look,
             max_move_m: part.item.max_move_m,
         };
         let build = place_one(&house, at.wish, front, space, ground, set);
@@ -1032,6 +1035,7 @@ impl<'a> SideRow<'_, '_, 'a> {
                     row_house: part.item.item.row_house,
                 },
                 model,
+                look: part.item.look,
                 max_move_m: part.item.max_move_m,
             });
             wanted.push((k, wish));

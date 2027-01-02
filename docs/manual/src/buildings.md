@@ -95,8 +95,22 @@ game's medieval castle models. Everything else is a **palace**, also a plain `hi
 1500 m² it becomes a row of two or three town houses standing wall to wall with their fronts in one line, a smaller one a
 single small town house.
 
-**Variety**: where one of the three nearest buildings already has the same model, another one of nearly the same size
-(within 10 %) is taken if there is one. Landmarks, row houses, castles and palaces may repeat.
+**The houses of a place fit together.** The game's houses come in families: wooden ones, painted ones, plain ones with a
+red roof, and ones of brick and plaster. A village has one of the first three, and a town one for every 240 buildings or so
+that lie together. Where a fifth of the houses say in OpenStreetMap what they are built of (`building:material`) or that
+their roof is red (`roof:colour`), they decide the family; else the seed draws it, wooden houses more often where most of
+the place is higher than 600 m in reality or in the forest. Houses of brick and plaster are the guests everywhere: the
+inns, the shops and the largest houses get them, at most a quarter of the houses of each quarter (about 60 buildings that
+lie together, with no main road or river between them), and a few that are far larger or smaller than every house of the family.
+Where town houses stand wall to wall, those are the guests of the quarter instead. A farm and a single house take the
+family of the nearest village or town, and only an inn or a shop there is of brick. The family comes before the exact
+size: the house of it that is nearest in size is taken before one of another family, also where it does not fit, and a
+building that finds no place is tried again only with smaller houses of its family or of that of the place, unless it is a
+landmark. In a dry map the only family is that of the flat roofs.
+
+**Variety**: where one of the three nearest buildings already has the same model, another one of the same family that fits
+the building or is of nearly the same size (within 10 %) is taken if there is one; for a building that no model fits, one
+that is not much further from its size. Landmarks, row houses, castles and palaces may repeat.
 
 ## Where it stands
 

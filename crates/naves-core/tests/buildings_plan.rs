@@ -1789,7 +1789,7 @@ fn stand_ins_are_the_allowed_ones_the_largest_first() {
     let set = ModelSet::new(&models);
     let wall = a_wall();
     assert_eq!(
-        paths(&stand_ins(&models[0], &wall, false, &set)),
+        paths(&stand_ins(&models[0], &wall, false, None, &set)),
         ["eleven", "mid", "small"]
     );
     // the order of the models counts for nothing
@@ -1809,6 +1809,7 @@ fn stand_ins_are_the_allowed_ones_the_largest_first() {
             .unwrap_or(&shuffled[0]),
         &wall,
         false,
+        None,
         &other_set,
     )
     .iter()
@@ -1817,7 +1818,7 @@ fn stand_ins_are_the_allowed_ones_the_largest_first() {
     assert_eq!(same, ["eleven", "mid", "small"]);
     // a landmark has no lower limit
     assert_eq!(
-        paths(&stand_ins(&models[0], &wall, true, &set)),
+        paths(&stand_ins(&models[0], &wall, true, None, &set)),
         ["eleven", "mid", "small", "too-small"]
     );
     // a real building without a size has no limits at all
@@ -1827,12 +1828,12 @@ fn stand_ins_are_the_allowed_ones_the_largest_first() {
         half: (0.0, 0.0),
     };
     assert_eq!(
-        paths(&stand_ins(&models[0], &nothing, false, &set)),
+        paths(&stand_ins(&models[0], &nothing, false, None, &set)),
         ["too-wide", "eleven", "mid", "small", "too-small"]
     );
     // nothing smaller and allowed: nothing to stand in
     assert_eq!(
-        paths(&stand_ins(&models[3], &wall, false, &set)),
+        paths(&stand_ins(&models[3], &wall, false, None, &set)),
         Vec::<&str>::new()
     );
 }

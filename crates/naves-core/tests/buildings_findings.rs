@@ -50,6 +50,7 @@ fn plan_of(
         dropped,
         roles,
         categories,
+        suits: Vec::new(),
         feet: vec![None; sites.len()],
         side_len_m: BTreeMap::new(),
         raised: 0,

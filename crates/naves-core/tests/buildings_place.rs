@@ -1127,6 +1127,7 @@ fn group_item(
         built: Built::Model(model),
         max_move_m: MOVE_MAX_M,
         landmark: false,
+        look: None,
         yaw: 0.0,
         behind: None,
     }
@@ -1925,7 +1926,7 @@ fn plain_across_the_road<'a>(
     let mut versions: Vec<Built<'a>> = vec![g.built.clone()];
     if let Built::Model(first) = &g.built {
         versions.extend(
-            stand_ins(first, &g.wall, g.landmark, set)
+            stand_ins(first, &g.wall, g.landmark, g.look, set)
                 .into_iter()
                 .map(Built::Model),
         );

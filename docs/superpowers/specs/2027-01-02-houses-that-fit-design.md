@@ -94,6 +94,27 @@ likely above 600 m of real height and in forest. Neighbouring quarters of one vi
 guest of every set and the set of shops, inns and large houses. Size still has to fit: the nearest size in the set comes
 before another set. Variety works inside the set.
 
+How it is built:
+- A village has one main set as a whole. A town has one for each district of about 240 buildings that hang together, and
+  what a road or a river cuts off with fewer than 60 takes that of the nearest district: with a set for every quarter the
+  houses at the seams of a town would be of three sets, which is what this part is against.
+- Farms and singles have the set of the nearest village or town.
+- The draw weighs each set with the share of the houses that it has a fitting model for. A set named by tags counts only
+  when it fits half of them. Roofs say only `red_roof` (reds and browns); brick, stone, plaster and concrete say `masonry`.
+- The guests of a quarter are its inns and shops, then its largest houses, of the ones that a model of `masonry` fits. In
+  the same quarters a building that is much further off the sizes of the main set than off those of `masonry` gets one of
+  these too, beyond the quarter. Where row houses stand in a quarter, `town_*` is its guest and `masonry` is not. Farms and
+  singles have no guests but inns and shops.
+- "Nearest size in the set": a building never gets a house of a third set, also where none of its own fits. What stands in for
+  a house without room is of its set or of the main set as well; only landmarks take any, because a landmark must not be
+  lost for a style. On the example that costs 60 of 3370 standing houses, and without it 21 % and not 7 % of the dwellings
+  have three sets around them.
+- Variety takes every house of the set that fits the building, not only those of the same size, because a set has few of one
+  size. A building that is larger than every house varies among those that are not much smaller than the largest: on the
+  dry example one model made up to 97 % of a village.
+- Row houses have the sets `town_a` to `town_c` in an order drawn for the district, `town_d` and then `town_c` in `dry`.
+- A large road is one that the street rules call a main road, a river a `waterway=river`; a bridge and a tunnel part nothing.
+
 **Town fronts.**
 1. A row runs along one side of a block, corner to corner or to a real gap, where the real houses stand close (gaps under
    3 m, or `row_house`/`terrace`, three or more). `houseblock_*` stand only in rows of two or more; single ones get another set.

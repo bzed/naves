@@ -4,16 +4,21 @@
 //! Which models a building may get at all: what it is, where it stands and what stands around it (design 2027-01-02,
 //! parts 1 and 2).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use naves_core::buildings::network::street_classes;
 use naves_core::buildings::{
-    BuildingModel, Category, GroupKind, HouseSet, Landuse, ModelClimate, ModelSet, PlaceKind,
-    Purpose, Role, Site, Standing, Suits, SuitsInput, category, provisional, purposes, smaller,
-    stand_ins, suits, vary,
+    BuildingId, BuildingModel, Built, Category, GroupKind, HouseSet, Landuse, ModelClimate,
+    ModelSet, PlaceKind, PlanInput, Purpose, ReadSites, Role, Site, SkippedSites, Standing, Suits,
+    SuitsInput, UserSites, category, plan, provisional, purposes, smaller, stand_ins, suits, vary,
 };
 use naves_core::climate::Climate;
+use naves_core::features::{Feature, Source, classify};
 use naves_core::heightmap::Heightmap;
+use naves_core::osm::{OsmWay, OsmWays};
+use naves_core::project::BuildingSettings;
 use naves_core::project::Scale;
+use naves_core::roadnet::build_graph;
 
 #[path = "common/buildings.rs"]
 mod buildings;
@@ -503,7 +508,7 @@ fn what_stands_in_for_a_model_suits_the_building_too() {
     let set = ModelSet::new(&models);
     let wall = site(1, (0.0, 0.0), 20.0, 15.0, &[]).rect;
     let paths = |first: &BuildingModel| -> Vec<&str> {
-        (stand_ins(first, &wall, false, &set).iter())
+        (stand_ins(first, &wall, false, None, &set).iter())
             .map(|m| m.path.as_str())
             .collect()
     };
@@ -683,7 +688,7 @@ fn what_stands_in_or_varies_is_not_higher() {
     ];
     let set = ModelSet::new(&models);
     let wall = site(1, (0.0, 0.0), 20.0, 15.0, &[]).rect;
-    let found: Vec<&str> = (stand_ins(&first, &wall, false, &set).iter())
+    let found: Vec<&str> = (stand_ins(&first, &wall, false, None, &set).iter())
         .map(|m| m.path.as_str())
         .collect();
     assert_eq!(found, ["small"]);
@@ -792,4 +797,462 @@ fn a_map_has_no_model_of_another_climate() {
     assert_eq!(of(Climate::Dry), paths(["any", "dry"]));
     assert_eq!(of(Climate::Temperate), paths(["any", "temperate"]));
     assert_eq!(of(Climate::Cold), paths(["any", "temperate"]));
+}
+
+// --- the houses of a place fit together (part 2)
+
+const A_HOUSE: &[(&str, &str)] = &[("building", "house")];
+
+/// Houses of four sets, each in three sizes, two of every size but the large ones of brick.
+fn houses_of_all_sets() -> Vec<BuildingModel> {
+    let mut found = Vec::new();
+    for set in [
+        HouseSet::Timber,
+        HouseSet::Painted,
+        HouseSet::RedRoof,
+        HouseSet::Masonry,
+    ] {
+        for (size, sides) in [
+            ("small", (10.0, 8.0)),
+            ("middle", (13.0, 10.0)),
+            ("large", (17.0, 13.0)),
+        ] {
+            for n in 1..=2 {
+                let path = format!("{}_{size}_{n}", set.id());
+                found.push(of_set(&path, Category::House, sides, set));
+            }
+        }
+    }
+    found
+}
+
+/// A map at 1:1 with some places, and what [`plan`] needs of it.
+struct Land {
+    read: ReadSites,
+    ways: Vec<OsmWay>,
+    models: Vec<BuildingModel>,
+    climate: Climate,
+    ground: Option<Heightmap>,
+}
+
+impl Land {
+    fn new() -> Land {
+        Land {
+            read: ReadSites {
+                sites: Vec::new(),
+                skipped: SkippedSites::default(),
+            },
+            ways: Vec::new(),
+            models: houses_of_all_sets(),
+            climate: Climate::Temperate,
+            ground: None,
+        }
+    }
+
+    /// `columns` by `rows` houses from `first` on, 30 m apart, the first at `at`: every third small, middle and large.
+    fn place(&mut self, first: i64, at: (f64, f64), columns: u32, rows: u32) -> &mut Land {
+        for n in 0..columns * rows {
+            let (x, y) = (f64::from(n % columns), f64::from(n / columns));
+            let (width, depth) = match n % 3 {
+                0 => (10.0, 8.0),
+                1 => (13.0, 10.0),
+                _ => (17.0, 13.0),
+            };
+            let here = (at.0 + 30.0 * x, at.1 + 30.0 * y);
+            let id = first + i64::from(n);
+            self.read.sites.push(site(id, here, width, depth, A_HOUSE));
+        }
+        self
+    }
+
+    /// The set and the model of every house with an id from `ids`, with this seed.
+    fn stands(&self, seed: u64, ids: std::ops::Range<i64>) -> Vec<(HouseSet, String)> {
+        let scale = Scale {
+            horizontal: 1.0,
+            height: 1.0,
+        };
+        let features: Vec<Feature> = (self.ways.iter())
+            .filter_map(|way| {
+                let kind = classify(&way.tags)?;
+                Some(Feature {
+                    id: format!("osm/way/{}/0", way.id),
+                    way_id: way.id,
+                    source: Source::Osm,
+                    kind,
+                    points: way.points.clone(),
+                    nodes: way.nodes.clone(),
+                })
+            })
+            .collect();
+        let classes = street_classes(&OsmWays {
+            ways: self.ways.clone(),
+            skipped: 0,
+        });
+        let settings = BuildingSettings {
+            enabled: true,
+            density: 1.0,
+            seed,
+        };
+        let (graph, user) = (build_graph(&features), UserSites::default());
+        let made = plan(&PlanInput {
+            sites: &self.read,
+            graph: &graph,
+            classes: &classes,
+            features: &features,
+            lots: &[],
+            models: &self.models,
+            user: &user,
+            settings: &settings,
+            scale: &scale,
+            cell_m: 4.0,
+            terrain: self.ground.as_ref(),
+            climate: self.climate,
+        });
+        (self.read.sites.iter().zip(&made.chosen))
+            .filter(|(site, _)| matches!(site.id, BuildingId::Way(n) if ids.contains(&n)))
+            .filter_map(|(_, chosen)| match &chosen.as_ref()?.built {
+                Some(Built::Model(model)) => Some((model.set?, model.path.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The set most of these houses are of, and how many are of it: none of the last set where none stands.
+    fn main_set(&self, seed: u64, ids: std::ops::Range<i64>) -> (HouseSet, usize) {
+        let mut count: BTreeMap<HouseSet, usize> = BTreeMap::new();
+        for (set, _) in self.stands(seed, ids) {
+            *count.entry(set).or_default() += 1;
+        }
+        (count.into_iter().max_by_key(|(_, n)| *n)).unwrap_or((HouseSet::TownD, 0))
+    }
+
+    fn tag(&mut self, every: usize, key: &str, value: &str) -> &mut Land {
+        for site in self.read.sites.iter_mut().step_by(every) {
+            site.tags.insert(key.to_string(), value.to_string());
+        }
+        self
+    }
+}
+
+#[test]
+fn the_houses_of_a_village_are_of_one_set_and_a_guest() {
+    let mut land = Land::new();
+    land.place(1, (1000.0, 1000.0), 8, 5);
+    let mut mains = BTreeSet::new();
+    for seed in 0..12 {
+        let stands = land.stands(seed, 1..41);
+        assert_eq!(stands.len(), 40);
+        let (main, _) = land.main_set(seed, 1..41);
+        mains.insert(main);
+        let guests = stands
+            .iter()
+            .filter(|(set, _)| *set == HouseSet::Masonry)
+            .count();
+        assert!(guests <= 10 && guests > 0, "at most a quarter: {guests}");
+        assert!(
+            stands
+                .iter()
+                .all(|(set, _)| [main, HouseSet::Masonry].contains(set)),
+            "{stands:?}"
+        );
+        // no village of one house: every size of the set and both of each
+        let models: BTreeSet<&String> = stands.iter().map(|(_, path)| path).collect();
+        assert!(models.len() >= 6, "{models:?}");
+        assert_eq!(
+            land.stands(seed, 1..41),
+            stands,
+            "the same seed, the same houses"
+        );
+    }
+    assert!(mains.len() >= 2, "the seed draws the set: {mains:?}");
+    assert!(!mains.contains(&HouseSet::Masonry), "{mains:?}");
+}
+
+#[test]
+fn the_tags_of_a_fifth_of_the_houses_say_the_set() {
+    for (key, value, set) in [
+        ("building:material", "wood", HouseSet::Timber),
+        ("roof:colour", "red", HouseSet::RedRoof),
+        ("roof:colour", "#a03c28", HouseSet::RedRoof),
+        ("building:material", "brick", HouseSet::Masonry),
+    ] {
+        let mut land = Land::new();
+        land.place(1, (1000.0, 1000.0), 8, 5).tag(5, key, value);
+        for seed in 0..8 {
+            assert_eq!(land.main_set(seed, 1..41).0, set, "{key}={value}");
+        }
+    }
+    // a tenth of them does not, nor does a grey roof
+    for (every, value) in [(10, "red"), (1, "#808080")] {
+        let mut land = Land::new();
+        land.place(1, (1000.0, 1000.0), 8, 5)
+            .tag(every, "roof:colour", value);
+        let mains: BTreeSet<HouseSet> = (0..12).map(|seed| land.main_set(seed, 1..41).0).collect();
+        assert!(mains.len() >= 2, "{every} {value}: {mains:?}");
+    }
+}
+
+#[test]
+fn high_up_and_in_the_forest_most_villages_are_of_wood() {
+    let of_wood = |land: &Land| {
+        (0..40)
+            .filter(|&seed| land.main_set(seed, 1..41).0 == HouseSet::Timber)
+            .count()
+    };
+    let mut land = Land::new();
+    land.place(1, (500.0, 500.0), 8, 5);
+    let low = of_wood(&land);
+    land.ground = Some(terrain(1024.0, 16.0, |_, _| 700.0));
+    let high = of_wood(&land);
+    land.ground = None;
+    for site in &mut land.read.sites {
+        site.setting.forest = true;
+    }
+    let forest = of_wood(&land);
+    assert!(low <= 20, "{low} of 40");
+    assert!(high >= 24 && forest >= 24, "{high} and {forest} of 40");
+}
+
+#[test]
+fn a_farm_and_a_single_house_look_as_the_nearest_place() {
+    let mut land = Land::new();
+    land.place(1, (1000.0, 1000.0), 8, 5)
+        .place(100, (1500.0, 1000.0), 2, 2)
+        .place(200, (1000.0, 1500.0), 1, 1);
+    for seed in 0..8 {
+        let (main, _) = land.main_set(seed, 1..41);
+        assert_eq!(land.main_set(seed, 100..104), (main, 4));
+        assert_eq!(land.main_set(seed, 200..201), (main, 1));
+    }
+}
+
+#[test]
+fn the_nearest_size_of_the_set_comes_before_another_set() {
+    // the wooden houses have no large one, and what fits a large building is red
+    let mut land = Land::new();
+    land.place(1, (1000.0, 1000.0), 8, 5)
+        .tag(2, "building:material", "wood");
+    land.models
+        .retain(|m| m.path != "timber_large_1" && m.path != "timber_large_2");
+    land.models.retain(|m| m.set != Some(HouseSet::Masonry));
+    let stands = land.stands(0, 1..41);
+    assert!(
+        stands.iter().all(|(set, _)| *set == HouseSet::Timber),
+        "{stands:?}"
+    );
+    // a house three times as large is one of brick where these have its size, and never of a third set
+    (land.read.sites).push(site(500, (1000.0, 970.0), 30.0, 24.0, A_HOUSE));
+    let large = |path, set| of_set(path, Category::House, (30.0, 24.0), set);
+    land.models.push(large("red_hall", HouseSet::RedRoof));
+    assert_eq!(land.main_set(0, 500..501).0, HouseSet::Timber);
+    land.models.push(large("brick_hall", HouseSet::Masonry));
+    assert_eq!(
+        land.stands(0, 500..501),
+        [(HouseSet::Masonry, "brick_hall".to_string())]
+    );
+}
+
+#[test]
+fn where_town_houses_stand_in_a_row_they_are_the_guests_of_the_quarter() {
+    let mut land = Land::new();
+    land.place(1, (1000.0, 1000.0), 10, 7);
+    for set in [HouseSet::TownA, HouseSet::TownB, HouseSet::TownC] {
+        for (size, sides) in [("narrow", (10.0, 8.0)), ("wide", (17.0, 13.0))] {
+            let path = format!("{}_{size}", set.id());
+            land.models
+                .push(of_set(&path, Category::RowHouse, sides, set));
+        }
+    }
+    let sets = |land: &Land, seed| -> BTreeSet<HouseSet> {
+        (land.stands(seed, 1..500).into_iter())
+            .map(|(set, _)| set)
+            .collect()
+    };
+    assert!(sets(&land, 1).contains(&HouseSet::Masonry));
+    // three houses wall to wall at the edge of the town
+    for (n, width) in [(0, 17.0), (1, 9.0), (2, 17.0)] {
+        let at = (1000.0 + 13.0 * f64::from(n), 970.0);
+        (land.read.sites).push(site(300 + i64::from(n), at, width, 8.5, A_HOUSE));
+    }
+    for seed in 0..8 {
+        let (main, _) = land.main_set(seed, 1..71);
+        let found = sets(&land, seed);
+        assert_eq!(
+            found.len(),
+            2,
+            "the main set and one of the town: {found:?}"
+        );
+        assert!(
+            found.contains(&main) && !found.contains(&HouseSet::Masonry),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn buildings_larger_than_every_house_are_not_all_the_same_one() {
+    let mut land = Land::new();
+    land.climate = Climate::Dry;
+    land.place(1, (1000.0, 1000.0), 4, 3);
+    for one in &mut land.read.sites {
+        one.rect.half = (17.0, 13.0);
+    }
+    land.models = [(20.0, 15.0), (17.0, 14.0), (16.0, 13.0), (9.0, 7.0)]
+        .iter()
+        .enumerate()
+        .map(|(n, sides)| {
+            of_set(
+                &format!("flat_{n}"),
+                Category::House,
+                *sides,
+                HouseSet::TownD,
+            )
+        })
+        .collect();
+    let mut count: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, path) in land.stands(1, 1..13) {
+        *count.entry(path).or_default() += 1;
+    }
+    assert!(count.values().all(|n| *n <= 7), "{count:?}");
+    assert!(
+        count.len() == 3 && !count.contains_key("flat_3"),
+        "{count:?}"
+    );
+}
+
+#[test]
+fn an_inn_and_the_largest_houses_are_the_guests() {
+    let mut land = Land::new();
+    land.place(1, (1000.0, 1000.0), 4, 3);
+    // one small house is an inn
+    land.read.sites[3].inside = vec![tags_of(&[("tourism", "guest_house")])];
+    for seed in 0..8 {
+        let guests: Vec<String> = (land.stands(seed, 1..13).into_iter())
+            .filter(|(set, _)| *set == HouseSet::Masonry)
+            .map(|(_, path)| path)
+            .collect();
+        assert_eq!(guests.len(), 3, "{guests:?}");
+        assert!(guests[0].starts_with("masonry_large") || guests[0].starts_with("masonry_small"));
+        let large = guests
+            .iter()
+            .filter(|p| p.starts_with("masonry_large"))
+            .count();
+        assert_eq!(large, 2, "{guests:?}");
+    }
+}
+
+#[test]
+fn a_large_road_parts_a_town_and_a_small_one_does_not() {
+    // two halves of 72 houses, 40 m apart
+    let differ = |highway: &str| {
+        let mut land = Land::new();
+        land.place(1, (1000.0, 1000.0), 9, 8)
+            .place(100, (1280.0, 1000.0), 9, 8);
+        land.ways.push(OsmWay {
+            id: 7,
+            tags: tags_of(&[("highway", highway)]),
+            nodes: vec![1, 2],
+            points: vec![(1260.0, 800.0), (1260.0, 1500.0)],
+        });
+        (0..20)
+            .filter(|&seed| {
+                let (west, n) = land.main_set(seed, 1..73);
+                let (east, m) = land.main_set(seed, 100..172);
+                assert!(n >= 54 && m >= 54, "{n} and {m}");
+                west != east
+            })
+            .count()
+    };
+    assert!(differ("primary") >= 4);
+    assert_eq!(differ("residential"), 0);
+}
+
+#[test]
+fn a_dry_country_has_flat_roofs_and_plain_town_houses_only_where_these_have_no_size() {
+    let mut land = Land::new();
+    land.climate = Climate::Dry;
+    land.place(1, (1000.0, 1000.0), 10, 7);
+    for one in &mut land.models {
+        one.climate = Some(ModelClimate::Temperate);
+    }
+    let dry = |path, category, sides| BuildingModel {
+        climate: Some(ModelClimate::Dry),
+        ..of_set(path, category, sides, HouseSet::TownD)
+    };
+    land.models.extend([
+        dry("flat_small", Category::House, (11.0, 9.0)),
+        dry("flat_large", Category::House, (16.0, 12.0)),
+        dry("flat_row", Category::RowHouse, (16.0, 12.0)),
+        of_set(
+            "plain_row",
+            Category::RowHouse,
+            (10.0, 8.0),
+            HouseSet::TownC,
+        ),
+        of_set(
+            "plain_wide",
+            Category::RowHouse,
+            (17.0, 13.0),
+            HouseSet::TownC,
+        ),
+    ]);
+    let sets: BTreeSet<HouseSet> = (land.stands(1, 1..71).into_iter())
+        .map(|(set, _)| set)
+        .collect();
+    assert_eq!(sets, BTreeSet::from([HouseSet::TownD]));
+    // a pair wall to wall at each end of the town: a large one and a narrow one
+    land.read
+        .sites
+        .push(site(300, (1000.0, 970.0), 17.0, 13.0, A_HOUSE));
+    land.read
+        .sites
+        .push(site(301, (1013.0, 970.0), 9.0, 7.0, A_HOUSE));
+    let rows: Vec<String> = (land.stands(1, 300..302).into_iter())
+        .map(|(_, path)| path)
+        .collect();
+    assert_eq!(rows, ["flat_row", "plain_row"]);
+}
+
+#[test]
+fn what_stands_in_for_a_house_is_of_its_set_or_of_its_place() {
+    let all = houses_of_all_sets();
+    let set = ModelSet::new(&all);
+    let wall = site(1, (0.0, 0.0), 15.0, 12.0, A_HOUSE).rect;
+    let sets = |first: &str, look| -> Vec<HouseSet> {
+        let first = all.iter().find(|m| m.path == first).into_iter();
+        let mut found: Vec<HouseSet> = first
+            .flat_map(|first| stand_ins(first, &wall, false, look, &set))
+            .filter_map(|m| m.set)
+            .collect();
+        found.dedup();
+        found
+    };
+    // models of one size stand for each other, so that a size comes once, from the first set that has it
+    assert_eq!(
+        sets("timber_large_1", Some(HouseSet::Timber)),
+        [HouseSet::Timber]
+    );
+    assert_eq!(
+        sets("masonry_large_1", Some(HouseSet::Painted)),
+        [HouseSet::Masonry]
+    );
+    let large: Vec<BuildingModel> = (all.iter())
+        .filter(|m| m.set != Some(HouseSet::Masonry) || m.path == "masonry_large_1")
+        .cloned()
+        .collect();
+    let set = ModelSet::new(&large);
+    let first = large.iter().filter(|m| m.set == Some(HouseSet::Masonry));
+    for look in [HouseSet::Timber, HouseSet::Painted, HouseSet::RedRoof] {
+        let of: BTreeSet<Option<HouseSet>> = (first.clone())
+            .flat_map(|first| stand_ins(first, &wall, false, Some(look), &set))
+            .map(|m| m.set)
+            .collect();
+        assert_eq!(of, BTreeSet::from([Some(look)]));
+    }
+    // a landmark stays, whatever its look is
+    let of: BTreeSet<Option<HouseSet>> = (first.clone())
+        .flat_map(|first| stand_ins(first, &wall, true, Some(HouseSet::TownA), &set))
+        .map(|m| m.set)
+        .collect();
+    assert!(!of.is_empty());
 }

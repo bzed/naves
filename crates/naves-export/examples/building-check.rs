@@ -1097,11 +1097,9 @@ fn heights(dir: &Path) -> Result<()> {
     let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
     let user = UserSites::default();
     let plan = plan_of(&inputs, &project, catalog.models(), &user, cell_m);
-    let suits = suits_of(&inputs, &project, &found, &all_roles);
     let choices = choices(
         &plan,
         sites,
-        &suits,
         &found,
         &all_roles,
         &set,
@@ -2110,7 +2108,6 @@ struct Choice<'a> {
 fn choices<'a>(
     plan: &'a BuildingPlan<'a>,
     sites: &[Site],
-    suits: &[Suits],
     found: &[Group],
     roles: &[Role],
     set: &ModelSet<'a>,
@@ -2151,7 +2148,7 @@ fn choices<'a>(
                 Some(Built::Palace(parts)) => (None, parts.clone()),
                 None => (None, Vec::new()),
             };
-            let suits = suits.get(i).unwrap_or(&anything);
+            let suits = plan.suits.get(i).unwrap_or(&anything);
             Choice {
                 wanted: Some(chosen.category),
                 standing,
@@ -2214,11 +2211,9 @@ fn models(dir: &Path) -> Result<()> {
     let cell_m = project.map_size_m() / f64::from(project.grid.terrain_size);
     let user = UserSites::default();
     let plan = plan_of(&inputs, &project, catalog.models(), &user, cell_m);
-    let suits = suits_of(&inputs, &project, &found, &all_roles);
     let choices = choices(
         &plan,
         sites,
-        &suits,
         &found,
         &all_roles,
         &set,
@@ -4310,7 +4305,7 @@ fn report_refused(
             continue;
         };
         let nearest = SETBACKS_M.first().copied().unwrap_or_default();
-        if stand_ins(b.model, &site.rect, false, catalogue)
+        if stand_ins(b.model, &site.rect, false, b.model.set, catalogue)
             .into_iter()
             .any(|model| stands(b.with_model(model).at_setback(b.foot.at, b.out, nearest).0))
         {

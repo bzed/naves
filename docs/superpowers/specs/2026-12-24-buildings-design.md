@@ -206,13 +206,14 @@ stay are gone through in the order of their OpenStreetMap ids, and rule 5 may re
    building, with the houses beside them, and only when none has one is it chosen as before; it stays a landmark either way.
    Before the size comes the height (2027-01-02, part 1, point 7): of the models of the category only those that are low enough, or the lowest.
 4. **Score** among the fitting: size match, storeys against `building:levels`, can be entered, has loot, the weight of the tag file; less the fall of the ground under the model (2027-01-02, part 1, point 9).
-5. **Variety**: a model used by one of the three nearest already chosen buildings is taken only if no other fits. Row houses may repeat.
+5. **Variety**: a model used by one of the three nearest already chosen buildings is taken only if no other of its set fits. Row houses may repeat.
+   Before the size comes the set of the place (2027-01-02, part 2, villages and quarters).
 6. A tie is broken by a random number made from the project's seed and the OpenStreetMap id, so a choice does not depend on the order of work.
 
 **What may stand for it later** (Ruling 63 and 64). A placed building that finds no ground is tried with another model (6.7), from a list made
 once, when the group is placed: the models of the chosen model's category whose longer and shorter side are at most 1.25 times and at least 0.5 times
 the sides of the real building, long with long and short with short, and whose outline is smaller than that of the model chosen first, the largest
-first. A model of the size of the first one, or of one already on the list, within 5 % on both sides, is left out: it would fail for the same reason.
+first. For a house that is no landmark they are of its own set, then of the main set of its place (2027-01-02, part 2). A model of the size of the first one, or of one already on the list, within 5 % on both sides, is left out: it would fail for the same reason.
 Height is of no account, as only a smaller outline helps with room and ground; the list is gone through one model per round, and when it is through the
 building is dropped. A landmark may be much smaller, a palace takes a part less, then the small one, and a real building without a size has no limits.
 The model chosen above is not checked.

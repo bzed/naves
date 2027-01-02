@@ -36,7 +36,8 @@ use rstar::primitives::GeomWithData;
 
 use super::models::{is_mountain_hut, levels};
 use super::{
-    BuildingModel, Category, GroupKind, Landuse, PlaceKind, Purpose, Site, Standing, purposes,
+    BuildingModel, Category, GroupKind, HouseSet, Landuse, PlaceKind, Purpose, Site, Standing,
+    purposes,
 };
 use crate::flat::{Point, Rect};
 use crate::heightmap::Heightmap;
@@ -95,6 +96,8 @@ pub struct Suits {
     pub hall_m: Option<f64>,
     /// How much the ground falls along the longer side of the building and across it, in metres a metre of the map.
     pub slope: (f64, f64),
+    /// The sets its house is taken from, the best first; without any from all. Said by the quarters.
+    pub sets: Vec<HouseSet>,
 }
 
 /// Whether a building of this category is a hall, whose height says more than its storeys.
@@ -121,6 +124,14 @@ pub(super) fn no_higher(first: &BuildingModel, other: &BuildingModel) -> bool {
 }
 
 impl Suits {
+    /// The set of the houses around it: the first that is not the one of the guests.
+    #[must_use]
+    pub fn look(&self) -> Option<HouseSet> {
+        (self.sets.iter().copied())
+            .find(|set| *set != HouseSet::Masonry)
+            .or(self.sets.first().copied())
+    }
+
     /// What the ground falls under `model` beyond what its foundation takes up, in map metres.
     #[must_use]
     pub fn fall_m(&self, model: &BuildingModel) -> f64 {
@@ -323,6 +334,7 @@ pub fn suits(input: &SuitsInput<'_>) -> Vec<Suits> {
                 purposes,
                 storeys: Some(storeys),
                 hall_m: hall_m(own, group),
+                sets: Vec::new(),
                 slope: (input.terrain).map_or((0.0, 0.0), |ground| slope(ground, &site.rect)),
             }
         })

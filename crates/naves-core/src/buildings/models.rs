@@ -116,6 +116,9 @@ const FIT: (f64, f64) = (0.7, 1.25);
 const LEAST_ON_A_SLOPE: f64 = 0.5;
 /// What a metre of fall under a model takes off its score.
 const FALL_COST: f64 = 1.0;
+/// A house of the better set that does not fit is taken before one of the next set while its size is no more than this
+/// further off ([`off`]) than that of the nearest house of any set. A house that does not fit varies among those.
+const SET_BEFORE_SIZE: f64 = 0.4;
 /// Scores closer than this are a tie.
 const TIE: f64 = 1e-9;
 /// How many of the nearest buildings done are looked at for [`vary`].
@@ -656,7 +659,7 @@ impl<'a> ModelSet<'a> {
     }
 
     /// The suiting houses of every size, from the cottage to the block of flats.
-    fn houses(&self, suits: &Suits) -> Vec<&'a BuildingModel> {
+    pub(super) fn houses(&self, suits: &Suits) -> Vec<&'a BuildingModel> {
         let mut houses = self.suiting(Category::House, suits);
         houses.extend(self.suiting(Category::Apartment, suits));
         houses
@@ -873,7 +876,11 @@ fn low<'a>(mut pool: Vec<&'a BuildingModel>, suits: &Suits) -> Vec<&'a BuildingM
 /// `pool` narrowed to the models that fit `site` if any does, else to those of the nearest size: the rule of an
 /// ordinary building (design 6.5 rule 3). Where the ground falls more under one of these than it can take up, the ones
 /// down to half the sides of the building are in it too, and the score weighs size against fall.
+///
+/// Before that it is narrowed to the houses of the first set of [`Suits::sets`] that has one of about the right size,
+/// with the models that belong to no set.
 fn by_size<'a>(site: &Site, suits: &Suits, pool: Vec<&'a BuildingModel>) -> Vec<&'a BuildingModel> {
+    let pool = of_its_set(site, suits, pool);
     let nearest = (pool.iter())
         .map(|m| size_match(site, m))
         .max_by(f64::total_cmp)
@@ -890,6 +897,35 @@ fn by_size<'a>(site: &Site, suits: &Suits, pool: Vec<&'a BuildingModel>) -> Vec<
     (pool.into_iter())
         .filter(|m| of_the_size(m) || steep && sides_within(site, m, (LEAST_ON_A_SLOPE, FIT.1)))
         .collect()
+}
+
+/// How far the sides of a model are from those of the building: 0 for the same, 0.7 where both are at the edge of what
+/// fits.
+fn off(site: &Site, model: &BuildingModel) -> f64 {
+    1.0 / size_match(site, model).max(f64::MIN_POSITIVE) - 1.0
+}
+
+/// The models of `pool` of the first set the building may have that holds a house that fits it, or one that is not much
+/// further off than the nearest of all sets; where no set does, those of the first set that has any. With the models that
+/// belong to no set. All of `pool` where none of the sets has one.
+fn of_its_set<'a>(
+    site: &Site,
+    suits: &Suits,
+    pool: Vec<&'a BuildingModel>,
+) -> Vec<&'a BuildingModel> {
+    let nearest = (pool.iter().map(|m| off(site, m))).fold(f64::INFINITY, f64::min);
+    let found = |m: &BuildingModel, set: HouseSet| m.set.is_none_or(|of| of == set);
+    let about = |m: &BuildingModel| fits(site, m) || off(site, m) <= nearest + SET_BEFORE_SIZE;
+    let holds = |set: HouseSet, about: &dyn Fn(&BuildingModel) -> bool| {
+        pool.iter().any(|m| found(m, set) && about(m))
+    };
+    let set = (suits.sets.iter().copied())
+        .find(|&set| holds(set, &about))
+        .or_else(|| (suits.sets.iter().copied()).find(|&set| holds(set, &|_| true)));
+    match set {
+        Some(set) => pool.into_iter().filter(|m| found(m, set)).collect(),
+        None => pool,
+    }
 }
 
 fn close(of: &BuildingModel, to: &BuildingModel) -> bool {
@@ -936,10 +972,23 @@ pub fn vary<'a>(
                 .map(|m| m.path.as_str())
                 .collect();
             if near.contains(&now.path.as_str()) {
-                let mut others: Vec<&'a BuildingModel> = set
-                    .suiting(now.category, suits)
-                    .into_iter()
-                    .filter(|m| !near.contains(&m.path.as_str()) && close(m, now))
+                // a house varies among the houses of its set that fit the building too, not only those of one size, and
+                // where not even its own does, among those that are not much further off
+                let of_a_set = now.set.is_some() && is_a_house(now.category);
+                let all = if of_a_set {
+                    set.houses(suits)
+                } else {
+                    set.suiting(now.category, suits)
+                };
+                let too_far = !sides_within(site, now, FIT);
+                let alike = |m: &BuildingModel| {
+                    close(m, now)
+                        || of_a_set
+                            && (sides_within(site, m, FIT)
+                                || too_far && off(site, m) <= off(site, now) + SET_BEFORE_SIZE)
+                };
+                let mut others: Vec<&'a BuildingModel> = (all.into_iter())
+                    .filter(|m| !near.contains(&m.path.as_str()) && m.set == now.set && alike(m))
                     .filter(|m| suits.low_enough(m) || no_higher(now, m))
                     .collect();
                 while let Some(other) = take_best(&mut others, site, seed, |m| {
@@ -957,6 +1006,10 @@ pub fn vary<'a>(
         done.insert(GeomWithData::new(centre, at));
     }
     models
+}
+
+fn is_a_house(category: Category) -> bool {
+    matches!(category, Category::House | Category::Apartment)
 }
 
 /// Whether `other` may stand where `first` was chosen to: what it is made for and the places it may stand in are no
@@ -1009,9 +1062,10 @@ pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a Build
 /// What may stand in for a building whose model chosen first does not fit (Ruling 64, design 6.5): the models of the
 /// category of `first` whose longer and shorter side are within [`MOST_OF_REAL`] and, unless it is a landmark,
 /// [`LEAST_OF_REAL`] of the sides of the real building `wall`, and whose outline has a smaller area than that of
-/// `first`. The largest area first, ties by path, so that the order of `set` counts for nothing. Height is of no
-/// account: what helps with room and ground is a smaller outline. A model made for one thing stands in only for another
-/// of the same, and one with places only for one that may stand in one of them.
+/// `first`. The houses of its own set first, then those of `look`, the set of its place; one of another set stands in only
+/// for a landmark and where no `look` is known. Of each set the largest area first, ties by path, so that the order of
+/// `set` counts for nothing. Height is of no account: what helps with room and ground is a smaller outline. A model made
+/// for one thing stands in only for another of the same, and one with places only for one that may stand in one of them.
 ///
 /// A model whose sides are both within 5 % of `first`, or of one already in the list, is left out: it would fail for
 /// the same reason. A `wall` without a size leaves the sides free.
@@ -1020,11 +1074,15 @@ pub fn stand_ins<'a>(
     first: &BuildingModel,
     wall: &Rect,
     landmark: bool,
+    look: Option<HouseSet>,
     set: &ModelSet<'a>,
 ) -> Vec<&'a BuildingModel> {
     let largest = area(first) - TIE;
     let (real_long, real_short) = sides(wall);
     let sized = real_long > 0.0 && real_short > 0.0;
+    let wanted = [first.set, look];
+    let rank =
+        |m: &BuildingModel| (wanted.iter().position(|set| m.set == *set)).unwrap_or(wanted.len());
     let mut candidates: Vec<(f64, &'a BuildingModel)> = set
         .of(first.category)
         .iter()
@@ -1034,9 +1092,14 @@ pub fn stand_ins<'a>(
             let (long, short) = sides(&model.shape.rect);
             !sized || (within(long, real_long, landmark) && within(short, real_short, landmark))
         })
+        .filter(|m| landmark || look.is_none() || m.set.is_none() || rank(m) < wanted.len())
         .map(|model| (area(model), model))
         .collect();
-    candidates.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.path.cmp(&b.1.path)));
+    candidates.sort_by(|a, b| {
+        (rank(a.1).cmp(&rank(b.1)))
+            .then(b.0.total_cmp(&a.0))
+            .then_with(|| a.1.path.cmp(&b.1.path))
+    });
     let mut found: Vec<&'a BuildingModel> = Vec::new();
     for (_, model) in candidates {
         let size = sides(&model.shape.rect);
