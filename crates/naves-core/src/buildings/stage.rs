@@ -35,11 +35,13 @@ use super::sides::{Foot, SideId, Streets, away_as_built};
 use super::space::{Obstacle, Space, radius};
 use super::spread::{Item, LEFT_M, NearRoad, OVERLAP_M2, worth};
 use super::street::{HouseWish, SideHouse, place_one, place_side};
+use super::suit::Suits;
 use super::{BuildingId, BuildingModel, Category, GroupKind, Role, Shape, Site};
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, RTree};
 
 use crate::catalog::Family;
+use crate::climate::Climate;
 use crate::flat::{Point, Rect, dot, overlap_area};
 use crate::heightmap::Heightmap;
 use crate::project::Scale;
@@ -89,6 +91,8 @@ pub struct PlaceInput<'a> {
     pub fixed: &'a [bool],
     /// The side of the map, in map metres.
     pub map_m: f64,
+    /// The climate of the map: no model made for another stands in for a house.
+    pub climate: Climate,
     /// The wish that this ends early, asked between two groups.
     pub stop: &'a Stop,
 }
@@ -820,6 +824,7 @@ fn group_plan<'a>(
                     MOVE_MAX_M
                 },
                 landmark,
+                look: input.plan.suits.get(i).and_then(Suits::look),
                 yaw,
                 behind: None,
             },
@@ -977,6 +982,7 @@ impl<'s, 'a> Roadside<'s, 'a> {
                 row_house: part.item.item.row_house,
             },
             model,
+            look: part.item.look,
             max_move_m: part.item.max_move_m,
         };
         let build = place_one(&house, at.wish, front, space, ground, set);
@@ -1029,6 +1035,7 @@ impl<'a> SideRow<'_, '_, 'a> {
                     row_house: part.item.item.row_house,
                 },
                 model,
+                look: part.item.look,
                 max_move_m: part.item.max_move_m,
             });
             wanted.push((k, wish));
@@ -1286,7 +1293,7 @@ pub fn place<'a>(input: &PlaceInput<'a>) -> Result<BuildingsBuilt, Stopped> {
     }
     let mut space = Space::new(input.around, input.map_m);
     let mut ground = Ground::new(input.base, input.fixed);
-    let set = ModelSet::new(input.models);
+    let set = ModelSet::for_climate(input.models, input.climate);
     // the stretches the plan's feet are named by, by id: the roads as the plan leaves them
     let stretches: Stretches<'_> = input
         .graph

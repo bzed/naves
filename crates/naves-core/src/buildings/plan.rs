@@ -41,13 +41,17 @@ use super::network::{
     narrow_blocks, service_roads, street_net,
 };
 use super::place::Built;
+use super::quarter::{QuarterInput, dress};
 use super::read::{ReadSites, Site};
 use super::sides::{Foot, SideId, at_road, feet, feet_within, side_lengths};
 use super::stage::FOREIGN_SIDE_M;
+use super::suit::{Suits, SuitsInput, suits};
 use super::{BuildingId, BuildingModel, Category};
 use crate::catalog::same_model;
+use crate::climate::Climate;
 use crate::features::Feature;
 use crate::flat::{Point, Rect};
+use crate::heightmap::Heightmap;
 use crate::lot::LotArea;
 use crate::project::{BuildingSettings, Scale};
 use crate::roadnet::{RoadGraph, Stretch};
@@ -85,6 +89,10 @@ pub struct PlanInput<'a> {
     pub scale: &'a Scale,
     /// The side of a terrain cell, in map metres.
     pub cell_m: f64,
+    /// The ground as the terrain data has it, before anything is built on it: what tells the mountains.
+    pub terrain: Option<&'a Heightmap>,
+    /// The climate of the map: the models made for another are not chosen.
+    pub climate: Climate,
 }
 
 /// One building that is chosen, and what it is built as.
@@ -164,6 +172,9 @@ pub struct BuildingPlan<'a> {
     /// What each site would be built as, where the plan got that far, in the order of [`ReadSites::sites`]: `None` for
     /// a site it never asked (one that is gone).
     pub categories: Vec<Option<Category>>,
+    /// What each site asks of a model, in the order of [`ReadSites::sites`]: what it is, where it stands, how high it may
+    /// be and of which sets its house is.
+    pub suits: Vec<Suits>,
     /// The side of the street each site belongs to as the plan leaves the roads, in the order of
     /// [`ReadSites::sites`], for the placing of the rows (design 6.7), and the side of the road that a single building or
     /// one of a farm stands at, if it stands at one in reality (design 6.7, rule 3).
@@ -399,11 +410,45 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
             role: roles.get(i).copied().unwrap_or(Role::Main),
         })
         .collect();
-    let set = ModelSet::new(input.models);
+    let mut suits = suits(&SuitsInput {
+        sites,
+        standing: &standing,
+        scale: input.scale,
+        terrain: input.terrain,
+    });
+    let set = ModelSet::for_climate(input.models, input.climate);
+    let categories: Vec<Option<Category>> = (sites.iter().enumerate())
+        .map(|(i, site)| {
+            found.get(i).copied().flatten()?;
+            let standing = standing.get(i)?;
+            Some(category(
+                site,
+                standing.group,
+                standing.role,
+                dwelling.get(i) == Some(&true),
+                touches.get(i) == Some(&true),
+            ))
+        })
+        .collect();
+    dress(
+        &QuarterInput {
+            sites,
+            groups: &groups,
+            standing: &standing,
+            categories: &categories,
+            features: input.features,
+            classes: input.classes,
+            models: &set,
+            scale: input.scale,
+            terrain: input.terrain,
+            climate: input.climate,
+            seed: input.settings.seed,
+        },
+        &mut suits,
+    );
     let mut chosen: Vec<Option<Chosen<'a>>> = vec![None; sites.len()];
     let mut dropped: Vec<(BuildingId, DropReason)> = Vec::new();
     let mut reserve: Vec<Chosen<'a>> = Vec::new();
-    let mut categories: Vec<Option<Category>> = vec![None; sites.len()];
     // the provisional model or the parts of a palace of every site, as design 6.5 chooses it before 6.4
     let mut built: Vec<Option<Built<'a>>> = vec![None; sites.len()];
     // the members of a village or a town: they are chosen below, with the roads as the plan leaves them
@@ -415,16 +460,9 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         };
         let kind = kinds.get(i).copied().unwrap_or(GroupKind::Single);
         let role = standing.get(i).map_or(Role::Main, |s| s.role);
-        let wanted = category(
-            site,
-            kind,
-            role,
-            dwelling.get(i) == Some(&true),
-            touches.get(i) == Some(&true),
-        );
-        if let Some(slot) = categories.get_mut(i) {
-            *slot = Some(wanted);
-        }
+        let Some(wanted) = categories.get(i).copied().flatten() else {
+            continue;
+        };
         match input.user.by_id.get(&site.id) {
             Some(UserSite::Gone) => {
                 dropped.push((site.id, DropReason::UserDeleted));
@@ -471,6 +509,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
                     group: kind,
                     role: Role::Main,
                 }),
+                suits.get(i).unwrap_or(&Suits::default()),
                 &set,
                 input.settings.seed,
             )
@@ -811,6 +850,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         &picked,
         sites,
         &standing,
+        &suits,
         &set,
         input.settings.seed,
         &mut |site, _, other| {
@@ -846,6 +886,7 @@ pub fn plan<'a>(input: &PlanInput<'a>) -> BuildingPlan<'a> {
         dropped,
         roles,
         categories,
+        suits,
         feet: beside,
         side_len_m: side_len,
         raised,

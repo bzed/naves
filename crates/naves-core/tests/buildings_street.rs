@@ -93,6 +93,10 @@ fn model(path: &str, long: f64, short: f64, depth: f64) -> BuildingModel {
         weight: 1.0,
         storeys: 1,
         palace: None,
+        set: None,
+        places: Vec::new(),
+        climate: None,
+        purpose: None,
         usage: Vec::new(),
         loot: false,
         archive: "a.pbo".to_string(),
@@ -119,6 +123,7 @@ fn house(model: &BuildingModel, along_m: f64, worth: f64) -> SideHouse<'_> {
             row_house: false,
         },
         model,
+        look: None,
         max_move_m: MOVE_MAX_M,
     }
 }
@@ -963,6 +968,7 @@ fn the_landmark_stays_beside_the_moved_road() {
         built: Built::Model(&models[0]),
         max_move_m: MOVE_MAX_LANDMARK_M,
         landmark: true,
+        look: None,
         yaw: 0.0,
         behind: None,
     };
@@ -1087,6 +1093,7 @@ fn a_house_goes_elsewhere_when_a_church_keeps_ten_metres_before_its_door() {
             road: Some(SOUTH),
             yard: None,
             built: Built::Model(&models[0]),
+            look: None,
             max_move_m: MOVE_MAX_LANDMARK_M,
             landmark,
             yaw: 0.0,
@@ -1160,6 +1167,7 @@ fn a_palace_stands_beside_a_street() {
         built: Built::Palace(parts.clone()),
         max_move_m: naves_core::buildings::MOVE_MAX_LANDMARK_M,
         landmark: true,
+        look: None,
         yaw,
         behind: None,
     };
@@ -1253,6 +1261,7 @@ proptest! {
                     row_house: false,
                 },
                 model: &models[0],
+                look: None,
                 max_move_m: MOVE_MAX_M,
             })
             .collect();

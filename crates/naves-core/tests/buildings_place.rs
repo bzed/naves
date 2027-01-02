@@ -961,6 +961,10 @@ fn palace_model(path: &str, x: f64, z: f64, entrances: Vec<Entrance>) -> Buildin
         weight: 1.0,
         storeys: 2,
         palace: Some(PalaceSize::Big),
+        set: None,
+        places: Vec::new(),
+        climate: None,
+        purpose: None,
         usage: Vec::new(),
         loot: false,
         archive: "test.pbo".to_string(),
@@ -1097,6 +1101,10 @@ fn house_model(path: &str, long: f64, short: f64, height: f64) -> BuildingModel 
         weight: 1.0,
         storeys: 1,
         palace: None,
+        set: None,
+        places: Vec::new(),
+        climate: None,
+        purpose: None,
         usage: Vec::new(),
         loot: false,
         archive: "a.pbo".to_string(),
@@ -1119,6 +1127,7 @@ fn group_item(
         built: Built::Model(model),
         max_move_m: MOVE_MAX_M,
         landmark: false,
+        look: None,
         yaw: 0.0,
         behind: None,
     }
@@ -1917,7 +1926,7 @@ fn plain_across_the_road<'a>(
     let mut versions: Vec<Built<'a>> = vec![g.built.clone()];
     if let Built::Model(first) = &g.built {
         versions.extend(
-            stand_ins(first, &g.wall, g.landmark, set)
+            stand_ins(first, &g.wall, g.landmark, g.look, set)
                 .into_iter()
                 .map(Built::Model),
         );

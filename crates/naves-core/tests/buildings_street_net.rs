@@ -86,6 +86,7 @@ fn house(n: usize, centre: P, building: &str) -> Site {
         tags: BTreeMap::from([("building".to_string(), building.to_string())]),
         around: None,
         farmyard: None,
+        setting: naves_core::buildings::Setting::default(),
         inside: Vec::new(),
     }
 }

@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
-use naves_core::buildings::{Category, Entrance, EntranceKind, PalaceSize, Style};
+use naves_core::buildings::{
+    Category, Entrance, EntranceKind, HouseSet, ModelClimate, PalaceSize, PlaceKind, Purpose, Style,
+};
 use naves_core::edits::objects::check_model_path;
 use serde::Deserialize;
 use toml::Spanned;
@@ -46,6 +48,14 @@ pub struct Tag {
     pub floor: Option<f64>,
     /// The part it can play in a palace.
     pub palace: Option<PalaceSize>,
+    /// The houses it goes with.
+    pub set: Option<HouseSet>,
+    /// The places it may stand in; none for all.
+    pub places: Vec<PlaceKind>,
+    /// The climate it is made for; none for all.
+    pub climate: Option<ModelClimate>,
+    /// The one thing it is made for.
+    pub purpose: Option<Purpose>,
     /// Left out of the catalogue.
     pub exclude: bool,
     /// The entrances, instead of those found in the model.
@@ -76,6 +86,10 @@ struct Entry {
     enterable: Option<bool>,
     floor: Option<Spanned<f64>>,
     palace: Option<PalaceSize>,
+    set: Option<HouseSet>,
+    places: Option<Spanned<Vec<PlaceKind>>>,
+    climate: Option<ModelClimate>,
+    purpose: Option<Purpose>,
     #[serde(default)]
     exclude: bool,
     entrances: Option<Vec<Spanned<Way>>>,
@@ -181,6 +195,22 @@ impl Entry {
                 "the floor is at most 5 m from the zero",
             ));
         }
+        let places = match self.places {
+            // `places = []` would be read as "everywhere", which is what leaving the key out says
+            Some(places) if places.get_ref().is_empty() => {
+                return Err((
+                    Some(places.span().start),
+                    "a model without a place stands nowhere; leave `places` out for everywhere",
+                ));
+            }
+            Some(places) => {
+                let mut places = places.into_inner();
+                places.sort_unstable();
+                places.dedup();
+                places
+            }
+            None => Vec::new(),
+        };
         let entrances = match self.entrances {
             Some(ways) if ways.len() > MAX_ENTRANCES => {
                 return Err((None, "more than 32 entrances"));
@@ -208,6 +238,10 @@ impl Entry {
             enterable: self.enterable,
             floor: self.floor.map(Spanned::into_inner),
             palace: self.palace,
+            set: self.set,
+            places,
+            climate: self.climate,
+            purpose: self.purpose,
             exclude: self.exclude,
             entrances,
         })

@@ -9,6 +9,7 @@
 
 use super::models::{ForestModel, ObjectKind, seat_of};
 use super::{ForestObject, ForestryInput};
+use crate::flat::segments_cross;
 use crate::power::LineClass;
 use crate::power::clearance::arm_reach_m;
 use crate::seat::Seat;
@@ -124,12 +125,6 @@ fn sides(ring: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
         .zip(ring.iter().copied().cycle().skip(1))
 }
 
-/// Whether the segments `a`-`b` and `c`-`d` cross.
-fn crosses(a: Point, b: Point, c: Point, d: Point) -> bool {
-    let side = |o: Point, p: Point, q: Point| (p.0 - o.0) * (q.1 - o.1) - (p.1 - o.1) * (q.0 - o.0);
-    side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
-}
-
 /// The point of the segment `a`-`b` that is nearest to `at`.
 pub(super) fn foot_of(at: Point, a: Point, b: Point) -> Point {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -146,7 +141,7 @@ pub(super) fn foot_of(at: Point, a: Point, b: Point) -> Point {
 pub(super) fn outline_distance(outline: &[Point], a: Point, b: Point) -> f64 {
     if ring_contains(outline, a)
         || ring_contains(outline, b)
-        || sides(outline).any(|(c, d)| crosses(a, b, c, d))
+        || sides(outline).any(|(c, d)| segments_cross(a, b, c, d))
     {
         return 0.0;
     }

@@ -1,0 +1,5 @@
+[model.'dz\structures\a.p3d']
+set = "timber"
+places = ["forest", "mountain"]
+climate = "dry"
+purpose = "fuel"
