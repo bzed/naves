@@ -3008,9 +3008,9 @@ fn a_culvert_fill_that_gets_no_pipe_says_so() {
 
 #[test]
 fn a_crossing_without_a_pipe_is_told_once_with_what_is_in_the_way() {
-    use naves_core::validate::unlaid_violations;
+    use naves_core::validate::{drop_piped, unlaid_violations};
     use naves_core::water::crossings::{CrossingKind, WaterCrossing};
-    use naves_core::water::pipes::{Left, Unlaid};
+    use naves_core::water::pipes::{Left, PipeRow, Unlaid};
     let left = |x: f64, kind: CrossingKind, why: Unlaid| Left {
         crossing: WaterCrossing {
             line: "5:1-2".to_string(),
@@ -3053,12 +3053,24 @@ fn a_crossing_without_a_pipe_is_told_once_with_what_is_in_the_way() {
     assert!(found.iter().all(|v| v.rule == Rule::WaterCrossingClosed));
     // what was told when the roads were built is not told twice
     assert_eq!(unlaid_violations(&all, &found[..2]), found[2..]);
+
+    // and what was told then is no longer so where pipes lead all the water through: not where an arm is left, nor at
+    // another crossing of the same road
+    let row = |served: &[&Left]| PipeRow {
+        pipes: Vec::new(),
+        taken: Vec::new(),
+        serves: served.iter().map(|l| l.crossing.clone()).collect(),
+    };
+    let mut told = found.clone();
+    drop_piped(&mut told, &[row(&[&all[0], &all[1]])], &all[1..2]);
+    assert_eq!(told, found[1..]);
 }
 
 #[test]
 fn a_row_of_pipes_under_two_bridges_counts_for_each_of_them() {
     use naves_core::culvert::{PIPE_PRESET, PlacedPipe};
     use naves_core::objects::{ObjectId, PlacedObject};
+    use naves_core::water::crossings::{CrossingKind, WaterCrossing};
     use naves_core::water::pipes::PipeRow;
     let crossing = CulvertCrossing {
         kind: WaterKind::Stream,
@@ -3095,7 +3107,17 @@ fn a_row_of_pipes_under_two_bridges_counts_for_each_of_them() {
     let row = PipeRow {
         pipes: (0..3).map(pipe).collect(),
         taken: Vec::new(),
-        serves: ["5:1-2", "6:1-2", "6:2-3"].map(str::to_string).into(),
+        serves: ["5:1-2", "6:1-2", "6:2-3"]
+            .map(|line| WaterCrossing {
+                line: line.to_string(),
+                rail: false,
+                reach: "7#0".to_string(),
+                at: (10.0, 20.0),
+                along_m: 10.0,
+                angle_deg: 90.0,
+                kind: CrossingKind::Bridge { added: false },
+            })
+            .into(),
     };
     let found = culvert_violations(&n, &[], &[row]);
     assert_eq!(found.len(), 2, "{found:?}");

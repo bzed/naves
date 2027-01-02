@@ -118,7 +118,7 @@ use naves_core::surround::{
     road_surroundings, water_surroundings,
 };
 use naves_core::validate::{
-    Rule, Violation, check_roads, culvert_violations, edit_violations, lot_violations,
+    Rule, Violation, check_roads, culvert_violations, drop_piped, edit_violations, lot_violations,
     object_violations, rail_in_water_violations, rail_join_violations, rail_switch_violations,
     rail_tunnel_violations, sort_violations, unlaid_violations, water_test,
 };
@@ -12564,11 +12564,10 @@ pub(crate) fn generate_in_pool(
     }
     // what the build tells about its culverts follows the pipes that are laid
     let culverts_told = culvert_violations(&roads.net, &pipes, &led.rows);
-    let unlaid_water = led.left;
     let mut taken = Vec::new();
-    for row in led.rows {
-        pipes.extend(row.pipes);
-        taken.extend(row.taken);
+    for row in &led.rows {
+        pipes.extend(row.pipes.iter().cloned());
+        taken.extend(row.taken.iter().cloned());
     }
     // and the streams run into the fill of a road through a pipe of their own, and the rivers where the ground closes them
     let (mouths, closed) = water_mouths(&roads, sheets, &taken, &pipes, &heightmap);
@@ -13348,7 +13347,8 @@ pub(crate) fn generate_in_pool(
             tie_findings.extend(wet_findings(&roads, &rail_track, &sheets, &heightmap));
             tie_findings.append(&mut left_out_water);
             tie_findings.append(&mut closed_water);
-            tie_findings.extend(unlaid_violations(&unlaid_water, &violations));
+            drop_piped(&mut violations, &led.rows, &led.left);
+            tie_findings.extend(unlaid_violations(&led.left, &violations));
             tie_findings.extend(hanging_lake_findings(
                 &roads,
                 &surfaces.sheets,

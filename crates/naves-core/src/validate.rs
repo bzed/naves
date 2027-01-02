@@ -1970,13 +1970,24 @@ pub fn culvert_violations(
             });
             let led = rows
                 .iter()
-                .filter(|row| row.serves.iter().any(|line| names.contains(line.as_str())))
+                .filter(|row| row.serves.iter().any(|c| names.contains(c.line.as_str())))
                 .flat_map(|row| &row.pipes);
             own.chain(led).fold((0, 1.0), |(count, scale), pipe| {
                 (count + 1, pipe.object.scale.min(scale))
             })
         }),
     )
+}
+
+/// Takes the `water_crossing_closed` findings out of `told` whose water the pipes of `rows` lead through after all: they come
+/// from the heights before the pipes are laid, and a row that begins lower or sags needs less room. One stays where a water
+/// of the crossing is among `left`, without a pipe.
+pub fn drop_piped(told: &mut Vec<Violation>, rows: &[PipeRow], left: &[Left]) {
+    let piped = |at: (f64, f64)| {
+        rows.iter().flat_map(|row| &row.serves).any(|c| c.at == at)
+            && !left.iter().any(|l| l.crossing.at == at)
+    };
+    told.retain(|v| v.rule != Rule::WaterCrossingClosed || !piped(v.at));
 }
 
 /// The `water_crossing_closed` findings of the crossings among `left`, whose water goes on neither in the open nor through a

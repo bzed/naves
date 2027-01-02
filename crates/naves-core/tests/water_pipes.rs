@@ -489,7 +489,8 @@ fn two_roads_with_open_water_between_them_get_a_row_each_and_two_over_one_span_s
     assert!(west.0 < 196.0 && east.0 > 213.0, "{west:?} {east:?}");
     // and it is the row of both
     assert_eq!(two.iter().map(|row| row.serves.len()).sum::<usize>(), 2);
-    assert_eq!(one[0].serves, ["r0", "r1"]);
+    let lines: Vec<&str> = one[0].serves.iter().map(|c| c.line.as_str()).collect();
+    assert_eq!(lines, ["r0", "r1"]);
 }
 
 /// The rows under a road at x = 200 over a place where `up` from the west and `arm` from the north meet and go on as `w`,
@@ -557,9 +558,15 @@ fn a_row_goes_on_over_a_node_and_an_arm_that_joins_under_the_road_gets_its_own()
 
 #[test]
 fn the_arms_get_their_rows_whichever_reach_the_road_crosses() {
-    let all = over_a_node("w", 2.0);
+    let laid = |on: &str, along: f64| {
+        let led = over_a_node(on, along);
+        assert_eq!(led.left, [], "over {on}");
+        let rows = led.rows.into_iter().map(|row| (row.pipes, row.taken));
+        rows.collect::<Vec<_>>()
+    };
+    let all = laid("w", 2.0);
     for (on, along) in [("up", 177.0), ("arm", 119.0)] {
-        assert_eq!(over_a_node(on, along), all, "over {on}");
+        assert_eq!(laid(on, along), all, "over {on}");
     }
 }
 

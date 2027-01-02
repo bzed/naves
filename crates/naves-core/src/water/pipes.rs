@@ -68,8 +68,8 @@ pub struct PipeRow {
     pub pipes: Vec<PlacedPipe>,
     /// The parts of the reaches the row goes through.
     pub taken: Vec<Part>,
-    /// The roads and tracks it leads the water under, by the line of their crossings. The pipes are named after the first.
-    pub serves: Vec<String>,
+    /// The crossings it leads the water through. The pipes are named after the line of the first.
+    pub serves: Vec<WaterCrossing>,
 }
 
 /// Why the water gets no pipes at a crossing.
@@ -884,7 +884,7 @@ pub fn pipe_rows(
                             })
                         })
                         .collect(),
-                    serves: over.iter().map(|crossing| crossing.line.clone()).collect(),
+                    serves: over.into_iter().cloned().collect(),
                 }),
                 Err(why) => out.left.extend(over.into_iter().map(|crossing| {
                     Left {

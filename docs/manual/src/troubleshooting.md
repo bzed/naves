@@ -561,7 +561,8 @@ from the road helps.
 A road or a railway crosses a stream or a creek in a culvert and lies too low over its bed for a pipe of 1 m with half a metre of
 ground over it. The finding names both, how much height is missing and what is in the way: the lake or the larger water the stream
 flows into, which keeps its level, or the limit of 4 m the water comes down by, where a railway keeps its height or a road cannot rise
-within its grade. The road was asked to rise for it in both height solves. A railway's height or a road drawn a little further up the
+within its grade. Where a pipe still found its way under it, a little lower than the bed, nothing is told. The road was asked to rise for
+it in both height solves. A railway's height or a road drawn a little further up the
 water helps.
 
 A finding that says the road "closes" the water was made when the pipes were laid on the finished ground. There the height is enough at the
