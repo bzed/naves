@@ -62,7 +62,9 @@ With [`[[mods]]`](project-file.md#mods) in the project the build also writes `bu
 and prints it with the chosen mods that nothing is taken from.
 
 Progress goes to standard error, and so do the warnings and one line per OpenStreetMap bridge that says what it was built
-from (`bridge 11:2-3 at (x, y), 9.0 m: panels 3 x 1 at scale 1.00`; the same is in `build/report.json`), and, when the road
+from (`bridge 11:2-3 at (x, y), 9.0 m: panels 3 x 1 at scale 1.00`; the same is in `build/report.json`), one line on
+whose temperatures a map without `[weather.real]` has (*The map has the temperatures of Nasdara; `naves weather fetch`
+fetches the real ones of its place*, see [Weather](weather.md#the-limits)), and, when the road
 planning is on (it is off in this release), one line on it (zones, planned and kept, tight length before and after, largest
 move, legs steeper than drawn; the numbers are in `roads.planning` of `build/report.json`, which says
 `{"enabled": false}` while it is off), and, when the road smoothing is on (it is off in this release), one line on it (chains,
@@ -262,9 +264,14 @@ There are two sources, and by default both are fetched, the more detailed one fi
   400 MB each), by range requests from `https://storage.googleapis.com/earthenginepartners-hansen/GFC-2025-v1.13/`;
   for a map of 16 km that is about 17 MB. One fetch downloads at most 1 GiB.
 
-`--source eu` or `--source hansen` fetches only that one. It never takes the other source instead: if a source cannot
-be reached, the command fails, names the source and the `--source` that goes around it, and leaves `naves.toml` as it
-was. A file that was already written whole stays.
+A default run goes on when the EU service does not answer: it fetches the Hansen data, which covers the whole world,
+and says in one warning what failed, that the map has the Hansen data instead, and that `--source eu` fetches the
+Copernicus data once the service answers again. A file the EU wrote earlier stays, and so does its entry in
+`sources.tree_cover`. When both sources fail, the error names both.
+
+`--source eu` or `--source hansen` fetches only that one. It never takes the other source instead: if that source
+cannot be reached, the command fails, names the source and the `--source` that goes around it, and leaves
+`naves.toml` as it was. A file that was already written whole stays.
 
 It writes, inside the project:
 

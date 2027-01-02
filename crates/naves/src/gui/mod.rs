@@ -1377,7 +1377,7 @@ impl NavesApp {
                         self.log.push(Line::Error(error));
                     }
                     BuildMsg::Done(output) => {
-                        answers.push(Ok(output.clone()));
+                        answers.push(Ok((*output).clone()));
                         let BuildOutput {
                             mod_dir,
                             mission_dir,
@@ -1388,7 +1388,8 @@ impl NavesApp {
                             lots,
                             edits,
                             mods,
-                        } = output;
+                            weather,
+                        } = *output;
                         self.build_problems
                             .extend(warnings.iter().cloned().map(problems::Problem::note));
                         self.log.extend(warnings.into_iter().map(Line::Warning));
@@ -1398,6 +1399,7 @@ impl NavesApp {
                         self.log.extend(lots.into_iter().map(Line::Info));
                         self.log.extend(edits.into_iter().map(Line::Info));
                         self.log.extend(mods.into_iter().map(Line::Info));
+                        self.log.extend(weather.into_iter().map(Line::Info));
                         self.log.push(Line::Result(format!(
                             "Mod: {}\nMission: {}",
                             mod_dir.display(),

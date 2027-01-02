@@ -466,6 +466,9 @@ fn build_project(dir: &Path, timings: bool, threads: Option<usize>, no_cache: bo
     if let Some(line) = &out.edits {
         output::note(line);
     }
+    if let Some(line) = &out.weather {
+        output::note(line);
+    }
     for line in &out.mods {
         output::note(line);
     }
