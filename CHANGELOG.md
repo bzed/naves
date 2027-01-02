@@ -13,6 +13,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **A `highway=pedestrian` line is built as a street**: a lane where only people walk, a marketplace or a shopping
+  street gets road pieces like a `residential` street, with the same joins, findings and house fronts beside it, where
+  it was a 1.6 m painted path before. Its `surface` tag decides the paving of the road and nothing else, and a hiking
+  grade or a bad `trail_visibility` counts as it does for any road. **Every map's roads change with the next build**
+  where its OpenStreetMap data has pedestrian lines; the build finds more road to lay, and `roads.km_by_family` counts
+  it under `city`.
 - **Generating a map with rivers and streams takes about a third of the time**: the Berchtesgaden example at
   `terrain_size` 2048 on four cores 124 s instead of 386 s, without water 53 s instead of 65 s. The step that makes room
   for roads, railways and water side by side now solves every part of the network that does not touch another by itself.

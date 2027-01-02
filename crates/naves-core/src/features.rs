@@ -13,6 +13,11 @@
 //! `highway=track` and every road above it what their other tags make them: in the Alps a forest road that
 //! belongs to a marked trail carries the grade too. A demanding grade is a trail of its own, and
 //! `alpine_hiking` and harder, like a bad `trail_visibility`, leaves no trace at all.
+//!
+//! A `highway=pedestrian` line is a street (the family of `residential`), so that a lane where only people walk is
+//! built, joined and taken for a street beside the houses like a residential one; its `surface` tag decides its
+//! paving as it does for any road. Tagged `area=yes` it is no line but paved ground, which the `lot` stage shapes
+//! as it shapes a car park ([`crate::lot::LotKind`]) and [`classify`] leaves to it.
 
 use std::collections::BTreeMap;
 
@@ -230,7 +235,7 @@ pub struct Feature {
 pub const SMALL_STREETS_ENABLED: bool = false;
 
 /// Makes the town streets small (buildings design 6.6 rule 1): the [`Family::City`] roads (10 m; `residential`,
-/// `living_street` and `service`) become [`Family::Asf3`] (7 m, the narrowest paved family), so that houses fit beside
+/// `living_street`, `pedestrian` and `service`) become [`Family::Asf3`] (7 m, the narrowest paved family), so that houses fit beside
 /// them. Bridges and roundabouts too. A road with `naves:keep=yes` stays. A street made small is marked as
 /// `small_street`: it has the width of the 7 m family and counts as a town street otherwise (rank, level crossings, car
 /// parks). [`classify`] is not changed: the editor sees the classes of OpenStreetMap, and the build
@@ -296,7 +301,7 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
     // itself and hold for every way.
     let flat = matches!(
         highway,
-        "path" | "footway" | "cycleway" | "bridleway" | "steps" | "pedestrian"
+        "path" | "footway" | "cycleway" | "bridleway" | "steps"
     );
     match get("sac_scale") {
         Some("hiking" | "mountain_hiking") if flat => {
@@ -344,7 +349,7 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
         }
         "secondary" | "secondary_link" => road(Family::Asf2, true),
         "tertiary" | "tertiary_link" | "unclassified" => road(Family::Asf3, true),
-        "residential" | "living_street" => road(Family::City, true),
+        "residential" | "living_street" | "pedestrian" => road(Family::City, true),
         "service" => match get("service") {
             Some("driveway" | "parking_aisle") => Some(FeatureKind::Path {
                 width_m: DRIVEWAY_M,
@@ -354,7 +359,7 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
             _ => road(Family::City, true),
         },
         "track" => classify_track(tags, road),
-        "path" | "footway" | "cycleway" | "bridleway" | "steps" | "pedestrian" => {
+        "path" | "footway" | "cycleway" | "bridleway" | "steps" => {
             Some(FeatureKind::Path {
                 width_m: FOOTPATH_M,
                 street: false,

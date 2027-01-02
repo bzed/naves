@@ -217,7 +217,7 @@ What is built, from the `highway` tag:
 | `motorway`, `trunk`, `primary` | asphalt, 12 m |
 | `secondary` | asphalt, 9 m |
 | `tertiary`, `unclassified` | narrow asphalt, 7 m |
-| `residential`, `living_street`, `service` | street, 10 m |
+| `residential`, `living_street`, `pedestrian`, `service` | street, 10 m |
 | `track` with `tracktype` `grade1` or `grade2`, or a hard `surface` | gravel, 6 m |
 | `track` otherwise | dirt track, 5 m |
 | `track` with `tracktype` `grade4`, `grade5` or a very bad `smoothness` | dirt track that must only be walkable |
@@ -225,6 +225,10 @@ What is built, from the `highway` tag:
 | `path`, `footway`, `cycleway`, `steps` | only painted on the ground, 1.6 m |
 | `sac_scale=demanding_mountain_hiking` | only painted on the ground, 1 m |
 | `sac_scale=alpine_hiking` or harder, `trail_visibility=bad` | nothing |
+
+A `highway=pedestrian` line is a street: a lane where only people walk is built like a `residential` street, with
+the same pieces, joins and findings, and a house may front onto it as onto a residential one. Its `surface` tag only
+decides the paving of the road, as it does for any other road.
 
 A `sac_scale` grade of `hiking` or `mountain_hiking` changes nothing: a path is the 1.6 m footpath it is, and a
 `track` or a road above it keeps what its other tags make it. In the Alps mappers put the grade of a marked trail on

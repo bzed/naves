@@ -511,8 +511,8 @@ The Roads level always shows the list, also in a project without OpenStreetMap f
 roads (placing, missing tools, errors, the numbers of the last build) or, without an OpenStreetMap file, the hint
 *No OpenStreetMap file: draw the roads yourself, or add one to sources.osm.*
 
-- **Road classes** come first: *Roads* (Primary, Secondary, Tertiary, Residential street, Service road, Track grade 1
-  to 5) and *Paths* (Footpath, Path). The metres at the right are the width the generator gives the class. Picking a
+- **Road classes** come first: *Roads* (Primary, Secondary, Tertiary, Residential street, Pedestrian street, Service road,
+  Track grade 1 to 5) and *Paths* (Footpath, Path). The metres at the right are the width the generator gives the class. Picking a
   class switches to **Draw**.
 - When the game's road pieces have been read (this needs the DayZ Server install, see
   [External tools](settings.md)), the list also has the groups *Pieces* (one group for each road family, for example *Pieces, asphalt*, and one for the grey pieces of the 7 m road, *Pieces, narrow asphalt, grey*), *Junctions* and *Bridges* with one row per
