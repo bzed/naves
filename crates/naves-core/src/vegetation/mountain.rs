@@ -205,6 +205,11 @@ impl MountainGround {
         self.is_scrub(at) && place_roll(seed, "pine_scrub", at) < part
     }
 
+    /// Whether all drawn scrub is mountain pine from this effective height up ([`Self::scrub_is_pine`]).
+    pub(super) fn all_scrub_is_pine_from(&self, effective_m: f64) -> bool {
+        effective_m >= self.line_m - PINE_SCRUB_UNDER_LINE_M + PINE_SCRUB_MIX_M
+    }
+
     /// Whether some scrub in the box from `low` to `high` is drawn.
     pub(super) fn scrub_within(&self, low: (f64, f64), high: (f64, f64)) -> bool {
         let cell = |v: f64| super::measured::cell_of(v, self.cell_m, self.side);

@@ -513,3 +513,14 @@ fn no_tile_with_a_pine_is_left_out() {
         assert_eq!(limited, place_fills(&input, &everywhere, None), "{name}");
     }
 }
+
+#[test]
+fn the_plants_are_the_same_with_any_number_of_threads() {
+    let with = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+        pool.build().unwrap().install(|| all(&everything()))
+    };
+    let one = with(1);
+    assert!(one.iter().filter(|o| is_pine(o)).count() > 300);
+    assert_eq!(one, with(5));
+}

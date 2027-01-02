@@ -39,6 +39,9 @@ pub enum TreeLineFrom {
     Profile,
 }
 
+/// The drawn wood is looked at once in every square of this side (map metres).
+const LOOK_EVERY_M: f64 = 4.0;
+
 /// The cells of a height step: all that count, and those of them with wood.
 type Steps = BTreeMap<i64, (u64, u64)>;
 
@@ -125,7 +128,16 @@ pub(super) fn highest_wood_m(
 #[must_use]
 pub fn drawn_tree_line_m(project: &Project, hm: &Heightmap, forest: &Forest) -> Option<f64> {
     let side = u32::try_from(forest.size()).unwrap_or(u32::MAX);
-    highest_wood_m(project, hm, (side, forest.cell_m()), |col, row| {
-        Some(forest.is_forest_cell(col, row))
+    // one cell of every square of about 4 m is enough for steps of 5 ha
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 1 to 64"
+    )]
+    let every = (LOOK_EVERY_M / forest.cell_m()).floor().clamp(1.0, 64.0) as u32;
+    let squares = (side / every, forest.cell_m() * f64::from(every));
+    highest_wood_m(project, hm, squares, |col, row| {
+        let middle = |square: u32| square * every + every / 2;
+        Some(forest.is_forest_cell(middle(col), middle(row)))
     })
 }

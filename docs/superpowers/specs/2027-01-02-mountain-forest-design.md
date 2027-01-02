@@ -63,9 +63,11 @@ there, whatever the land cover says. That includes mapped single trees and rows 
 
 - Forest, edge and undergrowth grow up to 60° of the built slope instead of 45°. Where the cover is measured, it
   alone decides the density. Without a measurement the density is full to 40° and falls evenly to a quarter at 60°.
+  The data measures the trees of the forest only, so its edge and the undergrowth thin with the slope everywhere.
 - Above 45° no tree of size 3 stands.
 - A `[[fill]]` of the project keeps the limits that it sets; `max_slope_deg` keeps its default of 45 there.
-- A tree's foot is hidden: the sink follows from the trunk's radius and the slope also at 60°, checked by a test.
+- A tree's foot is hidden: the sink is 0.3 m times the slope (rise over run), which hides the foot of a trunk of 0.3 m
+  radius on every slope, also at 60°, checked by a test. Thicker trunks are those of size 3.
 
 ## 4. Rock on cliffs
 

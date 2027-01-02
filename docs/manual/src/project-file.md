@@ -436,7 +436,7 @@ density_per_ha = 180.0
 | `form` | required | `tree` or `bush`; it decides how far the object keeps from roads, buildings and the like |
 | `spacing_m` | required | 0.5 to 1000; no two objects of the preset are nearer than this; along a row (`orchard`, `vineyard`, `tree_row`, `hedge`) the distance between the objects. The spacing limits the density: it cannot exceed about 0.6 objects per square spacing |
 | `density_per_ha` | required | 0 to 1000000; objects per hectare of map at `[vegetation] density = 1`; rows and single trees do not use it |
-| `max_slope_deg` | 45 | 0 to 90; steeper ground gets nothing |
+| `max_slope_deg` | 45 | 0 to 90; steeper ground gets nothing (without a `[[fill]]` the forest, its edge and its undergrowth grow up to 60, see [Vegetation](vegetation.md)) |
 | `half_density_from_deg` | 35 | 0 to 90; from this slope the density halves |
 | `scale` | `[0.9, 1.1]` | smallest and largest scale of a model, `0 < smallest <= largest <= 10` |
 | `tilt_deg` | 0 | 0 to 90; the largest tilt of a bush |

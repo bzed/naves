@@ -309,6 +309,23 @@ impl MeasuredCover {
         })
     }
 
+    /// Whether [`MeasuredCover::belt_is_measured`] says yes at some place of the box from `low` to `high`.
+    pub(in crate::vegetation) fn belt_is_measured_in(
+        &self,
+        low: (f64, f64),
+        high: (f64, f64),
+    ) -> bool {
+        self.belt.as_ref().is_some_and(|belt| {
+            let near = |v: f64| cell_of(v, belt.near_m, belt.near_side);
+            (near(low.1)..=near(high.1)).any(|row| {
+                let first = row * belt.near_side;
+                belt.near
+                    .get(first + near(low.0)..=first + near(high.0))
+                    .is_some_and(|cells| cells.contains(&true))
+            })
+        })
+    }
+
     /// The most that [`MeasuredCover::belt_cover`] gives in the box from `low` to `high`, whatever the heights there;
     /// `None` where it may have no answer at a place of the box.
     pub(in crate::vegetation) fn most_belt_cover(

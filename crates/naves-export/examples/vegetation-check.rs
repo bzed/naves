@@ -93,9 +93,10 @@ impl Plant<'_> {
         self.tags.is_some_and(|t| t.kind == Kind::Tree)
     }
 
-    /// The belt's own bush, or any plant of its fills.
+    /// The belt's own bush, or any plant of its fills but the single trees of its lowest part.
     fn is_pine(&self) -> bool {
-        self.tags.is_some_and(|t| t.species == "pinusmugo") || self.fill.starts_with("dwarf_pine/")
+        self.tags.is_some_and(|t| t.species == "pinusmugo")
+            || (self.fill.starts_with("dwarf_pine/") && !self.fill.starts_with("dwarf_pine/tree"))
     }
 }
 

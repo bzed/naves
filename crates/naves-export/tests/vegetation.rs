@@ -1678,6 +1678,60 @@ fn a_tree_sinks_by_the_slope_times_0_3_m() {
     assert!((mean - 0.06).abs() < 0.01, "mean sink {mean}");
 }
 
+/// A map whose ground rises by almost 60 degrees to the east, with forest and a meadow that the user painted.
+fn steep_build() -> Generated {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        slope: 1.7,
+        density: 1.0,
+        ..Opts::default()
+    });
+    let mut edits = GroundEdits::default();
+    edits
+        .add_area(ground_square(
+            &p,
+            (300.0, 600.0),
+            40.0,
+            SurfaceClass::Meadow,
+        ))
+        .unwrap();
+    edits.save(&proj).unwrap();
+    generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap()
+}
+
+/// The slope of the ground at `at` in metres per metre.
+fn rise_at(g: &Generated, at: (f64, f64)) -> f64 {
+    let sample = g.heightmap.sample(at.0, at.1);
+    f64::from(sample.dz_dx.hypot(sample.dz_dy))
+}
+
+#[test]
+fn the_foot_of_a_tree_is_hidden_on_a_slope_of_almost_60_degrees() {
+    let g = steep_build();
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    let mut steep = 0;
+    for (o, height) in g.vegetation.iter().zip(&g.vegetation_heights) {
+        if tags.get(&o.model).is_none_or(|t| t.kind != Kind::Tree) || rise_at(&g, (o.x, o.y)) < 1.6
+        {
+            continue;
+        }
+        steep += 1;
+        // the lowest ground around a trunk of 0.3 m radius (no tree of size 3 stands here)
+        let lowest = (0..16)
+            .map(|i| f64::from(i) * std::f64::consts::TAU / 16.0)
+            .map(|a| {
+                g.heightmap
+                    .sample_game(o.x + 0.3 * a.cos(), o.y + 0.3 * a.sin())
+            })
+            .fold(f64::INFINITY, f64::min);
+        // (the ground is not quite a plane: a few centimetres)
+        assert!(
+            f64::from(*height) < lowest + 0.05,
+            "{o:?}: {height} over {lowest}"
+        );
+    }
+    assert!(steep > 300, "{steep} trees on the steep ground");
+}
+
 #[test]
 fn a_moved_and_a_deleted_tree_stay_so_after_a_rebuild() {
     let (_dir, env, proj, p, control) = planted();

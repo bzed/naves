@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
   the trees. Without it the assumed belt keeps to grass. Thickets fill the gaps between the last trees, crests stay free,
   and single low pines stand in the hollows above the belt. No tree stands on rock or scree of OpenStreetMap from 300 m
   below the tree line up.
+- **Forests grow on slopes of up to 60 degrees** instead of 45: at full density to 40 degrees, falling to a quarter at 60,
+  or as dense as a tree cover file measures them. No big trees stand above 45 degrees. A `[[fill]]` of your own keeps its
+  limits.
 - **Generating a map with rivers and streams takes about a third of the time**: the Berchtesgaden example at
   `terrain_size` 2048 on four cores 124 s instead of 386 s, without water 53 s instead of 65 s. The step that makes room
   for roads, railways and water side by side now solves every part of the network that does not touch another by itself.

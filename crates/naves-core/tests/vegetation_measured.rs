@@ -85,9 +85,9 @@ fn mountain() -> Veg {
     .without_belt_plants()
 }
 
-/// The plants of [`mountain`] without a file. Change it only together with a change of the placement itself (last: the
-/// pines towards the tree line, also in the patches and thickets of the belt, and the closer small trees from 200 m below the line, the soft patch edges, measured density design 10).
-const DIGEST_WITHOUT_A_FILE: (usize, u64) = (23563, 7_209_582_145_598_042_946);
+/// The plants of [`mountain`] without a file. Change it only together with a change of the placement itself (last: woods
+/// keep their whole density on slopes of up to 40 degrees, mountain forest design 3).
+const DIGEST_WITHOUT_A_FILE: (usize, u64) = (31480, 3_578_431_109_097_233_173);
 
 #[test]
 fn no_file_changes_nothing() {

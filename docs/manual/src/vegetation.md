@@ -46,7 +46,11 @@ The spacing, the intervals and the densities are map metres; the width of an edg
 strip and the follow distance are real metres times the horizontal scale. Altitudes are real metres (the height of the
 map divided by `scale.height`).
 
-**Slope.** There are no trees on ground steeper than 45 degrees, and from 35 degrees the density is halved.
+**Slope.** The forest, its edge and its undergrowth grow on slopes of up to 60 degrees: at full density up to 40 degrees,
+falling evenly to a quarter at 60. Where the cover of the forest is [measured](#measured-tree-cover), the data decides how
+many trees stand there. Above 45 degrees there are no big trees (size 3). Everything else that is planted ends at
+45 degrees, with half the density from 35 degrees on (the thickets of mountain pine on drawn scrub are not thinned). A
+`[[fill]]` of your own has the limits that it sets, by default 45 and 35 degrees, also for the forest.
 
 **Altitude bands.** Which species grow depends on the real height: for a temperate climate beech, oak, ash, maple,
 birch, spruce and pine below 800 m, spruce and beech to 1400 m, spruce and larch to 1800 m, a tree line of larch
@@ -320,9 +324,9 @@ it is, down to no trees.
 The closeness `k` of the crowns follows the cover. Below the cover that the loosest stand gives (about 60 %), trees are
 left out in clumps of about 30 m real, so that open woods have groups and gaps. At such a place the random closeness,
 `density_variation`, the thinning of cold and dry climates, the lower limit of 50 % cover, the thinning towards the
-tree line, the half density on slopes from 35 degrees and the close spacing of the dense stands are not used: the data
+tree line, the thinning on slopes from 40 degrees and the close spacing of the dense stands are not used: the data
 already holds what they stand for. `density`, the band's `density`, the species, the age, the size limits, the slope
-limit of 45 degrees, the earthwork, the keep-free distances and the soft edge still apply.
+limit of 60 degrees, the earthwork, the keep-free distances and the soft edge still apply.
 
 **The dwarf-pine belt.** Where a file with `low_growth = true` has measurements (within 5 km real), the belt covers as
 much ground as the largest value of all files says, on average over the 50 m disc. Without such data the **tree line**
