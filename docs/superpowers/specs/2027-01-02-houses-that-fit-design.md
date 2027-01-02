@@ -108,7 +108,7 @@ How it is built:
   singles have no guests but inns and shops.
 - "Nearest size in the set": a building never gets a house of a third set, also where none of its own fits. What stands in for
   a house without room is of its set or of the main set as well; only landmarks take any, because a landmark must not be
-  lost for a style. On the example that costs 60 of 3370 standing houses, and without it 21 % and not 7 % of the dwellings
+  lost for a style. On the example that costs about 70 of 3370 standing houses, and without it 21 % and not 7 % of the dwellings
   have three sets around them.
 - Variety takes every house of the set that fits the building, not only those of the same size, because a set has few of one
   size. A building that is larger than every house varies among those that are not much smaller than the largest: on the

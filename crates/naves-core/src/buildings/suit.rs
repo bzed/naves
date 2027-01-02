@@ -141,7 +141,7 @@ impl Suits {
         (fall - free).max(0.0)
     }
 
-    /// Whether `model` is no higher than the building may be (see the [module](self)).
+    /// Whether `model` is no higher than the building may be: a hall by its metres, every other one by its storeys.
     #[must_use]
     pub fn low_enough(&self, model: &BuildingModel) -> bool {
         match model.category {
